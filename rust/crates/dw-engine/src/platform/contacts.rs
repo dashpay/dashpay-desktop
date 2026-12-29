@@ -141,7 +141,7 @@ fn refused_by_relation(e: &ContactError) -> bool {
 /// name DPNS could not hold.
 fn chosen_label(username: &str) -> Result<String, PlatformError> {
     let label = dw_uri::deeplink::dpns_label(username.trim());
-    if !dash_sdk::platform::dpns_usernames::is_valid_username(label) {
+    if !super::users::dpns_may_hold(label) {
         return Err(PlatformError::InvalidArgument {
             detail: "not a username".into(),
         });

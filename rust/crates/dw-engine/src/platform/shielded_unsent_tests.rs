@@ -277,6 +277,7 @@ fn a_kill_between_the_hold_and_the_artifact_shows_a_held_row_after_restart() {
         Some((ShieldedActivityStatus::Failed, None))
     );
     assert!(!o.started(hash) && o.staged(hash).is_none());
+    drop(c);
     o.close();
 }
 
@@ -313,6 +314,69 @@ fn a_restart_shows_the_held_row_of_a_record_with_nothing_staged() {
         drop(c);
         o.close();
     }
+}
+
+#[test]
+fn a_locked_unsent_row_recovers_its_details_after_unlock() {
+    use super::super::super::{shielded_metadata, shielded_unsent};
+
+    let root = Root::new(&[]).with_tree(TREE);
+    let o = root.open();
+    let c = o.bound();
+    let wallet = main_wallet();
+    let (hash, record) = spend(8, &ShieldedDispatchKind::Transfer, &[1], 0);
+    o.save_notes(&c, &[1, 2]);
+    o.save_record(&c, &record);
+    let key = pool::dispatch_activity_key(hash);
+    let sealed = shielded_metadata::seal(
+        o.session.vault(),
+        &wallet.to_string(),
+        &key,
+        &serde_json::json!({"amount": AMOUNT, "fee": FEE}),
+    )
+    .unwrap();
+    o.session
+        .live()
+        .unwrap()
+        .appdb
+        .set_setting_durable(
+            &dw_appdb::local_scope(&wallet.to_string()),
+            &key,
+            Some(&sealed),
+        )
+        .unwrap();
+
+    let read = || {
+        o.engine.block_on(async {
+            shielded_unsent::keep_rows(&o.session, &c, wallet).await;
+            c.store()
+                .read()
+                .await
+                .get_activity_by_entry_id(subwallet(), &record.activity_id)
+                .unwrap()
+                .unwrap()
+        })
+    };
+    o.session.vault().lock();
+    let locked = read();
+    assert_eq!((locked.amount, locked.fee), (0, None));
+
+    o.engine
+        .block_on(
+            o.session
+                .vault_op(|vault| vault.unlock(PASS, UnlockScope::Full)),
+        )
+        .unwrap();
+    assert_eq!(
+        read(),
+        ShieldedActivityEntry {
+            amount: AMOUNT,
+            fee: Some(FEE),
+            ..locked
+        }
+    );
+    drop(c);
+    o.close();
 }
 
 /// A completed pass that reads every note of a spend the hook marked

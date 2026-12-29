@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use std::time::Duration;
 
 use dw_governance::params::EVONODE_VOTE_WEIGHT;
@@ -28,6 +28,7 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
 use super::collateral::{self, CollateralSource, Collaterals};
+use super::kept_votes::{KeptVotes, Own};
 use crate::events::{EngineEvent, EventSink, unix_now};
 use crate::{DashNetwork, NetworkSession, WalletId};
 
@@ -52,6 +53,8 @@ const MAX_BACKOFF: Duration = Duration::from_secs(5 * 60);
 /// How often the follower looks for a new tip or list, and the sync task
 /// for a list to start from.
 const POLL: Duration = Duration::from_secs(2);
+/// A session just opened looks for kept votes: the last one may have left some.
+const LOOK_AT_OPEN: bool = true;
 /// Pause before reconnecting after every peer of a synced run was lost.
 const RECONNECT: Duration = Duration::from_secs(5);
 /// The `Governance` event's rate (mg-engine §5).
@@ -156,16 +159,25 @@ pub(crate) struct GovernanceRuntime {
     /// Their Platform, scripted (MG-07).
     #[cfg(test)]
     pub(super) name_net: Mutex<Option<Arc<super::contested::tests::FakeNames>>>,
+    /// A vote may be kept on disk (`kept_votes.rs`): the follower looks.
+    pub(super) votes_kept: AtomicBool,
+    own_votes: Mutex<HashMap<[u8; 32], Own>>,
+    /// Held while the kept rows are read and written.
+    pub(super) kept_turn: tokio::sync::Mutex<()>,
     /// `resync` calls, for the tests.
     #[cfg(test)]
     pub(super) resyncs: AtomicUsize,
     /// Reads of a wallet's history for proposal fees, for the tests.
     #[cfg(test)]
     pub(super) fee_scans: AtomicUsize,
-    /// Proposal ticks only from the test: the follower's, at the real
-    /// clock, would interleave with a test's moved one.
+    /// Proposal ticks and looks at the kept votes only from the test
+    /// (`only_manual_ticks`): the follower's, at the real clock, would
+    /// interleave with a test's moved one.
     #[cfg(test)]
     pub(super) manual_ticks: AtomicBool,
+    /// Held while the follower ticks and looks.
+    #[cfg(test)]
+    looking: tokio::sync::Mutex<()>,
 }
 
 impl GovernanceRuntime {
@@ -214,6 +226,9 @@ impl GovernanceRuntime {
             proposal_tick: Default::default(),
             in_flight: Default::default(),
             creating: Default::default(),
+            votes_kept: AtomicBool::new(LOOK_AT_OPEN),
+            own_votes: Mutex::default(),
+            kept_turn: Default::default(),
             #[cfg(test)]
             fee_broadcaster: Mutex::default(),
             #[cfg(test)]
@@ -230,17 +245,43 @@ impl GovernanceRuntime {
             fee_scans: AtomicUsize::new(0),
             #[cfg(test)]
             manual_ticks: AtomicBool::new(false),
+            #[cfg(test)]
+            looking: Default::default(),
         }
+    }
+
+    pub(crate) fn tx_source(&self) -> Option<Arc<dyn CollateralSource>> {
+        self.source.clone()
     }
 
     pub fn enabled(&self) -> bool {
         self.enabled.load(Ordering::SeqCst)
     }
 
+    pub(super) fn own_votes(&self) -> MutexGuard<'_, HashMap<[u8; 32], Own>> {
+        self.own_votes.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Whether a queued vote goes out now: synced, with a peer.
+    pub(super) fn relaying(&self) -> bool {
+        let p = self.shared.progress();
+        self.enabled() && p.phase == Phase::Synced && p.peers > 0
+    }
+
     /// Turns the setting on or off without starting the task.
     #[cfg(test)]
     pub(super) fn set_enabled_flag(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::SeqCst);
+    }
+
+    /// From here only the test ticks and looks at the kept votes, as in a
+    /// session just opened: a look of the follower's clears `votes_kept`
+    /// before it is done, and a test's own would then see nothing to do.
+    #[cfg(test)]
+    pub(super) async fn only_manual_ticks(&self) {
+        self.manual_ticks.store(true, Ordering::SeqCst);
+        drop(self.looking.lock().await);
+        self.votes_kept.store(LOOK_AT_OPEN, Ordering::SeqCst);
     }
 
     pub fn list(&self) -> Arc<ListSnapshot> {
@@ -262,12 +303,17 @@ impl GovernanceRuntime {
                 let Some(s) = weak.upgrade() else { return };
                 s.governance.refresh(&s).await;
                 #[cfg(test)]
+                let looking = s.governance.looking.lock().await;
+                #[cfg(test)]
                 let tick = !s.governance.manual_ticks.load(Ordering::SeqCst);
                 #[cfg(not(test))]
                 let tick = true;
                 if tick {
                     s.governance().tick().await;
+                    KeptVotes(&s.governance()).resend().await;
                 }
+                #[cfg(test)]
+                drop(looking);
                 let resolved = Arc::clone(&s.governance.resolved_changed);
                 drop(s);
                 tokio::select! {

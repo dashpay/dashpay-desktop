@@ -1,0 +1,8 @@
+# The WebKitGTK the Linux AppImage bundles (#2160): ci/github/webkitgtk-build.sh downloads this
+# tarball, checks it against the SHA-256 below, builds it on ubuntu-22.04 (glibc 2.35) and the
+# release's linux job installs the result before bundling, so the AppImage bundles it instead of
+# 22.04's own 2.50.4. The SHA-256 is upstream's, from webkitgtk-2.54.5.tar.xz.sums at
+# webkitgtk.org/releases. A new version needs its version and SHA-256 here.
+WEBKITGTK_VERSION=2.54.5
+WEBKITGTK_URL=https://webkitgtk.org/releases/webkitgtk-2.54.5.tar.xz
+WEBKITGTK_SHA256=006a84c92c71a7f168d4dce7db8b3cbe7bd92fe6cb5c87565cdbfd56aedbd7b1

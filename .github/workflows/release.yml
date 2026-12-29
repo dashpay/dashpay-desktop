@@ -1,16 +1,23 @@
 # Release artifacts and continuous delivery (0.1: RELEASE-PLAN §1, PK-01/PK-02, DEC-1058;
 # 1.0 detached-sigs model: docs/release/SIGNING.md).
 #
-# The build jobs hold no signing secret. Only macos-sign and dashpay-desktop-rc-feed, on release candidates,
-# reach CI's keys (the `release-signing` environment): Apple's, and the candidate updater key. Both build nothing. Every trigger but a pull request builds
-# the unsigned Tauri app in release mode, without the `selftest` feature, one job per OS:
-#   macos    a universal .dmg (aarch64 + x86_64), ad-hoc signed ("-"); on stable vX.Y.Z tags also
-#            packs dashpay-desktop-<version>-macos-unsigned.tar.gz for local detached signing;
-#            on a candidate, macos-sign then signs, notarizes and staples it with CI's Developer ID;
+# The build jobs hold no signing secret. Only macos-sign (on release candidates and stable tags), and
+# dashpay-desktop-rc-feed and android-sign (on release candidates), reach CI's keys (the `release-signing` environment):
+# Apple's, the candidate updater key and the candidate Android key. All three build nothing. Every trigger but a pull
+# request builds the unsigned Tauri app in release mode, without the `selftest` feature, one job per OS:
+#   macos    a universal .dmg (aarch64 + x86_64, each compiled in its own macos-build job), ad-hoc signed ("-");
+#            on stable vX.Y.Z tags also packs dashpay-desktop-<version>-macos-unsigned.tar.gz (detached signing input);
+#            macos-sign then signs, notarizes and staples it with CI's Developer ID (a candidate's dmg in place; a
+#            stable tag's app as a detached signature, notarized app archive and signed dmg, macos-signed-v<version>);
 #   windows  an unsigned NSIS .exe installer;
-#   linux    an x86_64 AppImage and .deb, built on ubuntu-22.04 so they need glibc 2.35 at most;
-#   flatpak  a Flatpak bundle (GNOME runtime) repackaging the linux job's .deb.
-# Each job then launches the built app for 30 s and uploads a screenshot (`launch-<os>`). The
+#   linux    an x86_64 AppImage and .deb, built on ubuntu-22.04 so they need glibc 2.35 at most; the
+#            AppImage bundles the pinned WebKitGTK the webkitgtk job builds on 22.04 (#2160), not 22.04's own;
+#   flatpak  a Flatpak bundle (GNOME runtime) repackaging the linux job's .deb;
+#   android  the phone app as an unsigned arm64 release APK (decide: mobile, every build but a stable tag or a signed
+#            candidate); on a candidate, android-sign then signs it with CI's candidate Android key;
+#   ios      the phone app as an unsigned arm64 .ipa (decide: mobile), which testers re-sign with their own Apple ID.
+# The phone jobs and their pins: docs/release/MOBILE-CANDIDATES.md. They launch nothing (no device or emulator).
+# Each desktop job then launches the built app for 30 s and uploads a screenshot (`launch-<os>`). The
 # launch uses an empty private data dir and `--network regtest --no-platform` with an unreachable
 # DAPI address, so the app starts no mainnet or testnet sync and touches no network. It fails the
 # job if the process dies before the screenshot (test bar 7). Windows launches the installed app,
@@ -22,7 +29,9 @@
 # time.
 #
 # Bundles are staged under stable names, dashpay-desktop-<version>-<os-arch>.<ext>, and uploaded as
-# `dist-<os>` (the Flatpak as `dist-flatpak`). The `sbom` job writes two CycloneDX JSON SBOMs,
+# `dist-<os>` (the Flatpak as `dist-flatpak`); the phone builds as dashpay-mobile-<version>-android-arm64.apk
+# with dashpay-mobile-<version>-android-sbom-gradle.cdx.json (`dist-android`, only once android-sign signed the APK) and
+# dashpay-mobile-<version>-ios-arm64.ipa (`dist-ios`). The `sbom` job writes two CycloneDX JSON SBOMs,
 # dashpay-desktop-<version>-sbom-rust.cdx.json (the app crate's dependencies, every target) and
 # -sbom-npm.cdx.json (the renderer's production dependencies), uploaded as `dist-sbom`
 # (ci/github/release-sbom.sh). The `checksums` job gathers all seven files, writes SHA256SUMS
@@ -31,6 +40,9 @@
 # held v1.0.0-rc.10 for hours), a keyless release candidate or a push to main still gets SHA256SUMS over the six
 # other files and publishes, with a warning in the run and a line in the release notes. A stable tag and a
 # signed candidate (whose signed manifests list the Flatpak) still stop there, as on any other job's failure.
+# The phone builds never stop a release either: SHA256SUMS lists the IPA unless the ios job failed and the APK only when
+# android-sign signed it, and a candidate's notes name each phone file it lacks and why (no candidate Android key in
+# CI, or a failed job). A stable tag and a signed candidate build no phone apps at all.
 #
 # What publishes, by trigger (ci/github/release-publish.sh has the logic and refuses anything else;
 # ci/github/release-publish-test.sh tests it on every run):
@@ -39,21 +51,31 @@
 #   push of a tag vX.Y.Z-rc.N that candidate's prerelease (never Latest, no .asc): the macOS .dmg is signed with
 #                             CI's Developer ID, notarized and stapled (macos-sign); Windows and Linux stay
 #                             keyless. 8 assets, plus latest.json and the notarized .app.tar.gz (10) with the
-#                             candidate update feed, which also moves dashpay-desktop-rc-feed;
-#   push of a tag vX.Y.Z      fails closed by default: attests the unsigned build artifacts and waits
-#                             for local detached signing + release-publish-signed.yml (docs/release/SIGNING.md);
+#                             candidate update feed, which also moves the branch update-feed; plus the signed APK
+#                             with its Gradle SBOM and the unsigned IPA (13), each when its job succeeded, with an
+#                             install section in the notes;
+#   push of a tag vX.Y.Z      fails closed by default: attests the unsigned build artifacts and CI's macOS signature
+#                             (macos-sign) and waits for the rest of the detached signing + release-publish-signed.yml
+#                             (docs/release/SIGNING.md);
 #                             publishes the 8 unsigned assets only when DW_ALLOW_UNSIGNED_STABLE=1 is set
 #                             (and DW_SIGNING_REQUIRED != 1);
-#   anything else             builds and uploads CI artifacts only: the schedule and workflow_dispatch.
+#   anything else             builds and uploads CI artifacts only: the schedule and workflow_dispatch (the phone
+#                             apps included: android-unsigned-apk, and the IPA in release-v<version>).
 #                             Pull requests (forks included) build nothing. None reaches the publish job.
 #
 # On stable vX.Y.Z tags only, the build jobs pass DW_ENABLE_UPDATER=1 to ci/github/tauri-build.sh so
 # the compiled app embeds the stable update manifest URL (public config only; no private keys in CI).
-# For a stable tag, macOS Developer ID + notarization, Windows Authenticode and PGP SHA256SUMS.asc are all
-# signed locally by the release signer and re-attached via ci/github/release-attach.sh /
-# .github/workflows/release-publish-signed.yml. A stable release never carries latest.json; its stable update
-# manifest (stable-update.json and .asc), signed offline by the owner with the other detached signatures, is published
-# with it (scripts/sign-stable-release.sh, docs/release/STABLE-UPDATES.md).
+# For a stable tag, macos-sign signs, notarizes and staples the macOS app with CI's Developer ID (decide: sign_macos)
+# in the detached form the signer's Mac would make (ci/release/sign-macos.sh): the detached signature osx/, the
+# notarized .app.tar.gz and the signed .dmg, uploaded as macos-signed-v<version> and attested by publish with the
+# unsigned inputs. The signer takes them with ci/release/fetch-ci-macos.sh instead of signing macOS, and signs
+# Windows Authenticode, PGP SHA256SUMS.asc (which lists CI's dmg and app archive) and the stable update manifest
+# locally as before; everything is re-attached and checked by ci/github/release-attach.sh /
+# .github/workflows/release-publish-signed.yml. The repository variable DW_STABLE_MACOS_LOCAL=1, set before the tag
+# is pushed, turns macos-sign off for stable tags, and the signer signs macOS on the Mac (sign-macos.sh) as before.
+# A stable release never carries latest.json; its stable update manifest (stable-update.json and .asc), signed offline
+# by the owner with the other detached signatures, is published with it (scripts/sign-stable-release.sh,
+# docs/release/STABLE-UPDATES.md).
 #
 # A release candidate opts in to the same detached signing when the repository variable DW_SIGN_RC=1
 # is set before its tag is pushed (decide: signed_rc, docs/release/RC-SIGNING.md): the run packs the
@@ -61,33 +83,36 @@
 # candidate as a prerelease with signed macOS and Windows bundles and SHA256SUMS.asc, and no updater feed.
 #
 # Every other candidate gets a Developer ID-signed, notarized and stapled .dmg in the run itself (decide:
-# sign_macos; DW_RC_MACOS_SIGNING=0 turns it off): the macos job uploads its dmg as macos-unsigned-dmg, and the
-# macos-sign job, in the `release-signing` environment, signs it and uploads dist-macos for checksums. It builds
-# nothing, so no dependency's build code runs beside the Apple credentials. A tag vX.Y.Z-signcheck.N on a commit
-# of main rehearses it and publishes nothing.
+# sign_macos; DW_RC_MACOS_SIGNING=0 turns it off for candidates, never for a stable tag): the macos job uploads its
+# dmg as macos-unsigned-dmg, and the macos-sign job, in the `release-signing` environment, signs it and uploads
+# dist-macos for checksums. It builds nothing, so no dependency's build code runs beside the Apple credentials. A tag
+# vX.Y.Z-signcheck.N on a commit of main rehearses it and publishes nothing.
 #
 # Those candidates also get the candidate update feed (decide: rc_feed; DW_RC_UPDATER=0 turns it off;
 # docs/release/updater.md): the build jobs pass DW_RC_UPDATER=1 to ci/github/tauri-build.sh, which embeds the
-# candidate feed URL (the app pins the candidate public key); macos-sign packs the notarized app into
+# candidate feed URL and the stable manifest URL (the app pins the keys of both); macos-sign packs the notarized app into
 # dashpay-desktop-<version>-macos-universal.app.tar.gz; and dashpay-desktop-rc-feed, in `release-signing`, signs it,
 # the AppImage and the NSIS installer with CI's candidate updater key into latest.json. The candidate's release
-# then carries those two files as well (10 assets), and latest.json also becomes the asset of the rolling prerelease
-# dashpay-desktop-rc-feed, the URL the app reads once the user turns on "Get release candidates".
+# then carries those two files as well (10 assets), and latest.json also becomes candidate/latest.json on the branch
+# update-feed, the URL the app reads once the user turns on "Get release candidates".
 #
 # Caches: no job here restores or saves an Actions cache. Workflow runs on main write the repository's
 # caches, a tag's run reads main's, and restoring an entry extracts a tar archive that can write any path
 # on the runner, scripts and actions included. So a poisoned entry would be built into a release that is
-# then signed. Every build compiles from its checkout and the lockfiles, and downloads protoc, the
-# Tenderdash sources, the .deb files and CycloneDX afresh, each checked against its pin
-# (pinned-sources and linux-host-deps with `cache: 'false'`). ci/github/workflow-lint.py enforces this.
+# then signed. Every build compiles from its checkout and the lockfiles (but for the pinned WebKitGTK, which the
+# `webkitgtk` job may take from an earlier run that built it, see there), and downloads protoc, the
+# Tenderdash sources, the .deb files, CycloneDX, the Android SDK pieces, Gradle and its dependencies afresh, each
+# checked against its pin (pinned-sources and linux-host-deps with `cache: 'false'`, android-sdk.sh,
+# android-gradle-setup.sh). ci/github/workflow-lint.py enforces this, and that only the jobs in `release-signing`
+# see a secret, build nothing, and only `publish` may write (and `preempt` and `again`, only actions: write).
 #
 # Permissions: the workflow has `contents: read`. Only the `publish` job has write permissions
-# (contents, id-token, attestations). It runs only when a read-only `decide` job says so (a push to
-# main, or a release tag vX.Y.Z[-rc.N], in this repository, on a commit that is an ancestor of a
+# (contents, id-token, attestations), but for the actions: write of `preempt` (to cancel runs) and `again` (to repeat this
+# one when GitHub dropped a job). `publish` runs only when a read-only `decide` job says so (a push to main, or a release tag vX.Y.Z[-rc.N], in this repository, on a commit that is an ancestor of a
 # freshly fetched origin/main) and the event is a push; the script checks again. Dry-run tags
 # (v0.0.0-rel<N>) build only and never start the publish job.
-# Repository setting: "Immutable releases" must stay off while candidates replace latest.json on the rolling
-# dashpay-desktop-rc-feed prerelease (and `continuous`, if it ever publishes again, renames assets and moves its tag).
+# Repository setting: "Immutable releases" can be on. The candidate feed is a file on the branch update-feed, not a
+# release asset. (`continuous`, which no longer publishes, renamed assets and moved its tag; it would need it off.)
 name: Release
 
 on:
@@ -98,13 +123,18 @@ on:
     # hand-pushed one from starting one either.
     tags: ["v*", "!v*-dev.*"]
   # A pull request runs only script-tests and decide, which test the release scripts against fakes:
-  # only when it changes them, this workflow, the packaging or the app version.
+  # only when it changes them, this workflow, the packaging, the app version or a release body (docs/release/*-notes.md,
+  # which release-publish-test.sh keeps under GitHub's 125,000-character limit).
   pull_request:
     paths:
       - .github/workflows/release.yml
       - .github/workflows/release-publish-signed.yml
       - .github/workflows/release-sign.yml
+      - .github/workflows/release-sign-stable.yml
+      - .github/workflows/windows-artifact-signing-dry-run.yml
+      - .github/workflows/ios-testflight*.yml
       - ci/**
+      - docs/release/*-notes.md
       - scripts/sign-stable-release*.sh
       - packaging/**
       - rust/crates/dw-app/linux/**
@@ -112,6 +142,11 @@ on:
   schedule:
     - cron: "47 2 * * *"
   workflow_dispatch:
+    inputs:
+      rebuild_webkitgtk:
+        description: Build WebKitGTK from source even when a verified artifact exists for the pinned inputs
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -120,7 +155,9 @@ defaults:
   run:
     shell: bash
 
-# A new push cancels its branch's running build; main and tags are never cancelled.
+# A new push cancels its branch's running build; main and tags are never cancelled. The group is per ref, so a tag's run
+# and a scheduled build of main do not exclude each other: `preempt` cancels the schedule's run (and a dispatch on main)
+# when a tag's run starts, and `decide` skips the builds of one that starts while a tag's run is unfinished.
 concurrency:
   group: release-build-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
@@ -155,22 +192,42 @@ jobs:
         run: ci/github/linux-package-version-test.sh
       - name: Check the Windows installer version of a release candidate
         run: ci/github/windows-package-version-test.sh
-      - run: ci/github/release-publish-test.sh
+      - name: Release publish and decide tests
+        # Pull requests skip the exhaustive continuous-release fault-injection matrix (DW_TEST_FAST=1,
+        # ~25 s instead of ~13 min); daily scheduled runs and release tags still run the full matrix.
+        env:
+          DW_TEST_FAST: ${{ github.event_name == 'pull_request' && '1' || '' }}
+        run: ci/github/release-publish-test.sh
+      - run: ci/github/android-sign-test.sh
       - run: scripts/sign-stable-release-test.sh
       - run: ci/github/workflow-lint-test.sh
+      - run: ci/github/windows-artifact-signing-test.sh
       - run: ci/github/linux-host-deps-test.sh
       - run: ci/github/linux-glibc-floor-test.sh
+      - run: ci/github/webkitgtk-build-test.sh
+      - run: ci/github/release-webkitgtk-cache-test.sh
+      - run: ci/github/nightly-decide-test.sh
       - run: python3 -I ci/github/download-retries-test.py
       - run: ci/github/tauri-bundler-tools-test.sh
       - run: python3 -I ci/github/appimage-runtime-test.py
       - run: ci/github/release-build-facts-test.sh
+      - run: ci/github/release-preempt-test.sh
+      - run: python3 -I ci/github/android-registrar-check-test.py
+      - run: python3 -I ci/github/ios-release-build-test.py
+      - run: python3 -I ci/github/ios-swift-pins-test.py
+      - run: python3 -I ci/github/ios-testflight-test.py
+      - run: python3 -I ci/github/release-checksums-test.py
+      - run: ci/github/phone-candidate-issue-test.sh
+      - run: ci/release/cut-candidate-test.sh
 
   script-tests-macos:
     name: Release scripts (macOS Bash 3.2, Python, osslsigncode)
-    # Keep PR CI Linux-only (PR #58: 5-concurrent macOS cap shared across repos); run on main, tags, schedule, dispatch.
-    if: ${{ github.event_name != 'pull_request' }}
+    # Keep PR CI Linux-only (PR #58: 5-concurrent macOS cap shared across repos); run on main, tags, schedule, dispatch,
+    # but not on a scheduled run or dispatch on main that decide deferred to an unfinished tag's run.
+    needs: decide
+    if: ${{ github.event_name != 'pull_request' && needs.decide.outputs.build == 'true' }}
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -193,12 +250,37 @@ jobs:
           PATH="$RUNNER_TEMP/bash32-bin:$PATH" /bin/bash scripts/sign-stable-release-test.sh
           PATH="$RUNNER_TEMP/bash32-bin:$PATH" /bin/bash ci/github/release-build-facts-test.sh
 
+  # A release tag's run never waits behind a scheduled build of main for the macOS runners (v1.0.0-rc.44's macOS
+  # and iOS jobs queued for an hour behind the nightly's): cancel the unfinished scheduled runs and dispatches on
+  # main, never a tag or pull request run (ci/github/release-preempt.sh cancel). Its only write is actions: write.
+  preempt:
+    name: Cancel scheduled builds a release tag would wait behind
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ci/github
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: ci/github/release-preempt.sh cancel
+
   # Read-only: what this run builds and whether it may publish. Gates the builds (docs-only branch and
-  # pull-request changes skip them) and the publish job (a release tag outside main never starts it).
+  # pull-request changes skip them, and so does the schedule or a dispatch on main while a release tag's run is
+  # unfinished) and the publish job (a release tag outside main never starts it).
   decide:
     name: What this run builds and publishes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     outputs:
       build: ${{ steps.kind.outputs.build }}
       publish: ${{ steps.kind.outputs.publish }}
@@ -207,39 +289,64 @@ jobs:
       detached: ${{ steps.kind.outputs.detached }}
       sign_macos: ${{ steps.kind.outputs.sign_macos }}
       rc_feed: ${{ steps.kind.outputs.rc_feed }}
+      mobile: ${{ steps.kind.outputs.mobile }}
+      sign_android: ${{ steps.kind.outputs.sign_android }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - id: defer
+        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: ci/github/release-preempt.sh defer
       - id: kind
         env:
           DECIDE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DECIDE_DEFER: ${{ steps.defer.outputs.defer }}
           DW_ALLOW_UNSIGNED_STABLE: ${{ vars.DW_ALLOW_UNSIGNED_STABLE }}
           DW_SIGNING_REQUIRED: ${{ vars.DW_SIGNING_REQUIRED }}
           DW_SIGN_RC: ${{ vars.DW_SIGN_RC }}
           DW_RC_MACOS_SIGNING: ${{ vars.DW_RC_MACOS_SIGNING }}
           DW_RC_UPDATER: ${{ vars.DW_RC_UPDATER }}
+          DW_STABLE_MACOS_LOCAL: ${{ vars.DW_STABLE_MACOS_LOCAL }}
         run: ci/github/release-decide.sh
 
-  macos:
-    name: macOS universal .dmg
+  # The universal app's two architectures compile on their own runners, side by side: each one's dw-app compile and
+  # thin-LTO link takes about an hour or more, and one runner doing both one after the other ran 2h20 to 3h30
+  # (v1.0.0-rc.5 was cut off at 120 minutes mid-link of the second; v1.0.0-rc.44 at 210). Each compiles exactly
+  # what `tauri build --target universal-apple-darwin` compiles for its triple (the same config merges, version
+  # and env), and the macos job joins them with lipo, as Tauri does, and bundles the .dmg.
+  macos-build:
+    name: macOS release binary (${{ matrix.target }})
     runs-on: macos-latest
     needs: decide
     if: ${{ needs.decide.outputs.build == 'true' && github.event_name != 'pull_request' }}
-    # A universal release build compiles both architectures one after the other, each from scratch
-    # in about an hour (v1.0.0-rc.5 was cut off at 120 minutes mid-link of the second).
-    timeout-minutes: 210
+    timeout-minutes: 240
+    # One architecture's failure leaves the other's binary uploaded, so a rerun of the failed job rebuilds only that one.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: arm64
+          - target: x86_64-apple-darwin
+            arch: x86_64
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: ci/github/release-version.sh
-      - name: Rust toolchain (rust-toolchain.toml) and both macOS targets
+      - name: Rust toolchain (rust-toolchain.toml) and the macOS target
         working-directory: rust
         run: |
-          rustup toolchain install
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          ../ci/github/retry.sh 3 rustup toolchain install
+          ../ci/github/retry.sh 3 rustup target add "$TARGET"
           rustc --version
       - uses: ./.github/actions/pinned-sources
         with:
@@ -253,16 +360,88 @@ jobs:
       - name: pnpm install
         working-directory: apps/desktop
         run: pnpm install --frozen-lockfile
-      # signingIdentity "-" in tauri.conf.json: ad-hoc signed, no notarization (no secrets in this job).
-      # Stable vX.Y.Z tags embed the stable update manifest URL (DW_ENABLE_UPDATER=1); signing happens offline.
-      - name: pnpm tauri build (universal-apple-darwin, dmg)
+      # Stable vX.Y.Z tags embed the stable update manifest URL (DW_ENABLE_UPDATER=1); no key is in this job.
+      - name: pnpm tauri build (${{ matrix.target }}, no bundle)
         working-directory: apps/desktop
         env:
           DW_BUILD_VERSION: ${{ env.VERSION }}
           DW_ENABLE_UPDATER: ${{ needs.decide.outputs.signed_stable == 'true' && '1' || '0' }}
           DW_RC_UPDATER: ${{ needs.decide.outputs.rc_feed == 'true' && '1' || '0' }}
           DW_WALLETCONNECT_DEFAULT_PROJECT_ID: ${{ vars.DW_WALLETCONNECT_PROJECT_ID }}
-        run: ../../ci/github/tauri-build.sh --target universal-apple-darwin --bundles dmg
+        run: ../../ci/github/tauri-build.sh --target "$TARGET" --no-bundle
+      - name: Check the binary's architecture
+        run: |
+          bin=rust/target/$TARGET/release/dashpay-desktop
+          archs=$(lipo -archs "$bin")
+          echo "$bin: $archs"
+          [[ "$archs" == "$ARCH" ]] || { echo "::error::$bin is $archs, not $ARCH" >&2; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-bin-${{ matrix.target }}
+          path: rust/target/${{ matrix.target }}/release/dashpay-desktop
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  macos:
+    name: macOS universal .dmg
+    runs-on: macos-latest
+    needs: [decide, macos-build]
+    if: ${{ needs.decide.outputs.build == 'true' && github.event_name != 'pull_request' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ci/github/release-version.sh
+      # `tauri bundle` reads the workspace with `cargo metadata`; it compiles nothing.
+      - name: Rust toolchain (rust-toolchain.toml)
+        working-directory: rust
+        run: |
+          ../ci/github/retry.sh 3 rustup toolchain install
+          rustc --version
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: pnpm install
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-bin-aarch64-apple-darwin
+          path: rust/target/aarch64-apple-darwin/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-bin-x86_64-apple-darwin
+          path: rust/target/x86_64-apple-darwin/release
+      # What `tauri build --target universal-apple-darwin` does between compiling and bundling: lipo the two
+      # binaries, aarch64 first, into target/universal-apple-darwin/release, where the bundler reads it.
+      - name: Join the two architectures into a universal binary
+        run: |
+          out=rust/target/universal-apple-darwin/release
+          mkdir -p "$out"
+          lipo -create -output "$out/dashpay-desktop" \
+            rust/target/aarch64-apple-darwin/release/dashpay-desktop rust/target/x86_64-apple-darwin/release/dashpay-desktop
+          chmod 755 "$out/dashpay-desktop"
+          lipo -info "$out/dashpay-desktop"
+          archs=$(lipo -archs "$out/dashpay-desktop")
+          [[ "$archs" == "x86_64 arm64" || "$archs" == "arm64 x86_64" ]] || {
+            echo "::error::$out/dashpay-desktop is $archs, not universal (arm64 and x86_64)" >&2
+            exit 1
+          }
+      # signingIdentity "-" in tauri.conf.json: ad-hoc signed, no notarization (no secrets in this job). The bundle
+      # gets the same config merges as the build, so its Info.plist says what the binary was compiled with.
+      - name: pnpm tauri bundle (universal-apple-darwin, dmg)
+        working-directory: apps/desktop
+        env:
+          DW_BUILD_VERSION: ${{ env.VERSION }}
+          DW_ENABLE_UPDATER: ${{ needs.decide.outputs.signed_stable == 'true' && '1' || '0' }}
+          DW_RC_UPDATER: ${{ needs.decide.outputs.rc_feed == 'true' && '1' || '0' }}
+          DW_WALLETCONNECT_DEFAULT_PROJECT_ID: ${{ vars.DW_WALLETCONNECT_PROJECT_ID }}
+        run: ../../ci/github/tauri-build.sh bundle --target universal-apple-darwin --bundles dmg
       - name: Stage the dmg
         run: |
           dmg=$(ci/github/release-stage.sh "$RUNNER_TEMP/dist" "$VERSION" macos-universal.dmg 'universal-apple-darwin/release/bundle/dmg/*.dmg')
@@ -278,8 +457,15 @@ jobs:
           hdiutil detach "$mnt"
           app="$RUNNER_TEMP/app/DashPay Desktop.app"
           echo "APP=$app" >> "$GITHUB_ENV"
-          lipo -archs "$app/Contents/MacOS/dashpay-desktop"
+          lipo -info "$app/Contents/MacOS/dashpay-desktop"
+          archs=$(lipo -archs "$app/Contents/MacOS/dashpay-desktop")
+          [[ "$archs" == "x86_64 arm64" || "$archs" == "arm64 x86_64" ]] || {
+            echo "::error::the dmg's app is $archs, not universal (arm64 and x86_64)" >&2
+            exit 1
+          }
           codesign -dv "$app" 2>&1 | grep -E "Signature|Identifier"
+          (cd "$RUNNER_TEMP/app" && find "DashPay Desktop.app" | LC_ALL=C sort)
+          plutil -p "$app/Contents/Info.plist"
       # #1951: the app as a user gets it spends from Shielded on mainnet and testnet.
       - name: The app spends from Shielded on mainnet and testnet
         run: ci/github/release-build-facts.sh "$APP/Contents/MacOS/dashpay-desktop" "$VERSION"
@@ -302,10 +488,11 @@ jobs:
           data=$(mktemp -d)
           read -ra args <<<"$LAUNCH_ARGS"
           ci/github/macos-launch-screenshot.sh launch-macos "$RUNNER_TEMP/launch" 30 "$APP" --datadir "$data" "${args[@]}"
-      # A candidate's dmg goes to macos-sign under a name checksums never collects; macos-sign uploads dist-macos.
+      # A candidate's dmg goes to macos-sign under a name checksums never collects; macos-sign uploads dist-macos. A
+      # stable tag's unsigned dmg stays dist-macos, listed in unsigned.SHA256SUMS; macos-sign signs the .app archive.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ needs.decide.outputs.sign_macos == 'true' && 'macos-unsigned-dmg' || 'dist-macos' }}
+          name: ${{ needs.decide.outputs.sign_macos == 'true' && needs.decide.outputs.detached != 'true' && 'macos-unsigned-dmg' || 'dist-macos' }}
           path: ${{ runner.temp }}/dist/
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -315,11 +502,18 @@ jobs:
           path: ${{ runner.temp }}/launch/
           if-no-files-found: warn
 
-  # Release candidates (decide: sign_macos): CI's Developer ID signs, notarizes and staples the dmg the macos
-  # job built, and replaces dist-macos with it before checksums (docs/release/RC-SIGNING.md). The only job that
+  # CI's Developer ID signs, notarizes and staples the app the macos job built (decide: sign_macos). The only job that
   # sees the Apple credentials; it builds nothing and installs no dependency.
+  #   a release candidate  signs the dmg in place (sign-macos-dmg.sh) and replaces dist-macos with it before checksums
+  #                        (docs/release/RC-SIGNING.md);
+  #   a stable tag         (detached) signs the unsigned .app archive exactly as the signer's Mac would (sign-macos.sh:
+  #                        the detached signature osx/, the notarized .app.tar.gz and the signed dmg) and uploads the
+  #                        three as macos-signed-v<version>, which publish attests; the signer takes them with
+  #                        ci/release/fetch-ci-macos.sh in place of signing (docs/release/SIGNING.md). dist-macos stays
+  #                        the unsigned dmg that unsigned.SHA256SUMS lists. DW_STABLE_MACOS_LOCAL=1 skips this job and
+  #                        leaves the stable app to the signer's Mac.
   macos-sign:
-    name: macOS Developer ID signing and notarization (release candidates)
+    name: macOS Developer ID signing and notarization
     needs: [decide, macos]
     if: ${{ needs.decide.outputs.sign_macos == 'true' && github.event_name == 'push' }}
     environment: release-signing
@@ -331,9 +525,15 @@ jobs:
           persist-credentials: false
       - run: ci/github/release-version.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ needs.decide.outputs.detached != 'true' }}
         with:
           name: macos-unsigned-dmg
           path: ${{ runner.temp }}/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ needs.decide.outputs.detached == 'true' }}
+        with:
+          name: unsigned-macos-v${{ env.VERSION }}
+          path: ${{ runner.temp }}/unsigned-macos
       - name: Import CI's Developer ID certificate and notary API key
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -341,6 +541,7 @@ jobs:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
         run: ci/release/ci-signing-keys.sh apple docs/release/signing-identities.json
       - name: Sign, notarize and staple the app and the dmg
+        if: ${{ needs.decide.outputs.detached != 'true' }}
         env:
           APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ vars.APPLE_API_ISSUER_ID }}
@@ -353,6 +554,27 @@ jobs:
           ci/release/sign-macos-dmg.sh --dmg "$RUNNER_TEMP/dist/dashpay-desktop-$VERSION-macos-universal.dmg" \
             --identity "$APPLE_SIGNING_IDENTITY" \
             --api-key-path "$APPLE_API_KEY_PATH" --api-key-id "$APPLE_API_KEY_ID" --api-issuer "$APPLE_API_ISSUER_ID"
+          echo "SIGNED_DMG=$RUNNER_TEMP/dist/dashpay-desktop-$VERSION-macos-universal.dmg" >> "$GITHUB_ENV"
+      # A stable tag: the signer's step 3, on the archive the macos job packed. sign-macos.sh checks it against
+      # unsigned.SHA256SUMS right before signing; here that list holds the archive as downloaded.
+      - name: Sign, notarize and staple the stable app, extract its detached signature, and build the dmg
+        if: ${{ needs.decide.outputs.detached == 'true' }}
+        env:
+          APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ vars.APPLE_API_ISSUER_ID }}
+        run: |
+          [[ -n "$APPLE_API_KEY_ID" && -n "$APPLE_API_ISSUER_ID" ]] || {
+            echo "::error::APPLE_API_KEY_ID and APPLE_API_ISSUER_ID are not set in the release-signing environment" >&2
+            exit 1
+          }
+          in="$RUNNER_TEMP/unsigned-macos"
+          (cd "$in" && shasum -a 256 "dashpay-desktop-$VERSION-macos-unsigned.tar.gz" > unsigned.SHA256SUMS)
+          ls -l "$in"
+          ci/release/sign-macos.sh --version "$VERSION" --unsigned-dir "$in" \
+            --sigs-dir "$RUNNER_TEMP/ci-macos" --out-dir "$RUNNER_TEMP/ci-macos" \
+            --identity "$APPLE_SIGNING_IDENTITY" \
+            --api-key-path "$APPLE_API_KEY_PATH" --api-key-id "$APPLE_API_KEY_ID" --api-issuer "$APPLE_API_ISSUER_ID"
+          echo "SIGNED_DMG=$RUNNER_TEMP/ci-macos/dist/dashpay-desktop-$VERSION-macos-universal.dmg" >> "$GITHUB_ENV"
       - name: Remove the keychain and the API key
         if: always()
         run: ci/release/ci-signing-keys.sh cleanup
@@ -368,6 +590,15 @@ jobs:
           name: dashpay-desktop-rc-feed-macos
           path: ${{ runner.temp }}/rc-feed-macos/
           if-no-files-found: error
+      # One tar keeps the signature tree's names ("osx/DashPay Desktop.app/...") and gives publish one file to attest.
+      # COPYFILE_DISABLE: no AppleDouble "._" entries for files that carry extended attributes.
+      - name: Pack the stable app's detached signature, signed dmg and notarized app archive
+        if: ${{ needs.decide.outputs.detached == 'true' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/macos-signed"
+          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/macos-signed/dashpay-desktop-$VERSION-macos-ci-signed.tar" \
+            -C "$RUNNER_TEMP/ci-macos" osx dist feed
+          tar -tvf "$RUNNER_TEMP/macos-signed/dashpay-desktop-$VERSION-macos-ci-signed.tar"
       # The hardened runtime is new to this app: launch the signed app as a user gets it, out of the signed dmg.
       - name: Launch the signed app and take a screenshot
         env:
@@ -375,16 +606,23 @@ jobs:
         run: |
           mnt="$RUNNER_TEMP/dmg-mnt"
           mkdir -p "$mnt" "$RUNNER_TEMP/app"
-          hdiutil attach "$RUNNER_TEMP/dist/dashpay-desktop-$VERSION-macos-universal.dmg" -mountpoint "$mnt" -nobrowse -readonly
+          hdiutil attach "$SIGNED_DMG" -mountpoint "$mnt" -nobrowse -readonly
           cp -R "$mnt/DashPay Desktop.app" "$RUNNER_TEMP/app/"
           hdiutil detach "$mnt"
           data=$(mktemp -d)
           read -ra args <<<"$LAUNCH_ARGS"
           ci/github/macos-launch-screenshot.sh launch-macos-signed "$RUNNER_TEMP/launch" 30 "$RUNNER_TEMP/app/DashPay Desktop.app" --datadir "$data" "${args[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ needs.decide.outputs.detached != 'true' }}
         with:
           name: dist-macos
           path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ needs.decide.outputs.detached == 'true' }}
+        with:
+          name: macos-signed-v${{ env.VERSION }}
+          path: ${{ runner.temp }}/macos-signed/
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -428,7 +666,7 @@ jobs:
         run: |
           ci/release/sign-rc-feed.sh --version "$VERSION" --dist-dir "$RUNNER_TEMP/dist" \
             --mac-archive "$RUNNER_TEMP/rc-feed-macos/dashpay-desktop-$VERSION-macos-universal.app.tar.gz" \
-            --out-dir "$RUNNER_TEMP/rc-feed" --repo "$GITHUB_REPOSITORY"
+            --out-dir "$RUNNER_TEMP/rc-feed" --repo dashpay/dashpay-desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dashpay-desktop-rc-feed-v${{ env.VERSION }}
@@ -455,7 +693,7 @@ jobs:
       - run: ci/github/release-version.sh
       - name: Rust toolchain (rust-toolchain.toml)
         working-directory: rust
-        run: rustup toolchain install && rustc --version
+        run: ../ci/github/retry.sh 3 rustup toolchain install && rustc --version
       - uses: ./.github/actions/pinned-sources
         with:
           cache: 'false'
@@ -478,6 +716,7 @@ jobs:
           DW_BUILD_VERSION: ${{ env.VERSION }}
           DW_ENABLE_UPDATER: ${{ needs.decide.outputs.signed_stable == 'true' && '1' || '0' }}
           DW_RC_UPDATER: ${{ needs.decide.outputs.rc_feed == 'true' && '1' || '0' }}
+          DW_WALLETCONNECT_DEFAULT_PROJECT_ID: ${{ vars.DW_WALLETCONNECT_PROJECT_ID }}
         run: ../../ci/github/tauri-build.sh --bundles nsis
       - name: Stage the installer
         run: |
@@ -523,12 +762,86 @@ jobs:
           path: ${{ runner.temp }}/launch/
           if-no-files-found: warn
 
+  # The WebKitGTK the AppImage bundles (#2160): the pinned upstream (ci/github/webkitgtk.pin) built
+  # on ubuntu-22.04, so it is current and still needs glibc 2.35 at most. Its own job, in parallel
+  # with the macOS and Windows builds: the linux job below installs its /usr tree over 22.04's own
+  # WebKitGTK (2.50.4) before bundling. No Actions cache is used: instead, a deterministic cache key
+  # over the pinned inputs (webkitgtk.pin, webkitgtk-build.sh, webkitgtk-gcc12-angle.patch) reuses
+  # an unexpired release.yml artifact from an ancestor of origin/main after verifying workflow
+  # provenance, pinned-file identity, SHA-256, tar path safety and check-stage (version + glibc 2.35).
+  # Any job of a run can upload an artifact of any name, so the SHA-256 must be the one that run's own
+  # webkitgtk job noted on itself (the step "Note what was built"), which no other job can write.
+  # Only source builds upload under the keyed artifact name (30-day retention), so cached runs never
+  # chain and WebKitGTK rebuilds fresh from source at least every 30 days.
+  webkitgtk:
+    name: WebKitGTK (pinned, Ubuntu 22.04)
+    runs-on: ubuntu-22.04
+    needs: decide
+    if: ${{ needs.decide.outputs.build == 'true' && github.event_name != 'pull_request' }}
+    timeout-minutes: 240
+    permissions:
+      actions: read
+      checks: read # what an earlier webkitgtk job noted
+      contents: read
+    outputs:
+      artifact_name: ${{ steps.build.outputs.artifact_name }}
+      cache_key: ${{ steps.build.outputs.cache_key }}
+      cache_hit: ${{ steps.build.outputs.cache_hit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Restore verified WebKitGTK or build from source
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REBUILD_WEBKITGTK: ${{ inputs.rebuild_webkitgtk == true && 'true' || 'false' }}
+        run: |
+          key=$(ci/github/webkitgtk-build.sh cache-key)
+          echo "webkitgtk cache key: $key"
+          out_dir="$RUNNER_TEMP/webkitgtk"
+          out_tar="$out_dir/webkitgtk-jammy.tar"
+          mkdir -p "$out_dir"
+          if [[ "$REBUILD_WEBKITGTK" != true ]] && ci/github/release-webkitgtk-cache.sh restore "$key" "$out_tar"; then
+            {
+              echo "cache_key=$key"
+              echo "cache_hit=true"
+              echo "artifact_name=webkitgtk-jammy"
+            } >> "$GITHUB_OUTPUT"
+          else
+            ci/github/linux-free-disk.sh
+            ci/github/webkitgtk-build.sh build "$out_tar"
+            (cd "$out_dir" && sha256sum webkitgtk-jammy.tar > webkitgtk-jammy.tar.sha256)
+            printf '%s\n' "$key" > "$out_dir/webkitgtk-jammy.key"
+            {
+              echo "cache_key=$key"
+              echo "cache_hit=false"
+              echo "artifact_name=$key"
+            } >> "$GITHUB_OUTPUT"
+          fi
+      # release-webkitgtk-cache.sh reads this title and message.
+      - name: Note what was built
+        if: ${{ steps.build.outputs.cache_hit == 'false' }}
+        env:
+          KEY: ${{ steps.build.outputs.cache_key }}
+        run: |
+          read -r sha _ < "$RUNNER_TEMP/webkitgtk/webkitgtk-jammy.tar.sha256"
+          echo "::notice title=webkitgtk-source-build::$KEY $sha"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.build.outputs.artifact_name }}
+          path: ${{ runner.temp }}/webkitgtk/
+          retention-days: 30
+          if-no-files-found: error
+
   # Ubuntu 22.04, not 24.04: the AppImage and .deb then need glibc 2.35 at most, so they start on Ubuntu
-  # 22.04 and Debian 12 (PK-01) as well as newer systems (#2155). The AppImage bundles 22.04's WebKitGTK.
+  # 22.04 and Debian 12 (PK-01) as well as newer systems (#2155).
   linux:
     name: Linux AppImage and .deb
     runs-on: ubuntu-22.04
-    needs: decide
+    needs: [decide, webkitgtk]
     if: ${{ needs.decide.outputs.build == 'true' && github.event_name != 'pull_request' }}
     timeout-minutes: 120
     env:
@@ -547,6 +860,24 @@ jobs:
         uses: ./.github/actions/linux-host-deps
         with:
           cache: 'false'
+      # The pinned WebKitGTK over 22.04's own, before anything compiles or bundles: the AppImage
+      # then bundles it (#2160). The .deb keeps using the system's WebKitGTK, so 22.04's own two
+      # libraries are kept aside first: the .deb's binary must import nothing they lack (below).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.webkitgtk.outputs.artifact_name }}
+          path: ${{ runner.temp }}/webkitgtk
+      - name: Install the pinned WebKitGTK
+        run: |
+          mkdir -p "$RUNNER_TEMP/webkitgtk-2204"
+          cp -L /usr/lib/x86_64-linux-gnu/lib{webkit2gtk,javascriptcoregtk}-4.1.so.0 "$RUNNER_TEMP/webkitgtk-2204/"
+          echo "Ubuntu 22.04's own WebKitGTK: $(pkg-config --modversion webkit2gtk-4.1)"
+          sudo tar --no-same-owner -xf "$RUNNER_TEMP/webkitgtk/webkitgtk-jammy.tar" -C /
+          sudo ldconfig
+          pinned=$(ci/github/webkitgtk-build.sh version)
+          got=$(pkg-config --modversion webkit2gtk-4.1)
+          echo "installed WebKitGTK: $got (pinned $pinned)"
+          [[ "$got" == "$pinned" ]] || { echo "::error::installed WebKitGTK is $got, pinned $pinned" >&2; exit 1; }
       # Only that toolchain, as in rust-linux.
       - name: Rust toolchain (rust-toolchain.toml)
         working-directory: rust
@@ -570,9 +901,19 @@ jobs:
           export XDG_CACHE_HOME="$RUNNER_TEMP/tauri-release-cache"
           ci/github/tauri-appimage-tools.sh >> "$GITHUB_ENV"
           echo "XDG_CACHE_HOME=$XDG_CACHE_HOME" >> "$GITHUB_ENV"
+      # Compiling dw-app is the job's memory peak: over 15 GiB with four jobs, and runners of 16 GiB died in it. With
+      # two, as in the Android job, it takes 14; the swap is the margin.
+      - name: 16 GiB of swap, a margin for compiling dw-app
+        run: |
+          sudo fallocate -l 16G /dw-swap
+          sudo chmod 600 /dw-swap
+          sudo mkswap /dw-swap
+          sudo swapon /dw-swap
+          free -h
       - name: pnpm tauri build (appimage, deb)
         working-directory: apps/desktop
         env:
+          CARGO_BUILD_JOBS: "2"
           DW_BUILD_VERSION: ${{ env.VERSION }}
           DW_ENABLE_UPDATER: ${{ needs.decide.outputs.signed_stable == 'true' && '1' || '0' }}
           DW_RC_UPDATER: ${{ needs.decide.outputs.rc_feed == 'true' && '1' || '0' }}
@@ -600,13 +941,20 @@ jobs:
       - name: Stage the bundles
         run: |
           appimage=$(ci/github/release-stage.sh "$RUNNER_TEMP/dist" "$VERSION" linux-x86_64.AppImage 'release/bundle/appimage/*.AppImage')
-          ci/github/release-stage.sh "$RUNNER_TEMP/dist" "$VERSION" linux-amd64.deb 'release/bundle/deb/*.deb'
+          deb=$(ci/github/release-stage.sh "$RUNNER_TEMP/dist" "$VERSION" linux-amd64.deb 'release/bundle/deb/*.deb')
           chmod +x "$appimage"
           echo "APPIMAGE=$appimage" >> "$GITHUB_ENV"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/deb-root"
+          echo "DEB_BINARY=$RUNNER_TEMP/deb-root/usr/bin/dashpay-desktop" >> "$GITHUB_ENV"
       - name: The AppImage embeds the pinned runtime
         run: python3 -I ci/github/appimage-runtime.py appimage "$APPIMAGE"
-      - name: The binary and the AppImage need glibc 2.35 at most (Ubuntu 22.04, Debian 12)
-        run: ci/github/linux-glibc-floor.sh 2.35 rust/target/release/dashpay-desktop "$APPIMAGE"
+      # The .deb's own binary, not rust/target's: the file users get.
+      - name: The .deb's binary and the AppImage need glibc 2.35 at most (Ubuntu 22.04, Debian 12)
+        run: ci/github/linux-glibc-floor.sh 2.35 "$DEB_BINARY" "$APPIMAGE"
+      - name: The AppImage bundles the pinned WebKitGTK
+        run: ci/github/webkitgtk-build.sh check-appimage "$APPIMAGE" "$RUNNER_TEMP/webkitgtk/webkitgtk-jammy.tar"
+      - name: The .deb's binary runs on Ubuntu 22.04's own WebKitGTK
+        run: ci/github/webkitgtk-build.sh check-symbols "$DEB_BINARY" "$RUNNER_TEMP"/webkitgtk-2204/*.so.0
       - name: Launch the AppImage under Xvfb and take a screenshot
         run: |
           read -ra args <<<"$LAUNCH_ARGS"
@@ -636,7 +984,7 @@ jobs:
       - run: ci/github/release-version.sh
       - name: Rust toolchain (rust-toolchain.toml)
         working-directory: rust
-        run: rustup toolchain install && rustc --version
+        run: ../ci/github/retry.sh 3 rustup toolchain install && rustc --version
       # CycloneDX's release tarball, downloaded and checked against its pinned SHA-256
       # (ci/github/install-cargo-cyclonedx.sh). No Actions cache in a release build.
       - name: cargo-cyclonedx (the release tarball, checked against its pinned SHA-256)
@@ -708,17 +1056,228 @@ jobs:
           path: ${{ runner.temp }}/launch/
           if-no-files-found: warn
 
+  # The phone apps (decide: mobile; docs/release/MOBILE-CANDIDATES.md): every run that builds, but a stable tag or a
+  # signed candidate. Like the desktop builds, android and ios hold no secret and restore no cache: the Android SDK
+  # pieces, Gradle, every Gradle dependency and the one remote Swift package are checked against pins
+  # (ci/github/android-sdk.sh, android-gradle-setup.sh, ios-release-build.sh). The APK is built unsigned and goes to
+  # android-sign under a name checksums never collects; the IPA is the unsigned file testers re-sign. Neither job can
+  # hold up a release: checksums and publish go on without a phone file whose job failed, and the notes say so.
+  android:
+    name: Android APK (unsigned, arm64)
+    runs-on: ubuntu-24.04
+    needs: decide
+    if: ${{ needs.decide.outputs.mobile == 'true' && github.event_name != 'pull_request' }}
+    timeout-minutes: 150
+    # Run one Android release build at a time to limit runner and Maven Central load.
+    concurrency:
+      group: release-android
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ci/github/release-version.sh
+      # Also deletes the image's own Android SDK, which this job never uses.
+      - name: Free disk space
+        run: ci/github/linux-free-disk.sh
+      - name: Rust toolchain (rust-toolchain.toml) and the phone target
+        working-directory: rust
+        run: |
+          ../ci/github/rust-toolchain-only.sh
+          ../ci/github/retry.sh 3 rustup target add aarch64-linux-android
+      - uses: ./.github/actions/pinned-sources
+        with:
+          cache: 'false'
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Android platform, build tools and NDK (pinned zips, checked against their SHA-256)
+        run: ci/github/android-sdk.sh "$RUNNER_TEMP/android-sdk" all >> "$GITHUB_ENV"
+      - name: JDK 17 (the runner's)
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          "$JAVA_HOME_17_X64/bin/java" -version
+      # The library's thin-LTO link is the job's memory peak; it once ran twice, the second time beside the Gradle
+      # daemon, and runners died in it (#2520). mobile-cargo now links it once; the swap stays as a margin.
+      - name: 16 GiB of swap, a margin for the library's link
+        run: |
+          sudo fallocate -l 16G /dw-swap
+          sudo chmod 600 /dw-swap
+          sudo mkswap /dw-swap
+          sudo swapon /dw-swap
+          free -h
+      - name: tauri android build (aarch64, release, unsigned; Gradle and its dependencies checked against pins)
+        env:
+          GRADLE_USER_HOME: ${{ runner.temp }}/gradle-home
+          CARGO_BUILD_JOBS: "2"
+          DW_WALLETCONNECT_DEFAULT_PROJECT_ID: ${{ vars.DW_WALLETCONNECT_PROJECT_ID }}
+        run: |
+          free -h
+          df -h / "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/android-diag"
+          # Every 15 s: memory and swap in use and the three largest processes, for android-diag.
+          while sleep 15; do
+            echo "$(date -u +%T) $(free -m | awk '/^Mem:/{u=$3} /^Swap:/{s=$3} END{printf "used=%dM swap=%dM", u, s}')" \
+              "$(ps -eo rss=,comm= --sort=-rss | head -n 3 | awk '{printf "%s=%dM ", $2, $1/1024}')"
+          done >"$RUNNER_TEMP/android-diag/memory.log" &
+          echo "SAMPLER_PID=$!" >> "$GITHUB_ENV"
+          ci/github/android-release-build.sh "$RUNNER_TEMP/android" "$VERSION"
+      - name: Memory and disk snapshot
+        if: always()
+        run: |
+          [[ -z "${SAMPLER_PID:-}" ]] || kill "$SAMPLER_PID" 2>/dev/null || true
+          mkdir -p "$RUNNER_TEMP/android-diag"
+          {
+            echo "=== free -h ==="
+            free -h
+            echo "=== df -h ==="
+            df -h / "$RUNNER_TEMP"
+            echo "=== dmesg oom/kill ==="
+            dmesg -T 2>/dev/null | grep -iE 'oom|killed process|out of memory' | tail -n 20 || true
+            echo "=== peak of memory.log (used + swap) ==="
+            awk '{u=$2; s=$3; gsub(/[^0-9]/, "", u); gsub(/[^0-9]/, "", s); if (u + s > m) {m = u + s; l = $0}}
+              END {print m "M: " l}' "$RUNNER_TEMP/android-diag/memory.log" || true
+          } | tee "$RUNNER_TEMP/android-diag/resources.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: android-diag
+          path: ${{ runner.temp }}/android-diag/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-unsigned-apk
+          path: ${{ runner.temp }}/android/
+          if-no-files-found: error
+
+  # Release candidates (decide: sign_android): signs the android job's APK with CI's candidate Android key, the same key
+  # for every candidate so that each installs over the one before. The only job that sees that key; like macos-sign it
+  # builds nothing: it fetches the pinned build tools (zipalign, apksigner) before any secret is in reach, and only the
+  # signing step gets the four ANDROID_RC_* secrets; without them, or without the certificate pin
+  # DW_ANDROID_RC_CERT_SHA256, it signs nothing (configured=false) and the candidate's notes say the key is not
+  # configured. No fallback key.
+  android-sign:
+    name: Android APK signing (release candidates, CI's candidate key)
+    needs: [decide, android]
+    if: ${{ needs.decide.outputs.sign_android == 'true' && github.event_name == 'push' }}
+    environment: release-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      configured: ${{ steps.sign.outputs.configured }}
+      signed: ${{ steps.verify.outputs.signed || 'false' }}
+      cert_sha256: ${{ steps.verify.outputs.cert_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ci/github/release-version.sh
+      - name: Android build tools (pinned zip, checked against its SHA-256)
+        run: ci/github/android-sdk.sh "$RUNNER_TEMP/android-sdk" build-tools >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-unsigned-apk
+          path: ${{ runner.temp }}/unsigned
+      # Parsed before the key is in reach: the APK comes from a job that ran the build's dependencies.
+      - name: The APK is the android job's, unsigned
+        run: ci/github/android-apk-check.sh "$RUNNER_TEMP/unsigned/dashpay-mobile-$VERSION-android-arm64-unsigned.apk" "$VERSION" unsigned
+      - name: zipalign and apksigner with the candidate key
+        id: sign
+        env:
+          ANDROID_RC_KEYSTORE_B64: ${{ secrets.ANDROID_RC_KEYSTORE_B64 }}
+          ANDROID_RC_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RC_KEYSTORE_PASSWORD }}
+          ANDROID_RC_KEY_ALIAS: ${{ secrets.ANDROID_RC_KEY_ALIAS }}
+          ANDROID_RC_KEY_PASSWORD: ${{ secrets.ANDROID_RC_KEY_PASSWORD }}
+          DW_ANDROID_RC_CERT_SHA256: ${{ vars.DW_ANDROID_RC_CERT_SHA256 }}
+        run: |
+          ci/github/android-sign.sh sign "$RUNNER_TEMP/unsigned/dashpay-mobile-$VERSION-android-arm64-unsigned.apk" \
+            "$RUNNER_TEMP/dist/dashpay-mobile-$VERSION-android-arm64.apk"
+      # The same key as every candidate: the certificate DW_ANDROID_RC_CERT_SHA256 pins.
+      - name: apksigner verify, and the certificate is the pinned candidate key's
+        id: verify
+        if: ${{ steps.sign.outputs.configured == 'true' }}
+        env:
+          DW_ANDROID_RC_CERT_SHA256: ${{ vars.DW_ANDROID_RC_CERT_SHA256 }}
+        run: ci/github/android-sign.sh verify "$RUNNER_TEMP/dist/dashpay-mobile-$VERSION-android-arm64.apk" "$VERSION"
+      # The APK's SBOM (the Maven libraries in it, from the android job) is published with it.
+      - name: Stage the APK's SBOM beside it
+        if: ${{ steps.verify.outputs.signed == 'true' }}
+        run: cp "$RUNNER_TEMP/unsigned/dashpay-mobile-$VERSION-android-sbom-gradle.cdx.json" "$RUNNER_TEMP/dist/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ steps.verify.outputs.signed == 'true' }}
+        with:
+          name: dist-android
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+
+  # Unsigned: CI has no iOS distribution identity or provisioning profile. Testers re-sign it with their own Apple ID.
+  # TestFlight later: a separate job in `release-signing` that builds nothing would sign and upload this archive, as
+  # macos-sign does the dmg (MOBILE-CANDIDATES.md, "Signed iOS builds (later)"); it does not exist yet.
+  ios:
+    name: iOS IPA (unsigned, arm64)
+    runs-on: macos-26
+    needs: decide
+    if: ${{ needs.decide.outputs.mobile == 'true' && github.event_name != 'pull_request' }}
+    # The release build of the phone library alone took 79 minutes on this runner.
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ci/github/release-version.sh
+      - name: Xcode (pinned 26.6)
+        run: |
+          ls -d /Applications/Xcode*.app
+          xcode=/Applications/Xcode_26.6.app
+          [[ -d "$xcode" ]] || { echo "::error::pinned Xcode not found at $xcode"; exit 1; }
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Rust toolchain (rust-toolchain.toml) and the phone target
+        working-directory: rust
+        run: |
+          ../ci/github/retry.sh 3 rustup toolchain install
+          ../ci/github/retry.sh 3 rustup target add aarch64-apple-ios
+          rustc --version
+      - uses: ./.github/actions/pinned-sources
+        with:
+          cache: 'false'
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: pnpm install
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile
+      - name: xcodebuild archive (aarch64-apple-ios, release, code signing off)
+        env:
+          DW_WALLETCONNECT_DEFAULT_PROJECT_ID: ${{ vars.DW_WALLETCONNECT_PROJECT_ID }}
+        run: ci/github/ios-release-build.sh "$RUNNER_TEMP/dist" "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-ios
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+
   checksums:
     name: SHA256SUMS
-    needs: [decide, macos, macos-sign, windows, linux, flatpak, sbom]
+    needs: [decide, macos, macos-sign, windows, linux, flatpak, sbom, android, android-sign, ios]
     # Every result is checked by name, not with failure(), so that a failed Flatpak can pass: only on a push of
     # main or of a keyless release candidate (publish, not stable_tag, not detached). macos-sign is skipped
-    # unless a candidate is signed; any other failure, macos-sign's included, still stops here.
+    # unless CI signs the macOS app (a candidate, or a stable tag); any other failure, macos-sign's included, still
+    # stops here.
     if: ${{ !cancelled() && needs.decide.result == 'success' && needs.macos.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.sbom.result == 'success' && needs.macos-sign.result != 'failure' && (needs.decide.outputs.sign_macos != 'true' || needs.macos-sign.result == 'success') && (needs.flatpak.result == 'success' || ((needs.flatpak.result == 'failure' || needs.flatpak.result == 'cancelled') && github.event_name == 'push' && needs.decide.outputs.publish == 'true' && needs.decide.outputs.stable_tag != 'true' && needs.decide.outputs.detached != 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # The phone jobs never stop it: a phone file whose job failed (or whose key is not configured) is left out and named.
     outputs:
       flatpak_missing: ${{ steps.sums.outputs.flatpak_missing }}
+      android_missing: ${{ steps.sums.outputs.android_missing }}
+      android_cert_sha256: ${{ needs.android-sign.outputs.cert_sha256 }}
+      ios_missing: ${{ steps.sums.outputs.ios_missing }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -727,36 +1286,25 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-*
-          path: ${{ runner.temp }}/release
-          merge-multiple: true
+          path: ${{ runner.temp }}/artifacts
+          merge-multiple: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ needs.decide.outputs.detached == 'true' }}
         with:
           name: unsigned-macos-v${{ env.VERSION }}
           path: ${{ runner.temp }}/unsigned-macos
-      - name: SHA256SUMS (file names only)
+      - name: SHA256SUMS (validate each dist-* artifact separately, file names only)
         id: sums
-        working-directory: ${{ runner.temp }}/release
         env:
           FLATPAK_RESULT: ${{ needs.flatpak.result }}
-        run: |
-          if [[ "$FLATPAK_RESULT" == success ]]; then
-            want=7
-            echo "flatpak_missing=false" >> "$GITHUB_OUTPUT"
-          else
-            # Only a keyless candidate or main gets here (the job's if:). A bundle its failed job left is not shipped.
-            rm -f ./*.flatpak
-            want=6
-            echo "flatpak_missing=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::The flatpak job's result is $FLATPAK_RESULT: SHA256SUMS lists the six other files, and this build publishes without the Linux Flatpak"
-          fi
-          ls -l
-          # The list is taken before the redirect creates SHA256SUMS.
-          mapfile -t files < <(find . -maxdepth 1 -mindepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
-          [[ ${#files[@]} -eq $want ]] || { echo "::error::expected $want files (dmg, exe, AppImage, deb, two SBOMs, and the flatpak unless its job failed), found ${#files[@]}"; exit 1; }
-          sha256sum "${files[@]}" > SHA256SUMS
-          sha256sum -c SHA256SUMS
-          cat SHA256SUMS
+          MOBILE: ${{ needs.decide.outputs.mobile }}
+          SIGN_ANDROID: ${{ needs.decide.outputs.sign_android }}
+          IOS_RESULT: ${{ needs.ios.result }}
+          ANDROID_RESULT: ${{ needs.android.result }}
+          ANDROID_SIGN_RESULT: ${{ needs.android-sign.result }}
+          ANDROID_SIGN_CONFIGURED: ${{ needs.android-sign.outputs.configured }}
+          ANDROID_SIGNED: ${{ needs.android-sign.outputs.signed }}
+        run: python3 -I ci/github/release-checksums.py "$RUNNER_TEMP/artifacts" "$RUNNER_TEMP/release" "$VERSION"
       - name: Record unsigned.SHA256SUMS (stable tags, opted-in candidates; includes macos-unsigned.tar.gz)
         if: ${{ needs.decide.outputs.detached == 'true' }}
         run: |
@@ -779,20 +1327,20 @@ jobs:
   # The only job with write permissions. Reached by a push to main or to a v* tag only.
   publish:
     name: Publish (releases, continuous, attestations)
-    needs: [decide, checksums, script-tests, dashpay-desktop-rc-feed]
+    needs: [decide, checksums, script-tests, script-tests-macos, dashpay-desktop-rc-feed]
     # Two independent conditions: the trigger, and the decide job's verdict. The status checks are explicit
     # because macos-sign and dashpay-desktop-rc-feed are skipped on every run but a signed candidate, and a skipped
     # ancestor skips a job whose `if` has no status function. They name each job instead of using failure(), which
     # also counts the flatpak job, an ancestor through checksums: checksums succeeds only when every build it
     # needs did, the Flatpak's failure aside where its if: allows it.
-    if: ${{ !cancelled() && needs.decide.result == 'success' && needs.checksums.result == 'success' && needs.script-tests.result == 'success' && needs.dashpay-desktop-rc-feed.result != 'failure' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && needs.decide.outputs.publish == 'true' && (needs.decide.outputs.rc_feed != 'true' || needs.dashpay-desktop-rc-feed.result == 'success') }}
+    if: ${{ !cancelled() && needs.decide.result == 'success' && needs.checksums.result == 'success' && needs.script-tests.result == 'success' && needs.script-tests-macos.result == 'success' && needs.dashpay-desktop-rc-feed.result != 'failure' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && needs.decide.outputs.publish == 'true' && (needs.decide.outputs.rc_feed != 'true' || needs.dashpay-desktop-rc-feed.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: write
       id-token: write
       attestations: write
-    # Candidates with a feed share one group: each moves the rolling dashpay-desktop-rc-feed release, whose
+    # Candidates with a feed share one group: each moves the feed on the branch update-feed, whose
     # read-compare-upload must not interleave with another candidate's.
     concurrency:
       group: release-publish-${{ needs.decide.outputs.rc_feed == 'true' && 'dashpay-desktop-rc-feed' || (github.ref == 'refs/heads/main' && 'main' || github.ref) }}
@@ -812,8 +1360,14 @@ jobs:
         with:
           name: unsigned-signing-inputs-v${{ env.VERSION }}
           path: ${{ runner.temp }}/unsigned-macos
+      # A stable tag's macOS app as macos-sign signed it: attested with the unsigned inputs, for fetch-ci-macos.sh.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ needs.decide.outputs.detached == 'true' && needs.decide.outputs.sign_macos == 'true' }}
+        with:
+          name: macos-signed-v${{ env.VERSION }}
+          path: ${{ runner.temp }}/macos-signed
       # The candidate's update feed: release-publish.sh verifies it against the pinned candidate key, adds it to the
-      # candidate's release and moves dashpay-desktop-rc-feed to it.
+      # candidate's release and moves the branch update-feed to it.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ needs.decide.outputs.rc_feed == 'true' }}
         with:
@@ -827,12 +1381,17 @@ jobs:
       # (signed_rc); both set `detached`. Keyless candidates and main pushes publish directly as before.
       - name: Check whether this tag waits for detached signatures
         if: ${{ needs.decide.outputs.detached == 'true' }}
+        env:
+          SIGN_MACOS: ${{ needs.decide.outputs.sign_macos }}
         run: |
           mkdir -p "$RUNNER_TEMP/unsigned-attest"
           cp "$RUNNER_TEMP/release"/* "$RUNNER_TEMP/unsigned-macos"/* "$RUNNER_TEMP/unsigned-attest/"
+          if [[ "$SIGN_MACOS" == true ]]; then
+            cp "$RUNNER_TEMP/macos-signed/dashpay-desktop-$VERSION-macos-ci-signed.tar" "$RUNNER_TEMP/unsigned-attest/"
+          fi
           echo "WAIT_FOR_SIGS=1" >> "$GITHUB_ENV"
-          echo "::notice::Tag v$VERSION holds unsigned binaries until detached signatures are attached (fail closed). Sign locally and run release-publish-signed.yml (docs/release/SIGNING.md; a candidate: RC-SIGNING.md, whose fallback section publishes it keyless instead), or set DW_ALLOW_UNSIGNED_STABLE=1 only for an explicit unsigned stable override."
-      - name: Attest unsigned build inputs (for local verification before signing)
+          echo "::notice::Tag v$VERSION holds unsigned binaries until detached signatures are attached (fail closed). Sign locally (a stable tag's macOS app: take CI's signature with ci/release/fetch-ci-macos.sh, unless DW_STABLE_MACOS_LOCAL=1) and run release-publish-signed.yml (docs/release/SIGNING.md; a candidate: RC-SIGNING.md, whose fallback section publishes it keyless instead), or set DW_ALLOW_UNSIGNED_STABLE=1 only for an explicit unsigned stable override."
+      - name: Attest unsigned build inputs and CI's macOS signature (for local verification before signing)
         if: ${{ env.WAIT_FOR_SIGS == '1' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -848,6 +1407,9 @@ jobs:
           DW_UPDATER_REQUIRED: ${{ vars.DW_UPDATER_REQUIRED }}
           DW_SIGN_RC: ${{ vars.DW_SIGN_RC }}
           DW_FLATPAK_MISSING: ${{ needs.checksums.outputs.flatpak_missing == 'true' && '1' || '' }}
+          DW_ANDROID_MISSING: ${{ needs.checksums.outputs.android_missing }}
+          DW_ANDROID_CERT_SHA256: ${{ needs.checksums.outputs.android_cert_sha256 }}
+          DW_IOS_MISSING: ${{ needs.checksums.outputs.ios_missing }}
         run: |
           rc=0
           ci/github/release-publish.sh prepare || rc=$?
@@ -867,5 +1429,34 @@ jobs:
           DW_UPDATER_REQUIRED: ${{ vars.DW_UPDATER_REQUIRED }}
           DW_SIGN_RC: ${{ vars.DW_SIGN_RC }}
           DW_FLATPAK_MISSING: ${{ needs.checksums.outputs.flatpak_missing == 'true' && '1' || '' }}
+          DW_ANDROID_MISSING: ${{ needs.checksums.outputs.android_missing }}
+          DW_ANDROID_CERT_SHA256: ${{ needs.checksums.outputs.android_cert_sha256 }}
+          DW_IOS_MISSING: ${{ needs.checksums.outputs.ios_missing }}
           GH_TOKEN: ${{ github.token }}
-        run: ci/github/release-publish.sh publish
+        # Run twice, it leaves a release that is complete as it is.
+        run: ci/github/retry.sh 2 ci/github/release-publish.sh publish
+
+  # GitHub drops a job when it finds no machine for it within hours, mostly a macOS one, and nothing repeats it. The tag's run
+  # then starts main's ios-testflight-again.yml, which repeats the dropped jobs once this run has ended. Never after a job that
+  # ran, or once the release is out.
+  again:
+    name: Did GitHub drop a job?
+    needs: [script-tests, script-tests-macos, preempt, decide, macos-build, macos, macos-sign, dashpay-desktop-rc-feed, windows, webkitgtk, linux, sbom, flatpak, android, android-sign, ios, checksums, publish]
+    if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.publish.result != 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      # Only main's script gets the write permission.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Start it again if so
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUBJECT: ${{ github.ref_name }}
+        run: ci/github/ios-testflight-again.sh check

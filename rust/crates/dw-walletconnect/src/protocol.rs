@@ -1,5 +1,5 @@
 //! WalletConnect v2 Sign protocol wire types, namespace validation, and
-//! DashPay testnet method definitions.
+//! DashPay method definitions.
 
 use std::collections::BTreeMap;
 
@@ -8,9 +8,11 @@ use serde_json::Value;
 
 use crate::crypto::decode_hex_32;
 use crate::{
-    BIP122_MAINNET_CHAIN, BIP122_NAMESPACE, BIP122_TESTNET_CHAIN, DASHEVO_MAINNET_CHAIN,
-    DASHEVO_NAMESPACE, DASHEVO_TESTNET_CHAIN, Error, METHOD_APP_CONNECT, METHOD_GET_IDENTITIES,
+    BIP122_MAINNET_CHAIN, BIP122_NAMESPACE, DASHEVO_MAINNET_CHAIN, DASHEVO_NAMESPACE, Error,
+    METHOD_APP_CONNECT, METHOD_GET_IDENTITIES, WalletConnectNetwork,
 };
+#[cfg(test)]
+use crate::{BIP122_TESTNET_CHAIN, DASHEVO_TESTNET_CHAIN};
 
 // Tags and TTLs matching `@walletconnect/core` (`PAIRING_RPC_OPTS`) and
 // `@walletconnect/sign-client@2.26.1` (`ENGINE_RPC_OPTS`).
@@ -399,6 +401,7 @@ pub struct AppConnectResult {
 /// A validated subset of chains/methods that the wallet will approve.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovedPlan {
+    pub network: WalletConnectNetwork,
     pub dashevo_methods: Option<Vec<String>>,
     pub include_bip122: bool,
 }
@@ -407,10 +410,10 @@ impl ApprovedPlan {
     pub fn chains(&self) -> Vec<String> {
         let mut out = Vec::new();
         if self.dashevo_methods.is_some() {
-            out.push(DASHEVO_TESTNET_CHAIN.into());
+            out.push(self.network.dashevo_chain().into());
         }
         if self.include_bip122 {
-            out.push(BIP122_TESTNET_CHAIN.into());
+            out.push(self.network.bip122_chain().into());
         }
         out
     }
@@ -424,15 +427,19 @@ fn is_mainnet_id(id: &str) -> bool {
     id == DASHEVO_MAINNET_CHAIN || id == BIP122_MAINNET_CHAIN
 }
 
-/// Validates a session proposal against the testnet-only policy and computes
-/// the approved namespaces plan.
-///
-/// - Required namespaces requiring mainnet (`dashevo:evo1`,
-///   `bip122:00000ffd590b1485b3caadc19b22e637`), unsupported namespaces,
-///   unsupported methods, or unsupported events are refused with the
-///   corresponding WalletConnect error code.
-/// - Optional namespaces are filtered to supported testnet chains/methods.
+/// Validates a session proposal against the testnet policy (test helper).
+#[cfg(test)]
 pub fn validate_proposal(proposal: &SessionProposal, now_secs: u64) -> Result<ApprovedPlan, Error> {
+    validate_proposal_for(proposal, now_secs, WalletConnectNetwork::Testnet)
+}
+
+/// Validates a session proposal against `network`'s chain allowlist and
+/// computes the approved namespaces plan.
+pub fn validate_proposal_for(
+    proposal: &SessionProposal,
+    now_secs: u64,
+    network: WalletConnectNetwork,
+) -> Result<ApprovedPlan, Error> {
     if proposal.expiry_timestamp <= now_secs {
         return Err(Error::Expired);
     }
@@ -442,109 +449,111 @@ pub fn validate_proposal(proposal: &SessionProposal, now_secs: u64) -> Result<Ap
     decode_hex_32(&proposal.proposer.public_key)
         .map_err(|_| Error::Protocol("invalid proposer publicKey".into()))?;
 
+    let dashevo_chain = network.dashevo_chain();
+    let bip122_chain = network.bip122_chain();
+    let reject_chain = |chain: &str| {
+        if network == WalletConnectNetwork::Testnet && is_mainnet_id(chain) {
+            Error::MainnetNotSupported
+        } else {
+            Error::UnsupportedNamespace(chain.to_owned())
+        }
+    };
+
     let mut dashevo_methods: Option<Vec<String>> = None;
     let mut include_bip122 = false;
 
     for (ns_key, req) in &proposal.required_namespaces {
-        if is_mainnet_id(ns_key) {
+        if network == WalletConnectNetwork::Testnet && is_mainnet_id(ns_key) {
             return Err(Error::MainnetNotSupported);
         }
-        match ns_key.as_str() {
-            DASHEVO_NAMESPACE | DASHEVO_TESTNET_CHAIN => {
-                let chains = if ns_key == DASHEVO_TESTNET_CHAIN && req.chains.is_empty() {
-                    vec![DASHEVO_TESTNET_CHAIN.to_owned()]
-                } else {
-                    req.chains.clone()
-                };
-                if chains.is_empty() {
-                    return Err(Error::UnsupportedNamespace(ns_key.clone()));
-                }
-                for chain in &chains {
-                    if is_mainnet_id(chain) {
-                        return Err(Error::MainnetNotSupported);
-                    }
-                    if chain != DASHEVO_TESTNET_CHAIN {
-                        return Err(Error::UnsupportedNamespace(chain.clone()));
-                    }
-                }
-                for method in &req.methods {
-                    if !SUPPORTED_DASHEVO_METHODS.contains(&method.as_str()) {
-                        return Err(Error::UnsupportedMethod(method.clone()));
-                    }
-                }
-                if let Some(ev) = req.events.first() {
-                    return Err(Error::UnsupportedEvents(ev.clone()));
-                }
-                let entry = dashevo_methods.get_or_insert_with(Vec::new);
-                for method in &req.methods {
-                    if !entry.contains(method) {
-                        entry.push(method.clone());
-                    }
+        if ns_key == DASHEVO_NAMESPACE || ns_key == dashevo_chain {
+            let chains = if ns_key == dashevo_chain && req.chains.is_empty() {
+                vec![dashevo_chain.to_owned()]
+            } else {
+                req.chains.clone()
+            };
+            if chains.is_empty() {
+                return Err(Error::UnsupportedNamespace(ns_key.clone()));
+            }
+            for chain in &chains {
+                if chain != dashevo_chain {
+                    return Err(reject_chain(chain));
                 }
             }
-            BIP122_NAMESPACE | BIP122_TESTNET_CHAIN => {
-                let chains = if ns_key == BIP122_TESTNET_CHAIN && req.chains.is_empty() {
-                    vec![BIP122_TESTNET_CHAIN.to_owned()]
-                } else {
-                    req.chains.clone()
-                };
-                if chains.is_empty() {
-                    return Err(Error::UnsupportedNamespace(ns_key.clone()));
-                }
-                for chain in &chains {
-                    if is_mainnet_id(chain) {
-                        return Err(Error::MainnetNotSupported);
-                    }
-                    if chain != BIP122_TESTNET_CHAIN {
-                        return Err(Error::UnsupportedNamespace(chain.clone()));
-                    }
-                }
-                if let Some(method) = req.methods.first() {
+            for method in &req.methods {
+                if !SUPPORTED_DASHEVO_METHODS.contains(&method.as_str()) {
                     return Err(Error::UnsupportedMethod(method.clone()));
                 }
-                if let Some(ev) = req.events.first() {
-                    return Err(Error::UnsupportedEvents(ev.clone()));
-                }
-                include_bip122 = true;
             }
-            _ => return Err(Error::UnsupportedNamespace(ns_key.clone())),
+            if let Some(ev) = req.events.first() {
+                return Err(Error::UnsupportedEvents(ev.clone()));
+            }
+            let entry = dashevo_methods.get_or_insert_with(Vec::new);
+            for method in &req.methods {
+                if !entry.contains(method) {
+                    entry.push(method.clone());
+                }
+            }
+        } else if ns_key == BIP122_NAMESPACE || ns_key == bip122_chain {
+            let chains = if ns_key == bip122_chain && req.chains.is_empty() {
+                vec![bip122_chain.to_owned()]
+            } else {
+                req.chains.clone()
+            };
+            if chains.is_empty() {
+                return Err(Error::UnsupportedNamespace(ns_key.clone()));
+            }
+            for chain in &chains {
+                if chain != bip122_chain {
+                    return Err(reject_chain(chain));
+                }
+            }
+            if let Some(method) = req.methods.first() {
+                return Err(Error::UnsupportedMethod(method.clone()));
+            }
+            if let Some(ev) = req.events.first() {
+                return Err(Error::UnsupportedEvents(ev.clone()));
+            }
+            include_bip122 = true;
+        } else {
+            return Err(Error::UnsupportedNamespace(ns_key.clone()));
         }
     }
 
     for (ns_key, opt) in &proposal.optional_namespaces {
-        match ns_key.as_str() {
-            DASHEVO_NAMESPACE | DASHEVO_TESTNET_CHAIN => {
-                let has_testnet = ns_key == DASHEVO_TESTNET_CHAIN
-                    || opt.chains.iter().any(|c| c == DASHEVO_TESTNET_CHAIN);
-                if has_testnet {
-                    let entry = dashevo_methods.get_or_insert_with(Vec::new);
-                    for method in &opt.methods {
-                        if SUPPORTED_DASHEVO_METHODS.contains(&method.as_str())
-                            && !entry.contains(method)
-                        {
-                            entry.push(method.clone());
-                        }
+        if ns_key == DASHEVO_NAMESPACE || ns_key == dashevo_chain {
+            let has_chain =
+                ns_key == dashevo_chain || opt.chains.iter().any(|c| c == dashevo_chain);
+            if has_chain {
+                let entry = dashevo_methods.get_or_insert_with(Vec::new);
+                for method in &opt.methods {
+                    if SUPPORTED_DASHEVO_METHODS.contains(&method.as_str())
+                        && !entry.contains(method)
+                    {
+                        entry.push(method.clone());
                     }
                 }
             }
-            BIP122_NAMESPACE | BIP122_TESTNET_CHAIN => {
-                let has_testnet = ns_key == BIP122_TESTNET_CHAIN
-                    || opt.chains.iter().any(|c| c == BIP122_TESTNET_CHAIN);
-                if has_testnet {
-                    include_bip122 = true;
-                }
+        } else if ns_key == BIP122_NAMESPACE || ns_key == bip122_chain {
+            let has_chain = ns_key == bip122_chain || opt.chains.iter().any(|c| c == bip122_chain);
+            if has_chain {
+                include_bip122 = true;
             }
-            _ => {}
         }
     }
 
     if dashevo_methods.is_none() && !include_bip122 {
-        return Err(Error::UnsupportedNamespace(
-            "no supported testnet namespace requested".into(),
-        ));
+        let label = match network {
+            WalletConnectNetwork::Testnet => "testnet",
+            WalletConnectNetwork::Mainnet => "mainnet",
+        };
+        return Err(Error::UnsupportedNamespace(format!(
+            "no supported {label} namespace requested"
+        )));
     }
 
     Ok(ApprovedPlan {
+        network,
         dashevo_methods,
         include_bip122,
     })
@@ -557,19 +566,21 @@ pub fn build_approved_namespaces(
     core_addresses: &[String],
 ) -> BTreeMap<String, ApprovedNamespace> {
     let mut out = BTreeMap::new();
+    let dashevo_chain = plan.network.dashevo_chain();
+    let bip122_chain = plan.network.bip122_chain();
     if let Some(methods) = &plan.dashevo_methods {
         let accounts = if identity_ids.is_empty() {
-            vec![format!("{DASHEVO_TESTNET_CHAIN}:none")]
+            vec![format!("{dashevo_chain}:none")]
         } else {
             identity_ids
                 .iter()
-                .map(|id| format!("{DASHEVO_TESTNET_CHAIN}:{id}"))
+                .map(|id| format!("{dashevo_chain}:{id}"))
                 .collect()
         };
         out.insert(
             DASHEVO_NAMESPACE.into(),
             ApprovedNamespace {
-                chains: vec![DASHEVO_TESTNET_CHAIN.into()],
+                chains: vec![dashevo_chain.into()],
                 accounts,
                 methods: methods.clone(),
                 events: Vec::new(),
@@ -578,17 +589,17 @@ pub fn build_approved_namespaces(
     }
     if plan.include_bip122 {
         let accounts = if core_addresses.is_empty() {
-            vec![format!("{BIP122_TESTNET_CHAIN}:none")]
+            vec![format!("{bip122_chain}:none")]
         } else {
             core_addresses
                 .iter()
-                .map(|addr| format!("{BIP122_TESTNET_CHAIN}:{addr}"))
+                .map(|addr| format!("{bip122_chain}:{addr}"))
                 .collect()
         };
         out.insert(
             BIP122_NAMESPACE.into(),
             ApprovedNamespace {
-                chains: vec![BIP122_TESTNET_CHAIN.into()],
+                chains: vec![bip122_chain.into()],
                 accounts,
                 methods: Vec::new(),
                 events: Vec::new(),
@@ -598,17 +609,34 @@ pub fn build_approved_namespaces(
     out
 }
 
-/// Validates an incoming `wc_sessionRequest` against the session's approved
-/// namespaces and the global testnet allowlist.
+/// Validates an incoming `wc_sessionRequest` against the testnet allowlist (test helper).
+#[cfg(test)]
 pub fn validate_session_request(
     session_namespaces: &BTreeMap<String, ApprovedNamespace>,
     chain_id: &str,
     method: &str,
 ) -> Result<(), Error> {
-    if is_mainnet_id(chain_id) {
+    validate_session_request_for(
+        session_namespaces,
+        chain_id,
+        method,
+        WalletConnectNetwork::Testnet,
+    )
+}
+
+/// Validates an incoming `wc_sessionRequest` against the session's approved
+/// namespaces and `network`'s allowlist.
+pub fn validate_session_request_for(
+    session_namespaces: &BTreeMap<String, ApprovedNamespace>,
+    chain_id: &str,
+    method: &str,
+    network: WalletConnectNetwork,
+) -> Result<(), Error> {
+    let dashevo_chain = network.dashevo_chain();
+    if network == WalletConnectNetwork::Testnet && is_mainnet_id(chain_id) {
         return Err(Error::MainnetNotSupported);
     }
-    if chain_id != DASHEVO_TESTNET_CHAIN {
+    if chain_id != dashevo_chain {
         return Err(Error::UnsupportedNamespace(chain_id.to_owned()));
     }
     if !SUPPORTED_DASHEVO_METHODS.contains(&method) {
@@ -831,5 +859,78 @@ mod tests {
         );
         assert_eq!((TAG_SESSION_PING, TTL_SESSION_PING), (1114, 86_400));
         assert_eq!((TAG_SESSION_PING_RESP, TTL_SESSION_PING), (1115, 86_400));
+    }
+
+    #[test]
+    fn mainnet_policy_accepts_mainnet_chains_and_rejects_testnet() {
+        let required = BTreeMap::from([(
+            DASHEVO_NAMESPACE.into(),
+            NamespaceProposal {
+                chains: vec![DASHEVO_MAINNET_CHAIN.into()],
+                methods: vec![METHOD_GET_IDENTITIES.into(), METHOD_APP_CONNECT.into()],
+                events: vec![],
+            },
+        )]);
+        let optional = BTreeMap::from([(
+            BIP122_NAMESPACE.into(),
+            NamespaceProposal {
+                chains: vec![BIP122_MAINNET_CHAIN.into(), BIP122_TESTNET_CHAIN.into()],
+                methods: vec![],
+                events: vec![],
+            },
+        )]);
+        let plan = validate_proposal_for(
+            &sample_proposal(required, optional, 2_000_000_000),
+            1_000_000_000,
+            WalletConnectNetwork::Mainnet,
+        )
+        .expect("mainnet proposal accepted");
+        assert_eq!(
+            plan.chains(),
+            vec![DASHEVO_MAINNET_CHAIN, BIP122_MAINNET_CHAIN]
+        );
+        let settled = build_approved_namespaces(&plan, &["idMain".into()], &["Xmain".into()]);
+        assert_eq!(
+            settled[DASHEVO_NAMESPACE].accounts,
+            vec![format!("{DASHEVO_MAINNET_CHAIN}:idMain")]
+        );
+        assert_eq!(
+            settled[BIP122_NAMESPACE].accounts,
+            vec![format!("{BIP122_MAINNET_CHAIN}:Xmain")]
+        );
+        assert!(
+            validate_session_request_for(
+                &settled,
+                DASHEVO_MAINNET_CHAIN,
+                METHOD_GET_IDENTITIES,
+                WalletConnectNetwork::Mainnet,
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            validate_session_request_for(
+                &settled,
+                DASHEVO_TESTNET_CHAIN,
+                METHOD_GET_IDENTITIES,
+                WalletConnectNetwork::Mainnet,
+            ),
+            Err(Error::UnsupportedNamespace(DASHEVO_TESTNET_CHAIN.into()))
+        );
+        let testnet_required = BTreeMap::from([(
+            DASHEVO_NAMESPACE.into(),
+            NamespaceProposal {
+                chains: vec![DASHEVO_TESTNET_CHAIN.into()],
+                methods: vec![METHOD_GET_IDENTITIES.into()],
+                events: vec![],
+            },
+        )]);
+        assert_eq!(
+            validate_proposal_for(
+                &sample_proposal(testnet_required, BTreeMap::new(), 2_000_000_000),
+                1_000_000_000,
+                WalletConnectNetwork::Mainnet,
+            ),
+            Err(Error::UnsupportedNamespace(DASHEVO_TESTNET_CHAIN.into()))
+        );
     }
 }

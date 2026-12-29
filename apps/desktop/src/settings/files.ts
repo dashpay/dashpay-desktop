@@ -3,61 +3,88 @@
 // under a generated name, what is read comes from a typed path. Import a wallet file goes on by
 // what the file is (D21). Passphrases and key material stay in the call that uses them.
 
-import { hasCode, type Backend } from "../api/backend";
-import type { BackupSummary, CoreExportFormatName, CoreExportReport, CoreExportWarningName, CoreImportReport, ImportOptions, KeyMaterialInput, WalletFileInfo } from "../api/generated/types";
+import { hasCode, retryAfterSecs, type Backend } from "../api/backend";
+import type { AppError } from "../api/generated/commands";
+import { chooseFilePath, fileErrorText } from "../app/files";
+import { device } from "../app/device";
+import type { BackupSummary, CoreExportFormatName, CoreExportReport, CoreExportWarningName, CoreImportReport, CoreP2pkOmission, ImportOptions, KeyMaterialInput, WalletFileInfo } from "../api/generated/types";
 import { LockModel } from "../onboarding/lock";
-import { failureText, Model } from "../onboarding/model";
+import { failureText, Model, waitText } from "../onboarding/model";
 import { passphraseProblem } from "../onboarding/passphrase";
 import { t } from "../i18n";
+import { exactWithUnit } from "../format/amount";
 import { completeBackupReminder } from "../app/backupReminder";
+import { forgetCreatedWallet } from "../app/createdWallet";
+import { forgetKeepFileRead, noteKeepFileRead } from "../app/keepFile";
 import { vaultCredential } from "./security";
 import { nameRuleBroken, optionalName } from "./wallets";
 
 export const FilesText = {
-  backedUp: (path: string) => `The backup was written to ${path}.`,
-  backupPassphraseHint: "This wallet has no passphrase: choose one to protect the backup. You need it to restore the backup.",
-  backupUnlocked: "The backup is protected with your wallet passphrase.",
+  backedUp: (path: string) => t("settings.backups.backedUp", { path }),
+  get backupPassphraseHint() {
+    return t("settings.backups.files.backupPassphraseHint");
+  },
+  get backupUnlocked() {
+    return t("settings.backups.files.backupUnlocked");
+  },
   /** QT-078. */
-  psbtFile: "This is a partially signed transaction. Open it in Tools ▸ PSBT.",
-  unknownFile: "DashPay Desktop does not recognise this file. It reads DashPay Desktop backups, dumpwallet files and wallet.dat files.",
-  otherNetwork: (name: string) => `This file is for ${name}, not for the network this window uses.`,
-  emptyBackup: "This backup holds no wallet.",
-  restored: (n: number) => (n === 1 ? "The wallet was restored." : `${n} wallets were restored.`),
+  get psbtFile() {
+    return t("settings.backups.files.psbtFile");
+  },
+  get unknownFile() {
+    return t("settings.backups.files.unknownFile");
+  },
+  otherNetwork: (name: string) => t("onboarding.file.otherNetwork", { network: name }),
+  get emptyBackup() {
+    return t("settings.backups.files.emptyBackup");
+  },
+  restored: (n: number) => t("settings.backups.files.restored", { count: n }),
   /** QT-107. */
-  imported: (labels: number) => (labels === 1 ? "The wallet was imported with 1 label." : `The wallet was imported with ${labels} labels.`),
-  keysNotImported: (n: number) =>
-    n === 1
-      ? "1 key outside the HD wallet was not imported. Move its coins to this wallet from Dash Core."
-      : `${n} keys outside the HD wallet were not imported. Move their coins to this wallet from Dash Core.`,
-  labelsNotImported: (n: number) =>
-    n === 1
-      ? "1 address-book label was not imported."
-      : `${n} address-book labels were not imported.`,
-  scriptsNotImported: (n: number) => (n === 1 ? "1 script was not imported." : `${n} scripts were not imported.`),
+  imported: (labels: number) => t("settings.backups.files.imported", { count: labels }),
+  keysNotImported: (n: number) => t("settings.backups.files.keysNotImported", { count: n }),
+  labelsNotImported: (n: number) => t("settings.backups.files.labelsNotImported", { count: n }),
+  scriptsNotImported: (n: number) => t("settings.backups.files.scriptsNotImported", { count: n }),
   /** QT-108. */
-  invalidSeedHex: "Enter a 64-byte HD seed (128 hexadecimal digits).",
-  invalidXprv: "This is not an extended private key (tprv or xprv) of this network.",
-  invalidDescriptors: "Paste the whole output of listdescriptors true.",
+  get invalidSeedHex() {
+    return t("settings.backups.files.invalidSeedHex");
+  },
+  get invalidXprv() {
+    return t("settings.backups.files.invalidXprv");
+  },
+  get invalidDescriptors() {
+    return t("settings.backups.files.invalidDescriptors");
+  },
   /** QT-109. */
-  exported: (keys: number, path: string) => `${keys} keys were written to ${path}. Keep this file safe: it holds your private keys.`,
-  exportWarning: "This file holds your private keys. Anyone who gets it can take your Dash.",
-  /** D30: a lower count deletes files at once. */
-  keepTitle: "Delete automatic backups?",
+  exported: (keys: number, path: string) =>
+    device.info.capabilities.fileManager
+      ? t("settings.backups.files.exportedFile", { keys: String(keys), path })
+      : t("settings.backups.files.exportedShare", { keys: String(keys) }),
+  get exportWarning() {
+    return t("settings.backups.files.exportWarning");
+  },
+  /** D30, D47: a lower count deletes files at each wallet's next automatic backup, not when it is saved. */
+  get keepTitle() {
+    return t("settings.backups.files.keepTitle");
+  },
   /** Only what the engine's prune guarantees (D46): each wallet keeps its newest `keep` as they
    * are when it prunes. A backup written since the list was read counts among those, so a listed
    * one can go that the list says stays: `shown`, the count by the list, is an estimate. */
-  keepDeletes: (keep: number, shown: number | null, dir: string) => {
-    const what =
-      keep === 0
-        ? `Turning automatic backups off deletes every automatic backup in ${dir} now, and no new ones are made.`
-        : `Keeping ${keep} for each wallet deletes all but each wallet's newest ${keep === 1 ? "automatic backup" : `${keep} automatic backups`} in ${dir} now. Which ones go is decided then: a backup written since this list was read counts among the newest, so backups shown here can go too.`;
-    return shown === null ? what : `${what} The list shown counts ${shown === 0 ? "none" : shown} of them; there can be more.`;
+  keepDeletes: (keep: number, shown: number | null, dir?: string | null) => {
+    if (!dir) {
+      if (shown === null) return t("settings.backups.files.keepCountDefault", { count: keep });
+      return shown === 0 ? t("settings.backups.files.keepCountDefaultShownNone", { count: keep }) : t("settings.backups.files.keepCountDefaultShown", { count: keep, shown: String(shown) });
+    }
+    if (shown === null) return t("settings.backups.files.keepCount", { count: keep, dir });
+    return shown === 0 ? t("settings.backups.files.keepCountShownNone", { count: keep, dir }) : t("settings.backups.files.keepCountShown", { count: keep, dir, shown: String(shown) });
   },
-  keepConfirm: "Delete backups",
+  keepConfirm: (keep: number) => t("settings.backups.files.keepConfirm", { count: keep }),
   warnings: {
-    mnemonicNotCoreCompatible:
-      "Dash Core cannot rebuild this wallet from its recovery phrase. The exported keys still work, but keep this wallet's phrase for DashPay Desktop.",
-    coinJoinAccountNotScannedByLegacyCore: "Dash Core before v20 does not scan the CoinJoin account: mixed coins may not show there.",
+    get mnemonicNotCoreCompatible() {
+      return t("settings.backups.files.warningMnemonicNotCoreCompatible");
+    },
+    get coinJoinAccountNotScannedByLegacyCore() {
+      return t("settings.backups.files.warningCoinJoinLegacy");
+    },
   } satisfies Record<CoreExportWarningName, string>,
 };
 
@@ -97,7 +124,7 @@ export function inDirectory(dir: string, file: string): string {
 
 // ------------------------------------------------------------------------------- back up (QT-110)
 
-type BackupApi = Pick<Backend, "backupWallet">;
+type BackupApi = Pick<Backend, "backupWallet" | "shareBackup">;
 
 /** Back up a wallet: on an encrypted vault the file takes its passphrase, on an unencrypted one a
  * passphrase chosen here, typed twice. */
@@ -105,6 +132,11 @@ export class BackupModel extends Model {
   working = false;
   error: string | null = null;
   done: BackupSummary | null = null;
+  /** Goes up with each file written, whatever the share sheet did with it, and with each that turned out to be
+   * gone: the list was read before that. */
+  listStale = 0;
+  /** What is being saved brings the wallet back outside the app. */
+  #recovers = false;
 
   constructor(
     private readonly api: BackupApi,
@@ -113,9 +145,32 @@ export class BackupModel extends Model {
     super();
   }
 
+  #named = 0;
+  /** The time in the next file's name, which tells seconds only: another try within one gets the next. */
+  #nameTime(): Date {
+    this.#named = Math.max(this.now().getTime(), this.#named + 1000);
+    return new Date(this.#named);
+  }
+
   edited() {
     this.error = null;
     this.changed();
+  }
+
+  /** A phone's share sheet could not tell whether the backup was saved: every way out but iOS's Save to Files. */
+  get unsure(): boolean {
+    return this.done?.shared === null && device.info.mobile;
+  }
+
+  /** The user did not save it: the sheet offers it again, and the reminder stays. */
+  again() {
+    this.done = null;
+    this.changed();
+  }
+
+  /** The user says the backup left the phone: the backup reminder is done. */
+  savedIt() {
+    if (this.done) this.#outside(this.done.walletId);
   }
 
   /** `passphrase` and `confirmation` are `null` on an encrypted vault. */
@@ -125,15 +180,55 @@ export class BackupModel extends Model {
       const problem = passphraseProblem(passphrase, confirmation ?? "");
       if (problem) return this.#fail(problem);
     }
+    await this.#hand(async () => {
+      const written = await this.api.backupWallet(walletId, fileName(name, this.#nameTime(), "backup"), passphrase);
+      this.listStale++;
+      this.#recovers = true;
+      return written;
+    });
+  }
+
+  /** "Save a copy" of a backup in the app's list. `restored`: the wallet was just restored from it, so the user knows
+   * the passphrase, unless this phone's own key opened an earlier one's file. */
+  async share(backup: BackupSummary, restored = false) {
+    if (this.working) return;
+    await this.#hand(
+      async () => {
+        const { shared, opensWith } = await this.api.shareBackup(backup.path);
+        this.#recovers = opensWith === "today" || (restored && opensWith === "own");
+        return { ...backup, shared };
+      },
+      (e) => {
+        if (!hasCode(e, "invalid_argument")) return failureText(e);
+        this.listStale++;
+        return t("settings.backups.listedGone");
+      },
+    );
+  }
+
+  /** A backup is outside the app: neither the reminder nor "keep the file" has anything left to ask. Not with one
+   * that takes an earlier passphrase, or none. */
+  #outside(walletId: string) {
+    if (!this.#recovers) return;
+    completeBackupReminder(walletId, Math.floor(this.now().getTime() / 1000));
+    noteKeepFileRead([walletId]);
+  }
+
+  /** `write` leaves a backup in the app and, on a phone, hands it to the share sheet. */
+  async #hand(write: () => Promise<BackupSummary>, said: (e: unknown) => string = failureText) {
     this.working = true;
     this.error = null;
     this.done = null;
     this.changed();
     try {
-      this.done = await this.api.backupWallet(walletId, fileName(name, this.now(), "backup"), passphrase);
-      completeBackupReminder(walletId, Math.floor(this.now().getTime() / 1000));
+      const written = await write();
+      const { shared, walletId } = written;
+      // The only copy is the one inside the app, which goes with the phone.
+      if (shared === false) this.error = t("settings.backups.backupNotSaved");
+      else this.done = written;
+      if (shared === true || (shared === null && !device.info.mobile)) this.#outside(walletId);
     } catch (e) {
-      this.error = failureText(e);
+      this.error = said(e);
     }
     this.working = false;
     this.changed();
@@ -147,7 +242,7 @@ export class BackupModel extends Model {
 
 // ---------------------------------------------------------------------- import a wallet file (D21)
 
-export type ImportStep = "path" | "inspecting" | "details" | "working" | "done";
+export type ImportStep = "path" | "confirming" | "inspecting" | "details" | "working" | "done";
 
 /** What a detected file asks for before its import, or why it cannot be imported. */
 export interface ImportPlan {
@@ -174,29 +269,33 @@ export function importPlan(info: WalletFileInfo, network: string): ImportPlan {
         ...base,
         refusal:
           info.network === null
-            ? FilesText.otherNetwork("a network this version does not know")
+            ? FilesText.otherNetwork(t("settings.backups.files.unknownNetwork"))
             : (other(info.network) ?? (info.walletCount === 0 ? FilesText.emptyBackup : null)),
-        passphrase: "Backup passphrase",
-        summary: info.walletCount === 1 ? "A DashPay Desktop backup of 1 wallet." : `A DashPay Desktop backup of ${info.walletCount} wallets.`,
+        passphrase: t("settings.backups.files.backupPassphrase"),
+        summary: t("settings.backups.files.summaryBackup", { count: info.walletCount }),
       };
     case "dumpWallet":
-      return { ...base, refusal: otherFamily(info.network), named: true, summary: "A Dash Core dumpwallet file." };
+      return { ...base, refusal: otherFamily(info.network), named: true, summary: t("settings.backups.files.summaryDumpWallet") };
     case "walletDatSqlite":
     case "walletDatBdb": {
       const encrypted = info.kind === "walletDatSqlite" ? info.encrypted : info.encrypted === true;
       return {
         ...base,
-        passphrase: encrypted ? "wallet.dat passphrase" : null,
+        passphrase: encrypted ? t("settings.backups.files.walletDatPassphrase") : null,
         named: true,
-        summary: encrypted ? "An encrypted Dash Core wallet.dat." : "A Dash Core wallet.dat.",
+        summary: encrypted ? t("settings.backups.files.summaryWalletDatEncrypted") : t("settings.backups.files.summaryWalletDat"),
       };
     }
     case "psbt":
-      return { ...base, refusal: FilesText.psbtFile, summary: "A partially signed transaction." };
+      return { ...base, refusal: FilesText.psbtFile, summary: t("settings.backups.files.summaryPsbt") };
     case "unknown":
-      return { ...base, refusal: FilesText.unknownFile, summary: "An unknown file." };
+      return { ...base, refusal: FilesText.unknownFile, summary: t("settings.backups.files.summaryUnknown") };
   }
 }
+
+/** Whether to say how a wallet.dat has to be copied: a computer reads it where it is and refuses one that Dash
+ * Core has not finished writing, a phone gets the file alone. */
+export const saysHowToCopy = (kind: WalletFileInfo["kind"]): boolean => !device.info.capabilities.fileManager && (kind === "walletDatSqlite" || kind === "walletDatBdb");
 
 /** What an import or a restore did, as the sheet reports it. */
 export interface ImportDone {
@@ -206,21 +305,41 @@ export interface ImportDone {
   report: CoreImportReport | null;
 }
 
-export function importLines(report: CoreImportReport): string[] {
+export function p2pkOmissionLine(omission: CoreP2pkOmission, network: string): string {
+  return omission.kind === "amount"
+    ? t("settings.backups.files.p2pkAmount", { amount: exactWithUnit("DASH", omission.duffs, network === "mainnet" ? "main" : "test") })
+    : t("settings.backups.files.p2pkUnknownAmount");
+}
+
+export function importLines(report: CoreImportReport, network = "mainnet"): string[] {
   const lines = [FilesText.imported(report.labelsImported)];
   if (report.labelsNotImported > 0) lines.push(FilesText.labelsNotImported(report.labelsNotImported));
   if (report.keysNotImported > 0) lines.push(FilesText.keysNotImported(report.keysNotImported));
   if (report.scriptsNotImported > 0) lines.push(FilesText.scriptsNotImported(report.scriptsNotImported));
+  if (report.p2pkOmission) lines.push(p2pkOmissionLine(report.p2pkOmission, network));
   return lines;
 }
 
-export type ImportApi = Pick<Backend, "inspectWalletFile" | "restoreBackup" | "importDumpWallet" | "importWalletDat">;
+export type ImportApi = Pick<Backend, "inspectWalletFile" | "restoreBackup" | "importDumpWallet" | "importWalletDat"> &
+  Partial<Pick<Backend, "chooseFilePath" | "forgetPickedFile" | "walletLoadStates" | "loadWallet">>;
 
 const options = (name: string | null): ImportOptions => ({ name, birthHeight: null, coreCompat: false, lookahead: null });
+
+/** The wallet a refusal names. */
+const errorWallet = (e: unknown): string | null => {
+  const data = (e as AppError | null)?.data;
+  return data?.kind === "wallet" ? data.walletId : null;
+};
+
+const importFailureText = (e: unknown): string =>
+  // A limit of the backup's own: the wallet still unlocks.
+  hasCode(e, "vault.throttled") ? t("settings.backups.backupThrottled", { wait: waitText(retryAfterSecs(e)) }) :
+  hasCode(e, "invalid_argument") ? t("settings.backups.chooseFileRequired") : failureText(e);
 
 export class ImportFileModel extends Model {
   step: ImportStep = "path";
   path = "";
+  #chosenPath: string | null = null;
   plan: ImportPlan | null = null;
   /** What `inspect` detected. */
   info: WalletFileInfo | null = null;
@@ -239,6 +358,31 @@ export class ImportFileModel extends Model {
   /** Bumped whenever the selection is dropped (Back, reset): a reply for an older one is ignored. */
   generation = 0;
 
+  /** Records a path returned by the native open dialog so `inspect` keeps it verbatim (including any trailing space). */
+  noteChosen(path: string) {
+    this.fromApp = false;
+    if (path !== this.#chosenPath) this.#forget();
+    this.#chosenPath = path;
+  }
+
+  /** The file is one of the backups inside the app, not one the user has. */
+  fromApp = false;
+
+  #failureText(e: unknown): string {
+    return this.fromApp && hasCode(e, "invalid_argument") ? t("settings.backups.listedGone") : importFailureText(e);
+  }
+
+  /** Opens a backup from the app's own list (`backups`). */
+  inspectListed(path: string): Promise<string | null> {
+    this.noteChosen(path);
+    this.fromApp = true;
+    return this.inspect(path);
+  }
+
+  isChosen(path: string): boolean {
+    return this.#chosenPath !== null && path === this.#chosenPath;
+  }
+
   /** A new path is being chosen: the last one's problem no longer applies. */
   clearError() {
     if (this.step !== "path" || this.error === null) return;
@@ -246,24 +390,64 @@ export class ImportFileModel extends Model {
     this.changed();
   }
 
-  async inspect(path: string) {
-    if (this.step !== "path") return;
+  async inspect(path: string): Promise<string | null> {
+    if (this.step !== "path") return null;
     const generation = this.generation;
-    const p = path.trim();
-    if (!p) return this.#fail("Enter the file's full path.");
+    const fromDialog = this.isChosen(path);
+    const p = fromDialog ? path : path.trim();
+    if (!p) {
+      this.#fail(t("settings.backups.enterFilePath"));
+      return null;
+    }
     this.path = p;
     this.error = null;
     this.#go("inspecting");
     try {
       const info = await this.api.inspectWalletFile(p);
-      if (generation !== this.generation) return;
+      if (generation !== this.generation) return null;
       this.info = info;
       this.plan = importPlan(info, this.network);
       this.#go("details");
+      return p;
     } catch (e) {
-      if (generation !== this.generation) return;
-      this.error = failureText(e);
+      if (generation !== this.generation) return null;
+      if (!fromDialog && hasCode(e, "invalid_argument") && this.api.chooseFilePath) {
+        this.#go("confirming");
+        let confirmed: string | null;
+        try {
+          confirmed = await chooseFilePath({ chooseFilePath: this.api.chooseFilePath }, "walletFile", false, p);
+        } catch (dialogErr) {
+          if (generation !== this.generation) return null;
+          this.error = fileErrorText(dialogErr);
+          this.#go("path");
+          return null;
+        }
+        if (generation !== this.generation) return null;
+        if (confirmed === null) {
+          this.error = t("settings.backups.confirmCancelled");
+          this.#go("path");
+          return null;
+        }
+        this.#chosenPath = confirmed;
+        this.path = confirmed;
+        this.#go("inspecting");
+        try {
+          const info = await this.api.inspectWalletFile(confirmed);
+          if (generation !== this.generation) return null;
+          this.info = info;
+          this.plan = importPlan(info, this.network);
+          this.#go("details");
+          return confirmed;
+        } catch (inspectErr) {
+          if (generation !== this.generation) return null;
+          this.error = this.#failureText(inspectErr);
+          this.#go("path");
+          return confirmed;
+        }
+      }
+      this.error = this.#failureText(e);
       this.#go("path");
+      return null;
     }
   }
 
@@ -279,7 +463,7 @@ export class ImportFileModel extends Model {
   problem(passphrase: string | null, nameText: string): string | null {
     const plan = this.plan;
     if (!plan || plan.refusal) return plan?.refusal ?? null;
-    if (plan.passphrase && !passphrase) return `Enter the ${plan.passphrase.toLowerCase()}.`;
+    if (plan.passphrase && !passphrase) return t(plan.kind === "dwBackup" ? "settings.backups.enterBackupPassphrase" : "settings.backups.enterWalletDatPassphrase");
     if (plan.named && optionalName(nameText) === undefined) return nameRuleBroken(nameText);
     return null;
   }
@@ -296,8 +480,16 @@ export class ImportFileModel extends Model {
     this.#fail(message);
   }
 
+  /** A phone's copy of the chosen file goes, as it may hold keys: imported, or given up. */
+  #forget() {
+    if (this.#chosenPath === null || this.step === "working") return;
+    void this.api.forgetPickedFile?.(this.#chosenPath).catch(() => undefined);
+    this.#chosenPath = null;
+  }
+
   /** Back to an empty path, as when the sheet opens. */
   reset() {
+    this.#forget();
     this.generation++;
     this.path = "";
     this.plan = null;
@@ -317,23 +509,47 @@ export class ImportFileModel extends Model {
     const name = plan.named ? (optionalName(nameText) ?? null) : null;
     this.error = null;
     this.failure = null;
+    const { generation } = this;
+    const chosen = this.#chosenPath;
     this.#go("working");
     try {
       if (plan.kind === "dwBackup") {
-        const ids = await this.api.restoreBackup(this.path, passphrase);
+        const ids = await this.#restore(passphrase);
         this.done = { walletIds: ids, lines: [FilesText.restored(ids.length)], report: null };
       } else {
         const report =
           plan.kind === "dumpWallet"
             ? await this.api.importDumpWallet(this.path, options(name))
             : await this.api.importWalletDat(this.path, plan.passphrase ? passphrase : null, options(name));
-        this.done = { walletIds: [report.walletId], lines: importLines(report), report };
+        this.done = { walletIds: [report.walletId], lines: importLines(report, this.network), report };
       }
+      this.done.walletIds.forEach(forgetCreatedWallet);
+      this.done.walletIds.forEach(forgetKeepFileRead);
       this.#go("done");
+      this.#forget();
     } catch (e) {
+      // Given up while it ran: nobody tries this file again.
+      if (generation !== this.generation) {
+        if (this.#chosenPath === chosen) this.#forget();
+        return;
+      }
       this.failure = e;
-      this.error = failureText(e);
+      this.error = this.#failureText(e);
       this.#go("details");
+    }
+  }
+
+  async #restore(passphrase: string | null): Promise<string[]> {
+    try {
+      return await this.api.restoreBackup(this.path, passphrase);
+    } catch (e) {
+      // A closed wallet without its keys here takes them from a backup once it is open.
+      if (!hasCode(e, "backup.already_exists") || !this.api.walletLoadStates || !this.api.loadWallet) throw e;
+      const id = this.info?.kind === "dwBackup" ? errorWallet(e) : null;
+      const closed = (await this.api.walletLoadStates()).find((w) => w.walletId === id && w.watchOnly && !w.loaded);
+      if (!closed) throw e;
+      await this.api.loadWallet(closed.walletId);
+      return this.api.restoreBackup(this.path, passphrase);
     }
   }
 
@@ -352,10 +568,9 @@ export class ImportFileModel extends Model {
 
 export type KeyKind = KeyMaterialInput["kind"];
 
-export const KEY_KINDS: { kind: KeyKind; label: string }[] = [
-  { kind: "hdSeed", label: "HD seed (hex)" },
-  { kind: "xprv", label: "Extended private key" },
-  { kind: "descriptors", label: "listdescriptors true" },
+export const KEY_KINDS: { kind: KeyKind; readonly label: string }[] = [
+  { kind: "hdSeed", get label() { return t("settings.backups.keyKinds.hdSeed"); } },
+  { kind: "descriptors", get label() { return t("settings.backups.keyKinds.descriptors"); } },
 ];
 
 /** The material, or why it is not one; checked before it reaches the engine. */
@@ -385,6 +600,18 @@ export class ImportKeysModel extends Model {
     super();
   }
 
+  /** Why `run` would refuse these inputs, or `null`. */
+  problem(kind: KeyKind, text: string, nameText: string): string | null {
+    const material = keyMaterial(kind, text);
+    if (typeof material === "string") return material;
+    return optionalName(nameText) === undefined ? nameRuleBroken(nameText) : null;
+  }
+
+  /** Shows a refusal found before `run`. */
+  refuse(message: string) {
+    this.#fail(message);
+  }
+
   async run(kind: KeyKind, text: string, nameText: string) {
     if (this.working) return;
     const material = keyMaterial(kind, text);
@@ -397,6 +624,8 @@ export class ImportKeysModel extends Model {
     try {
       const report = await this.api.importKeyMaterial(material, options(name));
       this.done = { walletIds: [report.walletId], lines: importLines(report), report };
+      forgetCreatedWallet(report.walletId);
+      forgetKeepFileRead(report.walletId);
     } catch (e) {
       this.error = failureText(e);
     }
@@ -412,15 +641,20 @@ export class ImportKeysModel extends Model {
 
 // ------------------------------------------------------------- backups to keep (QT-110, D30)
 
-/** Whether choosing `keep` asks first: any count lower than `current` may delete files at once,
- * whatever the list shows. The engine writes automatic backups in the background without telling
- * the renderer, so a list that shows nothing to delete may be out of date (D42). */
-export function keepAsks(current: number, keep: number): boolean {
-  return keep < current;
+/** Whether choosing `keep` asks first. Off makes no backup, so it deletes none (D47). Any count
+ * lower than `current` asks, whatever the list shows: the engine writes automatic backups in the
+ * background without telling the renderer, so a list that shows nothing to delete may be out of date
+ * (D42). From Off, the backups kept while it was off are pruned at each wallet's next automatic
+ * backup, which counts among those kept: any count asks unless `backups`, the list where it is known,
+ * leaves room for that one in every wallet. `current` is `null` where it could not be read again: it
+ * may be Off or higher, so any count asks. */
+export function keepAsks(current: number | null, keep: number, backups: BackupSummary[] | undefined): boolean {
+  if (keep === 0) return false;
+  return current === null || keep < current || (current === 0 && deletedByKeep(backups, keep - 1) !== 0);
 }
 
-/** How many of `backups` (newest first, as `automaticBackups` lists them) `keep` deletes: the
- * engine keeps each wallet's newest `keep` (`set_backup_policy` prunes). `null`: no list. */
+/** How many of `backups` (newest first, as `automaticBackups` lists them) `keep` deletes: each
+ * wallet's next automatic backup keeps its newest `keep`. `null`: no list. */
 export function deletedByKeep(backups: BackupSummary[] | undefined, keep: number): number | null {
   if (!backups) return null;
   const seen = new Map<string, number>();
@@ -518,8 +752,12 @@ export class ExportModel extends Model {
     this.step = "working";
     this.changed();
     try {
-      this.done = await this.api.exportForCore(this.walletId, format, fileName(this.name, this.now(), format), grant);
-      this.step = "done";
+      const done = await this.api.exportForCore(this.walletId, format, fileName(this.name, this.now(), format), grant);
+      if (done.shared === false) this.step = "confirm";
+      else {
+        this.done = done;
+        this.step = "done";
+      }
     } catch (e) {
       this.api.revokeGrant(grant).catch(() => {});
       this.error = failureText(e);

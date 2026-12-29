@@ -14,6 +14,9 @@ import { ackNote, countdown, expiryText, failureText, paymentRequestRefused, req
 import { RequestPanel, requestSpec, type RequestView } from "./PaymentRequestPay";
 import type { DraftApi } from "./useDraft";
 
+// Details drawn open: what the review keeps there is in its markup too.
+vi.mock("../../components/DetailsSheet", () => ({ DetailsSheet: ({ children }: { children: ReactNode }) => children }));
+
 const NETWORK: NetworkInfo = { kind: "testnet", dirName: "testnet", unitName: "tDASH" };
 const NOW = Date.UTC(2026, 11, 6, 12, 0, 0);
 const NOW_SECS = NOW / 1000;
@@ -67,6 +70,7 @@ describe("payment request copy", () => {
       { kind: "wrongNetwork", requested: "main" },
       { kind: "unsupportedOutput" },
       { kind: "invalidAmount" },
+      { kind: "noPaymentUrl" },
     ];
     const texts = reasons.map(failureText);
     expect(new Set(texts).size).toBe(texts.length);
@@ -83,9 +87,9 @@ describe("payment request copy", () => {
   });
 
   it("says the merchant's answer with the sent payment", () => {
-    expect(ackNote({ kind: "acknowledged", memo: "Thanks" })).toBe("The merchant confirmed the payment: “Thanks”");
-    expect(ackNote({ kind: "acknowledged", memo: null })).toBe("The merchant confirmed the payment.");
-    expect(ackNote({ kind: "notAcknowledged" })).toMatch(/sent, but the merchant may not have been notified/);
+    expect(ackNote({ kind: "acknowledged", memo: "Thanks" })).toEqual({ note: "The merchant confirmed the payment.", memo: "Thanks" });
+    expect(ackNote({ kind: "acknowledged", memo: null })).toEqual({ note: "The merchant confirmed the payment." });
+    expect(ackNote({ kind: "notAcknowledged" })?.note).toMatch(/Sent, but the merchant may not have been told/);
     expect(ackNote({ kind: "noPaymentUrl" })).toBeUndefined();
   });
 
@@ -197,8 +201,8 @@ describe("payment request panel", () => {
 describe("payment request confirm sheet", () => {
   const confirm = (facts: RequestFacts, r: Bip70Request) => {
     const spec = requestSpec(r)!;
-    const estimate = { fee: 226, sizeBytes: 226, inputCount: 1, change: 1_000_000, totalSent: r.total, leftOver: 0 };
-    const draft: DraftApi = { paymentRequest: facts, estimate: vi.fn(), prepare: vi.fn(), broadcast: vi.fn(), abandon: vi.fn(), createUnsigned: vi.fn(), close: vi.fn() };
+    const estimate = { fee: 226, sizeBytes: 226, inputCount: 1, change: 1_000_000, totalSent: r.total, leftOver: 0, waitsForIncoming: false, spendsFullyMixed: false };
+    const draft: DraftApi = { paymentRequest: facts, estimate: vi.fn(), open: vi.fn(), prepare: vi.fn(), broadcast: vi.fn(), abandon: vi.fn(), createUnsigned: vi.fn(), close: vi.fn() };
     return render(
       createElement(ConfirmSheet, {
         confirmed: confirmedOf(spec.recipient, estimate, spec.change, spec.more),
@@ -227,8 +231,26 @@ describe("payment request confirm sheet", () => {
       expect(t).toContain("in 15:00");
       expect(html).toContain(`<span class="address-full">${A}</span>`);
       expect(html).toContain(`<span class="address-full">${B}</span>`);
+      expect(html).toContain('data-testid="pay-confirm-fee-mode"');
       expect(html).not.toContain('data-testid="pay-confirm-unsigned"');
       expect(html).not.toContain('data-testid="pay-confirm-request-expired"');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows an unsigned request a provider's order named as that provider's, with no warning", () => {
+    vi.useFakeTimers({ now: NOW });
+    try {
+      const r = request({ merchant: { kind: "unverified" }, requestHost: "pay.ctx.com" });
+      const html = confirm({ merchant: r.merchant, requestHost: r.requestHost, memo: r.memo, expiresAt: r.expiresAt, provider: "CTX" }, r);
+      const t = text(html);
+      expect(html).toContain('data-testid="pay-confirm-request-name"');
+      expect(t).toContain("CTX");
+      expect(html).toContain('data-testid="pay-confirm-request-host"');
+      expect(t).toContain("pay.ctx.com");
+      expect(t).not.toContain("Not verified");
+      expect(html).not.toContain('data-testid="pay-confirm-request-unverified"');
     } finally {
       vi.useRealTimers();
     }

@@ -3,7 +3,7 @@
 # (docs/release/SIGNING.md). Each commit holds only <tag>/, a copy of --sigs-dir: detached signatures only, no
 # binary and no key. A new branch starts with a commit that has no parent and no .github/, so pushing it starts no
 # workflow. Signing again for the same tag adds a commit on top of the existing tip; the push is never forced. Who
-# may create or move these branches is the repository ruleset's job (docs/release/SIGNER-CHECKLIST-1.0.md, A4).
+# may create or move these branches is the repository ruleset's job (docs/release/STABLE-SIGNING.md).
 #
 #   ci/release/push-detached-sigs.sh --tag <vX.Y.Z[-rc.N]> --sigs-dir <dir> [--remote origin] [--gpg-key <fpr>]
 #

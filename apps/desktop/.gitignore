@@ -2,5 +2,8 @@ node_modules/
 dist/
 dist-fixture/
 test-results/
+test-results-mobile/
 playwright-report/
 .e2e-cache/
+.i18n/
+src/i18n/locales/.lock

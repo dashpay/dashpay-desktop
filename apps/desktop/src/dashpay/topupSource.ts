@@ -52,7 +52,7 @@ export const FROM_SHIELDED_COPY = withTable(messageTable("dashpay.topUp.fromShie
   done: shielded("done", ["title", "text"]),
 });
 
-export const FROM_PLATFORM_COPY = withTable(messageTable("dashpay.topUp.fromPlatform", ["fee", "you"]), {
+export const FROM_PLATFORM_COPY = withTable(messageTable("dashpay.topUp.fromPlatform", ["you"]), {
   confirm: (identity: string, amount: string, total: string, fee: string, address: string): ReactNode =>
     t.rich("dashpay.topUp.fromPlatform.confirm", {
       identity: createElement("span", { className: "verbatim" }, identity),
@@ -108,6 +108,9 @@ export interface SourceInputs {
   platform: PlatformAddressBalance | null | undefined | "unread";
   hold: PlatformHold;
   shieldedDuffs: number | null | undefined;
+  /** An earlier top-up's move out of Shielded for this identity is still on its way; `undefined` while
+   * Activity is unread, `"unread"` when it could not be read: another could move the amount twice. */
+  shieldedMoving?: boolean | "unread";
   amount: (duffs: number) => string;
   discreet: boolean;
 }
@@ -122,10 +125,12 @@ export interface SourceRow {
   duffs: number | null;
   /** Why this source cannot pay now; `null` when it can. */
   reason: string | null;
+  /** What of Home's Dash figure the Dash wallet's balance here leaves out (payments/coreGap.ts). */
+  detail?: string | null;
 }
 
 /** One row per source, Dash wallet first. Platform pays when its addresses hold something a move
- * can take and nothing holds them; Shielded pays when it has a balance. */
+ * can take and nothing holds them; Shielded pays when it has a balance and no earlier move is on its way. */
 export function topUpSources(i: SourceInputs): SourceRow[] {
   const shown = (duffs: number | null | undefined) => (duffs === null || duffs === undefined || i.discreet ? null : i.amount(duffs));
   const p = i.platform;
@@ -152,7 +157,13 @@ export function topUpSources(i: SourceInputs): SourceRow[] {
         ? SOURCE_COPY.loading
         : i.shieldedDuffs <= 0
           ? SOURCE_COPY.shieldedEmpty
-          : null;
+          : i.shieldedMoving === undefined
+            ? SOURCE_COPY.loading
+            : i.shieldedMoving === "unread"
+              ? SOURCE_COPY.unread
+              : i.shieldedMoving
+                ? FROM_SHIELDED_COPY.running.text
+                : null;
   return [
     { source: "core", label: SOURCE_COPY.core, balance: shown(i.coreDuffs), duffs: i.coreDuffs ?? null, reason: i.coreHeld ? RESCAN_HOLD_TEXT.text : null },
     {

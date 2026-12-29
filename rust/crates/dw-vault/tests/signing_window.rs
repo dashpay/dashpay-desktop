@@ -122,6 +122,36 @@ fn a_vote_or_a_masternode_operation_is_never_in_the_window() {
     );
 }
 
+/// A grant says whether a credential was given for it: the window's says no,
+/// and an unencrypted vault's yes, having none to ask for. Asking consumes
+/// nothing, and a grant that is gone is refused.
+#[test]
+fn a_grant_says_whether_a_credential_was_given() {
+    let fx = Fixture::new();
+    let v = unlocked_with_wallet(&fx);
+    let w = wallet(1);
+    let window = v.authorize(spend(1), Some(&w), Credential::None).unwrap();
+    let typed = v
+        .authorize(spend(1), Some(&w), Credential::Passphrase(PASS))
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(v.grant_was_asked(&window.id), Ok(false));
+        assert_eq!(v.grant_was_asked(&typed.id), Ok(true));
+    }
+    v.redeem_grant(&typed.id, GrantKind::Spend, Some(&w))
+        .unwrap();
+    assert_eq!(v.grant_was_asked(&typed.id), Err(VaultError::GrantInvalid));
+    v.end_signing_window();
+    assert_eq!(v.grant_was_asked(&window.id), Err(VaultError::GrantInvalid));
+
+    let fx = Fixture::new();
+    let v = fx.open();
+    v.create(None).unwrap();
+    v.store_wallet_secret(&w, &secret(1)).unwrap();
+    let plain = v.authorize(spend(1), Some(&w), Credential::None).unwrap();
+    assert_eq!(v.grant_was_asked(&plain.id), Ok(true));
+}
+
 /// A limit of 0 makes nothing credential-free, a zero-value payment
 /// included.
 #[test]
@@ -189,6 +219,109 @@ fn two_grants_cannot_add_up_past_the_sealed_limit() {
         v.check_grant(&grant.id, GrantKind::Spend, Some(&w))
             .is_err()
     );
+}
+
+/// A window grant revoked before it was redeemed signed nothing: its charge
+/// is given back. One redeemed keeps its charge.
+#[test]
+fn a_grant_revoked_unredeemed_costs_the_window_nothing() {
+    let fx = Fixture::new();
+    let v = fx.open();
+    v.create(Some(PASS)).unwrap();
+    allow_window(&v);
+    let w = wallet(1);
+    v.store_wallet_secret(&w, &secret(1)).unwrap();
+    let full = v.signing_window_remaining().unwrap();
+    let half = DEFAULT_QUICK_UNLOCK_SPEND_LIMIT / 2 + 1;
+    for _ in 0..3 {
+        let grant = v
+            .authorize(spend(half), Some(&w), Credential::None)
+            .unwrap();
+        assert_eq!(v.signing_window_remaining(), Some(full - half));
+        v.revoke_grant(&grant.id);
+        assert_eq!(v.signing_window_remaining(), Some(full));
+    }
+    let used = v
+        .authorize(spend(half), Some(&w), Credential::None)
+        .unwrap();
+    v.redeem_grant(&used.id, GrantKind::Spend, Some(&w))
+        .unwrap();
+    v.revoke_grant(&used.id);
+    assert_eq!(v.signing_window_remaining(), Some(full - half));
+    assert!(matches!(
+        v.authorize(spend(half), Some(&w), Credential::None),
+        Err(VaultError::CredentialRequired)
+    ));
+}
+
+/// What a redeemed window grant's lease left unused comes back once, at
+/// most what the grant was charged, and only to the window that charged it.
+#[test]
+fn an_unused_part_of_a_redeemed_window_grant_comes_back_once() {
+    let fx = Fixture::new();
+    let v = fx.open();
+    v.create(Some(PASS)).unwrap();
+    allow_window(&v);
+    let w = wallet(1);
+    v.store_wallet_secret(&w, &secret(1)).unwrap();
+    let full = v.signing_window_remaining().unwrap();
+    let half = DEFAULT_QUICK_UNLOCK_SPEND_LIMIT / 2;
+    let grant = v
+        .authorize(spend(half), Some(&w), Credential::None)
+        .unwrap();
+    v.redeem_grant(&grant.id, GrantKind::Spend, Some(&w))
+        .unwrap();
+    assert_eq!(v.signing_window_remaining(), Some(full - half));
+    v.return_window_charge(&grant.id, half / 4);
+    assert_eq!(v.signing_window_remaining(), Some(full - half + half / 4));
+    // Once, and never more than its charge.
+    v.return_window_charge(&grant.id, half);
+    assert_eq!(v.signing_window_remaining(), Some(full - half + half / 4));
+    let other = v
+        .authorize(spend(half / 4), Some(&w), Credential::None)
+        .unwrap();
+    v.redeem_grant(&other.id, GrantKind::Spend, Some(&w))
+        .unwrap();
+    v.return_window_charge(&other.id, full);
+    assert_eq!(v.signing_window_remaining(), Some(full - half + half / 4));
+    // A grant not from the window, or from an earlier one, gives nothing back.
+    let after = v
+        .authorize(spend(half / 4), Some(&w), Credential::None)
+        .unwrap();
+    v.redeem_grant(&after.id, GrantKind::Spend, Some(&w))
+        .unwrap();
+    v.end_signing_window();
+    v.return_window_charge(&after.id, half / 4);
+    assert_eq!(v.signing_window_remaining(), None);
+}
+
+/// A grant charged to a window that has ended gives nothing back to the
+/// next window: its charge went with the window that took it.
+#[test]
+fn a_charge_from_an_ended_window_never_comes_back_to_the_next() {
+    let fx = Fixture::new();
+    let v = fx.open();
+    v.create(Some(PASS)).unwrap();
+    allow_window(&v);
+    let w = wallet(1);
+    v.store_wallet_secret(&w, &secret(1)).unwrap();
+    let full = v.signing_window_remaining().unwrap();
+    let quarter = DEFAULT_QUICK_UNLOCK_SPEND_LIMIT / 4;
+    let old = v
+        .authorize(spend(quarter), Some(&w), Credential::None)
+        .unwrap();
+    v.redeem_grant(&old.id, GrantKind::Spend, Some(&w)).unwrap();
+    v.end_signing_window();
+    v.unlock(PASS, UnlockScope::Full).unwrap();
+    assert!(v.signing_window_open());
+    let new = v
+        .authorize(spend(quarter), Some(&w), Credential::None)
+        .unwrap();
+    v.redeem_grant(&new.id, GrantKind::Spend, Some(&w)).unwrap();
+    let remaining = v.signing_window_remaining();
+    assert_eq!(remaining, Some(full - quarter));
+    v.return_window_charge(&old.id, quarter);
+    assert_eq!(v.signing_window_remaining(), remaining);
 }
 
 #[test]
@@ -964,4 +1097,179 @@ fn a_host_that_must_beat_admits_nothing_before_its_first_beat() {
     v.authorize(spend(1), Some(&w), Credential::None).unwrap();
     fx.clock.advance(4);
     assert!(!v.signing_window_open());
+}
+
+/// A phone's vault: `keep_signing_window_until_locked` before anything opens a window.
+fn phone_vault_with_wallet(fx: &Fixture) -> dw_vault::Vault {
+    let v = fx.open();
+    v.keep_signing_window_until_locked();
+    v.create(Some(PASS)).unwrap();
+    allow_window(&v);
+    v.store_wallet_secret(&wallet(1), &secret(1)).unwrap();
+    v
+}
+
+/// On a phone the window has no deadline: a payment under the limit an hour after the unlock is
+/// treated as one a minute after it. It ends at the lock, and the next unlock opens a new one.
+#[test]
+fn a_phones_window_lasts_until_the_lock_not_a_deadline() {
+    let fx = Fixture::new();
+    let v = phone_vault_with_wallet(&fx);
+    let w = wallet(1);
+    assert!(v.signing_window_until_locked());
+    v.authorize(spend(1), Some(&w), Credential::None).unwrap();
+    fx.clock.advance(SIGNING_WINDOW_SECS);
+    assert!(v.signing_window_open());
+    fx.clock.advance(60 * 60);
+    assert!(v.signing_window_open());
+    v.authorize(spend(1), Some(&w), Credential::None).unwrap();
+
+    v.lock();
+    assert!(!v.signing_window_open());
+    v.unlock(PASS, UnlockScope::Full).unwrap();
+    assert!(v.signing_window_open());
+    fx.clock.advance(24 * 60 * 60);
+    v.authorize(spend(1), Some(&w), Credential::None).unwrap();
+}
+
+/// The host ends it when the user leaves (`end_signing_window` at `away`): the wallet stays
+/// unlocked and the next payment asks, until a new unlock.
+#[test]
+fn a_phones_window_ends_when_the_host_ends_it() {
+    let fx = Fixture::new();
+    let v = phone_vault_with_wallet(&fx);
+    let w = wallet(1);
+    v.end_signing_window();
+    assert_eq!(v.status().state, LockState::Unlocked);
+    assert_eq!(
+        v.authorize(spend(1), Some(&w), Credential::None).map(drop),
+        Err(VaultError::CredentialRequired)
+    );
+    fx.clock.advance(60 * 60);
+    assert!(!v.signing_window_open());
+    v.unlock(PASS, UnlockScope::Full).unwrap();
+    v.authorize(spend(1), Some(&w), Credential::None).unwrap();
+}
+
+/// No deadline is not more money: the sealed limit is still the total for the whole window, and
+/// only a new unlock starts a new total.
+#[test]
+fn a_phones_window_caps_the_total_per_unlock() {
+    let fx = Fixture::new();
+    let v = phone_vault_with_wallet(&fx);
+    let w = wallet(1);
+    let half = DEFAULT_QUICK_UNLOCK_SPEND_LIMIT / 2;
+    v.authorize(spend(half), Some(&w), Credential::None)
+        .unwrap();
+    fx.clock.advance(60 * 60);
+    v.authorize(
+        spend(DEFAULT_QUICK_UNLOCK_SPEND_LIMIT - half),
+        Some(&w),
+        Credential::None,
+    )
+    .unwrap();
+    fx.clock.advance(60 * 60);
+    assert_eq!(v.signing_window_remaining(), Some(0));
+    assert_eq!(
+        v.authorize(spend(1), Some(&w), Credential::None).map(drop),
+        Err(VaultError::CredentialRequired)
+    );
+    v.lock();
+    v.unlock(PASS, UnlockScope::Full).unwrap();
+    assert_eq!(
+        v.signing_window_remaining(),
+        Some(DEFAULT_QUICK_UNLOCK_SPEND_LIMIT)
+    );
+}
+
+/// A sleep the clocks show, and a host that stopped beating, end a phone's window as they end a
+/// computer's.
+#[test]
+fn a_phones_window_still_ends_with_a_stale_heartbeat() {
+    let fx = Fixture::new();
+    let v = phone_vault_with_wallet(&fx);
+    v.require_signing_window_heartbeat();
+    v.signing_window_heartbeat();
+    fx.clock.advance(3);
+    assert!(v.signing_window_open());
+    fx.clock.advance(4);
+    assert!(!v.signing_window_open());
+}
+
+/// Without the call (the desktop app, the CLI) the window keeps its deadline.
+#[test]
+fn a_computers_window_keeps_its_deadline() {
+    let fx = Fixture::new();
+    let v = unlocked_with_wallet(&fx);
+    assert!(!v.signing_window_until_locked());
+    fx.clock.advance(SIGNING_WINDOW_SECS);
+    assert!(!v.signing_window_open());
+}
+
+/// A window token on a phone: it outlives the computer's deadline, and still ends with the window
+/// (the host's end at away, a lock): no signer after.
+#[tokio::test]
+async fn a_phones_window_token_outlives_the_deadline_and_ends_with_the_window() {
+    let fx = Fixture::new();
+    let v = phone_vault_with_wallet(&fx);
+    let w = wallet(1);
+    let bip44 = DerivationPath::from_str("m/44'/1'/0'/0/0").unwrap();
+    let redeem = || {
+        let grant = v.authorize(spend(1), Some(&w), Credential::None).unwrap();
+        v.redeem_grant(&grant.id, GrantKind::Spend, Some(&w))
+            .unwrap()
+    };
+    let token = redeem();
+    fx.clock.advance(SIGNING_WINDOW_SECS * 4);
+    v.signer(&w, &token)
+        .unwrap()
+        .sign_message(&bip44, b"m")
+        .await
+        .unwrap();
+
+    let at_away = redeem();
+    v.end_signing_window();
+    assert_eq!(
+        v.signer(&w, &at_away).map(drop),
+        Err(VaultError::GrantInvalid)
+    );
+
+    v.unlock(PASS, UnlockScope::Full).unwrap();
+    let at_lock = redeem();
+    v.lock();
+    assert!(v.signer(&w, &at_lock).is_err());
+}
+
+/// The wall clock leaving the monotonic one (a sleep the monotonic clock did not count) ends a
+/// phone's window as it ends a computer's.
+#[test]
+fn a_phones_window_still_ends_when_the_clocks_disagree() {
+    let fx = Fixture::new();
+    let v = phone_vault_with_wallet(&fx);
+    fx.clock.advance(60);
+    assert!(v.signing_window_open());
+    fx.clock.rewind_wall(3_600);
+    assert!(!v.signing_window_open());
+}
+
+/// A payment over the limit, approved with the credential, leaves the allowance as it was: still
+/// open, the same total left. Only an unlock opens or renews it.
+#[test]
+fn a_payment_approved_over_the_limit_leaves_the_allowance_as_it_was() {
+    let fx = Fixture::new();
+    let v = phone_vault_with_wallet(&fx);
+    let w = wallet(1);
+    v.authorize(spend(1_000), Some(&w), Credential::None)
+        .unwrap();
+    let left = v.signing_window_remaining();
+    assert_eq!(left, Some(DEFAULT_QUICK_UNLOCK_SPEND_LIMIT - 1_000));
+    v.authorize(
+        spend(DEFAULT_QUICK_UNLOCK_SPEND_LIMIT * 4),
+        Some(&w),
+        Credential::Passphrase(PASS),
+    )
+    .unwrap();
+    assert!(v.signing_window_open());
+    assert_eq!(v.signing_window_remaining(), left);
+    v.authorize(spend(1), Some(&w), Credential::None).unwrap();
 }

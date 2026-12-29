@@ -123,7 +123,7 @@ test("every way to name the recipient keeps its name, takes the keyboard in read
   const errors = await openSend(page);
   const sources = [
     ["pay-contacts", "Contacts"],
-    ["pay-address-book", "Address Book…"],
+    ["pay-address-book", "Address book…"],
     ["pay-myself", "Myself"],
     ["pay-scan-camera", "Camera"],
     ["pay-scan-screen", "Screen"],
@@ -179,9 +179,8 @@ test("the balances are one row of tiles, each name and amount on a line of its o
   expect(errors).toEqual([]);
 });
 
-// A Shielded or a Platform address is paid by its own balance, so its amount shows only while that
-// balance is picked. It opens under the tiles: whichever balance is picked, the tiles and what is
-// above them stay where they are.
+// A Shielded or a Platform address starts on its own balance. The amount stands above the tiles whichever
+// balance is picked: they and what is above them stay where they are.
 const OWN_BALANCE = [
   ["Shielded", "shielded", "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2", "funded"],
   ["Shielded", "shielded", "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2", "shielded-held"],
@@ -189,8 +188,10 @@ const OWN_BALANCE = [
 ] as const;
 
 for (const [kind, own, address, scenario] of OWN_BALANCE) {
-  test(`a ${kind} address keeps the balances where they are whichever one is picked: its amount opens under them (${scenario})`, async ({ page }) => {
+  test(`a ${kind} address keeps the balances where they are and the amount above them whichever one is picked (${scenario})`, async ({ page }) => {
     const errors = await openSend(page, { scenario });
+    const places = ["pay-amount", "pay-from-core", "pay-from-platform"] as const;
+    const blank = await boxes(page, places);
     await page.getByTestId("pay-address").fill(address);
     await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
     const sources = ["core", "mixed", "shielded", "platform"] as const;
@@ -198,17 +199,19 @@ for (const [kind, own, address, scenario] of OWN_BALANCE) {
     const radio = (source: string) => page.getByTestId(`pay-from-${source}`).getByRole("radio");
     const amount = page.getByTestId("pay-amount");
     await expect(radio(own)).toBeChecked();
-    await expect(amount).toBeVisible();
+    expect((await boxes(page, places)).map((b) => b!.y), "the address read").toEqual(blank.map((b) => b!.y));
     const before = await boxes(page, kept);
     for (const box of before) expect(box).not.toBeNull();
+    const amountTop = async () => (await amount.boundingBox())!.y;
+    const top = await amountTop();
 
     for (const source of sources) {
       if (source === own) continue;
       await radio(source).check();
       const paysHere = source === "core" && own === "shielded";
       await expect(page.getByTestId(`pay-from-${source}-next`)).toHaveCount(paysHere ? 0 : 1);
-      await expect(amount).toHaveCount(paysHere ? 1 : 0);
       expect(await boxes(page, kept), `${source} picked`).toEqual(before);
+      expect(await amountTop(), `the amount with ${source} picked`).toBe(top);
       await radio(own).check();
       await expect(amount).toBeVisible();
       expect(await boxes(page, kept), `${own} after ${source}`).toEqual(before);
@@ -223,17 +226,16 @@ for (const [kind, own, address, scenario] of OWN_BALANCE) {
 
     const last = before[before.length - 1]!;
     const under = last.y + last.height;
-    const amountTop = (await amount.boundingBox())!.y;
-    expect(amountTop, "the amount under the tiles").toBeGreaterThan(under);
-    expect((await page.getByTestId("pay-continue").boundingBox())!.y, "Review under the amount").toBeGreaterThan(amountTop);
+    expect((await page.getByTestId("pay-continue").boundingBox())!.y, "Review under the tiles").toBeGreaterThan(under);
     if (own === "shielded") {
-      expect((await page.getByTestId("pay-shielded-memo").boundingBox())!.y, "the memo under the amount").toBeGreaterThan(amountTop);
+      const memoTop = (await page.getByTestId("pay-shielded-memo").boundingBox())!.y;
+      expect(memoTop, "the memo under the tiles").toBeGreaterThan(under);
       const held = page.getByTestId("pay-shielded-held");
       await expect(held).toHaveCount(scenario === "shielded-held" ? 1 : 0);
       if (scenario === "shielded-held") {
         const heldTop = (await held.boundingBox())!.y;
         expect(heldTop, "what is held, under the tiles").toBeGreaterThanOrEqual(under);
-        expect(heldTop, "what is held, above the amount").toBeLessThan(amountTop);
+        expect(heldTop, "what is held, above the memo").toBeLessThan(memoTop);
       }
     }
     expect(await seriousAxeViolations(page)).toEqual([]);

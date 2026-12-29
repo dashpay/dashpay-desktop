@@ -1,15 +1,15 @@
 // Tools ▸ PSBT (QT-076…079): the Swift `PSBTViewModel`, ported. Load a PSBT from a file (binary
 // or base64, under 100 MiB) or a pasted base64 text (U-05 D16), or take the one Pay's Create
-// Unsigned made (D18); dash-qt's PSBT Operations lines and status; Sign under a spend grant that
+// Unsigned made (D18); dash-qt's PSBT Operations lines and status; Sign under a payment grant that
 // covers what leaves the wallet (D17); Broadcast; Copy; Save as a binary `.psbt` (D2).
 
 import { hasCode, isAppError, type Backend } from "../api/backend";
 import type { OpenedFile, PsbtAnalysis } from "../api/generated/types";
 import { base64ToBytes, saveBase64 } from "../app/files";
-import { formatWithUnit, type Chain, type Unit } from "../format/amount";
+import { exactWithUnit, type Chain, type Unit } from "../format/amount";
 import { t } from "../i18n";
 import { failureText, Model } from "../onboarding/model";
-import type { GrantModel } from "./grant";
+import { namedElsewhere, type GrantModel } from "./grant";
 
 export const PsbtText = {
   sends: (amount: string, to: string) => t("tools.psbt.sends", { amount, to }),
@@ -113,11 +113,17 @@ export function psbtErrorText(e: unknown): string {
       return PsbtText.broadcastUnknown;
     case "send.held_until_restart":
       return t("tools.psbt.errors.heldUntilRestart");
+    case "send.outpoint_unavailable":
+      return t("errors.send.outpoint_unavailable");
     case "vault.locked":
     case "vault.mixing_only":
       return t("tools.psbt.errors.walletLocked");
     case "app.file_read":
       return t("tools.psbt.errors.fileRead");
+    case "rescan_in_progress":
+      return t("errors.rescan_in_progress");
+    case "rescan_interrupted":
+      return t("errors.rescan_interrupted");
     default:
       return failureText(e);
   }
@@ -188,18 +194,25 @@ export class PsbtModel extends Model {
   }
 
   #amount(duffs: number) {
-    return formatWithUnit(this.shown.amountUnit, duffs, false, "standard", this.shown.chain);
+    return exactWithUnit(this.shown.amountUnit, duffs, this.shown.chain);
+  }
+
+  /** Each output's amount and address, for a screen that draws the address itself (a phone states
+   * it whole, on a line of its own when it fits). */
+  get outputs(): { amount: string; address: string | null; own: boolean }[] {
+    return (this.analysis?.outputs ?? []).map((o) => ({ amount: this.#amount(o.amount), address: o.address, own: o.isMine }));
   }
 
   /** dash-qt `renderTransaction`: one line per output, the fee and total, unsigned inputs. */
   get lines(): string[] {
+    return [...this.outputs.map((o) => (o.own ? PsbtText.sendsOwn : PsbtText.sends)(o.amount, o.address ?? PsbtText.unknownAddress)), ...this.restLines];
+  }
+
+  /** The lines after the outputs: the fee and total, unsigned inputs. */
+  get restLines(): string[] {
     const a = this.analysis;
     if (!a) return [];
-    const lines = a.outputs.map((o) => {
-      const amount = this.#amount(o.amount);
-      const to = o.address ?? PsbtText.unknownAddress;
-      return o.isMine ? PsbtText.sendsOwn(amount, to) : PsbtText.sends(amount, to);
-    });
+    const lines: string[] = [];
     if (a.fee !== null) {
       lines.push(PsbtText.paysFee(this.#amount(a.fee)));
       if (a.total !== null) lines.push(PsbtText.total(this.#amount(a.total)));
@@ -254,8 +267,13 @@ export class PsbtModel extends Model {
     return (parts.length ? parts.join(" - ") : "transaction") + ".psbt";
   }
 
+  get #locked(): boolean {
+    return this.step === "signing" || this.step === "broadcasting";
+  }
+
   /** A file the open dialog read. */
   async loadFile(file: OpenedFile) {
+    if (this.#locked) return;
     let psbt: string;
     try {
       psbt = psbtOfFile(file);
@@ -267,11 +285,13 @@ export class PsbtModel extends Model {
 
   /** A failed open dialog (too large, unreadable). */
   fileFailed(e: unknown) {
+    if (this.#locked) return;
     this.#loadFailed(psbtErrorText(e));
   }
 
   /** A pasted base64 PSBT. */
   async loadText(text: string) {
+    if (this.#locked) return;
     const t = text.replace(/\s+/g, "");
     if (t === "" || !BASE64.test(t)) return this.#fail(PsbtText.pasteInvalid);
     await this.#open(t);
@@ -279,6 +299,7 @@ export class PsbtModel extends Model {
 
   /** Pay's Create Unsigned (QT-077): the PSBT, and whether it is on the clipboard already. */
   async loadUnsigned(psbt: string, copied: boolean) {
+    if (this.#locked) return;
     if ((await this.#open(psbt)) && copied) this.#say(PsbtText.unsignedCopied);
   }
 
@@ -287,7 +308,8 @@ export class PsbtModel extends Model {
     if (!(device ? this.canSignOnDevice : this.canSign) || !a || !this.psbt || this.walletId === null) return;
     // `null` while the fee is unknown; the engine refuses to sign then (review H1).
     if (a.total === null) return this.#fail(PsbtText.noExternalAmount);
-    const { walletId, psbt } = this;
+    const { walletId, psbt, grants } = this;
+    const since = grants.epoch;
     this.#to("signing");
     try {
       if (device) {
@@ -299,8 +321,14 @@ export class PsbtModel extends Model {
           return this.#to("ready");
         }
       }
-      const signed = await this.grants.withGrant({ kind: "spend", maxDuffs: a.total }, walletId, (grant) =>
-        device ? this.api.trezorSignPsbt(walletId, psbt, grant.id) : this.api.signPsbt(walletId, psbt, grant.id),
+      const said = namedElsewhere({ head: t("components.pinStep.signTotal", { amount: this.#amount(a.total) }), tail: "" });
+      const signed = await grants.withGrant(
+        { kind: "payment", maxDuffs: a.total, to: { kind: "psbt", psbt } },
+        walletId,
+        (grant) => (device ? this.api.trezorSignPsbt(walletId, psbt, grant.id) : this.api.signPsbt(walletId, psbt, grant.id)),
+        since,
+        undefined,
+        said,
       );
       if (signed) {
         // The signatures are kept even if reading them back fails; the old analysis is dropped
@@ -371,17 +399,21 @@ export class PsbtModel extends Model {
   }
 
   async #open(psbt: string): Promise<boolean> {
+    if (this.#locked) return false;
     const had = this.psbt !== null;
     this.step = "loading";
     this.message = null;
     this.error = null;
     this.changed();
     try {
-      this.analysis = await this.api.analyzePsbt(this.walletId, psbt);
+      const analyzed = await this.api.analyzePsbt(this.walletId, psbt);
+      if (this.#locked) return false;
+      this.analysis = analyzed;
       this.psbt = psbt;
       this.#to("ready");
       return true;
     } catch (e) {
+      if (this.#locked) return false;
       const why = psbtErrorText(e);
       this.error = hasCode(e, "psbt.invalid") || hasCode(e, "psbt.too_large") ? PsbtText.loadFailed(why) : why;
       this.#to(had ? "ready" : "empty");

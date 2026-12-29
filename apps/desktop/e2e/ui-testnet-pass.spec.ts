@@ -10,9 +10,9 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByTestId("hero").waitFor();
     await expect(page.getByTestId("platform-card-transfer")).toHaveCount(0);
     await openTransfer(page, "platformToCore");
-    await expect(page.getByTestId("transfer-amount")).toHaveValue("0.40000000");
+    await expect(page.getByTestId("transfer-amount")).toHaveValue("0.40");
     await page.getByTestId("transfer-continue").click();
-    await expect(page.getByTestId("platform-move-quote-total")).toContainText("0.40000000");
+    await expect(page.getByTestId("platform-move-quote-total")).toContainText("0.40");
     await expect(page.getByTestId("platform-move-quote-duffs")).toContainText("0.39998");
     await page.keyboard.press("Escape");
     await openTransfer(page, "coreToPlatform");
@@ -58,7 +58,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.getByTestId("transfer-fee")).not.toHaveClass(/form-problem/);
     await expect(page.getByTestId("transfer-pause-mixing")).toBeVisible();
     await page.getByTestId("transfer-amount").fill("1000");
-    await expect(page.getByTestId("transfer-fee")).toHaveText(/Not enough spendable Dash/);
+    await expect(page.getByTestId("transfer-fee")).toHaveText(/More than your Dash balance/);
     await page.getByTestId("transfer-pause-mixing").click();
     await expect(page.getByTestId("transfer-pause-mixing")).toHaveCount(0);
   });
@@ -109,14 +109,15 @@ for (const theme of ["light", "dark"] as const) {
     await platform.press("Enter");
     await expect(page.getByTestId("platform-receive-loading")).toBeVisible();
     await expect(platform).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(shielded).toBeFocused();
+    // Dash, Shielded, Platform: Shielded is the pool before Platform.
     await page.keyboard.press("Shift+Tab");
+    await expect(shielded).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(platform).toBeFocused();
     await pending.evaluate((release) => release());
     await expect(page.getByTestId("platform-receive-qr")).toBeVisible();
     await expect(platform).toBeFocused();
-    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
     await expect(shielded).toBeFocused();
     await page.evaluate(() => {
       const f = window.__dwFixture!;
@@ -135,13 +136,15 @@ for (const theme of ["light", "dark"] as const) {
     await expect(shielded).toBeFocused();
     expect(await group!.evaluate((el) => el.isConnected)).toBe(true);
     await page.keyboard.press("Tab");
-    await expect(page.getByTestId("shielded-receive-address").getByRole("button")).toBeFocused();
+    await expect(platform).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.getByTestId("shielded-receive-copy")).toBeFocused();
     await page.getByTestId("receive-select-dash").focus();
     await page.keyboard.press("Space");
     await expect(page.getByTestId("receive-qr")).toBeVisible();
     await expect(page.getByTestId("receive-select-dash")).toBeFocused();
     await page.keyboard.press("Tab");
-    await expect(platform).toBeFocused();
+    await expect(shielded).toBeFocused();
   });
 
   test(`Receive selects one QR and requests opt in individually, ${theme}`, async ({ page }) => {

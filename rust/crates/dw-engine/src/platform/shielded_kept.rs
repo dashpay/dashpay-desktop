@@ -10,8 +10,9 @@
 //! So the engine keeps each row the library recorded in `app.sqlite`, and a
 //! read adds back the rows the library no longer holds, in place of the
 //! scan's rows that hold their notes, as the library itself prefers a live
-//! row to the scan's. Display only: nothing here writes the library's store
-//! or reads a balance.
+//! row to the scan's. Nothing here writes the library's store or reads a
+//! balance. While a dispatched spend is open, `shielded_pool` rebuilds its
+//! row from the kept one, by whose outputs a scan then proves it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -19,6 +20,7 @@ use dashcore::blockdata::transaction::special_transaction::asset_unlock::qualifi
 use dashcore::{OutPoint, ScriptBuf};
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use dw_appdb::dispatch::{ArtifactStatus, ShieldedArtifact};
+use dw_vault::Vault;
 use platform_wallet::wallet::shielded::{
     ShieldedActivityEntry, ShieldedActivityKind as Kind, ShieldedActivityStatus as Status,
     ShieldedDirection as Direction, sort_activity_for_display,
@@ -28,14 +30,14 @@ use serde::{Deserialize, Serialize};
 use super::shielded_restored::scanned;
 use crate::{NetworkSession, WalletId};
 
-const PREFIX: &str = "shielded.history_row.";
+pub(super) const PREFIX: &str = "shielded.history_row.";
 
 fn key(id: &[u8; 32]) -> String {
     format!("{PREFIX}{}", hex::encode(id))
 }
 
 /// A kept row as `app.sqlite` stores it, its bytes in hex.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Stored {
     kind: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,11 +47,41 @@ struct Stored {
     fee: Option<u64>,
     counterparty: Option<String>,
     memo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private: Option<String>,
     block_height: Option<u64>,
     status: u8,
     created_at_ms: u64,
     note_cmxs: Vec<String>,
     spent_nullifiers: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, zeroize::ZeroizeOnDrop)]
+struct PrivateDetails {
+    counterparty: Option<String>,
+    memo: Option<String>,
+}
+
+// The Core output script and the token ID are public and are also used
+// to recognize withdrawals and group token activity while locked.
+fn public_counterparty(kind: u8) -> bool {
+    kind == Kind::Withdrawal.tag() || kind == Kind::TokenShieldedTransfer.tag()
+}
+
+pub(super) fn migrate(
+    vault: &Vault,
+    wallet: &str,
+    key: &str,
+    value: &str,
+) -> Result<Option<String>, dw_appdb::AppDbError> {
+    let mut row: Stored = match serde_json::from_str(value) {
+        Ok(row) => row,
+        Err(_) => return Ok(None),
+    };
+    row.seal(vault, wallet, key)?;
+    serde_json::to_string(&row)
+        .map(Some)
+        .map_err(super::shielded_metadata::encode_error)
 }
 
 fn identity_of(kind: &Kind) -> Option<[u8; 32]> {
@@ -80,6 +112,7 @@ impl Stored {
             fee: e.fee,
             counterparty: e.counterparty.as_ref().map(hex::encode),
             memo: e.memo.as_ref().map(hex::encode),
+            private: None,
             block_height: e.block_height,
             status: match e.status {
                 Status::Pending => 0,
@@ -91,6 +124,49 @@ impl Stored {
             note_cmxs: e.note_cmxs.iter().map(hex::encode).collect(),
             spent_nullifiers: e.spent_nullifiers.iter().map(hex::encode).collect(),
         }
+    }
+
+    fn details(&mut self) -> PrivateDetails {
+        PrivateDetails {
+            counterparty: (!public_counterparty(self.kind))
+                .then(|| self.counterparty.take())
+                .flatten(),
+            memo: self.memo.take(),
+        }
+    }
+
+    fn seal(&mut self, vault: &Vault, wallet: &str, key: &str) -> Result<(), dw_appdb::AppDbError> {
+        let details = self.details();
+        if details.counterparty.is_some() || details.memo.is_some() {
+            self.private = Some(super::shielded_metadata::seal(
+                vault, wallet, key, &details,
+            )?);
+        }
+        Ok(())
+    }
+
+    fn opened_entry(
+        mut self,
+        vault: &Vault,
+        wallet: &str,
+        key: &str,
+        id: [u8; 32],
+    ) -> Option<ShieldedActivityEntry> {
+        // Legacy plaintext is input to migration only.
+        self.details();
+        let private = self.private.take();
+        let mut entry = self.entry(id)?;
+        if let Some(private) = private
+            && let Some(details) =
+                super::shielded_metadata::open::<PrivateDetails>(vault, wallet, key, &private)
+        {
+            let decode = |s: Option<&str>| s.and_then(|v| hex::decode(v).ok());
+            if !public_counterparty(entry.kind.tag()) {
+                entry.counterparty = decode(details.counterparty.as_deref());
+            }
+            entry.memo = decode(details.memo.as_deref());
+        }
+        Some(entry)
     }
 
     fn entry(self, id: [u8; 32]) -> Option<ShieldedActivityEntry> {
@@ -133,7 +209,10 @@ impl Stored {
 /// row lacks: after a restart the engine rebuilds an open spend's row with
 /// no recipient, memo or kind of its own ([`super::shielded_pool::keep_spend_rows`]).
 /// The status and the height are the library's.
-fn refine(kept: &ShieldedActivityEntry, row: &ShieldedActivityEntry) -> ShieldedActivityEntry {
+pub(super) fn refine(
+    kept: &ShieldedActivityEntry,
+    row: &ShieldedActivityEntry,
+) -> ShieldedActivityEntry {
     let payment = kept.kind == Kind::ShieldFromAssetLock
         && row.kind == Kind::Sent
         && row.direction == Direction::Out;
@@ -205,7 +284,9 @@ pub(crate) fn to_keep(
 /// was closed, or before its row read confirmed). A scan row that holds a
 /// note or a nullifier of a row put back, or has its id (a payment the scan
 /// found on its own), is that row's spend seen by the scan, and is left
-/// out, as the library leaves out a scan's cluster a recorded row holds.
+/// out, as the library leaves out a scan's cluster a recorded row holds. So
+/// is one that holds a note a recorded row learned only after the scan
+/// (`shielded_pool::confirm_by_outputs`).
 /// Sorted for display.
 pub(crate) fn merge(
     entries: Vec<ShieldedActivityEntry>,
@@ -233,7 +314,12 @@ pub(crate) fn merge(
         })
         .collect();
     let ids: HashSet<[u8; 32]> = back.iter().map(|k| k.id).collect();
-    let cmxs: HashSet<[u8; 32]> = back.iter().flat_map(|k| k.note_cmxs.clone()).collect();
+    let cmxs: HashSet<[u8; 32]> = (back.iter())
+        .chain(entries.iter().filter(|e| !scanned(e)))
+        .flat_map(|k| k.note_cmxs.clone())
+        .collect();
+    // Not a recorded row's: another device may have spent the notes of one
+    // that failed or still waits.
     let nullifiers: HashSet<[u8; 32]> = (back.iter())
         .flat_map(|k| k.spent_nullifiers.clone())
         .collect();
@@ -258,13 +344,17 @@ pub(crate) fn merge(
 /// `wallet`'s kept rows. A row that cannot be read is skipped.
 pub(crate) fn read(
     db: &dw_appdb::AppDb,
+    vault: &Vault,
     wallet: WalletId,
 ) -> Result<Vec<ShieldedActivityEntry>, dw_appdb::AppDbError> {
-    let scope = dw_appdb::local_scope(&wallet.to_string());
+    let wallet = wallet.to_string();
+    let scope = dw_appdb::local_scope(&wallet);
     Ok((db.settings_with_prefix(&scope, PREFIX)?.into_iter())
         .filter_map(|(key, value)| {
             let id = hex32(&key[PREFIX.len()..])?;
-            serde_json::from_str::<Stored>(&value).ok()?.entry(id)
+            serde_json::from_str::<Stored>(&value)
+                .ok()?
+                .opened_entry(vault, &wallet, &key, id)
         })
         .collect())
 }
@@ -273,12 +363,12 @@ pub(crate) fn read(
 /// fee rate the engine's Shielded withdrawals ask for, the fee its payload
 /// names. Platform carves it out of the payout from asset unlock conversion
 /// v1 on; before, it pays the whole amount.
-const UNLOCK_FEE: u64 =
+pub(crate) const UNLOCK_FEE: u64 =
     ASSET_UNLOCK_TX_SIZE as u64 * super::shielded_pool::CORE_FEE_PER_BYTE as u64;
 
 /// How long before a withdrawal was recorded its unlock may read: a block's
 /// time may run behind the device's clock.
-const UNLOCK_BEFORE_SECS: u64 = 7_200;
+pub(crate) const CLOCK_SKEW_SECS: u64 = 7_200;
 
 /// An asset unlock output paying the wallet.
 #[derive(Debug, Clone)]
@@ -311,8 +401,9 @@ enum Pays {
 struct Claim {
     script: ScriptBuf,
     pays: Pays,
-    /// UNIX seconds it was recorded.
-    at: u64,
+    /// UNIX seconds it was recorded; `None` where its payout is not told by
+    /// the time.
+    at: Option<u64>,
     /// The wallet's own, not another wallet's.
     own: bool,
 }
@@ -331,8 +422,7 @@ impl Claim {
         };
         amount
             && self.script == u.script
-            && u.time
-                .is_none_or(|t| self.at <= t.saturating_add(UNLOCK_BEFORE_SECS))
+            && (u.time.zip(self.at)).is_none_or(|(t, at)| at <= t.saturating_add(CLOCK_SKEW_SECS))
     }
 }
 
@@ -363,19 +453,9 @@ impl KeptWithdrawals {
     /// takes the oldest own move and every other wallet's withdrawal that
     /// may have paid it, so none of those names a later payout received.
     pub(crate) fn received(&self, unlocks: Vec<Unlock>) -> HashSet<OutPoint> {
-        let order = |u: &Unlock| (u.time.is_none(), u.time, u.outpoint);
-        let mut payouts: BTreeMap<u64, Vec<Unlock>> = BTreeMap::new();
-        for u in unlocks {
-            payouts.entry(u.index).or_default().push(u);
-        }
-        let mut payouts: Vec<Vec<Unlock>> = payouts.into_values().collect();
-        for copies in &mut payouts {
-            copies.sort_by_key(order);
-        }
-        payouts.sort_by_key(|copies| order(&copies[0]));
         let mut open = vec![true; self.claims.len()];
         let mut received = HashSet::new();
-        for copies in payouts {
+        for copies in payouts(unlocks) {
             let u = &copies[0];
             let may: Vec<usize> = (0..self.claims.len())
                 .filter(|&i| open[i] && self.claims[i].may_pay(u))
@@ -400,6 +480,202 @@ impl KeptWithdrawals {
     }
 }
 
+/// `unlocks` as payouts, the oldest first: the unlocks of one withdrawal
+/// index (Platform signed it again under another txid) are one payout,
+/// each payout's copies the oldest first.
+fn payouts(unlocks: Vec<Unlock>) -> Vec<Vec<Unlock>> {
+    let order = |u: &Unlock| (u.time.is_none(), u.time, u.outpoint);
+    let mut payouts: BTreeMap<u64, Vec<Unlock>> = BTreeMap::new();
+    for u in unlocks {
+        payouts.entry(u.index).or_default().push(u);
+    }
+    let mut payouts: Vec<Vec<Unlock>> = payouts.into_values().collect();
+    for copies in &mut payouts {
+        copies.sort_by_key(order);
+    }
+    payouts.sort_by_key(|copies| order(&copies[0]));
+    payouts
+}
+
+/// A move to Core of the wallet's own whose payout is awaited
+/// ([`super::incoming`]): a "Move to Dash wallet" quoted `duffs`, or a
+/// Shielded withdrawal of `duffs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Awaited {
+    pub script: ScriptBuf,
+    pub duffs: u64,
+    /// A Shielded withdrawal, not a move from Platform.
+    pub withdrawn: bool,
+    /// UNIX seconds it was recorded; `None` where the script was issued for its
+    /// move, so that its payout is known by that, whatever this device's clock
+    /// said.
+    pub at: Option<u64>,
+}
+
+/// Which of `awaited` an output of `unlocks` paid.
+pub(crate) fn paid(awaited: &[Awaited], unlocks: Vec<Unlock>) -> Vec<bool> {
+    let mut paid = vec![false; awaited.len()];
+    for (i, _) in pairs(awaited, unlocks) {
+        paid[i] = true;
+    }
+    paid
+}
+
+/// Each of `awaited` an output of `unlocks` paid, with that payout's
+/// outputs (every copy Platform signed of it), by the rule of
+/// [`KeptWithdrawals::received`]: the oldest payout first, each the payout
+/// of the oldest move still open that may have paid it, and a move paid by
+/// one payout at most. Those with no time come first, in the order given.
+pub(crate) fn pairs(awaited: &[Awaited], unlocks: Vec<Unlock>) -> Vec<(usize, Vec<OutPoint>)> {
+    let claims = claims_of(awaited);
+    let mut order: Vec<usize> = (0..claims.len()).collect();
+    order.sort_by_key(|&i| claims[i].at);
+    let mut open = vec![true; claims.len()];
+    let mut pairs = Vec::new();
+    for copies in payouts(unlocks) {
+        let u = &copies[0];
+        if let Some(&i) = order.iter().find(|&&i| open[i] && claims[i].may_pay(u)) {
+            open[i] = false;
+            pairs.push((i, copies.iter().map(|c| c.outpoint).collect()));
+        }
+    }
+    pairs
+}
+
+fn claims_of(awaited: &[Awaited]) -> Vec<Claim> {
+    (awaited.iter())
+        .map(|a| Claim {
+            script: a.script.clone(),
+            pays: if a.withdrawn {
+                Pays::Withdrawn(a.duffs)
+            } else {
+                Pays::Quoted(a.duffs)
+            },
+            at: a.at,
+            own: true,
+        })
+        .collect()
+}
+
+/// Where an asset unlock of the wallet's history stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// Mined or InstantSend-locked.
+    Settled,
+    /// Unmined, and a block may still mine it.
+    Minable,
+    /// Unmined and never minable (a version 1 unlock past its window), or
+    /// abandoned.
+    Dead,
+}
+
+/// The unmined unlocks of `unlocks` that are the wallet's own: each pays a
+/// move of `awaited` by [`pairs`], and nothing a peer could relay makes a
+/// second claim on it. dash-spv checks no unlock's quorum signature, so a
+/// peer may relay a copy of a real unlock under its index, or a forgery
+/// under another, paying the same script and amount. So a move names no
+/// unmined unlock once a copy of its payout is settled, nor while more
+/// than one payout that may still settle may pay it (none is own until a
+/// lock or a block tells them apart), and a payout names one unmined
+/// unlock at most: none while two of its copies may still be mined.
+pub(crate) fn own_unlocks(
+    awaited: &[Awaited],
+    unlocks: Vec<(Unlock, Standing)>,
+) -> HashSet<dashcore::Txid> {
+    let standing: HashMap<OutPoint, Standing> =
+        (unlocks.iter()).map(|(u, s)| (u.outpoint, *s)).collect();
+    let all: Vec<Unlock> = unlocks.into_iter().map(|(u, _)| u).collect();
+    let claims = claims_of(awaited);
+    let paired = pairs(awaited, all.clone());
+    let live = |copies: &[Unlock]| {
+        copies
+            .iter()
+            .any(|c| standing[&c.outpoint] != Standing::Dead)
+    };
+    let payouts = payouts(all);
+    let mut own = HashSet::new();
+    for (i, outs) in &paired {
+        if outs.iter().any(|o| standing[o] == Standing::Settled) {
+            continue;
+        }
+        let elsewhere: HashSet<&OutPoint> = (paired.iter())
+            .filter(|(j, _)| j != i)
+            .flat_map(|(_, o)| o)
+            .collect();
+        let contenders = (payouts.iter())
+            .filter(|copies| {
+                live(copies)
+                    && claims[*i].may_pay(&copies[0])
+                    && !copies.iter().any(|c| elsewhere.contains(&c.outpoint))
+            })
+            .count();
+        if contenders > 1 {
+            continue;
+        }
+        let minable: BTreeSet<dashcore::Txid> = (outs.iter())
+            .filter(|o| standing[*o] == Standing::Minable)
+            .map(|o| o.txid)
+            .collect();
+        if let [txid] = minable.into_iter().collect::<Vec<_>>()[..] {
+            own.insert(txid);
+        }
+    }
+    own
+}
+
+/// The wallet's own moves to Core whose payout an asset unlock may be,
+/// with what each was (history's purpose of the unlock): every "Move to
+/// Dash wallet" that was signed, executed or may still, as
+/// [`own_moves`] counts them, and its Shielded withdrawals that may still
+/// pay ([`own_withdrawals`], [`by_link`]). A read that fails names nothing;
+/// where only the links can't be read, the recorded time decides which payout
+/// is whose, and a withdrawal whose row is damaged is not named.
+pub(crate) async fn own_payouts(
+    session: &NetworkSession,
+    wallet: WalletId,
+) -> Vec<(Awaited, crate::history::TxPurpose)> {
+    use crate::history::TxPurpose;
+    let mut out = Vec::new();
+    match super::platform_moves::records(session, wallet).await {
+        Ok(moves) => out.extend(own_moves(&moves).into_iter().map(|c| {
+            let duffs = match c.pays {
+                Pays::Quoted(d) | Pays::Withdrawn(d) => d,
+            };
+            let awaited = Awaited {
+                script: c.script,
+                duffs,
+                withdrawn: false,
+                at: c.at,
+            };
+            (awaited, TxPurpose::FromPlatform)
+        })),
+        Err(e) => {
+            tracing::warn!(wallet_id = %wallet, error = %e, "the moves to Core could not be read");
+        }
+    }
+    match own_withdrawals(session, wallet).await {
+        Ok(mut rows) => {
+            let links = super::incoming::links(session, wallet).await;
+            let links = links.unwrap_or_else(|e| {
+                tracing::warn!(wallet_id = %wallet, error = %e, "the payments of the Shielded withdrawals could not be read");
+                Default::default()
+            });
+            match by_link(session, wallet, &rows, &links).await {
+                Ok(followed) => rows.extend(followed),
+                Err(e) => {
+                    tracing::warn!(wallet_id = %wallet, error = %e, "the damaged rows of Shielded withdrawals could not be read");
+                }
+            }
+            let (_, awaited) = super::incoming::oldest_first(&rows, |id| links.contains_key(id));
+            out.extend(awaited.into_iter().map(|a| (a, TxPurpose::FromShielded)));
+        }
+        Err(e) => {
+            tracing::warn!(wallet_id = %wallet, error = %e, "the Shielded withdrawals could not be read");
+        }
+    }
+    out
+}
+
 /// [`Stored`]'s status of a confirmed row.
 const CONFIRMED: u8 = 1;
 /// [`Stored`]'s status of a failed row.
@@ -416,6 +692,12 @@ struct KeptWithdrawal {
     created_at_ms: u64,
 }
 
+/// A kept row's status, whatever else of the row reads.
+#[derive(Deserialize)]
+struct KeptStatus {
+    status: u8,
+}
+
 /// A kept withdrawal row that did not fail, with its wallet and activity.
 pub(crate) struct KeptRow {
     owner: String,
@@ -423,7 +705,15 @@ pub(crate) struct KeptRow {
     confirmed: bool,
     script: ScriptBuf,
     duffs: u64,
+    credits: u64,
     at: u64,
+}
+
+/// The script stored as `hex`; `None` where it is damaged: no address's.
+pub(super) fn address_script(hex: &str) -> Option<ScriptBuf> {
+    let script = ScriptBuf::from(hex::decode(hex).ok()?);
+    dashcore::address::Payload::from_script(&script).ok()?;
+    Some(script)
 }
 
 /// Every wallet's kept withdrawal rows that did not fail. A row that cannot
@@ -441,8 +731,9 @@ pub(crate) fn kept_withdrawal_rows(
                 owner,
                 id: hex32(key.strip_prefix(PREFIX)?)?,
                 confirmed: r.status == CONFIRMED,
-                script: ScriptBuf::from(hex::decode(r.counterparty?).ok()?),
+                script: address_script(&r.counterparty?)?,
                 duffs: r.amount / CREDITS_PER_DUFF,
+                credits: r.amount,
                 at: r.created_at_ms / 1_000,
             })
         })
@@ -477,7 +768,10 @@ impl Outcomes {
 }
 
 /// `owner`'s artifacts; `None` when the journal does not read.
-async fn artifacts(session: &NetworkSession, owner: &str) -> Option<Vec<ShieldedArtifact>> {
+pub(super) async fn artifacts(
+    session: &NetworkSession,
+    owner: &str,
+) -> Option<Vec<ShieldedArtifact>> {
     let owner = owner.parse::<WalletId>().ok()?;
     if !session.leases.journal_ready() {
         return None;
@@ -516,7 +810,7 @@ pub(crate) fn sort_kept(
             claims.push(Claim {
                 script: r.script,
                 pays: Pays::Withdrawn(r.duffs),
-                at: r.at,
+                at: Some(r.at),
                 own,
             });
         }
@@ -542,7 +836,7 @@ fn own_moves(moves: &[super::platform_moves::MoveRecord]) -> Vec<Claim> {
             Some(Claim {
                 script: to.assume_checked().script_pubkey(),
                 pays: Pays::Quoted(m.expected_duffs),
-                at: m.at,
+                at: Some(m.at),
                 own: true,
             })
         })
@@ -606,18 +900,133 @@ pub(crate) async fn kept_withdrawals(
     kept
 }
 
+/// A Shielded withdrawal of the wallet's own that may still pay out on
+/// Core ([`super::incoming`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OwnWithdrawal {
+    /// The spend's activity id: its shielded history row's.
+    pub id: [u8; 32],
+    pub script: ScriptBuf,
+    pub credits: u64,
+    pub duffs: u64,
+    /// UNIX seconds the row was recorded.
+    pub at: u64,
+}
+
+impl OwnWithdrawal {
+    pub(crate) fn awaited(&self) -> Awaited {
+        Awaited {
+            script: self.script.clone(),
+            duffs: self.duffs,
+            withdrawn: true,
+            at: Some(self.at),
+        }
+    }
+}
+
+/// Whether an own kept withdrawal row, not failed, may still pay: a
+/// confirmed one; else one whose spend's dispatch artifact exists and is
+/// not settled unexecuted (a spend refused before its artifact was written,
+/// or released unsent, has none: its notes are the pool's again). With no
+/// artifacts read (`None`) it may.
+pub(crate) fn may_still_pay(
+    confirmed: bool,
+    id: &[u8; 32],
+    artifacts: Option<&[ShieldedArtifact]>,
+) -> bool {
+    confirmed
+        || artifacts.is_none_or(|a| {
+            (a.iter()).any(|a| {
+                a.activity == *id
+                    && !matches!(
+                        a.status,
+                        ArtifactStatus::NotExecuted | ArtifactStatus::Archived
+                    )
+            })
+        })
+}
+
+/// `wallet`'s kept withdrawal rows that may still pay ([`may_still_pay`]).
+pub(crate) async fn own_withdrawals(
+    session: &NetworkSession,
+    wallet: WalletId,
+) -> Result<Vec<OwnWithdrawal>, crate::EngineError> {
+    let this = wallet.to_string();
+    let rows = session.appdb_op(kept_withdrawal_rows).await?;
+    let rows: Vec<KeptRow> = rows.into_iter().filter(|r| r.owner == this).collect();
+    let artifacts = match rows.iter().any(|r| !r.confirmed) {
+        true => artifacts(session, &this).await,
+        false => None,
+    };
+    Ok((rows.into_iter())
+        .filter(|r| may_still_pay(r.confirmed, &r.id, artifacts.as_deref()))
+        .map(|r| OwnWithdrawal {
+            id: r.id,
+            script: r.script,
+            credits: r.credits,
+            duffs: r.duffs,
+            at: r.at,
+        })
+        .collect())
+}
+
+/// `wallet`'s withdrawals made for a payment whose kept row is damaged, as
+/// their link says what they pay: each that may still pay by [`may_still_pay`]
+/// and by the row, as far as that reads. `rows`: those a whole row names. One
+/// not confirmed counts only with its spend in the journal: a link is written
+/// before the spend goes, and may be of one that never went.
+async fn by_link(
+    session: &NetworkSession,
+    wallet: WalletId,
+    rows: &[OwnWithdrawal],
+    links: &super::incoming::Links,
+) -> Result<Vec<OwnWithdrawal>, crate::EngineError> {
+    let whole: HashSet<[u8; 32]> = rows.iter().map(|r| r.id).collect();
+    let mut damaged: Vec<OwnWithdrawal> = (links.iter())
+        .filter(|(id, _)| !whole.contains(*id))
+        .filter_map(|(id, link)| link.withdrawal(*id))
+        .collect();
+    if damaged.is_empty() {
+        return Ok(damaged);
+    }
+    let this = wallet.to_string();
+    let scope = dw_appdb::local_scope(&this);
+    let kept = (session.appdb_op(move |db| db.settings_with_prefix_lossy(&scope, PREFIX))).await?;
+    let ids: HashSet<[u8; 32]> = damaged.iter().map(|w| w.id).collect();
+    let status: HashMap<[u8; 32], Option<u8>> = (kept.into_iter())
+        .filter_map(|(key, value)| {
+            let id = hex32(key.strip_prefix(PREFIX)?).filter(|id| ids.contains(id))?;
+            let row = value.and_then(|v| serde_json::from_str::<KeptStatus>(&v).ok());
+            Some((id, row.map(|r| r.status)))
+        })
+        .collect();
+    damaged.retain(|w| status.get(&w.id).is_some_and(|s| *s != Some(FAILED)));
+    if damaged.is_empty() {
+        return Ok(damaged);
+    }
+    let artifacts = artifacts(session, &this).await.unwrap_or_default();
+    damaged.retain(|w| {
+        let confirmed = status[&w.id] == Some(CONFIRMED);
+        may_still_pay(confirmed, &w.id, Some(&artifacts))
+    });
+    Ok(damaged)
+}
+
 pub(super) fn write_payment(
     db: &dw_appdb::AppDb,
+    vault: &Vault,
     wallet: WalletId,
     txid: dashcore::Txid,
     row: &ShieldedActivityEntry,
 ) -> Result<(), dw_appdb::AppDbError> {
-    let value = serde_json::to_string(&Stored::of(row))
-        .map_err(|error| dw_appdb::AppDbError::Corrupt(error.to_string()))?;
+    let name = key(&row.id);
+    let mut stored = Stored::of(row);
+    stored.seal(vault, &wallet.to_string(), &name)?;
+    let value = serde_json::to_string(&stored).map_err(super::shielded_metadata::encode_error)?;
     db.set_scoped_settings_durable(&[
         (
             &dw_appdb::local_scope(&wallet.to_string()),
-            &key(&row.id),
+            &name,
             Some(&value),
         ),
         (
@@ -631,42 +1040,58 @@ pub(super) fn write_payment(
 /// Keeps `rows` for `wallet`, durably, replacing what it kept of each.
 pub(crate) fn write(
     db: &dw_appdb::AppDb,
+    vault: &Vault,
     wallet: WalletId,
     rows: &[ShieldedActivityEntry],
 ) -> Result<(), dw_appdb::AppDbError> {
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let scope = dw_appdb::local_scope(&wallet.to_string());
-    let mut values = Vec::with_capacity(rows.len());
+    let wallet = wallet.to_string();
+    let scope = dw_appdb::local_scope(&wallet);
+    let mut replacements = Vec::with_capacity(rows.len());
     for row in rows {
         let name = key(&row.id);
-        let value = serde_json::to_string(&Stored::of(row))
-            .map_err(|error| dw_appdb::AppDbError::Corrupt(error.to_string()))?;
-        if row.kind == Kind::ShieldFromAssetLock {
-            let stored = db.setting(&scope, &name)?;
-            if let Some(previous) = stored
+        let mut replacement = Stored::of(row);
+        replacement.seal(vault, &wallet, &name)?;
+        replacements.push((name, replacement));
+    }
+    loop {
+        let mut batch = Vec::with_capacity(replacements.len());
+        for (name, replacement) in &replacements {
+            let current = db.setting(&scope, name)?;
+            let mut next = replacement.clone();
+            if let Some(mut previous) = current
                 .as_deref()
                 .and_then(|text| serde_json::from_str::<Stored>(text).ok())
-                && previous.kind == Kind::Sent.tag()
             {
-                continue;
+                if next.kind == Kind::ShieldFromAssetLock.tag() && previous.kind == Kind::Sent.tag()
+                {
+                    continue;
+                }
+                // A generic row read while locked can update status and
+                // height without erasing its encrypted details.
+                if next.private.is_none() {
+                    previous.seal(vault, &wallet, name)?;
+                    next.private = previous.private;
+                }
             }
-            db.set_scoped_settings_if_durable(
-                Some((&scope, &name, stored.as_deref())),
-                &[(&scope, &name, Some(&value))],
-            )?;
-        } else {
-            values.push((name, value));
+            let value =
+                serde_json::to_string(&next).map_err(super::shielded_metadata::encode_error)?;
+            batch.push((name.as_str(), current, value));
+        }
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let guards: Vec<_> = batch
+            .iter()
+            .map(|(name, old, _)| (scope.as_str(), *name, old.as_deref()))
+            .collect();
+        let writes: Vec<_> = batch
+            .iter()
+            .map(|(name, _, new)| (scope.as_str(), *name, Some(new.as_str())))
+            .collect();
+        if db.set_scoped_settings_guarded_durable(&guards, &writes)? {
+            return Ok(());
         }
     }
-    if values.is_empty() {
-        return Ok(());
-    }
-    let writes: Vec<(&str, Option<&str>)> = (values.iter())
-        .map(|(k, v)| (k.as_str(), Some(v.as_str())))
-        .collect();
-    db.set_settings_durable(&scope, &writes)
 }
 
 /// Keeps `row`, a spend's row as the library holds it before its first
@@ -674,15 +1099,22 @@ pub(crate) fn write(
 /// refined.
 pub(crate) fn stage(
     db: &dw_appdb::AppDb,
+    vault: &Vault,
     wallet: WalletId,
     row: ShieldedActivityEntry,
 ) -> Result<(), dw_appdb::AppDbError> {
-    let scope = dw_appdb::local_scope(&wallet.to_string());
-    let kept: Vec<ShieldedActivityEntry> = (db.setting(&scope, &key(&row.id))?)
-        .and_then(|v| serde_json::from_str::<Stored>(&v).ok()?.entry(row.id))
+    let wallet_key = wallet.to_string();
+    let scope = dw_appdb::local_scope(&wallet_key);
+    let name = key(&row.id);
+    let kept: Vec<ShieldedActivityEntry> = (db.setting(&scope, &name)?)
+        .and_then(|v| {
+            serde_json::from_str::<Stored>(&v)
+                .ok()?
+                .opened_entry(vault, &wallet_key, &name, row.id)
+        })
         .into_iter()
         .collect();
-    write(db, wallet, &to_keep(&[row], &kept))
+    write(db, vault, wallet, &to_keep(&[row], &kept))
 }
 
 /// The activity ids of `wallet`'s spends the journal settled executed.

@@ -57,6 +57,13 @@ const TRUSTED_ONLY_ALLOWED: bool = cfg!(any(debug_assertions, test));
 /// How long a quorum SPV has not verified waits for it while SPV runs
 /// (rule 3).
 pub(crate) const UNKNOWN_QUORUM_WAIT: Duration = Duration::from_secs(120);
+/// How long a quorum wait may last inside a read the user waits on
+/// ([`WaitBound`]): well inside the read's own budget
+/// (`bounded_read::READ_BUDGET`, 30 s), so the read ends with
+/// `platform.timeout` and can be tried again while SPV catches up. Waits
+/// outside such a read (the background passes) keep [`UNKNOWN_QUORUM_WAIT`];
+/// a protocol-version refresh bounds its own by its deadline.
+pub(crate) const INTERACTIVE_QUORUM_WAIT: Duration = Duration::from_secs(10);
 /// A quorum that failed closed fails at once for this long: the SDK retries
 /// a failed proof on other nodes, which cite the same quorum.
 const FAILED_CLOSED_FOR: Duration = Duration::from_secs(30);
@@ -245,7 +252,7 @@ pub(crate) struct TrustProvider {
     /// SPV runs now: a quorum it has not verified may still be verified.
     spv_running: Arc<AtomicBool>,
     /// The height this SPV run's synced masternode list reached; 0 before.
-    list_height: AtomicU32,
+    list_height: Arc<AtomicU32>,
     unknown_quorum_wait: Duration,
     spv_poll: Duration,
     spv_lookup_timeout: Duration,
@@ -274,7 +281,7 @@ impl TrustProvider {
             #[cfg(test)]
             every_run_synced: AtomicBool::new(false),
             spv_running: Arc::default(),
-            list_height: AtomicU32::new(0),
+            list_height: Arc::default(),
             unknown_quorum_wait: UNKNOWN_QUORUM_WAIT,
             spv_poll: SPV_POLL,
             spv_lookup_timeout: SPV_LOOKUP_TIMEOUT,
@@ -466,6 +473,44 @@ impl TrustProvider {
         }
     }
 
+    /// A Platform quorum's key only when SPV verified the quorum, in every
+    /// mode and whatever the toggle: never the trusted service's answer, and
+    /// no wait for SPV. For a signature that lets money move on it alone
+    /// (`send::payout`).
+    pub(crate) async fn spv_verified_key(
+        &self,
+        quorum_type: u32,
+        quorum_hash: [u8; 32],
+        height: u32,
+    ) -> Option<[u8; 48]> {
+        if !dash_context_provider::is_platform_quorum_type(self.network.core_network(), quorum_type)
+        {
+            return None;
+        }
+        let quorum = (quorum_type, quorum_hash);
+        if let Some(key) = guard(&self.cache).get(&quorum) {
+            return Some(*key);
+        }
+        let lookup = self
+            .attached
+            .get()?
+            .spv
+            .lookup(quorum_type, quorum_hash, height);
+        match bounded(lookup, self.spv_lookup_timeout).await {
+            SpvAnswer::Verified(key) => {
+                self.remember(quorum, key);
+                Some(key)
+            }
+            _ => None,
+        }
+    }
+
+    /// Tests: SPV verified this quorum (`quorum_hash` in display order).
+    #[cfg(test)]
+    pub(crate) fn hold_verified(&self, quorum_type: u32, quorum_hash: [u8; 32], key: [u8; 48]) {
+        self.remember((quorum_type, quorum_hash), key);
+    }
+
     /// The `ContextProvider` lookup. Blocking: it may wait for SPV, the
     /// trusted service and app.sqlite.
     pub(crate) fn quorum_public_key(
@@ -516,9 +561,19 @@ impl TrustProvider {
             ));
         };
         if self.trusted_only() {
+            // A read whose bound ended takes no key, in this mode too.
+            if WaitBound::current().is_some_and(|b| b.over()) {
+                return Err(read_ended(quorum_hash));
+            }
             return self.unverified(attached, trusted()?);
         }
         let spv = self.spv_answer(attached, quorum, height);
+        // A read whose bound ended takes no key, not even the trusted one.
+        if !matches!(spv, SpvAnswer::Invalid)
+            && WaitBound::current().is_some_and(|b| b.cut().is_some())
+        {
+            return Err(read_ended(quorum_hash));
+        }
         let mode = self.mode();
         match (mode, spv) {
             (_, SpvAnswer::Invalid) => Err(ContextProviderError::InvalidQuorum(format!(
@@ -540,10 +595,7 @@ impl TrustProvider {
                 if self.spv_running.load(Ordering::SeqCst)
                     && height <= self.list_height.load(Ordering::SeqCst) =>
             {
-                Err(ContextProviderError::QuorumSourceUnavailable(format!(
-                    "quorum {} cited at height {height} is not in SPV's masternode lists",
-                    hex::encode(quorum_hash)
-                )))
+                Err(not_listed(quorum_hash, height))
             }
             (TrustMode::Enforcing, _) => self.wait_for_verified(attached, quorum, height),
             // Degraded: the trusted key, compared with what SPV holds.
@@ -563,8 +615,12 @@ impl TrustProvider {
             return SpvAnswer::Verified(*key);
         }
         let lookup = attached.spv.lookup(quorum.0, quorum.1, height);
-        let answer =
-            block_on(bounded(lookup, self.spv_lookup_timeout)).unwrap_or(SpvAnswer::Unanswered);
+        let answer = block_on(unless_cut(
+            WaitBound::current(),
+            bounded(lookup, self.spv_lookup_timeout),
+        ))
+        .flatten()
+        .unwrap_or(SpvAnswer::Unanswered);
         if let SpvAnswer::Verified(key) = answer {
             self.remember(quorum, key);
         }
@@ -583,8 +639,16 @@ impl TrustProvider {
     /// back. While SPV runs, waits for SPV to verify it, then fails closed.
     /// With SPV not running (the bring-up runs before SPV starts) it fails at
     /// once: nothing would verify it meanwhile. Each refusal is
-    /// `QuorumSourceUnavailable`: our side has no answer, so the SDK neither
-    /// retries nor bans the node, and the read is `context_unavailable`.
+    /// `QuorumSourceUnavailable`: our side has no answer, so the SDK bans no
+    /// node for it and only steps over the one that answered (2 s) to ask
+    /// another, and the read is `context_unavailable`. Inside a read's
+    /// [`WaitBound`] the wait also ends at its deadline or its cancel, and
+    /// then marks no quorum failed closed: the quorum stays exactly as
+    /// unknown as it was. That refusal, and every later lookup in that read,
+    /// is [`read_ended`], which the SDK does not take to another node. Under
+    /// a background pass's [`Preempt`] the wait also ends while a spend asks
+    /// for the pass's turn, with the same kind of refusal (`Config`, no
+    /// quorum marked failed closed); later lookups are served as before.
     fn wait_for_verified(
         &self,
         attached: &Attached,
@@ -611,41 +675,103 @@ impl TrustProvider {
         {
             return Err(unknown());
         }
+        let bound = WaitBound::current();
+        if let Some(bound) = &bound
+            && bound.over()
+        {
+            return Err(read_ended(quorum.1));
+        }
+        let preempt = Preempt::current();
+        if let Some(preempt) = &preempt
+            && preempt.asked.load(Ordering::SeqCst)
+        {
+            return Err(preempt.cuts(quorum.1));
+        }
         let spv = Arc::clone(&attached.spv);
+        let listed = Arc::clone(&self.list_height);
         let (wait, poll) = (self.unknown_quorum_wait, self.spv_poll);
         let limit = self.spv_lookup_timeout;
-        let verified = block_on(async move {
-            let deadline = tokio::time::Instant::now() + wait;
-            // A run loop that ended on its own verifies nothing more; one
-            // reading is not enough, as a start or stop holds the client.
-            let mut stopped_polls = 0;
-            loop {
-                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-                let lookup = spv.lookup(quorum.0, quorum.1, height);
-                if let SpvAnswer::Verified(key) = bounded(lookup, limit.min(left)).await {
-                    return Some(key);
+        let cut = bound.clone();
+        let asked = preempt.clone();
+        let waited = block_on(async move {
+            let wait = async move {
+                let deadline = tokio::time::Instant::now() + wait;
+                // The read's deadline, when it comes first.
+                let read_deadline = (cut.as_ref())
+                    .map(|b| tokio::time::Instant::from_std(b.deadline))
+                    .filter(|d| *d < deadline);
+                let deadline = read_deadline.unwrap_or(deadline);
+                // A run loop that ended on its own verifies nothing more; one
+                // reading is not enough, as a start or stop holds the client.
+                let mut stopped_polls = 0;
+                loop {
+                    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    // Read before the lookup, whose answer then reflects a list
+                    // at least this high.
+                    let covered = height <= listed.load(Ordering::SeqCst);
+                    let lookup = spv.lookup(quorum.0, quorum.1, height);
+                    let Some(answer) =
+                        unless_cut(cut.clone(), bounded(lookup, limit.min(left))).await
+                    else {
+                        return Waited::Cut;
+                    };
+                    match answer {
+                        SpvAnswer::Verified(key) => return Waited::Verified(key),
+                        SpvAnswer::Absent if covered => return Waited::NotListed,
+                        _ => {}
+                    }
+                    stopped_polls = if spv.running() { 0 } else { stopped_polls + 1 };
+                    if !waits() || stopped_polls >= STOPPED_POLLS {
+                        return Waited::Ended;
+                    }
+                    if tokio::time::Instant::now() + poll > deadline {
+                        return if read_deadline.is_some() {
+                            Waited::Cut
+                        } else {
+                            Waited::Ended
+                        };
+                    }
+                    if unless_cut(cut.clone(), tokio::time::sleep(poll))
+                        .await
+                        .is_none()
+                    {
+                        return Waited::Cut;
+                    }
                 }
-                stopped_polls = if spv.running() { 0 } else { stopped_polls + 1 };
-                if tokio::time::Instant::now() + poll > deadline
-                    || !waits()
-                    || stopped_polls >= STOPPED_POLLS
-                {
-                    return None;
-                }
-                tokio::time::sleep(poll).await;
+            };
+            match asked {
+                Some(asked) => tokio::select! {
+                    biased;
+                    waited = wait => waited,
+                    () = asked.asked() => Waited::Preempted,
+                },
+                None => wait.await,
             }
         })
-        .flatten();
-        match verified {
-            Some(key) => {
+        .unwrap_or(Waited::Ended);
+        match waited {
+            Waited::Verified(key) => {
                 self.remember(quorum, key);
                 guard(&self.failed_closed).remove(&quorum);
                 Ok(Served::by_spv(key))
             }
-            None => {
+            // As `resolve` answers it once SPV's list reaches the height.
+            Waited::NotListed => Err(not_listed(quorum.1, height)),
+            Waited::Ended => {
                 guard(&self.failed_closed).insert(quorum, Instant::now());
                 Err(unknown())
             }
+            Waited::Cut => {
+                if let Some(bound) = &bound {
+                    bound.end(Cut::Deadline);
+                }
+                Err(read_ended(quorum.1))
+            }
+            // Like a cut: no quorum is marked failed closed.
+            Waited::Preempted => Err(match preempt {
+                Some(preempt) => preempt.cuts(quorum.1),
+                None => read_ended(quorum.1),
+            }),
         }
     }
 
@@ -683,6 +809,227 @@ impl TrustProvider {
         }
         ContextProviderError::InvalidQuorum(format!("{MISMATCH_MARKER}: {detail}"))
     }
+}
+
+/// How a wait for SPV ended.
+enum Waited {
+    Verified([u8; 48]),
+    /// SPV's list reached the proof's height without the quorum.
+    NotListed,
+    /// The deadline, a stop, or a run loop that ended.
+    Ended,
+    /// The read's [`WaitBound`] ended it first: its deadline or its cancel.
+    Cut,
+    /// A spend asked the pass's [`Preempt`] for its turn.
+    Preempted,
+}
+
+/// Why a read's [`WaitBound`] ended its quorum waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cut {
+    /// [`INTERACTIVE_QUORUM_WAIT`] passed while SPV had not verified the
+    /// quorum: the read is `platform.timeout`.
+    Deadline,
+    /// The read was left or ran out of its own budget.
+    Cancel,
+}
+
+/// The quorum waits of one read the user waits on, set on its task with
+/// [`WaitBound::scope`]: their deadline, counted from the read's start, and
+/// a cancel the read's owner sends. A wait it ends refuses as every wait
+/// does (fail closed); nothing is served because a bound ended.
+pub(crate) struct WaitBound {
+    deadline: Instant,
+    cut: Mutex<Option<Cut>>,
+    ended: tokio::sync::Notify,
+}
+
+tokio::task_local! {
+    static WAIT: Arc<WaitBound>;
+}
+
+impl WaitBound {
+    /// Tests: when its waits end.
+    #[cfg(test)]
+    pub(crate) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    /// A bound whose waits end `wait` from now.
+    pub(crate) fn new(wait: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            deadline: Instant::now() + wait,
+            cut: Mutex::new(None),
+            ended: tokio::sync::Notify::new(),
+        })
+    }
+
+    /// Runs `fut` under `bound`: its quorum waits on this task end with it.
+    pub(crate) async fn scope<F: Future>(bound: Arc<Self>, fut: F) -> F::Output {
+        WAIT.scope(bound, fut).await
+    }
+
+    pub(crate) fn current() -> Option<Arc<Self>> {
+        WAIT.try_with(Arc::clone).ok()
+    }
+
+    /// `fut` under the bound of the task that calls this, if any: for the
+    /// runtime task the engine starts for a read, which would not inherit it.
+    pub(crate) fn carry<F: Future>(fut: F) -> impl Future<Output = F::Output> {
+        let bound = Self::current();
+        let fut = Box::pin(fut);
+        async move {
+            match bound {
+                Some(bound) => WAIT.scope(bound, fut).await,
+                None => fut.await,
+            }
+        }
+    }
+
+    /// Ends the read's waits now: the read was left.
+    pub(crate) fn cancel(&self) {
+        self.end(Cut::Cancel);
+    }
+
+    /// Why the bound ended its waits, if it did.
+    pub(crate) fn cut(&self) -> Option<Cut> {
+        *guard(&self.cut)
+    }
+
+    fn end(&self, cut: Cut) {
+        guard(&self.cut).get_or_insert(cut);
+        self.ended.notify_waiters();
+    }
+
+    /// Ended, or past its deadline (which ends it now).
+    fn over(&self) -> bool {
+        if self.cut().is_none() && Instant::now() >= self.deadline {
+            self.end(Cut::Deadline);
+        }
+        self.cut().is_some()
+    }
+
+    /// Resolves once the bound has ended.
+    pub(crate) async fn ended(&self) -> Cut {
+        loop {
+            let ended = self.ended.notified();
+            tokio::pin!(ended);
+            ended.as_mut().enable();
+            if let Some(cut) = self.cut() {
+                return cut;
+            }
+            ended.await;
+        }
+    }
+}
+
+/// The quorum waits of one background shielded pass that a spend or a quote
+/// waiting for the pass to end may take the turn of (#2295), set on its task
+/// with [`Preempt::scope`]; the pass stops its library scan too
+/// (`shielded_pool::PassTurn::scan`). Only a wait for a quorum SPV has not
+/// verified ends, while a call asks: whether it was parked when the call
+/// came or parks while the call waits. A verified key is served as without it, and each
+/// wait keeps its own [`UNKNOWN_QUORUM_WAIT`]. An ended wait refuses with
+/// `Config`, as a [`WaitBound`]'s cut does ([`read_ended`]): no quorum is
+/// marked failed closed, and the SDK neither retries it nor bans a node for
+/// it.
+#[derive(Default)]
+pub(crate) struct Preempt {
+    asked: AtomicBool,
+    cut: AtomicBool,
+    asked_now: tokio::sync::Notify,
+}
+
+tokio::task_local! {
+    static PREEMPT: Arc<Preempt>;
+}
+
+impl Preempt {
+    /// Runs `fut` under `preempt`: its quorum waits on this task end when a
+    /// spend or a quote asks.
+    pub(crate) async fn scope<F: Future>(preempt: Arc<Self>, fut: F) -> F::Output {
+        PREEMPT.scope(preempt, fut).await
+    }
+
+    fn current() -> Option<Arc<Self>> {
+        PREEMPT.try_with(Arc::clone).ok()
+    }
+
+    /// A spend or a quote waits for the pass: its waits for unverified
+    /// quorums end.
+    pub(crate) fn ask(&self) {
+        self.asked.store(true, Ordering::SeqCst);
+        self.asked_now.notify_waiters();
+    }
+
+    /// No call waits any more: later waits run their course.
+    pub(crate) fn withdraw(&self) {
+        self.asked.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether it ended one of the pass's waits, or a scan that had made
+    /// progress.
+    pub(crate) fn cut_a_wait(&self) -> bool {
+        self.cut.load(Ordering::SeqCst)
+    }
+
+    /// The pass stopped a scan that had committed a batch.
+    pub(crate) fn cut_a_progressing_scan(&self) {
+        self.cut.store(true, Ordering::SeqCst);
+    }
+
+    fn cuts(&self, quorum_hash: [u8; 32]) -> ContextProviderError {
+        self.cut.store(true, Ordering::SeqCst);
+        ContextProviderError::Config(format!(
+            "quorum {} is not verified by SPV and a waiting call took the pass's turn",
+            hex::encode(quorum_hash)
+        ))
+    }
+
+    pub(crate) async fn asked(&self) {
+        loop {
+            let asked = self.asked_now.notified();
+            tokio::pin!(asked);
+            asked.as_mut().enable();
+            if self.asked.load(Ordering::SeqCst) {
+                return;
+            }
+            asked.await;
+        }
+    }
+}
+
+/// `fut`, or `None` once `bound` ends first.
+async fn unless_cut<F: Future>(bound: Option<Arc<WaitBound>>, fut: F) -> Option<F::Output> {
+    let Some(bound) = bound else {
+        return Some(fut.await);
+    };
+    tokio::select! {
+        biased;
+        _ = bound.ended() => None,
+        out = fut => Some(out),
+    }
+}
+
+/// A lookup of a read whose [`WaitBound`] ended. `Config`: no node can
+/// answer this read any more, so the SDK neither retries it on another node
+/// nor bans the one that answered, and the read ends at once
+/// (`context_unavailable`, which the read's bound reports as its cut).
+fn read_ended(quorum_hash: [u8; 32]) -> ContextProviderError {
+    ContextProviderError::Config(format!(
+        "quorum {} is not verified by SPV and the read that waited for it ended",
+        hex::encode(quorum_hash)
+    ))
+}
+
+/// The quorum is not in SPV's masternode lists, which reach `height`. Our
+/// pin's dash-spv also misses a quorum mined between the lists it kept
+/// (rust-dashcore#1557), so it is unavailable, not the node's fault.
+fn not_listed(quorum_hash: [u8; 32], height: u32) -> ContextProviderError {
+    ContextProviderError::QuorumSourceUnavailable(format!(
+        "quorum {} cited at height {height} is not in SPV's masternode lists",
+        hex::encode(quorum_hash)
+    ))
 }
 
 /// Whether `e` is a rule-4 refusal from [`TrustProvider`].
@@ -793,7 +1140,8 @@ fn multi_thread_handle() -> Option<tokio::runtime::Handle> {
 
 /// Handle given to `SdkBuilder::with_context_provider`: quorum keys from the
 /// layered provider; contracts, token configurations and the activation
-/// height from what this build holds (rule 6), with no network: a strict
+/// height from what this build holds (rule 6), plus the contracts a
+/// `dashpay://sign` approval fetched with proof, with no network: a strict
 /// session never contacts the trusted service.
 pub(crate) struct SharedContext {
     pub(crate) local: Arc<LocalContextResolver>,

@@ -203,6 +203,8 @@ pub(super) fn status() -> dw_vault::VaultStatus {
         unsealed_links: false,
         mixing_continues: false,
         os_key_retirement_pending: false,
+        replaced_vault_copies: 0,
+        backup_key: false,
     }
 }
 
@@ -368,6 +370,8 @@ pub(super) struct FakeJournal {
     pub(super) panic_sent: AtomicBool,
     /// Real-time stall of every write (row, `Dispatching`, step), in ms.
     pub(super) stall_ms: AtomicU64,
+    /// On top of [`Self::stall_ms`], for the stress's thousands of writes.
+    pub(super) stall_us: AtomicU64,
     rows: Mutex<Rows>,
     /// `step_log`, append-only (DEC-154). Locked before `funding` and
     /// `self_spends`, like one transaction.
@@ -686,6 +690,20 @@ impl JournalBackend for FakeJournal {
     }
 }
 
+/// Whether `step`'s marker of `artifact` stands in `log`. Recovery reads
+/// each artifact from its own rows alone, so only those are read here: the
+/// stress asks at every hand-off, of a log of thousands of rows.
+fn stands_in(log: &[StepLogRow], wallet: &[u8; 32], artifact: &[u8; 32], step: &str) -> bool {
+    let own: Vec<StepLogRow> = log
+        .iter()
+        .filter(|r| r.artifact == *artifact && r.wallet == *wallet)
+        .cloned()
+        .collect();
+    dw_appdb::dispatch::standing(&own)
+        .iter()
+        .any(|s| s.step_id == step)
+}
+
 /// The `seq` of `step`'s latest marker of `artifact`, if it stands.
 fn latest_standing(
     log: &[StepLogRow],
@@ -693,9 +711,7 @@ fn latest_standing(
     artifact: &[u8; 32],
     step: &str,
 ) -> Option<u64> {
-    let stands = dw_appdb::dispatch::standing(log)
-        .iter()
-        .any(|s| s.wallet == *wallet && s.artifact == *artifact && s.step_id == step);
+    let stands = stands_in(log, wallet, artifact, step);
     log.iter()
         .rev()
         .find(|r| {
@@ -709,7 +725,10 @@ fn latest_standing(
 
 impl FakeJournal {
     fn stall(&self) {
-        std::thread::sleep(Duration::from_millis(self.stall_ms.load(Ordering::SeqCst)));
+        std::thread::sleep(
+            Duration::from_millis(self.stall_ms.load(Ordering::SeqCst))
+                + Duration::from_micros(self.stall_us.load(Ordering::SeqCst)),
+        );
     }
 
     fn seq(&self) -> u64 {
@@ -955,10 +974,7 @@ impl FakeJournal {
         artifact: &[u8; 32],
         step: &str,
     ) {
-        let stands = dw_appdb::dispatch::standing(log)
-            .iter()
-            .any(|s| s.wallet == *wallet && s.artifact == *artifact && s.step_id == step);
-        if !stands {
+        if !stands_in(log, wallet, artifact, step) {
             self.ever_marked
                 .lock()
                 .unwrap()
@@ -976,9 +992,7 @@ impl FakeJournal {
     /// Whether `step`'s marker of `artifact` stands on disk now, as the
     /// next process would read it.
     pub(super) fn stands(&self, wallet: &WalletId, artifact: &ArtifactId, step: &str) -> bool {
-        dw_appdb::dispatch::standing(&self.log.lock().unwrap())
-            .iter()
-            .any(|r| r.wallet == wallet.0 && r.artifact == artifact.0 && r.step_id == step)
+        stands_in(&self.log.lock().unwrap(), &wallet.0, &artifact.0, step)
     }
 
     /// An artifact whose marker rows are gone from under its final row:

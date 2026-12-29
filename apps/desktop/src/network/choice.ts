@@ -59,9 +59,6 @@ export const NetworkText = {
   get title() {
     return t("network.title");
   },
-  get hint() {
-    return t("network.hint");
-  },
   get unavailable() {
     return t("network.unavailable");
   },

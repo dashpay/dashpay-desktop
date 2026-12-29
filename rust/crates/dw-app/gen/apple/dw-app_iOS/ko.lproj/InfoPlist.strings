@@ -1,0 +1,5 @@
+/* Written by apps/desktop/scripts/i18n.mjs from src/i18n/catalog/native.ts. */
+"NSCameraUsageDescription" = "DashPay는 결제, 연락처 추가, 앱 로그인을 위해 QR 코드를 스캔합니다.";
+"NSFaceIDUsageDescription" = "DashPay는 지갑 잠금 해제에 Face ID를 사용합니다.";
+"NSLocationWhenInUseUsageDescription" = "주변 상점을 보여 드리기 위해 사용합니다.";
+"StoresNearby" = "주변 상점을 보여 드리기 위해 사용합니다.";

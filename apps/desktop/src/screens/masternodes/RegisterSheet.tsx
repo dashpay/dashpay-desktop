@@ -5,14 +5,16 @@
 // the margin. An External registration is saved at Review's [Continue] (`needs_signature`, In
 // progress) and reopens at Prove. A refusal goes back to the step and field it belongs to.
 
+import { errorMessage } from "../../api/errorText";
+import { summaryMark } from "../../components/stepSummary";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { isAppError } from "../../api/backend";
 import { lockGeneration, refusedWhileLocked, walletGateClosed } from "../../api/lockGate";
 import type { CollateralCoin, MnRegistrationPreview, MasternodeTypeName, NetworkInfo, ProTxKeys, ProTxOperation, WalletSummary } from "../../api/generated/types";
 import { useBackend } from "../../api/queries";
-import { ui } from "../../app/ui";
-import { AmountText, DashButton } from "../../components/basics";
+import { ui, useUi } from "../../app/ui";
+import { AmountText, DashButton, SlotLabel } from "../../components/basics";
 import { CopyIconButton } from "../../components/copy";
 import { DetailRow } from "../../components/detail";
 import { LoadingState } from "../../components/history";
@@ -63,7 +65,8 @@ export function RegisterSheet({
 }) {
   const t = useT();
   const backend = useBackend();
-  const sends = registrationSends(network);
+  const prefs = useUi((s) => s.prefs);
+  const sends = registrationSends(network, prefs);
   const b = registrationCalls(backend, sends);
   const shown = useDisplay(network);
   const id = useId();
@@ -76,6 +79,11 @@ export function RegisterSheet({
   const [errors, setErrors] = useState<FieldErrors>({});
   const [general, setGeneral] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Register's re-read of the figures, before the grant is asked for: the sheet may be left (or Back
+  // pressed) meanwhile, which ends the press. `phase` and `presses` are read in the same tick as a press.
+  const [rereading, setRereading] = useState(false);
+  const phase = useRef<"idle" | "reread" | "write">("idle");
+  const presses = useRef(0);
   const [askDiscard, setAskDiscard] = useState(false);
   /** The figures the review shows: the first read, then only Register's own re-read moves them (D5). */
   const [reviewed, setReviewed] = useState<{ key: string; p: MnRegistrationPreview } | null>(null);
@@ -122,7 +130,7 @@ export function RegisterSheet({
     if (r.step !== step) setStep(r.step);
     return true;
   };
-  const errorText = (e: unknown) => mnErrorText(e) === (isAppError(e) ? e.message : String(e)) ? failureText(e, shown.chain, shown.amountUnit) : mnErrorText(e);
+  const errorText = (e: unknown) => isAppError(e) && e.code === "platform.timeout" ? t("common.tookTooLong") : mnErrorText(e) === errorMessage(e) ? failureText(e, shown.chain, shown.amountUnit) : mnErrorText(e);
   useEffect(() => {
     if (step !== "review" || sendingKeys.current || !preview.isError) return;
     if (!refuse(preview.error)) setGeneral(errorText(preview.error));
@@ -152,6 +160,9 @@ export function RegisterSheet({
     setChanged(false);
     setStep(step === "prove" ? "review" : STEPS[Math.max(0, index - 1)]);
   };
+
+  // The first read of the figures ended at the engine's bound: the primary reads them again in place.
+  const readAgain = step === "review" && !figures && preview.isError && !preview.isFetching && isAppError(preview.error) && preview.error.code === "platform.timeout";
 
   const next = async () => {
     setGeneral(null);
@@ -191,10 +202,16 @@ export function RegisterSheet({
     const confirmed = figures;
     if (busy || !confirmed || !credential.ready) return;
     const departed = pressGuard();
+    const mine = ++presses.current;
     setBusy(true);
+    phase.current = "reread";
+    setRereading(true);
     let granted: string | null = null;
     try {
       const r = await preview.refetch();
+      if (presses.current !== mine) return;
+      phase.current = "write";
+      if (mounted.current) setRereading(false);
       if (departed() || r.isError || !r.data || shownKey.current !== requestKey) return;
       if (!samePreview(r.data, confirmed)) {
         setReviewed({ key: requestKey, p: r.data });
@@ -225,13 +242,31 @@ export function RegisterSheet({
       }
       if (!refuse(e)) credential.setError(errorText(e));
     } finally {
-      sendingKeys.current = null;
-      if (mounted.current) {
-        setSending(false);
-        setBusy(false);
+      if (presses.current === mine) {
+        phase.current = "idle";
+        sendingKeys.current = null;
+        if (mounted.current) {
+          setRereading(false);
+          setSending(false);
+          setBusy(false);
+        }
       }
     }
   };
+  /** Ends Register's re-read if one runs, its press then asking for nothing; `false` once that press's
+   * grant is asked for, or while another call holds the sheet. */
+  const leaveReread = () => {
+    if (phase.current === "write") return false;
+    if (phase.current === "reread") {
+      phase.current = "idle";
+      presses.current += 1;
+      setRereading(false);
+      setBusy(false);
+      return true;
+    }
+    return !busy;
+  };
+
 
   /** Prove's [Register], and Sent's [Try again]: a grant capped at the saved operation's `debit`. */
   const submitOrResend = async () => {
@@ -300,7 +335,8 @@ export function RegisterSheet({
   };
 
   const close = () => {
-    if (busy) return;
+    // The PIN step can be left by closing: the press waiting on it ends with it.
+    if (!(credential.stepOpen && !credential.answering) && !leaveReread()) return;
     // Nothing was sent before Prove; a prepared External is saved, and Sent is done.
     if (step !== "type" && step !== "prove" && step !== "done" && !askDiscard) return setAskDiscard(true);
     onClose();
@@ -316,14 +352,14 @@ export function RegisterSheet({
         {errors[f]}
       </span>
     );
-  const amount = (duffs: number) => <AmountText text={shown.full(duffs)} unitName={shown.name} />;
+  const amount = (duffs: number) => <AmountText text={shown.exact(duffs)} unitName={shown.name} />;
   const dash = collateralDash(d.kind);
   const choice = (name: string, value: string, checked: boolean, onPick: () => void, title: ReactNode, text: ReactNode, testId: string, disabled = false, field?: Field) => (
     <label className="mg-choice" data-testid={testId}>
       <input type="radio" name={`${id}-${name}`} value={value} checked={checked} disabled={disabled} onChange={onPick} {...(field && fieldProps(field))} />
       <span className="mg-choice-text">
         <strong>{title}</strong>
-        <span className="mg-small mg-muted">{text}</span>
+        {text && <span className="mg-small mg-muted">{text}</span>}
       </span>
     </label>
   );
@@ -340,7 +376,7 @@ export function RegisterSheet({
         <div className="mg-choices" role="radiogroup" aria-labelledby={`${id}-reg-runner`} data-testid="reg-runner">
           <span id={`${id}-reg-runner`} className="mg-section-title">{t(`${R}.type.who`)}</span>
           {choice("runner", "hosted", d.runner === "hosted", () => set({ runner: "hosted" }), t(`${R}.type.hosted`), t(`${R}.type.hostedText`), "reg-runner-hosted")}
-          {choice("runner", "self", d.runner === "self", () => set({ runner: "self", operatorFromWallet: true, nodeFromWallet: true }), t(`${R}.type.self`), t(`${R}.type.selfText`), "reg-runner-self")}
+          {choice("runner", "self", d.runner === "self", () => set({ runner: "self", operatorFromWallet: true, nodeFromWallet: true }), t(`${R}.type.self`), null, "reg-runner-self")}
         </div>
       </>
     );
@@ -355,16 +391,13 @@ export function RegisterSheet({
             d.collateral === "fund_new",
             () => set({ collateral: "fund_new" }),
             t(`${R}.collateral.fundNew`),
-            <>
-              {t(`${R}.collateral.fundNewText`, { amount: dash })}{" "}
-              {wallet.balances && t.rich(`${R}.collateral.available`, { amount: amount(wallet.balances.confirmed) })}
-            </>,
+            wallet.balances && t.rich(`${R}.collateral.available`, { amount: <AmountText text={shown.brief(wallet.balances.confirmed)} unitName={shown.name} /> }),
             "reg-collateral-fund-new",
             false,
             d.collateral === "fund_new" ? "fundNew" : undefined,
           )}
           {d.collateral === "fund_new" && fieldError("fundNew")}
-          {choice("collateral", "existing", d.collateral === "existing", () => set({ collateral: "existing" }), t(`${R}.collateral.existing`, { amount: dash }), t(`${R}.collateral.existingText`, { amount: dash }), "reg-collateral-existing")}
+          {choice("collateral", "existing", d.collateral === "existing", () => set({ collateral: "existing" }), t(`${R}.collateral.existing`, { amount: dash }), null, "reg-collateral-existing")}
           {d.collateral === "existing" && (
             <div className="mg-coins" data-testid="reg-coins" {...fieldProps("outpoint")}>
               {coins.length === 0 ? (
@@ -400,7 +433,6 @@ export function RegisterSheet({
             <label className={`mg-field mg-span ${errors.externalAddress ? "has-error" : ""}`}>
               {t(`${R}.collateral.address`)}
               <input data-testid="reg-external-address" className="mono" value={d.externalAddress} autoComplete="off" spellCheck={false} onChange={(e) => set({ externalAddress: e.target.value })} {...fieldProps("externalAddress")} />
-              <span className="mg-field-help">{t(`${R}.collateral.addressHelp`)}</span>
               {fieldError("externalAddress")}
             </label>
           </div>
@@ -413,11 +445,11 @@ export function RegisterSheet({
     const k = keys.data;
     const walletOperator = self && d.operatorFromWallet && k;
     const intro = !self
-      ? t(`${R}.operator.hostedIntro`)
+      ? null
       : walletOperator && evo && d.nodeFromWallet && k.platformNode
-        ? t(`${R}.operator.selfIntroEvo`, { index: String(k.operator.index + 1), node: String(k.platformNode.index + 1) })
+        ? t(`${R}.operator.selfIntroEvo`)
         : walletOperator
-          ? t(`${R}.operator.selfIntro`, { index: String(k.operator.index + 1) })
+          ? t(`${R}.operator.selfIntro`)
           : null;
     body = (
       <>
@@ -450,7 +482,6 @@ export function RegisterSheet({
           <label className={`mg-field ${errors.service ? "has-error" : ""}`}>
             {t(`${R}.operator.service`)}
             <input data-testid="reg-service" className="mono" value={d.service} placeholder={t(`${R}.operator.servicePlaceholder`, { port: String(ports.own) })} autoComplete="off" spellCheck={false} onChange={(e) => set({ service: e.target.value })} {...fieldProps("service")} />
-            <span className="mg-field-help">{self ? t(`${R}.operator.serviceHelpSelf`, { port: String(ports.own), network: ports.network }) : t(`${R}.operator.serviceHelp`)}</span>
             {fieldError("service")}
           </label>
           <label className={`mg-field ${errors.operatorShare ? "has-error" : ""}`}>
@@ -540,7 +571,7 @@ export function RegisterSheet({
       preview.isPending || (preview.data && !figures) ? (
         <LoadingState testId="reg-preview-loading" text={t(`${R}.review.checking`)} />
       ) : figures ? (
-        <Review d={d} p={figures} amount={amount} />
+        <Review d={d} p={figures} amount={amount} upTo={shown.withUnit} />
       ) : null;
   else if (step === "prove" && op)
     body = (
@@ -571,7 +602,7 @@ export function RegisterSheet({
           </DetailRow>
         </dl>
         )}
-        <dl className="detail-list card-l1" data-testid="reg-prove-cost">
+        <dl className="detail-list card-l1" data-testid="reg-prove-cost" {...summaryMark(t("components.pinStep.setUp"), op.terms.service, shown.withUnit(op.debit))}>
           <DetailRow label={t(`${R}.review.fee`)} testId="reg-prove-fee">
             {amount(op.fee)}
           </DetailRow>
@@ -605,6 +636,7 @@ export function RegisterSheet({
       <Done
         id={id}
         op={op}
+        upTo={shown.withUnit}
         self={d.runner === "self"}
         nodeSecret={d.runner === "self" && d.kind === "evonode" && d.nodeFromWallet}
         // Only an operator key from this wallet's masternode keys has its secret there.
@@ -625,6 +657,7 @@ export function RegisterSheet({
   const proving = step === "prove";
   const action = finalAction(step, external, sends);
   const sendOff = action === "sendOff";
+  const primaryLabel = busy && (reviewing || proving) ? t(`${R}.registering`) : action !== "continue" ? t(`${R}.register`) : t(`${R}.continue`);
   const notSent = step === "done" && op?.state.kind === "not_sent";
   // Review, Prove and Not sent keep their messages beside the passphrase and the action, in the
   // sticky footer, so a long step can't scroll them out of view.
@@ -637,12 +670,17 @@ export function RegisterSheet({
   const title = d.kind === "evonode" || op?.terms.masternodeType === "evonode" ? t(`${R}.titleEvonode`) : t(`${R}.titleRegular`);
   const count = external || proving ? STEPS.length + 1 : STEPS.length;
   return (
-    <Sheet title={title} width="large" testId="reg-sheet" closable={!busy} focusKey={askDiscard ? "discard" : step} onClose={close}>
+    <Sheet title={title} width="large" stepped testId="reg-sheet" closable={!busy || rereading} focusKey={askDiscard ? "discard" : step} onClose={close}>
       <form
         className="mg-sheet-body form-stack"
         onSubmit={(e) => {
           e.preventDefault();
           if (sendOff || askDiscard) return;
+          if (readAgain) {
+            setGeneral(null);
+            void preview.refetch();
+            return;
+          }
           void (proving || notSent ? submitOrResend() : next());
         }}
       >
@@ -695,10 +733,10 @@ export function RegisterSheet({
               </div>
             )}
             <span className="mg-sheet-footer-note">
-              {step !== "done" && t(`${R}.stepOf`, { step: String(proving ? count : index + 1), count: String(count) })}
+              {step !== "done" && <span className="mg-step-of">{t(`${R}.stepOf`, { step: String(proving ? count : index + 1), count: String(count) })}</span>}
               {reviewing && figures && <span className="mg-small mg-muted mg-note-line"> {d.collateral === "fund_new" ? t(`${R}.review.withCollateral`) : external ? t(`${R}.review.external`) : t(`${R}.review.onlyFee`)}</span>}
             </span>
-            <span className="mg-actions">
+            <span className="mg-actions ph-footer is-pair">
               {step === "done" ? (
                 <DoneActions proTxHash={op?.proTxHash ?? null} notSent={notSent} retryOff={busy || !credential.ready} id={id} onClose={onClose} />
               ) : (
@@ -708,7 +746,7 @@ export function RegisterSheet({
                       {t(`${R}.cancel`)}
                     </DashButton>
                   ) : (
-                    <DashButton variant="tintedGray" size="medium" data-testid="reg-back" disabled={busy || proving} onClick={goBack}>
+                    <DashButton variant="tintedGray" size="medium" data-testid="reg-back" disabled={(busy && !rereading) || proving} onClick={() => leaveReread() && goBack()}>
                       {t(`${R}.back`)}
                     </DashButton>
                   )}
@@ -718,9 +756,15 @@ export function RegisterSheet({
                       variant="filledBlue"
                       size="medium"
                       data-testid={action === "register" ? "reg-register" : action === "submit" ? "reg-submit" : "reg-continue"}
-                      disabled={busy || (reviewing && !figures) || (action !== "continue" && !credential.ready) || (proving && needsNewMessage) || (step === "keys" && !keys.data)}
+                      disabled={!readAgain && (busy || (reviewing && !figures) || (action !== "continue" && !credential.ready) || (proving && needsNewMessage) || (step === "keys" && !keys.data))}
+                      arm={reviewing}
+                      armKey={figures}
                     >
-                      {busy && (reviewing || proving) ? t(`${R}.registering`) : action !== "continue" ? t(`${R}.register`) : t(`${R}.continue`)}
+                      {reviewing ? (
+                        <SlotLabel label={readAgain ? t(`${R}.tryAgain`) : primaryLabel} other={readAgain ? primaryLabel : t(`${R}.tryAgain`)} />
+                      ) : (
+                        primaryLabel
+                      )}
                     </DashButton>
                   )}
                 </>
@@ -757,7 +801,7 @@ function stepHeading(step: Step, kind: MasternodeTypeName, self: boolean, t: Ret
   }
 }
 
-function Review({ d, p, amount }: { d: RegDraft; p: MnRegistrationPreview; amount: (duffs: number) => ReactNode }) {
+function Review({ d, p, amount, upTo }: { d: RegDraft; p: MnRegistrationPreview; amount: (duffs: number) => ReactNode; upTo: (duffs: number) => string }) {
   const t = useT();
   const terms = p.terms;
   const self = d.runner === "self";
@@ -765,7 +809,7 @@ function Review({ d, p, amount }: { d: RegDraft; p: MnRegistrationPreview; amoun
   const outpoint = terms.collateralOutpoint ? shortOutpoint(terms.collateralOutpoint) : "";
   return (
     <>
-      <dl className="detail-list card-l1" data-testid="reg-review">
+      <dl className="detail-list card-l1" data-testid="reg-review" {...summaryMark(t("components.pinStep.setUp"), terms.service, upTo(registerCap(p)))}>
         <DetailRow label={t(`${R}.review.type`)}>{t(`${R}.review.typeValue`, { kind, runner: t(self ? `${R}.review.runSelf` : `${R}.review.runHosted`) })}</DetailRow>
         <DetailRow label={t(`${R}.review.collateral`)} testId="reg-review-collateral">
           {d.collateral === "fund_new"
@@ -832,12 +876,13 @@ export function DoneActions({ proTxHash, notSent, retryOff, id, onClose }: { pro
   );
 }
 
-export function Done({ id, op, self, nodeSecret, onOpenKeys }: { id: string; op: ProTxOperation; self: boolean; nodeSecret: boolean; onOpenKeys: (() => void) | null }) {
+export function Done({ id, op, self, nodeSecret, onOpenKeys, upTo }: { id: string; op: ProTxOperation; self: boolean; nodeSecret: boolean; onOpenKeys: (() => void) | null; upTo?: (duffs: number) => string }) {
   const t = useT();
   const outcome = doneIds(id).outcome;
   if (op.state.kind === "not_sent")
     return (
-      <p className="mg-notice mg-notice-warning" role="alert" id={outcome} data-testid="reg-not-sent">
+      // Try again sends it under a grant of its debit: its PIN step says so.
+      <p className="mg-notice mg-notice-warning" role="alert" id={outcome} data-testid="reg-not-sent" {...(upTo ? summaryMark(t("components.pinStep.setUp"), op.terms.service, upTo(op.debit)) : {})}>
         {t(`${R}.doneScreen.notSent`, { reason: lastErrorText(op.lastError) ?? "" })}
       </p>
     );

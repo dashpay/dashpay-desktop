@@ -1,85 +1,29 @@
-// Keeps converted screens converted (MP-14): a `.tsx` file listed in CONVERTED (a file, or every
-// file under a directory) may not show text that bypasses the catalog: JSX text, or a literal in
+// Keeps every screen in the catalog (MP-14): no `.tsx` file may show text that bypasses the catalog: JSX text, or a literal in
 // an attribute that is read or shown (`title`, `aria-label`, `placeholder`, …). Nor may it build a
 // sentence from fragments: a copy button named from a noun, or a message given another message as a
-// value, where a translator cannot control case, inflection or word order. Each later slice adds the
-// paths it converts.
+// value, where a translator cannot control case, inflection or word order.
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { parseSync, Visitor } from "vite";
 import { describe, expect, it } from "vitest";
 
-/** Paths under src/ whose `.tsx` files take their text from the catalog, by screen area. Each area's
- * pull request fills its own list. */
-const AREAS: Record<string, string[]> = {
-  shell: ["components/shell.tsx", "components/networkPicker.tsx"],
-
-  lock: ["screens/LockScreen.tsx"],
-
-  settings: ["screens/settings/About.tsx", "screens/settings/CoinJoin.tsx", "screens/settings/ConnectedApps.tsx", "screens/settings/General.tsx", "screens/settings/Identities.tsx", "screens/settings/LocalCurrency.tsx", "screens/settings/Privacy.tsx", "screens/settings/Security.tsx", "screens/settings/SettingsPage.tsx", "screens/settings/Updates.tsx", "screens/settings/Wallets.tsx", "screens/settings/parts.tsx"],
-
-  components: ["components/basics.tsx", "components/button.tsx", "components/coins.tsx", "components/copy.tsx", "components/detail.tsx", "components/ReviewSummary.tsx", "components/TransferOutcome.tsx", "components/emptyArt.tsx", "components/history.tsx", "components/passphrase.tsx", "components/phrase.tsx", "components/qr.tsx", "components/sheet.tsx", "components/toast.tsx"],
-
-  app: ["app/App.tsx", "screens/StoreRefusal.tsx", "screens/ShellDialogs.tsx", "screens/Routes.tsx", "screens/SavedLinks.tsx", "fiat/entry.tsx", "fiat/rates.tsx"],
-
-  onboarding: ["screens/Onboarding.tsx", "screens/ForgotPassphrase.tsx", "screens/RecoveryPhrase.tsx", "screens/PreReleaseNotice.tsx", "fiat/consent.tsx"],
-
-  home: ["screens/Overview.tsx", "screens/UnfinishedTransfersCard.tsx", "screens/ProtocolAdvisoryBanner.tsx", "screens/RestoredBanner.tsx", "screens/DroppedNoticeBanner.tsx", "screens/RestoredStatePanel.tsx"],
-
-  activity: ["screens/SourceDetailSheet.tsx"],
-
-  receive: ["screens/Receive.tsx"],
-
-  pay: ["screens/pay"],
-
-  contacts: ["screens/contacts"],
-
-  dashpay: ["screens/dashpay/AboutDashPay.tsx", "screens/dashpay/AppConnectSheet.tsx", "screens/dashpay/Claim.tsx", "screens/dashpay/ConnectAppSheet.tsx", "screens/dashpay/DashPayCard.tsx", "screens/dashpay/EditProfileSheet.tsx", "screens/dashpay/JoinDashPay.tsx", "screens/dashpay/MyProfile.tsx", "screens/dashpay/Registration.tsx", "screens/dashpay/ShareSheet.tsx", "screens/dashpay/TopUpSheet.tsx", "screens/dashpay/Welcome.tsx", "screens/dashpay/WithdrawSheet.tsx"],
-
-  coinjoin: ["screens/coinjoin"],
-
-  notifications: ["screens/notifications"],
-
-  masternodes: ["screens/masternodes/CreateProposalSheet.tsx", "screens/masternodes/MasternodesPage.tsx", "screens/masternodes/Mine.tsx", "screens/masternodes/MyMasternodes.tsx", "screens/masternodes/NameVoteSheet.tsx", "screens/masternodes/NamesTab.tsx", "screens/masternodes/NumbersSheet.tsx", "screens/masternodes/ProposalPane.tsx", "screens/masternodes/SharedPane.tsx", "screens/masternodes/StatusItem.tsx", "screens/masternodes/VoteSheet.tsx", "screens/masternodes/common.tsx", "screens/masternodes/credential.tsx"],
-
-  tools: ["screens/tools"],
-
-  transfer: ["screens/TransferSheet.tsx", "screens/PlatformMoveSheet.tsx", "screens/PlatformFundSheet.tsx", "screens/ShieldedSheet.tsx"],
-
-  walletconnect: ["walletconnect"],
-};
-
-export const CONVERTED = Object.values(AREAS).flat();
+/** Every `.tsx` under src/, the fixture backend's apart. */
+export const CONVERTED = readdirSync(resolve(import.meta.dirname, ".."), { recursive: true, encoding: "utf8" })
+  .filter((f) => f.endsWith(".tsx") && !f.startsWith("fixture/") && !f.startsWith("i18n/"))
+  .sort();
 
 /** Text that may stay literal: `file: [text, …]`. Keep it short and say why. */
 const ALLOWED: Record<string, string[]> = {
   // URLs and the wallet file extension are data, including when used as a tooltip.
   "format/explorer.ts": ["https://insight.dash.org/insight/tx/", "https://insight.testnet.networks.dash.org/insight/tx/"],
   "format/walletName.ts": [".dash"],
-  // Existing Activity copy pending its catalog conversion (#2074). Allow individual strings
-  // so new copy in these modules still fails the check.
-  "format/tx.ts": [
-    "Sent to yourself", "Received with", "Received from", "Received via CoinJoin",
-    "Sent to", "Payment to yourself", "Mined", "CoinJoin Mixing", "CoinJoin Collateral Payment",
-    "CoinJoin Make Collateral Inputs", "CoinJoin Create Denominations", "CoinJoin Send", "Platform Transfer",
-    "Dust Receive", "Data", "Masternode Registration", "Masternode Update", "Asset Lock", "Other", "(n/a)",
-    "Received", "Sent", "Internal transfer", "Mixing", "Masternode reward", "Provider transaction (ProTx)",
-    "Dash Platform funding", "Added to Shielded", "Pending", "InstantSend", "Conflicted", "Abandoned",
-    "Not accepted", "Locked", "Today", "Yesterday", "Username @", "to", "from",
-  ],
-  "history/sourceRows.ts": [
-    "Received on Platform", "Sent from Platform", "Moved to Dash wallet", "Sent to a Platform address",
-    "Identity balance top-up", "Moved from Dash wallet", "From Shielded", "Moved to Shielded",
-    "Recovered from an unfinished transfer", "Username payment refund", "Added to Shielded", "Moved to Platform",
-    "Sent to Platform", "Received in Shielded", "Sent from Shielded", "Paid from Shielded", "Paid from Platform",
-    "Cancel of an earlier move", "Cancel of an earlier payment",
-    "Replaced by a retry", "May still go through",
-  ],
-  // The route header's hidden " to " between two pool names: needs a whole-sentence key (#2074).
-  "screens/TransferSheet.tsx": ["to"],
   // The brand, the wordmark's name in every language (glossary).
   "components/basics.tsx": ["Dash"],
+  // Units and currency codes, and the arrow between two of them.
+  "dex/link.ts": ["DASH", "DASH →"],
+  "screens/dex/DexPage.tsx": ["DASH", "DASH →", "— DASH"],
+  "screens/giftCards/PurchasePane.tsx": ["USD"],
   // The Open URI field's placeholder: the dash: scheme, typed as is in every language.
   "screens/ShellDialogs.tsx": ["dash:"],
   // The URL fields' placeholder: the https:// scheme, typed as is in every language.
@@ -87,12 +31,27 @@ const ALLOWED: Record<string, string[]> = {
   "screens/masternodes/CreateProposalSheet.tsx": ["https://"],
 };
 
+/** Screens whose copy buttons still take their spoken name from a noun ("Copy {label}"): each language writes that
+ * message so any noun fits it. A new copy button says its whole name with `action`. */
+const COPY_BY_NOUN = ["screens/dashpay/TipAddresses.tsx", "screens/dashpay/TokensCard.tsx", "screens/giftCards/OrderPane.tsx", "screens/giftCards/RedeemCard.tsx", "screens/masternodes/KeysSheet.tsx"];
+
 /** Messages that take another message as a value on purpose: `file: [the value's key, …]`. Say why. */
 const ALLOWED_FRAGMENTS: Record<string, string[]> = {
-  // The rates disclosure is a whole sentence, set before or after another whole sentence.
-  "fiat/consent.tsx": ["rates.disclosure"],
   // A choice's note and its vote count, set side by side with "·": no sentence around them.
   "screens/masternodes/NameVoteSheet.tsx": ["masternodes.names.sheet.choiceNote.…"],
+  // Two facts side by side, the same way: a wait and the tries left, a kind and its session, a type and who runs it.
+  "components/PinPad.tsx": ["lock.pin.triesLeft"],
+  "screens/masternodes/Shared.tsx": ["….kind.…"],
+  "screens/masternodes/RegisterSheet.tsx": ["….review.runSelf | ….review.runHosted"],
+  // A name set off by its place in the sentence (after a colon, in brackets or quotes, or before one).
+  "screens/HomeShortcuts.tsx": ["home.shortcuts.backupTile"],
+  "screens/dashpay/TipAddresses.tsx": ["dashpay.tips.…"],
+  "screens/masternodes/SharedSetup.tsx": ["….label"],
+  // A label and its value (`common.labelled`).
+  "screens/masternodes/WithdrawAllSheet.tsx": ["….row.refused"],
+  // A company's name.
+  "screens/giftCards/AccountForms.tsx": ["giftCards.piggyName"],
+  "screens/TxDetailSheet.tsx": ["activity.detail.priceSources.…"],
 };
 
 /** Attributes whose value a user reads or hears. Props of our components that carry copy too. */
@@ -585,7 +544,7 @@ describe("converted screens", () => {
       });
       it(`${name} builds no sentence from fragments`, () => {
         const allowed = ALLOWED_FRAGMENTS[name] ?? [];
-        expect(fragments(file, readFileSync(file, "utf8")).filter((f) => !allowed.some((key) => f.endsWith(` takes ${key}`)))).toEqual([]);
+        expect(fragments(file, readFileSync(file, "utf8")).filter((f) => !allowed.some((key) => f.endsWith(` takes ${key}`)) && !(COPY_BY_NOUN.includes(name) && f.endsWith("CopyValue label=")))).toEqual([]);
       });
     }
 

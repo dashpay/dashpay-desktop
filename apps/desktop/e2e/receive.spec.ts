@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { contrast } from "./contrast";
-import { artifactPath, fixtureUrl, fontsReady, THEMES, trackPageErrors } from "./helpers";
+import { artifactPath, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, THEMES, trackPageErrors } from "./helpers";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 
 const TAB = { dash: "receive-select-dash", platform: "platform-receive-toggle", shielded: "shielded-receive-open" } as const;
@@ -35,6 +35,34 @@ function same(a: Box, b: Box, what: string) {
 }
 
 for (const theme of THEMES) {
+  test(`a failed unlock leaves keyboard focus inside Quick Receive (${theme})`, async ({ page }) => {
+    await page.goto(fixtureUrl("funded", theme, "&hold=unlock"));
+    await page.getByTestId("toolbar-lock").click();
+    const field = page.getByTestId("lock-field");
+    await field.fill("wrong");
+    await field.press("Enter");
+    await expect(field).toBeDisabled();
+
+    const opener = page.getByTestId("lock-quick-receive");
+    await opener.press("Enter");
+    const close = page.getByTestId("quick-receive").locator(".sheet-close");
+    const done = page.getByTestId("quick-receive-done");
+    await expect(close).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(done).toBeFocused();
+    await page.evaluate(() => window.__dwFixture!.release("unlock"));
+    await expect(page.getByTestId("lock-error")).toContainText("7 attempts remaining");
+    await expect(done).toBeFocused();
+    expect(await contrast(done, "outline")).toBeGreaterThanOrEqual(3);
+    await page.keyboard.press("Tab");
+    await expect(close).toBeFocused();
+    expect(await contrast(close, "outline")).toBeGreaterThanOrEqual(3);
+    await page.keyboard.press("Escape");
+    await expect(opener).toBeFocused();
+  });
+}
+
+for (const theme of FUNCTIONAL_THEMES) {
   test(`Quick Receive on the lock screen shows a QR and the address without unlocking (${theme})`, async ({ page }) => {
     const errors = trackPageErrors(page);
     await page.goto(fixtureUrl("funded", theme));
@@ -95,11 +123,11 @@ for (const theme of THEMES) {
 }
 
 for (const pool of ["platform", "shielded"] as const) {
-  test(`${pool}: save, reopen and remove a request for the selected address`, async ({ page }) => {
+  test(`${pool}: save, reopen and remove a request for the selected balance`, async ({ page }) => {
     await open(page, "light");
     await page.getByTestId("request-label").fill("Draft rent");
     await pick(page, pool);
-    const address = await page.getByTestId(`${pool}-receive-address`).innerText();
+    const shown = (await page.getByTestId(`${pool}-receive-address`).textContent())!.trim();
     if (pool === "platform") await expect(page.getByTestId("platform-receive-warning")).toContainText("cannot pay this address");
     else await expect(page.getByTestId("request-include-username")).toHaveCount(0);
     expect(await seriousAxeViolations(page)).toEqual([]);
@@ -108,6 +136,10 @@ for (const pool of ["platform", "shielded"] as const) {
     await page.getByTestId("request-message").fill("May");
     await expect(page.getByTestId("request-create")).toBeEnabled();
     await page.getByTestId("request-create").click();
+    // A Shielded request takes an address of its own, as a Dash one does; Platform has one address.
+    const address = (await page.getByTestId("request-address").locator(".copy-value").innerText()).trim();
+    expect(address === shown).toBe(pool === "platform");
+    expect(address).toMatch(/^tdash1/);
     const uri = `dash:${address}?amount=0.25&label=Draft%20rent&message=May`;
     await expect(page.getByTestId("request-uri")).toContainText(uri);
     await expect(page.getByTestId("request-qr")).toBeVisible();
@@ -124,12 +156,12 @@ for (const pool of ["platform", "shielded"] as const) {
     await page.getByTestId("sidebar-pay").click();
     await page.getByTestId("pay-address").fill(uri);
     await expect(page.getByTestId("pay-address")).toHaveValue(address);
-    await expect(page.getByTestId("pay-amount")).toHaveValue("0.25000000");
+    await expect(page.getByTestId("pay-amount")).toHaveValue("0.25");
     await expect(page.getByTestId(`pay-from-${pool}`).getByRole("radio")).toBeChecked();
   });
 }
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`Shielded Receive polls for new notes only while showing the address (${theme})`, async ({ page }, info) => {
     await page.clock.install();
     const errors = await open(page, theme);
@@ -164,6 +196,79 @@ for (const theme of THEMES) {
   });
 }
 
+// The Shielded card is Dash's card with another address (Pasta, 2026-12-27): a title, the code, the address and the
+// same three buttons, with nothing about tokens or balances around them.
+test("the Shielded card is Dash's card: the same buttons in the same places, and no other text", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light"));
+  await page.getByTestId("sidebar-receive").click();
+  await expect(page.getByTestId("receive-qr")).toBeVisible();
+  const card = (id: string) =>
+    page.getByTestId(id).evaluate((el) => ({
+      text: [...el.children].filter((c) => !c.querySelector("svg, canvas, img") && !c.matches("svg, canvas, img, [data-testid$=address], .card-title")).map((c) => (c as HTMLElement).innerText),
+      buttons: [...el.querySelectorAll("button")].map((b) => ({ name: b.textContent, x: Math.round(b.getBoundingClientRect().x), height: b.getBoundingClientRect().height })),
+      parts: [...el.children].length,
+    }));
+  const dash = await card("receive-card");
+  await page.getByTestId("shielded-receive-open").click();
+  await expect(page.getByTestId("shielded-receive-copy-uri")).toBeEnabled();
+  const shielded = await card("shielded-receive-section");
+  expect(shielded).toEqual(dash);
+  expect(shielded.buttons.map((b) => b.name)).toEqual(["Copy address", "Copy link", "New address"]);
+});
+
+test("Shielded's New address changes the code, the address and the link; a refusal says so and keeps them", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async (t: string) => void ((window as unknown as { __copied: string }).__copied = t) } });
+  });
+  const copied = () => page.evaluate(() => (window as unknown as { __copied: string }).__copied);
+  await page.goto(fixtureUrl("funded", "light"));
+  await page.getByTestId("sidebar-receive").click();
+  await page.getByTestId("shielded-receive-open").click();
+  const address = page.getByTestId("shielded-receive-address");
+  const own = await page.evaluate(() => window.__dwFixture!.world.pending.shielded!.address);
+  await expect(address).toHaveText(own);
+  await page.getByTestId("shielded-receive-new-address").click();
+  await expect(address).not.toHaveText(own);
+  const fresh = (await address.textContent())!;
+  await expect(page.getByTestId("shielded-receive-qr")).toHaveAccessibleName(new RegExp(fresh));
+  await page.getByTestId("shielded-receive-copy").click();
+  await expect.poll(copied).toBe(fresh);
+  await page.getByTestId("shielded-receive-copy-uri").click();
+  await expect.poll(copied).toBe(`dash:${fresh}`);
+  await page.getByTestId("receive-select-dash").click();
+  await page.getByTestId("shielded-receive-open").click();
+  await expect(address).toHaveText(fresh);
+  await page.evaluate(() => window.__dwFixture!.fail("shielded_new_address", "none"));
+  await page.getByTestId("shielded-receive-new-address").click();
+  await expect(page.getByTestId("shielded-receive-section").getByRole("alert")).toBeVisible();
+  await expect(address).toHaveText(fresh);
+});
+
+for (const kind of ["dash", "shielded"] as const)
+  test(`${kind}: "Copied" goes with the address it was said of`, async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => undefined } }));
+    await page.clock.install();
+    await page.goto(fixtureUrl("funded", "light"));
+    await page.getByTestId("sidebar-receive").click();
+    const id = kind === "dash" ? "receive" : "shielded-receive";
+    if (kind === "shielded") await page.getByTestId("shielded-receive-open").click();
+    const address = page.getByTestId(`${id}-address`);
+    const copy = page.getByTestId(kind === "dash" ? "receive-copy-address" : "shielded-receive-copy");
+    const link = page.getByTestId(`${id}-copy-uri`);
+    await expect(link).toBeEnabled();
+    const before = (await address.textContent())!;
+    await page.clock.pauseAt(Date.now() + 60_000);
+    await copy.click();
+    await link.click();
+    await expect(copy).toHaveText("✓ Copied");
+    await expect(link).toHaveText("✓ Copied");
+    await page.getByTestId(`${id}-new-address`).click();
+    await page.clock.runFor(200);
+    await expect(address).not.toHaveText(before);
+    await expect(copy).toHaveText("Copy address");
+    await expect(link).toHaveText("Copy link");
+  });
+
 // Receive in Shielded while the first scan runs shows the address with the scan's progress; while the
 // viewing key waits for a full unlock it says so with no address, and its Unlock binds the key.
 test("Shielded shows its address while the first scan runs", async ({ page }) => {
@@ -191,7 +296,7 @@ test("Shielded unlocked for mixing only shows no address, and its Unlock fully s
   await page.goto(fixtureUrl("shielded-mixing-only", "light"));
   await page.getByTestId("sidebar-receive").click();
   await page.getByTestId("shielded-receive-open").click();
-  await expect(page.getByTestId("shielded-receive-locked")).toContainText("The wallet is unlocked for mixing only. Unlock it fully to show your Shielded address.");
+  await expect(page.getByTestId("shielded-receive-locked")).toContainText("Unlock the wallet fully to show your Shielded address.");
   await expect(page.getByTestId("shielded-receive-unlock")).toHaveText("Unlock fully");
   await expect(page.getByTestId("shielded-receive-address")).toHaveCount(0);
   await expect(page.getByTestId("shielded-receive-progress")).toHaveCount(0);

@@ -73,7 +73,7 @@ pub(crate) fn most_in_one_move(
     Ok(most)
 }
 
-fn fee(
+pub(super) fn fee(
     kind: ShieldedFeeKind,
     notes: usize,
     version: &PlatformVersion,

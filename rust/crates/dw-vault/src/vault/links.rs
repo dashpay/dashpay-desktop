@@ -339,6 +339,24 @@ fn ephemeral_secret() -> Result<SecretKey, VaultError> {
     }
 }
 
+fn seal_to_stash_key(
+    plaintext: &[u8],
+    public: &PublicKey,
+    aad: impl FnOnce(&[u8], &[u8]) -> Vec<u8>,
+) -> Result<SealedLink, VaultError> {
+    let mut esk = ephemeral_secret()?;
+    let epk = PublicKey::from_secret_key(&esk).serialize();
+    let shared = crate::dip15::ecdh(&esk, public);
+    esk.non_secure_erase();
+    let key = entry_key(&shared, &epk, &public.serialize());
+    let kid = key_id(public);
+    Ok(SealedLink {
+        key_id: kid.to_vec(),
+        epk: epk.to_vec(),
+        body: crypto::seal(&key, plaintext, &aad(&kid, &epk))?,
+    })
+}
+
 /// Seals `link` for the stash key `public` into `e.sealed`.
 fn seal_into(
     e: &mut EntryFile,
@@ -347,19 +365,9 @@ fn seal_into(
     vault_id: &[u8],
     network: &str,
 ) -> Result<(), VaultError> {
-    let mut esk = ephemeral_secret()?;
-    let epk = PublicKey::from_secret_key(&esk).serialize();
-    let shared = crate::dip15::ecdh(&esk, public);
-    esk.non_secure_erase();
-    let stash = public.serialize();
-    let key = entry_key(&shared, &epk, &stash);
-    let kid = key_id(public);
-    let aad = entry_aad(vault_id, network, e, &kid, &epk);
-    e.sealed = Some(SealedLink {
-        key_id: kid.to_vec(),
-        epk: epk.to_vec(),
-        body: crypto::seal(&key, link.as_bytes(), &aad)?,
-    });
+    e.sealed = Some(seal_to_stash_key(link.as_bytes(), public, |kid, epk| {
+        entry_aad(vault_id, network, e, kid, epk)
+    })?);
     if let Some(mut p) = e.plain.take() {
         p.zeroize();
     }
@@ -374,6 +382,20 @@ enum Unreadable {
     Tampered,
 }
 
+fn open_from_stash_key(
+    s: &SealedLink,
+    key: &StashKey,
+    aad: impl FnOnce(&[u8], &[u8]) -> Vec<u8>,
+) -> Result<Zeroizing<Vec<u8>>, Unreadable> {
+    if s.key_id[..] != key.id[..] {
+        return Err(Unreadable::OtherKey);
+    }
+    let epk = PublicKey::from_slice(&s.epk).map_err(|_| Unreadable::Tampered)?;
+    let shared = crate::dip15::ecdh(&key.secret, &epk);
+    let k = entry_key(&shared, &s.epk, &key.public.serialize());
+    crypto::open(&k, &s.body, &aad(&s.key_id, &s.epk)).ok_or(Unreadable::Tampered)
+}
+
 /// The text of `e`: its plaintext, or its sealed body opened with `key`.
 fn open_entry(
     e: &EntryFile,
@@ -384,19 +406,90 @@ fn open_entry(
     if let Some(p) = &e.plain {
         return Ok(Zeroizing::new(p.clone()));
     }
-    let Some(s) = &e.sealed else {
-        return Err(Unreadable::Tampered);
-    };
-    if s.key_id[..] != key.id[..] {
-        return Err(Unreadable::OtherKey);
-    }
-    let epk = PublicKey::from_slice(&s.epk).map_err(|_| Unreadable::Tampered)?;
-    let shared = crate::dip15::ecdh(&key.secret, &epk);
-    let k = entry_key(&shared, &s.epk, &key.public.serialize());
-    let aad = entry_aad(vault_id, network, e, &s.key_id, &s.epk);
-    let plain = crypto::open(&k, &s.body, &aad).ok_or(Unreadable::Tampered)?;
+    let s = e.sealed.as_ref().ok_or(Unreadable::Tampered)?;
+    let plain = open_from_stash_key(s, key, |kid, epk| entry_aad(vault_id, network, e, kid, epk))?;
     let text = std::str::from_utf8(&plain).map_err(|_| Unreadable::Tampered)?;
     Ok(Zeroizing::new(text.to_owned()))
+}
+
+fn shielded_metadata_aad(
+    vault_id: &[u8],
+    network: &str,
+    wallet: &str,
+    row: &str,
+    kid: &[u8],
+    epk: &[u8],
+) -> Vec<u8> {
+    let mut aad = b"dw-vault/shielded-metadata/v1".to_vec();
+    for field in [
+        vault_id,
+        network.as_bytes(),
+        wallet.as_bytes(),
+        row.as_bytes(),
+        kid,
+        epk,
+    ] {
+        push_field(&mut aad, field);
+    }
+    aad
+}
+
+impl Vault {
+    /// Seals local Shielded metadata to the vault's stash public key. A payment
+    /// authorized by a one-use grant can write while the vault is locked.
+    pub fn seal_shielded_metadata(
+        &self,
+        wallet: &str,
+        row: &str,
+        plaintext: &[u8],
+    ) -> Result<String, VaultError> {
+        let network = &self.shared.tag;
+        let seal = |public: &PublicKey, vault_id: &[u8]| {
+            seal_to_stash_key(plaintext, public, |kid, epk| {
+                shielded_metadata_aad(vault_id, network, wallet, row, kid, epk)
+            })
+        };
+        let sealed = match self.with_stash_key(|key, vault_id| seal(&key.public, vault_id)) {
+            Ok(Some(sealed)) => sealed,
+            Ok(None) | Err(VaultError::Locked) => {
+                let vault_id = self.vault_id().ok_or(VaultError::NoVault)?;
+                let public = self
+                    .stored_stash_public(&vault_id)
+                    .ok_or(VaultError::Locked)?;
+                seal(&public, &vault_id)?
+            }
+            Err(e) => return Err(e),
+        };
+        serde_json::to_string(&sealed)
+            .map_err(|_| VaultError::Internal("could not encode Shielded metadata".into()))
+    }
+
+    /// Opens local Shielded metadata only with the vault's full-scope key.
+    pub fn open_shielded_metadata(
+        &self,
+        wallet: &str,
+        row: &str,
+        sealed: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        let bad = || VaultError::Corrupt("Shielded metadata failed authentication".into());
+        let sealed = serde_json::from_str::<SealedLink>(sealed).map_err(|_| bad())?;
+        if matches!(
+            self.lock_state(),
+            LockState::NoKeys | LockState::Unencrypted
+        ) {
+            self.full_dek()?;
+        }
+        self.with_stash_key(|key, vault_id| {
+            if self.lock_state() == LockState::UnlockedMixingOnly {
+                return Err(VaultError::MixingOnly);
+            }
+            open_from_stash_key(&sealed, key, |kid, epk| {
+                shielded_metadata_aad(vault_id, &self.shared.tag, wallet, row, kid, epk)
+            })
+            .map_err(|_| bad())
+        })?
+        .ok_or(VaultError::Locked)
+    }
 }
 
 /// Whether `texts` already holds `text` of the same `kind` (constant time

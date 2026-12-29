@@ -38,6 +38,12 @@ pub struct CostTable {
     #[serde(with = "crate::dto::credits")]
     pub top_up_fee: u64,
     pub top_up_min_duffs: u64,
+    /// What a Platform address must hold besides the amount to pay a
+    /// top-up of it by itself, in credits: a top-up from Shielded moves it
+    /// along.
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub platform_top_up_reserve: u64,
     /// At or below this balance the credits are low.
     #[ts(type = "string")]
     #[serde(with = "crate::dto::credits")]
@@ -59,6 +65,7 @@ impl From<engine::CostTable> for CostTable {
             credits_per_duff,
             top_up_fee,
             top_up_min_duffs,
+            platform_top_up_reserve,
             low_credits,
             empty_credits,
         } = c;
@@ -71,6 +78,7 @@ impl From<engine::CostTable> for CostTable {
             credits_per_duff,
             top_up_fee,
             top_up_min_duffs,
+            platform_top_up_reserve,
             low_credits,
             empty_credits,
         }
@@ -213,6 +221,11 @@ pub struct PendingTopUp {
     /// Platform is unknown: it blocks the identity's top-ups until
     /// `resumeTopUp` applies it with proof or `resolveTopUp`.
     pub consumption_unknown: bool,
+    /// Platform proved it unused since, whatever a call was answered
+    /// before: nothing was added yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub proved_unused: Option<bool>,
 }
 
 impl From<engine::PendingTopUp> for PendingTopUp {
@@ -224,6 +237,7 @@ impl From<engine::PendingTopUp> for PendingTopUp {
             duffs,
             proved,
             consumption_unknown,
+            proved_unused,
         } = p;
         PendingTopUp {
             txid,
@@ -232,6 +246,7 @@ impl From<engine::PendingTopUp> for PendingTopUp {
             duffs,
             proved,
             consumption_unknown,
+            proved_unused: proved_unused.then_some(true),
         }
     }
 }
@@ -432,11 +447,12 @@ pub struct TopUpFromPlatformQuote {
     #[ts(type = "string")]
     #[serde(with = "crate::dto::credits")]
     pub credits: u64,
-    /// The fee estimate, taken from the first input.
+    /// The fee estimate (dpp's minimum), taken from the first input.
     #[ts(type = "string")]
     #[serde(with = "crate::dto::credits")]
     pub fee_credits: u64,
-    /// `credits` and what the first input keeps for the fee.
+    /// `credits` and the most the fee can take (a bound on the fee
+    /// Platform meters): the grant's cap, shown as "Total, up to".
     #[ts(type = "string")]
     #[serde(with = "crate::dto::credits")]
     pub debit_credits: u64,
@@ -591,7 +607,9 @@ mod tests {
         );
         let a: WithdrawAmount = serde_json::from_str(r#"{"kind":"all"}"#).unwrap();
         assert_eq!(engine::WithdrawAmount::from(a), engine::WithdrawAmount::All);
-        assert!(serde_json::from_str::<WithdrawAmount>(r#"{"kind":"credits","credits":5}"#).is_err());
+        assert!(
+            serde_json::from_str::<WithdrawAmount>(r#"{"kind":"credits","credits":5}"#).is_err()
+        );
     }
 
     #[test]
@@ -617,9 +635,7 @@ mod tests {
             serde_json::to_value(s).unwrap(),
             serde_json::json!({"kind": "notApplied", "error": "platform.unavailable"})
         );
-        let s = TopUpState::from(engine::TopUpState::AlreadyApplied {
-            balance: Some(7),
-        });
+        let s = TopUpState::from(engine::TopUpState::AlreadyApplied { balance: Some(7) });
         assert_eq!(
             serde_json::to_value(s).unwrap(),
             serde_json::json!({"kind": "alreadyApplied", "balance": "7"})

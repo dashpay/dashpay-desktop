@@ -227,7 +227,7 @@ describe("governance contract", () => {
       governance_create_proposal: () => cmd.governanceCreateProposal("ab".repeat(32), draft, "grant-1"),
       governance_my_proposals: () => cmd.governanceMyProposals("ab".repeat(32)),
       governance_submit_proposal: () => cmd.governanceSubmitProposal("ab".repeat(32), hash),
-      governance_contested_names: () => cmd.governanceContestedNames("ab".repeat(32)),
+      governance_contested_names: () => cmd.governanceContestedNames("ab".repeat(32), null),
       governance_vote_name: () => cmd.governanceVoteName("ab".repeat(32), "a11ce", { kind: "towardsIdentity", identity: contender }, [voter], "grant-1"),
     };
     for (const call of Object.values(run)) await call();
@@ -241,7 +241,7 @@ describe("governance contract", () => {
     expect(calls).toContainEqual(["governance_create_proposal", { walletId: "ab".repeat(32), draft, grant: "grant-1" }]);
     expect(calls).toContainEqual(["governance_submit_proposal", { walletId: "ab".repeat(32), hash }]);
     expect(calls).toContainEqual(["governance_vote", { walletId: "ab".repeat(32), proposal: hash, outcome: "no", masternodes: [mn], grant: "grant-1" }]);
-    expect(calls).toContainEqual(["governance_contested_names", { walletId: "ab".repeat(32) }]);
+    expect(calls).toContainEqual(["governance_contested_names", { walletId: "ab".repeat(32), cursor: null }]);
     expect(calls).toContainEqual([
       "governance_vote_name",
       { walletId: "ab".repeat(32), label: "a11ce", choice: { kind: "towardsIdentity", identity: contender }, masternodes: [voter], grant: "grant-1" },

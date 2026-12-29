@@ -12,6 +12,18 @@ use super::unfinished::UnfinishedState;
 use crate::dto::mirror_enum;
 use crate::dto::platform::PendingDispatch;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TipBinding {
+    pub identity: String,
+    pub username: Option<String>,
+}
+
+impl From<TipBinding> for engine::TipBinding {
+    fn from(t: TipBinding) -> Self {
+        Self { identity: t.identity, username: t.username }
+    }
+}
+
 /// The wallet's Platform addresses as the last sync pass left them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -191,6 +203,36 @@ pub struct PlatformActivity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cancels: Option<String>,
+    /// The identity top-up a `fromShielded` row moved its credits for;
+    /// absent on every other row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub top_up: Option<TopUpIntent>,
+}
+
+/// The top-up a move from Shielded to Platform is the first step of: the
+/// identity (base58) and what it is to gain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TopUpIntent {
+    pub identity: String,
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub credits: u64,
+}
+
+impl From<engine::TopUpIntent> for TopUpIntent {
+    fn from(t: engine::TopUpIntent) -> Self {
+        let engine::TopUpIntent { identity, credits } = t;
+        TopUpIntent { identity, credits }
+    }
+}
+
+impl From<TopUpIntent> for engine::TopUpIntent {
+    fn from(t: TopUpIntent) -> Self {
+        let TopUpIntent { identity, credits } = t;
+        engine::TopUpIntent { identity, credits }
+    }
 }
 
 impl From<engine::PlatformActivity> for PlatformActivity {
@@ -211,6 +253,7 @@ impl From<engine::PlatformActivity> for PlatformActivity {
             contact,
             unattributed,
             cancels,
+            top_up,
         } = a;
         PlatformActivity {
             id,
@@ -228,6 +271,136 @@ impl From<engine::PlatformActivity> for PlatformActivity {
             contact: contact.map(Into::into),
             winner_known: unattributed.then_some(false),
             cancels,
+            top_up: top_up.map(Into::into),
+        }
+    }
+}
+
+/// One of the wallet's balances.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum Pool {
+    Core,
+    Shielded,
+    Platform,
+}
+
+mirror_enum!(engine::Pool => Pool { Core, Shielded, Platform });
+
+/// Money on its way from one of the wallet's balances to another: out of
+/// `from` as the engine reports it, not yet in `to`. Home adds `duffs` to
+/// its total; an entry leaves once `to` holds it, or once it can never land
+/// (the money then shows where it is).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomingTransfer {
+    /// The source record's own row id: a move's or an unshield's
+    /// `PlatformActivity.id` (`from: platform`, or `from: shielded, to:
+    /// platform`), a withdrawal's `ShieldedActivity.id` (`from: shielded,
+    /// to: core`).
+    pub id: String,
+    pub from: Pool,
+    pub to: Pool,
+    /// What `to` is expected to gain (an asset unlock may pay up to its
+    /// Core fee less).
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub credits: u64,
+    /// `credits` in whole duffs, rounded down.
+    pub duffs: u64,
+    /// Unix seconds the engine recorded the transfer.
+    pub since: u64,
+}
+
+impl From<engine::IncomingTransfer> for IncomingTransfer {
+    fn from(t: engine::IncomingTransfer) -> Self {
+        let engine::IncomingTransfer {
+            id,
+            from,
+            to,
+            credits,
+            duffs,
+            since,
+        } = t;
+        IncomingTransfer {
+            id,
+            from: from.into(),
+            to: to.into(),
+            credits,
+            duffs,
+            since,
+        }
+    }
+}
+
+/// The payment a move from Shielded to the Dash wallet is made for: the
+/// order `order` of the gift card seller `provider`, and what its invoice
+/// asks for. A payment with no order of its own (a swap's deposit, a
+/// merchant's request) goes by one name for all of the wallet's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PurchaseIntent {
+    pub provider: String,
+    pub order: String,
+    pub duffs: u64,
+}
+
+impl From<PurchaseIntent> for engine::PurchaseIntent {
+    fn from(p: PurchaseIntent) -> Self {
+        let PurchaseIntent {
+            provider,
+            order,
+            duffs,
+        } = p;
+        engine::PurchaseIntent {
+            provider,
+            order,
+            duffs,
+        }
+    }
+}
+
+/// A move made for a payment that went, or still may.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PurchaseMove {
+    /// Its shielded history row's id.
+    pub id: String,
+    /// The wallet's own address it pays, which no other move does; a move of
+    /// several transitions pays one with all of them.
+    pub address: String,
+    /// UNIX seconds it was recorded.
+    pub at: u64,
+    /// The payment it was made for (`PurchaseIntent.duffs`).
+    pub duffs: u64,
+    /// What it brings to the Dash wallet at least, in duffs.
+    pub brings: u64,
+    /// The Dash wallet can't spend it yet.
+    pub arriving: bool,
+    /// The wallet sent as much as the payment to someone else since, or may
+    /// have: it can't be said that the payment was not sent.
+    pub maybe_paid: bool,
+}
+
+impl From<engine::PurchaseMove> for PurchaseMove {
+    fn from(m: engine::PurchaseMove) -> Self {
+        let engine::PurchaseMove {
+            id,
+            address,
+            at,
+            duffs,
+            brings,
+            arriving,
+            maybe_paid,
+        } = m;
+        PurchaseMove {
+            id,
+            address,
+            at,
+            duffs,
+            brings,
+            arriving,
+            maybe_paid,
         }
     }
 }
@@ -479,9 +652,8 @@ impl From<engine::PlatformReceiveAddress> for PlatformReceiveAddress {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PlatformSendQuote {
-    /// The planned debit, the grant's cap: the amount and, unless the
-    /// amount pays the fee, `feeSourceCredits`. Not a ceiling Platform
-    /// enforces.
+    /// The grant's cap: the amount and, unless the amount pays the fee,
+    /// `feeSourceCredits`, shown as "Total, up to".
     #[ts(type = "string")]
     #[serde(with = "crate::dto::credits")]
     pub credits: u64,
@@ -494,9 +666,9 @@ pub struct PlatformSendQuote {
     #[ts(type = "string")]
     #[serde(with = "crate::dto::credits")]
     pub fee_credits: u64,
-    /// What `feeSource` keeps after the send, as the quote read it: the
-    /// fee Platform meters may take all of it, and a later deposit to that
-    /// address too; `null` for Max, where it comes out of the amount.
+    /// The most the fee can take: a bound on the fee Platform meters for
+    /// this transfer, taken from `feeSource`; `null` for Max, where it comes
+    /// out of the amount.
     #[ts(type = "string | null")]
     #[serde(with = "crate::dto::credits::option")]
     pub fee_source_credits: Option<u64>,
@@ -778,6 +950,7 @@ mod tests {
             contact: None,
             unattributed,
             cancels: None,
+            top_up: None,
         }))
         .unwrap()
     }

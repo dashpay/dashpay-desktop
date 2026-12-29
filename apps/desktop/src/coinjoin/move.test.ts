@@ -3,6 +3,7 @@
 // and the complete, partial and unknown outcomes; into Shielded, the drain's quote and grant, the
 // consolidation round above 50 coins, and the refusals of coins that are not ready.
 
+import { forgetShieldMoves, shieldArrivals } from "../shielded/arrivals";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as cmd from "../api/generated/commands";
@@ -153,7 +154,7 @@ describe("Move mixed coins to the wallet", () => {
     expect(moveAgain).not.toHaveBeenCalled();
     expect(authorize).not.toHaveBeenCalled();
     expect(flow).toMatchObject({ step: "done", resent: "unknown" });
-    expect(MOVE_COPY.resent.unknown).toContain("reserved");
+    expect(MOVE_COPY.resent.unknown).toContain("sends it again");
     // A chunk the wallet no longer records resolved earlier.
     await expect(cmd.resendMixedCoins(W, "ab".repeat(32))).resolves.toEqual([{ txid: "ab".repeat(32), state: "resolved" }]);
   });
@@ -318,6 +319,28 @@ describe("Move mixed coins to Shielded", () => {
     }
   });
 
+  it("is one move on its way to Shielded, worth what its quote says arrives, as any other", async () => {
+    const kept = () => shieldArrivals(W).moves.map(({ txid, duffs, state }) => ({ named: txid !== null, duffs, state }));
+    for (const [ends, state] of [["applied", "landed"], ["proofWaiting", "sent"], ["notApplied", "refused"], ["refused", null]] as const) {
+      forgetShieldMoves();
+      const fixture = installFixture({ scenario: "coinjoin-move" });
+      if (ends === "refused") fixture.world.coinjoin.drainUnknown = "next";
+      else fixture.world.pending.shielded!.shield = ends;
+      const api = new IpcBackend("fixture");
+      flow = new MoveMixedFlow(api, W);
+      flow.begin("shielded");
+      await until(() => flow.step !== "plan");
+      const duffs = Number(BigInt(flow.shieldQuote!.credits) / 1000n);
+      const send = api.shieldMixedCoins.bind(api);
+      vi.spyOn(api, "shieldMixedCoins").mockImplementation((...args) => {
+        expect(kept()).toEqual([{ named: false, duffs, state: "running" }]);
+        return send(...args);
+      });
+      await move();
+      expect(kept(), ends).toEqual(state === null ? [] : [{ named: true, duffs, state }]);
+    }
+  });
+
   it("any other refusal of the move is shown, not quoted again", async () => {
     const fixture = installFixture({ scenario: "coinjoin-move" });
     const api = new IpcBackend("fixture");
@@ -343,9 +366,9 @@ describe("Move mixed coins to Shielded", () => {
   // MG: the card waits as Add does, with the same cause lines, and offers the unlock that lets it run.
   it("waits on Shielded's cause before the call, and names it on a refusal", () => {
     const status = (account: ShieldedStatus["account"], ready = false) => ({ active: true, ready, account, syncing: false, lastPassFailed: false }) as ShieldedStatus;
-    expect(moveShieldWait(status("locked"))).toEqual({ why: "Shielded starts syncing when you unlock the wallet. Unlock it, then try again once the sync finishes.", unlock: "unlock" });
+    expect(moveShieldWait(status("locked"))).toEqual({ why: "Unlock the wallet to sync Shielded, then try again.", unlock: "unlock" });
     expect(moveShieldWait(status("mixingOnly"))).toEqual({
-      why: "The wallet is unlocked for mixing only, so Shielded can't sync. Unlock it fully, then try again once the sync finishes.",
+      why: "Unlock the wallet fully to sync Shielded, then try again.",
       unlock: "unlockFully",
     });
     expect(moveShieldWait(status("watchOnly"))).toEqual({ why: "Shielded isn't available in a watch-only wallet.", unlock: null });
@@ -360,7 +383,20 @@ describe("Move mixed coins to Shielded", () => {
   it("sends a drain that may be out to Tools ▸ Repair, in the Shielded screen's words", () => {
     const unknown = appError("platform.broadcast_unknown", { kind: "artifact", artifact: "shield/0/funding" });
     expect([moveErrorText(unknown), canRetry(unknown)]).toEqual([SHIELDED_COPY.fundingUnknown, false]);
-    expect(SHIELDED_COPY.fundingUnknown).toBe("The payment may have been sent. Open Tools ▸ Repair to settle it; you can move Dash into Shielded again once it has.");
+    expect(SHIELDED_COPY.fundingUnknown).toBe("This may have been sent. Open Tools ▸ Repair to settle it before moving into Shielded again.");
+  });
+
+  it("explains a drain refused for an earlier lock still being sent, splitting txid rows from recorded steps and unknown artifacts", () => {
+    const row = appError("platform.will_be_sent", { kind: "artifact", artifact: "9f".repeat(32) });
+    expect([moveErrorText(row), canRetry(row)]).toEqual([SHIELDED_COPY.fundingWillBeSentRow, false]);
+    expect(moveErrorText(row)).toBe("An earlier transfer from your Dash wallet is still being sent. Wait a few minutes and try again. If it still stops here, restart DashPay Desktop.");
+
+    const step = appError("platform.will_be_sent", { kind: "artifact", artifact: "shield/0/funding" });
+    expect([moveErrorText(step), canRetry(step)]).toEqual([SHIELDED_COPY.fundingWillBeSent, false]);
+    expect(moveErrorText(step)).toBe("An earlier transfer from your Dash wallet is still being sent. Wait a few minutes and try again. If it still stops here, restart DashPay Desktop, then open Tools ▸ Repair.");
+
+    expect(moveErrorText(appError("platform.will_be_sent"))).toBe(SHIELDED_COPY.fundingWillBeSent);
+    expect(moveErrorText(appError("platform.will_be_sent", { kind: "artifact", artifact: "unknown" }))).toBe(SHIELDED_COPY.fundingWillBeSent);
   });
 
   it("reads that refusal in the language in use when it is shown, not the one the app started in", () => {
@@ -371,7 +407,7 @@ describe("Move mixed coins to Shielded", () => {
     } finally {
       ui.set({ prefs: { ...DEFAULT_PREFS, language: null } });
     }
-    expect(moveErrorText(unknown)).toBe("The payment may have been sent. Open Tools ▸ Repair to settle it; you can move Dash into Shielded again once it has.");
+    expect(moveErrorText(unknown)).toBe("This may have been sent. Open Tools ▸ Repair to settle it before moving into Shielded again.");
   });
 });
 

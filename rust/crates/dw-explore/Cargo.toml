@@ -1,0 +1,28 @@
+[package]
+name = "dw-explore"
+description = "Explore: the Dash merchant and ATM directory (Where to Spend), its verified download and read-only queries"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Read-only queries; the same rusqlite (bundled, FTS4 on) the rest of the workspace links.
+rusqlite = { version = "0.41", features = ["bundled"] }
+# The published database is a WinZip AES-256 archive whose password is its
+# `Data-Checksum` metadata (the official wallets' format).
+zip = { version = "9.9.0", default-features = false, features = ["aes-crypto", "deflate-flate2"] }
+# zip names no flate2 backend; the pure-Rust one, as dw-desktop gets it in the app.
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+# The object metadata's `md5Hash`, checked against the downloaded bytes.
+md-5 = "0.10"
+base64 = { version = "0.23", default-features = false, features = ["std"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+ts-rs = { version = "12", features = ["no-serde-warnings", "serde-json-impl"] }
+dw-fs = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+dw-testutil = { workspace = true }

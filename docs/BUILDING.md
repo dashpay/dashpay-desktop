@@ -84,7 +84,7 @@ The engine reads and writes dash-qt's files (contract: [`docs/contracts/m2-engin
 | Watch-only wallet from a BIP44 account xpub | works; it cannot sign or send |
 | Export for dash-qt | phrase + passphrase (`upgradetohd`), `dumpwallet` file, `importdescriptors` JSON; written 0600, never over an existing file |
 | Backup / restore | `.dwbackup` v1 ([`docs/contracts/dwbackup-v1.md`](contracts/dwbackup-v1.md)): one wallet, encrypted, network-bound |
-| Automatic backups | when a wallet is added or a session opens with the data key; `<wallet id>.YYYY-MM-DD-HH-MM.dwbackup`, keeps 0–10, 10 by default (Settings ▸ Backups ▸ Automatic backups) |
+| Automatic backups | when a wallet is added or a session opens with the data key; `<wallet id>.YYYY-MM-DD-HH-MM.dwbackup`, keeps 0–10, 10 by default (Settings ▸ Backups ▸ Automatic backups); none on a phone whose PIN, biometric or lock protects the wallet |
 | PSBT | Create Unsigned (Pay ▸ Advanced, when paying an address), load (Tools ▸ PSBT) from a file (binary or base64, under 100 MiB) or the clipboard (base64), analyze, sign, broadcast, copy, save |
 
 The phrase, `wallet.dat`, `dumpwallet`, `listdescriptors`, export and PSBT paths are checked

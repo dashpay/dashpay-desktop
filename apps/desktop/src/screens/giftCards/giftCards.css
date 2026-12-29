@@ -37,16 +37,16 @@
   margin-inline-start: auto;
 }
 
-.gift-country-select {
-  height: 32px;
+.gift-country {
+  min-width: 200px;
+}
+
+.gift-country .dropdown-field {
+  min-height: 32px;
   padding: 0 var(--dw-space-sm);
   border: var(--dw-border-card);
-  border-radius: var(--dw-radius-standard);
   background: var(--dw-role-card);
-  color: var(--dw-role-text-primary);
-  font: inherit;
   font-size: var(--dw-type-footnote-size);
-  cursor: pointer;
 }
 
 .gift-guest-email {
@@ -119,10 +119,6 @@
   background: color-mix(in srgb, var(--dw-role-text-primary) 4%, transparent);
   border: 1px solid color-mix(in srgb, var(--dw-role-separator) 65%, transparent);
   box-shadow: none;
-}
-
-.gift-accounts-sheet .gift-fields-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .gift-subbar {
@@ -200,14 +196,13 @@
   position: relative;
 }
 
+/* A merchant's star: a Stores row's last control, beside the purchase's close. */
 .gift-star {
-  position: absolute;
-  inset-block-start: 4px;
-  inset-inline-end: 4px;
+  flex: none;
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -346,7 +341,7 @@
   box-sizing: border-box;
   border-radius: var(--dw-radius-standard);
   background: var(--dw-c-button-filled-white-background);
-  border: 1px solid color-mix(in srgb, var(--dw-role-field-stroke) 70%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dw-role-text-primary) 10%, transparent);
   overflow: hidden;
 }
 
@@ -359,11 +354,18 @@
 
 .gift-logo-tile.is-fallback {
   background: var(--dw-role-accent-tint);
-  border-color: color-mix(in srgb, var(--dw-role-accent) 22%, transparent);
   color: var(--dw-role-text-link);
   font-weight: 700;
   font-size: 14px;
   letter-spacing: 0.02em;
+}
+
+.gift-logo-tile.is-fallback[class*="tone-"] {
+  color: var(--dw-c-white);
+}
+
+.gift-logo-tile.has-image {
+  padding: 0;
 }
 
 .gift-logo-tile img {
@@ -443,34 +445,13 @@
   gap: var(--dw-space-m);
 }
 
-.gift-voucher-amount {
-  display: flex;
-  align-items: baseline;
-  gap: var(--dw-space-xs);
-  padding: var(--dw-space-m) var(--dw-space-m);
-  border-radius: var(--dw-radius-standard);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--dw-role-accent) 7%, var(--dw-role-card-raised, var(--dw-role-card))),
-    color-mix(in srgb, var(--dw-role-text-primary) 3%, transparent)
-  );
-  border: 1px solid color-mix(in srgb, var(--dw-role-separator) 65%, transparent);
-}
-
+/* The card's value, one line under its merchant: no box of its own. */
 .gift-voucher-price {
-  font-size: 30px;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  line-height: 1.05;
+  font-size: var(--dw-type-title3-size);
+  font-weight: 600;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
   color: var(--dw-role-text-primary);
-}
-
-.gift-voucher-currency {
-  font-size: var(--dw-type-footnote-size);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--dw-role-text-secondary);
 }
 
 .gift-status-badge {
@@ -893,6 +874,16 @@
   cursor: pointer;
 }
 
+/* A seller one sign-in away: the row itself opens the sign-in. */
+.gift-offer.is-join {
+  display: block;
+  width: 100%;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
 .gift-offer > input {
   margin-top: 3px;
 }
@@ -918,9 +909,17 @@
 }
 
 .gift-offer-discount {
-  color: var(--dw-role-success-text);
+  color: var(--dw-role-text-secondary);
   font-size: var(--dw-type-footnote-size);
   font-weight: 600;
+}
+
+.gift-offer-discount.is-saving {
+  color: var(--dw-role-success-text);
+}
+
+.gift-offer-discount.is-premium {
+  color: var(--dw-role-warning);
 }
 
 .gift-offer-values,
@@ -1073,12 +1072,6 @@
   white-space: nowrap;
 }
 
-.gift-order-row-currency {
-  color: var(--dw-role-text-secondary);
-  font-size: var(--dw-type-footnote-size);
-  font-weight: 500;
-}
-
 .gift-order-row-chevron {
   color: var(--dw-role-text-tertiary);
   font-size: 18px;
@@ -1147,12 +1140,6 @@
 
 .gift-delete-confirm p {
   margin: 0;
-}
-
-.gift-fields-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: var(--dw-space-s) var(--dw-space-m);
 }
 
 .gift-checkout {

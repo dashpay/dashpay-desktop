@@ -2,7 +2,7 @@
 
 use dw_engine::{
     CoinInfo, CoinSelectionSummary as EngineSummary, ExclusionReason as EngineExclusion, FeePolicy as EngineFeePolicy,
-    FeeSource as EngineFeeSource, FeeTarget as EngineFeeTarget,
+    FeeSource as EngineFeeSource, FeeTarget as EngineFeeTarget, SummaryRecipient as EngineSummaryRecipient, SummaryRefusal as EngineSummaryRefusal,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -34,6 +34,9 @@ pub struct Utxo {
     pub coinjoin_denominated: bool,
     /// Completed mixing rounds; `null` when not denominated or unknown.
     pub coinjoin_rounds: Option<u32>,
+    /// On the CoinJoin account: a payment from coins picked by hand refuses
+    /// it. It takes a denomination that is on an ordinary account.
+    pub coinjoin_account: bool,
     /// Spendable now: mature, not locked or reserved, keys available.
     pub spendable: bool,
     /// Can fund an ordinary asset lock under the library's final-input policy.
@@ -45,6 +48,10 @@ pub struct Utxo {
     /// spends it is unproven: not offered or counted as spendable until it
     /// is mined, dropped or abandoned (`coins.pendingUnproven`).
     pub pending_unproven: bool,
+    /// Someone else sent it (or it descends from such a payment) and it is
+    /// neither InstantSend-locked nor confirmed: a normal payment does not
+    /// spend it, coin control can, and Pay counts it as still confirming.
+    pub received_unconfirmed: bool,
 }
 
 /// Why a coin is kept out of spending and every balance.
@@ -87,10 +94,12 @@ impl From<CoinInfo> for Utxo {
             is_coinbase,
             coinjoin_denominated,
             coinjoin_rounds,
+            coinjoin_account,
             spendable,
             asset_lock_spendable,
             excluded,
             pending_unproven,
+            received_unconfirmed,
         } = c;
         Utxo {
             outpoint: outpoint.into(),
@@ -108,10 +117,12 @@ impl From<CoinInfo> for Utxo {
             is_coinbase,
             coinjoin_denominated,
             coinjoin_rounds,
+            coinjoin_account,
             spendable,
             asset_lock_spendable,
             excluded: excluded.map(Into::into),
             pending_unproven,
+            received_unconfirmed,
         }
     }
 }
@@ -145,13 +156,13 @@ impl From<UtxoFilter> for dw_engine::CoinFilter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum FeeSource {
-    /// SPV: every target pays the minimum relay fee.
-    MinimumRelay,
+    /// SPV: every target pays the same fixed rate.
+    Recommended,
     /// A dashd `estimatesmartfee` data source (not available yet).
     NodeEstimate,
 }
 
-mirror_enum!(EngineFeeSource => FeeSource { MinimumRelay, NodeEstimate });
+mirror_enum!(EngineFeeSource => FeeSource { Recommended, NodeEstimate });
 
 /// One confirmation target of dash-qt's fee drop-down (QT-057).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -216,7 +227,7 @@ impl From<EngineFeePolicy> for FeePolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CoinSelectionSummary {
-    /// Selected coins that are still unspent and selectable.
+    /// Selected coins that count: all but the `unavailable` ones.
     pub quantity: u32,
     pub amount: u64,
     pub bytes: u32,
@@ -228,9 +239,50 @@ pub struct CoinSelectionSummary {
     pub change_to_fee: bool,
     /// "Insufficient funds!".
     pub insufficient_funds: bool,
+    /// Why the coins cannot pay when more of them would not help.
+    pub refusal: Option<SummaryRefusal>,
     pub fee_tolerance_per_input: u64,
-    /// Selected coins that are spent or gone (QT-074).
+    /// Selected coins that are spent or gone (QT-074), and for a payment those
+    /// it refuses now: locked, reserved, immature, or a CoinJoin account's.
+    /// Those can become available again.
     pub unavailable: Vec<OutPoint>,
+}
+
+/// Why a payment from the chosen coins is refused, other than for too little Dash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SummaryRefusal {
+    /// A recipient that pays the fee would get dust or nothing.
+    TooSmallAfterFee,
+    /// The coins are more than one transaction takes.
+    TxTooLarge,
+}
+
+mirror_enum!(EngineSummaryRefusal => SummaryRefusal { TooSmallAfterFee, TxTooLarge });
+
+/// A recipient of the payment coin control sums up, as far as it is entered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryRecipient {
+    /// `null`, or no Dash address yet: counted as an ordinary (P2PKH) one.
+    pub address: Option<String>,
+    pub amount: u64,
+    pub subtract_fee: bool,
+}
+
+impl From<SummaryRecipient> for EngineSummaryRecipient {
+    fn from(r: SummaryRecipient) -> Self {
+        let SummaryRecipient {
+            address,
+            amount,
+            subtract_fee,
+        } = r;
+        EngineSummaryRecipient {
+            address,
+            amount,
+            subtract_fee,
+        }
+    }
 }
 
 impl From<EngineSummary> for CoinSelectionSummary {
@@ -244,6 +296,7 @@ impl From<EngineSummary> for CoinSelectionSummary {
             change,
             change_to_fee,
             insufficient_funds,
+            refusal,
             fee_tolerance_per_input,
             unavailable,
         } = s;
@@ -256,6 +309,7 @@ impl From<EngineSummary> for CoinSelectionSummary {
             change,
             change_to_fee,
             insufficient_funds,
+            refusal: refusal.map(Into::into),
             fee_tolerance_per_input,
             unavailable: unavailable.into_iter().map(Into::into).collect(),
         }
@@ -269,8 +323,27 @@ mod tests {
     #[test]
     fn the_fee_policy_keeps_every_target() {
         let p = FeePolicy::from(dw_engine::fee_policy());
-        assert_eq!(p.source, FeeSource::MinimumRelay);
+        assert_eq!(p.source, FeeSource::Recommended);
         assert_eq!(p.targets.len(), dw_engine::FEE_TARGETS.len());
         assert_eq!(p.min_relay_per_kb, 1000);
+    }
+
+    /// What the coin list reads: the reason, and the coins a payment refuses.
+    #[test]
+    fn a_coin_summary_keeps_its_reason_and_the_coins_left_out() {
+        let outpoint = dashcore::OutPoint::default();
+        for (refusal, said) in [
+            (EngineSummaryRefusal::TooSmallAfterFee, "tooSmallAfterFee"),
+            (EngineSummaryRefusal::TxTooLarge, "txTooLarge"),
+        ] {
+            let summary = CoinSelectionSummary::from(dw_engine::CoinSelectionSummary {
+                refusal: Some(refusal),
+                unavailable: vec![outpoint],
+                ..Default::default()
+            });
+            let json = serde_json::to_value(&summary).unwrap();
+            assert_eq!(json["refusal"], said);
+            assert_eq!(json["unavailable"][0]["vout"], outpoint.vout);
+        }
     }
 }

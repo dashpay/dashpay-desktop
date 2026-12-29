@@ -12,10 +12,10 @@ test("history uses plain titles, a negative self-send fee, and expandable mixing
   await expect(page.getByText("Asset lock", { exact: true })).toHaveCount(0);
 
   const self = page.getByRole("button", { name: /Sent to yourself/ }).first();
-  await expect(self).toContainText("-0.00000226");
+  await expect(self).toContainText("\u2212\u2060<0.0001");
   await self.click();
   await expect(page.getByTestId("tx-detail-title")).toHaveText("Sent to yourself");
-  await expect(page.getByTestId("tx-detail-amount")).toContainText("-0.00000226");
+  await expect(page.getByTestId("tx-detail-amount")).toContainText("\u22120.00000226");
   await page.keyboard.press("Escape");
 
   const username = page.getByRole("button", { name: /Username @dwdemo2611/ }).first();
@@ -26,11 +26,11 @@ test("history uses plain titles, a negative self-send fee, and expandable mixing
   await page.keyboard.press("Escape");
 
   const mixing = page.locator(".tx-mixing-group").first();
-  await expect(mixing).toContainText("Mixing · 12 transactions");
+  await expect(mixing).toContainText("CoinJoin · 12 transactions");
   await expect(mixing).toHaveAttribute("aria-expanded", "false");
   await mixing.click();
   await expect(mixing).toHaveAttribute("aria-expanded", "true");
   const members = page.locator(`#${await mixing.getAttribute("aria-controls")}`);
   await expect(members.locator(".tx-row")).toHaveCount(12);
-  expect(await page.locator(".tx-row-title", { hasText: "Mixing" }).count()).toBeGreaterThan(13);
+  expect(await page.locator(".tx-row-title", { hasText: "CoinJoin" }).count()).toBeGreaterThan(13);
 });

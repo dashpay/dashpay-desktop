@@ -7,8 +7,8 @@ happen for the pin to go. The aim is to stay close to the latest upstream
 releases and carry as few patches as possible.
 
 Last full check: 2026-12-07, against `main` at
-`3dab5d1c9958640c30843c42a625f606c4c6fd82`. Upstream states below are as of
-that date. Re-run the inventory before trusting it:
+`3dab5d1c9958640c30843c42a625f606c4c6fd82`. The two fork pins, their distances
+to upstream (as of 2026-12-22) and the states of the upstream PRs were refreshed on 2026-12-23. Re-run the inventory before trusting it:
 
 ```sh
 git grep -n 'git =' -- '*.toml'                       # direct git pins
@@ -21,10 +21,10 @@ grep -o 'source = "git+[^"]*"' rust/Cargo.lock | sort -u   # incl. transitive
 
 | Dependency | Pin | Closest upstream | Fork-only work | Drop plan |
 |---|---|---|---|---|
-| 8 crates from a fork of `dashpay/platform` | `PastaPastaPasta/platform` rev `5c86e7d5fc` | `v5.1.1` merged into `v5.2-dev@646273dd29`, plus desktop integration topics | 81 non-merge commits (106 with merges) past current `v5.2-dev`; 2 topics have no upstream PR | Merge the open upstream PRs in §1, file the 2 unfiled topics, then repin to an upstream revision (own funds-path PR, checks per #1030) |
-| 5 crates from a fork of `dashpay/rust-dashcore` (+ repeats in 3 crates) | `PastaPastaPasta/rust-dashcore` rev `6d86b334c4` | `dev@385d0d05e6` (2026-12-02) plus 16 commits; lockfile version `0.47.0` | 16 commits, all tied to upstream PRs #1509–#1523 (§2) | #1509 has merged upstream; the rest wait on their PRs/stacks. Next pin bump moves to a `dev` revision containing them (own funds-path PR) |
+| 8 crates from a fork of `dashpay/platform` | `PastaPastaPasta/platform` rev `5ababe452b` | Platform 5.1.3 desktop port with the existing integration topics and selected 5.1.3 fixes | 92 non-merge commits (118 with merges) past current `v5.2-dev`; 3 topics have no upstream PR, 3 were closed with rust-dashcore's dismissals | Merge the open upstream PRs in §1, file the 3 unfiled topics, settle dismissals (§2), then repin to an upstream revision (own funds-path PR, checks per #1030) |
+| 5 crates from a fork of `dashpay/rust-dashcore` (+ repeats in 3 crates) | `PastaPastaPasta/rust-dashcore` rev `edb9359951` | `dev@385d0d05e6` (2026-12-02) plus 24 commits; lockfile version `0.47.0` | 16 commits tied to upstream PRs #1509–#1523, two for opt-in filter retention, one for #1707, one for late block reports, #1545 and #1544 from `dev`, one for the order in which the first filter batch is stored, and #1711 from `dev` (§2) | #1509, #1512, #1519, #1544, #1545 and #1711 have merged upstream, #1602, #1707 and #1713 are open. The others were declined or closed: the app has to move to upstream's design or keep them for good (§2). Next pin bump moves to a `dev` revision (own funds-path PR) |
 | `grovedb-commitment-tree` (dev-dependency) | `dashpay/grovedb` tag `v7.0.0` | The tag is the current upstream release; platform pins the same tag | None — not a fork | Follow platform's grovedb pin; use crates.io if grovedb publishes 7.x there (§3) |
-| `tools/drive-disconnect-fee-probe` | fork platform rev `5c86e7d5fc` | Same as the app pin | None of its own | Live manual tool with a CI pin check (§4) |
+| `tools/drive-disconnect-fee-probe` | fork platform rev `5ababe452b` | Same as the app pin | None of its own | Live manual tool with a CI pin check (§4) |
 | `tools/trust-spike/pin` and `tools/trust-spike/dev` | upstream platform `bc41f1bc23`, upstream rust-dashcore `40268cc040` and `c19973abb0` | All three are plain upstream commits | None — no forks | Frozen research probes; keep for reproducibility, delete only with the research report (§5) |
 | 5 transitive git sources in `rust/Cargo.lock` | via the platform and rust-dashcore pins | Upstream `dashpay/*` repos | None of ours | They follow the two fork pins; nothing to drop here directly (§6) |
 
@@ -43,19 +43,19 @@ repin, not before.
 ### Where it is pinned
 
 All eight lines are in `rust/Cargo.toml` (`[workspace.dependencies]`), at rev
-`5c86e7d5fc87803ca5cffe57b0e39713fab04100` of
+`5ababe452b872a34b1a0fd09fada7c51eb6c69bc` of
 `https://github.com/PastaPastaPasta/platform`:
 
 | Crate | Line |
 |---|---|
-| `platform-wallet` | 23 |
-| `platform-wallet-storage` | 26 |
-| `dash-sdk` | 28 |
-| `dpp` | 32 |
-| `dash-context-provider` | 33 |
-| `drive` | 37 |
-| `rs-sdk-trusted-context-provider` | 43 |
-| `platform-encryption` | 46 |
+| `platform-wallet` | 24 |
+| `platform-wallet-storage` | 27 |
+| `dash-sdk` | 29 |
+| `dpp` | 33 |
+| `dash-context-provider` | 34 |
+| `drive` | 38 |
+| `rs-sdk-trusted-context-provider` | 44 |
+| `platform-encryption` | 47 |
 
 `rust/Cargo.lock` resolves every platform workspace crate (version `5.1.1`)
 to that one source. The fork's own `Cargo.toml` at that rev pins rust-dashcore
@@ -64,14 +64,22 @@ dashcore type.
 
 ### Closest upstream, and how far behind
 
-The rev is `fix/desktop-pin-shielded-receipts`, one commit on top of the
-desktop integration pin `f91a62bdb2` from `integration/dashwallet-desktop-9`:
-`v5.2-dev` at `646273dd29` (2026-11-26) with the
-`v5.1.1` release merged in, plus the desktop wallet topics below.
-`git describe` at the rev gives `v5.1.1-158-g5c86e7d5fc`. The latest upstream
-release is `v5.1.1` (2026-11-27), and it is an ancestor, so the pin is not
-behind any release. Against `v5.2-dev@2778e5bb79` it is 106 commits
-ahead (81 non-merge) and 287 behind (upstream has moved on since
+The rev is seven commits past `019555a032`: three that only change tests of
+`platform-wallet`, so that they compile and pass again, three that move the
+rust-dashcore pin, and one that checks a shielded identity create's keys. `019555a032` is the head of `feat/desktop-retain-filters`
+after two fork PRs merged into it: [PastaPastaPasta/platform#1](https://github.com/PastaPastaPasta/platform/pull/1)
+(`1360dfe68d`, the Shielded token journal hook and vault keyset entry point)
+and [PastaPastaPasta/platform#2](https://github.com/PastaPastaPasta/platform/pull/2)
+(`475525a6f0`, funding key pools restored on load), joined by the merge
+`019555a032`. Both commits sit on `22720f205a`, which is two rust-dashcore pin
+updates on top of `fix/desktop-pin-shielded-receipts` at `5c86e7d5fc`, three
+commits past the desktop integration pin `f91a62bdb2` from
+`integration/dashwallet-desktop-9`: `v5.2-dev` at `646273dd29` (2026-11-26)
+with the `v5.1.1` release merged in, plus the desktop wallet topics below.
+`git describe` at the rev gives `v5.1.1-170-gee2ffd000b`. The latest upstream
+release is `v5.1.2` (2026-12-18). The pin has `v5.1.1` as an ancestor and is
+10 commits behind `v5.1.2`. Against `v5.2-dev@a26de149ba` (2026-12-22) it is 118 commits
+ahead (92 non-merge) and 572 behind (upstream has moved on since
 2026-11-26). None of the eight crates is on crates.io in this form
 (`dash-sdk` and `platform-wallet` do not exist there; the crates.io `dpp` and
 `drive` are unrelated crates), so a registry version is not an option today.
@@ -84,25 +92,27 @@ one topic; appendix A lists every fork-only commit. "Upstream" is
 
 | Topic (why it exists) | Fork commits | Upstream status | Drop condition |
 |---|---|---|---|
+| Restore the asset-lock funding key pools (identity, invitation, address and shielded top-up keys) on a SQLite load, so a queued lock past the first gap window resumes and no used credit key is handed out again (#2275) | `475525a6f0` | **Not filed.** Fork PR [#2](https://github.com/PastaPastaPasta/platform/pull/2) only | File an upstream PR or record why it stays desktop-only |
 | Separate shielded receipts from same-batch sends and change | `5c86e7d5fc` | [#6886](https://github.com/dashpay/platform/pull/6886) | Repin to an upstream revision containing the receipt fix |
-| Export `AssetLockBuildAmount` so the host can build drain-all asset locks | `e3371ee509` | Open PR [#5784](https://github.com/dashpay/platform/pull/5784) | Merge #5784 |
-| Persist coins a block re-scan credits, incl. UTXO restore into the deriving account | 27 commits, `bcb17a4007`…`bed09ba7a1` (appendix A) | Open PR [#5792](https://github.com/dashpay/platform/pull/5792) | Merge #5792 |
+| Export `AssetLockBuildAmount` so the host can build drain-all asset locks | `e3371ee509` | [#5784](https://github.com/dashpay/platform/pull/5784) closed unmerged; the export landed with [#6750](https://github.com/dashpay/platform/pull/6750), **merged** | Drops at the next repin |
+| Persist coins a block re-scan credits, incl. UTXO restore into the deriving account | 27 commits, `bcb17a4007`…`bed09ba7a1` (appendix A) | [#5792](https://github.com/dashpay/platform/pull/5792) closed unmerged; partly superseded by [#6847](https://github.com/dashpay/platform/pull/6847), **merged**. That one persists the coins a block credits to a known transaction, without the separate `rescan_utxos` field and store path | Before dropping: compare a re-scan below the stored checkpoint, reorgs, and a coin added to a transaction finalized without a record |
 | Bump rust-dashcore to a dev rev and adapt to its key-wallet API | `4c34bde861`, `9c2c4cd59d` | Merged as [#5951](https://github.com/dashpay/platform/pull/5951); the fork's later pin bumps past it are integration-only (below) | Goes with the next repin |
-| One live shielded store per file (owner-only lock file) | `08e6060b3f`, `403dc17796` | #6257 closed unmerged; superseded by open PR [#6642](https://github.com/dashpay/platform/pull/6642) | Merge #6642 |
+| One live shielded store per file (owner-only lock file) | `08e6060b3f`, `403dc17796` | #6257 closed unmerged; superseded by [#6642](https://github.com/dashpay/platform/pull/6642), **merged** | Drops at the next repin |
 | Fund platform addresses from a shielded lock's remaining value | `51a79be059`, `295d718116` | #6258 closed unmerged; superseded by [#6644](https://github.com/dashpay/platform/pull/6644), **merged 2026-12-07** | Drops at the next repin |
 | Restore only InstantSend locks stored as verified | `3f1f4c40fd` | Open PR [#6259](https://github.com/dashpay/platform/pull/6259) | Merge #6259 |
-| Keep a sync pass off wallets removed, re-keyed or cleared after its list | `a11f853d73`, `4eaac1195d`, `153632e3bd` | Open PR [#6260](https://github.com/dashpay/platform/pull/6260) | Merge #6260 |
+| Keep a sync pass off wallets removed, re-keyed or cleared after its list | `a11f853d73`, `4eaac1195d`, `153632e3bd` | [#6260](https://github.com/dashpay/platform/pull/6260) closed unmerged; upstream says [#5277](https://github.com/dashpay/platform/pull/5277), **merged**, already fixes these races | Drops at the next repin, once that is confirmed |
 | Keep a DashPay contact payable after it rotates its payment xpub (retired-pool migration) | `fe5b9da942`, `bf0a21c98b`, `3990aecd97`, `ed1eba509e`, `7c9ead8566` | Open PR [#6264](https://github.com/dashpay/platform/pull/6264), stacked on the #6259 branch | Merge #6259, then #6264 |
 | Let a host see and refuse each shielded note spend before broadcast (dispatch hook) | `0d5b6e6aee`, `6686a97fb1` | Open PR [#6265](https://github.com/dashpay/platform/pull/6265) | Merge #6265 |
 | Ask the dispatch hook to admit each shielded re-broadcast | `6d9964905f` | Open PR [#6266](https://github.com/dashpay/platform/pull/6266), stacked on #6265 | Merge #6265, then #6266 |
-| Forward key-wallet dismissal and sweep calls to the host | `37b51d4426`, `7ed1543c45`, `9d6ab972cc` (+ pin bumps inside the topic) | Open PR [#6269](https://github.com/dashpay/platform/pull/6269) | Merge #6269 |
-| Release the wallet's store on shutdown | `82f9df97be` | #6270 closed unmerged; superseded by open PR [#6645](https://github.com/dashpay/platform/pull/6645) | Merge #6645 |
+| Forward key-wallet dismissal and sweep calls to the host | `37b51d4426`, `7ed1543c45`, `9d6ab972cc` (+ pin bumps inside the topic) | [#6269](https://github.com/dashpay/platform/pull/6269) closed unmerged, as rust-dashcore did not take the dismissal calls (§2) | Follows the decision on dismissals in §2 |
+| Release the wallet's store on shutdown | `82f9df97be` | #6270 closed unmerged; superseded by [#6645](https://github.com/dashpay/platform/pull/6645), **merged** | Drops at the next repin |
 | Spend shielded notes with a caller-held keyset | `5c55795817` | Open PR [#6271](https://github.com/dashpay/platform/pull/6271), stacked on #6266 | Merge #6266, then #6271 |
-| Persist the wallet's dismissed transactions (`core_dismissed_txids`) | `4782e987a1` | Open PR [#6293](https://github.com/dashpay/platform/pull/6293), stacked on the #6259 branch | Merge #6293 |
-| Store key-wallet's dismissals and restore them on load | `8d6fef56dc` | Open PR [#6302](https://github.com/dashpay/platform/pull/6302), based on `integration/dashwallet-desktop-6` rather than `v5.2-dev` | Rebase #6302 onto `v5.2-dev` (after rust-dashcore #1522, §2) and merge it |
+| Persist the wallet's dismissed transactions (`core_dismissed_txids`) | `4782e987a1` | [#6293](https://github.com/dashpay/platform/pull/6293) closed unmerged, as rust-dashcore #1522 was; its migration numbers now collide with `v5.2-dev`'s | Follows the decision on dismissals in §2 |
+| Store key-wallet's dismissals and restore them on load | `8d6fef56dc` | [#6302](https://github.com/dashpay/platform/pull/6302) closed unmerged with #6269 and #6293, which it needs | Follows the decision on dismissals in §2 |
 | Expose each shielded pass's anchor evidence; judge heightless held spends on the pass's tree bounds | `a8f434b83a`, `7afb1971c0` | **Not filed.** No upstream PR (searched 2026-12-07); the branch exists only as `feat/platform-wallet-shielded-pass-evidence` in the integration merges | File an upstream PR or record why it stays desktop-only |
 | Keep a coin a block spent from coming back (block-spend capture through truncations) | 9 commits, `df00fefcb0`…`2519b5c6aa` (appendix A) | **Not filed.** The integration merge subject itself says "unfiled"; no upstream PR matches (searched 2026-12-07) | File an upstream PR or record why it stays desktop-only |
-| Integration-only commits: rust-dashcore pin bumps to the fork head, migration renumbers (V024/V025/V026), build and test fix-ups against the assembled tree, the locked dependency graph, and the final "just before ChildIndex" pin | `c2bce5e157`, `2084f6f769`, `d810560213`, `5e23589756`, `c064ecf0dc`, `0545bcc9c2`, `9d9e6dbcbb`, `8dbae38ea9`, `482b057011`, `81e0161f40`, `b36e448137`, `2754352923`, `7f0a1b0c37`, `45917cead2`, `f91a62bdb2` | Nothing to file: they exist only to assemble the topics above | They die with the integration branch at the next repin; the migration numbers must be reconciled with whatever upstream ships |
+| Take an identity created from the shielded pool only when it holds the keys the create submitted | `ee2ffd000b` | **Merged upstream** 2026-12-23 as `35001f3` ([#7470](https://github.com/dashpay/platform/pull/7470)) | Drops at the next repin past it |
+| Integration-only commits: rust-dashcore pin bumps to the fork head, migration renumbers (V024/V025/V026), build and test fix-ups against the assembled tree, the locked dependency graph, and the pins for ChildIndex compatibility and filter retention | `c2bce5e157`, `2084f6f769`, `d810560213`, `5e23589756`, `c064ecf0dc`, `0545bcc9c2`, `9d9e6dbcbb`, `8dbae38ea9`, `482b057011`, `81e0161f40`, `b36e448137`, `2754352923`, `7f0a1b0c37`, `45917cead2`, `f91a62bdb2`, `37bdcbe91f`, `22720f205a`, `e11c3337df`, `6b929f18aa`, `e790033994`, `fba1ead823`, `f78c46554c`, `5e4fde868b` | Nothing to file: they exist only to assemble the topics above | They die with the integration branch at the next repin; the migration numbers must be reconciled with whatever upstream ships |
 
 The "just before ChildIndex" pin is deliberate: upstream `v5.2-dev` has since
 taken rust-dashcore's `ChildIndex` refactor (#1328 there), which the desktop
@@ -117,41 +127,43 @@ and it assumes the persister semantics the storage topics add: verified-lock
 restore (#6259), the `core_dismissed_txids` table the desktop store repair
 already knows by name (`rust/crates/dw-engine/src/store_repair.rs`), re-scan
 credits surviving a restart (#5792), and block-spent coins staying spent
-(the unfiled topic). Building against `v5.1.1` or `v5.2-dev` today would
-lose those behaviours on funds paths.
+(the unfiled topic). `v5.2-dev` has since gained the #5784 export and part of
+#5792 (#6847). Building against `v5.1.1` or `v5.2-dev` today would still lose
+the rest on funds paths.
 
 #1030 also still applies in updated form: `v5.1.1` targets rust-dashcore
 `v0.46.1`, while this pin builds the merged platform code against the
-rust-dashcore fork at `6d86b334c4` (a `dev`-line `0.47.0`), a combination
+rust-dashcore fork at `edb9359951` (a `dev`-line `0.47.0`), a combination
 upstream has never built. Current `v5.2-dev` pins rust-dashcore
-`970247176a` (a `dev` rev), so the next repin should target the rust-dashcore
+`61757e8d6d`, so the next repin should target the rust-dashcore
 rev its platform base actually pins, and run the platform crates' own test
 suites against it, as #1030 asks.
 
 ### Plan to drop it
 
-1. Merge the open upstream PRs above (#5784, #5792, #6259, #6260, #6264,
-   #6265, #6266, #6269, #6271, #6293, #6642, #6645) and rebase #6302 onto
-   `v5.2-dev`.
-2. File upstream PRs for the two unfiled topics (shielded pass evidence,
-   block spends), or explicitly accept them as a permanent desktop delta
-   and shrink the fork to just those.
+1. Merge the open upstream PRs above (#6259, #6264, #6265, #6266, #6271,
+   #6886).
+2. File upstream PRs for the unfiled topics (funding key pools, shielded pass
+   evidence, block spends) and for what #6847 leaves open of #5792, or
+   explicitly accept them as a permanent desktop delta and shrink the fork to
+   just those. The dismissal topics (#6269, #6293, #6302) follow §2.
 3. Repin in its own reviewed funds-path PR to the upstream revision that
    contains the above, taking the rust-dashcore rev that base pins (#1030),
    reconciling storage migration numbers, and porting to `ChildIndex`.
-   #6644 (merged) and #5951 (merged) topics fall away at that point.
+   The topics upstream has (#5951, #6642, #6644, #6645, #6750 for #5784,
+   #5277 for #6260) fall away at that point.
 
 ## 2. Fork of `dashpay/rust-dashcore`
 
 ### Where it is pinned
 
-Rev `6d86b334c435599319a7fc15466e03b5b0117661` of
+Rev `edb93599519c2a254c776af722c060f5a6c91a14` of
 `https://github.com/PastaPastaPasta/rust-dashcore`, repeated in four files so
 each crate resolves the same source with its own feature set:
 
 | File | Lines | Crates |
 |---|---|---|
-| `rust/Cargo.toml` | 51–55 | `dashcore`, `key-wallet`, `key-wallet-manager`, `dash-spv`, `dashcore-rpc` |
+| `rust/Cargo.toml` | 52–56 | `dashcore`, `key-wallet`, `key-wallet-manager`, `dash-spv`, `dashcore-rpc` |
 | `rust/crates/dw-compat/Cargo.toml` | 12–13 | `dashcore`, `key-wallet` (`default-features = false`) |
 | `rust/crates/dw-message/Cargo.toml` | 12, 18 | `dashcore` (dependency and dev-dependency) |
 | `rust/crates/dw-uri/Cargo.toml` | 13 | `dashcore` |
@@ -161,20 +173,20 @@ rust-dashcore source would duplicate every dashcore type in the graph.
 
 ### Closest upstream, and how far behind
 
-The fork is upstream `dev` at `385d0d05e6` (2026-12-02, #1421) plus the 16
+The fork is upstream `dev` at `385d0d05e6` (2026-12-02, #1421) plus the 24
 commits below. The lockfile records the crates as version `0.47.0`, i.e. the
 unreleased dev line past `v0.46.1`. The latest upstream release is
 `v0.46.1` (2026-11-23) on the `master` line, which has diverged from `dev`:
-against `v0.46.1` the fork is 160 ahead and 66 behind, so "the release" is
-not a drop-in target until upstream next releases from `dev`. Against the
-current `dev` head the fork is 13 behind: the #1509 squash merge, the
-post-quantum key work (#1612–#1620), two dash-spv fixes (#1545, #1557) and
-the `ChildIndex` refactor (#1328, #1581) that the platform pin deliberately
-stops before. None of these crates is published on crates.io.
+against `v0.46.1` the fork is 168 ahead and 66 behind, so "the release" is
+not a drop-in target until upstream next releases from `dev`. Against
+`dev` at `3e49448a38` (2026-12-22) the fork is 68 behind. Among them are the
+#1509, #1512, #1519, #1544 and #1545 squash merges, #1601, the post-quantum key work
+(#1612–#1620) and the `ChildIndex` refactor (#1328, #1581) that the platform
+pin deliberately stops before. None of these crates is published on crates.io.
 
 ### What the fork carries
 
-The 16 commits are linear cherry-picks titled `Merge #NNNN`, one per
+The first 16 commits are linear cherry-picks titled `Merge #NNNN`, one per
 upstream PR topic, plus four test/fix follow-ups that ride with their topics
 (same files as the topic they follow). In order:
 
@@ -182,15 +194,19 @@ upstream PR topic, plus four test/fix follow-ups that ride with their topics
 |---|---|---|
 | `cb52a21a`, `226702f4` | dash-spv: certify a wallet only over scripts its batch tested (#1511) | [#1511](https://github.com/dashpay/rust-dashcore/pull/1511) closed unmerged. Related rescan-certification work merged as #1543; the remaining script-matching follow-up is open PR [#1602](https://github.com/dashpay/rust-dashcore/pull/1602). Keep the fork commits until #1602 lands |
 | `0771b5da` | key-wallet: add `Signer::approve_inputs` (#1509) | **Merged upstream** as the single squash commit `757bcfd1bc914a206564c93a419bcbb3b3691423` on `dev` (2026-12-07, [#1509](https://github.com/dashpay/rust-dashcore/pull/1509)). The fork cherry-picked an earlier state of the PR: it does not refuse a signer that cannot sign sighashes before asking it to approve inputs, which the merged version does. The next pin bump moves the fork's approve-inputs topic to upstream `757bcfd1bc` |
-| `429f70ee` | dash-spv: opt-in mempool relay while filters still sync (#1512) | Open PR [#1512](https://github.com/dashpay/rust-dashcore/pull/1512) |
-| `5e1287dc` | dash-spv: look at the mempool again when the wallets change (#1516) | Open PR [#1516](https://github.com/dashpay/rust-dashcore/pull/1516) |
-| `84f72850` | key-wallet: dismissed transactions stay out until settled (#1518) | Open PR [#1518](https://github.com/dashpay/rust-dashcore/pull/1518) |
-| `cd1e5a31` (+ `ea62f2db` test signing follow-up) | key-wallet: credit again a swept loser's coins only it spent (#1519) | Open PR [#1519](https://github.com/dashpay/rust-dashcore/pull/1519) |
-| `1d95b545` | key-wallet-manager: keep a conflict for its ChainLock (#1520) | Open PR [#1520](https://github.com/dashpay/rust-dashcore/pull/1520) |
-| `180e8469`, `2b94b577` | key-wallet-manager: report dismissal changes for persistence (#1522) | Open PR [#1522](https://github.com/dashpay/rust-dashcore/pull/1522). It carries the #1512 → #1520 stack and waits for [#1586](https://github.com/dashpay/rust-dashcore/pull/1586) |
-| `17411101`, `098ce7b1`, `4b1428ec`, `153277dc`, `6d86b334` | key-wallet: a pending spend needs its owner's signature (#1523), plus its unsigned-claim follow-ups and tests | Open PR [#1523](https://github.com/dashpay/rust-dashcore/pull/1523). It sits on [#1416](https://github.com/dashpay/rust-dashcore/pull/1416) (verify owner authorization of a pending spend) and waits for #1416 to merge |
-
-Every fork commit has an upstream PR. No commit here is unfiled.
+| `429f70ee` | dash-spv: opt-in mempool relay while filters still sync (#1512) | **Merged upstream** as [#1512](https://github.com/dashpay/rust-dashcore/pull/1512); drops at the next repin |
+| `5e1287dc` | dash-spv: look at the mempool again when the wallets change (#1516) | [#1516](https://github.com/dashpay/rust-dashcore/pull/1516) closed: not worth its size, as the cases settle once the transaction is mined |
+| `84f72850` | key-wallet: dismissed transactions stay out until settled (#1518) | [#1518](https://github.com/dashpay/rust-dashcore/pull/1518) closed: hiding an abandoned transaction that peers still relay was judged less safe than what `dev` does. #1548 is named as the better fix for a swept loser that is delivered again |
+| `cd1e5a31` (+ `ea62f2db` test signing follow-up) | key-wallet: credit again a swept loser's coins only it spent (#1519) | **Merged upstream** as [#1519](https://github.com/dashpay/rust-dashcore/pull/1519); drops at the next repin |
+| `1d95b545` | key-wallet-manager: keep a conflict for its ChainLock (#1520) | [#1520](https://github.com/dashpay/rust-dashcore/pull/1520) closed as too large. Its core case is still open on `dev` and fits a smaller PR |
+| `180e8469`, `2b94b577` | key-wallet-manager: report dismissal changes for persistence (#1522) | [#1522](https://github.com/dashpay/rust-dashcore/pull/1522) closed, as it stores the dismissals of #1518 |
+| `17411101`, `098ce7b1`, `4b1428ec`, `153277dc`, `6d86b334` | key-wallet: a pending spend needs its owner's signature (#1523), plus its unsigned-claim follow-ups and tests | [#1523](https://github.com/dashpay/rust-dashcore/pull/1523) and [#1416](https://github.com/dashpay/rust-dashcore/pull/1416), which it sat on, closed by design: key-wallet does not check input scripts, and a pending spend that never settles expires instead |
+| [`8cc45924`](https://github.com/PastaPastaPasta/rust-dashcore/commit/8cc4592432336afc0f948048d5f163c7a7cdfe33), [`ee262c06`](https://github.com/PastaPastaPasta/rust-dashcore/commit/ee262c069760590da936140e06da3a6132fcac01) | dash-spv reports each verified batch as it fills missing history before the cached filters when an older wallet joins. Desktop opts in through Settings. | Desktop integration only. Carry this change until upstream supports filter retention. |
+| [`1506adf6`](https://github.com/PastaPastaPasta/rust-dashcore/commit/1506adf66d1d61c400b70d074bf9aaaa68ad9ba1) | key-wallet: hash a transaction only for accounts that need it (#1707), adapted to the locks this fork keeps for each transaction | Open PR [#1707](https://github.com/dashpay/rust-dashcore/pull/1707) |
+| [`630c6936`](https://github.com/PastaPastaPasta/rust-dashcore/commit/630c69367af2eb6957c97598fb335ccfb34fb45a) | dash-spv: a report for a block that was applied for an earlier filter scan, or once more on the wallet's wish, ends no wait of the running scan. Covers #1601 | Open PR [#1713](https://github.com/dashpay/rust-dashcore/pull/1713), the version for `dev` |
+| [`01c0726b`](https://github.com/PastaPastaPasta/rust-dashcore/commit/01c0726bf52d008884f3288f6cf2fa1d5d4d461f), [`c10b786a`](https://github.com/PastaPastaPasta/rust-dashcore/commit/c10b786a1c8f5e4081ebf8d4ea5ae6dcd9191dd9) | dash-spv: the sync data is saved in ascending order, and a gap in the stored block headers is found when the storage opens (#1545, #1544), both unchanged. Without them, a sync that is cut off can stay stuck | **Merged upstream** as [#1545](https://github.com/dashpay/rust-dashcore/pull/1545) and [#1544](https://github.com/dashpay/rust-dashcore/pull/1544); drop at the next repin |
+| [`e54c11e3`](https://github.com/PastaPastaPasta/rust-dashcore/commit/e54c11e3083cfe9edaaf8c1d5b9d0bc3d3ab01a2) | dash-spv: the first filter batch is stored in ascending order. The step of `8cc45924` that saves the lowest filter file before older history is stored below it could otherwise save a file of that batch half filled | Desktop integration only: goes with `8cc45924` |
+| [`edb93599`](https://github.com/PastaPastaPasta/rust-dashcore/commit/edb93599519c2a254c776af722c060f5a6c91a14) | key-wallet: derive public child keys without computing an unused public key (#1711) | **Merged upstream** 2026-12-23 as `5bf5966` ([#1711](https://github.com/dashpay/rust-dashcore/pull/1711)); drops at the next pin bump past it |
 
 One known gap is deliberately **not** carried by this fork: #1177 item 2
 (key-wallet's `truncate_above` restoring ancestor inputs of InstantSend-
@@ -213,14 +229,20 @@ diverged line.
 
 The pin moves only with the platform repin (§1), to the rust-dashcore rev
 that the chosen platform base pins (#1030). Before the fork can go entirely,
-that rev must contain: `757bcfd1bc` (done — approve-inputs), #1602
-(scripts/batch certification), #1512, #1516, #1518, #1519, #1520, #1522
-(waiting on #1586) and #1523 (waiting on #1416). Each merged PR deletes its
-row above at the next bump; #1509's row is the first to go.
+that rev must contain: #1509, #1512, #1519, #1544, #1545 and #1711 (merged), #1602
+(scripts/batch certification), #1707, #1713 for late block reports
+(`630c69367a`; without it a wallet can be marked as synced past a payment it
+has not read), and opt-in filter retention. A smaller PR for #1520's core case
+is still to be filed.
+
+Upstream declined the rest by design or for its size: #1516, the dismissals
+(#1518, #1522) and the owner check (#1523). For these the app has to move to
+upstream's design, or keep the change as a permanent delta. Each merged PR
+deletes its row above at the next bump.
 
 ## 3. `grovedb-commitment-tree` from a git tag
 
-`rust/crates/dw-engine/Cargo.toml:122` (dev-dependencies only, for the
+`rust/crates/dw-engine/Cargo.toml:128` (dev-dependencies only, for the
 shielded unshield tests) takes
 `{ git = "https://github.com/dashpay/grovedb", tag = "v7.0.0" }`.
 
@@ -237,7 +259,7 @@ publishing 7.x crates.
 ## 4. `tools/drive-disconnect-fee-probe`
 
 Standalone crate (its own empty `[workspace]`), pinning `drive` and `dpp`
-from the platform fork at `5c86e7d5fc87803ca5cffe57b0e39713fab04100`
+from the platform fork at `ee2ffd000b300522d1b6712082c8fbb361135add`
 (`tools/drive-disconnect-fee-probe/Cargo.toml`). The standalone probe manually
 meters the Disconnect fee bound. Copy its printed charges into dw-engine's
 `disconnect_fee_bound_covers_drives_metered_disable_charge` test after a
@@ -285,10 +307,10 @@ The `grovedb` tag (§3) also supplies 15 further locked crates
 
 Candidates considered for immediate removal, and why each stays:
 
-- **Platform fork rev `5c86e7d5fc`** — not an ancestor of any upstream
-  branch or tag; 81 non-merge commits are fork-only. Moving it is a
+- **Platform fork rev `ee2ffd000b`** — not an ancestor of any upstream
+  branch or tag; 92 non-merge commits are fork-only. Moving it is a
   funds-path repin (§1 plan), not a tidy-up.
-- **rust-dashcore fork rev `6d86b334c4`** — same: 16 fork-only commits,
+- **rust-dashcore fork rev `edb9359951`** — same: 24 fork-only commits,
   and it must stay identical to the platform fork's pin. That #1509 merged
   upstream today makes the *next* bump able to drop one topic; it does not
   make today's rev replaceable by an upstream rev with identical content
@@ -316,11 +338,15 @@ upstream" where that is the truth.
 
 ## Appendix A: platform fork commits past `v5.2-dev`
 
-The 81 non-merge commits in `v5.2-dev..5c86e7d5fc` (current upstream
-`v5.2-dev`, 2026-12-12), grouped by the §1 topics. Merge commits and the
+The 92 non-merge commits in `v5.2-dev..ee2ffd000b` (current upstream
+`v5.2-dev`, 2026-12-22), grouped by the §1 topics. Merge commits and the
 upstream commits the integration branch merged in (`v5.1.0`, `v5.1.1`,
 `v5.2-dev@646273dd29`) are not listed. Subjects are upstream-style one-liners
 and state each commit's reason.
+
+Shielded token sends using the Desktop vault and dispatch journal:
+
+- `1360dfe68d` feat(platform-wallet): dispatch shielded token transfers with vault-held keys
 
 Export `AssetLockBuildAmount` (#5784, open):
 
@@ -451,6 +477,20 @@ Integration-only (nothing to file; they assemble the topics above):
 - `7f0a1b0c37` test(platform-wallet): fit int-7's tests to v5.1's bind, admission and store lock
 - `45917cead2` build: lock the desktop integration dependency graph
 - `f91a62bdb2` build: pin the wallet integration just before ChildIndex
+- `37bdcbe91f` build: pin desktop SPV with opt-in filter retention
+- `22720f205a` build: pin SPV with out-of-order filter verification progress
+- `e11c3337df` test(platform-wallet): make the tests compile again after a merge
+- `6b929f18aa` test(platform-wallet): expect what key-wallet does at this pin
+- `e790033994` test(platform-wallet): expect one entry for each shielded receipt
+- `fba1ead823` build: pin rust-dashcore with two sync fixes
+- `f78c46554c` build: pin rust-dashcore with the fixed save order
+- `5e4fde868b` chore(deps): pin rust-dashcore with faster public key derivation
+
+Shielded identity create keys:
+- `ee2ffd000b` fix(platform-wallet): don't take another create's identity for a shielded one
+
+Funding key pools on load (fork PR #2, not filed upstream):
+- `475525a6f0` fix(platform-wallet-storage): restore asset-lock funding key pools on load
 
 Shielded receipt reconstruction (#6886):
 - `5c86e7d5fc` fix(platform-wallet): keep shielded receipts separate from sends in the same scan

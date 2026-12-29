@@ -1,9 +1,7 @@
-# A red CI or Release run on main (a push or the 02:47 UTC run) is a stop: main is fixed, by a
-# forward fix on top or a revert, before anything else merges (docs/ci.md, "Pull request checks"). While the
-# newest finished run of that workflow is red, one open issue labelled nightly-failure names its
-# failed jobs and the pull requests merged since that workflow's last green run on main. The next
-# green run closes it. A main CI run is cancelled only by hand or when a newer pending run replaces it; a
-# cancelled run counts as red when one of its jobs had already failed or timed out, and otherwise reports nothing.
+# A red CI or Release run on main (a push or a scheduled run) is a stop: main is fixed, by a forward fix on top or a
+# revert, before anything else merges (docs/ci.md, "A red main is a stop"). While one is not followed by a green run
+# that proves main, one open issue labelled nightly-failure names its failed jobs and the pull requests merged since
+# the last such green run, which closes it. What counts as a result is in ci/github/main-result.sh.
 name: Main result
 
 on:
@@ -22,21 +20,24 @@ jobs:
   report:
     name: Report ${{ github.event.workflow_run.name }} on main
     if: >-
-      ${{ github.event.workflow_run.head_branch == 'main'
-      && github.event.workflow_run.head_repository.full_name == github.repository
+      ${{ github.event.workflow_run.head_repository.full_name == github.repository
+      && ((github.event.workflow_run.head_branch == 'main'
       && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')
       && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure'
-      || github.event.workflow_run.conclusion == 'timed_out' || github.event.workflow_run.conclusion == 'cancelled') }}
+      || github.event.workflow_run.conclusion == 'timed_out' || github.event.workflow_run.conclusion == 'cancelled'))
+      || (github.event.workflow_run.name == 'Release' && github.event.workflow_run.event == 'push'
+      && startsWith(github.event.workflow_run.head_branch, 'v') && github.event.workflow_run.conclusion == 'success')) }}
     # On the job, not the workflow: a pull request's completion is skipped by `if` before it can
     # take the group and replace a pending main report.
     concurrency:
       group: main-result-${{ github.event.workflow_run.name }}
       cancel-in-progress: false
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
       actions: read
+      checks: read # which job ran out of time
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,54 +47,10 @@ jobs:
           filter: blob:none
           persist-credentials: false
           sparse-checkout: ci/github
-      # Reports the newest finished main run of the workflow, whichever completion started this job:
-      # a rerun of an older run, a replayed report or a report that replaced a pending one all
-      # reconcile the issue with the current result.
       - name: Open, update or close the issue
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NAME: ${{ github.event.workflow_run.name }}
           WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
-        run: |
-          finished=$(gh api --paginate "repos/$GH_REPO/actions/workflows/$WORKFLOW/runs?branch=main&status=completed&per_page=100" \
-            --jq '.workflow_runs[] | select((.event == "push" or .event == "schedule")
-              and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled"))' | jq -s 'sort_by(.created_at) | reverse')
-          # The newest run with a result: a cancelled run counts as failed if a job had already failed or
-          # timed out, and is skipped if not (it was cancelled before finding anything).
-          run=
-          while read -r r a s c u; do
-            if [[ $c == cancelled ]]; then
-              bad=$(gh api "repos/$GH_REPO/actions/runs/$r/attempts/$a/jobs?per_page=100" \
-                --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out")] | length') ||
-                { echo "::error::could not list the jobs of $NAME run $r" >&2; exit 1; }
-              [[ $bad -gt 0 ]] || continue
-              c=failure
-            fi
-            run=$r attempt=$a sha=$s conclusion=$c url=$u
-            break
-          done < <(jq -r '.[:30][] | "\(.id) \(.run_attempt) \(.head_sha) \(.conclusion) \(.html_url)"' <<<"$finished")
-          [[ -n $run ]] || { echo "::error::no finished $NAME run with a result on main among the newest 30" >&2; exit 1; }
-          what="$NAME on main at ${sha:0:8}"
-          if [[ $conclusion == success ]]; then
-            ci/github/nightly-issue.sh green "$NAME on main" "$what passed: $url"
-            exit 0
-          fi
-          failed=$(gh api "repos/$GH_REPO/actions/runs/$run/attempts/$attempt/jobs?per_page=100" \
-            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "- [\(.name)](\(.html_url))"') ||
-            failed="(the failed jobs could not be listed)"
-          green=$(jq -r '[.[] | select(.conclusion == "success")][0].head_sha // empty' <<<"$finished")
-          if [[ -z $green ]]; then
-            batch="(no green $NAME run on main found)"
-          else
-            # First-parent history of main: one line per merge, whether merged, squashed or rebased.
-            if ! git merge-base --is-ancestor "$green" "$sha" 2>/dev/null; then
-              batch="(the last green run's commit ${green:0:8} is not an ancestor of ${sha:0:8}: the batch could not be listed)"
-            elif ! batch=$(git log -n 50 --first-parent --format='- %h %s' "$green..$sha"); then
-              batch="(the commits since ${green:0:8} could not be listed)"
-            else
-              batch="Merged since the last green run (${green:0:8}; up to the 50 most recent, all at $GITHUB_SERVER_URL/$GH_REPO/compare/$green...$sha):"$'\n'"$batch"
-            fi
-          fi
-          ci/github/nightly-issue.sh failed "$NAME on main" \
-            "$what failed: $url"$'\n\n'"$failed"$'\n\n'"$batch"$'\n\n'"Fix main before anything else merges: a forward fix on top is fine; a revert is not required."
+        run: ci/github/main-result.sh

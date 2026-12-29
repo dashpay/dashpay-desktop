@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { IdentitySummary, NameAvailability, NetworkKind, RegistrationStatus } from "../api/generated/types";
-import { contestRow, INSTANT_COPY, instantOffer, needsTemporaryLookup, registrationOffered, shownName, temporaryOutcome, VOTE_COPY, VOTE_POLL_MS, voteDuration, type AskedTemporary, type InstantInputs, type NamesRead } from "./instantOffer";
+import { contestRow, INSTANT_COPY, instantOffer, needsTemporaryLookup, registrationOffered, shownName, temporaryOutcome, VOTE_COPY, VOTE_POLL_MS, voteLeft, voteDuration, type AskedTemporary, type InstantInputs, type NamesRead } from "./instantOffer";
 
 const ROW_AT = 1_800_000_000;
 
@@ -60,6 +60,33 @@ const read = (afterSecs: number, s: Partial<IdentitySummary> = {}, temporary: Na
   temporary,
 });
 
+describe("voteLeft: how long a name's vote runs from now", () => {
+  const NOW = 1_800_000_000;
+  const open = (endsAt: number | null) => ({ kind: "contestOpen" as const, endsAt, contenders: 1, joinable: true });
+
+  it("a name nobody asked for: a whole vote", () => {
+    expect(voteLeft("mainnet", { kind: "available", contested: true, votePollMs: 1_209_600_000 }, NOW)).toBe("2 weeks");
+    expect(voteLeft("testnet", { kind: "available", contested: true, votePollMs: null }, NOW)).toBe("1 hour 30 minutes");
+  });
+
+  it("an open contest: the time left, never a whole vote when its end is past or unknown", () => {
+    expect(voteLeft("mainnet", open(NOW + 3 * 86_400), NOW)).toBe("3 days");
+    for (const endsAt of [null, NOW - 1, NOW]) expect(voteLeft("mainnet", open(endsAt), NOW), String(endsAt)).toBeNull();
+  });
+
+  it("no answer about the name: no time", () => {
+    expect(voteLeft("mainnet", { kind: "unknown" }, NOW)).toBeNull();
+    expect(voteLeft("mainnet", undefined, NOW)).toBeNull();
+  });
+
+  it("the offer then leaves the time out", () => {
+    expect(INSTANT_COPY.offer("alice", null)).toEqual([
+      "While “alice” is out for a vote, you can create an instant username to use now.",
+      "If the vote approves your username, you keep both.",
+    ]);
+  });
+});
+
 describe("voteDuration: Platform's vote poll per network (dpp_voting_versions v2)", () => {
   it("mainnet: two weeks from the engine's value", () => {
     expect(voteDuration("mainnet", 1_209_600_000)).toBe("2 weeks");
@@ -88,9 +115,9 @@ describe("voteDuration: Platform's vote poll per network (dpp_voting_versions v2
   });
 
   it("goes into the offer's body, the MG copy verbatim", () => {
-    expect(INSTANT_COPY.offer(voteDuration("mainnet", 1_209_600_000))).toEqual([
-      "Your requested username will be voted on for 2 weeks. For immediate contacts and payments, you can create a similar instant username.",
-      "If your request is approved, it becomes your main username and the instant one stays yours too, with your contacts and history kept. If not, keep using the instant one without interruption.",
+    expect(INSTANT_COPY.offer("alice", voteDuration("mainnet", 1_209_600_000))).toEqual([
+      "Your username will be voted on for 2 weeks. Get a similar username you can use right away.",
+      "If the vote approves your username, you keep both.",
     ]);
   });
 });
@@ -226,16 +253,16 @@ describe("instantOffer: the card's and the request's offer while the contest is 
 
   it("the copy", () => {
     expect(VOTE_COPY.instantHint("alice")).toBe("While “alice” is out for a vote, you can create an instant username to use now.");
-    expect(INSTANT_COPY.failure("alice2")).toBe("The instant username “alice2” could not be registered, so you have no username to use while the vote runs.");
+    expect(INSTANT_COPY.failure("alice2")).toBe("“alice2” couldn't be registered, so you have no username to use during the vote.");
     expect(INSTANT_COPY.success("alice2", "alice")).toBe(
-      "In the meantime you are reachable at “alice2”, which is yours to keep. If the vote awards you “alice”, you will be reachable at both usernames.",
+      "Until then, friends can find you as “alice2”. If you win “alice”, you keep both.",
     );
     expect(VOTE_COPY.wonMain("alice", "alice2")).toBe("“alice” is now your main username. Your instant username “alice2” stays yours too.");
-    expect(INSTANT_COPY.confirm("alice2")).toBe("You chose @alice2 as an instant username. It can't be changed once it's registered.");
+    expect(INSTANT_COPY.confirm("alice2")).toBe("Instant username: @alice2");
   });
 });
 
-describe("shownName: the main identity's name as My Profile shows it", () => {
+describe("shownName: the main identity's name as My profile shows it", () => {
   const asked = (outcome: AskedTemporary["outcome"]): Pick<InstantInputs, "asked"> => ({ asked: { label: "alice2", outcome } });
   it("shows any name with no open contest, or when the registration asked for no temporary name", () => {
     expect(shownName("alice2", undefined)).toBe("alice2");

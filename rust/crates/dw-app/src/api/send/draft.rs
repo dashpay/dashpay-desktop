@@ -125,8 +125,8 @@ impl CoinSource {
     rename_all_fields = "camelCase"
 )]
 pub enum FeeMode {
-    /// The engine's rate for a confirmation target, 1..=1008 (on SPV the
-    /// minimum relay fee for every target).
+    /// The engine's rate for a confirmation target, 1..=1008 (on SPV one
+    /// fixed rate for every target).
     Recommended { target_blocks: u32 },
     /// A custom rate in duffs per 1000 bytes, 1000..=10,000,000.
     PerKb { duffs_per_kb: u64 },
@@ -179,6 +179,12 @@ pub struct TxEstimate {
     /// The part of `fee` beyond the draft's rate for `sizeBytes`: a
     /// CoinJoin payment's change and a dust remainder (U-06b).
     pub left_over: u64,
+    /// It would spend a coin someone else sent that is neither locked nor
+    /// confirmed (picked in coin control): the review says it waits for
+    /// that payment to confirm.
+    pub waits_for_incoming: bool,
+    /// It would spend a fully mixed CoinJoin denomination.
+    pub spends_fully_mixed: bool,
 }
 
 impl From<EngineTxEstimate> for TxEstimate {
@@ -190,6 +196,8 @@ impl From<EngineTxEstimate> for TxEstimate {
             change,
             total_sent,
             left_over,
+            waits_for_incoming,
+            spends_fully_mixed,
         } = e;
         TxEstimate {
             fee,
@@ -198,6 +206,8 @@ impl From<EngineTxEstimate> for TxEstimate {
             change,
             total_sent,
             left_over,
+            waits_for_incoming,
+            spends_fully_mixed,
         }
     }
 }
@@ -269,11 +279,17 @@ pub struct PreparedTxSummary {
     /// What the recipients receive.
     pub total_sent: u64,
     /// Inputs minus outputs back to the wallet: what leaves the wallet, fee
-    /// included; the figure a `Spend` grant caps.
+    /// included; the figure a `Payment` grant caps.
     pub total_debit: u64,
     /// Paid to scripts the wallet does not own (recipients and a foreign
     /// change address), fee excluded.
     pub external_sent: u64,
+    /// It spends a coin someone else sent that is neither locked nor
+    /// confirmed (picked in coin control): it waits for that payment to
+    /// confirm, and never confirms if its sender replaces it.
+    pub waits_for_incoming: bool,
+    /// It spends a fully mixed CoinJoin denomination.
+    pub spends_fully_mixed: bool,
 }
 
 impl From<PreparedSummary> for PreparedTxSummary {
@@ -288,6 +304,8 @@ impl From<PreparedSummary> for PreparedTxSummary {
             total_sent,
             external_sent,
             total_debit,
+            waits_for_incoming,
+            spends_fully_mixed,
         } = s;
         PreparedTxSummary {
             txid,
@@ -299,6 +317,8 @@ impl From<PreparedSummary> for PreparedTxSummary {
             total_sent,
             total_debit,
             external_sent,
+            waits_for_incoming,
+            spends_fully_mixed,
         }
     }
 }
@@ -382,7 +402,7 @@ pub struct PsbtAnalysis {
     pub outputs: Vec<PsbtOutput>,
     /// `null` while an input's value is missing or unverified.
     pub fee: Option<u64>,
-    /// What leaves the wallet; `null` like `fee`. A signing `Spend` grant
+    /// What leaves the wallet; `null` like `fee`. A signing `Payment` grant
     /// must cover it.
     pub total: Option<u64>,
     pub unsigned_inputs: u32,
@@ -393,6 +413,7 @@ pub struct PsbtAnalysis {
     /// The unsigned transaction's txid: the same for every copy of the
     /// payment whatever its signatures or other PSBT fields (U-05 D40).
     pub unsigned_txid: String,
+    pub finalized_txid: Option<String>,
 }
 
 impl From<EnginePsbtAnalysis> for PsbtAnalysis {
@@ -406,6 +427,7 @@ impl From<EnginePsbtAnalysis> for PsbtAnalysis {
             signability,
             external_sent,
             unsigned_txid,
+            finalized_txid,
         } = a;
         PsbtAnalysis {
             outputs: outputs.into_iter().map(Into::into).collect(),
@@ -416,6 +438,7 @@ impl From<EnginePsbtAnalysis> for PsbtAnalysis {
             signability: signability.into(),
             external_sent,
             unsigned_txid: unsigned_txid.to_string(),
+            finalized_txid: finalized_txid.map(|txid| txid.to_string()),
         }
     }
 }

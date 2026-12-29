@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { fixtureUrl, fontsReady, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
 // #172: the first start after an update from 0.1, 0.2 or 0.3.0 replays a wallet once from its birth,
 // and sends wait for it. Home and Pay say why, for that wallet only; once it is done, the notice goes.
@@ -22,12 +22,12 @@ async function shoot(page: Page, name: string) {
   await page.screenshot({ path: `${shots}/${name}.png` });
 }
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`Home and Pay say why sends wait during an upgrade replay (${theme})`, async ({ page }) => {
     const errors = await open(page, "upgrade-replay", theme);
     const notice = page.getByTestId("upgrade-replay-notice");
     await expect(notice).toBeVisible();
-    await expect(page.getByTestId("upgrade-replay-text")).toContainText("rescans it once from its birth");
+    await expect(page.getByTestId("upgrade-replay-text")).toContainText("Checking this wallet's history after the update");
     await shoot(page, `home-upgrade-replay-${theme}`);
     await page.getByTestId("sidebar-pay").click();
     await expect(notice).toBeVisible();

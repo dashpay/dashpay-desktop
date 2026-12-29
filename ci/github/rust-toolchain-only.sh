@@ -6,7 +6,7 @@
 # image's stable installed, an image update that bumps it (1.99.1 to 1.100.0 on 2026-11-19) moves
 # every job to a key no run has saved yet, and they build the whole dependency graph cold.
 set -euo pipefail
-rustup toolchain install
+"$(dirname "${BASH_SOURCE[0]}")/retry.sh" 3 rustup toolchain install
 active=$(rustup show active-toolchain)
 active=${active%% *}
 rustup default "$active"

@@ -5,12 +5,13 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { describe, expect, it } from "vitest";
+import { voteDuration } from "../../dashpay/instantOffer";
 import { RegistrationWizard } from "../../dashpay/wizard";
 import { InstantOfferSheet } from "./Registration";
 
 describe("InstantOfferSheet", () => {
   const wiz = new RegistrationWizard({} as never, "w");
-  const html = renderToStaticMarkup(createElement(InstantOfferSheet, { wiz, network: "testnet" }));
+  const html = renderToStaticMarkup(createElement(InstantOfferSheet, { wiz, voteFor: voteDuration("testnet") }));
   const button = (testId: string) => html.match(new RegExp(`<button[^>]*data-testid="${testId}"[^>]*>`))?.[0] ?? "";
 
   it("Create instant username: primary, the form's submit (Enter), focused when the sheet opens", () => {

@@ -35,7 +35,10 @@ export function FrequentStrip({
             <li key={c.contact}>
               <button type="button" className="pay-frequent-chip" data-testid={`${testId}-chip`} data-contact={c.contact} onClick={() => onPick(p)}>
                 <Avatar letters={p.letters} size="pane" identity={p.contact} />
-                <span className="pay-frequent-name">{p.name}</span>
+                <span className="pay-frequent-names">
+                  <span className="pay-frequent-name"><bdi>{p.name}</bdi></span>
+                  {p.sub && <span className="contact-row-username"><bdi>{p.sub}</bdi></span>}
+                </span>
               </button>
             </li>
           );

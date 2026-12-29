@@ -38,8 +38,8 @@ use crate::send::{MIN_FEE_PER_KB, SendFailure};
 use crate::{EngineError, NetworkSession, WalletId};
 
 /// Labels of the addresses a session issues (address book, D10).
-const REFUND_LABEL: &str = "Shared masternode refund";
-pub(super) const REWARD_LABEL: &str = "Shared masternode reward";
+pub(crate) const REFUND_LABEL: &str = "Shared masternode refund";
+pub(crate) const REWARD_LABEL: &str = "Shared masternode reward";
 
 /// The `(stored_txid, outpoint)` pairs of `rows` that may not yet be in the
 /// wallet's history, so `rival_spender_heights` catches mined rivals of their
@@ -446,6 +446,7 @@ impl NetworkSession {
         row: &SharedSessionRow,
         outpoints: &[OutPoint],
     ) -> Result<Vec<super::build::OwnInput>, MasternodesError> {
+        self.refuse_until_taken_back(wallet)?;
         let dead = || {
             stage_refusal(SharedStage::Dead {
                 reason: super::super::shared_records::DeadReason::InputsSpent,

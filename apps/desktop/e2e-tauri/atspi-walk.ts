@@ -419,7 +419,6 @@ async function main() {
       }
       if (route === "joinDashPay") {
         await sheet("join DashPay: questions", tid("join-faq"), "dashpay-faq");
-        await sheet("join DashPay: username voting", tid("join-voting-info"), "voting-info");
         await sheet("join DashPay: invitation", tid("join-invitation"), "claim-paste");
       }
       if (route === "activity" && (await ids('[data-testid^="tx-row"]')).length === 0) skip("transaction detail");

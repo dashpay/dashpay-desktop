@@ -2,15 +2,21 @@
 # - regtest: the dashd v24 regtest suites of regtest/README.md against a host-built dwcli, and
 #   dwcli's tests with each of its debug features (`invitation-create-test`, `platform-addr-fund`,
 #   `mix-shield-test`);
-# - shielded: the Orchard prover warm-up in a cold process (E0-12); the pool itself is built and
-#   tested by PR CI since 0.1 turned it on;
 # - release-check: the release legs of dw-engine's tests/mg04b_release_check.rs (MG-04b D71) and
 #   tests/mix_shield_release_check.rs (dwcli's `mix-shield-test`), which PR CI, testing in debug
 #   only, never runs;
-# - fuzz: scripts/fuzz.sh, libFuzzer on the parsers of untrusted input (H-02), 10 minutes a target;
+# - fee-bounds: what Platform charges against the highest fee the app shows (ci/github/fee-bounds.sh);
+# - fuzz: scripts/fuzz.sh, libFuzzer on the parsers of untrusted input (H-02), 15 minutes a target;
 # - kill9: dw-engine's kill -9 matrix (H-03), each row a child process killed with SIGKILL and
 #   the data folder opened again; a `kill9_finding_<issue>` row reproduces an open issue and is
-#   skipped until its fix.
+#   skipped until its fix; then the Orchard prover warm-up in a cold process (E0-12);
+# - ui-playwright-webkit: Playwright WebKit (3 shards) plus Chromium visual baselines (e2e/visual.spec.ts)
+#   and the fixture guard negative control;
+# - phone-ui: the phone layout's Playwright suite, all three projects (phone-ui.yml);
+# - deep-links: on Linux, macOS and Windows, the packaged app registers dash:, pay:, dashwallet:,
+#   dashpay: and dash-key:, and OS-opened links reach the running app and route (ci/github/deep-links.sh);
+# - macos: engine tests (`cargo test --workspace`) on macos-latest;
+# - windows: engine tests (without dw-app) and MSVC clippy on windows-latest.
 #
 # `schedule` runs only from the repository's default branch. Once the setup steps have passed,
 # every suite step runs even when an earlier one failed, so one run reports them all.
@@ -18,8 +24,15 @@ name: Nightly
 
 on:
   schedule:
-    - cron: "17 3 * * *"
+    # 05:17 UTC: staggered 2.5 hours after release.yml (02:47 UTC) so the nightly macOS jobs
+    # do not compete with the daily release's macOS/iOS builds for the 5-runner macOS pool.
+    - cron: "17 5 * * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: Run all suites even when this commit already has a green Nightly run
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,9 +41,13 @@ defaults:
   run:
     shell: bash
 
+# On main, tags and chore/nightly-* dispatches, serialize by commit SHA without cancelling an
+# in-progress run: once it finishes green, a queued duplicate exits immediately in `decide` instead
+# of burning another full suite (GitHub keeps one run waiting: a third cancels the second and, seeing it
+# cancelled, runs the suites). Feature-branch dispatches still cancel older runs on that branch.
 concurrency:
-  group: nightly-${{ github.ref }}
-  cancel-in-progress: false
+  group: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || startsWith(github.ref, 'refs/heads/chore/nightly-')) && format('nightly-sha-{0}', github.sha) || format('nightly-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/chore/nightly-') }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -44,8 +61,31 @@ env:
   LOGS: ${{ github.workspace }}/regtest-logs
 
 jobs:
+  decide:
+    name: Skip if this commit already passed Nightly
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ci/github
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FORCE: ${{ inputs.force == true && 'true' || 'false' }}
+        run: ci/github/nightly-decide.sh
+
   regtest:
     name: Regtest suites (T1)
+    needs: decide
+    if: ${{ needs.decide.outputs.run == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 210
     env:
@@ -214,44 +254,13 @@ jobs:
           path: regtest-logs/
           if-no-files-found: warn
 
-  # Blocking, unlike the demo below: a red warm-up means the pinned platform revision's prover
-  # broke. PR CI builds and tests the shielded code (docs/research/shielded-cost.md has the cost).
-  shielded:
-    name: Shielded prover warm-up (E0-12)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Free disk space
-        run: ci/github/linux-free-disk.sh
-      # Only rust-toolchain.toml's toolchain, as CI installs it: rust-cache hashes every installed
-      # toolchain into its key, so the runner image's stable would miss CI's cache.
-      - name: Rust toolchain (rust-toolchain.toml)
-        working-directory: rust
-        run: ../ci/github/rust-toolchain-only.sh
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          workspaces: rust -> target
-          shared-key: ci-${{ runner.os }}
-          save-if: false
-      - uses: ./.github/actions/pinned-sources
-      - name: Build the warm-up example
-        working-directory: rust
-        run: cargo build -p dw-engine --example shielded_warmup --locked
-      # Builds the Halo 2 proving key in a cold process (about 3 s on agentbox, 30 s in the upstream
-      # doc comment); no network.
-      - name: Prover warm-up
-        working-directory: rust
-        timeout-minutes: 15
-        run: target/debug/examples/shielded_warmup
-
-  # Blocking: proves the shared-masternode sending override (`test_support`, debug `test-support`
-  # builds only) absent from a release build with the feature on; the test's `const` assert fails
-  # the build otherwise. The debug legs run in PR CI.
+  # Blocking: proves the debug-only overrides (MG-04b sending override, mix-shield test helper, and
+  # dwcli's invitation-create-test command) do not compile in a release build; each test fails the
+  # build or check otherwise. The debug legs run in PR CI.
   release-check:
-    name: Release check (MG-04b sending override)
+    name: Release check (MG-04b, mix-shield, invite_create_gate)
+    needs: decide
+    if: ${{ needs.decide.outputs.run == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -277,16 +286,56 @@ jobs:
       - name: mix_shield_release_check (release)
         working-directory: rust
         run: cargo test --release -p dw-engine --features test-mix-shield --test mix_shield_release_check --locked
+      - name: invite_create_gate (release)
+        working-directory: rust
+        run: cargo test -p dwcli --test invite_create_gate --locked -- --ignored
 
-  # Blocking: libFuzzer on the parsers of untrusted input (H-02), 10 minutes a target, from the
+  # Blocking: what Platform charges, metered by Drive's own storage, against the highest fee the app shows (#2687).
+  # The feature builds RocksDB, so no other build has it; ci.yml runs it when the pinned Platform revision
+  # or the fee bounds change.
+  fee-bounds:
+    name: Platform fee bounds
+    needs: decide
+    if: ${{ needs.decide.outputs.run == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        run: ci/github/linux-free-disk.sh
+      - name: Rust toolchain (rust-toolchain.toml)
+        working-directory: rust
+        run: ../ci/github/rust-toolchain-only.sh
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: rust -> target
+          shared-key: ci-${{ runner.os }}
+          save-if: false
+      - uses: ./.github/actions/pinned-sources
+      - name: What Platform charges against the fees the app shows
+        working-directory: rust
+        env:
+          CARGO_BUILD_JOBS: "2"
+          RUSTC_WRAPPER: ${{ github.workspace }}/ci/github/rustc-one-large.sh
+        run: ../ci/github/fee-bounds.sh
+
+  # Blocking: libFuzzer on the parsers of untrusted input (H-02), 15 minutes a target, from the
   # previous nights' corpus. What a target finds is uploaded as `fuzz-findings`.
   fuzz:
     name: Fuzz the untrusted-input parsers (H-02)
+    needs: decide
+    if: ${{ needs.decide.outputs.run == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
       DW_FUZZ_TOOLCHAIN: nightly-2026-10-09
       DW_FUZZ_WORK: ${{ github.workspace }}/.fuzz
+      # One target per CPU of the runner; libFuzzer runs each in one thread. The most memory a target used is 650 MB.
+      DW_FUZZ_JOBS: "4"
+      # A target that shares its core with another runs about half as fast, so an input gets twice the default 30 s.
+      DW_FUZZ_TIMEOUT: "60"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -308,8 +357,8 @@ jobs:
           path: .fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
-      - name: scripts/fuzz.sh (10 minutes a target)
-        run: scripts/fuzz.sh "$DW_FUZZ_WORK" 600
+      - name: scripts/fuzz.sh (15 minutes a target, four at a time)
+        run: scripts/fuzz.sh "$DW_FUZZ_WORK" 900
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: always()
         with:
@@ -327,7 +376,9 @@ jobs:
   # Blocking: the kill -9 matrix (H-03). Each row runs an operation in a child process (this test
   # binary), kills it with SIGKILL at a named point and checks what the relaunch finds.
   kill9:
-    name: Kill -9 matrix (H-03)
+    name: Kill -9 matrix (H-03), shielded prover warm-up (E0-12)
+    needs: decide
+    if: ${{ needs.decide.outputs.run == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -350,19 +401,324 @@ jobs:
       - name: kill -9 rows
         working-directory: rust
         run: cargo test -p dw-engine --lib --locked kill9 -- --ignored --skip kill9_finding
+      # Builds the Halo 2 proving key in a cold process (about 3 s to 30 s); no network. A failure means the
+      # pinned platform revision's prover broke. In this job because it needs the same debug build of dw-engine.
+      - name: Shielded prover warm-up
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        working-directory: rust
+        run: cargo run -p dw-engine --example shielded_warmup --locked
+
+  # WebKit Playwright suite (Chromium runs in ci.yml and ui.yml), plus Chromium visual baselines and the
+  # fixture guard negative control.
+  ui-playwright-webkit:
+    name: UI tests (Playwright WebKit, visual), shard ${{ matrix.shard }} of 3
+    needs: decide
+    if: ${{ needs.decide.outputs.run == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.2-noble
+      options: --ipc=host --init
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: apps/desktop/package.json
+      - run: pnpm install --frozen-lockfile
+      - name: The image matches @playwright/test
+        run: |
+          want=$(node -p 'require("./package.json").devDependencies["@playwright/test"]')
+          have=$(pnpm exec playwright --version)
+          [[ "$have" == "Version $want" ]] || { echo "::error::image has $have, package.json pins $want"; exit 1; }
+      - id: setup
+        run: pnpm build:fixture
+      - name: playwright test (WebKit)
+        env:
+          CI: "1"
+          SHARD: ${{ matrix.shard }}
+        run: |
+          pnpm exec playwright test --project=webkit --shard="$SHARD/3" --reporter=list --output "test-results/webkit"
+      - name: Visual baselines (Chromium)
+        if: ${{ !cancelled() && matrix.shard == 1 && steps.setup.outcome == 'success' }}
+        timeout-minutes: 20
+        env:
+          CI: "1"
+          DW_VISUAL: "1"
+        run: pnpm exec playwright test --project=chromium e2e/visual.spec.ts --output test-results/visual --reporter=list --global-timeout=900000
+      - name: Fixture guard negative control
+        if: ${{ !cancelled() && matrix.shard == 1 && steps.setup.outcome == 'success' }}
+        run: scripts/guard-negative-control.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: nightly-ui-playwright-shard-${{ matrix.shard }}
+          path: apps/desktop/test-results/
+          if-no-files-found: warn
+          retention-days: 7
+
+  # Every project of the phone suite: WebKit at an iPhone's size, Chromium at both phones'. ci.yml runs
+  # android-chromium on main as well.
+  phone-ui:
+    name: Phone UI tests
+    needs: decide
+    if: ${{ needs.decide.outputs.run == 'true' }}
+    uses: ./.github/workflows/phone-ui.yml
+    with:
+      projects: iphone-webkit android-chromium iphone-chromium
+      shards: '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]'
+
+  deep-links:
+    name: Deep links (${{ matrix.os }})
+    needs: decide
+    if: ${{ needs.decide.outputs.run == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, macos, windows]
+    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","macos":"macos-latest","windows":"windows-latest"}')[matrix.os] }}
+    timeout-minutes: 150
+    env:
+      MATRIX_OS: ${{ matrix.os }}
+      # As in the windows job (ci/windows/unistd-shim/unistd.h); unused elsewhere.
+      CFLAGS_x86_64_pc_windows_msvc: -I${{ github.workspace }}/ci/windows/unistd-shim
+    steps:
+      - name: Git for Windows settings (long paths, LF checkouts)
+        if: ${{ matrix.os == 'windows' }}
+        run: |
+          git config --system core.longpaths true
+          git config --system core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        if: ${{ matrix.os == 'linux' }}
+        run: ci/github/linux-free-disk.sh
+      - name: Linux packages (WebKitGTK, Xvfb, D-Bus, xdg-utils)
+        if: ${{ matrix.os == 'linux' }}
+        uses: ./.github/actions/linux-host-deps
+      # On Linux only that toolchain, as in rust-linux, whose cache the Linux leg restores; the
+      # macOS and Windows caches are saved by jobs that keep the image's stable.
+      - name: Rust toolchain (rust-toolchain.toml), Linux
+        if: ${{ matrix.os == 'linux' }}
+        working-directory: rust
+        run: ../ci/github/rust-toolchain-only.sh
+      - name: Rust toolchain (rust-toolchain.toml)
+        if: ${{ matrix.os != 'linux' }}
+        working-directory: rust
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        env:
+          CFLAGS_x86_64_pc_windows_msvc: ${{ runner.os == 'Windows' && env.CFLAGS_x86_64_pc_windows_msvc || '' }}
+        with:
+          workspaces: rust -> target
+          shared-key: ci-${{ runner.os }}
+          save-if: false
+      - uses: ./.github/actions/pinned-sources
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - name: pnpm install
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile
+      # The bundler's NSIS toolset, cached and checked against the bundler's SHA-1 pins on every
+      # use, then placed where the bundler looks so it skips its own single-try download.
+      - id: nsis
+        if: ${{ matrix.os == 'windows' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tauri-nsis
+          key: tauri-nsis-${{ runner.os }}-${{ hashFiles('ci/github/tauri-nsis-tools.sh') }}
+      - name: NSIS toolset for the bundler (pinned, retried)
+        if: ${{ matrix.os == 'windows' }}
+        env:
+          PINNED_CACHE_DIR: ${{ runner.temp }}/tauri-nsis
+        run: ci/github/tauri-nsis-tools.sh
+      - if: ${{ matrix.os == 'windows' && steps.nsis.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tauri-nsis
+          key: ${{ steps.nsis.outputs.cache-primary-key }}
+      # A debug bundle (quick to build) with the self-test's `--selftest-link-trace`; release
+      # bundles register the same schemes from the same configuration.
+      - name: pnpm tauri build --debug --features selftest (one bundle)
+        working-directory: apps/desktop
+        run: |
+          case "$MATRIX_OS" in
+            linux) kind=deb; glob='deb/*.deb' ;;
+            macos) kind=app; glob='macos/*.app' ;;
+            windows) kind=nsis; glob='nsis/*-setup.exe' ;;
+          esac
+          pnpm tauri build --debug --features selftest --bundles "$kind"
+          # Through `pwd`, not $GITHUB_WORKSPACE: on Windows that is a `D:\a\…` path, whose
+          # backslashes a glob reads as escapes.
+          dir=$(cd ../../rust/target/debug/bundle && pwd)
+          bundle=$(compgen -G "$dir/$glob" | head -n 1)
+          [[ -n "$bundle" ]] || { echo "::error::no $kind bundle"; exit 1; }
+          echo "BUNDLE=$bundle" >> "$GITHUB_ENV"
+      - name: Links through the OS
+        # It takes under a minute; a hang fails here, and the upload below still keeps its trace.
+        timeout-minutes: 10
+        run: |
+          export DW_LINKS_OUT=$PWD/deep-links-out
+          if [[ "$MATRIX_OS" == linux ]]; then
+            dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" ci/github/deep-links.sh linux "$BUNDLE"
+          else
+            ci/github/deep-links.sh "$MATRIX_OS" "$BUNDLE"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: deep-links-${{ matrix.os }}
+          path: deep-links-out/
+          if-no-files-found: warn
+
+  macos:
+    name: macOS (engine)
+    needs: decide
+    if: ${{ needs.decide.outputs.run == 'true' }}
+    # About 141 minutes on 2026-12-22, 77 of them dw-engine's unit tests.
+    timeout-minutes: 240
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          df -h /System/Volumes/Data
+      - name: Rust toolchain (rust-toolchain.toml)
+        working-directory: rust
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: rust -> target
+          shared-key: ci-${{ runner.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/pinned-sources
+      - name: Memory before the build
+        run: |
+          sysctl hw.ncpu hw.memsize
+          vm_stat
+      - name: cargo test --workspace (build)
+        working-directory: rust
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: cargo test --workspace --locked --no-fail-fast -j2 --no-run
+      - name: Backdate the files dw-app's build wrote during the build
+        working-directory: rust
+        run: |
+          find crates/dw-app/permissions -exec touch -t 200001010000 {} +
+          n=0
+          for f in target/debug/build/dw-app-*/out/*; do
+            [[ -f $f && ${f##*/} =~ ^[0-9a-f]{64}(\.[A-Za-z0-9]+)?$ ]] || continue
+            touch -t 200001010000 "$f"
+            n=$((n + 1))
+          done
+          echo "backdated crates/dw-app/permissions and $n content-hashed files in OUT_DIR"
+      - name: Memory after the build
+        run: vm_stat
+      - name: cargo test --workspace
+        working-directory: rust
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: cargo test --workspace --locked --no-fail-fast -j2
+      - name: Memory after the tests
+        if: ${{ always() }}
+        run: vm_stat
+
+  windows:
+    name: Windows (engine)
+    needs: decide
+    if: ${{ needs.decide.outputs.run == 'true' }}
+    runs-on: windows-latest
+    # The steps' own limits add up to 330 minutes, and a hosted job may run for 360.
+    timeout-minutes: 340
+    env:
+      # rs-x11-hash includes <unistd.h>, which MSVC lacks (ci/windows/unistd-shim/unistd.h).
+      CFLAGS_x86_64_pc_windows_msvc: -I${{ github.workspace }}/ci/windows/unistd-shim
+    steps:
+      - name: Git for Windows settings
+        run: |
+          git config --system core.longpaths true
+          git config --system core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Disk space
+        run: df -h . || true
+      - name: Rust toolchain (rust-toolchain.toml)
+        working-directory: rust
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: rust -> target
+          shared-key: ci-${{ runner.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - uses: ./.github/actions/pinned-sources
+      - name: cargo test --workspace (without dw-app, build)
+        id: build
+        working-directory: rust
+        timeout-minutes: 90
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: cargo test --workspace --exclude dw-app --locked --no-fail-fast --no-run
+      - name: cargo clippy (the Windows code paths)
+        working-directory: rust
+        timeout-minutes: 30
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy -p dw-app --all-targets --features selftest --locked -- -D warnings
+      - name: cargo test --workspace (without dw-app)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: rust
+        # About 120 minutes: tests that add a wallet derive 1,000 addresses ahead on each chain, as the app does (#2691).
+        timeout-minutes: 210
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: cargo test --workspace --exclude dw-app --locked --no-fail-fast
+      - name: No cache save after a failed build
+        if: ${{ always() && steps.build.outcome != 'success' }}
+        run: echo "CACHE_ON_FAILURE=false" >> "$GITHUB_ENV"
 
   # While a scheduled run is red, one open issue labelled nightly-failure names its failed jobs;
-  # the next green run closes it. A cancelled job counts as red: a job that runs out of time may
-  # be reported so.
+  # the next green run closes it, and so does one that `decide` skipped, because its commit passed.
+  # A job somebody cancelled is no failure; one that ran out of time is (ci/github/nightly-result.sh).
   report:
     name: Report the nightly's result
     if: ${{ always() && github.event_name == 'schedule' }}
-    needs: [regtest, shielded, release-check, fuzz, kill9]
-    runs-on: ubuntu-24.04
+    needs: [decide, regtest, release-check, fee-bounds, fuzz, kill9, ui-playwright-webkit, phone-ui, deep-links, macos, windows]
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
       actions: read
+      checks: read # who cancelled a job
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -378,26 +734,15 @@ jobs:
           ATTEMPT: ${{ github.run_attempt }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          # A rerun of an older night must not open, update or close the issue of a newer one.
-          # A first attempt always reports: a newer run can only be queued behind it.
-          if [ "$ATTEMPT" -gt 1 ]; then
-            if ! latest=$(gh api "repos/$GH_REPO/actions/workflows/nightly.yml/runs?event=schedule&per_page=1" \
-              --jq '.workflow_runs[0].id') || [[ ! $latest =~ ^[0-9]+$ ]]; then
-              echo "the latest scheduled run could not be read: the issue is left as it is" >&2
-              exit 1
-            fi
-            if [ "$latest" != "$RUN" ]; then
-              echo "run $latest is newer: nothing reported for this rerun"
-              exit 0
-            fi
+          # An older night, rerun or still running beside a newer one of another commit, must not open,
+          # update or close the issue of the newer one.
+          if ! latest=$(gh api "repos/$GH_REPO/actions/workflows/nightly.yml/runs?event=schedule&per_page=1" \
+            --jq '.workflow_runs[0].id') || [[ ! $latest =~ ^[0-9]+$ ]]; then
+            echo "the latest scheduled run could not be read: the issue is left as it is" >&2
+            exit 1
           fi
-          what="The nightly run of $(date -u +%F) at ${GITHUB_SHA:0:8}"
-          case " $RESULTS " in
-            *" failure "* | *" cancelled "*)
-              failed=$(gh api "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
-                --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | "- [\(.name)](\(.html_url))"') ||
-                failed="(the failed jobs could not be listed)"
-              ci/github/nightly-issue.sh failed "GitHub Actions" "$what failed: $RUN_URL"$'\n\n'"$failed"
-              ;;
-            *) ci/github/nightly-issue.sh green "GitHub Actions" "$what passed: $RUN_URL" ;;
-          esac
+          if [ "$latest" != "$RUN" ]; then
+            echo "run $latest is newer: nothing reported for this one"
+            exit 0
+          fi
+          ci/github/nightly-result.sh

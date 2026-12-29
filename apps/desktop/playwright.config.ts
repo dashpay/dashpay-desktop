@@ -10,7 +10,8 @@ const port = Number(process.env.DW_E2E_PORT ?? 1420);
 export default defineConfig({
   testDir: "e2e",
   // The layout sweep (scripts/layout-sweep.sh) runs only when asked for.
-  testIgnore: process.env.DW_SWEEP_DIR ? [] : ["layout-sweep.spec.ts"],
+  // The phone layout's specs run under playwright.mobile.config.ts.
+  testIgnore: process.env.DW_SWEEP_DIR ? ["mobile/**"] : ["layout-sweep.spec.ts", "mobile/**"],
   outputDir: "test-results",
   fullyParallel: true,
   reporter: [["list"], ["html", { open: "never" }]],
@@ -23,8 +24,8 @@ export default defineConfig({
   },
   projects: [
     { name: "chromium", use: { browserName: "chromium" } },
-    // On a loaded CI runner WebKit sometimes misses a fill on a search field, a different test each run.
-    // One retry keeps main green; the run still lists those tests as flaky.
+    // Loaded CI runners can delay WebKit's first paint and remount search fields.
+    // Playwright reports tests that need this retry as flaky.
     { name: "webkit", retries: process.env.CI ? 1 : 0, use: { browserName: "webkit" } },
   ],
 });

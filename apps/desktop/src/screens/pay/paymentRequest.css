@@ -38,3 +38,8 @@
   align-items: center;
   gap: var(--dw-space-s);
 }
+
+/* A phone: the title and every row on the card's one edge (B2-10). */
+[data-layout="compact"] .request-panel > .detail-list {
+  padding-inline: 0;
+}

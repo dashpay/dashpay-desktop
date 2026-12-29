@@ -17,7 +17,7 @@ use dw_walletconnect::{PersistedState, WalletConnectClient};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, MutexGuard};
 
-use crate::error::AppError;
+use crate::error::{AppError, ErrorData};
 
 pub(super) const STATE_DIR: &str = "walletconnect";
 /// Marks removed wallets whose file is still there, outside the state
@@ -508,8 +508,17 @@ fn storage_error(e: std::io::Error) -> AppError {
     AppError::invalid_argument(format!("walletconnect state: {e}"))
 }
 
-fn client_error(e: dw_walletconnect::Error) -> AppError {
-    AppError::invalid_argument(e.to_string())
+/// The client's refusal. What an app or the relay put into it is kept apart,
+/// so that nothing takes it for the wallet's own words.
+pub(super) fn client_error(e: dw_walletconnect::Error) -> AppError {
+    use dw_walletconnect::Error::{InvalidUri, Protocol, Relay, UnsupportedEvents, UnsupportedMethod, UnsupportedNamespace};
+    let text = e.to_string();
+    let (InvalidUri(said) | UnsupportedNamespace(said) | UnsupportedMethod(said) | UnsupportedEvents(said) | Relay(said) | Protocol(said)) = e
+    else {
+        return AppError::invalid_argument(text);
+    };
+    let ours = text.strip_suffix(&said).unwrap_or_default().trim_end_matches(": ");
+    AppError::invalid_argument(ours).with(ErrorData::Reason { reason: said })
 }
 
 fn is_not_found<T>(r: &std::io::Result<T>) -> bool {

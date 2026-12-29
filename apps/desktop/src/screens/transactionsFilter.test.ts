@@ -7,7 +7,7 @@ const SOURCE = readFileSync(resolve(import.meta.dirname, "./Transactions.tsx"), 
 
 describe("Activity Sent filter", () => {
   it("includes self-sends (internalTransfer) under the Sent category", () => {
-    const match = SOURCE.match(/\{\s*id:\s*"sent",\s*title:\s*"Sent",\s*categories:\s*\[([^\]]*)\]\s*\}/);
+    const match = SOURCE.match(/\{\s*id:\s*"sent",[\s\S]*?categories:\s*\[([^\]]*)\]\s*\}/);
     expect(match).not.toBeNull();
     const categories = [...match![1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
     expect(categories).toEqual(expect.arrayContaining(["sent", "internalTransfer"]));

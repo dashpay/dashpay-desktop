@@ -20,7 +20,7 @@ test("an empty Dash wallet starts on the funded Mixed source and says so; the no
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("coinjoin-mixing", "light"));
   await page.getByTestId("shortcut-send").click();
-  await expect(page.getByTestId("pay-from-core-balance")).toHaveText("0.00000000 tDASH");
+  await expect(page.getByTestId("pay-from-core-balance")).toHaveText("0.00 tDASH");
   await expect(radio(page, /Mixed/)).toBeChecked();
   await expect(page.getByTestId("pay-from-chosen")).toHaveText(NOTE);
   await emptyMixed(page);
@@ -39,7 +39,7 @@ test("an amount typed before the balances are read keeps the Dash wallet", async
   await page.getByTestId("shortcut-send").click();
   await page.getByTestId("pay-amount").fill("0.1");
   await page.evaluate(() => window.__dwFixture!.release("coinjoin_status"));
-  await expect(page.getByTestId("pay-from-mixed-balance")).toHaveText("0.20000200 tDASH");
+  await expect(page.getByTestId("pay-from-mixed-balance")).toHaveText("0.20 tDASH");
   // What Mixed can pay is read (its row gives no reason): without the typed amount this start is Mixed.
   await expect(page.getByTestId("pay-from-mixed-reason")).toHaveCount(0);
   await expect(radio(page, /Dash wallet/)).toBeChecked();

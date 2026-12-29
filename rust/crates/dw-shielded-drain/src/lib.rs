@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dw_appdb::dispatch::{
     DispatchJournal, DrainedDisposition, DrainedOutcome, NeverSentSpend, ShieldedDrainPlan,
@@ -274,14 +274,37 @@ enum ForkRows {
     },
 }
 
+fn open_store(path: &Path, flags: OpenFlags) -> Result<Connection> {
+    let resolved = resolve_directory(path)?;
+    Connection::open_with_flags(&resolved, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+        .map_err(|e| io_err("open", e))
+}
+
+#[cfg(unix)]
+fn resolve_directory(path: &Path) -> Result<PathBuf> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io_err("open", "path names no file"))?;
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let dir = dir.canonicalize().map_err(|e| io_err("open", e))?;
+    Ok(dir.join(name))
+}
+
+#[cfg(not(unix))]
+fn resolve_directory(path: &Path) -> Result<PathBuf> {
+    Ok(path.to_owned())
+}
+
 /// Reads every fork row in one read transaction, or `None` when there is
 /// nothing to drain.
 fn read_fork_rows(path: &Path, marker: Option<ShieldedDrainState>) -> Result<Option<ForkRows>> {
-    let mut conn = Connection::open_with_flags(
+    let mut conn = open_store(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|e| io_err("open", e))?;
+    )?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Deferred)
         .map_err(|e| io_err("begin the read", e))?;
@@ -501,11 +524,10 @@ fn decode(kind: &str, reason: Option<&str>, held_empty: bool) -> DrainedOutcome 
 /// The commit point: deletes the never-sent rows and retires the live
 /// dispositions table, in one transaction with `synchronous=FULL`.
 fn retire(path: &Path, never_sent_keys: &[PendingKey], retire_live: bool) -> Result<()> {
-    let mut conn = Connection::open_with_flags(
+    let mut conn = open_store(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|e| io_err("open", e))?;
+    )?;
     conn.pragma_update(None, "synchronous", "FULL")
         .map_err(|e| io_err("set synchronous", e))?;
     if cfg!(target_vendor = "apple") {

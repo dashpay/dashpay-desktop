@@ -494,6 +494,7 @@ Closing after step 1 asks "Discard this registration?" (nothing was sent). A pre
 | `checking{unverified}` | "Waiting for an answer from Platform the wallet can verify…" |
 | `checking{payout_change_pending}` | "A payout change you sent hasn't reached Platform yet. Withdrawing waits for it." |
 | `checking{owner_payout_p2sh}` (owner key only) | "Owner-key withdrawals don't work with this evonode's payout address, because it's a P2SH address: Platform would send the credits to an address nobody can spend. To withdraw with the owner key, change the payout to a regular address first. You can withdraw once that change confirms." |
+| `checking{unknown_protocol}` (owner key only) | "Update DashPay Desktop to withdraw with the owner key. This version can't tell which address Platform will pay." |
 | `checking{payout_change_unconfirmed}` | "A payout change for this evonode hasn't confirmed yet. You can withdraw once it confirms, so the credits go to the new payout address." Refused on Withdraw: "This evonode's payout is changing, and the change hasn't confirmed yet. Withdraw once it confirms, so the credits go to the new payout address." and "If the change will never confirm, because it was replaced or dropped from the network, you can abandon it in History and withdraw then. Don't abandon a change that may still be on the network: if it confirms after you withdraw, the credits can go to the old payout address." |
 | `checking{platform_behind{lag}}` | "Waiting for Platform to catch up with Core ({lag} blocks)…"; with no lag: "Waiting for Platform to catch up with Core…" (MG-13 D14) |
 | locked, custody unknown | "Unlock to check added withdrawal keys" [Unlock] |
@@ -1110,8 +1111,8 @@ The row stays in In progress until confirmed (§1.10).
   `sign` uses the grant, the window script is compared with the reviewed address's script. A mismatch is the new
   `WithdrawalError::DestinationChanged` → `masternodes.withdraw_destination_changed`: nothing is signed, no record is
   written, the grant stays unused.
-- Desktop and dwcli require a fixed quote and pass `Owner { address, confirmed_not_p2sh }` for an owner key and no `destination`.
-  An unknown payout requires the explicit confirmation, including if it became unknown since review. For a payout
+- Desktop and dwcli require a fixed quote and pass `Owner { address }` for an owner key and no `destination`.
+  Known P2SH payouts stay blocked (`checking{owner_payout_p2sh}`) and cannot reach review or signing. For a payout
   key, both pass `Payout { identity_key_id, source }` and an explicit reviewed `destination`. The final look
   must select that exact key before either a withdrawal or retry can spend the grant.
 - **Argument check:** a malformed or other-network reviewed address is `invalid_argument`, checked with the

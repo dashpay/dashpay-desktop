@@ -67,6 +67,10 @@ impl Default for Waits {
 #[derive(Default)]
 pub(crate) struct MoneyGate {
     waits: Mutex<Waits>,
+    /// Read while a payment to a contact is in the gate or its re-check,
+    /// which refuse if the contact's shown name changes (H-09); see
+    /// [`Self::between_payees`].
+    payees: Arc<tokio::sync::RwLock<()>>,
     /// Tests: Platform's answers, instead of the SDK's.
     #[cfg(test)]
     refetcher: Mutex<Option<Arc<dyn Refetcher>>>,
@@ -119,6 +123,22 @@ impl MoneyGate {
         if let Some(pause) = pause {
             (pause.reached).store(true, std::sync::atomic::Ordering::SeqCst);
             pause.release.notified().await;
+        }
+    }
+
+    /// Waits until no payment to a contact is in the gate; none enters while
+    /// the answer is held. It never queues before a payment.
+    pub(super) fn between_payees(
+        &self,
+    ) -> impl Future<Output = tokio::sync::OwnedRwLockWriteGuard<()>> + Send + 'static {
+        let payees = Arc::clone(&self.payees);
+        async move {
+            loop {
+                if let Ok(free) = Arc::clone(&payees).try_write_owned() {
+                    return free;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
         }
     }
 
@@ -554,6 +574,10 @@ impl NetworkSession {
     /// nothing it rests on is unverified, or the mode lets it move anyway.
     /// May wait (`Enforce`: up to a minute plus one quorum lookup's wait).
     pub(crate) async fn money_gate(&self, subject: Subject) -> Result<(), Refusal> {
+        let _payee = match subject {
+            Subject::Payee(..) => Some(self.platform.money_gate.payees.read().await),
+            Subject::Identity(..) => None,
+        };
         let rule = match subject {
             Subject::Payee(..) => self.trust.strict_rule_5(),
             Subject::Identity(..) => self.trust.rule_5(),
@@ -607,6 +631,7 @@ impl NetworkSession {
         address: &Address,
         rule: Rule5,
     ) -> Result<bool, Refusal> {
+        let _payee = self.platform.money_gate.payees.read().await;
         let waits = *guard(&self.platform.money_gate.waits);
         let subject = Subject::Payee(wallet, pair);
         let env = SessionEnv {

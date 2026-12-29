@@ -427,7 +427,7 @@ pub(crate) const FEATURE: &str = "platform_contact_payment";
 /// mainnet the facade and `begin_flow` keep the refusal every network gave
 /// before C5b.
 pub(crate) fn refuse_on_mainnet(session: &NetworkSession) -> Result<(), PlatformError> {
-    if session.vault.network() == dashcore::Network::Mainnet {
+    if !session.feature_enabled(crate::ExperimentalFeature::PlatformContactPayment) {
         return Err(PlatformError::FeatureOff {
             feature: FEATURE.into(),
         });

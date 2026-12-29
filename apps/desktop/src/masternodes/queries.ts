@@ -31,6 +31,8 @@ export const mnKeys = {
   credits: (hash: string) => ["mnPlatform", hash, "credits"] as const,
   withdrawalQuotes,
   quote: (walletId: string, hash: string) => [...withdrawalQuotes, walletId, hash] as const,
+  /** Withdraw all rewards' quotes of every evonode in `hashes`, read together. */
+  withdrawAll: (walletId: string, hashes: string) => ["mnPlatform", "withdrawAll", walletId, hashes] as const,
   withdrawals: (hash: string) => [...m, "withdrawals", hash] as const,
   sharedCapability: (walletId: string) => [...m, "sharedCapability", walletId] as const,
   sharedSessions: (walletId: string) => [...m, "sharedSessions", walletId] as const,

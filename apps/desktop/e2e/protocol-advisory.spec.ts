@@ -3,9 +3,9 @@ import { FIXTURE_WALLET_ID } from "../src/fixture/scenarios";
 import { layout, radius } from "../src/styles/tokens.generated";
 import { seriousAxeViolations } from "./axe";
 import { seedExplainerDismissed } from "./coinjoin";
-import { fixtureUrl, fontsReady, THEMES, trackPageErrors } from "./helpers";
+import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors } from "./helpers";
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   for (const scenario of ["protocol-unknown", "protocol-equal"] as const) {
     test(`${scenario} (${theme}): shows no advisory banner`, async ({ page }) => {
       const errors = trackPageErrors(page);
@@ -233,7 +233,7 @@ test("the wheel over notices that cannot scroll scrolls the history", async ({ p
 test("Home's document never scrolls, whatever the history and notices hold", async ({ page }) => {
   const errors = trackPageErrors(page);
   await seedExplainerDismissed(page);
-  for (const scenario of ["recovery-unsupported", "dropped-one", "coinjoin-mixing"]) {
+  for (const scenario of ["recovery-checking", "dropped-one", "coinjoin-mixing"]) {
     await page.goto(fixtureUrl(scenario, "light"));
     await expect(page.getByTestId("home-notices").locator("> *").first()).toBeVisible();
     await expect(page.getByTestId("overview-group-0")).toBeVisible();
@@ -254,7 +254,7 @@ test("History stays put when mixing stops with nothing left to mix, so the Mixin
     for (const u of f.world.wallets[0].coins) if (u.coinjoinDenominated) u.coinjoinRounds = rounds;
     f.emit({ kind: "eventsOverflowed" });
   });
-  await expect(page.getByTestId("breakdown-mixed")).toContainText("0.300003");
+  await expect(page.getByTestId("breakdown-mixed")).toContainText("0.30");
   await expect(page.getByTestId("breakdown-mixing")).toBeVisible();
   await fontsReady(page);
   const mixing = await historyBoxes(page);
@@ -340,8 +340,7 @@ test("the CoinJoin and unfinished-transfer cards sit with the notices, so Histor
   expect(await historyBoxes(page)).toEqual(mixing);
 
   await page.goto(fixtureUrl("paddr-fund-proof-waiting", "light"));
-  const unfinished = page.getByTestId("unfinished-card");
-  await expect(unfinished.getByTestId("platform-fund-unfinished")).toBeVisible();
+  await expect(page.getByTestId("breakdown-platform").locator(".breakdown-subtitle")).toHaveText(/pending$/);
   await fontsReady(page);
   const one = await historyBoxes(page);
   await page.evaluate(() => {
@@ -349,7 +348,7 @@ test("the CoinJoin and unfinished-transfer cards sit with the notices, so Histor
     f.world.pending.shielded!.pendingShields = [{ txid: "c0ffee00".repeat(8), duffs: 50_000_000, proved: false, consumptionUnknown: false }];
     f.emit({ kind: "eventsOverflowed" });
   });
-  await expect(unfinished.getByTestId("shielded-unfinished")).toBeVisible();
+  await expect(page.getByTestId("breakdown-shielded").locator(".breakdown-subtitle")).toHaveText(/pending$/);
   expect(await historyBoxes(page)).toEqual(one);
   expect(errors).toEqual([]);
 });

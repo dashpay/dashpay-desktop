@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { authorize, fixtureUrl, fontsReady, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 
 // "Move mixed coins" (IOS-057) on the fixture backend: the card on the CoinJoin
@@ -26,20 +26,20 @@ async function openCoinJoin(page: Page) {
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "coinJoin" }));
 }
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`IOS-057 move mixed coins ${theme}: plan, grant, outcome; 0 serious axe issues`, async ({ page }) => {
     const errors = await openSheet(page, "coinjoin-move", theme);
     await expect(body(page)).toHaveAttribute("data-step", "confirm");
     // Two coins of 0.100001 with the network's rounds, one short of them.
     await expect(page.getByTestId("move-mixed-fully")).toContainText("0.200002");
     await expect(page.getByTestId("move-mixed-partly")).toContainText("0.100001");
-    await expect(page.getByTestId("move-mixed-combined")).toHaveText("These coins are combined on-chain, so the fully mixed amount loses some of its mixing privacy.");
+    await expect(page.getByTestId("move-mixed-combined")).toHaveText("These coins are combined, so the mixed ones lose some privacy.");
     await expect(page.getByTestId("move-mixed-transactions")).toHaveText("This takes one transaction.");
     await fontsReady(page);
     expect(await seriousAxeViolations(page)).toEqual([]);
     await page.getByTestId("move-mixed-confirm").click();
     await expect(page.getByTestId("grant-sheet")).toBeVisible();
-    await authorize(page);
+    await authorize(page, "pending");
     await expect(body(page)).toHaveAttribute("data-outcome", "done");
     await expect(page.getByTestId("move-mixed-outcome-title")).toHaveText("Sent to Dash wallet");
     expect(await seriousAxeViolations(page)).toEqual([]);
@@ -61,7 +61,7 @@ for (const theme of THEMES) {
   });
 }
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`MIX-SHIELD move mixed coins to Shielded ${theme}: quote, grant, outcome; 0 serious axe issues`, async ({ page }) => {
     const errors = await openSheet(page, "coinjoin-move", theme, "coinjoin-move-shield");
     await expect(body(page)).toHaveAttribute("data-step", "confirm");
@@ -78,9 +78,9 @@ for (const theme of THEMES) {
     expect(await seriousAxeViolations(page)).toEqual([]);
     await page.getByTestId("move-mixed-confirm").click();
     await expect(page.getByTestId("grant-sheet")).toBeVisible();
-    await authorize(page);
+    await authorize(page, "pending");
     await expect(body(page)).toHaveAttribute("data-outcome", "shielded");
-    await expect(page.getByTestId("move-mixed-outcome-title")).toHaveText(/added to Shielded/i);
+    await expect(page.getByTestId("move-mixed-outcome-title")).toHaveText(/^Shielded$/);
     await expect(page.getByTestId("move-mixed-outcome-text")).toHaveText("Your Shielded balance on Home updates after sync.");
     expect(await seriousAxeViolations(page)).toEqual([]);
     expect(errors).toEqual([]);
@@ -91,12 +91,10 @@ test("MIX-SHIELD coins that changed as the lock was built show a fresh quote, an
   const errors = await openSheet(page, "coinjoin-move", "light", "coinjoin-move-shield");
   await expect(body(page)).toHaveAttribute("data-step", "confirm");
   await page.evaluate(() => void (window.__dwFixture!.world.coinjoin.drainChanged = true));
-  await page.getByTestId("move-mixed-confirm").click();
-  await authorize(page);
-  await expect(page.getByTestId("move-mixed-replanned")).toHaveText("Your CoinJoin balance changed since you reviewed this move. Review it again.");
+  await authorize(page, page.getByTestId("move-mixed-confirm"));
+  await expect(page.getByTestId("move-mixed-replanned")).toHaveText("Your CoinJoin balance changed. Review it again.");
   await expect(body(page)).toHaveAttribute("data-step", "confirm");
-  await page.getByTestId("move-mixed-confirm").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("move-mixed-confirm"));
   await expect(body(page)).toHaveAttribute("data-outcome", "shielded");
   expect(errors).toEqual([]);
 });
@@ -105,25 +103,45 @@ test("MIX-SHIELD a lock that signed with no verdict reads possibly sent and poin
   const errors = await openSheet(page, "coinjoin-move", "light", "coinjoin-move-shield");
   await expect(body(page)).toHaveAttribute("data-step", "confirm");
   await page.evaluate(() => void (window.__dwFixture!.world.coinjoin.drainUnknown = "next"));
-  await page.getByTestId("move-mixed-confirm").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("move-mixed-confirm"));
   await expect(body(page)).toHaveAttribute("data-step", "refused");
-  await expect(page.getByTestId("move-mixed-refusal")).toHaveText("The payment may have been sent. Open Tools ▸ Repair to settle it; you can move Dash into Shielded again once it has.");
+  await expect(page.getByTestId("move-mixed-refusal")).toHaveText("This may have been sent. Open Tools ▸ Repair to settle it before moving into Shielded again.");
   await expect(page.getByTestId("move-mixed-again")).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+test("MIX-SHIELD an unresumed earlier lock row points to restart, and a recorded step points to restart then Tools ▸ Repair", async ({ page }) => {
+  const rowErrors = await openSheet(page, "coinjoin-move-shield-will-be-sent", "light", "coinjoin-move-shield");
+  await expect(body(page)).toHaveAttribute("data-step", "confirm");
+  await authorize(page, page.getByTestId("move-mixed-confirm"));
+  await expect(body(page)).toHaveAttribute("data-step", "refused");
+  await expect(page.getByTestId("move-mixed-refusal")).toHaveText(
+    "An earlier transfer from your Dash wallet is still being sent. Wait a few minutes and try again. If it still stops here, restart DashPay Desktop.",
+  );
+  await expect(page.getByTestId("move-mixed-again")).toHaveCount(0);
+  expect(rowErrors).toEqual([]);
+
+  const stepErrors = await openSheet(page, "coinjoin-move-shield-will-be-sent-step", "light", "coinjoin-move-shield");
+  await expect(body(page)).toHaveAttribute("data-step", "confirm");
+  await authorize(page, page.getByTestId("move-mixed-confirm"));
+  await expect(body(page)).toHaveAttribute("data-step", "refused");
+  await expect(page.getByTestId("move-mixed-refusal")).toHaveText(
+    "An earlier transfer from your Dash wallet is still being sent. Wait a few minutes and try again. If it still stops here, restart DashPay Desktop, then open Tools ▸ Repair.",
+  );
+  await expect(page.getByTestId("move-mixed-again")).toHaveCount(0);
+  expect(stepErrors).toEqual([]);
 });
 
 test("MIX-SHIELD Tools ▸ Repair lists the possibly sent move, sends its coins back at the fee it showed, and the next move runs", async ({ page }) => {
   const errors = await openSheet(page, "coinjoin-move", "light", "coinjoin-move-shield");
   await page.evaluate(() => void (window.__dwFixture!.world.coinjoin.drainUnknown = "next"));
-  await page.getByTestId("move-mixed-confirm").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("move-mixed-confirm"));
   await expect(body(page)).toHaveAttribute("data-step", "refused");
   await page.getByTestId("move-mixed-close").click();
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "tools", tab: "repair" }));
   const row = page.getByTestId("repair-stuck-shield/0/funding");
   await expect(row).toContainText("A move of mixed coins into Shielded may have been sent.");
-  await expect(row).toContainText(/Repair sends the move's 3 mixed coins \(0\.300003 t?DASH\) back to your wallet's main balance, at a network fee of 0\.00000488 t?DASH\./);
+  await expect(row).toContainText(/Repair sends the move's 3 mixed coins \(0\.30 t?DASH\) back to your wallet's main balance, at a network fee of [\u2066\u2068]*<0\.0001\u2069 t?DASH[\u2069]?\./);
   await page.getByTestId("repair-resolve-shield/0/funding").click();
   const sheet = page.getByTestId("repair-confirm");
   await expect(sheet).toContainText(/You pay a network fee of 0\.00000488 t?DASH\./);
@@ -132,15 +150,13 @@ test("MIX-SHIELD Tools ▸ Repair lists the possibly sent move, sends its coins 
   await page.getByTestId("repair-confirm-cancel").click();
   await expect(row).toBeVisible();
   await page.getByTestId("repair-resolve-shield/0/funding").click();
-  await page.getByTestId("repair-confirm-ok").click();
-  await authorize(page);
-  await expect(page.getByTestId("repair-outcome")).toContainText("You can move Dash into Shielded again once it is confirmed.");
+  await authorize(page, page.getByTestId("repair-confirm-ok"));
+  await expect(page.getByTestId("repair-outcome")).toContainText("You can move Dash into Shielded again once it confirms.");
   await expect(row).toHaveCount(0);
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "coinJoin" }));
   await page.getByTestId("coinjoin-move-shield").click();
   await expect(body(page)).toHaveAttribute("data-step", "confirm");
-  await page.getByTestId("move-mixed-confirm").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("move-mixed-confirm"));
   await expect(body(page)).toHaveAttribute("data-outcome", "shielded");
   expect(errors).toEqual([]);
 });
@@ -148,16 +164,25 @@ test("MIX-SHIELD Tools ▸ Repair lists the possibly sent move, sends its coins 
 test("MIX-SHIELD above 50 coins, combine first, then wait for them to confirm", async ({ page }) => {
   const errors = await openSheet(page, "coinjoin-move-many", "light", "coinjoin-move-shield");
   await expect(body(page)).toHaveAttribute("data-step", "combine");
-  await expect(page.getByTestId("move-mixed-combine-text")).toContainText("holds 60 coins");
+  await expect(page.getByTestId("move-mixed-combine-text")).toContainText("has 60 coins");
   await expect(page.getByTestId("move-mixed-coins-after")).toHaveText("1");
   expect(await seriousAxeViolations(page)).toEqual([]);
-  await page.getByTestId("move-mixed-combine").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("move-mixed-combine"));
   await expect(body(page)).toHaveAttribute("data-outcome", "done");
   await expect(page.getByTestId("move-mixed-outcome-title")).toHaveText("Coins combined");
   await page.getByTestId("move-mixed-shield-next").click();
   await expect(body(page)).toHaveAttribute("data-step", "refused");
   await expect(page.getByTestId("move-mixed-refusal")).toContainText("still confirming");
+  expect(errors).toEqual([]);
+});
+
+// A phone, or a tablet with a PIN, has no Move to Shielded: no PIN pad draws this round's step. What
+// its step would say is marked on its review all the same, from the coins and the fee it shows.
+test("MIX-SHIELD combine first: its review names the coins and the fee it shows for a PIN step", async ({ page }) => {
+  const errors = await openSheet(page, "coinjoin-move-many", "light", "coinjoin-move-shield");
+  await expect(body(page)).toHaveAttribute("data-step", "combine");
+  const fee = (await page.getByTestId("move-mixed-fee").innerText()).trim();
+  await expect(page.getByTestId("move-mixed-plan")).toHaveAttribute("data-step-summary", `Combine 60 coins, fee ${fee}`);
   expect(errors).toEqual([]);
 });
 
@@ -172,10 +197,9 @@ test("MIX-SHIELD no Move to Shielded where the network has no Shielded", async (
 test("IOS-057 a partial move says what moved and offers Try again", async ({ page }) => {
   const errors = await openSheet(page, "coinjoin-move-partial");
   await expect(page.getByTestId("move-mixed-transactions")).toHaveText("This takes 2 transactions.");
-  await page.getByTestId("move-mixed-confirm").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("move-mixed-confirm"));
   await expect(body(page)).toHaveAttribute("data-outcome", "partial");
-  await expect(page.getByTestId("move-mixed-outcome-text")).toContainText("stayed in your CoinJoin balance");
+  await expect(page.getByTestId("move-mixed-outcome-text")).toContainText("didn't move");
   await page.getByTestId("move-mixed-again").click();
   await expect(body(page)).toHaveAttribute("data-step", "confirm");
   await expect(page.getByTestId("move-mixed-transactions")).toHaveText("This takes one transaction.");
@@ -184,15 +208,14 @@ test("IOS-057 a partial move says what moved and offers Try again", async ({ pag
 
 test("IOS-057 a chunk of unknown outcome keeps its coins held", async ({ page }) => {
   const errors = await openSheet(page, "coinjoin-move-unknown");
-  await page.getByTestId("move-mixed-confirm").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("move-mixed-confirm"));
   await expect(body(page)).toHaveAttribute("data-outcome", "unknown");
-  await expect(page.getByTestId("move-mixed-outcome-text")).toContainText("may have reached the network");
+  await expect(page.getByTestId("move-mixed-outcome-text")).toContainText("may have gone through");
   expect(errors).toEqual([]);
 });
 
 test("IOS-057 no move card for a wallet that holds no mixing coins", async ({ page }) => {
-  await page.goto(fixtureUrl("funded", "light"));
+  await page.goto(fixtureUrl("coinjoin-enabled", "light"));
   await page.getByTestId("toolbar").waitFor();
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "coinJoin" }));
   await page.getByTestId("coinjoin-levels").locator("fieldset").waitFor();
@@ -201,8 +224,8 @@ test("IOS-057 no move card for a wallet that holds no mixing coins", async ({ pa
 
 // MG: Move to Shielded waits as Add does, names the cause and offers the unlock that lets it run.
 for (const [scenario, why, unlock] of [
-  ["coinjoin-move-shielded-locked", "Shielded starts syncing when you unlock the wallet. Unlock it, then try again once the sync finishes.", "Unlock"],
-  ["coinjoin-move-shielded-mixing-only", "The wallet is unlocked for mixing only, so Shielded can't sync. Unlock it fully, then try again once the sync finishes.", "Unlock fully"],
+  ["coinjoin-move-shielded-locked", "Unlock the wallet to sync Shielded, then try again.", "Unlock"],
+  ["coinjoin-move-shielded-mixing-only", "Unlock the wallet fully to sync Shielded, then try again.", "Unlock fully"],
   ["coinjoin-move-shielded-watch-only", "Shielded isn't available in a watch-only wallet.", null],
 ] as const) {
   test(`MIX-SHIELD the card's Move to Shielded waits and names why: ${scenario}`, async ({ page }) => {
@@ -230,26 +253,26 @@ test("MIX-SHIELD Unlock fully on the card lets Shielded sync, and the card waits
   expect(errors).toEqual([]);
 });
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`Return to Core from CoinJoin page ${theme}: held coins with zero free CoinJoin balance, confirm amount and destination, authorize, done; 0 serious axe issues`, async ({ page }) => {
     const errors = trackPageErrors(page);
     await page.goto(fixtureUrl("coinjoin-held", theme));
     await openCoinJoin(page);
     await expect(page.getByTestId("coinjoin-move")).toBeVisible();
     await expect(page.getByTestId("coinjoin-move-open")).toHaveCount(0);
-    await expect(page.getByTestId("coinjoin-held-note")).toContainText("0.200402");
+    await expect(page.getByTestId("coinjoin-held-note")).toContainText("0.2004");
     await page.getByTestId("coinjoin-return-open").click();
     await expect(page.getByTestId("return-to-core-sheet")).toBeVisible();
     await expect(page.getByTestId("return-to-core-body")).toHaveAttribute("data-step", "confirm");
     await expect(page.getByTestId("return-to-core-amount")).toContainText("0.200402");
-    await expect(page.getByTestId("return-to-core-destination")).toHaveText("Core wallet");
+    await expect(page.getByTestId("return-to-core-destination")).toHaveText("Dash wallet");
     await expect(page.getByTestId("return-to-core-fee")).toBeVisible();
     await expect(page.getByTestId("return-to-core-receive")).toBeVisible();
     await fontsReady(page);
     expect(await seriousAxeViolations(page)).toEqual([]);
     await page.getByTestId("return-to-core-confirm").click();
     await expect(page.getByTestId("grant-sheet")).toBeVisible();
-    await authorize(page);
+    await authorize(page, "pending");
     await expect(page.getByTestId("return-to-core-body")).toHaveAttribute("data-outcome", "done");
     await expect(page.getByTestId("return-to-core-outcome-title")).toHaveText("Sent to Dash wallet");
     expect(await seriousAxeViolations(page)).toEqual([]);
@@ -266,17 +289,17 @@ for (const theme of THEMES) {
     await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "settings" }));
     await page.getByTestId("settings-tabs").getByRole("tab", { name: "CoinJoin" }).click();
     await expect(page.getByTestId("settings-coinjoin-return")).toBeVisible();
-    await expect(page.getByTestId("settings-coinjoin-held-note")).toContainText("0.200402");
+    await expect(page.getByTestId("settings-coinjoin-held-note")).toContainText("0.2004");
     await page.getByTestId("settings-coinjoin-return-open").click();
     await expect(page.getByTestId("return-to-core-sheet")).toBeVisible();
     await expect(page.getByTestId("return-to-core-body")).toHaveAttribute("data-step", "confirm");
     await expect(page.getByTestId("return-to-core-amount")).toContainText("0.200402");
-    await expect(page.getByTestId("return-to-core-destination")).toHaveText("Core wallet");
+    await expect(page.getByTestId("return-to-core-destination")).toHaveText("Dash wallet");
     await fontsReady(page);
     expect(await seriousAxeViolations(page)).toEqual([]);
     await page.getByTestId("return-to-core-confirm").click();
     await expect(page.getByTestId("grant-sheet")).toBeVisible();
-    await authorize(page);
+    await authorize(page, "pending");
     await expect(page.getByTestId("return-to-core-body")).toHaveAttribute("data-outcome", "done");
     await page.getByTestId("return-to-core-close").click();
     await expect(page.getByTestId("settings-coinjoin-return")).toHaveCount(0);
@@ -304,7 +327,7 @@ test("Return to Core with unknown outcome offers Try again (resend)", async ({ p
   await expect(page.getByTestId("return-to-core-body")).toHaveAttribute("data-step", "confirm");
   await page.getByTestId("return-to-core-confirm").click();
   await expect(page.getByTestId("grant-sheet")).toBeVisible();
-  await authorize(page);
+  await authorize(page, "pending");
   await expect(page.getByTestId("return-to-core-body")).toHaveAttribute("data-outcome", "unknown");
   await page.getByTestId("return-to-core-resend").click();
   await expect(page.getByTestId("return-to-core-resent")).toHaveAttribute("data-state", "unknown");

@@ -10,6 +10,8 @@
     "allow-backup-wallet",
     "allow-restore-backup",
     "allow-automatic-backups",
+    "allow-backups",
+    "allow-share-backup",
     "allow-automatic-backup-failures",
     "allow-backup-directory",
     "allow-open-backup-directory",

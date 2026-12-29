@@ -255,6 +255,7 @@ fn test_QT_127_dissolve_sends_an_operation() {
         "{off:?}"
     );
 
+    assert!(f.waits_for_its_repair(0, || dissolve(COIN + 1_000)));
     let op = dissolve(COIN + 1_000).unwrap();
     assert_eq!(op.kind, ProTxOperationKind::Dissolve);
     assert_eq!(op.state, ProTxOperationState::Sent);
@@ -739,4 +740,81 @@ fn test_a_reward_change_in_a_block_a_fork_replaced_holds_dissolve_after_a_restar
         ProTxOperationState::Confirmed { height: 101 }
     );
     dissolve_now(&f, txid, 0).unwrap();
+}
+
+#[test]
+fn test_563_abandoning_update_share_releases_fee_locks_and_still_confirms_if_mined() {
+    let f = fx(3, true);
+    let (_, txid) = listed(&f);
+    f.credit(0, 9, COIN);
+    let update = f
+        .run(f.mn().update_share(
+            f.wallets[0],
+            UpdateShareRequest {
+                pro_tx_hash: txid.to_string(),
+                share_index: 0,
+                reward: RewardChoice::NewAddress,
+            },
+            f.grant(0, COIN),
+        ))
+        .unwrap();
+    let u = f.net.sent()[0].clone();
+    assert_eq!(op_state_of(&f, &update.id), ProTxOperationState::Sent);
+    assert!(!f.locked(0).is_empty(), "fee coin locked while sent");
+
+    {
+        use key_wallet::transaction_checking::{TransactionContext, WalletTransactionChecker};
+        use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+        let manager = Arc::clone(&f.session.live().unwrap().manager);
+        let id = f.wallets[0];
+        let tx = u.clone();
+        let record = f.run(async move {
+            let wm = manager.wallet_manager_arc();
+            let mut wm = wm.write().await;
+            let (wallet, info) = wm.get_wallet_and_info_mut(&id.0).unwrap();
+            let mut wallet = wallet.clone();
+            info.core_wallet
+                .check_core_transaction(&tx, TransactionContext::Mempool, &mut wallet, true, true)
+                .await;
+            (info.core_wallet.transaction_history().into_iter())
+                .find(|r| r.txid == tx.txid())
+                .cloned()
+        });
+        let record = record.expect("key-wallet records update_share");
+        f.session
+            .hub
+            .history
+            .with_wallet(f.wallets[0], |h| h.upsert(&record, None));
+    }
+    {
+        let (s, id, txid) = (Arc::clone(&f.session), f.wallets[0], u.txid());
+        f.run(async move {
+            let manager = s.manager()?;
+            s.abandon_inner(&manager, id, txid).await
+        })
+        .unwrap();
+    }
+
+    assert_eq!(op_state_of(&f, &update.id), ProTxOperationState::Abandoned);
+    assert!(
+        f.locked(0).is_empty(),
+        "abandoning update_share must release its fee locks"
+    );
+    let resend = f.run(
+        f.mn()
+            .resend_operation(f.wallets[0], update.id.clone(), f.grant(0, COIN)),
+    );
+    assert!(
+        matches!(
+            resend,
+            Err(MasternodesError::OperationState { ref state }) if state == "abandoned"
+        ),
+        "abandoned update_share must refuse resend: {resend:?}"
+    );
+
+    confirm(&f, 0, u, 105);
+    assert_eq!(
+        op_state_of(&f, &update.id),
+        ProTxOperationState::Confirmed { height: 105 }
+    );
 }

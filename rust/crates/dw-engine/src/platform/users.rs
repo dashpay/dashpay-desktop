@@ -27,7 +27,6 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use dash_sdk::drive::config::DEFAULT_QUERY_LIMIT;
-use dash_sdk::platform::dpns_usernames::is_valid_username;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
 use dpp::util::strings::convert_to_homograph_safe_chars;
@@ -102,6 +101,16 @@ impl UserNet for SdkUsers {
     ) -> BoxFuture<Result<Vec<(Identifier, ShownProfile)>, PlatformError>> {
         self.0.profiles(ids)
     }
+}
+
+/// Whether the DPNS contract lets `label` be registered: like the SDK's
+/// `is_valid_username`, but hyphens in a row are allowed, as names that
+/// have them exist.
+pub(super) fn dpns_may_hold(label: &str) -> bool {
+    (3..=63).contains(&label.len())
+        && (label.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-')
 }
 
 /// The session's user lookups: the scans waiting for a send, and a test's
@@ -230,6 +239,32 @@ impl NetworkSession {
         self.hits(wallet, &*net, found?, scope.verified()).await
     }
 
+    pub(super) async fn verify_tip_name(
+        &self,
+        username: &str,
+        expected: Identifier,
+    ) -> Result<(), PlatformError> {
+        let label = dpns_label(username.trim());
+        if !dpns_may_hold(label) {
+            return Err(PlatformError::InvalidArgument {
+                detail: "invalid username".into(),
+            });
+        }
+        let net = self.user_net()?;
+        let (domain, proof) =
+            trust::scoped(net.domain(convert_to_homograph_safe_chars(label))).await;
+        let owner = domain?.map(|(_, id)| id);
+        if !proof.verified() {
+            return Err(PlatformError::ProofInvalid);
+        }
+        if owner != Some(expected) {
+            return Err(PlatformError::InvalidArgument {
+                detail: "username changed owner".into(),
+            });
+        }
+        Ok(())
+    }
+
     /// `DashPay::resolve_user`: `alice` or `alice.dash`, any case.
     pub(super) async fn resolve_user_of(
         &self,
@@ -253,7 +288,7 @@ impl NetworkSession {
         username: &str,
     ) -> Result<Option<super::payments::Counterparty>, PlatformError> {
         let label = dpns_label(username.trim());
-        if !is_valid_username(label) {
+        if !dpns_may_hold(label) {
             return Ok(None);
         }
         let net = self.user_net()?;
@@ -268,7 +303,7 @@ impl NetworkSession {
         Ok(Some(super::payments::Counterparty {
             identity: id.to_string(Encoding::Base58),
             username: Some(spelling),
-            display_name: profile.as_ref().and_then(|p| p.display_name.clone()),
+            display_name: profile.as_ref().and_then(shown_name),
             avatar_url: profile.and_then(|p| p.avatar_url),
         }))
     }
@@ -281,13 +316,15 @@ impl NetworkSession {
         wallet: WalletId,
         label: &str,
     ) -> Result<Option<(Identifier, UserHit)>, PlatformError> {
-        if !is_valid_username(label) {
+        if !dpns_may_hold(label) {
             return Ok(None);
         }
         let net = self.user_net()?;
         let label = convert_to_homograph_safe_chars(label);
-        let (found, scope) = trust::scoped(net.domain(label)).await;
-        let Some(found) = found? else {
+        let (found, scope) = trust::scoped(net.domain(label.clone())).await;
+        let found = found?;
+        self.name_belongs_to(&label, found.as_ref().map(|(_, id)| *id));
+        let Some(found) = found else {
             return Ok(None);
         };
         let owner = found.1;
@@ -335,7 +372,7 @@ impl NetworkSession {
                 UserHit {
                     identity: id.to_string(Encoding::Base58),
                     username: spelling,
-                    display_name: profile.and_then(|p| p.display_name.clone()),
+                    display_name: profile.and_then(shown_name),
                     avatar_url: profile.and_then(|p| p.avatar_url.clone()),
                     relation,
                     unverified: label_unverified || profile_unverified,
@@ -435,6 +472,11 @@ impl NetworkSession {
             ScannedCode::AutoAcceptClaim { scan, expires_at },
         ))
     }
+}
+
+/// The display name `profile` shows.
+fn shown_name(profile: &ShownProfile) -> Option<String> {
+    dw_uri::text::profile_name(profile.display_name.as_deref()?)
 }
 
 fn scanned(hit: UserHit, code: ScannedCode) -> ScannedContact {

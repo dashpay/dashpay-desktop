@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { fontsReady, THEMES } from "./helpers";
+import { fontsReady, FUNCTIONAL_THEMES } from "./helpers";
 import { openIdentities, toAdvanced } from "./identities";
 import { IDENTITY } from "../src/fixture/dashpay";
 import { SPARE_IDENTITY, WORK_IDENTITY } from "../src/fixture/identities";
@@ -67,7 +67,7 @@ const STATES: Record<string, { scenario: string; extra?: string; go?: (page: Pag
   },
 };
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   for (const [state, { scenario, extra, go, ready }] of Object.entries(STATES)) {
     test(`IOS-071 Identities ${state} ${theme}: renders, 0 serious axe issues`, async ({ page }) => {
       const errors = await openIdentities(page, scenario, theme, extra);
@@ -92,7 +92,7 @@ test("IOS-071: the main badge is on the main identity's row; Set as main moves i
   await expect(row(page, WORK_IDENTITY).getByTestId("identity-main-badge")).toHaveText("Main");
   await expect(row(page, WORK_IDENTITY).getByTestId("identity-set-main")).toHaveCount(0);
   // The row shows the id shortened and copies all of it.
-  await row(page, WORK_IDENTITY).getByRole("button", { name: "Copy identity ID" }).click();
+  await row(page, WORK_IDENTITY).getByRole("button", { name: "Copy DashPay ID" }).click();
   expect(await page.evaluate(() => (window as unknown as { __copied?: string }).__copied)).toBe(WORK_IDENTITY);
   await expect(row(page, IDENTITY.alice).getByTestId("identity-main-badge")).toHaveCount(0);
 

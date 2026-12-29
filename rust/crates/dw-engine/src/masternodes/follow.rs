@@ -507,9 +507,7 @@ impl MasternodesRuntime {
             record_sightings(&appdb, &entries, any_shared, now)
         })
         .await??;
-        // The first version-3 entry anywhere makes every payout unattributed
-        // (D30), so it is a change even when no followed masternode changed.
-        let changed = seen != followed.seen || first_shared;
+        let changed = should_notify(followed, height, &seen, first_shared);
         *followed = Followed {
             height: Some(height),
             generation,
@@ -523,6 +521,17 @@ impl MasternodesRuntime {
         }
         Ok(())
     }
+}
+
+/// Whether a follower tick should emit `EngineEvent::Masternodes`.
+fn should_notify(followed: &Followed, height: u32, seen: &Seen, first_shared: bool) -> bool {
+    if seen != &followed.seen || first_shared {
+        return true;
+    }
+    followed.height != Some(height)
+        && seen
+            .values()
+            .any(|e| e.as_ref().is_some_and(|e| e.has_extended_net_info))
 }
 
 /// Writes the first sighting of each ban, of each listing and of a
@@ -796,5 +805,38 @@ mod tests {
             ..same
         };
         assert!(!unrecorded.holds());
+    }
+
+    #[test]
+    fn shared_masternode_height_advance_notifies_even_when_entries_are_unchanged() {
+        let regular = summary(1, true);
+        let mut shared = summary(2, true);
+        shared.has_extended_net_info = true;
+
+        let regular_seen: Seen = BTreeMap::from([([1; 32], Some(regular))]);
+        let regular_followed = Followed {
+            height: Some(100),
+            generation: 0,
+            seen: regular_seen.clone(),
+        };
+        assert!(
+            !should_notify(&regular_followed, 101, &regular_seen, false),
+            "unchanged regular masternode does not emit on height tick"
+        );
+
+        let shared_seen: Seen = BTreeMap::from([([2; 32], Some(shared))]);
+        let shared_followed = Followed {
+            height: Some(100),
+            generation: 0,
+            seen: shared_seen.clone(),
+        };
+        assert!(
+            !should_notify(&shared_followed, 100, &shared_seen, false),
+            "same height does not emit"
+        );
+        assert!(
+            should_notify(&shared_followed, 101, &shared_seen, false),
+            "height advance with listed shared masternode emits so eligibility and early period refresh"
+        );
     }
 }

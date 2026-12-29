@@ -4,12 +4,13 @@
 // address book, message signing, PSBTs, coin locks, and files from the OS dialog (dw-app's
 // `api/files.rs`, D20). The texts and codes are the engine's (dw-console, dw-message, dw-app).
 
-import type { AddressBookEntry, ConsoleCommand, FilePurpose, GrantPurposeSpec, NodeSummary, NodeWarning, OpenedFile, OutPoint, PeerSummary, PsbtAnalysis, PsbtOutput, RescanStatus, WalletHistoryGap, StuckShieldFunding, Utxo, VerifyMessageResult } from "../api/generated/types";
+import type { AddressBookEntry, ConsoleCommand, FilePurpose, GrantPurposeSpec, NodeSummary, NodeWarning, OpenedFile, OutPoint, PeerSummary, PsbtAnalysis, PsbtOutput, RescanStatus, WalletHistoryGap, StuckShieldFunding, SyncWait, Utxo, VerifyMessageResult } from "../api/generated/types";
 import type { AppError, AppEvent } from "../api/generated/commands";
 import type { Ctx, Handlers } from "./handlers";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import { coinJoinAccount, DRAIN_STEP, mixerBusy, selfSpendFee } from "./coinjoin";
-import { classifyAddress, owns, refused } from "./send";
+import { classifyAddress, owns, paymentTerms, refused } from "./send";
+import { FUND_STEP } from "./pending";
 import { SHIELD_STEP } from "./shielded";
 import { FIXTURE_DATA_DIR } from "./settings";
 import { FIXTURE_NOW, makeIds, prng, secs, TIP } from "./wallet";
@@ -29,6 +30,10 @@ export interface FilesWorld {
   dialogs: { purpose: FilePurpose; save: boolean; suggestedName: string | null }[];
   /** Every file written, in order (data base64). */
   saved: { purpose: FilePurpose; path: string; data: string }[];
+  /** Paths the user chose in an OS open dialog (`choose_file_path` with `!save`), matching dw-app's `ChosenFiles`. */
+  chosen: { path: string; purpose: FilePurpose }[];
+  /** Backup paths listed by `automatic_backups` or written by `backup_wallet`. */
+  listedBackups: string[];
 }
 
 /** A PSBT the fixture knows, by its base64. Outputs' `isMine` is the signer's view. */
@@ -55,11 +60,14 @@ export interface ToolsWorld {
   rescanStep: number;
   /** How often `reset_chain_data` ran. */
   resets: number;
+  /** A phone's sync waits for Wi-Fi: the number of its last change, and how it waits. */
+  wait?: SyncWait;
   /** What `history_gap` answers; a reset clears it. */
   historyGap: WalletHistoryGap | null;
   /** A signed mixing round still holds its inputs: `reset_chain_data` is refused. */
   inputsHeld: boolean;
   addressBook: Record<string, AddressBookEntry[]>;
+  messages: Record<string, string>;
   psbts: Record<string, FixturePsbt>;
   /** Every PSBT broadcast, in order. */
   broadcasts: string[];
@@ -108,7 +116,7 @@ export function newToolsWorld(main: FixtureWallet): ToolsWorld {
   const walletId = main.summary.walletId;
   const change = main.coins[0]?.address ?? PAYEE;
   return {
-    files: { open: null, saveDir: "/home/user/Documents", dialogs: [], saved: [] },
+    files: { open: null, saveDir: "/home/user/Documents", dialogs: [], saved: [], chosen: [], listedBackups: [] },
     warnings: [],
     peers: newPeers(),
     rescan: null,
@@ -117,6 +125,7 @@ export function newToolsWorld(main: FixtureWallet): ToolsWorld {
     historyGap: null,
     inputsHeld: false,
     addressBook: { [walletId]: newAddressBook(main) },
+    messages: {},
     psbts: {
       [FIXTURE_PSBT.unsigned]: {
         outputs: [
@@ -278,7 +287,7 @@ function psbtOf(world: World, psbt: string): FixturePsbt {
   return p;
 }
 
-function analyze(world: World, deps: ToolsDeps, walletId: string | null, p: FixturePsbt): PsbtAnalysis {
+function analyze(world: World, deps: ToolsDeps, walletId: string | null, p: FixturePsbt, psbt: string): PsbtAnalysis {
   const watchOnly = walletId !== null && deps.wallet(world, walletId).summary.watchOnly;
   const device = watchOnly && walletId === p.signer && p.signedInputs === 0 && p.fee !== null;
   const outputs = p.outputs.map((o) => ({ ...o, isMine: o.isMine && walletId === p.signer }));
@@ -291,6 +300,7 @@ function analyze(world: World, deps: ToolsDeps, walletId: string | null, p: Fixt
     status: p.fee === null ? "missingInputInfo" : p.signedInputs === p.inputs ? "complete" : "needsSignatures",
     signability: walletId === null ? "noWallet" : device ? "trezor" : watchOnly ? "watchOnly" : walletId === p.signer ? "canSign" : "noMatchingKeys",
     externalSent: p.fee === null ? null : externalSent,
+    finalizedTxid: p.inputs === p.signedInputs ? txidOf(psbt) : null,
     unsignedTxid: txidOf(`unsigned:${p.tx}`),
   };
 }
@@ -402,19 +412,32 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
 
   function signPayment(world: World, walletId: string, psbt: string, grantId: string, device: boolean) {
     const payment = psbtOf(world, psbt);
-    const analysis = analyze(world, deps, walletId, payment);
-    const auth = grant(world, grantId, walletId, ["spend"]);
-    if (!auth) throw fail("vault.grant_invalid", "grant invalid");
+    const analysis = analyze(world, deps, walletId, payment, psbt);
+    const auth = grant(world, grantId, walletId, ["payment"]);
+    if (!auth || auth.pays !== paymentTerms(world, walletId, { kind: "psbt", psbt })) throw fail("send.grant_invalid", "grant invalid");
     useGrant(world, grantId);
+    if (world.send.catchingUp) throw fail("rescan_in_progress", "a rescan is in progress");
     if (device && analysis.signability !== "trezor") throw fail("hardware", "wrong account", { kind: "hardware", reason: "mismatch" });
     if (!device && (analysis.signability === "watchOnly" || analysis.signability === "trezor")) throw fail("psbt.watch_only", "the wallet holds no private keys");
     if (analysis.total === null) throw fail("psbt.fee_unknown", "fee unknown");
-    const cap = auth.grant.purpose.kind === "spend" ? auth.grant.purpose.maxDuffs : 0;
+    const cap = auth.grant.purpose.kind === "payment" ? auth.grant.purpose.maxDuffs : 0;
     if (analysis.total > cap) throw fail("psbt.grant_exceeded", "grant exceeded", { kind: "spendCap", maxDuffs: cap, outflow: analysis.total });
     if ((!device && analysis.signability !== "canSign") || payment.signedInputs === payment.inputs) return psbt;
     const signed = B64(atob(psbt) + "/signed");
     world.tools.psbts[signed] = { ...payment, signedInputs: payment.inputs };
     return signed;
+  }
+
+  /** The connection still charges, as the fixture's phone is asked about it only then. */
+  function setWait(ctx: Parameters<typeof syncChanged>[0], waits: boolean): number {
+    const { tools } = ctx.world;
+    const number = (tools.wait?.number ?? 0) + 1;
+    tools.wait = { number, waits, paused: false, waitsLater: false };
+    ctx.world.sync = { ...ctx.world.sync, running: !waits, connectedPeers: waits ? 0 : tools.peers.length };
+    syncChanged(ctx);
+    ctx.emit({ kind: "spvStateChanged", network: ctx.world.launch.network.dirName, running: !waits });
+    ctx.emitShell?.({ kind: "syncWait" });
+    return number;
   }
 
   return {
@@ -443,28 +466,43 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
       syncChanged(ctx);
       return null;
     },
+    sync_wait: (_, { world }) => world.tools.wait ?? { number: 0, waits: false, paused: false, waitsLater: false },
+    answer_wifi: ({ answer }, ctx) => setWait(ctx, answer === "wait"),
+    wifi_import_ended: ({ answer, failed }, ctx) => {
+      if (failed && ctx.world.tools.wait?.number === answer) setWait(ctx, false);
+      return null;
+    },
     start_spv: (_, ctx) => {
+      // The phone's connection still charges: the wait goes on.
+      if (ctx.world.tools.wait?.waits) return null;
       ctx.world.sync = { ...ctx.world.sync, running: true, connectedPeers: ctx.world.tools.peers.length };
       syncChanged(ctx);
       return null;
     },
-    reset_chain_data: (_, { world }) => {
-      if (world.sync.running) throw fail("spv_running", "SPV is running");
+    reset_chain_data: ({ answer }, ctx) => {
+      const { world } = ctx;
       if (world.wallets.some((w) => mixerBusy(world, w.summary.walletId)))
         throw fail("app.network_busy", "mixing", { kind: "networkBusy", flows: [], stalled: false, mixing: true, broadcast: false, draining: false });
       if (world.tools.inputsHeld) throw fail("coinjoin.inputs_held", "a signed mixing round still holds its inputs");
       world.tools.resets += 1;
       world.tools.historyGap = null;
+      if (world.sync.stuck) {
+        world.sync = { ...world.sync, stuck: false, secondsSinceProgress: 0 };
+        syncChanged(ctx);
+      }
+      if (answer) setWait(ctx, answer === "wait");
       return null;
     },
     history_gap: (_, { world }) => world.tools.historyGap,
-    rescan: ({ from }, { world }) => {
+    rescan: ({ from, answer }, ctx) => {
+      const { world } = ctx;
       if (!world.sync.running) throw fail("spv_not_running", "SPV is not running");
       if (world.tools.rescan) throw fail("rescan_in_progress", "a rescan is running");
       const tip = world.sync.tipHeight ?? TIP;
       const height = from.kind === "genesis" ? 0 : from.kind === "height" ? from.height : Math.min(...world.wallets.map((w) => w.summary.birthHeight ?? 0));
       if (height > tip) throw fail("height_out_of_range", "height above the tip");
       startRescan(world, height);
+      if (answer) setWait(ctx, answer === "wait");
       return null;
     },
     // Each poll moves the rescan on by `rescanStep`; it ends at the tip.
@@ -480,13 +518,15 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
       world.tools.rescan = null;
       return running;
     },
-    set_birth_height: ({ walletId, height }, { world }) => {
+    set_birth_height: ({ walletId, height, answer }, ctx) => {
+      const { world } = ctx;
       const w = wallet(world, walletId);
       if (height > (world.sync.tipHeight ?? TIP)) throw fail("height_out_of_range", "height above the tip");
       const lower = height < (w.summary.birthHeight ?? Infinity);
       w.summary = { ...w.summary, birthHeight: height };
       // IOS-113: a lower height schedules a rescan from it.
       if (lower && world.sync.running && !world.tools.rescan) startRescan(world, height);
+      if (answer) setWait(ctx, answer === "wait");
       return null;
     },
     // Counts the unconfirmed coins that are not InstantSend-locked; they stay listed (not modelled).
@@ -500,12 +540,13 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
     },
     // A move into Shielded left possibly sent (`drainUnknown: "stuck"`, fixture/coinjoin.ts): Repair
     // sends its CoinJoin coins back. A shield (`shieldUnknown`, fixture/shielded.ts): every spendable
-    // coin of the main balance. A network without Shielded has none.
+    // coin of the main balance. A network without Shielded has none. An "Add from Dash wallet"
+    // (`fundUnknown`, fixture/pending.ts) is priced as a shield is.
     stuck_shield_fundings: ({ walletId }, { world }): StuckShieldFunding[] => {
       const w = wallet(world, walletId);
-      const priced = (step: string, mixed: boolean, coins: Utxo[]): StuckShieldFunding => ({
+      const priced = (step: string, mixed: boolean, coins: Utxo[], state: StuckShieldFunding["state"] = "maybeSent"): StuckShieldFunding => ({
         step,
-        state: "maybeSent",
+        state,
         repair: { mixed, inputs: coins.length, totalDuffs: coins.reduce((n, u) => n + u.amount, 0), feeDuffs: selfSpendFee(coins.length) },
         blocked: null,
       });
@@ -515,27 +556,43 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
         ...(world.pending.shielded?.shieldUnknown === "blocked"
           ? [{ step: SHIELD_STEP, state: "maybeSent" as const, repair: null, blocked: { reason: "noKnownLock" as const, retryLater: false } }]
           : []),
+        ...(world.pending.shielded?.shieldWillBeSent === "step" ? [priced(SHIELD_STEP, false, mainBalanceCoins(w), "willBeSent")] : []),
+        ...(world.pending.shielded?.shieldWillBeSent === "drainStep" ? [priced(DRAIN_STEP, true, coinJoinAccount(w), "willBeSent")] : []),
+        ...(world.pending.platform?.fundUnknown === true ? [priced(FUND_STEP, false, mainBalanceCoins(w))] : []),
+        // The wallet recorded its payment, which is in no block: only a stop is offered, then its coins are checked.
+        ...(world.pending.platform?.fundUnknown === "recorded" ? [{ step: FUND_STEP, state: "maybeSent" as const, repair: null, blocked: { reason: "ownLockUnconfirmed" as const, retryLater: true } }] : []),
+        ...(world.pending.platform?.fundUnknown === "stopped" ? [{ step: FUND_STEP, state: "maybeSent" as const, repair: null, blocked: { reason: "coinsChecked" as const, retryLater: true } }] : []),
+        ...(world.pending.platform?.fundUnknown === "uncounted" ? [{ step: FUND_STEP, state: "maybeSent" as const, repair: null, blocked: { reason: "coinsUncounted" as const, retryLater: true } }] : []),
       ];
     },
     resolve_stuck_funding: ({ walletId, step, grant: grantId }, { world }) => {
       wallet(world, walletId);
+      if (step === FUND_STEP && world.pending.platform?.fundUnknown === "recorded") {
+        world.pending.platform.fundUnknown = "stopped";
+        throw fail("stuck_funding", "asset lock was abandoned", { kind: "stuckFunding", refusal: { kind: "lockAbandoned", txid: txidOf(step) }, retryLater: true });
+      }
       // A top-up's step (DP1-10 D16) leaves the stuck list; a registration's row stops waiting.
       const topUp = world.dashpay.credits?.stuck.find((x) => x.step === step);
       const draft = /^registration\/(.+)\/funding$/.exec(step)?.[1];
       const r = world.dashpay.registrations.find((x) => x.draft === draft);
       // A move into Shielded's (fixture/shielded.ts): its CoinJoin coins go back, its fee within the grant.
       const drain = step === DRAIN_STEP && world.coinjoin.drainUnknown === "stuck";
+      const drainWillBeSent = step === DRAIN_STEP && world.pending.shielded?.shieldWillBeSent === "drainStep";
       const plain = step === SHIELD_STEP && world.pending.shielded?.shieldUnknown === true;
-      const shield = drain || plain;
+      const plainWillBeSent = step === SHIELD_STEP && world.pending.shielded?.shieldWillBeSent === "step";
+      const fund = step === FUND_STEP && world.pending.platform?.fundUnknown === true;
+      const shield = drain || drainWillBeSent || plain || plainWillBeSent || fund;
       if (!shield && !topUp && (!r || r.waiting !== "fundingUnknown")) throw fail("stuck_funding", "funding state is known", { kind: "stuckFunding", refusal: { kind: "notStuck", status: null }, retryLater: false });
       const g = grant(world, grantId, walletId, ["spend"]);
       if (!g) throw fail("vault.grant_invalid", "grant invalid");
       const w = wallet(world, walletId);
-      const fee = selfSpendFee((drain ? coinJoinAccount(w) : mainBalanceCoins(w)).length);
+      const fee = selfSpendFee((drain || drainWillBeSent ? coinJoinAccount(w) : mainBalanceCoins(w)).length);
       if (shield && g.grant.purpose.kind === "spend" && g.grant.purpose.maxDuffs < fee) throw fail("send.grant_exceeded", "grant exceeded", { kind: "spendCap", maxDuffs: g.grant.purpose.maxDuffs, outflow: fee });
       useGrant(world, grantId);
-      if (drain) world.coinjoin.drainUnknown = undefined;
+      if (fund) world.pending.platform!.fundUnknown = undefined;
+      else if (drain) world.coinjoin.drainUnknown = undefined;
       else if (plain) world.pending.shielded!.shieldUnknown = undefined;
+      else if (drainWillBeSent || plainWillBeSent) world.pending.shielded!.shieldWillBeSent = undefined;
       else if (topUp) world.dashpay.credits!.stuck = world.dashpay.credits!.stuck.filter((x) => x !== topUp);
       else r!.waiting = null;
       return { txid: txidOf(step) };
@@ -596,16 +653,35 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
     verify_message: ({ address, signature: sig, message }, { world }) => verify(world, address, sig, message),
 
     // PSBT (QT-076…079)
-    analyze_psbt: ({ walletId, psbt }, { world }) => analyze(world, deps, walletId, psbtOf(world, psbt)),
-    // Signs every input the wallet holds the key of, under a `spend` grant covering the total.
+    analyze_psbt: ({ walletId, psbt }, { world }) => analyze(world, deps, walletId, psbtOf(world, psbt), psbt),
+    // Signs every input the wallet holds the key of, under a `payment` grant covering the total.
     sign_psbt: ({ walletId, psbt, grantId }, { world }) => signPayment(world, walletId, psbt, grantId, false),
     trezor_sign_psbt: ({ walletId, psbt, grantId }, { world }) => signPayment(world, walletId, psbt, grantId, true),
-    broadcast_psbt: ({ psbt }, { world }) => {
+    tx_message: ({ walletId, txid }, { world }) => world.tools.messages[`${walletId}:${txid}`] ?? null,
+    broadcast_psbt: ({ psbt, draft }, { world }) => {
       const p = psbtOf(world, psbt);
+      if (draft !== null && world.send.rescanHold) throw refused("rescanFirst");
       if (p.signedInputs < p.inputs) throw fail("psbt.not_complete", "inputs left unsigned");
       if (!world.sync.running) throw fail("psbt.no_peers", "no peers");
+      const txid = txidOf(psbt);
+      if (draft !== null) {
+        const d = world.send.drafts[draft];
+        if (!d) throw fail("app.unknown_handle", "draft closed");
+        if (d.walletId !== p.signer || d.payment?.tx !== p.tx) throw fail("send.cancelled", "different payment");
+        const { recipients } = d.payment;
+        delete d.payment;
+        const entries = book(world, d.walletId);
+        const w = wallet(world, d.walletId);
+        for (const { address, label } of recipients) {
+          const entry = entries.find((e) => e.address === address);
+          if (!entry) entries.push({ address, label: label ?? "", purpose: owns(w, address) ? "receive" : "send", createdAt: secs(FIXTURE_NOW) });
+          else if (!entry.label && label) entry.label = label;
+        }
+        const note = recipients.map((r) => r.message).filter(Boolean).join("\n");
+        if (note) world.tools.messages[`${d.walletId}:${txid}`] = note;
+      }
       world.tools.broadcasts.push(psbt);
-      return txidOf(psbt);
+      return txid;
     },
 
     // Coin Selection (QT-070): user locks; a locked coin cannot be spent until unlocked.
@@ -638,8 +714,17 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
         files.dialogFails = false;
         throw fail("app.file_dialog", "fixture: the dialog failed");
       }
-      return save ? savePath(files, suggestedName) : files.open && `${files.saveDir ?? "/home/user"}/${files.open.name}`;
+      if (save) return savePath(files, suggestedName);
+      if (!files.open) return null;
+      const chosen = /^(?:\/|[A-Za-z]:[\\/])/.test(files.open.name)
+        ? files.open.name
+        : `${files.saveDir ?? "/home/user"}/${files.open.name}`;
+      if (purpose === "walletFile" || purpose === "walletBackup") {
+        files.chosen = [...files.chosen.filter((c) => !(c.path === chosen && c.purpose === purpose)), { path: chosen, purpose }];
+      }
+      return chosen;
     },
+    forget_picked_file: () => null,
   };
 }
 

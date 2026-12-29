@@ -5,6 +5,8 @@
 import { useState } from "react";
 import { useBackend } from "../../api/queries";
 import { DashButton } from "../../components/basics";
+import { useCompact } from "../../app/layout";
+import { DataList, type PhoneSlot } from "../../components/DataList";
 import { DetailRow } from "../../components/detail";
 import { EMPTY } from "../../components/emptyStates";
 import { EmptyState, LoadingState } from "../../components/history";
@@ -25,6 +27,9 @@ const COLUMNS: [keyof PeerRow, boolean][] = [
   ["received", true],
 ];
 
+/** A phone row: the address over the client, the ping and direction on the right. */
+const PHONE: Partial<Record<keyof PeerRow, PhoneSlot>> = { address: "title", userAgent: "subtitle", ping: "trailing", direction: "trailingSub" };
+
 export function PeersTab() {
   const t = useT();
   const b = useBackend();
@@ -35,11 +40,14 @@ export function PeersTab() {
   const now = Math.floor(b.now().getTime() / 1000);
   const rows = (model.peers ?? []).map((p) => peerRow(p, now));
   const detail = rows.find((r) => r.address === open);
+  // A phone opens a row's details in DataList's sheet; the card below is the window's.
+  const compact = useCompact();
   return (
     <div className="tool-stack" data-testid="tools-peers">
       <ToolCard
         title={t("tools.peers.title")}
         testId="peers-card"
+        repeatsPage
         actions={
           <DashButton variant="tintedBlue" size="small" data-testid="peers-rotate" disabled={model.rotating} onClick={() => void model.rotate()}>
             {model.rotating ? t("tools.peers.rotating") : t("tools.peers.rotate")}
@@ -54,39 +62,33 @@ export function PeersTab() {
           <EmptyState testId="peers-none" plain art={EMPTY.peers.art} title={EMPTY.peers.title} message={EMPTY.peers.message} />
         ) : (
           <div className="table-card">
-            <table className="data-table peers-table" data-testid="peers-table">
-              <caption className="sr-only">{t("tools.peers.tableCaption")}</caption>
-              <thead>
-                <tr>
-                  {COLUMNS.map(([key, num]) => (
-                    <th key={key} scope="col" className={num ? "num" : undefined}>
-                      {t(`tools.peers.columns.${key}`)}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r) => (
-                  <tr key={r.address} data-testid={`peer-${r.address}`}>
-                    {COLUMNS.map(([key, num]) => (
-                      <td key={key} className={num ? "num" : undefined}>
-                        {key === "address" ? (
-                          <button type="button" className="table-open mono" aria-expanded={r.address === open} onClick={() => setOpen(r.address === open ? null : r.address)}>
-                            <bdi>{r.address}</bdi>
-                          </button>
-                        ) : (
-                          r[key]
-                        )}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <DataList
+              testId="peers-table"
+              className="peers-table"
+              caption={t("tools.peers.tableCaption")}
+              rows={rows}
+              rowKey={(r) => r.address}
+              rowTestId={(r) => `peer-${r.address}`}
+              columns={COLUMNS.map(([key, num]) => ({
+                id: key,
+                header: t(`tools.peers.columns.${key}`),
+                numeric: num,
+                phone: PHONE[key],
+                cell: (r: PeerRow) =>
+                  key === "address" ? (
+                    <button type="button" className="table-open mono" aria-expanded={r.address === open} onClick={() => setOpen(r.address === open ? null : r.address)}>
+                      <bdi>{r.address}</bdi>
+                    </button>
+                  ) : (
+                    r[key]
+                  ),
+                phoneCell: key === "address" ? (r: PeerRow) => <bdi className="mono">{r.address}</bdi> : undefined,
+              }))}
+            />
           </div>
         )}
       </ToolCard>
-      {detail && (
+      {detail && !compact && (
         <ToolCard title={detail.address} testId="peer-detail">
           <dl className="detail-list">
             {COLUMNS.slice(1).map(([key]) => (

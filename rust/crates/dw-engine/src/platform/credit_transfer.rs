@@ -47,8 +47,8 @@ use super::identity_writes::identity_locks;
 use super::money_gate::Subject;
 use super::platform_addresses::RecipientProblem;
 use super::platform_moves::{
-    IDENTITY_TO_PLATFORM_ADDRESSES, address_sends_open, bech32m, next_receive_address,
-    off_on_mainnet, parse, pool, recipient, sends_active,
+    IDENTITY_TO_PLATFORM_ADDRESSES, address_sends_open_for, bech32m, next_receive_address, parse,
+    pool, recipient, sends_active,
 };
 use super::registration_flow::parse_identity;
 use super::requests::{flow_signer, leased, write_lease, write_permit};
@@ -147,6 +147,21 @@ async fn destination(
     }
 }
 
+fn identity_to_platform_open(
+    session: &NetworkSession,
+    network: Network,
+) -> Result<(), PlatformError> {
+    if !session.feature_enabled_core(
+        crate::ExperimentalFeature::IdentityToPlatformAddresses,
+        network,
+    ) {
+        return Err(PlatformError::FeatureOff {
+            feature: IDENTITY_TO_PLATFORM_ADDRESSES.into(),
+        });
+    }
+    Ok(())
+}
+
 /// `DashPay::withdraw_to_platform_quote`.
 pub(crate) async fn quote(
     net: &impl WithdrawNet,
@@ -156,8 +171,8 @@ pub(crate) async fn quote(
     identity: &str,
     amount: WithdrawAmount,
 ) -> Result<WithdrawToPlatformQuote, CreditsError> {
-    off_on_mainnet(network, IDENTITY_TO_PLATFORM_ADDRESSES)?;
-    address_sends_open(network)?;
+    identity_to_platform_open(session, network)?;
+    address_sends_open_for(session, network)?;
     let id = parse_identity(identity)?;
     own(wallet, id).await?;
     let (credits, rules, _) = plan(net, id, amount).await?;
@@ -246,8 +261,8 @@ pub(crate) async fn transfer(
     grant: &str,
 ) -> Result<WithdrawToPlatformOutcome, CreditsError> {
     let network = session.vault.network();
-    off_on_mainnet(network, IDENTITY_TO_PLATFORM_ADDRESSES)?;
-    address_sends_open(network)?;
+    identity_to_platform_open(session, network)?;
+    address_sends_open_for(session, network)?;
     let id = parse_identity(identity)?;
     let address = destination(wallet, network, to).await?;
     own(wallet, id).await?;

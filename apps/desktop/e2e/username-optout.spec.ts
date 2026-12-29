@@ -2,9 +2,9 @@ import { expect, test, type Page } from "@playwright/test";
 import type { CommandName } from "../src/api/generated/commands";
 import type { ShellCommand } from "../src/api/generated/types";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
-// DP3-03b: Settings ▸ General ▸ Privacy, "Include my username in payment requests" (default off),
+// DP3-03b: Settings ▸ General ▸ Privacy, "Username in requests" (default off),
 // and the Receive QR and requests with and without `user=`, on the fixture backend
 // (src/fixture/send.ts). The engine's rules are dw-engine's tests (users_tests, e1_offline).
 
@@ -46,7 +46,7 @@ async function generalSettings(page: Page) {
 
 const optedIn = (page: Page) => page.evaluate(() => window.__dwFixture!.world.wallets[0].receive.usernameInRequests);
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   test(`the wallet default controls the Receive QR while a request keeps its explicit opt-in, ${theme}`, async ({ page }) => {
     // Three axe passes and two Receive visits: WebKit under load needs more than 30 s.
     test.setTimeout(60_000);
@@ -61,7 +61,7 @@ for (const theme of THEMES)
 
     await generalSettings(page);
     await expect(box(page)).toBeChecked();
-    await expect(box(page)).toHaveAccessibleDescription(/“Main” show its DashPay username/);
+    await expect(box(page)).toHaveAccessibleName("Username in requests");
     await box(page).uncheck();
     await expect(box(page)).not.toBeChecked();
     await expect(box(page)).toBeEnabled();
@@ -217,7 +217,7 @@ test("while turning it on is under way, a re-read of the setting or a new reques
   expect(errors).toEqual([]);
 });
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   for (const included of [false, true])
     test(`a request waits for the ${included ? "on" : "off"} username preference, ${theme}`, async ({ page }) => {
       const errors = await open(page, "dashpay-registered", theme);
@@ -228,7 +228,7 @@ for (const theme of THEMES)
       await page.getByTestId("request-label").fill("Rent");
       await expect(page.getByTestId("request-include-username")).toBeDisabled();
       await expect(page.getByTestId("request-create")).toBeDisabled();
-      await expect(page.getByTestId("request-create")).toHaveAccessibleDescription("Loading username preference.");
+      await expect(page.getByTestId("request-create")).toHaveAccessibleDescription("Loading…");
       await page.getByTestId("request-form").evaluate((form) => (form as HTMLFormElement).requestSubmit());
       expect(await page.evaluate(() => window.__dwFixture!.calls.includes("create_receive_request"))).toBe(false);
       await release.evaluate((r) => r());

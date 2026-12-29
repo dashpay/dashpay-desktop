@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { LockModel, LockoutPolicy, LockText } from "./lock";
 import { tryAgainIn, waitText, WRONG_PASSPHRASE } from "./model";
 import { appError, FakeWorld, status, WALLET_A } from "./testWorld";
+import { BIOMETRIC_CREDENTIAL, DEVICE_CREDENTIAL } from "../app/deviceUnlock";
 
 function lockedWorld(failedAttempts = 0): FakeWorld {
   const world = new FakeWorld();
@@ -22,6 +23,27 @@ async function loaded(world: FakeWorld) {
 const failOnce = (model: LockModel) => model.unlock("wrong", false);
 
 describe("lock view model", () => {
+  it("records the refusal's code, so a cancelled phone prompt can read differently", async () => {
+    const world = lockedWorld();
+    const model = await loaded(world);
+    world.unlockErrors = [appError("app.device_unlock_cancelled")];
+    expect(await model.unlock("right", false)).toBe(false);
+    expect(model.code).toBe("app.device_unlock_cancelled");
+    expect(model.failedAttempts).toBe(0);
+    expect(await model.unlock("right", false)).toBe(true);
+    expect(model.code).toBeNull();
+  });
+
+  it("an attempt refused before it is made leaves no earlier refusal's code behind", async () => {
+    const world = lockedWorld();
+    const model = await loaded(world);
+    world.unlockErrors = [appError("app.device_unlock_cancelled")];
+    expect(await model.unlock("right", false)).toBe(false);
+    expect(model.code).toBe("app.device_unlock_cancelled");
+    expect(await model.unlock("", false)).toBe(false);
+    expect(model.code).toBeNull();
+  });
+
   it("IOS012_policyIsThreeFreeThenSixfoldWaitsThenDisabledAtEight", () => {
     for (const n of [0, 1, 2]) expect(LockoutPolicy.verdict(n)).toEqual({ kind: "allowed" });
     expect(LockoutPolicy.verdict(3)).toEqual({ kind: "wait", secs: 60 });
@@ -189,6 +211,41 @@ describe("lock view model", () => {
     const empty = new FakeWorld();
     empty.status = status({ state: "locked" });
     expect((await loaded(empty)).canRecover).toBe(false);
+  });
+
+  it("aClosedPhonePromptSaysNothingAndCountsNoAttempt", async () => {
+    const world = lockedWorld();
+    const model = await loaded(world);
+    world.unlockErrors.push(appError("app.device_unlock_cancelled"));
+    expect(await model.unlock(DEVICE_CREDENTIAL, false)).toBe(false);
+    expect(model.message).toBeNull();
+    world.unlockErrors.push(appError("app.device_unlock_cancelled"));
+    expect(await model.unlock(BIOMETRIC_CREDENTIAL, false)).toBe(false);
+    expect(model.message).toBeNull();
+    expect(model.failedAttempts).toBe(0);
+  });
+
+  it("aBiometricPromptThatTimedOutIsSaidAndCountsNoAttempt", async () => {
+    // Touch ID or Face ID left unanswered until the app closes the prompt (dw-app PROMPT_TIMEOUT).
+    const world = lockedWorld();
+    const model = await loaded(world);
+    world.unlockErrors.push(appError("app.device_unlock_timeout"));
+    expect(await model.unlock(BIOMETRIC_CREDENTIAL, false)).toBe(false);
+    expect(model.code).toBe("app.device_unlock_timeout");
+    expect(model.message).not.toBeNull();
+    expect(model.failedAttempts).toBe(0);
+  });
+
+  it("aPhoneLockTimeoutOrLockoutIsSaid", async () => {
+    const world = lockedWorld();
+    const model = await loaded(world);
+    world.unlockErrors.push(appError("app.device_unlock_timeout"));
+    expect(await model.unlock(DEVICE_CREDENTIAL, false)).toBe(false);
+    expect(model.message).not.toBeNull();
+    world.unlockErrors.push(appError("app.device_unlock_locked_out"));
+    expect(await model.unlock(BIOMETRIC_CREDENTIAL, false)).toBe(false);
+    expect(model.message).not.toBeNull();
+    expect(model.failedAttempts).toBe(0);
   });
 
   it("durationText", () => {

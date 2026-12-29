@@ -89,10 +89,10 @@ async function main() {
     // Pay shows what the engine counts as spendable: the funding, once SPV saw its block.
     await wd.press(tid("sidebar-pay"));
     await poll(LOAD_WAIT_MS, "the funding in the balance", async () =>
-      (await textOf(tid("pay-address-form"))).includes(`Available: ${FUNDING}.00000000`) ? true : undefined,
+      (await textOf(tid("pay-address-form"))).includes(`Available: ${FUNDING}.00 `) ? true : undefined,
     );
     await wd.screenshot("1-funded");
-    step(`balance: ${FUNDING}.00000000 DASH available`);
+    step(`balance: ${FUNDING}.00 DASH available`);
 
     const payee = chain.cli("-rpcwallet=miner", "getnewaddress");
     evidence.payee = payee;

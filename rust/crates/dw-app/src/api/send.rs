@@ -24,14 +24,14 @@ use std::sync::Arc;
 
 use dw_engine::{EngineError, PreparedTx, PsbtFailure, SendFailure, TxDraft};
 
-use self::coins::{CoinSelectionSummary, FeePolicy, OutPoint, Utxo, UtxoFilter};
+use self::coins::{CoinSelectionSummary, FeePolicy, OutPoint, SummaryRecipient, Utxo, UtxoFilter};
 pub(crate) use self::draft::BroadcastOutcome;
 use self::draft::{
     ChangePolicy, CoinSource, ContactRecipient, FeeMode, PreparedTxHandle, PreparedTxSummary,
     PsbtAnalysis, Recipient, TxEstimate,
 };
 use self::uri::{AddressClass, QrMatrix, UriParse};
-use crate::error::AppError;
+use crate::error::{AppError, ErrorData};
 use crate::ipc::commands;
 use crate::state::{AppState, parse_wallet_id};
 
@@ -120,9 +120,21 @@ async fn broadcast_inner(
 
 /// A PSBT argument: base64 text (`dw_psbt::parse` also reads binary, which a
 /// string cannot carry).
-fn parse_psbt(psbt: &str) -> Result<dw_psbt::PartiallySignedTransaction, AppError> {
+pub(super) fn parse_psbt(psbt: &str) -> Result<dw_psbt::PartiallySignedTransaction, AppError> {
     dw_psbt::parse(psbt.as_bytes())
         .map_err(|e| AppError::from(EngineError::from(PsbtFailure::from(e))))
+}
+
+fn draft_psbt_error(error: EngineError) -> AppError {
+    match error {
+        EngineError::Psbt(PsbtFailure::Invalid(_) | PsbtFailure::FeeRateTooHigh { .. } | PsbtFailure::FeeUnknown)
+        | EngineError::Send(SendFailure::OutpointUnavailable(_))
+        | EngineError::Storage(_)
+        | EngineError::WalletNotFound(_)
+        | EngineError::Restored
+        | EngineError::NetworkNotOpen(_) => AppError::from(error).with(ErrorData::NotDispatched),
+        _ => error.into(),
+    }
 }
 
 commands! {
@@ -209,20 +221,21 @@ commands! {
         Ok(draft_of(&state, draft)?.estimate().await?.into())
     }
 
-    /// Selects coins, builds, signs through the vault with a `Spend` grant
-    /// (or a lease) that caps what leaves the wallet, and reserves the
-    /// inputs. Never broadcasts. Returns the prepared transaction's handle
+    /// Selects coins, builds, signs through the vault with a `payment` grant
+    /// for this draft (or a lease made from one) that caps what leaves the
+    /// wallet, and reserves the inputs. A grant for another payment, or for
+    /// none, is `send.grant_invalid` and stays unused. Never broadcasts. Returns the prepared transaction's handle
     /// and its summary. When the draft was closed (or the network switched)
     /// meanwhile, the transaction is dropped, its inputs are released, and
     /// the call fails with `app.unknown_handle`. The handle is reserved
     /// first: with the table full (open and in-flight prepares), the call
     /// fails with `app.too_many_handles` before the grant is redeemed.
-    #[facade("TxDraft::prepare", "TxDraft::prepare_checked", "PreparedTx::summary")]
+    #[facade("TxDraft::prepare", "TxDraft::prepare_checked", "TxDraft::prepare_approved", "TxDraft::spends_chosen_coins", "PreparedTx::summary")]
     fn draft_prepare(state, draft: u64, grant_id: String) -> PreparedTxHandle {
         let d = draft_of(&state, draft)?;
         let slot = state.sends.reserve_prepared(draft)?;
         let invoice = super::gift_cards::check_before_prepare(&state, draft).await?;
-        let prepared = d.prepare_checked(grant_id, invoice).await?;
+        let prepared = d.prepare_approved(grant_id, invoice).await?;
         let summary = PreparedTxSummary::from(prepared.summary().clone());
         let handle = slot.fill(prepared)?;
         Ok(PreparedTxHandle { handle, summary })
@@ -242,6 +255,22 @@ commands! {
         let d = state.sends.for_payment(draft, None)?;
         let tx = prepared_of(&state, draft, prepared)?;
         Ok(broadcast(&state, d, tx, prepared, None).await?.into())
+    }
+
+    /// The draft's payment waits for Dash on its way to the Dash wallet, from
+    /// before that Dash is moved: no wait for Wi-Fi stops the sync until the
+    /// payment is sent, can't be prepared, or the draft is closed, for eleven
+    /// minutes at most once that Dash was moved. `platform.sync_not_ready` where its Dash could not be
+    /// moved now. `waits` false: it is not going to be sent.
+    #[facade("TxDraft::waits", "TxDraft::waits_no_more")]
+    fn draft_waits(state, draft: u64, waits: bool) -> () {
+        let d = draft_of(&state, draft)?;
+        if waits {
+            d.waits().await?;
+        } else {
+            d.waits_no_more();
+        }
+        Ok(())
     }
 
     /// Discards a prepared transaction and releases its reserved inputs;
@@ -283,31 +312,36 @@ commands! {
     }
 
     /// "Sign Tx": signs every input the wallet owns and returns the new
-    /// base64 PSBT. Needs a `Spend` grant covering the analysis' `total`.
-    #[facade("NetworkSession::sign_psbt")]
+    /// base64 PSBT. Needs a `payment` grant for this PSBT covering the
+    /// analysis' `total`.
+    #[facade("NetworkSession::sign_psbt", "NetworkSession::sign_psbt_approved")]
     fn sign_psbt(state, wallet_id: String, psbt: String, grant_id: String) -> String {
         let id = parse_wallet_id(&wallet_id)?;
         let psbt = parse_psbt(&psbt)?;
-        let signed = state.session().await?.sign_psbt(id, psbt, grant_id).await?;
+        let signed = state.session().await?.sign_psbt_approved(id, psbt, grant_id).await?;
         Ok(dw_psbt::to_base64(&signed))
     }
 
-    #[facade("NetworkSession::trezor_sign_psbt")]
-    fn trezor_sign_psbt(state, wallet_id: String, psbt: String, grant_id: String) -> String {
+    #[facade("NetworkSession::trezor_sign_psbt", "NetworkSession::trezor_sign_psbt_approved")]
+    fn trezor_sign_psbt(state, wallet_id: String, psbt: String, grant_id: String, operation_id: String) -> String {
         let id = parse_wallet_id(&wallet_id)?;
         let psbt = parse_psbt(&psbt)?;
-        let signed = state.session().await?.trezor_sign_psbt(id, psbt, grant_id).await?;
+        let signed = state.session().await?.trezor_sign_psbt_approved(id, psbt, grant_id, operation_id).await?;
         Ok(dw_psbt::to_base64(&signed))
     }
 
     /// "Broadcast Tx": finalizes a complete base64 PSBT, checks the fee rate
     /// cap and broadcasts it. Returns the txid.
-    #[facade("NetworkSession::broadcast_psbt")]
-    fn broadcast_psbt(state, psbt: String) -> String {
+    #[facade("NetworkSession::broadcast_psbt", "TxDraft::broadcast_psbt")]
+    fn broadcast_psbt(state, psbt: String, draft: Option<u64>) -> String {
         let psbt = parse_psbt(&psbt)?;
         let session = state.session().await?;
         let _in_flight = state.broadcasting();
-        Ok(session.broadcast_psbt(psbt).await?.to_string())
+        let txid = match draft {
+            Some(id) => state.sends.for_payment(id, None)?.broadcast_psbt(psbt).await.map_err(draft_psbt_error)?,
+            None => session.broadcast_psbt(psbt).await?,
+        };
+        Ok(txid.to_string())
     }
 
     /// The coin control list of a wallet, largest first.
@@ -373,14 +407,18 @@ commands! {
     }
 
     /// dash-qt's coin-control panel values for `outpoints` paying
-    /// `payAmounts` at `fee` (QT-072/074). `allChangeToFee` is the CoinJoin
-    /// page rule. Signs and reserves nothing.
+    /// `recipients` at `fee`, with change to `changeAddress` or the wallet's
+    /// own (QT-072/074). `payment`: the coins are to pay, so one a payment
+    /// refuses is unavailable. `allChangeToFee` is the CoinJoin page rule. Signs
+    /// and reserves nothing.
     #[facade("NetworkSession::coin_selection_summary")]
     fn coin_selection_summary(
         state,
         wallet_id: String,
         outpoints: Vec<OutPoint>,
-        pay_amounts: Vec<u64>,
+        payment: bool,
+        recipients: Vec<SummaryRecipient>,
+        change_address: Option<String>,
         fee: FeeMode,
         all_change_to_fee: bool,
     ) -> CoinSelectionSummary {
@@ -388,7 +426,15 @@ commands! {
         let outpoints = OutPoint::to_core_all(&outpoints)?;
         let session = state.session().await?;
         let summary = session
-            .coin_selection_summary(id, outpoints, pay_amounts, fee.into(), all_change_to_fee)
+            .coin_selection_summary(
+                id,
+                outpoints,
+                payment,
+                recipients.into_iter().map(Into::into).collect(),
+                change_address,
+                fee.into(),
+                all_change_to_fee,
+            )
             .await?;
         Ok(summary.into())
     }
@@ -428,5 +474,34 @@ commands! {
     #[facade()]
     fn qr_matrix(state, text: String) -> QrMatrix {
         uri::qr_matrix(&text)
+    }
+}
+
+#[test]
+fn draft_psbt_errors_distinguish_local_refusals_from_lost_receipts() {
+    for error in [
+        EngineError::Psbt(PsbtFailure::Invalid("held".into())),
+        EngineError::Psbt(PsbtFailure::FeeRateTooHigh { duffs_per_kb: 10_000_001 }),
+        EngineError::Psbt(PsbtFailure::FeeUnknown),
+        EngineError::Storage("sent mark".into()),
+        EngineError::WalletNotFound("payer".into()),
+        EngineError::Restored,
+        EngineError::NetworkNotOpen("testnet".into()),
+        EngineError::Send(SendFailure::OutpointUnavailable(Default::default())),
+    ] {
+        assert_eq!(draft_psbt_error(error).data, Some(ErrorData::NotDispatched));
+    }
+    assert_eq!(
+        draft_psbt_error(EngineError::RescanFirst(100)).data,
+        Some(ErrorData::TxAction {
+            refusal: crate::error::TxActionRefusalName::RescanFirst,
+            wallet_id: None,
+        })
+    );
+    for error in [
+        EngineError::Psbt(PsbtFailure::BroadcastUnknown { reason: "lost receipt".into() }),
+        EngineError::Internal("task ended".into()),
+    ] {
+        assert_ne!(draft_psbt_error(error).data, Some(ErrorData::NotDispatched));
     }
 }

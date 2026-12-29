@@ -22,6 +22,7 @@ use std::sync::Arc;
 use dw_appdb::BookPurpose;
 use dw_compat::descriptor::{ImportRequest, PkhDescriptor, import_descriptors_json};
 use dw_compat::dump::{self, DumpFile, DumpHeader, HdAccount, KeyEntry, KeyRole};
+pub use dw_compat::walletdat::P2pkOmission;
 use dw_compat::walletdat::{self, Container, WalletDatError};
 use dw_uri::keyio;
 use dw_vault::{GrantKind, SeedDerivation, WalletSecret, mnemonic};
@@ -40,8 +41,8 @@ use crate::{
 
 /// Largest dumpwallet file read (a wallet with a few hundred thousand keys).
 const MAX_DUMP_BYTES: u64 = 256 * 1024 * 1024;
-/// Most keys one legacy chain may have derived, keypool included. Past this
-/// the pool would be too large to build, so the file is refused.
+/// Most addresses one chain may have derived. Past this the pool would be
+/// too large to build, so the file is refused.
 const MAX_ISSUED: u32 = walletdat::MAX_LEGACY_CHAIN_KEYS;
 /// Bytes read to recognise a file.
 const SNIFF_BYTES: usize = 4096;
@@ -55,11 +56,18 @@ pub enum CompatFailure {
     UnsupportedFormat(String),
     /// The file parses only partly, or its keys disagree with each other.
     Corrupt(String),
+    /// A wallet.dat Dash Core has not finished writing: it is running, or
+    /// the file was copied while it ran.
+    NotFlushed(String),
     /// An encrypted wallet.dat needs its passphrase.
     PassphraseRequired,
     WrongPassphrase,
     /// No HD chain: only loose keys (sweep, M5).
     NoHdChain,
+    /// A descriptor wallet has no private key to import.
+    NoPrivateKeys,
+    /// HD material is valid but cannot be restored by the seed-only wallet store.
+    UnsupportedHdMaterial(String),
     /// A wallet has more standalone plaintext keys than inspection can check.
     TooManyPlainKeys,
     /// Keys of another network. `mainnet`: the keys are mainnet keys
@@ -74,11 +82,11 @@ pub enum CompatFailure {
     WatchOnly,
     /// The export file exists or cannot be written.
     DestinationUnwritable(String),
-    /// A legacy `wallet.dat` read and refused on purpose: more keys on one
+    /// A Dash Core wallet read and refused on purpose: more keys on one
     /// chain than the import restores. Its funds move by sending them from
     /// Dash Core.
     WalletTooLarge,
-    /// A legacy `wallet.dat` with keys on an HD account other than 0.
+    /// A Dash Core wallet with keys on an HD account other than 0.
     ExtraHdAccount {
         account: u32,
     },
@@ -90,9 +98,12 @@ impl std::fmt::Display for CompatFailure {
             Self::FileUnreadable(d) => write!(f, "file unreadable: {d}"),
             Self::UnsupportedFormat(d) => write!(f, "unsupported format: {d}"),
             Self::Corrupt(d) => write!(f, "corrupt: {d}"),
+            Self::NotFlushed(d) => write!(f, "not flushed: {d}"),
             Self::PassphraseRequired => f.write_str("passphrase required"),
             Self::WrongPassphrase => f.write_str("wrong passphrase"),
             Self::NoHdChain => f.write_str("no HD chain"),
+            Self::NoPrivateKeys => f.write_str("no private keys"),
+            Self::UnsupportedHdMaterial(d) => write!(f, "unsupported HD material: {d}"),
             Self::TooManyPlainKeys => f.write_str("too many standalone keys to import"),
             Self::NetworkMismatch { mainnet } => {
                 write!(
@@ -163,6 +174,7 @@ pub struct ImportReport {
     pub labels_not_imported: u32,
     pub keys_not_imported: u32,
     pub scripts_not_imported: u32,
+    pub p2pk_omission: Option<P2pkOmission>,
     /// The seed was derived with Dash Core's BIP39 rules.
     pub core_compat_seed: bool,
 }
@@ -292,12 +304,11 @@ pub fn inspect_wallet_file(path: &Path) -> Result<WalletFileKind, EngineError> {
                     encrypted: w.encrypted(),
                     has_mnemonic: w.has_mnemonic(),
                 },
+                Ok(_) => WalletFileKind::Unknown,
                 // Legacy records in a SQLite file (`createfromdump
                 // -format=sqlite`) are refused as the import refuses them.
-                Err(e @ (WalletDatError::RangeTooLarge | WalletDatError::ExtraHdAccount(_))) => {
-                    return Err(walletdat_failure(e));
-                }
-                _ => WalletFileKind::Unknown,
+                Err(WalletDatError::Unsupported(_)) => WalletFileKind::Unknown,
+                Err(e) => return Err(walletdat_failure(e)),
             });
         }
         Some(Container::BerkeleyDb) => {
@@ -314,9 +325,7 @@ pub fn inspect_wallet_file(path: &Path) -> Result<WalletFileKind, EngineError> {
     if start.starts_with(b"# Wallet dump created by") {
         let bytes = read_file(path, MAX_DUMP_BYTES)?;
         let text = String::from_utf8_lossy(&bytes);
-        let Ok(dump) = dump::parse(&text) else {
-            return Ok(WalletFileKind::Unknown);
-        };
+        let dump = dump::parse(&text).map_err(|e| CompatFailure::Corrupt(e.to_string()))?;
         let hd = dump.hd.as_ref();
         return Ok(WalletFileKind::DumpWallet {
             network: dump_network(&dump).map(network_of),
@@ -344,8 +353,6 @@ struct CoreRoot {
     /// Compressed public key of the BIP32 master key the file's keys derive
     /// from, to check the phrase or seed against.
     master_pubkey: Option<[u8; 33]>,
-    /// Addresses the wallet handed out on its busiest chain.
-    used_per_chain: u32,
     labels: Vec<(String, String, BookPurpose)>,
 }
 
@@ -383,13 +390,35 @@ fn master_pubkey(seed: &[u8; 64]) -> Option<[u8; 33]> {
     Some(master.private_key.public_key().to_compressed())
 }
 
-/// The lookahead of a Core import: Core's 1000 (QT-105) or more when the
-/// wallet handed out more addresses, up to key-wallet's maximum.
-fn core_lookahead(options: &ImportOptions, used: u32) -> u32 {
-    options
-        .lookahead
-        .unwrap_or_else(|| CORE_COMPAT_LOOKAHEAD.max(used.saturating_add(100)))
-        .min(MAX_LOOKAHEAD)
+fn dump_hd_seed(hex_seed: &str) -> Result<Option<Zeroizing<[u8; 64]>>, EngineError> {
+    if hex_seed.is_empty() {
+        return Ok(None);
+    }
+    let raw = Zeroizing::new(
+        hex::decode(hex_seed.as_bytes())
+            .map_err(|_| CompatFailure::Corrupt("HD seed is not hex".into()))?,
+    );
+    match raw.len() {
+        16..=63 => Err(CompatFailure::UnsupportedHdMaterial(format!(
+            "HD seed length {}",
+            raw.len()
+        ))
+        .into()),
+        64 => Ok(Some(Zeroizing::new(raw[..].try_into().unwrap()))),
+        length => Err(CompatFailure::Corrupt(format!("HD seed length {length}")).into()),
+    }
+}
+
+/// The state of a wallet that handed out this many addresses of account 0. A
+/// chain past the largest lookahead needs its own range.
+fn issued_state((external, internal): (u32, u32)) -> Result<ImportedState, EngineError> {
+    if external.max(internal) > MAX_ISSUED {
+        return Err(CompatFailure::WalletTooLarge.into());
+    }
+    Ok(ImportedState {
+        issued: Some((external, internal)),
+        ..ImportedState::default()
+    })
 }
 
 impl NetworkSession {
@@ -415,7 +444,11 @@ impl NetworkSession {
             // A restored wallet may have funds anywhere in the chain.
             birth_height: options.birth_height.or(Some(0)),
             core_compat: true,
-            lookahead: Some(core_lookahead(&options, root.used_per_chain)),
+            lookahead: Some(
+                (options.lookahead)
+                    .unwrap_or(CORE_COMPAT_LOOKAHEAD)
+                    .min(MAX_LOOKAHEAD),
+            ),
             name: options.name,
         };
         let CoreRoot {
@@ -423,7 +456,6 @@ impl NetworkSession {
             seed,
             master_pubkey: expected,
             labels,
-            ..
         } = root;
         let core_compat_seed = phrase.is_some();
         let make_secret = move || -> Result<WalletSecret, EngineError> {
@@ -459,6 +491,7 @@ impl NetworkSession {
             labels_not_imported: 0,
             keys_not_imported: 0,
             scripts_not_imported: 0,
+            p2pk_omission: None,
             core_compat_seed,
         })
     }
@@ -513,18 +546,7 @@ impl NetworkSession {
             .await?;
         self.check_key_network(dump_network(&dump))?;
         let hd = dump.hd.as_ref().ok_or(CompatFailure::NoHdChain)?;
-        let seed = if hd.hd_seed_hex.is_empty() {
-            None
-        } else {
-            let raw = Zeroizing::new(
-                hex::decode(hd.hd_seed_hex.as_bytes())
-                    .map_err(|_| CompatFailure::Corrupt("HD seed is not hex".into()))?,
-            );
-            let arr: [u8; 64] = raw[..].try_into().map_err(|_| {
-                EngineError::NotImplemented("import_dump_wallet.seed_length".into())
-            })?;
-            Some(Zeroizing::new(arr))
-        };
+        let seed = dump_hd_seed(&hd.hd_seed_hex)?;
         let phrase = (!hd.mnemonic.is_empty()).then(|| {
             (
                 Zeroizing::new(hd.mnemonic.as_bytes().to_vec()),
@@ -532,9 +554,9 @@ impl NetworkSession {
             )
         });
         if phrase.is_none() && seed.is_none() {
-            return Err(EngineError::NotImplemented(
-                "import_dump_wallet.xprv".into(),
-            ));
+            return Err(
+                CompatFailure::UnsupportedHdMaterial("master extended private key".into()).into(),
+            );
         }
         // The xprv in the header must be the master key of the seed.
         let expected = ExtendedPrivKey::from_str(&hd.xprv)
@@ -547,15 +569,10 @@ impl NetworkSession {
         {
             return Err(CompatFailure::Corrupt("HD seed and master key disagree".into()).into());
         }
-        let used_per_chain = hd
-            .accounts
-            .iter()
-            .filter_map(|a| match a {
-                HdAccount::Counters { external, internal } => Some((*external).max(*internal)),
-                HdAccount::Missing => None,
-            })
-            .max()
-            .unwrap_or(0);
+        let state = match hd.accounts[..] {
+            [] | [_] => issued_state(dump.issued())?,
+            _ => return Err(CompatFailure::ExtraHdAccount { account: 1 }.into()),
+        };
         let labels = dump
             .keys
             .iter()
@@ -571,12 +588,9 @@ impl NetworkSession {
             seed: if phrase.is_some() { None } else { seed },
             phrase,
             master_pubkey: Some(expected),
-            used_per_chain,
             labels,
         };
-        let report = self
-            .import_core_root(root, options, ImportedState::default())
-            .await?;
+        let report = self.import_core_root(root, options, state).await?;
         Ok(ImportReport {
             labels_not_imported: 0,
             keys_not_imported: report_keys,
@@ -602,24 +616,16 @@ impl NetworkSession {
             loose_keys,
             scripts,
             labels_not_imported,
+            p2pk_omission,
             state,
         } = self
             .on_runtime(async move {
                 tokio::task::spawn_blocking(move || -> Result<WalletDatImport, EngineError> {
-                    let wallet = match walletdat::sniff_container(&head(&path)?) {
-                        Some(Container::Sqlite) => {
-                            walletdat::read_sqlite(&path).map_err(walletdat_failure)?
-                        }
-                        Some(Container::BerkeleyDb) => {
-                            walletdat::read_bdb(&path).map_err(walletdat_failure)?
-                        }
-                        None => {
-                            return Err(CompatFailure::UnsupportedFormat(
-                                "not a wallet.dat".into(),
-                            )
-                            .into());
-                        }
-                    };
+                    let container = walletdat::sniff_container(&head(&path)?).ok_or_else(|| {
+                        CompatFailure::UnsupportedFormat("not a wallet.dat".into())
+                    })?;
+                    let wallet =
+                        walletdat::read_for_import(&path, container).map_err(walletdat_failure)?;
                     let root = wallet
                         .hd_root(wallet_passphrase.as_deref().map(|p| &p[..]))
                         .map_err(walletdat_failure)?;
@@ -653,24 +659,27 @@ impl NetworkSession {
                             (e.address.clone(), e.label.clone(), purpose)
                         })
                         .collect();
+                    let p2pk_omission = wallet.p2pk_omission(&root);
                     let (phrase, seed) = match (root.mnemonic, root.hd_seed) {
                         (Some(phrase), _) => (Some(phrase), None),
                         (None, Some(seed)) => {
                             let arr: [u8; 64] = match seed[..].try_into() {
                                 Ok(arr) => arr,
                                 Err(_) => {
-                                    return Err(EngineError::NotImplemented(format!(
-                                        "import_wallet_dat.seed_length.{}",
+                                    return Err(CompatFailure::UnsupportedHdMaterial(format!(
+                                        "HD seed length {}",
                                         seed.len()
-                                    )));
+                                    ))
+                                    .into());
                                 }
                             };
                             (None, Some(Zeroizing::new(arr)))
                         }
                         (None, None) if wallet.is_descriptor_wallet() => {
-                            return Err(EngineError::NotImplemented(
-                                "import_wallet_dat.xprv".into(),
-                            ));
+                            return Err(CompatFailure::UnsupportedHdMaterial(
+                                "master extended private key".into(),
+                            )
+                            .into());
                         }
                         (None, None) => return Err(CompatFailure::NoHdChain.into()),
                     };
@@ -687,11 +696,11 @@ impl NetworkSession {
                             phrase,
                             seed,
                             master_pubkey: Some(root.master_pubkey),
-                            used_per_chain: wallet.next_index(),
                             labels,
                         },
                         loose_keys: wallet.loose_keys,
                         scripts: wallet.scripts,
+                        p2pk_omission,
                         labels_not_imported: wallet.address_book_skipped,
                         state: ImportedState {
                             issued,
@@ -709,6 +718,7 @@ impl NetworkSession {
             labels_not_imported,
             keys_not_imported: loose_keys,
             scripts_not_imported: scripts,
+            p2pk_omission,
             ..report
         })
     }
@@ -722,6 +732,8 @@ impl NetworkSession {
     ) -> Result<ImportReport, EngineError> {
         crate::store_upgrade::refuse_while_restored(self.data_dir())?;
         drop(self.try_enter()?);
+        let mut state = ImportedState::default();
+        let mut keys_not_imported = 0;
         let root = match material {
             KeyMaterial::HdSeed(seed) => {
                 if !(16..=64).contains(&seed.len()) {
@@ -732,13 +744,14 @@ impl NetworkSession {
                     .into());
                 }
                 let arr: [u8; 64] = seed[..].try_into().map_err(|_| {
-                    EngineError::NotImplemented("import_key_material.seed_length".into())
+                    EngineError::from(CompatFailure::UnsupportedHdMaterial(
+                        "HD seed length".into(),
+                    ))
                 })?;
                 CoreRoot {
                     phrase: None,
                     seed: Some(Zeroizing::new(arr)),
                     master_pubkey: None,
-                    used_per_chain: 0,
                     labels: Vec::new(),
                 }
             }
@@ -755,9 +768,10 @@ impl NetworkSession {
                     )
                     .into());
                 }
-                return Err(EngineError::NotImplemented(
-                    "import_key_material.xprv".into(),
-                ));
+                return Err(CompatFailure::UnsupportedHdMaterial(
+                    "master extended private key".into(),
+                )
+                .into());
             }
             KeyMaterial::Descriptors(json) => {
                 let listed = dw_compat::descriptor::parse_listdescriptors(&json)
@@ -773,10 +787,13 @@ impl NetworkSession {
                     .into());
                 }
                 let Some((phrase, pass)) = listed.mnemonic else {
-                    return Err(EngineError::NotImplemented(
-                        "import_key_material.xprv".into(),
-                    ));
+                    return Err(CompatFailure::UnsupportedHdMaterial(
+                        "descriptor without a recovery phrase".into(),
+                    )
+                    .into());
                 };
+                state = issued_state(listed.issued)?;
+                keys_not_imported = listed.other_chains;
                 CoreRoot {
                     phrase: Some((
                         Zeroizing::new(phrase.as_bytes().to_vec()),
@@ -784,13 +801,15 @@ impl NetworkSession {
                     )),
                     seed: None,
                     master_pubkey: Some(master.private_key.public_key().to_compressed()),
-                    used_per_chain: listed.next_index,
                     labels: Vec::new(),
                 }
             }
         };
-        self.import_core_root(root, options, ImportedState::default())
-            .await
+        let report = self.import_core_root(root, options, state).await?;
+        Ok(ImportReport {
+            keys_not_imported,
+            ..report
+        })
     }
 
     /// The warning for CoinJoin funds a legacy dash-qt wallet would not see.
@@ -847,7 +866,22 @@ impl NetworkSession {
             return Err(CompatFailure::WatchOnly.into());
         }
         check_destination(&dest)?;
-        let addresses = self.addresses(wallet_id, AddressFilter::default()).await?;
+        let mut addresses = self.addresses(wallet_id, AddressFilter::default()).await?;
+        let mut handed_out = self.issued_receive_addresses(wallet_id).await?;
+        handed_out.extend(self.core_tip_addresses(wallet_id).await?);
+        for a in &mut addresses {
+            a.used |= handed_out.contains(&a.address);
+        }
+        // A range that can't be read marks the wallet as one only a file
+        // restores, so it must not stop one from being made.
+        let issued = self.stored_issued(wallet_id).await.unwrap_or_else(|e| {
+            tracing::warn!(%wallet_id, error = %e, "exporting without the range Dash Core handed out");
+            None
+        });
+        let exported = Exported {
+            addresses,
+            issued: issued.unwrap_or((0, 0)),
+        };
         let book = self.address_book(wallet_id, None, None).await?;
         let scan_height = self.wallet_scan_height(&wallet_id);
         let tip_time = self.sync_snapshot().ok().and_then(|s| s.tip_time);
@@ -884,7 +918,7 @@ impl NetworkSession {
                         let dump = dump_of(
                             &secret,
                             &master,
-                            &addresses,
+                            &exported,
                             &labels,
                             DumpHeader {
                                 created_by: format!(
@@ -908,11 +942,12 @@ impl NetworkSession {
                         (zeroizing_bytes(dump::write(&dump, network)), n)
                     }
                     CoreExportFormat::ImportDescriptorsJson => (
-                        zeroizing_bytes(descriptors_of(&master, &addresses, network)),
+                        zeroizing_bytes(descriptors_of(&master, &exported, network)),
                         1,
                     ),
                     CoreExportFormat::WalletDat => {
-                        let export_addresses = addresses
+                        let export_addresses = exported
+                            .addresses
                             .iter()
                             .map(|a| dw_compat::walletdat::ExportAddress {
                                 address: a.address.clone(),
@@ -921,7 +956,7 @@ impl NetworkSession {
                                     AddressChain::Change => 1,
                                 },
                                 index: a.index,
-                                used: a.used,
+                                used: exported.handed_out(a),
                             })
                             .collect::<Vec<_>>();
                         let export_labels = book
@@ -1001,12 +1036,13 @@ struct WalletDatImport {
     loose_keys: u32,
     scripts: u32,
     labels_not_imported: u32,
+    p2pk_omission: Option<P2pkOmission>,
     state: ImportedState,
 }
 
-/// dw-appdb setting (wallet scope): `external,internal`, the counters of a
-/// legacy Core wallet's account 0, applied again at every load because
-/// key-wallet keeps its pools in memory.
+/// dw-appdb setting (wallet scope): `external,internal`, how many addresses of
+/// account 0 a Dash Core wallet derived (legacy) or handed out, applied again
+/// at every load because key-wallet keeps its pools in memory.
 pub(crate) const ISSUED_SETTING: &str = "bip44.legacy_issued";
 
 impl NetworkSession {
@@ -1154,7 +1190,7 @@ impl NetworkSession {
         id: WalletId,
     ) -> Result<Option<(u32, u32)>, EngineError> {
         #[cfg(test)]
-        if crate::keys::fails_for(&crate::keys::FAIL_RESTORE_READ, id) {
+        if crate::keys::fails_for(&crate::keys::FAIL_RESTORE_READ, self.data_dir(), id) {
             return Err(EngineError::Storage("test: range not read".into()));
         }
         let key = id.to_string();
@@ -1176,6 +1212,14 @@ pub(crate) fn parse_issued(value: &str) -> Option<(u32, u32)> {
     let (external, internal) = value.split_once(',')?;
     let issued = (external.parse().ok()?, internal.parse().ok()?);
     (issued.0 <= MAX_ISSUED && issued.1 <= MAX_ISSUED).then_some(issued)
+}
+
+/// Whether the range setting `value` reaches so far that a restore of the
+/// recovery phrase could miss the wallet's next addresses: past the lookahead
+/// it scans, less 100 for addresses handed out and not paid. One that does not
+/// parse counts as such.
+pub(crate) fn issued_past_lookahead(value: &str) -> bool {
+    parse_issued(value).is_none_or(|(e, i)| e.max(i) >= CORE_COMPAT_LOOKAHEAD - 100)
 }
 
 /// The value stored for setting `key` when `stored` is there and `new` is
@@ -1202,14 +1246,16 @@ fn walletdat_failure(e: WalletDatError) -> EngineError {
         WalletDatError::Unreadable(d) => CompatFailure::FileUnreadable(d),
         WalletDatError::Unsupported(d) => CompatFailure::UnsupportedFormat(d),
         WalletDatError::Corrupt(d) => CompatFailure::Corrupt(d),
+        WalletDatError::NotFlushed(d) => CompatFailure::NotFlushed(d),
         WalletDatError::PassphraseRequired => CompatFailure::PassphraseRequired,
         WalletDatError::WrongPassphrase => CompatFailure::WrongPassphrase,
         WalletDatError::NoHdChain => CompatFailure::NoHdChain,
+        WalletDatError::NoPrivateKeys => CompatFailure::NoPrivateKeys,
         WalletDatError::TooManyPlainKeys => CompatFailure::TooManyPlainKeys,
         WalletDatError::RangeTooLarge => CompatFailure::WalletTooLarge,
         WalletDatError::ExtraHdAccount(account) => CompatFailure::ExtraHdAccount { account },
         WalletDatError::SeedLength(n) => {
-            return EngineError::NotImplemented(format!("import_wallet_dat.seed_length.{n}"));
+            return CompatFailure::UnsupportedHdMaterial(format!("HD seed length {n}")).into();
         }
     }
     .into()
@@ -1440,6 +1486,67 @@ pub(crate) fn publish_new_private(dest: &Path, bytes: &[u8], tag: &str) -> std::
     publish_staged(&staging_path(dest, tag)?, dest, bytes)
 }
 
+/// Puts `bytes` in place of the file `dest`, which must still hold `was`: a
+/// stop or a failure at any step leaves the one or the other there, whole.
+/// Staged beside it, synced, read back, and its folder synced, before it
+/// takes the name.
+pub(crate) fn replace_private(
+    dest: &Path,
+    was: &[u8],
+    bytes: &[u8],
+    tag: &str,
+) -> std::io::Result<()> {
+    let dir = dest.parent().unwrap_or(Path::new("."));
+    let staging = staging_path(dest, tag)?;
+    let holds = |path: &Path, want: &[u8]| {
+        let mut found = Vec::with_capacity(want.len());
+        std::io::Read::read_to_end(&mut dw_fs::open_regular_read(path)?, &mut found)?;
+        if found == want {
+            return Ok(());
+        }
+        Err(std::io::Error::other(
+            "a file changed while it was replaced",
+        ))
+    };
+    write_new_private_io(&staging, bytes)?;
+    let replaced = holds(&staging, bytes)
+        .and_then(|()| sync_dir(dir))
+        .and_then(|()| holds(dest, was))
+        .and_then(|()| replace_fault(dir, false))
+        .and_then(|()| rename_over(&staging, dest));
+    if let Err(e) = replaced {
+        let _ = std::fs::remove_file(&staging);
+        return Err(e);
+    }
+    replace_fault(dir, true)?;
+    sync_dir(dir)
+}
+
+#[cfg(windows)]
+fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
+    dw_fs::rename_write_through(from, to, true)
+}
+
+#[cfg(not(windows))]
+fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+/// The fault point `backup.replace` before or `after` [`replace_private`]'s
+/// rename.
+#[cfg(all(debug_assertions, any(test, feature = "fault-inject")))]
+fn replace_fault(dir: &Path, after: bool) -> std::io::Result<()> {
+    use dw_appdb::fault::{Stage, hit};
+    let stage = if after { Stage::After } else { Stage::Before };
+    hit(dir, "backup.replace", stage).map_err(std::io::Error::other)
+}
+
+#[cfg(not(all(debug_assertions, any(test, feature = "fault-inject"))))]
+#[inline(always)]
+fn replace_fault(_dir: &Path, _after: bool) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// The staging file of `dest`: `.<tag>.tmp-<pid>-<16 hex digits>` in its
 /// folder, short whatever `dest`'s name.
 pub(crate) fn staging_path(dest: &Path, tag: &str) -> std::io::Result<PathBuf> {
@@ -1585,24 +1692,46 @@ fn publish_after_fault(_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The addresses an export for Dash Core writes.
+struct Exported {
+    addresses: Vec<crate::receive::AddressInfo>,
+    /// The stored range of [`ISSUED_SETTING`].
+    issued: (u32, u32),
+}
+
+impl Exported {
+    fn issued_on(&self, chain: AddressChain) -> u32 {
+        match chain {
+            AddressChain::Receiving => self.issued.0,
+            AddressChain::Change => self.issued.1,
+        }
+    }
+
+    /// Paid, or given to someone by this app or by Dash Core.
+    fn handed_out(&self, a: &crate::receive::AddressInfo) -> bool {
+        a.used || a.index < self.issued_on(a.chain)
+    }
+}
+
 /// Dash Core's dumpwallet of the wallet's BIP44 account 0 keys: the HD
 /// header (phrase, passphrase, seed, master keys, chain counters) and one
 /// line per derived key, labelled as Core labels them (address-book entry →
-/// `label=`, change chain → `change=1`, unused receive key → `reserve=1`).
+/// `label=`, key not handed out → `reserve=1`, any other change key or one
+/// Dash Core handed out → `change=1`).
 /// Key birth times are written as Core writes keys without metadata
 /// (1970-01-01T00:00:01Z), so `importwallet` rescans from genesis.
 fn dump_of(
     secret: &WalletSecret,
     master: &ExtendedPrivKey,
-    addresses: &[crate::receive::AddressInfo],
+    exported: &Exported,
     labels: &std::collections::HashMap<String, String>,
     header: DumpHeader,
     network: dashcore::Network,
     warnings: &mut Vec<ExportWarning>,
 ) -> Result<DumpFile, EngineError> {
-    let mut keys = Vec::with_capacity(addresses.len());
+    let mut keys = Vec::with_capacity(exported.addresses.len());
     let (mut external, mut internal) = (0u32, 0u32);
-    for a in addresses {
+    for a in &exported.addresses {
         let path = DerivationPath::from_str(&a.derivation_path)
             .map_err(|e| EngineError::Internal(format!("path {}: {e}", a.derivation_path)))?;
         let mut child = master
@@ -1618,8 +1747,8 @@ fn dump_of(
         child.private_key.zeroize();
         let role = match (a.chain, labels.get(&a.address)) {
             (_, Some(l)) => KeyRole::Label(l.clone()),
-            (AddressChain::Change, None) => KeyRole::Change,
-            (_, None) if a.used => KeyRole::Label(String::new()),
+            (AddressChain::Receiving, None) if a.used => KeyRole::Label(String::new()),
+            (_, None) if exported.handed_out(a) => KeyRole::Change,
             (_, None) => KeyRole::Reserve,
         };
         match a.chain {
@@ -1675,7 +1804,7 @@ fn zeroizing_bytes(mut text: Zeroizing<String>) -> Zeroizing<Vec<u8>> {
 /// birth time is not known, so dashd rescans from genesis).
 fn descriptors_of(
     master: &ExtendedPrivKey,
-    addresses: &[crate::receive::AddressInfo],
+    exported: &Exported,
     network: dashcore::Network,
 ) -> Zeroizing<String> {
     let coin = if network == dashcore::Network::Mainnet {
@@ -1684,12 +1813,12 @@ fn descriptors_of(
         1
     };
     let count = |chain: AddressChain, used_only: bool| {
-        addresses
+        exported
+            .addresses
             .iter()
             .filter(|a| a.chain == chain && (!used_only || a.used))
             .map(|a| a.index + 1)
-            .max()
-            .unwrap_or(0)
+            .fold(exported.issued_on(chain), u32::max)
     };
     let key = Zeroizing::new(master.to_string());
     let request =
@@ -1727,10 +1856,44 @@ fn descriptors_of(
 mod tests {
     use super::*;
 
+    #[test]
+    fn dump_seed_length_diagnostics_distinguish_unsupported_from_corrupt() {
+        let short = hex::encode([0u8; 15]);
+        assert!(matches!(
+            dump_hd_seed(&short),
+            Err(EngineError::Compat(CompatFailure::Corrupt(_)))
+        ));
+        let unsupported = hex::encode([0u8; 16]);
+        assert!(matches!(
+            dump_hd_seed(&unsupported),
+            Err(EngineError::Compat(CompatFailure::UnsupportedHdMaterial(_)))
+        ));
+        let valid = hex::encode([0u8; 64]);
+        assert!(dump_hd_seed(&valid).unwrap().is_some());
+        let long = hex::encode([0u8; 65]);
+        assert!(matches!(
+            dump_hd_seed(&long),
+            Err(EngineError::Compat(CompatFailure::Corrupt(_)))
+        ));
+    }
+
     fn testdata(rel: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../testdata")
             .join(rel)
+    }
+
+    #[test]
+    fn a_range_near_the_lookahead_is_past_what_a_phrase_restores() {
+        for (value, past) in [
+            ("0,0", false),
+            ("899,899", false),
+            ("900,0", true),
+            ("0,900", true),
+            ("12;x", true),
+        ] {
+            assert_eq!(issued_past_lookahead(value), past, "{value}");
+        }
     }
 
     #[derive(Default)]
@@ -1873,6 +2036,7 @@ mod tests {
         let addresses = addresses_of(&engine, &s, id);
         assert!(highest(&addresses, AddressChain::Receiving) >= 1000 + CORE_COMPAT_LOOKAHEAD);
         assert!(highest(&addresses, AddressChain::Change) > CORE_COMPAT_LOOKAHEAD);
+        drop(manager);
         engine.block_on(engine.shutdown()).unwrap();
     }
 
@@ -1924,6 +2088,7 @@ mod tests {
         assert_eq!(report.wallet_id, id);
         assert_eq!(*created.0.lock().unwrap(), [id]);
         assert_eq!(engine.block_on(s.locked_outpoints(id)).unwrap().len(), 1);
+        drop(manager);
         engine.block_on(engine.shutdown()).unwrap();
     }
 
@@ -2141,6 +2306,7 @@ mod tests {
         }
         let balances = s.balances(&id).unwrap().unwrap();
         assert_eq!(balances.total, PAID, "the payment counts");
+        drop(manager);
         engine.block_on(engine.shutdown()).unwrap();
     }
 
@@ -2174,6 +2340,7 @@ mod tests {
         for (chain, counter) in counters {
             assert!(highest(&addresses, chain) >= counter - 1 + CORE_COMPAT_LOOKAHEAD);
         }
+        drop(manager);
         engine.block_on(engine.shutdown()).unwrap();
     }
 
@@ -2269,6 +2436,37 @@ mod tests {
         assert!(matches!(
             inspect_wallet_file(&testdata("compat")),
             Err(EngineError::Compat(CompatFailure::FileUnreadable(_)))
+        ));
+
+        let dir = dw_testutil::private_tempdir();
+        let sqlite = dir.path().join("wallet.dat");
+        std::fs::copy(testdata("compat/walletdat/desc_plain.dat"), &sqlite).unwrap();
+        std::fs::write(dir.path().join("wallet.dat-wal"), [1u8]).unwrap();
+        assert!(matches!(
+            inspect_wallet_file(&sqlite),
+            Err(EngineError::Compat(CompatFailure::NotFlushed(_)))
+        ));
+
+        let bdb = dir.path().join("legacy.dat");
+        let mut bytes = std::fs::read(testdata("compat/walletdat/bdb_hd_plain.dat")).unwrap();
+        bytes[0] = 9;
+        std::fs::write(&bdb, bytes).unwrap();
+        assert!(matches!(
+            inspect_wallet_file(&bdb),
+            Err(EngineError::Compat(CompatFailure::NotFlushed(_)))
+        ));
+    }
+
+    /// A dump whose transfer broke off is damaged, not a wallet to import.
+    #[test]
+    fn inspecting_a_dump_that_was_cut_off_returns_its_error() {
+        let dir = dw_testutil::private_tempdir();
+        let whole = std::fs::read(testdata("dumpwallet/dump_loose_keys.txt")).unwrap();
+        let cut = dir.path().join("cut.txt");
+        std::fs::write(&cut, &whole[..whole.len() * 3 / 4]).unwrap();
+        assert!(matches!(
+            inspect_wallet_file(&cut),
+            Err(EngineError::Compat(CompatFailure::Corrupt(_)))
         ));
     }
 

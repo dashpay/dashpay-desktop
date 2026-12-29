@@ -3,6 +3,7 @@
 // failed to load named with Report a problem only, and a clear that couldn't be written with Try again
 // and Report a problem. Read again on sync, never on a timer.
 
+import { Said } from "../api/errorText";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { clearMocks } from "@tauri-apps/api/mocks";
@@ -72,19 +73,21 @@ function expectStyledClasses(html: string) {
 }
 
 /** The panel as Home renders it, with RESTORED, `restore_status` and the wallet list as read. */
-function panel(restored: boolean | undefined, s: RestoreStatus | null | undefined, wallets = [{ walletId: W, name: "Main" }]) {
+function panel(restored: boolean | undefined, s: RestoreStatus | null | undefined, wallets = [{ walletId: W, name: "Main" }], where: "home" | "sheet" = "home") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   if (restored !== undefined) client.setQueryData(keys.restored, restored);
   if (s !== undefined) client.setQueryData(keys.restoreStatus, s);
   client.setQueryData(keys.wallets, wallets);
   const backend = { kind: "fixture", activeNetwork: () => new Promise(noop), restoreStatus: () => new Promise(noop), listWallets: () => new Promise(noop) } as unknown as Backend;
-  return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(BackendContext.Provider, { value: backend }, createElement(RestoredStatePanel))));
+  return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(BackendContext.Provider, { value: backend }, createElement(RestoredStatePanel, { in: where }))));
 }
 
-/** Home's panel on `client`'s reads, with the app's actions for that client. */
+/** The panel on `client`'s reads, with the app's actions for that client: on Home or in the restored
+ * banner's sheet, wherever it shows. */
 function panelOn(client: QueryClient) {
   const backend = { kind: "fixture", activeNetwork: () => new Promise(noop), restoreStatus: () => new Promise(noop), listWallets: () => new Promise(noop) } as unknown as Backend;
-  return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(BackendContext.Provider, { value: backend }, createElement(RestoredStatePanel))));
+  const at = (where: "home" | "sheet") => renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(BackendContext.Provider, { value: backend }, createElement(RestoredStatePanel, { in: where }))));
+  return at("home") + at("sheet");
 }
 
 afterEach(() => {
@@ -226,7 +229,16 @@ describe("the restored state panel", () => {
 
   it("shows while RESTORED is set and restore_status says something, or while it holds only Platform and Shielded funds", () => {
     const waiting = status({ waiting: ["coreSync"] });
-    expect(panel(true, waiting)).toContain('data-testid="restored-state"');
+    // A plain wait is in the restored banner's sheet; Home's banner says it once.
+    expect(panel(true, waiting)).toBe("");
+    expect(panel(true, waiting, undefined, "sheet")).toContain('data-testid="restored-state"');
+    // A failure is on Home, and not again in the sheet.
+    for (const failed of [status({ clearFailed: true }), status({ historyWallets: [W] })]) {
+      expect(panel(true, failed)).toContain('data-testid="restored-state"');
+      expect(panel(true, failed, undefined, "sheet")).toBe("");
+    }
+    // With no banner (only Platform and Shielded held), Home shows it.
+    expect(panel(false, PLATFORM_ONLY, undefined, "sheet")).toBe("");
     expect(panel(false, PLATFORM_ONLY)).toContain('data-testid="restored-platform-only"');
     expect(panel(false, null)).toBe("");
     expect(panel(false, waiting)).toBe("");
@@ -303,7 +315,7 @@ describe("the panel's actions", () => {
   });
 
   it("Try again that fails says why and reads nothing", async () => {
-    const { api } = fake({ restoreRetry: () => Promise.reject(new Error("disk full")) });
+    const { api } = fake({ restoreRetry: () => Promise.reject(new Said("disk full")) });
     const c = client();
     const actions = new RestoredStateActions(api, c, noop);
     await actions.retry();
@@ -367,7 +379,7 @@ describe("the panel's actions", () => {
     const actions = restoredStateActions(api as Backend, c);
     await actions.finishWithoutPlatform(WAITING_PLATFORM);
     expect(calls).toEqual(["finishWithoutPlatform"]);
-    expect(actions.problem).toBe("DashPay Desktop couldn't reopen without Dash Platform, so it opened as usual. You can try again from here. Details: storage in use");
+    expect(actions.problem).toBe("DashPay Desktop couldn't reopen without Dash Platform, so it opened as usual. You can try again from here. Details: The network could not be opened.");
     expect(actions.running).toBe(false);
     expect(actions.finishing).toBeNull();
     expect(stale(c, keys.restored)).toBe(true);
@@ -413,7 +425,7 @@ describe("the panel's actions", () => {
   });
 
   it("any other failure is said in place and the gate reads RESTORED again", async () => {
-    const { api } = fake({ finishWithoutPlatform: () => Promise.reject(new Error("This build of DashPay Desktop can't do that yet.")) });
+    const { api } = fake({ finishWithoutPlatform: () => Promise.reject(new Said("This build of DashPay Desktop can't do that yet.")) });
     const c = client();
     const actions = new RestoredStateActions(api, c, vi.fn());
     await actions.finishWithoutPlatform(WAITING_PLATFORM);
@@ -444,7 +456,7 @@ describe("the panel's actions", () => {
     }
   });
 
-  it("says every refusal in MG's words, a refused close in the engine's, never the network switch's", async () => {
+  it("says every refusal in MG's words, a refused close as everywhere, never the network switch's", async () => {
     const refusal = (data: object, code = "app.network_busy") => ({ code, message: "refused", data });
     const busyData = (over: object) => ({ kind: "networkBusy", flows: [], mixing: false, broadcast: false, stalled: false, draining: false, ...over });
     const cases: [object, string][] = [
@@ -453,8 +465,8 @@ describe("the panel's actions", () => {
       [refusal(busyData({ broadcast: true })), "Wait for the payment to finish before DashPay Desktop can reopen without Dash Platform."],
       [refusal(busyData({ mixing: true })), "Stop mixing before DashPay Desktop can reopen without Dash Platform."],
       [refusal(busyData({ draining: true })), "DashPay Desktop is still finishing a request. Choose Finish without Dash Platform again once it's done."],
-      [refusal({ kind: "networkCloseRefused", reason: "walletOpening" }, "wallet"), "refused"],
-      [refusal({ kind: "networkCloseRefused", reason: "shieldedSpendUnresolved" }, "shielded_spend_unresolved"), "refused"],
+      [refusal({ kind: "networkCloseRefused", reason: "walletOpening" }, "wallet"), "Something went wrong (wallet)."],
+      [refusal({ kind: "networkCloseRefused", reason: "shieldedSpendUnresolved" }, "shielded_spend_unresolved"), t("onboarding.failure.shielded_spend_unresolved")],
     ];
     const c = client();
     c.setQueryData(keys.lockStatus, { state: "unlocked", encrypted: true, quickUnlockEnrolled: false, failedAttempts: 0, retryAfterSecs: null, walletsWithSecrets: [] });
@@ -602,7 +614,7 @@ describe("the fixture's restore status", () => {
     const actions = new RestoredStateActions(backend, new QueryClient(), boot);
     await actions.finishWithoutPlatform(status({ waiting: ["platformPass"] }));
     expect(boot).not.toHaveBeenCalled();
-    expect(actions.problem).toContain("Details: testnet did not open without Platform: fixture");
+    expect(actions.problem).toContain("Details: The network could not be opened.");
     expect(fixture.world.noPlatform).toBeUndefined();
     expect(isRestored(await backend.activeNetwork())).toBe(true);
     expect(await backend.restoreStatus()).toEqual(status({ waiting: ["platformPass"] }));

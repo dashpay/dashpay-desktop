@@ -9,10 +9,16 @@ use crate::ipc::commands;
 use crate::shell::ShellSync;
 use crate::shell::links::{self, LinkRoute, Routed, StashedLinkInfo};
 
-pub(crate) const EXCLUDED: &[(&str, &str)] = &[(
-    "NetworkSession::stash_link",
-    "internal: links reach the stash through `take_links` and `route_link` (shell::links::Inbox::intake), so a link's text never comes from the renderer as its own command",
-)];
+pub(crate) const EXCLUDED: &[(&str, &str)] = &[
+    (
+        "NetworkSession::keep_rescan_progress",
+        "internal: a phone's pause stores it (shell::mobile::suspended)",
+    ),
+    (
+        "NetworkSession::stash_link",
+        "internal: links reach the stash through `take_links` and `route_link` (shell::links::Inbox::intake), so a link's text never comes from the renderer as its own command",
+    ),
+];
 
 commands! {
     /// Takes the queued deep links (after `linksPending`, and once at
@@ -24,7 +30,10 @@ commands! {
     #[facade()]
     fn take_links(state, network: String) -> Vec<LinkRoute> {
         let session = state.session().await.ok();
-        state.shell.inbox.take(session, &network).await
+        let links = state.shell.inbox.take(session, &network).await;
+        // The renderer listens now: launcher shortcuts that waited go to it.
+        state.shell.renderer_ready();
+        links
     }
 
     /// Where `text` leads, for File ▸ Open URI… (QT-019): the routing and
@@ -64,7 +73,7 @@ commands! {
         Ok(Some(match links::route_text(&network, text.expose())? {
             Routed::Route(route) => route,
             // Not stashed as a payment or contact link: nothing to open.
-            Routed::Invitation | Routed::Connect(_) => return Ok(None),
+            Routed::Invitation | Routed::Connect(_) | Routed::Sign(_) => return Ok(None),
         }))
     }
 

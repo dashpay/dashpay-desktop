@@ -74,6 +74,7 @@ fn psbt() -> PartiallySignedTransaction {
 #[test]
 fn auto_lock_while_mixing_keeps_mixing_keys_and_refuses_every_other_key_use() {
     let f = fixture(true);
+    f.enable_coinjoin();
     f.credit(1, 10 * COIN);
     let w = f.wallet;
     let spend = GrantPurpose::Spend {
@@ -202,6 +203,7 @@ fn auto_lock_while_mixing_keeps_mixing_keys_and_refuses_every_other_key_use() {
 #[test]
 fn the_mixing_target_and_settings_need_an_unlock_while_mixing_continues() {
     let f = fixture(true);
+    f.enable_coinjoin();
     let w = f.wallet;
     let before = f.session.coinjoin_settings().unwrap();
     let raised = before.target_amount_dash + 1;
@@ -235,9 +237,32 @@ fn the_mixing_target_and_settings_need_an_unlock_while_mixing_continues() {
     assert_eq!(f.session.coinjoin_settings().unwrap(), before);
     assert!(status(&f).mixing_continues);
 
+    let conv_before = f
+        .session
+        .feature_enabled(crate::ExperimentalFeature::CoinJoinConversions);
+    let mut flip = crate::ExperimentalOverrides::default();
+    flip.set(
+        crate::ExperimentalFeature::CoinJoinConversions,
+        !conv_before,
+    );
+    f.session.set_experimental_overrides(flip.clone());
+    assert_eq!(
+        f.session
+            .feature_enabled(crate::ExperimentalFeature::CoinJoinConversions),
+        conv_before
+    );
+
     f.engine
         .block_on(f.session.vault_op(|v| v.unlock(PASS, UnlockScope::Full)))
         .unwrap();
+    f.session.set_experimental_overrides(flip);
+    assert_eq!(
+        f.session
+            .feature_enabled(crate::ExperimentalFeature::CoinJoinConversions),
+        !conv_before
+    );
+    f.session
+        .set_experimental_overrides(crate::ExperimentalOverrides::default());
     set_target().unwrap();
     set_settings().unwrap();
     let after = f.session.coinjoin_settings().unwrap();
@@ -360,6 +385,7 @@ fn a_restart_locks_fully() {
 #[test]
 fn the_mixing_loop_runs_through_auto_lock_and_stops_on_a_manual_lock() {
     let f = fixture(true);
+    f.enable_coinjoin();
     for n in 1..=4 {
         f.credit_coinjoin(n, COIN);
     }
@@ -383,4 +409,31 @@ fn the_mixing_loop_runs_through_auto_lock_and_stops_on_a_manual_lock() {
         .get(&w)
         .and_then(|m| m.stop_reason);
     assert_eq!(reason, Some(StopReason::VaultLocked));
+}
+
+/// A start over from there locks fully first, and mixing has stopped when it answers: the wallet, whose
+/// keys are gone, does not mix again by itself once they are back.
+#[test]
+fn a_start_over_stops_mixing_that_goes_on_after_auto_lock() {
+    let f = fixture(true);
+    f.enable_coinjoin();
+    for n in 1..=4 {
+        f.credit_coinjoin(n, COIN);
+    }
+    let w = f.wallet;
+    f.engine.block_on(f.session.start_mixing(w)).unwrap();
+    auto_lock(&f);
+    assert!(status(&f).mixing_continues);
+
+    let new = zeroize::Zeroizing::new(b"another pass phrase".to_vec());
+    let lost = f.engine.block_on(f.session.start_over(new)).unwrap();
+    assert_eq!(lost, vec![w.0]);
+    assert!(!f.session.coinjoin.is_mixing(&w));
+    let after = status(&f);
+    assert_eq!(after.state, LockState::Unlocked);
+    assert!(!after.mixing_continues);
+    assert_eq!(
+        f.session.coinjoin_status(w).unwrap().stop_reason,
+        Some(StopReason::VaultLocked)
+    );
 }

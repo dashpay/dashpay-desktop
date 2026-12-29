@@ -32,7 +32,7 @@ test("an explicit default-like wallet name takes priority until it is cleared", 
   await expect(page.getByTestId("toolbar-wallet-menu").getByRole("menuitemradio").first()).toContainText("alice.dash");
 });
 
-test("the switcher shows the username My Profile shows, for every wallet, before the wallet list has it verified", async ({ page }) => {
+test("the switcher shows the username My profile shows, for every wallet, before the wallet list has it verified", async ({ page }) => {
   await page.goto(fixtureUrl("dashpay-two-wallets", "light"));
   const picker = page.getByTestId("toolbar-wallet-picker");
   await expect(picker).toContainText("Main");
@@ -84,7 +84,7 @@ test("the switcher shows the username My Profile shows, for every wallet, before
   await expect(picker).toContainText("Spending");
 });
 
-test("the switcher hides another wallet's contested temporary name while My Profile would", async ({ page }) => {
+test("the switcher hides another wallet's contested temporary name while My profile would", async ({ page }) => {
   await page.goto(fixtureUrl("dashpay-instant-transferred", "light"));
   const picker = page.getByTestId("toolbar-wallet-picker");
   await expect(picker).toContainText("Main");

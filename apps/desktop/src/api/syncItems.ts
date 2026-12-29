@@ -5,23 +5,32 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { dashpayKeys } from "../dashpay/queries";
-import { coreItem, platformItem, shieldedItem, type SyncItem } from "../format/syncItems";
-import { SHIELDED_SCAN_POLL_MS, useBackend, useLockStatus, useShieldedBind, useShieldedSyncInfo, useSyncStatus } from "./queries";
+import { besideNetwork, coreItem, platformItem, shieldedItem, type SyncItem } from "../format/syncItems";
+import { SHIELDED_SCAN_POLL_MS, useBackend, useIsTrezor, useLockStatus, useShieldedBind, useShieldedSyncInfo, useSyncStatus } from "./queries";
+
+/** Its contacts are counted down, and it can go on by itself. */
+const unsettled = (i: SyncItem | null) => i?.state === "syncing" || i?.state === "network" || i?.contacts !== undefined || i?.pass === true;
 
 /** The open wallet's syncs, the network's first; `null` items are not on this network or wallet. */
 export function useSyncItems(walletId: string | null): (SyncItem | null)[] {
   const b = useBackend();
   const sync = useSyncStatus().data;
+  const coreOnly = useIsTrezor(walletId ?? "");
   const platform = useQuery({
     queryKey: dashpayKeys.syncInfo(walletId ?? ""),
     queryFn: () => b.dashpaySyncStatus(walletId!),
-    enabled: walletId !== null,
+    enabled: walletId !== null && !coreOnly,
     retry: false,
-    refetchInterval: (q) => (q.state.status === "error" || platformItem(q.state.data)?.state === "syncing" ? SHIELDED_SCAN_POLL_MS : false),
+    refetchInterval: (q) => (q.state.status === "error" || unsettled(platformItem(q.state.data)) ? SHIELDED_SCAN_POLL_MS : false),
   });
   const shielded = useShieldedSyncInfo(walletId ?? "", walletId !== null);
   useShieldedBind(walletId ?? "", shielded.data, walletId !== null);
   const lock = useLockStatus(walletId !== null).data?.state;
-  if (walletId === null) return [coreItem(sync)];
-  return [coreItem(sync), platformItem(platform.data, platform.isError, lock), shieldedItem(shielded.data, shielded.isError)];
+  if (walletId === null || coreOnly) return [coreItem(sync)];
+  const source = platform.data?.quorumSource;
+  return [
+    coreItem(sync),
+    besideNetwork(sync, platformItem(platform.data, platform.isError, lock), source),
+    besideNetwork(sync, shieldedItem(shielded.data, shielded.isError), source),
+  ];
 }

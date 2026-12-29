@@ -55,7 +55,8 @@ describe("prices and entry", () => {
     expect(parseFiat("1.234", "KWD")).toBe(1234n);
     expect(parseFiat("100", "JPY")).toBe(100n);
     expect(parseFiat("1.5", "JPY")).toBeNull();
-    for (const bad of ["", ".", "-1", "1,5", "1e2", "abc", "1.2.3"]) expect(parseFiat(bad, "USD")).toBeNull();
+    expect(parseFiat("1,5", "USD")).toBe(150n);
+    for (const bad of ["", ".", "-1", "1,000", "1.000,50", "1e2", "abc", "1.2.3"]) expect(parseFiat(bad, "USD")).toBeNull();
     expect(minorToPlain(1050n, "USD")).toBe("10.50");
     expect(minorToPlain(5n, "USD")).toBe("0.05");
     expect(minorToPlain(7874n, "JPY")).toBe("7874");
@@ -80,7 +81,7 @@ describe("the text", () => {
 
   it("never shows 0 and marks dust", () => {
     expect(plain(fiatText(0, "49.0967", "USD", "en-US"))).toBeNull();
-    expect(plain(fiatText(1, "49.0967", "USD", "en-US"))).toBe("< $0.01");
+    expect(plain(fiatText(1, "49.0967", "USD", "en-US"))).toBe("\u2066< $0.01\u2069");
     expect(plain(fiatText(100_000_000, "49.0967", "USD", "en-US"))).toBe("$49.10");
     expect(plain(fiatText(-100_000_000, "49.0967", "USD", "en-US"))).toBe("$49.10");
     expect(plain(fiatText(100_000_000, "bad", "USD", "en-US"))).toBeNull();

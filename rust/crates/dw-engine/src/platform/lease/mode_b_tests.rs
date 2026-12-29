@@ -1369,6 +1369,8 @@ async fn a_wallet_awaits_a_self_spend_lock_until_its_snapshot_sees_it() {
     t.request_refresh(W);
     until(|| t.funding_status(W, TOPUP) == Some(NotSent)).await;
     assert!(!t.awaits_self_spend_lock(W));
+    // Told only after the table is let go of.
+    until(|| !rec.resolved().is_empty()).await;
     assert_eq!(
         rec.resolved(),
         vec![(TOPUP.to_owned(), DispatchResolution::NotSent)]
@@ -1785,6 +1787,35 @@ async fn an_unattributed_row_is_not_given_to_another_drafts_marker() {
             .unwrap_err(),
         LeaseError::FundingBlocked(FundingBlock::Step(Some(MaybeSent)))
     );
+}
+
+/// Another registration took the unattributed lock to its own index and has
+/// not created its identity: a step whose call may have been sent still reads
+/// `MaybeSent`, and is not funded again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lock_another_registration_took_leaves_a_marked_step_maybe_sent() {
+    const AT3: &str = "registration/3/funding";
+    let (t, _, _, src) = setup().await;
+    let l = begin(&t, W, 10_000, 0, 0).await.unwrap();
+    src.set_drafts(
+        W,
+        vec![DraftKey::registration(3, 3), DraftKey::registration(4, 6)],
+    );
+    t.refresh_funding(W).await;
+    maybe_sent(&t, &l, AT3, 3).await;
+    for index in [0, 6] {
+        let lock = row(1, index, R::RecoveredFromChain);
+        assert_eq!(lock.trusted, index == 6);
+        src.set_rows(W, vec![lock]);
+        t.refresh_funding(W).await;
+        assert_eq!(t.funding_status(W, AT3), Some(MaybeSent), "at {index}");
+        assert_eq!(
+            l.call_permit_step("funding", quote(10, 0), funding(AT3, 3))
+                .await
+                .unwrap_err(),
+            LeaseError::FundingBlocked(FundingBlock::Step(Some(MaybeSent)))
+        );
+    }
 }
 
 /// With no lock of the step known (a marker of a build before schema 7,
@@ -2610,6 +2641,45 @@ async fn a_signed_locks_failing_write_is_retried_then_stops_the_process() {
     assert!(restarted.signed_lock_txids(W, REG).is_empty());
     assert!(restarted.call_step(W, REG).released.is_some());
     assert_eq!(restarted.funding_status(W, REG), Some(MaybeSent));
+}
+
+/// Payments to Shielded addresses keep the order in which they were signed
+/// through a restart, and one signed after it is later than all of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shield_payments_keep_the_order_they_were_signed_in() {
+    let (t, _, j, src) = setup().await;
+    let l = begin(&t, W, 10_000, 0, 0).await.unwrap();
+    let sign = async |t: &LeaseTable, l: &Lease, step: &str, n: u8| {
+        let p = (l.call_permit_step("funding", quote(10, 0), funding(step, u32::from(n))))
+            .await
+            .unwrap();
+        sign_lock(t, &p, W, &row(n, u32::from(n), R::Built));
+        p.finish(false);
+    };
+    let order = |t: &LeaseTable| {
+        let mut order: Vec<_> = t.shield_payment_order(W).unwrap().into_iter().collect();
+        order.sort_by_key(|(_, seq)| *seq);
+        order.into_iter().map(|(txid, _)| txid).collect::<Vec<_>>()
+    };
+    // The steps' names say nothing of the order.
+    sign(&t, &l, "shield/pay-b/funding", 9).await;
+    sign(&t, &l, "shield/0/funding", 5).await;
+    sign(&t, &l, "shield/pay-a/funding", 3).await;
+    assert_eq!(order(&t), [txid(9), txid(3)]);
+    assert!(
+        t.shield_payment_order(WalletId([0xEE; 32]))
+            .unwrap()
+            .is_empty()
+    );
+
+    let (reopened, _) = reload(&j, &src).await;
+    assert_eq!(order(&reopened), [txid(9), txid(3)]);
+    let l = begin(&reopened, W, 10_000, 0, 0).await.unwrap();
+    sign(&reopened, &l, "shield/pay-0/funding", 1).await;
+    assert_eq!(order(&reopened), [txid(9), txid(3), txid(1)]);
+
+    let (unread, _) = table();
+    assert_eq!(unread.shield_payment_order(W), None);
 }
 
 /// One lock per call (O-1): once a lock the call signed is recorded, the
@@ -3739,6 +3809,7 @@ fn a_repair_refusal_has_a_code_and_says_whether_it_passes() {
         (F::CallRunning, "call_running", true),
         (F::JournalUnavailable, "journal_unavailable", true),
         (F::SpendUnsettled(txid(1)), "spend_unsettled", true),
+        (F::OwnLockUnconfirmed(txid(1)), "spend_unsettled", true),
         (F::LockInputsSpent(txid(1)), "lock_inputs_spent", false),
         (F::MissesSignedLock(txid(1)), "misses_signed_lock", false),
         (F::UnattributedLock(txid(1)), "unattributed_lock", false),

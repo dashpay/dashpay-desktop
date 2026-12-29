@@ -34,6 +34,8 @@ async function home(confirmed: number, mixed: number, spendable: number) {
   const platform = (await backend.platformAddresses(walletId))!;
   const coinjoin = (await backend.coinjoinStatus(walletId))!;
   client.setQueryData(keys.balance(walletId), { ...balances, confirmed, unconfirmed: 0, immature: 0, locked: 0, total: confirmed, coinjoin: mixed, withheld: 0 });
+  client.setQueryData([...keys.balance(walletId), "incoming"], []);
+  client.setQueryData(keys.homePools(walletId), { shielded: null, platform: null });
   client.setQueryData(keys.shieldedStatus(walletId), { ...shielded, balance: "0", pending: "0" });
   client.setQueryData(keys.platformAddresses(walletId), { ...platform, credits: "0", movableCredits: "0", duffs: 0, addresses: [] });
   client.setQueryData(keys.platformActivity(walletId), []);
@@ -48,17 +50,17 @@ async function home(confirmed: number, mixed: number, spendable: number) {
 }
 
 it("keeps a coin the user locked in Core and in the total", async () => {
-  expect(await home(3 * COIN, 0, 2 * COIN)).toMatchObject({ core: undefined, mixed: undefined, hero: "3.00000000" });
+  expect(await home(3 * COIN, 0, 2 * COIN)).toMatchObject({ core: undefined, mixed: undefined, hero: "3.00" });
 });
 
 it("keeps a coin a pending send reserved in Core and in the total", async () => {
-  expect(await home(3 * COIN, 0, 2.5 * COIN)).toMatchObject({ core: undefined, hero: "3.00000000" });
+  expect(await home(3 * COIN, 0, 2.5 * COIN)).toMatchObject({ core: undefined, hero: "3.00" });
 });
 
 it("keeps trusted change in Core and in the total while unconfirmed change can't be spent", async () => {
-  expect(await home(3 * COIN, 0, 2.6 * COIN)).toMatchObject({ core: undefined, hero: "3.00000000" });
+  expect(await home(3 * COIN, 0, 2.6 * COIN)).toMatchObject({ core: undefined, hero: "3.00" });
 });
 
 it("splits the confirmed balance into Core and Mixed, which add up to it, while a plain coin is locked", async () => {
-  expect(await home(5 * COIN, 2 * COIN, 2 * COIN)).toMatchObject({ core: "3.00", mixed: "2.00", hero: "5.00000000" });
+  expect(await home(5 * COIN, 2 * COIN, 2 * COIN)).toMatchObject({ core: "3.00", mixed: "2.00", hero: "5.00" });
 });

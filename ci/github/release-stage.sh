@@ -6,7 +6,8 @@
 #   ci/github/release-stage.sh OUT_DIR VERSION SUFFIX GLOB
 #
 # GLOB is relative to rust/target (resolved through `pwd`: on Windows $GITHUB_WORKSPACE is a
-# `D:\a\...` path whose backslashes a glob reads as escapes). The bundle must be exactly one file.
+# `D:\a\...` path whose backslashes a glob reads as escapes). The bundle must be exactly one file. A
+# .deb or AppImage must ship the third-party license notice (third-party-licenses.py).
 set -euo pipefail
 
 out=${1:?usage: $0 OUT_DIR VERSION SUFFIX GLOB}
@@ -27,6 +28,9 @@ dest="$out/dashpay-desktop-$version-$suffix"
 cp "${matches[0]}" "$dest"
 case "$suffix" in
   *.deb) "$(dirname "${BASH_SOURCE[0]}")/linux-package-version.sh" deb "$version" "$dest" ;;
+esac
+case "$suffix" in
+  *.deb | *.AppImage) python3 -I "$(dirname "${BASH_SOURCE[0]}")/third-party-licenses.py" "$version" "$dest" ;;
 esac
 echo "release-stage: ${matches[0]} -> $dest ($(wc -c <"$dest") bytes)" >&2
 echo "$dest"

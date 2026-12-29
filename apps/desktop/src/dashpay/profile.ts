@@ -9,9 +9,10 @@ import { hasCode } from "../api/backend";
 import { creditsToDuffsUp } from "../api/pending";
 import type { ContestStatus, CostTable, CreditLevelName, DashPayEventInfo, DashPayEventPage, IdentitySummary, PendingTopUp, StuckTopUpFunding } from "../api/generated/types";
 import { formatLocale, messageTable, t } from "../i18n";
-import { INSTANT_COPY, instantOffer, temporaryForDisplay, VOTE_COPY, type InstantInputs } from "./instantOffer";
+import { homographSafe, INSTANT_COPY, instantOffer, nameDuringVote, temporaryForDisplay, VOTE_COPY, type InstantInputs } from "./instantOffer";
 import { REG_COPY } from "./registration";
-import { COPY, homeCard, namesState, temporaryLine, withTable, type CardModel, type NamesState, type StatusInputs } from "./status";
+import { COPY, homeCard, leftOpen, namesState, openVotes, temporaryLine, votingLines, withTable, type CardModel, type ContestRef, type NamesState, type StatusInputs } from "./status";
+import { initials } from "../contacts/model";
 
 const pr = <K extends string>(prefix: string, keys: readonly K[]) => messageTable(prefix ? `dashpay.profile.${prefix}` : "dashpay.profile", keys);
 const cr = <K extends string>(prefix: string, keys: readonly K[]) => messageTable(prefix ? `dashpay.credits.${prefix}` : "dashpay.credits", keys);
@@ -23,6 +24,7 @@ export const PROFILE_COPY = withTable(
     "loading",
     "noProfile",
     "editProfile",
+    "edit",
     "share",
     "usernames",
     "identity",
@@ -68,13 +70,6 @@ export const PROFILE_COPY = withTable(
     }),
     request: withTable(pr("request", ["instantLine", "readFailed", "retry", "votingLink", "votesFor", "others", "block", "abstain"]), {
       title: (label: string) => COPY.voting.title(label),
-      get deciding() {
-        return COPY.voting.deciding;
-      },
-      endsOn: (date: string) => COPY.voting.endsOn(date),
-      get notify() {
-        return COPY.voting.notify;
-      },
       temporary: (name: string) => COPY.voting.temporary(name),
       get instant() {
         return REG_COPY.name.instantTitle;
@@ -112,29 +107,23 @@ export const PROFILE_COPY = withTable(
   },
 );
 
-/** The own contest the status reports while one runs. */
-export interface ContestRef {
-  label: string;
-  endsAt: number | null;
-}
-
 /** The page's state (P1–P6); `data-state` on `profile-body`. */
 export type PageModel =
   | { kind: "loading" }
   /** P2, P3: DP1-08's card for the state (D2); `noProfile` says the heading over it. */
   | { kind: "card"; card: CardModel; noProfile: boolean }
-  /** P4–P6: the main identity's page; `contest` is the status's contest while one runs. */
-  | { kind: "ready"; main: IdentitySummary; contest: ContestRef | null };
+  /** P4–P6: the main identity's page; `contests` are the votes that run on its names. */
+  | { kind: "ready"; main: IdentitySummary; contests: ContestRef[] };
 
 export function pageModel(i: StatusInputs): PageModel {
   if (i.statusError) return { kind: "card", card: homeCard(i)!, noProfile: false };
   const s = i.status;
   if (s && (s.kind === "ready" || s.kind === "contestPending")) {
     if (!i.main) return { kind: "loading" };
-    return { kind: "ready", main: i.main, contest: s.kind === "contestPending" ? { label: s.label, endsAt: s.endsAt } : null };
+    return { kind: "ready", main: i.main, contests: openVotes(s) };
   }
   const c = s ? homeCard(i) : null;
-  return c ? { kind: "card", card: c, noProfile: true } : { kind: "loading" };
+  return c ? { kind: "card", card: c, noProfile: s?.kind !== "startupIncomplete" } : { kind: "loading" };
 }
 
 /** The header (D4): the display name, else the username; @name or what the names state says
@@ -157,9 +146,9 @@ export function headerModel(main: IdentitySummary, contest: string | null = null
   const username = names === "named" ? `@${main.mainName}` : names === "none" ? none : names === "unknown" ? PROFILE_COPY.notLoaded : PROFILE_COPY.updating;
   const display = main.profile?.displayName?.trim() || null;
   const title = display ?? (main.mainName || username);
-  const initials = (Array.from(display ?? main.mainName ?? "?")[0] ?? "?").toUpperCase();
+  const letters = initials(display ?? main.mainName ?? "");
   const shareable = names === "named" && !main.namesUpdating && main.namesCheck === null;
-  return { title, username, names, message: main.profile?.publicMessage?.trim() || null, initials, shareable };
+  return { title, username, names, message: main.profile?.publicMessage?.trim() || null, initials: letters, shareable };
 }
 
 /** Add username shows only for an identity that already owns at least one username. */
@@ -230,9 +219,13 @@ export interface CreditsInputs {
   /** Locks a call answered `consumptionUnknown` this session (D15). */
   answeredUnknown: ReadonlySet<string>;
   amount: (duffs: number) => string;
+  /** The balance's own figure, a detail: the whole amount (`exact`), one tap from the profile row's short one. */
+  figure: (duffs: number) => string;
   /** The display's mask for a hidden amount. */
   masked: string;
   discreet: boolean;
+  /** The wallet's keys are not on this device: no top-up can be signed. */
+  keyless?: boolean;
 }
 
 /** A row of the wallet that belongs to `main`: by its identity id, else by its index. */
@@ -256,15 +249,15 @@ export function creditsModel(main: IdentitySummary, i: CreditsInputs): CreditsMo
   let figure: string | null = null;
   let estimate: string | null = null;
   if (main.balance !== null) {
-    figure = creditBalance(main.balance, i.costs, i.discreet, i.amount, i.masked);
+    figure = creditBalance(main.balance, i.costs, i.discreet, i.figure, i.masked);
     if (i.costs) estimate = i.discreet ? PROFILE_COPY.credits.estimate(i.masked, i.masked) : estimateText(main.balance, i.costs);
   }
   const warning = level === "low" ? PROFILE_COPY.credits.low : level === "empty" ? PROFILE_COPY.credits.empty : null;
   const pending = i.pending
     .filter(ofIdentity(main))
     .map((p): PendingRow => {
-      // Platform said the lock was used: the row's flag, or a call's answer this session (D15).
-      const unknown = p.proved && (p.consumptionUnknown || i.answeredUnknown.has(p.txid));
+      // Platform said the lock was used: the row's flag, or a call's answer this session (D15), until it proves otherwise.
+      const unknown = p.proved && (p.consumptionUnknown || (!p.provedUnused && i.answeredUnknown.has(p.txid)));
       return {
         txid: p.txid,
         title: PROFILE_COPY.pending.title(i.amount(p.duffs)),
@@ -276,7 +269,7 @@ export function creditsModel(main: IdentitySummary, i: CreditsInputs): CreditsMo
     .filter(ofIdentity(main))
     .map((s): StuckRow => ({ step: s.step, title: s.state === "willBeSent" ? PROFILE_COPY.stuck.willBeSent : PROFILE_COPY.stuck.maybeSent, text: PROFILE_COPY.stuck.text }));
   // A stuck funding or a pending lock refuses the next top-up (m4 §2.8): say so before Confirm.
-  const reason = stuck.length > 0 ? stuck[0].title : pending.length > 0 ? PROFILE_COPY.credits.pendingFirst : i.toppingUp ? PROFILE_COPY.credits.toppingUp : null;
+  const reason = i.keyless ? t("home.keysFirst") : stuck.length > 0 ? stuck[0].title : pending.length > 0 ? PROFILE_COPY.credits.pendingFirst : i.toppingUp ? PROFILE_COPY.credits.toppingUp : null;
   return {
     level,
     figure,
@@ -334,9 +327,9 @@ export function tallyRows(c: ContestStatus): TallyRow[] {
   ];
 }
 
-/** The own contest's card while the status is `contestPending` (R1–R6). The temporary name is
- * the contest's own when it reads one, else the main name when it differs from the label (as
- * the Home card says it, DP1-08). */
+/** The own contest's card while the status is `contestPending` (R1–R6). The name until
+ * then is the main name when it differs from the label (as the Home card says it, DP1-08), else the
+ * temporary one the contest reads; none while its names are being read. */
 export function requestModel(
   label: string,
   endsAt: number | null,
@@ -349,11 +342,14 @@ export function requestModel(
 ): RequestModel {
   const C = PROFILE_COPY.request;
   const read = contest && contest.label === label ? contest : undefined;
+  const fromMain = !main.namesUpdating && main.mainName && main.mainName !== label ? main.mainName : null;
   const closed = { temporary: null, instant: false, short: false, failed: null, readFailed: false };
   switch (read?.state.kind) {
     case "won": {
       // The engine's proved result (a won state), never the tally; the instant name stays owned.
-      const kept = instant?.offered ? temporaryForDisplay(read.temporaryName, instant) : null;
+      // A name the user picked stays the main one, so the switch is said only once the engine names the winner.
+      const switched = !main.namesUpdating && main.mainName !== null && homographSafe(main.mainName) === homographSafe(label);
+      const kept = switched && instant?.offered ? temporaryForDisplay(read.temporaryName, instant) : null;
       return { ...closed, state: "won", title: C.won.title(label), lines: [kept ? VOTE_COPY.wonMain(label, kept) : C.won.text], tally: tallyRows(read) };
     }
     case "lost":
@@ -362,12 +358,10 @@ export function requestModel(
       return { ...closed, state: "locked", title: C.locked.title(label), lines: [C.locked.text], tally: tallyRows(read) };
     default: {
       const end = read?.endsAt ?? endsAt;
-      const fromMain = !main.namesUpdating && main.mainName && main.mainName !== label ? main.mainName : null;
-      const temporary = temporaryForDisplay(read?.temporaryName ?? fromMain, instant);
-      const lines: string[] = [C.deciding, end === null ? C.notify : C.endsOn(date(end))];
-      if (temporary) lines.push(temporaryLine(temporary, label, instant?.asked));
+      const temporary = nameDuringVote(fromMain, main.namesUpdating ? null : (read?.temporaryName ?? null), instant);
+      const lines = votingLines(end, date, temporary && temporaryLine(temporary, label, instant?.asked));
       const offer = instantOffer(main, temporary, instant);
-      if (offer?.kind === "failed") lines.push(INSTANT_COPY.failure(offer.label));
+      if (offer?.kind === "failed") lines.push(INSTANT_COPY.failure(offer.label, leftOpen(end)));
       const short = offer?.kind === "short" || (offer?.kind === "failed" && offer.short);
       if (short) lines.push(VOTE_COPY.instantShort);
       return {

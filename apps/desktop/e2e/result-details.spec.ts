@@ -81,8 +81,7 @@ test("CoinJoin move to the Dash wallet: Details opens without moving Done, the t
   const errors = await open(page, "coinjoin-move");
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "coinJoin" }));
   await page.getByTestId("coinjoin-move-open").click();
-  await page.getByTestId("move-mixed-confirm").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("move-mixed-confirm"));
   await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-outcome", "done");
   await detailsInPlace(page, page.getByTestId("move-mixed-close"), page.getByTestId("move-mixed-outcome-title"));
   expect(errors).toEqual([]);
@@ -111,8 +110,7 @@ test("Pay from the Platform balance result: Details opens without moving Done, t
   await page.getByTestId("pay-amount").fill("0.1");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").click();
-  await page.getByTestId("pay-balance-go").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("pay-balance-go"));
   await expect(page.getByTestId("pay-balance-outcome-title")).toHaveText("Payment sent");
   await detailsInPlace(page, page.getByTestId("pay-balance-done"), page.getByTestId("pay-balance-outcome-title"));
   expect(errors).toEqual([]);

@@ -514,6 +514,7 @@ fn offline() -> Offline {
             session,
             wallet: None,
             grant_id: None,
+            refuse_typed_passphrase: false,
         },
         network: DashNetwork::Regtest,
         _dir: Box::new(dir),

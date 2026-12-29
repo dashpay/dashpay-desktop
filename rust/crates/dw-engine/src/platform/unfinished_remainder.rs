@@ -60,13 +60,13 @@ pub(crate) const FEATURE: &str = "shielded_remainder_recover";
 
 /// `platform.feature_off{feature: FEATURE}` on mainnet, read from the
 /// library's network alone: nothing is read, locked or redeemed before it.
-fn refuse_on_mainnet(network: dashcore::Network) -> Result<(), PlatformError> {
-    match network {
-        dashcore::Network::Mainnet => Err(PlatformError::FeatureOff {
+fn require_enabled(lib: &impl FundLib) -> Result<(), PlatformError> {
+    if !lib.feature_enabled(crate::ExperimentalFeature::ShieldedRemainderRecover) {
+        return Err(PlatformError::FeatureOff {
             feature: FEATURE.into(),
-        }),
-        _ => Ok(()),
+        });
     }
+    Ok(())
 }
 
 /// What a recover's checks found, under the shield and fund locks.
@@ -94,7 +94,7 @@ pub(crate) async fn quote(
     lib: &impl FundLib,
     outpoint: OutPoint,
 ) -> Result<RecoverQuote, PlatformError> {
-    if let Err(e) = refuse_on_mainnet(lib.network()) {
+    if let Err(e) = require_enabled(lib) {
         let error = e.code().into();
         return Ok(RecoverQuote::NotApplied { error });
     }
@@ -130,7 +130,7 @@ pub(crate) async fn recover(
     outpoint: OutPoint,
     grant: &str,
 ) -> Result<LockFinish, PlatformError> {
-    if let Err(e) = refuse_on_mainnet(lib.network()) {
+    if let Err(e) = require_enabled(lib) {
         let error = e.code().into();
         return Ok(LockFinish::NotApplied { error });
     }

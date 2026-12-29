@@ -3,11 +3,12 @@
 // and at launch the window offers them once ("Links you opened"). Pure: the sheet is
 // screens/SavedLinks.tsx, the offer App.tsx.
 
-import { errorMessage, hasCode } from "../api/backend";
+import { hasCode } from "../api/backend";
+import { errorMessage } from "../api/errorText";
 import type { StashedLinkInfo, StashedLinkKindName } from "../api/generated/types";
 import { messageTable, t } from "../i18n";
 
-export const SavedLinksText = messageTable("app.savedLinks", ["title", "intro", "open", "remove", "later", "saved", "invitationSaved", "gone", "loadFailed", "held"] as const);
+export const SavedLinksText = messageTable("app.savedLinks", ["title", "open", "remove", "later", "saved", "invitationSaved", "gone", "loadFailed", "held"] as const);
 
 /** Why a link was not removed. `invalid_argument` is also a malformed id's, but the window sends only
  * ids the stash listed, so only a claim's hold reaches this today (DP5-03 D12, Opus-h r1 n3). */
@@ -57,9 +58,11 @@ export const liveLinkCount = (): number => liveLinks;
 
 /** What an offer opens, `links` oldest first as `stashed_links` lists them: after onboarding the
  * newest invitation's claim screen (DP5-03 D2), else the "Links you opened" dialog; nothing
- * without links. */
-export function offerTarget(links: StashedLinkInfo[], afterOnboarding: boolean): { claim: string } | "sheet" | null {
+ * without links. With `invitationsOnHome` (a phone, whose Home shows a saved invitation as its own
+ * card) invitations alone open nothing: the card is the one place they show. */
+export function offerTarget(links: StashedLinkInfo[], afterOnboarding: boolean, invitationsOnHome = false): { claim: string } | "sheet" | null {
   if (links.length === 0) return null;
+  if (invitationsOnHome && !afterOnboarding && links.every((l) => l.kind === "invitation")) return null;
   const invitation = afterOnboarding ? links.findLast((l) => l.kind === "invitation") : undefined;
   return invitation ? { claim: invitation.id } : "sheet";
 }

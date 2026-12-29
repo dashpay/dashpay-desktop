@@ -19,6 +19,16 @@
 /// `MAX_JSON_DEPTH` (rc.3 `univalue/lib/univalue_read.cpp:20`).
 const MAX_DEPTH: usize = 512;
 
+/// Returned when [`Json::push_kv`] or [`Json::push`] is called on a JSON value
+/// of the wrong type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum JsonTypeError {
+    #[error("push_kv on a non-object")]
+    NotObject,
+    #[error("push on a non-array")]
+    NotArray,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Json {
     Null,
@@ -28,6 +38,36 @@ pub enum Json {
     Str(Vec<u8>),
     Arr(Vec<Json>),
     Obj(Vec<(Vec<u8>, Json)>),
+}
+
+fn push_kv_entries(entries: &mut Vec<(Vec<u8>, Json)>, key: &str, value: Json) {
+    match entries.iter_mut().find(|(k, _)| k == key.as_bytes()) {
+        Some((_, v)) => *v = value,
+        None => entries.push((key.as_bytes().to_vec(), value)),
+    }
+}
+
+/// An object under construction: statically an object, so inserting keys cannot
+/// fail with [`JsonTypeError`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct JsonObject(Vec<(Vec<u8>, Json)>);
+
+impl JsonObject {
+    pub(crate) fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    pub(crate) fn push_kv(&mut self, key: &str, value: Json) {
+        push_kv_entries(&mut self.0, key, value);
+    }
+
+    pub(crate) fn entries(&self) -> &[(Vec<u8>, Json)] {
+        &self.0
+    }
+
+    pub(crate) fn into_json(self) -> Json {
+        Json::Obj(self.0)
+    }
 }
 
 impl Json {
@@ -48,24 +88,24 @@ impl Json {
     }
 
     /// `pushKV`: replaces the first value under `key`, else appends
-    /// (rc.3 `univalue/lib/univalue.cpp:126-135`). Panics on a non-object,
-    /// as UniValue throws.
-    pub fn push_kv(&mut self, key: &str, value: Json) {
+    /// (rc.3 `univalue/lib/univalue.cpp:126-135`). Returns
+    /// [`JsonTypeError::NotObject`] on a non-object, where UniValue throws.
+    pub fn push_kv(&mut self, key: &str, value: Json) -> Result<(), JsonTypeError> {
         let Json::Obj(entries) = self else {
-            panic!("push_kv on a non-object");
+            return Err(JsonTypeError::NotObject);
         };
-        match entries.iter_mut().find(|(k, _)| k == key.as_bytes()) {
-            Some((_, v)) => *v = value,
-            None => entries.push((key.as_bytes().to_vec(), value)),
-        }
+        push_kv_entries(entries, key, value);
+        Ok(())
     }
 
-    /// `push_back` on an array.
-    pub fn push(&mut self, value: Json) {
+    /// `push_back` on an array. Returns [`JsonTypeError::NotArray`] on a
+    /// non-array.
+    pub fn push(&mut self, value: Json) -> Result<(), JsonTypeError> {
         let Json::Arr(values) = self else {
-            panic!("push on a non-array");
+            return Err(JsonTypeError::NotArray);
         };
         values.push(value);
+        Ok(())
     }
 
     /// `find_value`: the first value under `key`, or `None` (UniValue's
@@ -748,10 +788,52 @@ mod tests {
         assert_eq!(v.find("k").unwrap().get_u64(), Some(1));
         assert_eq!(v.write(0), br#"{"k":1,"k":2}"#);
         let mut o = Json::obj();
-        o.push_kv("k", Json::int(1));
-        o.push_kv("j", Json::int(2));
-        o.push_kv("k", Json::int(3));
+        o.push_kv("k", Json::int(1)).unwrap();
+        o.push_kv("j", Json::int(2)).unwrap();
+        o.push_kv("k", Json::int(3)).unwrap();
         assert_eq!(o.write(0), br#"{"k":3,"j":2}"#);
+    }
+
+    #[test]
+    fn test_QT_126_push_kv_rejects_non_objects() {
+        for value in [
+            Json::Null,
+            Json::Bool(true),
+            Json::int(1),
+            Json::str("x"),
+            Json::Arr(vec![Json::int(1)]),
+        ] {
+            let mut v = value.clone();
+            assert_eq!(
+                v.push_kv("k", Json::int(2)),
+                Err(JsonTypeError::NotObject),
+                "{value:?}"
+            );
+            assert_eq!(v, value);
+        }
+    }
+
+    #[test]
+    fn test_QT_126_push_rejects_non_arrays() {
+        for value in [
+            Json::Null,
+            Json::Bool(false),
+            Json::int(1),
+            Json::str("x"),
+            Json::obj(),
+        ] {
+            let mut v = value.clone();
+            assert_eq!(
+                v.push(Json::int(2)),
+                Err(JsonTypeError::NotArray),
+                "{value:?}"
+            );
+            assert_eq!(v, value);
+        }
+        let mut arr = Json::Arr(Vec::new());
+        assert_eq!(arr.push(Json::int(1)), Ok(()));
+        assert_eq!(arr.push(Json::str("a")), Ok(()));
+        assert_eq!(arr.write(0), br#"[1,"a"]"#);
     }
 
     #[test]

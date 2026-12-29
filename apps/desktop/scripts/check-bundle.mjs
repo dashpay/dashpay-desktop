@@ -57,11 +57,14 @@ function* views(name, text) {
   const read = plain(text);
   if (read !== text) yield [`${name} (escapes and separators read)`, read];
 }
+// The third-party license notice (licenses/, a `?raw` chunk) is not fixture content, but its thousands of words
+// hold one ("New York"). Its exact text, as a template literal, is left out; anything beside it is still read.
+const notice = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../licenses/THIRD-PARTY-LICENSES.txt"), "utf8").replace(/[\\`]|\$\{/g, "\\$&");
 const texts = [];
 let fileCount = 0;
 for (const f of files(dir)) {
   fileCount += 1;
-  const text = readFileSync(f, "utf8");
+  const text = readFileSync(f, "utf8").replace(notice, "");
   texts.push(...views(relative(dir, f), text));
   for (const decoded of dataUrls(text)) texts.push(...views(`${relative(dir, f)} (a data: URL)`, decoded));
 }

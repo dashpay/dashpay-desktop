@@ -25,13 +25,13 @@ use crate::protocol::{
     TAG_SESSION_PROPOSE_REJECT, TAG_SESSION_PROPOSE_RESP, TAG_SESSION_REQUEST_RESP,
     TAG_SESSION_SETTLE, TTL_PAIRING_DELETE, TTL_PAIRING_PING, TTL_PROPOSE, TTL_REQUEST,
     TTL_SESSION_DELETE, TTL_SESSION_PING, TTL_SETTLE, VerifyStatus, WC_ERR_EXPIRED,
-    WC_ERR_USER_DISCONNECTED, WC_ERR_USER_REJECTED, build_approved_namespaces, validate_proposal,
-    validate_session_request,
+    WC_ERR_USER_DISCONNECTED, WC_ERR_USER_REJECTED, build_approved_namespaces,
+    validate_proposal_for, validate_session_request_for,
 };
 use crate::relay::{RelayClient, RelaySubscriptionData};
 use crate::requests::{Reply, RequestKey, Requests, Route, Stage};
 use crate::uri::PairingUri;
-use crate::{DEFAULT_RELAY_URL, Error, PROJECT_ID_ENV, wallet_metadata};
+use crate::{DEFAULT_RELAY_URL, Error, PROJECT_ID_ENV, WalletConnectNetwork, wallet_metadata_for};
 
 const MAX_PAIRINGS: usize = 32;
 const MAX_SESSIONS: usize = 32;
@@ -67,6 +67,10 @@ fn resolve_project_id(runtime: Option<&str>, built_in: Option<&str>) -> Option<S
 
 impl ClientConfig {
     pub fn from_env(enabled: bool) -> Self {
+        Self::from_env_for(enabled, WalletConnectNetwork::Testnet)
+    }
+
+    pub fn from_env_for(enabled: bool, network: WalletConnectNetwork) -> Self {
         Self {
             enabled,
             project_id: resolve_project_id(
@@ -74,7 +78,7 @@ impl ClientConfig {
                 option_env!("DW_WALLETCONNECT_DEFAULT_PROJECT_ID"),
             ),
             relay_url: DEFAULT_RELAY_URL.into(),
-            metadata: wallet_metadata(),
+            metadata: wallet_metadata_for(network),
         }
     }
 
@@ -137,6 +141,7 @@ impl WalletEventReceiver {
 
 struct Inner {
     config: ClientConfig,
+    network: WalletConnectNetwork,
     auth_key: RelayAuthKey,
     pairings: BTreeMap<String, PersistedPairing>,
     sessions: BTreeMap<String, PersistedSession>,
@@ -304,6 +309,14 @@ impl WalletConnectClient {
         config: ClientConfig,
         persisted: Option<PersistedState>,
     ) -> Result<(Self, WalletEventReceiver), Error> {
+        Self::new_for_network(config, persisted, WalletConnectNetwork::Testnet)
+    }
+
+    pub fn new_for_network(
+        config: ClientConfig,
+        persisted: Option<PersistedState>,
+        network: WalletConnectNetwork,
+    ) -> Result<(Self, WalletEventReceiver), Error> {
         let auth_key = RelayAuthKey::generate()?;
         let sessions =
             persisted.map_or_else(BTreeMap::new, |state| live_sessions(state, unix_seconds()));
@@ -312,6 +325,7 @@ impl WalletConnectClient {
         let (critical_events_tx, critical_rx) = mpsc::channel(WALLET_CRITICAL_EVENT_QUEUE_CAP);
         let inner = Inner {
             config,
+            network,
             auth_key,
             pairings: BTreeMap::new(),
             sessions,
@@ -1186,7 +1200,8 @@ impl WalletConnectClient {
             return Err(Error::Relay(NOT_CONNECTED.into()));
         };
 
-        let plan = match validate_proposal(&proposal, now) {
+        let network = self.inner.lock().await.network;
+        let plan = match validate_proposal_for(&proposal, now, network) {
             Ok(plan) => plan,
             Err(err) => {
                 let _ = Self::publish_error(
@@ -2026,7 +2041,8 @@ impl WalletConnectClient {
                             }),
                             verify_status: VerifyStatus::Unverified,
                         };
-                        if let Err(err) = validate_proposal(&proposal, now) {
+                        let network = self.inner.lock().await.network;
+                        if let Err(err) = validate_proposal_for(&proposal, now, network) {
                             if let Some(relay) = relay {
                                 self.spawn_publish_error(
                                     relay,
@@ -2170,10 +2186,12 @@ impl WalletConnectClient {
                                 return;
                             }
                         };
-                        if let Err(err) = validate_session_request(
+                        let network = self.inner.lock().await.network;
+                        if let Err(err) = validate_session_request_for(
                             &namespaces,
                             &req_params.chain_id,
                             &req_params.request.method,
+                            network,
                         ) {
                             if let Some(relay) = relay {
                                 self.spawn_publish_error(
@@ -2422,7 +2440,7 @@ pub fn unix_seconds() -> u64 {
 mod tests {
     use super::*;
     use crate::protocol::{ApprovedNamespace, TAG_SESSION_SETTLE_RESP};
-    use crate::{DASHEVO_NAMESPACE, DASHEVO_TESTNET_CHAIN, METHOD_APP_CONNECT};
+    use crate::{DASHEVO_NAMESPACE, DASHEVO_TESTNET_CHAIN, METHOD_APP_CONNECT, wallet_metadata};
     use futures_util::{SinkExt, StreamExt};
     use serde::Serialize;
     use std::sync::atomic::AtomicUsize;

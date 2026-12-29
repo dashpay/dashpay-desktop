@@ -40,7 +40,7 @@ describe("fixture DashPay card (DP6-03)", () => {
     clearMocks();
     installFixture({ scenario });
     const [wallet, status, sync, trustedOnly] = await Promise.all([cmd.walletInfo(W), cmd.dashpayStatus(W), cmd.dashpaySyncStatus(W), cmd.trustedQuorumsOnly()]);
-    return dashpayInfo({ noWallet: false, watchOnly: wallet.watchOnly, status, sync, syncError: null, quorumSource: undefined, trustedOnly, now: 0 }).state;
+    return dashpayInfo({ noWallet: false, watchOnly: wallet.watchOnly, status, sync, networkStopped: false, syncError: null, quorumSource: undefined, trustedOnly, now: 0 }).state;
   }
 
   it("each state has its scenario", async () => {
@@ -130,29 +130,31 @@ describe("fixture Peers and Repair", () => {
 
   it("rescans with progress until the tip, refuses a second one, and cancels", async () => {
     const tip = (await cmd.syncStatus()).tipHeight!;
-    expect(await code(cmd.rescan({ kind: "height", height: tip + 1 }))).toBe("height_out_of_range");
-    await cmd.rescan({ kind: "height", height: tip - 25_000 });
-    expect(await code(cmd.rescan({ kind: "genesis" }))).toBe("rescan_in_progress");
+    expect(await code(cmd.rescan({ kind: "height", height: tip + 1 }, null))).toBe("height_out_of_range");
+    await cmd.rescan({ kind: "height", height: tip - 25_000 }, null);
+    expect(await code(cmd.rescan({ kind: "genesis" }, null))).toBe("rescan_in_progress");
     const seen: number[] = [];
     for (let p = await cmd.rescanProgress(); p; p = await cmd.rescanProgress()) seen.push(p.currentHeight!);
     expect(seen).toEqual([tip - 25_000, tip - 15_000, tip - 5_000]);
-    await cmd.rescan({ kind: "walletBirth" });
+    await cmd.rescan({ kind: "walletBirth" }, null);
     expect(await cmd.cancelRescan()).toBe(true);
     expect(await cmd.rescanProgress()).toBeNull();
     expect(await cmd.cancelRescan()).toBe(false);
   });
 
-  it("resets chain data only while SPV is stopped", async () => {
-    expect(await code(cmd.resetChainData())).toBe("spv_running");
-    await cmd.stopSpv();
-    expect(await cmd.spvRunning()).toBe(false);
-    await cmd.resetChainData();
+  it("resets chain data and goes on syncing, unless that waits for Wi-Fi", async () => {
+    await cmd.resetChainData(null);
+    expect([await cmd.spvRunning(), await cmd.syncWait()]).toMatchObject([true, { waits: false }]);
+    const answer = await cmd.answerWifi("wait", true);
+    await cmd.resetChainData(null);
     await cmd.startSpv();
+    expect([await cmd.spvRunning(), await cmd.syncWait()]).toMatchObject([false, { number: answer, waits: true }]);
+    await cmd.wifiImportEnded(answer, true);
     expect(await cmd.spvRunning()).toBe(true);
   });
 
   it("a lower birth height schedules a rescan from it (IOS-113, IOS-034)", async () => {
-    await cmd.setBirthHeight(W, 1_100_000);
+    await cmd.setBirthHeight(W, 1_100_000, null);
     expect(await cmd.rescanProgress()).toMatchObject({ fromHeight: 1_100_000 });
     await cmd.cancelRescan();
     expect(await cmd.dropUnconfirmed(null)).toBe(1);
@@ -197,20 +199,20 @@ describe("fixture Sign/Verify", () => {
 });
 
 describe("fixture PSBT", () => {
-  it("analyzes, signs under a spend grant covering the total, and broadcasts", async () => {
+  it("analyzes, signs under a grant for that PSBT covering the total, and broadcasts", async () => {
     const a = await cmd.analyzePsbt(W, FIXTURE_PSBT.unsigned);
     expect(a).toMatchObject({ status: "needsSignatures", signability: "canSign", unsignedInputs: 2, fee: 226, total: 150_000_226 });
     expect((await cmd.analyzePsbt(null, FIXTURE_PSBT.unsigned)).signability).toBe("noWallet");
     expect((await cmd.analyzePsbt(W, FIXTURE_PSBT.foreign)).signability).toBe("noMatchingKeys");
     expect(await code(cmd.analyzePsbt(W, "bm90IGEgcHNidA=="))).toBe("psbt.invalid");
-    expect(await code(cmd.broadcastPsbt(FIXTURE_PSBT.unsigned))).toBe("psbt.not_complete");
+    expect(await code(cmd.broadcastPsbt(FIXTURE_PSBT.unsigned, null))).toBe("psbt.not_complete");
 
-    const short = await cmd.authorize({ kind: "spend", maxDuffs: a.total! - 1 }, W, PASS);
+    const short = await cmd.authorize({ kind: "payment", maxDuffs: a.total! - 1, to: { kind: "psbt", psbt: FIXTURE_PSBT.unsigned } }, W, PASS);
     expect(await code(cmd.signPsbt(W, FIXTURE_PSBT.unsigned, short.id))).toBe("psbt.grant_exceeded");
-    const grant = await cmd.authorize({ kind: "spend", maxDuffs: a.total! }, W, PASS);
+    const grant = await cmd.authorize({ kind: "payment", maxDuffs: a.total!, to: { kind: "psbt", psbt: FIXTURE_PSBT.unsigned } }, W, PASS);
     const signed = await cmd.signPsbt(W, FIXTURE_PSBT.unsigned, grant.id);
     expect(await cmd.analyzePsbt(W, signed)).toMatchObject({ status: "complete", unsignedInputs: 0 });
-    expect(await cmd.broadcastPsbt(signed)).toMatch(/^[0-9a-f]{64}$/);
+    expect(await cmd.broadcastPsbt(signed, null)).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("Create Unsigned makes a PSBT of the draft that the PSBT tab can read (QT-077)", async () => {

@@ -35,7 +35,8 @@
 //! promotion or demotion is tried.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
@@ -485,6 +486,11 @@ const PENDING_OBSERVATION_SECS: u64 = 60 * 60;
 /// dash-qt's 1 s panel timer: status refresh and event rate.
 const TICK: Duration = Duration::from_secs(1);
 
+/// The queue listener's stream holds at most this many frames, and bytes; a
+/// `dsq` is about 170 bytes with its header.
+const LISTENER_FRAMES: usize = 64;
+const LISTENER_BYTES: usize = 64 << 10;
+
 fn encode_settings(s: &CoinJoinSettings) -> String {
     format!(
         "enabled={};multi={};sessions={};rounds={};amount={};goal={};cap={}",
@@ -609,17 +615,94 @@ impl Drop for ResetClaim<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CachedRoundsHistoryKey {
+    mark: Option<CoinMark>,
+    history_revision: u64,
+    owned_revision: u64,
+}
+
+struct CachedRoundsHistory {
+    key: CachedRoundsHistoryKey,
+    txs: Arc<HashMap<Txid, WalletTx>>,
+    used: bool,
+}
+
+fn owned_revision(owned: &HashMap<ScriptBuf, crate::history::Owned>) -> u64 {
+    owned.iter().fold(0, |revision, (script, address)| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        script.hash(&mut hasher);
+        address.coinjoin.hash(&mut hasher);
+        revision ^ hasher.finish()
+    })
+}
+
+fn compact_rounds_history(
+    history: &HashMap<Txid, TxEntry>,
+    owned: &HashMap<ScriptBuf, crate::history::Owned>,
+) -> (HashMap<Txid, WalletTx>, bool) {
+    let txs = history
+        .iter()
+        .map(|(txid, e)| {
+            (
+                *txid,
+                WalletTx {
+                    outputs: e.tx.output.iter().map(|o| o.value).collect(),
+                    outputs_mine: e
+                        .tx
+                        .output
+                        .iter()
+                        .map(|o| owned.contains_key(&o.script_pubkey))
+                        .collect(),
+                    inputs: e
+                        .tx
+                        .input
+                        .iter()
+                        .enumerate()
+                        .map(|(i, input)| {
+                            let value = crate::history::resolve_own_input(
+                                e.own_inputs.get(&(i as u32)),
+                                Some(&input.previous_output),
+                                history,
+                                owned,
+                            )
+                            .map(|(v, _)| v);
+                            (input.previous_output, value)
+                        })
+                        .collect(),
+                },
+            )
+        })
+        .collect();
+    let used = history.values().any(|entry| {
+        entry.tx.output.iter().any(|o| {
+            owned
+                .get(&o.script_pubkey)
+                .is_some_and(|address| address.coinjoin)
+        })
+    });
+    (txs, used)
+}
+
 /// Per-session CoinJoin state (one per [`NetworkSession`]).
 pub(crate) struct CoinJoinRuntime {
     settings: RwLock<CoinJoinSettings>,
     /// Held across a settings write's store and its in-memory change, so
     /// what is stored is what is applied.
     settings_write: tokio::sync::Mutex<()>,
+    /// Invalidates pending starts even if CoinJoin is enabled again before they finish.
+    disable_epoch: AtomicU64,
     mixers: Mutex<HashMap<WalletId, Mixer>>,
     status: RwLock<HashMap<WalletId, CoinJoinStatus>>,
     /// The wallet's coin mark (`EventHub::coin_mark`) each cached status
     /// was computed at.
     computed_at: Mutex<HashMap<WalletId, Option<CoinMark>>>,
+    /// Compact transaction views for CoinJoin rounds, reused while the
+    /// wallet's history revision and owned scripts match.
+    rounds_history: Mutex<HashMap<WalletId, CachedRoundsHistory>>,
+    /// Eviction generations prevent an in-flight projection from being
+    /// republished after a wallet closes or is removed.
+    rounds_history_epoch: Mutex<HashMap<WalletId, u64>>,
     queues: Mutex<QueueManager>,
     picker: Mutex<PeerPicker>,
     /// Wallets whose status a host asked for recently (UNIX seconds).
@@ -636,6 +719,12 @@ pub(crate) struct CoinJoinRuntime {
     /// Tests: stand-ins for a sweep's broadcast and chunk size.
     #[cfg(test)]
     pub(crate) sweep_hooks: Mutex<sweep_test_hooks::Hooks>,
+    /// Tests: what became of each queue the listener received.
+    #[cfg(test)]
+    queue_verdicts: Mutex<Vec<dw_coinjoin::queue::QueueVerdict>>,
+    /// Tests: held, the listener stops at the queue it took.
+    #[cfg(test)]
+    listener_gate: tokio::sync::Mutex<()>,
 }
 
 impl CoinJoinRuntime {
@@ -643,9 +732,12 @@ impl CoinJoinRuntime {
         Self {
             settings: RwLock::new(settings),
             settings_write: tokio::sync::Mutex::new(()),
+            disable_epoch: AtomicU64::new(0),
             mixers: Mutex::new(HashMap::new()),
             status: RwLock::new(HashMap::new()),
             computed_at: Mutex::new(HashMap::new()),
+            rounds_history: Mutex::new(HashMap::new()),
+            rounds_history_epoch: Mutex::new(HashMap::new()),
             queues: Mutex::new(QueueManager::default()),
             picker: Mutex::new(PeerPicker::default()),
             watched: Mutex::new(HashMap::new()),
@@ -657,6 +749,10 @@ impl CoinJoinRuntime {
             sweep_finished: tokio::sync::Notify::new(),
             #[cfg(test)]
             sweep_hooks: Mutex::default(),
+            #[cfg(test)]
+            queue_verdicts: Mutex::default(),
+            #[cfg(test)]
+            listener_gate: tokio::sync::Mutex::default(),
         }
     }
 
@@ -1045,13 +1141,23 @@ impl MixView {
     /// inputs it spends: fully mixed coins on the CoinJoin account (the
     /// session signer's), final, free, shuffled (`SelectRebalanceInputs`,
     /// client.cpp:1308-1365). Those without enough inputs are left out.
+    #[cfg(test)]
     pub(crate) fn rebalance_plan(
         &self,
         network: &crate::DashNetwork,
         goal: u32,
         v24_active: bool,
     ) -> Vec<(Rebalance, Vec<MixCoin>)> {
-        if !conversions_allowed(network) {
+        self.rebalance_plan_allowed(conversions_allowed(network), goal, v24_active)
+    }
+
+    pub(crate) fn rebalance_plan_allowed(
+        &self,
+        allowed: bool,
+        goal: u32,
+        v24_active: bool,
+    ) -> Vec<(Rebalance, Vec<MixCoin>)> {
+        if !allowed {
             return Vec::new();
         }
         let mut coins: Vec<MixCoin> = self
@@ -1401,6 +1507,7 @@ impl NetworkSession {
                 .write()
                 .unwrap_or_else(|p| p.into_inner()) = settings;
             if !settings.enabled {
+                this.coinjoin.disable_epoch.fetch_add(1, Ordering::SeqCst);
                 let mixing: Vec<WalletId> = this
                     .coinjoin
                     .mixers()
@@ -1558,6 +1665,15 @@ impl NetworkSession {
     /// Core's balances, read under `fence` (`coins.rs`).
     pub(crate) async fn mix_view(&self, fence: &CoinFence) -> Result<MixView, EngineError> {
         let wallet_id = fence.wallet_id();
+        let history_revision = self.hub.history.revision(&wallet_id);
+        let history_epoch = self
+            .coinjoin
+            .rounds_history_epoch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&wallet_id)
+            .copied()
+            .unwrap_or_default();
         let wallet = self.wallet(&wallet_id).await?;
         let snapshot = self.coin_snapshot(fence, &wallet).await?;
         let salt = self.salt_of(wallet_id).await?;
@@ -1576,41 +1692,72 @@ impl NetworkSession {
                 .collect();
             (owned, paths)
         };
-        let history = self.hub.history.snapshot(&wallet_id);
-        let txs: HashMap<Txid, WalletTx> = history
-            .iter()
-            .map(|(txid, e)| {
-                (
-                    *txid,
-                    WalletTx {
-                        outputs: e.tx.output.iter().map(|o| o.value).collect(),
-                        outputs_mine: e
-                            .tx
-                            .output
-                            .iter()
-                            .map(|o| owned.contains_key(&o.script_pubkey))
-                            .collect(),
-                        inputs: e
-                            .tx
-                            .input
-                            .iter()
-                            .enumerate()
-                            .map(|(i, input)| {
-                                let value = crate::history::resolve_own_input(
-                                    e.own_inputs.get(&(i as u32)),
-                                    Some(&input.previous_output),
-                                    &history,
-                                    &owned,
-                                )
-                                .map(|(v, _)| v);
-                                (input.previous_output, value)
-                            })
-                            .collect(),
-                    },
-                )
+        let mark = self.hub.coin_mark(&wallet_id);
+        let key = CachedRoundsHistoryKey {
+            mark,
+            history_revision,
+            owned_revision: owned_revision(&owned),
+        };
+        let cache_is_current = self.hub.history.revision(&wallet_id) == history_revision
+            && self
+                .coinjoin
+                .rounds_history_epoch
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&wallet_id)
+                .copied()
+                .unwrap_or_default()
+                == history_epoch;
+        let cached = cache_is_current
+            .then(|| {
+                self.coinjoin
+                    .rounds_history
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&wallet_id)
+                    .filter(|history| history.key == key)
+                    .map(|history| (Arc::clone(&history.txs), history.used))
             })
-            .collect();
-        let mut calc = RoundsCalculator::new(&txs);
+            .flatten();
+        let (txs, history_used) = if let Some(cached) = cached {
+            cached
+        } else {
+            let ((txs, used), projected_revision) =
+                self.hub.history.read_with_revision(&wallet_id, |history| {
+                    compact_rounds_history(history, &owned)
+                });
+            let txs = Arc::new(txs);
+            let still_current = projected_revision == history_revision
+                && projected_revision == self.hub.history.revision(&wallet_id);
+            let epochs = self
+                .coinjoin
+                .rounds_history_epoch
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if still_current && epochs.get(&wallet_id).copied().unwrap_or_default() == history_epoch
+            {
+                let mut cached = self
+                    .coinjoin
+                    .rounds_history
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                let publish = cached
+                    .get(&wallet_id)
+                    .is_none_or(|history| history.key.history_revision <= projected_revision);
+                if publish {
+                    cached.insert(
+                        wallet_id,
+                        CachedRoundsHistory {
+                            key,
+                            txs: Arc::clone(&txs),
+                            used,
+                        },
+                    );
+                }
+            }
+            (txs, used)
+        };
+        let mut calc = RoundsCalculator::new(txs.as_ref());
         let mut view_coin = |coin: WalletCoin| {
             let path = paths.get(&coin.utxo.address).cloned();
             let denominated = coin.counted_denomination;
@@ -1640,13 +1787,7 @@ impl NetworkSession {
             settings.rounds,
             snapshot.height,
         );
-        balances.used |= history.values().any(|entry| {
-            entry.tx.output.iter().any(|o| {
-                owned
-                    .get(&o.script_pubkey)
-                    .is_some_and(|address| address.coinjoin)
-            })
-        });
+        balances.used |= history_used;
         let total = (coins.iter())
             .filter(|c| c.coin.excluded.is_none())
             .map(MixViewCoin::value)
@@ -1789,11 +1930,10 @@ impl NetworkSession {
         });
         let max =
             progress::max_to_anonymize(b.anonymizable, b.fully_mixed, settings.target_amount_dash);
-        let watch_only = !self.vault.has_wallet_secret(&wallet_id.0);
-        let unavailable = if !settings.enabled {
-            Some(Unavailable::Disabled)
-        } else if watch_only {
+        let unavailable = if !self.vault.has_wallet_secret(&wallet_id.0) {
             Some(Unavailable::WatchOnly)
+        } else if !settings.enabled {
+            Some(Unavailable::Disabled)
         } else if view.total < MIN_MIXING_BALANCE {
             Some(Unavailable::InsufficientFunds {
                 min_duffs: MIN_MIXING_BALANCE,
@@ -1969,6 +2109,7 @@ impl NetworkSession {
 
     /// "Start CoinJoin" for a wallet (QT-044, QT-112). Idempotent.
     pub async fn start_mixing(self: &Arc<Self>, wallet_id: WalletId) -> Result<(), EngineError> {
+        let disable_epoch = self.coinjoin.disable_epoch.load(Ordering::SeqCst);
         let this = Arc::clone(self);
         self.on_runtime(async move {
             let _op = this.enter().await?;
@@ -2012,6 +2153,9 @@ impl NetworkSession {
             let weak = Arc::downgrade(&this);
             {
                 let mut mixers = this.coinjoin.mixers();
+                if this.coinjoin.disable_epoch.load(Ordering::SeqCst) != disable_epoch {
+                    return Err(CoinJoinFailure::Disabled.into());
+                }
                 let m = mixers.entry(wallet_id).or_default();
                 // A move claimed the account since the check above.
                 if m.sweeping {
@@ -2069,6 +2213,20 @@ impl NetworkSession {
         .await
     }
 
+    /// [`Self::stop_mixing`] for every wallet of a vault that locks for good.
+    pub(crate) async fn stop_all_mixing(self: &Arc<Self>) -> Result<(), EngineError> {
+        let this = Arc::clone(self);
+        self.on_runtime(async move {
+            let wallets: Vec<WalletId> = this.coinjoin.mixers().keys().copied().collect();
+            for wallet_id in wallets {
+                this.halt_mixing(wallet_id, StopReason::VaultLocked);
+                this.refresh_coinjoin_status(wallet_id).await;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     /// Stops a wallet's loop and sessions and records why.
     pub(crate) fn halt_mixing(&self, wallet_id: WalletId, reason: StopReason) {
         let collateral: Vec<(SpendOwner, Vec<OutPoint>)>;
@@ -2120,6 +2278,25 @@ impl NetworkSession {
         (self.coinjoin.computed_at.lock())
             .unwrap_or_else(|p| p.into_inner())
             .remove(&wallet_id);
+        self.clear_coinjoin_rounds_history(wallet_id);
+    }
+
+    /// Evicts a wallet's compact CoinJoin history projection. The epoch also
+    /// invalidates a build that was already reading the wallet when eviction
+    /// began.
+    pub(crate) fn clear_coinjoin_rounds_history(&self, wallet_id: WalletId) {
+        let mut epochs = self
+            .coinjoin
+            .rounds_history_epoch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let epoch = epochs.entry(wallet_id).or_default();
+        *epoch = epoch.wrapping_add(1);
+        self.coinjoin
+            .rounds_history
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&wallet_id);
     }
 
     // ---- queue listener and masternode list --------------------------------
@@ -2155,7 +2332,9 @@ impl NetworkSession {
     /// Keeps one connection to a random masternode with `senddsq` open
     /// while any wallet mixes, feeding announced queues into the queue
     /// manager (Core clients learn queues from every peer; an SPV wallet
-    /// has no Core peers of its own).
+    /// has no Core peers of its own). A peer that sends queues faster than
+    /// they are checked waits; one that sends a frame past
+    /// [`LISTENER_BYTES`] is dropped for another masternode.
     fn ensure_queue_listener(self: &Arc<Self>) {
         let mut slot = self
             .coinjoin
@@ -2202,13 +2381,19 @@ impl NetworkSession {
                         continue;
                     }
                 };
-                let mut rx = session.subscribe(&[dw_p2p::commands::DSQUEUE]);
-                while let Some(msg) = rx.recv().await {
+                let mut rx = session.subscribe_bounded(
+                    &[dw_p2p::commands::DSQUEUE],
+                    LISTENER_FRAMES,
+                    LISTENER_BYTES,
+                );
+                while let Some(delivery) = rx.recv().await {
                     let Some(this) = weak.upgrade() else { return };
                     if !this.coinjoin.any_mixing() {
                         return;
                     }
-                    if let Ok(dsq) = Queue::decode(&msg.payload) {
+                    #[cfg(test)]
+                    let _gate = this.coinjoin.listener_gate.lock().await;
+                    if let Ok(dsq) = Queue::decode(&delivery.message.payload) {
                         this.receive_queue(dsq);
                     }
                 }
@@ -2241,6 +2426,8 @@ impl NetworkSession {
             .unwrap_or_else(|p| p.into_inner())
             .receive(dsq, mn.as_ref(), now_secs() as i64, enabled);
         tracing::trace!(?verdict, "dsq");
+        #[cfg(test)]
+        (self.coinjoin.queue_verdicts.lock().unwrap()).push(verdict);
     }
 
     // ---- funding transactions ----------------------------------------------
@@ -2655,11 +2842,14 @@ impl NetworkSession {
         // Post-V24 conversions are looked for before the "nothing to do"
         // exits (client.cpp:1035-1062): they matter once everything is
         // mixed.
-        let wanted = conversions_allowed(&self.network)
+        let allow_conversions =
+            self.feature_enabled(crate::ExperimentalFeature::CoinJoinConversions);
+        let wanted = allow_conversions
             && !rebalance::opportunities(&view.rebalance_counts(), settings.denoms_goal, true)
                 .is_empty();
         let v24_active = wanted && self.v24_known_active().await;
-        let rebalances = view.rebalance_plan(&self.network, settings.denoms_goal, v24_active);
+        let rebalances =
+            view.rebalance_plan_allowed(allow_conversions, settings.denoms_goal, v24_active);
         if needs < 0 && rebalances.is_empty() {
             self.set_mix_status(wallet_id, StatusCode::Idle);
             return Ok(());
@@ -3166,7 +3356,7 @@ impl NetworkSession {
             if marked == Some(crate::keys::WideScan::Done) {
                 let manager = this.manager()?;
                 let (_, ranges) = this.apply_stored_ranges(&manager, wallet_id, true).await;
-                let widened = crate::keys::ensure_coinjoin_scan_gap(&manager, wallet_id).await;
+                let widened = this.ensure_coinjoin_scan_gap(&manager, wallet_id).await;
                 if ranges.is_ok() && widened.is_ok() {
                     this.set_wide_scan(wallet_id, marked).await;
                 }
@@ -3876,6 +4066,7 @@ impl NetworkSession {
             let mut fees: Vec<u64> = Vec::with_capacity(picked.chunks.len());
             // A consolidation's reserved CoinJoin address, per signed chunk.
             let mut addresses: Vec<Address> = Vec::new();
+            let mut wallet_addresses = BTreeSet::new();
             // Return to Core receive addresses already picked in this sweep.
             let mut return_addresses: HashSet<Address> = HashSet::new();
             let mut sign_failure = None;
@@ -3887,11 +4078,15 @@ impl NetworkSession {
             };
             for chunk in &picked.chunks {
                 let dest = match target {
-                    SweepTarget::Bip44 => wallet
-                        .core()
-                        .next_receive_address_for_account(0)
-                        .await
-                        .map_err(EngineError::from),
+                    SweepTarget::Bip44 => {
+                        let addr = this
+                            .current_receiving_address(wallet_id, &wallet_addresses)
+                            .await;
+                        if let Ok(ref a) = addr {
+                            wallet_addresses.insert(a.to_string());
+                        }
+                        addr
+                    }
                     SweepTarget::ReturnToCore => {
                         let addr = this
                             .return_receive_address(wallet_id, &return_addresses)
@@ -4742,6 +4937,7 @@ async fn mixing_loop(
     mut stop: watch::Receiver<bool>,
 ) {
     use dw_coinjoin::denoms::{AUTO_TIMEOUT_MAX, AUTO_TIMEOUT_MIN};
+    let mut failed = None;
     let mut next_run = AUTO_TIMEOUT_MIN;
     let mut tick = 0u64;
     loop {
@@ -4786,8 +4982,13 @@ async fn mixing_loop(
             .unwrap_or_else(|p| p.into_inner())
             .expire(now_secs() as i64);
         if tick >= next_run {
-            if let Err(e) = this.auto_denominate(wallet_id).await {
-                tracing::warn!(%wallet_id, error = %e, "CoinJoin step failed");
+            let step = this.auto_denominate(wallet_id).await;
+            // Tried again every few seconds: a reason that goes on is told once.
+            let told = std::mem::replace(&mut failed, step.as_ref().err().map(|e| e.to_string()));
+            if let Err(e) = step {
+                if told != failed {
+                    tracing::warn!(%wallet_id, error = %e, "CoinJoin step failed");
+                }
                 if matches!(e, EngineError::CoinJoin(CoinJoinFailure::VaultLocked)) {
                     this.halt_mixing(wallet_id, StopReason::VaultLocked);
                     this.refresh_coinjoin_status(wallet_id).await;
@@ -5177,18 +5378,42 @@ pub(crate) fn fully_mixed_candidates(view: &MixView) -> Vec<Utxo> {
         .collect()
 }
 
-/// Promotion and demotion run on test networks only for now. On mainnet
-/// mixing stays 1:1: a promotion's check that other participants' inputs
+/// Promotion and demotion default to test networks only for now (Settings can
+/// override this per network via
+/// [`crate::ExperimentalFeature::CoinJoinConversions`]). On mainnet mixing
+/// stays 1:1 by default: a promotion's check that other participants' inputs
 /// cover ours reads their values from the denominations, not from their
 /// previous outputs, so a coordinator could make our ten inputs the only
 /// ones at their denomination and link them.
+#[cfg(test)]
 pub(crate) fn conversions_allowed(network: &crate::DashNetwork) -> bool {
     *network != crate::DashNetwork::Mainnet
 }
 
 #[cfg(test)]
+impl crate::platform::lease::session_tests::Fixture {
+    fn enable_coinjoin(&self) {
+        let settings = CoinJoinSettings {
+            enabled: true,
+            ..self.session.coinjoin_settings().unwrap()
+        };
+        self.engine
+            .block_on(self.session.set_coinjoin_settings(settings))
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
 #[path = "coinjoin_sweep_tests.rs"]
 mod sweep_tests;
+
+#[cfg(test)]
+#[path = "coinjoin_denominated_spend_tests.rs"]
+mod denominated_spend_tests;
+
+#[cfg(test)]
+#[path = "coinjoin_listener_tests.rs"]
+mod listener_tests;
 
 #[cfg(test)]
 #[path = "coinjoin_lock_tests.rs"]
@@ -5205,6 +5430,183 @@ mod unload_during_read_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rolling_back_a_registered_wallet_evicts_its_rounds_history() {
+        let f = crate::platform::lease::session_tests::fixture(false);
+        let session = &f.session;
+        let cached = || {
+            session
+                .coinjoin
+                .rounds_history
+                .lock()
+                .unwrap()
+                .contains_key(&f.wallet)
+        };
+        session.coinjoin_status(f.wallet).unwrap();
+        assert!(cached());
+        f.engine
+            .block_on(session.remove_registered(f.wallet))
+            .unwrap();
+        assert!(!cached());
+    }
+
+    #[test]
+    fn a_forked_out_coinjoin_keeps_its_rounds() {
+        use crate::history::ForkRestorations;
+        use key_wallet::transaction_checking::BlockInfo;
+
+        let f = crate::platform::lease::session_tests::fixture(false);
+        let value = DENOMINATIONS[4];
+        let fixture_coin = f.credit_coinjoin(1, value);
+        let previous = OutPoint::new(Txid::from_byte_array([2; 32]), 0);
+        let session = &f.session;
+        f.engine.block_on(async {
+            let wallet = session.wallet(&f.wallet).await.unwrap();
+            let (coin, entry) = {
+                let mut state = wallet.state_mut().await;
+                let account = state
+                    .core_wallet
+                    .accounts
+                    .coinjoin_accounts
+                    .get_mut(&0)
+                    .unwrap();
+                let mut utxo = account.utxos.remove(&fixture_coin).unwrap();
+                let tx = Transaction {
+                    version: 2,
+                    lock_time: 0,
+                    input: vec![unsigned_input(previous)],
+                    output: vec![utxo.txout.clone()],
+                    special_transaction_payload: None,
+                };
+                let coin = OutPoint::new(tx.txid(), 0);
+                let own_inputs = BTreeMap::from([(0, (value, utxo.address.clone()))]);
+                utxo.outpoint = coin;
+                account.utxos.insert(coin, utxo);
+                let entry = TxEntry {
+                    tx,
+                    context: TransactionContext::InBlock(BlockInfo::new(2, f.chain.hash(2), 0)),
+                    instant_locked: false,
+                    first_seen: None,
+                    own_inputs,
+                    abandoned: false,
+                };
+                (coin, entry)
+            };
+            let history = &session.hub.history;
+            history.with_wallet(f.wallet, |h| h.txs.insert(coin.txid, entry));
+            assert_eq!(
+                history.truncate(
+                    f.wallet,
+                    1,
+                    &[coin.txid],
+                    &[],
+                    &[],
+                    ForkRestorations::Reported(&[])
+                ),
+                vec![coin.txid],
+            );
+            let rounds_of = |view: MixView| {
+                view.coins
+                    .into_iter()
+                    .find(|c| c.coin.utxo.outpoint == coin)
+                    .unwrap()
+                    .rounds
+            };
+            let mark = session.hub.coin_mark(&f.wallet);
+            assert_eq!(rounds_of(session.read_mix_view(f.wallet).await.unwrap()), 0);
+            let (restored, _) =
+                history.note_instant_lock(&coin.txid, Some(&[previous]), |_| false, |_| false);
+            assert_eq!(restored, vec![f.wallet]);
+            assert_eq!(session.hub.coin_mark(&f.wallet), mark);
+            assert_eq!(rounds_of(session.read_mix_view(f.wallet).await.unwrap()), 0);
+        });
+    }
+
+    /// Repeated status ticks reuse the compact rounds view. This keeps the
+    /// once-a-second refresher from cloning every `TxEntry` in a long wallet
+    /// history, so independent fee, stop and quit operations can proceed.
+    #[test]
+    fn status_refresh_reuses_round_history_without_copying_full_history() {
+        let f = crate::platform::lease::session_tests::fixture(false);
+        f.credit(1, 100_000_000);
+        let session = &f.session;
+
+        f.engine.block_on(async {
+            session.refresh_coinjoin_status(f.wallet).await;
+            let first = session
+                .coinjoin
+                .rounds_history
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&f.wallet)
+                .expect("status refresh caches the rounds view")
+                .txs
+                .clone();
+
+            session.refresh_coinjoin_status(f.wallet).await;
+            let second = session
+                .coinjoin
+                .rounds_history
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&f.wallet)
+                .expect("status refresh keeps the rounds view")
+                .txs
+                .clone();
+
+            assert!(Arc::ptr_eq(&first, &second));
+            let new_txid = Txid::from_byte_array([9; 32]);
+            session.hub.history.hold_funding(f.wallet, new_txid);
+            session.refresh_coinjoin_status(f.wallet).await;
+            let changed = session
+                .coinjoin
+                .rounds_history
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&f.wallet)
+                .expect("changed history refresh caches a new rounds view")
+                .txs
+                .clone();
+            assert!(!Arc::ptr_eq(&first, &changed));
+            assert!(changed.contains_key(&new_txid));
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                session.max_spendable(
+                    f.wallet,
+                    crate::CoinSource::Any,
+                    crate::FeeMode::Recommended { target_blocks: 6 },
+                ),
+            )
+            .await
+            .expect("fee quote is not stalled by status refresh")
+            .expect("fee quote succeeds");
+            tokio::time::timeout(Duration::from_secs(1), session.stop_mixing(f.wallet))
+                .await
+                .expect("Stop mixing is not stalled by status refresh")
+                .expect("Stop mixing succeeds");
+            tokio::time::timeout(Duration::from_secs(5), session.unload_wallet(f.wallet))
+                .await
+                .expect("unload is not stalled by status refresh")
+                .expect("wallet unloads");
+            assert!(
+                session
+                    .coinjoin
+                    .rounds_history
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&f.wallet)
+                    .is_none()
+            );
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                f.engine.close_network(crate::DashNetwork::Regtest),
+            )
+            .await
+            .expect("quit is not stalled by status refresh")
+            .expect("network closes");
+        });
+    }
 
     /// Promotion and demotion stay off on mainnet until a promotion's
     /// cover is read from the other inputs' previous outputs.
@@ -5398,6 +5800,29 @@ mod tests {
     }
 
     #[test]
+    fn watch_only_status_takes_precedence_over_the_network_setting() {
+        let f = crate::platform::lease::session_tests::fixture(false);
+        assert!(f.session.vault().delete_wallet_secret(&f.wallet.0).unwrap());
+        let reason = || f.session.coinjoin_status(f.wallet).unwrap().unavailable;
+        assert_eq!(reason(), Some(Unavailable::WatchOnly));
+        f.enable_coinjoin();
+        assert_eq!(reason(), Some(Unavailable::WatchOnly));
+    }
+
+    #[test]
+    fn coinjoin_requires_opt_in_and_remembers_it_on_reopen() {
+        let mut f = crate::platform::lease::session_tests::fixture(false);
+        assert!(!f.session.coinjoin_settings().unwrap().enabled);
+        assert!(matches!(
+            f.engine.block_on(f.session.start_mixing(f.wallet)),
+            Err(EngineError::CoinJoin(CoinJoinFailure::Disabled))
+        ));
+        f.enable_coinjoin();
+        f.reopen();
+        assert!(f.session.coinjoin_settings().unwrap().enabled);
+    }
+
+    #[test]
     fn test_qt_046_settings_round_trip_and_validation() {
         let s = CoinJoinSettings {
             enabled: false,
@@ -5456,6 +5881,7 @@ mod tests {
                 block_time: None,
                 chain_locked: false,
                 foreign_incoming: true,
+                own_unconfirmed: false,
                 user_locked: false,
                 dust_locked: false,
                 reserved: false,

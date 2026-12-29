@@ -131,6 +131,8 @@ export class PlatformCancelFlow extends Model {
 
   /** Cancel: the quote's grant, then `platformCancel` to the quote's own address (one call at a time). */
   async confirm(): Promise<void> {
+    // What the press that starts this named, taken before anything else is awaited.
+    const named = this.grants.pressed();
     const q = this.quote;
     if (this.running || q === null || this.of !== q.of) return;
     let ran = false;
@@ -143,7 +145,7 @@ export class PlatformCancelFlow extends Model {
         this.step = "running";
         this.changed();
         return this.api.platformCancel(this.walletId, q.of, q.to, g.id);
-      });
+      }, undefined, undefined, named);
       if (got) {
         this.outcome = got.value;
         this.step = "done";

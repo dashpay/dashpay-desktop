@@ -10,13 +10,22 @@
 //! the mode enforces, it is repeated until its proofs used only SPV-verified
 //! quorum keys (`trust::scoped`), within the gate's wait, else the move is
 //! refused before anything is redeemed. The activity takes one read and,
-//! unverified, decides nothing.
+//! unverified, decides nothing. Drive answers for at most
+//! [`MAX_READ_ADDRESSES`] at once, so a read of more is made of several
+//! requests and accepted only once all of them are proved at one height
+//! ([`read_at_one_height`]): the balances and nonces of one block, as a
+//! single request's are.
 //!
 //! **Activity.** platform-wallet keeps balances, not transfers. Each read
 //! compares the proved balances with the baseline the last read stored, at
 //! its proof height (a read older than the baseline decides nothing), and
 //! records a row for each address whose balance rose (`incoming`) or fell
-//! (`outgoing`); the first read records every funded address as incoming.
+//! (`outgoing`). On a restored/imported wallet (not marked `created_here`),
+//! the first read without a baseline seeds the current balances silently
+//! without emitting `incoming` rows, so pre-existing balances are never
+//! stamped with the sync time (deferring while a funded address is held).
+//! A wallet created on this device (`created_here`) records balances found
+//! on its first read as incoming.
 //! The rows, the moves the read settled and the new baseline are written in
 //! one durable transaction. A move's own spend is no `outgoing` row: while
 //! it is pending its inputs are not compared, and once it is done the first
@@ -108,6 +117,7 @@ use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
+use futures_util::future::try_join_all;
 use key_wallet::PlatformP2PKHAddress;
 use key_wallet::bip32::DerivationPath;
 use platform_wallet::error::promote_address_nonce_error_or_sdk;
@@ -116,7 +126,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::address_transitions::{self, Placeholder, Spend};
-use super::credit_costs::address_withdrawal_metered_bound;
+use super::credit_costs::{self, address_withdrawal_metered_bound};
 use super::credits::{TopUpFromPlatformOutcome, TopUpFromPlatformQuote, WithdrawAmount};
 use super::errors::{CreditsError, PlatformError};
 use super::flows::{FlowKind, GrantRequest, PendingDispatch};
@@ -128,7 +138,7 @@ use super::platform_addresses::{
     MoveToCoreOutcome, MoveToCoreQuote, PlatformActivity, PlatformActivityKind,
     PlatformActivityState, PlatformAddressBalance, PlatformAddressRow, PlatformCancelQuote,
     PlatformReceiveAddress, PlatformSendOutcome, PlatformSendQuote, PlatformShieldOutcome,
-    PlatformShieldQuote, RecipientProblem,
+    PlatformShieldQuote, RecipientProblem, TopUpIntent,
 };
 use super::registration_flow::parse_identity;
 use super::requests::{leased, write_permit};
@@ -212,6 +222,8 @@ impl MoveKind {
 /// One move as recorded before it is signed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct MoveRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tip: Option<super::TipBinding>,
     pub(crate) id: String,
     #[serde(default)]
     pub(crate) kind: MoveKind,
@@ -500,6 +512,7 @@ impl FundRecord {
             contact: None,
             unattributed: false,
             cancels: None,
+            top_up: None,
         }
     }
 
@@ -666,6 +679,10 @@ pub(crate) struct FromShieldedRecord {
     #[serde(default)]
     pub(crate) done_height: u64,
     pub(crate) at: u64,
+    /// The identity top-up the move is for (#2701), so a restart between
+    /// its two steps finds the move already made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) top_up: Option<TopUpIntent>,
 }
 
 /// A part of an address's rise a record read as its own, and when
@@ -727,6 +744,7 @@ impl FromShieldedRecord {
             unclaimed: 0,
             done_height: 0,
             at: unix_now(),
+            top_up: None,
         }
     }
 
@@ -776,6 +794,7 @@ impl FromShieldedRecord {
             contact: None,
             unattributed: false,
             cancels: None,
+            top_up: self.top_up.clone(),
         }
     }
 
@@ -868,6 +887,7 @@ fn released(address: &str, credits: u64, tag: &str) -> Result<Vec<Write>, Platfo
         contact: None,
         unattributed: false,
         cancels: None,
+        top_up: None,
     };
     let key = format!("{ROW_PREFIX}{at:020}/released/{tag}");
     Ok(vec![(key, Some(json(&row)?))])
@@ -938,6 +958,22 @@ pub(crate) async fn arm_from_shielded(
         store.commit(vec![from_shielded_write(&record)?]).await?;
     }
     Ok(true)
+}
+
+/// Where the unshield `activity` pays, by its record (bech32m). `None` when
+/// it has none, or one that does not parse.
+pub(crate) async fn from_shielded_to(
+    session: &NetworkSession,
+    wallet: WalletId,
+    activity: [u8; 32],
+) -> Result<Option<String>, PlatformError> {
+    let key = format!("{FROM_SHIELDED_PREFIX}{}", hex::encode(activity));
+    let value = (Store::of(session, wallet)?)
+        .blocking(move |db, scope| db.setting(scope, &key))
+        .await?;
+    Ok(value
+        .and_then(|v| serde_json::from_str::<FromShieldedRecord>(&v).ok())
+        .map(|r| r.to))
 }
 
 /// The height of the wallet's Platform address activity baseline: no rise
@@ -1442,6 +1478,7 @@ impl MoveRecord {
             contact: None,
             unattributed: self.winner_unknown(),
             cancels: self.cancel_of.clone(),
+            top_up: None,
         }
     }
 
@@ -1452,7 +1489,7 @@ impl MoveRecord {
     }
 
     /// What its inputs give: a send's amount (for Max, before the fee).
-    fn given(&self) -> u64 {
+    pub(crate) fn given(&self) -> u64 {
         self.inputs.iter().map(|i| i.credits).sum()
     }
 
@@ -1503,8 +1540,8 @@ impl MoveRecord {
     /// Its plan again, to sign the same transition: an exact retry of a
     /// send re-signs these terms whatever the balances are now (they only
     /// rose: a spend of them takes their nonces, and that settles it). What
-    /// the fee may take is what the fee source keeps now (`balances`).
-    fn replan(&self, balances: &BTreeMap<PlatformAddress, u64>) -> Option<Plan> {
+    /// the grant covers for the fee is `limits`' fee bound of its inputs.
+    fn replan(&self, limits: &Limits) -> Option<Plan> {
         let inputs: BTreeMap<_, _> = (self.inputs.iter())
             .map(|i| parse(&i.address).map(|a| (a, i.credits)))
             .collect::<Option<_>>()?;
@@ -1513,10 +1550,7 @@ impl MoveRecord {
             .or(self.inputs.first())
             .and_then(|i| parse(&i.address))?;
         let reserve = match self.inputs.iter().find(|i| i.fee_source) {
-            Some(i) if !self.fee_from_output => {
-                let now = balances.get(&fee_source).copied().unwrap_or(0);
-                now.max(i.before).saturating_sub(i.credits)
-            }
+            Some(_) if !self.fee_from_output => limits.fee_bound(inputs.len()),
             _ => 0,
         };
         Some(Plan {
@@ -1554,7 +1588,7 @@ impl MoveRecord {
 
     /// Its inputs at their signed nonces: two moves with one key cannot
     /// both execute.
-    fn key(&self) -> Vec<(String, u32)> {
+    pub(crate) fn key(&self) -> Vec<(String, u32)> {
         let mut key: Vec<_> = (self.inputs.iter())
             .map(|i| (i.address.clone(), i.nonce))
             .collect();
@@ -2089,6 +2123,7 @@ pub(crate) fn changes(
             contact: None,
             unattributed: false,
             cancels: None,
+            top_up: None,
         };
         if is > was {
             let rose = is - was;
@@ -2139,10 +2174,15 @@ pub(crate) struct Limits {
     /// What the fee source keeps, as a multiple of the estimate: 1 for a
     /// withdrawal, [`TRANSFER_FEE_BAND`] for a transfer.
     pub(crate) band: u64,
-    /// A bound on the fee Platform meters, `(base, per input)`: a
-    /// withdrawal's fee source keeps at least it (#467); 0 for a transfer
-    /// and a top-up, whose reserve is all their fee source keeps.
+    /// A bound on the fee Platform meters, `(base, per input)`, which the
+    /// fee source keeps at least: a withdrawal's (#467), a transfer's and a
+    /// top-up's, as the band alone is below what Platform meters.
     pub(crate) metered: (u64, u64),
+    /// The fee bound a grant covers, `(base, per input)` (#2276): a
+    /// transfer's and a top-up's ([`credit_costs::transfer_metered_bound`],
+    /// [`credit_costs::top_up_metered_bound`]); a withdrawal's and a
+    /// shield's is `metered`, which their fee source keeps.
+    pub(crate) bound: (u64, u64),
 }
 
 impl Limits {
@@ -2160,6 +2200,7 @@ impl Limits {
             fee_per_input: fees.address_funds_transfer_input_cost,
             band: 1,
             metered: address_withdrawal_metered_bound(version)?,
+            bound: address_withdrawal_metered_bound(version)?,
         })
     }
 
@@ -2184,15 +2225,17 @@ impl Limits {
             fee_base: fees.address_funds_transfer_output_cost,
             fee_per_input: fees.address_funds_transfer_input_cost,
             band: TRANSFER_FEE_BAND,
-            metered: (0, 0),
+            metered: credit_costs::transfer_metered_bound(version),
+            bound: credit_costs::transfer_metered_bound(version),
         }
     }
 
     /// An identity top-up from addresses' (C-routes C3-3): dpp's
     /// `calculate_min_required_fee` is the top-up's base cost and the
     /// per-input cost (no output), input 0 keeps [`TRANSFER_FEE_BAND`]
-    /// times it, every claim is at least the input minimum and they total
-    /// at least `min_identity_funding_amount`.
+    /// times it and at least the top-up's metered bound, every claim is at
+    /// least the input minimum and they total at least
+    /// `min_identity_funding_amount`.
     pub(crate) fn top_up_at(version: &PlatformVersion) -> Self {
         let funds = &version.dpp.state_transitions;
         let fees = &version.fee_version.state_transition_min_fees;
@@ -2204,7 +2247,8 @@ impl Limits {
             fee_base: fees.identity_topup_base_cost,
             fee_per_input: fees.address_funds_transfer_input_cost,
             band: TRANSFER_FEE_BAND,
-            metered: (0, 0),
+            metered: credit_costs::top_up_metered_bound(version),
+            bound: credit_costs::top_up_metered_bound(version),
         }
     }
 
@@ -2226,6 +2270,7 @@ impl Limits {
             fee_per_input: 0,
             band: 1,
             metered: (reserve, 0),
+            bound: (reserve, 0),
         })
     }
 
@@ -2237,9 +2282,18 @@ impl Limits {
     /// What the fee source keeps for the fee of `inputs`: the band, and at
     /// least the metered bound (#467).
     pub(crate) fn keep(&self, inputs: usize) -> u64 {
-        let (base, per_input) = self.metered;
-        let metered = (per_input.saturating_mul(inputs as u64)).saturating_add(base);
+        let metered = credit_costs::metered_for(self.metered, inputs);
         self.fee(inputs).saturating_mul(self.band).max(metered)
+    }
+
+    /// A bound on the fee Platform meters for `inputs` (#2276), never below
+    /// dpp's estimate: what the grant of a transfer or a top-up covers for
+    /// its fee. Platform takes only the fee it meters, from what the fee
+    /// source keeps when the transition executes (a deposit after signing
+    /// included), so while the bound holds the debit stays within the
+    /// claims and it, whatever the fee source holds.
+    pub(crate) fn fee_bound(&self, inputs: usize) -> u64 {
+        credit_costs::metered_for(self.bound, inputs).max(self.fee(inputs))
     }
 }
 
@@ -2250,10 +2304,10 @@ pub(crate) struct Plan {
     pub(crate) inputs: BTreeMap<PlatformAddress, u64>,
     pub(crate) fee_source: PlatformAddress,
     pub(crate) fee: u64,
-    /// What the fee source keeps at the balances used by the plan. A
-    /// withdrawal keeps `Limits::keep(inputs.len())`. A transfer of a set
-    /// amount keeps the full remainder (at least the band), and a later
-    /// deposit adds to it. A transfer whose output pays the fee keeps none.
+    /// What the grant covers for the fee. A withdrawal's fee source keeps
+    /// `Limits::keep(inputs.len())`, and this is that. A transfer of a set
+    /// amount and a top-up cover `Limits::fee_bound` of their inputs
+    /// (#2276). A transfer whose output pays the fee covers none.
     pub(crate) reserve: u64,
     /// The one output pays the fee (a transfer's Max).
     pub(crate) fee_from_output: bool,
@@ -2449,18 +2503,17 @@ fn plan_from(
 ///
 /// An amount is [`plan`]'s with the fee source chosen to bound the fee:
 /// `DeductFromInput` takes Platform's metered fee from what the fee source
-/// keeps, all of it if need be (dpp
-/// `deduct_fee_from_inputs_and_outputs/v0/mod.rs:38-49`; nothing caps it),
-/// so of the addresses that can keep the band the plan takes the one left
-/// with the least, and [`Plan::reserve`] is that remainder: what the fee
-/// can take at these balances (a later deposit to it adds to that). It is refused only when no address can carry the amount
-/// and the band.
+/// keeps (dpp `deduct_fee_from_inputs_and_outputs/v0/mod.rs:38-49`), so of
+/// the addresses that can keep [`Limits::keep`] the plan takes the one left
+/// with the least, and [`Plan::reserve`] is the transfer's fee bound
+/// ([`Limits::fee_bound`], #2276). It is refused only when no address can
+/// carry the amount and what it keeps.
 ///
 /// `All` (Max) moves every input `plan` would take, in full, to the one
 /// output, which pays the fee (`ReduceOutput`): the inputs give exactly
 /// their balances, and the fee comes out of the output, as much as it
-/// meters. The output must carry the band. Dust below the input minimum,
-/// and inputs past the most one transition takes, stay (a second Max takes
+/// meters. The output must carry [`Limits::keep`]. Dust below the input
+/// minimum, and inputs past the most one transition takes, stay (a second Max takes
 /// the rest).
 pub(crate) fn transfer_plan(
     balances: &BTreeMap<PlatformAddress, u64>,
@@ -2484,6 +2537,7 @@ pub(crate) fn transfer_plan(
                 }
             }
         }
+        best.reserve = limits.fee_bound(best.inputs.len());
         return Ok(best);
     }
     let keep = limits.keep(candidates.len().max(1));
@@ -2510,16 +2564,27 @@ pub(crate) fn transfer_plan(
 }
 
 /// A top-up's plan (`limits`: [`Limits::top_up_at`]; C-routes C3-3): the
-/// input-0 planner (C1-4), input 0 keeping the band for the plan's inputs
-/// unclaimed, the claims totalling the amount (a short last claim borrows
-/// from the one before). The reserve grows with the inputs, so it plans
-/// again with the count a plan took until that count holds.
+/// input-0 planner (C1-4), input 0 keeping [`Limits::keep`] of the plan's
+/// inputs unclaimed, the claims totalling the amount (a short last claim
+/// borrows from the one before). The reserve grows with the inputs, so it plans
+/// again with the count a plan took until that count holds. An amount no
+/// such plan pays is taken from the largest address alone when that holds
+/// it and the reserve: smaller addresses ordered before it never refuse it.
 pub(crate) fn top_up_plan(
     balances: &BTreeMap<PlatformAddress, u64>,
     amount: WithdrawAmount,
     limits: &Limits,
 ) -> Result<Plan, CreditsError> {
-    top_up_plan_from(balances, amount, limits, 1)
+    top_up_plan_from(balances, amount, limits, 1).or_else(|refused| {
+        let largest = balances.iter().max_by_key(|(_, credits)| **credits);
+        let alone = largest.map(|(a, c)| BTreeMap::from([(*a, *c)]));
+        match (amount, alone) {
+            (WithdrawAmount::Credits { .. }, Some(alone)) => {
+                top_up_plan_from(&alone, amount, limits, 1).map_err(|_| refused)
+            }
+            _ => Err(refused),
+        }
+    })
 }
 
 /// The plan of `amount` that takes its fee as `quoted` does, when one
@@ -2561,14 +2626,13 @@ fn top_up_plan_from(
             count = taken;
             continue;
         }
-        // `DeductFromInput(0)` can take all input 0 keeps, not only the
-        // band: that remainder is what the grant covers.
-        let (source, claim) = planned.input_0();
-        let kept = balances.get(&source).copied().unwrap_or(0);
+        // `DeductFromInput(0)` takes the fee Platform meters from what
+        // input 0 keeps: the grant covers the fee bound (#2276).
+        let (source, _) = planned.input_0();
         return Ok(Plan {
             fee_source: source,
             fee: limits.fee(taken),
-            reserve: kept.saturating_sub(claim),
+            reserve: limits.fee_bound(taken),
             inputs: planned.inputs,
             fee_from_output: false,
         });
@@ -2698,8 +2762,8 @@ async fn pre_check(
     let refusal = |e: dpp::ProtocolError| refused(e, target.kind(), version, network);
     let probe = withdrawal::p2pkh_probe();
     let spend = match target {
-        Target::Platform(to) | Target::Cancel(to) => Spend::Transfer(to, credits),
-        Target::Core(_) | Target::Contact => Spend::Withdrawal(script.unwrap_or(&probe)),
+        Target::Platform(to, _) | Target::Cancel(to) => Spend::Transfer(to, credits),
+        Target::Core(..) | Target::Contact => Spend::Withdrawal(script.unwrap_or(&probe)),
         Target::Identity(identity) => Spend::TopUp(identity),
         Target::Shielded(_) => {
             return Err(PlatformError::Internal {
@@ -2763,15 +2827,21 @@ pub(crate) type Proved = (u64, BTreeMap<PlatformAddress, Option<(u32, u64)>>);
 
 /// The network a move uses; tests script it.
 pub(crate) trait MoveNet: Send + Sync {
+    fn platform_tip(
+        &self,
+        session: &NetworkSession,
+        tip: &super::TipBinding,
+    ) -> impl Future<Output = Result<Option<String>, PlatformError>> + Send;
     /// The network's protocol version, as the SDK last proved it.
     fn version(&self) -> &'static PlatformVersion;
     /// [`Self::version`], asked of Platform once first when it is below
-    /// address funds: the SDK starts at the network's floor until a proof
-    /// raises it, so a gate read before any proof is not refused on that.
+    /// address funds: the SDK can start below what the network runs until a
+    /// proof raises it, so a gate read before any proof is not refused on that.
     fn sends_version(&self) -> impl Future<Output = &'static PlatformVersion> + Send {
         std::future::ready(self.version())
     }
-    /// The addresses' nonces and balances, proved, with the proof's height.
+    /// The nonces and balances of at most [`MAX_READ_ADDRESSES`] addresses,
+    /// proved, with the proof's height.
     fn read(
         &self,
         addresses: BTreeSet<PlatformAddress>,
@@ -2863,6 +2933,15 @@ pub(crate) struct SdkMoves {
 }
 
 impl MoveNet for SdkMoves {
+    async fn platform_tip(
+        &self,
+        session: &NetworkSession,
+        tip: &super::TipBinding,
+    ) -> Result<Option<String>, PlatformError> {
+        let net = super::requests::SdkRequests(self.sdk.clone());
+        Ok(tip.resolve(session, &net).await?.platform)
+    }
+
     fn version(&self) -> &'static PlatformVersion {
         self.sdk.version()
     }
@@ -3073,6 +3152,114 @@ async fn exits(
     out
 }
 
+/// The most addresses Drive answers for in one request (`max_returned_elements`
+/// of the platform version, rs-drive-abci `query/address_funds`).
+pub(crate) const MAX_READ_ADDRESSES: usize = 100;
+
+/// How often [`read_at_one_height`] asks again for the requests a new block
+/// left behind, and the pause before each.
+const HEIGHT_RETRIES: u32 = 8;
+const HEIGHT_PAUSE: Duration = if cfg!(test) {
+    Duration::ZERO
+} else {
+    Duration::from_millis(500)
+};
+
+/// The requests a read of `addresses` is made of: at most
+/// [`MAX_READ_ADDRESSES`] in each, and each of those in `published` in one of
+/// its own. Such an address is on Platform beside a username (C-funding F13),
+/// so a request naming it with others of the wallet's would tell the node
+/// that answers whose they are.
+fn read_batches(
+    addresses: BTreeSet<PlatformAddress>,
+    published: &BTreeSet<PlatformAddress>,
+) -> Vec<BTreeSet<PlatformAddress>> {
+    let (alone, together): (Vec<_>, Vec<_>) =
+        (addresses.into_iter()).partition(|address| published.contains(address));
+    (together.chunks(MAX_READ_ADDRESSES))
+        .chain(alone.chunks(1))
+        .map(|batch| batch.iter().copied().collect())
+        .collect()
+}
+
+/// The registration fallbacks of `wallet` a create published: marked so by
+/// this install ([`dw_appdb::DP_REGISTRATION_PUBLISHED_PREFIX`]), or of a row
+/// whose create may have ([`registration_shielded::may_be_published`]), as a
+/// restored one's without the mark.
+///
+/// [`registration_shielded::may_be_published`]: super::registration_shielded::may_be_published
+async fn published_fallbacks(
+    session: &NetworkSession,
+    wallet: WalletId,
+) -> Result<BTreeSet<PlatformAddress>, PlatformError> {
+    let prefix = dw_appdb::DP_REGISTRATION_PUBLISHED_PREFIX;
+    let scope = dw_appdb::local_scope(&wallet.to_string());
+    let id = wallet.to_string();
+    // The rows first: a fallback is marked before its row is deleted or takes
+    // another, so one of the two reads has it whatever runs in between.
+    let (rows, given, marked) = session
+        .appdb_op(move |db| {
+            let rows = db.registration_rows(&id)?;
+            #[cfg(test)]
+            tests::between_reads(db);
+            Ok((
+                rows,
+                db.settings_with_prefix(&scope, dw_appdb::DP_REGISTRATION_FALLBACK_PREFIX)?,
+                db.settings_with_prefix(&scope, prefix)?,
+            ))
+        })
+        .await
+        .map_err(PlatformError::from)?;
+    let given: HashSet<&str> = (given.iter())
+        .filter_map(|(key, _)| key.strip_prefix(dw_appdb::DP_REGISTRATION_FALLBACK_PREFIX))
+        .collect();
+    let named = (rows.iter()).filter_map(|row| {
+        super::registration_shielded::may_be_published(&row.funding, |a| given.contains(a))
+            .and_then(|fallback| parse(&fallback))
+    });
+    Ok((marked.iter())
+        .filter_map(|(key, _)| key.strip_prefix(prefix).and_then(parse))
+        .chain(named)
+        .collect())
+}
+
+/// The addresses of `batches` proved at one block height, whatever their
+/// number: the requests go out together, and those proved below the newest
+/// height are asked again until every one is at it. `platform.unavailable`
+/// when blocks keep coming in between: no partial or mixed state is ever
+/// returned.
+async fn read_at_one_height(
+    net: &impl MoveNet,
+    batches: &[BTreeSet<PlatformAddress>],
+) -> Result<Proved, PlatformError> {
+    match batches {
+        [] => return net.read(BTreeSet::new()).await,
+        [one] => return net.read(one.clone()).await,
+        _ => {}
+    }
+    let mut reads = try_join_all(batches.iter().map(|b| net.read(b.clone()))).await?;
+    for retry in 0.. {
+        let height = reads.iter().map(|(h, _)| *h).max().unwrap_or_default();
+        let behind: Vec<usize> = (0..reads.len()).filter(|&i| reads[i].0 < height).collect();
+        if behind.is_empty() {
+            return Ok((height, reads.into_iter().flat_map(|(_, r)| r).collect()));
+        }
+        if retry == HEIGHT_RETRIES {
+            break;
+        }
+        tokio::time::sleep(HEIGHT_PAUSE).await;
+        let again = try_join_all(behind.iter().map(|&i| net.read(batches[i].clone()))).await?;
+        for (i, read) in behind.into_iter().zip(again) {
+            reads[i] = read;
+        }
+    }
+    tracing::warn!(
+        addresses = batches.iter().map(BTreeSet::len).sum::<usize>(),
+        "the Platform addresses could not be read at one height"
+    );
+    Err(PlatformError::Unavailable)
+}
+
 /// `addresses` read once (module doc, Reads), converted for `network`. With
 /// `wait`, rule 5 applies: under an enforcing mode with the fallback latch
 /// set, the read repeats until its proofs used only SPV-verified quorum
@@ -3081,6 +3268,7 @@ async fn exits(
 async fn read(
     session: &NetworkSession,
     net: &impl MoveNet,
+    wallet: WalletId,
     addresses: BTreeSet<PlatformAddress>,
     wait: bool,
 ) -> Result<Seen, PlatformError> {
@@ -3088,8 +3276,9 @@ async fn read(
     let provenance = session.live()?.provenance;
     let waits = session.platform.money_gate.waits();
     let deadline = tokio::time::Instant::now() + waits.wait;
+    let batches = read_batches(addresses, &published_fallbacks(session, wallet).await?);
     let (height, infos) = loop {
-        let (read, tally) = trust::scoped(net.read(addresses.clone())).await;
+        let (read, tally) = trust::scoped(read_at_one_height(net, &batches)).await;
         let read = read?;
         // Sampled after the read: the read itself may set the latch.
         let gated = session.trust.rule_5() == Rule5::Enforce && provenance.fallback_used();
@@ -3211,6 +3400,13 @@ impl Store {
                     balances,
                 }),
         )
+    }
+
+    /// Whether this wallet was created on this device (`Origin::CreatedHere`).
+    async fn created_here(&self) -> Result<bool, PlatformError> {
+        self.blocking(|db, scope| db.setting(scope, super::bringup::CREATED_HERE_KEY))
+            .await
+            .map(|v| v.is_some())
     }
 
     async fn funds(&self) -> Result<Vec<FundRecord>, PlatformError> {
@@ -3368,6 +3564,7 @@ pub(crate) async fn pool(
 /// `DashPay::platform_addresses`: the cached balances; `movable_credits`
 /// (and `duffs`, what Home adds) only what an `All` move would take.
 pub(crate) async fn balance(
+    session: &NetworkSession,
     manager: &Manager,
     wallet: &PlatformWallet,
     network: Network,
@@ -3382,7 +3579,7 @@ pub(crate) async fn balance(
         .collect();
     addresses.sort_by(|a, b| b.credits.cmp(&a.credits).then(a.address.cmp(&b.address)));
     let sync = manager.platform_address_sync();
-    let off = address_sends_open(network).is_err();
+    let off = address_sends_open_for(session, network).is_err();
     PlatformAddressBalance {
         credits: cached.values().sum(),
         movable_credits: movable,
@@ -3468,8 +3665,10 @@ async fn observe(
     settle_with(moves, seen, exits);
     settle_payouts(moves, seen, docs);
     let baseline = store.baseline().await?;
+    let seed_silently = baseline.is_none() && !store.created_here().await?;
     let mut writes = Vec::new();
     let mut rows = 0;
+    let mut seeded = false;
     // A proof older than the baseline's (a node behind) decides nothing.
     if baseline.as_ref().is_none_or(|b| seen.height >= b.height) {
         // A pending move's inputs, and those of a group whose nonces are
@@ -3488,112 +3687,123 @@ async fn observe(
                     .cloned(),
             )
             .collect();
-        let mut unseen: BTreeMap<String, u64> = BTreeMap::new();
-        for input in moves.iter().flat_map(|m| &m.inputs) {
-            *unseen.entry(input.address.clone()).or_default() += input.unseen;
-        }
-        let mut arriving: BTreeMap<String, u64> = BTreeMap::new();
-        let mut expected: BTreeMap<String, u64> = BTreeMap::new();
-        for fund in funds.iter() {
-            *arriving.entry(fund.address.clone()).or_default() += fund.unseen;
-            *expected.entry(fund.address.clone()).or_default() += fund.expects();
-        }
-        for record in shielded.iter() {
-            *expected.entry(record.to.clone()).or_default() += record.expects();
-        }
-        let mut expecting = expected.clone();
-        let (mut found, next) = changes(
-            baseline.as_ref().map(|b| &b.balances),
-            &seen.balances(),
-            &held,
-            &mut unseen,
-            &mut arriving,
-            &mut expecting,
-            (unix_now(), seen.height),
-        );
-        // What the pending funds took of a rise, the oldest's first.
-        let mut took: BTreeMap<String, u64> = (expected.into_iter())
-            .map(|(a, e)| {
-                let left = expecting.get(&a).copied().unwrap_or(0);
-                (a, e - left)
-            })
-            .collect();
-        let now = now_nanos();
-        let mut pending: Vec<&mut FundRecord> =
-            funds.iter_mut().filter(|f| f.expects() > 0).collect();
-        pending.sort_by(|a, b| (a.at, &a.txid).cmp(&(b.at, &b.txid)));
-        for fund in pending {
-            if let Some(left) = took.get_mut(&fund.address) {
-                let n = fund.expects().min(*left);
-                fund.absorbed += n;
-                if n > 0 && shielded.iter().any(|r| r.to == fund.address) {
-                    fund.claims.push(Claim {
-                        at: now,
-                        credits: n,
-                    });
+        let balances = seen.balances();
+        // On a restored wallet's first read, defer seeding while any funded
+        // address is held so its pre-existing balance is not omitted from the
+        // baseline and falsely reported as incoming on the next read.
+        let defer_seed = seed_silently && balances.keys().any(|a| held.contains(a));
+        if !defer_seed {
+            let mut unseen: BTreeMap<String, u64> = BTreeMap::new();
+            for input in moves.iter().flat_map(|m| &m.inputs) {
+                *unseen.entry(input.address.clone()).or_default() += input.unseen;
+            }
+            let mut arriving: BTreeMap<String, u64> = BTreeMap::new();
+            let mut expected: BTreeMap<String, u64> = BTreeMap::new();
+            for fund in funds.iter() {
+                *arriving.entry(fund.address.clone()).or_default() += fund.unseen;
+                *expected.entry(fund.address.clone()).or_default() += fund.expects();
+            }
+            for record in shielded.iter() {
+                *expected.entry(record.to.clone()).or_default() += record.expects();
+            }
+            let mut expecting = expected.clone();
+            let (mut found, next) = changes(
+                baseline.as_ref().map(|b| &b.balances),
+                &balances,
+                &held,
+                &mut unseen,
+                &mut arriving,
+                &mut expecting,
+                (unix_now(), seen.height),
+            );
+            // What the pending funds took of a rise, the oldest's first.
+            let mut took: BTreeMap<String, u64> = (expected.into_iter())
+                .map(|(a, e)| {
+                    let left = expecting.get(&a).copied().unwrap_or(0);
+                    (a, e - left)
+                })
+                .collect();
+            let now = now_nanos();
+            let mut pending: Vec<&mut FundRecord> =
+                funds.iter_mut().filter(|f| f.expects() > 0).collect();
+            pending.sort_by(|a, b| (a.at, &a.txid).cmp(&(b.at, &b.txid)));
+            for fund in pending {
+                if let Some(left) = took.get_mut(&fund.address) {
+                    let n = fund.expects().min(*left);
+                    fund.absorbed += n;
+                    if n > 0 && shielded.iter().any(|r| r.to == fund.address) {
+                        fund.claims.push(Claim {
+                            at: now,
+                            credits: n,
+                        });
+                    }
+                    *left -= n;
                 }
-                *left -= n;
             }
-        }
-        for record in shielded.iter_mut().filter(|r| r.expects() > 0) {
-            if let Some(left) = took.get_mut(&record.to) {
-                let n = record.expects().min(*left);
-                record.absorb(n, now);
-                *left -= n;
+            for record in shielded.iter_mut().filter(|r| r.expects() > 0) {
+                if let Some(left) = took.get_mut(&record.to) {
+                    let n = record.expects().min(*left);
+                    record.absorb(n, now);
+                    *left -= n;
+                }
             }
-        }
-        // A done move's fall and an applied fund's rise, once read, are
-        // spent.
-        for input in moves.iter_mut().flat_map(|m| &mut m.inputs) {
-            if unseen.get(&input.address) == Some(&0) {
-                input.unseen = 0;
+            // A done move's fall and an applied fund's rise, once read, are
+            // spent.
+            for input in moves.iter_mut().flat_map(|m| &mut m.inputs) {
+                if unseen.get(&input.address) == Some(&0) {
+                    input.unseen = 0;
+                }
             }
-        }
-        for fund in funds.iter_mut() {
-            if arriving.get(&fund.address) == Some(&0) {
-                fund.unseen = 0;
+            for fund in funds.iter_mut() {
+                if arriving.get(&fund.address) == Some(&0) {
+                    fund.unseen = 0;
+                }
             }
-        }
-        // A done record's rise still to read is what this read found
-        // incoming on its address, as far as it reaches, the oldest
-        // record's first (they are stored in that order). The first read
-        // above the height it was settled done at that compares its
-        // address shows its credit: what that read did not find is no
-        // later rise's.
-        for record in shielded.iter_mut().filter(|r| r.unseen > 0) {
-            let row = (found.iter_mut()).find(|row| {
-                row.kind == PlatformActivityKind::Incoming
-                    && row.address.as_deref() == Some(record.to.as_str())
-            });
-            if let Some(row) = row {
-                let n = record.unseen.min(row.credits);
-                record.unseen -= n;
-                row.credits -= n;
+            // A done record's rise still to read is what this read found
+            // incoming on its address, as far as it reaches, the oldest
+            // record's first (they are stored in that order). The first read
+            // above the height it was settled done at that compares its
+            // address shows its credit: what that read did not find is no
+            // later rise's.
+            for record in shielded.iter_mut().filter(|r| r.unseen > 0) {
+                let row = (found.iter_mut()).find(|row| {
+                    row.kind == PlatformActivityKind::Incoming
+                        && row.address.as_deref() == Some(record.to.as_str())
+                });
+                if let Some(row) = row {
+                    let n = record.unseen.min(row.credits);
+                    record.unseen -= n;
+                    row.credits -= n;
+                }
+                if seen.height > record.done_height
+                    && seen.at.contains_key(&record.to)
+                    && !held.contains(&record.to)
+                {
+                    record.unclaimed += std::mem::take(&mut record.unseen);
+                }
             }
-            if seen.height > record.done_height
-                && seen.at.contains_key(&record.to)
-                && !held.contains(&record.to)
-            {
-                record.unclaimed += std::mem::take(&mut record.unseen);
+            if seed_silently {
+                found.retain(|row| row.kind != PlatformActivityKind::Incoming);
             }
-        }
-        found.retain(|row| row.credits > 0);
-        for row in &found {
-            let address = row.address.as_deref().unwrap_or("");
-            let key = format!("{ROW_PREFIX}{:020}/{:020}/{address}", row.at, seen.height);
-            writes.push((key, Some(json(row)?)));
-        }
-        rows = found.len();
-        let next = Baseline {
-            height: seen.height,
-            balances: next,
-        };
-        if baseline.as_ref() != Some(&next) {
-            writes.push((BASELINE_KEY.to_owned(), Some(json(&next)?)));
-            writes.push((LEGACY_SNAPSHOT_KEY.to_owned(), None));
+            found.retain(|row| row.credits > 0);
+            for row in &found {
+                let address = row.address.as_deref().unwrap_or("");
+                let key = format!("{ROW_PREFIX}{:020}/{:020}/{address}", row.at, seen.height);
+                writes.push((key, Some(json(row)?)));
+            }
+            rows = found.len();
+            let next = Baseline {
+                height: seen.height,
+                balances: next,
+            };
+            if baseline.as_ref() != Some(&next) {
+                writes.push((BASELINE_KEY.to_owned(), Some(json(&next)?)));
+                writes.push((LEGACY_SNAPSHOT_KEY.to_owned(), None));
+                seeded = baseline.is_none() && !next.balances.is_empty();
+            }
         }
     }
-    let mut changed = rows > 0;
+    let mut changed = rows > 0 || seeded;
     for (m, was) in moves.iter().zip(&before) {
         if m != was {
             writes.push(move_write(m)?);
@@ -3649,7 +3859,7 @@ pub(crate) async fn proved_read(
     let network = session.vault.network();
     let pool = pool(wallet).await?;
     let moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, covered(&pool, &moves), true).await?;
+    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
     if let Some(m) = (moves.iter()).find(|m| m.holds() && !m.reached(&seen)) {
         return Err(CreditsError::MovePending { id: m.id.clone() });
     }
@@ -3706,7 +3916,7 @@ pub(crate) async fn activity(
     let completed = reconcile(&store, &mut funds, &ev, &held).await?;
     let (mut shielded, settled) = from_shielded(session, wallet_id, &store).await?;
     let pool = pool(wallet).await?;
-    let observed = match read(session, net, covered(&pool, &moves), false).await {
+    let observed = match read(session, net, wallet_id, covered(&pool, &moves), false).await {
         Ok(seen) => {
             let exits = exits(session, net, &moves, &seen).await;
             let docs = documents(session, net, &moves, &seen).await;
@@ -3759,10 +3969,11 @@ pub(crate) async fn activity(
 /// Where a move pays.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Target<'a> {
-    /// One of the wallet's Core receiving addresses (a withdrawal).
-    Core(&'a str),
+    /// One of the wallet's Core receiving addresses (a withdrawal), and what
+    /// the Dash is for.
+    Core(&'a str, super::MovePurpose),
     /// A Platform address, checked by [`recipient`] (a transfer).
-    Platform(PlatformAddress),
+    Platform(PlatformAddress, Option<&'a super::TipBinding>),
     /// A DashPay contact's Core address, reserved by the contact leg
     /// inside the same call, never given by the host (C-funding P4).
     Contact,
@@ -3780,8 +3991,8 @@ pub(crate) enum Target<'a> {
 impl Target<'_> {
     fn kind(&self) -> MoveKind {
         match self {
-            Target::Core(_) => MoveKind::ToCore,
-            Target::Platform(_) | Target::Cancel(_) => MoveKind::Transfer,
+            Target::Core(..) => MoveKind::ToCore,
+            Target::Platform(..) | Target::Cancel(_) => MoveKind::Transfer,
             Target::Contact => MoveKind::ToContact,
             Target::Identity(_) => MoveKind::ToIdentity,
             Target::Shielded(_) => MoveKind::ToShielded,
@@ -3790,8 +4001,8 @@ impl Target<'_> {
 
     pub(crate) fn limits(&self, version: &PlatformVersion) -> Result<Limits, PlatformError> {
         match self {
-            Target::Core(_) => Limits::at(version),
-            Target::Platform(_) | Target::Cancel(_) => Ok(Limits::transfer_at(version)),
+            Target::Core(..) => Limits::at(version),
+            Target::Platform(..) | Target::Cancel(_) => Ok(Limits::transfer_at(version)),
             Target::Contact => Limits::to_contact_at(version),
             Target::Identity(_) => Ok(Limits::top_up_at(version)),
             Target::Shielded(_) => Limits::shield_at(version),
@@ -3805,8 +4016,8 @@ impl Target<'_> {
         limits: &Limits,
     ) -> Result<Plan, CreditsError> {
         match self {
-            Target::Core(_) | Target::Contact => plan(balances, amount, limits),
-            Target::Platform(_) | Target::Cancel(_) => transfer_plan(balances, amount, limits),
+            Target::Core(..) | Target::Contact => plan(balances, amount, limits),
+            Target::Platform(..) | Target::Cancel(_) => transfer_plan(balances, amount, limits),
             Target::Identity(_) => return top_up_plan(balances, amount, limits),
             Target::Shielded(_) => return shield_plan(balances, amount, limits),
         }
@@ -4016,12 +4227,12 @@ pub(crate) async fn quote(
 ) -> Result<MoveToCoreQuote, CreditsError> {
     let network = session.vault.network();
     let moves = Store::of(session, wallet_id)?.moves().await?;
-    held_exit_open(network, &moves)?;
+    held_exit_open_for(session, network, &moves)?;
     sends_active(net.sends_version().await)?;
     let pool = pool(wallet).await?;
-    let seen = read(session, net, covered(&pool, &moves), true).await?;
+    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
     if !(moves.iter()).any(|m| m.holds() && !m.reached(&seen)) {
-        address_sends_open(network)?;
+        address_sends_open_for(session, network)?;
     }
     // A move, send, cancel, contact payment, top-up or registration's create
     // not settled: the move beside it takes exactly its inputs (C-routes
@@ -4042,7 +4253,7 @@ pub(crate) async fn quote(
         return Err(CreditsError::MovePending { id: c.id.clone() });
     }
     let version = net.version();
-    let target = Target::Core("");
+    let target = Target::Core("", super::MovePurpose::Own);
     let limits = target.limits(version)?;
     let balances = proved_balances(&pool, &seen, network);
     let planned = plan_beside(&target, balances, amount, &limits, held, network)?;
@@ -4055,7 +4266,7 @@ pub(crate) async fn quote(
             .collect();
         if addresses.len() != inputs.len() || !addresses.iter().all(|a| inputs.contains(a.as_str()))
         {
-            address_sends_open(network)?;
+            address_sends_open_for(session, network)?;
             return Err(CreditsError::MovePending { id: h.id.clone() });
         }
     }
@@ -4152,9 +4363,9 @@ pub(crate) async fn cancel_quote(
 ) -> Result<PlatformCancelQuote, CreditsError> {
     let network = session.vault.network();
     let moves = Store::of(session, wallet_id)?.moves().await?;
-    new_cancel_open(network, &moves, of)?;
+    new_cancel_open_for(session, network, &moves, of)?;
     let pool = pool(wallet).await?;
-    let seen = read(session, net, covered(&pool, &moves), true).await?;
+    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
     let held = (moves.iter())
         .find(|m| m.id == of && m.kind.withdraws() && m.holds() && !m.reached(&seen))
         .ok_or(CreditsError::QuoteChanged)?;
@@ -4176,7 +4387,7 @@ pub(crate) async fn cancel_quote(
     }
     let (planned, to) = match resend {
         Some(c) => (
-            c.replan(&BTreeMap::new())
+            c.replan(&Limits::transfer_at(net.version()))
                 .ok_or(PlatformError::Unavailable)?,
             c.to.clone(),
         ),
@@ -4236,7 +4447,7 @@ pub(crate) async fn cancel(
     grant: &str,
 ) -> Result<PlatformSendOutcome, CreditsError> {
     let network = session.vault.network();
-    held_exit_open(network, &records(session, wallet_id).await?)?;
+    held_exit_open_for(session, network, &records(session, wallet_id).await?)?;
     let address = parse(to.trim()).ok_or(PlatformError::InvalidArgument {
         detail: "not a Platform address of this network".into(),
     })?;
@@ -4276,7 +4487,7 @@ pub(crate) async fn contact_quote(
     let network = session.vault.network();
     let pool = pool(wallet).await?;
     let moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, covered(&pool, &moves), true).await?;
+    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
     if let Some(h) = (moves.iter()).find(|m| m.holds() && !m.reached(&seen)) {
         return Err(CreditsError::MovePending { id: h.id.clone() });
     }
@@ -4287,6 +4498,26 @@ pub(crate) async fn contact_quote(
     let planned = target.plan(&proved_balances(&pool, &seen, network), amount, &limits)?;
     let duffs = withdrawal::expected_duffs(planned.credits(), version)?;
     Ok((planned, duffs))
+}
+
+/// What [`super::incoming`] reads, as stored: the move records, the
+/// `FromShielded` records and the baseline's balances.
+pub(crate) async fn incoming_records(
+    session: &NetworkSession,
+    wallet_id: WalletId,
+) -> Result<(Vec<MoveRecord>, Vec<FromShieldedRecord>, Option<Snapshot>), PlatformError> {
+    let store = Store::of(session, wallet_id)?;
+    let moves = store.moves().await?;
+    let shielded = store.shielded_records().await?;
+    let baseline = store.baseline().await?.map(|b| b.balances);
+    Ok((moves, shielded, baseline))
+}
+
+/// The cached balances [`balance`] reads, by bech32m.
+pub(crate) async fn cached_balances(wallet: &PlatformWallet, network: Network) -> Snapshot {
+    (cached(wallet).await.into_iter())
+        .map(|(a, c)| (bech32m(&a, network), c))
+        .collect()
 }
 
 /// The wallet's move records as stored.
@@ -4313,8 +4544,8 @@ pub(crate) async fn send_quote(
     let version = net.sends_version().await;
     sends_active(version)?;
     let moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, covered(&pool, &moves), true).await?;
-    let target = Target::Platform(address);
+    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let target = Target::Platform(address, None);
     let limits = target.limits(version)?;
     let to = bech32m(&address, network);
     let balances = proved_balances(&pool, &seen, network);
@@ -4331,7 +4562,7 @@ pub(crate) async fn send_quote(
             if h.state == PlatformActivityState::Pending && !h.reached(&seen) {
                 return Err(CreditsError::MovePending { id: h.id.clone() });
             }
-            let planned = h.replan(&balances).ok_or(PlatformError::Unavailable)?;
+            let planned = h.replan(&limits).ok_or(PlatformError::Unavailable)?;
             (planned, Some(h.id.clone()))
         }
         Some(h) if !h.reached(&seen) => {
@@ -4387,7 +4618,7 @@ pub(crate) async fn shield_quote(
     let network = session.vault.network();
     let pool = pool(wallet).await?;
     let mut moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, covered(&pool, &moves), true).await?;
+    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
     // A shield signs no other record's terms, so any hold refuses it, as
     // the shield will decide it: settled by this read and its evidence.
     let evidence = exits(session, net, &moves, &seen).await;
@@ -4462,9 +4693,7 @@ pub(crate) async fn shield(
 /// receive address, a send from them, a move to the Dash wallet, an add
 /// from the Dash wallet and a top-up of an identity from them. On every
 /// network; below the protocol version with address funds
-/// ([`sends_active`]) each is refused on every network all the same. The
-/// paths beside them that stay off on mainnet have flags of their own
-/// ([`off_on_mainnet`]).
+/// ([`sends_active`]) each is refused on every network all the same.
 pub(crate) const PLATFORM_ADDRESS_SENDS: &str = "platform_address_sends";
 
 /// Whether [`PLATFORM_ADDRESS_SENDS`] is on for mainnet in this build (on
@@ -4476,32 +4705,23 @@ pub(crate) const PLATFORM_ADDRESS_SENDS: &str = "platform_address_sends";
 pub(crate) const ADDRESS_SENDS_ON_MAINNET: bool = true;
 
 /// A transfer of an identity's credits to the Platform addresses. Off on
-/// mainnet until #1068 is fixed: an App Connect approval that ends
-/// `NotConfirmed` keeps no reservation of the nonce it signed at, so a
-/// transfer from the same identity can sign at that nonce and be reported
-/// landed when the approval took it (`withdrawal::executed`). The App
-/// Connect test
+/// mainnet by default until #1068 is fixed (can be overridden from Settings
+/// via [`crate::ExperimentalFeature::IdentityToPlatformAddresses`]): an App
+/// Connect approval that ends `NotConfirmed` keeps no reservation of the nonce
+/// it signed at, so a transfer from the same identity can sign at that nonce
+/// and be reported landed when the approval took it (`withdrawal::executed`).
+/// The App Connect test
 /// `mainnet_transfer_after_an_unconfirmed_approval_stays_off_until_1068`
-/// fails if it is turned on.
+/// checks that the default stays off on mainnet.
 pub(crate) const IDENTITY_TO_PLATFORM_ADDRESSES: &str = "identity_to_platform_addresses";
 
-/// Refused with `feature` on mainnet, before anything is read, written or
-/// redeemed: a path of the Platform addresses that stays off there with
-/// [`PLATFORM_ADDRESS_SENDS`] on.
-pub(crate) fn off_on_mainnet(network: Network, feature: &str) -> Result<(), PlatformError> {
-    if network == Network::Mainnet {
-        return Err(PlatformError::FeatureOff {
-            feature: feature.into(),
-        });
-    }
-    Ok(())
-}
-
-/// Refused on mainnet while [`PLATFORM_ADDRESS_SENDS`] is off, before
-/// anything is read, written or redeemed. What settles, finishes or exits
-/// a move signed before is not refused (`held_exit_open`).
-pub(crate) fn address_sends_open(network: Network) -> Result<(), PlatformError> {
-    if network == Network::Mainnet && !ADDRESS_SENDS_ON_MAINNET {
+/// Refused on mainnet while [`PLATFORM_ADDRESS_SENDS`] is off, or when
+/// Settings overrides `PlatformAddressSends` off on this session.
+pub(crate) fn address_sends_open_for(
+    session: &NetworkSession,
+    network: Network,
+) -> Result<(), PlatformError> {
+    if !session.feature_enabled_core(crate::ExperimentalFeature::PlatformAddressSends, network) {
         return Err(PlatformError::FeatureOff {
             feature: PLATFORM_ADDRESS_SENDS.into(),
         });
@@ -4509,28 +4729,37 @@ pub(crate) fn address_sends_open(network: Network) -> Result<(), PlatformError> 
     Ok(())
 }
 
-/// [`address_sends_open`], or, with the flag off, a record of `moves`
+/// [`address_sends_open_for`], or, with the flag off, a record of `moves`
 /// that holds the addresses: a move signed before, which only its exit
 /// (a move at its very inputs and nonces) or its exact retry may follow.
-fn held_exit_open(network: Network, moves: &[MoveRecord]) -> Result<(), PlatformError> {
-    match address_sends_open(network) {
+fn held_exit_open_for(
+    session: &NetworkSession,
+    network: Network,
+    moves: &[MoveRecord],
+) -> Result<(), PlatformError> {
+    match address_sends_open_for(session, network) {
         Err(_) if moves.iter().any(MoveRecord::holds) => Ok(()),
         open => open,
     }
 }
 
-/// [`address_sends_open`] for a cancel of `of`: with the flag off no new
+/// [`address_sends_open_for`] for a cancel of `of`: with the flag off no new
 /// cancel is offered, only a held cancel of `of` again on its own terms;
 /// the held record waits for its document.
-fn new_cancel_open(network: Network, moves: &[MoveRecord], of: &str) -> Result<(), PlatformError> {
+fn new_cancel_open_for(
+    session: &NetworkSession,
+    network: Network,
+    moves: &[MoveRecord],
+    of: &str,
+) -> Result<(), PlatformError> {
     let resend = (moves.iter()).any(|m| m.cancel_of.as_deref() == Some(of) && m.holds());
-    match address_sends_open(network) {
+    match address_sends_open_for(session, network) {
         Err(_) if resend => Ok(()),
         open => open,
     }
 }
 
-/// [`address_sends_open`], or, with the flag off, a send that `retry_of`
+/// [`address_sends_open_for`], or, with the flag off, a send that `retry_of`
 /// names as the exact retry (the same recipient and amount) of a stored
 /// send that still holds; read from the local store only.
 async fn retry_open(
@@ -4539,7 +4768,7 @@ async fn retry_open(
     (to, amount, retry_of): (&str, WithdrawAmount, Option<&str>),
 ) -> Result<(), CreditsError> {
     let network = session.vault.network();
-    let Err(off) = address_sends_open(network) else {
+    let Err(off) = address_sends_open_for(session, network) else {
         return Ok(());
     };
     let Some(id) = retry_of else {
@@ -4566,7 +4795,7 @@ pub(crate) async fn top_up_quote(
     wallet_id: WalletId,
     (identity, amount): (&str, WithdrawAmount),
 ) -> Result<TopUpFromPlatformQuote, CreditsError> {
-    address_sends_open(session.vault.network())?;
+    address_sends_open_for(session, session.vault.network())?;
     let id = parse_identity(identity)?;
     withdrawal::own(wallet, id).await?;
     let version = net.sends_version().await;
@@ -4574,7 +4803,7 @@ pub(crate) async fn top_up_quote(
     let network = session.vault.network();
     let pool = pool(wallet).await?;
     let mut moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, covered(&pool, &moves), true).await?;
+    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
     // A top-up signs no other record's terms, so any hold refuses it, as
     // the submit will decide it: settled by this read and its evidence.
     let evidence = exits(session, net, &moves, &seen).await;
@@ -4636,7 +4865,7 @@ pub(crate) async fn top_up(
     (identity, amount, fee_input): (&str, WithdrawAmount, Option<&PlatformAddressRow>),
     grant: &str,
 ) -> Result<TopUpFromPlatformOutcome, CreditsError> {
-    address_sends_open(session.vault.network())?;
+    address_sends_open_for(session, session.vault.network())?;
     let quoted = fee_input.map(quoted_fee_input).transpose()?;
     let id = parse_identity(identity)?;
     withdrawal::own(wallet, id).await?;
@@ -4666,17 +4895,22 @@ pub(crate) async fn move_to_core(
     session: &Arc<NetworkSession>,
     wallet: &PlatformWallet,
     wallet_id: WalletId,
-    (amount, to, exit_of): (WithdrawAmount, &str, Option<&str>),
+    (amount, (to, purpose), exit_of): (WithdrawAmount, (&str, super::MovePurpose), Option<&str>),
     grant: &str,
 ) -> Result<MoveToCoreOutcome, CreditsError> {
-    held_exit_open(session.vault.network(), &records(session, wallet_id).await?)?;
+    session.check_move(wallet_id, purpose).await?;
+    held_exit_open_for(
+        session,
+        session.vault.network(),
+        &records(session, wallet_id).await?,
+    )?;
     sends_active(net.sends_version().await)?;
     let (record, _) = run(
         net,
         session,
         wallet,
         wallet_id,
-        (amount, Target::Core(to), exit_of, None),
+        (amount, Target::Core(to, purpose), exit_of, None),
         grant,
         None,
     )
@@ -4703,9 +4937,10 @@ pub(crate) async fn send(
     wallet_id: WalletId,
     operation: &str,
     grant: &str,
+    tip: Option<&super::TipBinding>,
 ) -> Result<PlatformSendOutcome, CreditsError> {
     if !(session.platform.send_ops).retries(operation, wallet_id) {
-        address_sends_open(session.vault.network())?;
+        address_sends_open_for(session, session.vault.network())?;
     }
     let op = (session.platform.send_ops).take(operation, wallet_id, grant)?;
     let address = recipient(session.vault.network(), &op.to, &pool(wallet).await?)
@@ -4713,7 +4948,7 @@ pub(crate) async fn send(
     sends_active(net.sends_version().await)?;
     let ask = (
         op.amount,
-        Target::Platform(address),
+        Target::Platform(address, tip),
         op.retry_of.as_deref(),
         Some(&op.plan),
     );
@@ -4812,7 +5047,7 @@ pub(crate) async fn run(
     // a read taken before it executed.
     let (mut shielded, _) = from_shielded(session, wallet_id, &store).await?;
     // Rule 5 and the one read every decision below rests on.
-    let seen = read(session, net, covered(&pool, &moves), true).await?;
+    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
     let mut funds = store.funds().await?;
     let held = fund_holds(session, wallet_id);
     let evidence = exits(session, net, &moves, &seen).await;
@@ -4832,15 +5067,15 @@ pub(crate) async fn run(
     // retry signs: anything else is the flag's refusal, never a new plan.
     let off = matches!(
         target,
-        Target::Core(_) | Target::Platform(_) | Target::Cancel(_)
-    ) && address_sends_open(network).is_err();
+        Target::Core(..) | Target::Platform(..) | Target::Cancel(_)
+    ) && address_sends_open_for(session, network).is_err();
     let flag = || {
         CreditsError::from(PlatformError::FeatureOff {
             feature: PLATFORM_ADDRESS_SENDS.into(),
         })
     };
     // A retry of a send that landed pays nothing and signs nothing.
-    if let (Target::Platform(to), Some(id)) = (target, named) {
+    if let (Target::Platform(to, _), Some(id)) = (target, named) {
         match retry_decision(&moves, id, (&bech32m(&to, network), amount)) {
             Ok(Some(_)) | Err(CreditsError::Platform(PlatformError::InvalidArgument { .. }))
                 if off =>
@@ -4855,8 +5090,8 @@ pub(crate) async fn run(
     // A move that may still execute: the next one draws from its inputs only,
     // so it signs at the same nonces (checked below); a send beside it is
     // only its exact retry.
-    let retry_of = named.filter(|_| matches!(target, Target::Platform(_)));
-    let exit_of = named.filter(|_| matches!(target, Target::Core(_)));
+    let retry_of = named.filter(|_| matches!(target, Target::Platform(..)));
+    let exit_of = named.filter(|_| matches!(target, Target::Core(..)));
     let cancel_of = named.filter(|_| matches!(target, Target::Cancel(_)));
     // The exit's quote was planned beside that record: once it no longer
     // holds, or its quote would no longer name it, this is not the move
@@ -4890,10 +5125,10 @@ pub(crate) async fn run(
     // Every spend that may sign, before anything is planned (#533).
     behind(&moves, &seen)?;
     let (held, planned) = match (target, named) {
-        (Target::Platform(_), Some(id)) => {
+        (Target::Platform(..), Some(id)) => {
             let held = (moves.iter()).find(|m| m.id == id);
             let planned =
-                (held.and_then(|h| h.replan(&balances))).ok_or(PlatformError::Unavailable)?;
+                (held.and_then(|h| h.replan(&limits))).ok_or(PlatformError::Unavailable)?;
             (held, planned)
         }
         _ => {
@@ -4912,7 +5147,7 @@ pub(crate) async fn run(
                 m.cancel_of.is_some()
                     && m.holds()
                     && match target {
-                        Target::Core(_) => {
+                        Target::Core(..) => {
                             !exited.is_some_and(|e| resends(e, m)) && !m.reached(&seen)
                         }
                         Target::Cancel(to) => {
@@ -4927,12 +5162,12 @@ pub(crate) async fn run(
             // A withdrawal or payout with no cancel is exited only by a move
             // named its exit, as its quote names it (#1006): unnamed, this
             // is not the move Confirm showed.
-            if let (Target::Core(_), None) = (target, exit_of)
+            if let (Target::Core(..), None) = (target, exit_of)
                 && beside(&moves, &seen).is_some_and(|h| uncancellable(h, version))
             {
                 return Err(CreditsError::QuoteChanged);
             }
-            if let (Target::Core(to), Some(c)) = (target, exited)
+            if let (Target::Core(to, _), Some(c)) = (target, exited)
                 && c.cancel_of.is_some()
                 && let Ok(script) = withdrawal::destination(network, to)
                 && paid_at(&moves, c).any(|paid| {
@@ -4949,7 +5184,7 @@ pub(crate) async fn run(
                 return Err(flag());
             }
             if let (
-                Target::Platform(_) | Target::Contact | Target::Identity(_) | Target::Shielded(_),
+                Target::Platform(..) | Target::Contact | Target::Identity(_) | Target::Shielded(_),
                 Some(h),
             ) = (target, held)
             {
@@ -4976,7 +5211,7 @@ pub(crate) async fn run(
                     let resend = h.held_cancel(&moves);
                     check_cancel_links(&moves, h, resend)?;
                     match resend {
-                        Some(c) => c.replan(&balances).ok_or(PlatformError::Unavailable.into()),
+                        Some(c) => c.replan(&limits).ok_or(PlatformError::Unavailable.into()),
                         None if off => Err(flag()),
                         None => Ok(cancel_plan(h, &limits)?),
                     }
@@ -5011,7 +5246,7 @@ pub(crate) async fn run(
     // "Move to Dash wallet" would hold them with no way out (C1-7, C3-9,
     // #762).
     if matches!(target, Target::Identity(_) | Target::Shielded(_))
-        || (matches!(target, Target::Platform(_)) && retry_of.is_none())
+        || (matches!(target, Target::Platform(..)) && retry_of.is_none())
     {
         exit_possible(&planned, &balances, version)?;
     }
@@ -5033,11 +5268,11 @@ pub(crate) async fn run(
         inputs.insert(*address, (next, *credits));
     }
     let (to, expected_duffs) = match target {
-        Target::Core(to) => (
+        Target::Core(to, _) => (
             to.to_owned(),
             withdrawal::expected_duffs(planned.credits(), version)?,
         ),
-        Target::Platform(address) | Target::Cancel(address) => (bech32m(&address, network), 0),
+        Target::Platform(address, _) | Target::Cancel(address) => (bech32m(&address, network), 0),
         // The leg names the address once it is reserved.
         Target::Contact => (
             String::new(),
@@ -5066,7 +5301,29 @@ pub(crate) async fn run(
     if matches!(target, Target::Contact) {
         id = format!("{id}-{:016x}", rand::random::<u64>());
     }
+    // A held payment can be retried from history or a fresh form after a restart.
+    let tip = if let Target::Platform(_, supplied) = target {
+        let original = held.and_then(|h| h.tip.as_ref());
+        if original.is_some() && supplied.is_some() && original != supplied {
+            return Err(CreditsError::TipChanged);
+        }
+        let binding = original.or(supplied);
+        if let Some(recipient) = binding
+            && net
+                .platform_tip(session, recipient)
+                .await
+                .map_err(|_| CreditsError::TipChanged)?
+                .as_deref()
+                != Some(to.as_str())
+        {
+            return Err(CreditsError::TipChanged);
+        }
+        binding.cloned()
+    } else {
+        None
+    };
     let mut record = MoveRecord {
+        tip,
         id,
         kind: target.kind(),
         inputs: (inputs.iter())
@@ -5137,7 +5394,7 @@ pub(crate) async fn run(
         });
     }
     let mut others = moves.iter().filter(|m| {
-        m.holds() && (matches!(target, Target::Core(_)) || cancel_of.is_some_and(|id| m.id != id))
+        m.holds() && (matches!(target, Target::Core(..)) || cancel_of.is_some_and(|id| m.id != id))
     });
     if let Some(held) = held.filter(blocks).or_else(|| others.find(blocks)) {
         // A held send has no exit but its retry: it holds as before.
@@ -5149,11 +5406,11 @@ pub(crate) async fn run(
         });
     }
     let mut script = match target {
-        Target::Core(to) => match own_core_destination(session, wallet_id, network, to).await {
+        Target::Core(to, _) => match own_core_destination(session, wallet_id, network, to).await {
             Err(PlatformError::InvalidArgument { .. }) if off => return Err(flag()),
             script => Some(script?),
         },
-        Target::Platform(_)
+        Target::Platform(..)
         | Target::Cancel(_)
         | Target::Contact
         | Target::Identity(_)
@@ -5163,7 +5420,7 @@ pub(crate) async fn run(
     let proved_version = (session.platform.enabled())
         .then(|| session.platform.protocol.observed())
         .flatten();
-    if matches!(target, Target::Core(_)) {
+    if matches!(target, Target::Core(..)) {
         super::shielded::move_progress::advance(crate::MoveStage::BuildPlatformWithdrawal);
     }
     // A shield's bundle is proved once, here, and that bundle is what the
@@ -5193,10 +5450,10 @@ pub(crate) async fn run(
     // A send pays someone else: only a fresh grant, redeemed into a lease
     // for this send alone, never a lease another action holds.
     let flow = match target {
-        Target::Core(_) | Target::Identity(_) | Target::Cancel(_) | Target::Shielded(_) => {
+        Target::Core(..) | Target::Identity(_) | Target::Cancel(_) | Target::Shielded(_) => {
             FlowKind::PlatformAddressMove
         }
-        Target::Platform(_) => FlowKind::PlatformAddressSend,
+        Target::Platform(..) => FlowKind::PlatformAddressSend,
         Target::Contact => FlowKind::ContactPayFromBalance,
     };
     let authority = match session.lease_for(&wallet_id, grant) {
@@ -5220,6 +5477,12 @@ pub(crate) async fn run(
             _ => Err(PlatformError::Unavailable),
         })
         .collect::<Result<_, _>>()?;
+    // Held until the grant is redeemed: no stop of the sync comes between.
+    let admitted = match target {
+        Target::Core(_, purpose) => session.admit_move(wallet_id, purpose).await?,
+        _ => None,
+    };
+    let redeems = matches!(authority, NameAuthority::Grant(_));
     let lease = match authority {
         NameAuthority::Lease(lease) => lease,
         NameAuthority::Grant(grant) => session
@@ -5227,9 +5490,10 @@ pub(crate) async fn run(
             .await
             .map_err(PlatformError::from)?,
     };
+    let scanned = admitted.map(|(scanned, _)| scanned);
     let label = match target {
-        Target::Core(_) => "move_to_core",
-        Target::Platform(_) => "platform_send",
+        Target::Core(..) => "move_to_core",
+        Target::Platform(..) => "platform_send",
         Target::Contact => "contact_pay",
         Target::Identity(_) => "top_up_from_platform",
         Target::Cancel(_) => "platform_cancel",
@@ -5268,6 +5532,33 @@ pub(crate) async fn run(
         }
         return Err(e.into());
     }
+    // A rescan that began since the move was let go: nothing is signed, and the
+    // record goes again.
+    if let Some(scanned) = scanned
+        && let Err(e) = session.still_scanned(wallet_id, scanned).await
+    {
+        drop(signer);
+        permit.finish(false);
+        let gone = vec![(format!("{MOVE_PREFIX}{}", record.id), None)];
+        if let Err(e) = commit_outcome(&store, gone).await {
+            tracing::warn!(id = %record.id, "removing a move that was not signed: {e}");
+            // Kept as any move that ended unsigned: failed, holding nothing.
+            record.state = PlatformActivityState::Failed;
+            record.can_land = false;
+            let kept = async { commit_outcome(&store, vec![move_write(&record)?]).await };
+            if let Err(e) = kept.await {
+                tracing::error!(id = %record.id, "a move that was not signed stays pending: {e}");
+            }
+        }
+        session
+            .hub
+            .pump
+            .mark_platform(wallet_id, [PlatformChange::PlatformAddresses]);
+        if redeems {
+            session.give_back_unused(&lease, grant);
+        }
+        return Err(e.into());
+    }
     session
         .hub
         .pump
@@ -5275,7 +5566,7 @@ pub(crate) async fn run(
     let strategy = planned.fee_strategy();
     let mut balance = None;
     let call = match (target, script) {
-        (Target::Platform(address) | Target::Cancel(address), _) => {
+        (Target::Platform(address, _) | Target::Cancel(address), _) => {
             let output = (address, planned.credits());
             leased(
                 &lease,
@@ -5283,14 +5574,14 @@ pub(crate) async fn run(
             )
             .await
         }
-        (Target::Core(_) | Target::Contact, Some(script)) => {
+        (Target::Core(..) | Target::Contact, Some(script)) => {
             leased(
                 &lease,
                 net.withdraw(inputs, script, strategy, (&signer, version)),
             )
             .await
         }
-        (Target::Core(_) | Target::Contact, None) => {
+        (Target::Core(..) | Target::Contact, None) => {
             unreachable!("a withdrawal has its destination")
         }
         (Target::Identity(identity), _) => {
@@ -5331,12 +5622,12 @@ pub(crate) async fn run(
         moves[at].state = PlatformActivityState::Failed;
         moves[at].can_land = false;
     } else {
-        if matches!(target, Target::Core(_)) {
+        if matches!(target, Target::Core(..)) {
             super::shielded::move_progress::advance(crate::MoveStage::ConfirmPlatformWithdrawal);
         }
         // Done only on its proved nonces, whatever the call answered.
         let signed = moves[at].inputs.iter().filter_map(|i| parse(&i.address));
-        match read(session, net, signed.collect(), false).await {
+        match read(session, net, wallet_id, signed.collect(), false).await {
             Ok(after) => {
                 let evidence = exits(session, net, &moves, &after).await;
                 let docs = documents(session, net, &moves, &after).await;
@@ -5422,7 +5713,7 @@ pub(crate) async fn receive_address(
     network: Network,
 ) -> Result<PlatformReceiveAddress, PlatformError> {
     // It ships with the send: below address funds, nothing could spend it.
-    address_sends_open(network)?;
+    address_sends_open_for(session, network)?;
     sends_active(net.sends_version().await)?;
     next_receive_address(session, wallet, network).await
 }
@@ -5449,6 +5740,7 @@ pub(crate) async fn next_receive(
     session: &NetworkSession,
     wallet: &PlatformWallet,
 ) -> Result<(PlatformAddress, u32), PlatformError> {
+    let _issue = session.address_issue.lock().await;
     let handed_out = retire_handed_out(session, wallet).await?;
     let key = key_wallet::account::account_collection::PlatformPaymentAccountKey {
         account: ACCOUNT,
@@ -5484,9 +5776,12 @@ pub(crate) async fn next_receive(
 /// out, which the account keeps in memory only: every index below the
 /// highest receive address handed out (that one stays Receive's until it
 /// is funded) and every fallback the wallet's Shielded-funded registrations
-/// were given ([`fallback_address`]), each derived first if a reload has
+/// were given ([`fallback_address`]) or a create published, and every
+/// published tip address, each derived first if a reload has
 /// not yet. Their durable record is the wallet's local scope of
-/// `app.sqlite`, and the rows' own funding for a fallback given before it.
+/// `app.sqlite`, and the rows' own funding for a fallback given before it. One
+/// of a restored row has no index on record, so it is searched for, within
+/// [`SEARCH_WINDOW`](crate::restore::SEARCH_WINDOW) past what is derived.
 /// Returns that highest index.
 async fn retire_handed_out(
     session: &NetworkSession,
@@ -5494,12 +5789,18 @@ async fn retire_handed_out(
 ) -> Result<Option<u32>, PlatformError> {
     use super::registration_rows::{Decoded, Funding};
     let id = WalletId(wallet.wallet_id()).to_string();
-    let (rows, recorded, handed_out) = (session.appdb_op(move |db| {
+    let (rows, recorded, marked, handed_out, tips) = (session.appdb_op(move |db| {
         let scope = dw_appdb::local_scope(&id);
         let recorded =
             db.settings_with_prefix(&scope, dw_appdb::DP_REGISTRATION_FALLBACK_PREFIX)?;
         let handed_out = db.setting(&scope, dw_appdb::DP_PLATFORM_RECEIVE_HANDED_OUT)?;
-        Ok((db.registration_rows(&id)?, recorded, handed_out))
+        Ok((
+            db.registration_rows(&id)?,
+            recorded,
+            db.settings_with_prefix(&scope, dw_appdb::DP_REGISTRATION_PUBLISHED_PREFIX)?,
+            handed_out,
+            db.settings_with_prefix(&scope, "tip.platform/")?,
+        ))
     }))
     .await
     .map_err(PlatformError::from)?;
@@ -5513,7 +5814,7 @@ async fn retire_handed_out(
         Decoded::Known(Funding::Shielded { fallback, .. }) => Some(fallback),
         _ => None,
     });
-    let deepest = (recorded.iter())
+    let deepest = (recorded.iter().chain(tips.iter()))
         .map(|(_, value)| index(value))
         .collect::<Result<Vec<u32>, _>>()?
         .into_iter()
@@ -5523,8 +5824,40 @@ async fn retire_handed_out(
         key.strip_prefix(dw_appdb::DP_REGISTRATION_FALLBACK_PREFIX)
             .map(str::to_owned)
     });
-    let fallbacks: BTreeSet<PlatformAddress> =
-        named.chain(given).filter_map(|a| parse(&a)).collect();
+    let published = tips
+        .iter()
+        .filter_map(|(key, _)| key.strip_prefix("tip.platform/").and_then(parse));
+    let marked = (marked.into_iter()).filter_map(|(key, _)| {
+        key.strip_prefix(dw_appdb::DP_REGISTRATION_PUBLISHED_PREFIX)
+            .map(str::to_owned)
+    });
+    let own: BTreeSet<PlatformAddress> = (named.chain(marked)).filter_map(|a| parse(&a)).collect();
+    let mut fallbacks: BTreeSet<PlatformAddress> = (given.filter_map(|a| parse(&a)))
+        .chain(published)
+        .chain(own.iter().copied())
+        .collect();
+    {
+        let info = crate::wallet_read::info_of(wallet).await?;
+        for identity in info
+            .identity_manager
+            .wallet_managed_identities(&wallet.wallet_id())
+        {
+            if let Some(bytes) = identity
+                .dashpay()
+                .profile
+                .as_ref()
+                .and_then(|p| p.platform_payment_address.as_deref())
+                && let Some(address) = platform_wallet::profile_payment_address_to_string(
+                    platform_wallet::ProfilePaymentAddressKind::Platform,
+                    bytes,
+                    session.vault.network(),
+                )
+                && let Some(address) = parse(&address)
+            {
+                fallbacks.insert(address);
+            }
+        }
+    }
     if deepest.is_none() && fallbacks.is_empty() {
         return Ok(None);
     }
@@ -5536,6 +5869,7 @@ async fn retire_handed_out(
                 detail: e.to_string(),
             })?;
         }
+        derive_to(pool, source, &own)?;
         let given: Vec<u32> = (pool.addresses().iter())
             .filter(|(_, info)| {
                 PlatformP2PKHAddress::from_address(&info.address)
@@ -5550,6 +5884,46 @@ async fn retire_handed_out(
     })
     .await?;
     Ok(handed_out)
+}
+
+/// Derives `pool` as far as the deepest of `addresses` within
+/// [`SEARCH_WINDOW`](crate::restore::SEARCH_WINDOW) past what it holds. Nothing
+/// when it holds them all, or none is found.
+fn derive_to(
+    pool: &mut key_wallet::managed_account::address_pool::AddressPool,
+    source: &key_wallet::KeySource,
+    addresses: &BTreeSet<PlatformAddress>,
+) -> Result<(), PlatformError> {
+    let index_of = |pool: &key_wallet::managed_account::address_pool::AddressPool, a: &_| {
+        (pool.addresses().iter())
+            .find(|(_, info)| {
+                PlatformAddress::try_from(info.address.clone()).is_ok_and(|p| p == *a)
+            })
+            .map(|(index, _)| *index)
+    };
+    let missing: Vec<_> = (addresses.iter())
+        .filter(|a| index_of(pool, a).is_none())
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let error = |e: key_wallet::Error| PlatformError::Internal {
+        detail: e.to_string(),
+    };
+    let next = pool.highest_generated().map_or(0, |h| h + 1);
+    let mut ahead = pool.clone();
+    ahead
+        .generate_addresses(crate::restore::SEARCH_WINDOW, source)
+        .map_err(error)?;
+    let deepest = missing
+        .into_iter()
+        .filter_map(|a| index_of(&ahead, a))
+        .max();
+    if let Some(deepest) = deepest {
+        pool.generate_addresses(deepest + 1 - next, source)
+            .map_err(error)?;
+    }
+    Ok(())
 }
 
 /// Marks the derived address at `index` used; an index not derived is an
@@ -5567,7 +5941,7 @@ fn mark_index_used(
 
 /// `f` on the payment account's address pool and its public key source,
 /// under one write lock of the wallet.
-async fn with_payment_pool<T>(
+pub(super) async fn with_payment_pool<T>(
     wallet: &PlatformWallet,
     f: impl FnOnce(
         &mut key_wallet::managed_account::address_pool::AddressPool,
@@ -5595,6 +5969,68 @@ async fn with_payment_pool<T>(
     f(&mut account.addresses, &key_wallet::KeySource::Public(xpub))
 }
 
+/// Whether `address` is one of the wallet's Platform payment addresses, at an
+/// index the account holds or within [`SEARCH_WINDOW`] past it.
+///
+/// [`SEARCH_WINDOW`]: crate::restore::SEARCH_WINDOW
+pub(super) async fn owns_platform_address(
+    wallet: &PlatformWallet,
+    address: &str,
+) -> Result<bool, PlatformError> {
+    let Some(address) = parse(address) else {
+        return Ok(false);
+    };
+    let (pool, source) =
+        with_payment_pool(wallet, |pool, source| Ok((pool.clone(), source.clone()))).await?;
+    crate::receive::pool_owns(pool, source, move |a| {
+        PlatformAddress::try_from(a.clone()).is_ok_and(|a| a == address)
+    })
+    .await
+    .map_err(PlatformError::from)
+}
+
+pub(super) async fn platform_tip_address(
+    session: &NetworkSession,
+    wallet: &PlatformWallet,
+    confirm: Option<&str>,
+) -> Result<String, PlatformError> {
+    if !session.platform.enabled() {
+        return Err(PlatformError::FeatureOff {
+            feature: "platform".into(),
+        });
+    }
+    let network = session.vault.network();
+    address_sends_open_for(session, network)?;
+    let _issue = session.address_issue.lock().await;
+    retire_handed_out(session, wallet).await?;
+    let (address, index) = with_payment_pool(wallet, |pool, source| {
+        let mut preview = pool.clone();
+        let map = |e: key_wallet::Error| PlatformError::Internal {
+            detail: e.to_string(),
+        };
+        let current = preview.next_unused(source).map_err(map)?;
+        preview.mark_used(&current);
+        let next = preview.next_unused(source).map_err(map)?;
+        let index = preview
+            .address_index(&next)
+            .ok_or(PlatformError::Unavailable)?;
+        let address = PlatformAddress::try_from(next).map_err(|e| PlatformError::Internal {
+            detail: e.to_string(),
+        })?;
+        Ok((bech32m(&address, network), index))
+    })
+    .await?;
+    if confirm == Some(&address) {
+        let scope = dw_appdb::local_scope(&WalletId(wallet.wallet_id()).to_string());
+        let key = format!("tip.platform/{address}");
+        session
+            .appdb_op(move |db| db.set_setting_durable(&scope, &key, Some(&index.to_string())))
+            .await?;
+        retire_handed_out(session, wallet).await?;
+    }
+    Ok(address)
+}
+
 /// A new registration's fallback (C-funding F13), published beside the
 /// identity it creates, so never an address handed out before: once the
 /// account's marks of what was handed out are restored, under one lock of
@@ -5609,6 +6045,7 @@ pub(crate) async fn fallback_address(
     wallet: &PlatformWallet,
     network: Network,
 ) -> Result<String, PlatformError> {
+    let _issue = session.address_issue.lock().await;
     retire_handed_out(session, wallet).await?;
     if let Some(address) = unpublished_fallback(session, wallet).await? {
         return Ok(address);
@@ -5836,7 +6273,7 @@ impl NetworkSession {
                     .hub
                     .pump
                     .mark_platform(wallet_id, [PlatformChange::PlatformAddresses]);
-                Ok(balance(&manager, &wallet, session.vault.network()).await)
+                Ok(balance(&session, &manager, &wallet, session.vault.network()).await)
             })
             .await
     }

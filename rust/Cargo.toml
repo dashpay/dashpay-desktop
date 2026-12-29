@@ -6,53 +6,54 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "bin/*", "fuzz"]
+exclude = ["vendor/rqrr"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.3"
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"
 publish = false
 
 [workspace.dependencies]
-# ---- platform: integration/dashwallet-desktop-9 + fix/desktop-pin-shielded-receipts (DESIGN.md R3, DEC-18, DEC-168) ----
-# Carries the desktop wallet patches on v5.2-dev with the v5.1.1 release merged in.
+# ---- platform: fix/desktop-pin-late-reports, feat/desktop-retain-filters with a newer rust-dashcore pin (DESIGN.md R3, DEC-18, DEC-168) ----
+# Carries the desktop wallet patches on v5.2-dev with Platform v5.1.3 release metadata.
 # `shielded`: the Orchard pool (halo2, orchard, the commitment tree), on since
 # 0.1 ships shielded funds (RELEASE-PLAN §1; cost in docs/research/shielded-cost.md).
 # It turns on `dash-sdk/shielded` and `dpp/shielded-client` too.
-platform-wallet = { git = "https://github.com/PastaPastaPasta/platform", rev = "5c86e7d5fc87803ca5cffe57b0e39713fab04100", features = ["bls", "eddsa", "shielded"] }
+platform-wallet = { git = "https://github.com/PastaPastaPasta/platform", rev = "5ababe452b872a34b1a0fd09fada7c51eb6c69bc", features = ["bls", "eddsa", "shielded"] }
 # `sqlite` = SqlitePersister, `secrets` = vault/keyring primitives (WS-03),
 # `shielded` = the persister's shielded tables.
-platform-wallet-storage = { git = "https://github.com/PastaPastaPasta/platform", rev = "5c86e7d5fc87803ca5cffe57b0e39713fab04100", default-features = false, features = ["sqlite", "secrets", "shielded"] }
+platform-wallet-storage = { git = "https://github.com/PastaPastaPasta/platform", rev = "5ababe452b872a34b1a0fd09fada7c51eb6c69bc", default-features = false, features = ["sqlite", "secrets", "shielded"] }
 # Default features kept, as platform-wallet-ffi (the iOS build) does.
-dash-sdk = { git = "https://github.com/PastaPastaPasta/platform", rev = "5c86e7d5fc87803ca5cffe57b0e39713fab04100", features = ["wallet", "dashpay-contract", "dpns-contract"] }
+dash-sdk = { git = "https://github.com/PastaPastaPasta/platform", rev = "5ababe452b872a34b1a0fd09fada7c51eb6c69bc", features = ["wallet", "dashpay-contract", "dpns-contract"] }
 # `ed25519-dalek`: platform-wallet's masternode locator imports `dpp::ed25519_dalek`
 # but its manifest does not enable the feature (the platform workspace gets it by
 # feature unification).
-dpp = { git = "https://github.com/PastaPastaPasta/platform", rev = "5c86e7d5fc87803ca5cffe57b0e39713fab04100", features = ["ed25519-dalek"] }
-dash-context-provider = { git = "https://github.com/PastaPastaPasta/platform", rev = "5c86e7d5fc87803ca5cffe57b0e39713fab04100" }
+dpp = { git = "https://github.com/PastaPastaPasta/platform", rev = "5ababe452b872a34b1a0fd09fada7c51eb6c69bc", features = ["ed25519-dalek"] }
+dash-context-provider = { git = "https://github.com/PastaPastaPasta/platform", rev = "5ababe452b872a34b1a0fd09fada7c51eb6c69bc" }
 # Drive's document cost estimator (`drive::drive::document::cost`, the one
 # wasm-sdk exposes), for the credits cost table (DP1-06). `verify` is the
 # feature dash-sdk already builds it with.
-drive = { git = "https://github.com/PastaPastaPasta/platform", rev = "5c86e7d5fc87803ca5cffe57b0e39713fab04100", default-features = false, features = ["verify"] }
+drive = { git = "https://github.com/PastaPastaPasta/platform", rev = "5ababe452b872a34b1a0fd09fada7c51eb6c69bc", default-features = false, features = ["verify"] }
 # `dpns-contract`: the provider serves the DPNS contract that the contested-name
 # vote-state proofs need (DP1-03), as rs-sdk-ffi (the iOS build) enables it;
 # `dashpay-contract`: the DashPay contract that a broadcast contactRequest's
 # proof is verified against (DP2-02); `withdrawals-contract`: the withdrawals
 # contract a Shielded withdrawal's execution proof is checked against (#1715).
-rs-sdk-trusted-context-provider = { git = "https://github.com/PastaPastaPasta/platform", rev = "5c86e7d5fc87803ca5cffe57b0e39713fab04100", features = ["dpns-contract", "dashpay-contract", "withdrawals-contract"] }
+rs-sdk-trusted-context-provider = { git = "https://github.com/PastaPastaPasta/platform", rev = "5ababe452b872a34b1a0fd09fada7c51eb6c69bc", features = ["dpns-contract", "dashpay-contract", "withdrawals-contract"] }
 # DIP-15 DashPay crypto (ECDH, account reference, contactInfo AES) for the
 # vault's Platform signers; the same functions platform-wallet calls.
-platform-encryption = { git = "https://github.com/PastaPastaPasta/platform", rev = "5c86e7d5fc87803ca5cffe57b0e39713fab04100" }
+platform-encryption = { git = "https://github.com/PastaPastaPasta/platform", rev = "5ababe452b872a34b1a0fd09fada7c51eb6c69bc" }
 
 # ---- rust-dashcore: EXACTLY the revision platform pins (platform Cargo.toml) ----
 # A different revision would duplicate every dashcore type in the graph.
 # The integration branch carries wallet patches on upstream dev.
-dashcore = { git = "https://github.com/PastaPastaPasta/rust-dashcore", rev = "6d86b334c435599319a7fc15466e03b5b0117661" }
-key-wallet = { git = "https://github.com/PastaPastaPasta/rust-dashcore", rev = "6d86b334c435599319a7fc15466e03b5b0117661" }
-key-wallet-manager = { git = "https://github.com/PastaPastaPasta/rust-dashcore", rev = "6d86b334c435599319a7fc15466e03b5b0117661" }
-dash-spv = { git = "https://github.com/PastaPastaPasta/rust-dashcore", rev = "6d86b334c435599319a7fc15466e03b5b0117661" }
-dashcore-rpc = { git = "https://github.com/PastaPastaPasta/rust-dashcore", rev = "6d86b334c435599319a7fc15466e03b5b0117661" }
+dashcore = { git = "https://github.com/PastaPastaPasta/rust-dashcore", rev = "edb93599519c2a254c776af722c060f5a6c91a14" }
+key-wallet = { git = "https://github.com/PastaPastaPasta/rust-dashcore", rev = "edb93599519c2a254c776af722c060f5a6c91a14" }
+key-wallet-manager = { git = "https://github.com/PastaPastaPasta/rust-dashcore", rev = "edb93599519c2a254c776af722c060f5a6c91a14" }
+dash-spv = { git = "https://github.com/PastaPastaPasta/rust-dashcore", rev = "edb93599519c2a254c776af722c060f5a6c91a14" }
+dashcore-rpc = { git = "https://github.com/PastaPastaPasta/rust-dashcore", rev = "edb93599519c2a254c776af722c060f5a6c91a14" }
 # ---- dashpay/base-sdk: EXACTLY the version that rust-dashcore pins ----
 dash-pkc = { version = "0.3.0-beta", default-features = false }
 
@@ -64,6 +65,7 @@ dw-compat = { path = "crates/dw-compat" }
 dw-console = { path = "crates/dw-console" }
 dw-desktop = { path = "crates/dw-desktop" }
 dw-engine = { path = "crates/dw-engine" }
+dw-explore = { path = "crates/dw-explore" }
 dw-fs = { path = "crates/dw-fs" }
 dw-governance = { path = "crates/dw-governance" }
 dw-message = { path = "crates/dw-message" }
@@ -78,6 +80,7 @@ dw-update-manifest = { path = "crates/dw-update-manifest" }
 dw-uri = { path = "crates/dw-uri" }
 dw-vault = { path = "crates/dw-vault" }
 dw-walletconnect = { path = "crates/dw-walletconnect" }
+tauri-plugin-dw-device = { path = "crates/tauri-plugin-dw-device" }
 
 # ---- third party ----
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
@@ -89,6 +92,19 @@ tempfile = "3"
 x25519-dalek = "2"
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 futures-util = "0.3"
+
+# rqrr 0.11.0 with three changes, each for images that kept a QR scan busy for half a minute or
+# more in a release build:
+# - `find_alignment_pattern` (identify/grid.rs) skips the steps of its spiral search that cannot
+#   match, almost all of them off the image, and finds the same patterns;
+# - `pop_small_region` (prepare.rs): a full region cache passes over the large regions, which rqrr
+#   dropped and repainted again and again in a grainy photo;
+# - `try_group` and `gave_up` (prepare.rs): a group of corners is tried without copying the
+#   image, and after a set amount of work rqrr stops and says so, and dw-desktop reads the picture
+#   with rxing.
+# Drop the copy only when a release has all three.
+[patch.crates-io]
+rqrr = { path = "vendor/rqrr" }
 
 [profile.dev]
 debug = "line-tables-only"
@@ -114,9 +130,3 @@ codegen-units = 4
 # Panics must stay catchable: UniFFI turns them into errors instead of
 # aborting the GUI process.
 panic = "unwind"
-
-[profile.dist]
-inherits = "release"
-lto = "fat"
-codegen-units = 1
-strip = "symbols"

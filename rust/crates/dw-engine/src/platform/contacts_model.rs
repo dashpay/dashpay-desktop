@@ -50,7 +50,6 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
 use key_wallet::account::account_collection::DashpayAccountKey;
-use key_wallet::transaction_checking::TransactionContext;
 use platform_wallet::changeset::PendingContactCryptoKind;
 use platform_wallet::wallet::identity::PaymentStatus;
 use platform_wallet::{ContactRequest, ManagedIdentity, PlatformWalletInfo};
@@ -67,7 +66,7 @@ use super::payment_locks::Pair;
 use super::private_details;
 use super::profile::Profile;
 use super::provenance::{Entity, Provenance};
-use super::recovery::profile_of;
+use super::recovery::contact_profile_of;
 use super::reverify::{Held, ShownProfile};
 use super::runtime::guard;
 use crate::gate::OpGuard;
@@ -231,7 +230,7 @@ pub(super) fn owner_contacts(
             outgoing: sent.map(Request::from),
             incoming: received.map(Request::from),
             private: PrivateDetails::default(),
-            profile: cached.map(profile_of),
+            profile: cached.map(contact_profile_of),
             profile_entity: cached.map(|p| {
                 Held::Profile {
                     id: contact,
@@ -421,9 +420,10 @@ fn compare(sort: ContactSort, a: &ContactSummary, b: &ContactSummary) -> Orderin
 }
 
 /// `text` folded, against the username, display name and alias, or as the
-/// start of the contact's id once it is `ID_PREFIX_MIN` characters long.
+/// start of the contact's id once it is `ID_PREFIX_MIN` characters long. An
+/// `@` in front is how a username is written, not part of it.
 fn matches(s: &ContactSummary, text: &str) -> bool {
-    let folded = text.to_lowercase();
+    let folded = text.strip_prefix('@').unwrap_or(text).to_lowercase();
     (text.chars().count() >= ID_PREFIX_MIN && s.contact.starts_with(text))
         || [&s.username, &s.display_name, &s.alias]
             .into_iter()
@@ -692,12 +692,7 @@ impl NetworkSession {
         let provenance = self.live().map_err(PlatformError::from)?.provenance;
         let names = &self.platform.contacts.names;
         // Block times only (DEC-114): an unconfirmed payment has none yet.
-        let tx_time = |txid: &Txid| match self.hub.history.get(&id, txid)?.context {
-            TransactionContext::InBlock(b) | TransactionContext::InChainLockedBlock(b) => {
-                Some(u64::from(b.timestamp()))
-            }
-            _ => None,
-        };
+        let tx_time = |txid: &Txid| self.hub.history.get(&id, txid)?.block_time();
         let username = |c: &Identifier| names.shown(&id, c);
         // Memory only (m4 §1); the first read of a wallet loads its digests
         // in the background and signals when they land.
@@ -806,11 +801,11 @@ impl NetworkSession {
         }))
     }
 
-    /// Whether the contacts read holds `user` under one of `owners`, with
-    /// its profile (DP4-02 D14): `None` when it holds no such user, or the
-    /// read is stale with no snapshot yet. A held user's profile is `None`
-    /// where the library fetched none, as for a sent request (D43).
-    pub(super) fn known_profile(
+    /// The profile of `user` as an accepted contact of one of `owners`
+    /// (DP4-02 D44): `None` when it is no contact of theirs, one any of them
+    /// hides, or the read is stale with no snapshot yet. A contact's profile
+    /// is `None` where the library holds none (D43).
+    pub(super) fn accepted_profile(
         &self,
         id: WalletId,
         user: &Identifier,
@@ -818,7 +813,12 @@ impl NetworkSession {
     ) -> Result<Option<Option<Profile>>, EngineError> {
         let (contacts, _) = self.read_contacts(id)?;
         Ok(contacts.and_then(|contacts| {
-            (owners.iter()).find_map(|owner| Some(contacts.get(owner)?.get(user)?.profile.clone()))
+            let held: Vec<_> = (owners.iter())
+                .filter_map(|owner| contacts.get(owner)?.get(user))
+                .filter(|e| e.relation == Relation::Contact)
+                .collect();
+            let hidden = held.iter().any(|e| e.private.hidden);
+            (held.first().filter(|_| !hidden)).map(|e| e.profile.clone())
         }))
     }
 

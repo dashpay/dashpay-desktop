@@ -114,8 +114,14 @@ def test_import_sync_receive_and_restart(tmp_path, regtest_node, funded_miner, m
     assert int(rows_after[0][3]) == AMOUNT_DUFFS
     assert f"confirmed={AMOUNT_DUFFS} " in wallet_line(cli.run("list"))
 
-    # Six more blocks: the record is Confirmed after another sync.
+    # Six more blocks: the record is Confirmed after another sync. The sync
+    # also waits for the wallet's scan to reach the tip: `--confirmations`
+    # counts from SPV's header tip, but a new process reads the scanned height.
     mine(6)
-    cli.run("sync", "--txid", txid, "--confirmations", "7", "--timeout-secs", "240")
+    tip = regtest_node.rpc.getblockcount()
+    cli.run(
+        "sync", "--txid", txid, "--confirmations", "7", "--min-height", str(tip), "--timeout-secs", "240"
+    )
     rows = history_rows(cli.run("history"))
     assert rows[0][4] == "Confirmed", rows
+    assert int(rows[0][5]) >= 7, rows

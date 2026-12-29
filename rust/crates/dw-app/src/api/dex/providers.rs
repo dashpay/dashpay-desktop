@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::fail;
+use super::{declined, fail};
 use crate::error::AppError;
 
 const NEAR_BASE: &str = "https://1click.chaindefuser.com/";
@@ -18,6 +18,7 @@ const NEAR_JWT_ENV: &str = "DW_NEAR_INTENTS_JWT";
 const NEAR_TOKENS_ATTEMPTS: u32 = 3;
 const NEAR_TOKENS_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(8);
 
+#[derive(Clone)]
 pub(super) struct DexClients {
     client: Client,
     near_base: Url,
@@ -28,9 +29,7 @@ pub(super) struct DexClients {
 
 impl DexClients {
     pub fn new() -> Result<Self, AppError> {
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = Client::builder()
+        let client = crate::https::client_builder()
             .user_agent("DashPayDesktop/1.0")
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -116,12 +115,14 @@ impl DexClients {
 
     fn near_decode<T: DeserializeOwned>(status: StatusCode, bytes: &[u8]) -> Result<T, AppError> {
         if !status.is_success() {
-            let msg = serde_json::from_slice::<NearErrorBody>(bytes)
+            let said = serde_json::from_slice::<NearErrorBody>(bytes)
                 .ok()
                 .and_then(|e| e.message)
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or_else(|| format!("NEAR Intents declined the request (HTTP {}).", status.as_u16()));
-            return Err(fail(msg));
+                .filter(|m| !m.trim().is_empty());
+            return Err(match said {
+                Some(said) => declined("NEAR Intents declined the request.", said),
+                None => fail(format!("NEAR Intents declined the request (HTTP {}).", status.as_u16())),
+            });
         }
         serde_json::from_slice(bytes)
             .map_err(|_| fail("Unexpected response format from NEAR Intents."))
@@ -154,7 +155,7 @@ impl DexClients {
                 && let Some(err) = parsed.error.or(parsed.message)
                 && !err.trim().is_empty()
             {
-                return Err(fail(err));
+                return Err(declined("Maya Protocol declined the request.", err));
             }
             return Err(fail(format!(
                 "Maya Protocol declined the request (HTTP {}).",
@@ -281,6 +282,20 @@ impl DexClients {
     pub async fn maya_tx_status(&self, txid: &str) -> Result<MayaTxStatusResponse, AppError> {
         self.maya_get(&["tx", "status", txid], &[]).await
     }
+
+    #[cfg(test)]
+    pub(super) fn with_near_base(near_base: Url) -> Self {
+        let mut clients = Self::new().expect("test DexClients");
+        clients.near_base = near_base;
+        clients
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_maya_base(maya_base: Url) -> Self {
+        let mut clients = Self::new().expect("test DexClients");
+        clients.maya_base = maya_base;
+        clients
+    }
 }
 
 pub(super) fn maya_quote_query(
@@ -297,17 +312,159 @@ pub(super) fn maya_quote_query(
     ]
 }
 
-/// The price limit (in 1e8 base units) a Maya swap memo carries, or `None` when it has none.
-pub(super) fn maya_memo_limit(memo: &str) -> Option<u128> {
-    let mut fields = memo.trim().split(':');
-    let op = fields.next()?;
-    if !matches!(op.to_ascii_lowercase().as_str(), "=" | "s" | "swap") {
-        return None;
+/// Documented MayaNode asset short codes (`common/asset.go` `ShortCode` and
+/// `TwoLetterShortCodeV129`). MayaNode matches short codes exact-lowercase
+/// before falling back to `common.NewAsset`.
+fn maya_short_code_asset(code: &str) -> Option<&'static str> {
+    match code {
+        "a" => Some("ARB.ETH"),
+        "b" => Some("BTC.BTC"),
+        "c" => Some("MAYA.CACAO"),
+        "d" => Some("DASH.DASH"),
+        "e" => Some("ETH.ETH"),
+        "k" => Some("KUJI.KUJI"),
+        "r" => Some("THOR.RUNE"),
+        "x" => Some("XRD.XRD"),
+        "z" => Some("ZEC.ZEC"),
+        "aa" => Some("ADA.ADA"),
+        "ab" => Some("ARB.WBTC-0X2F2A2543B76A4166549F7AAB2E75BEF0AEFC5B0F"),
+        "ac" => Some("ARB.USDC-0XAF88D065E77C8CC2239327C5EDB3A432268E5831"),
+        "ad" => Some("ARB.DAI-0XDA10009CBD5D07DD0CECC66161FC93D7C9000DA1"),
+        "ae" => Some("ARB.ETH"),
+        "ap" => Some("ARB.PEPE-0X25D887CE7A35172C62FEBFD67A1856F20FAEBB00"),
+        "at" => Some("ARB.USDT-0XFD086BC7CD5C481DCC9C85EBE478A1C0B69FCBB9"),
+        "aw" => Some("ARB.WSTETH-0X5979D7B546E38E414F7E9822514BE443A4800529"),
+        "bb" => Some("BTC.BTC"),
+        "dd" => Some("DASH.DASH"),
+        "ec" => Some("ETH.USDC-0XA0B86991C6218B36C1D19D4A2E9EB0CE3606EB48"),
+        "ee" => Some("ETH.ETH"),
+        "ep" => Some("ETH.PEPE-0X6982508145454CE325DDBE47A25D4EC3D2311933"),
+        "et" => Some("ETH.USDT-0XDAC17F958D2EE523A2206206994597C13D831EC7"),
+        "ew" => Some("ETH.WSTETH-0X7F39C581F595B53C5CB19BD0B3F8DA6C935E2CA0"),
+        "kk" => Some("KUJI.KUJI"),
+        "ku" => Some("KUJI.USK"),
+        "mc" => Some("MAYA.CACAO"),
+        "tr" => Some("THOR.RUNE"),
+        "xx" => Some("XRD.XRD"),
+        "zz" => Some("ZEC.ZEC"),
+        _ => None,
     }
-    let (_asset, _dest) = (fields.next()?, fields.next()?);
-    let lim = fields.next()?.split('/').next()?;
+}
+
+fn maya_asset_matches(memo_asset: &str, expected_asset: &str) -> bool {
+    let expected = expected_asset.trim();
+    if memo_asset.is_empty()
+        || expected.is_empty()
+        || memo_asset.contains(['/', '~'])
+        || expected.contains(['/', '~'])
+        || memo_asset.chars().any(char::is_whitespace)
+        || expected.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    let Some((exp_chain, exp_sym)) = expected.split_once('.') else {
+        return false;
+    };
+    if exp_chain.is_empty() || exp_sym.is_empty() || exp_sym.contains('.') {
+        return false;
+    }
+    if memo_asset.eq_ignore_ascii_case(expected) {
+        return true;
+    }
+    if let Some(full) = maya_short_code_asset(memo_asset) {
+        return full.eq_ignore_ascii_case(expected);
+    }
+    // Reverse-fuzzy token shortening from MayaNode `quoteReverseFuzzyAsset`:
+    // `CHAIN.TICKER-CONTRACT` -> `CHAIN.TICKER` or `CHAIN.TICKER-<contract-suffix>`.
+    let Some((exp_ticker, exp_contract)) = exp_sym.split_once('-') else {
+        return false;
+    };
+    if exp_ticker.is_empty() || exp_contract.is_empty() {
+        return false;
+    }
+    let Some((got_chain, got_sym)) = memo_asset.split_once('.') else {
+        return false;
+    };
+    if got_sym.contains('.') || !got_chain.eq_ignore_ascii_case(exp_chain) {
+        return false;
+    }
+    match got_sym.split_once('-') {
+        None => got_sym.eq_ignore_ascii_case(exp_ticker),
+        Some((got_ticker, got_suffix)) => {
+            !got_suffix.is_empty()
+                && got_suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+                && got_ticker.eq_ignore_ascii_case(exp_ticker)
+                && exp_contract
+                    .to_ascii_uppercase()
+                    .ends_with(&got_suffix.to_ascii_uppercase())
+        }
+    }
+}
+
+fn is_case_insensitive_dest(chain: &str, addr: &str) -> bool {
+    let chain = chain.to_ascii_uppercase();
+    if super::address::is_evm_chain(&chain) {
+        return super::address::is_evm_address(addr);
+    }
+    match chain.as_str() {
+        "THOR" | "MAYA" | "KUJI" | "ADA" => true,
+        "BTC" => {
+            let lower = addr.to_ascii_lowercase();
+            lower.starts_with("bc1q") || lower.starts_with("bc1p")
+        }
+        "LTC" => {
+            let lower = addr.to_ascii_lowercase();
+            lower.starts_with("ltc1q") || lower.starts_with("ltc1p")
+        }
+        "BCH" => !addr.starts_with(['1', '3']),
+        _ => false,
+    }
+}
+
+fn maya_dest_matches(chain: &str, memo_dest: &str, expected_dest: &str) -> bool {
+    let expected = expected_dest.trim();
+    if memo_dest.is_empty()
+        || expected.is_empty()
+        || memo_dest.contains('/')
+        || memo_dest.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    if super::address::validate_external_address(chain, expected).is_err() {
+        return false;
+    }
+    if is_case_insensitive_dest(chain, expected) {
+        memo_dest.eq_ignore_ascii_case(expected)
+    } else {
+        memo_dest == expected
+    }
+}
+
+fn parse_maya_limit_field(field: &str) -> Option<u128> {
+    let mut parts = field.split('/');
+    let lim = parts.next()?;
+    match (parts.next(), parts.next(), parts.next()) {
+        (None, None, None) => {}
+        (Some(interval), Some(quantity), None) => {
+            if interval.is_empty()
+                || !interval.bytes().all(|b| b.is_ascii_digit())
+                || interval.parse::<u64>().is_err()
+                || quantity.is_empty()
+                || !quantity.bytes().all(|b| b.is_ascii_digit())
+                || quantity.parse::<u64>().is_err()
+            {
+                return None;
+            }
+        }
+        _ => return None,
+    }
     let (mantissa, exp) = match lim.split_once(['e', 'E']) {
-        Some((m, e)) => (m, e.parse::<u32>().ok()?),
+        Some((m, e)) => {
+            if e.is_empty() || !e.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (m, e.parse::<u32>().ok()?)
+        }
         None => (lim, 0),
     };
     if mantissa.is_empty() || !mantissa.bytes().all(|b| b.is_ascii_digit()) {
@@ -318,6 +475,32 @@ pub(super) fn maya_memo_limit(memo: &str) -> Option<u128> {
         .ok()?
         .checked_mul(10u128.checked_pow(exp)?)?;
     (value > 0).then_some(value)
+}
+
+/// Validates a Maya swap memo against the requested target asset and user
+/// destination, returning its positive price limit (in 1e8 base units).
+pub(super) fn validate_maya_memo(
+    memo: &str,
+    expected_asset: &str,
+    expected_dest: &str,
+) -> Option<u128> {
+    let mut fields = memo.trim().split(':');
+    let op = fields.next()?;
+    if !matches!(op.to_ascii_lowercase().as_str(), "=" | "s" | "swap") {
+        return None;
+    }
+    let asset = fields.next()?;
+    let dest = fields.next()?;
+    let limit_field = fields.next()?;
+    if fields.next().is_some() {
+        return None;
+    }
+    let (chain, _) = expected_asset.trim().split_once('.')?;
+    if !maya_asset_matches(asset, expected_asset) || !maya_dest_matches(chain, dest, expected_dest)
+    {
+        return None;
+    }
+    parse_maya_limit_field(limit_field)
 }
 
 /// What Maya's `tx/status` says became of a swap deposit, judged by its outbounds.
@@ -375,14 +558,26 @@ where
     })
 }
 
+/// Whether the app lists a coin `service` names `symbol`. One it doesn't is
+/// logged with the rule its name breaks.
+pub(super) fn lists_coin(service: &str, symbol: &str) -> bool {
+    let checked = dw_uri::text::check_ticker(symbol);
+    if let Err(rule) = checked {
+        tracing::info!(service, rule, "dex: a coin is left out for its name");
+    }
+    checked.is_ok()
+}
+
 pub(super) fn parse_near_tokens(raw: Vec<Value>) -> Vec<NearToken> {
     let mut out = Vec::with_capacity(raw.len());
     for entry in raw {
         match serde_json::from_value::<NearToken>(entry) {
             Ok(tok)
                 if !tok.asset_id.trim().is_empty()
-                    && !tok.symbol.trim().is_empty()
-                    && !tok.symbol.to_ascii_uppercase().contains("DEPRECATED") =>
+                    && !tok.symbol.to_ascii_uppercase().contains("DEPRECATED")
+                    // Dash is the other side of every swap, never a coin in the list.
+                    && (tok.blockchain.eq_ignore_ascii_case("dash")
+                        || lists_coin("NEAR Intents", &tok.symbol)) =>
             {
                 out.push(tok);
             }
@@ -442,6 +637,8 @@ pub(super) struct NearQuoteDetail {
     pub amount_out_formatted: Option<String>,
     pub amount_out: Option<String>,
     pub min_amount_out: Option<String>,
+    /// The fee for the payout, in the destination asset; `amount_out` is already less it.
+    pub withdraw_fee: Option<String>,
     pub time_estimate: Option<u64>,
 }
 
@@ -465,7 +662,6 @@ pub(super) struct NearSwapDetails {
 #[serde(rename_all = "camelCase")]
 pub(super) struct NearTxDetail {
     pub hash: String,
-    pub explorer_url: Option<String>,
 }
 
 // ---- MayaNode DTOs ----
@@ -654,6 +850,10 @@ mod tests {
     const TOKENS_BODY: &str = r#"[{"assetId":"nep141:wrap.near","decimals":24,"blockchain":"near","symbol":"wNEAR","price":3.1}]"#;
 
     fn scripted_near(replies: Vec<Reply>) -> (DexClients, std::thread::JoinHandle<usize>) {
+        scripted("/v0/tokens", replies)
+    }
+
+    fn scripted(path: &'static str, replies: Vec<Reply>) -> (DexClients, std::thread::JoinHandle<usize>) {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -664,7 +864,7 @@ mod tests {
                 let mut reader = BufReader::new(socket.try_clone().unwrap());
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
-                assert_eq!(line.trim_end(), "GET /v0/tokens HTTP/1.1");
+                assert_eq!(line.trim_end(), format!("GET {path} HTTP/1.1"));
                 while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
                     line.clear();
                 }
@@ -689,6 +889,7 @@ mod tests {
         });
         let mut clients = DexClients::new().unwrap();
         clients.near_base = Url::parse(&format!("http://{addr}/")).unwrap();
+        clients.maya_base = clients.near_base.clone();
         clients.near_tokens_attempt_timeout = Duration::from_millis(300);
         (clients, server)
     }
@@ -718,11 +919,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_maya_writes_is_kept_apart_from_our_words() {
+        let said = "This swap was already sent. Its deposit address must not be paid again.";
+        for body in [format!(r#"{{"error":"{said}"}}"#), format!(r#"{{"message":"{said}"}}"#)] {
+            let (clients, server) = scripted("/pools", vec![Reply::Status(400, body.leak())]);
+            let err = clients.maya_pools().await.unwrap_err();
+            assert_eq!(err.message, "Maya Protocol declined the request.");
+            assert_eq!(super::super::provider_said(&err), said);
+            assert_eq!(server.join().unwrap(), 1);
+        }
+    }
+
+    #[tokio::test]
     async fn near_tokens_does_not_retry_a_client_error() {
         let (clients, server) =
             scripted_near(vec![Reply::Status(400, r#"{"message":"bad request"}"#)]);
         let err = clients.near_tokens().await.unwrap_err();
-        assert_eq!(err.message, "bad request");
+        assert_eq!(err.message, "NEAR Intents declined the request.");
+        assert_eq!(super::super::provider_said(&err), "bad request");
         assert_eq!(server.join().unwrap(), 1);
     }
 
@@ -786,6 +1000,40 @@ mod tests {
     }
 
     #[test]
+    fn near_tokens_parser_lists_plain_symbols_only() {
+        let token = |symbol: &str| {
+            serde_json::json!({
+                "assetId": "nep141:sol.omft.near", "decimals": 9, "blockchain": "sol",
+                "symbol": symbol, "price": 1,
+            })
+        };
+        let listed: Vec<String> = parse_near_tokens(
+            ["USDC.e", "", " ", "a b", "a\"b", "$WIF"]
+                .map(token)
+                .into(),
+        )
+        .into_iter()
+        .map(|t| t.symbol)
+        .collect();
+        assert_eq!(listed, ["USDC.e", "$WIF"]);
+    }
+
+    #[test]
+    fn near_tokens_parser_keeps_the_dash_route_whatever_its_symbol() {
+        let route = |symbol: &str| {
+            parse_near_tokens(vec![serde_json::json!({
+                "assetId": "nep141:dash.omft.near", "decimals": 8, "blockchain": "dash",
+                "symbol": symbol, "price": 37,
+            })])
+        };
+        for symbol in ["DASH", "Dash coin", ""] {
+            let tokens = route(symbol);
+            assert_eq!(tokens.len(), 1, "{symbol:?}");
+            assert_eq!(tokens[0].asset_id, "nep141:dash.omft.near");
+        }
+    }
+
+    #[test]
     fn maya_quote_asks_for_the_slippage_limit() {
         let query = maya_quote_query("BTC.BTC", 150_000_000, "bc1qdest");
         assert!(query.contains(&("tolerance_bps", "200".to_owned())));
@@ -793,14 +1041,154 @@ mod tests {
     }
 
     #[test]
-    fn maya_memo_limit_reads_the_limit_field() {
-        assert_eq!(maya_memo_limit("=:b:bc1qdest:2717540/1/0"), Some(2_717_540));
-        assert_eq!(maya_memo_limit("=:d:Xdest:21727733079/1/0:ns:12"), Some(21_727_733_079));
-        assert_eq!(maya_memo_limit("SWAP:ETH.ETH:0xdest:27e3"), Some(27_000));
-        assert_eq!(maya_memo_limit("=:b:bc1qdest"), None);
-        assert_eq!(maya_memo_limit("=:b:bc1qdest:"), None);
-        assert_eq!(maya_memo_limit("=:b:bc1qdest:0/1/0"), None);
-        assert_eq!(maya_memo_limit("+:BTC.BTC:bc1qdest:100"), None);
+    fn validate_maya_memo_accepts_real_format_memos_matching_the_swap() {
+        const BTC_BECH32: &str = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+        const BTC_BASE58: &str = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+        const EVM_EIP55: &str = "0x51a1449b3B6D635EddeC781cD47a99221712De97";
+        const EVM_LOWER: &str = "0x51a1449b3b6d635eddec781cd47a99221712de97";
+        const ARB_USDC: &str = "ARB.USDC-0XAF88D065E77C8CC2239327C5EDB3A432268E5831";
+        const THOR_ADDR: &str = "thor166n4w5039meulfa3p6ydg60ve6ueac7tlt0jws";
+        const MAYA_ADDR: &str = "maya166n4w5039meulfa3p6ydg60ve6ueac7tlu37cq";
+        const ZEC_ADDR: &str = "t1K79TgQbqu74d6rBmsMu2oFEXEwAmdYiT7";
+        const ADA_ADDR: &str = "addr1q9c8e2wjwj4uxsmrk2lqkkpqalwzvxgyx7uxjkfeg7xc3xa07c6qzwrcfh2x4f4z4uyez5lpd07v3jkh3ttn0xc2x7qspewtaa";
+
+        assert_eq!(
+            validate_maya_memo(&format!("=:b:{BTC_BECH32}:2717540/1/0"), "BTC.BTC", BTC_BECH32),
+            Some(2_717_540)
+        );
+        assert_eq!(
+            validate_maya_memo(
+                &format!("s:BTC.BTC:{}:2717540", BTC_BECH32.to_ascii_uppercase()),
+                "BTC.BTC",
+                BTC_BECH32
+            ),
+            Some(2_717_540)
+        );
+        assert_eq!(
+            validate_maya_memo(&format!("S:bb:{BTC_BECH32}:2717540/3/10"), "BTC.BTC", BTC_BECH32),
+            Some(2_717_540)
+        );
+        assert_eq!(
+            validate_maya_memo(&format!("=:b:{BTC_BASE58}:2717540/1/0"), "BTC.BTC", BTC_BASE58),
+            Some(2_717_540)
+        );
+        assert_eq!(
+            validate_maya_memo(&format!("SWAP:ETH.ETH:{EVM_LOWER}:27e3"), "ETH.ETH", EVM_EIP55),
+            Some(27_000)
+        );
+        assert_eq!(
+            validate_maya_memo(&format!("=:e:{EVM_EIP55}:27E3/1/0"), "ETH.ETH", EVM_LOWER),
+            Some(27_000)
+        );
+        assert_eq!(
+            validate_maya_memo(&format!("=:a:{EVM_EIP55}:100/1/0"), "ARB.ETH", EVM_EIP55),
+            Some(100)
+        );
+        assert_eq!(
+            validate_maya_memo(&format!("=:ac:{EVM_LOWER}:500000000/1/0"), ARB_USDC, EVM_EIP55),
+            Some(500_000_000)
+        );
+        assert_eq!(
+            validate_maya_memo(&format!("=:ARB.USDC:{EVM_LOWER}:500000000/1/0"), ARB_USDC, EVM_EIP55),
+            Some(500_000_000)
+        );
+        assert_eq!(
+            validate_maya_memo(
+                &format!("=:ARB.USDC-5831:{EVM_LOWER}:500000000/1/0"),
+                ARB_USDC,
+                EVM_EIP55
+            ),
+            Some(500_000_000)
+        );
+        assert_eq!(
+            validate_maya_memo(&format!("=:r:{THOR_ADDR}:100/1/0"), "THOR.RUNE", THOR_ADDR),
+            Some(100)
+        );
+        assert_eq!(
+            validate_maya_memo(&format!("=:c:{MAYA_ADDR}:100/1/0"), "MAYA.CACAO", MAYA_ADDR),
+            Some(100)
+        );
+        assert_eq!(
+            validate_maya_memo(&format!("=:z:{ZEC_ADDR}:100/1/0"), "ZEC.ZEC", ZEC_ADDR),
+            Some(100)
+        );
+        assert_eq!(
+            validate_maya_memo(&format!("=:aa:{ADA_ADDR}:100/1/0"), "ADA.ADA", ADA_ADDR),
+            Some(100)
+        );
+    }
+
+    #[test]
+    fn validate_maya_memo_rejects_mismatched_and_malformed_memos() {
+        const BTC_BECH32: &str = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+        const BTC_OTHER: &str = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+        const BTC_BASE58: &str = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+        const EVM_EIP55: &str = "0x51a1449b3B6D635EddeC781cD47a99221712De97";
+        const ARB_USDC: &str = "ARB.USDC-0XAF88D065E77C8CC2239327C5EDB3A432268E5831";
+        const MAYA_ADDR: &str = "maya166n4w5039meulfa3p6ydg60ve6ueac7tlu37cq";
+        const ZEC_ADDR: &str = "t1K79TgQbqu74d6rBmsMu2oFEXEwAmdYiT7";
+
+        for (memo, asset, dest) in [
+            // Wrong destination / Base58 case mismatch / MayaName / custom refund suffix
+            (format!("=:b:{BTC_OTHER}:2717540/1/0"), "BTC.BTC", BTC_BECH32),
+            (
+                format!("=:b:{}:2717540/1/0", BTC_BASE58.to_ascii_lowercase()),
+                "BTC.BTC",
+                BTC_BASE58,
+            ),
+            (
+                format!("=:z:{}:100/1/0", ZEC_ADDR.to_ascii_lowercase()),
+                "ZEC.ZEC",
+                ZEC_ADDR,
+            ),
+            ("=:b:alice:2717540/1/0".into(), "BTC.BTC", BTC_BECH32),
+            ("=:b:alice:2717540/1/0".into(), "BTC.BTC", "alice"),
+            ("=:c:alice:100/1/0".into(), "MAYA.CACAO", MAYA_ADDR),
+            ("=:c:alice:100/1/0".into(), "MAYA.CACAO", "alice"),
+            (
+                format!("=:b:{BTC_BECH32}/XagqqFetxiDb9wbartKDrXgnqLah6SqX2S:2717540/1/0"),
+                "BTC.BTC",
+                BTC_BECH32,
+            ),
+            ("=:b::2717540/1/0".into(), "BTC.BTC", BTC_BECH32),
+            // Wrong asset / uppercase short code / unmapped alias / synth & trade / bad suffix
+            (format!("=:e:{BTC_BECH32}:2717540/1/0"), "BTC.BTC", BTC_BECH32),
+            (format!("=:B:{BTC_BECH32}:2717540/1/0"), "BTC.BTC", BTC_BECH32),
+            (format!("=:BTC/BTC:{BTC_BECH32}:2717540/1/0"), "BTC.BTC", BTC_BECH32),
+            (format!("=:BTC~BTC:{BTC_BECH32}:2717540/1/0"), "BTC.BTC", BTC_BECH32),
+            (format!("=:m:{MAYA_ADDR}:100/1/0"), "MAYA.CACAO", MAYA_ADDR),
+            (format!("=:ETH.ETH:{EVM_EIP55}:100/1/0"), "ARB.ETH", EVM_EIP55),
+            (format!("=:ARB.USDC-9999:{EVM_EIP55}:100/1/0"), ARB_USDC, EVM_EIP55),
+            (format!("=:ARB.USDC-:{EVM_EIP55}:100/1/0"), ARB_USDC, EVM_EIP55),
+            (format!("=:ETH.USDC:{EVM_EIP55}:100/1/0"), ARB_USDC, EVM_EIP55),
+            (format!("=:ec:{EVM_EIP55}:100/1/0"), ARB_USDC, EVM_EIP55),
+            // Extra trailing fields (affiliate, bps, empty colon, pipe comment)
+            (format!("=:b:{BTC_BECH32}:2717540/1/0:ns:12"), "BTC.BTC", BTC_BECH32),
+            (format!("=:b:{BTC_BECH32}:2717540/1/0:ns"), "BTC.BTC", BTC_BECH32),
+            (format!("=:b:{BTC_BECH32}:2717540/1/0:"), "BTC.BTC", BTC_BECH32),
+            (format!("=:b:{BTC_BECH32}:2717540/1/0|junk"), "BTC.BTC", BTC_BECH32),
+            // Bad op
+            (format!("+:BTC.BTC:{BTC_BECH32}:100"), "BTC.BTC", BTC_BECH32),
+            (format!("-:BTC.BTC:{BTC_BECH32}:100"), "BTC.BTC", BTC_BECH32),
+            (format!("add:BTC.BTC:{BTC_BECH32}:100"), "BTC.BTC", BTC_BECH32),
+            (format!(":b:{BTC_BECH32}:100"), "BTC.BTC", BTC_BECH32),
+            // Missing, zero, or malformed limit / streaming suffix
+            (format!("=:b:{BTC_BECH32}"), "BTC.BTC", BTC_BECH32),
+            (format!("=:b:{BTC_BECH32}:"), "BTC.BTC", BTC_BECH32),
+            (format!("=:b:{BTC_BECH32}:0"), "BTC.BTC", BTC_BECH32),
+            (format!("=:b:{BTC_BECH32}:0/1/0"), "BTC.BTC", BTC_BECH32),
+            (format!("=:b:{BTC_BECH32}:0e5"), "BTC.BTC", BTC_BECH32),
+            (format!("=:b:{BTC_BECH32}:2717540/1"), "BTC.BTC", BTC_BECH32),
+            (format!("=:b:{BTC_BECH32}:2717540/1/0/9"), "BTC.BTC", BTC_BECH32),
+            (format!("=:b:{BTC_BECH32}:2717540/a/0"), "BTC.BTC", BTC_BECH32),
+            (format!("=:b:{BTC_BECH32}:27e+3"), "BTC.BTC", BTC_BECH32),
+        ] {
+            assert_eq!(
+                validate_maya_memo(&memo, asset, dest),
+                None,
+                "expected refusal for memo={memo:?}, asset={asset:?}, dest={dest:?}"
+            );
+        }
     }
 
     fn status(json: &str) -> MayaTxStatusResponse {

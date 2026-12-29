@@ -1,0 +1,2933 @@
+/* The money flows on a phone: Send (its recipient field, amount, From and Options rows, footer),
+   the amount keypad, the full-screen scanner, Receive, the review and sent sheets, Transfer's
+   amount and the tab bar's money sheet. Imported after compact.css; every rule is scoped to
+   `[data-layout="compact"]` (compact.test.ts checks this file too), so a window draws app.css alone.
+   Colours come from tokens. */
+
+/* ------------------------------------------------------------------ rows that open a sheet (FoldOnPhone) */
+
+[data-layout="compact"] .fold-row {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-s);
+  width: 100%;
+  min-height: 60px;
+  padding: var(--dw-space-s) var(--dw-space-m);
+  border: 0;
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-card);
+  color: var(--dw-role-text-primary);
+  font: inherit;
+  text-align: start;
+  box-shadow: var(--dw-shadow-card);
+}
+
+[data-layout="compact"] .fold-row[data-pressed]:not(:disabled) {
+  background: var(--dw-role-card-raised);
+}
+
+[data-layout="compact"] .fold-row:disabled {
+  color: var(--dw-role-text-tertiary);
+}
+
+[data-layout="compact"] .fold-row-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+[data-layout="compact"] .fold-row-title {
+  font-size: var(--dw-type-body-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+  line-height: var(--dw-type-body-line);
+}
+
+[data-layout="compact"] .fold-row-note {
+  overflow: hidden;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .fold-row-value {
+  flex: 0 1 auto;
+  min-width: 0;
+  text-align: end;
+}
+
+[data-layout="compact"] .fold-row-chevron {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--dw-role-text-tertiary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+[data-layout="compact"] .fold-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-m);
+}
+
+/* Options' line under its title says what is set, the note's own words among them: one line. */
+[data-layout="compact"] [data-testid="pay-options-fold"] .fold-row-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Sheets that hold a grouped list: the sheet is the canvas and its groups stand on it as cards, as a
+   transaction's details do (B-35, B-36, B-79). Options sizes to its rows: the note and Advanced open
+   their own sheets, so nothing grows in it. */
+[data-layout="compact"] .sheet:is([data-testid="pay-options-fold-sheet"], [data-testid="pay-more-options"], [data-testid="request-fold-sheet"]) {
+  background: var(--dw-role-canvas);
+  --ph-sheet-surface: var(--dw-role-canvas);
+}
+
+[data-layout="compact"][data-theme="dark"] .sheet:is([data-testid="pay-options-fold-sheet"], [data-testid="pay-more-options"], [data-testid="request-fold-sheet"]) {
+  background: var(--ph-surface-sheet);
+  --ph-sheet-surface: var(--ph-surface-sheet);
+}
+
+[data-layout="compact"][data-theme="dark"] .sheet:is([data-testid="pay-options-fold-sheet"], [data-testid="pay-more-options"], [data-testid="request-fold-sheet"]) .ph-group {
+  background: var(--ph-surface-raised);
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-layout="compact"]:not([data-theme="light"]) .sheet:is([data-testid="pay-options-fold-sheet"], [data-testid="pay-more-options"], [data-testid="request-fold-sheet"]) {
+    background: var(--ph-surface-sheet);
+    --ph-sheet-surface: var(--ph-surface-sheet);
+  }
+
+  [data-layout="compact"]:not([data-theme="light"]) .sheet:is([data-testid="pay-options-fold-sheet"], [data-testid="pay-more-options"], [data-testid="request-fold-sheet"]) .ph-group {
+    background: var(--ph-surface-raised);
+  }
+}
+
+/* Send's Options and Receive's rows and note: a grouped list that draws the rows' own hairlines (ph-item), not
+   its own, and stands flat on the canvas. Other screens' groups keep theirs. */
+[data-layout="compact"] .inset-group.ph-group:is([data-testid="pay-options-rows"], [data-testid="receive-rows"], :has(> [data-testid="request-note"])) {
+  box-shadow: none;
+}
+
+[data-layout="compact"] .inset-group.ph-group:is([data-testid="pay-options-rows"], [data-testid="receive-rows"], :has(> [data-testid="request-note"])) > * + * {
+  background-image: none;
+}
+
+[data-layout="compact"] .pay-psbt-group {
+  margin-top: var(--dw-space-xxl);
+}
+
+[data-layout="compact"] .fold-sheet .inline-field > :is(select, .select-menu) {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------------ Send: recipient */
+
+/* The named sources (Contacts, Address Book, Myself) and the desktop's three scan sources give way to
+   the field's own Paste and Scan, and to the suggestions that open on focus. */
+[data-layout="compact"] .pay-recipient-actions {
+  display: none;
+}
+
+[data-layout="compact"] .pay-recipient-head {
+  margin-block-end: var(--dw-space-xs);
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-subhead-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+}
+
+[data-layout="compact"] .pay-recipient-control:not(.is-picked) {
+  min-height: 56px;
+  padding-inline-end: var(--dw-space-xxs);
+  border: 1px solid var(--dw-role-field-stroke);
+  border-radius: var(--dw-radius-text-field);
+  background: var(--dw-role-card);
+}
+
+[data-layout="compact"] .pay-recipient-control:not(.is-picked):focus-within {
+  border-color: var(--dw-role-accent);
+  box-shadow: 0 0 0 3px var(--dw-role-accent-tint-strong);
+}
+
+[data-layout="compact"] .pay-recipient-control:not(.is-picked) > input {
+  min-height: 54px;
+  padding-inline-end: var(--dw-space-xxs);
+  text-overflow: ellipsis;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+
+/* One ring, the control's: the input inside it draws no field of its own when focused (B-10). */
+[data-layout="compact"] .form-field .pay-recipient-control.pay-recipient-control > input:focus,
+[data-layout="compact"] .form-field .gift-amount-input-wrap.gift-amount-input-wrap > input:focus {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* A picked recipient is a row, not a filled field: the kind of address as an icon, its two ends,
+   the kind in words, and a small clear button. The field stays under it (and takes the tap to edit). */
+[data-layout="compact"] .pay-recipient-control.is-picked {
+  position: relative;
+  box-sizing: border-box;
+  min-height: 56px; /* the empty field's height: picking moves nothing */
+  border: 1px solid var(--dw-role-card-border);
+  border-radius: var(--dw-radius-card);
+  background: var(--dw-role-card);
+  box-shadow: var(--dw-shadow-card);
+}
+
+[data-layout="compact"] .pay-recipient-control.is-picked:has(> .pay-recipient-picked) > input {
+  min-height: 54px;
+  color: transparent;
+}
+
+[data-layout="compact"] .pay-recipient-picked {
+  position: absolute;
+  inset-block: 0;
+  inset-inline: 0 calc(var(--compact-tap) + var(--dw-space-xs));
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-m);
+  padding-inline-start: var(--dw-space-m);
+  pointer-events: none;
+}
+
+[data-layout="compact"] .pay-recipient-icon {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--dw-c-app-dash-blue-color);
+}
+
+[data-layout="compact"] .pay-recipient-icon::before {
+  content: "";
+  position: absolute;
+  inset: 9px;
+  background: var(--dw-c-white);
+  -webkit-mask: var(--money-glyph-kind) center / contain no-repeat;
+  mask: var(--money-glyph-kind) center / contain no-repeat;
+}
+
+/* Dash: the Dash glyph itself (the app's vector), white on the Dash blue. */
+[data-layout="compact"] .pay-recipient-icon.is-core {
+  display: grid;
+  place-items: center;
+  color: var(--dw-c-white);
+  font-size: 26px;
+}
+
+[data-layout="compact"] .pay-recipient-icon.is-core::before {
+  content: none;
+}
+
+[data-layout="compact"] .pay-recipient-icon.is-core .glyph {
+  margin: 0;
+}
+
+[data-layout="compact"] .pay-recipient-icon.is-shielded {
+  background: var(--dw-role-success);
+  --money-glyph-kind: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linejoin='round'%3E%3Cpath d='M12 3 5 6v5.5c0 4.4 3 8 7 9.5 4-1.5 7-5.1 7-9.5V6l-7-3Z'/%3E%3C/svg%3E");
+}
+
+[data-layout="compact"] .pay-recipient-icon.is-platform {
+  background: var(--dw-c-blue-text);
+  --money-glyph-kind: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linejoin='round'%3E%3Cpath d='M12 3 3 8l9 5 9-5-9-5ZM3 13l9 5 9-5'/%3E%3C/svg%3E");
+}
+
+[data-layout="compact"] .pay-recipient-icon.is-external {
+  background: var(--dw-role-text-secondary);
+  --money-glyph-kind: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1'/%3E%3C/svg%3E");
+}
+
+[data-layout="compact"] .pay-recipient-lines {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+[data-layout="compact"] .pay-recipient-picked .pay-recipient-short {
+  display: block;
+  overflow: hidden;
+  color: var(--dw-role-text-primary);
+  font-family: var(--dw-font-mono);
+  font-size: var(--dw-type-callout-size);
+  line-height: var(--dw-type-body-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .pay-recipient-kind {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+/* A chosen contact: the same row, their picture and name. */
+[data-layout="compact"] .pay-recipient-control.is-picked .pay-recipient-person {
+  padding-inline-start: var(--dw-space-m);
+}
+
+/* A picked payee: the picture beside the name, on one line (cut at its end, the whole name its title), and what
+   it is under the name, broken only between its parts. */
+[data-layout="compact"] .pay-recipient-control.is-picked .pay-recipient-person {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: center;
+  align-items: center;
+  column-gap: var(--dw-space-s);
+  padding-block: 0;
+  overflow-wrap: normal;
+}
+
+[data-layout="compact"] .pay-recipient-control.is-picked .pay-recipient-person > :is(.pay-payee-name, .contact-row-username) {
+  line-height: 1.15;
+}
+
+[data-layout="compact"] .pay-recipient-person:has(> .contact-row-username) > .contact-avatar {
+  grid-row: 1 / span 2;
+}
+
+[data-layout="compact"] .pay-recipient-person > .pay-payee-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .pay-recipient-person:has(> .contact-row-username) > .pay-payee-name {
+  align-self: end;
+}
+
+[data-layout="compact"] .pay-recipient-person > .contact-row-username {
+  grid-column: 2;
+  align-self: start;
+}
+
+[data-layout="compact"] .pay-payee-sub-part {
+  white-space: nowrap;
+}
+
+/* The field's placeholder is never cut: past its room its type scales to fit (components/fitPlaceholder.ts). */
+[data-layout="compact"] .pay-recipient-control > input::placeholder {
+  font-size: var(--placeholder-size, inherit);
+}
+
+/* Another wallet in the suggestions: Watch-only stays whole on its line; the name gives way, cut at its end. */
+[data-layout="compact"] .pay-recipient-popover [role="option"] > .pay-wallet-option-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .pay-recipient-popover [role="option"]:has(> .pay-wallet-option-text) > .contact-row-note {
+  flex: none;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .pay-payee > .contact-avatar {
+  flex: none;
+}
+
+/* Another wallet's address in its review row only tells the wallet apart, and a result's transaction id is not who
+   is paid: one line each, its middle elided past its room, as on main (AddressLine `ends`). */
+[data-layout="compact"] .pay-payee-names > .pay-payee-address {
+  display: block;
+  min-width: 0;
+  container-type: inline-size;
+  color: var(--dw-role-text-secondary);
+}
+
+/* Its column is the value cell's width, not the name's: the address line has room of its own. */
+[data-layout="compact"] :is(.confirm, .review-rows) .pay-payee:has(.address-line.is-ends) {
+  inline-size: 100%;
+  margin-inline-start: 0;
+}
+
+[data-layout="compact"] .pay-payee:has(.address-line.is-ends) > .pay-payee-names {
+  flex: 1 1 auto;
+}
+
+[data-layout="compact"] :is(:is(.confirm, .review-rows) .address-line.is-ends, .result-facts .address-line) {
+  display: flex;
+  justify-content: flex-start;
+  max-width: calc(round(down, 100%, 1ch) + 0.5px);
+  text-align: start;
+  white-space: nowrap;
+  word-break: normal;
+}
+
+[data-layout="compact"] :is(:is(.confirm, .review-rows) .address-line.is-ends, .result-facts .address-line) > .address-line-head {
+  overflow: hidden;
+}
+
+/* Clear (or change) the picked recipient: a RoundIconButton at the row's end. */
+[data-layout="compact"] .pay-recipient-control .round-icon-button {
+  margin-inline-end: var(--dw-space-xxs);
+}
+
+[data-layout="compact"] .pay-recipient-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+[data-layout="compact"] .pay-recipient-tool {
+  display: grid;
+  place-items: center;
+  min-width: var(--compact-tap);
+  height: var(--compact-tap);
+  padding: 0 var(--dw-space-xs);
+  border: 0;
+  border-radius: var(--dw-radius-standard);
+  background: transparent;
+  color: var(--dw-role-text-link);
+  font: inherit;
+  font-size: var(--dw-type-subhead-size);
+  font-weight: var(--dw-type-headline-weight);
+}
+
+[data-layout="compact"] .pay-recipient-tool[data-pressed]:not(:disabled) {
+  background: var(--dw-role-accent-tint);
+}
+
+[data-layout="compact"] .pay-recipient-tool.is-scan {
+  width: var(--compact-tap);
+  background: var(--dw-role-accent-tint);
+}
+
+[data-layout="compact"] .pay-recipient-tool .qr-source-icon {
+  width: 22px;
+  height: 22px;
+}
+
+/* The suggestions float over the form: the menu's elevation and no stroke, and a list that scrolls
+   fades out at its foot instead of cutting a row (B-34, B-32). */
+[data-layout="compact"] .pay-recipient-popover {
+  max-height: min(24rem, 52vh);
+  padding: var(--dw-space-xxs);
+  border: 0;
+  border-radius: var(--dw-radius-standard);
+  /* Over the form, with a faint scrim on what it covers, so a row cut by its edge reads as under it (B2-30). */
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--dw-role-text-primary) 18%, transparent), 0 0 0 0.5px var(--dw-role-separator),
+    0 0 0 100vmax color-mix(in srgb, var(--dw-role-text-primary) 4%, transparent);
+}
+
+[data-layout="compact"] .pay-recipient-popover[data-more-below] {
+  -webkit-mask-image: linear-gradient(black calc(100% - 24px), transparent);
+  mask-image: linear-gradient(black calc(100% - 24px), transparent);
+}
+
+/* Every row has one leading column (a 40 pt picture or glyph) and its text at one x; names at body
+   size, handles and addresses secondary, headings a step smaller and heavier (B-32). */
+[data-layout="compact"] .pay-recipient-popover [role="option"] {
+  min-height: 52px;
+  gap: var(--dw-space-m);
+  padding-inline: var(--dw-space-s);
+}
+
+[data-layout="compact"] .pay-recipient-popover [role="option"] > .contact-avatar {
+  flex: none;
+  width: 40px;
+  height: 40px;
+}
+
+[data-layout="compact"] .pay-recipient-popover [role="option"] :is(.contact-row-name, .pay-frequent-name) {
+  color: var(--dw-role-text-primary);
+  font-size: var(--dw-type-body-size);
+  font-weight: var(--dw-type-body-weight);
+  line-height: var(--dw-type-body-line);
+}
+
+[data-layout="compact"] .pay-recipient-popover [role="option"] .contact-row-username {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+[data-layout="compact"] .pay-recipient-popover .pay-option-heading {
+  padding: var(--dw-space-s) var(--dw-space-s) var(--dw-space-xxs);
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  font-weight: var(--dw-type-headline-weight);
+  line-height: var(--dw-type-footnote-line);
+}
+
+[data-layout="compact"] .pay-recipient-shortcuts {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: var(--dw-space-xxs);
+  border-bottom: 1px solid var(--dw-role-separator);
+  margin-bottom: var(--dw-space-xxs);
+}
+
+[data-layout="compact"] .pay-shortcut {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-m);
+  min-height: 52px;
+  padding: 0 var(--dw-space-s);
+  border: 0;
+  border-radius: var(--dw-radius-small);
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  font: inherit;
+  font-size: var(--dw-type-body-size);
+  line-height: var(--dw-type-body-line);
+  text-align: start;
+}
+
+[data-layout="compact"] .pay-shortcut[data-pressed] {
+  background: var(--dw-role-neutral-tint);
+}
+
+[data-layout="compact"] .pay-shortcut-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--dw-role-accent-tint);
+  color: var(--dw-role-text-link);
+}
+
+[data-layout="compact"] .pay-shortcut-icon svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ------------------------------------------------------------------ the amount display (AmountInput) */
+
+/* On a phone an amount is a display, not a box: large digits sized to their text, the unit (the Dash
+   glyph, or the code of the currency being typed) right after them, no field, no focus ring; the
+   keypad below is the input. Long amounts step down so they keep to one line. */
+[data-layout="compact"] .amount-display {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.1em;
+  max-width: 100%;
+  min-height: 60px;
+  color: var(--dw-role-text-primary);
+  font-size: 48px; /* the phone's large amount, as the OS wallets draw it */
+  font-weight: var(--dw-type-large-title-weight);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-layout="compact"] .amount-display[data-size="s"] {
+  font-size: 30px;
+}
+
+[data-layout="compact"] .amount-sizer {
+  display: inline-grid;
+  min-width: 0.6em;
+}
+
+[data-layout="compact"] .amount-sizer::after {
+  content: attr(data-value);
+  grid-area: 1 / 1;
+  padding-inline: max(0.04em, 2px); /* the caret and the rounding: without it the text runs past its own box */
+  visibility: hidden;
+  white-space: pre;
+}
+
+/* Doubled class: the shared field rules (compact-design.css) load later at the same weight. */
+[data-layout="compact"] .amount-display.amount-display .amount-sizer > input {
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  caret-color: var(--dw-role-accent);
+  color: inherit;
+  font: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  text-align: center;
+}
+
+/* The app's own keypad is the input: no caret is drawn through the "0.00" placeholder, only once a digit is typed. */
+[data-layout="compact"] input[inputmode="none"]:placeholder-shown,
+[data-layout="compact"] .amount-display.amount-display .amount-sizer > input[inputmode="none"]:placeholder-shown {
+  caret-color: transparent;
+}
+
+[data-layout="compact"] .amount-display.amount-display .amount-sizer > input:focus,
+[data-layout="compact"] .amount-display.amount-display .amount-sizer > input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+[data-layout="compact"] .amount-display .amount-sizer > input::placeholder {
+  color: var(--dw-role-text-tertiary);
+  opacity: 1;
+}
+
+[data-layout="compact"] .amount-display .amount-unit .glyph {
+  margin: 0;
+}
+
+/* The display's unit only: AmountText's own "tDASH" (.amount > .amount-unit) keeps its space and size. */
+[data-layout="compact"] .amount-display .amount-unit {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.58em;
+  font-weight: var(--dw-type-headline-weight);
+  letter-spacing: 0;
+}
+
+[data-layout="compact"] .amount-display:has(input:placeholder-shown) .amount-unit {
+  color: var(--dw-role-text-tertiary);
+}
+
+/* ------------------------------------------------------------------ Send: the amount */
+
+/* The amount is the shared amount row (compact-amount.css). Send's and Request's other-currency line is
+   their switch: the figure, a ⇅ after it, the whole line the press. An error takes the line's place,
+   and wraps rather than hides a word. */
+[data-layout="compact"] .pay-amount-main {
+  padding-block: var(--dw-space-m) 0;
+}
+
+/* A short phone keeps From and Options above the docked footer with the keypad up (B2-04): the amount
+   takes no room of its own over it, with the keypad or without, so nothing moves when it opens. */
+@media (max-height: 760px) {
+  [data-layout="compact"] .pay-amount-main {
+    padding-block-start: 0;
+  }
+}
+
+[data-layout="compact"] .amount-switch-line {
+  position: relative;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The figure and the switch's words are set on the line's own type: one line height either way. */
+[data-layout="compact"] .amount-switch-line > :is(.amount-secondary, .field-error, .field-hint) {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+/* A refused amount is said on the row's one line: it never wraps (nothing under it moves) and is never
+   cut; while it runs past the line its type steps down (PhoneAmountRow's useFitLine). */
+[data-layout="compact"] .amount-switch-line > .field-error {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-align: center;
+}
+
+/* The refusal's words at the line's first size, out of sight: the line fits again as their glyphs change. */
+[data-layout="compact"] .amount-switch-line > .field-error-words {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+  font-size: inherit;
+}
+
+[data-layout="compact"] .amount-switch-line > .field-error[data-fit="1"] {
+  font-size: var(--dw-type-footnote-size);
+}
+
+[data-layout="compact"] .amount-switch-line > .field-error[data-fit="2"] {
+  font-size: var(--dw-type-caption1-size);
+}
+
+/* What else a refused amount has to say, under Options (the row says the refusal itself). */
+[data-layout="compact"] .pay-amount-notice {
+  margin: 0;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+[data-layout="compact"] .amount-switch-line:has(> .amount-toggle) > .amount-secondary {
+  padding-inline-end: calc(18px + var(--dw-space-xxs));
+}
+
+[data-layout="compact"] .amount-switch-line > .amount-toggle.dash-button.dash-button {
+  position: absolute;
+  inset: calc((100% - var(--compact-tap)) / 2) 0;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dw-radius-standard);
+  background: transparent;
+  font-size: 0;
+}
+
+/* The switch with no figure to lie over (a request with no amount yet, a price not loaded): its
+   currency in words, the ⇅ after them. */
+[data-layout="compact"] .amount-switch-line:not(:has(> .amount-secondary)) > .amount-toggle.dash-button.dash-button {
+  position: relative;
+  inset: auto;
+  min-height: 0;
+  padding: 0;
+  padding-inline-end: calc(18px + var(--dw-space-xxs));
+  color: var(--dw-role-text-link);
+  font-size: var(--dw-type-callout-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+  line-height: inherit;
+}
+
+[data-layout="compact"] .amount-switch-line:not(:has(> .amount-secondary)) > .amount-toggle > [aria-hidden="true"] {
+  display: none;
+}
+
+[data-layout="compact"] .amount-switch-line:not(:has(> .amount-secondary)) > .amount-toggle::after {
+  content: "";
+  position: absolute;
+  inset: calc((100% - var(--compact-tap)) / 2) 0;
+}
+
+/* Unavailable (a price not loaded, a sheet over the form): the switch keeps the line's look, no grey
+   button behind the figure. */
+[data-layout="compact"] .amount-switch-line > .amount-toggle.dash-button.dash-button:disabled {
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-layout="compact"] .amount-switch-line > .amount-toggle.dash-button.dash-button[data-pressed]:not(:disabled) {
+  background: var(--dw-role-neutral-tint);
+}
+
+[data-layout="compact"] {
+  --money-glyph-swap: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 4v16m0-16L3.5 7.5M7 4l3.5 3.5M17 20V4m0 16-3.5-3.5M17 20l3.5-3.5'/%3E%3C/svg%3E");
+}
+
+[data-layout="compact"] .amount-switch-line > .amount-toggle::before {
+  content: "";
+  position: absolute;
+  inset-inline-end: 0;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  margin-top: -9px;
+  background: var(--dw-role-text-link);
+  -webkit-mask: var(--money-glyph-swap) center / contain no-repeat;
+  mask: var(--money-glyph-swap) center / contain no-repeat;
+}
+
+/* Transfer's Mixing step draws its own .transfer-amount-row without .ph-amount-row. */
+[data-layout="compact"] .transfer-amount-row:not(.ph-amount-row) > [data-testid="mix-amount-max"].dash-button {
+  --ph-max-inset: max(0px, calc((var(--compact-tap) - max(30px, 1.85em)) / 2));
+  --ph-max-shift: min(2px, var(--ph-max-inset));
+  grid-row: 1;
+  grid-column: 3;
+  justify-self: end;
+  min-width: var(--compact-tap);
+  min-height: var(--compact-tap);
+  padding-block: 0;
+  padding-inline: var(--dw-space-sm);
+  border-inline: 0;
+  border-top: calc(var(--ph-max-inset) + var(--ph-max-shift)) solid transparent;
+  border-bottom: calc(var(--ph-max-inset) - var(--ph-max-shift)) solid transparent;
+  border-radius: var(--dw-radius-capsule);
+  background-color: var(--ph-tint-button);
+  background-clip: padding-box;
+  box-shadow: none;
+  color: var(--ph-tint-button-text);
+  font-size: var(--dw-type-footnote-size);
+  font-weight: var(--dw-type-headline-weight);
+  line-height: 1;
+}
+
+[data-layout="compact"] .transfer-amount-row:not(.ph-amount-row) > [data-testid="mix-amount-max"].dash-button:disabled {
+  background-color: transparent;
+  color: var(--dw-role-text-tertiary);
+}
+
+/* Subtract fee lives in Options on a phone. */
+[data-layout="compact"] .pay-amount-main .pay-subtract-fee {
+  display: none;
+}
+
+/* The other currency always shows under the amount, at zero before one is typed (W4). */
+[data-layout="compact"] .amount-secondary.is-zero {
+  display: block;
+  color: var(--dw-role-text-tertiary);
+}
+
+[data-layout="compact"] .info-sheet-tip {
+  width: var(--compact-tap);
+  height: var(--compact-tap);
+  margin-block: calc((var(--compact-tap) - 1lh) / -2);
+  margin-inline-start: calc(var(--dw-space-xxs) - (var(--compact-tap) - 20px) / 2);
+}
+
+[data-layout="compact"] .info-sheet-tip svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* ------------------------------------------------------------------ Return to wallet, beside "in CoinJoin" */
+
+/* What is in CoinJoin and the action that frees it (components/CoinJoinFree.tsx): a row of the card it is beside,
+   the figure first, then the action in the accent, its chevron at the end. */
+[data-layout="compact"] .coinjoin-free {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-s);
+  width: 100%;
+  min-height: 44px;
+  padding: var(--dw-space-s) var(--dw-space-m);
+  border: 0;
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-card);
+  color: var(--dw-role-text-secondary);
+  font: inherit;
+  text-align: start;
+}
+
+/* The figure is never cut: where a language's action does not fit beside it, the action goes under it. */
+[data-layout="compact"] .coinjoin-free-words {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--dw-space-s);
+  min-width: 0;
+}
+
+[data-layout="compact"] .coinjoin-free-figure {
+  flex: 1 0 auto;
+  max-width: 100%;
+}
+
+[data-layout="compact"] .coinjoin-free-label {
+  max-width: 100%;
+  color: var(--dw-role-accent);
+  font-weight: var(--dw-type-subhead-medium-weight);
+}
+
+[data-layout="compact"] .coinjoin-free:disabled .coinjoin-free-label {
+  color: var(--dw-role-text-secondary);
+}
+
+[data-layout="compact"] .coinjoin-free-chevron {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--dw-role-text-tertiary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* On Transfer, under the From and To card. */
+[data-layout="compact"] .transfer-ends + .coinjoin-free {
+  margin-top: calc(-1 * var(--dw-space-xs));
+}
+
+/* On Send, a row of From's card right under From (no gap, From's foot squared): the card stays one with Options
+   under it, or ends round where nothing is joined under it. */
+[data-layout="compact"] .pay-from > .coinjoin-free {
+  margin-top: calc(-1 * var(--dw-layout-form-label-gap));
+  border-radius: 0;
+}
+
+[data-layout="compact"] .pay-from:has(> .coinjoin-free) > [data-testid="pay-from-fold"] {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
+[data-layout="compact"] .pay-from:has(> .pay-from-said:not(:empty)) > .coinjoin-free {
+  border-end-start-radius: var(--dw-radius-standard);
+  border-end-end-radius: var(--dw-radius-standard);
+}
+
+[data-layout="compact"] .pay-from > .coinjoin-free::before,
+[data-layout="compact"] .fold-sheet .coinjoin-free::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto var(--dw-space-m);
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .fold-sheet .coinjoin-free {
+  margin-top: var(--dw-space-s);
+}
+
+[data-layout="compact"] .fold-sheet .coinjoin-free::before {
+  display: none;
+}
+
+/* ------------------------------------------------------------------ Send: From and Options */
+
+/* Three lines' room (name, figure and the Dash wallet's difference), the lines there centred in it. */
+[data-layout="compact"] .pay-from-value {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  min-width: 0;
+  min-block-size: calc(var(--dw-type-subhead-line) + 2 * var(--dw-type-footnote-line));
+}
+
+[data-layout="compact"] .pay-from-value-name {
+  max-width: 100%;
+  line-height: var(--dw-type-subhead-line);
+  overflow: hidden;
+  font-weight: var(--dw-type-subhead-medium-weight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .pay-from-value-balance {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Under the Dash wallet's figure, what of Home's Dash it leaves out ("0.20 pending"), one line as on Transfer. */
+[data-layout="compact"] .pay-from-value-detail {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* In the From sheet the balances are one list, a row each. */
+[data-layout="compact"] .fold-sheet .pay-from-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .fold-sheet .pay-from-row {
+  min-height: 60px;
+  align-content: center;
+}
+
+/* The dot sits on the middle of its card, beside both lines (B2-22). */
+[data-layout="compact"] .fold-sheet .pay-from-row input {
+  grid-row: 1 / span 2;
+}
+
+[data-layout="compact"] .pay-options {
+  gap: 0;
+}
+
+[data-layout="compact"] .fold-sheet .pay-options-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .fold-sheet .pay-options-bar .dash-button {
+  justify-content: flex-start;
+  min-height: 48px;
+  margin: 0;
+}
+
+
+/* ------------------------------------------------------------------ Send: the footer */
+
+/* The fee and total over a full-width Review, pinned to the foot of the screen (and over the keypad)
+   however far the form scrolls. */
+[data-layout="compact"] .pay-panel > .pay-footer {
+  position: sticky;
+  bottom: 0;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--dw-space-xs);
+  padding-top: var(--dw-space-s);
+}
+
+/* With the keypad up the form's gap is tighter: the room before the footer stays the fade's, so the
+   last card, scrolled to the end, ends where the fade starts. */
+[data-layout="compact"]:has(.amount-keypad) .pay-panel > :has(+ .pay-footer) {
+  margin-bottom: calc(var(--dw-space-l) - var(--dw-space-xs));
+}
+
+/* What scrolls under the docked footer fades out above it, never cut by a hard edge through a card
+   (B-16); over the bare canvas the fade is the canvas and shows nothing. */
+[data-layout="compact"] .pay-panel > .pay-footer::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 100%;
+  height: var(--dw-space-l); /* the form's gap: the last card ends where the fade starts */
+  background: linear-gradient(to bottom, transparent, var(--dw-role-canvas));
+  pointer-events: none;
+}
+
+[data-layout="compact"] .pay-panel > .pay-footer .pay-footer-text {
+  flex: none;
+  min-height: var(--dw-type-footnote-line);
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+  text-align: center;
+}
+
+/* What an earlier payment asks takes the fee's place, and its room. */
+[data-layout="compact"] .pay-panel > .pay-footer > .earlier-payment + .pay-footer-text:empty {
+  display: none;
+}
+
+[data-layout="compact"] .pay-panel > .pay-footer .pay-footer-sum {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 var(--dw-space-m);
+}
+
+[data-layout="compact"] .pay-panel > .pay-footer .pay-total-line {
+  color: var(--dw-role-text-primary);
+  font-weight: var(--dw-type-subhead-medium-weight);
+}
+
+[data-layout="compact"] .pay-panel > .pay-footer > .dash-button {
+  width: 100%;
+}
+
+/* With the keypad (or the keyboard) up, the footer sits on it: the keypad clears the home indicator,
+   so the footer does not leave that band empty a second time. */
+[data-layout="compact"]:is([style*="--keyboard-inset"], [data-keyboard]) .pay-panel > .pay-footer {
+  padding-bottom: var(--dw-space-m);
+}
+
+/* ------------------------------------------------------------------ the amount keypad (AmountInput) */
+
+/* The keypad reads as the phone's own: flat digits on a raised panel with rounded top corners, a
+   tint while pressed (the keys' look per OS is app.css's `--keypad-key-*`, shared with the PIN pad).
+   Delete repeats when held; every press ticks (AmountInput). It slides in as a drawing only: the panel's
+   background and the keys' faces. The keys are in their places at once, so a tap while it slides gives the
+   digit that comes to rest there. */
+[data-layout="compact"] .amount-keypad {
+  --amount-key-height: 52px;
+  --amount-keypad-travel: calc(4 * var(--amount-key-height) + 3 * var(--dw-space-xxs) + 2 * var(--dw-space-s) + var(--safe-bottom));
+  position: fixed;
+  /* Over a sheet it types into: on the overlay level, and later in the document than the sheets. */
+  z-index: var(--z-overlay);
+  inset-inline: 0;
+  bottom: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--dw-space-xxs) var(--dw-space-s);
+  padding: var(--dw-space-s) max(var(--dw-space-l), var(--safe-right)) calc(var(--dw-space-s) + var(--safe-bottom)) max(var(--dw-space-l), var(--safe-left));
+  touch-action: manipulation;
+  user-select: none;
+}
+
+[data-layout="compact"] .amount-keypad::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-start-start-radius: var(--dw-radius-card);
+  border-start-end-radius: var(--dw-radius-card);
+  background: var(--dw-role-card-raised);
+  box-shadow: 0 -1px 0 var(--dw-role-separator);
+}
+
+[data-layout="compact"] .amount-keypad::before,
+[data-layout="compact"] .amount-key-face {
+  animation: compact-keypad-in 180ms var(--compact-ease);
+}
+
+/* Sliding, a face passes over the keys below its own: a tap there is theirs. */
+[data-layout="compact"] .amount-key-face {
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+/* Positioned, so it is drawn over the panel's background. */
+[data-layout="compact"] .amount-key {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: var(--amount-key-height);
+  border: 0;
+  border-radius: var(--keypad-key-radius);
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  font: inherit;
+  font-size: var(--keypad-key-size);
+  font-weight: var(--dw-type-body-weight);
+  font-variant-numeric: tabular-nums;
+  box-shadow: none;
+  transition: background-color 90ms ease-out;
+}
+
+[data-layout="compact"] .amount-key:active {
+  background: var(--keypad-key-pressed);
+  transition: none;
+}
+
+[data-layout="compact"] .amount-key.is-delete {
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-layout="compact"] .amount-key.is-delete:active {
+  background: var(--keypad-key-pressed);
+}
+
+/* A short screen (an SE, 360 × 640) keeps Review above the keypad with no scrolling, and as much of
+   the form as fits over it. */
+@media (max-height: 700px) {
+  [data-layout="compact"] .amount-keypad {
+    --amount-key-height: 46px;
+  }
+
+  [data-layout="compact"] .pay-amount-main {
+    padding-top: 0;
+  }
+}
+
+[data-layout="compact"] .amount-key svg {
+  width: 26px;
+  height: 26px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+@keyframes compact-keypad-in {
+  from {
+    transform: translateY(var(--amount-keypad-travel));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] .amount-keypad::before,
+  [data-layout="compact"] .amount-key-face {
+    animation: none;
+  }
+}
+
+/* The one Scan button other screens show in place of the desktop's three sources. */
+[data-layout="compact"] .qr-sources.is-phone {
+  display: flex;
+}
+
+[data-layout="compact"] .qr-sources.is-phone .dash-button {
+  gap: var(--dw-space-xs);
+  min-height: var(--compact-tap);
+}
+
+/* ------------------------------------------------------------------ the review sheet (ConfirmSheet) */
+
+/* One confirm: Cancel is the sheet's close and back; Create Unsigned stays under Send ▸ Options ▸
+   Advanced (it leads a watch-only wallet's review, which keeps it). */
+[data-layout="compact"] .confirm [data-testid="pay-confirm-cancel"],
+[data-layout="compact"] .confirm .dash-button-tintedBlue[data-testid="pay-confirm-unsigned"] {
+  display: none;
+}
+
+[data-layout="compact"] .confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-m);
+}
+
+[data-layout="compact"] .confirm-summary {
+  padding-block: var(--dw-space-xs) var(--dw-space-s);
+}
+
+[data-layout="compact"] .confirm-amount,
+[data-layout="compact"] .result-amount {
+  font-size: 36px; /* the amount the sheet is about */
+  line-height: 44px;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-layout="compact"] :is(.confirm, .review-rows) .detail-list {
+  padding-block: var(--dw-space-xxs);
+}
+
+[data-layout="compact"] .confirm .detail-row {
+  padding-block: var(--dw-space-s);
+}
+
+[data-layout="compact"] .confirm .address-full {
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+  letter-spacing: 0.01em;
+}
+
+/* The facts are the amount, To, the fee and the total; the question the title already asks gives way. */
+[data-layout="compact"] .confirm-question:not(.is-accept) {
+  display: none;
+}
+
+[data-layout="compact"] .confirm .phone-disclosure-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-s);
+  margin-top: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .confirm .phone-disclosure-body[hidden] {
+  display: none;
+}
+
+/* How the payment is authorised: one block apart from the facts, for the device prompt to replace. */
+[data-layout="compact"] .confirm-credential {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-xs);
+  padding-top: var(--dw-space-m);
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .confirm-credential:not(:has(input, .loading-state)) {
+  padding-top: 0;
+  border-top: 0;
+}
+
+/* The pad's room while the policy is read is the pad's: the same edge as the pad it holds a place for (B-19). */
+[data-layout="compact"] .confirm-credential:has(> .confirm-pad-ahead) {
+  padding-top: 0;
+  border-top: 0;
+}
+
+/* The pad's room while the policy is read (B-19): the unseen pad holds it, the policy line sits in
+   its middle. */
+[data-layout="compact"] .confirm-pad-ahead {
+  position: relative;
+}
+
+[data-layout="compact"] .confirm-pad-ahead-room {
+  visibility: hidden;
+}
+
+[data-layout="compact"] .confirm-pad-ahead > .loading-state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Why the payment can't be sent yet, where the pad's heading will be. */
+[data-layout="compact"] .confirm-pad-ahead > .confirm-pad-said {
+  position: absolute;
+  inset: 0 0 auto;
+  text-align: center;
+}
+
+[data-layout="compact"] .confirm-credential > .form-problem:empty {
+  display: none;
+}
+
+/* Brought into view above the action, which is stuck over the sheet's end. */
+[data-layout="compact"] .sending-steps {
+  scroll-margin-bottom: calc(84px + var(--safe-bottom));
+}
+
+[data-layout="compact"] .confirm .sheet-actions {
+  position: sticky;
+  bottom: calc(-1 * (var(--dw-space-l) + var(--safe-bottom)));
+  z-index: var(--z-raised);
+  margin-inline: calc(-1 * var(--compact-gutter-start)) calc(-1 * var(--compact-gutter-end));
+  padding: var(--dw-space-s) var(--compact-gutter-end) calc(var(--dw-space-l) + var(--safe-bottom)) var(--compact-gutter-start);
+  margin-bottom: calc(-1 * (var(--dw-space-l) + var(--safe-bottom)));
+  /* The sheet's own surface: no band of another colour across the review (B-04). */
+  background: var(--ph-sheet-surface);
+}
+
+/* With nothing left to show (the PIN step: Send gives way to the pad, Cancel is the ×), no band at all:
+   an empty sticky band would lie over the pad's bottom keys (#2436). */
+[data-layout="compact"] .confirm .sheet-actions:not(:has(> :not([data-testid="pay-confirm-cancel"], .dash-button-tintedBlue[data-testid="pay-confirm-unsigned"]))) {
+  display: none;
+}
+
+/* While the PIN pad shows, the review's facts stay on screen above it (#2436): the card sticks at the top of the
+   sheet's body and what lies between it and the pad scrolls under it. Where the whole card and the pad do not
+   fit, only its fee and Total stay (ConfirmSheet sets how far the card may rise). */
+[data-layout="compact"] .confirm[data-facts-pinned] > [data-testid="pay-confirm-facts"] {
+  position: sticky;
+  top: var(--facts-pinned-top, 0px);
+  z-index: var(--z-raised);
+}
+
+/* ------------------------------------------------------------------ the sent sheet (ResultSheet) */
+
+[data-layout="compact"] .result {
+  gap: var(--dw-space-xs);
+  padding-block: var(--dw-space-m) var(--dw-space-l);
+}
+
+[data-layout="compact"] .result > svg {
+  width: 64px;
+  height: 64px;
+}
+
+[data-layout="compact"] .sheet-actions.is-reading-order {
+  flex-direction: column;
+}
+
+/* Sent: a check in a ring, drawn in (W4), in place of the history's up arrow. */
+[data-layout="compact"] .result-sent > img {
+  display: none;
+}
+
+[data-layout="compact"] .result-sent > .success-mark {
+  display: block;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+[data-layout="compact"] .success-mark-ring,
+[data-layout="compact"] .received-moment-ring {
+  fill: var(--dw-role-success-tint);
+  stroke: var(--dw-role-success);
+  stroke-width: 2.5;
+  transform-origin: 50% 50%;
+  animation: compact-success-ring 200ms var(--compact-ease) both;
+}
+
+[data-layout="compact"] .success-mark-check,
+[data-layout="compact"] .received-moment-check {
+  stroke: var(--dw-role-success);
+  stroke-width: 4;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: compact-success-check 220ms 120ms var(--compact-ease) both;
+}
+
+@keyframes compact-success-ring {
+  from {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+}
+
+@keyframes compact-success-check {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+[data-layout="compact"] .result-fiat {
+  margin-top: calc(-1 * var(--dw-space-xxs));
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+[data-layout="compact"] .result-to {
+  max-width: 100%;
+  margin: 0;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+  overflow-wrap: anywhere;
+}
+
+[data-layout="compact"] .result-to-name {
+  color: var(--dw-role-text-primary);
+  font-weight: var(--dw-type-subhead-medium-weight);
+}
+
+/* One primary (Done) and one link (View details): the fee and txid are in the transaction. */
+[data-layout="compact"] [data-testid="pay-result-view"] {
+  min-height: var(--compact-tap);
+  background: transparent;
+  color: var(--dw-role-text-link);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] :is(.success-mark-ring, .success-mark-check) {
+    animation: none;
+  }
+}
+
+/* ------------------------------------------------------------------ Receive */
+
+/* Receive is the code. Dash alone needs no choice; a wallet that uses Shielded or Platform gets a
+   small switch above the card. The card holds the code on its own white tile (dark modules on
+   white in either appearance, the Dash mark in its centre), the address in groups of four that
+   copies on a tap, a live line, and Share as the one primary. A new address and a requested amount
+   are rows under it. */
+[data-layout="compact"] .page-receive {
+  --receive-qr-side: min(70vw, 276px);
+  overflow-x: hidden;
+  padding-bottom: calc(var(--dw-space-xxl) + var(--safe-bottom));
+  touch-action: pan-y pinch-zoom;
+}
+
+/* The kind switch spans the card under it, as Spend & buy's does: 36 high, with room above it for
+   the shared segment's tap-high press (B-71). */
+[data-layout="compact"] .page-receive .receive-selector {
+  display: grid;
+  grid-auto-columns: minmax(min-content, 1fr);
+  grid-auto-flow: column;
+  width: 100%;
+  margin: calc((var(--compact-tap) - 36px) / 2) 0 var(--dw-space-l);
+}
+
+[data-layout="compact"] .page-receive .receive-selector > .segment {
+  min-height: 36px;
+}
+
+[data-layout="compact"] .page-receive .receive-columns {
+  gap: var(--dw-space-l);
+  margin-bottom: var(--dw-space-xxl);
+}
+
+[data-layout="compact"] .page-receive .receive-card {
+  align-items: center;
+  gap: var(--dw-space-m);
+  padding: var(--dw-space-xxl) var(--dw-space-l) var(--dw-space-l);
+  border-radius: var(--dw-radius-card);
+}
+
+/* The code and the address under it say what they are; the title stays for screen readers. */
+[data-layout="compact"] .page-receive .receive-card[aria-labelledby="receive-address-title"] > .card-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .page-receive .receive-card[aria-labelledby="receive-address-title"] > :is(.receive-username, .receive-address-copy, .receive-status, .receive-primary, .shielded-receive-scan, .form-problem, .field-hint) {
+  order: 2;
+}
+
+/* While its address is read, a Dash or Platform card keeps the room the address line, the status slot and Share
+   (where the phone has a share sheet, `<html data-share>`) take once it comes, the same in every language and text
+   size: nothing below the card moves when it does. */
+[data-layout="compact"] .page-receive .receive-card:has(> .receive-qr > :is([data-testid="receive-loading"], [data-testid="platform-receive-loading"]))::after {
+  content: "";
+  height: calc(var(--compact-tap) + var(--dw-type-footnote-line) + var(--dw-space-m));
+}
+
+[data-layout="compact"][data-share] .page-receive .receive-card:has(> .receive-qr > :is([data-testid="receive-loading"], [data-testid="platform-receive-loading"]))::after {
+  height: calc(var(--compact-tap) + var(--dw-type-footnote-line) + 2 * var(--dw-space-m) + var(--dw-space-xs) + 50px);
+}
+
+/* The payment is said on the code itself (ReceivedMoment); the window's line above it gives way. */
+[data-layout="compact"] .page-receive .receive-received {
+  display: none;
+}
+
+[data-layout="compact"] .page-receive .receive-qr,
+[data-layout="compact"] .request-qr {
+  position: relative;
+  padding: 0;
+  background: none;
+}
+
+/* The code's room is the box's own: a code just drawn has no height in WebKit's first layout, and the card
+   would jump by it while it is measured. */
+[data-layout="compact"] .page-receive .receive-qr:not(:has(> .qr-problem)) {
+  min-height: var(--receive-qr-side);
+}
+
+[data-layout="compact"] .page-receive .receive-qr.is-used {
+  opacity: 1;
+}
+
+[data-layout="compact"] .request-qr {
+  display: flex;
+  justify-content: center;
+  width: fit-content;
+  margin-inline: auto;
+  margin-top: var(--dw-space-xs);
+}
+
+/* The tile: the code's own quiet zone is its padding. A hairline and a soft shadow lift it off a
+   light card; on a dark card the white tile stands alone. */
+[data-layout="compact"] .page-receive .receive-card .qr,
+[data-layout="compact"] .request-qr .qr {
+  width: var(--receive-qr-side, min(70vw, 276px)); /* the request sheet is outside the page */
+  height: auto;
+  border-radius: var(--dw-radius-card);
+  box-shadow: 0 0 0 1px var(--dw-role-separator), var(--dw-shadow-floating);
+}
+
+[data-layout="compact"] .qr-mark-disc {
+  fill: var(--dw-c-app-dash-blue-color);
+  stroke: var(--dw-c-white);
+  stroke-width: 0.8;
+}
+
+[data-layout="compact"] .qr-mark-d {
+  fill: var(--dw-c-white);
+}
+
+[data-layout="compact"] .page-receive .receive-card .qr-placeholder {
+  width: var(--receive-qr-side) !important; /* overrides QrPlaceholder's inline desktop size */
+  height: var(--receive-qr-side) !important;
+  border-radius: var(--dw-radius-card);
+}
+
+[data-layout="compact"] .received-moment-host {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* A payment to the code: it takes the tile's place, in the tile's footprint, until the next address. */
+[data-layout="compact"] .received-moment {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--dw-space-xxs);
+  padding: var(--dw-space-l);
+  border-radius: var(--dw-radius-card);
+  background: var(--dw-role-card-raised);
+  box-shadow: 0 0 0 1px var(--dw-role-separator);
+  color: var(--dw-role-text-primary);
+  text-align: center;
+  animation: compact-moment-in 220ms var(--compact-ease) both;
+}
+
+[data-layout="compact"] .received-moment-mark {
+  width: 64px;
+  height: 64px;
+  margin-bottom: var(--dw-space-s);
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Seen, not yet locked or confirmed: the shared spinner in the check's place. */
+[data-layout="compact"] .received-moment-seen {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+[data-layout="compact"] .received-moment-seen .spinner {
+  --spinner-stroke: 3px;
+  width: 40px;
+  height: 40px;
+}
+
+[data-layout="compact"] .received-moment-title[data-hidden] {
+  visibility: hidden;
+}
+
+[data-layout="compact"] .received-moment-title {
+  color: var(--dw-role-success-text);
+  font-size: var(--dw-type-subhead-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+  line-height: var(--dw-type-subhead-line);
+}
+
+[data-layout="compact"] .received-moment-amount {
+  font-size: var(--dw-type-title1-size);
+  font-weight: var(--dw-type-large-title-weight);
+  line-height: var(--dw-type-title1-line);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-layout="compact"] .received-moment-fiat {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+@keyframes compact-moment-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+[data-layout="compact"] .receive-username {
+  margin: 0;
+  font-size: var(--dw-type-headline-size);
+  font-weight: var(--dw-type-headline-weight);
+  line-height: var(--dw-type-headline-line);
+}
+
+/* The username copies on a tap, as the address does, in the address row's pattern: the line reaches into the card's
+   padding and keeps the icon's room at both ends, so the name stays centred under the code and the icon inside the
+   card at every length (a long name wraps a little sooner than a bare line would). Its box keeps the line's height;
+   the tap reaches past it. */
+[data-layout="compact"] .receive-username-copy {
+  position: relative;
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: var(--dw-space-xs);
+  padding: 0 var(--dw-space-s);
+  padding-inline-start: calc(var(--dw-space-s) + 20px + var(--dw-space-xs));
+  border: 0;
+  border-radius: var(--dw-radius-standard);
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  font-family: inherit;
+  transition: background-color 150ms var(--compact-ease);
+}
+
+[data-layout="compact"] .page-receive .receive-card > .receive-username-copy {
+  margin-inline: calc(-1 * var(--dw-space-m));
+}
+
+[data-layout="compact"] .receive-username-copy[data-pressed] {
+  background: var(--dw-role-field-fill);
+}
+
+[data-layout="compact"] .receive-username-text {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+[data-layout="compact"] .receive-username-copy::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 50%;
+  height: max(100%, var(--compact-tap));
+  transform: translateY(-50%);
+}
+
+[data-layout="compact"] .receive-username-copy .receive-copy-glyph {
+  width: 20px;
+  height: 20px;
+  color: var(--dw-role-text-link);
+}
+
+[data-layout="compact"] .receive-username-copy .receive-copy-glyph.is-copied {
+  color: var(--dw-role-success-text);
+}
+
+/* The address: one line and a copy icon, the whole of it the copy button. The text is centred on
+   the code above it: the start pads as much as the icon and its gap take at the end (B-20). */
+[data-layout="compact"] .receive-address-copy {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: var(--dw-space-xs);
+  min-height: var(--compact-tap);
+  padding: var(--dw-space-xs) var(--dw-space-s);
+  padding-inline-start: calc(var(--dw-space-s) + 20px + var(--dw-space-xs));
+  border: 0;
+  border-radius: var(--dw-radius-standard);
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  font: inherit;
+  transition: background-color 150ms var(--compact-ease);
+}
+
+/* In the card, the line reaches into the card's padding: the room the icon's twin takes at the start
+   comes from there, not from the address (a testnet address stays whole on a 390 pt phone). */
+[data-layout="compact"] .page-receive .receive-card > .receive-address-copy {
+  margin-inline: calc(-1 * var(--dw-space-m));
+}
+
+[data-layout="compact"] .receive-address-copy[data-pressed] {
+  background: var(--dw-role-field-fill);
+}
+
+[data-layout="compact"] .receive-address-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* A line elided to whole characters is a little narrower than its box: centred in it, not at its start. */
+[data-layout="compact"] .receive-address-text > .address-line {
+  margin-inline: auto;
+}
+
+[data-layout="compact"] .receive-address-copy .receive-copy-glyph {
+  width: 20px;
+  height: 20px;
+  color: var(--dw-role-text-link);
+}
+
+[data-layout="compact"] .receive-address-copy .receive-copy-glyph.is-copied {
+  color: var(--dw-role-success-text);
+}
+
+[data-layout="compact"] .receive-copy-glyph,
+[data-layout="compact"] .receive-share-glyph {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+[data-layout="compact"] .receive-copy-glyph {
+  width: 16px;
+  height: 16px;
+}
+
+/* The line under the address, held on every kind and state: Share stays where it is when a payment
+   comes or the kind changes (B-01, B-02). */
+[data-layout="compact"] .receive-status {
+  display: flex;
+  justify-content: center;
+  min-height: var(--dw-type-footnote-line);
+  margin: 0;
+}
+
+/* Live, while nothing has come: a soft pulse beside the words. */
+[data-layout="compact"] .receive-watching {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dw-space-s);
+  margin: 0;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+[data-layout="compact"] .receive-watching::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dw-role-success);
+  box-shadow: 0 0 0 0 var(--dw-role-success-tint);
+  animation: compact-watching 1.8s ease-out infinite;
+}
+
+@keyframes compact-watching {
+  0% {
+    box-shadow: 0 0 0 0 var(--dw-role-success);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+}
+
+[data-layout="compact"] .receive-primary {
+  display: flex;
+  align-self: stretch;
+  margin-top: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .receive-primary .dash-button {
+  flex: 1 1 auto;
+  gap: var(--dw-space-s);
+  min-height: 50px;
+  font-size: var(--dw-type-body-size);
+}
+
+[data-layout="compact"] .receive-share-glyph {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] :is(.received-moment, .received-moment-ring, .received-moment-check, .receive-watching::before) {
+    animation: none;
+  }
+}
+
+/* Another kind's address takes no request: its row goes, and so does the line saying why. */
+[data-layout="compact"] .page-receive .request-unavailable > .placeholder-note {
+  display: none;
+}
+
+[data-layout="compact"] .page-receive .request-unavailable {
+  gap: var(--dw-space-xs);
+  padding: var(--dw-space-l);
+}
+
+[data-layout="compact"] .page-receive .request-unavailable > .card-title {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+}
+
+[data-layout="compact"] .page-receive .request-unavailable > p {
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+/* The rows under the card, one grouped list (compact-list.css): Request an amount, then New address on
+   Dash and Shielded. The column keeps two rows' room on every kind, so a kind with one row moves nothing under it
+   (B-02). */
+[data-layout="compact"] .page-receive .receive-request {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-height: calc(2 * max(var(--ph-row-min), var(--dw-type-body-line) + 2 * var(--ph-row-pad-block)));
+}
+
+/* Another kind's address takes no request: the group goes with its only row. */
+[data-layout="compact"] .page-receive .receive-rows:has(> .fold-row:disabled:only-child) {
+  display: none;
+}
+
+[data-layout="compact"] .fold-sheet .request-form {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* In its sheet the request leads with the amount; the sheet's row already said what it is for. */
+[data-layout="compact"] .fold-sheet .request-form > :is(.card-title, .placeholder-note) {
+  display: none;
+}
+
+[data-layout="compact"] .fold-sheet .request-form > .request-amount-row {
+  order: -1;
+}
+
+[data-layout="compact"] .fold-sheet .request-form .card-actions {
+  flex-direction: column-reverse;
+}
+
+[data-layout="compact"] .fold-sheet .request-form .card-actions .dash-button {
+  width: 100%;
+  min-height: 50px;
+}
+
+/* The request: its code, the amount it asks for, Share; the facts a payer does not need give way. */
+[data-layout="compact"] .request-ask {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin: var(--dw-space-l) 0 0;
+  font-size: var(--dw-type-title1-size);
+  font-weight: var(--dw-type-large-title-weight);
+  line-height: var(--dw-type-title1-line);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-layout="compact"] .request-ask-fiat {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-subhead-size);
+  font-weight: var(--dw-type-body-weight);
+  line-height: var(--dw-type-subhead-line);
+}
+
+/* One rhythm down the request (B-39): code, 16, amount, 8, address, 24, Share, 8, Remove. The address
+   button's own slack (a tap's height around one line) counts toward the gaps either side of it. */
+[data-layout="compact"] .sheet[data-testid="request-sheet"] {
+  --request-address-slack: calc((var(--compact-tap) - var(--dw-type-body-line)) / 2);
+}
+
+[data-layout="compact"] .sheet[data-testid="request-sheet"] .sheet-body {
+  gap: 0;
+}
+
+[data-layout="compact"] .sheet[data-testid="request-sheet"] .request-ask {
+  margin-top: var(--dw-space-l);
+}
+
+[data-layout="compact"] .sheet[data-testid="request-sheet"] .receive-address-copy {
+  margin-top: calc(var(--dw-space-s) - var(--request-address-slack));
+}
+
+[data-layout="compact"] .sheet[data-testid="request-sheet"] :is(.detail-list, .dash-button-tintedBlue[data-testid="receive-verify"]) {
+  margin-top: var(--dw-space-l);
+}
+
+[data-layout="compact"] .sheet[data-testid="request-sheet"] .form-problem {
+  margin-top: var(--dw-space-s);
+}
+
+[data-layout="compact"] .sheet .request-actions.ph-footer {
+  margin-top: calc(var(--dw-space-xxl) - var(--request-address-slack));
+}
+
+[data-layout="compact"] .request-actions .dash-button {
+  gap: var(--dw-space-s);
+  font-size: var(--dw-type-body-size);
+}
+
+[data-layout="compact"] [data-testid="request-facts"] :is([data-testid="request-uri"], [data-testid="request-amount-value"], [data-testid="request-address"]) {
+  display: none;
+}
+
+/* With nothing else to say (no label, message or username), no empty card either. */
+[data-layout="compact"] [data-testid="request-facts"]:not(:has(> :not([data-testid="request-uri"], [data-testid="request-amount-value"], [data-testid="request-address"]))) {
+  display: none;
+}
+
+/* The requests: one inset list under the shared group title (ph-group-title, B-78), a row each that
+   opens the request (its code, Share, Remove). */
+[data-layout="compact"] .requests > .history-title {
+  margin: 0 0 var(--dw-space-s);
+}
+
+[data-layout="compact"] .request-rows {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--dw-radius-card);
+  list-style: none;
+}
+
+[data-layout="compact"] .request-rows > li + li {
+  border-top: 1px solid var(--dw-role-separator);
+  margin-inline-start: var(--dw-space-l);
+}
+
+[data-layout="compact"] .request-rows > li + li > .request-row {
+  padding-inline-start: 0;
+}
+
+[data-layout="compact"] .request-row {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-m);
+  width: 100%;
+  min-height: 64px;
+  padding: var(--dw-space-m) var(--dw-space-m) var(--dw-space-m) var(--dw-space-l);
+  border: 0;
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  font: inherit;
+  text-align: start;
+}
+
+[data-layout="compact"] .request-row[data-pressed] {
+  background: var(--dw-role-card-raised);
+}
+
+[data-layout="compact"] .request-row-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+[data-layout="compact"] .request-row-title {
+  overflow: hidden;
+  font-size: var(--dw-type-body-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+  line-height: var(--dw-type-body-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .request-row-note {
+  overflow: hidden;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .request-row-amount {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  font-size: var(--dw-type-body-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+  line-height: var(--dw-type-body-line);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-layout="compact"] .request-row-amount .request-fiat {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  font-weight: var(--dw-type-body-weight);
+  line-height: var(--dw-type-footnote-line);
+}
+
+[data-layout="compact"] .request-row .fold-row-chevron {
+  width: 16px;
+  height: 16px;
+}
+
+
+/* No requests yet: a drawing and one line saying what they are for. */
+[data-layout="compact"] .requests > .empty-state-art {
+  display: block;
+  margin: var(--dw-space-m) auto var(--dw-space-xs);
+  color: var(--dw-role-text-tertiary);
+}
+
+[data-layout="compact"] .requests > .empty-state-art + [data-testid="requests-empty"] {
+  max-width: 28ch;
+  margin-inline: auto;
+  text-align: center;
+}
+
+/* ------------------------------------------------------------------ Transfer's From and To */
+
+/* Two rows of one card; the swap a round button centred on the line between them, taking no
+   height of its own. A row pressed darkens while held (a hover never sticks on a touch). */
+[data-layout="compact"] .transfer-ends > .transfer-end-menu-to {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+@media (hover: hover) {
+  [data-layout="compact"] .transfer-end:hover:not(:disabled) {
+    background: transparent;
+  }
+}
+
+[data-layout="compact"] .transfer-end[data-pressed]:not(:disabled) {
+  background: var(--ph-pressed);
+}
+
+[data-layout="compact"] .transfer-end-chevron {
+  inset-inline-end: 0;
+}
+
+/* The two ends are one height, held at three lines (name, balance, From's caption) from
+   the first frame, so neither the caption nor an amount moves anything; each end's words are centred
+   on its row (the owner: "the uncentered 'to'"), and the swap sits on the line between them (D-12). */
+[data-layout="compact"] .transfer-ends .transfer-end {
+  container-type: inline-size;
+  min-height: calc(var(--dw-type-body-line) + 2 * var(--dw-type-footnote-line) + 2 * var(--dw-space-s));
+}
+
+/* The swap is a row of no height between From and To: centred on the line between them whatever each row's height
+   (To takes two lines on a short phone, From grows with the text), half over each. */
+[data-layout="compact"] .transfer-swap {
+  position: relative;
+  z-index: var(--z-raised);
+  justify-self: center;
+  width: 36px;
+  height: 36px;
+  margin: -18px 0;
+  border: 1px solid var(--dw-role-separator);
+  background: var(--dw-role-card);
+  color: var(--dw-role-text-link);
+}
+
+@media (hover: hover) {
+  [data-layout="compact"] .transfer-swap:hover:not(:disabled) {
+    background: var(--dw-role-card);
+  }
+}
+
+[data-layout="compact"] .transfer-swap[data-pressed]:not(:disabled) {
+  background: var(--ph-tint-button-pressed);
+}
+
+/* From's menu opens over the line the swap sits on: the swap steps out of sight rather than show
+   half a button under it, while the menu shows (open, or closing). */
+[data-layout="compact"] .transfer-ends:has(> .transfer-end-menu-from > .dropdown-menu) > .transfer-swap {
+  visibility: hidden;
+}
+
+/* A menu open over the sheet: Max, at the sheet's edge past the menu's, steps out of sight rather than show its
+   last letter beside the menu (B2-23). The check sits at each choice's end, after its words, on every phone, so the
+   icons keep one column. Open or closing, while the menu shows. */
+[data-layout="compact"] [data-testid="transfer-body"]:has(.transfer-end-menu > .dropdown-menu) .ph-amount-max {
+  visibility: hidden;
+}
+
+[data-layout="compact"] .transfer-end-menu .dropdown-check {
+  order: 1;
+}
+
+/* The swap's press reaches 44 pt around its 36 pt circle. */
+[data-layout="compact"] .transfer-swap::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+
+/* The menus open under the value they change, at the row's end; what of Mixed moves is the row's
+   description for a screen reader, not a third line. */
+[data-layout="compact"] .transfer-ends .dropdown-menu {
+  inset-inline: auto 0;
+  min-width: min(260px, 100%);
+}
+
+[data-layout="compact"] .transfer-end > .field-hint[id]:not(.transfer-from-gap) {
+  display: none;
+}
+
+/* Under From's figure, what of Home's Dash it leaves out ("0.20 pending · 2.22 in CoinJoin"): seen, not
+   only read out, so the two figures never disagree unexplained. It ends clear of the swap. */
+[data-layout="compact"] .transfer-end > .transfer-from-gap {
+  /* From the row's end to the swap's edge: the content box (cqi) is the row less 24 px at the end;
+     the swap is 36 px on the row's centre, with 4 px clear. */
+  max-inline-size: calc(50cqi - 34px);
+  overflow: hidden;
+  color: var(--dw-role-text-secondary);
+  line-height: var(--dw-type-footnote-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* An empty caption line is no line: the row's held height is its home. */
+[data-layout="compact"] .transfer-end > .transfer-from-gap.is-empty {
+  display: none;
+}
+
+/* The fee or the reason it cannot go: two lines held from the first frame (D-02, D-03). A reason is never
+   cut: a longer one grows the sheet, and is brought up above the pinned action row as it lands. */
+[data-layout="compact"] .topup-form .transfer-fee.ph-slot {
+  --ph-slot-lines: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  margin: 0;
+}
+
+[data-layout="compact"] [data-testid="transfer-sheet"] .topup-form > .transfer-fee {
+  scroll-margin-block-end: calc(
+    var(--transfer-foot, var(--dw-space-l)) + var(--safe-bottom) + var(--dw-space-s) + max(var(--ph-button-large), var(--ph-headline-line) + 28px)
+  );
+}
+
+/* The action row stays in view over the fields: in its place when everything fits, at the sheet's foot when
+   they scroll (D-03); it never moves while the amount is typed. */
+/* A phone reads Continue's reason out instead of drawing it, so no line is held for it either: the row is
+   the button's height whether Continue is ready or not. */
+[data-layout="compact"] .topup-form .transfer-amount-actions::after {
+  content: none;
+}
+
+[data-layout="compact"] [data-testid="transfer-sheet"] .topup-form > .transfer-amount-actions,
+[data-layout="compact"] [data-testid="transfer-body"] .topup-form:has(> .mix-amount-fields) > .sheet-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--z-raised);
+  margin-top: 0;
+  padding-block: var(--dw-space-s) 0;
+  background: var(--ph-sheet-surface, var(--dw-role-canvas));
+  /* Sticky stops at the scroller's padding: the sheet's surface carries on under it, over that whole padding,
+     so nothing shows through. */
+  box-shadow: 0 calc((var(--transfer-foot, var(--dw-space-l)) + var(--safe-bottom)) / 2) 0 calc((var(--transfer-foot, var(--dw-space-l)) + var(--safe-bottom)) / 2) var(--ph-sheet-surface, var(--dw-role-canvas));
+}
+
+/* Revealed, the amount row brings the fee line under it (the only drawn reason Continue waits) above the
+   pinned row: the fee's slot and its gap, the body's foot, the row's top space and Continue, whose line grows
+   with the text size. On the row, not the body's scroll-padding, so nothing else in the body (an open
+   picker's choices) is scrolled for it. */
+[data-layout="compact"] [data-testid="transfer-sheet"] .topup-form .ph-amount-row {
+  scroll-margin-block-end: calc(
+    var(--transfer-form-gap, var(--dw-space-m)) + 2 * var(--dw-type-footnote-line) + var(--transfer-foot, var(--dw-space-l)) + var(--safe-bottom) +
+      var(--dw-space-s) + max(var(--ph-button-large), var(--ph-headline-line) + 28px)
+  );
+}
+
+/* A form holding Shielded's limit line under the amount brings that line and its gap up too. */
+[data-layout="compact"] [data-testid="transfer-sheet"] .topup-form:has(> .transfer-limit) .ph-amount-row {
+  scroll-margin-block-end: calc(
+    2 * var(--transfer-form-gap, var(--dw-space-m)) + 3 * var(--dw-type-footnote-line) + var(--transfer-foot, var(--dw-space-l)) + var(--safe-bottom) +
+      var(--dw-space-s) + max(var(--ph-button-large), var(--ph-headline-line) + 28px)
+  );
+}
+
+/* A sheet that cannot show everything over the keypad (TransferSheet's `useWholeRows`, `data-tight`; an SE, a 360×740
+   Android, a 390×844 iPhone at text size 1.3) keeps From in view where it can (B2-06). Tight: To takes its own two lines'
+   height, not From's three, the swap still on the line between them, the sheet's gaps close to 8 px and Continue sits 8 px
+   over the keypad. No line is shared or cut: the limit, the fee and a refusal keep their own. */
+[data-layout="compact"] [data-testid="transfer-sheet"][data-tight] {
+  --transfer-foot: var(--dw-space-s);
+}
+
+/* The body's scroll position is Transfer's own (`useWholeRows`, `MixingStep`): the browser does not shift it to keep a
+   row in place as the room over the amount changes. */
+[data-layout="compact"] [data-testid="transfer-sheet"] > .sheet-body {
+  overflow-anchor: none;
+}
+
+/* Continue 8 px over the keypad, not 16. A PIN step in the review's place (`data-named`) keeps a sheet's own foot;
+   any other step is drawn under the review, which keeps its own. */
+[data-layout="compact"] [data-testid="transfer-sheet"][data-tight]:not(:has(> .sheet-body > .sheet-credential [data-named])) > .sheet-body {
+  padding-bottom: calc(var(--transfer-foot) + var(--safe-bottom));
+}
+
+[data-layout="compact"] [data-testid="transfer-sheet"][data-tight] [data-testid="transfer-body"] {
+  --transfer-form-gap: var(--dw-space-s);
+  gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] [data-testid="transfer-sheet"][data-tight] [data-testid="transfer-body"] .topup-form {
+  gap: var(--transfer-form-gap);
+}
+
+[data-layout="compact"] [data-testid="transfer-sheet"][data-tight] .transfer-ends > .transfer-end-menu-to .transfer-end {
+  min-height: calc(var(--dw-type-body-line) + var(--dw-type-footnote-line) + 2 * var(--dw-space-s));
+}
+
+/* There a long name ("Abgeschirmt", "Schermato", "Экранированный") passes the row's centre: a smaller circle keeps off it, its
+   press as wide as before. */
+[data-layout="compact"]:is(:lang(de), :lang(it), :lang(ru), :lang(uk)) [data-testid="transfer-sheet"][data-tight] .transfer-swap {
+  width: 26px;
+  height: 26px;
+  margin: -13px 0;
+}
+
+[data-layout="compact"]:is(:lang(de), :lang(it), :lang(ru), :lang(uk)) [data-testid="transfer-sheet"][data-tight] .transfer-swap::before {
+  inset: -9px;
+}
+
+/* Scrolled so the header's edge is on the line between From and To, the swap would show half a button under it:
+   it steps out of sight until From is scrolled back (TransferSheet's `useWholeRows`). */
+[data-layout="compact"] .transfer-ends[data-swap-covered] > .transfer-swap {
+  visibility: hidden;
+}
+
+/* Where From still cannot stay in view with the keypad up, the room that keeps the body's scroll on a row's edge
+   (TransferSheet's `useWholeRows`), round the amount row: centred between the card and the fee line. */
+[data-layout="compact"] [data-testid="transfer-body"] .topup-form > .ph-amount-row {
+  margin-block: var(--transfer-slack-above, 0px) var(--transfer-slack-below, 0px);
+}
+
+/* Tighter still (`data-tight="2"`), the amount's box gives up the room round its digits it does not need: 50 px for
+   48 px digits whose ink is some 35 px tall, the digits' size and Max's 44 px press unchanged. */
+[data-layout="compact"] [data-testid="transfer-sheet"]:is([data-tight="2"], [data-tight="3"], [data-tight="4"], [data-tight="5"]) [data-testid="transfer-body"] .ph-amount-row {
+  --ph-amount-box: 50px;
+}
+
+[data-layout="compact"] [data-testid="transfer-sheet"]:is([data-tight="2"], [data-tight="3"], [data-tight="4"], [data-tight="5"]) [data-testid="transfer-body"] .ph-amount-row .amount-sizer {
+  line-height: var(--ph-amount-box);
+}
+
+/* Tightest (`data-tight="3"`; an SE at text size 1 with its status bar), the form's gaps and the space over Continue close
+   to 6 px: the amount row, the limit's line, the fee's line and Continue's row, each whole. */
+[data-layout="compact"] [data-testid="transfer-sheet"]:is([data-tight="3"], [data-tight="4"], [data-tight="5"]) [data-testid="transfer-body"] {
+  --transfer-form-gap: var(--dw-space-xs);
+}
+
+[data-layout="compact"] [data-testid="transfer-sheet"]:is([data-tight="3"], [data-tight="4"], [data-tight="5"]) .topup-form > .transfer-amount-actions,
+[data-layout="compact"] [data-testid="transfer-sheet"]:is([data-tight="3"], [data-tight="4"], [data-tight="5"]) [data-testid="transfer-body"] .topup-form:has(> .mix-amount-fields) > .sheet-actions {
+  padding-top: var(--dw-space-xs);
+}
+
+/* The last steps (TransferSheet's `lastStep`), each taken only where it makes everything fit. 4: the amount gives up its
+   value in money under the digits (the fee line and the review still say money). 5 (a 360×740 at text size 1.3): From
+   also gives up its caption, what of Home's Dash it leaves out (an amount it refuses still says so), and takes To's two
+   lines' height. From's figure stays. */
+[data-layout="compact"] [data-testid="transfer-sheet"]:is([data-tight="4"], [data-tight="5"]) [data-testid="transfer-body"] .ph-amount-row {
+  grid-template-rows: var(--ph-amount-box);
+}
+
+[data-layout="compact"] [data-testid="transfer-sheet"]:is([data-tight="4"], [data-tight="5"]) [data-testid="transfer-body"] .ph-amount-row > .ph-amount-sub {
+  display: none;
+}
+
+[data-layout="compact"] [data-testid="transfer-sheet"][data-tight="5"] .transfer-end > .transfer-from-gap {
+  display: none;
+}
+
+[data-layout="compact"] [data-testid="transfer-sheet"][data-tight="5"] .transfer-ends .transfer-end {
+  min-height: calc(var(--dw-type-body-line) + var(--dw-type-footnote-line) + 2 * var(--dw-space-s));
+}
+
+/* ------------------------------------------------------------------ Transfer and a requested amount */
+
+/* The amount as on Send: the display large and centred (its label for a screen reader), Max at the
+   row's end, today's value under it. */
+[data-layout="compact"] .transfer-amount-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  justify-items: center;
+}
+
+[data-layout="compact"] .transfer-amount-row > .form-field {
+  grid-row: 1;
+  grid-column: 1 / -1;
+  max-width: calc(100% - 2 * 60px);
+  align-items: center;
+  gap: 0;
+  color: transparent;
+  font-size: 0;
+  line-height: 0;
+}
+
+/* The label's words take no line, so Max centres on the amount itself. */
+[data-layout="compact"] .transfer-amount-row > .form-field > :not(.amount-display) {
+  line-height: var(--dw-type-body-line);
+}
+
+/* Max looks as Send's (above); a longer word keeps off the amount, a little into the card's padding. */
+[data-layout="compact"]:is(:lang(pl), :lang(ru), :lang(tr), :lang(uk)) .transfer-amount-row > [data-testid="mix-amount-max"].dash-button.dash-button {
+  margin-inline-end: calc(-1 * var(--dw-space-xs));
+  padding-inline: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .transfer-amount-row > :is([data-testid="transfer-max"], [data-testid="mix-amount-max"]).dash-button {
+  margin: 0;
+}
+
+[data-layout="compact"] .transfer-fiat {
+  display: block;
+  margin-top: calc(-1 * var(--dw-space-xs));
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-callout-size);
+  text-align: center;
+}
+
+[data-layout="compact"] .topup-form :is(.transfer-fee, .transfer-limit) {
+  text-align: center;
+}
+
+/* The limit's press reaches the tap height without taking more room: 8 px into the space over the fee line,
+   the rest into the amount row's held currency line above, which is text, so it never meets the amount or
+   Max. */
+[data-layout="compact"] .transfer-limit-take {
+  position: relative;
+  display: inline-block;
+}
+
+[data-layout="compact"] .transfer-limit-take::before {
+  content: "";
+  position: absolute;
+  inset: calc(100% + 8px - var(--compact-tap)) 0 -8px;
+}
+
+/* ------------------------------------------------------------------ the money sheet */
+
+[data-layout="compact"] .money-action-icon.is-transfer {
+  background: var(--dw-role-text-secondary);
+  color: var(--dw-role-card);
+}
+
+/* ------------------------------------------------------------------ Send: rhythm */
+
+[data-layout="compact"] .page-pay .pay-form.pay-panel {
+  gap: var(--dw-space-l);
+}
+
+/* ------------------------------------------------------------------ Send: From and Options, one group */
+
+/* The line under From is kept for a reason to show; empty on a phone, it goes, so From and Options
+   read as one inset group (a choice made in a sheet moves nothing on screen). */
+[data-layout="compact"] .page-pay .pay-from-said:empty {
+  display: none;
+}
+
+[data-layout="compact"] .page-pay .pay-section:has(> .pay-from > .pay-from-said:empty) + .pay-options {
+  position: relative;
+  margin-top: calc(-1 * var(--dw-space-l));
+}
+
+[data-layout="compact"] .page-pay .pay-section:has(> .pay-from > .pay-from-said:empty) + .pay-options > .fold-row {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+
+[data-layout="compact"] .page-pay .pay-section:has(> .pay-from > .pay-from-said:empty) + .pay-options::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto var(--dw-space-m);
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+/* Only when Options follows to close the card: alone (a Shielded or Platform route has no Options),
+   From keeps its four corners (B-09). */
+[data-layout="compact"] .page-pay .pay-section:has(> .pay-from > .pay-from-said:empty):has(+ .pay-options) :is([data-testid="pay-from-fold"], [data-testid="pay-from-only"]) {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
+/* A payment a swap delivers: its rows close the same card. */
+[data-layout="compact"] .pay-external-rows > .fold-row:not(:last-child) {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
+[data-layout="compact"] .pay-external-rows > .fold-row + .fold-row {
+  position: relative;
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+
+[data-layout="compact"] .pay-external-rows > .fold-row + .fold-row::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto var(--dw-space-m);
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+/* What arrives is a switch as the amount's own second line is: the figure, a ⇅ after it. */
+[data-layout="compact"] .pay-external-receive > .fold-row-value {
+  color: var(--dw-role-text-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+[data-layout="compact"] .pay-external-receive::after {
+  content: "";
+  flex: none;
+  width: 18px;
+  height: 18px;
+  background: var(--dw-role-text-link);
+  -webkit-mask: var(--money-glyph-swap) center / contain no-repeat;
+  mask: var(--money-glyph-swap) center / contain no-repeat;
+}
+
+[data-layout="compact"] .pay-external-receive:disabled::after {
+  background: var(--dw-role-text-tertiary);
+}
+
+/* ------------------------------------------------------------------ transaction details */
+
+/* The hero: the amount with its smaller decimals, today's value under it, then the status pill and date. */
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-summary {
+  gap: var(--dw-space-xxs);
+  padding-bottom: var(--dw-space-m);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-summary > :is(.icon, img):first-child {
+  width: 64px;
+  height: 64px;
+  margin-bottom: var(--dw-space-xs);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-title {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-subhead-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+  line-height: var(--dw-type-subhead-line);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-amount {
+  font-variant-numeric: tabular-nums;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-amount .amount-minor {
+  font-size: 0.55em;
+  opacity: var(--dw-opacity-hero-secondary-text);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-fiat {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-callout-size);
+  line-height: var(--dw-type-body-line);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-status {
+  justify-content: center;
+  margin-top: var(--dw-space-s);
+}
+
+/* Today's value is under the amount: the facts' row would say it twice. */
+[data-layout="compact"] [data-testid="tx-detail"] [data-testid="tx-detail-value-now"] {
+  display: none;
+}
+
+/* Explorer and Share are rows of the sheet, in the text colour; the chevron says they open. */
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-link {
+  color: var(--dw-role-text-primary);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .detail-note {
+  display: block;
+  color: var(--dw-role-text-tertiary);
+  font-size: var(--dw-type-footnote-size);
+}
+
+/* Tax category reads as the rows around it: the choice at the end in the value colour and the
+   dropdown's mark after it, no field box; its list opens over the sheet (SelectMenu). */
+[data-layout="compact"] [data-testid="tx-detail"] .tx-tax-menu > .select-trigger {
+  width: auto;
+  min-height: var(--compact-tap);
+  padding: var(--dw-space-s) 0;
+  border: 0;
+  background: transparent;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-body-size);
+  line-height: var(--dw-type-body-line);
+}
+
+/* The hero says the direction with confidence: money in is drawn in the success colour, as its disc. */
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-summary[data-direction="received"] .tx-detail-amount {
+  color: var(--dw-role-success-text);
+}
+
+/* Every row of the sheet the same height, its value at the end; what is still to add reads as a
+   placeholder, quieter than a value. */
+[data-layout="compact"] [data-testid="tx-detail"] :is(.detail-row, .tx-notes-field, .tx-detail-link) {
+  min-height: 52px;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field :is(input, textarea)::placeholder {
+  color: var(--dw-role-text-tertiary);
+  opacity: 1;
+}
+
+/* Abandon and Resend under Details: a quiet group at its end. */
+[data-layout="compact"] [data-testid="tx-detail-technical"] .tx-actions {
+  margin-top: var(--dw-space-m);
+  padding-top: var(--dw-space-m);
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+/* Sent: one primary (Done); View details is a quiet link under the moment. */
+[data-layout="compact"] [data-testid="pay-result-view"].dash-button-tintedBlue:not(:disabled) {
+  background: transparent;
+  box-shadow: none;
+  color: var(--dw-role-text-link);
+}
+
+/* An address takes one line. It shrinks a little to fit whole; past that its middle is elided
+   (AddressLine: the head truncates, the tail stays). */
+[data-layout="compact"] :is(.receive-address-text, :is(.confirm, .review-rows) .detail-value > .address-full):has(> .address-line) {
+  display: block;
+  container-type: inline-size;
+}
+
+[data-layout="compact"] .address-line {
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+  font-family: var(--dw-font-mono);
+  font-size: clamp(0.8125rem, calc(100cqi / (var(--address-chars) * 0.64)), var(--dw-type-callout-size));
+  line-height: var(--dw-type-body-line);
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+/* A review never elides who is paid (B-31): on the value's side of its row, the address shrinks a little to
+   fit, then wraps under itself at any character. */
+[data-layout="compact"] :is(.confirm, .review-rows) .address-line {
+  display: block;
+  max-width: none;
+  text-align: end;
+  white-space: normal;
+  word-break: break-all;
+}
+
+/* Who is paid in a review of rows (the Shielded route's review, an unfinished payment): the label on its own line
+   and the address across the card's width, as main, whole on one line, its type stepping down to that room, never
+   wrapped. A row whose value is an address takes this in place of the label on the value's centre (B2-02). A result's
+   transaction id is stacked the same way, so its one line has the row's width. */
+[data-layout="compact"] .review-rows .detail-row:has(> .detail-value > .address-full > .address-line:not(.is-ends)),
+[data-layout="compact"] .result-facts .detail-row:has(.address-line) {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dw-space-xxs);
+}
+
+[data-layout="compact"] :is(.review-rows .detail-row:has(> .detail-value > .address-full > .address-line:not(.is-ends)), .result-facts .detail-row:has(.address-line)) > .detail-value {
+  text-align: start;
+}
+
+[data-layout="compact"] .review-rows .detail-value > .address-full > .address-line:not(.is-ends) {
+  font-size: min(var(--dw-type-callout-size), calc(100cqi / (var(--address-chars) * 0.64)));
+  text-align: start;
+  white-space: nowrap;
+  word-break: normal;
+}
+
+[data-layout="compact"] :is(.confirm, .review-rows):dir(rtl) .address-line {
+  text-align: left;
+}
+
+[data-layout="compact"] :is(.confirm, .review-rows) .address-line > :is(.address-line-head, .address-line-tail) {
+  overflow: visible;
+}
+
+/* Measured into its box (AddressLine): the cut is drawn at the seam with the tail, in the line's
+   own font, so the ellipsis never leaves a gap. */
+[data-layout="compact"] .address-line-head[data-cut] {
+  position: relative;
+  text-overflow: clip;
+  -webkit-text-fill-color: transparent;
+}
+
+[data-layout="compact"] .address-line-head[data-cut]::before {
+  content: attr(data-cut);
+  /* Drawn only: the whole value stays the one thing a screen reader says. */
+  content: attr(data-cut) / "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  -webkit-text-fill-color: currentColor;
+}
+
+/* In a transaction's facts an identifier is a value like the others: the row's own font and size. */
+[data-layout="compact"] [data-testid="tx-detail"] :is(.detail-value, .io-row) .address-line {
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+[data-layout="compact"] .address-line-head {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-layout="compact"] .address-line-tail {
+  flex: none;
+}
+
+/* ------------------------------------------------------------------ words a person can act without */
+
+/* Send: From already shows the balance, so no "available" line; nothing chosen yet needs no
+   sentence over Review (its description keeps it for a screen reader). */
+[data-layout="compact"] .pay-amount-main .pay-available-line,
+[data-layout="compact"] .pay-footer [data-testid="pay-incomplete"] {
+  display: none;
+}
+
+/* Transfer: From and To say what moves where; the intro and "enter an amount" go, under Continue and under the
+   Mixing step's Start alike, so neither action row changes height when the first digit is typed (the Mix form says
+   any other reason in its own line). */
+[data-layout="compact"] .topup-form > .sheet-text:first-child,
+[data-layout="compact"] .topup-form .transfer-amount-actions > .dash-button-why,
+[data-layout="compact"] [data-testid="transfer-body"] .topup-form > .sheet-actions > .dash-button-why {
+  display: none;
+}
+
+/* The Mixing step's wrapper (TransferSheet's `MixingStep`, a phone's only) lays out nothing of its own. Where the line under the amount
+   would be under pinned Start and From cannot stay in view, the room that keeps the body's scroll on a row's edge goes
+   over the amount row. */
+[data-layout="compact"] .transfer-mixing-step {
+  display: contents;
+}
+
+/* The height of the amount route Mixing was picked from (TransferSheet's `MixingStep`): the form is held that tall, the
+   room over Start. */
+[data-layout="compact"] [data-testid="transfer-body"] .transfer-mixing-step .topup-form {
+  min-height: var(--transfer-mix-form, 0px);
+}
+
+[data-layout="compact"] [data-testid="transfer-body"] .transfer-mixing-step .topup-form > .sheet-actions {
+  margin-top: auto;
+}
+
+[data-layout="compact"] .transfer-mixing-step .mix-amount-fields > .transfer-amount-row {
+  margin-top: var(--transfer-slack-above, 0px);
+}
+
+/* The Mixing step's Cancel is the sheet's ×, as on every other Transfer step (the same handler closes it); and its
+   intro goes as every Transfer intro does on a phone: From and To say what moves where. */
+[data-layout="compact"] [data-testid="transfer-body"] :is([data-testid="mix-amount-cancel"], [data-testid="mix-amount-intro"]) {
+  display: none;
+}
+
+/* Receive: no requests yet, no section; Shielded's "about" card says plumbing. The request form's
+   amount is its display, its field label for a screen reader; Clear and "enter an amount" go. */
+[data-layout="compact"] .page-receive .requests:has([data-testid="requests-empty"]),
+[data-layout="compact"] .page-receive .request-unavailable[data-pool="shielded"],
+[data-layout="compact"] .fold-sheet .request-form .card-actions > .dash-button-tintedGray,
+[data-layout="compact"] .fold-sheet .request-form .card-actions > .dash-button-why {
+  display: none;
+}
+
+
+/* For a screen reader only: the amount fields' labels and From's legend (the display and the row say
+   what they are), and that error over Review. */
+[data-layout="compact"] .pay-from > legend,
+[data-layout="compact"] .pay-form:has(.pay-amount-main .field-error) .pay-footer [data-testid="pay-problem"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------ dark surface levels */
+
+/* In dark, a transaction's sheet and Transfer's are the sheet surface and their groups one step up
+   (the shell's three levels); in light they stay the canvas with white groups. */
+[data-layout="compact"][data-theme="dark"] .sheet:is([data-testid="tx-detail"], [data-testid="transfer-sheet"], [data-testid="sync-sheet"], [data-testid="balance-info-sheet"]) {
+  background: var(--ph-surface-sheet);
+  --ph-sheet-surface: var(--ph-surface-sheet);
+}
+
+[data-layout="compact"][data-theme="dark"] :is([data-testid="tx-detail"] :is(.card-l1, .tx-detail-links, .tx-actions > .sheet-actions), [data-testid="transfer-sheet"] .transfer-ends, [data-testid="sync-sheet"] .detail-list, [data-testid="balance-info-sheet"] .exact-balances) {
+  background: var(--ph-surface-raised);
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-layout="compact"]:not([data-theme="light"]) .sheet:is([data-testid="tx-detail"], [data-testid="transfer-sheet"], [data-testid="sync-sheet"], [data-testid="balance-info-sheet"]) {
+    background: var(--ph-surface-sheet);
+    --ph-sheet-surface: var(--ph-surface-sheet);
+  }
+
+  [data-layout="compact"]:not([data-theme="light"]) :is([data-testid="tx-detail"] :is(.card-l1, .tx-detail-links, .tx-actions > .sheet-actions), [data-testid="transfer-sheet"] .transfer-ends, [data-testid="sync-sheet"] .detail-list, [data-testid="balance-info-sheet"] .exact-balances) {
+    background: var(--ph-surface-raised);
+  }
+}
+
+/* Scan: with the camera off, the way back to it is the one line; the crossed-out camera says the rest. */
+[data-layout="compact"] .scan-middle [data-testid$="-denied"] .camera-scan-message-title {
+  display: none;
+}
+
+/* ------------------------------------------------------------------ Send ▸ Options ▸ Advanced */
+
+/* Advanced is one grouped list (ph-group, as Options is): Send with, Coins, Fee, Change address, each
+   opening its own sheet; the coin list is a full-height sheet with its own Done. */
+[data-layout="compact"] .coin-control-rows > .choice-row {
+  flex-wrap: nowrap;
+}
+
+/* A row that opens nothing yet (Coins, until Send with is Selected coins) draws no chevron, and keeps
+   its column so the values stay in line (B-36). */
+[data-layout="compact"] .coin-control-rows > .ph-item:disabled > .ph-item-chevron {
+  visibility: hidden;
+}
+
+/* The row's name keeps its line; an address value gives way, elided in its middle. */
+[data-layout="compact"] .coin-control-rows > .ph-item > .choice-row-title.ph-item-title {
+  flex: 1 0 auto;
+}
+
+[data-layout="compact"] .coin-control-rows .choice-row-value:has(> .address-line) {
+  display: flex;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  max-width: none;
+}
+
+[data-layout="compact"] .coin-control-rows .choice-row-value > .address-line {
+  width: auto;
+  max-width: 100%;
+  font-size: var(--dw-type-callout-size);
+}
+
+[data-layout="compact"] .sheet[data-testid="coins-sheet"] {
+  height: 100%;
+}
+
+[data-layout="compact"] :is([data-testid="fee-sheet"], [data-testid="change-sheet"]) .inline-field,
+[data-layout="compact"] :is([data-testid="fee-sheet"], [data-testid="change-sheet"]) .inline-field-column {
+  max-width: none;
+}
+
+[data-layout="compact"] [data-testid="fee-sheet"] .fee-fields > legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* A saved address among Send's suggestions: under its name, at the start, one line. */
+[data-layout="compact"] .pay-saved-text > .address-line {
+  justify-content: flex-start;
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+/* Without the OS share sheet the address's copy icon is the action: no button stands in. */
+[data-layout="compact"] .receive-primary:empty {
+  display: none;
+}
+
+/* Why the currency switch is off ("Prices unavailable…"): the switch says it by being off; the
+   sentence stays its description for a screen reader. */
+[data-layout="compact"] [data-testid$="-amount-other-why"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The chosen coins' summary on a phone: two columns, so an exact amount has room. */
+[data-layout="compact"] [data-testid="coins-sheet"] .coin-summary {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* A move's review Total on a phone (ReviewSummary): the hairline every other row has above it, not the window's
+   darker rule (B2-24). */
+[data-layout="compact"] .review-summary > .review-summary-rows > :is(.review-summary-total, .review-summary-sum) {
+  border-top-color: var(--dw-role-separator);
+}
+
+/* Every fee and their total, in the Fees sheet and a result's Details: label and figure on one row, as the
+   review's. */
+[data-layout="compact"] .review-fee-sheet-parts {
+  margin: 0;
+  padding: 0 var(--dw-space-m);
+}
+
+[data-layout="compact"] .review-fee-sheet-parts > .detail-row {
+  grid-template-columns: fit-content(55%) minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--dw-space-m);
+  min-height: var(--compact-tap);
+  padding: var(--dw-space-s) 0;
+}
+
+[data-layout="compact"] .review-fee-sheet-parts :is(.detail-label, .detail-value) {
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+[data-layout="compact"] .review-fee-sheet-parts .detail-value {
+  min-width: 0;
+  text-align: end;
+}
+
+
+/* A private note already written, as a phone shows it: read only, under its name. */
+[data-layout="compact"] .tx-note-readonly {
+  margin: 0;
+  color: var(--dw-role-text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* DashPay still starting: one quiet line with the shared spinner, where its names will be. */
+[data-layout="compact"] .pay-contact-starting {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-s);
+  margin: 0;
+  padding: var(--dw-space-s) var(--dw-space-l);
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+/* Paste on a phone is the glyph alone, a 44 pt (48 dp) square: the system Paste button lies over it in its icon
+   form, which takes its colours and corner radius. */
+[data-layout="compact"] .paste-word {
+  display: none;
+}
+
+[data-layout="compact"] button.paste-button {
+  min-width: var(--compact-tap);
+  min-height: var(--compact-tap);
+  padding: 0;
+}
+
+[data-layout="compact"][data-os="android"] button.paste-button,
+[data-layout="compact"][data-os="android"] .pay-recipient-tool {
+  min-width: 48px;
+  min-height: 48px;
+}
+
+[data-layout="compact"] .paste-glyph {
+  width: 22px;
+  height: 22px;
+}
+
+[data-layout="compact"] .pay-recipient-tool.paste-button {
+  width: var(--compact-tap);
+  background: var(--dw-role-accent-tint);
+}
+
+[data-layout="compact"] .pay-recipient-tools:has(> .paste-button) {
+  gap: var(--dw-space-xxs);
+}
+
+/* PSBT on a phone: Paste is the glyph's square beside Load, not half the row. */
+[data-layout="compact"] .page-tools [data-testid="tools-psbt"] .tool-actions:has(> .paste-button) {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+/* ------------------------------------------------------------------ Top-up's amount step */
+
+/* A phone reads Continue's reason out instead of drawing it, as Transfer does: no line comes and goes. */
+[data-layout="compact"] [data-testid="topup-sheet"] .sheet-actions > .dash-button-why {
+  display: none;
+}
+
+/* What an amount buys keeps to one line at any text size, so a choice is one height whatever it buys. */
+[data-layout="compact"] [data-testid="topup-sheet"] .topup-choices .topup-choice-buys {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Other amount and Max say what they buy nowhere in their option: each keeps a priced option's height, its
+   label centred. Other's amount and what it buys are on a step of their own. */
+[data-layout="compact"] [data-testid="topup-sheet"] :is([data-testid="topup-other"], [data-testid="topup-max"]) {
+  min-height: calc(2 * var(--dw-space-s) + 2px + 1lh + var(--dw-type-footnote-line));
+  align-content: center;
+}
+
+[data-layout="compact"] [data-testid="topup-sheet"] .topup-other-buys {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The amount is on the app's keypad, so the sheet's Continue is pinned here as Transfer's is: in its place
+   when everything fits, at the sheet's foot over the keypad when the options scroll. */
+[data-layout="compact"] [data-testid="topup-sheet"] .topup-form > .sheet-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--z-raised);
+  background: var(--ph-sheet-surface, var(--dw-role-canvas));
+  box-shadow:
+    0 calc(-1 * var(--dw-space-s)) 0 var(--ph-sheet-surface, var(--dw-role-canvas)),
+    0 calc(var(--dw-space-l) + var(--safe-bottom)) 0 var(--ph-sheet-surface, var(--dw-role-canvas));
+}
+
+/* Revealed, the amount row brings what it buys and the problem line under it above the pinned Continue. */
+[data-layout="compact"] [data-testid="topup-sheet"] .topup-form > .ph-amount-row {
+  scroll-margin-block-end: calc(
+    2 * var(--dw-space-m) + var(--dw-type-footnote-line) + var(--dw-space-l) + var(--safe-bottom) + var(--dw-space-s) +
+      max(var(--ph-button-large), var(--ph-headline-line) + 28px)
+  );
+}
+
+/* The custom amount's refusal can name a long balance in a small unit: its line holds two lines from the step's
+   first frame, so a refusal that wraps moves nothing. */
+[data-layout="compact"] [data-testid="topup-other-step"] > .form-problem.ph-slot {
+  --ph-slot-lines: 2;
+  text-align: center;
+}
+
+/* Send while a biometric wallet's policy is read (B-19): its spinner on the button's centre, the label laid out but
+   not drawn under it, so the button keeps its lines and its height; the label is still its name. */
+[data-layout="compact"] [data-testid="pay-confirm-send"][data-reading] {
+  position: relative;
+  -webkit-text-fill-color: transparent;
+}
+
+[data-layout="compact"] [data-testid="pay-confirm-send"][data-reading] > .dash-button-spinner {
+  position: absolute;
+  inset-inline-start: 50%;
+  inset-block-start: 50%;
+  margin: 0;
+  translate: -50% -50%;
+}
+

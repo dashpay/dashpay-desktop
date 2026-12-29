@@ -236,7 +236,11 @@ export async function run(
       await wd.press(tid("pay-continue"));
       const payTo = await poll(TIMEOUT_MS, "the confirm sheet", async () => (await textOf(tid("pay-confirm-contact"))) || undefined);
       if (!payTo.includes(USERNAME)) throw new Error(`the confirm sheet pays ${payTo}, not ${USERNAME}`);
+      await wd.press(tid("pay-confirm-details"));
+      await wd.waitFor(tid("pay-confirm-fee-mode"), "the confirm sheet's Details");
       if (await wd.find(tid("pay-confirm-unsigned"))) throw new Error("the confirm sheet offers an unsigned transaction for a contact");
+      await wd.press(`${tid("pay-confirm-details-sheet")} .sheet-close`);
+      await wd.waitGone(tid("pay-confirm-details-sheet"), "the confirm sheet's Details");
       out.confirm = await textOf(tid("pay-confirm-facts"));
       await fillSecret(wd, tid("pay-confirm-passphrase"), passphrase);
     };

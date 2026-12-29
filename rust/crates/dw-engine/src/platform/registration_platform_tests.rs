@@ -35,8 +35,14 @@ fn plan(entries: &[(u8, u64)], funding: u64) -> Result<RegisterPlan, PlatformErr
     )
 }
 
+/// What input 0 keeps unclaimed for the create's fee.
 fn reserve(inputs: usize) -> u64 {
-    REGISTER_FEE_BAND * register_fee(version(), inputs, KEYS)
+    register_keep(version(), inputs, KEYS)
+}
+
+/// What the grant covers for the create's fee (#2276).
+fn bound(inputs: usize) -> u64 {
+    register_metered(version(), inputs, KEYS)
 }
 
 /// The fee is dpp's own minimum for an identity create from addresses with
@@ -75,13 +81,22 @@ fn input_0_keeps_three_fees_and_the_claims_are_the_funding() {
     .unwrap();
     assert_eq!(p.inputs, [(address(2), (3, funding))].into());
     assert_eq!(p.funding_credits, funding);
-    assert_eq!(p.fee_reserve_credits, one);
+    assert_eq!(p.fee_reserve_credits, bound(1));
     assert_eq!(p.fee_credits, register_fee(version(), 1, KEYS));
-    assert_eq!(p.debit_credits(), funding + one);
+    assert_eq!(p.debit_credits(), funding + bound(1));
     // Input 0 short of its claim and the reserve: a second input claims the
-    // rest, and the reserve is three fees for two inputs.
+    // rest, and the reserve is for two inputs. An address that holds the
+    // one-input reserve and part of the funding is left out of it.
     let two = reserve(2);
-    let p = plan(&[(2, two + 10_000_000), (3, 900_000_000)], funding).unwrap();
+    let p = plan(
+        &[
+            (1, one + 10_000_000),
+            (2, two + 10_000_000),
+            (3, 900_000_000),
+        ],
+        funding,
+    )
+    .unwrap();
     assert_eq!(
         p.inputs,
         [
@@ -90,7 +105,7 @@ fn input_0_keeps_three_fees_and_the_claims_are_the_funding() {
         ]
         .into()
     );
-    assert_eq!(p.fee_reserve_credits, two);
+    assert_eq!(p.fee_reserve_credits, bound(2));
     assert_eq!(p.funding_credits, funding);
 }
 
@@ -134,7 +149,7 @@ fn a_plan_for_another_input_count_is_found_before_refusing() {
     let funding = 4 * r3;
     let alone = plan(&[(1, r1 + 1_000_000), (2, r1 + funding)], funding).unwrap();
     assert_eq!(alone.inputs.keys().collect::<Vec<_>>(), [&address(2)]);
-    assert_eq!(alone.fee_reserve_credits, r1);
+    assert_eq!(alone.fee_reserve_credits, bound(1));
     let two = plan(
         &[
             (1, r1 + 500_000),
@@ -145,7 +160,7 @@ fn a_plan_for_another_input_count_is_found_before_refusing() {
     )
     .unwrap();
     assert_eq!(two.inputs.len(), 2);
-    assert_eq!(two.fee_reserve_credits, r2);
+    assert_eq!(two.fee_reserve_credits, bound(2));
     assert_eq!(two.funding_credits, funding);
     let (first, (_, claim)) = two.inputs.iter().next().unwrap();
     assert!(balances(&[(1, r1 + 500_000), (2, r2 + 1_000_000), (3, funding)])[first] - claim >= r2);
@@ -205,7 +220,7 @@ fn a_last_claim_raised_to_the_input_minimum_is_funded() {
         .into()
     );
     assert_eq!(p.funding_credits, funding - short + min_input);
-    assert_eq!(p.fee_reserve_credits, reserve(2));
+    assert_eq!(p.fee_reserve_credits, bound(2));
     assert_eq!(p.fee_credits, register_fee(version(), 2, KEYS));
 }
 
@@ -229,16 +244,16 @@ fn the_flag_is_off_on_mainnet_only() {
     }
 }
 
-/// The reserve is three fees for exactly the inputs taken: an address above
-/// the one-input reserve but below the two-input one is left out rather
-/// than kept at a two-input reserve.
+/// The reserve is for exactly the inputs taken: an address above the
+/// one-input reserve but below the two-input one is left out rather than
+/// kept at a two-input reserve.
 #[test]
-fn the_reserve_is_three_fees_for_the_inputs_taken() {
+fn the_reserve_is_for_the_inputs_taken() {
     let funding = 400_000_000;
-    let p = plan(&[(1, reserve(1) + 500_000), (2, 600_000_000)], funding).unwrap();
+    let p = plan(&[(1, reserve(1) + 500_000), (2, 900_000_000)], funding).unwrap();
     assert_eq!(p.inputs, [(address(2), (3, funding))].into());
-    assert_eq!(p.fee_reserve_credits, reserve(1));
-    assert_eq!(p.fee_reserve_credits, REGISTER_FEE_BAND * p.fee_credits);
+    assert_eq!(p.fee_reserve_credits, bound(1));
+    assert!(p.fee_reserve_credits > REGISTER_FEE_BAND * p.fee_credits);
 }
 
 /// Input 0 above the reserve by less than the input minimum: a later
@@ -261,4 +276,27 @@ fn a_claim_below_the_input_minimum_reports_input_0() {
             available: reserve(1) + 1,
         }
     );
+}
+
+/// Input 0 keeps at least the fee bound the grant covers, which is above
+/// what Platform meters: an address holding the funding and only three
+/// fees is not planned, one holding the funding and the bound is.
+#[test]
+fn input_0_keeps_the_fee_bound() {
+    let funding = 25_000_000;
+    let band = REGISTER_FEE_BAND * register_fee(version(), 1, KEYS);
+    assert!(band < bound(1));
+    let entries = [(2, funding + band + 7)];
+    if let Ok(p) = plan(&entries, funding) {
+        let (address, (_, claim)) = p.inputs.iter().next().unwrap();
+        panic!(
+            "input 0 keeps {} for a bound of {}",
+            balances(&entries)[address] - claim,
+            p.fee_reserve_credits
+        );
+    }
+    let entries = [(2, funding + bound(1))];
+    let p = plan(&entries, funding).unwrap();
+    let (address, (_, claim)) = p.inputs.iter().next().unwrap();
+    assert_eq!(balances(&entries)[address] - claim, p.fee_reserve_credits);
 }

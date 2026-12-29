@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
-import { fixtureUrl, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 import { checkArea, PSEUDO } from "./pseudo";
 
 // Localization (MP-14): Masternodes ▸ Governance under the two pseudo-locales (./pseudo.ts): the
@@ -59,7 +59,8 @@ async function toCreate(page: Page) {
 
 async function toReview(page: Page) {
   await toCreate(page);
-  await page.getByTestId("create-count").selectOption("3");
+  await page.getByTestId("create-count").click();
+  await page.getByTestId("create-count-3").click();
   await page.getByTestId("create-amount").fill("12.5");
   await page.getByTestId("create-continue").click();
   await expect(page.getByTestId("create-review")).toBeVisible();
@@ -138,7 +139,8 @@ export const STATES: Record<string, State> = {
     roots: CREATE,
     go: async (p) => {
       await toCreate(p);
-      await p.getByTestId("create-count").selectOption("3");
+      await p.getByTestId("create-count").click();
+      await p.getByTestId("create-count-3").click();
       await p.getByTestId("create-amount").fill("12.5");
       await expect(p.getByTestId("create-total")).toContainText("37");
     },
@@ -149,7 +151,7 @@ export const STATES: Record<string, State> = {
     roots: CREATE,
     go: async (p) => {
       await toReview(p);
-      await p.evaluate(() => (window.__dwFixture!.world.governance.networkFee = 4_500));
+      await p.evaluate(() => (window.__dwFixture!.world.governance.networkFee = 45_000));
       await p.getByTestId("create-passphrase").fill("demo");
       await p.getByTestId("create-pay").click();
       await expect(p.getByTestId("create-fee-changed")).toBeVisible();
@@ -171,7 +173,7 @@ export const STATES: Record<string, State> = {
 
 const GOV_ONLY = new Set(["status-item"]);
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   for (const pseudo of PSEUDO)
     for (const [name, s] of Object.entries(STATES))
       test(`Governance ${name} shows only catalog text under ${pseudo[0]}, fits, and passes axe, ${theme}`, async ({ page }, info) => {
@@ -186,6 +188,7 @@ for (const theme of THEMES)
             if (GOV_ONLY.has(name)) await expect(page.getByTestId("status-governance")).toBeVisible();
             else await toGovernance(page);
             await s.go?.(page);
+            for (const root of s.roots) await expect(page.getByTestId(root).first()).toBeAttached();
           },
         });
         expect(errors).toEqual([]);
@@ -281,7 +284,7 @@ test.describe("amounts keep their order under ar-XB", () => {
   test("a changed network fee and the new total", async ({ page }) => {
     await go(page);
     await toReview(page);
-    await page.evaluate(() => (window.__dwFixture!.world.governance.networkFee = 4_500));
+    await page.evaluate(() => (window.__dwFixture!.world.governance.networkFee = 45_000));
     await page.getByTestId("create-passphrase").fill("demo");
     await page.getByTestId("create-pay").click();
     await inOrder(page.getByTestId("create-fee-changed"), "the changed fee");

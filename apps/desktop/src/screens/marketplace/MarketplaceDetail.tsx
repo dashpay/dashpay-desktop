@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { useKeysFirst } from "../../app/useKeysFirst";
 import type { NetworkInfo, MarketplaceName, MarketplaceHistoryEvent } from "../../api/generated/types";
 import { creditsToDuffs, creditsToDuffsUp } from "../../api/pending";
 import { DashButton } from "../../components/basics";
@@ -9,12 +10,12 @@ import { useModel } from "../../onboarding/model";
 import { GrantSheet } from "../tools/common";
 import { BuySheet, DelistSheet, ListSheet, TransferSheet } from "./TradeSheets";
 import { useDisplay } from "../../format/display";
-import { useT } from "../../i18n";
+import { formatLocale, useT } from "../../i18n";
 
 function HistoryRow({ event, network }: { event: MarketplaceHistoryEvent; network: NetworkInfo }) {
   const fmt = useDisplay(network);
   const t = useT();
-  const date = new Date(event.atMs).toLocaleDateString(undefined, {
+  const date = new Date(event.atMs).toLocaleDateString(formatLocale(undefined), {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -31,7 +32,7 @@ function HistoryRow({ event, network }: { event: MarketplaceHistoryEvent; networ
       <span className="marketplace-history-date">{date}</span>
       {event.price != null && (
         <span className="marketplace-history-price">
-          {fmt.compact(creditsToDuffs(event.price))} {fmt.name}
+          {fmt.brief(creditsToDuffs(event.price))} {fmt.name}
         </span>
       )}
     </li>
@@ -88,6 +89,8 @@ function TradeActionsOf({
   const t = useT();
   const fmt = useDisplay(network);
   const [open, setOpen] = useState<Open>(null);
+  const keysId = useId();
+  const keysFirst = useKeysFirst(walletId);
   useModel(trade);
   // The last outcome belongs to the name it was for.
   useEffect(() => () => trade.clear(), [trade, name.documentId]);
@@ -100,21 +103,21 @@ function TradeActionsOf({
   };
   const buttons = isOwner ? (
     <>
-      <DashButton variant="filledBlue" size="medium" data-testid="marketplace-list" disabled={trade.busy} onClick={show("list")}>
+      <DashButton variant="filledBlue" size="medium" data-testid="marketplace-list" disabled={trade.busy || keysFirst !== null} why={keysFirst} whyId={keysId} onClick={show("list")}>
         {t(name.price !== null ? "marketplace.list.change" : "marketplace.action.list")}
       </DashButton>
       {name.price !== null && (
-        <DashButton variant="tintedBlue" size="medium" data-testid="marketplace-delist" disabled={trade.busy} onClick={show("delist")}>
+        <DashButton variant="tintedBlue" size="medium" data-testid="marketplace-delist" disabled={trade.busy || keysFirst !== null} why={keysFirst} whyId={keysId} onClick={show("delist")}>
           {t("marketplace.action.delist")}
         </DashButton>
       )}
-      <DashButton variant="tintedBlue" size="medium" data-testid="marketplace-transfer" disabled={trade.busy} onClick={show("transfer")}>
+      <DashButton variant="tintedBlue" size="medium" data-testid="marketplace-transfer" disabled={trade.busy || keysFirst !== null} why={keysFirst} whyId={keysId} onClick={show("transfer")}>
         {t("marketplace.action.transfer")}
       </DashButton>
     </>
   ) : name.price !== null ? (
-    <DashButton variant="filledBlue" size="medium" data-testid="marketplace-buy" disabled={trade.busy} onClick={show("buy")}>
-      {t("marketplace.action.buy", { price: `${fmt.compact(creditsToDuffsUp(name.price))} ${fmt.name}` })}
+    <DashButton variant="filledBlue" size="medium" data-testid="marketplace-buy" disabled={trade.busy || keysFirst !== null} why={keysFirst} whyId={keysId} onClick={show("buy")}>
+      {t("marketplace.action.buy", { price: `${fmt.exact(creditsToDuffsUp(name.price))} ${fmt.name}` })}
     </DashButton>
   ) : null;
   return (
@@ -128,6 +131,11 @@ function TradeActionsOf({
         <div className="marketplace-actions" data-testid="marketplace-actions">
           {buttons}
         </div>
+      )}
+      {buttons && keysFirst && (
+        <p className="field-hint" id={keysId} data-testid="marketplace-keys-first">
+          {keysFirst}
+        </p>
       )}
       <p className="marketplace-outcome" role="status" data-testid="marketplace-outcome">
         {outcome?.text}
@@ -181,14 +189,14 @@ export function MarketplaceDetail({
         {name.price != null && (
           <>
             <dt>{t("marketplace.detail.price")}</dt>
-            <dd>{fmt.compact(creditsToDuffs(name.price))} {fmt.name}</dd>
+            <dd>{fmt.exact(creditsToDuffs(name.price))} {fmt.name}</dd>
           </>
         )}
         {name.createdAtMs != null && (
           <>
             <dt>{t("marketplace.detail.registered")}</dt>
             <dd>
-              {new Date(name.createdAtMs).toLocaleDateString(undefined, {
+              {new Date(name.createdAtMs).toLocaleDateString(formatLocale(undefined), {
                 year: "numeric",
                 month: "short",
                 day: "numeric",

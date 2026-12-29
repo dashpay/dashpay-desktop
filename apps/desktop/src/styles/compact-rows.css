@@ -1,0 +1,30 @@
+/* Rows on a phone, one rule for every row template: the leading art, the text stack and the
+   trailing stack are each one unit, centred on the row, so one line beside two sits at the middle
+   of both, and a row that grows (a wrapped title, a larger text size) grows around its centre. A
+   line a stack keeps blank for later (`ph-hint` while empty) takes no room in it. A row joins with
+   `ph-row` and its stacks with `ph-stack`; history and Activity rows (`tx-row`) join by their own
+   classes. */
+[data-layout="compact"] :is(.ph-row, .tx-row) {
+  align-items: center;
+}
+
+[data-layout="compact"] :is(.ph-row, .tx-row) > * {
+  align-self: center;
+}
+
+[data-layout="compact"] :is(.ph-stack, .tx-row-text, .tx-row-trailing) {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+[data-layout="compact"] .ph-stack > .ph-hint:empty {
+  display: none;
+}
+
+/* A contact's avatar in a history row keeps the 30 track the payment icons use. */
+[data-layout="compact"] .tx-row-lead > .contact-avatar {
+  width: 30px;
+  height: 30px;
+  font-size: var(--dw-type-caption1-medium-size);
+}

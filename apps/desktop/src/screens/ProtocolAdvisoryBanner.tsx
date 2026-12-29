@@ -2,6 +2,9 @@ import { useState } from "react";
 import type { NetworkInfo } from "../api/generated/types";
 import { useBackend, useProtocolCompatibility } from "../api/queries";
 import { DashButton } from "../components/basics";
+import { markRemoved } from "../components/leavingRows";
+import { focusIsLost } from "../components/sheet";
+import { LeavingNotices, offerWaits } from "./HomeNotice";
 import { useT } from "../i18n";
 import {
   dismissProtocolAdvisory,
@@ -16,7 +19,7 @@ function isVisibleIn(el: HTMLElement, bounds: Pick<DOMRect, "top" | "bottom" | "
 }
 
 export function focusHomeAfterDismiss(doc: Document = document) {
-  if (doc.activeElement !== doc.body) return;
+  if (!focusIsLost(null, doc)) return;
   const scroller = doc.querySelector<HTMLElement>('[data-testid="home-scroll"]');
   const bounds = scroller?.getBoundingClientRect() ?? { top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight };
   for (const selector of ['[data-testid="hero-amount"]', '[data-testid="shortcut-receive"]']) {
@@ -27,7 +30,8 @@ export function focusHomeAfterDismiss(doc: Document = document) {
     }
   }
   const notices = doc.querySelector<HTMLElement>('[data-testid="home-notices"]');
-  const nextNotice = notices?.querySelector<HTMLElement>('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])');
+  // In a notice still there, not one that is leaving: that takes no focus.
+  const nextNotice = notices?.querySelector<HTMLElement>(':scope > :not([data-collapsing]) :is(button:not([disabled]), [href], [tabindex]:not([tabindex="-1"]))');
   if (nextNotice) {
     nextNotice.focus({ preventScroll: true });
     return;
@@ -44,6 +48,23 @@ export function focusHomeAfterDismiss(doc: Document = document) {
   page.focus({ preventScroll: true });
 }
 
+/** After the user put away the notice holding `from` (taken at the press: a notice that starts to leave loses its
+ * test ids, and two may share them): once it has gone or started to leave (its removal may first wait on the
+ * engine, or the re-read it brings), focus lost with it is given Home's place for it. */
+export function focusHomeOnceGone(from: Element) {
+  const notice = from.closest('[data-testid="home-notices"] > *');
+  if (!notice) return;
+  let frames = 0;
+  const check = () => {
+    if (!notice.isConnected || notice.hasAttribute("data-collapsing")) focusHomeAfterDismiss();
+    else if (++frames < 600) requestAnimationFrame(check);
+  };
+  requestAnimationFrame(check);
+}
+
+/** The advisory the user dismissed: it collapses out of Home's notices. */
+const REMOVED_ADVISORY = "home-advisory";
+
 export function ProtocolAdvisoryBanner({ network }: { network: NetworkInfo }) {
   const backend = useBackend();
   const compat = useProtocolCompatibility();
@@ -52,13 +73,16 @@ export function ProtocolAdvisoryBanner({ network }: { network: NetworkInfo }) {
   const [problem, setProblem] = useState(false);
   const [opening, setOpening] = useState(false);
 
-  if (compat.isError || !shouldShowProtocolAdvisory(compat.data, dismissed)) return null;
+  const shown = !compat.isError && shouldShowProtocolAdvisory(compat.data, dismissed);
 
   return (
+    <LeavingNotices list={REMOVED_ADVISORY} rows={shown ? [network.dirName] : []} keyOf={(dir) => dir} when={() => !offerWaits()}>
+      {(dir, leave) => (
     <section
       className="protocol-advisory-banner card-l1"
       data-testid="protocol-advisory-banner"
       aria-label={tr("home.advisory.label")}
+      {...leave}
     >
       <svg className="protocol-advisory-icon" viewBox="0 0 20 20" aria-hidden="true">
         <circle cx="10" cy="10" r="7.5" />
@@ -95,14 +119,17 @@ export function ProtocolAdvisoryBanner({ network }: { network: NetworkInfo }) {
           variant="tintedGray"
           size="small"
           data-testid="protocol-advisory-dismiss"
-          onClick={() => {
-            dismissProtocolAdvisory(network.dirName);
-            requestAnimationFrame(() => focusHomeAfterDismiss());
+          onClick={(e) => {
+            markRemoved(REMOVED_ADVISORY, dir);
+            dismissProtocolAdvisory(dir);
+            focusHomeOnceGone(e.currentTarget);
           }}
         >
           {tr("home.advisory.dismiss")}
         </DashButton>
       </div>
     </section>
+      )}
+    </LeavingNotices>
   );
 }

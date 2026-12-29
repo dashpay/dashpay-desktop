@@ -40,8 +40,9 @@ function ends(r: ReviewQuote): { taken: bigint; received: bigint } {
       // `credits` is the withdrawal and the fee estimate kept for it; the payout is less its Core fee.
       return { taken: BigInt(r.quote.credits), received: duffsAsCredits(r.quote.expectedDuffs) };
     case "platformToShielded":
-      // Platform debits the note's value and the fee it meters, about the pool fee.
-      return { taken: BigInt(r.quote.credits) + BigInt(r.quote.poolFeeCredits), received: BigInt(r.quote.credits) };
+      // The quoted debit includes the pool fee claim and the reserve that input 0 keeps for
+      // Platform's metered fee. Use it so Max across multiple addresses has the right bound.
+      return { taken: BigInt(r.quote.debitCredits), received: BigInt(r.quote.credits) };
     case "coreToMixing":
       // The coins stay in the wallet while they mix: nothing is taken but the amount itself.
       return { taken: duffsAsCredits(r.duffs), received: duffsAsCredits(r.duffs) };

@@ -558,6 +558,45 @@ async fn own_votes_are_announced_and_served() {
         }
     };
     assert_eq!(got, v.encode());
+    assert!(hx.shared.vote_fetched(&v.hash()));
+
+    // Taken out of the queue, it is not announced; queued again, it is.
+    assert!(hx.shared.withdraw_vote(&v.hash()));
+    assert!(!hx.shared.vote_fetched(&v.hash()));
+    hx.shared.relay.notify_one();
+    let wait = Duration::from_millis(500);
+    assert!(!announced_within(&mut hx.seen[0], v.hash(), wait).await);
+    hx.shared.relay_vote(&v);
+    assert!(announced_within(&mut hx.seen[0], v.hash(), Duration::from_secs(5)).await);
+    hx.stop.send(true).unwrap();
+}
+
+/// A peer that announces an own vote the wallet waits to send has it: it
+/// never fetches it, so the announcement is the word that it is out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_own_vote_a_peer_announces_is_taken() {
+    let obj = proposal("a");
+    let (theirs, other) = (
+        vote(obj.hash(), 1, VoteOutcome::Yes),
+        vote(obj.hash(), 2, VoteOutcome::Yes),
+    );
+    let node = Node {
+        objects: vec![obj.clone()],
+        votes: vec![theirs.clone()],
+        ..Node::default()
+    };
+    let prepare = |shared: &Shared, _: &mut SyncHistory, _: &[SocketAddr]| {
+        shared.await_vote(&theirs.hash());
+        shared.await_vote(&other.hash());
+    };
+    let hx = start_with(vec![node], |_| {}, prepare).await;
+    wait_for(&hx.shared, |p| p.phase == Phase::Synced).await;
+    assert!(hx.shared.vote_fetched(&theirs.hash()));
+    assert!(!hx.shared.vote_fetched(&other.hash()));
+    // Queued only now, it is still known to be out.
+    hx.shared.relay_vote(&theirs);
+    assert!(!hx.shared.withdraw_unsent(&theirs.hash()));
+    assert!(hx.shared.withdraw_unsent(&other.hash()));
     hx.stop.send(true).unwrap();
 }
 
@@ -2071,7 +2110,9 @@ fn bad_proposal(i: u32) -> GovernanceObject {
 
 /// Announces `h` as `h_kind`, never answers that `getdata`, and keeps
 /// delivering: every 200 ms it announces and sends a fresh invalid object
-/// (refused without penalty, but a delivery).
+/// (refused without penalty, but a delivery). It starts once it answered its
+/// own sync: one announced before belongs to the sync, which then fails if
+/// this peer is too slow to deliver it.
 async fn keepalive_peer(mock: MockPeer, h: [u8; 32], h_kind: u32) {
     let mut conn = mock.accept().await.unwrap();
     let item = InvItem {
@@ -2080,6 +2121,7 @@ async fn keepalive_peer(mock: MockPeer, h: [u8; 32], h_kind: u32) {
     };
     conn.send("inv", &encode_inv(&[item])).await.unwrap();
     let mut n = 0u32;
+    let mut answered = false;
     let mut tick = tokio::time::interval(Duration::from_millis(200));
     loop {
         tokio::select! {
@@ -2088,6 +2130,7 @@ async fn keepalive_peer(mock: MockPeer, h: [u8; 32], h_kind: u32) {
                 match msg.command.as_str() {
                     commands::MNGOVERNANCESYNC if msg.payload[..32] == [0; 32] => {
                         send_status(&mut conn, SSC_GOVOBJ, 0).await;
+                        answered = true;
                     }
                     commands::MNGOVERNANCESYNC if msg.payload[32..] != object_fetch_filter()[..] => {
                         send_status(&mut conn, SSC_GOVOBJ_VOTE, 0).await;
@@ -2105,7 +2148,7 @@ async fn keepalive_peer(mock: MockPeer, h: [u8; 32], h_kind: u32) {
                     _ => {}
                 }
             }
-            _ = tick.tick() => {
+            _ = tick.tick(), if answered => {
                 let b = bad_proposal(n);
                 n += 1;
                 let item = InvItem { kind: INV_GOVERNANCE_OBJECT, hash: b.hash() };

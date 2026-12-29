@@ -295,6 +295,32 @@ async fn no_pass_while_spv_is_stopped() {
     until(|| f.calls_of(W, 1) == 2).await;
 }
 
+/// A stop ends the running passes, so it does not wait out their resumes,
+/// which hold the SPV client. The next start resumes the row again.
+#[tokio::test]
+async fn an_spv_stop_ends_running_passes() {
+    let (t, f, _j) = setup().await;
+    f.set_rows(W, vec![row(1, 1, R::Broadcast)]);
+    f.set_rows(W2, vec![row(2, 2, R::Built)]);
+    assert!(t.refresh_funding(W).await);
+    f.hold.store(true, Ordering::SeqCst);
+    t.spv_started();
+    until(|| f.calls().len() == 2).await;
+    let resuming = || f.running.lock().unwrap().values().sum::<usize>();
+    assert_eq!(resuming(), 2);
+    t.spv_stopped();
+    until(|| resuming() == 0).await;
+    assert!(!t.pass_running(W) && !t.pass_running(W2));
+    assert_eq!(gate(&t, W), row_block(1), "an ended resume notes nothing");
+    f.open();
+    settle().await;
+    assert_eq!(f.calls().len(), 2, "no pass while stopped");
+    t.spv_started();
+    until(|| f.calls_of(W, 1) == 2 && f.calls_of(W2, 2) == 2).await;
+    idle(&t, &[W, W2]).await;
+    assert_eq!(gate(&t, W), None);
+}
+
 /// The hub runs a pass for every loaded wallet on each SPV peers 0 → >0
 /// transition, and on no other peer change.
 #[tokio::test]
@@ -593,6 +619,31 @@ async fn a_resume_cannot_leave_a_send_waiting_for_transport() {
             .is_err(),
         "a detached resume reached the broadcaster after Repair"
     );
+}
+
+/// An SPV stop needs the client a resume holds: an aborted resume lets go of
+/// it, though it runs on a thread of its own, and only then of the gate.
+#[tokio::test]
+async fn an_aborted_resume_lets_go_of_the_client_before_the_gate() {
+    let gate = Arc::new(tokio::sync::RwLock::new(()));
+    let client = Arc::new(tokio::sync::RwLock::new(()));
+    let (sent, sending) = tokio::sync::oneshot::channel();
+    let held = Arc::clone(&client).read_owned().await;
+    let resume = tokio::spawn(super::mode_b::await_asset_lock_resume(
+        Arc::clone(&gate).read_owned().await,
+        async move {
+            let _client = held;
+            sent.send(()).unwrap();
+            tokio::time::sleep(Duration::from_secs(20)).await;
+        },
+    ));
+    sending.await.unwrap();
+    assert!(client.try_write().is_err() && gate.try_write().is_err());
+    resume.abort();
+    let _abandon = tokio::time::timeout(Duration::from_secs(5), gate.write())
+        .await
+        .expect("the aborted resume still holds the gate");
+    assert!(client.try_write().is_ok(), "the gate was free first");
 }
 
 #[tokio::test]

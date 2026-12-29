@@ -33,6 +33,47 @@ impl From<engine::MarketplaceName> for MarketplaceName {
     }
 }
 
+/// What a pasted private key of another identity can do for its usernames.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum OldIdentityCheck {
+    NotAKey,
+    WrongNetwork,
+    NoIdentity,
+    /// The key is of the identity the username would move to.
+    SameIdentity,
+    MasterKey {
+        identity: String,
+    },
+    KeyCannotSign {
+        identity: String,
+    },
+    NoUsernames {
+        identity: String,
+    },
+    /// `names` (at least one) can move with this key.
+    Ready {
+        identity: String,
+        names: Vec<String>,
+    },
+}
+
+impl From<engine::OldIdentityCheck> for OldIdentityCheck {
+    fn from(c: engine::OldIdentityCheck) -> Self {
+        use engine::OldIdentityCheck as E;
+        match c {
+            E::NotAKey => Self::NotAKey,
+            E::WrongNetwork => Self::WrongNetwork,
+            E::NoIdentity => Self::NoIdentity,
+            E::SameIdentity => Self::SameIdentity,
+            E::MasterKey { identity } => Self::MasterKey { identity },
+            E::KeyCannotSign { identity } => Self::KeyCannotSign { identity },
+            E::NoUsernames { identity } => Self::NoUsernames { identity },
+            E::Ready { identity, names } => Self::Ready { identity, names },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MarketplaceHistoryEvent {

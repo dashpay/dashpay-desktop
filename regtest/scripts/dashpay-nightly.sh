@@ -82,7 +82,7 @@ if ! unfunded "$repo" bash -c '[[ ! -s $1 && ! -e $2 ]]' _ "$funder" "$state/nig
   exit 1
 fi
 if [[ ! -d $repo/.git ]]; then
-  unfunded "$repo" git clone --quiet https://github.com/PastaPastaPasta/dashwallet-desktop.git "$repo"
+  unfunded "$repo" git clone --quiet https://github.com/dashpay/dashpay-desktop.git "$repo"
 fi
 unfunded "$repo" git fetch --quiet origin
 unfunded "$repo" git checkout --quiet --detach "${DW_DP_REF:-origin/main}"

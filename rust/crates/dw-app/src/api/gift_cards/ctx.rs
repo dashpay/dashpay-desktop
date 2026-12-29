@@ -12,23 +12,29 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use super::{CtxMerchant, fail, logo};
+use super::{CtxMerchant, company_words, declined, fail, logo};
 use crate::error::AppError;
 
 const PRODUCTION: &str = "https://spend.ctx.com/";
 const STAGING: &str = "https://staging.spend.ctx.com/";
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 const MAX_ERROR_RESPONSE: usize = 64 * 1024;
-const MAX_ERROR_LEN: usize = 160;
 const MAX_MERCHANT_PAGES: usize = 5;
 
 const CLIENT_ID: &str = "dcg_ios";
+/// The currency of every CTX card the app lists and orders.
+pub(super) const CARD_CURRENCY: &str = "USD";
 pub(super) const ACCESS_REFUSED: &str = "CTX refused access. Sign in again.";
+/// A CTX request that got no answer (no connection, no response).
+pub(super) const UNREACHABLE: &str = "Could not reach CTX. Try again.";
 
 fn default_true() -> bool {
     true
 }
 
+/// An amount CTX wrote as text or a number, with any decimals and spaces:
+/// `None` when it is left out or blank, and not a number when it is none, so
+/// it equals no amount.
 fn opt_f64_or_string<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -36,9 +42,43 @@ where
     let val: Option<Value> = Option::deserialize(deserializer)?;
     Ok(val.and_then(|v| match v {
         Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse::<f64>().ok(),
+        Value::String(s) => {
+            let digits: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+            (!digits.is_empty()).then(|| digits.parse::<f64>().unwrap_or(f64::NAN))
+        }
+        _ => Some(f64::NAN),
+    }))
+}
+
+/// What CTX wrote as a string or a number, kept as text.
+fn opt_decimal_text<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val: Option<Value> = Option::deserialize(deserializer)?;
+    Ok(val.and_then(|v| match v {
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) => Some(s.trim().to_owned()),
         _ => None,
     }))
+}
+
+/// Duffs for a decimal DASH amount written with at most 8 decimals; none
+/// for anything else (an exponent, a sign, a zero).
+pub(super) fn dash_text_to_duffs(text: &str) -> Option<u64> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    if whole.is_empty()
+        || fraction.len() > 8
+        || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole: u64 = whole.parse().ok()?;
+    let fraction: u64 = format!("{fraction:0<8}").parse().ok()?;
+    whole
+        .checked_mul(100_000_000)?
+        .checked_add(fraction)
+        .filter(|&d| d > 0)
 }
 
 pub(super) fn f64_to_exact_cents(f: f64) -> Option<u32> {
@@ -207,13 +247,63 @@ pub(in crate::api) struct GiftCardResponse {
     pub card_pin: Option<String>,
     #[serde(default)]
     pub redeem_url: Option<String>,
+    #[serde(default, deserialize_with = "super::lenient_barcode_field")]
+    pub barcode_type: Option<String>,
+    #[serde(default, deserialize_with = "super::lenient_barcode_field")]
+    pub barcode_content: Option<String>,
+    /// The code CTX's redeem page asks for, beside `redeem_url`.
+    #[serde(default, deserialize_with = "super::lenient_barcode_field")]
+    pub redeem_url_challenge: Option<String>,
+    /// The card's value.
+    #[serde(default, deserialize_with = "opt_f64_or_string")]
+    pub card_fiat_amount: Option<f64>,
+    /// What the card is paid with: its value less CTX's discount.
     #[serde(default, deserialize_with = "opt_f64_or_string")]
     pub payment_fiat_amount: Option<f64>,
+    #[serde(default, deserialize_with = "opt_decimal_text")]
+    pub card_fiat_currency: Option<String>,
+    #[serde(default, deserialize_with = "opt_decimal_text")]
+    pub payment_fiat_currency: Option<String>,
+    /// The order's price in `payment_crypto_currency`.
+    #[serde(default, deserialize_with = "opt_decimal_text")]
+    pub payment_crypto_amount: Option<String>,
+    #[serde(default)]
+    pub payment_crypto_currency: Option<String>,
 }
 
 impl GiftCardResponse {
     pub fn dash_payment_uri(&self) -> Option<&str> {
         self.payment_urls.get("DASH.DASH").map(|s| s.as_str())
+    }
+
+    /// The order is for the `cents` asked for: a card of that value, in the
+    /// currency it was ordered in, for no more than it. What CTX leaves out is
+    /// not held against it; an amount that cannot be read is.
+    pub fn is_for(&self, cents: u32) -> bool {
+        let asked = f64::from(cents) / 100.0;
+        self.card_fiat_amount.is_none_or(|card| (card - asked).abs() < 0.005)
+            && self.payment_fiat_amount.is_none_or(|paid| paid < asked + 0.005)
+            && [&self.card_fiat_currency, &self.payment_fiat_currency]
+                .into_iter()
+                .flatten()
+                .all(|currency| currency.is_empty() || currency.eq_ignore_ascii_case(CARD_CURRENCY))
+    }
+
+    /// The order is still for the card it was placed for, where that is known.
+    pub fn still_for(&self, cents: Option<u32>) -> Result<(), AppError> {
+        if cents.is_some_and(|cents| !self.is_for(cents)) {
+            return Err(fail("CTX changed this order's price."));
+        }
+        Ok(())
+    }
+
+    /// The order's price in duffs, when CTX gives it in DASH.
+    pub fn dash_duffs(&self) -> Option<u64> {
+        let currency = self.payment_crypto_currency.as_deref()?.trim();
+        if !currency.eq_ignore_ascii_case("DASH") {
+            return None;
+        }
+        dash_text_to_duffs(self.payment_crypto_amount.as_deref()?)
     }
 }
 
@@ -224,12 +314,23 @@ impl Ctx {
     }
 
     pub(super) fn at(base: Url) -> Result<Self, AppError> {
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = Client::builder()
+        let client = crate::https::client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|_| fail("Could not start the CTX connection."))?;
+        Ok(Self { client, base })
+    }
+
+    /// Tests: CTX at `base`, its host name looked up through `resolver`.
+    #[cfg(test)]
+    pub(super) fn at_resolving<R: reqwest::dns::Resolve + 'static>(base: Url, resolver: std::sync::Arc<R>) -> Result<Self, AppError> {
+        let client = crate::https::client_builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(30))
+            .dns_resolver(resolver)
             .build()
             .map_err(|_| fail("Could not start the CTX connection."))?;
         Ok(Self { client, base })
@@ -293,7 +394,7 @@ impl Ctx {
             all.extend(resp.result.into_iter().filter(|m| {
                 m.enabled
                     && !m.name.trim().is_empty()
-                    && (m.currency.is_empty() || m.currency.eq_ignore_ascii_case("USD"))
+                    && (m.currency.is_empty() || m.currency.eq_ignore_ascii_case(CARD_CURRENCY))
             }));
             if page >= total_pages {
                 break;
@@ -376,7 +477,7 @@ impl Ctx {
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        let unreachable = || fail("Could not reach CTX. Try again.");
+        let unreachable = || fail(UNREACHABLE);
         let mut req = self
             .client
             .request(method, url)
@@ -408,13 +509,9 @@ impl Ctx {
                     }
                     err_bytes.extend_from_slice(&chunk[..chunk.len().min(room)]);
                 }
-                if let Some(detail) = extract_ctx_error(&err_bytes) {
-                    return Err(AppError::invalid_argument(format!(
-                        "CTX declined the request ({detail})."
-                    )));
-                }
-                return Err(fail(
+                return Err(declined(
                     "CTX declined the request. Check the details and try again.",
+                    ctx_words(&err_bytes),
                 ));
             }
         }
@@ -430,55 +527,12 @@ impl Ctx {
     }
 }
 
-fn sanitize_error_text(raw: &str) -> Option<String> {
-    let collapsed: String = raw
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_ERROR_LEN)
-        .collect();
-    let trimmed = collapsed.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-fn extract_ctx_error(bytes: &[u8]) -> Option<String> {
-    let val: Value = serde_json::from_slice(bytes).ok()?;
-    let obj = val.as_object()?;
-    let code = obj
-        .get("error")
-        .and_then(Value::as_str)
-        .and_then(sanitize_error_text);
-    let message = obj
-        .get("message")
-        .and_then(Value::as_str)
-        .and_then(sanitize_error_text);
-    if let Some(detail) = match (code, message) {
-        (Some(c), Some(m)) if !m.eq_ignore_ascii_case(&c) => Some(format!("{c}: {m}")),
-        (Some(c), _) => Some(c),
-        (None, Some(m)) => Some(m),
-        (None, None) => None,
-    } {
-        return sanitize_error_text(&detail);
-    }
-    let first = obj.get("errors")?.as_array()?.first()?.as_object()?;
-    let err_id = first
-        .get("id")
-        .and_then(Value::as_str)
-        .and_then(sanitize_error_text);
-    let err_msg = first
-        .get("message")
-        .and_then(Value::as_str)
-        .and_then(sanitize_error_text);
-    match (err_id, err_msg) {
-        (Some(id), Some(m)) if !m.eq_ignore_ascii_case(&id) => {
-            sanitize_error_text(&format!("{id}: {m}"))
-        }
-        (Some(id), _) => Some(id),
-        (None, Some(m)) => Some(m),
-        (None, None) => None,
-    }
+/// What CTX says of a refusal, its message before its code.
+fn ctx_words(bytes: &[u8]) -> Option<String> {
+    let body: Value = serde_json::from_slice(bytes).ok()?;
+    ["/message", "/errors/0/message", "/error"]
+        .iter()
+        .find_map(|at| company_words(body.pointer(at)?.as_str()?))
 }
 
 #[cfg(test)]
@@ -512,8 +566,16 @@ mod tests {
             merchant_name: Some("Test".into()),
             card_number: None,
             card_pin: None,
+            barcode_type: None,
+            barcode_content: None,
+            redeem_url_challenge: None,
             redeem_url: None,
+            card_fiat_amount: None,
             payment_fiat_amount: Some(25.0),
+            payment_crypto_amount: None,
+            payment_crypto_currency: None,
+            card_fiat_currency: None,
+            payment_fiat_currency: None,
         };
         assert_eq!(
             resp.dash_payment_uri(),
@@ -594,19 +656,121 @@ mod tests {
     }
 
     #[test]
-    fn extract_ctx_error_parses_live_and_list_formats() {
-        let live = br#"{"error":"ErrClientIdInvalid","message":"client id invalid"}"#;
-        assert_eq!(
-            extract_ctx_error(live).as_deref(),
-            Some("ErrClientIdInvalid: client id invalid")
-        );
+    fn an_order_is_for_the_amount_asked_for_or_discounted_from_it() {
+        let order = |amounts: &str| serde_json::from_str::<GiftCardResponse>(&format!(r#"{{"id":"o","status":"unpaid"{amounts}}}"#)).unwrap();
+        for amounts in [
+            "",
+            r#","cardFiatAmount":"25.00","paymentFiatAmount":"25.00""#,
+            r#","cardFiatAmount":"25","paymentFiatAmount":"23.75""#,
+            r#","cardFiatAmount":"","paymentFiatAmount":24.5"#,
+            r#","cardFiatAmount":25,"paymentFiatAmount":null"#,
+            r#","cardFiatAmount":25.0,"paymentFiatAmount":23"#,
+            r#","cardFiatAmount":"25.00000000","paymentFiatAmount":"23.756789""#,
+            r#","cardFiatAmount":" 25.00 ","paymentFiatAmount":"\t23.75\n""#,
+            r#","cardFiatAmount":"   ","paymentFiatAmount":"25""#,
+            r#","paymentFiatAmount":"25.00""#,
+            r#","cardFiatAmount":"25.00""#,
+            r#","cardFiatAmount":"25.00","cardFiatCurrency":" usd ","paymentFiatCurrency":" ""#,
+            r#","cardFiatAmount":"25.00","cardFiatCurrency":null"#,
+        ] {
+            assert!(order(amounts).is_for(2_500), "{amounts}");
+        }
+        for amounts in [
+            r#","paymentFiatAmount":"25.01""#,
+            r#","paymentFiatAmount":"250.00""#,
+            r#","cardFiatAmount":"20.00","paymentFiatAmount":"19.00""#,
+            r#","cardFiatAmount":"250.00","paymentFiatAmount":"25.00""#,
+            r#","cardFiatAmount":"25.00","paymentFiatAmount":"1,250.00""#,
+            r#","cardFiatAmount":"$25","paymentFiatAmount":"25.00""#,
+            r#","cardFiatAmount":"25.00","paymentFiatAmount":250"#,
+            r#","cardFiatAmount":20.0,"paymentFiatAmount":"19.00""#,
+            r#","cardFiatAmount":"25.00","cardFiatCurrency":"CAD","paymentFiatCurrency":"USD""#,
+            r#","cardFiatAmount":"25.00","cardFiatCurrency":"USD","paymentFiatCurrency":"EUR""#,
+            r#","cardFiatAmount":{"value":25},"paymentFiatAmount":"25.00""#,
+        ] {
+            assert!(!order(amounts).is_for(2_500), "{amounts}");
+        }
+        assert!(order(r#","cardFiatAmount":"1 250.00","paymentFiatAmount":"1\u00a0225.00""#).is_for(125_000));
+    }
 
-        let list = br#"{"errors":[{"id":"limit","message":"Daily limit reached"}]}"#;
-        assert_eq!(
-            extract_ctx_error(list).as_deref(),
-            Some("limit: Daily limit reached")
-        );
+    /// The money fields of an unpaid order from CTX's staging service
+    /// (2026-12-22), the same on creating it and on reading it.
+    #[test]
+    fn a_real_ctx_order_is_for_the_card_it_was_placed_for() {
+        let order: GiftCardResponse = serde_json::from_str(
+            r#"{"id":"o","status":"unpaid","cardFiatAmount":"1.00","cardFiatCurrency":"USD","paymentFiatAmount":"0.97",
+            "paymentFiatCurrency":"USD","paymentCryptoAmount":"0.03466390","paymentCryptoCurrency":"DASH","percentDiscount":"3.00"}"#,
+        )
+        .unwrap();
+        assert!(order.is_for(100));
+        assert!(!order.is_for(1_000));
+        assert_eq!(order.dash_duffs(), Some(3_466_390));
+    }
 
-        assert_eq!(extract_ctx_error(b"<html>502 Bad Gateway</html>"), None);
+    #[test]
+    fn gift_card_response_reads_the_barcode() {
+        let live = r#"{"id": "ord-2", "status": "fulfilled", "number": "6006", "barcodeType": "code128",
+            "barcodeContent": "60064912", "barcodeUrl": "https://example.invalid/b.png"}"#;
+        let resp: GiftCardResponse = serde_json::from_str(live).unwrap();
+        assert_eq!(resp.barcode_type.as_deref(), Some("code128"));
+        assert_eq!(resp.barcode_content.as_deref(), Some("60064912"));
+
+        let odd = r#"{"id": "ord-3", "status": "fulfilled", "number": "6006", "barcodeType": {"kind": 1},
+            "barcodeContent": 6006491234, "paymentUrls": {"DASH.DASH": "dash:Xabc?amount=0.1"}}"#;
+        let resp: GiftCardResponse = serde_json::from_str(odd).unwrap();
+        assert_eq!(resp.barcode_type, None);
+        assert_eq!(resp.barcode_content.as_deref(), Some("6006491234"));
+        assert_eq!(resp.dash_payment_uri(), Some("dash:Xabc?amount=0.1"));
+
+        for inexact in ["60064912345678901234", "1000.0"] {
+            let json = format!(r#"{{"id": "ord-4", "status": "fulfilled", "barcodeContent": {inexact}}}"#);
+            let resp: GiftCardResponse = serde_json::from_str(&json).unwrap();
+            assert_eq!(resp.barcode_content, None, "{inexact} is not drawn as a rounded number");
+        }
+    }
+
+    #[test]
+    fn a_refusal_quotes_ctxs_message_not_its_code() {
+        for (body, said) in [
+            (r#"{"error":"ErrClientIdInvalid","message":"client id invalid"}"#, Some("client id invalid")),
+            (r#"{"errors":[{"id":"limit","message":"Daily limit reached"}]}"#, Some("Daily limit reached")),
+            (r#"{"error":"Out of stock"}"#, Some("Out of stock")),
+            (r#"{"error":"ErrClientIdInvalid"}"#, None),
+            ("<html>502 Bad Gateway</html>", None),
+        ] {
+            assert_eq!(ctx_words(body.as_bytes()).as_deref(), said, "{body}");
+        }
+    }
+
+    #[test]
+    fn only_words_a_person_can_use_are_quoted() {
+        for said in [
+            "Out of stock.", "Merchant not found", "Limit reached: 2 cards per day", "Ausverkauft bis Montag",
+            "商品が売り切れです", "Limit 2 cards per day/person.", "Minimum is 5.50 USD per card.", "残高は5.50ドルです", "Expired", "Minimum: 5", "Amount must be >= 10", "Amount must be < 500",
+        ] {
+            assert_eq!(company_words(said).as_deref(), Some(said));
+        }
+        for nothing in [
+            "", " \n ", "SOLD_OUT", "ERR-4012", "error 500", "ErrClientIdInvalid", "internal_error: 7f3a",
+            "Bad Request", "HTTP 500 Internal Server Error", "Error: HTTP 502 Bad Gateway", "Internal error",
+            "Error", "Request failed with status code 400", "MCP error -32602: Invalid arguments for tool buy-products",
+            "connect ECONNREFUSED 10.0.0.1:443", r#"{"code": "sold out"}"#, "[object Object]",
+            "<b>out of stock</b>", "at Object.run (C:\\srv\\app.js)", "invalid token eyJhbGciOiJIUzI1NiJ9",
+            "Card code ABCD-1234-EFGH already used", "No account for someone@example.com",
+            "Pay at https://pay.example/dash", "Pay at pay.example/dash", "See www.shop.example for help",
+            "Pay at pay.example", "Pay at pay.example/.", "Go to shop.pay.example:8080 to pay",
+            "お問い合わせはsomeone@example.comまで", "カードABCD-1234-EFGHは使用済みです", "支払いはpay.exampleで", "Pay at 支払い.example/x", "Оплатите на pay.рф/1", "Оплатите на pay.рф",
+            "Код ABCD1234EFGH5678 уже использован",
+        ] {
+            assert_eq!(company_words(nothing), None, "{nothing}");
+        }
+        assert_eq!(company_words("Sold  \u{202e}out” of\nstock").as_deref(), Some("Sold out' of stock"));
+        let long = company_words(&"many words here, ".repeat(40)).unwrap();
+        assert!(long.chars().count() <= 161 && long.ends_with(" here, many…"), "{long}");
+        assert_eq!(company_words(&format!("no such token {}", "ab".repeat(30))), None);
+        // Megabytes of it are read no further than the quote can need: what
+        // would make it raw data comes long after.
+        let endless = format!("{}{{", "many words here, ".repeat(300));
+        assert_eq!(company_words(&endless).as_deref(), Some(long.as_str()));
     }
 }

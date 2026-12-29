@@ -3,17 +3,21 @@
 // `governance` event (MG-02 D96), so the tip-derived reads (clock, info, the wallet's own
 // proposals, whose states follow the fee's confirmations) also re-read on a timer.
 
-import { useIsMutating, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useInfiniteQuery, useIsMutating, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { MasternodeOverview, MyProposal, ProTxOperation, ProposalScopeName } from "../api/generated/types";
-import { errorMessage } from "../api/backend";
+import { errorMessage } from "../api/errorText";
 import { keys, useBackend } from "../api/queries";
 import { useUi } from "../app/ui";
 import { showToast } from "../components/toast";
 import { bannedCount } from "../masternodes/model";
 import { inProgress as opsInProgress } from "../masternodes/operations";
 import { useMasternodeOperations, useMasternodes } from "../masternodes/queries";
+import { device } from "../app/device";
 import { badgeCount, GovText, governanceErrorText, inProgress, SUPERBLOCK_CHOICES } from "./model";
+import { governanceTurnedOff, rememberTurnedOff } from "./turnedOff";
+
+export { governanceTurnedOff } from "./turnedOff";
 
 const g = keys.governanceAll;
 /** Tip-derived reads: a block is about 2.5 minutes. */
@@ -91,7 +95,7 @@ export function autoShowsMasternodes(overview: MasternodeOverview | undefined, m
  * Masternodes: On always shows it, Off hides it and reads nothing, Auto reads in the background and
  * shows it once the wallet holds something a masternode owner needs (`autoShowsMasternodes`);
  * `settled` is false while Auto's reads have no answer yet. */
-export function useMasternodesItem(walletId: string | null): { shown: boolean; badge: number; settled: boolean } {
+export function useMasternodesItem(walletId: string | null): { shown: boolean; badge: number; settled: boolean; voting: boolean; own: boolean } {
   const setting = useUi((s) => s.prefs.masternodesItem);
   const reads = walletId !== null && setting !== "off";
   const mine = useMyProposals(walletId ?? "", reads);
@@ -104,7 +108,11 @@ export function useMasternodesItem(walletId: string | null): { shown: boolean; b
   const answered = (q: { isPending: boolean; isError: boolean; isFetching: boolean; data: unknown }) =>
     !q.isPending && !q.isFetching && !(q.isError && q.data === undefined);
   const settled = walletId !== null && (setting !== "auto" || shown || (answered(nodes) && answered(mine) && answered(ops)));
-  return { shown, badge: shown ? badgeCount(mine.data) + bannedCount(nodes.data) : 0, settled };
+  // A masternode whose voting key this wallet holds: its holder can vote on contested usernames.
+  const voting = shown && (nodes.data?.masternodes.some((m) => m.roles.voting) ?? false);
+  // A masternode one of this wallet's keys belongs to (collateral, owner, voting or payout): More lists it at its top.
+  const own = shown && (nodes.data?.masternodes.some((m) => m.mine) ?? false);
+  return { shown, badge: shown ? badgeCount(mine.data) + bannedCount(nodes.data) : 0, settled, voting, own };
 }
 
 export function useUpcomingSuperblocks() {
@@ -114,15 +122,63 @@ export function useUpcomingSuperblocks() {
 
 const turnOnKey = [...g, "turnOn"] as const;
 
+/** Whether governance data is on (the engine's stored setting). */
+function useGovernanceSyncEnabled() {
+  const b = useBackend();
+  return useQuery({ queryKey: [...g, "syncEnabled"], queryFn: () => b.governanceSyncEnabled() });
+}
+
+/** Governance data, on by default on a phone (the owner's rule: do it, let people turn it off): opening
+ * Masternodes turns it on once it reads off, unless the person turned it off themselves. A desktop asks. */
+export function useGovernanceByDefault(network: string) {
+  const phone = device.info.mobile;
+  const enabled = useGovernanceSyncEnabled();
+  const { turnOn } = useTurnOnGovernance();
+  // The engine's setting, not the sync's phase: a sync not yet running reads disabled too.
+  const off = phone && enabled.data === false;
+  // Once per visit: a refused turn-on says so in its toast and is not sent again in a loop.
+  const tried = useRef(false);
+  useEffect(() => {
+    if (!off || tried.current || governanceTurnedOff(network)) return;
+    tried.current = true;
+    turnOn();
+  }, [off, network, turnOn]);
+}
+
+/** Settings ▸ Advanced's Governance data switch: whether it is on, and the change, remembered when turned off. */
+export function useGovernanceSwitch(network: string) {
+  const b = useBackend();
+  const client = useQueryClient();
+  const enabled = useGovernanceSyncEnabled();
+  /** The switch as flipped, until the read after the write has answered. */
+  const [turning, setTurning] = useState<boolean | null>(null);
+  const m = useMutation({
+    mutationFn: (on: boolean) => b.governanceSetSyncEnabled(on),
+    onSuccess: (_, on) => rememberTurnedOff(network, !on),
+    onError: (e, on) => showToast(`${on ? GovText.turnOnFailed : GovText.turnOffFailed} ${governanceErrorText(e) ?? errorMessage(e)}`),
+    onSettled: async () => {
+      await client.invalidateQueries({ queryKey: g });
+      setTurning(null);
+    },
+  });
+  const set = (on: boolean) => {
+    setTurning(on);
+    m.mutate(on);
+  };
+  return { on: turning ?? enabled.data, set, busy: turning !== null };
+}
+
 /** Turns governance sync on (D6) and re-reads everything under the prefix; a refusal is a toast
  *  (D30). `busy` while any Turn on runs, so none of its buttons sends it twice. */
-export function useTurnOnGovernance() {
+export function useTurnOnGovernance(network?: string) {
   const b = useBackend();
   const client = useQueryClient();
   const busy = useIsMutating({ mutationKey: turnOnKey }) > 0;
   const m = useMutation({
     mutationKey: turnOnKey,
     mutationFn: () => b.governanceSetSyncEnabled(true),
+    // Turned on by hand, an earlier off chosen in Settings no longer holds.
+    onSuccess: () => network && rememberTurnedOff(network, false),
     onError: (e) => showToast(`${GovText.turnOnFailed} ${governanceErrorText(e) ?? errorMessage(e)}`),
     onSettled: () => client.invalidateQueries({ queryKey: g }),
   });
@@ -137,7 +193,13 @@ const NAMES_REFRESH_MS = 60_000;
 
 export function useContestedNames(walletId: string) {
   const b = useBackend();
-  return useQuery({ queryKey: contestedNamesKey(walletId), queryFn: () => b.governanceContestedNames(walletId), refetchInterval: NAMES_REFRESH_MS });
+  return useInfiniteQuery({
+    queryKey: contestedNamesKey(walletId),
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) => b.governanceContestedNames(walletId, pageParam),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+    refetchInterval: NAMES_REFRESH_MS,
+  });
 }
 
 /** Re-reads every governance query (after a vote, a create or a submit). */

@@ -10,14 +10,16 @@ use base64::Engine as _;
 use dashcore::hashes::hash160;
 use dashcore::{OutPoint, Txid};
 use dw_governance::object::{display_hex, parse_display_hex};
-use dw_governance::store::{GovernanceStore, ObjectKind, VoteRejection};
+use dw_governance::store::{GovernanceStore, ObjectKind, VOTE_UPDATE_MIN_SECS, VoteRejection};
 use dw_governance::tally::CurrentVote;
 use dw_governance::vote::GovernanceVote;
 use dw_vault::{FundingOutcome, FundingVote, SignerError, VoteSigner, VotingKey};
 
+use super::kept_votes::KeptVotes;
 use super::reads::{is_proposal, now, parse_hash};
 use super::records::{
-    MasternodeType, NameVotingKey, RawVote, VoteCast, VoteOutcome, VoteRelayed, VotingMasternode,
+    MasternodeType, NameVotingKey, RawVote, UnsentVote, VoteCast, VoteOutcome, VoteRelayed,
+    VotingMasternode,
 };
 use super::sync::ListSnapshot;
 use super::{Governance, GovernanceError};
@@ -59,6 +61,7 @@ impl Governance {
             })
             .collect();
         let notes = self.session.appdb_op(load_notes).await?;
+        let unsent = KeptVotes(self).unsent(&key).await?;
         let rt = self.runtime()?;
         let list = rt.list();
         if list.entries.is_empty() {
@@ -87,6 +90,26 @@ impl Governance {
                 let key_last = (key_holders > 1)
                     .then(|| latest_under(&store, &key, &e.voting_key_id))
                     .flatten();
+                let collateral = store.resolved_collateral(&e.pro_tx_hash);
+                let own = (collateral.and_then(|c| unsent.get(&c)))
+                    // A newer vote of the masternode, cast elsewhere, stands,
+                    // and one the network has was sent.
+                    .filter(|(own, missed)| {
+                        vote.is_none_or(|v| v.time <= own.time)
+                            && !(*missed && store.has_vote(&own.hash()))
+                    });
+                let unsent_vote = own.and_then(|(own, missed)| {
+                    Some(UnsentVote {
+                        outcome: own.vote_outcome()?.into(),
+                        missed: *missed,
+                    })
+                });
+                // A waiting one is the current vote also while the store does
+                // not have it yet, after a restart.
+                let waiting = (own.filter(|(_, missed)| !missed))
+                    .and_then(|(own, _)| Some((own.vote_outcome()?, own.time, own.time)));
+                let current =
+                    waiting.or_else(|| vote.map(|v| (v.outcome, v.time, store.accepted_at(v))));
                 Some(VotingMasternode {
                     pro_tx_hash,
                     kind: if e.is_evonode {
@@ -98,8 +121,10 @@ impl Governance {
                     valid: e.is_valid,
                     key: voting_key,
                     collateral_resolved: store.resolved_collateral(&e.pro_tx_hash).is_some(),
-                    current_vote: vote.map(|v| VoteOutcome::from(v.outcome)),
-                    vote_time: vote.map(|v| v.time),
+                    current_vote: current.map(|(outcome, ..)| VoteOutcome::from(outcome)),
+                    vote_time: current.map(|(_, time, _)| time),
+                    change_after: current.map(|(.., at)| at + VOTE_UPDATE_MIN_SECS),
+                    unsent_vote,
                     key_holders,
                     key_last_vote: key_last.map(|v| VoteOutcome::from(v.outcome)),
                     key_last_vote_time: key_last.map(|v| v.time),
@@ -121,7 +146,8 @@ impl Governance {
     /// Core's `voteraw`: a funding vote signed elsewhere, checked as a
     /// peer's vote is, stored, and announced to the peers once the run is
     /// synced (MG-02 D24). `governance.no_peers` when none is connected;
-    /// the vote is kept and announced on the next connection.
+    /// the vote is kept, on disk too (`kept_votes.rs`), and announced on the
+    /// next connection.
     pub async fn relay_vote(&self, vote: RawVote) -> Result<VoteRelayed, GovernanceError> {
         // Its obsolete and hourly checks need every current vote (D40).
         let rt = self.require_relaying()?;
@@ -144,6 +170,8 @@ impl Governance {
         let mut v = GovernanceVote::funding(outpoint, parent, vote.outcome.into(), vote.time);
         v.signature = signature;
         let hash = v.hash();
+        let kept = KeptVotes(self);
+        let turn = kept.turn().await;
         {
             let mut store = rt.shared.store();
             known(&store)?;
@@ -151,8 +179,9 @@ impl Governance {
                 .add_own_vote(v.clone(), now())
                 .map_err(|r| rejected(rejection_reason(r)))?;
         }
-        (rt.shared.on_change)();
-        let peers = rt.shared.relay_vote(&v);
+        let peers = (kept.send(turn, None, std::slice::from_ref(&v)).await)
+            .remove(0)
+            .map_err(rejected)?;
         if peers == 0 {
             return Err(GovernanceError::NoPeers);
         }
@@ -243,93 +272,104 @@ impl Governance {
         .await
         .map_err(|e| EngineError::Internal(format!("vote signing panicked: {e}")))?;
 
-        let mut out = Vec::with_capacity(signed.len());
+        let kept = KeptVotes(self);
+        let turn = kept.turn().await;
+        let mut votes = Vec::new();
+        let mut casts = Vec::with_capacity(signed.len());
         for (pro_tx_hash, vote) in signed {
-            let cast = match vote {
-                Ok(vote) => self.hand_off(&lease, &parent, vote).await,
+            let stored = match vote {
+                Ok(vote) => {
+                    (self.store_vote(&lease, &parent, &vote).await).inspect(|_| votes.push(vote))
+                }
                 Err(reason) => Err(reason),
             };
-            let (hash, peers, rejected) = match cast {
-                Ok((hash, peers)) => (Some(display_hex(&hash)), peers, None),
-                Err(reason) => (None, 0, Some(reason.into())),
-            };
-            out.push(VoteCast {
-                pro_tx_hash: display_hex(&pro_tx_hash),
-                hash,
-                peers,
-                rejected,
-            });
+            casts.push((pro_tx_hash, stored));
         }
+        let sent = kept.send(turn, Some(wallet), &votes).await;
+        let mut sent = votes.iter().map(GovernanceVote::hash).zip(sent);
+        let out = (casts.into_iter())
+            .map(|(pro_tx_hash, stored)| {
+                let cast = stored.and_then(|finish| {
+                    let (hash, sent) = sent.next().expect("one for each stored vote");
+                    finish(match sent {
+                        Ok(_) => Outcome::Sent,
+                        Err(_) => Outcome::NotSent,
+                    });
+                    sent.map(|peers| (hash, peers))
+                });
+                let (hash, peers, rejected) = match cast {
+                    Ok((hash, peers)) => (Some(display_hex(&hash)), peers, None),
+                    Err(reason) => (None, 0, Some(reason.into())),
+                };
+                VoteCast {
+                    pro_tx_hash: display_hex(&pro_tx_hash),
+                    hash,
+                    peers,
+                    rejected,
+                }
+            })
+            .collect();
         lease.end();
         Ok(out)
     }
 
     /// One signed vote through the dispatch fence (MG-05 §4, D5): admitted
-    /// under the lease's scope, then handed off by entering the store,
-    /// which announces it. The vote's hash and the peers it was announced
-    /// to, or the reason it was refused.
-    async fn hand_off(
+    /// under the lease's scope, then entered in the store. What tells the
+    /// fence its outcome once the batch is handed off, or the reason it was
+    /// refused.
+    async fn store_vote(
         &self,
         lease: &Lease,
         parent: &[u8; 32],
-        vote: GovernanceVote,
-    ) -> Result<([u8; 32], u32), &'static str> {
-        let hash = vote.hash();
+        vote: &GovernanceVote,
+    ) -> Result<Finish, &'static str> {
         // Before the admission: a permit must be finished, not dropped
         // (dropped, it would read `MaybeSent`).
         let rt = self.runtime().map_err(|_| "cancelled")?;
-        let wallet = lease.wallet();
+        let request = AdmitRequest {
+            wallet: lease.wallet(),
+            artifact: ArtifactId(vote.hash()),
+            kind: ArtifactKind::Vote,
+            tracked_row: false,
+            scope: None,
+        };
         let table = Arc::clone(&lease.table);
         let verdict = lease
             .scope(async move {
-                table
-                    .admit(AdmitRequest {
-                        wallet,
-                        artifact: ArtifactId(hash),
-                        kind: ArtifactKind::Vote,
-                        tracked_row: false,
-                        scope: DispatchScope::current(),
-                    })
-                    .await
+                let scope = DispatchScope::current();
+                table.admit(AdmitRequest { scope, ..request }).await
             })
             .await;
-        let store_it = || -> Result<u32, &'static str> {
-            {
-                let mut store = rt.shared.store();
-                if !is_proposal(&store, parent) {
-                    return Err("unknown_object");
-                }
-                store
-                    .add_own_vote(vote.clone(), now())
-                    .map_err(rejection_reason)?;
-            }
-            (rt.shared.on_change)();
-            Ok(rt.shared.relay_vote(&vote))
-        };
-        let outcome = |r: &Result<u32, &str>| match r {
-            Ok(_) => Outcome::Sent,
-            Err(_) => Outcome::NotSent,
-        };
-        let peers = match verdict {
-            Verdict::First(permit) => {
-                let r = store_it();
-                permit.finish(outcome(&r));
-                r
-            }
+        let finish: Finish = match verdict {
+            Verdict::First(permit) => Box::new(move |outcome| _ = permit.finish(outcome)),
             Verdict::Resend(guard) | Verdict::FirstUnleased(guard) => {
-                let r = store_it();
-                guard.finish(outcome(&r));
-                r
+                Box::new(move |outcome| _ = guard.finish(outcome))
             }
             // The lease was revoked: a lock ended the batch.
-            Verdict::Refused { .. } => Err("cancelled"),
+            Verdict::Refused { .. } => return Err("cancelled"),
             // The same vote (masternode, outcome and second) is in flight,
             // or its outcome is still being resolved (D13).
-            Verdict::Deferred => Err("in_flight"),
-        }?;
-        Ok((hash, peers))
+            Verdict::Deferred => return Err("in_flight"),
+        };
+        let stored = {
+            let mut store = rt.shared.store();
+            match is_proposal(&store, parent) {
+                true => (store.add_own_vote(vote.clone(), now())).map_err(rejection_reason),
+                false => Err("unknown_object"),
+            }
+        };
+        match stored {
+            Ok(()) => Ok(finish),
+            Err(reason) => {
+                finish(Outcome::NotSent);
+                Err(reason)
+            }
+        }
     }
 }
+
+/// Tells the dispatch fence a vote's outcome.
+type Finish = Box<dyn FnOnce(Outcome) + Send>;
 
 /// One masternode of a `vote` batch: its list entry's voting key id and
 /// its resolved collateral, when known.

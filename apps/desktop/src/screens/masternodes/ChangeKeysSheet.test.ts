@@ -20,6 +20,7 @@ vi.mock("../../masternodes/queries", async (original) => ({
 }));
 vi.mock("./credential", () => ({
   useCredential: () => ({ ready: true, error: credentialError.current, authorize: async () => null, setError: () => undefined }),
+  CredentialFoot: ({ children }: { children: ReactNode }) => children,
   CredentialField: () => createElement("i", { "data-testid": "credential" }),
 }));
 vi.mock("../../components/sheet", () => ({

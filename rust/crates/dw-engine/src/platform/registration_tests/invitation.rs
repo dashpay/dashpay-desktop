@@ -155,7 +155,7 @@ pub(super) fn outpoint() -> OutPoint {
     OutPoint::new(Txid::from_byte_array([0xab; 32]), 1)
 }
 
-fn claimed_id() -> String {
+pub(super) fn claimed_id() -> String {
     flow::b58(&flow::identity_for(outpoint()))
 }
 
@@ -197,7 +197,7 @@ fn pv13() -> &'static dpp::version::PlatformVersion {
     dpp::version::PlatformVersion::get(dpp::version::v13::PROTOCOL_VERSION_13).unwrap()
 }
 
-fn worth(funding_duffs: u64) -> InvitationStatus {
+pub(super) fn worth(funding_duffs: u64) -> InvitationStatus {
     InvitationStatus::Valid {
         inviter: Some(Counterparty {
             identity: INVITER.into(),
@@ -211,7 +211,7 @@ fn worth(funding_duffs: u64) -> InvitationStatus {
     }
 }
 
-fn stash(f: &Fixture) -> String {
+pub(super) fn stash(f: &Fixture) -> String {
     f.engine
         .block_on(f.session.stash_invitation(BearerSecret::new(LINK.into())))
         .unwrap()
@@ -224,7 +224,7 @@ fn stashed(f: &Fixture, link_id: &str) -> bool {
         .is_some()
 }
 
-fn invitation_row(link_id: &str, inviter: Option<&str>) -> NewRegistration {
+pub(super) fn invitation_row(link_id: &str, inviter: Option<&str>) -> NewRegistration {
     NewRegistration {
         funding: Funding::Invitation {
             link_id: link_id.into(),
@@ -248,7 +248,7 @@ fn invite(link_id: &str) -> RegistrationRequest {
 }
 
 /// A registration lease of the claim's grant: credits, no duffs (D8).
-fn claim_lease(f: &Fixture) -> Lease {
+pub(super) fn claim_lease(f: &Fixture) -> Lease {
     let g = f.grant(0, 10 * COIN * 1000, Credential::None);
     f.engine
         .block_on(

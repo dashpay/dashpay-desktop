@@ -456,7 +456,16 @@ fn receive_addresses_requests_and_lookahead() {
     let engine = new_engine(dir.path(), Arc::new(Recorder::default()));
     let s = open(&engine);
     unencrypted_vault(&engine, &s);
-    let id = import(&engine, &s, ABANDON_12, genesis()).unwrap();
+    let id = import(
+        &engine,
+        &s,
+        ABANDON_12,
+        ImportOptions {
+            lookahead: Some(30),
+            ..genesis()
+        },
+    )
+    .unwrap();
 
     let current = engine.block_on(s.current_receive_address(id)).unwrap();
     assert_eq!(current.address, address_at(ABANDON_12, "m/44'/1'/0'/0/0"));
@@ -547,17 +556,8 @@ fn receive_addresses_requests_and_lookahead() {
     }
     assert!(matches!(result, Err(EngineError::GapLimit)), "{result:?}");
 
-    // A Core-compatible restore scans 1000 addresses ahead.
-    let restored = import(
-        &engine,
-        &s,
-        LEGAL_12,
-        ImportOptions {
-            core_compat: true,
-            ..genesis()
-        },
-    )
-    .unwrap();
+    // A restore scans 1000 addresses ahead.
+    let restored = import(&engine, &s, LEGAL_12, genesis()).unwrap();
     let wide = engine
         .block_on(s.addresses(
             restored,

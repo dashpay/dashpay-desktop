@@ -40,7 +40,7 @@ pub use nested::{
 pub use platform::{
     AvatarCode, ConnectCode, ConnectFailureName, ConnectNetworkName, ContactCode, CreditsCode,
     IdentityCode, InvitationCode, NameCode, PlatformCode, ProfileCode, RegistrationCode,
-    ShieldedCode,
+    ShieldedCode, SignCode,
 };
 pub use rates::RatesCode;
 
@@ -81,6 +81,7 @@ pub enum ErrorCode {
     Contact(ContactCode),
     Invitation(InvitationCode),
     Connect(ConnectCode),
+    Sign(SignCode),
     Avatar(AvatarCode),
     Credits(CreditsCode),
     Shielded(ShieldedCode),
@@ -158,6 +159,11 @@ codes! {
         ScreenCaptureUnavailable = "app.screen_capture_unavailable",
         /// The screen capture failed.
         ScreenCapture = "app.screen_capture",
+        /// This device has no such native call (`api::device`; every call
+        /// on the desktop).
+        DeviceUnsupported = "app.device_unsupported",
+        /// The OS refused or failed a native call (`api::device`).
+        Device = "app.device",
         /// `switch_network` refused: closing the network would cut what
         /// runs on it ([`ErrorData::NetworkBusy`] names it). Nothing changed.
         NetworkBusy = "app.network_busy",
@@ -219,6 +225,83 @@ codes! {
         /// doesn't send ([`ErrorData::SharedUnsupported`]): a key change.
         /// Nothing was signed or sent.
         SharedSendUnsupported = "app.shared_send_unsupported",
+        /// This device can't protect a wallet with its lock now: no secure
+        /// lock screen, or (biometric unlock) no enrolled biometric.
+        /// `deviceUnlockStatus` gives the reason as a field.
+        DeviceUnlockUnavailable = "app.device_unlock_unavailable",
+        /// This device can't protect a wallet with its lock at all: no
+        /// hardware key store, an OS too old, or not a phone. Setting a
+        /// screen lock would not help.
+        DeviceUnlockUnsupported = "app.device_unlock_unsupported",
+        /// The user closed the system prompt. Nothing changed.
+        DeviceUnlockCancelled = "app.device_unlock_cancelled",
+        /// Too many failed biometric or screen-lock attempts: the OS refuses
+        /// for now. Nothing changed.
+        DeviceUnlockLockedOut = "app.device_unlock_locked_out",
+        /// The device key that protects this wallet is gone or no longer
+        /// opens it (the screen lock was removed, the store is damaged).
+        /// Only the recovery phrase restores the wallet.
+        DeviceUnlockKeyLost = "app.device_unlock_key_lost",
+        /// The system prompt got no answer in time and was closed.
+        DeviceUnlockTimeout = "app.device_unlock_timeout",
+        /// The secure store failed for another reason (the message says).
+        DeviceUnlockFailed = "app.device_unlock_failed",
+        /// The wallet is not protected by the device lock: it has a
+        /// passphrase, or no vault exists.
+        DeviceUnlockNotProtected = "app.device_unlock_not_protected",
+        /// The wallet unlocks with the device lock: a typed passphrase is
+        /// refused without counting an attempt (its passphrase is a secret
+        /// nobody types).
+        DeviceUnlockRequired = "app.device_unlock_required",
+        /// A vault write may have finished after it failed: only a new
+        /// session, which reads the vault from disk, can tell. Restart the app.
+        DeviceUnlockRestart = "app.device_unlock_restart",
+        /// An earlier recovery from the recovery phrase never finished saving
+        /// its new vault. Finish recovery before changing the unlock method.
+        DeviceUnlockRecoveryUnfinished = "app.device_unlock_recovery_unfinished",
+        /// A device-protected wallet's backup file would open only on this
+        /// phone: the recovery phrase is its backup. Nothing was written.
+        DeviceProtectedBackup = "app.device_protected_backup",
+        /// A wrong app PIN. [`ErrorData::PinWrong`] carries the attempts
+        /// left once there are three or fewer. The attempt was counted.
+        PinWrong = "app.pin_wrong",
+        /// Wrong PINs: no attempt is taken until the wait
+        /// ([`ErrorData::RetryAfter`]) ends. Nothing was counted.
+        PinWait = "app.pin_wait",
+        /// The last allowed PIN attempt failed: the PIN and biometric items
+        /// are gone, and only the recovery phrase restores the wallet.
+        PinDestroyed = "app.pin_destroyed",
+        /// The PIN's biometric item no longer opens (a new fingerprint or
+        /// face was enrolled): it is gone; the PIN still works.
+        PinBiometricChanged = "app.pin_biometric_changed",
+        /// No biometric item, or no enrolled biometric: use the PIN.
+        PinBiometricUnavailable = "app.pin_biometric_unavailable",
+        /// The wallet unlocks with its PIN: a typed passphrase or the device
+        /// lock is refused, and no attempt is counted.
+        PinRequired = "app.pin_required",
+        /// A PIN was given for a wallet that has none.
+        PinNotProtected = "app.pin_not_protected",
+        /// A PIN that is not one of `PIN_LENGTHS` digits, or not as many as
+        /// this wallet's PIN has. Nothing changed, nothing counted.
+        PinRejected = "app.pin_rejected",
+        /// This build or device has no app PIN (no hardware key store).
+        PinUnavailable = "app.pin_unavailable",
+        /// The secure store says the PIN's key was permanently invalidated
+        /// (on Android, the screen lock was removed): the PIN can never open
+        /// the wallet again. Nothing was deleted; a biometric item may still
+        /// open it, and the recovery phrase always does. Never a wrong PIN.
+        PinInvalidated = "app.pin_invalidated",
+        /// No wallet is added: the phone lost the key that opens this vault
+        /// again. A new PIN can be set now (`replaceLostPin`), then the
+        /// wallet added.
+        NewPinNeeded = "app.new_pin_needed",
+        /// No wallet is added: nothing on this phone opens this vault again
+        /// once it locks. Its recovery phrase restores it.
+        RestoreNeeded = "app.restore_needed",
+        /// The new PIN of a wallet whose key the phone lost is not in the
+        /// vault: its write failed. Only the open app still has the wallet's
+        /// key, so the PIN is set again now; closing the app loses the wallet.
+        NewPinUnsaved = "app.new_pin_unsaved",
     }
 }
 
@@ -300,6 +383,10 @@ pub enum UpdateBusyReason {
     rename_all_fields = "camelCase"
 )]
 pub enum ErrorData {
+    /// `vault.locked` from the lock gate (`locked`): the command was refused before it ran.
+    LockGate,
+    /// A draft PSBT failed local checks before reaching the broadcaster.
+    NotDispatched,
     #[serde(rename = "hardware")]
     Hardware { reason: HardwareReason },
     /// The provider's input-amount bound for a DASH sell quote.
@@ -335,6 +422,10 @@ pub enum ErrorData {
         network: crate::dto::NetworkInfo,
         rolled_back: bool,
     },
+    /// `app.pin_wrong`: the attempts left before the PIN is destroyed, from
+    /// the first wrong one; none on a wallet whose last attempt destroys
+    /// nothing (its phrase is not backed up).
+    PinWrong { attempts_left: Option<u32> },
     /// `vault.wrong_passphrase`: failed attempts so far, and the wait before
     /// the next try once the vault throttles.
     WrongPassphrase {
@@ -355,8 +446,12 @@ pub enum ErrorData {
     Duffs { needed: Option<u64>, available: u64 },
     /// `connect.failed`: where an approved login stopped.
     ConnectFailure { failure: ConnectFailureName },
-    /// `connect.network`: the network the request is for.
+    /// `connect.network` / `sign.network`: the network the request is for.
     ConnectNetwork { requested: ConnectNetworkName },
+    /// `sign.unknown_identity`: the identity (Base58) this wallet does not hold.
+    SignUnknownIdentity { identity: String },
+    /// `sign.wrong_wallet`: the identity is held by another wallet in this app.
+    SignWrongWallet(Box<SignWrongWalletData>),
     /// `platform.insufficient_credits`: a credit shortfall.
     Credits {
         #[ts(type = "string")]
@@ -367,6 +462,8 @@ pub enum ErrorData {
         available: u64,
     },
     /// `credits.withdrawal_out_of_range`: what a withdrawal may take, in credits.
+    /// `shielded.below_minimum` of a move out of Shielded: the least one
+    /// transition moves, and the most under the amount that moves.
     CreditRange {
         #[ts(type = "string")]
         #[serde(with = "crate::dto::credits")]
@@ -439,6 +536,8 @@ pub enum ErrorData {
     /// `contact.payment_locked`, `credits.top_up_pending` (the lock to
     /// resume), and a txid elsewhere.
     Txid { txid: String },
+    /// `shielded.paid_since`: the review to show, and to approve, instead.
+    FinishReview(Box<crate::api::identity::FinishReviewData>),
     /// `registration.recoverable`: the draft to resume;
     /// `registration.in_progress`: the draft that blocks (or
     /// `registration/<n>/funding` for a funding step whose row is gone).
@@ -626,6 +725,16 @@ pub enum ErrorData {
     Io { retryable: bool },
 }
 
+/// Payload for `sign.wrong_wallet` (boxed inside [`ErrorData`] to keep [`AppError`] compact).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SignWrongWalletData {
+    pub wallet_id: String,
+    pub wallet_name: String,
+    pub identity: String,
+    pub username: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum HardwareReason {
@@ -635,16 +744,30 @@ pub enum HardwareReason {
     Usb,
     Transport,
     Firmware,
+    Model,
+    Version,
+    Backup,
+    Safety,
+    Universal,
+    NotReady,
+    WrongPin,
+    PinTimeout,
+    PassphraseMismatch,
+    InvalidInput,
     Refused,
     Cancelled,
     Protocol,
     Mismatch,
     PairingExpired,
     Unsupported,
+    InvalidPath,
+    ForbiddenPath,
 }
 
 crate::dto::mirror_enum!(dw_engine::HardwareError => HardwareReason {
-    Missing, Multiple, Busy, Usb, Transport, Firmware, Refused, Cancelled, Protocol, Mismatch, PairingExpired, Unsupported,
+    Missing, Multiple, Busy, Usb, Transport, Firmware, Model, Version, Backup, Safety, Universal,
+    NotReady, WrongPin, PinTimeout, PassphraseMismatch, InvalidInput, Refused, Cancelled, Protocol, Mismatch, PairingExpired, Unsupported,
+    InvalidPath, ForbiddenPath,
 });
 
 /// Where a restore that stopped the open stands (`storeUpgrade.restore.*`).
@@ -788,6 +911,11 @@ pub enum StuckFundingRefusalName {
     LockInputsSpent {
         txid: String,
     },
+    /// The wallet does not count this asset lock's coins yet, and nothing
+    /// shows that they are spent: a restart counts them again.
+    LockCoinsUncounted {
+        txid: String,
+    },
     /// Repair abandoned this asset lock, which the wallet recorded as a
     /// payment that never settled: its coins come back after the rescan,
     /// then Resolve again.
@@ -819,10 +947,11 @@ impl From<dw_engine::platform::lease::StuckFundingRefusal> for StuckFundingRefus
             R::NoMarker => Self::NoMarker,
             R::CallRunning => Self::CallRunning,
             R::JournalUnavailable => Self::JournalUnavailable,
-            R::SpendUnsettled(t) | R::OwnLockUnfinalized(t) => {
+            R::SpendUnsettled(t) | R::OwnLockUnfinalized(t) | R::OwnLockUnconfirmed(t) => {
                 Self::SpendUnsettled { txid: txid(t) }
             }
             R::LockInputsSpent(t) => Self::LockInputsSpent { txid: txid(t) },
+            R::LockCoinsUncounted(t) => Self::LockCoinsUncounted { txid: txid(t) },
             R::LockAbandoned(t) => Self::LockAbandoned { txid: txid(t) },
             R::MissesSignedLock(t) => Self::MissesSignedLock { txid: txid(t) },
             R::UnattributedLock(t) => Self::UnattributedLock { txid: txid(t) },
@@ -844,8 +973,8 @@ pub enum TxActionRefusalName {
     /// Abandon can go through after a restart and a rescan from the
     /// wallet's birth (the message says so).
     RescanFirst,
-    /// A later transaction that spends from it is already locked or
-    /// confirmed, so this one will confirm too.
+    /// This transaction can't be abandoned because a later transaction
+    /// that depends on it is already locked or confirmed.
     SettledDescendant,
     /// A saved transaction of the loaded wallet `walletId` names didn't
     /// read at its load, so what descends from this one is unknown.
@@ -953,6 +1082,7 @@ into_code!(
     Contact(ContactCode),
     Invitation(InvitationCode),
     Connect(ConnectCode),
+    Sign(SignCode),
     Avatar(AvatarCode),
     Credits(CreditsCode),
     Shielded(ShieldedCode),

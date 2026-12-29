@@ -1,9 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { continueWithoutMixing } from "./dashpay";
-import { fixtureUrl, THEMES, trackPageErrors } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors } from "./helpers";
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`mid-sync pill and status bar open sync progress (${theme})`, async ({ page }) => {
     const errors = trackPageErrors(page);
     await page.goto(fixtureUrl("dashpay-waiting-for-sync", theme));
@@ -12,9 +12,9 @@ for (const theme of THEMES) {
     // 1. Home "Get a DashPay username" card pill: button semantics, accessible name, click & keyboard.
     const pill = page.getByTestId("dashpay-card-note");
     await expect(pill).toBeVisible();
-    await expect(pill).toHaveText(/^Available after sync finishes · \d+\.\d%$/);
+    await expect(pill).toHaveText(/^Available after sync finishes · \d+%$/);
     await expect(pill).toHaveRole("button");
-    await expect(pill).toHaveAccessibleName(/^Available after sync finishes · \d+\.\d% — Show sync progress$/);
+    await expect(pill).toHaveAccessibleName(/^Available after sync finishes · \d+% — Show sync progress$/);
 
     await pill.click();
     const sheet = page.getByTestId("sync-sheet");
@@ -42,7 +42,7 @@ for (const theme of THEMES) {
     const statusTrigger = page.getByTestId("status-sync-trigger");
     await expect(statusTrigger).toBeVisible();
     await expect(statusTrigger).toHaveRole("button");
-    await expect(statusTrigger).toHaveAccessibleName(/^Synchronizing with network… \d+\.\d% — Show sync progress$/);
+    await expect(statusTrigger).toHaveAccessibleName(/^Synchronizing with network… \d+% — Show sync progress$/);
     await expect(page.getByTestId("status-state")).toHaveText("Synchronizing with network…");
 
     await statusTrigger.click();
@@ -98,7 +98,7 @@ for (const theme of THEMES) {
     await field.fill("alice-77");
     await expect(page.getByTestId("registration-availability")).toHaveText("Username available");
     await expect(reason).toBeVisible();
-    await expect(reason).toContainText("after sync finishes");
+    await expect(reason).toContainText("once the wallet has synced");
     await expect(next).toBeDisabled();
 
     // Pressing Enter never advances to confirm, instant offer, or signing.

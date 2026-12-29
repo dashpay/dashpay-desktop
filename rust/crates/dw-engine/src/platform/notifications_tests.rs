@@ -605,8 +605,8 @@ fn a_removal_that_could_not_record_the_wallet_is_finished_by_the_reimport() {
 /// T2, read-only: fixture wallet A restored into a fresh engine on public
 /// testnet brings back its contacts (B at least) with no news at all:
 /// every contact row is read, each contact has one "accepted" or "is now
-/// your contact" event, and only names (DEC-114 (4): their time may be
-/// unknown) can count unread. A later DashPay pass (the loop's own, a
+/// your contact" event, and nothing counts unread: names with no time of
+/// their own are stored read too (DEC-114 (4)'s residual, closed). A later DashPay pass (the loop's own, a
 /// minute on) adds no row and no news.
 #[test]
 #[ignore = "public testnet; set DW_DP205_TESTNET_FIXTURE"]
@@ -672,12 +672,8 @@ fn t2_a_testnet_restore_makes_no_news() {
     };
     let rows = journal();
     eprintln!("A after {:?}: contacts {others:?}, {rows:#?}", t0.elapsed());
-    let unread = rows.iter().filter(|r| r.read_at.is_none());
-    assert!(
-        unread.clone().all(|r| r.kind == "username_registered"),
-        "unread after a restore: {rows:?}"
-    );
-    let unread = unread.count() as u32;
+    let unread = rows.iter().filter(|r| r.read_at.is_none()).count() as u32;
+    assert_eq!(unread, 0, "unread after a restore: {rows:?}");
     for other in &others {
         let made = (rows.iter())
             .filter(|r| r.contact == *other)
@@ -940,6 +936,7 @@ mod vectors {
                         contact,
                         reference,
                         read_at,
+                        at: None,
                         unless_any: &[],
                     },
                 )

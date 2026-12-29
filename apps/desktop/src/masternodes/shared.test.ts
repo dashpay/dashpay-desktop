@@ -164,10 +164,10 @@ describe("the session's render per network", () => {
   it("says coins are reserved whole on Join, the setup estimate and Keep", () => {
     expect(t("masternodes.shared.row.joinButton", { amount: "300 DASH" })).toBe("Join: reserve coins covering 300 DASH");
     expect(t("masternodes.shared.funding.estimateCoordinator", { amount: "400.001 DASH", share: "400 DASH", fee: "0.001 DASH" })).toBe(
-      "Coins covering about 400.001 DASH will be reserved: your 400 DASH share and the 0.001 DASH network fee. Coins are reserved whole, so if a coin is larger than needed, all of it stays unavailable for other payments while the session lasts.",
+      "Coins covering about 400.001 DASH are reserved: your 400 DASH share and the 0.001 DASH network fee. Whole coins are reserved.",
     );
     expect(t("masternodes.shared.close.text", { debit: "300 DASH" })).toBe(
-      "Keeping it leaves the coins covering your 300 DASH reserved, whole, so you can carry on where you left off. Discarding releases them. If the others are still waiting for you, they have to start over.",
+      "Keeping it keeps the coins for your 300 DASH reserved. Discarding releases them, and the others have to start over.",
     );
   });
 
@@ -270,9 +270,9 @@ describe("the grant cap of a sign or send", () => {
 
 describe("sign and send copy", () => {
   it("drops B7's 'can't sign or send yet' sentence wherever sends are on", () => {
-    expect(reservationNote(NETWORKS.mainnet)).toContain("can't sign or send");
+    expect(reservationNote(NETWORKS.mainnet)).toContain("can't send");
     for (const n of [NETWORKS.testnet, NETWORKS.regtest, NETWORKS.devnet]) {
-      expect(reservationNote(n), n.kind).not.toContain("can't sign or send");
+      expect(reservationNote(n), n.kind).not.toContain("can't send");
       expect(reservationNote(NETWORKS.mainnet).startsWith(reservationNote(n)), n.kind).toBe(true);
     }
   });

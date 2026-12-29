@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { seedExplainerDismissed } from "./coinjoin";
-import { authorize, fixtureUrl, openToolsTab, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { authorize, fixtureUrl, keepToast, openToolsTab, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 import { checkArea, PSEUDO } from "./pseudo";
 
 // Localization (MP-14): CoinJoin under the two pseudo-locales (./pseudo.ts): the CoinJoin page
@@ -23,16 +23,16 @@ async function openCoinJoin(page: Page, scenario: string, theme: Theme, lang: st
 }
 
 /** Formatted Dash amounts shown as plain strings (e.g. "0.200002 tDASH", "1,000 tDASH"). */
-const AMOUNTS = [/^[\p{Nd}.,٫٬\s•*]+ (t?DASH|mDASH|μDASH|duffs)(, [\p{Nd}.,٫٬\s•*]+ (t?DASH|mDASH|μDASH|duffs))*$/u];
+const AMOUNTS = [/^[\p{Nd}.,٫٬\s•*<\u2066\u2069]+ (t?DASH|mDASH|μDASH|duffs)(, [\p{Nd}.,٫٬\s•*]+ (t?DASH|mDASH|μDASH|duffs))*$/u];
 
 /** Move mixed coins ▸ Move to Shielded, approved; `prep` sets how the fixture's lock ends. */
-async function shieldMove(page: Page, theme: Theme, lang: string, prep: string) {
+async function shieldMove(page: Page, theme: Theme, lang: string, prep: string, toast = false) {
   await openCoinJoin(page, "coinjoin-move", theme, lang);
   await page.evaluate(prep);
   await page.getByTestId("coinjoin-move-shield").click();
   await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-step", "confirm");
-  await page.getByTestId("move-mixed-confirm").click();
-  await authorize(page);
+  if (toast) await keepToast(page);
+  await authorize(page, page.getByTestId("move-mixed-confirm"));
 }
 
 /** Each way a move to Shielded ends, after approval: the fixture's lock and the text it shows. */
@@ -53,26 +53,26 @@ const STATES: Record<string, State> = {
   "explainer": {
     roots: ["coinjoin-explainer"],
     open: async (page, theme, lang) => {
-      await openCoinJoin(page, "funded", theme, lang);
+      await openCoinJoin(page, "coinjoin-enabled", theme, lang);
       await page.getByTestId("coinjoin-explainer-open").click();
       await expect(page.getByTestId("coinjoin-explainer")).toBeVisible();
     },
   },
   "page-mixing-details": {
-    roots: ["page-coinJoin"],
+    roots: ["page-coinJoin", "coinjoin-details"],
     open: async (page, theme, lang) => {
       await openCoinJoin(page, "coinjoin-mixing", theme, lang);
       await expect(page.getByTestId("coinjoin-status")).toHaveAttribute("data-state", "mixing");
-      await page.getByTestId("coinjoin-details").locator("summary").click();
+      await page.getByTestId("coinjoin-details-open").click();
       await expect(page.getByTestId("coinjoin-sessions").locator("tbody tr")).toHaveCount(1);
     },
   },
   "page-empty": {
-    roots: ["page-coinJoin"],
+    roots: ["page-coinJoin", "coinjoin-details"],
     open: async (page, theme, lang) => {
-      await openCoinJoin(page, "empty", theme, lang);
+      await openCoinJoin(page, "coinjoin-empty", theme, lang);
       await expect(page.getByTestId("coinjoin-status")).toHaveAttribute("data-state", "tooLittle");
-      await page.getByTestId("coinjoin-details").locator("summary").click();
+      await page.getByTestId("coinjoin-details-open").click();
       await expect(page.getByTestId("coinjoin-sessions")).toBeVisible();
     },
   },
@@ -93,7 +93,7 @@ const STATES: Record<string, State> = {
   "page-read-failed": {
     roots: ["page-coinJoin"],
     open: async (page, theme, lang) => {
-      await page.goto(fixtureUrl("funded", theme, `&fail=coinjoin_status:none&lang=${lang}`));
+      await page.goto(fixtureUrl("coinjoin-enabled", theme, `&fail=coinjoin_status:none&lang=${lang}`));
       await page.getByTestId("toolbar").waitFor();
       await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "coinJoin" }));
       await expect(page.getByTestId("coinjoin-status")).toHaveAttribute("data-state", "readFailed");
@@ -144,8 +144,7 @@ const STATES: Record<string, State> = {
       await openCoinJoin(page, "coinjoin-move-partial", theme, lang);
       await page.getByTestId("coinjoin-move-open").click();
       await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-step", "confirm");
-      await page.getByTestId("move-mixed-confirm").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("move-mixed-confirm"));
       await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-outcome", "partial");
     },
   },
@@ -155,8 +154,7 @@ const STATES: Record<string, State> = {
       await openCoinJoin(page, "coinjoin-move-unknown", theme, lang);
       await page.getByTestId("coinjoin-move-open").click();
       await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-step", "confirm");
-      await page.getByTestId("move-mixed-confirm").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("move-mixed-confirm"));
       await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-outcome", "unknown");
     },
   },
@@ -166,8 +164,7 @@ const STATES: Record<string, State> = {
       await openCoinJoin(page, "coinjoin-move-unknown", theme, lang);
       await page.getByTestId("coinjoin-move-open").click();
       await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-step", "confirm");
-      await page.getByTestId("move-mixed-confirm").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("move-mixed-confirm"));
       await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-outcome", "unknown");
       await page.getByTestId("move-mixed-resend").click();
       await expect(page.getByTestId("move-mixed-resent")).toBeVisible();
@@ -179,8 +176,7 @@ const STATES: Record<string, State> = {
       await openCoinJoin(page, "coinjoin-move", theme, lang);
       await page.getByTestId("coinjoin-move-open").click();
       await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-step", "confirm");
-      await page.getByTestId("move-mixed-confirm").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("move-mixed-confirm"));
       await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-outcome", "done");
     },
   },
@@ -195,7 +191,6 @@ const STATES: Record<string, State> = {
   },
   "move-shielded-added": {
     roots: ["move-mixed-sheet"],
-    data: [/^fixture: .+$/],
     open: async (page, theme, lang) => {
       await shieldMove(page, theme, lang, SHIELD_OUTCOMES["added"]);
       await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-outcome", "shielded");
@@ -204,14 +199,13 @@ const STATES: Record<string, State> = {
   "move-shielded-waiting": {
     roots: ["toast"],
     open: async (page, theme, lang) => {
-      await shieldMove(page, theme, lang, SHIELD_OUTCOMES["waiting"]);
+      await shieldMove(page, theme, lang, SHIELD_OUTCOMES["waiting"], true);
       await expect(page.getByTestId("move-mixed-sheet")).toHaveCount(0);
       await expect(page.getByTestId("toast")).toBeVisible();
     },
   },
   "move-shielded-checking": {
     roots: ["move-mixed-sheet"],
-    data: [/^fixture: .+$/],
     open: async (page, theme, lang) => {
       await shieldMove(page, theme, lang, SHIELD_OUTCOMES["checking"]);
       await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-outcome", "shielded");
@@ -219,7 +213,6 @@ const STATES: Record<string, State> = {
   },
   "move-shielded-not-applied": {
     roots: ["move-mixed-sheet"],
-    data: [/^fixture: .+$/],
     open: async (page, theme, lang) => {
       await shieldMove(page, theme, lang, SHIELD_OUTCOMES["not-applied"]);
       await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-outcome", "shielded");
@@ -257,7 +250,7 @@ const STATES: Record<string, State> = {
   },
 };
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   for (const pseudo of PSEUDO)
     for (const [name, state] of Object.entries(STATES))
       test(`CoinJoin ${name} shows only catalog text under ${pseudo[0]}, fits, and passes axe, ${theme}`, async ({ page }, info) => {
@@ -277,11 +270,8 @@ const SETTINGS_ENGLISH = [
   "Mixing rounds",
   "Target balance",
   "Parallel sessions",
-  "Inputs per denomination",
-  "This setting determines the amount of individual masternodes",
-  "This amount acts as a threshold",
-  "Use this many separate masternodes",
-  "How many inputs of each denominated amount",
+  "Coins per amount",
+  "More rounds: more privacy",
 ];
 
 {
@@ -324,7 +314,7 @@ async function lefts(page: Page, root: string | Locator, re: RegExp): Promise<[n
 test.describe("numbers keep their order under ar-XB", () => {
   async function openDetails(page: Page) {
     await openCoinJoin(page, "coinjoin-mixing", "light", "ar-XB");
-    await page.getByTestId("coinjoin-details").locator("summary").click();
+    await page.getByTestId("coinjoin-details-open").click();
   }
 
   test("the session details' amount comes before its unit", async ({ page }) => {
@@ -378,7 +368,7 @@ test("the possibly-sent refusal of a move to Shielded follows a language change 
   const errors = trackPageErrors(page);
   await shieldMove(page, "light", "en", `window.__dwFixture.world.coinjoin.drainUnknown = "next"`);
   const refusal = page.getByTestId("move-mixed-refusal");
-  await expect(refusal).toHaveText("The payment may have been sent. Open Tools ▸ Repair to settle it; you can move Dash into Shielded again once it has.");
+  await expect(refusal).toHaveText("This may have been sent. Open Tools ▸ Repair to settle it before moving into Shielded again.");
   await page.evaluate(() => window.__dwFixture!.setLanguage("en-XA"));
   await expect(refusal).toHaveText(/^⟦.+⟧$/);
   expect(errors).toEqual([]);

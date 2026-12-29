@@ -3,7 +3,7 @@
 //!
 //! Flow: [`NetworkSession::new_tx_draft`] → setters (offline validation) →
 //! [`TxDraft::estimate`] (plan only) → [`TxDraft::prepare`] (plan, redeem the
-//! `Spend` grant, build and sign through the vault's `VaultSigner`, reserve
+//! `Payment` or `Spend` grant, build and sign through the vault's `VaultSigner`, reserve
 //! the inputs) → [`TxDraft::broadcast`] or [`TxDraft::abandon`].
 //!
 //! Funds and reservations go through platform-wallet's
@@ -18,18 +18,21 @@
 //! spending limit means the same in both. The fee alone is also bounded by
 //! [`MAX_TX_FEE`] (`send.absurd_fee`).
 
+mod approval;
+pub(crate) mod chain;
 mod contact;
 #[cfg(test)]
 mod contact_tests;
 #[cfg(test)]
 mod flow_tests;
+pub(crate) mod payout;
 pub(crate) mod plan;
 pub(crate) mod psbt;
 pub mod route;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -48,8 +51,9 @@ use platform_wallet::PlatformWalletError;
 use platform_wallet::wallet::core::{SEND_FUNDING_SOURCES, SignedCoreTransaction};
 use platform_wallet::wallet::platform_wallet::PlatformWallet;
 
-use self::plan::{InputChoice, MAX_MONEY, Plan, PlanError, PlanOutput, dust_threshold};
+use self::plan::{ChangeRule, InputChoice, MAX_MONEY, Plan, PlanError, PlanOutput, dust_threshold};
 use crate::coins::{CoinFence, CoinSnapshot, now_secs};
+use crate::platform::Waiting;
 use crate::platform::lease::fence::HandOff;
 use crate::platform::lease::{
     AdmitRequest, ArtifactId, ArtifactKind, DispatchScope, Lease, LeaseError, Outcome, Settlement,
@@ -58,6 +62,7 @@ use crate::platform::lease::{
 use crate::platform::payment_locks::Pair;
 use crate::{EngineError, NetworkSession, WalletId};
 
+pub use self::approval::{PaymentPayee, PaymentTerms};
 pub use self::contact::ContactRecipient;
 pub(crate) use self::contact::check_payee;
 
@@ -65,18 +70,30 @@ pub(crate) use self::contact::check_payee;
 pub const MAX_TX_FEE: u64 = 10_000_000;
 /// Minimum relay fee rate and the floor of a custom rate, duffs per kB.
 pub const MIN_FEE_PER_KB: u64 = 1_000;
+/// The recommended rate, duffs per kB: 100 duffs a byte, as the official
+/// mobile apps pay. A node whose mempool is full raises its own minimum above
+/// [`MIN_FEE_PER_KB`] and drops a payment below it without a word, so the
+/// payment stayed unconfirmed with its coins held (mainnet, 2026-12-03;
+/// dash-wallet f9d693fc7).
+pub const RECOMMENDED_FEE_PER_KB: u64 = 100_000;
 /// Highest custom fee rate accepted, duffs per kB (0.1 DASH/kB, Dash Core's
 /// maximum broadcast fee rate).
 pub const MAX_FEE_PER_KB: u64 = 10_000_000;
 /// Longest confirmation target dash-qt offers (QT-057).
 pub const MAX_CONF_TARGET: u32 = 1008;
+/// The most change, in duffs, [`TxDraft::small_change_to_fee`] gives to the
+/// fee: a coin worth less than what spending it later would reveal.
+pub const SMALL_CHANGE: u64 = 200_000;
 
 /// Which coins a draft may spend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoinSource {
-    /// Every spendable coin of the standard accounts (BIP44, BIP32, DashPay
-    /// receiving), except user-locked, reserved, immature and untrusted
-    /// unconfirmed ones. CoinJoin coins are never pooled with them.
+    /// Automatic selection ([`NetworkSession::payment_coins`]): the
+    /// standard accounts' coins (BIP44, BIP32, DashPay receiving), trusted
+    /// first, then unconfirmed ones ("Spend unconfirmed funds"), then CoinJoin
+    /// denominations, fully mixed ones last; a CoinJoin-account one only
+    /// while no session of the wallet runs. Never a held, immature or
+    /// collateral coin.
     Any,
     /// Only fully mixed CoinJoin coins, confirmed or InstantSend-locked
     /// (QT-051, the CoinJoin send page). The transaction has no change
@@ -90,7 +107,7 @@ pub enum CoinSource {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeeMode {
-    /// On SPV every target uses the minimum relay fee (DESIGN-opus §1.14).
+    /// On SPV every target pays [`RECOMMENDED_FEE_PER_KB`].
     Recommended { target_blocks: u32 },
     /// Custom rate, duffs per 1000 bytes.
     PerKb(u64),
@@ -106,7 +123,7 @@ impl FeeMode {
                         "confirmation target {target_blocks} is outside 1..={MAX_CONF_TARGET}"
                     )));
                 }
-                Ok(FeeRate::new(MIN_FEE_PER_KB))
+                Ok(FeeRate::new(RECOMMENDED_FEE_PER_KB))
             }
             FeeMode::PerKb(rate) => {
                 if !(MIN_FEE_PER_KB..=MAX_FEE_PER_KB).contains(&rate) {
@@ -171,6 +188,12 @@ pub enum SendFailure {
     AbsurdFee { fee: u64 },
     #[error("transaction too large")]
     TxTooLarge,
+    /// The payment spends unconfirmed coins whose unconfirmed ancestors or
+    /// descendants would pass the mempool's chain limits ([`chain`]): the
+    /// network would refuse it. Dash Core's "Transaction has too long of a
+    /// mempool chain".
+    #[error("transaction has too long of a mempool chain")]
+    TooLongMempoolChain,
     #[error("invalid change address")]
     InvalidChangeAddress,
     #[error("watch-only wallet")]
@@ -200,9 +223,11 @@ pub enum SendFailure {
     /// `send.cancelled`).
     #[error("cancelled before anything was sent")]
     Cancelled,
-    /// Not sent, but its saved copy could not be removed: its coins stay
-    /// reserved until a restart lists it pending, to be abandoned.
-    #[error("not sent; its coins stay reserved until a restart")]
+    /// The saved copy could not be removed. A payment already holds its
+    /// coins. A rejected PSBT only holds them from the next start.
+    #[error(
+        "not sent. After restart, abandon the pending transaction in Activity to release its coins."
+    )]
     HeldUntilRestart,
     /// A stored payment's record could not be read, or the sent marks could
     /// not. Its coins stay set aside until DashPay Desktop is opened again (#1221).
@@ -339,6 +364,11 @@ pub struct TxEstimate {
     /// The part of `fee` beyond the draft's rate for `size_bytes`: a
     /// CoinJoin payment's change and a dust remainder (U-06b).
     pub left_over: u64,
+    /// As [`PreparedSummary::waits_for_incoming`], for the review before
+    /// the user authorises the payment.
+    pub waits_for_incoming: bool,
+    /// As [`PreparedSummary::spends_fully_mixed`], for the review.
+    pub spends_fully_mixed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -360,6 +390,11 @@ pub struct PreparedOutput {
     pub label: Option<String>,
 }
 
+/// The refusal of a payment that has to be InstantSend-locked inside a
+/// provider's window (a gift card, a swap) when a coin it would spend waits
+/// for the payment that sent it.
+pub const WAITS_FOR_INCOMING: &str = "This payment has to arrive within minutes. Choose coins that are not waiting for an incoming payment to confirm.";
+
 /// What the confirm dialog shows (QT-059, IOS-046), read from the signed
 /// transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -377,8 +412,15 @@ pub struct PreparedSummary {
     /// Paid to scripts the wallet does not own.
     pub external_sent: u64,
     /// `external_sent + fee`: inputs minus outputs back to the wallet; the
-    /// figure the `Spend` grant caps.
+    /// figure the grant caps.
     pub total_debit: u64,
+    /// It spends a coin someone else sent that is neither locked nor
+    /// confirmed (coin control's choice): it waits for that payment to
+    /// confirm, and may never confirm if its sender replaces it.
+    pub waits_for_incoming: bool,
+    /// It spends a fully mixed CoinJoin denomination (the rounds walk of
+    /// [`crate::coinjoin`]).
+    pub spends_fully_mixed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -401,6 +443,12 @@ pub(crate) enum SpendOwner {
     Mixing(u64),
     /// A claim from a fork store whose repair failed. Held until close.
     LegacyRepair,
+    /// A payment a hardware wallet signed, by its unsigned txid
+    /// ([`dw_psbt::unsigned_txid`]): held from the signature until the
+    /// wallet sees the coin spent (this payment broadcast, here or
+    /// elsewhere, or a rival) or the session closes. Signing or
+    /// broadcasting the same payment again is not held back by it.
+    Device(dashcore::Txid),
 }
 
 static NEXT_MIXING_SESSION: AtomicU64 = AtomicU64::new(1);
@@ -432,13 +480,80 @@ impl SpendOwner {
 pub(crate) struct PendingSpends {
     inner: Mutex<WalletClaims>,
     generation: AtomicU64,
+    /// Per wallet, the dropped payments whose release still runs
+    /// ([`ReleaseClaim::running`]), and the signal that one ended.
+    releasing: Mutex<HashMap<WalletId, usize>>,
+    released: tokio::sync::Notify,
+    /// Tests: the coin reads that found a release running.
+    #[cfg(test)]
+    pub(crate) release_waits: AtomicU64,
+    /// Tests: how long a coin read waits for them, instead of
+    /// [`RELEASE_WAIT`].
+    #[cfg(test)]
+    pub(crate) release_wait: Mutex<Option<std::time::Duration>>,
 }
+
+/// How long a coin read waits for the releases of the wallet's dropped
+/// payments ([`PendingSpends::releases_settled`]): one task hop and a
+/// key-wallet write normally; past it the coins read as still held. Under a
+/// network switch's drain (2 s), and not waited while a switch pauses the
+/// gate ([`NetworkSession::coin_snapshot`]): a release waits for a paused
+/// gate, and the read it holds up must not make the switch refuse as busy.
+const RELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 type WalletClaims = HashMap<WalletId, HashMap<OutPoint, HashMap<SpendOwner, u64>>>;
 
 impl PendingSpends {
     fn map(&self) -> std::sync::MutexGuard<'_, WalletClaims> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn releasing(&self) -> std::sync::MutexGuard<'_, HashMap<WalletId, usize>> {
+        self.releasing.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn release_started(&self, wallet: WalletId) {
+        *self.releasing().entry(wallet).or_default() += 1;
+    }
+
+    fn release_ended(&self, wallet: &WalletId) {
+        {
+            let mut releasing = self.releasing();
+            if let Some(n) = releasing.get_mut(wallet) {
+                *n -= 1;
+                if *n == 0 {
+                    releasing.remove(wallet);
+                }
+            }
+        }
+        self.released.notify_waiters();
+    }
+
+    /// Waits up to [`RELEASE_WAIT`] for the releases of `wallet`'s dropped
+    /// payments that still run (#2329): a dropped payment keeps its coins
+    /// claimed until key-wallet abandons its signed copy on a spawned task,
+    /// so a read in between saw a funded wallet's coins held, and Max or a
+    /// payment prepared right after read a balance of 0.
+    pub(crate) async fn releases_settled(&self, wallet: &WalletId) {
+        #[cfg(test)]
+        let bound =
+            (*self.release_wait.lock().unwrap_or_else(|p| p.into_inner())).unwrap_or(RELEASE_WAIT);
+        #[cfg(not(test))]
+        let bound = RELEASE_WAIT;
+        let settled = async {
+            loop {
+                let notified = self.released.notified();
+                let mut notified = std::pin::pin!(notified);
+                notified.as_mut().enable();
+                if !self.releasing().contains_key(wallet) {
+                    return;
+                }
+                #[cfg(test)]
+                self.release_waits.fetch_add(1, Ordering::SeqCst);
+                notified.await;
+            }
+        };
+        let _ = tokio::time::timeout(bound, settled).await;
     }
 
     /// The coins any owner holds.
@@ -449,10 +564,11 @@ impl PendingSpends {
             .unwrap_or_default()
     }
 
-    /// The coins any owner holds, and the subset held only by CoinJoin mixing sessions.
+    /// The coins any owner but `exempt` holds, and the subset held only by CoinJoin mixing sessions.
     pub(crate) fn snapshot_by_kind(
         &self,
         wallet: &WalletId,
+        exempt: Option<SpendOwner>,
     ) -> (HashSet<OutPoint>, HashSet<OutPoint>) {
         let map = self.map();
         let Some(claims) = map.get(wallet) else {
@@ -461,6 +577,9 @@ impl PendingSpends {
         let mut all = HashSet::with_capacity(claims.len());
         let mut mixing_only = HashSet::new();
         for (o, owners) in claims {
+            if owners.keys().all(|w| Some(*w) == exempt) {
+                continue;
+            }
             all.insert(*o);
             if !owners.is_empty() && owners.keys().all(|w| matches!(w, SpendOwner::Mixing(_))) {
                 mixing_only.insert(*o);
@@ -472,12 +591,44 @@ impl PendingSpends {
     /// The coins an owner other than `owner` holds (a ProTx resend's
     /// check, MG-04 D7).
     pub(crate) fn held_by_others(&self, wallet: &WalletId, owner: SpendOwner) -> HashSet<OutPoint> {
+        self.held_besides(wallet, &[owner])
+    }
+
+    /// The coins an owner that is none of `owners` holds.
+    pub(crate) fn held_besides(
+        &self,
+        wallet: &WalletId,
+        owners: &[SpendOwner],
+    ) -> HashSet<OutPoint> {
         self.map()
             .get(wallet)
             .map(|claims| {
                 claims
                     .iter()
-                    .filter(|(_, owners)| owners.keys().any(|o| *o != owner))
+                    .filter(|(_, held)| held.keys().any(|o| !owners.contains(o)))
+                    .map(|(o, _)| *o)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The coins a hardware wallet's payment other than `owner` holds
+    /// ([`SpendOwner::Device`]).
+    pub(crate) fn held_by_other_devices(
+        &self,
+        wallet: &WalletId,
+        owner: SpendOwner,
+    ) -> HashSet<OutPoint> {
+        self.map()
+            .get(wallet)
+            .map(|claims| {
+                claims
+                    .iter()
+                    .filter(|(_, owners)| {
+                        owners
+                            .keys()
+                            .any(|o| *o != owner && matches!(o, SpendOwner::Device(_)))
+                    })
                     .map(|(o, _)| *o)
                     .collect()
             })
@@ -722,9 +873,20 @@ struct DraftState {
     /// cross-chain swap deposit (`VOUT0 vault / VOUT1 OP_RETURN / VOUT2 change→VIN0`,
     /// preserving output order with no BIP-69 sorting).
     swap_memo: Option<Vec<u8>>,
+    /// Set by `require_instant_send`: the payment has to be
+    /// InstantSend-locked inside a merchant's window (a BIP70 payment
+    /// request), so it spends no coin that waits for an incoming payment.
+    instant_send: bool,
     /// Cleared by `keep_out_of_address_book`: a broadcast adds no
     /// address-book entry for its recipients.
     address_book: bool,
+    /// Set by `spend_whole`: the chosen coins are spent whole. The
+    /// transaction has no change output, and what the coins hold beyond the
+    /// recipients is its fee.
+    whole: bool,
+    /// Set by `small_change_to_fee`: automatic change of at most
+    /// [`SMALL_CHANGE`] is fee.
+    small_change_to_fee: bool,
 }
 
 static NEXT_DRAFT_ID: AtomicU64 = AtomicU64::new(1);
@@ -739,6 +901,7 @@ pub struct TxDraft {
     /// Binds the drafts's `PreparedTx`s to it.
     id: u64,
     state: Mutex<DraftState>,
+    psbt_payment: Mutex<Option<psbt::DraftPayment>>,
     /// Coins coin control may spend although a tracked asset lock reserves
     /// them: only Repair's self-spend sets any (E0-04 §6.5,
     /// [`crate::coins::WalletCoin::self_spend_selectable`]).
@@ -783,6 +946,12 @@ impl std::fmt::Debug for TxDraft {
     }
 }
 
+impl Drop for TxDraft {
+    fn drop(&mut self) {
+        self.waits_no_more();
+    }
+}
+
 /// What a draft resolved to against the current wallet state.
 struct Resolved {
     plan: Plan,
@@ -792,9 +961,21 @@ struct Resolved {
     /// The wallet's processed height the plan was made at (coinbase
     /// maturity in key-wallet's selector).
     height: u32,
-    /// Funded by fully mixed CoinJoin coins (no change; signed by the
-    /// engine, not key-wallet's builder, which would add change).
-    coinjoin: bool,
+    /// No change output: funded by fully mixed CoinJoin coins, chosen
+    /// coins spent whole, or small change given to the fee. Signed by the engine, not key-wallet's builder,
+    /// which would add change.
+    no_change: bool,
+    /// An ordinary payment spending a denomination of the CoinJoin account
+    /// ([`Denominations`]): key-wallet's builder funds from the funding
+    /// accounts only, so the engine assembles and signs it, its change to
+    /// a fresh BIP44 internal address (or the custom change address).
+    pooled: bool,
+    /// An input is a coin someone else sent that is neither locked nor
+    /// confirmed, or descends from one (coin control's choice alone): the
+    /// payment can be neither InstantSend-locked nor mined before it.
+    waits_for_incoming: bool,
+    /// An input is a fully mixed CoinJoin denomination.
+    spends_fully_mixed: bool,
     fully_mixed_only: bool,
     /// A contact payment's pair (DP3-01): `recipients[0]` pays it.
     contact: Option<Pair>,
@@ -809,7 +990,21 @@ struct Resolved {
     address_book: bool,
 }
 
+type RecipientRecord = (String, Option<String>, Option<String>);
+
+struct MetadataPolicy {
+    address_book: bool,
+    coinjoin_send: bool,
+}
+
 impl Resolved {
+    fn recipient_records(&self) -> Vec<RecipientRecord> {
+        self.recipients
+            .iter()
+            .map(|rc| (rc.address.to_string(), rc.label.clone(), rc.message.clone()))
+            .collect()
+    }
+
     fn check_invoice(
         &self,
         invoice: Option<&(String, u64, tokio::time::Instant)>,
@@ -828,18 +1023,27 @@ impl Resolved {
                 "Refresh the gift card quote and confirm the payment again.".into(),
             ));
         }
+        // An invoice is paid when InstantSend locks the payment inside its
+        // window, which a coin not locked yet prevents.
+        if self.waits_for_incoming {
+            return Err(EngineError::InvalidArgument(WAITS_FOR_INCOMING.into()));
+        }
         Ok(())
     }
 
     /// key-wallet's builder for exactly this plan: the planned inputs, the
     /// recipient outputs and the change as an explicit output paying
     /// `change`. The builder always budgets a change output; without change
-    /// any P2PKH address keeps its estimate equal to the plan's.
+    /// any P2PKH address keeps its estimate equal to the plan's. Its selector
+    /// stops once the inputs pay for themselves. Smallest first, it keeps a
+    /// coin worth less than its own input fee (Max, coin control); it can
+    /// stop before the last one when each barely pays for itself, which
+    /// [`Self::dry_run`] refuses. The inputs are sorted afterwards.
     fn builder(&self, change: &Address) -> TransactionBuilder {
         let mut builder = TransactionBuilder::new()
             .set_fee_rate(self.fee_rate)
             .set_current_height(self.height)
-            .set_selection_strategy(SelectionStrategy::LargestFirst)
+            .set_selection_strategy(SelectionStrategy::SmallestFirst)
             .set_change_address(change.clone())
             .add_inputs(self.plan.inputs.clone());
         for (rc, amount) in self.recipients.iter().zip(&self.plan.amounts) {
@@ -852,14 +1056,13 @@ impl Resolved {
     }
 
     /// Builds the plan unsigned with no reservation set attached (nothing is
-    /// reserved) and checks that key-wallet keeps it: its selector leaves
-    /// out a planned input worth no more than its own input fee, which coin
-    /// control must not do. Runs before a grant is redeemed, so such a plan
-    /// fails without consuming the grant. The change script is the custom
+    /// reserved) and checks that key-wallet keeps it. Runs before a grant is
+    /// redeemed, so a plan it does not keep fails without consuming the
+    /// grant. The change script is the custom
     /// change address, or for `Auto` the first input's P2PKH address, which
     /// has the length of the fresh change address `prepare` derives.
     fn dry_run(&self) -> Result<(), EngineError> {
-        if self.coinjoin || self.data.is_some() || self.swap_memo.is_some() {
+        if self.no_change || self.pooled || self.data.is_some() || self.swap_memo.is_some() {
             return Ok(());
         }
         let change = match (&self.change, self.plan.inputs.first()) {
@@ -895,25 +1098,48 @@ impl NetworkSession {
 
     /// The transaction durably recorded for a payment invoice, if any: its
     /// global row, or for a wallet restored from a backup, the reverse row
-    /// in the wallet's scope.
+    /// in the wallet's scope. For an invoice paid from Shielded, the hash of
+    /// the send's Platform transition, until it is proved not executed.
     pub async fn invoice_payment(&self, invoice: [u8; 32]) -> Result<Option<String>, EngineError> {
         let _op = self.enter().await?;
+        self.invoice_payment_of(invoice).await
+    }
+
+    /// [`Self::invoice_payment`] for a caller already inside the session.
+    pub(crate) async fn invoice_payment_of(
+        &self,
+        invoice: [u8; 32],
+    ) -> Result<Option<String>, EngineError> {
         let key = hex::encode(invoice);
-        let scopes: Vec<String> = (self.manager()?.list_wallet_ids_blocking().into_iter())
-            .map(|id| WalletId(id).to_string())
-            .collect();
-        self.appdb_op(move |db| {
-            if let Some(txid) = db.setting(INVOICE_SCOPE, &key)? {
-                return Ok(Some(txid));
-            }
-            for scope in &scopes {
-                if let Some(txid) = crate::tx_actions::restored_invoice_binding(db, scope, &key)? {
-                    return Ok(Some(txid));
+        let wallets = self.invoice_wallets()?;
+        let scopes: Vec<String> = wallets.iter().map(WalletId::to_string).collect();
+        let bound = self
+            .appdb_op(move |db| {
+                if let Some(bound) = db.setting(INVOICE_SCOPE, &key)? {
+                    return Ok(Some(bound));
                 }
-            }
-            Ok(None)
-        })
-        .await
+                for scope in &scopes {
+                    if let Some(bound) =
+                        crate::tx_actions::restored_invoice_binding(db, scope, &key)?
+                    {
+                        return Ok(Some(bound));
+                    }
+                }
+                Ok(None)
+            })
+            .await?;
+        let bound = bound.map(|b| (invoice, b)).into_iter().collect();
+        Ok(
+            crate::platform::shielded_invoice::payments(self, &wallets, bound)
+                .await
+                .remove(&invoice),
+        )
+    }
+
+    fn invoice_wallets(&self) -> Result<Vec<WalletId>, EngineError> {
+        Ok((self.manager()?.list_wallet_ids_blocking().into_iter())
+            .map(WalletId)
+            .collect())
     }
 
     /// Batched [`invoice_payment`](Self::invoice_payment) lookup for multiple
@@ -928,40 +1154,41 @@ impl NetworkSession {
         }
         let _op = self.enter().await?;
         let keys: Vec<([u8; 32], String)> = invoices.iter().map(|i| (*i, hex::encode(i))).collect();
-        let scopes: Vec<String> = (self.manager()?.list_wallet_ids_blocking().into_iter())
-            .map(|id| WalletId(id).to_string())
-            .collect();
-        self.appdb_op(move |db| {
-            let mut found = HashMap::new();
-            let mut missing: HashMap<String, Vec<[u8; 32]>> = HashMap::new();
-            for (invoice, key) in keys {
-                if let Some(txid) = db.setting(INVOICE_SCOPE, &key)? {
-                    found.insert(invoice, txid);
-                } else {
-                    missing.entry(key).or_default().push(invoice);
-                }
-            }
-            if !missing.is_empty() {
-                for scope in &scopes {
-                    if missing.is_empty() {
-                        break;
+        let wallets = self.invoice_wallets()?;
+        let scopes: Vec<String> = wallets.iter().map(WalletId::to_string).collect();
+        let bound = self
+            .appdb_op(move |db| {
+                let mut found = HashMap::new();
+                let mut missing: HashMap<String, Vec<[u8; 32]>> = HashMap::new();
+                for (invoice, key) in keys {
+                    if let Some(txid) = db.setting(INVOICE_SCOPE, &key)? {
+                        found.insert(invoice, txid);
+                    } else {
+                        missing.entry(key).or_default().push(invoice);
                     }
-                    for (entry_key, value) in
-                        db.settings_with_prefix(scope, crate::tx_actions::INVOICE_TX_PREFIX)?
-                    {
-                        if let Some(matched) = missing.remove(&value) {
-                            let txid =
-                                entry_key[crate::tx_actions::INVOICE_TX_PREFIX.len()..].to_owned();
-                            for invoice in matched {
-                                found.insert(invoice, txid.clone());
+                }
+                if !missing.is_empty() {
+                    for scope in &scopes {
+                        if missing.is_empty() {
+                            break;
+                        }
+                        for (entry_key, value) in
+                            db.settings_with_prefix(scope, crate::tx_actions::INVOICE_TX_PREFIX)?
+                        {
+                            if let Some(matched) = missing.remove(&value) {
+                                let txid = entry_key[crate::tx_actions::INVOICE_TX_PREFIX.len()..]
+                                    .to_owned();
+                                for invoice in matched {
+                                    found.insert(invoice, txid.clone());
+                                }
                             }
                         }
                     }
                 }
-            }
-            Ok(found)
-        })
-        .await
+                Ok(found)
+            })
+            .await?;
+        Ok(crate::platform::shielded_invoice::payments(self, &wallets, bound).await)
     }
 
     /// A new draft whose coin control may spend `exempt` although tracked
@@ -999,15 +1226,19 @@ impl NetworkSession {
             session: Arc::clone(self),
             wallet_id,
             id: NEXT_DRAFT_ID.fetch_add(1, Ordering::Relaxed),
+            psbt_payment: Mutex::new(None),
             state: Mutex::new(DraftState {
                 recipients: Vec::new(),
                 source: CoinSource::Any,
-                fee: FeeRate::new(MIN_FEE_PER_KB),
+                fee: FeeRate::new(RECOMMENDED_FEE_PER_KB),
                 change: ChangeTarget::Auto,
                 contact: None,
                 data: None,
                 swap_memo: None,
+                instant_send: false,
                 address_book: true,
+                whole: false,
+                small_change_to_fee: false,
             }),
             exempt,
             coinjoin_exempt,
@@ -1021,8 +1252,10 @@ impl NetworkSession {
     /// balance" starts from (review M-4). Hosts set a recipient to this
     /// minus the other recipients' amounts with `subtract_fee_from_amount`,
     /// so the fee comes out of it whatever the rate. `fee` is validated.
-    /// Excludes user-locked, reserved, immature and untrusted unconfirmed
-    /// coins.
+    /// Excludes user-locked, reserved and immature coins, and every coin
+    /// a payment's automatic selection may not reach for
+    /// ([`crate::coins::WalletCoin::auto_round`]: with "Spend unconfirmed
+    /// funds" on, unconfirmed coins count; off, only trusted ones).
     pub async fn max_spendable(
         self: &Arc<Self>,
         wallet_id: WalletId,
@@ -1034,8 +1267,8 @@ impl NetworkSession {
         self.on_runtime(async move {
             let _op = this.enter().await?;
             let fence = this.coin_fence(wallet_id).await?;
-            let (coins, _) = (this.source_coins(&fence, &source, &HashSet::new(), false)).await?;
-            Ok(coins.iter().map(Utxo::value).sum())
+            let offered = (this.payment_coins(&fence, &source, &HashSet::new(), false)).await?;
+            Ok(offered.rounds.iter().flatten().map(Utxo::value).sum())
         })
         .await
     }
@@ -1043,7 +1276,11 @@ impl NetworkSession {
     /// The coins `source` offers and the wallet height they were read at,
     /// under the fenced wallet's coin fence; coin control may also take the
     /// `exempt` ones a tracked asset lock reserves (only those, CoinJoin
-    /// coins, with `coinjoin_exempt`).
+    /// coins, with `coinjoin_exempt`). `CoinSource::Any` offers trusted
+    /// coins only ([`crate::coins::AutoRound::Trusted`]): what a ProTx
+    /// funds from. An ordinary payment reads [`Self::payment_coins`]. Like
+    /// it, this leaves out a coin past the mempool chain limits or built on
+    /// an asset unlock no block can mine ([`Offered`]).
     pub(crate) async fn source_coins(
         &self,
         fence: &CoinFence,
@@ -1051,9 +1288,53 @@ impl NetworkSession {
         exempt: &HashSet<OutPoint>,
         coinjoin_exempt: bool,
     ) -> Result<(Vec<Utxo>, u32), EngineError> {
+        let mut offered = self
+            .offered_coins(fence, source, exempt, coinjoin_exempt, false)
+            .await?;
+        offered.rounds.truncate(1);
+        Ok((
+            offered.rounds.into_iter().flatten().collect(),
+            offered.height,
+        ))
+    }
+
+    /// [`Self::source_coins`] for an ordinary payment, round by round
+    /// ([`crate::coins::AutoRound`], owner ruling 2026-12-12): automatic
+    /// selection takes the first round's coins, then adds each next
+    /// round's while the earlier ones cannot pay. With "Spend unconfirmed
+    /// funds" off there is one round, of trusted coins. Coin control and
+    /// the CoinJoin source have one round.
+    pub(crate) async fn payment_coins(
+        &self,
+        fence: &CoinFence,
+        source: &CoinSource,
+        exempt: &HashSet<OutPoint>,
+        coinjoin_exempt: bool,
+    ) -> Result<Offered, EngineError> {
+        self.offered_coins(fence, source, exempt, coinjoin_exempt, true)
+            .await
+    }
+
+    async fn offered_coins(
+        &self,
+        fence: &CoinFence,
+        source: &CoinSource,
+        exempt: &HashSet<OutPoint>,
+        coinjoin_exempt: bool,
+        unconfirmed: bool,
+    ) -> Result<Offered, EngineError> {
         if *source == CoinSource::FullyMixedOnly {
             let view = self.mix_view(fence).await?;
-            return Ok((crate::coinjoin::fully_mixed_candidates(&view), view.height));
+            let round = crate::coinjoin::fully_mixed_candidates(&view);
+            let fully_mixed = round.iter().map(|c| c.outpoint).collect();
+            return Ok(Offered {
+                rounds: vec![round],
+                too_long: Vec::new(),
+                height: view.height,
+                coinjoin_coins: HashSet::new(),
+                received: HashSet::new(),
+                fully_mixed,
+            });
         }
         let wallet_id = fence.wallet_id();
         let (marks_unread, held) = self
@@ -1070,9 +1351,138 @@ impl NetworkSession {
         }
         let wallet = self.wallet(&wallet_id).await?;
         let snapshot = self.coin_snapshot(fence, &wallet).await?;
-        let mut coins = candidates(&snapshot, source, exempt, coinjoin_exempt)?;
-        coins.retain(|c| !held.contains(&c.outpoint));
-        Ok((coins, snapshot.height))
+        let reach = unconfirmed && snapshot.spend_unconfirmed;
+        // An ordinary payment spends denominations after every other coin
+        // (Dash Core's `KnapsackSolver`); a ProTx never does.
+        let denominations = if unconfirmed && matches!(source, CoinSource::Any) {
+            let mixing_idle = !self.mixing(wallet_id);
+            let candidate = |c: &crate::coins::WalletCoin| {
+                c.denomination_round(snapshot.height, reach, mixing_idle, false)
+                    .is_some()
+            };
+            let fully_mixed = if snapshot.coins.iter().any(candidate) {
+                let view = self.mix_view(fence).await?;
+                (view.coins.iter())
+                    .filter(|m| m.denominated() && m.fully_mixed)
+                    .map(|m| m.coin.utxo.outpoint)
+                    .collect()
+            } else {
+                HashSet::new()
+            };
+            Some(Denominations {
+                mixing_idle,
+                fully_mixed,
+            })
+        } else {
+            None
+        };
+        let mut rounds = candidates(
+            &snapshot,
+            source,
+            exempt,
+            coinjoin_exempt,
+            reach,
+            denominations.as_ref(),
+        )?;
+        let received: HashSet<OutPoint> = (snapshot.coins.iter())
+            .filter(|c| c.received_unconfirmed())
+            .map(|c| c.utxo.outpoint)
+            .collect();
+        // Coin control may pick a denomination too: the rounds walk runs
+        // only when an offered coin is one.
+        let fully_mixed = match denominations {
+            Some(d) => d.fully_mixed,
+            None => {
+                let offered: HashSet<OutPoint> =
+                    rounds.iter().flatten().map(|c| c.outpoint).collect();
+                let denomination = (snapshot.coins.iter())
+                    .any(|c| c.counted_denomination && offered.contains(&c.utxo.outpoint));
+                // Only what the review says rides on it: a payment the
+                // estimate did not name as fully mixed is refused after
+                // signing if it then is (the renderer's `keepsPromise`).
+                let read = if denomination {
+                    Some(self.mix_view(fence).await)
+                } else {
+                    None
+                };
+                match read {
+                    Some(Ok(view)) => (view.coins.iter())
+                        .filter(|m| m.denominated() && m.fully_mixed)
+                        .map(|m| m.coin.utxo.outpoint)
+                        .collect(),
+                    None => HashSet::new(),
+                    Some(Err(e)) => {
+                        tracing::warn!(wallet_id = %wallet_id, error = %e, "the mixing rounds could not be read: no chosen coin is named fully mixed");
+                        HashSet::new()
+                    }
+                }
+            }
+        };
+        let coinjoin_coins: HashSet<OutPoint> = (snapshot.coins.iter())
+            .filter(|c| c.coinjoin_account)
+            .map(|c| c.utxo.outpoint)
+            .collect();
+        // A coin whose unconfirmed ancestors already fill the mempool's
+        // chain limits would only make a payment the network refuses; one
+        // that descends from an asset unlock no block can mine any more,
+        // one that can never confirm.
+        let height = snapshot.height;
+        let unmined = (matches!(source, CoinSource::Any)
+            && rounds.iter().flatten().any(|c| !c.is_confirmed))
+        .then(|| {
+            (self.hub.history).read_wallet(&wallet_id, |h| {
+                let unmined = chain::Unmined::of(&h.txs);
+                let never = unmined.never_minable(&h.txs, height);
+                (unmined, never)
+            })
+        });
+        let fits = |c: &Utxo| {
+            c.is_confirmed
+                || unmined
+                    .as_ref()
+                    .is_none_or(|(u, _)| u.fits([c.outpoint.txid], chain::SMALLEST_SPEND))
+        };
+        let never = |c: &Utxo| {
+            (unmined.as_ref()).is_some_and(|(_, never)| never.contains(&c.outpoint.txid))
+        };
+        let mut too_long = Vec::new();
+        for round in &mut rounds {
+            round.retain(|c| !held.contains(&c.outpoint) && !never(c));
+            too_long.extend(round.extract_if(.., |c| !fits(c)));
+        }
+        Ok(Offered {
+            rounds,
+            too_long,
+            height,
+            coinjoin_coins,
+            received,
+            fully_mixed,
+        })
+    }
+
+    /// Refuses a payment spending `inputs` whose unconfirmed ancestors or
+    /// their descendants would pass the mempool's chain limits ([`chain`]).
+    fn check_mempool_chain(
+        &self,
+        wallet_id: &WalletId,
+        inputs: &[Utxo],
+        size: usize,
+    ) -> Result<(), SendFailure> {
+        let parents: Vec<dashcore::Txid> = (inputs.iter())
+            .filter(|u| !u.is_confirmed)
+            .map(|u| u.outpoint.txid)
+            .collect();
+        if parents.is_empty() {
+            return Ok(());
+        }
+        let fits = self.hub.history.read_wallet(wallet_id, |h| {
+            chain::Unmined::of(&h.txs).fits(parents, size)
+        });
+        if fits {
+            Ok(())
+        } else {
+            Err(SendFailure::TooLongMempoolChain)
+        }
     }
 
     pub(crate) async fn wallet(
@@ -1088,9 +1498,10 @@ impl NetworkSession {
 
 /// The CoinJoin source's rule, then the fee cap. dash-qt's CoinJoin page
 /// makes no change output, so the rest is fee (`CoinType::ONLY_FULLY_MIXED`,
-/// Dash Core v24.0.0-rc.6 8d195f18 wallet/spend.cpp:995-999).
-fn finish(mut plan: Plan, coinjoin: bool, change_len: usize) -> Result<Plan, SendFailure> {
-    if coinjoin && let Some(change) = plan.change.take() {
+/// Dash Core v24.0.0-rc.6 8d195f18 wallet/spend.cpp:995-999). Coins spent
+/// whole (`no_change`) follow the same rule.
+fn finish(mut plan: Plan, no_change: bool, change_len: usize) -> Result<Plan, SendFailure> {
+    if no_change && let Some(change) = plan.change.take() {
         plan.fee += change;
         plan.estimated_size -= plan::output_size(change_len);
     }
@@ -1100,25 +1511,87 @@ fn finish(mut plan: Plan, coinjoin: bool, change_len: usize) -> Result<Plan, Sen
     Ok(plan)
 }
 
-/// The coins `source` offers to a build. Coin control may also take an
+/// The coins a payment may spend ([`NetworkSession::payment_coins`]).
+pub(crate) struct Offered {
+    /// By round: automatic selection adds each to the earlier ones while
+    /// they cannot pay. One round for coin control and CoinJoin.
+    pub rounds: Vec<Vec<Utxo>>,
+    /// Coins automatic selection would offer but whose unconfirmed
+    /// ancestors already fill the mempool's chain limits ([`chain`]): in
+    /// no round, nor in Max. A payment only they could fund is refused
+    /// as [`SendFailure::TooLongMempoolChain`] (Dash Core's "Unconfirmed
+    /// UTXOs are available, but spending them creates a chain of
+    /// transactions that will be rejected by the mempool").
+    pub too_long: Vec<Utxo>,
+    pub height: u32,
+    /// The offered coins of the CoinJoin account: a payment spending one is
+    /// assembled and signed by the engine ([`Resolved::pooled`]).
+    pub coinjoin_coins: HashSet<OutPoint>,
+    /// The coins someone else sent that are neither locked nor confirmed,
+    /// or descend from one ([`crate::coins::WalletCoin::received_unconfirmed`]):
+    /// only coin control offers them.
+    pub received: HashSet<OutPoint>,
+    /// The offered coins that are fully mixed CoinJoin denominations (the
+    /// rounds walk of [`crate::coinjoin`]).
+    pub fully_mixed: HashSet<OutPoint>,
+}
+
+/// What an ordinary payment may spend of the wallet's CoinJoin
+/// denominations ([`crate::coins::WalletCoin::denomination_round`]).
+pub(crate) struct Denominations {
+    /// No mixing session of the wallet runs or is starting: the CoinJoin
+    /// account's denominations are ordinary money.
+    pub mixing_idle: bool,
+    /// The fully mixed ones (the rounds walk of [`crate::coinjoin`]).
+    pub fully_mixed: HashSet<OutPoint>,
+}
+
+/// The coins `source` offers to a build, by round
+/// ([`NetworkSession::payment_coins`]). Coin control may also take an
 /// `exempt` coin that only a tracked asset lock reserves; automatic
 /// selection never does. With `coinjoin_exempt` it takes exempt CoinJoin
-/// coins only.
+/// coins only. Automatic selection offers unconfirmed coins only with
+/// `unconfirmed` ([`crate::coins::WalletCoin::auto_round`]).
 fn candidates(
     snapshot: &CoinSnapshot,
     source: &CoinSource,
     exempt: &HashSet<OutPoint>,
     coinjoin_exempt: bool,
-) -> Result<Vec<Utxo>, EngineError> {
+    unconfirmed: bool,
+    denominations: Option<&Denominations>,
+) -> Result<Vec<Vec<Utxo>>, EngineError> {
+    use crate::coins::AutoRound;
     match source {
-        CoinSource::Any => Ok(snapshot
-            .coins
-            .iter()
-            .filter(|c| c.send_account && c.auto_selectable(snapshot.height))
-            .map(|c| c.utxo.clone())
-            .collect()),
+        CoinSource::Any => {
+            let mut rounds: BTreeMap<AutoRound, Vec<Utxo>> = BTreeMap::new();
+            for c in &snapshot.coins {
+                let round = if c.counted_denomination {
+                    denominations.and_then(|d| {
+                        let fully_mixed = d.fully_mixed.contains(&c.utxo.outpoint);
+                        c.denomination_round(
+                            snapshot.height,
+                            unconfirmed,
+                            d.mixing_idle,
+                            fully_mixed,
+                        )
+                    })
+                } else if c.send_account {
+                    c.auto_round(snapshot.height, unconfirmed)
+                } else {
+                    None
+                };
+                if let Some(round) = round {
+                    rounds.entry(round).or_default().push(c.utxo.clone());
+                }
+            }
+            let mut out: Vec<Vec<Utxo>> = rounds.into_values().collect();
+            if out.is_empty() {
+                out.push(Vec::new());
+            }
+            Ok(out)
+        }
         // Read from the mixing view by `NetworkSession::source_coins`.
-        CoinSource::FullyMixedOnly => Ok(Vec::new()),
+        CoinSource::FullyMixedOnly => Ok(vec![Vec::new()]),
         CoinSource::Outpoints(outpoints) => outpoints
             .iter()
             .map(|o| {
@@ -1132,19 +1605,32 @@ fn candidates(
                         if coinjoin_exempt {
                             c.coinjoin_account && lock_input
                         } else {
-                            c.send_account && (c.chosen_selectable(snapshot.height) || lock_input)
+                            c.payment_may_choose(snapshot.height) || c.send_account && lock_input
                         }
                     })
                     .map(|c| c.utxo.clone())
                     .ok_or_else(|| SendFailure::OutpointUnavailable(*o).into())
             })
-            .collect(),
+            .collect::<Result<Vec<_>, EngineError>>()
+            .map(|coins| vec![coins]),
     }
 }
 
 impl TxDraft {
     pub fn wallet_id(&self) -> WalletId {
         self.wallet_id
+    }
+
+    /// Its payment waits from here on for Dash on its way to the Dash wallet
+    /// ([`NetworkSession::payment_waits`]).
+    pub async fn waits(&self) -> Result<(), crate::platform::PlatformError> {
+        let what = Waiting::Draft(self.id);
+        self.session.payment_waits(self.wallet_id, what).await
+    }
+
+    /// It is sent, or is not going to be.
+    pub fn waits_no_more(&self) {
+        (self.session).payment_waits_no_more(Waiting::Draft(self.id));
     }
 
     /// Whether the draft spends CoinJoin coins a lock's record names
@@ -1200,6 +1686,31 @@ impl TxDraft {
         Ok(())
     }
 
+    /// Whether the draft spends exactly the coins chosen for it
+    /// ([`CoinSource::Outpoints`]).
+    pub fn spends_chosen_coins(&self) -> bool {
+        matches!(self.state().source, CoinSource::Outpoints(_))
+    }
+
+    /// Spends the chosen coins whole: no change output, and what they hold
+    /// beyond the recipients is the fee (still capped by `absurd_fee`). For
+    /// a payment whose coins were moved in for it, where change would be a
+    /// leftover too small to be worth a coin. Only with chosen coins
+    /// ([`CoinSource::Outpoints`]), automatic change and recipients that pay
+    /// no fee.
+    pub(crate) fn spend_whole(&self) {
+        self.state().whole = true;
+    }
+
+    /// Gives change of at most [`SMALL_CHANGE`] to the fee instead of making
+    /// a coin of it. For a payment whose Dash may have been moved in for it:
+    /// what the move brought beyond the payment and its fee would be a
+    /// leftover worth nothing, which a later payment links to this one.
+    /// Change to a custom address is made as ever.
+    pub fn small_change_to_fee(&self) {
+        self.state().small_change_to_fee = true;
+    }
+
     /// Adds `output`, an `OP_RETURN` script with a value, after the
     /// recipients: a governance proposal's fee (MG-06 D1). Its change can
     /// only be automatic, so every other output is P2PKH.
@@ -1239,6 +1750,14 @@ impl TxDraft {
         Ok(())
     }
 
+    /// The payment has to be InstantSend-locked inside a merchant's window
+    /// (a BIP70 payment request): `estimate` and `prepare` refuse a coin
+    /// that waits for an incoming payment to confirm, as for a gift card
+    /// or a swap deposit ([`WAITS_FOR_INCOMING`]).
+    pub fn require_instant_send(&self) {
+        self.state().instant_send = true;
+    }
+
     /// A one-time payment address, such as a swap deposit: a broadcast of
     /// this draft adds no address-book entry for its recipients.
     pub fn keep_out_of_address_book(&self) {
@@ -1266,6 +1785,15 @@ impl TxDraft {
     /// `fence` (the draft's wallet's).
     async fn resolve(&self, fence: &CoinFence) -> Result<Resolved, EngineError> {
         let state = self.state().clone();
+        self.resolve_state(state, fence).await
+    }
+
+    /// [`Self::resolve`] of the draft as `state` read it.
+    async fn resolve_state(
+        &self,
+        state: DraftState,
+        fence: &CoinFence,
+    ) -> Result<Resolved, EngineError> {
         if state.recipients.is_empty() && state.data.is_none() {
             return Err(SendFailure::NoRecipients.into());
         }
@@ -1303,10 +1831,48 @@ impl TxDraft {
                     .into(),
             ));
         }
-        let (coins, height) = self
+        if state.whole
+            && (!matches!(state.source, CoinSource::Outpoints(_))
+                || !matches!(state.change, ChangeTarget::Auto)
+                || state.contact.is_some()
+                || state.data.is_some()
+                || state.swap_memo.is_some()
+                || state.recipients.iter().any(|r| r.subtract_fee))
+        {
+            return Err(EngineError::InvalidArgument(
+                "coins are spent whole only when chosen, with automatic change and no recipient paying the fee"
+                    .into(),
+            ));
+        }
+        let no_change = coinjoin || state.whole;
+        let small_change = match state.change {
+            ChangeTarget::Auto if state.small_change_to_fee => SMALL_CHANGE,
+            _ => 0,
+        };
+        let change_rule = if no_change {
+            ChangeRule::Never
+        } else {
+            ChangeRule::Above(small_change)
+        };
+        let Offered {
+            mut rounds,
+            mut too_long,
+            height,
+            coinjoin_coins,
+            received,
+            fully_mixed,
+        } = self
             .session
-            .source_coins(fence, &state.source, &self.exempt, self.coinjoin_exempt)
+            .payment_coins(fence, &state.source, &self.exempt, self.coinjoin_exempt)
             .await?;
+        // A swap deposit's change and the provider's refund go to its first
+        // input's address: never one of the CoinJoin account.
+        if state.swap_memo.is_some() {
+            for round in &mut rounds {
+                round.retain(|u| !coinjoin_coins.contains(&u.outpoint));
+            }
+            too_long.retain(|u| !coinjoin_coins.contains(&u.outpoint));
+        }
         let swap_op_return = state
             .swap_memo
             .as_ref()
@@ -1345,30 +1911,77 @@ impl TxDraft {
             ChangeTarget::Auto => 25,
             ChangeTarget::Address(a) => a.script_pubkey().len(),
         };
-        let choice = match state.source {
-            CoinSource::Outpoints(_) => InputChoice::UseAll(&coins),
-            _ => InputChoice::Select(&coins),
+        let use_all = matches!(state.source, CoinSource::Outpoints(_));
+        // Each round's coins join the earlier rounds' while those cannot pay
+        // ([`NetworkSession::payment_coins`]): short of the amount, or only
+        // with more inputs than a transaction may carry, which a larger coin
+        // of a later round may avoid. Any other refusal ends the search.
+        let short = |p: &Result<plan::Plan, PlanError>| {
+            matches!(
+                p,
+                Err(PlanError::AmountExceedsBalance { .. }
+                    | PlanError::AmountWithFeeExceedsBalance { .. }
+                    | PlanError::TooManyInputs { .. })
+            )
         };
-        let plan = plan::plan_with(choice, &outputs, state.fee, change_len, height, coinjoin)
-            .map_err(|e| match e {
-                // The CoinJoin page's own message (dash-qt "Insufficient
-                // mixed funds").
-                PlanError::AmountExceedsBalance { available }
-                | PlanError::AmountWithFeeExceedsBalance { available, .. }
-                    if coinjoin =>
-                {
-                    SendFailure::InsufficientMixedFunds { available }
-                }
-                e => SendFailure::from(e),
-            })?;
-        let plan = finish(plan, coinjoin, change_len)?;
+        let plan_from = |coins: &[Utxo]| {
+            let choice = if use_all {
+                InputChoice::UseAll(coins)
+            } else {
+                InputChoice::Select(coins)
+            };
+            plan::plan_with(choice, &outputs, state.fee, change_len, height, change_rule)
+        };
+        let mut coins: Vec<Utxo> = Vec::new();
+        let mut planned = Err(PlanError::AmountExceedsBalance { available: 0 });
+        for round in rounds {
+            coins.extend(round);
+            planned = plan_from(&coins);
+            if !short(&planned) {
+                break;
+            }
+        }
+        if short(&planned) && !too_long.is_empty() {
+            coins.extend(too_long);
+            if plan_from(&coins).is_ok() {
+                return Err(SendFailure::TooLongMempoolChain.into());
+            }
+        }
+        let plan = planned.map_err(|e| match e {
+            // The CoinJoin page's own message (dash-qt "Insufficient
+            // mixed funds").
+            PlanError::AmountExceedsBalance { available }
+            | PlanError::AmountWithFeeExceedsBalance { available, .. }
+                if coinjoin =>
+            {
+                SendFailure::InsufficientMixedFunds { available }
+            }
+            e => SendFailure::from(e),
+        })?;
+        let plan = finish(plan, no_change, change_len)?;
+        // key-wallet's builder would make the small change an output again.
+        let no_change = no_change || (small_change > 0 && plan.change.is_none());
+        (self.session).check_mempool_chain(&self.wallet_id, &plan.inputs, plan.estimated_size)?;
+        let pooled =
+            !coinjoin && (plan.inputs.iter()).any(|u| coinjoin_coins.contains(&u.outpoint));
+        let waits_for_incoming = (plan.inputs.iter()).any(|u| received.contains(&u.outpoint));
+        // A swap deposit or a payment request has to be InstantSend-locked
+        // inside the provider's window: never one on a payment that is not
+        // locked yet.
+        if waits_for_incoming && (state.swap_memo.is_some() || state.instant_send) {
+            return Err(EngineError::InvalidArgument(WAITS_FOR_INCOMING.into()));
+        }
+        let spends_fully_mixed = (plan.inputs.iter()).any(|u| fully_mixed.contains(&u.outpoint));
         let resolved = Resolved {
+            pooled,
+            waits_for_incoming,
+            spends_fully_mixed,
             plan,
             recipients: state.recipients,
             change: state.change,
             fee_rate: state.fee,
             height,
-            coinjoin,
+            no_change,
             fully_mixed_only,
             contact: state.contact,
             data: state.data,
@@ -1382,25 +1995,34 @@ impl TxDraft {
     /// Coin selection and fee for the current draft. Nothing is signed or
     /// reserved.
     pub async fn estimate(self: &Arc<Self>) -> Result<TxEstimate, EngineError> {
+        let r = self.planned(None).await?;
+        Ok(TxEstimate {
+            fee: r.plan.fee,
+            size_bytes: r.plan.estimated_size as u32,
+            input_count: r.plan.inputs.len() as u32,
+            change: r.plan.change,
+            total_sent: r.plan.total_sent(),
+            left_over: r.plan.left_over(r.fee_rate),
+            waits_for_incoming: r.waits_for_incoming,
+            spends_fully_mixed: r.spends_fully_mixed,
+        })
+    }
+
+    /// The plan of the draft as `state` read it; `None`: as it stands once
+    /// the plan is made.
+    async fn planned(self: &Arc<Self>, state: Option<DraftState>) -> Result<Resolved, EngineError> {
         let this = Arc::clone(self);
         self.session
             .on_runtime(async move {
                 let _op = this.session.enter().await?;
                 let fence = this.session.coin_fence(this.wallet_id).await?;
-                let r = this.resolve(&fence).await?;
-                Ok(TxEstimate {
-                    fee: r.plan.fee,
-                    size_bytes: r.plan.estimated_size as u32,
-                    input_count: r.plan.inputs.len() as u32,
-                    change: r.plan.change,
-                    total_sent: r.plan.total_sent(),
-                    left_over: r.plan.left_over(r.fee_rate),
-                })
+                let state = state.unwrap_or_else(|| this.state().clone());
+                this.resolve_state(state, &fence).await
             })
             .await
     }
 
-    /// Plans, signs through the vault with a `Spend` grant and reserves the
+    /// Plans, signs through the vault with a `Payment` or `Spend` grant and reserves the
     /// inputs. Never broadcasts. The grant is redeemed only after the plan
     /// and an unsigned dry-run build of it succeeded, so a balance error or
     /// an unbuildable coin-control choice does not consume it.
@@ -1431,7 +2053,11 @@ impl TxDraft {
         self.session
             .on_runtime(async move {
                 let _op = this.session.enter().await?;
-                this.prepare_inner(grant_id, invoice).await
+                let prepared = this.prepare_inner(grant_id, invoice).await;
+                if prepared.is_err() {
+                    this.waits_no_more();
+                }
+                prepared
             })
             .await
     }
@@ -1478,14 +2104,22 @@ impl TxDraft {
         // does not carry its own key) fails before the plan. A grant that is
         // unknown, expired, of another purpose or for another wallet fails
         // after it, when it is redeemed, so plan errors are reported first.
+        let named = session.named_payment(&wallet_id, &grant_id);
+        let kind = if named.is_some() {
+            GrantKind::Payment
+        } else {
+            GrantKind::Spend
+        };
         if let Err(e @ (VaultError::NoVault | VaultError::Locked | VaultError::MixingOnly)) =
             session
                 .vault
-                .check_grant(&grant_id, GrantKind::Spend, Some(&wallet_id.0))
+                .check_grant(&grant_id, kind, Some(&wallet_id.0))
         {
             return Err(vault_failure(e));
         }
         let r = self.resolve(&fence).await?;
+        r.check_address()?;
+        self.check_named(named, &r)?;
         let wallet = session.wallet(&wallet_id).await?;
         let (recipient_mine, change_mine, external_sent) = self.outflow_of(&r, &wallet).await?;
 
@@ -1499,7 +2133,7 @@ impl TxDraft {
             if invoice.is_some_and(|(_, _, deadline)| tokio::time::Instant::now() >= deadline) {
                 return Ok(Err(SendFailure::Cancelled));
             }
-            let token = vault.redeem_grant(&grant_id, GrantKind::Spend, Some(&wallet_id.0))?;
+            let token = vault.redeem_grant(&grant_id, kind, Some(&wallet_id.0))?;
             let max_duffs = token.max_duffs().unwrap_or(0);
             if outflow > max_duffs {
                 return Ok(Err(SendFailure::GrantExceeded { max_duffs, outflow }));
@@ -1537,6 +2171,8 @@ impl TxDraft {
         invoice: Option<&(String, u64, tokio::time::Instant)>,
     ) -> Result<Arc<PreparedTx>, EngineError> {
         let r = self.resolve(&fence).await?;
+        r.check_address()?;
+        self.check_named(lease.payment(), &r)?;
         let wallet = self.session.wallet(&self.wallet_id).await?;
         let (recipient_mine, change_mine, external_sent) = self.outflow_of(&r, &wallet).await?;
         let outflow = external_sent.saturating_add(r.plan.fee);
@@ -1641,7 +2277,8 @@ impl TxDraft {
 
         // Assembled and signed by the engine, input by input: a proposal's
         // fee (MG-06 D1, D2), checked first so its data output is never
-        // dropped, or a CoinJoin payment.
+        // dropped, or a payment with no change output (CoinJoin, or coins
+        // spent whole).
         let assembled = if let Some(data) = &r.data {
             // The data output and the change to a fresh BIP44 internal
             // address, at a random position.
@@ -1706,11 +2343,9 @@ impl TxDraft {
                 .sign_coinjoin_payment(wallet_id, &r.plan.inputs, outputs, &signer)
                 .await?;
             check_swap_deposit_outputs(&tx, &vault_script, vault_value, &op_return, &vin0_script)?;
-            let records = (r.recipients.iter())
-                .map(|rc| (rc.address.to_string(), rc.label.clone(), rc.message.clone()))
-                .collect();
+            let records = r.recipient_records();
             Some((tx, change_script, records))
-        } else if r.coinjoin {
+        } else if r.no_change {
             let outputs: Vec<TxOut> = r
                 .recipients
                 .iter()
@@ -1726,10 +2361,44 @@ impl TxDraft {
             let tx = session
                 .sign_coinjoin_payment(wallet_id, &r.plan.inputs, outputs, &signer)
                 .await?;
+            let records = r.recipient_records();
+            Some((tx, r.plan.inputs[0].address.script_pubkey(), records))
+        } else if r.pooled {
+            let mut outputs: Vec<TxOut> = (r.recipients.iter().zip(&r.plan.amounts))
+                .map(|(rc, amount)| TxOut {
+                    value: *amount,
+                    script_pubkey: rc.address.script_pubkey(),
+                })
+                .collect();
+            let change_script = match (r.plan.change, &r.change) {
+                (None, _) => ScriptBuf::new(),
+                (Some(_), ChangeTarget::Address(a)) => a.script_pubkey(),
+                (Some(_), ChangeTarget::Auto) => (wallet.core())
+                    .next_change_address_for_account(0)
+                    .await?
+                    .script_pubkey(),
+            };
+            if let Some(value) = r.plan.change {
+                // Core's `RANDOM_CHANGE_POSITION` (wallet/spend.cpp:1307).
+                let at = rand::Rng::gen_range(&mut rand::thread_rng(), 0..=outputs.len());
+                outputs.insert(
+                    at,
+                    TxOut {
+                        value,
+                        script_pubkey: change_script.clone(),
+                    },
+                );
+            }
+            if let Some(e) = expired() {
+                return Err(e);
+            }
+            let tx = session
+                .sign_coinjoin_payment(wallet_id, &r.plan.inputs, outputs, &signer)
+                .await?;
             let records = (r.recipients.iter())
                 .map(|rc| (rc.address.to_string(), rc.label.clone(), rc.message.clone()))
                 .collect();
-            Some((tx, r.plan.inputs[0].address.script_pubkey(), records))
+            Some((tx, change_script, records))
         } else {
             None
         };
@@ -1830,11 +2499,7 @@ impl TxDraft {
             wallet_id,
             draft_id: self.id,
             summary,
-            records: r
-                .recipients
-                .iter()
-                .map(|rc| (rc.address.to_string(), rc.label.clone(), rc.message.clone()))
-                .collect(),
+            records: r.recipient_records(),
             owner,
             generation,
             signed: Mutex::new(Some(Arc::new(signed))),
@@ -1989,7 +2654,10 @@ impl TxDraft {
         self.session
             .on_runtime(async move {
                 let _op = this.session.enter().await?;
-                this.broadcast_inner_with_invoice(prepared, invoice).await
+                let _sending = this.session.payment_broadcasts();
+                let answer = this.broadcast_inner_with_invoice(prepared, invoice).await;
+                this.waits_no_more();
+                answer
             })
             .await
     }
@@ -2313,14 +2981,26 @@ impl TxDraft {
                 }
                 .into());
             }
+            if first && let Some(tx) = tx {
+                let state = crate::wallet_read::info_of(&wallet).await?;
+                let hub = &self.session.hub;
+                if let Some(coin) = hub.input_gone(self.wallet_id, &state.core_wallet, tx) {
+                    tracing::warn!(wallet = %self.wallet_id, %coin, "not sent: a coin of the payment is not there any more");
+                    return Err(SendFailure::PreparedTxSpent.into());
+                }
+            }
+            #[cfg(test)]
+            crate::coins::pause_at(&self.session.hub.pause_hand_off).await;
             if self.check_dispatch_exclusions
                 && let Some(tx) = tx
             {
                 let state = crate::wallet_read::info_of(&wallet).await?;
-                let excluded = self
-                    .session
-                    .hub
-                    .recovery_exclusions(self.wallet_id, &state.core_wallet);
+                let (hub, core) = (&self.session.hub, &state.core_wallet);
+                let again = crate::withhold::SentAgain { tx, origins: true };
+                let excluded = match first {
+                    true => hub.recovery_exclusions(self.wallet_id, core),
+                    false => hub.recovery_exclusions_again(self.wallet_id, core, again),
+                };
                 if let Some(input) = tx
                     .input
                     .iter()
@@ -2377,6 +3057,7 @@ impl TxDraft {
     /// network (sent or outcome unknown).
     pub async fn abandon(self: &Arc<Self>, prepared: Arc<PreparedTx>) -> Result<(), EngineError> {
         self.check_mine(&prepared)?;
+        self.waits_no_more();
         let session = Arc::clone(&self.session);
         self.session
             .on_runtime(async move {
@@ -2705,6 +3386,8 @@ fn summarize(
         total_sent: r.plan.total_sent(),
         external_sent,
         total_debit: r.plan.total_in().saturating_sub(owned_out),
+        waits_for_incoming: r.waits_for_incoming,
+        spends_fully_mixed: r.spends_fully_mixed,
     }
 }
 
@@ -2733,14 +3416,16 @@ pub struct PreparedTx {
     draft_id: u64,
     summary: PreparedSummary,
     /// (address, label, message) per recipient, written at broadcast.
-    records: Vec<(String, Option<String>, Option<String>)>,
+    records: Vec<RecipientRecord>,
     /// Its claim on its inputs in the engine's reservations: released by
     /// this owner only, never by outpoint (DEC-179).
     owner: SpendOwner,
     generation: u64,
     signed: Mutex<Option<Arc<SignedCoreTransaction>>>,
-    /// A CoinJoin-page payment (QT-051), signed by the engine: no
-    /// key-wallet reservation, only the engine's pending spends.
+    /// A payment signed by the engine (a CoinJoin-page payment, QT-051; a
+    /// proposal fee; a swap deposit; an ordinary payment spending a
+    /// CoinJoin-account denomination): no key-wallet reservation, only the
+    /// engine's pending spends.
     mixed: Option<Transaction>,
     coinjoin_send: bool,
     /// False for a draft kept out of the address book.
@@ -2846,6 +3531,7 @@ impl PreparedTx {
             wallet_id: self.wallet_id,
             owner: self.owner,
             generation: self.generation,
+            running: false,
         }
     }
 
@@ -2868,11 +3554,13 @@ impl Drop for PreparedTx {
         if *self.phase() != Phase::Pending {
             return;
         }
-        let claim = self.release_claim();
+        let mut claim = self.release_claim();
         self.refund_unadmitted();
         let Some(signed) = self.signed().take() else {
             return;
         };
+        self.session.spends.release_started(self.wallet_id);
+        claim.running = true;
         let session = Arc::clone(&self.session);
         self.session.rt.spawn(async move {
             if let Ok(_op) = session.enter().await {
@@ -2887,6 +3575,9 @@ struct ReleaseClaim {
     wallet_id: WalletId,
     owner: SpendOwner,
     generation: u64,
+    /// A dropped payment's release ([`PendingSpends::releases_settled`]):
+    /// counted as running until the claim is gone.
+    running: bool,
 }
 
 impl ReleaseClaim {
@@ -2918,6 +3609,9 @@ impl Drop for ReleaseClaim {
             .release_instance(&self.wallet_id, self.owner, self.generation)
         {
             self.session.hub.pump.mark_balances(self.wallet_id);
+        }
+        if self.running {
+            self.session.spends.release_ended(&self.wallet_id);
         }
     }
 }
@@ -3079,8 +3773,26 @@ impl NetworkSession {
         wallet_id: WalletId,
         prepared: &PreparedTx,
     ) -> Result<(), EngineError> {
-        let messages: Vec<&str> = prepared
-            .records
+        self.save_send_metadata(
+            wallet_id,
+            prepared.summary.txid.clone(),
+            &prepared.records,
+            MetadataPolicy {
+                address_book: prepared.contact.is_none() && prepared.address_book,
+                coinjoin_send: prepared.coinjoin_send,
+            },
+        )
+        .await
+    }
+
+    async fn save_send_metadata(
+        &self,
+        wallet_id: WalletId,
+        txid: String,
+        records: &[RecipientRecord],
+        policy: MetadataPolicy,
+    ) -> Result<(), EngineError> {
+        let messages: Vec<&str> = records
             .iter()
             .filter_map(|(_, _, m)| m.as_deref())
             .collect();
@@ -3088,10 +3800,7 @@ impl NetworkSession {
         // A contact payment's address changes with every payment: the
         // contacts list names its payee, the address book does not (D10).
         // Nor does it name a one-time address such as a swap deposit.
-        let records = match prepared.contact {
-            None if prepared.address_book => &prepared.records[..],
-            _ => &[][..],
-        };
+        let records = if policy.address_book { records } else { &[] };
         // After the hand-off: a wallet closed meanwhile keeps the payment
         // sent and skips what only it would show.
         let skipped = || {
@@ -3103,37 +3812,59 @@ impl NetworkSession {
         };
         #[cfg(test)]
         crate::coins::pause_at(&self.hub.pause_metadata).await;
+        let parsed_addrs: Vec<Option<Address>> = records
+            .iter()
+            .map(|(a, _, _)| Address::from_str(a).ok().map(|a| a.assume_checked()))
+            .collect();
         let owned: Vec<bool> = {
             let Ok(state) = crate::wallet_read::info_of(&wallet).await else {
                 return skipped();
             };
-            records
+            parsed_addrs
                 .iter()
-                .map(|(a, _, _)| {
-                    Address::from_str(a)
-                        .ok()
-                        .map(|a| a.assume_checked())
-                        .is_some_and(|a| crate::coins::wallet_funds_address(&state.core_wallet, &a))
+                .map(|a| {
+                    a.as_ref()
+                        .is_some_and(|a| crate::coins::wallet_funds_address(&state.core_wallet, a))
                 })
                 .collect()
         };
-        let entries: Vec<(String, Option<String>, bool)> = records
+        // Sending directly to another open wallet rotates its receive address on every payment,
+        // so an unlabelled send to one of our own wallets adds no blank address-book entry.
+        let other_wallet_owned: Vec<bool> = if let Ok(manager) = self.manager() {
+            let wm = manager.wallet_manager_arc();
+            let wm = wm.read().await;
+            parsed_addrs
+                .iter()
+                .map(|addr| {
+                    addr.as_ref().is_some_and(|a| {
+                        wm.list_wallets().iter().any(|other_id| {
+                            **other_id != wallet_id.0
+                                && wm.get_wallet_info(other_id).is_some_and(|info| {
+                                    crate::coins::wallet_funds_address(&info.core_wallet, a)
+                                })
+                        })
+                    })
+                })
+                .collect()
+        } else {
+            vec![false; records.len()]
+        };
+        let entries: Vec<(String, Option<String>, bool, bool)> = records
             .iter()
             .zip(owned)
-            .map(|((a, l, _), mine)| (a.clone(), l.clone(), mine))
+            .zip(other_wallet_owned)
+            .map(|(((a, l, _), mine), other)| (a.clone(), l.clone(), mine, other))
             .collect();
-        let txid = prepared.summary.txid.clone();
-        let coinjoin_send = prepared.coinjoin_send;
         let id = wallet_id.to_string();
         self.appdb_op(move |db| {
             let now = now_secs();
-            if coinjoin_send {
+            if policy.coinjoin_send {
                 db.set_setting(&id, &format!("{COINJOIN_SEND_PREFIX}{txid}"), Some("1"))?;
             }
             if let Some(m) = &message {
                 db.set_tx_message(&id, &txid, Some(m), now)?;
             }
-            for (address, label, mine) in &entries {
+            for (address, label, mine, other_wallet) in &entries {
                 // The address's current label, whether or not it is listed.
                 let current = db
                     .label(&id, dw_appdb::LabelKind::Address, address)?
@@ -3145,6 +3876,9 @@ impl NetworkSession {
                         }
                     }
                     None => {
+                        if *other_wallet && label.is_none() && current.is_none() {
+                            continue;
+                        }
                         let purpose = if *mine {
                             dw_appdb::BookPurpose::Receive
                         } else {
@@ -3237,7 +3971,7 @@ mod tests {
     fn fee_modes_are_bounded() {
         assert_eq!(
             FeeMode::Recommended { target_blocks: 6 }.rate().unwrap(),
-            FeeRate::new(1000)
+            FeeRate::new(100_000)
         );
         assert!(FeeMode::Recommended { target_blocks: 0 }.rate().is_err());
         assert!(

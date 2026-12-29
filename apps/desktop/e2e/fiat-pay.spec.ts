@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { World } from "../src/fixture/scenarios";
 import { ENTRY_TEXT } from "../src/fiat/entryText";
-import { full } from "../src/format/amount";
+import { exact, short } from "../src/format/amount";
 import { fiatText, minorToDuffs } from "../src/format/fiat";
 import { fixtureUrl, trackPageErrors } from "./helpers";
 
@@ -13,7 +13,7 @@ const PRICE = "49.0967";
 /** A Mainnet P2PKH address the fixture accepts. */
 const MAIN_PAYEE = "XXdjeVZqmWp4ZcVJ2Hh8hcFhUzFE8wD1Cd";
 const duffsOf = (minor: bigint) => Number(minorToDuffs(minor, PRICE, "USD"));
-const dash = (duffs: number) => `${full(duffs, false, "DASH")} DASH`;
+const dash = (duffs: number) => `${short(duffs, false)} DASH`;
 
 async function open(page: Page, scenario: string) {
   const errors = trackPageErrors(page);
@@ -86,7 +86,7 @@ test("10.00 USD fills the DASH line, and Confirm shows those duffs as the amount
   await expect(page.getByTestId("pay-amount-other")).toHaveText(dash(duffs));
   await page.getByTestId("pay-continue").and(page.locator(":enabled")).waitFor();
   await page.getByTestId("pay-continue").click();
-  await expect(page.getByTestId("pay-confirm-amount")).toContainText(full(duffs, false, "DASH"));
+  await expect(page.getByTestId("pay-confirm-amount")).toContainText(exact(duffs, false, "DASH"));
   await expect(page.getByTestId("pay-confirm-fiat")).toHaveText(fiatText(duffs, PRICE, "USD", "en-US")!);
   await expect(page.getByTestId("pay-confirm-total-fiat")).toHaveText(/^\$\d+\.\d\d$/);
   await expect(page.getByTestId("pay-confirm-fee-fiat")).toBeVisible();
@@ -135,7 +135,7 @@ test("a new fresh price converts the typed fiat again; an open Confirm keeps its
   await expect(page.getByTestId("pay-amount-other")).toHaveText(dash(at("51.2345")));
   await page.getByTestId("pay-continue").and(page.locator(":enabled")).waitFor();
   await page.getByTestId("pay-continue").click();
-  const amount = full(at("51.2345"), false, "DASH");
+  const amount = exact(at("51.2345"), false, "DASH");
   await expect(page.getByTestId("pay-confirm-amount")).toContainText(amount);
   await expect(page.getByTestId("pay-confirm-fiat")).toHaveText(fiatText(at("51.2345"), "51.2345", "USD", "en-US")!);
   // Another price while Confirm is open: the form behind converts again but re-estimates nothing
@@ -152,7 +152,7 @@ test("a new fresh price converts the typed fiat again; an open Confirm keeps its
     ),
   ).toBe(false);
   await expect(page.getByTestId("pay-confirm-amount")).toContainText(amount);
-  await expect(page.getByTestId("pay-confirm-amount")).not.toContainText(full(at("60.0000"), false, "DASH"));
+  await expect(page.getByTestId("pay-confirm-amount")).not.toContainText(exact(at("60.0000"), false, "DASH"));
   const before = await world(page, (w) => w.wallets[0].rows.length);
   await page.getByTestId("pay-confirm-passphrase").fill("demo");
   await page.getByTestId("pay-confirm-send").click();
@@ -187,7 +187,7 @@ test("losing the fresh price turns the field back to DASH with the same duffs", 
   await ageThePrice(page);
   await expect(page.getByTestId("pay-amount-other-note")).toHaveText(ENTRY_TEXT.backToDash);
   await expect(page.getByText("Amount (DASH)")).toBeVisible();
-  await expect(page.getByTestId("pay-amount")).toHaveValue(full(duffsOf(1000n), false, "DASH"));
+  await expect(page.getByTestId("pay-amount")).toHaveValue(exact(duffsOf(1000n), false, "DASH"));
   await expect(page.getByTestId("pay-amount-toggle")).toBeDisabled();
 });
 
@@ -198,7 +198,7 @@ test("Max fills DASH, as always", async ({ page }) => {
   await page.getByTestId("pay-max").click();
   await expect(page.getByTestId("pay-amount-toggle")).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByText("Amount (DASH)")).toBeVisible();
-  await expect(page.getByTestId("pay-amount")).toHaveValue(/^\d+\.\d{8}$/);
+  await expect(page.getByTestId("pay-amount")).toHaveValue(/^\d+\.\d{2,8}$/);
 });
 
 for (const scenario of ["funded", "fiat-off"]) {
@@ -233,7 +233,7 @@ test("paying a contact takes the amount in fiat too", async ({ page }) => {
   await page.getByTestId("pay-amount").fill("5");
   await expect(page.getByTestId("pay-amount-other")).toHaveText(dash(duffsOf(500n)));
   await page.getByTestId("pay-amount-toggle").click();
-  await expect(page.getByTestId("pay-amount")).toHaveValue(full(duffsOf(500n), false, "DASH"));
+  await expect(page.getByTestId("pay-amount")).toHaveValue(exact(duffsOf(500n), false, "DASH"));
 });
 
 // C5b: fiat whose duffs are past what a number holds exactly (over 90 million DASH) is refused with
@@ -288,10 +288,10 @@ for (const form of [
   test(`${form.name}: prices off while typing in fiat turn the field back to DASH with the same duffs`, async ({ page }) => {
     const errors = await open(page, "fiat");
     await form.go(page);
-    const duffs = full(duffsOf(1234n), false, "DASH");
+    const duffs = exact(duffsOf(1234n), false, "DASH");
     await page.getByTestId(`${form.id}-toggle`).click();
     await page.getByTestId(form.id).fill("12.34");
-    await expect(page.getByTestId(`${form.id}-other`)).toHaveText(`${duffs} DASH`);
+    await expect(page.getByTestId(`${form.id}-other`)).toHaveText(dash(duffsOf(1234n)));
 
     await setPrices(page, false);
     await expect(page.getByTestId(`${form.id}-toggle`)).toHaveCount(0);

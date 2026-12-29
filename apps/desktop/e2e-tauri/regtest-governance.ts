@@ -87,14 +87,11 @@ async function main() {
     }
     throw new Error(`${id} did not take ${text.length} characters`);
   };
-  /** Chooses an option of a <select> as its change event reports it to React. */
-  const choose = (id: string, value: string) =>
-    wd.script(
-      `const el = document.querySelector(arguments[0]);
-       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(el, arguments[1]);
-       el.dispatchEvent(new Event("change", { bubbles: true }));`,
-      [tid(id), value],
-    );
+  /** Chooses a value of a SelectMenu: its trigger, then the value in its list. */
+  const choose = async (id: string, value: string) => {
+    await wd.press(tid(id));
+    await wd.press(tid(`${id}-${value}`));
+  };
   const invoke = async <T>(command: string, a: Record<string, unknown> = {}): Promise<T> => {
     const r = await wd.scriptAsync<{ ok?: T; err?: string }>(
       `const done = arguments[arguments.length - 1];
@@ -164,7 +161,7 @@ async function main() {
     await choose("create-count", "2");
     await enter("create-amount", "2.5");
     await poll(TIMEOUT_MS, "the amount to settle", async () => ((await enabled("create-continue")) ? true : undefined));
-    evidence.firstPayment = await wd.script<string>(`const s = document.querySelector(arguments[0]); return s.options[s.selectedIndex].text`, [tid("create-first")]);
+    evidence.firstPayment = await textOf("create-first");
     await wd.screenshot("5-create-payments");
     await wd.press(tid("create-continue"));
     await wd.waitFor(tid("create-review"), "the review (the engine's preview)");

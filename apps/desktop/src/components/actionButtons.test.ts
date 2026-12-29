@@ -10,6 +10,7 @@ const SRC_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 // Each entry is one element (`file` + its `data-testid` source, or `@class:` when it has none).
 const ALLOWED_LINK_ELEMENTS = new Set([
   "components/shell.tsx\0status-sync",
+  "screens/LockScreen.tsx\0lock-forgot",
   "screens/masternodes/StatusItem.tsx\0status-governance",
   "components/history.tsx\0`table-${rowTestId(row)}`",
   "screens/tools/Peers.tsx\0@class:table-open mono",
@@ -30,6 +31,7 @@ const ALLOWED_PLAIN_BLUE = new Set([
 // plainRed is the destructive style (iOS DashButton plainRed; UX-SPEC §3.2: the trigger is
 // plainRed). Each control is named; the variant is not exempt as a class.
 const ALLOWED_PLAIN_RED = new Set([
+  "screens/explore/DirectorySettings.tsx\0explore-remove",
   "walletconnect/WalletConnectPage.tsx\0wc-reset-saved-sessions",
   "walletconnect/WalletConnectPage.tsx\0wc-reset-confirm",
   "walletconnect/WalletConnectPage.tsx\0wc-session-disconnect",
@@ -41,6 +43,7 @@ const ALLOWED_PLAIN_RED = new Set([
   "screens/settings/Security.tsx\0settings-wipe",
   "screens/settings/Backups.tsx\0settings-backup-keep-confirm",
   "screens/settings/General.tsx\0settings-reset",
+  "screens/pay/Pay.tsx\0pay-clear-all",
   "screens/masternodes/SharedMaintenance.tsx\0sh-dissolve-now",
   "screens/masternodes/SharedMaintenance.tsx\0sh-standby-send-confirm",
   "screens/masternodes/SharedSetup.tsx\0`sh-setup-remove-${i}`",
@@ -63,10 +66,12 @@ const ALLOWED_PLAIN_RED = new Set([
   "screens/giftCards/OrderPane.tsx\0gift-order-delete-confirm",
   "screens/giftCards/OrderPane.tsx\0gift-order-delete",
   "screens/dashpay/TokensCard.tsx\0token-remove",
+  "screens/dashpay/TipAddresses.tsx\0tip-confirm",
   "screens/dashpay/EditProfileSheet.tsx\0edit-profile-remove",
   "screens/TxDetailSheet.tsx\0tx-abandon-confirm",
   "screens/TxDetailSheet.tsx\0tx-abandon",
   "screens/Receive.tsx\0`request-remove-${r.id}`",
+  "screens/Receive.tsx\0`request-remove-${read.id}`",
   "screens/StoreRefusal.tsx\0`${testId}-button-${b.key}`",
   "screens/StoreRefusal.tsx\0restore-confirm-confirm",
 ]);
@@ -79,6 +84,7 @@ const OPENER_METHODS = new Set([
   "openTxInExplorer",
   "dexOpenExplorer",
   "giftCardOpenTerms",
+  "giftCardOpenLink",
 ]);
 
 const TEXT_VARIANTS = new Set(["plainBlue", "plainRed", "plainWhite", "link"]);
@@ -326,7 +332,8 @@ function findOffenders(file: string, src: string, linkClasses: Set<string>, hits
       continue;
     }
 
-    if (name === "DashButton") {
+    // ActionOnPhone (components/adaptive.tsx) is the same DashButton in a window.
+    if (name === "DashButton" || name === "ActionOnPhone") {
       const onClick = attrs.get("onClick") ?? "";
       const exactOpener = onClick !== "" && isExactExternalOpener(onClick);
       if (names.has("plainBlue") && !(exactOpener || ALLOWED_PLAIN_BLUE.has(key))) {

@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -48,7 +48,8 @@ const VECTOR = "abandon abandon abandon abandon abandon abandon abandon abandon 
 describe("the testnet artifact check (H-04 O4a)", () => {
   let dir: string;
   beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), "dw-artifact-scan-"));
+    // The scan reports real paths, and a Mac's temporary folder is reached by a link.
+    dir = mkdtempSync(join(realpathSync(tmpdir()), "dw-artifact-scan-"));
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 

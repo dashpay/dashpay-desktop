@@ -3,13 +3,15 @@
 // voters, and Vote. The vote sheet lives here, so a list that re-reads or re-sorts under it keeps
 // it (MG-09 D31). The D-rows are docs/design/MG-11-contested-voting-ui.md's.
 
-import { useState } from "react";
-import { errorMessage } from "../../api/backend";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { errorMessage } from "../../api/errorText";
 import type { ContestedName, ContestedNames, NetworkInfo, WalletSummary } from "../../api/generated/types";
 import { DashButton, Icon } from "../../components/basics";
 import { EmptyState, LoadingState } from "../../components/history";
+import { SelectMenu } from "../../components/SelectMenu";
 import { CopyIconButton } from "../../components/copy";
-import { nodeName, type NodeNames } from "../../governance/model";
+import { DetailPane } from "../../components/DetailPane";
+import { type NodeNames } from "../../governance/model";
 import {
   contestChip,
   contestRow,
@@ -17,6 +19,7 @@ import {
   isClosed,
   isOwnActiveContest,
   listContests,
+  mergeContestedNamesPages,
   NAME_SORTS,
   nameErrorText,
   NameText,
@@ -31,7 +34,7 @@ import { useContestedNames } from "../../governance/queries";
 import { useNodeNames } from "../../masternodes/queries";
 import { formatLocale, useT } from "../../i18n";
 import { numberFormat } from "../../i18n/core";
-import { Notice, StatusChip, useNowSecs } from "./common";
+import { NodeName, Notice, StatusChip, useNowSecs, voterRowClass } from "./common";
 import { NameVoteSheet } from "./NameVoteSheet";
 
 /** The tally bar's class for the rows that aren't contenders. */
@@ -39,6 +42,7 @@ const TALLY_BAR: Record<string, string> = { lock: "mg-tally-lock", abstain: "mg-
 
 export function NamesTab({ wallet, network }: { wallet: WalletSummary; network: NetworkInfo }) {
   const t = useT();
+  const sortLabel = useId();
   const names = useContestedNames(wallet.walletId);
   const nodeNames = useNodeNames(wallet.walletId);
   const [search, setSearch] = useState("");
@@ -50,10 +54,34 @@ export function NamesTab({ wallet, network }: { wallet: WalletSummary; network: 
     names: ContestedNames;
   } | null>(null);
   const now = useNowSecs();
+  const data = useMemo(() => (names.data ? mergeContestedNamesPages(names.data.pages) : undefined), [names.data]);
+  const listed = useMemo(() => (data ? listContests(data.contests, search, sort, now) : []), [data, search, sort, now]);
+
+  const sentinel = useRef<HTMLDivElement>(null);
+  const pageCount = names.data?.pages.length ?? 0;
+  const hasNextPage = !!names.hasNextPage;
+  const { isFetchingNextPage, isFetchNextPageError, fetchNextPage } = names;
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el || !hasNextPage || isFetchNextPageError) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting) && !isFetchingNextPage) void fetchNextPage();
+      },
+      { rootMargin: "200px 0px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage, listed.length, pageCount]);
+
+  const starved = !!data && data.contests.length > 0 && listed.length === 0 && hasNextPage && !isFetchNextPageError;
+  useEffect(() => {
+    if (starved && !isFetchingNextPage) void fetchNextPage();
+  }, [starved, isFetchingNextPage, fetchNextPage, pageCount]);
 
   let body;
   if (names.isPending) body = <LoadingState testId="names-loading" text={NameText.loading} />;
-  else if (names.isError && !names.data)
+  else if (names.isError && !data)
     body = (
       <EmptyState
         testId="names-error"
@@ -67,12 +95,19 @@ export function NamesTab({ wallet, network }: { wallet: WalletSummary; network: 
       />
     );
   else {
-    const data = names.data!;
-    const listed = listContests(data.contests, search, sort, now);
+    const resolved = data!;
     const current = listed.find((c) => c.label === selected) ?? listed[0] ?? null;
+    const loadMoreError = (
+      <p key={names.errorUpdateCount} className="tx-more-error" role="alert" data-testid="names-more-error">
+        {NameText.loadMoreFailed}{" "}
+        <DashButton variant="tintedBlue" size="small" data-testid="names-more-retry" onClick={() => void fetchNextPage()}>
+          {NameText.tryAgain}
+        </DashButton>
+      </p>
+    );
     body = (
       <>
-        {names.isError && (
+        {names.isError && !isFetchNextPageError && (
           <Notice
             tone="warning"
             testId="names-stale"
@@ -90,13 +125,13 @@ export function NamesTab({ wallet, network }: { wallet: WalletSummary; network: 
             <strong>{NameText.watchOnly}</strong> {NameText.watchOnlyText}
           </Notice>
         ) : (
-          data.voters.length === 0 && (
+          resolved.voters.length === 0 && (
             <Notice tone="info" testId="names-browsing-only">
               <strong>{NameText.browsingOnly}</strong> {NameText.browsingOnlyText}
             </Notice>
           )
         )}
-        {data.contests.length === 0 ? (
+        {resolved.contests.length === 0 ? (
           <EmptyState testId="names-empty" title={NameText.empty} message={NameText.emptyHelp} />
         ) : (
           <>
@@ -118,19 +153,19 @@ export function NamesTab({ wallet, network }: { wallet: WalletSummary; network: 
                   }}
                 />
               </label>
-              <label className="filter-select">
-                <span>{t("masternodes.names.sortBy")}</span>
-                <select data-testid="names-sort" value={sort} onChange={(e) => setSort(e.target.value as NameSort)}>
-                  {NAME_SORTS.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.title}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <div className="filter-select">
+                <span id={sortLabel}>{t("masternodes.names.sortBy")}</span>
+                <SelectMenu testId="names-sort" label={t("masternodes.names.sortBy")} labelledBy={sortLabel} align="end" value={sort} options={NAME_SORTS.map((s) => ({ value: s.id, label: s.title }))} onChange={setSort} />
+              </div>
             </div>
             {listed.length === 0 ? (
-              <EmptyState testId="names-no-match" title={t("masternodes.names.noMatch", { search: search.trim() })} message={NameText.normalized} />
+              hasNextPage && isFetchNextPageError ? (
+                loadMoreError
+              ) : hasNextPage ? (
+                <LoadingState testId="names-loading-more" text={NameText.loadingMore} />
+              ) : (
+                <EmptyState testId="names-no-match" title={t("masternodes.names.noMatch", { search: search.trim() })} message={NameText.normalized} />
+              )
             ) : (
               <div className="contacts-split">
                 <div className="contacts-list">
@@ -138,24 +173,32 @@ export function NamesTab({ wallet, network }: { wallet: WalletSummary; network: 
                     <ul className="mg-list" data-testid="names-list">
                       {listed.map((c) => (
                         <li key={c.label}>
-                          <ContestRowButton contest={c} names={data} now={now} current={c.label === current?.label} onSelect={() => setSelected(c.label)} />
+                          <ContestRowButton contest={c} names={resolved} now={now} current={c.label === current?.label} onSelect={() => setSelected(c.label)} />
                         </li>
                       ))}
                     </ul>
                   </section>
+                  {hasNextPage && (
+                    <div ref={sentinel} className="tx-sentinel" data-testid="names-sentinel">
+                      {isFetchingNextPage && <LoadingState testId="names-loading-more" text={NameText.loadingMore} />}
+                      {isFetchNextPageError && !isFetchingNextPage && loadMoreError}
+                    </div>
+                  )}
                 </div>
                 {current && (
-                  <NamePane
-                    contest={current}
-                    names={data}
-                    nodeNames={nodeNames}
-                    watchOnly={wallet.watchOnly}
-                    now={now}
-                    onVote={() => {
-                      setSelected(current.label);
-                      setVoteOn({ contest: current, names: data });
-                    }}
-                  />
+                  <DetailPane chosen={selected === current.label} title={<span className="verbatim">{current.label}</span>} testId="name-detail-sheet" onClose={() => setSelected(null)}>
+                    <NamePane
+                      contest={current}
+                      names={resolved}
+                      nodeNames={nodeNames}
+                      watchOnly={wallet.watchOnly}
+                      now={now}
+                      onVote={() => {
+                        setSelected(current.label);
+                        setVoteOn({ contest: current, names: resolved });
+                      }}
+                    />
+                  </DetailPane>
                 )}
               </div>
             )}
@@ -167,9 +210,6 @@ export function NamesTab({ wallet, network }: { wallet: WalletSummary; network: 
 
   return (
     <>
-      <p className="mg-muted mg-small mg-names-intro" data-testid="names-intro">
-        {NameText.intro}
-      </p>
       {body}
       {voteOn && (
         <NameVoteSheet
@@ -179,7 +219,7 @@ export function NamesTab({ wallet, network }: { wallet: WalletSummary; network: 
           network={network}
           onClose={() => setVoteOn(null)}
           // A failed read throws, so Check again never takes the cached one for a new read (D14).
-          reread={() => names.refetch({ throwOnError: true }).then((r) => r.data)}
+          reread={() => names.refetch({ throwOnError: true }).then((r) => (r.data ? mergeContestedNamesPages(r.data.pages) : undefined))}
         />
       )}
     </>
@@ -190,7 +230,7 @@ function ContestRowButton({ contest, names, now, current, onSelect }: { contest:
   const t = useT();
   const row = contestRow(contest, names.voters, now);
   return (
-    <button type="button" className="mg-row mg-row-wide" aria-current={current ? "true" : undefined} data-testid={`name-row-${row.label}`} onClick={onSelect}>
+    <button type="button" className="mg-row mg-row-wide mg-name-row" aria-current={current ? "true" : undefined} data-testid={`name-row-${row.label}`} onClick={onSelect}>
       <span className="mg-row-text">
         <span className="mg-row-title verbatim">{row.label}</span>
         <span className="mg-row-sub">
@@ -247,7 +287,7 @@ export function NamePane({
           </Notice>
         )}
         <div className="mg-stack">
-          <div className="mg-spread mg-small">
+          <div className="mg-spread mg-small mg-name-lead-row">
             <strong>{t("masternodes.names.pane.votesWeighted")}</strong>
             <span className="mg-muted" data-testid="name-pane-lead">
               {tally.lead}
@@ -259,7 +299,7 @@ export function NamePane({
                 <span className="mg-tally-title">
                   {r.identity ? (
                     <span className="copy-value">
-                      <span className={r.named ? undefined : "mono"} title={r.identity}>
+                      <span className={r.named ? "mg-identity" : "mg-identity mono"} title={r.identity}>
                         {r.title}
                       </span>
                       <CopyIconButton text={r.identity!} label={t("masternodes.names.pane.copyIdentity", { identity: shortIdentity(r.identity!) })} title={t("masternodes.names.pane.copyIdentityTitle")} size={16} />
@@ -281,16 +321,15 @@ export function NamePane({
               {NameText.partial}
             </p>
           )}
-          <p className="mg-muted mg-small mg-flush">{NameText.counts}</p>
         </div>
         {names.voters.length > 0 && (
           <div>
             <h3 className="mg-section-title">{t("masternodes.names.pane.yourMasternodes")}</h3>
             <ul className="mg-roles mg-roles-votes" data-testid="name-pane-masternodes">
               {names.voters.map((v) => (
-                <li key={v.proTxHash} className="mg-roles-pair">
+                <li key={v.proTxHash} className={voterRowClass(v, nodeNames)}>
                   <span>
-                    {nodeName(v, nodeNames)}
+                    <NodeName node={v} names={nodeNames} />
                     {v.weight > 1 && <span className="mg-muted"> {t("masternodes.names.pane.weight", { weight: v.weight })}</span>}
                   </span>
                   <span className="mg-muted">{voterLine(v, contest, names.votesAllowed)}</span>

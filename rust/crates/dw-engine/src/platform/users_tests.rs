@@ -295,6 +295,103 @@ fn hit(n: u8, username: &str, display_name: Option<&str>, relation: Relation) ->
     }
 }
 
+/// Resolving a contact's name asks for that name and its owner's profile
+/// only. Still theirs, or unanswered, they keep it; with someone else, they
+/// lose it here and in every wallet's kept names, a wallet not open too.
+#[test]
+fn a_resolved_name_leaves_the_contact_it_no_longer_belongs_to() {
+    let f = Fixture::with(FakeNet {
+        names: vec![
+            ("Alice".into(), id(BOB)),
+            ("carol".into(), id(EVE)),
+            ("a--b".into(), id(BOB)),
+        ],
+        ..FakeNet::default()
+    });
+    let key = |n: u8| format!("{}{}", super::contact_names::KEPT_PREFIX, b58(n));
+    let kept = move |f: &Fixture, n: u8| {
+        let key = key(n);
+        let read = f.s.appdb_op(move |db| db.local_settings_with_prefix(&key));
+        (f.engine.block_on(read).unwrap().into_iter())
+            .map(|(_, _, names)| names)
+            .collect::<Vec<_>>()
+    };
+    let (mine, closed) = (f.wallet.to_string(), "ab".repeat(32));
+    f.engine
+        .block_on(f.s.appdb_op(move |db| {
+            for (wallet, contact, names) in [
+                (&mine, BOB, "alice"),
+                (&mine, CAROL, "Car0l\ncara"),
+                (&closed, CAROL, "Car0l"),
+            ] {
+                let key = format!("{}{}", super::contact_names::KEPT_PREFIX, b58(contact));
+                db.set_setting(&dw_appdb::local_scope(wallet), &key, Some(names))?;
+            }
+            Ok(())
+        }))
+        .unwrap();
+    let names = &f.s.platform.contacts.names;
+    names.show(id(BOB), "alice");
+    names.show(id(CAROL), "Car0l");
+    let resolve = |name: &str| {
+        let hit = f.engine.block_on(f.dp().resolve_user(name.into()));
+        super::contacts_tests::wait_for("the lookup's end", Duration::from_secs(10), || {
+            f.s.platform.contacts.idle()
+        });
+        hit.unwrap().map(|h| h.identity)
+    };
+    f.asked();
+    assert_eq!(resolve("alice"), Some(b58(BOB)));
+    assert_eq!(f.asked(), ["domain a11ce", "profiles 1"]);
+    assert_eq!(names.label(&id(BOB)).as_deref(), Some("alice"));
+    assert_eq!(kept(&f, BOB), ["alice"]);
+
+    assert_eq!(resolve("carol"), Some(b58(EVE)));
+    assert_eq!(names.label(&id(CAROL)), None);
+    assert_eq!(kept(&f, CAROL), ["cara"], "the closed wallet kept no other");
+    assert_eq!(names.label(&id(BOB)).as_deref(), Some("alice"));
+
+    // Hyphens in a row are allowed: such a name is asked for, and kept.
+    names.show(id(BOB), "a--b");
+    assert_eq!(resolve("a--b"), Some(b58(BOB)));
+    assert_eq!(names.label(&id(BOB)).as_deref(), Some("a--b"));
+
+    // A name no one holds any more goes too.
+    names.show(id(CAROL), "gone");
+    assert_eq!(resolve("gone"), None);
+    assert_eq!(names.label(&id(CAROL)), None);
+}
+
+/// A display name shows as `dw_uri::text` leaves it, in a hit and in a scan.
+#[test]
+fn a_display_name_shows_only_what_can_be_seen() {
+    let named = |name: &str| ShownProfile {
+        display_name: Some(name.into()),
+        ..profile("x")
+    };
+    let f = Fixture::with(FakeNet {
+        names: vec![("dave".into(), id(DAVE)), ("davy".into(), id(EVE))],
+        profiles: HashMap::from([
+            (id(DAVE), named("@al\u{200B}ice\u{202E}")),
+            (id(EVE), named("\u{2066}")),
+        ]),
+        ..FakeNet::default()
+    });
+    let names: Vec<_> = (f.search("dav", 10).unwrap().into_iter())
+        .map(|h| (h.username, h.display_name))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("dave".to_owned(), Some("alice".to_owned())),
+            ("davy".to_owned(), None)
+        ]
+    );
+    let link = format!("dashpay://user?id={}&username=dave", b58(DAVE));
+    let scanned = f.scan(&link).unwrap();
+    assert_eq!(scanned.display_name.as_deref(), Some("alice"));
+}
+
 /// Only the normalized prefix goes out; hits come in Platform's order with
 /// their profiles and their relations to the main identity.
 #[test]
@@ -1463,4 +1560,21 @@ fn request_username_opt_in_is_per_request() {
         f.engine.block_on(s.receive_requests(f.wallet)).unwrap(),
         vec![named, plain]
     );
+}
+
+#[test]
+fn a_tip_requires_a_proved_name_still_owned_by_the_selected_identity() {
+    for lookup in [Some(true), Some(false), None] {
+        let f = Fixture::with(FakeNet {
+            names: vec![("Bob".into(), id(BOB)), ("b--b".into(), id(BOB))],
+            names_lookup: lookup,
+            ..Default::default()
+        });
+        let verify = |name: &str, owner| f.engine.block_on(f.s.verify_tip_name(name, id(owner)));
+        assert_eq!(verify("BOB.dash", BOB).is_ok(), lookup == Some(true));
+        assert_eq!(verify("b--b", BOB).is_ok(), lookup == Some(true));
+        assert!(verify("Bob", CAROL).is_err());
+        assert!(verify("b--b", CAROL).is_err());
+        assert!(verify("missing", BOB).is_err());
+    }
 }

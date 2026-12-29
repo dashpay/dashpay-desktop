@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DexAsset } from "../api/generated/types";
+import { LINK_TOKENS } from "./address";
 import { amountAfterAssetChange, assetContract, defaultBuyAsset, isCanonicalAsset, isPricedAsset, pickerRows, rankAssets, sameAssetId } from "./picker";
 
 const asset = (id: string, over: Partial<DexAsset> = {}): DexAsset => {
@@ -36,10 +37,11 @@ describe("canonical assets", () => {
     expect(isCanonicalAsset(ETH_USDC)).toBe(true);
     expect(isCanonicalAsset(ARB_USDC)).toBe(true);
     expect(isCanonicalAsset(SOL_USDC)).toBe(true);
+    for (const token of LINK_TOKENS) expect(isCanonicalAsset(asset(token.assetId)), token.assetId).toBe(true);
   });
 
   it("are a chain's own coin", () => {
-    for (const id of ["BTC.BTC", "ETH.ETH", "SOL.SOL", "ARB.ETH", "BASE.ETH", "BSC.BNB", "TRON.TRX", "THOR.RUNE", "MAYA.CACAO"]) {
+    for (const id of ["BTC.BTC", "ETH.ETH", "SOL.SOL", "ARB.ETH", "BASE.ETH", "BSC.BNB", "TRON.TRX", "TON.GRAM", "STELLAR.XLM", "THOR.RUNE", "MAYA.CACAO"]) {
       expect(isCanonicalAsset(asset(id)), id).toBe(true);
     }
   });
@@ -94,12 +96,13 @@ describe("canonical assets", () => {
     expect(sameAssetId(ETH_USDC.id, ETH_USDC.id.toLowerCase())).toBe(true);
   });
 
-  it("treats USDT on TRON and BSC, OKB on X Layer, and MON on Monad as canonical", () => {
+  it("treats USDT on TRON and BSC, and the own coins of newer chains as canonical", () => {
     expect(isCanonicalAsset(asset("TRON.USDT-TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"))).toBe(true);
     expect(isCanonicalAsset(asset("BSC.USDT-0x55d398326f99059ff775485246999027b3197955"))).toBe(true);
     expect(isCanonicalAsset(asset("BSC.USDT-0x55D398326F99059FF775485246999027B3197955"))).toBe(true);
     expect(isCanonicalAsset(asset("XLAYER.OKB"))).toBe(true);
     expect(isCanonicalAsset(asset("MONAD.MON"))).toBe(true);
+    for (const own of ["SCROLL.ETH", "HOOD.ETH", "PLASMA.XPL"]) expect(isCanonicalAsset(asset(own)), own).toBe(true);
     expect(isCanonicalAsset(asset("TRON.USDT-TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6u"))).toBe(false);
     expect(isCanonicalAsset(asset("TRON.USDT"))).toBe(false);
     expect(isCanonicalAsset(asset("XLAYER.XLAYER"))).toBe(false);

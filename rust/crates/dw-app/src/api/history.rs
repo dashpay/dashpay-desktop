@@ -352,7 +352,7 @@ commands! {
     fn open_tx_in_explorer(state, txid: String) -> () {
         let url = insight_tx_url(&state.window_network(), &txid)?;
         // Detached: xdg-open can wait on the browser, and this command must not.
-        tauri::async_runtime::spawn_blocking(move || open::that_detached(&url))
+        tauri::async_runtime::spawn_blocking(move || crate::shell::open_detached(&url))
             .await
             .map_err(|e| AppError::app(AppCode::ExplorerOpen, e.to_string()))?
             .map_err(|e| AppError::app(AppCode::ExplorerOpen, e.to_string()))?;

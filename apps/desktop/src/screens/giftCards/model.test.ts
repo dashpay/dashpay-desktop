@@ -20,7 +20,6 @@ import {
   shortfall,
   formatDiscountBps,
   formatMoney,
-  formatMoneyWithCode,
   formatPlainAmount,
   quotedShortfall,
   fulfillmentProgressPercent,
@@ -254,7 +253,7 @@ describe("automatic best-discount provider selection", () => {
           merchantName: "Coffee",
           cents: null,
           status: "unpaid",
-          invoice: null,
+          invoice: null, request: null,
           txid: "abc123",
           paymentUnknown: false,
           createdAt: 300,
@@ -265,7 +264,7 @@ describe("automatic best-discount provider selection", () => {
           merchantName: "Books",
           cents: 1500,
           status: "unpaid",
-          invoice: null,
+          invoice: null, request: null,
           txid: null,
           paymentUnknown: true,
           createdAt: 200,
@@ -286,6 +285,16 @@ describe("automatic best-discount provider selection", () => {
       paymentUnknown: true,
       hasTxid: false,
     });
+  });
+
+  it("combineOrders never lists a CTX order money left for as cancelled", () => {
+    const ctx = (id: string, txid: string | null, paymentUnknown: boolean) => ({
+      id, merchantName: "Coffee", cents: 2500, status: "rejected" as const, invoice: null, request: null, txid, paymentUnknown, createdAt: 1, expiresAt: 0,
+    });
+    const combined = combineOrders([], [ctx("paid", "abc123", false), ctx("maybe", null, true), ctx("never", null, false)]);
+    expect(combined.find((o) => o.id === "paid")?.statusHint).toBe("paymentSubmitted");
+    expect(combined.find((o) => o.id === "maybe")?.statusHint).toBe("unknown");
+    expect(combined.find((o) => o.id === "never")?.statusHint).toBe("cancelled");
   });
 });
 
@@ -394,7 +403,7 @@ describe("an open gift card order", () => {
     expect(piggy.invoiceVerifiable).toBe(false);
     expect(piggy.order.invoice).toEqual(invoice);
     const ctx = ctxPlaceholder({
-      id: "c1", merchantName: "Fixture", cents: 2500, status: "unpaid", invoice, txid: null,
+      id: "c1", merchantName: "Fixture", cents: 2500, status: "unpaid", invoice, request: null, txid: null,
       paymentUnknown: false, createdAt: 1, expiresAt: 4_000_000_000,
     });
     expect(ctx.invoiceVerifiable).toBe(false);
@@ -440,7 +449,7 @@ describe("an open gift card order", () => {
       minMinor: null,
       maxMinor: null,
       stepMinor: null,
-      instructions: null,
+      instructions: null, links: [],
     };
     // CTX 2% discount beats Bitrefill +5% markup.
     const both = pickOffersForAmount(5000, amazonUs.ctx, null, null, { ctx: false, piggy: false, bitrefill: false }, bitrefillDetails);
@@ -463,6 +472,7 @@ describe("an open gift card order", () => {
         status: "complete",
         invoice: null,
         txid: "abc",
+        country: "DE",
         paymentUnknown: false,
         createdAt: 1000,
         expiresAt: 0,
@@ -483,6 +493,7 @@ describe("an open gift card order", () => {
       status: "unpaid",
       invoice: { address: "Xs6DNcUzKPYSvDDxpwFdDpGk4kNqhnUQ1T", duffs: 12_345_678 },
       txid: null,
+      country: "DE",
       paymentUnknown: false,
       createdAt: 1000,
       expiresAt: 1900,
@@ -501,8 +512,9 @@ describe("an open gift card order", () => {
     expect(formatPlainAmount(100_000, "JPY")).toBe("1000");
     expect(chipMoney(1_000, "KWD")).not.toContain(".0");
     expect(chipMoney(100_000, "KWD")).toMatch(/1,000/);
-    expect(formatMoneyWithCode(2500, "CHF").match(/CHF/g)).toHaveLength(1);
-    expect(formatMoneyWithCode(2500, "USD")).toContain("USD");
+    // The currency once, as the locale writes it: never "$25.00 USD" or "CHF 25.00 CHF".
+    expect(formatMoney(2500, "CHF").match(/CHF/g)).toHaveLength(1);
+    expect(formatMoney(2500, "USD")).toBe("$25.00");
 
     expect(parseCents("-50")).toBeNull();
     expect(parseCents("abc25")).toBeNull();
@@ -546,7 +558,7 @@ describe("an open gift card order", () => {
         minMinor: 100_000,
         maxMinor: 500_000,
         stepMinor: 100_000,
-        instructions: null,
+        instructions: null, links: [],
       },
     );
     expect(jpyOffers).toHaveLength(1);

@@ -7,7 +7,8 @@
 #
 # DW_QA_THEME (light or dark), DW_QA_ONLY (a regex of step names to run), DW_QA_UPDATE_TO with
 # DW_QA_UPDATE_INSTALL=1 (install that newer version in the app after the update check), and
-# DW_QA_SYNC_S (how long to wait for sync).
+# DW_QA_SYNC_S (how long to wait for sync). TAG and EXPECTED_SHA (the workflow's) are the release the
+# About step expects.
 #
 # Writes OUT/NN-<step>.png, OUT/ax-<step>.txt (the window tree, phrase-like text redacted),
 # OUT/step-<step>.log, OUT/app.log (DW_LOG=info), OUT/steps.tsv and OUT/summary.md. Recovery
@@ -33,9 +34,14 @@ pass="qa ${GITHUB_RUN_ID:-local} pass!"
 echo "accessibility trusted: $("$ax" trusted)"
 sw_vers | tee "$out/macos.txt"
 
+exe_name=$(defaults read "$app/Contents/Info.plist" CFBundleExecutable)
+# The app's crash reports (dashpay-desktop-<date>.ips), to tell a new one from an older one.
+crash_reports() { ls "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports 2>/dev/null | grep -i -E "^(dashpay|${exe_name})" | sort -u; }
+crash_reports >"$out/.crashes-before"
+
 data="${RUNNER_TEMP:-$out}/dw-qa-data"
 rm -rf "$data"; mkdir -m 700 -p "$data"
-exe="$app/Contents/MacOS/$(defaults read "$app/Contents/Info.plist" CFBundleExecutable)"
+exe="$app/Contents/MacOS/$exe_name"
 DW_LOG=info "$exe" --datadir "$data" --network testnet --window-size 1280x860 --theme "${DW_QA_THEME:-light}" >"$out/app.log" 2>&1 &
 pid=$!
 echo "launched $exe (pid $pid)"
@@ -47,8 +53,8 @@ result_of() { cat "$out/.result/$1" 2>/dev/null; }
 shot() {
   local n; n=$(( $(cat "$out/.n" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$out/.n"
   local f; f="$out/$(printf '%02d' "$n")-$1.png"
-  local w; w=$("$bin/window-id" "$pid" 2>/dev/null || true)
-  if [[ -n "$w" ]] && screencapture -x -o -l "$w" "$f" 2>/dev/null; then :; else screencapture -x "$f" || true; fi
+  local w; [[ "${2:-}" == screen ]] || w=$("$bin/window-id" "$pid" 2>/dev/null || true)
+  if [[ -n "${w:-}" ]] && screencapture -x -o -l "$w" "$f" 2>/dev/null; then :; else screencapture -x "$f" || true; fi
   basename "$f"
 }
 alive() { kill -0 "$pid" 2>/dev/null || { echo "the app exited"; return 1; }; }
@@ -109,13 +115,14 @@ welcome() {
   echo "Welcome: Create, Restore and Use a hardware wallet offered"
 }
 trezor_no_device() {
+  local connect='^(Connect|Show first address on Trezor)$'
   "$ax" press "$pid" '^Use a hardware wallet$' 30 || return 1
-  "$ax" wait "$pid" '^Connect your Trezor Model T$' 30 || return 1
-  "$ax" press "$pid" '^Show first address on Trezor$' 30 AXButton || return 1
+  "$ax" wait "$pid" '^Connect your Trezor( Model T)?$' 30 || return 1
+  "$ax" press "$pid" "$connect" 30 AXButton || return 1
   local msg
   msg=$("$ax" wait "$pid" '^(No Trezor found|Close other wallet apps|The Trezor disconnected|DashPay could not verify)' 90) || return 1
   echo "error shown: $msg"
-  "$ax" wait "$pid" '^Show first address on Trezor$' 30 >/dev/null || { echo "the connect button did not come back"; return 1; }
+  "$ax" wait "$pid" "$connect" 30 >/dev/null || { echo "the connect button did not come back"; return 1; }
   [[ -z "$(system_prompts)" ]] || { echo "a system prompt appeared: $(system_prompts)"; return 1; }
   "$ax" press "$pid" '^Back$' 30 AXButton || return 1
   "$ax" wait "$pid" '^Create a new wallet$' 30 || return 1
@@ -181,26 +188,31 @@ auto_lock() {
   [[ -z "$(system_prompts)" ]] || { echo "a system prompt appeared at lock: $(system_prompts)"; return 1; }
   "$ax" set "$pid" secure:0 "wrong ${pass}" || return 1
   "$ax" press "$pid" '^Unlock$' 30 AXButton || return 1
-  "$ax" wait "$pid" '^The passphrase entered for the wallet decryption was incorrect\.' 30 || { echo "no wrong-passphrase error"; return 1; }
+  local refused=1
+  "$ax" wait "$pid" '^(Wrong passphrase\.|The passphrase entered for the wallet decryption was incorrect\.)' 30 || { echo "no wrong-passphrase error"; refused=0; }
   "$ax" set "$pid" secure:0 "$pass" || return 1
   "$ax" press "$pid" '^Unlock$' 30 AXButton || return 1
   "$ax" wait "$pid" '^Receive$' 60 || return 1
   settings_tab Security >/dev/null && "$ax" select "$pid" '1 minute' '^Never$' 'N' >/dev/null 2>&1 || echo "could not set auto-lock back to Never"
+  ((refused)) || { echo "no wrong-passphrase error"; return 1; }
   echo "locked after 1 minute idle; wrong passphrase refused; unlocked"
 }
 updates() {
   settings_tab About || return 1
   "$ax" wait "$pid" '^Updates$' 30 || return 1
-  local r
-  if r=$("$ax" wait "$pid" '^This release candidate does not update itself' 5 2>/dev/null); then
-    echo "before opting in: $r"
+  # Only a release candidate has the checkbox, off in this fresh data folder.
+  local r track=off
+  if "$ax" wait "$pid" '^Get release candidates$' 5 >/dev/null 2>&1; then
     "$ax" press "$pid" '^Get release candidates$' 30 AXCheckBox || return 1
+    track=on
     sleep 2
   fi
   "$ax" press "$pid" '^Check for updates$' 60 AXButton || return 1
-  r=$("$ax" wait "$pid" '^(DashPay Desktop is up to date\.|DashPay Desktop .* is available\.|DashPay Desktop could not reach|No update information|This build of DashPay Desktop does not update itself|DashPay Desktop is running from the disk image|The update did not pass)' 120) || return 1
-  [[ "$r" == "DashPay Desktop is up to date." || "$r" == *"is available."* ]] || { echo "update check result: $r"; return 1; }
-  echo "update check with release candidates on: $r"
+  r=$("$ax" wait "$pid" '^(DashPay Desktop is up to date\.|DashPay Desktop .* is available\.|DashPay Desktop could not reach|No update information|This build of DashPay Desktop does not update itself|This build doesn.t update itself|This copy can.t update itself|Couldn.t reach the update server|DashPay Desktop is running from the disk image|The update did not pass)' 120) || return 1
+  # DW_QA_NO_FEED=1: there is no stable update to find (ci/github/stable-feed.sh).
+  [[ "$r" == "DashPay Desktop is up to date." || "$r" == *"is available."* ]] ||
+    [[ "${DW_QA_NO_FEED:-}" == 1 && "$track" == off && "$r" == "No update information"* ]] || { echo "update check result: $r"; return 1; }
+  echo "update check with release candidates $track: $r"
 }
 # Opt-in (DW_QA_UPDATE_INSTALL=1, on an older release): download the update the check found,
 # install it and restart into it; the relaunched app must be the newer build.
@@ -275,7 +287,7 @@ restore_wallet() {
   fi
   "$ax" wait "$pid" '^Restore a wallet$' 60 || return 1
   "$ax" set "$pid" textarea:0 "$phrase" >/dev/null || return 1
-  "$ax" press "$pid" '^Advanced options$' 60 || return 1
+  "$ax" press "$pid" '^Advanced options(:| \(|$)' 60 || return 1
   "$ax" press "$pid" '^A block height$' 30 || return 1
   "$ax" set "$pid" 'field:Block height' "$height" || return 1
   "$ax" press "$pid" '^Restore wallet$' 30 AXButton || return 1
@@ -292,15 +304,21 @@ synced_balance() {
   b=$("$ax" wait "$pid" '^(0[.,]0*[1-9]|[1-9])[0-9]*([.,][0-9]+)? t?DASH' 300) || { echo "up to date but no non-zero balance shown"; return 1; }
   echo "up to date after $((SECONDS - t0)) s; balance $b"
 }
-receive() {
-  "$ax" press "$pid" '^Receive$' 30 || return 1
+# Receive's testnet address, on stdout.
+shown_address() {
+  "$ax" press "$pid" '^Receive$' 30 >/dev/null || return 1
   local a=""
   for _ in $(seq 90); do
     a=$("$ax" texts "$pid" '^y[1-9A-HJ-NP-Za-km-z]{33}$' | head -n 1)
+    [[ -n "$a" ]] || a=$("$ax" wait "$pid" '^QR code of y[1-9A-HJ-NP-Za-km-z]{33}$' 1 2>/dev/null) && a=${a#QR code of }
     [[ -n "$a" ]] && break
     sleep 1
   done
-  [[ -n "$a" ]] || { echo "no testnet address shown"; return 1; }
+  [[ -n "$a" ]] || { echo "no testnet address shown" >&2; return 1; }
+  echo "$a"
+}
+receive() {
+  local a; a=$(shown_address) || return 1
   echo "$a" >"$out/.receive-address"
   "$ax" wait "$pid" "^QR code of " 30 >/dev/null || { echo "address $a but no QR code"; return 1; }
   echo "testnet address $a with its QR code"
@@ -337,32 +355,32 @@ shielded_receive() {
   "$ax" press "$pid" '^Receive$' 30 || return 1
   "$ax" press "$pid" '^Shielded$' 30 || return 1
   local r
-  r=$("$ax" wait "$pid" '^(Your Shielded address|This version of DashPay Desktop doesn.t show a Shielded address)' 90) || return 1
+  r=$("$ax" wait "$pid" '^(Your Shielded address|This version of DashPay Desktop doesn.t show a Shielded address|Shielded addresses aren.t available)' 90) || return 1
   echo "Receive ▸ Shielded: $r"
 }
 shield() {
   home || return 1
   "$ax" press "$pid" '^Transfer$' 30 || return 1
   "$ax" wait "$pid" '^Transfer$' 30 >/dev/null || return 1
-  if ! "$ax" wait "$pid" '^To: Shielded' 3 >/dev/null 2>&1; then
-    "$ax" press "$pid" '^To:' 30 || return 1
+  if ! "$ax" wait "$pid" '^To:? Shielded' 3 >/dev/null 2>&1; then
+    "$ax" press "$pid" '^To(:| )' 30 || return 1
     "$ax" press "$pid" '^Shielded' 30 || return 1
   fi
   local off
-  if off=$("$ax" wait "$pid" '^This version of DashPay Desktop doesn.t move funds into Shielded' 5 2>/dev/null); then
+  if off=$("$ax" wait "$pid" '^(This version of DashPay Desktop doesn.t move funds into Shielded|Moving into Shielded isn.t available)' 5 2>/dev/null); then
     echo "shielding is off in this build: $off"; return 0
   fi
   "$ax" set "$pid" 'field:^Amount' 0.01 || return 1
   "$ax" press "$pid" '^Continue$' 180 AXButton@last || { echo "Continue never enabled"; return 1; }
-  "$ax" press "$pid" '^Confirm' 120 AXButton@last || return 1
+  "$ax" press "$pid" '^(Confirm|Shield$)' 120 AXButton@last || return 1
   if "$ax" wait "$pid" '^Passphrase$' 5 >/dev/null 2>&1; then
     "$ax" set "$pid" secure:0 "$pass" || return 1
-    "$ax" press "$pid" '^(Confirm|Unlock|Continue)' 30 AXButton || return 1
+    "$ax" press "$pid" '^Authorize$' 30 AXButton || return 1
   fi
   local r
-  r=$("$ax" wait "$pid" '(was added to Shielded|Added to Shielded|On its way|failed|could not|couldn.t)' 900) || return 1
+  r=$("$ax" wait "$pid" '(was added to Shielded|Added to Shielded|^Your Shielded balance on Home updates after sync|^Not added yet|failed|could not|couldn.t)' 900) || return 1
   echo "shield 0.01: $r"
-  local ok='added|Added|On its way'
+  local ok='was added to Shielded|Added to Shielded|updates after sync'
   [[ "$r" =~ $ok ]] || return 1
   "$ax" texts "$pid" 'was added to Shielded'
   "$ax" press "$pid" '^Done$' 30 AXButton@last >/dev/null || return 1
@@ -371,17 +389,138 @@ shield() {
 # Home after the shield: the balance rows and any unfinished transfer, over 3 minutes.
 after_shield() {
   home || return 1
-  local i
+  local i unfinished='(not applied yet|^Couldn.t add .* to (Shielded|Platform)|^Can.t confirm .* reached (Shielded|Platform)|to (Shielded|Platform) is taking longer than usual)'
   for i in 1 2 3 4 5 6; do
     sleep 30
     echo "--- after $((i * 30)) s"
-    "$ax" texts "$pid" '(tDASH|Unfinished|not applied|locked to add|Shielded|Core|Syncing|Up to date)' | head -n 20
+    "$ax" texts "$pid" '(tDASH|Unfinished|not applied|not finished|pending|locked to add|Shielded|Core|Syncing|Up to date)' | head -n 20
     "$ax" buttons "$pid" '(tDASH|Finish)' | head -n 5
-    "$ax" texts "$pid" 'not applied yet' | grep -q . || break
+    "$ax" texts "$pid" "$unfinished" | grep -q . || break
   done
   shot after-shield-home >/dev/null
-  if "$ax" texts "$pid" 'not applied yet' | grep -q .; then echo "still unfinished after $((i * 30)) s: $("$ax" texts "$pid" 'not applied yet' | head -n 1)"; return 1; fi
+  if "$ax" texts "$pid" "$unfinished" | grep -q .; then echo "still unfinished after $((i * 30)) s: $("$ax" texts "$pid" "$unfinished" | head -n 1)"; return 1; fi
   echo "no unfinished transfer after $((i * 30)) s"
+}
+
+# Settings ▸ About: the Version row names the tag's version followed by its commit (the bare Engine version never matches).
+about() {
+  settings_tab About || return 1
+  local want="${TAG:-}"
+  want=${want#v}
+  [[ -n "$want" ]] || want=$(defaults read "$app/Contents/Info.plist" CFBundleShortVersionString)
+  local v
+  v=$("$ax" show "$pid" "^v?${want//./\\.}( \\(| \\u00B7 |\\+)[0-9a-f]{7,}" 30) || {
+    echo "no version line reading $want; texts: $("$ax" texts "$pid" '^v?[0-9]+\.[0-9]+\.[0-9]+' | head -n 5 | tr '\n' ';')"
+    return 1
+  }
+  local commit; commit=$(grep -o -E '[0-9a-f]{7,40}' <<<"$v" | head -n 1)
+  if [[ -n "$commit" && -n "${EXPECTED_SHA:-}" && "$EXPECTED_SHA" != "$commit"* ]]; then
+    echo "About names commit $commit, not ${EXPECTED_SHA:0:9}"; return 1
+  fi
+  "$ax" wait "$pid" '^Version$' 10 >/dev/null || return 1
+  echo "Settings ▸ About: Version $v"
+}
+# Tools ▸ Information from the menu bar: a candidate shows the pre-release warning; a final release
+# does not. The banner shows only the most severe warning, so a more severe one is waited out.
+information() {
+  "$ax" menu "$pid" '^Tools$' '^Information$' || "$ax" key "$pid" 34 cmd+shift || return 1
+  "$ax" wait "$pid" '^Client version$' 60 >/dev/null || return 1
+  local warn='^This is a pre-release test build - use at your own risk - do not use for mining or merchant applications$' w
+  local other='^(The wallet was not shut down cleanly|Sync has not made progress|Check your computer.s date|Dash Platform data cannot be verified)'
+  if w=$("$ax" texts "$pid" "$other" | head -n 1) && [[ -n "$w" ]]; then echo "a more severe warning shows first: $w"; fi
+  if [[ "${TAG:-}" == *-* ]]; then
+    w=$("$ax" show "$pid" "$warn" 120) || {
+      echo "no pre-release warning after 120 s; banner: $("$ax" texts "$pid" "$other" | tr '\n' ';')"
+      return 1
+    }
+    echo "Tools ▸ Information warns: $w"
+  else
+    "$ax" gone "$pid" "$other" 120 >/dev/null || { echo "a more severe warning still shows after 120 s"; return 1; }
+    sleep 3
+    "$ax" gone "$pid" "$warn" 1 >/dev/null || { echo "a final release shows the pre-release warning"; return 1; }
+    echo "Tools ▸ Information: no pre-release warning on a final release"
+  fi
+}
+# Send's recipient row ▸ Image opens the QR image chooser (#2107): cancel it, then open a QR code of
+# this wallet's address, which fills the recipient. No crash report of the app may appear meanwhile.
+image_panel_up() {
+  "$ax" wait "$pid" '^Open QR Code Image$' 20 || "$ax" role "$pid" AXSheet 10
+}
+image_panel_gone() {
+  "$ax" role "$pid" AXSheet 30 gone >/dev/null && "$ax" gone "$pid" '^Open QR Code Image$' 30
+}
+# Closes a chooser a failed step left open, so the steps after it see the app.
+dismiss_image_panel() {
+  local i
+  for i in 1 2; do
+    "$ax" role "$pid" AXSheet 1 gone >/dev/null 2>&1 && return 0
+    "$ax" key "$pid" 53 - hid >/dev/null
+    sleep 1
+  done
+  "$ax" press "$pid" '^Cancel$' 3 AXButton@last >/dev/null 2>&1
+  "$ax" role "$pid" AXSheet 10 gone >/dev/null 2>&1 || echo "the chooser is still open"
+}
+send_image() {
+  local r=0
+  send_image_flow || r=$?
+  rm -f "$HOME/Documents/dw-qa-address.png"
+  ((r == 0)) || dismiss_image_panel
+  return $r
+}
+send_image_flow() {
+  local to; to=$(shown_address) || return 1
+  # In Documents, where the chooser opens.
+  local png="$HOME/Documents/dw-qa-address.png"
+  mkdir -p "$(dirname "$png")"
+  "$ax" qr "$to" "$png" || return 1
+  "$ax" press "$pid" '^Send$' 30 >/dev/null || return 1
+  "$ax" press "$pid" '^Send to an address' 10 >/dev/null 2>&1 || true
+  "$ax" value "$pid" 'Dash address|^Send to' >/dev/null || "$ax" wait "$pid" '^Send to$' 30 >/dev/null || return 1
+  "$ax" press "$pid" '^Image$' 30 AXButton || return 1
+  image_panel_up || { echo "no file chooser after Image"; "$ax" probe "$pid"; return 1; }
+  shot send-image-panel screen
+  "$ax" press "$pid" '^Cancel$' 30 AXButton@last || return 1
+  image_panel_gone || return 1
+  sleep 3
+  alive || return 1
+  "$ax" wait "$pid" '^Image$' 10 >/dev/null || { echo "Send is not shown after Cancel"; return 1; }
+  echo "cancelled; app alive, Send shown"
+  "$ax" press "$pid" '^Image$' 30 AXButton || return 1
+  image_panel_up || return 1
+  # Go to the file as a person types it (the chooser is hosted by the system, so the keys go through
+  # it): Cmd+Shift+G, its path, Return. Else select its row in the chooser. Then Open.
+  "$ax" key "$pid" 5 cmd+shift hid || return 1
+  sleep 2
+  "$ax" key "$pid" 0 cmd hid >/dev/null
+  "$ax" type "$pid" "$png" hid || return 1
+  sleep 1
+  "$ax" key "$pid" 36 - hid || return 1
+  sleep 2
+  if "$ax" role "$pid" AXSheet 3 >/dev/null 2>&1; then
+    shot send-image-chosen screen
+    "$ax" press "$pid" '^Open$' 5 AXButton@last 2>/dev/null || {
+      echo "Open not enabled after Go to Folder; selecting the file's row"
+      "$ax" pick "$pid" '^dw-qa-address(\.png)?$' 20 || return 1
+      shot send-image-row screen
+      "$ax" press "$pid" '^Open$' 20 AXButton@last || return 1
+    }
+  fi
+  image_panel_gone || return 1
+  local held=""
+  for _ in $(seq 30); do
+    held=$("$ax" value "$pid" 'Dash address|^Send to' 2>/dev/null || true)
+    [[ "$held" == "$to" ]] && break
+    sleep 1
+  done
+  [[ "$held" == "$to" ]] || { echo "the recipient holds \"$held\", not $to"; return 1; }
+  sleep 3
+  alive || return 1
+  crash_reports >"$out/.crashes-after"
+  echo "crash reports of the app before the step: $(tr '\n' ' ' <"$out/.crashes-before")"
+  echo "crash reports of the app now: $(tr '\n' ' ' <"$out/.crashes-after")"
+  local new; new=$(comm -13 "$out/.crashes-before" "$out/.crashes-after")
+  [[ -z "$new" ]] || { echo "new crash report: $new"; return 1; }
+  echo "Image: chooser cancelled, then a QR image filled the recipient with $to; app alive; no crash report"
 }
 
 step first-launch "" first_launch || { kill "$pid" 2>/dev/null; exit 1; }
@@ -389,6 +528,9 @@ step welcome first-launch welcome
 step trezor-no-device welcome trezor_no_device
 step create-wallet welcome create_wallet
 step created-home create-wallet open_created
+step about created-home about
+step information created-home information
+step send-image created-home send_image
 step quick-unlock created-home quick_unlock
 step auto-lock created-home auto_lock
 step updates created-home updates

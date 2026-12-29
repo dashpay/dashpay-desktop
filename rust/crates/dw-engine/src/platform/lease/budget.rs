@@ -89,6 +89,16 @@ impl Budget {
         }
     }
 
+    /// Gives back up to `amount` of the current generation's charges, never
+    /// more than it holds: its ceiling stays, so what it can cover never
+    /// passes the ceiling. What it gave back.
+    pub(crate) fn release(&mut self, amount: u64) -> u64 {
+        let g = self.gens.last_mut().expect("a budget has a generation");
+        let released = amount.min(g.charged);
+        g.charged -= released;
+        released
+    }
+
     /// Opens the next generation under fresh authority capped at `fresh`.
     pub(crate) fn rebind(&mut self, fresh: u64) {
         let ceiling = self.available().min(fresh);
@@ -121,6 +131,20 @@ mod tests {
         );
         b.refund(c);
         assert_eq!(b.available(), 100);
+    }
+
+    #[test]
+    fn a_release_gives_back_the_current_charges_only() {
+        let mut b = Budget::new(100);
+        b.charge(70).unwrap();
+        assert_eq!(b.release(50), 50);
+        assert_eq!(b.available(), 80);
+        assert_eq!(b.release(50), 20, "never more than was charged");
+        assert_eq!(b.available(), 100, "never past the ceiling");
+        b.charge(60).unwrap();
+        b.rebind(1_000);
+        assert_eq!(b.release(60), 0, "an earlier generation's charge stays");
+        assert_eq!(b.ceiling(), 40);
     }
 
     #[test]

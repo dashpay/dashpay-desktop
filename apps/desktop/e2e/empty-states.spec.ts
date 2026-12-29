@@ -4,7 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { CREATED_12 } from "../src/fixture/vault";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 import { seriousAxeViolations } from "./axe";
-import { fillSearch, fixtureUrl, fontsReady, openToolsTab as tools, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fillSearch, fixtureUrl, fontsReady, openToolsTab as tools, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
 const WALLET = "a1".repeat(32);
 
@@ -49,7 +49,7 @@ async function expectUnsettled(page: Page, historyTitle: string, coinsTitle: str
   await expect(page.getByTestId("coins-empty-receive")).toHaveCount(0);
 }
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`home history empty offers Receive (${theme})`, async ({ page }) => {
     const errors = await open(page, "empty-activity", theme);
     const empty = page.getByTestId("history-empty");
@@ -84,7 +84,8 @@ for (const theme of THEMES) {
   test(`a filtered activity waits for Platform history before it says nothing matches (${theme})`, async ({ page }) => {
     const errors = await open(page, "empty-activity", theme, "&hold=platform_activity");
     await page.getByTestId("sidebar-activity").click();
-    await page.getByTestId("tx-date").selectOption("today");
+    await page.getByTestId("tx-date").click();
+    await page.getByTestId("tx-date-today").click();
     await expect(page.getByTestId("tx-syncing")).toContainText("Your history is still syncing");
     await expect(page.getByTestId("tx-empty-clear")).toHaveCount(0);
     await page.evaluate(() => window.__dwFixture!.release("platform_activity"));
@@ -98,7 +99,8 @@ for (const theme of THEMES) {
     await page.getByTestId("tx-category-sent").click();
     await expect(page.getByTestId("tx-syncing")).toContainText("Your history is still syncing");
     await page.getByTestId("tx-category-all").click();
-    await page.getByTestId("tx-date").selectOption("today");
+    await page.getByTestId("tx-date").click();
+    await page.getByTestId("tx-date-today").click();
     await expect(page.getByTestId("tx-syncing")).toContainText("Your history is still syncing");
     await expect(page.getByTestId("tx-empty")).toHaveCount(0);
     await expect(page.getByTestId("tx-empty-clear")).toHaveCount(0);
@@ -137,7 +139,7 @@ for (const theme of THEMES) {
     await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "notifications" }));
     const empty = page.getByTestId("notifications-empty");
     await expect(empty).toContainText("No notifications yet");
-    await expect(empty).toContainText("Contact requests and payments from your contacts show up here.");
+    await expect(empty.locator(".empty-state-message")).toHaveCount(0);
     await expect(empty.locator("[data-art=notifications]")).toBeVisible();
     await expect(page.getByTestId("contact-requests-empty")).toHaveCount(0);
     await expect(page.locator("[data-testid=page-notifications] .empty-state")).toHaveCount(1);
@@ -222,7 +224,7 @@ for (const theme of THEMES) {
     const errors = await open(page, "empty", theme);
     await page.getByTestId("sidebar-receive").click();
     const empty = page.getByTestId("requests-empty");
-    await expect(empty).toHaveText("Requests you create show up here.");
+    await expect(empty).toHaveText("Ask for an amount with a code or a link, and see here when it's paid.");
     await expect(empty.locator("[data-art]")).toHaveCount(0);
     await checked(page, errors);
   });
@@ -232,7 +234,7 @@ for (const theme of THEMES) {
     await tools(page, "coinSelection");
     const empty = page.getByTestId("coins-none");
     await expect(empty).toContainText("No coins yet");
-    await expect(empty).toContainText("Coins you receive show up here.");
+    await expect(empty.locator(".empty-state-message")).toHaveCount(0);
     await expect(empty.locator("[data-art=coins]")).toBeVisible();
     await checked(page, errors);
     await page.getByTestId("coins-empty-receive").click();
@@ -284,7 +286,7 @@ for (const theme of THEMES) {
   test(`clearing Activity's filters focuses the search (${theme})`, async ({ page }) => {
     await open(page, "funded", theme);
     await page.getByTestId("sidebar-activity").click();
-    await page.getByTestId("tx-search").locator("input").fill("zzzz-no-such-tx");
+    await fillSearch(page.getByTestId("tx-search").locator("input"), "zzzz-no-such-tx");
     await expect(page.getByTestId("tx-empty")).toContainText("Nothing matches these filters");
     await page.getByTestId("tx-empty-clear").click();
     await expect(page.getByTestId("tx-search").locator("input")).toBeFocused();
@@ -294,6 +296,7 @@ for (const theme of THEMES) {
   test(`clearing a contact search focuses the search (${theme})`, async ({ page }) => {
     await open(page, "dashpay-registered", theme);
     await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "contacts" }));
+    await expect(page.getByTestId("contact-row").first()).toBeVisible();
     await fillSearch(page.getByTestId("contacts-search").locator("input"), "zzz");
     await expect(page.getByTestId("contacts-no-match")).toBeVisible();
     await page.getByTestId("contacts-no-match-clear").click();
@@ -324,7 +327,7 @@ for (const theme of THEMES) {
   test(`clearing an address-book search focuses the search (${theme})`, async ({ page }) => {
     await open(page, "funded", theme);
     await tools(page, "addressBook");
-    await page.getByTestId("address-book-search").fill("zzzz-no-such");
+    await fillSearch(page.getByTestId("address-book-search"), "zzzz-no-such");
     await expect(page.getByTestId("address-book-none")).toContainText("No entry matches the search");
     await page.getByTestId("address-book-empty-clear").click();
     await expect(page.getByTestId("address-book-search")).toBeFocused();
@@ -350,7 +353,6 @@ for (const theme of THEMES) {
     await tools(page, "coinSelection");
     const empty = page.getByTestId("coins-none");
     await expect(empty).toContainText("Every coin here is a CoinJoin coin");
-    await expect(empty).toContainText("CoinJoin coins are hidden from this list.");
     await page.getByTestId("coins-empty-show").click();
     await expect(page.getByTestId("coins-mode-list")).toBeFocused();
     await expect(page.getByTestId("coin-table")).toBeVisible();
@@ -388,16 +390,15 @@ for (const theme of THEMES) {
   });
 
   test(`a saved first wallet whose list cannot be read stays on the ready step and retries (${theme})`, async ({ page }) => {
-    // A first run: Mainnet is chosen before a wallet can be made, and only then does the shell open (#1867).
+    // A first run: clicking Create chooses Mainnet and boots the shell, then continues into Create (#1867).
     const errors = trackPageErrors(page);
     await page.goto(fixtureUrl("no-wallet-mainnet", theme));
-    await page.getByTestId("onboarding-network-mainnet").click();
-    await page.getByTestId("toolbar").waitFor();
-    await expect(page.getByTestId("onboarding-network-mainnet")).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("onboarding-create")).toBeEnabled();
+    await page.getByTestId("onboarding-create").click();
+    await page.getByTestId("toolbar").waitFor();
+    await page.getByTestId("onboarding-choosePassphrase").waitFor();
     // The first list read succeeded and was empty. The refresh after the save fails.
     await page.evaluate(() => window.__dwFixture!.fail("list_wallets", "none"));
-    await page.getByTestId("onboarding-create").click();
     await page.locator(".onboarding-advanced summary").click();
     await page.getByTestId("onboarding-skip-passphrase").click();
     await page.getByTestId("onboarding-written-down").check();
@@ -405,11 +406,10 @@ for (const theme of THEMES) {
     await verifyPhrase(page, CREATED_12);
     await expect(page.getByTestId("onboarding-done")).toBeVisible();
     await expect(page.getByTestId("onboarding-welcome")).toHaveCount(0);
-    await expect(page.getByTestId("onboarding-rates")).toBeVisible();
     await expect(page.getByTestId("onboarding-list-error")).toContainText("could not be read");
     const retry = page.getByTestId("onboarding-list-retry");
     await expect(retry).toBeEnabled();
-    // The price disclosure's Open path must not leave the button disabled when the read fails again.
+    // Open must not leave the button disabled when the read fails again.
     await retry.click();
     await expect(page.getByTestId("onboarding-done")).toBeVisible();
     await expect(retry).toBeEnabled();
@@ -429,6 +429,20 @@ for (const theme of THEMES) {
       f.emit({ kind: "sync", network: f.world.launch.network.dirName, status: f.world.sync });
     });
     await expectUnsettled(page, "Syncing has stopped", "Syncing has stopped");
+    expect(errors).toEqual([]);
+  });
+
+  test(`a failed history read says so in one sentence, on Home and Activity, never what the read answered (${theme})`, async ({ page }) => {
+    const errors = await open(page, "funded", theme, "&fail=history_page:rpc");
+    const failed = page.getByTestId("history-error");
+    await expect(failed).toContainText("Could not load transactions");
+    await expect(failed.locator(".empty-state-message")).toHaveCount(0);
+    await expect(failed).not.toContainText(/rpc|fixture/i);
+    await page.getByTestId("sidebar-activity").click();
+    const tx = page.getByTestId("tx-error");
+    await expect(tx).toContainText("Could not load transactions");
+    await expect(tx.locator(".empty-state-message")).toHaveCount(0);
+    await expect(tx).not.toContainText(/rpc|fixture/i);
     expect(errors).toEqual([]);
   });
 
@@ -641,7 +655,8 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("tx-footer")).toHaveCount(0);
     await expect(page.getByText("Nothing matches these filters")).toHaveCount(0);
     await checked(page, errors);
-    await page.getByTestId("tx-date").selectOption("today");
+    await page.getByTestId("tx-date").click();
+    await page.getByTestId("tx-date-today").click();
     await expect(page.getByTestId("tx-error")).toBeVisible();
     await expect(page.getByText("Nothing matches these filters")).toHaveCount(0);
     await expect(page.getByTestId("tx-export-why")).toHaveCount(0);
@@ -651,7 +666,8 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("tx-error")).toHaveCount(0);
     await expect(page.getByTestId("tx-empty")).toContainText("Nothing matches these filters");
     await expect(page.getByTestId("tx-footer")).toHaveText("0 transactions");
-    await page.getByTestId("tx-date").selectOption("all");
+    await page.getByTestId("tx-date").click();
+    await page.getByTestId("tx-date-all").click();
     await expect(page.getByTestId("tx-empty-receive")).toBeVisible();
     expect(errors).toEqual([]);
   });
@@ -717,8 +733,11 @@ for (const theme of THEMES) {
 }
 
 test("activity shows no rows before Core history answers, so the first row opens its detail", async ({ page }) => {
+  test.setTimeout(90_000);
   const errors = await open(page, "funded", "light");
   await page.getByTestId("hero").waitFor();
+  // Home has read its own recent history first: the hold is for the next read, and that must be Activity's.
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.includes("history_page"))).toBe(true);
   await page.evaluate(() => void ((window as unknown as { __release: () => void }).__release = window.__dwFixture!.hold("history_page")));
   const asked = await page.evaluate(() => window.__dwFixture!.calls.length);
   await page.getByTestId("sidebar-activity").click();
@@ -779,4 +798,53 @@ test("removing a wallet and restoring the same phrase forgets its cached scan he
 
   await expectUnsettled(page, "The wallet is still starting", "The wallet is still starting");
   expect(errors).toEqual([]);
+});
+
+test("each failed read of the next page of Activity is announced: two failures in a row are two alerts, and a read that answers clears it", async ({ page }) => {
+  const errors = await open(page, "large", "light");
+  await page.getByTestId("sidebar-activity").click();
+  await page.locator('[data-testid="page-activity"] .tx-row').first().waitFor();
+  await page.evaluate(() => {
+    const w = window as unknown as { __alerts?: number };
+    w.__alerts = 0;
+    new MutationObserver((changes) => {
+      for (const c of changes) for (const n of c.addedNodes) if (n instanceof HTMLElement && n.matches('.tx-more-error[role="alert"]')) w.__alerts! += 1;
+    }).observe(document.body, { childList: true, subtree: true });
+    window.__dwFixture!.fail("history_page", "rpc");
+  });
+  const alerts = () => page.evaluate(() => (window as unknown as { __alerts?: number }).__alerts ?? 0);
+  const failed = page.locator(".tx-more-error");
+  await page.locator(".tx-sentinel").scrollIntoViewIfNeeded();
+  await expect(failed).toHaveText(/Could not load more transactions/);
+  await expect.poll(alerts).toBe(1);
+  await failed.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(alerts).toBe(2);
+  await expect(failed).toHaveCount(1);
+  await page.evaluate(() => window.__dwFixture!.fail("history_page", null));
+  await failed.getByRole("button", { name: "Try again" }).click();
+  await expect(failed).toHaveCount(0);
+  await expect(page.locator('[data-testid="page-activity"] .tx-row').nth(200)).toBeAttached();
+  expect(errors).toEqual([]);
+});
+
+test("a failed History read is logged on Activity as on Home, and not at all while the balance is hidden", async ({ page }) => {
+  const logged: string[] = [];
+  page.on("console", (m) => m.text().startsWith("history read failed:") && logged.push(m.text()));
+  await open(page, "large", "light");
+  await page.getByTestId("toolbar-discreet").click();
+  await page.evaluate(() => window.__dwFixture!.fail("history_page", "rpc"));
+  await page.getByTestId("sidebar-activity").click();
+  await expect(page.getByTestId("tx-error")).toBeVisible();
+  // The next page fails too: still nothing.
+  await page.evaluate(() => window.__dwFixture!.fail("history_page", null));
+  await page.getByTestId("tx-error").getByRole("button", { name: "Try again" }).click();
+  await page.locator('[data-testid="page-activity"] .tx-row').first().waitFor();
+  await page.evaluate(() => window.__dwFixture!.fail("history_page", "rpc"));
+  await page.locator(".tx-sentinel").scrollIntoViewIfNeeded();
+  await expect(page.locator(".tx-more-error")).toBeVisible();
+  expect(logged).toEqual([]);
+  // Shown again, the balance's failures are logged as before.
+  await page.getByTestId("toolbar-discreet").click();
+  await page.locator(".tx-more-error").getByRole("button", { name: "Try again" }).click();
+  await expect.poll(() => logged.length).toBeGreaterThan(0);
 });

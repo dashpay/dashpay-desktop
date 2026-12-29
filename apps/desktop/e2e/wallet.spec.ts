@@ -1,8 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { Utxo } from "../src/api/generated/types";
 import { qrPath } from "../src/components/qr";
 import { qrMatrix } from "../src/fixture/send";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, selectWallet, THEMES, trackPageErrors, type Theme, openPaySection } from "./helpers";
+import { fixtureUrl, selectWallet, FUNCTIONAL_THEMES, trackPageErrors, type Theme, openPaySection } from "./helpers";
 import { PAYEE, WALLET_VIEWS, showWalletView } from "./wallet";
 
 // U-03: Home's shortcuts, Pay ▸ To an address (estimate, refusals, coin control, confirm with
@@ -36,10 +37,12 @@ async function seedMixing(page: Page) {
       coin(2, 40_000_000, { coinjoinDenominated: false, coinjoinRounds: null }),
       coin(3, 10_000_100, { coinjoinDenominated: true, coinjoinRounds: 4 }),
     ];
+    w.coinjoin.settings.targetAmountDash = 0.01;
+    w.coinjoin.settings.enabled = true;
     w.coinjoin.mixers[wallet.summary.walletId] = {
-      state: "idle",
+      state: "mixing",
       stopReason: null,
-      status: { kind: "idle" },
+      status: { kind: "mixingInProgress" },
       progress: { overallPercent: 40, denominatedPercent: 100, partiallyMixedPercent: 60, mixedPercent: 10, averageRounds: 1.5 },
       sessions: [],
       queueSize: 0,
@@ -60,10 +63,12 @@ async function seedEmptiedByPayment(page: Page) {
     const b = wallet.summary.balances!;
     const confirmed = 21_574_478_465 + 100_001_000;
     wallet.summary = { ...wallet.summary, balances: { ...b, confirmed, total: b.total - b.confirmed + confirmed } };
+    w.coinjoin.settings.targetAmountDash = 0.01;
+    w.coinjoin.settings.enabled = true;
     w.coinjoin.mixers[wallet.summary.walletId] = {
-      state: "idle",
+      state: "mixing",
       stopReason: null,
-      status: { kind: "idle" },
+      status: { kind: "mixingInProgress" },
       progress: { overallPercent: 20, denominatedPercent: 100, partiallyMixedPercent: 100, mixedPercent: 0, averageRounds: 1 },
       sessions: [],
       queueSize: 0,
@@ -193,7 +198,7 @@ test.describe("Pay", () => {
   test("estimates the fee and refuses as the engine does, on the field", async ({ page }) => {
     const errors = await open(page);
     await fillPayment(page, PAYEE, "0.5");
-    await expect(page.getByTestId("pay-fee-line")).toContainText("0.00000226");
+    await expect(page.getByTestId("pay-fee-line")).toContainText(/0\.0002\s*tDASH/);
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
 
     await page.getByTestId("pay-amount").fill("0.000001");
@@ -221,13 +226,34 @@ test.describe("Pay", () => {
     await fillPayment(page, PAYEE, "");
     await page.getByTestId("pay-max").click();
     // dash-qt's "Use available balance": the four confirmed coins, the fee taken from them
-    // (10 + 4 × 148 + 34 = 636 bytes at 1 000 duffs/kB, no change).
+    // (10 + 4 × 148 + 34 = 636 bytes at 100 duffs a byte, no change). The payment still confirming is
+    // someone else's: only coin control spends it, as in Dash Core.
     await expect(page.getByTestId("pay-amount")).toHaveValue("30.19698287");
     await expect(page.getByTestId("pay-subtract-fee")).toBeChecked();
     await review(page);
-    await expect(page.getByTestId("pay-confirm-amount")).toContainText("30.19697651");
-    await expect(page.getByTestId("pay-confirm-fee")).toContainText("0.00000636");
+    await expect(page.getByTestId("pay-confirm-amount")).toContainText("30.19634687");
+    await expect(page.getByTestId("pay-confirm-fee")).toContainText("0.000636");
     await expect(page.getByTestId("pay-confirm-total")).toContainText("30.19698287");
+  });
+
+  test("coin control spends a payment someone sent that is still confirming; the result says it waits", async ({ page }) => {
+    const errors = await open(page);
+    await fillPayment(page, PAYEE, "0.1");
+    await openPaySection(page, "pay-more-options");
+    await page.getByTestId("coin-choice-selected").check();
+    const pending = page.getByTestId("coin-table").locator("tbody tr", { hasText: "Not locked yet" });
+    await expect(pending).toHaveCount(1);
+    await pending.locator("input").check();
+    await page.getByTestId("coins-done").click();
+    await expect(page.getByTestId("coin-chosen")).toHaveText(/^1 coin · /);
+    await review(page);
+    // Said before the user authorises it, as the result says after.
+    await expect(page.getByTestId("pay-confirm-waits")).toHaveText("Waits for the incoming payment to confirm.");
+    await sendWithPassphrase(page);
+    await expect(page.getByTestId("pay-result-sent")).toBeVisible();
+    await expect(page.getByTestId("pay-result-waits")).toHaveText("Waits for the incoming payment to confirm.");
+    await expect(page.getByTestId("pay-result-mark")).toHaveCount(0);
+    expect(errors).toEqual([]);
   });
 
   test("sends with the passphrase, shows the result and the transaction", async ({ page }) => {
@@ -238,9 +264,9 @@ test.describe("Pay", () => {
     await review(page);
     await expect(page.getByTestId("pay-confirm-address")).toContainText("Alice");
     await expect(page.getByTestId("pay-confirm-address")).toContainText(PAYEE);
-    await expect(page.getByTestId("pay-confirm-amount")).toContainText("0.50000000");
-    await expect(page.getByTestId("pay-confirm-fee")).toContainText("0.00000226");
-    await expect(page.getByTestId("pay-confirm-total")).toContainText("0.50000226");
+    await expect(page.getByTestId("pay-confirm-amount")).toContainText("0.50");
+    await expect(page.getByTestId("pay-confirm-fee")).toContainText("0.000226");
+    await expect(page.getByTestId("pay-confirm-total")).toContainText("0.500226");
     await expect(page.getByTestId("pay-confirm-passphrase")).toBeFocused();
     // The shell behind the sheet takes no focus (U-03 D22).
     await expect(page.locator(".app-chrome")).toHaveAttribute("inert", "");
@@ -252,12 +278,13 @@ test.describe("Pay", () => {
     await expect(page.getByTestId("pay-confirm-passphrase")).toBeFocused();
     expect(await world(page, (w) => Object.keys(w.send.prepared).length)).toBe(0);
 
+    await expect(page.getByTestId("pay-confirm-waits")).toHaveCount(0);
     await sendWithPassphrase(page);
     await expect(page.getByTestId("pay-result-sent")).toBeVisible();
     const txid = await world(page, (w) => w.wallets[0].rows[0].txid);
     await expect(page.getByTestId("pay-result-txid").locator("bdi[title]")).toHaveAttribute("title", txid);
-    // The spend grant was capped at the confirmed total.
-    expect(await world(page, (w) => w.grants.map((g) => [g.grant.purpose, g.used]))).toEqual([[{ kind: "spend", maxDuffs: 50_000_226 }, true]]);
+    // The grant was for this payment, capped at the confirmed total.
+    expect(await world(page, (w) => w.grants.map((g) => [g.grant.purpose, g.used]))).toMatchObject([[{ kind: "payment", maxDuffs: 50_022_600, to: { kind: "draft" } }, true]]);
 
     await page.getByTestId("pay-result-details-toggle").click();
     await page.getByTestId("pay-result-show").click();
@@ -269,7 +296,7 @@ test.describe("Pay", () => {
     // The form starts over for the next payment, and the balance moved.
     await page.getByTestId("sidebar-pay").click();
     await expect(page.getByTestId("pay-address")).toHaveValue("");
-    await expect(page.getByTestId("pay-address-form")).toContainText("Available: 29.69698061");
+    await expect(page.getByTestId("pay-address-form")).toContainText(/Available: 29\.69(?!\d)/);
     expect(errors).toEqual([]);
   });
 
@@ -415,8 +442,8 @@ test.describe("Pay", () => {
     await world(page, (w) => (w.send.broadcast = "ok"));
     await page.getByTestId("pay-result-retry").click();
     await expect(page.getByTestId("pay-result-sent")).toBeVisible();
-    // Recorded once, when it was handed over (the fixture history already had one such row).
-    expect(await world(page, (w) => w.wallets[0].rows.filter((r) => r.amount === -50_000_226).length)).toBe(2);
+    // Recorded once, when it was handed over.
+    expect(await world(page, (w) => w.wallets[0].rows.filter((r) => r.amount === -50_022_600).length)).toBe(1);
   });
 
   test("a signed transaction that differs from the sheet is abandoned, never sent (D23)", async ({ page }) => {
@@ -428,13 +455,46 @@ test.describe("Pay", () => {
     const rows = await world(page, (w) => w.wallets[0].rows.length);
     await sendWithPassphrase(page);
     await expect(page.getByTestId("pay-result-failed")).toBeVisible();
-    await expect(page.getByTestId("pay-result-text")).toHaveText("The payment changed. Review it again.");
+    await expect(page.getByTestId("pay-result-text")).toHaveText("The payment changed.");
+    await expect(page.getByTestId("pay-result-back")).toHaveCount(0);
     expect(await world(page, (w) => [w.wallets[0].rows.length, Object.keys(w.send.prepared).length, w.wallets[0].coins.some((u) => u.reserved)])).toEqual([
       rows,
       0,
       false,
     ]);
+    // Review again opens the review once the new estimate is in, and that one sends.
+    await page.getByTestId("pay-result-review").click();
+    await expect(page.getByTestId("pay-confirm")).toBeVisible();
+    await sendWithPassphrase(page);
+    await expect(page.getByTestId("pay-result-sent")).toBeVisible();
   });
+
+  // The coins change before the approval is asked for, or between it and the signature: the call before that step
+  // is held (a held call has read the world already).
+  for (const [when, held, grants, asked] of [["approved", "draft_set_change", 0, []], ["signed", "authorize", 1, ["draft_prepare"]]] as const)
+    test(`a payment less its fee is not ${when} once its payee would get another amount (#2870)`, async ({ page }) => {
+      await open(page);
+      await fillPayment(page, PAYEE, "0.5");
+      await page.getByTestId("pay-subtract-fee").check();
+      await review(page);
+      const release = await page.evaluateHandle((command) => window.__dwFixture!.hold(command, undefined, true), held);
+      await sendWithPassphrase(page);
+      await expect.poll(() => world(page, (w) => w.grants.length)).toBe(grants);
+      // Two small coins pay it now, for a larger fee out of the amount.
+      await world(page, (w) => {
+        const c = w.wallets[0].coins.find((u) => u.amount === 2_000_000_000)!;
+        w.wallets[0].coins = [8, 9].map((vout) => ({ ...c, outpoint: { ...c.outpoint, vout }, amount: 30_000_000 }));
+      });
+      await release.evaluate((go) => go());
+      await expect(page.getByTestId("pay-result-failed")).toBeVisible();
+      await expect(page.getByTestId("pay-result-text")).toHaveText("The payment changed.");
+      // Refused, not signed and then abandoned.
+      expect(await page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "draft_prepare" || c === "draft_abandon"))).toEqual(asked);
+      await page.getByTestId("pay-result-review").click();
+      await expect(page.getByTestId("pay-confirm")).toBeVisible();
+      await sendWithPassphrase(page);
+      await expect(page.getByTestId("pay-result-sent")).toBeVisible();
+    });
 
   test("a rejected broadcast releases the coins and keeps the form", async ({ page }) => {
     await open(page);
@@ -443,7 +503,14 @@ test.describe("Pay", () => {
     await review(page);
     await sendWithPassphrase(page);
     await expect(page.getByTestId("pay-result-failed")).toBeVisible();
-    await expect(page.getByTestId("pay-result-text")).toContainText("The network rejected the transaction: bad-txns-inputs-missingorspent.");
+    // B-29: one sentence under the title, never the title again; the node's reason under Details.
+    await expect(page.getByTestId("pay-result-text")).toHaveText("The Dash network refused this payment. You can change it and send again.");
+    await page.getByTestId("pay-result-error-toggle").click();
+    await expect(page.getByTestId("pay-result-error-code")).toContainText("send.broadcast_rejected: bad-txns-inputs-missingorspent");
+    // Details open in place: the sentence that says what happened stays in view, nothing over it.
+    const [said, panel] = await Promise.all(["pay-result-text", "pay-result-error-panel"].map(async (id) => (await page.getByTestId(id).boundingBox())!));
+    expect(said.y + said.height, "the reason above its Details").toBeLessThanOrEqual(panel.y);
+    await expect(page.getByTestId("pay-result-text")).toBeInViewport({ ratio: 1 });
     await page.getByTestId("pay-result-back").click();
     await expect(page.getByTestId("pay-amount")).toHaveValue("0.5");
     // The result replaced the confirm sheet; closing it still returns focus to the form.
@@ -464,20 +531,23 @@ test.describe("Pay", () => {
     await expect(page.getByTestId("pay-problem")).toHaveText("Choose the coins to send with.");
     const rows = page.getByTestId("coin-table").locator("tbody tr");
     await expect(rows).toHaveCount(5);
-    // The unconfirmed coin cannot be chosen.
-    await expect(rows.nth(4).locator("input")).toBeDisabled();
-    await rows.nth(3).locator("input").check();
+    // Someone else's payment still confirming: coin control may take it, said "Not locked yet".
+    const pending = rows.filter({ hasText: "Not locked yet" });
+    await expect(pending).toHaveCount(1);
+    await expect(pending.locator("input")).toBeEnabled();
+    await rows.filter({ hasText: "0.19698287" }).locator("input").check();
     await expect(page.getByTestId("coin-insufficient")).toBeVisible();
-    await rows.nth(2).locator("input").check();
+    await rows.filter({ hasText: "2.50" }).locator("input").check();
     await expect(page.getByTestId("coin-summary")).toContainText("2.69698287");
-    await expect(page.getByTestId("pay-fee-line")).toContainText("0.00000374");
+    await expect(page.getByTestId("pay-fee-line")).toContainText(/0\.0003\s*tDASH/);
+    await page.getByTestId("coins-done").click();
 
     await page.getByTestId("fee-custom").check();
     await expect(page.getByTestId("pay-problem")).toHaveText("Enter a custom fee rate.");
     await page.getByTestId("fee-rate").fill("0.000001");
     await expect(page.getByText("The fee rate must be at least 0.00001")).toBeVisible();
     await page.getByTestId("fee-rate").fill("0.0001");
-    await expect(page.getByTestId("pay-fee-line")).toContainText("0.0000374");
+    await expect(page.getByTestId("pay-fee-line")).toContainText("<0.0001");
 
     await page.getByTestId("change-custom").check();
     await page.getByTestId("change-address").fill("bad");
@@ -490,7 +560,175 @@ test.describe("Pay", () => {
     await sendWithPassphrase(page);
     await expect(page.getByTestId("pay-result-sent")).toBeVisible();
     const [cap, debit] = await world(page, (w) => [w.grants[0].grant.purpose, -w.wallets[0].rows[0].amount]);
-    expect(cap).toEqual({ kind: "spend", maxDuffs: debit });
+    expect(cap).toMatchObject({ kind: "payment", maxDuffs: debit });
+  });
+
+  test("coin control: Max of a chosen coin covers its fee, and the list says so", async ({ page }) => {
+    await open(page);
+    await fillPayment(page, PAYEE, "0.01");
+    await openPaySection(page, "pay-more-options");
+    await page.getByTestId("coin-choice-selected").check();
+    await page.getByTestId("coin-table").locator("tbody tr").filter({ hasText: "0.19698287" }).locator("input").check();
+    await page.getByTestId("coins-done").click();
+    await page.getByTestId("pay-max").click();
+    await expect(page.getByTestId("pay-amount")).toHaveValue("0.19698287");
+    await expect(page.getByTestId("pay-fee-line")).toContainText(/0\.0001\s*tDASH/);
+    await page.getByTestId("coin-choose").click();
+    await expect(page.getByTestId("coin-summary")).toContainText("0.000192");
+    await expect(page.getByTestId("coin-insufficient")).toBeHidden();
+  });
+
+  test("coin control: the list counts the addresses entered, and gives the form's own reason", async ({ page }) => {
+    const script = "8f4crgYfsFrfFZzRsDBwfrfavQKu58svt9";
+    await open(page);
+    await fillPayment(page, script, "0.1");
+    await openPaySection(page, "pay-more-options");
+    await page.getByTestId("change-custom").check();
+    await page.getByTestId("change-address").fill(script);
+    await page.getByTestId("coin-choice-selected").check();
+    await page.getByTestId("coin-table").locator("tbody tr").filter({ hasText: "0.19698287" }).locator("input").check();
+    await expect(page.getByTestId("coin-summary")).toContainText("0.000222");
+    await expect(page.getByTestId("coin-insufficient")).toBeHidden();
+    await page.getByTestId("coins-done").click();
+    await expect(page.getByTestId("pay-fee-line")).toContainText(/0\.0002\s*tDASH/);
+    // The recipient pays the fee, and gets less than the network takes.
+    await page.getByTestId("pay-amount").fill("0.0002");
+    await page.getByTestId("pay-subtract-fee").check();
+    const reason = "The amount is too small to pay its share of the fee.";
+    await expect(page.locator(".field-error", { hasText: reason })).toBeVisible();
+    await page.getByTestId("coin-choose").click();
+    await expect(page.getByTestId("coin-insufficient")).toHaveText(reason);
+    await expect(page.getByTestId("coin-insufficient")).toBeVisible();
+  });
+
+  test.describe("coin control: a chosen coin the payment refuses", () => {
+    const REASON = "A selected coin is no longer available. Choose the coins again.";
+    const rowOf = (page: Page, amount: string) => page.getByTestId("coin-table").locator("tbody tr").filter({ has: page.getByRole("cell", { name: amount, exact: true }) });
+    const quantityOf = (page: Page) => page.getByTestId("coin-summary").locator("dd").first();
+    const problemOf = (page: Page) => page.getByTestId("coin-insufficient");
+    const label = (page: Page) => page.getByTestId("coin-chosen");
+
+    /** Opens the coins of a payment and chooses two, 0.19698287 and 2.50. */
+    async function chooseTwo(page: Page, amount: string) {
+      await open(page);
+      await fillPayment(page, PAYEE, amount);
+      await openPaySection(page, "pay-more-options");
+      await page.getByTestId("coin-choice-selected").check();
+      await rowOf(page, "0.19698287").locator("input").check();
+      await rowOf(page, "2.50").locator("input").check();
+      await expect(quantityOf(page)).toHaveText("2");
+      await expect(label(page)).toHaveText(/^2 coins · 2\.69/);
+      await expect(problemOf(page)).toHaveCount(0);
+    }
+
+    /** As after a lock in Tools, a payment or a mixing session that takes the 0.19698287 coin, or a payment that
+     * spent it (`null`): the engine's coins change and it says so. */
+    const change = (page: Page, patch: Partial<Pick<Utxo, "userLocked" | "reserved" | "spendable" | "coinjoinDenominated" | "coinjoinRounds">> | null) =>
+      page.evaluate((patch) => {
+        const f = window.__dwFixture!;
+        const wallet = f.world.wallets[0];
+        if (patch === null) wallet.coins = wallet.coins.filter((c) => c.amount !== 19_698_287);
+        else Object.assign(wallet.coins.find((c) => c.amount === 19_698_287)!, patch);
+        f.emit({ kind: "balances", walletId: wallet.summary.walletId, network: f.world.launch.network.dirName, balances: wallet.summary.balances! });
+      }, patch);
+
+    for (const [state, patch, says] of [
+      ["locked", { userLocked: true, spendable: false }, "Locked"],
+      ["reserved", { reserved: true, spendable: false }, "Reserved by a payment in progress"],
+      ["a CoinJoin coin", { coinjoinDenominated: true, coinjoinRounds: 4 }, "CoinJoin coin"],
+      ["spent", null, null],
+    ] as const)
+      for (const amount of ["0.1", ""])
+        test(`${state}, ${amount ? "the amount entered" : "before an amount"}: the list and the form count the other coin only`, async ({ page }) => {
+          await chooseTwo(page, amount);
+          await change(page, patch);
+          await expect(problemOf(page)).toHaveText(REASON);
+          await expect(problemOf(page)).toBeVisible();
+          await expect(quantityOf(page)).toHaveText("1");
+          await expect(label(page)).toHaveText(/^1 coin · 2\.50/);
+          if (says) await expect(rowOf(page, "0.19698287")).toContainText(says);
+          else await expect(rowOf(page, "0.19698287")).toHaveCount(0);
+          await page.getByTestId("coins-done").click();
+          await expect(page.getByTestId("pay-available")).toHaveText("Available (selected coins): 2.50 tDASH");
+          await expect(page.getByTestId("pay-from-core-balance")).toHaveText("2.50 tDASH");
+          if (!amount) {
+            // Max asks the engine about the same coins, and it refuses them.
+            await page.getByTestId("pay-max").click();
+            await expect(page.getByTestId("page-pay").getByText(REASON)).toBeVisible();
+            await page.getByTestId("pay-amount").fill("0.1");
+          }
+          await expect(page.getByTestId("page-pay").getByText(REASON)).toBeVisible();
+          await expect(page.getByTestId("pay-continue")).toBeDisabled();
+          await page.getByTestId("coin-choose").click();
+          if (says) {
+            // Free again, with the list still open: nothing to choose again.
+            await change(page, { userLocked: false, reserved: false, spendable: true, coinjoinDenominated: false, coinjoinRounds: null });
+            await expect(rowOf(page, "0.19698287").locator("input")).toBeChecked();
+          } else {
+            // It has no row to untick: it goes with the next choice (QT-074).
+            await rowOf(page, "7.50").locator("input").check();
+          }
+          await expect(problemOf(page)).toHaveCount(0);
+          await expect(quantityOf(page)).toHaveText("2");
+          await expect(label(page)).toHaveText(says ? /^2 coins · 2\.69/ : /^2 coins · 10\.00/);
+          await page.getByTestId("coins-done").click();
+          await expect(page.getByTestId("pay-available")).toHaveText(`Available (selected coins): ${says ? "2.69" : "10.00"} tDASH`);
+          await expect(page.getByTestId("pay-continue")).toBeEnabled();
+        });
+
+    test("without a usable fee the list still says so", async ({ page }) => {
+      await chooseTwo(page, "0.1");
+      await page.getByTestId("coins-done").click();
+      await page.getByTestId("fee-custom").check();
+      await expect(page.getByTestId("fee-rate")).toHaveValue("");
+      await change(page, { userLocked: true, spendable: false });
+      await page.getByTestId("coin-choose").click();
+      await expect(problemOf(page)).toHaveText(REASON);
+      await expect(problemOf(page)).toBeVisible();
+      await expect(quantityOf(page)).toBeHidden();
+    });
+
+    test("while a new choice is summed up, the form shows no figure of the one before", async ({ page }) => {
+      await chooseTwo(page, "");
+      const release = await page.evaluateHandle(() => window.__dwFixture!.hold("coin_selection_summary", undefined, true));
+      await rowOf(page, "7.50").locator("input").check();
+      await expect(label(page)).toHaveCount(0);
+      await release.evaluate((r) => r());
+      await expect(label(page)).toHaveText(/^3 coins · 10\.19/);
+    });
+
+    test("a second recipient without an amount changes nothing about it", async ({ page }) => {
+      await chooseTwo(page, "0.1");
+      await page.getByTestId("coins-done").click();
+      await page.getByTestId("pay-add-recipient").click();
+      await change(page, { userLocked: true, spendable: false });
+      await expect(label(page)).toHaveText(/^1 coin · 2\.50/);
+      await page.getByTestId("coin-choose").click();
+      await expect(problemOf(page)).toHaveText(REASON);
+      await expect(quantityOf(page)).toHaveText("1");
+    });
+
+    test("the wallet's last coin is spent: the list keeps the reason, and Select none clears it", async ({ page }) => {
+      await open(page);
+      await world(page, (w) => void (w.wallets[0].coins = w.wallets[0].coins.filter((c) => c.amount === 19_698_287)));
+      await change(page, {});
+      await fillPayment(page, PAYEE, "0.1");
+      await openPaySection(page, "pay-more-options");
+      await page.getByTestId("coin-choice-selected").check();
+      await rowOf(page, "0.19698287").locator("input").check();
+      await expect(quantityOf(page)).toHaveText("1");
+      await change(page, null);
+      await expect(page.getByTestId("coin-table")).toHaveCount(0);
+      await expect(problemOf(page)).toHaveText(REASON);
+      await expect(quantityOf(page)).toHaveText("0");
+      await expect(label(page)).toHaveText(/^0 coins · 0/);
+      const clear = page.getByTestId("coins-select-all");
+      await expect(clear).toHaveText("Select none");
+      await clear.click();
+      await expect(problemOf(page)).toHaveCount(0);
+      await expect(page.getByTestId("coins-sheet")).toContainText("This wallet has no coins yet.");
+      await expect(label(page)).toHaveCount(0);
+    });
   });
 
   test("a fully mixed payment refused as an absurd fee offers Subtract fee (MX-FEE)", async ({ page }) => {
@@ -504,12 +742,12 @@ test.describe("Pay", () => {
     await openPaySection(page, "pay-more-options");
     await page.getByTestId("coin-choice-mixed").check();
     await expect(page.getByTestId("pay-problem")).toHaveText(
-      "Fully mixed coins are spent in whole denominations, so the 0.10000200 tDASH left over would go to fees.",
+      "Mixed coins are spent whole, so the 0.100002 tDASH left over goes to fees.",
     );
-    await expect(page.getByTestId("pay-offer")).toHaveText(/^\s*With Subtract fee it would send 0\.09999908 tDASH\./);
+    await expect(page.getByTestId("pay-offer")).toHaveText(/^\s*With Subtract fee it would send 0\.099809 tDASH\./);
     await expect(page.getByTestId("pay-continue")).toBeDisabled();
     // Review's description is the reason alone, not the offer (r1 Opus nit 2), and the state passes axe.
-    await expect(page.getByTestId("pay-continue")).toHaveAccessibleDescription(/^Fully mixed coins .* would go to fees\.$/);
+    await expect(page.getByTestId("pay-continue")).toHaveAccessibleDescription(/^Mixed coins are spent whole, so .* goes to fees\.$/);
     expect(await seriousAxeViolations(page)).toEqual([]);
     // While a changed amount is still being read, the old quote is not offered (r1 Sol minor).
     await page.getByTestId("pay-amount").fill("0.05");
@@ -517,7 +755,7 @@ test.describe("Pay", () => {
     await page.getByTestId("pay-amount").fill("0.1");
     await page.getByTestId("pay-subtract-offer").click();
     await expect(page.getByTestId("pay-subtract-fee")).toBeChecked();
-    await expect(page.getByTestId("pay-fee-line")).toContainText("0.00000192");
+    await expect(page.getByTestId("pay-fee-line")).toContainText(/0\.0001\s*tDASH/);
     await review(page);
 
     // When Subtract fee is refused too (one 1.00001 coin paying 0.5 burns the rest either way), only the reason.
@@ -528,11 +766,12 @@ test.describe("Pay", () => {
     });
     await page.getByTestId("pay-amount").fill("0.5");
     await page.getByTestId("pay-subtract-fee").uncheck();
-    await expect(page.getByTestId("pay-problem")).toHaveText("Fully mixed coins are spent in whole denominations, so the 0.50001000 tDASH left over would go to fees.");
+    await expect(page.getByTestId("pay-problem")).toHaveText("Mixed coins are spent whole, so the 0.50001 tDASH left over goes to fees.");
     await expect(page.getByTestId("pay-subtract-offer")).toHaveCount(0);
   });
 
-  test("Available counts what the coin source can spend, and the over-balance refusal says so (PAY-MIX)", async ({ page }) => {
+  /** Unmixed 0.5, partly mixed 1.00001 (mixing) and fully mixed 0.100001, and a payment of `amount`. */
+  async function payOverMixing(page: Page, amount = "0.8") {
     await open(page);
     // Re-smoke 2 §3b on W1: unmixed 0.5, partly mixed 1.00001 (mixing), fully mixed 0.100001.
     await world(page, (w) => {
@@ -544,10 +783,12 @@ test.describe("Pay", () => {
         coin(2, 100_001_000, { coinjoinDenominated: true, coinjoinRounds: 1 }),
         coin(3, 10_000_100, { coinjoinDenominated: true, coinjoinRounds: 4 }),
       ];
+      w.coinjoin.settings.targetAmountDash = 0.01;
+      w.coinjoin.settings.enabled = true;
       w.coinjoin.mixers[wallet.summary.walletId] = {
-        state: "idle",
+        state: "mixing",
         stopReason: null,
-        status: { kind: "idle" },
+        status: { kind: "mixingInProgress" },
         progress: { overallPercent: 40, denominatedPercent: 100, partiallyMixedPercent: 60, mixedPercent: 10, averageRounds: 1.5 },
         sessions: [],
         queueSize: 0,
@@ -555,11 +796,15 @@ test.describe("Pay", () => {
     });
     // The mixer changed under Home's cached status: say so, as the engine's event does.
     await page.evaluate(`(() => { const f = window.__dwFixture; f.emit({ kind: "coinJoin", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId }); })()`);
-    await fillPayment(page, PAYEE, "0.8");
+    await fillPayment(page, PAYEE, amount);
+  }
+
+  test("Available counts what a normal payment can spend, and the over-balance refusal says so (PAY-MIX)", async ({ page }) => {
+    await payOverMixing(page);
     // The normal source: unmixed coins only (not the 1.60001100 the wallet holds).
-    await expect(page.getByText("Available: 0.50000000 tDASH")).toBeVisible();
+    await expect(page.getByText("Available: 0.50 tDASH")).toBeVisible();
     const reason =
-      "The amount exceeds the 0.50000000 tDASH a normal payment can spend. To spend fully mixed coins, choose Advanced ▸ Fully mixed funds only (CoinJoin). Coins still being mixed can be spent that way once mixing finishes.";
+      "The amount exceeds the 0.50 tDASH a normal payment can spend. To spend fully mixed coins, choose Advanced ▸ Fully mixed funds only (CoinJoin). Coins still being mixed can be spent that way once mixing finishes.";
     await expect(page.locator(".field-error")).toHaveText(reason);
     // The footer says why Review is off, instead of "Checking the payment…".
     await expect(page.getByTestId("pay-problem")).toHaveText(reason);
@@ -567,25 +812,48 @@ test.describe("Pay", () => {
     await expect(page.getByTestId("pay-continue")).toBeDisabled();
     await expect(page.getByTestId("pay-continue")).toHaveAccessibleDescription(reason);
     expect(await seriousAxeViolations(page)).toEqual([]);
+  });
 
+  test("Available counts what fully mixed funds can spend (PAY-MIX)", async ({ page }) => {
+    await payOverMixing(page);
+    // The refusal takes more lines than the hint it replaces: a press while it comes in would miss what moves down.
+    await expect(page.locator(".field-error")).toBeVisible();
     await openPaySection(page, "pay-more-options");
     await page.getByTestId("coin-choice-mixed").check();
-    await expect(page.getByTestId("pay-problem")).toHaveText("Not enough fully mixed funds: 0.10000100 tDASH available.");
+    await expect(page.getByTestId("pay-problem")).toHaveText("Not enough fully mixed funds: 0.100001 tDASH available.");
     // A refusal replaces the hint under the amount; within the funds it is back.
     await page.getByTestId("pay-amount").fill("0.05");
-    await expect(page.getByText("Available (fully mixed): 0.10000100 tDASH")).toBeVisible();
+    await expect(page.getByText("Available (fully mixed): 0.10 tDASH")).toBeVisible();
+  });
 
+  test("Available counts what the selected coins can spend (PAY-MIX)", async ({ page }) => {
+    await payOverMixing(page, "0.05");
+    await expect(page.getByText("Available: 0.50 tDASH")).toBeVisible();
+    await openPaySection(page, "pay-more-options");
     await page.getByTestId("coin-choice-selected").check();
     await expect(page.getByText(/^Available/)).toHaveCount(0);
     await page.getByRole("checkbox", { name: /^Use 0\.50 / }).check();
-    await expect(page.getByText("Available (selected coins): 0.50000000 tDASH")).toBeVisible();
+    await expect(page.getByText("Available (selected coins): 0.50 tDASH")).toBeVisible();
     expect(await seriousAxeViolations(page)).toEqual([]);
-    // A CoinJoin coin is no Selected coin for the engine (`send.outpoint_unavailable`): no figure, the reason.
+    // A coin on the CoinJoin account is no Selected coin for the engine (`send.outpoint_unavailable`): not offered.
+    for (const amount of ["0.100001", "1.00001"]) {
+      const row = page.getByTestId("coin-table").locator("tbody tr").filter({ has: page.getByRole("cell", { name: amount, exact: true }) });
+      await expect(row.locator("input")).toBeDisabled();
+      await expect(row).toContainText("CoinJoin coin");
+    }
+    // On an ordinary account (after a restore) the same coin is.
+    await world(page, (w) => {
+      const { txid, vout } = w.wallets[0].coins.find((c) => c.amount === 10_000_100)!.outpoint;
+      w.coinjoin.restoredOutpoints = [`${txid}:${vout}`];
+    });
+    await page.evaluate(() => {
+      const f = window.__dwFixture!;
+      const { walletId, balances } = f.world.wallets[0].summary;
+      f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId, balances: balances! });
+    });
     await page.getByRole("checkbox", { name: /^Use 0\.50 / }).uncheck();
     await page.getByRole("checkbox", { name: /^Use 0\.100001 / }).check();
-    await expect(page.getByTestId("pay-problem")).toHaveText("A selected coin is spent, locked or no longer in the wallet. Choose the coins again.");
-    await expect(page.getByText(/^Available/)).toHaveCount(0);
-
+    await expect(page.getByText("Available (selected coins): 0.10 tDASH")).toBeVisible();
   });
 
   test("a refusal under Selected coins gives no normal-payment or mixing advice (PAY-MIX r1)", async ({ page }) => {
@@ -602,7 +870,7 @@ test.describe("Pay", () => {
     await expect(page.getByTestId("pay-problem")).toHaveText(plain);
   });
 
-  test("an unfinished restored BIP44 denomination points to Selected coins instead of waiting for mixing", async ({ page }) => {
+  test("an unfinished restored BIP44 denomination is the send account's: a normal payment spends it, even while mixing", async ({ page }) => {
     await open(page);
     await world(page, (w) => {
       const wallet = w.wallets[0];
@@ -611,10 +879,12 @@ test.describe("Pay", () => {
       wallet.coins = [single];
       wallet.summary.balances = { confirmed: 10_000_100, unconfirmed: 0, restoreHeld: 0, immature: 0, locked: 0, total: 10_000_100, coinjoin: 0, withheld: 0, catchingUp: false, heldUnfinished: 0, heldUnvalued: 0, heldAwaiting: false };
       w.coinjoin.restoredOutpoints = [`${single.outpoint.txid}:${single.outpoint.vout}`];
+      w.coinjoin.settings.targetAmountDash = 0.01;
+      w.coinjoin.settings.enabled = true;
       w.coinjoin.mixers[wallet.summary.walletId] = {
-        state: "idle",
+        state: "mixing",
         stopReason: null,
-        status: { kind: "idle" },
+        status: { kind: "mixingInProgress" },
         progress: { overallPercent: 0, denominatedPercent: 0, partiallyMixedPercent: 0, mixedPercent: 0, averageRounds: 2 },
         sessions: [],
         queueSize: 0,
@@ -629,17 +899,9 @@ test.describe("Pay", () => {
       fixture.emit({ kind: "coinJoin", network, walletId });
     });
     await fillPayment(page, PAYEE, "0.05");
-    const reason =
-      "The amount exceeds the 0.00000000 tDASH a normal payment can spend. Denominations this wallet cannot mix stay apart; choose Advanced ▸ Selected coins to spend them, which can link your coins.";
-    await expect(page.locator(".field-error")).toHaveText(reason);
-    await expect(page.getByTestId("pay-problem")).toHaveText(reason);
-    expect(await seriousAxeViolations(page)).toEqual([]);
-
-    await openPaySection(page, "pay-more-options");
-    await page.getByTestId("coin-choice-selected").check();
-    await page.getByRole("checkbox", { name: /^Use 0\.100001 / }).check();
-    await expect(page.getByText("Available (selected coins): 0.10000100 tDASH")).toBeVisible();
+    await expect(page.locator(".field-error")).toHaveCount(0);
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
+    expect(await seriousAxeViolations(page)).toEqual([]);
   });
 
   test("an empty custom change address holds the payment", async ({ page }) => {
@@ -720,7 +982,7 @@ test.describe("Pay", () => {
     expect(calls.indexOf("draft_prepare")).toBeGreaterThan(rewrite);
     expect(await page.evaluate((id) => window.__dwFixture!.world.send.drafts[id]?.recipients[0]?.amount, tampered.id)).toBe(50_000_000);
     await expect(page.getByTestId("pay-result-sent")).toBeVisible();
-    await expect(page.getByTestId("pay-result")).toContainText("0.50000000");
+    await expect(page.getByTestId("pay-result")).toContainText("0.50");
   });
 
   test("a payment of all the normal funds shows no refusal behind its result, and Close starts a new payment (ROW73)", async ({ page }) => {
@@ -732,8 +994,8 @@ test.describe("Pay", () => {
     await review(page);
     await sendWithPassphrase(page);
     await expect(page.getByTestId("pay-result-sent")).toBeVisible();
-    await expect(page.getByTestId("pay-result")).toContainText("215.74478273");
-    await expect(page.getByTestId("pay-result-facts")).toContainText("0.00000192");
+    await expect(page.getByTestId("pay-result")).toContainText("215.74459265");
+    await expect(page.getByTestId("pay-result-facts")).toContainText("0.000192");
     // The payment's events reach the form behind the result: wait until the app is quiet again.
     await settledAfter(page, "draft_broadcast");
     const form = page.getByTestId("pay-address-form");
@@ -770,7 +1032,7 @@ test.describe("Receive", () => {
   test("creates, shows and removes payment requests", async ({ page }) => {
     await open(page);
     await page.getByTestId("sidebar-receive").click();
-    await expect(page.getByTestId("requests-empty")).toHaveText("Requests you create show up here.");
+    await expect(page.getByTestId("requests-empty")).toHaveText("Ask for an amount with a code or a link, and see here when it's paid.");
     await page.getByTestId("request-label").fill("Rent");
     await page.getByTestId("request-amount").fill("0.25");
     await page.getByTestId("request-create").click();
@@ -783,7 +1045,7 @@ test.describe("Receive", () => {
     const row = page.getByTestId("requests-table").locator("tbody tr");
     await expect(row).toHaveCount(1);
     await expect(row).toContainText("Rent");
-    await expect(row).toContainText("0.25000000");
+    await expect(row).toContainText("0.25");
     await row.getByRole("button", { name: "Show" }).click();
     await expect(page.getByTestId("request-sheet")).toBeVisible();
     await page.keyboard.press("Escape");
@@ -823,7 +1085,7 @@ test.describe("Receive", () => {
     await page.getByTestId("sidebar-receive").click();
     await page.getByTestId("request-message").fill("x".repeat(240));
     await page.getByTestId("request-create").click();
-    await expect(page.getByTestId("request-sheet")).toContainText("Resulting URI too long");
+    await expect(page.getByTestId("request-sheet")).toContainText("Too much text for a QR code");
   });
 
   test("an invalid amount holds the request", async ({ page }) => {
@@ -834,7 +1096,7 @@ test.describe("Receive", () => {
     await expect(page.getByTestId("request-create")).toBeDisabled();
     // Zero is not "no amount": it is refused, not dropped.
     await page.getByTestId("request-amount").fill("0");
-    await expect(page.getByText("The amount must be larger than 0, or empty.")).toBeVisible();
+    await expect(page.getByText("Enter an amount above 0, or leave it empty.")).toBeVisible();
     await expect(page.getByTestId("request-create")).toBeDisabled();
   });
 });
@@ -850,9 +1112,9 @@ test.describe("Activity", () => {
     await expect(table.locator("th[aria-sort]").first()).toHaveAttribute("aria-sort", "descending");
     await page.getByTestId("tx-sort-amount").click();
     await expect(table.locator("th[aria-sort]")).toHaveAttribute("aria-sort", "descending");
-    await expect(table.locator("tbody tr").first()).toContainText("+3.76941262");
+    await expect(table.locator("tbody tr").first()).toContainText("+3.76");
     await page.getByTestId("tx-sort-amount").click();
-    await expect(table.locator("tbody tr").first()).toContainText("-");
+    await expect(table.locator("tbody tr").first()).toContainText("\u2212");
     await table.locator(".table-open").first().click();
     await expect(page.getByTestId("tx-detail-facts")).toBeVisible();
     expect(errors).toEqual([]);
@@ -863,9 +1125,11 @@ test.describe("Activity", () => {
     await page.getByTestId("sidebar-activity").click();
     // 59 Core records (45, a username's asset lock, a send to yourself and 12 mixing rows), the fixture's 2 Platform-address rows and 3 Shielded ones.
     await expect(page.getByTestId("tx-footer")).toHaveText("64 transactions");
-    await page.getByTestId("tx-date").selectOption("today");
+    await page.getByTestId("tx-date").click();
+    await page.getByTestId("tx-date-today").click();
     await expect(page.getByTestId("tx-footer")).toHaveText("4 transactions");
-    await page.getByTestId("tx-date").selectOption("all");
+    await page.getByTestId("tx-date").click();
+    await page.getByTestId("tx-date-all").click();
     await page.getByTestId("tx-min-amount").fill("3");
     await expect(page.getByTestId("tx-footer")).not.toHaveText("64 transactions");
     const n = Number((await page.getByTestId("tx-footer").textContent())!.split(" ")[0]);
@@ -880,7 +1144,8 @@ test.describe("Activity", () => {
   test("Today moves with the local day once the window comes back (D25)", async ({ page }) => {
     await open(page);
     await page.getByTestId("sidebar-activity").click();
-    await page.getByTestId("tx-date").selectOption("today");
+    await page.getByTestId("tx-date").click();
+    await page.getByTestId("tx-date-today").click();
     await expect(page.getByTestId("tx-footer")).toHaveText("4 transactions");
     // The renderer's clock moves on to the next day while the window is away; nothing is dated then.
     await page.evaluate(() => {
@@ -908,7 +1173,7 @@ test.describe("Activity", () => {
     await expect(page.getByTestId("tx-action-note")).toBeVisible();
     await page.getByTestId("tx-abandon").click();
     await expect(page.getByTestId("tx-detail-actions").locator(".tx-actions-question")).toHaveText(
-      "Abandon this transaction? DashPay Desktop stops counting it, but it may still send it again while retries stop. For payments, unspent coins come back after retries stop and the rescan finishes. Coins used to move or consolidate mixed coins stay reserved until the move or a competing spend is locked or confirmed. To retry an abandoned move, choose Resend in Activity. The original payment can still go through. Before paying again, check that it can no longer confirm. Using different coins could pay twice.",
+      "Abandon this transaction? It may still go through. Before paying again, make sure it can no longer confirm, or you could pay twice.",
     );
     await page.getByTestId("tx-abandon-confirm").click();
     await expect(page.getByTestId("tx-detail")).toContainText("Abandoned");
@@ -929,12 +1194,12 @@ test.describe("Activity", () => {
     await page.getByTestId("sidebar-activity").click();
     await page.locator(`.tx-row[data-txid="${"d1".repeat(32)}"]`).first().click();
     await expect(page.getByTestId("tx-sweep-resend-hint")).toHaveText(
-      "Use Resend to finish moving these mixed coins. They stay reserved until the move or a competing spend is locked or confirmed.",
+      "Use Resend to finish moving these mixed coins.",
     );
     await expect(page.getByTestId("tx-abandon")).toHaveCount(0);
     await page.getByTestId("tx-resend").click();
     await expect(page.getByTestId("tx-sweep-resend-question")).toHaveText(
-      "Send the same move within this wallet again? There’s no new fee. The coins stay reserved until the move or a competing spend is locked or confirmed.",
+      "Send this move again? There's no new fee.",
     );
     await page.getByTestId("tx-sweep-resend-confirm").click();
     await expect(page.getByTestId("tx-action-note")).toHaveText("The transaction was sent to the network again.");
@@ -948,7 +1213,7 @@ test.describe("Activity", () => {
     await page.locator(`.tx-row[data-txid="${"d0".repeat(32)}"]`).first().click();
     await page.getByTestId("tx-abandon").click();
     await expect(page.getByTestId("tx-detail-actions").locator(".tx-actions-question")).toHaveText(
-      "Abandon this transaction? DashPay Desktop stops counting it, but it may still send it again while retries stop. For payments, unspent coins come back after retries stop and the rescan finishes. Coins used to move or consolidate mixed coins stay reserved until the move or a competing spend is locked or confirmed. To retry an abandoned move, choose Resend in Activity. The original payment can still go through. Before paying again, check that it can no longer confirm. Using different coins could pay twice.",
+      "Abandon this transaction? It may still go through. Before paying again, make sure it can no longer confirm, or you could pay twice.",
     );
     expect(errors).toEqual([]);
   });
@@ -959,7 +1224,7 @@ test.describe("Activity", () => {
     await page.locator(`.tx-row[data-txid="${"4e".repeat(32)}"]`).first().click();
     await page.getByTestId("tx-abandon").click();
     await expect(page.getByTestId("tx-abandon-restored-hint")).toHaveText(
-      "This payment was still pending in your wallet data from before the upgrade, and it hasn't confirmed since. Anything you did with it after the upgrade, such as abandoning it, is no longer recorded here.",
+      "This payment was pending before the upgrade and hasn't confirmed since.",
     );
     await page.getByTestId("tx-abandon-confirm").click();
     await expect(page.getByTestId("tx-action-note")).toHaveText("The transaction was abandoned.");
@@ -971,7 +1236,7 @@ test.describe("Activity", () => {
     await page.getByTestId("sidebar-activity").click();
     await page.locator(`.tx-row[data-txid="${"4e".repeat(32)}"]`).first().click();
     await expect(page.getByTestId("tx-restored-gate")).toHaveText(
-      "DashPay Desktop is checking the wallet data it restored from before the upgrade. You can abandon this payment once the wallet has finished syncing.",
+      "You can abandon this payment once the wallet has synced.",
     );
     await expect(page.getByTestId("tx-abandon")).toHaveCount(0);
     await expect(page.getByTestId("tx-resend")).toHaveCount(0);
@@ -995,7 +1260,7 @@ test.describe("Activity", () => {
     await page.getByTestId("tx-abandon").click();
     await page.getByTestId("tx-abandon-confirm").click();
     await expect(page.getByTestId("tx-action-note")).toHaveText(
-      "This transaction can't be abandoned because a later transaction that depends on it is already locked or confirmed.",
+      "This can't be abandoned: a later transaction that depends on it has already confirmed.",
     );
     await expect(page.getByTestId("tx-detail")).not.toContainText("Abandoned");
     expect(errors).toEqual([]);
@@ -1018,20 +1283,29 @@ test.describe("Activity", () => {
     await page.getByTestId("tx-abandon").click();
     await page.getByTestId("tx-abandon-confirm").click();
     await expect(page.getByTestId("tx-action-note")).toHaveText(
-      "This payment can't be abandoned, because it pays for a Platform transfer, identity balance top-up or username registration that hasn't finished. DashPay Desktop sends it again until that finishes.",
+      "This can't be abandoned: it pays for a Platform transfer, top-up or username that hasn't finished. DashPay Desktop keeps sending it until it does.",
     );
     await expect(page.getByTestId("tx-detail")).not.toContainText("Abandoned");
     expect(errors).toEqual([]);
   });
 
-  test("a rescanFirst refusal shows the catalog's steps", async ({ page }) => {
+  test("a rescanFirst refusal shows the catalog's steps, and leaves the payment as it is", async ({ page }) => {
     const errors = await open(page, "abandon-rescan-first");
     await page.getByTestId("sidebar-activity").click();
-    await page.locator(`.tx-row[data-txid="${"5e".repeat(32)}"]`).first().click();
+    const row = page.locator(`.tx-row[data-txid="${"5e".repeat(32)}"]`).first();
+    const before = await row.innerText();
+    await row.click();
     await page.getByTestId("tx-abandon").click();
+    await expect(page.getByTestId("tx-detail-actions")).toContainText("Abandon this transaction?");
     await page.getByTestId("tx-abandon-confirm").click();
     await expect(page.getByTestId("tx-action-note")).toHaveText("Restart DashPay Desktop, run Rescan from the wallet's birth, then try Abandon again.");
     await expect(page.getByTestId("tx-detail")).not.toContainText("Abandoned");
+    await expect(page.getByTestId("tx-abandon-confirm")).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("tx-detail")).toHaveCount(0);
+    expect(await row.innerText()).toBe(before);
+    await row.click();
+    await expect(page.getByTestId("tx-abandon")).toBeEnabled();
     expect(errors).toEqual([]);
   });
 
@@ -1054,7 +1328,7 @@ test.describe("Activity", () => {
     await page.getByTestId("tx-abandon").click();
     await page.getByTestId("tx-abandon-confirm").click();
     await expect(page.getByTestId("tx-action-note")).toHaveText(
-      "DashPay Desktop can't read one of the transaction records in Main, so Abandon and Remove Unconfirmed are unavailable in every wallet until it's fixed. To fix it, you'll remove Main and restore it from its recovery phrase. First make sure you have that phrase and your own copies of any masternode keys or shared-masternode standbys you added, because the phrase doesn't restore them. Then, in Settings ▸ Wallet, remove Main and restore it with Add wallet… and its phrase. Its coins come back once it syncs. Wait until it has finished syncing before you use Abandon or Remove Unconfirmed in any wallet.",
+      "DashPay Desktop can't read one of the transaction records in Main, so Abandon and Remove unconfirmed transactions are unavailable in every wallet until it's fixed. To fix it, you'll remove Main and restore it from its recovery phrase. First make sure you have that phrase and your own copies of any masternode keys or shared-masternode standbys you added, because the phrase doesn't restore them. Then, in Settings ▸ Wallet, remove Main and restore it with Add wallet and its phrase. Its coins come back once it syncs. Wait until it has finished syncing before you use Abandon or Remove unconfirmed transactions in any wallet.",
     );
     await expect(page.getByTestId("tx-detail")).not.toContainText("Abandoned");
     expect(errors).toEqual([]);
@@ -1069,7 +1343,7 @@ test.describe("Activity", () => {
     await expect(page.getByTestId("tx-resend")).toHaveCount(0);
     await page.getByTestId("tx-abandon").click();
     await expect(page.getByTestId("tx-detail-actions").locator(".tx-actions-question")).toHaveText(
-      "Abandon this transaction? DashPay Desktop stops counting it, but it may still send it again while retries stop. Coins used to move or consolidate mixed coins stay reserved until the move or a competing spend is locked or confirmed. To retry an abandoned move, choose Resend in Activity. If the transaction is locked or confirmed anyway, it counts again. If you sent this payment, check that it can no longer confirm before paying again. Using different coins could pay twice.",
+      "Abandon this transaction? If it confirms anyway, it counts again. If you sent this payment, make sure it can no longer confirm before paying again, or you could pay twice.",
     );
     await page.getByTestId("tx-abandon-confirm").click();
     await expect(page.getByTestId("tx-detail")).toContainText("Abandoned");
@@ -1162,7 +1436,7 @@ test.describe("DashPay attribution and username", () => {
 });
 
 test.describe("axe", () => {
-  for (const theme of THEMES)
+  for (const theme of FUNCTIONAL_THEMES)
     for (const view of WALLET_VIEWS)
       test(`axe ${view} ${theme}`, async ({ page }) => {
         const errors = trackPageErrors(page);

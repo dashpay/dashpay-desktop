@@ -40,6 +40,26 @@ Only confirmed absence enables choosing a username. A failed ownership lookup as
 to retry rather than reporting an empty result. The normal owned-name selection picks
 the first name when there is no preferred name. Choosing a new username later uses the same identity.
 
+### With a private key of the old identity (#2095)
+
+A user who kept a raw key but not the old wallet moves the username from here: **Use a private key**, under the
+identity ID on the ready screen and under the usernames in My profile (a phone's Usernames sheet), with or without a
+username already. The sheet takes one key (WIF or hex), finds its identity on Platform by the key's hash, lists the
+usernames that identity owns, and signs the DPNS transfer to this wallet's identity with that key.
+
+- **One use, never stored.** Importing identity keys was considered in #2095 and declined: identity keys here are
+  derived from the phrase for each signature, so kept ones would need vault storage and a second signing path, and the
+  phrase would not restore them.
+- **Only the name moves.** The old identity keeps its balance, contacts and profile, and pays the fee. The sheet says so
+  before the key is asked for and again before the move.
+- **Only a wallet with its keys.** A watch-only wallet, or one recovered without its phrase, couldn't manage a username
+  that arrived, so it gets no offer and the engine refuses it.
+- **No PIN step.** The wallet signs and spends nothing; the pasted key is the authority. The engine takes only an
+  identity of this wallet as the recipient.
+- **Which key.** Platform takes a username transfer from a High or Critical authentication key. The Master key, a
+  transfer key, a disabled or expired one, and one bound to another contract are each refused before anything is signed.
+- **A lost answer** is settled by a proved read of the owner, so trying again never moves a name twice.
+
 ## The engine's states (inventory)
 
 `RegistrationStatus` (m4 §2.2, §3) gives each row's `phase`, `waiting`, `failure`, `fundsCommitted`, `holdsKey`,
@@ -78,18 +98,31 @@ steps); the progress and result screens have none. Width `formMaxWidth` (640).
    and hyphens only", "Must start and end with a letter or number", "No two hyphens in a row"); under it the
    availability line from `name_availability` (400 ms debounce, latest wins: "Checking…", "Username available",
    "Username taken", "This username has already been requested, but you can request it too…", "This username is
-   blocked", "Could not check availability. You can still continue."). A valid contested label adds the note
-   (Android `dash_network_must_vote_to_approve`): "The Dash network must vote to approve this username before it is
-   created. Usernames with a number 2–9, or 20 characters or more, are approved at once." and the "What is username
-   voting?" link (DP1-08's sheet). Continue follows D3.
-2. **Confirm** (`registration-confirm`): "You have chosen @x as your username. Please note that the username can NOT be
-   changed once it is registered." (Android `new_account_confirm_message`); the cost from `registration_quote` for
-   that label: "Upgrade fee" with the lock + fee in Dash (D2), and the line "Part of it becomes credits that pay for
-   contacts and profile changes."; for a contested label, "The network votes on this username for {duration}. If
-   it is not approved, the payment is not returned; your identity keeps its credits." (D4), where {duration} is the
-   vote period the instant-username offer gives (`voteDuration`; "about two weeks" only when unknown, #1698); a
-   shortfall line when the
-   quote's total exceeds the wallet's balance (D5); the check "I accept" (Android `new_account_confirm_accept`);
+   blocked", "Could not check availability. You can still continue."). A contested label that can be
+   chosen says instead, in the same line, "Needs a vote (2 weeks). Fee: about 0.25 DASH." (the engine's quote for the
+   way it is paid; no price while it is read or when an invitation pays), after "Someone else asked for this username."
+   where that holds; the ⓘ beside it is "What is username voting?" (DP1-08's sheet). Continue follows D3, but a vote
+   takes new contenders only at its start (`joinable`): once it is closed or over, the line is "The vote on this
+   username is closed. Choose another one."; while it could not be read, "The vote on this username couldn't be
+   checked. Try again." with a "Try again" button. In both, Continue is there but disabled, and nothing is said of the vote or its fee. The
+   identity's own open vote reads "The network is now voting on @x." instead, without a fee, and Continue is disabled
+   too: there is nothing to ask for again; an instant username is typed as the name itself. The answer depends on the
+   time, so it is read again each time a step shows the name, when the vote should close (from the vote's end), and when
+   Continue is pressed for a name that needs a vote: Continue waits for that answer, and nothing moves meanwhile. A name
+   read again keeps its last answer on screen until the new one is in. A name nobody new gets (its vote closed, taken
+   or blocked) stays so through a read that fails, and when the page or the wallet's lock is left and come back to
+   (kept in memory by network, wallet and name): the newest question that got a readable answer decides, and a refused
+   start counts as one, once.
+2. **Confirm** (`registration-confirm`): the username, the total from `registration_quote` for that label (D2), "From"
+   and the balance that pays, and for a contested label one highlighted line, never behind the ⓘ: "Goes to a vote for
+   {duration}. If someone else gets it or it's blocked, the payment isn't returned." (on a phone it comes before the
+   total, so the action bar does not cover it at 360x640 and up in any language; {duration} is the
+   vote period for a name nobody asked for yet, else the open contest's time left, `voteLeft`; when that is not known,
+   "This username goes to a vote." stands in its place here, on step 1 and, in the voting card's words, on the offer). From the DashPay balance or an invitation it is "the voting
+   fee isn't returned": the vote's fund is spent whatever the result, but nothing else was paid for an identity. The
+   price and network fee, what stays in the DashPay balance, what returns to Shielded, and "A username can't be
+   changed once it's registered." are behind Details (an ⓘ in a window, a row on a phone). The rows keep their place
+   while the quote is read. A shortfall line when the quote's total exceeds the wallet's balance (D5);
    Back and "Confirm & pay". Confirm asks for the grant the quote names (`platformOp{maxDuffs, maxCredits}`) through
    U-05's `GrantModel` (the passphrase sheet when needed), then `start_registration`.
 3. **Progress** (`registration-progress`, `data-phase`, `data-waiting`): "Creating your username" + "Your username @x is
@@ -150,7 +183,7 @@ re-reads the registrations (D14).
 | D1 | The wizard lives on the Join DashPay page, not in a sheet. | DASHPAY IA: it "can be closed while it runs"; the chip and the card already lead to the Join page (DP1-08 D12), so the progress is one route for Home, the chip and the wizard. A sheet would close with navigation. |
 | D2 | The cost is shown in Dash only. | The renderer has no exchange-rate source (no fiat anywhere in the app yet); the brief's "fiat if available". It comes with the price feed when one lands. |
 | D3 | Continue is allowed when availability says `available`, `contestOpen` (another identity requested it: "This username has already been requested, but you can request it too and let the network vote to decide if you can have it", Android) or `unknown` (Platform did not answer: "Could not check availability…"); never on `invalid`, `taken` or `locked`. The confirm step's quote checks the label again. | Android lets the user go on after a network error ("you can try again at no extra cost") and offers to join an open contest; a taken or blocked name cannot be had (D16). |
-| D4 | A contested label is allowed (the engine prices it at 0.25 Dash), with the voting explanation on steps 1 and 2. **Reversed (instant username during a vote):** Next on a contested label in the new-identity path opens iOS's "Create an instant username" sheet (body with the network's vote length: 2 weeks on mainnet, 90 minutes elsewhere). "Create instant username" is the primary, focused default (Enter takes it). It opens a form with iOS's explainer, the suggestion (the label + "2", trimmed first at the 23-character cap) and one live check line in iOS's order: rules, not contested, not the requested name, then availability (debounced 400 ms, stale answers dropped). "No, thanks" goes to step 2 with the contested label alone. Step 2 shows the instant line ("You chose @name as an instant username…"), the quote prices both names, and one `start_registration` carries `temporaryLabel`. The credits path (one `register_name`) and an invitation's claim get no offer: the voting card offers theirs once the contest is open (DP1-10 D13). | iOS `CreateUsernameViewController.swift` 1283-1302, `CreateInstantUsernameSheet.swift` 36-66, `CreateUsernameViewModel.swift` 1915-2000, `ConfirmUsernameRequestSheet.swift` 133-157 at f6e507b5; Android `ConfirmUsernameRequestDialogFragment.kt` 68-96 at 1a309058. The engine already takes `temporary_label`, prices both names and registers the temporary one right after ContestStarted. Originally left out because DP1-10 owned the screen. |
+| D4 | A contested label is allowed (the engine prices it at 0.25 Dash), with the voting explanation on steps 1 and 2. **Reversed (instant username during a vote):** Next on a contested label in the new-identity path opens iOS's "Create an instant username" sheet (body with the network's vote length: 2 weeks on mainnet, 90 minutes elsewhere). "Create instant username" is the primary, focused default (Enter takes it). It opens a form with iOS's explainer, the suggestion (the label + "2", trimmed first at the 23-character cap) and one live check line in iOS's order: rules, not contested, not the requested name, then availability (debounced 400 ms, stale answers dropped). "No, thanks" goes to step 2 with the contested label alone. Step 2 shows the instant line ("Instant username: @name"), the quote prices both names, and one `start_registration` carries `temporaryLabel`. The credits path (one `register_name`) and an invitation's claim get no offer: the voting card offers theirs once the contest is open (DP1-10 D13). | iOS `CreateUsernameViewController.swift` 1283-1302, `CreateInstantUsernameSheet.swift` 36-66, `CreateUsernameViewModel.swift` 1915-2000, `ConfirmUsernameRequestSheet.swift` 133-157 at f6e507b5; Android `ConfirmUsernameRequestDialogFragment.kt` 68-96 at 1a309058. The engine already takes `temporary_label`, prices both names and registers the temporary one right after ContestStarted. Originally left out because DP1-10 owned the screen. |
 | D5 | `RegistrationQuote` gains `available_duffs` (m4 item 52, Contract-Version 26): the engine already computed it for the start's check (`plan.available_duffs`, `spendable_of`) and dropped it. The confirm step and the Join page say "You need at least N Dash" only when it is below the quote's total; `registration.funding_insufficient` at the start shows the start's own `needed`/`available`. This closes DP1-08 D18's follow-up: J1's shortfall no longer reads `Balances.total`. | The brief: expose it if cheap. It is one field through the engine, dw-app and the generated type; the m4 §3 listing is re-blessed. dw-ffi binds no DashPay record, so no Swift surface changes (the Swift T0 suite is run anyway, as the brief asks for a contract change). |
 | D6 | "Choose a username" (S17) runs the credits path: step 1, a confirm quoting `grant_request(registerName{label})`, `register_name`. | An identity without a name pays from its credits (m4 §2.3); no asset lock. |
 | D7 | Choose another username discards the row first (`discard_registration`) and is offered only while `!fundsCommitted`. A funded row is never discarded from the wizard. | m4 §2.2: discard refuses a committed row; the funds must not be stranded. |
@@ -162,7 +195,7 @@ re-reads the registrations (D14).
 | D13 | Steps 1–2 are not persisted. | Nothing is spent or written before Confirm; the mobile wallets restart the choice too. |
 | D14 | A `leaseChanged` event for a `registration` lease re-reads the registrations (events.ts, additive). This fixes DP1-08's follow-up: a passphrase change revokes the flow's lease (`passphraseChange`) and parks the row without a `vaultLockState`. | The lease event is what the engine sends; no engine change. |
 | D15 | While the progress screen shows a running row it re-reads `registrations` every 5 s, on top of the signals. | A run's `waiting` changes (InstantSend to ChainLock, a park) write no row, so no `Platform{Registration}` says so (engine research, `registration_flow.rs` `Step::Wait`/`Park`). The read is local (app.sqlite and memory). An engine signal on those changes is a follow-up (F6). |
-| D16 | The availability check runs before Confirm, and the wizard does not offer Confirm on a `taken` or `locked` label; `start_registration` itself does not check (a taken name ends `done` with `nameFailure: name.taken`, R10). | The identity and its credits are then kept and the name is chosen again from credits (D6), so nothing is lost; but the user should not pay for an identity whose name they cannot have when the check could have said so. |
+| D16 | The availability check runs before Confirm, and the wizard does not offer Confirm on a `taken` or `locked` label; `start_registration` itself checks only a contested label (m4 §2.2), and refuses one nobody new gets: Confirm then, or as soon as the network's answer says so with nothing pressed, says "The vote on this username is closed. Choose another one." (or that the name is taken or blocked), with "Choose another username" in place of paying (Back, in a window only, leads to the name too) and nothing of the cost, of what pays or of anything short, and it stays so, page left or network gone, until the network says the name can be had. It never adds that nothing was paid, pressed or not: the window can't know that of a name an earlier press or a registration paid for, least of all after a restart. For the same reason no other refusal of a start says so ("The fee changed. Review it and confirm again.", "Couldn't check whether this wallet already has a DashPay identity. Try again."): each says what to do next. An error that may mean a payment ("It may have been sent…") stays beside the closed vote until Confirm is left or a later press succeeds or ends in another such error: one cancelled at the passphrase, or refused before it paid, says nothing of the press before it. A registration that had waited and stopped before it paid adds "Nothing was paid": that is the engine's own record of it. (A plain taken name ends `done` with `nameFailure: name.taken`, R10; a vote that closed after the payment also says that the payment, less fees, went to the DashPay balance, and Home's card, S17, keeps saying it until the identity has a username.) | The identity and its credits are then kept and the name is chosen again from credits (D6), so nothing is lost; but the user should not pay for an identity whose name they cannot have when the check could have said so. |
 | D17 | The GL run is on public testnet, not T2. `scripts/e2e-tauri-registration.sh` creates wallet E in the app, funds it from fixture wallet A's Core coins with dwcli, registers a non-contested name (a digit 2–9), closes the app once the row has its lock's txid in `fundingSent`/`proofWaiting`, and resumes after the relaunch. A ledger (`DP1-09.json`, written exclusively, then per step) and a kept data root let a stopped run go on without a second wallet, payment or lock. | agentbox runs no dashmate devnet (no containers, nothing listening), as for DP2-07/08/09. Testnet writes are allowed for this acceptance only; E's phrase is kept 0600 in the fixture before any coin moves (BL-163). |
 | D18 | The fixture models a run as `runs` (drafts with a run this session) and the registration lease: a row is advanced only while its run is there and its lease is live, or (a scenario's run) no registration lease exists; `relaunch()` keeps the world through `sessionStorage`, drops runs, grants and leases, and locks an encrypted vault. No proof, credit or coin is modelled: `availableDuffs` is the confirmed balance less CoinJoin coins, and a run debits nothing. Reads answer copies of the world's rows. | The flows to prove are the UI's (step, park, Continue, no second start); the engine's own accounting has its tests. A read answering the world's object, changed in place by `advance`, looked unchanged to the query cache (found in the e2e run). |
 | D19 | A relaunch on step 1 or 2 lands on the Join card (D13); a relaunch after Confirm lands on Home with the card paused (`creatingPaused`), whose action opens the row's screen. | Home is the app's start; the card already leads to the Join page (DP1-08 D12). |

@@ -13,6 +13,15 @@ use dpp::prelude::Identifier;
 
 use crate::{EngineError, NetworkSession};
 
+/// The block filter policy a new SPV client would share with this session.
+pub fn retains_block_filters(session: &NetworkSession) -> bool {
+    session
+        .spv_config()
+        .unwrap()
+        .retain_filters
+        .load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The credits read's request (an identity balance, MG-03 §6) with no
 /// masternode list: whether it succeeded.
 pub async fn fetch_identity_balance(
@@ -198,6 +207,25 @@ pub fn hold_close_fence(
         release: Some(release),
         released: done,
     }
+}
+
+/// SPV of `session` looks as if dash-spv had read the stored blocks for as
+/// long as a start may take.
+pub fn hang_start(session: &NetworkSession) {
+    let mut tracker = session.hub.tracker();
+    tracker.check_begins();
+    tracker.check_opens(crate::sync::Opening::Read);
+    tracker.checking_since(crate::sync::CHECK_STUCK);
+}
+
+/// Every lease of `session`, ended ones too, has `calls` library calls
+/// running.
+pub fn set_lease_calls(session: &NetworkSession, calls: u32) {
+    (session.leases).with_j(|inner, _| {
+        for lease in inner.leases.values_mut() {
+            lease.calls = calls;
+        }
+    });
 }
 
 /// Marks `wallet` mixing (or not) without starting its loop.
@@ -458,12 +486,65 @@ pub async fn credit_confirmed_coin(
     seed: u8,
     value: u64,
 ) -> Result<dashcore::OutPoint, EngineError> {
+    credit(session, id, seed, value, false).await
+}
+
+/// [`credit_confirmed_coin`] of a transaction the wallet's history has, which
+/// an unsigned transaction spending the coin carries along.
+pub async fn credit_coin_with_its_transaction(
+    session: &std::sync::Arc<NetworkSession>,
+    id: crate::WalletId,
+    seed: u8,
+    value: u64,
+) -> Result<dashcore::OutPoint, EngineError> {
+    credit(session, id, seed, value, true).await
+}
+
+async fn credit(
+    session: &std::sync::Arc<NetworkSession>,
+    id: crate::WalletId,
+    seed: u8,
+    value: u64,
+    in_history: bool,
+) -> Result<dashcore::OutPoint, EngineError> {
     let inner = std::sync::Arc::clone(session);
     session
         .on_runtime(async move {
             let wallet = inner.wallet(&id).await?;
             let address = wallet.core().next_receive_address_for_account(0).await?;
-            let outpoint = dashcore::OutPoint::new(dashcore::Txid::from_byte_array([seed; 32]), 0);
+            let mut outpoint =
+                dashcore::OutPoint::new(dashcore::Txid::from_byte_array([seed; 32]), 0);
+            if in_history {
+                let tx = dashcore::Transaction {
+                    version: 2,
+                    lock_time: 0,
+                    input: vec![dashcore::TxIn {
+                        previous_output: outpoint,
+                        script_sig: dashcore::ScriptBuf::new(),
+                        sequence: u32::MAX,
+                        witness: dashcore::Witness::default(),
+                    }],
+                    output: vec![dashcore::TxOut {
+                        value,
+                        script_pubkey: address.script_pubkey(),
+                    }],
+                    special_transaction_payload: None,
+                };
+                outpoint = dashcore::OutPoint::new(tx.txid(), 0);
+                inner.hub.history.with_wallet(id, |h| {
+                    h.txs.insert(
+                        tx.txid(),
+                        crate::history::TxEntry {
+                            tx,
+                            context: key_wallet::transaction_checking::TransactionContext::Mempool,
+                            instant_locked: false,
+                            first_seen: None,
+                            own_inputs: Default::default(),
+                            abandoned: false,
+                        },
+                    )
+                });
+            }
             let mut utxo = key_wallet::Utxo::new(
                 outpoint,
                 dashcore::TxOut {
@@ -487,6 +568,106 @@ pub async fn credit_confirmed_coin(
             Ok(outpoint)
         })
         .await
+}
+
+/// Makes `draft`'s broadcast hand-off fail: with its outcome unknown when
+/// `maybe_sent` (the engine keeps the transaction's record), else refused by
+/// the network before it left (the record is dropped).
+pub fn fail_broadcasts(draft: &crate::TxDraft, maybe_sent: bool) {
+    struct Fail(bool);
+    impl crate::send::TestBroadcaster for Fail {
+        fn before_entry(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+            Box::pin(async {})
+        }
+
+        fn broadcast(
+            &self,
+            _: &dashcore::Transaction,
+            _: bool,
+        ) -> std::pin::Pin<
+            Box<
+                dyn Future<Output = Result<dashcore::Txid, platform_wallet::PlatformWalletError>>
+                    + Send,
+            >,
+        > {
+            let error = match self.0 {
+                true => platform_wallet::PlatformWalletError::TransactionBroadcastUnconfirmed(
+                    "no answer".into(),
+                ),
+                false => {
+                    platform_wallet::PlatformWalletError::TransactionBroadcast("rejected".into())
+                }
+            };
+            Box::pin(async move { Err(error) })
+        }
+    }
+    *draft.broadcaster.lock().unwrap() = Some(std::sync::Arc::new(Fail(maybe_sent)));
+}
+
+/// Makes `draft`'s broadcast stop for good: before the sent mark is
+/// written when `before_mark` (nothing recorded, nothing handed off), else
+/// at the hand-off, after the mark (an app stopped there, when its caller is
+/// dropped).
+pub fn hang_broadcasts(draft: &crate::TxDraft, before_mark: bool) {
+    struct Hang(bool);
+    impl crate::send::TestBroadcaster for Hang {
+        fn before_entry(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+            Box::pin(async {})
+        }
+
+        fn after_record(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+            match self.0 {
+                true => Box::pin(std::future::pending()),
+                false => Box::pin(async {}),
+            }
+        }
+
+        fn broadcast(
+            &self,
+            _: &dashcore::Transaction,
+            _: bool,
+        ) -> std::pin::Pin<
+            Box<
+                dyn Future<Output = Result<dashcore::Txid, platform_wallet::PlatformWalletError>>
+                    + Send,
+            >,
+        > {
+            Box::pin(std::future::pending())
+        }
+    }
+    *draft.broadcaster.lock().unwrap() = Some(std::sync::Arc::new(Hang(before_mark)));
+}
+
+/// Makes `draft`'s broadcast wait at the hand-off, after the mark, until the
+/// returned semaphore has a permit; then the network takes it.
+pub fn hold_broadcasts(draft: &crate::TxDraft) -> std::sync::Arc<tokio::sync::Semaphore> {
+    struct Hold(std::sync::Arc<tokio::sync::Semaphore>);
+    impl crate::send::TestBroadcaster for Hold {
+        fn before_entry(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+            Box::pin(async {})
+        }
+
+        fn broadcast(
+            &self,
+            tx: &dashcore::Transaction,
+            _: bool,
+        ) -> std::pin::Pin<
+            Box<
+                dyn Future<Output = Result<dashcore::Txid, platform_wallet::PlatformWalletError>>
+                    + Send,
+            >,
+        > {
+            let (gate, txid) = (std::sync::Arc::clone(&self.0), tx.txid());
+            Box::pin(async move {
+                let _ = gate.acquire().await;
+                Ok(txid)
+            })
+        }
+    }
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    *draft.broadcaster.lock().unwrap() =
+        Some(std::sync::Arc::new(Hold(std::sync::Arc::clone(&gate))));
+    gate
 }
 
 /// Makes `draft`'s broadcast hand-off succeed without SPV: the library's
@@ -519,4 +700,54 @@ pub fn accept_broadcasts(draft: &crate::TxDraft) -> std::sync::Arc<std::sync::at
     *draft.broadcaster.lock().unwrap() =
         Some(std::sync::Arc::new(Accept(std::sync::Arc::clone(&entered))));
     entered
+}
+
+/// Shows the wallets the signed transaction `raw`, InstantSend-locked, as the
+/// network would.
+pub async fn see_locked(
+    session: &std::sync::Arc<NetworkSession>,
+    raw: &[u8],
+) -> Result<(), EngineError> {
+    use dash_spv::EventHandler;
+    use platform_wallet::key_wallet_manager::WalletInterface;
+    let tx: dashcore::Transaction = dashcore::consensus::deserialize(raw)
+        .map_err(|e| EngineError::InvalidArgument(e.to_string()))?;
+    let inner = std::sync::Arc::clone(session);
+    session
+        .on_runtime(async move {
+            let wallets = inner.manager()?.wallet_manager_arc();
+            let mut wallets = wallets.write().await;
+            let mut events = wallets.subscribe_events();
+            let _ = wallets.process_mempool_transaction(&tx, None).await;
+            let lock = dashcore::ephemerealdata::instant_lock::InstantLock {
+                txid: tx.txid(),
+                ..Default::default()
+            };
+            wallets.process_mempool_instant_send_lock(&tx, lock).await;
+            drop(wallets);
+            while let Ok(event) = events.try_recv() {
+                inner.hub.on_wallet_event(&event);
+            }
+            Ok(())
+        })
+        .await
+}
+
+/// Makes every write of a swap order fail, as on a full disk, until called
+/// with `false`. Reads go on.
+pub fn refuse_dex_writes(session: &NetworkSession, refuse: bool) {
+    let db = rusqlite::Connection::open(session.data_dir().join(dw_appdb::APP_DB_FILE))
+        .expect("the session's app database");
+    for change in ["INSERT", "UPDATE", "DELETE"] {
+        let row = if change == "DELETE" { "OLD" } else { "NEW" };
+        db.execute_batch(&match refuse {
+            true => format!(
+                "CREATE TRIGGER full_{change} BEFORE {change} ON settings_kv \
+                 WHEN {row}.key LIKE 'dex.%' \
+                 BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;"
+            ),
+            false => format!("DROP TRIGGER full_{change};"),
+        })
+        .expect("the write trigger");
+    }
 }

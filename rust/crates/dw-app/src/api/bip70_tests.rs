@@ -570,6 +570,8 @@ fn the_signed_outputs_must_be_the_requests() {
         key: [0; 32],
         network: Network::Regtest,
         request,
+        provider: None,
+        answered_at: tokio::time::Instant::now(),
     };
     let change = out(Some("yChange"), 5_000, true, true);
     let pa = out(Some(REGTEST_A), 150_000, false, false);
@@ -880,10 +882,11 @@ fn paying(expires: Option<u64>) -> Paying {
     for _ in 0..2 {
         let draft = demo.ok("bip70_draft", json!({ "walletId": wallet, "requestId": id }));
         let draft = draft.as_u64().unwrap();
+        let review = demo.ok("draft_estimate", json!({ "draft": draft }));
         let grant = demo.ok(
             "authorize",
             json!({
-                "purpose": { "kind": "spend", "maxDuffs": 1_000_000 },
+                "purpose": { "kind": "payment", "maxDuffs": 1_000_000, "to": { "kind": "draft", "draft": draft, "receivedDuffs": review["totalSent"] } },
                 "walletId": wallet,
                 "credential": { "kind": "unencrypted" },
             }),

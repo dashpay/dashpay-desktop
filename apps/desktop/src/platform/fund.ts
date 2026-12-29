@@ -13,6 +13,7 @@ import { platformOp } from "../dashpay/topup";
 import { t } from "../i18n";
 import { failureText, Model } from "../onboarding/model";
 import { GrantModel, PAYMENT_PROMPT } from "../tools/grant";
+import { quietResume, type QuietFinish } from "../shielded/flow";
 import { Preparing } from "../transfer/preparing";
 import { toastPendingTransfer } from "../transfer/dispatch";
 import { isAddressSendsOff } from "./mainnetOff";
@@ -31,7 +32,6 @@ export type FundRequest = { kind: "add"; duffs: number; all?: boolean } | { kind
 
 export const FUND_COPY = {
   card: {
-    unfinished: (amount: string) => t("transfer.fund.card.unfinished", { amount }),
     stuck: {
       tooSmall: (amount: string) => t("transfer.fund.card.stuck.tooSmall", { amount }),
       unsupported: (amount: string) => t("transfer.fund.card.stuck.unsupported", { amount }),
@@ -127,9 +127,6 @@ export const FUND_COPY = {
       get text() {
         return t("transfer.fund.done.checking.text");
       },
-      get row() {
-        return t("transfer.fund.done.checking.row");
-      },
     },
     notApplied: {
       get title() {
@@ -176,20 +173,20 @@ export const FUND_COPY = {
 };
 
 export interface FundRowView {
-  kind: "stuck" | "checking" | "unfinished";
-  /** The text after the title; `checking` also shows its own title. */
+  kind: "stuck" | "checking" | "pending";
+  /** What Transfer's Add to Platform says of an add this version can't finish; empty for the others
+   * (their balance row and Home's line say them). */
   text: string;
   /** The button, `null` for a lock this version can't finish. */
   action: "finish" | "checkAgain" | null;
 }
 
-/** Home's Unfinished transfers row for an add that is not applied: Finish for one that can be finished, Check
- * again for one that may already be applied, and only the reason (Transfer's Add to Platform shows it) for one that
- * can't be finished. */
+/** An add that is not applied: Finish for one that can be finished, Check again for one that may already
+ * be applied, and only the reason (Transfer's Add to Platform shows it) for one that can't be finished. */
 export function fundRowView(p: Pick<PendingPlatformFund, "duffs" | "state" | "consumptionUnknown">, amount: (duffs: number) => string): FundRowView {
   if (p.state === "tooSmall" || p.state === "unsupported") return { kind: "stuck", text: FUND_COPY.card.stuck[p.state](amount(p.duffs)), action: null };
-  if (p.consumptionUnknown) return { kind: "checking", text: FUND_COPY.done.checking.row, action: "checkAgain" };
-  return { kind: "unfinished", text: FUND_COPY.card.unfinished(amount(p.duffs)), action: "finish" };
+  if (p.consumptionUnknown) return { kind: "checking", text: "", action: "checkAgain" };
+  return { kind: "pending", text: "", action: "finish" };
 }
 
 /** The approval ended, or the vault locked, between a lock and its apply: the lock waits, unapplied. */
@@ -369,8 +366,39 @@ export class PlatformFundFlow extends Model {
     await this.run({ maxDuffs: 1, maxCredits: "0" });
   }
 
+  /** A quiet finish running (`finishQuietly`): the user's own calls wait for it, nothing else shows it. */
+  private quiet: Promise<unknown> | null = null;
+
+  get quietRunning(): boolean {
+    return this.quiet !== null;
+  }
+
+  /** The flow is the user's now (a call, its sheet, a result not seen yet): no quiet finish starts. */
+  get quietBlocked(): boolean {
+    return this.running || this.quiet !== null || this.open || this.unseen;
+  }
+
+  /** The wallet's own finish of the lock `txid`, with no sheet and no prompt: `resume`'s call under
+   * a grant the vault issues with no credential. `needsUser` where it would ask (the pending line's
+   * Finish then asks), `busy` while the flow is the user's. Leaves the flow's step, result and
+   * `running` alone; the user's own calls wait for it. Only a call that ran settles. */
+  finishQuietly(txid: string): Promise<QuietFinish<PlatformFundOutcome>> {
+    if (this.quietBlocked) return Promise.resolve({ kind: "busy" });
+    const call = quietResume(this.grants, this.walletId, (grantId) => this.api.resumePlatformFund(this.walletId, txid, grantId), onMoveSettledNotify);
+    this.quiet = call;
+    this.changed();
+    return call.finally(() => {
+      this.quiet = null;
+      this.changed();
+    });
+  }
+
   /** Confirm: the quote's grant, then the call (one at a time). */
   async run(grant: GrantRequest, coinSet?: string): Promise<void> {
+    // What the press that starts this named, taken before anything else is awaited.
+    const named = this.grants.pressed();
+    // A quiet finish of the wallet's own runs first: the call waits for it, never beside it.
+    while (this.quiet) await this.quiet.catch(() => undefined);
     const request = this.request;
     if (this.running || request === null) return;
     let ran = false;
@@ -386,7 +414,7 @@ export class PlatformFundFlow extends Model {
         if (request.kind === "add") this.preparing.start();
         this.changed();
         return request.kind === "add" ? this.api.platformFund(this.walletId, fundAmount(request, coinSet), g.id, progressId) : this.api.resumePlatformFund(this.walletId, request.txid, g.id, progressId);
-      });
+      }, undefined, undefined, named);
       if (got) {
         this.outcome = got.value;
         this.step = "done";

@@ -2,11 +2,11 @@ import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_WALLET_ID } from "../src/fixture/scenarios";
 import { seriousAxeViolations } from "./axe";
 import { pressStart, seedExplainerDismissed, STATES } from "./coinjoin";
-import { fixtureUrl, fontsReady, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
 // U-06: the CoinJoin Home card, the CoinJoin page and Settings ▸ CoinJoin on the fixture backend
 // (docs/design/U-06-coinjoin.md): every state, Start / Stop Mixing, the level, a lock while
-// mixing, the settings form, failures; 0 serious axe issues in light and dark.
+// mixing, the settings form, and failures, in the light theme with 0 serious axe issues.
 
 async function open(page: Page, scenario: string, theme: Theme = "light", extra = "") {
   await seedExplainerDismissed(page);
@@ -89,7 +89,7 @@ const FUNDING_STEP = { progress: { overallPercent: 4, denominatedPercent: 40, pa
 /** Past D16's START_WINDOW_MS (20 s; src/coinjoin/model.ts, whose imports the e2e runner does not load). */
 const PAST_START_WINDOW_MS = 21_000;
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   for (const [state, { scenario, extra, start, title, home }] of Object.entries(STATES)) {
     test(`U-06 ${state} ${theme}: page and Home card, 0 serious axe issues`, async ({ page }) => {
       // Pressing Start first adds a page visit to the two axe runs: 11–13 s alone, 25–27 s in six
@@ -116,7 +116,7 @@ for (const theme of THEMES) {
 
   test(`U-06 Settings ▸ CoinJoin and Session details ${theme}: 0 serious axe issues`, async ({ page }) => {
     const errors = await openPage(page, "coinjoin-mixing", theme);
-    await page.getByTestId("coinjoin-details").locator("summary").click();
+    await page.getByTestId("coinjoin-details-open").click();
     await expect(page.getByTestId("coinjoin-sessions").locator("tbody tr")).toHaveCount(1);
     await fontsReady(page);
     expect(await seriousAxeViolations(page)).toEqual([]);
@@ -128,8 +128,22 @@ for (const theme of THEMES) {
   });
 }
 
+test("a watch-only wallet never prompts to enable CoinJoin", async ({ page }) => {
+  await openPage(page, "watch-only");
+  await expect(status(page)).toHaveAttribute("data-state", "watchOnly");
+  await expect(page.getByTestId("coinjoin-action")).toHaveCount(0);
+});
+
 test("acceptance: mixing starts and stops from the page", async ({ page }) => {
   const errors = await openPage(page, "funded");
+  await expect(status(page)).toHaveAttribute("data-state", "disabled");
+  await page.getByTestId("coinjoin-action").click();
+  const enabled = page.getByTestId("settings-coinjoin-enabled");
+  await expect(enabled).not.toBeChecked();
+  await enabled.check();
+  await expect(enabled).toBeEnabled();
+  expect(await calls(page)).toEqual([]);
+  await navigate(page, "coinJoin");
   await expect(status(page)).toHaveAttribute("data-state", "off");
   await expect(page.getByTestId("coinjoin-action")).toHaveText("Start mixing");
   await page.getByTestId("coinjoin-action").click();
@@ -145,7 +159,7 @@ test("acceptance: mixing starts and stops from the page", async ({ page }) => {
   await mixerMoves(page, { status: { kind: "waitingInQueue" }, progress: { overallPercent: 12.5, denominatedPercent: 40, partiallyMixedPercent: 10, mixedPercent: 5, averageRounds: 0.4 } });
   await expect(status(page)).toHaveAttribute("data-state", "mixing");
   await expect(page.getByTestId("coinjoin-status-percent")).toHaveText("4%");
-  await expect(page.getByTestId("coinjoin-status-line")).toHaveText("Submitted to masternode, waiting in queue .");
+  await expect(page.getByTestId("coinjoin-status-line")).toHaveText("Waiting for other people to mix with.");
   // Stop asks first (D8); Cancel keeps mixing.
   await page.getByTestId("coinjoin-action").click();
   await expect(page.getByTestId("coinjoin-stop-sheet")).toBeVisible();
@@ -155,12 +169,14 @@ test("acceptance: mixing starts and stops from the page", async ({ page }) => {
   await page.getByTestId("coinjoin-action").click();
   await page.getByTestId("coinjoin-stop-confirm").click();
   await expect(status(page)).toHaveAttribute("data-state", "off");
-  // 0.1.x row 25: the user's own Stop reads "Mixing stopped", not "Not Started".
+  // 0.1.x row 25: the user's own Stop reads "Mixing stopped", not "Not started".
   await expect(page.getByTestId("coinjoin-status-title")).toHaveText("Mixing stopped");
   await expect(page.getByTestId("coinjoin-status-line")).toHaveCount(0);
   await expect(page.getByTestId("coinjoin-action")).toHaveText("Start mixing");
   expect(await calls(page)).toEqual(["start_mixing", "stop_mixing"]);
   expect(await page.evaluate((w) => window.__dwFixture!.world.coinjoin.mixers[w].stopReason, FIXTURE_WALLET_ID)).toBe("userRequested");
+  // A desktop's Stop leaves CoinJoin on (a phone's turns it off).
+  expect(await page.evaluate(() => window.__dwFixture!.world.coinjoin.settings.enabled)).toBe(true);
   expect(errors).toEqual([]);
 });
 
@@ -177,7 +193,7 @@ test("D1: the Home card shows while mixing, opens the page, and stops with a con
   await page.getByTestId("coinjoin-card-open").click();
   await expect(page.getByTestId("page-coinJoin")).toBeVisible();
   await expect(status(page)).toHaveAttribute("data-state", "paused");
-  await expect(page.getByTestId("coinjoin-status-line")).toHaveText("No Masternodes detected.");
+  await expect(page.getByTestId("coinjoin-status-line")).toHaveText("Looking for a masternode to mix with…");
 });
 
 test("D3: a target lowered below the mixed balance shows the target as mixed (review Sol r1 #2)", async ({ page }) => {
@@ -196,7 +212,7 @@ test("D3: a target lowered below the mixed balance shows the target as mixed (re
 
 test("D16: Stop and Start in a funding step's block: Starting… for a while, then Mixing, waiting (review Sol r2 #1)", async ({ page }) => {
   await page.clock.install();
-  const errors = await openPage(page, "funded");
+  const errors = await openPage(page, "coinjoin-enabled");
   await page.getByTestId("coinjoin-action").click();
   await expect(status(page)).toHaveAttribute("data-state", "starting");
   await mixerMoves(page, FUNDING_STEP);
@@ -216,13 +232,13 @@ test("D16: Stop and Start in a funding step's block: Starting… for a while, th
   await expect(page.getByTestId("coinjoin-card-line")).toHaveText("Waiting for the next mixing step");
   // The next step moves something: the line goes.
   await mixerMoves(page, { status: { kind: "waitingInQueue" } });
-  await expect(page.getByTestId("coinjoin-card-line")).toHaveText("Submitted to masternode, waiting in queue .");
+  await expect(page.getByTestId("coinjoin-card-line")).toHaveText("Waiting for other people to mix with.");
   expect(errors).toEqual([]);
 });
 
 test("D16: a balance read only after Start is not the mixer's step (review Sol r2 P3)", async ({ page }) => {
   await page.clock.install();
-  const errors = await openPage(page, "funded", "light", "&fail=balance:none");
+  const errors = await openPage(page, "coinjoin-enabled", "light", "&fail=balance:none");
   await expect(status(page)).toHaveAttribute("data-state", "off");
   await page.getByTestId("coinjoin-action").click();
   await expect(status(page)).toHaveAttribute("data-state", "starting");
@@ -264,7 +280,7 @@ test("a lock while mixing stops it; mixing-only unlock lets it start again (S10,
   await page.getByTestId("coinjoin-card-dismiss").click();
   await expect(card(page)).toHaveCount(0);
   await navigate(page, "coinJoin");
-  await expect(page.getByTestId("coinjoin-lock-line")).toHaveText("Unlocked for mixing only: mixing runs, sending stays locked.");
+  await expect(page.getByTestId("coinjoin-lock-line")).toHaveText("Unlocked for mixing only.");
   await page.getByTestId("coinjoin-action").click();
   await expect(status(page)).toHaveAttribute("data-state", "starting");
   // Mixing again ends that dismissal, though Home did not see it run: the next lock is news again.
@@ -289,7 +305,7 @@ test("auto lock while mixing locks for everything but mixing; the passphrase bri
   await page.clock.runFor(61_000);
   await expect(page.getByTestId("lock-screen")).toBeVisible();
   await expect(page.getByText("Locked automatically. Mixing continues.")).toBeVisible();
-  await expect(page.getByTestId("lock-mixing-continues")).toHaveText("Locked, mixing continues. The wallet locks fully when mixing finishes or stops.");
+  await expect(page.getByTestId("lock-mixing-continues")).toHaveText("Mixing continues while locked.");
   const mixer = () => page.evaluate(() => Object.values(window.__dwFixture!.world.coinjoin.mixers).map((m) => m.state));
   expect(await mixer()).toEqual(["mixing"]);
   await page.getByTestId("lock-field").fill("demo");
@@ -306,7 +322,7 @@ test("auto lock while mixing locks for everything but mixing; the passphrase bri
 });
 
 test("D9: a refused start says why and keeps the state", async ({ page }) => {
-  await openPage(page, "funded");
+  await openPage(page, "coinjoin-enabled");
   // CoinJoin turned off behind the page's back: the engine refuses.
   await page.evaluate(() => void (window.__dwFixture!.world.coinjoin.settings.enabled = false));
   await page.getByTestId("coinjoin-action").click();
@@ -319,13 +335,13 @@ test("D9: a refused start says why and keeps the state", async ({ page }) => {
 });
 
 test("S12: too little to mix, Start is disabled", async ({ page }) => {
-  await openPage(page, "empty");
+  await openPage(page, "coinjoin-empty");
   await expect(page.getByTestId("coinjoin-action")).toBeDisabled();
-  await expect(page.getByTestId("coinjoin-status-line")).toHaveText("CoinJoin requires at least 0.00140001 tDASH to use.");
+  await expect(page.getByTestId("coinjoin-status-line")).toHaveText("You need at least 0.00140001 tDASH to mix.");
 });
 
 test("D2: the level writes the network's rounds; another value is Custom", async ({ page }) => {
-  await openPage(page, "funded");
+  await openPage(page, "coinjoin-enabled");
   const radio = (id: string) => page.getByTestId(`coinjoin-level-${id}`).locator("input");
   await expect(radio("intermediate")).toBeChecked();
   await page.getByTestId("coinjoin-level-advanced").click();
@@ -366,13 +382,23 @@ test("D11: Settings ▸ CoinJoin checks, saves and restores the network's option
   await expect(field("enabled")).not.toBeChecked();
   expect(await page.evaluate((w) => window.__dwFixture!.world.coinjoin.mixers[w].stopReason, FIXTURE_WALLET_ID)).toBe("disabled");
   expect(await shown()).not.toContain(true);
-  // Restore defaults, after a confirmation.
+  // Restore defaults from an enabled network.
+  await field("enabled").check();
   await field("restore").click();
   await page.getByTestId("settings-coinjoin-restore-confirm").click();
   await expect(page.getByTestId("settings-coinjoin-done")).toHaveText("Saved.");
-  expect(await settings()).toMatchObject({ enabled: true, rounds: 4, targetAmountDash: 1000 });
-  await expect(field("enabled")).toBeChecked();
+  expect(await settings()).toMatchObject({ enabled: false, rounds: 4, targetAmountDash: 1000 });
+  await expect(field("enabled")).not.toBeChecked();
   expect(errors).toEqual([]);
+});
+
+test("restoring defaults warns and stops active mixing", async ({ page }) => {
+  await openSettings(page, "coinjoin-mixing");
+  await page.getByTestId("settings-coinjoin-restore").click();
+  await expect(page.getByTestId("settings-coinjoin-restore-sheet")).toContainText("Mixing stops in every wallet on this network.");
+  await page.getByTestId("settings-coinjoin-restore-confirm").click();
+  await expect(page.getByTestId("settings-coinjoin-enabled")).not.toBeChecked();
+  expect(await page.evaluate((w) => window.__dwFixture!.world.coinjoin.mixers[w], FIXTURE_WALLET_ID)).toMatchObject({ state: "idle", stopReason: "disabled" });
 });
 
 test("D11: the same value typed differently is nothing to save (review Sol r2 P3)", async ({ page }) => {
@@ -435,7 +461,7 @@ test("D11: the engine's refusal shows its message", async ({ page }) => {
 
 test("the first Start Mixing press explains CoinJoin and remembers dismissal after reload", async ({ page }) => {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("funded", "light"));
+  await page.goto(fixtureUrl("coinjoin-enabled", "light"));
   await page.getByTestId("toolbar").waitFor();
   await navigate(page, "coinJoin");
   const start = page.getByTestId("coinjoin-action");
@@ -457,7 +483,7 @@ test("the first Start Mixing press explains CoinJoin and remembers dismissal aft
 });
 
 test("starting from the first-use explainer starts mixing once", async ({ page }) => {
-  await page.goto(fixtureUrl("funded", "light"));
+  await page.goto(fixtureUrl("coinjoin-enabled", "light"));
   await page.getByTestId("toolbar").waitFor();
   await navigate(page, "coinJoin");
   await page.getByTestId("coinjoin-action").click();
@@ -466,15 +492,15 @@ test("starting from the first-use explainer starts mixing once", async ({ page }
   expect(await calls(page)).toEqual(["start_mixing"]);
 });
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`mix an amount from the CoinJoin page ${theme}: the default target comes down to the amount, mixing starts, the form clears, Home shows Mixing`, async ({ page }) => {
-    const errors = await open(page, "funded", theme);
+    const errors = await open(page, "coinjoin-enabled", theme);
     expect(await page.evaluate(() => window.__dwFixture!.world.coinjoin.settings.targetAmountDash)).toBe(1000);
     await navigate(page, "coinJoin");
     await expect(page.getByTestId("coinjoin-mix-amount")).toBeVisible();
-    await page.getByTestId("mix-amount-amount").fill("2.5");
-    await expect(page.getByTestId("mix-amount-line")).toContainText("Mixing runs until 3.00000000 tDASH is fully mixed, then keeps that much mixed until you stop it.");
-    await expect(page.getByTestId("mix-amount-line")).toContainText("may move from your Dash wallet to Mixing");
+    await page.getByTestId("mix-amount-amount").fill("3");
+    await expect(page.getByTestId("mix-amount-line")).toContainText("Mixes until 3.00 tDASH is fully mixed.");
+    await expect(page.getByTestId("mix-amount-line")).toContainText("Mixing may use up to");
     await page.getByTestId("mix-amount-start").click();
     await expect(page.getByTestId("mix-amount-line")).toContainText("Mixing started");
     expect(await page.evaluate(() => window.__dwFixture!.world.coinjoin.settings.targetAmountDash)).toBe(3);
@@ -492,10 +518,10 @@ for (const theme of THEMES) {
 }
 
 test("the first mix-an-amount start explains CoinJoin, then starts from the explainer", async ({ page }) => {
-  await page.goto(fixtureUrl("funded", "light"));
+  await page.goto(fixtureUrl("coinjoin-enabled", "light"));
   await page.getByTestId("toolbar").waitFor();
   await navigate(page, "coinJoin");
-  await page.getByTestId("mix-amount-amount").fill("2.5");
+  await page.getByTestId("mix-amount-amount").fill("3");
   await page.getByTestId("mix-amount-start").click();
   await expect(page.getByTestId("coinjoin-explainer")).toBeVisible();
   expect(await calls(page)).toEqual([]);
@@ -507,9 +533,12 @@ test("the first mix-an-amount start explains CoinJoin, then starts from the expl
 });
 
 test("mix an amount says plainly what the mixer cannot take, and starts nothing", async ({ page }) => {
-  const errors = await openPage(page, "funded");
+  const errors = await openPage(page, "coinjoin-enabled");
   await page.getByTestId("mix-amount-amount").fill("0.001");
-  await expect(page.getByTestId("mix-amount-line")).toContainText("CoinJoin requires at least");
+  await expect(page.getByTestId("mix-amount-line")).toHaveText("Mix whole Dash, such as 2.00 tDASH.");
+  await expect(page.getByTestId("mix-amount-start")).toBeDisabled();
+  await page.getByTestId("mix-amount-amount").fill("1");
+  await expect(page.getByTestId("mix-amount-line")).toHaveText("You need at least 2.00 tDASH to mix.");
   await expect(page.getByTestId("mix-amount-start")).toBeDisabled();
   await page.getByTestId("mix-amount-amount").fill("100000");
   await expect(page.getByTestId("mix-amount-line")).toContainText("available to mix");
@@ -518,30 +547,39 @@ test("mix an amount says plainly what the mixer cannot take, and starts nothing"
 });
 
 test("with auto lock on, the page warns of it whether the wallet is fully unlocked or unlocked for mixing only", async ({ page }) => {
-  const errors = await openSettings(page, "funded");
+  const errors = await openSettings(page, "coinjoin-enabled");
   await page.getByTestId("settings-tabs-security").click();
   await page.getByTestId("settings-auto-lock").selectOption("300");
   await navigate(page, "coinJoin");
-  const autoLock = page.getByTestId("coinjoin-auto-lock");
-  // (a) Fully unlocked: both what the mixing-only unlock offers and that auto lock stops mixing.
-  await expect(page.getByTestId("coinjoin-lock-line")).toHaveText("To mix while sending stays locked, lock the wallet and unlock it with “For mixing only”.");
-  await expect(autoLock).toHaveText("Auto lock is on (5 minutes): when it locks the wallet, mixing continues and everything else needs your passphrase.");
-  // (b) Unlocked for mixing only: auto lock still runs, so the warning stays.
+  await expect(page.getByTestId("coinjoin-status")).toBeVisible();
+  await expect(page.getByTestId("coinjoin-lock-line")).toHaveCount(0);
   await page.getByTestId("toolbar-lock").click();
   await page.getByTestId("lock-field").fill("demo");
   await page.getByTestId("lock-mixing-only").check();
   await page.getByTestId("lock-submit").click();
   await expect(page.getByTestId("lock-screen")).toHaveCount(0);
   await navigate(page, "coinJoin");
-  await expect(page.getByTestId("coinjoin-lock-line")).toHaveText("Unlocked for mixing only: mixing runs, sending stays locked.");
-  await expect(autoLock).toBeVisible();
+  await expect(page.getByTestId("coinjoin-lock-line")).toHaveText("Unlocked for mixing only.");
+  expect(errors).toEqual([]);
+});
+
+test("when CoinJoin is turned off, How CoinJoin works can still be opened (#2315)", async ({ page }) => {
+  const errors = await openPage(page, "funded");
+  await expect(status(page)).toHaveAttribute("data-state", "disabled");
+  const openExplainer = page.getByTestId("coinjoin-explainer-open");
+  await expect(openExplainer).toBeVisible();
+  await openExplainer.click();
+  await expect(page.getByTestId("coinjoin-explainer")).toBeVisible();
+  await page.getByTestId("coinjoin-explainer-close").click();
+  await expect(page.getByTestId("coinjoin-explainer")).toHaveCount(0);
+  await expect(openExplainer).toBeFocused();
   expect(errors).toEqual([]);
 });
 
 test("while mixing, Stop stays beside the amount's Start once an amount is typed", async ({ page }) => {
   const errors = await openPage(page, "coinjoin-mixing");
   await expect(status(page)).toHaveAttribute("data-state", "mixing");
-  await page.getByTestId("mix-amount-amount").fill("2.5");
+  await page.getByTestId("mix-amount-amount").fill("3");
   await expect(page.getByTestId("coinjoin-action")).toHaveText("Stop mixing");
   await expect(page.getByTestId("coinjoin-action")).toBeEnabled();
   await expect(page.getByTestId("mix-amount-start")).toBeVisible();
@@ -550,8 +588,8 @@ test("while mixing, Stop stays beside the amount's Start once an amount is typed
 });
 
 test("Enter on a mixing level starts nothing, even with an amount Start would take", async ({ page }) => {
-  const errors = await openPage(page, "funded");
-  await page.getByTestId("mix-amount-amount").fill("2.5");
+  const errors = await openPage(page, "coinjoin-enabled");
+  await page.getByTestId("mix-amount-amount").fill("3");
   await expect(page.getByTestId("mix-amount-start")).toBeEnabled();
   await page.getByTestId("coinjoin-level-advanced").locator("input").focus();
   await page.keyboard.press("Enter");
@@ -561,11 +599,11 @@ test("Enter on a mixing level starts nothing, even with an amount Start would ta
 });
 
 test("with no amount typed, the page says which target Start mixes toward, and not once an amount is typed", async ({ page }) => {
-  const errors = await openPage(page, "funded");
+  const errors = await openPage(page, "coinjoin-enabled");
   const line = page.getByTestId("coinjoin-start-toward");
   // The settings' 1,000 DASH target, capped at what this wallet can mix.
-  await expect(line).toHaveText(/^Start mixing works toward 30\.19698287 tDASH: the target in Settings ▸ CoinJoin, or what your Dash wallet can mix if that is less\./);
-  await page.getByTestId("mix-amount-amount").fill("2.5");
+  await expect(line).toHaveText(/^Mixes up to 30\.19 tDASH\.$/);
+  await page.getByTestId("mix-amount-amount").fill("3");
   await expect(line).toHaveCount(0);
   expect(errors).toEqual([]);
 });

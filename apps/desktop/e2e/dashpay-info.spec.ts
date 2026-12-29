@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, fontsReady, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
 // DP6-03: Tools ▸ Information's DashPay card (DASHPAY F23) on the fixture backend: each state from
 // its scenario, Sync now (`dashpay_sync_soon`, D3), a failed read, no wallet, and axe in light and
@@ -29,9 +29,10 @@ const STATES: [scenario: string, state: string, headline: string][] = [
   ["dashpay-info-degraded", "degraded", "Quorum keys from a trusted service"],
   ["dashpay-info-fallback", "degraded", "Trusted quorum keys until masternode sync finishes"],
   ["dashpay-info-trusted-only", "degraded", "SPV quorum checks are off (developer setting)"],
-  ["dashpay-look-failed", "failed", "Could not finish looking for your DashPay identity"],
+  ["dashpay-look-failed", "failed", "Couldn't find your DashPay account"],
+  ["platform-waits-for-network", "starting", "Looking for your DashPay account…"],
   ["dashpay-info-pass-failed", "failed", "The last DashPay pass failed"],
-  ["dashpay-starting", "starting", "Looking for your DashPay identity…"],
+  ["dashpay-starting", "starting", "Looking for your DashPay account…"],
   ["dashpay-info-bringup-running", "starting", "DashPay is starting"],
   ["dashpay-info-identity-incomplete", "running", "Quorum keys verified by SPV"],
   ["dashpay-info-registered-here", "running", "Quorum keys verified by SPV"],
@@ -61,7 +62,7 @@ test("F23: Running lists the scan verdict, the last pass, the queue, the loops a
   await expect(rows).toContainText("2 new requests, 1 new contact");
   const pending = rows.locator(".detail-row", { hasText: "Contact accounts waiting to be built" });
   await expect(pending).toContainText("2");
-  await expect(pending).toContainText("They're built after an unlock or the DIP-15 contact rescan.");
+  await expect(pending).toContainText("They're built in the background while the wallet is unlocked.");
   await expect(rows.locator(".detail-row", { hasText: "Contacts and payments loop" })).toContainText("Running · last run 11:59:55 · next 12:00:10");
   await expect(rows).toContainText("SPV (verified masternode list)");
   await expect(c.getByTestId("information-dashpay-sync-now")).toBeEnabled();
@@ -79,15 +80,17 @@ test("#1705: a username registered this session reads as found, not as the scan'
 test("D3: Sync now asks the engine for a pass, says so, and reads the card again 5 s later", async ({ page }) => {
   const { c } = await card(page, "dashpay-info-spv", "light", "", "installed");
   await expect(state(page)).toHaveAttribute("data-state", "running");
-  // The mount's reads have landed: the count holds still.
-  await page.clock.runFor(1_000);
+  // The mount's reads have landed: the count holds still. From here only `runFor` moves the clock; an installed one also
+  // runs with the time the test itself takes.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000));
   const before = await calls(page, "dashpay_sync_status");
   await c.getByTestId("information-dashpay-sync-now").click();
+  await page.clock.runFor(100);
   await expect(page.getByTestId("information-dashpay-outcome")).toHaveText(
-    "A DashPay pass was asked for. It runs in the background. Passes don't report their results yet, so this card may not show when it ends.",
+    "Started in the background. This card may not show when it ends.",
   );
   expect(await calls(page, "dashpay_sync_soon")).toBe(1);
-  await page.clock.runFor(4_900);
+  await page.clock.runFor(4_800);
   expect(await calls(page, "dashpay_sync_status")).toBe(before);
   await page.clock.runFor(200);
   await expect.poll(() => calls(page, "dashpay_sync_status")).toBe(before + 1);
@@ -106,7 +109,7 @@ test("D3: with the loops stopped, the card says Stopped and Sync now is held wit
   const button = c.getByTestId("information-dashpay-sync-now");
   await expect(button).toBeDisabled();
   const note = page.getByTestId("information-dashpay-sync-note");
-  await expect(note).toContainText("DashPay's sync loops are not running.");
+  await expect(note).toContainText("DashPay's sync isn't running.");
   await expect(button).toHaveAttribute("aria-describedby", (await note.getAttribute("id"))!);
   await expect(page.getByTestId("information-dashpay-rows")).toContainText("Stopped · last run");
 });
@@ -128,7 +131,7 @@ test("D3: without a known identity Sync now is held with the reason", async ({ p
   for (const [scenario, note] of [
     ["dashpay-look-failed", "Sync now waits until DashPay finds this wallet's identity."],
     ["dashpay-starting", "Sync now waits until DashPay finds this wallet's identity."],
-    ["dashpay-no-identity", "Sync now waits until this wallet has a DashPay identity."],
+    ["dashpay-no-identity", "Available once this wallet has a DashPay username."],
   ]) {
     const { c } = await card(page, scenario);
     await expect(c.getByTestId("information-dashpay-sync-now"), scenario).toBeDisabled();
@@ -225,7 +228,7 @@ const AXE: [label: string, scenario: string, extra: string][] = [
   ["toggle unread", "dashpay-registered", "&fail=trusted_quorums_only:none"],
 ];
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   for (const [label, scenario, extra] of AXE) {
     test(`axe: the DashPay card, ${label}, ${theme}`, async ({ page }) => {
       const { c } = await card(page, scenario, theme, extra);

@@ -29,6 +29,11 @@ struct Hooked {
     /// Runs before a `tracked_locks` read once it returns `true`, then
     /// never again.
     before_locks: Mutex<Option<Box<dyn FnMut() -> bool + Send>>>,
+    /// Scripted `identities()` errors, popped in order; `None` delegates to `fake`.
+    identities_results: Mutex<std::collections::VecDeque<Option<PlatformError>>>,
+    /// The real library: it lists the locks, beside those `fake` funds, and
+    /// a registration is created only from one of its that it does not refuse.
+    library: Option<flow::PwLib>,
 }
 
 impl Hooked {
@@ -42,6 +47,8 @@ impl Hooked {
             own_lock_away: false,
             profile_reads: Mutex::default(),
             before_locks: Mutex::new(None),
+            identities_results: Mutex::default(),
+            library: None,
         }
     }
 }
@@ -54,10 +61,22 @@ impl RegistrationLib for Hooked {
                 *hook = None;
             }
         }
+        if let Some(library) = &self.library {
+            let mut locks = library.tracked_locks().await;
+            let mut w = self.fake.w();
+            let funded = |l: &LockInfo| !locks.iter().any(|t| t.outpoint == l.outpoint);
+            let funded: Vec<_> = w.locks.iter().filter(|l| funded(l)).cloned().collect();
+            locks.extend(funded);
+            w.locks.clone_from(&locks);
+            return locks;
+        }
         self.fake.tracked_locks().await
     }
 
     async fn identities(&self) -> Result<Vec<(u32, String)>, PlatformError> {
+        if let Some(Some(err)) = self.identities_results.lock().unwrap().pop_front() {
+            return Err(err);
+        }
         self.fake.identities().await
     }
 
@@ -192,12 +211,30 @@ impl RegistrationLib for Hooked {
         self.fake.find_identity(outpoint).await
     }
 
+    async fn search_identities(&self, gap: u32) -> Result<(), PlatformError> {
+        self.fake.search_identities(gap).await
+    }
+
+    async fn take_index(&self, outpoint: OutPoint, index: u32) -> Result<(), PlatformError> {
+        self.fake.take_index(outpoint, index).await?;
+        match &self.library {
+            Some(library) => library.take_index(outpoint, index).await,
+            None => Ok(()),
+        }
+    }
+
     async fn register_identity(
         &self,
         outpoint: OutPoint,
         index: u32,
         permit: &CallPermit,
     ) -> Result<String, PlatformError> {
+        if let Some(library) = &self.library
+            && (library.tracked_locks().await.iter()).any(|l| l.outpoint == outpoint)
+            && let Some(refused) = library::refusal(library, outpoint, index, permit).await
+        {
+            return Err(refused);
+        }
         self.fake.register_identity(outpoint, index, permit).await
     }
 
@@ -243,6 +280,13 @@ impl RegistrationLib for Hooked {
         self.fake
             .update_profile(identity, index, profile, lease)
             .await
+    }
+
+    async fn name_lookup(
+        &self,
+        check: &crate::platform::names::UsernameCheck,
+    ) -> Result<crate::platform::names::Lookup, PlatformError> {
+        self.fake.name_lookup(check).await
     }
 
     async fn name_credits(&self, label: &str) -> Result<u64, NameError> {
@@ -855,16 +899,15 @@ fn review_r6_own_lock_proof_race_must_not_wedge() {
 
 /// Sol r6 R6-03: another device's registration lock on the seed, rebuilt
 /// from the mempool as `Broadcast` at index 0 with this row's amount, shows
-/// up while the row's funding call runs and is rejected. No call of the row
-/// signed it, so the row does not take it; it waits for "Finish transfers".
-/// The rejected lock was signed, so the row's funding may be out (P2b
-/// review M-2): it fails `broadcast_unknown`, not retryable, rather than
+/// up while the row's funding call runs and loses its lock. No call of the
+/// row signed it, so the row does not take it; it waits for "Finish
+/// transfers". The lost lock was signed, so the row's funding may be out: it fails `broadcast_unknown`, not retryable, rather than
 /// funding again.
 #[test]
-fn review_r6_foreign_broadcast_during_rejected_call_must_wait_for_finish() {
+fn review_r6_foreign_broadcast_during_a_lost_call_must_wait_for_finish() {
     let f = fixture(false);
     let fake = f.fake();
-    fake.w().fund_script = Some(FundScript::Rejected);
+    fake.w().fund_script = Some(FundScript::Swept);
     fake.w().skip_tap = true;
     fake.w().proof_arrives = false;
     let lib = Hooked {
@@ -1058,6 +1101,10 @@ fn review_r6_stale_absence_must_not_settle_duplicate_profile() {
 
 /// "Finish transfers" once under a fresh grant.
 fn finish_once(f: &Fixture, lib: &Fake) -> registration::FinishReport {
+    finish_over(f, lib)
+}
+
+fn finish_over(f: &Fixture, lib: &impl RegistrationLib) -> registration::FinishReport {
     f.engine
         .block_on(registration::finish(
             &f.session,
@@ -1069,7 +1116,7 @@ fn finish_once(f: &Fixture, lib: &Fake) -> registration::FinishReport {
 }
 
 /// A registration lock of account 0 at `index`.
-fn registration_lock(outpoint: OutPoint, index: u32, status: LockStatus) -> LockInfo {
+pub(super) fn registration_lock(outpoint: OutPoint, index: u32, status: LockStatus) -> LockInfo {
     LockInfo {
         outpoint,
         registration: true,
@@ -1081,11 +1128,11 @@ fn registration_lock(outpoint: OutPoint, index: u32, status: LockStatus) -> Lock
 }
 
 /// A row whose funding call signed its lock, which the library then
-/// rejected and untracked before the tap recorded it (P2b review M-2: it
-/// may still be relayed): `broadcast_unknown`, reserved for that lock.
+/// untracked before the tap recorded it, its outcome unknown:
+/// `broadcast_unknown`, reserved for that lock.
 /// Returns the draft and the signed lock.
 fn signed_then_rejected(f: &Fixture, lib: &Fake, row: NewRegistration) -> (i64, OutPoint) {
-    lib.w().fund_script = Some(FundScript::Rejected);
+    lib.w().fund_script = Some(FundScript::Swept);
     lib.w().skip_tap = true;
     let draft = f.insert(row);
     f.drive(lib, draft, Some(f.lease()), false);
@@ -1405,6 +1452,51 @@ fn every_adoption_path_follows_the_one_ownership_rule() {
     assert_eq!(l.standing(&a), Standing::Unfunded);
     assert_eq!(l.index_owner(&a, 0), IndexOwner::Lock(mine));
 }
+
+#[test]
+fn a_discard_after_wallet_close_does_not_restart_the_run() {
+    let f = fixture(false);
+    let fake = f.fake();
+    fake.ready.store(false, Ordering::SeqCst);
+    let draft = f.insert(prepared_row(1));
+    let running = f.claim(draft);
+    let lib = Arc::new(Hooked::new(&fake));
+    lib.identities_results
+        .lock()
+        .unwrap()
+        .extend([None, Some(PlatformError::WalletNotFound)]);
+
+    let err = f
+        .engine
+        .block_on(registration::discard(
+            &f.session,
+            f.wallet,
+            lib,
+            &draft.to_string(),
+        ))
+        .unwrap_err();
+
+    assert_eq!(err.code(), "wallet_not_found");
+    assert_eq!(
+        f.row(draft).owner,
+        running.owner() + 1,
+        "discard must be the last claim"
+    );
+    assert!(
+        !f.session
+            .platform
+            .registrations
+            .get((f.wallet, draft))
+            .running()
+    );
+}
+
+/// "Finish transfers" and a listed registration over the real library's
+/// check of the lock.
+mod library;
+
+/// The look for an identity made elsewhere, before one is paid for.
+mod look;
 
 /// DP1-02 §11.2: the r8 regressions on the ledger.
 mod r8;

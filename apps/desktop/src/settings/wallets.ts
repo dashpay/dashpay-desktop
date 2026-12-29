@@ -14,6 +14,8 @@ import { LockModel } from "../onboarding/lock";
 import { failureText, Model } from "../onboarding/model";
 import { vaultCredential } from "./security";
 
+export { needsItsKeys } from "../app/needsItsKeys";
+
 export const WalletsText = withTable(
   messageTable("settings.wallets", [
     "openAnotherFirst",
@@ -23,7 +25,6 @@ export const WalletsText = withTable(
     "noLoadStates",
     "nameRule",
     "nameCharacters",
-    "watchOnlyHint",
     "xpubTitle",
     "xpubHint",
     "watchOnlyEmpty",
@@ -47,21 +48,32 @@ export const WalletsText = withTable(
   },
 );
 
-/** The Remove wallet question that fits the wallet: watch-only, restorable from its phrase, or only from a backup. */
-export function removeQuestionKey({ watchOnly, hasMnemonic, legacyIssued }: Pick<WalletRow, "watchOnly" | "hasMnemonic" | "legacyIssued">) {
+/** The Remove wallet question that fits the wallet: watch-only, restorable from its phrase, or only from a backup.
+ * `phraseOnly`: no backup file of it opens anywhere but on this phone, which forgets it. */
+export function removeQuestionKey({ watchOnly, trezor, hasMnemonic, legacyIssued }: Pick<WalletRow, "watchOnly" | "hasMnemonic" | "legacyIssued"> & { trezor?: boolean }, phraseOnly = false) {
+  if (trezor) return "settings.wallets.removeTrezorQuestion" as const;
   if (watchOnly) return "settings.wallets.removeWatchOnlyQuestion" as const;
+  if (phraseOnly) {
+    if (hasMnemonic === null || legacyIssued === null) return "settings.wallets.removeUnknownOnlyQuestion" as const;
+    return hasMnemonic && !legacyIssued ? ("settings.wallets.removePhraseOnlyQuestion" as const) : ("settings.wallets.removeKeysOnlyQuestion" as const);
+  }
   if (hasMnemonic && legacyIssued === false) return "settings.wallets.removeQuestion" as const;
   return "settings.wallets.removeBackupQuestion" as const;
 }
 
 const FUNDED_KEY = {
+  "settings.wallets.removeTrezorQuestion": "settings.wallets.removeFundedTrezor",
   "settings.wallets.removeQuestion": "settings.wallets.removeFunded",
   "settings.wallets.removeBackupQuestion": "settings.wallets.removeFundedBackup",
   "settings.wallets.removeWatchOnlyQuestion": "settings.wallets.removeFundedWatchOnly",
+  "settings.wallets.removePhraseOnlyQuestion": "settings.wallets.removeFundedPhraseOnly",
+  "settings.wallets.removeKeysOnlyQuestion": "settings.wallets.removeFundedKeysOnly",
+  // Only a loaded wallet's funds are read, and a loaded wallet's phrase is known.
+  "settings.wallets.removeUnknownOnlyQuestion": "settings.wallets.removeFundedPhraseOnly",
 } as const;
 
 /** The line that says what a funded wallet holds, worded like its Remove question. */
-export const removeFundedKey = (row: Pick<WalletRow, "watchOnly" | "hasMnemonic" | "legacyIssued">) => FUNDED_KEY[removeQuestionKey(row)];
+export const removeFundedKey = (row: Pick<WalletRow, "watchOnly" | "hasMnemonic" | "legacyIssued">, phraseOnly = false) => FUNDED_KEY[removeQuestionKey(row, phraseOnly)];
 
 export interface WalletRow {
   walletId: string;
@@ -71,6 +83,8 @@ export interface WalletRow {
   loaded: boolean;
   loadOnStartup: boolean;
   watchOnly: boolean;
+  trezor: boolean;
+  trezorPath: string | null;
   hasMnemonic: boolean | null;
   legacyIssued: boolean | null;
 }
@@ -92,7 +106,7 @@ export function optionalName(text: string): string | null | undefined {
   return text.trim() === "" ? null : (walletName(text) ?? undefined);
 }
 
-type ListApi = Pick<Backend, "walletLoadStates" | "listWallets" | "loadWallet" | "unloadWallet" | "setLoadOnStartup" | "renameWallet">;
+type ListApi = Pick<Backend, "walletLoadStates" | "listWallets" | "accountXpub" | "loadWallet" | "unloadWallet" | "setLoadOnStartup" | "renameWallet">;
 
 export class WalletsModel extends Model {
   rows: WalletRow[] = [];
@@ -115,6 +129,9 @@ export class WalletsModel extends Model {
     const seq = ++this.#seq;
     try {
       const [states, summaries] = await Promise.all([this.api.walletLoadStates().catch(() => null), this.api.listWallets()]);
+      const paths = new Map<string, string>();
+      if (!states)
+        await Promise.all(summaries.filter((s) => s.trezor).map(({ walletId }) => this.api.accountXpub(walletId, 0).then((x) => void paths.set(walletId, x.derivationPath), () => {})));
       if (seq !== this.#seq) return;
       const open = new Map(summaries.map((s) => [s.walletId, s]));
       this.fallback = states === null;
@@ -123,7 +140,7 @@ export class WalletsModel extends Model {
             const summary = open.get(s.walletId);
             return { ...s, hasMnemonic: summary?.hasMnemonic ?? null, legacyIssued: summary?.legacyIssued ?? null };
           })
-        : summaries.map(({ walletId, name, customName, dpnsUsername, watchOnly, hasMnemonic, legacyIssued }) => ({ walletId, name, customName, dpnsUsername, loaded: true, loadOnStartup: true, watchOnly, hasMnemonic, legacyIssued }));
+        : summaries.map(({ walletId, name, customName, dpnsUsername, watchOnly, trezor, hasMnemonic, legacyIssued }) => ({ walletId, name, customName, dpnsUsername, loaded: true, loadOnStartup: true, watchOnly, trezor, trezorPath: paths.get(walletId) ?? null, hasMnemonic, legacyIssued }));
       if (this.#readFailed) this.error = null;
       this.#readFailed = false;
     } catch (e) {
@@ -363,6 +380,11 @@ export class WatchOnlyModel extends Model {
 
   constructor(private readonly api: Pick<Backend, "importWatchOnly">) {
     super();
+  }
+
+  /** Shows why it did not begin. */
+  refuse(message: string) {
+    this.#fail(message);
   }
 
   async add(xpub: string, nameText: string) {

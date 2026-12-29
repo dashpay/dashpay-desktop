@@ -262,14 +262,16 @@ pub struct ProposalData {
 
 impl ProposalData {
     /// dash-qt `Proposal::paymentsRequested`: `ceil((end − start) / cycle
-    /// time)`, at least 1.
+    /// time)`, at least 1 and at most `u32::MAX`: a proposal's dates can be
+    /// any `i64`.
     pub fn payments_requested(&self, p: &GovernanceParams) -> u32 {
         let (Some(start), Some(end)) = (self.start_epoch, self.end_epoch) else {
             return 1;
         };
         let cycle = i64::from(p.superblock_cycle) * i64::from(p.target_spacing_secs);
-        let duration = end - start;
-        ((duration + cycle - 1) / cycle).max(1) as u32
+        let duration = end.saturating_sub(start);
+        let payments = duration.saturating_add(cycle - 1) / cycle;
+        payments.clamp(1, i64::from(u32::MAX)) as u32
     }
 }
 
@@ -384,6 +386,24 @@ mod tests {
         assert_eq!(data.payment_amount, Some(1_250_000_000));
         let p = governance_params(Network::Regtest);
         assert_eq!(data.payments_requested(&p), 2);
+    }
+
+    #[test]
+    fn payments_requested_saturates_on_extreme_dates() {
+        let p = governance_params(Network::Regtest);
+        let payments = |start, end| {
+            ProposalData {
+                start_epoch: Some(start),
+                end_epoch: Some(end),
+                ..ProposalData::default()
+            }
+            .payments_requested(&p)
+        };
+        assert_eq!(payments(i64::MIN, i64::MAX), u32::MAX);
+        assert_eq!(payments(0, i64::MAX), u32::MAX);
+        assert_eq!(payments(i64::MAX, i64::MIN), 1);
+        assert_eq!(payments(0, 3000), 1);
+        assert_eq!(payments(0, 3001), 2);
     }
 
     #[test]

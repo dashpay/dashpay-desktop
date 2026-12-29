@@ -4,13 +4,16 @@
 // with their quotes and grants, and the activity rows. A scenario switches the network off
 // (`active`), makes the next spend end unknown or refused, or the pool too small to withdraw from.
 
-import type { AppError, ContactPayQuoteInfo, PayoutStateName, TxCounterparty, PendingShield, ShieldedActivity, ShieldedSyncInfo, ShieldedAccount, ShieldedAddress, ShieldedFundraising, ShieldedViewingKey, ShieldedScanProgress, ShieldedPendingReason, ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState, ShieldedStatus, UnrecordedSpend, UnresolvedSpend, HeldSpend, ShieldOutcome, FundAmount, ShieldQuote, MixedShieldQuote, Utxo } from "../api/generated/types";
-import { SHIELDED_CODES } from "../api/pending";
-import { coinJoinAccount, DRAIN_STEP, mixerBusy, SHIELD_LOCK_INPUTS } from "./coinjoin";
-import { checkGrant, HANDLERS, useGrant, wallet, type Ctx } from "./handlers";
-import type { PlatformWorld } from "./pending";
-import type { FixtureWallet } from "./scenarios";
-import { isAssetLockSpendable } from "./send";
+import type { AppError, EarlierPayment, EarlierState, PaymentArrival, MovePurposeName, OutPoint, PurchaseIntent, PurchaseMove, TopUpIntent, UnshieldToPlatformOutcome, ContactPayQuoteInfo, PayoutStateName, TxCounterparty, PendingShield, ShieldedActivity, ShieldedSyncInfo, ShieldedAccount, ShieldedAddress, ShieldedFundraising, ShieldedViewingKey, ShieldedScanProgress, ShieldedPendingReason, ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState, ShieldedStatus, UnrecordedSpend, UnresolvedSpend, HeldSpend, ShieldOutcome, ShieldPayee, FundAmount, ShieldQuote, MixedShieldQuote, Utxo, ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind } from "../api/generated/types";
+import { creditsToDuffs, SHIELDED_CODES, withoutPrivateDetails } from "../api/pending";
+import { EXP, experimentalOverride } from "../settings/experimental";
+import { coinJoinAccount, DRAIN_STEP, isCoinJoinCoin, mixerBusy, SHIELD_LOCK_INPUTS, SWEEP_MAX_INPUTS } from "./coinjoin";
+import { checkGrant, HANDLERS, refuseUnsynced, useGrant, wallet, type Ctx } from "./handlers";
+import { shieldedSeam } from "./shieldedSeam";
+import { nextRowAt, type PlatformWorld } from "./pending";
+import type { FixtureWallet, World } from "./scenarios";
+import { isAssetLockSpendable, moveCoreBalance, onCoinJoinAccount } from "./send";
+import { arriveLater } from "./incoming";
 import { FIXTURE_NOW } from "./wallet";
 
 const CREDITS_PER_DUFF = 1000n;
@@ -59,6 +62,10 @@ export interface ShieldedWorld {
   scan?: ShieldedScanProgress;
   /** The last pass failed. */
   lastPassFailed?: boolean;
+  /** The quote of a registration paid from Shielded fails. */
+  quoteFails?: boolean;
+  /** It never answers, as while a pass holds the store. */
+  quoteHangs?: boolean;
   /** `shielded_sync_info` fails (the status bar's read of it). */
   syncInfoFails?: boolean;
   /** When the last completed pass ended (Unix seconds); 20 s before the fixture's now if unset. */
@@ -70,15 +77,38 @@ export interface ShieldedWorld {
    * Unset: one per Activity row that did not fail (a payment in or a shield brings a note, a payment
    * out its change). Unknown while not `ready`. */
   receivedNotes?: number;
+  /** The notes of an identity's tip account, which a spend takes from after account 0's (credits each);
+   * part of `balance`. */
+  tipNotes?: string[];
   proverReady: boolean;
   /** Spendable credits. */
   balance: string;
   /** `false`: this build cannot spend from Shielded, so a send or unshield refuses `platform.unavailable`. Unset: it can. */
   spendsAvailable?: boolean;
   address: string;
+  /** How many times New address was asked for one. */
+  newAddresses?: number;
   pendingShields: PendingShield[];
+  /** Payments the wallet has no record of the lock of: the status does not list them (their txids). */
+  unlisted?: string[];
+  /** The pool's fee is not known, so neither is what an open payment delivers. */
+  poolFeeUnknown?: boolean;
+  /** What `earlier_payments` says of an open payment, by its lock's txid; unset: by its state. */
+  earlier?: Partial<Record<string, EarlierState>>;
+  /** What the next look at an earlier payment comes to: its arrival, for one the user answered or was warned of or
+   * (`meanwhile`) for any, or no answer. */
+  look?: "arrived" | "unchecked" | "meanwhile";
+  /** Payments that arrived after the user had been told that it is not known, or had said that they didn't, until they
+   * were shown that. */
+  untold?: PendingShield[];
+  /** The open payments that Send warned the user of. */
+  warned?: string[];
+  /** What a Finish comes to before it uses its approval: its Dash had been used, or later payments can't be read. */
+  finish?: "arrived" | "used" | "unread";
   activity: ShieldedActivity[];
   next: SpendResult;
+  /** The next gift card's Shielded payment goes out and its record can't be read. */
+  recordLost?: boolean;
   /** Spends whose result is not confirmed (`pending`): the library re-sends them itself. */
   unresolved: UnresolvedSpend[];
   /** Spends of unknown result whose record was lost (DEC-1057). */
@@ -92,8 +122,16 @@ export interface ShieldedWorld {
   shield: "applied" | "proofWaiting" | "checking" | "notApplied";
   /** Platform still refuses to apply a resumed lock. */
   resumeNotApplied?: boolean;
+  /** What a resumed shield comes to when it is not applied at once: still waiting on its proof, or unknown. */
+  resumeStays?: "proofWaiting" | "checking";
+  /** A lock left waiting for its proof gets it this long after (ms): its pending shield turns proved. */
+  proofAfterMs?: number;
+  /** When each waiting lock gets its proof (ms since the epoch). */
+  proofDue?: Record<string, number>;
   /** The pool has too few notes to withdraw from (`shielded.pool_too_small`). */
   poolTooSmall: boolean;
+  /** How many of the next reads of the Dash moved for a gift card order fail. */
+  purchasesUnread?: number;
   /** A hooked unshield refused for the pool's note floor whose signed spend and notes stay held. */
   poolTooSmallHeld?: boolean;
   /** The pool's proved note count a registration's readiness reads (C-funding F16); unset: 120
@@ -106,6 +144,54 @@ export interface ShieldedWorld {
    * Repair lists it, priced on every spendable coin of the main balance. `"blocked"`: Repair lists it
    * and can never settle it (no known lock). */
   shieldUnknown?: boolean | "blocked";
+  /** An earlier lock of the wallet is still being sent (`platform.will_be_sent`): `"row"` names an
+   * unresumed lock row by its 64-hex txid (not listed in Repair); `"step"` names `SHIELD_STEP` and
+   * `"drainStep"` names `DRAIN_STEP` (both listed in Tools ▸ Repair). */
+  shieldWillBeSent?: "row" | "step" | "drainStep";
+  /** The moves of several transitions out of the pool (the engine's `shielded-move:` records). */
+  moves?: FixtureMove[];
+  /** The next move of several transitions stops before its transition of this index (0-based), as a
+   * lapsed grant leaves it: unfinished, the rest in Shielded. */
+  moveStopsAt?: number;
+  /** The next move of several transitions finds this transition's notes spent elsewhere: it stops for good. */
+  moveBlocksAt?: number;
+  /** A payment authorised now signs with a lease's own key, whatever the vault's state: a move plans at most
+   * `MAX_TRANSITIONS_OWN_KEY` transitions (`ceilingOf`). */
+  ownKey?: boolean;
+  /** The withdrawals made for a payment (the engine's `shielded-purchase:` links), by activity row;
+   * `arrived` once the Dash wallet can spend what it brought; `maybePaid` once the payment may have been sent. */
+  purchases?: (PurchaseIntent & { activity: string; address: string; at: number; brings: number; arrived?: boolean; maybePaid?: boolean })[];
+  /** Every quote of a move out of the pool is refused so, as the engine refuses one (its code and data). */
+  quoteRefusal?: { code: string; data?: unknown };
+}
+
+/** Another address of the wallet's Shielded balance, a different one each time. */
+export function newShieldedAddress(s: ShieldedWorld): string {
+  s.newAddresses = (s.newAddresses ?? 0) + 1;
+  // Hex, without the two digits a bech32 address never holds.
+  const end = s.newAddresses.toString(16).padStart(4, "0").replaceAll("1", "q").replaceAll("b", "z");
+  return s.address.slice(0, -end.length) + end;
+}
+
+/** A move of several transitions as the fixture keeps it. */
+export interface FixtureMove {
+  id: string;
+  to: ShieldedMoveTo;
+  address: string;
+  createdAt: number;
+  /** `source`: the account a transition's notes are of, 0 or the tip account (1). */
+  steps: { credits: string; fee: string; taken: string[]; done: boolean; activity?: string; source?: number }[];
+  dismissed: boolean;
+  /** The gift card payment it is made for. */
+  purchase?: PurchaseIntent | null;
+  /** A transition's notes were spent elsewhere: no more run. */
+  blocked?: boolean;
+  /** A note received since takes the next transition's notes' place: a finish would refuse. */
+  pickTaken?: boolean;
+  /** Another version of the app wrote the record: shown, never run. */
+  unreadable?: boolean;
+  /** The move's address is not the wallet's yet (a sync resolves it): a finish would refuse. */
+  resolving?: boolean;
 }
 
 /** Dashfund's public test vector (`dashfund-view`): a testnet incoming viewing key and its address at
@@ -115,6 +201,9 @@ export const FUNDRAISING_ADDRESS = "tdash1zzutgzpgyatzyf0whmp70tc9p5nxsq762hh6wl
 
 /** The step of the shield `shieldUnknown` leaves possibly sent. */
 export const SHIELD_STEP = "shield/1/funding";
+
+/** The txid of the unresumed lock row `shieldWillBeSent: "row"` names. */
+export const SHIELD_ROW_TXID = "9f".repeat(32);
 
 export const newShieldedWorld = (): ShieldedWorld => ({
   active: true,
@@ -177,13 +266,31 @@ function ledgerBalance(s: ShieldedWorld): string {
   return String(balance > 0n ? balance : 0n);
 }
 
-function status(s: ShieldedWorld): ShieldedStatus {
-  if (!s.active) return { active: false, protocolVersion: 11, activationVersion: 12, ready: false, balance: "0", pending: "0", pendingShields: [], unresolvedSpends: [], heldSpends: [], held: "0", unrecordedSpends: [], syncedIndex: null, lastSyncAt: null, syncing: false, proverReady: false, spendsAvailable: s.spendsAvailable ?? true, account: null, scan: null, lastPassFailed: false };
+/** The waiting locks whose proof landed by now. */
+function landProofs(s: ShieldedWorld) {
+  const due = s.proofDue ?? {};
+  if (!s.pendingShields.some((p) => !p.proved && due[p.txid] !== undefined && Date.now() >= due[p.txid])) return;
+  s.pendingShields = s.pendingShields.map((p) => (!p.proved && due[p.txid] !== undefined && Date.now() >= due[p.txid] ? { ...p, proved: true } : p));
+}
+
+function effectiveSpendsAvailable(world: World, s: ShieldedWorld): boolean {
+  const override = experimentalOverride(world.settings.ui, world.launch.network.dirName, EXP.shieldedSpends);
+  if (override !== undefined) return override;
+  return s.spendsAvailable ?? true;
+}
+
+/** What a lock delivers: its value less the pool's fee. */
+const delivers = (s: ShieldedWorld, p: Pick<PendingShield, "duffs">): number | undefined => (s.poolFeeUnknown ? undefined : p.duffs - Number(POOL_FEE_CREDITS / CREDITS_PER_DUFF));
+
+function status(world: World, s: ShieldedWorld): ShieldedStatus {
+  landProofs(s);
+  const spendsAvailable = effectiveSpendsAvailable(world, s);
+  if (!s.active) return { active: false, protocolVersion: 11, activationVersion: 12, ready: false, balance: "0", pending: "0", pendingShields: [], unresolvedSpends: [], heldSpends: [], held: "0", unrecordedSpends: [], syncedIndex: null, lastSyncAt: null, syncing: false, proverReady: false, spendsAvailable, account: null, scan: null, lastPassFailed: false };
   const pending = s.activity.filter((a) => a.status === "pending").reduce((n, a) => n + BigInt(a.credits), 0n);
   const account = s.account ?? "bound";
   const established = s.ready && account === "bound";
   const syncing = account === "bound" && ((s.scanning ?? (!established && !s.lastPassFailed)) || refreshing(s));
-  return { active: true, protocolVersion: 13, activationVersion: 12, ready: established, balance: ledgerBalance(s), pending: String(pending), pendingShields: s.pendingShields, unresolvedSpends: s.unresolved, heldSpends: s.held ?? [], held: s.heldCredits ?? "0", unrecordedSpends: s.unrecorded, syncedIndex: established ? 4096 : null, lastSyncAt: established ? (s.lastSyncAt ?? NOW - 20) : null, syncing, proverReady: s.proverReady, spendsAvailable: s.spendsAvailable ?? true, account, scan: syncing ? (s.scan ?? null) : null, lastPassFailed: !!s.lastPassFailed };
+  return { active: true, protocolVersion: 13, activationVersion: 12, ready: established, balance: ledgerBalance(s), pending: String(pending), pendingShields: s.pendingShields.filter((p) => !s.unlisted?.includes(p.txid)).map((p) => ({ ...p, delivers: delivers(s, p) })), unresolvedSpends: s.unresolved, heldSpends: s.held ?? [], held: s.heldCredits ?? "0", unrecordedSpends: s.unrecorded, syncedIndex: established ? 4096 : null, lastSyncAt: established ? (s.lastSyncAt ?? NOW - 20) : null, syncing, proverReady: s.proverReady, spendsAvailable, account, scan: syncing ? (s.scan ?? null) : null, lastPassFailed: !!s.lastPassFailed };
 }
 
 const ready = (s: ShieldedWorld) => {
@@ -200,6 +307,12 @@ function spendGrant(ctx: Ctx, walletId: string, grant: string, needed: bigint) {
 
 function addRow(s: ShieldedWorld, row: Omit<ShieldedActivity, "id" | "createdAt" | "blockHeight">) {
   s.activity = [{ ...row, id: `sh-${s.activity.length + 1}`, createdAt: NOW, blockHeight: row.status === "confirmed" ? 1_200_200 : null }, ...s.activity];
+}
+
+/** Links the withdrawals added since `s` had `rows` rows to `purchase`, as the engine's dispatch hook does. */
+function linkPurchase(s: ShieldedWorld, purchase: PurchaseIntent | null | undefined, rows: number) {
+  const made = s.activity.slice(0, s.activity.length - rows).filter((a) => a.kind === "withdrawal");
+  if (purchase) s.purchases = [...(s.purchases ?? []), ...made.map((a) => ({ ...purchase, activity: a.id, address: a.counterparty ?? "", at: Math.floor(Date.now() / 1000), brings: Number(BigInt(a.credits) / CREDITS_PER_DUFF) }))];
 }
 
 const grantFor = (credits: bigint) => ({ maxDuffs: 0, maxCredits: String(credits) });
@@ -229,6 +342,8 @@ function shieldQuote(ctx: Ctx, walletId: string, duffs: number): ShieldQuote {
   const w = wallet(ctx.world, walletId);
   const available = w.coins.filter(isAssetLockSpendable).reduce((n, c) => n + c.amount, 0);
   if (total > available) raise(SHIELDED_CODES.fundingInsufficient, "insufficient funds", { kind: "duffs", needed: total, available });
+  // `held_funding_coins`: one held coin of the funding accounts refuses it, though the others would do.
+  if (w.coins.some((c) => !onCoinJoinAccount(ctx.world, c) && (c.userLocked || c.reserved) && c.excluded === null)) raise(SHIELDED_CODES.coinsLocked, "coins locked");
   const inputs = lockInputs(w, total);
   if (inputs > SHIELD_LOCK_INPUTS) raise(SHIELDED_CODES.tooManyInputs, "too many inputs", { kind: "number", value: inputs });
   return { duffs, feeDuffs: LOCK_FEE_DUFFS, totalDuffs: total, poolFeeCredits: String(POOL_FEE_CREDITS), credits: String(BigInt(duffs) * CREDITS_PER_DUFF - POOL_FEE_CREDITS), grant: { maxDuffs: total, maxCredits: "0" }, max: null };
@@ -238,34 +353,56 @@ function shieldQuote(ctx: Ctx, walletId: string, duffs: number): ShieldQuote {
 const drainFee = (inputs: number) => 1_000 + 148 * Math.min(inputs, SHIELD_LOCK_INPUTS);
 
 /** A Core Max's plan (`core_max.rs`): one lock of every final coin of the funding accounts (BIP44, BIP32,
- * DashPay receiving: not a CoinJoin coin), the fee out of it. The CoinJoin coins stay (`leftDuffs`), as do
+ * DashPay receiving: not a CoinJoin coin), the fee out of it. The CoinJoin coins stay (`leftDuffs`) unless mixed coins are
+ * included (`includeMixed`), as do
  * the funding coins not final yet (`arrivingDuffs`). Refused as the engine refuses, each code under
  * `domain` (the shield's `shielded.*`, the fund's `credits.*`); below `floor` it names what Max would
  * move, what stays in CoinJoin, what is still arriving and whether that plan of the final and arriving
  * coins together, every arriving coin taken as final, would clear `floor` (`arrivingClears`). */
-export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shielded" | "credits", floor: number) {
+export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shielded" | "credits", floor: number, includeMixed = false) {
   if (mixerBusy(world, walletId)) raise(`${domain}.mixing_active`, "stop mixing first");
   const w = wallet(world, walletId);
   const main = w.coins.filter((u) => u.coinjoinRounds === null && !u.coinjoinDenominated);
-  const final = main.filter((u) => u.confirmations > 0 || u.instantLocked);
+  const coreFinal = main.filter((u) => u.confirmations > 0 || u.instantLocked);
+  // With mixed coins included, the coins "Move mixed coins" takes plan beside the funding accounts' as their own leg
+  // (`mixedDuffs`), no longer left: to Platform the sweep's (From's `coinjoinAccount`), to Shielded the drain's, refused
+  // as `drainQuote` refuses them but for too many coins, which that move combines first. That leg goes as its own move,
+  // so the input cap is the core leg's (to Platform with the outputs the sweep returns) and each leg bounds its own fee.
+  const sweep = () => w.coins.filter((u) => isCoinJoinCoin(world, u) && u.confirmations > 0 && !u.userLocked);
+  const drain = () => {
+    const coins = coinJoinAccount(w, world);
+    if (coins.some((u) => u.reserved)) raise(`${domain}.coins_locked`, "coins locked");
+    const unconfirmed = coins.filter((u) => u.confirmations === 0).length;
+    if (unconfirmed > 0) raise(`${domain}.coins_unconfirmed`, `${unconfirmed} mixed coins are not confirmed yet`, { kind: "number", value: unconfirmed });
+    if (coins.length > 0 && coins.length <= SHIELD_LOCK_INPUTS && coins.reduce((n, u) => n + u.amount, 0) - drainFee(coins.length) < floor) raise(`${domain}.below_minimum`, "below the minimum", { kind: "number", value: floor });
+    return coins;
+  };
+  const mixedFinal = includeMixed ? (domain === "shielded" ? drain() : sweep()) : [];
+  const final = [...coreFinal, ...mixedFinal];
   const coinSet = final.map((u) => `${u.outpoint.txid}:${u.outpoint.vout}`).sort().join(",");
+  const mixedDuffs = mixedFinal.reduce((n, u) => n + u.amount, 0);
   if (final.some((u) => u.userLocked || u.reserved)) raise(`${domain}.coins_locked`, "coins locked");
-  if (final.length > SHIELD_LOCK_INPUTS) raise(`${domain}.too_many_inputs`, "too many inputs", { kind: "number", value: final.length });
+  const capped = coreFinal.length + (domain === "credits" ? Math.ceil(mixedFinal.length / SWEEP_MAX_INPUTS) : 0);
+  if (capped > SHIELD_LOCK_INPUTS) raise(`${domain}.too_many_inputs`, "too many inputs", { kind: "number", value: capped });
   const totalDuffs = final.reduce((n, u) => n + u.amount, 0);
-  const feeDuffs = drainFee(final.length);
+  const batched = (n: number) => Array.from({ length: Math.ceil(n / SHIELD_LOCK_INPUTS) }, (_, i) => drainFee(Math.min(SHIELD_LOCK_INPUTS, n - i * SHIELD_LOCK_INPUTS))).reduce((a, b) => a + b, 0);
+  const feeOf = (core: number) => (mixedFinal.length ? batched(mixedFinal.length) + batched(core) : drainFee(core));
+  const feeDuffs = feeOf(coreFinal.length);
   const duffs = Math.max(0, totalDuffs - feeDuffs);
-  const leftDuffs = w.coins.filter((u) => !main.includes(u) && u.spendable && !u.reserved).reduce((n, u) => n + u.amount, 0);
+  const leftDuffs = w.coins.filter((u) => !main.includes(u) && !mixedFinal.includes(u) && u.spendable && !u.reserved).reduce((n, u) => n + u.amount, 0);
   // A coin the engine withholds counts nowhere, not even as arriving.
   const arriving = main.filter((u) => !final.includes(u) && u.excluded === null);
   const arrivingDuffs = arriving.reduce((n, u) => n + u.amount, 0);
   if (duffs < floor) {
-    const inputs = final.length + arriving.length;
+    const inputs = coreFinal.length + arriving.length;
     const arrivingBlock = arriving.some((u) => u.userLocked || u.reserved) ? "held" : inputs > SHIELD_LOCK_INPUTS ? "inputCap" : null;
-    const arrivingClears = arriving.length > 0 && arrivingBlock === null && totalDuffs + arrivingDuffs - drainFee(inputs) >= floor;
+    const arrivingClears = arriving.length > 0 && arrivingBlock === null && totalDuffs + arrivingDuffs - feeOf(inputs) >= floor;
     const otherArrivingDuffs = w.coins.filter((u) => !main.includes(u) && u.confirmations === 0 && !u.instantLocked && u.excluded === null).reduce((n, u) => n + u.amount, 0);
     raise(`${domain}.below_minimum`, "below the minimum", { kind: "maxMinimum", min: floor, duffs, leftDuffs, arrivingDuffs, arrivingClears, arrivingBlock, otherArrivingDuffs });
   }
-  return { totalDuffs, feeDuffs, duffs, max: { inputs: final.length, leftDuffs, arrivingDuffs, coinSet } };
+  // Each leg is its own lock: a shield of both pays the pool fee twice.
+  const locks = mixedFinal.length > 0 && coreFinal.length > 0 ? 2 : 1;
+  return { totalDuffs, feeDuffs, duffs, locks, max: { inputs: final.length, leftDuffs, arrivingDuffs, coinSet, mixedDuffs } };
 }
 
 /** A shield's quote of `amount`: an amount with the fee on top, or a Core Max. */
@@ -276,8 +413,9 @@ function shieldQuoteOf(ctx: Ctx, walletId: string, amount: FundAmount): ShieldQu
   const blocking = s.pendingShields.find((p) => !p.consumptionUnknown);
   if (blocking) raise(SHIELDED_CODES.shieldPending, "an earlier shield is pending", { kind: "txid", txid: blocking.txid });
   const min = Number(POOL_FEE_CREDITS / CREDITS_PER_DUFF) + 1;
-  const p = coreMaxPlan(ctx.world, walletId, "shielded", min);
-  return { duffs: p.duffs, feeDuffs: p.feeDuffs, totalDuffs: p.totalDuffs, poolFeeCredits: String(POOL_FEE_CREDITS), credits: String(BigInt(p.duffs) * CREDITS_PER_DUFF - POOL_FEE_CREDITS), grant: { maxDuffs: p.totalDuffs, maxCredits: "0" }, max: p.max };
+  const p = coreMaxPlan(ctx.world, walletId, "shielded", min, amount.kind === "allWithMixed");
+  const poolFees = POOL_FEE_CREDITS * BigInt(p.locks);
+  return { duffs: p.duffs, feeDuffs: p.feeDuffs, totalDuffs: p.totalDuffs, poolFeeCredits: String(poolFees), credits: String(BigInt(p.duffs) * CREDITS_PER_DUFF - poolFees), grant: { maxDuffs: p.totalDuffs, maxCredits: "0" }, max: p.max };
 }
 
 /** "Move mixed coins" to Shielded (`shield_drain.rs`): the drain's checks, then `plan_of` over every
@@ -365,12 +503,252 @@ export function mostInOneMove(notes: readonly bigint[], flat: bigint, baseFee: (
   return most;
 }
 
-/** The notes of the balance: those set, and any credit added since as one more note. */
+/** The most transitions one move plans (the engine's `MAX_TRANSITIONS`). */
+export const MAX_TRANSITIONS = 24;
+
+/** The most on a lease's own key (the engine's `MAX_TRANSITIONS_OWN_KEY`). */
+export const MAX_TRANSITIONS_OWN_KEY = 5;
+
+/** The ceiling of a move's transitions for a payment authorised now (the engine's `ceiling`): a lease's own key
+ * when the vault holds no full key now (locked, or mixing only) or a device unlock opened it. */
+function ceilingOf(ctx: Ctx, s: ShieldedWorld): number {
+  const lock = ctx.world.lock;
+  const own = s.ownKey || lock.deviceUnlocked || !["unlocked", "unencrypted", "noKeys"].includes(lock.state);
+  return own ? MAX_TRANSITIONS_OWN_KEY : MAX_TRANSITIONS;
+}
+
+const desc = (notes: readonly bigint[]) => [...notes].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
+
+/** The most one transition moves from `pool` with no change, and how many of its largest notes that takes. */
+function mostOne(pool: readonly bigint[], flat: bigint): { most: bigint; taken: number } {
+  let sum = 0n;
+  let most = 0n;
+  let taken = 0;
+  desc(pool).slice(0, MAX_SPEND_NOTES).forEach((v, i) => {
+    sum += v;
+    const left = sum - protocolBaseFee(i + 1) - flat;
+    if (left > most) {
+      most = left;
+      taken = i + 1;
+    }
+  });
+  return { most, taken };
+}
+
+/** The most up to `transitions` transitions move from `notes` (the engine's `whole`), and whether that
+ * takes every note. */
+export function wholeMove(notes: readonly bigint[], flat: bigint, transitions = MAX_TRANSITIONS): { credits: bigint; every: boolean } {
+  let pool = desc(notes);
+  let credits = 0n;
+  for (let i = 0; i < transitions; i++) {
+    const { most, taken } = mostOne(pool, flat);
+    if (most <= 0n) break;
+    credits += most;
+    pool = pool.slice(taken);
+  }
+  return { credits, every: pool.length === 0 };
+}
+
+/** The transitions that move `credits` from `notes` (the engine's `plan`), or `null`. */
+export function movePlan(notes: readonly bigint[], credits: bigint, flat: bigint): { credits: bigint; fee: bigint; taken: bigint[] }[] | null {
+  let pool = desc(notes);
+  let left = credits;
+  const steps: { credits: bigint; fee: bigint; taken: bigint[] }[] = [];
+  while (left > 0n) {
+    if (steps.length === MAX_TRANSITIONS) return null;
+    const { most } = mostOne(pool, flat);
+    const take = left < most ? left : most;
+    if (take <= 0n) return null;
+    let picked: { fee: bigint; taken: number };
+    try {
+      picked = noteSelection(pool, take, flat, protocolBaseFee);
+    } catch {
+      return null;
+    }
+    steps.push({ credits: take, fee: picked.fee, taken: pool.slice(0, picked.taken) });
+    pool = pool.slice(picked.taken);
+    left -= take;
+  }
+  return steps;
+}
+
+/** Account 0's notes: those set, and any credit added since as one more note. */
 function notesOf(s: ShieldedWorld): bigint[] | null {
   if (!s.notes) return null;
   const notes = s.notes.map(BigInt);
-  const extra = BigInt(s.balance) - notes.reduce((n, v) => n + v, 0n);
+  const extra = BigInt(s.balance) - notes.reduce((n, v) => n + v, 0n) - tipsOf(s).reduce((n, v) => n + v, 0n);
   return extra > 0n ? [...notes, extra] : notes;
+}
+
+function tipsOf(s: ShieldedWorld): bigint[] {
+  return (s.tipNotes ?? []).map(BigInt);
+}
+
+/** The notes of each account a spend takes from, account 0's first (the engine's `spend_sources`). */
+function sourcesOf(s: ShieldedWorld): bigint[][] | null {
+  const notes = notesOf(s);
+  return notes && [notes, tipsOf(s)];
+}
+
+/** The least one transition of a move to the Dash wallet moves: Platform's withdrawal minimum, as the
+ * payout's (topup.ts `WITHDRAW_RULES.min`). A move to Platform's is a credit. */
+const MOVE_CORE_MIN = 1_190_000n;
+
+/** The most one transition of a move to the Dash wallet moves: Platform's limit for one withdrawal (the
+ * engine's `withdrawal::Rules::max`, 500 DASH; topup.ts `WITHDRAW_RULES.max`). The fixture mirrors the
+ * engine's rule, it does not share it. A literal, not an import of `WITHDRAW_RULES`: that import would close
+ * an import cycle (this module, the pending and registration fixtures); shieldedMove.test.ts ties the two.
+ * A move to Platform's has no such limit. */
+export const MOVE_CORE_MAX = 50_000_000_000_000n;
+
+/** No limit on one transition (a move to Platform's; every note's worth with no ceiling). */
+const UNCAPPED = 1n << 120n;
+
+/** A transition counts toward Max only at its minimum and a duff more, so Max in whole duffs plans
+ * (the engine's `SLACK`). */
+const SLACK = CREDITS_PER_DUFF - 1n;
+
+/** The most one transition moves from `pool` with no change, at most `cap`, and how many of its largest
+ * notes it spends (the engine's `most_in_one`). */
+function mostUnder(pool: readonly bigint[], flat: bigint, cap: bigint): { most: bigint; taken: number } {
+  let sum = 0n;
+  let most = 0n;
+  let taken = 0;
+  for (const [i, v] of desc(pool).slice(0, MAX_SPEND_NOTES).entries()) {
+    sum += v;
+    const left = sum - protocolBaseFee(i + 1) - flat;
+    if (left > cap) break;
+    if (left > most) {
+      most = left;
+      taken = i + 1;
+    }
+  }
+  return { most, taken };
+}
+
+type Run = { run: bigint[]; every: boolean; change: boolean };
+
+/** What each transition moves from one account's notes, largest first, at most `cap` each (the engine's
+ * `runs`), whether they take every note, and whether the last leaves change: a note that alone moves more
+ * than `cap` is one transition of `cap`, and ends them. */
+function runsOf(notes: readonly bigint[], flat: bigint, transitions: number, min: bigint, cap: bigint): Run {
+  let pool = desc(notes);
+  const run: bigint[] = [];
+  while (run.length < transitions) {
+    const { most, taken } = mostUnder(pool, flat, cap);
+    if (taken === 0 && pool.length > 0 && mostUnder(pool.slice(0, 1), flat, UNCAPPED).most > cap) {
+      run.push(cap);
+      return { run, every: false, change: true };
+    }
+    if (most <= 0n || most < min + SLACK) break;
+    run.push(most);
+    pool = pool.slice(taken);
+  }
+  return { run, every: pool.length === 0, change: false };
+}
+
+/** How many of each account's transitions the `n` that move the most take, at most one of them leaving
+ * change (the engine's `best`). */
+function bestOf(runs: Run[], n: number): number[] {
+  const all = runs.flatMap((r, a) => r.run.map((v, i) => ({ v, a, i })));
+  all.sort((x, y) => (x.v > y.v ? -1 : x.v < y.v ? 1 : x.a - y.a || x.i - y.i));
+  const counts = runs.map(() => 0);
+  let taken = 0;
+  let change = false;
+  for (const { a, i } of all) {
+    if (taken === n) break;
+    const changes = runs[a].change && i === runs[a].run.length - 1;
+    if (changes && change) continue;
+    change ||= changes;
+    taken++;
+    counts[a]++;
+  }
+  return counts;
+}
+
+/** The accounts in the order a plan lays them out: account order, but the one whose counted transitions end
+ * in change last (the engine's `order`). */
+function orderOf(runs: Run[], counts: number[]): number[] {
+  const all = counts.map((_, a) => a).filter((a) => counts[a] > 0);
+  const last = all.filter((a) => runs[a].change && counts[a] === runs[a].run.length);
+  return [...all.filter((a) => !last.includes(a)), ...last];
+}
+
+/** The most up to `transitions` transitions move from every account's notes, each one account's (the
+ * engine's `whole`), and whether that takes every note. */
+export function wholeAcross(sources: readonly (readonly bigint[])[], flat: bigint, transitions = MAX_TRANSITIONS, min = 1n, cap = UNCAPPED): { credits: bigint; every: boolean } {
+  const runs = sources.map((notes) => runsOf(notes, flat, transitions, min, cap));
+  const counts = bestOf(runs, transitions);
+  let credits = 0n;
+  let every = true;
+  runs.forEach((r, a) => {
+    credits += r.run.slice(0, counts[a]).reduce((n, v) => n + v, 0n);
+    every &&= r.every && counts[a] === r.run.length;
+  });
+  return { credits, every };
+}
+
+type PlannedStep = { credits: bigint; fee: bigint; taken: bigint[]; source: number };
+
+/** The transitions that move `credits` from every account's notes (the engine's `plan`), or `null`: one
+ * transition of the first account that carries it, else the fewest, account 0's first, each but the last
+ * spending its notes whole. One whose last transition would move less than `min` throws `{ under }`, the
+ * most under it that moves, in whole duffs. */
+export function movePlanAcross(sources: readonly (readonly bigint[])[], credits: bigint, flat: bigint, min = 1n, cap = UNCAPPED, ceiling = MAX_TRANSITIONS): PlannedStep[] | null {
+  for (const [source, notes] of credits <= cap ? sources.entries() : []) {
+    try {
+      const pool = desc(notes);
+      const picked = noteSelection(pool, credits, flat, protocolBaseFee);
+      if (picked.taken <= MAX_SPEND_NOTES) return [{ credits, fee: picked.fee, taken: pool.slice(0, picked.taken), source }];
+    } catch {
+      // Not this account's in one transition.
+    }
+  }
+  const runs = sources.map((notes) => runsOf(notes, flat, ceiling, min, cap));
+  let under: bigint | null = null;
+  for (let n = 2; n <= ceiling; n++) {
+    const counts = bestOf(runs, n);
+    let slots = counts.reduce((a, b) => a + b, 0);
+    let left = credits;
+    const steps: PlannedStep[] = [];
+    let short = false;
+    for (const source of orderOf(runs, counts)) {
+      let pool = desc(sources[source]);
+      for (let k = 0; k < counts[source] && left > 0n && !short && under === null; k++) {
+        slots--;
+        const full = mostUnder(pool, flat, cap).most;
+        // A note that alone moves more than `cap`: only a last transition takes it, leaving change.
+        const most = full === 0n ? cap : full;
+        const take = left < most ? left : most;
+        const rest = left - take;
+        if (rest > 0n && rest < min && slots > 0) {
+          const moved = credits - rest;
+          under = moved - (moved % CREDITS_PER_DUFF);
+          break;
+        }
+        let picked: { fee: bigint; taken: number };
+        try {
+          picked = noteSelection(pool, take, flat, protocolBaseFee);
+        } catch {
+          short = true;
+          break;
+        }
+        const taken = pool.slice(0, picked.taken);
+        const whole = taken.reduce((a, v) => a + v, 0n) === take + picked.fee;
+        if (take < min || (take !== left && !whole)) {
+          short = true;
+          break;
+        }
+        steps.push({ credits: take, fee: picked.fee, taken, source });
+        pool = pool.slice(picked.taken);
+        left -= take;
+      }
+    }
+    if (under !== null) break;
+    if (!short && left === 0n) return steps;
+  }
+  if (under !== null) throw { under };
+  return null;
 }
 
 function spendQuote(ctx: Ctx, walletId: string, credits: string, expected: boolean, call: string, flat = 0n): ShieldedSpendQuote {
@@ -392,7 +770,7 @@ function spendQuote(ctx: Ctx, walletId: string, credits: string, expected: boole
   }
   const total = c + fee;
   if (total > BigInt(s.balance)) short(total);
-  return { credits, feeCredits: String(fee), totalCredits: String(total), expectedDuffs: expected ? Number(c / CREDITS_PER_DUFF) : null, grant: grantFor(total) };
+  return { credits, feeCredits: String(fee), totalCredits: String(total), expectedDuffs: expected ? Number(c / CREDITS_PER_DUFF) : null, grant: grantFor(total), transitions: 1 };
 }
 
 /** Holds back the notes a spend of `total` takes, largest first, as the engine reserves them while the
@@ -448,11 +826,19 @@ function toPlatformQuote(ctx: Ctx, walletId: string, credits: string, to: string
   return { quote: spendQuote(ctx, walletId, credits, false, call, UNSHIELD_ADDRESS_FEE_CREDITS), platform: p, address };
 }
 
-function creditPlatform(p: PlatformWorld, address: string, credits: bigint) {
-  const held = p.addresses.find((a) => a.address === address);
-  if (held) held.credits = String(BigInt(held.credits) + credits);
-  else p.addresses = [...p.addresses, { address, credits: String(credits) }];
-  p.activity = [{ id: `unshield-${p.activity.length + 1}`, kind: "fromShielded", state: "done", credits: String(credits), address, to: null, expectedDuffs: null, feeCredits: null, at: Math.floor(FIXTURE_NOW.getTime() / 1000), mayLand: false, estimated: false }, ...p.activity];
+/** Records an unshield to `address`, `topUp` the identity top-up it is made for, and credits it once done. Its row's id. */
+function creditPlatform(world: World, walletId: string, p: PlatformWorld, address: string, credits: bigint, state: "done" | "pending" = "done", topUp?: TopUpIntent): string {
+  const id = `unshield-${p.activity.length + 1}`;
+  if (state === "done" && !arriveLater(world, walletId, id, "shielded", "platform", credits, address)) {
+    const held = p.addresses.find((a) => a.address === address);
+    if (held) held.credits = String(BigInt(held.credits) + credits);
+    else p.addresses = [...p.addresses, { address, credits: String(credits) }];
+  }
+  p.activity = [
+    { id, kind: "fromShielded", state, credits: String(credits), address, to: null, expectedDuffs: null, feeCredits: null, at: nextRowAt(p), mayLand: state === "pending", estimated: false, ...(topUp && { topUp }) },
+    ...p.activity,
+  ];
+  return id;
 }
 
 /** `contact_pay_quote` from the Shielded balance (shielded_payout.rs): an unshield's refusals and fee. */
@@ -477,7 +863,7 @@ export function shieldedPayout(ctx: Ctx, walletId: string, credits: string, gran
 
 /** Where this build cannot spend from Shielded, a spend is refused before anything is proved or sent. */
 function refuseSpendsOff(ctx: Ctx, walletId: string, call: string) {
-  if (shieldedOf(ctx, walletId, call, false).spendsAvailable === false) raise("platform.unavailable", "this build cannot spend from Shielded");
+  if (!effectiveSpendsAvailable(ctx.world, shieldedOf(ctx, walletId, call, false))) raise("platform.unavailable", "this build cannot spend from Shielded");
 }
 
 /** While the wallet holds an unrecorded spend, a send or unshield needs the user's confirmation (DEC-1057). */
@@ -494,20 +880,45 @@ function sendQuote(ctx: Ctx, walletId: string, to: string, credits: string): Shi
   return spendQuote(ctx, walletId, credits, false, "shielded_send_quote");
 }
 
-function paymentQuote(ctx: Ctx, walletId: string, to: string, amountDuffs: number) {
+function paymentQuote(ctx: Ctx, walletId: string, to: string, amountDuffs: number, coins: OutPoint[] | null = null) {
   refuseSpendsOff(ctx, walletId, "shield_payment_quote");
   if (!/^t?dash1z/.test(to.trim())) raise(SHIELDED_CODES.invalidAddress, "not a shielded address");
-  const quote = shieldQuote(ctx, walletId, amountDuffs + Number(POOL_FEE_CREDITS / CREDITS_PER_DUFF));
-  return { ...quote, paymentPlan: `${walletId}:${to}:${amountDuffs}:${quote.totalDuffs}` };
+  const duffs = amountDuffs + Number(POOL_FEE_CREDITS / CREDITS_PER_DUFF);
+  if (!coins) {
+    const quote = shieldQuote(ctx, walletId, duffs);
+    return { ...quote, paymentPlan: `${walletId}:${to}:${amountDuffs}:${quote.totalDuffs}` };
+  }
+  const [quote, chosen] = chosenShieldQuote(ctx, walletId, duffs, coins);
+  return { ...quote, paymentPlan: `${walletId}:${to}:${amountDuffs}:${quote.totalDuffs}:coins:${chosen.join(",")}` };
 }
 
-function shieldEnd(s: ShieldedWorld, txid: string, duffs: number, recipient?: string): ShieldOutcome {
+/** Coin control (`coin_choice.rs`): a shield of `duffs` from `coins` alone. A chosen coin an asset lock
+ * cannot spend refuses it; the fee bound is that of a lock spending them all; the others' holds don't count. */
+function chosenShieldQuote(ctx: Ctx, walletId: string, duffs: number, coins: OutPoint[]): [ShieldQuote, string[]] {
+  const s = shieldedOf(ctx, walletId, "shield_quote");
+  if (!s.ready) raise("platform.unavailable", "the fixture account is not established yet");
+  if (duffs < MIN_SHIELD_DUFFS) raise(SHIELDED_CODES.belowMinimum, "below the minimum", { kind: "number", value: MIN_SHIELD_DUFFS });
+  const blocking = s.pendingShields.find((p) => !p.consumptionUnknown);
+  if (blocking) raise(SHIELDED_CODES.shieldPending, "an earlier shield is pending", { kind: "txid", txid: blocking.txid });
+  const chosen = [...new Set(coins.map((o) => `${o.txid}:${o.vout}`))].sort();
+  const w = wallet(ctx.world, walletId);
+  const held = chosen.map((key) => w.coins.find((c) => `${c.outpoint.txid}:${c.outpoint.vout}` === key && isAssetLockSpendable(c)));
+  if (held.some((c) => !c)) raise(SHIELDED_CODES.coinsLocked, "a chosen coin cannot fund an asset lock");
+  const feeDuffs = drainFee(chosen.length);
+  const total = duffs + feeDuffs;
+  const available = held.reduce((n, c) => n + c!.amount, 0);
+  if (total > available) raise(SHIELDED_CODES.fundingInsufficient, "insufficient funds", { kind: "duffs", needed: total, available });
+  return [{ duffs, feeDuffs, totalDuffs: total, poolFeeCredits: String(POOL_FEE_CREDITS), credits: String(BigInt(duffs) * CREDITS_PER_DUFF - POOL_FEE_CREDITS), grant: { maxDuffs: total, maxCredits: "0" }, max: null }, chosen];
+}
+
+function shieldEnd(s: ShieldedWorld, txid: string, duffs: number, recipient?: string, user?: TxCounterparty): ShieldOutcome {
   const credits = BigInt(duffs) * CREDITS_PER_DUFF - POOL_FEE_CREDITS;
   s.pendingShields = s.pendingShields.filter((pending) => pending.txid !== txid);
   if (s.shield !== "applied") {
-    s.pendingShields.push({ txid, duffs, ...(recipient && { recipient, paymentPlan: `resume:${txid}:${recipient}:${duffs}` }), proved: s.shield !== "proofWaiting", consumptionUnknown: s.shield === "checking" });
+    s.pendingShields.push({ txid, duffs, ...(recipient && { recipient, paymentPlan: `resume:${txid}:${recipient}:${duffs}`, ...(user && { recipientUser: user }) }), proved: s.shield !== "proofWaiting", consumptionUnknown: s.shield === "checking" });
   }
   if (s.shield === "proofWaiting") {
+    if (s.proofAfterMs !== undefined) s.proofDue = { ...s.proofDue, [txid]: Date.now() + s.proofAfterMs };
     return { txid, state: { kind: "proofWaiting" } };
   }
   if (s.shield === "checking") {
@@ -517,18 +928,305 @@ function shieldEnd(s: ShieldedWorld, txid: string, duffs: number, recipient?: st
     return { txid, state: { kind: "notApplied", error: "platform.unavailable" } };
   }
   if (!recipient) s.balance = String(BigInt(s.balance) + credits);
-  addRow(s, { kind: recipient ? "sent" : "shieldFromCore", direction: recipient ? "out" : "selfTransfer", credits: String(credits), feeCredits: String(POOL_FEE_CREDITS), counterparty: recipient ?? null, memo: null, status: "confirmed" });
+  addRow(s, { kind: recipient ? "sent" : "shieldFromCore", direction: recipient ? "out" : "selfTransfer", credits: String(credits), feeCredits: String(POOL_FEE_CREDITS), counterparty: recipient ?? null, memo: null, status: "confirmed", ...(recipient && { paidFromCore: true }), ...(recipient && user && { contact: user }) });
   return { txid, state: { kind: "applied", balance: s.balance } };
 }
 
+const paidThem = (p: PendingShield, to: string, payee: ShieldPayee | null) => !p.recipientUnavailable && (p.recipient === to || (!!payee && p.recipientUser?.identity === payee.identity));
+
+/** Any look settles an answered payment whose note is there; unless the user said that it had, they are still to be told. */
+function settleArrived(s: ShieldedWorld, to: string, payee: ShieldPayee | null, accepted: string[] = []) {
+  const doubted = (p: PendingShield) => !!p.said || accepted.includes(p.txid) || !!p.used || !!s.warned?.includes(p.txid);
+  const came = s.look === "arrived" || s.look === "meanwhile" ? s.pendingShields.find((p) => (p.said || accepted.includes(p.txid) || s.look === "meanwhile") && paidThem(p, to, payee)) : undefined;
+  if (!came) return;
+  s.look = undefined;
+  s.pendingShields = s.pendingShields.filter((p) => p !== came);
+  if (doubted(came) && !came.said?.arrived) s.untold = [...(s.untold ?? []), came];
+}
+
+/** `earlier_payments`: the open payments to the person at `to` that stand between them and a new one. */
+function earlierOf(s: ShieldedWorld, to: string, payee: ShieldPayee | null): EarlierPayment[] {
+  settleArrived(s, to, payee);
+  const same = s.pendingShields.filter((p) => paidThem(p, to, payee));
+  return same.flatMap((p): EarlierPayment[] => {
+    if (p.said) return [];
+    // The oldest is the first: one with a later payment to them waits for no Finish.
+    const finishes = p.recipient === to && !p.paidSince && p === same[same.length - 1];
+    const open = payee ? (finishes ? "finish" : "warn") : p.consumptionUnknown ? "warn" : null;
+    const state = s.earlier?.[p.txid] ?? (p.used ? "unconfirmed" : open);
+    return state === null ? [] : [{ txid: p.txid, duffs: s.unlisted?.includes(p.txid) ? null : (delivers(s, p) ?? null), state }];
+  });
+}
+
+/** `p` once its recipient was paid `duffs` after it: its Finish needs an approval of that too. */
+export function paidAgain(p: PendingShield, duffs: number, at = Math.floor(FIXTURE_NOW.getTime() / 1000)): PendingShield {
+  const was = p.paidSince ?? { madeAt: at - 86_400, count: 0, last: null, unnamed: false };
+  return { ...p, paymentPlan: `${p.paymentPlan}:after:${at}:${duffs}`, paidSince: { ...was, count: was.count + 1, last: { duffs, at } } };
+}
+
+/** The engine's check of a new payment before its grant is used (`earlier_payment.rs`). */
+function admitEarlier(s: ShieldedWorld, to: string, payee: ShieldPayee | null, accepted: string[] = []) {
+  settleArrived(s, to, payee, accepted);
+  const untold = s.untold?.find((p) => paidThem(p, to, payee));
+  if (untold) raise(SHIELDED_CODES.earlierArrived, "the earlier payment arrived", { kind: "txid", txid: untold.txid });
+  for (const p of earlierOf(s, to, payee)) {
+    if (p.state === "warn" && accepted.includes(p.txid)) continue;
+    const code = p.state === "unconfirmed" ? SHIELDED_CODES.earlierUnconfirmed : p.state === "unchecked" ? SHIELDED_CODES.earlierUnchecked : SHIELDED_CODES.earlierOpen;
+    raise(code, "an earlier payment to them", { kind: "txid", txid: p.txid });
+  }
+}
+
+/** A payment of `duffs` to that person is recorded: the open ones from before it, not its own (`txid`), have one since. */
+function paidLater(s: ShieldedWorld, to: string, payee: ShieldPayee | null, duffs: number, txid?: string) {
+  s.pendingShields = s.pendingShields.map((p) => (p.txid !== txid && paidThem(p, to, payee) ? paidAgain(p, duffs) : p));
+}
+
+function shieldedTipAddress(ctx: Ctx, walletId: string): string {
+  refuseSpendsOff(ctx, walletId, "dashpay_preview_tip_address");
+  ready(shieldedOf(ctx, walletId, "dashpay_preview_tip_address"));
+  return "tdash1z" + "q".repeat(76);
+}
+shieldedSeam.tipAddress = shieldedTipAddress;
+
+const moveFlat = (to: ShieldedMoveTo) => (to === "core" ? WITHDRAWAL_DOCUMENT_FEE_CREDITS : UNSHIELD_ADDRESS_FEE_CREDITS);
+
+/** A move's quote (the engine's `move_plan`): one transition's quote, unchanged, when one carries it;
+ * else the plan's totals, with its steps. */
+function moveQuote(ctx: Ctx, walletId: string, to: ShieldedMoveTo, credits: string, call: string): { quote: ShieldedSpendQuote; steps: PlannedStep[] | null } {
+  const s = shieldedOf(ctx, walletId, call);
+  ready(s);
+  if (s.quoteRefusal) raise(s.quoteRefusal.code, "the fixture refuses this move", s.quoteRefusal.data ?? null);
+  const flat = moveFlat(to);
+  const single = () => ({ quote: to === "core" ? spendQuote(ctx, walletId, credits, true, call, flat) : toPlatformQuote(ctx, walletId, credits, null, call).quote, steps: null });
+  const sources = sourcesOf(s);
+  const c = BigInt(credits);
+  if (!sources || c <= 0n) return single();
+  const min = to === "core" ? MOVE_CORE_MIN : 1n;
+  const cap = to === "core" ? MOVE_CORE_MAX : UNCAPPED;
+  const ceiling = ceilingOf(ctx, s);
+  const whole = wholeAcross(sources, flat, ceiling, min, cap);
+  const free = sources.flat().reduce((n, v) => n + v, 0n);
+  if (c > whole.credits) {
+    // Above what the ceiling's transitions move: more transitions would move it, or it is a shortfall.
+    const all = wholeAcross(sources, flat, Number.MAX_SAFE_INTEGER, min);
+    const notes = sources.reduce((n, src) => n + src.length, 0);
+    if (c <= all.credits) raise(SHIELDED_CODES.tooManyNotes, "more transitions than one move takes", { kind: "spendNotes", notes, max: ceiling * MAX_SPEND_NOTES, most: String(whole.credits) });
+    raise(SHIELDED_CODES.insufficientFunds, "insufficient funds", { kind: "credits", needed: String(c + free - all.credits), available: String(free) });
+  }
+  let steps: PlannedStep[] | null;
+  try {
+    steps = movePlanAcross(sources, c, flat, min, cap, ceiling);
+  } catch (e) {
+    const under = (e as { under?: bigint }).under;
+    if (under === undefined) throw e;
+    steps = raise(SHIELDED_CODES.belowMinimum, "the move's last transition would be under the minimum", { kind: "creditRange", min: String(min), max: String(under) });
+  }
+  if (!steps || (steps.length <= 1 && steps[0]?.source !== 1)) return single();
+  if (to === "platform") toPlatformQuote(ctx, walletId, String(steps[0].credits), null, call);
+  const fee = steps.reduce((n, st) => n + st.fee, 0n);
+  const total = c + fee;
+  const expectedDuffs = to === "core" ? steps.reduce((n, st) => n + Number(st.credits / CREDITS_PER_DUFF), 0) : null;
+  return { quote: { credits, feeCredits: String(fee), totalCredits: String(total), expectedDuffs, grant: grantFor(total), transitions: steps.length }, steps };
+}
+
+/** The command a move call is in the fixture's bookkeeping (calls, failures, holds, progress): a move of
+ * one transition is the ordinary spend, as in the engine; `null` for a move of several. */
+export function moveAlias(world: World, cmd: string, payload: unknown): string | null {
+  if (cmd !== "shielded_move_quote" && cmd !== "shielded_move") return null;
+  const { walletId, to, credits } = (payload ?? {}) as { walletId: string; to: ShieldedMoveTo; credits: string };
+  const single = to === "core" ? (cmd === "shielded_move" ? "unshield_to_core" : "unshield_quote") : cmd === "shielded_move" ? "unshield_to_platform" : "unshield_to_platform_quote";
+  try {
+    return moveQuote({ world, emit: () => undefined, relaunch: () => undefined }, walletId, to, credits, cmd).steps ? null : single;
+  } catch {
+    return single;
+  }
+}
+
+function moveView(s: ShieldedWorld, m: FixtureMove): ShieldedMoveView {
+  const done = m.steps.filter((st) => st.done);
+  // What of the notes of the transitions not done is still free, read from the notes.
+  const free = (sourcesOf(s) ?? []).flat();
+  const left = m.steps
+    .filter((st) => !st.done)
+    .flatMap((st) => st.taken)
+    .reduce((n, v) => {
+      const at = free.indexOf(BigInt(v));
+      if (at < 0) return n;
+      free.splice(at, 1);
+      return n + BigInt(v);
+    }, 0n);
+  const sum = (xs: { credits: string; fee: string }[], fee: boolean) => xs.reduce((n, st) => n + BigInt(st.credits) + (fee ? BigInt(st.fee) : 0n), 0n);
+  const state = m.unreadable ? "unreadable" : done.length === m.steps.length ? "done" : m.dismissed || m.blocked ? "stopped" : "unfinished";
+  return {
+    id: m.id,
+    to: m.to,
+    address: m.address,
+    credits: String(sum(m.steps, false)),
+    feeCredits: String(m.steps.reduce((n, st) => n + BigInt(st.fee), 0n)),
+    movedCredits: String(sum(done, false)),
+    leftCredits: String(left),
+    remainingCredits: state === "unfinished" ? String(sum(m.steps.filter((st) => !st.done), true)) : "0",
+    expectedDuffs: m.to === "core" ? m.steps.reduce((n, st) => n + Number(BigInt(st.credits) / CREDITS_PER_DUFF), 0) : null,
+    transitions: m.steps.length,
+    doneTransitions: done.length,
+    state,
+    createdAt: m.createdAt,
+    steps: m.steps.map((st) => st.credits),
+    activities: m.steps.flatMap((st) => (st.activity ? [st.activity] : [])),
+    canFinish: state === "unfinished" && !m.pickTaken && !m.resolving,
+    resolving: state === "unfinished" && !!m.resolving,
+  };
+}
+
+/** Runs `m`'s transitions not done, in order, as the engine does: each its own row and its own arrival. */
+function runMove(ctx: Ctx, walletId: string, s: ShieldedWorld, m: FixtureMove): string | null {
+  for (const [i, st] of m.steps.entries()) {
+    if (st.done) continue;
+    if (s.moveStopsAt === i) {
+      s.moveStopsAt = undefined;
+      return "platform.lease_expired";
+    }
+    if (s.moveBlocksAt === i) {
+      s.moveBlocksAt = undefined;
+      m.blocked = true;
+      return SHIELDED_CODES.coinsChanged;
+    }
+    const tip = st.source === 1;
+    const free = (tip ? tipsOf(s) : notesOf(s)) ?? [];
+    const left = [...free];
+    for (const v of st.taken) {
+      const at = left.indexOf(BigInt(v));
+      if (at < 0) {
+        m.blocked = true;
+        return SHIELDED_CODES.coinsChanged;
+      }
+      left.splice(at, 1);
+    }
+    ctx.moveStage?.("shieldedProof");
+    ctx.moveStage?.("platformSubmission");
+    const credits = BigInt(st.credits);
+    const total = credits + BigInt(st.fee);
+    const change = st.taken.reduce((n, v) => n + BigInt(v), 0n) - total;
+    const after = (change > 0n ? [...left, change] : left).map(String);
+    if (tip) s.tipNotes = after;
+    else s.notes = after;
+    s.balance = String(BigInt(s.balance) - total);
+    addRow(s, { kind: m.to === "core" ? "withdrawal" : "unshield", direction: m.to === "core" ? "selfTransfer" : "out", credits: st.credits, feeCredits: st.fee, counterparty: m.address, memo: null, status: "confirmed" });
+    st.activity = s.activity[0].id;
+    if (m.to === "core") {
+      if (!arriveLater(ctx.world, walletId, s.activity[0].id, "shielded", "core", credits)) moveCoreBalance(ctx, walletId, Number(credits / CREDITS_PER_DUFF), "unconfirmed");
+    } else {
+      creditPlatform(ctx.world, walletId, ctx.world.pending.platform!, m.address, credits);
+    }
+    st.done = true;
+  }
+  refreshLater(s, 0n);
+  return null;
+}
+
+function moveOutcome(s: ShieldedWorld, m: FixtureMove, stopped: string | null): ShieldedMoveOutcome {
+  return { view: moveView(s, m), balance: ledgerBalance(s), stopped, unresolved: null, pendingReason: null, record: null };
+}
+
+function fixtureMove(ctx: Ctx, walletId: string, id: string, call: string): { s: ShieldedWorld; m: FixtureMove } {
+  const s = shieldedOf(ctx, walletId, call);
+  const m = (s.moves ?? []).find((x) => x.id === id);
+  if (!m) return raise("invalid_argument", "no such shielded move", { kind: "reason", reason: "no such shielded move" });
+  return { s, m };
+}
+
 export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown> = {
-  shielded_status: ({ walletId }: { walletId: string }, ctx: Ctx) => status(shieldedOf(ctx, walletId, "shielded_status", false)),
+  shielded_move_quote: ({ walletId, to, credits }: { walletId: string; to: ShieldedMoveTo; credits: string }, ctx: Ctx) => {
+    refuseSpendsOff(ctx, walletId, "shielded_move_quote");
+    return moveQuote(ctx, walletId, to, credits, "shielded_move_quote").quote;
+  },
+  shielded_most: ({ walletId, kind }: { walletId: string; kind: ShieldedSpendKind }, ctx: Ctx): ShieldedMost => {
+    refuseSpendsOff(ctx, walletId, "shielded_most");
+    const s = shieldedOf(ctx, walletId, "shielded_most");
+    ready(s);
+    const flat = kind === "core" ? WITHDRAWAL_DOCUMENT_FEE_CREDITS : kind === "platform" ? UNSHIELD_ADDRESS_FEE_CREDITS : 0n;
+    const sources = sourcesOf(s) ?? [[BigInt(s.balance)]];
+    const min = kind === "core" ? MOVE_CORE_MIN : 1n;
+    const cap = kind === "core" ? MOVE_CORE_MAX : UNCAPPED;
+    const one = wholeAcross(sources, flat, 1, min, cap);
+    const whole = kind === "send" ? one : wholeAcross(sources, flat, ceilingOf(ctx, s), min, cap);
+    // What later moves would move: every note's worth with no ceiling.
+    const rest = kind === "send" ? 0n : wholeAcross(sources, flat, Number.MAX_SAFE_INTEGER, min, cap).credits - whole.credits;
+    return { one: String(one.credits), oneEvery: one.every, whole: String(whole.credits), wholeEvery: whole.every, rest: String(rest), spendable: ledgerBalance(s) };
+  },
+  shielded_move: ({ walletId, to, credits, grant, confirmUnrecorded, progressId, purchase, purpose }: { walletId: string; to: ShieldedMoveTo; credits: string; grant: string; confirmUnrecorded: boolean; progressId: number | null; purchase?: PurchaseIntent | null; purpose?: MovePurposeName | null }, ctx: Ctx): ShieldedMoveOutcome => {
+    if (to === "core") refuseUnsynced(ctx.world, purchase ? "payment" : purpose);
+    refuseSpendsOff(ctx, walletId, "shielded_move");
+    const rows = ctx.world.pending.shielded!.activity.length;
+    const { quote, steps } = moveQuote(ctx, walletId, to, credits, "shielded_move");
+    if (!steps) {
+      const args = { walletId, credits, to: null, grant, confirmUnrecorded, progressId, purpose };
+      const o = (to === "core" ? SHIELDED_HANDLERS.unshield_to_core : SHIELDED_HANDLERS.unshield_to_platform)(args as never, ctx) as ShieldedSpendOutcome & { record?: string | null };
+      linkPurchase(ctx.world.pending.shielded!, purchase, rows);
+      const done = o.state === "done";
+      return {
+        view: { id: null, to, address: o.to, credits, feeCredits: quote.feeCredits, movedCredits: done ? credits : "0", leftCredits: "0", remainingCredits: "0", expectedDuffs: quote.expectedDuffs, transitions: 1, doneTransitions: done ? 1 : 0, state: done ? "done" : "pending", createdAt: NOW, steps: [credits], activities: [], canFinish: false, resolving: false },
+        balance: o.balance,
+        stopped: null,
+        ...(o.pendingDispatch ? { pendingDispatch: o.pendingDispatch } : {}),
+        unresolved: o.unresolved,
+        pendingReason: o.pendingReason,
+        record: o.record ?? null,
+      };
+    }
+    gateUnrecorded(ctx, walletId, "shielded_move", confirmUnrecorded);
+    spendGrant(ctx, walletId, grant, BigInt(quote.totalCredits));
+    const s = ctx.world.pending.shielded!;
+    const address = to === "core" ? HANDLERS.current_receive_address!({ walletId }, ctx).address : ctx.world.pending.platform!.receive.address;
+    const m: FixtureMove = { id: `move${(s.moves?.length ?? 0) + 1}`, to, address, createdAt: NOW, steps: steps.map((st) => ({ credits: String(st.credits), fee: String(st.fee), taken: st.taken.map(String), done: false, ...(st.source ? { source: st.source } : {}) })), dismissed: false };
+    s.moves = [...(s.moves ?? []), m];
+    m.purchase = purchase;
+    const stopped = runMove(ctx, walletId, s, m);
+    linkPurchase(s, purchase, rows);
+    return moveOutcome(s, m, stopped);
+  },
+  purchase_moves: ({ walletId, provider, order }: { walletId: string; provider: string; order: string }, ctx: Ctx): PurchaseMove[] => {
+    const s = shieldedOf(ctx, walletId, "purchase_moves");
+    if (s.purchasesUnread) {
+      s.purchasesUnread--;
+      raise("storage", "the wallet's records could not be read");
+    }
+    return (s.purchases ?? [])
+      .filter((p) => p.provider === provider && p.order === order && s.activity.some((a) => a.id === p.activity && a.status !== "failed"))
+      .map((p) => ({ id: p.activity, address: p.address, at: p.at, duffs: p.duffs, brings: p.brings, arriving: !p.arrived, maybePaid: p.maybePaid ?? false }));
+  },
+  stop_purchase_moves: ({ walletId, provider, order }: { walletId: string; provider: string; order: string }, ctx: Ctx): null => {
+    const s = shieldedOf(ctx, walletId, "stop_purchase_moves");
+    for (const m of s.moves ?? []) if (m.purchase?.provider === provider && m.purchase.order === order) m.dismissed = true;
+    return null;
+  },
+  shielded_move_finish: ({ walletId, id, grant }: { walletId: string; id: string; grant: string }, ctx: Ctx): ShieldedMoveOutcome => {
+    refuseSpendsOff(ctx, walletId, "shielded_move_finish");
+    const { s, m } = fixtureMove(ctx, walletId, id, "shielded_move_finish");
+    const view = moveView(s, m);
+    if (view.state !== "unfinished") return moveOutcome(s, m, null);
+    spendGrant(ctx, walletId, grant, BigInt(view.remainingCredits));
+    const rows = s.activity.length;
+    const stopped = runMove(ctx, walletId, s, m);
+    linkPurchase(s, m.purchase, rows);
+    return moveOutcome(s, m, stopped);
+  },
+  shielded_move_dismiss: ({ walletId, id }: { walletId: string; id: string }, ctx: Ctx): ShieldedMoveView => {
+    const { s, m } = fixtureMove(ctx, walletId, id, "shielded_move_dismiss");
+    m.dismissed = true;
+    return moveView(s, m);
+  },
+  shielded_moves: ({ walletId }: { walletId: string }, ctx: Ctx): ShieldedMoveView[] => {
+    const s = shieldedOf(ctx, walletId, "shielded_moves", false);
+    return (s.moves ?? []).map((m) => moveView(s, m));
+  },
+  shielded_status: ({ walletId }: { walletId: string }, ctx: Ctx) => status(ctx.world, shieldedOf(ctx, walletId, "shielded_status", false)),
   shielded_receive_check: () => null,
   // The engine's reads with no read of the note store (shielded_pool.rs `sync_info`).
   shielded_sync_info: ({ walletId }: { walletId: string }, ctx: Ctx): ShieldedSyncInfo => {
     const s = shieldedOf(ctx, walletId, "shielded_sync_info", false);
     if (s.syncInfoFails) raise("storage", "the fixture's sync read failed");
-    const st = status(s);
+    const st = status(ctx.world, s);
     return { active: st.active, account: st.account, established: st.ready, syncing: st.syncing, scan: st.scan, lastPassFailed: st.lastPassFailed, spendsAvailable: st.spendsAvailable };
   },
   shielded_receive_address: ({ walletId }: { walletId: string }, ctx: Ctx): ShieldedAddress => {
@@ -551,19 +1249,57 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     useGrant(ctx.world, grant);
     return { key: FUNDRAISING_KEY };
   },
+  shielded_new_address: ({ walletId }: { walletId: string }, ctx: Ctx): ShieldedAddress => {
+    refuseSpendsOff(ctx, walletId, "shielded_new_address");
+    const s = shieldedOf(ctx, walletId, "shielded_new_address");
+    if ((s.account ?? "bound") !== "bound") raise(SHIELDED_CODES.notSynced, "the fixture account's viewing key is not bound");
+    return { address: newShieldedAddress(s), account: 0 };
+  },
   // A new move into the pool is the engine's `keyset_closed` refusal where this build cannot spend from it; `resume_shield` is not.
   shield_quote: ({ walletId, amount }: { walletId: string; amount: FundAmount }, ctx: Ctx) => {
     refuseSpendsOff(ctx, walletId, "shield_quote");
     return shieldQuoteOf(ctx, walletId, amount);
   },
-  shield_payment_quote: ({ walletId, to, amountDuffs }: { walletId: string; to: string; amountDuffs: number }, ctx: Ctx) => paymentQuote(ctx, walletId, to, amountDuffs),
-  shield_payment: ({ walletId, to, amountDuffs, grant }: { walletId: string; to: string; amountDuffs: number; grant: string }, ctx: Ctx) => {
-    const quote = paymentQuote(ctx, walletId, to, amountDuffs);
+  shield_payment_quote: ({ walletId, to, amountDuffs, coins }: { walletId: string; to: string; amountDuffs: number; coins: OutPoint[] | null }, ctx: Ctx) => paymentQuote(ctx, walletId, to, amountDuffs, coins),
+  earlier_payments: ({ walletId, to, payee }: { walletId: string; to: string; payee: ShieldPayee | null }, ctx: Ctx) => earlierOf(shieldedOf(ctx, walletId, "earlier_payments"), to, payee),
+  earlier_warned: ({ walletId, to, payee, txids }: { walletId: string; to: string; payee: ShieldPayee | null; txids: string[] }, ctx: Ctx): void => {
+    const s = shieldedOf(ctx, walletId, "earlier_warned");
+    const open = s.pendingShields.filter((p) => txids.includes(p.txid) && !p.said && paidThem(p, to, payee)).map((p) => p.txid);
+    s.warned = [...new Set([...(s.warned ?? []), ...open])];
+  },
+  answer_earlier_payment: ({ walletId, txid, arrived }: { walletId: string; txid: string; arrived: boolean }, ctx: Ctx): PaymentArrival => {
+    const s = shieldedOf(ctx, walletId, "answer_earlier_payment");
+    if (s.untold?.some((x) => x.txid === txid)) {
+      if (arrived) s.untold = s.untold.filter((x) => x.txid !== txid);
+      return "shown";
+    }
+    const p = s.pendingShields.find((x) => x.txid === txid);
+    if (!p?.recipient) return raise("invalid_argument", "no payment of the wallet has that txid");
+    if (!p.used) return raise(SHIELDED_CODES.earlierOpen, "it may still go through", { kind: "txid", txid });
+    const look = s.look;
+    s.look = undefined;
+    if (look === "unchecked") return raise(SHIELDED_CODES.earlierUnchecked, "no proved answer", { kind: "txid", txid });
+    if (look === "arrived") {
+      s.pendingShields = s.pendingShields.filter((x) => x !== p);
+      if (!arrived) s.untold = [...(s.untold ?? []), { ...p, said: { arrived, at: Math.floor(FIXTURE_NOW.getTime() / 1000) } }];
+      return "shown";
+    }
+    s.pendingShields = s.pendingShields.map((x) => (x === p ? { ...x, said: { arrived, at: Math.floor(FIXTURE_NOW.getTime() / 1000) } } : x));
+    return "said";
+  },
+  shield_payment: ({ walletId, to, amountDuffs, grant, coins, payee, acceptEarlier }: { walletId: string; to: string; amountDuffs: number; grant: string; coins: OutPoint[] | null; payee: ShieldPayee | null; acceptEarlier?: string[] }, ctx: Ctx) => {
+    const quote = paymentQuote(ctx, walletId, to, amountDuffs, coins);
+    // The engine keeps the username beside the lock; a malformed one is refused before anything is signed.
+    if (payee && (!/^[1-9A-HJ-NP-Za-km-z]{42,44}$/.test(payee.identity) || (payee.username !== null && !/^[a-zA-Z0-9][a-zA-Z0-9-]{1,61}[a-zA-Z0-9]$/.test(payee.username)))) return raise("invalid_argument", "payee is not a valid identity and username");
+    admitEarlier(ctx.world.pending.shielded!, to, payee, acceptEarlier);
+    if (ctx.world.pending.shielded!.unresolved.length > 0 && ctx.world.pending.shielded!.pendingShields.some((p) => p.said && paidThem(p, to, payee))) return raise(SHIELDED_CODES.spendPending, "an earlier Shielded payment may still go through");
     const issued = checkGrant(ctx.world, grant, walletId, ["shieldPayment"]);
     if (issued?.grant.purpose.kind !== "shieldPayment" || issued.grant.purpose.maxDuffs !== quote.totalDuffs || issued.grant.purpose.plan !== quote.paymentPlan) return raise("platform.grant_invalid", "grant invalid");
     useGrant(ctx.world, grant);
     const pool = ctx.world.pending.shielded!;
-    return shieldEnd(pool, `payment${pool.activity.length + 1}`, quote.duffs, to);
+    const outcome = shieldEnd(pool, `payment${pool.activity.length + 1}`, quote.duffs, to, payee ? { identity: payee.identity, username: payee.username, displayName: null, avatarUrl: null } : undefined);
+    paidLater(pool, to, payee, amountDuffs, outcome.txid);
+    return outcome;
   },
   shield_from_core: ({ walletId, amount, grant }: { walletId: string; amount: FundAmount; grant: string }, ctx: Ctx): ShieldOutcome => {
     refuseSpendsOff(ctx, walletId, "shield_from_core");
@@ -578,9 +1314,15 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     useGrant(ctx.world, grant);
     // The engine's funding gate: a shield's asset lock waits while Core sync is not caught up.
     if (ctx.world.sync.running && !ctx.world.sync.caughtUp) raise(SHIELDED_CODES.notSynced, "Core sync is not caught up", { kind: "reason", reason: "core" });
+    if (s.shieldWillBeSent) {
+      const artifact = s.shieldWillBeSent === "row" ? SHIELD_ROW_TXID : s.shieldWillBeSent === "drainStep" ? DRAIN_STEP : SHIELD_STEP;
+      raise("platform.will_be_sent", "earlier transfer is still being sent", { kind: "artifact", artifact });
+    }
     ctx.moveStage?.("coreAssetLock");
     if (s.next === "refused") raise("platform.unavailable", "the fixture refuses the shield");
     const outcome = shieldEnd(s, `lock${(s.activity.length + 1).toString(16).padStart(8, "0")}`, duffs);
+    // A broadcast lock has spent its Dash coins, proved or not, as the engine debits them.
+    moveCoreBalance(ctx, walletId, -q.totalDuffs);
     if (outcome.state.kind !== "proofWaiting") ctx.moveStage?.("shieldedProof");
     if (outcome.state.kind === "applied" || outcome.state.kind === "consumptionUnknown") ctx.moveStage?.("platformSubmission");
     if (outcome.state.kind !== "applied") return outcome;
@@ -592,10 +1334,22 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     const pending = s.pendingShields.find((p) => p.txid === txid);
     if (!pending) return raise("invalid_argument", "not a pending shield", { kind: "reason", reason: "not a pending shield" });
     const purpose = checkGrant(ctx.world, grant, walletId, [pending.recipient ? "shieldPayment" : "platformOp"])?.grant.purpose;
+    if (pending.recipient && s.finish) {
+      const finish = s.finish;
+      s.finish = undefined;
+      if (finish === "unread") return raise(SHIELDED_CODES.paidSinceUnread, "what was paid since could not be read", { kind: "txid", txid });
+      if (finish === "arrived") {
+        s.pendingShields = s.pendingShields.filter((p) => p !== pending);
+        if (pending.used || pending.said) s.untold = [...(s.untold ?? []), pending];
+      }
+      else s.pendingShields = s.pendingShields.map((p) => (p === pending ? { ...p, used: true } : p));
+      return { txid, usedBefore: true, state: finish === "arrived" ? { kind: "applied", balance: s.balance } : { kind: "consumptionUnknown" } };
+    }
+    if (pending.paidSince && purpose?.kind === "shieldPayment" && purpose.plan !== pending.paymentPlan) return raise(SHIELDED_CODES.paidSince, "paid again since the review", { kind: "finishReview", txid, delivers: delivers(s, pending) ?? null, paidSince: pending.paidSince, paymentPlan: pending.paymentPlan! });
     if (pending.recipientUnavailable || (pending.recipient ? purpose?.kind !== "shieldPayment" || purpose.plan !== pending.paymentPlan || purpose.maxDuffs !== 1 : purpose?.kind !== "platformOp" || purpose.maxDuffs < 1)) return raise("platform.grant_invalid", "grant invalid");
     useGrant(ctx.world, grant);
-    s.shield = s.resumeNotApplied ? "notApplied" : "applied";
-    return shieldEnd(s, txid, pending.duffs, pending.recipient);
+    s.shield = s.resumeNotApplied ? "notApplied" : (s.resumeStays ?? "applied");
+    return shieldEnd(s, txid, pending.duffs, pending.recipient, pending.recipientUser);
   },
   shield_mixed_quote: ({ walletId }: { walletId: string }, ctx: Ctx): MixedShieldQuote => {
     refuseSpendsOff(ctx, walletId, "shield_mixed_quote");
@@ -607,6 +1361,11 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     const { quote, coins } = drainQuote(ctx, walletId, "shield_mixed_coins");
     const unknown = () => raise("platform.broadcast_unknown", "funding outcome unknown", { kind: "artifact", artifact: DRAIN_STEP });
     if (ctx.world.coinjoin.drainUnknown === "stuck") unknown();
+    if (ctx.world.pending.shielded?.shieldWillBeSent) {
+      const mode = ctx.world.pending.shielded.shieldWillBeSent;
+      const artifact = mode === "row" ? SHIELD_ROW_TXID : mode === "step" ? SHIELD_STEP : DRAIN_STEP;
+      raise("platform.will_be_sent", "earlier transfer is still being sent", { kind: "artifact", artifact });
+    }
     const g = checkGrant(ctx.world, grant, walletId, ["spend"]);
     if (g?.grant.purpose.kind !== "spend") return raise("platform.grant_invalid", "grant invalid");
     if (g.grant.purpose.maxDuffs < quote.totalDuffs) raise("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "funding", needed: String(quote.totalDuffs), remaining: String(g.grant.purpose.maxDuffs) });
@@ -634,21 +1393,27 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     refuseSpendsOff(ctx, walletId, "shielded_send_quote");
     return sendQuote(ctx, walletId, to, credits);
   },
-  shielded_send: ({ walletId, to, credits, memo, grant, confirmUnrecorded }: { walletId: string; to: string; credits: string; memo: string | null; grant: string; confirmUnrecorded: boolean }, ctx: Ctx): ShieldedSpendOutcome => {
+  shielded_send: ({ walletId, to, credits, memo, grant, confirmUnrecorded, tip, acceptEarlier }: { tip: ShieldPayee | null; walletId: string; to: string; credits: string; memo: string | null; grant: string; confirmUnrecorded: boolean; acceptEarlier?: string[] }, ctx: Ctx): ShieldedSpendOutcome => {
     refuseSpendsOff(ctx, walletId, "shielded_send");
     gateUnrecorded(ctx, walletId, "shielded_send", confirmUnrecorded);
-    if (memo !== null && new TextEncoder().encode(memo).length > 36) raise("invalid_argument", "memo too long", { kind: "reason", reason: "memo over 36 bytes" });
+    if (tip && ctx.world.pending.shielded?.unresolved.length) raise(SHIELDED_CODES.tipPending, "earlier payment pending");
+    if (memo !== null && new TextEncoder().encode(memo).length > 32) raise("invalid_argument", "memo too long", { kind: "reason", reason: "memo over 32 bytes" });
     const q = sendQuote(ctx, walletId, to, credits);
     const s = ctx.world.pending.shielded!;
+    admitEarlier(s, to, tip, acceptEarlier);
     spendGrant(ctx, walletId, grant, BigInt(q.totalCredits));
-    const end = endSpend(s, BigInt(q.totalCredits), { kind: "sent", direction: "out", credits, feeCredits: q.feeCredits, counterparty: to, memo });
+    ctx.moveStage?.("shieldedProof");
+    ctx.moveStage?.("platformSubmission");
+    const end = endSpend(s, BigInt(q.totalCredits), { kind: "sent", direction: "out", credits, feeCredits: q.feeCredits, counterparty: to, memo, ...(tip && { contact: { ...tip, displayName: null, avatarUrl: null } }) });
+    paidLater(s, to, tip, creditsToDuffs(credits));
     return { credits, balance: s.balance, to, ...end };
   },
   unshield_quote: ({ walletId, credits }: { walletId: string; credits: string; to: string | null }, ctx: Ctx) => {
     refuseSpendsOff(ctx, walletId, "unshield_quote");
     return spendQuote(ctx, walletId, credits, true, "unshield_quote", WITHDRAWAL_DOCUMENT_FEE_CREDITS);
   },
-  unshield_to_core: ({ walletId, credits, to: payTo, grant, confirmUnrecorded }: { walletId: string; credits: string; to: string | null; grant: string; confirmUnrecorded: boolean }, ctx: Ctx): ShieldedSpendOutcome => {
+  unshield_to_core: ({ walletId, credits, to: payTo, grant, confirmUnrecorded, purpose }: { walletId: string; credits: string; to: string | null; grant: string; confirmUnrecorded: boolean; purpose?: MovePurposeName | null }, ctx: Ctx): ShieldedSpendOutcome => {
+    refuseUnsynced(ctx.world, purpose);
     refuseSpendsOff(ctx, walletId, "unshield_to_core");
     gateUnrecorded(ctx, walletId, "unshield_to_core", confirmUnrecorded);
     const q = spendQuote(ctx, walletId, credits, true, "unshield_to_core", WITHDRAWAL_DOCUMENT_FEE_CREDITS);
@@ -666,13 +1431,15 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     const reason: ShieldedPendingReason | null = s.poolTooSmallHeld ? { kind: "poolTooSmall", notes: 120, required: 250 } : null;
     const end = endSpend(s, BigInt(q.totalCredits), { kind: "withdrawal", direction: payTo === null ? "selfTransfer" : "out", credits, feeCredits: q.feeCredits, counterparty: to, memo: null }, reason);
     if (end.state === "done") refreshLater(s, BigInt(s.balance));
+    // A move to the wallet's own Dash address arrives there, pending until it confirms.
+    if (end.state === "done" && payTo === null && !arriveLater(ctx.world, walletId, s.activity[0].id, "shielded", "core", BigInt(credits))) moveCoreBalance(ctx, walletId, Number(BigInt(credits) / CREDITS_PER_DUFF), "unconfirmed");
     return { credits, balance: ledgerBalance(s), to, ...end };
   },
   unshield_to_platform_quote: ({ walletId, credits, to }: { walletId: string; credits: string; to: string | null }, ctx: Ctx) => {
     refuseSpendsOff(ctx, walletId, "unshield_to_platform_quote");
     return toPlatformQuote(ctx, walletId, credits, to, "unshield_to_platform_quote").quote;
   },
-  unshield_to_platform: ({ walletId, credits, to, grant, confirmUnrecorded }: { walletId: string; credits: string; to: string | null; grant: string; confirmUnrecorded: boolean }, ctx: Ctx): ShieldedSpendOutcome => {
+  unshield_to_platform: ({ walletId, credits, to, grant, confirmUnrecorded, topUp }: { walletId: string; credits: string; to: string | null; grant: string; confirmUnrecorded: boolean; topUp?: TopUpIntent | null }, ctx: Ctx): UnshieldToPlatformOutcome => {
     refuseSpendsOff(ctx, walletId, "unshield_to_platform");
     gateUnrecorded(ctx, walletId, "unshield_to_platform", confirmUnrecorded);
     const { quote: q, platform: p, address } = toPlatformQuote(ctx, walletId, credits, to, "unshield_to_platform");
@@ -684,13 +1451,16 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     if (s.poolTooSmall && !s.poolTooSmallHeld) raise(SHIELDED_CODES.poolTooSmall, "pool below the spend floor", { kind: "poolNotes", notes: 120, required: 250 });
     const reason: ShieldedPendingReason | null = s.poolTooSmallHeld ? { kind: "poolTooSmall", notes: 120, required: 250 } : null;
     const end = endSpend(s, BigInt(q.totalCredits), { kind: "unshield", direction: "out", credits, feeCredits: q.feeCredits, counterparty: address, memo: null }, reason);
-    if (end.state === "done") creditPlatform(p, address, BigInt(credits));
+    const record = creditPlatform(ctx.world, walletId, p, address, BigInt(credits), end.state, topUp ?? undefined);
     if (end.state === "done") refreshLater(s, BigInt(s.balance));
-    return { credits, balance: ledgerBalance(s), to: address, ...end };
+    return { credits, balance: ledgerBalance(s), to: address, record, ...end };
   },
   shielded_history: ({ walletId, offset, limit }: { walletId: string; offset: number; limit: number }, ctx: Ctx) => {
     const s = shieldedOf(ctx, walletId, "shielded_history");
     if (limit > 500) raise("invalid_argument", "limit over 500", { kind: "reason", reason: "limit over 500" });
-    return s.activity.slice(offset, offset + limit);
+    const rows = s.activity.slice(offset, offset + limit);
+    const state = ctx.world.lock.state;
+    if (state === "unlocked" || state === "unencrypted") return rows;
+    return rows.map(withoutPrivateDetails);
   },
 };

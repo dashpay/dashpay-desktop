@@ -129,10 +129,32 @@ pub fn send_input(data: &[u8]) {
     let _ = dw_uri::qr::qr_matrix(&text);
 }
 
+/// The most pixels [`qr_image`] scans. The time of a scan grows with them, and
+/// libFuzzer's instrumentation makes it dozens of times slower: a picture of
+/// 16 million, 11 kB as a JPEG, takes the app a second or two and the target
+/// more than its limit of 30 seconds (scripts/fuzz.sh).
+pub const FUZZ_PIXELS: u64 = 2_000_000;
+
+/// Whether [`qr_image`] scans `data`: not a picture that the app accepts but
+/// that is larger than [`FUZZ_PIXELS`].
+pub fn scans_qr_image(data: &[u8]) -> bool {
+    let size = std::panic::catch_unwind(|| {
+        let reader = image::ImageReader::new(std::io::Cursor::new(data));
+        reader.with_guessed_format().ok()?.into_dimensions().ok()
+    });
+    let Ok(Some((width, height))) = size else {
+        return true;
+    };
+    let pixels = u64::from(width) * u64::from(height);
+    pixels <= FUZZ_PIXELS || pixels > dw_desktop::qr::MAX_PIXELS
+}
+
 /// An image file, a dropped or pasted image, or a screen region, scanned
 /// for QR codes (IOS-043).
 pub fn qr_image(data: &[u8]) {
-    let _ = dw_desktop::qr::decode(data);
+    if scans_qr_image(data) {
+        let _ = dw_desktop::qr::decode(data);
+    }
 }
 
 /// A PSBT file or clipboard text, and what the PSBT dialog, signing and
@@ -284,7 +306,7 @@ pub fn walletdat_bdb(data: &[u8]) {
 fn inspect_wallet(wallet: &walletdat::SqliteWallet, passphrase: &[u8]) {
     let _ = (wallet.encrypted(), wallet.is_descriptor_wallet());
     let _ = (wallet.has_mnemonic(), wallet.external_descriptor());
-    let _ = (wallet.next_index(), wallet.birth_time());
+    let _ = wallet.birth_time();
     let _ = wallet.hd_accounts();
     let _ = wallet.hd_root(None);
     if wallet.encrypted() && wallet.derivation_rounds() <= FUZZ_ROUNDS {

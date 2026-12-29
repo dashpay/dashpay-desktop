@@ -6,10 +6,19 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { CoinJoinSettings, CoinJoinStatus, NetworkInfo } from "../api/generated/types";
 import { keys, settledBalance, useBackend, useBalance } from "../api/queries";
-import { useUi } from "../app/ui";
+import { device } from "../app/device";
+import { useCompact } from "../app/layout";
+import { navigate, useUi } from "../app/ui";
 import { useDisplay } from "../format/display";
 import { useT } from "../i18n";
+import { turnOffWhenQuiet } from "./phoneGuard";
 import { actionFailureText, coinjoinView, sameMarks, START_WINDOW_MS, type CoinJoinView, type MixerMarks, type SeenStart } from "./model";
+
+/** CoinJoin has one Mix button that turns it on for the amount it names, and no on switch: a phone or
+ * tablet in any orientation, and a narrow window. */
+export function useOneMixButton(): boolean {
+  return useCompact() || device.info.mobile;
+}
 
 /** dw-coinjoin's fixed values: they never change while the app runs. */
 export function useCoinJoinLimits() {
@@ -36,10 +45,14 @@ export function useSaveCoinJoinSettings() {
   };
 }
 
-/** An amount as the CoinJoin surfaces show it ("1.2345 tDASH"). */
+/** An amount or a balance as the CoinJoin surfaces show it, short ("9.11 tDASH"). */
 export function useCoinJoinAmount(network: NetworkInfo) {
-  const display = useDisplay(network);
-  return (duffs: number) => `${display.compact(duffs)} ${display.name}`;
+  return useDisplay(network).briefWithUnit;
+}
+
+/** Exact, for a denomination, a minimum, a review or a result. */
+export function useCoinJoinExact(network: NetworkInfo) {
+  return useDisplay(network).withUnit;
 }
 
 /** What discreet mode shows in place of an amount; `null` while amounts show. */
@@ -54,11 +67,12 @@ export function useCoinJoinView(walletId: string, network: NetworkInfo): { view:
   useT();
   const status = useCoinJoinStatus(walletId);
   const amount = useCoinJoinAmount(network);
+  const exact = useCoinJoinExact(network);
   const masked = useMaskedAmount(network);
   const total = settledBalance(useBalance(walletId).data ?? null)?.total;
   const start = useSyncExternalStore(subscribe, () => starts.get(walletId));
   const [, tick] = useState(0);
-  const view = coinjoinView({ status: status.data, readFailed: status.isError, readError: status.error, amount, masked, total, start, now: Date.now() });
+  const view = coinjoinView({ status: status.data, readFailed: status.isError, readError: status.error, amount, exact, masked, total, start, now: Date.now() });
   // Mixing again ends the dismissal of the last stop (D1), whichever surface sees it run. A stopped
   // mixer's marks are what a start starts from, once the balance has been read too (D16).
   const state = status.data?.state;
@@ -86,22 +100,28 @@ export function useCoinJoinStatus(walletId: string, enabled = true) {
 }
 
 /** Start or Stop Mixing for the wallet (D9): one call at a time; the failure's text until the next
- * press; the status is read again either way. */
+ * press; the status is read again either way. A phone starts only from its Mix form, which names an
+ * amount: Start opens it. A phone's Stop also turns CoinJoin off. */
 export function useMixingAction(walletId: string, network: NetworkInfo) {
   const b = useBackend();
   const client = useQueryClient();
-  const amount = useCoinJoinAmount(network);
+  const exact = useCoinJoinExact(network);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const run = async (kind: "start" | "stop") => {
     if (busy) return false;
+    if (kind === "start" && device.info.mobile) {
+      navigate("coinJoin");
+      return true;
+    }
     setBusy(true);
     setProblem(null);
     try {
       await (kind === "start" ? b.startMixing(walletId) : b.stopMixing(walletId));
+      if (kind === "stop" && device.info.mobile) await turnOffWhenQuiet(b, [walletId]).catch(() => null);
       return true;
     } catch (e) {
-      setProblem(actionFailureText(e, amount));
+      setProblem(actionFailureText(e, exact));
       return false;
     } finally {
       await Promise.all([client.invalidateQueries({ queryKey: keys.coinjoinStatus(walletId) }), client.invalidateQueries({ queryKey: keys.coinsAll(walletId) })]);

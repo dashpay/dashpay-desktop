@@ -6,10 +6,12 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { useUi } from "../app/ui";
+import { useKeepsKeypad } from "../components/AmountInput";
 import { DashButton } from "../components/basics";
 import { useT } from "../i18n";
-import type { Display } from "../format/display";
-import { duffsToMinor, minorToDuffs, minorToPlain, minorUnits, parseFiat } from "../format/fiat";
+import { fieldAmount, type Display } from "../format/display";
+import { duffsToMinor, formatMinor, minorToDuffs, minorToPlain, minorUnits, parseFiat } from "../format/fiat";
+import { useBackend } from "../api/queries";
 import { FiatLine, useFiat } from "./rates";
 import { ENTRY_TEXT } from "./entryText";
 
@@ -41,8 +43,9 @@ export interface FiatEntry {
   note: string | null;
   /** `why`: the reason it is disabled, on the line `whyId` names (DEC-1058). */
   toggle: { shown: boolean; disabled: boolean; why: string | null; whyId: string; flip: () => void };
-  /** In fiat: the DASH the typed fiat converts to. */
+  /** In fiat: the DASH the typed fiat converts to, short, and every duff of it (its tooltip). */
   dash: string | null;
+  dashWhole: string | null;
   fiat: ReturnType<typeof useFiat>;
   discreet: boolean;
 }
@@ -92,7 +95,7 @@ export function useFiatEntry(shown: Display, amount: AmountText): FiatEntry {
   useEffect(() => {
     if (active && typed.current && fresh && fresh.currency === currency.current && fiatText.trim() !== "") {
       const duffs = convert(fiatText, fresh);
-      write(duffs === null ? "" : shown.full(duffs));
+      write(duffs === null ? "" : fieldAmount(shown, duffs));
     }
   }, [fresh?.price]);
 
@@ -114,7 +117,7 @@ export function useFiatEntry(shown: Display, amount: AmountText): FiatEntry {
     setFiatText(text);
     typed.current = true;
     const duffs = fresh && text.trim() !== "" ? convert(text, fresh) : null;
-    write(duffs === null ? "" : shown.full(duffs));
+    write(duffs === null ? "" : fieldAmount(shown, duffs));
   };
 
   const code = view?.rate?.currency ?? view?.settings.currency ?? null;
@@ -123,6 +126,7 @@ export function useFiatEntry(shown: Display, amount: AmountText): FiatEntry {
   // An amount whose duffs are past what a number holds exactly: never left as an empty DASH text.
   const tooLarge = typedAmount && !invalid && !!fresh && convert(fiatText, fresh) === null;
   const converted = active && fresh && !invalid && !tooLarge && typed.current ? convert(fiatText, fresh) : null;
+  const inDash = !active ? null : converted ?? (typeof amount.duffs === "number" && !typed.current ? amount.duffs : null);
   return {
     active,
     currency: code,
@@ -139,7 +143,8 @@ export function useFiatEntry(shown: Display, amount: AmountText): FiatEntry {
       whyId: `${id}-fiat-why`,
       flip,
     },
-    dash: active ? (converted !== null ? `${shown.full(converted)} ${shown.name}` : typeof amount.duffs === "number" && !typed.current ? `${shown.full(amount.duffs)} ${shown.name}` : null) : null,
+    dash: inDash === null ? null : shown.briefWithUnit(inDash),
+    dashWhole: inDash === null ? null : shown.withUnit(inDash),
     fiat,
     discreet,
   };
@@ -148,10 +153,12 @@ export function useFiatEntry(shown: Display, amount: AmountText): FiatEntry {
 /** The toggle beside an amount field: "USD" to type in fiat, the display unit to type in it again. */
 export function FiatToggle({ entry, shown, testId }: { entry: FiatEntry; shown: Display; testId: string }) {
   const tr = useT();
+  const keepsKeypad = useKeepsKeypad();
   if (!entry.toggle.shown) return null;
   const to = entry.active ? shown.name : entry.currency!;
   return (
     <DashButton
+      {...keepsKeypad}
       variant="tintedGray"
       size="small"
       className="amount-toggle"
@@ -171,16 +178,24 @@ export function FiatToggle({ entry, shown, testId }: { entry: FiatEntry; shown: 
 
 /** Under the field: the amount in the other unit, and why the field went back to DASH. */
 export function FiatSecondary({ entry, duffs, testId }: { entry: FiatEntry; duffs: number | null | undefined; testId: string }) {
+  const b = useBackend();
   return (
     <>
       {entry.active ? (
         entry.dash && (
           <span className="amount-secondary" data-testid={testId}>
-            <bdi dir="ltr">{entry.dash}</bdi>
+            <bdi dir="ltr" title={entry.dashWhole ?? undefined}>{entry.dash}</bdi>
           </span>
         )
+      ) : typeof duffs === "number" && duffs > 0 ? (
+        <FiatLine fiat={entry.fiat} duffs={duffs} hidden={entry.discreet} className="amount-secondary" testId={testId} />
       ) : (
-        <FiatLine fiat={entry.fiat} duffs={typeof duffs === "number" && duffs > 0 ? duffs : null} hidden={entry.discreet} className="amount-secondary" testId={testId} />
+        // No amount yet: a phone still shows the other currency, at zero (a window hides it, app.css).
+        entry.fiat.shown && !entry.discreet && entry.currency && (
+          <span className="amount-secondary is-zero" data-testid={`${testId}-zero`}>
+            {formatMinor(0n, entry.currency, b.locale)}
+          </span>
+        )
       )}
       {entry.toggle.shown && entry.toggle.why && (
         <span id={entry.toggle.whyId} className="field-hint" data-testid={`${testId}-why`}>

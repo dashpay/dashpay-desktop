@@ -10,16 +10,22 @@
 import { QueryObserver, type QueryClient } from "@tanstack/react-query";
 import { createContext, useContext } from "react";
 import type { Backend } from "../api/backend";
-import type { LockStatus } from "../api/generated/types";
-import { closeWalletGate, lockGeneration, lockUnconfirmed, subscribeWalletGate, walletGateClosed } from "../api/lockGate";
+import type { DeviceUnlockStatus, LockStatus } from "../api/generated/types";
+import { closeWalletGate, lockCount, lockGeneration, lockUnanswered, lockUnconfirmed, subscribeLocked, subscribeWalletGate, walletGateClosed, whenUnlocked } from "../api/lockGate";
 import { keys } from "../api/queries";
 import { inTauri } from "../api/tauri";
-import { showShellToast } from "../components/toast";
+import { dropShellToast, showShellToast } from "../components/toast";
 import { t } from "../i18n";
-import { ACTIVITY_EVENTS, armedFor, AutoLockTimer, type AutoLockClock } from "../settings/autoLock";
+import { ACTIVITY_EVENTS, armedFor, AutoLockTimer, AWAKE_LOCK_MIN_SECS, LOCK_ON_LEAVE_SECS, type AutoLockClock } from "../settings/autoLock";
 import { SecurityText } from "../settings/security";
 import { shortcutFor } from "./shellBridge";
 import { ui } from "./ui";
+import { device } from "./device";
+import { watchAppPresence } from "./appPresence";
+import { noteScreenAwake } from "./screenAwake";
+import { deviceUnlockKey } from "./useDeviceUnlock";
+import { lockedBy, promptMayStart } from "./lockPromptWait";
+import { appBack, appLeft } from "../components/sheetExit";
 
 export interface VaultLockGuard {
   /** Locks the vault if encrypted and unlocked; returns whether the vault is confirmed locked (or no lock was needed). */
@@ -51,6 +57,11 @@ export interface VaultLockGuardOptions {
   target?: EventTarget | null;
   /** Whether to bind the browser `Ctrl/Cmd+L` shortcut (defaults to `!inTauri()`). */
   bindBrowserShortcut?: boolean;
+  /** The page whose hiding is a phone's leaving the app, which its Auto-Lock counts from (defaults to `document`; `null`: none). */
+  page?: Pick<Document, "addEventListener" | "removeEventListener" | "visibilityState"> | null;
+  /** A phone app's shell keeps Auto-Lock's clock from the start (defaults to a phone in Tauri): the
+   * page's own timers, which freeze while the app is away, never lock it. */
+  shellKeepsClock?: boolean;
 }
 
 const DEFAULT_CLOCK: AutoLockClock = {
@@ -69,10 +80,13 @@ export function startVaultLockGuard(
   const timer = new AutoLockTimer(clock);
   const target = options.target === undefined ? (typeof window !== "undefined" ? window : null) : options.target;
   const bindBrowserShortcut = options.bindBrowserShortcut ?? !inTauri();
+  const pageEvents = options.page === undefined ? (typeof document !== "undefined" ? document : null) : options.page;
 
   // Keep `keys.lockStatus` alive indefinitely even when App/Shell unmount on a root crash so
   // TanStack Query's 5-minute default `gcTime` cannot evict it and disarm longer Auto-Lock timers.
   client.setQueryDefaults(keys.lockStatus, { gcTime: Infinity });
+  // So does what says that a new PIN is due (`newPinMayBeDue`).
+  client.setQueryDefaults(keys.deviceUnlock, { gcTime: Infinity });
   const lockObserver = new QueryObserver<LockStatus>(client, {
     queryKey: keys.lockStatus,
     enabled: false,
@@ -82,11 +96,20 @@ export function startVaultLockGuard(
   let prevGateClosed = walletGateClosed();
 
   let armedSecs: number | null = null;
+  /** A phone is away from the app: its Auto-Lock runs from the leaving, not from the last tap. */
+  let away = false;
+  /** A phone's shell keeps the screen on for a long catch-up, and the user is in front of it. */
+  let awake = false;
+  let inFront = true;
   let crashed = false;
   let lockExpired = false;
   let lockError: string | null = null;
   let disposed = false;
   let pendingLock: Promise<boolean> | null = null;
+  /** Forgets the lock under way, as the guard goes. */
+  let stopPending: (() => void) | null = null;
+  /** How often the wallet has opened: a lock's answer from before the last time is an old one. */
+  let opened = 0;
 
   const listeners = new Set<() => void>();
   const notify = () => {
@@ -119,39 +142,79 @@ export function startVaultLockGuard(
     return armedFor(status?.state, status?.encrypted) && !walletGateClosed();
   };
 
+  /** The phone lost this open wallet's key and asks for a new PIN: once locked, only its phrase opens it.
+   * It may have, until its state was read. */
+  const newPinMayBeDue = () => {
+    const unlock = client.getQueryData<DeviceUnlockStatus | null>(deviceUnlockKey(currentStatus()));
+    return unlock === undefined || unlock?.newPinDue === true;
+  };
+
+  /** The wallet has locked, whoever locked it: no Auto-Lock is due, and none has failed. */
+  const onLocked = () => {
+    lockExpired = false;
+    setLockError(null);
+    if (knownStatus && knownStatus.state !== "locked") {
+      knownStatus = { ...knownStatus, state: "locked" };
+    }
+  };
+  const unsubLocked = subscribeLocked(onLocked);
+
+  /** Locks once for every caller until the lock has ended: the wallet is known to have locked, or the call answered or
+   * failed. An answer that comes after the wallet locked changes nothing any more. */
   const executeLock = (source: "manual" | "auto"): Promise<boolean> => {
     if (disposed) return Promise.resolve(true);
     if (pendingLock !== null) return pendingLock;
     setLockError(null);
     const since = lockGeneration();
-    const run = (source === "auto" ? backend.autoLock() : backend.lock())
-      .then(
-        (outcome) => {
-          lockExpired = false;
-          setLockError(null);
-          if (knownStatus && knownStatus.state !== "locked") {
-            knownStatus = { ...knownStatus, state: "locked" };
-          }
-          closeWalletGate(client, since);
-          if (source === "auto") {
-            showShellToast(outcome.status.mixingContinues ? SecurityText.lockedMixingContinues : SecurityText.lockedAutomatically);
-          }
-          if (crashed) {
-            void backend.shellSync({ discreet: ui.get().discreet, canLock: false, secretShown: false }).catch(() => undefined);
-          }
-          return true;
-        },
-        () => {
-          reportLockFailure();
-          return false;
-        },
-      )
-      .finally(() => {
-        if (pendingLock === run) pendingLock = null;
+    // Before the lock, so the lock screen it brings never starts the prompt first.
+    lockedBy(source === "auto" ? "auto" : "manual");
+    const openedBefore = opened;
+    let over = false;
+    const run = new Promise<boolean>((tell) => {
+      const end = (locked: boolean) => {
+        over = true;
+        stop();
+        stopPending = null;
+        pendingLock = null;
         // If auto-lock failed after expiry, do not re-arm a fresh countdown on top of an already-expired deadline.
         if (!lockExpired) syncAutoLock();
-      });
-    pendingLock = run;
+        tell(locked);
+      };
+      const locked = () => {
+        onLocked();
+        if (crashed) {
+          void backend.shellSync({ discreet: ui.get().discreet, canLock: false, secretShown: false }).catch(() => undefined);
+        }
+        end(true);
+      };
+      const stop = subscribeLocked(locked);
+      stopPending = () => end(true);
+      (source === "auto" ? backend.autoLock() : backend.lock()).then(
+        (outcome) => {
+          if (disposed) return;
+          if (!over) closeWalletGate(client, since);
+          if (!over) locked();
+          if (source === "auto" && openedBefore === opened) {
+            showShellToast(outcome.status.mixingContinues ? SecurityText.lockedMixingContinues : SecurityText.lockedAutomatically);
+          }
+        },
+        (e: unknown) => {
+          if (over) return;
+          const failed = () => {
+            reportLockFailure();
+            // Still open: a later lock the shell makes by itself asks as before.
+            if (!walletGateClosed()) promptMayStart();
+          };
+          if (!lockUnanswered(e)) failed();
+          else {
+            const before = lockCount();
+            void whenUnlocked().then(() => !disposed && lockCount() === before && failed());
+          }
+          end(false);
+        },
+      );
+    });
+    if (!over) pendingLock = run;
     return run;
   };
 
@@ -172,6 +235,18 @@ export function startVaultLockGuard(
       }
       return;
     }
+    // A phone counts only the time away from the app, as the official Dash wallets do: in front it
+    // never locks on its own, whatever the tapping. The leaving arms it (`onLeave`). Except while
+    // its screen is kept on: then no sleep ever takes the user away. Not while a new PIN is due.
+    if (device.info.mobile) {
+      const secs = ui.get().prefs.autoLockSecs;
+      const changed = secs !== armedSecs;
+      armedSecs = secs;
+      if (away) return;
+      if (!awake || !inFront || secs === null || lockExpired || newPinMayBeDue()) timer.disarm();
+      else if (changed || !timer.armed) timer.arm(Math.max(secs, AWAKE_LOCK_MIN_SECS), expire);
+      return;
+    }
     // Never arm a fresh countdown while an overdue lock is still required.
     if (lockExpired) {
       if (armedSecs !== null) {
@@ -186,17 +261,15 @@ export function startVaultLockGuard(
     if (nextSecs === null) {
       timer.disarm();
     } else {
-      timer.arm(nextSecs, () => {
-        armedSecs = null;
-        lockExpired = true;
-        void executeLock("auto");
-      });
+      timer.arm(nextSecs, expire);
     }
   };
 
   const lockNow = async (source: "manual" | "auto" = "manual"): Promise<boolean> => {
     if (disposed) return true;
     if (source === "manual" && !canLock()) return true;
+    // Locked already, whatever an old call still has to answer.
+    if (walletGateClosed() && !lockUnconfirmed()) return true;
     return executeLock(source);
   };
 
@@ -206,6 +279,38 @@ export function startVaultLockGuard(
     // While the root fallback is shown, moving the pointer or clicking Copy details must not
     // extend the idle deadline recorded before the crash.
     if (!crashed) timer.activity();
+  };
+
+  const expire = () => {
+    armedSecs = null;
+    lockExpired = true;
+    void executeLock("auto");
+  };
+
+  // A phone left the app: "Immediately" locks now; another time locks once that long has passed
+  // away, here while the page's timers still run, else on return (and the native shell's own).
+  const onLeave = () => {
+    if (disposed) return;
+    // Back in the app after leaving it, the lock screen asks by itself again.
+    promptMayStart();
+    if (!device.info.mobile || armedSecs === null || !canAutoLock()) return;
+    if (armedSecs === LOCK_ON_LEAVE_SECS) return expire();
+    away = true;
+    timer.arm(armedSecs, expire);
+  };
+
+  const onReturn = () => {
+    if (!away) return;
+    away = false;
+    if (disposed || timer.expireIfDue()) return;
+    timer.disarm();
+  };
+
+  // The shell keeps the clock from here (its `presence`): a deadline started here goes.
+  const onShellClock = () => {
+    if (!away) return;
+    away = false;
+    timer.disarm();
   };
 
   const onKey = (e: Event) => {
@@ -219,6 +324,7 @@ export function startVaultLockGuard(
 
   const unsubObserver = lockObserver.subscribe(() => syncAutoLock());
   const unsubCache = client.getQueryCache().subscribe((e) => {
+    if (e.query.queryKey[0] === keys.deviceUnlock[0]) return syncAutoLock();
     if (e.query.queryKey[0] !== keys.lockStatus[0]) return;
     const cached = client.getQueryData<LockStatus>(keys.lockStatus);
     if (cached !== undefined) knownStatus = cached;
@@ -228,9 +334,15 @@ export function startVaultLockGuard(
   const unsubGate = subscribeWalletGate(() => {
     const nowClosed = walletGateClosed();
     if (!prevGateClosed && nowClosed) {
+      if (!lockUnconfirmed()) dropShellToast(t("app.errorBoundary.lockFailed"));
       if (client.getQueryData<LockStatus>(keys.lockStatus) === undefined && knownStatus && knownStatus.state !== "locked") {
         knownStatus = { ...knownStatus, state: "locked" };
       }
+    }
+    // Open again, by whatever path (the lock screen, a reset with the phrase): the wait is over.
+    if (prevGateClosed && !nowClosed) {
+      opened++;
+      promptMayStart();
     }
     prevGateClosed = nowClosed;
     syncAutoLock();
@@ -238,11 +350,26 @@ export function startVaultLockGuard(
 
   const unlistenShell = backend.onShellEvent((event) => {
     if (disposed) return;
+    if (event.kind === "syncWait") void client.invalidateQueries({ queryKey: keys.syncWait });
+    if (event.kind === "awake") noteScreenAwake((awake = event.on));
+    if (event.kind === "presence") inFront = event.state === "front";
+    if (event.kind === "awake" || event.kind === "presence") syncAutoLock();
+    // A phone app's shell says when the user left it (the page's own `onLeave` never comes there).
+    if (event.kind === "presence" && event.state === "away") {
+      promptMayStart();
+      // What is leaving on screen goes too, as when the page itself is hidden (components/sheetExit.ts): once
+      // every listener has heard the event, so the return cover has marked the app covered before it renders.
+      queueMicrotask(appLeft);
+    }
+    // Queued as the "away" is, so an "away" and a "front" in one task end in that order.
+    if (event.kind === "presence" && event.state === "front") queueMicrotask(appBack);
     if (event.kind === "command" && event.command.kind === "lock" && !ui.get().switching) {
       void lockNow("manual");
     }
   });
 
+  const shellKeepsClock = options.shellKeepsClock ?? (inTauri() && device.info.mobile);
+  const stopPresence = watchAppPresence(pageEvents, target, { onLeave, onReturn, onShellClock }, (listener) => backend.onShellEvent(listener), shellKeepsClock);
   if (target) {
     for (const ev of ACTIVITY_EVENTS) target.addEventListener(ev, onActivity, { capture: true, passive: true });
     if (bindBrowserShortcut) target.addEventListener("keydown", onKey);
@@ -301,6 +428,7 @@ export function startVaultLockGuard(
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      stopPending?.();
       timer.disarm();
       armedSecs = null;
       lockExpired = false;
@@ -309,7 +437,9 @@ export function startVaultLockGuard(
       unsubCache();
       unsubUi();
       unsubGate();
+      unsubLocked();
       void unlistenShell.then((f) => f(), () => undefined);
+      stopPresence();
       if (target) {
         for (const ev of ACTIVITY_EVENTS) target.removeEventListener(ev, onActivity, { capture: true });
         if (bindBrowserShortcut) target.removeEventListener("keydown", onKey);

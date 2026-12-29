@@ -39,7 +39,9 @@ mod registration;
 mod rows;
 mod shared_sessions;
 mod shared_standby;
+mod tx_notes;
 pub use avatar::AvatarRow;
+pub use tx_notes::{NoteImport, TaxCategory, TxNoteRow};
 
 /// A `tx_fiat` row: the price a transaction was first seen at (MP-01).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +101,16 @@ pub fn local_scope(wallet_id: &str) -> String {
     format!("local:{wallet_id}")
 }
 
+/// Settings scope for the marks of a wallet's payments to Shielded addresses,
+/// which stay when the wallet is removed, as the dispatch journal's do.
+pub fn dispatch_scope(wallet_id: &str) -> String {
+    format!("shield-dispatch:{wallet_id}")
+}
+
+/// The keys, in [`dispatch_scope`], of whom each send from the Shielded balance
+/// paid by username, sealed by the vault.
+pub const SHIELDED_PAYEE_PREFIX: &str = "shielded_payee/";
+
 /// The `local:` key [`AppDb::insert_dp_contact_payout_durable`] writes
 /// beside a payout's row: a row without it was not written on this install
 /// (a `.dwbackup` restore), so its source record's absence proves nothing.
@@ -135,9 +147,9 @@ pub fn dp_registration_anchor_seen(st_hash: &str) -> String {
 
 /// The `local:` key the engine writes, durably and before it settles the
 /// journal, once it proves what a Shielded-funded registration's create,
-/// by the hex of its transition hash, did although the library left it
-/// unresolved: `executed` or `pruned` (never executes). This is the
-/// engine's own proof; the journal's disposition columns hold only the
+/// by the hex of its transition hash, did: `executed`, `consumed` (its notes
+/// are spent, by it or by another spend of them), or that it never executes
+/// (`pruned`, `conflicted` or `failed`). This is the engine's own proof; the journal's disposition columns hold only the
 /// library's strings (C-funding F12).
 pub fn dp_registration_proved(st_hash: &str) -> String {
     format!("dp_registration_proved/{st_hash}")
@@ -325,7 +337,7 @@ pub(crate) static CHILD_STARTS: std::sync::RwLock<()> = std::sync::RwLock::new((
 /// The tables keyed by `wallet_id` that [`AppDb::delete_wallet`] clears, each
 /// with an insert trigger that skips rows of a removed wallet (migration
 /// `V2026101302`, DEC-210). Settings are cleared by scope.
-pub(crate) const WALLET_TABLES: [&str; 20] = [
+pub(crate) const WALLET_TABLES: [&str; 21] = [
     "wallets",
     "address_book",
     "labels",
@@ -346,6 +358,7 @@ pub(crate) const WALLET_TABLES: [&str; 20] = [
     "shared_mn_sessions",
     "shared_mn_standby",
     "tx_fiat",
+    "tx_notes",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -353,7 +366,11 @@ pub enum AppDbError {
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("migration: {0}")]
-    Migration(#[from] refinery::Error),
+    Migration(refinery::Error),
+    /// A newer build wrote the database: its history has a migration this
+    /// build does not. Nothing was changed.
+    #[error("migration {migration}, this build supports up to {supported}")]
+    SchemaTooNew { migration: String, supported: i64 },
     /// The database or its lock file could not be opened or locked, or was
     /// refused: another name for the file (a symlink, a hard link, a SQLite
     /// URI) or not a regular file.
@@ -404,6 +421,23 @@ pub enum AppDbError {
 
 pub type Result<T> = std::result::Result<T, AppDbError>;
 
+/// refinery reports one `MissingVersion` both for an applied migration this
+/// build does not have and for one of its own that was skipped; only the
+/// first is a newer build's database.
+fn migration_error(e: refinery::Error) -> AppDbError {
+    if let refinery::error::Kind::MissingVersion(missing) = e.kind() {
+        let runner = embedded::migrations::runner();
+        let known = || runner.get_migrations().iter().map(|m| m.version());
+        if known().all(|version| version != missing.version()) {
+            return AppDbError::SchemaTooNew {
+                migration: missing.to_string(),
+                supported: known().max().unwrap_or_default().into(),
+            };
+        }
+    }
+    AppDbError::Migration(e)
+}
+
 /// A `u64` as SQLite's INTEGER, saturating at `i64::MAX`.
 pub(crate) fn sql_u64(v: u64) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
@@ -416,8 +450,18 @@ fn unfinished(set: &Mutex<HashSet<String>>) -> MutexGuard<'_, HashSet<String>> {
 }
 
 /// Deletes every row of `wallet_id`: the tables [`WALLET_TABLES`] and its
-/// two settings scopes.
+/// two settings scopes. Whom its sends paid ([`SHIELDED_PAYEE_PREFIX`]) stays,
+/// sealed, with its dispatch marks: versions up to 1.0.2 kept that in its
+/// `local:` scope.
 fn delete_wallet_rows(tx: &rusqlite::Transaction<'_>, wallet_id: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE OR IGNORE settings_kv SET scope = ?1 WHERE scope = ?2 AND key GLOB ?3 || '*'",
+        params![
+            dispatch_scope(wallet_id),
+            local_scope(wallet_id),
+            SHIELDED_PAYEE_PREFIX
+        ],
+    )?;
     for table in WALLET_TABLES {
         tx.execute(
             &format!("DELETE FROM {table} WHERE wallet_id = ?1"),
@@ -641,6 +685,22 @@ pub struct AppDb {
     unfinished: Mutex<HashSet<String>>,
 }
 
+/// The largest database a wallet's removal rebuilds: about a second's work.
+const MAX_REBUILD_BYTES: i64 = 32 * 1024 * 1024;
+
+/// Empties the write-ahead log into the database; fails while a reader holds
+/// it.
+fn truncate_wal(conn: &Connection) -> Result<()> {
+    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    if busy != 0 {
+        return Err(AppDbError::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("the WAL could not be truncated".into()),
+        )));
+    }
+    Ok(())
+}
+
 impl AppDb {
     /// Opens (creating if needed) the database at `path` and applies pending
     /// migrations. When no other instance of the file is open, in this
@@ -740,12 +800,16 @@ impl AppDb {
     fn init(mut conn: Connection) -> Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // A deleted row is overwritten, not only unlinked: a removed wallet's
+        // notes and labels leave the file.
+        conn.pragma_update(None, "secure_delete", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         embedded::migrations::runner()
             .set_abort_divergent(true)
             .set_abort_missing(true)
             .set_grouped(true)
-            .run(&mut conn)?;
+            .run(&mut conn)
+            .map_err(migration_error)?;
         Ok(Self {
             conn: Mutex::new(conn),
             _alive: None,
@@ -1682,26 +1746,6 @@ impl AppDb {
         self.set_scoped_settings_durable(&writes)
     }
 
-    /// Removes matching settings from every scope in one durable transaction.
-    pub fn delete_settings_matching_durable(&self, keys: &[&str], prefixes: &[&str]) -> Result<()> {
-        self.durably(|conn| {
-            let tx = conn.unchecked_transaction()?;
-            {
-                let mut delete = tx.prepare("DELETE FROM settings_kv WHERE key = ?1")?;
-                for key in keys {
-                    delete.execute([key])?;
-                }
-                let mut delete =
-                    tx.prepare("DELETE FROM settings_kv WHERE substr(key, 1, length(?1)) = ?1")?;
-                for prefix in prefixes {
-                    delete.execute([prefix])?;
-                }
-            }
-            tx.commit()?;
-            Ok(())
-        })
-    }
-
     /// [`Self::set_settings_durable`] across scopes: each `(scope, key,
     /// value)` in one transaction, all of them or none.
     pub fn set_scoped_settings_durable(&self, writes: &[(&str, &str, Option<&str>)]) -> Result<()> {
@@ -1714,9 +1758,18 @@ impl AppDb {
         guard: Option<(&str, &str, Option<&str>)>,
         writes: &[(&str, &str, Option<&str>)],
     ) -> Result<bool> {
+        self.set_scoped_settings_guarded_durable(guard.as_slice(), writes)
+    }
+
+    /// Writes the batch only if all guarded values still match.
+    pub fn set_scoped_settings_guarded_durable(
+        &self,
+        guards: &[(&str, &str, Option<&str>)],
+        writes: &[(&str, &str, Option<&str>)],
+    ) -> Result<bool> {
         self.durably(|conn| {
             let tx = conn.unchecked_transaction()?;
-            if let Some((scope, key, expected)) = guard {
+            for &(scope, key, expected) in guards {
                 let current: Option<String> = tx
                     .query_row(
                         "SELECT value FROM settings_kv WHERE scope = ?1 AND key = ?2",
@@ -1846,6 +1899,41 @@ impl AppDb {
             .into());
         }
         Ok(())
+    }
+
+    /// Rebuilds the database and truncates the WAL so previously deleted
+    /// values no longer occupy SQLite pages. A reader pinning the WAL leaves
+    /// cleanup incomplete and the caller can retry.
+    pub fn compact_and_truncate_wal(&self) -> Result<()> {
+        self.durably(|conn| {
+            conn.execute_batch("VACUUM")?;
+            truncate_wal(conn)
+        })
+    }
+
+    /// Takes what a removed wallet left out of the files: the log that still
+    /// holds its rows is emptied, and a database of at most
+    /// [`MAX_REBUILD_BYTES`] is rebuilt, which also drops what builds without
+    /// `secure_delete` left in its pages. A larger one is not: that would
+    /// hold every other read up, and the rows deleted from it were
+    /// overwritten as they went. Not while a restore may be rolled back (the
+    /// caller holds the wallet lifecycle): a rebuild may renumber rows.
+    pub fn clear_deleted_rows(&self) -> Result<()> {
+        self.clear_deleted_rows_up_to(MAX_REBUILD_BYTES)
+    }
+
+    fn clear_deleted_rows_up_to(&self, most: i64) -> Result<()> {
+        self.durably(|conn| {
+            let pragma = |name| conn.query_row(name, [], |r| r.get::<_, i64>(0));
+            let bytes = pragma("PRAGMA page_count")?.saturating_mul(pragma("PRAGMA page_size")?);
+            let rebuilt = if bytes <= most {
+                conn.execute_batch("VACUUM")
+            } else {
+                Ok(())
+            };
+            truncate_wal(conn)?;
+            Ok(rebuilt?)
+        })
     }
 
     /// Every `(key, value)` of `scope` whose key starts with `prefix`, by
@@ -2462,11 +2550,79 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(APP_DB_FILE);
         let db = AppDb::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 2026112701);
+        assert_eq!(db.schema_version().unwrap(), 2026121101);
         db.set_wallet_name(W, "Main", 1).unwrap();
         drop(db);
         let db = AppDb::open(&path).unwrap();
         assert_eq!(db.wallet_names().unwrap(), vec![(W.into(), "Main".into())]);
+    }
+
+    /// A removed wallet's text is in no file of the database once its rows
+    /// are cleared, with the database rebuilt or (a big one) not, and the
+    /// other wallets' rows and their order are as they were.
+    #[test]
+    fn a_removed_wallets_text_leaves_the_files() {
+        for most in [MAX_REBUILD_BYTES, 0] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(APP_DB_FILE);
+            let db = AppDb::open(&path).unwrap();
+            for w in [W, W2, "cc"] {
+                db.set_wallet_name(w, &format!("wallet {w}"), 1).unwrap();
+            }
+            for n in 0..300 {
+                for (w, text) in [(W, "zeppelin rental"), (W2, "kept as it was")] {
+                    let txid = format!("{n:064x}");
+                    db.set_tx_message(w, &txid, Some("first words, replaced"), 1)
+                        .unwrap();
+                    db.set_tx_message(w, &txid, Some(text), 2).unwrap();
+                }
+            }
+            let holds = |text: &str| {
+                [path.clone(), dir.path().join(format!("{APP_DB_FILE}-wal"))]
+                    .iter()
+                    .filter_map(|p| std::fs::read(p).ok())
+                    .any(|b| b.windows(text.len()).any(|w| w == text.as_bytes()))
+            };
+            assert!(holds("zeppelin rental"));
+            db.delete_wallet(W).unwrap();
+            assert!(holds("zeppelin rental"), "the log still has it");
+            db.clear_deleted_rows_up_to(most).unwrap();
+            assert!(!holds("zeppelin rental"), "{most}");
+            assert!(!holds("wallet aa"), "{most}");
+            assert!(holds("kept as it was"));
+            assert_eq!(
+                (db.wallets().unwrap().into_iter())
+                    .map(|w| w.0)
+                    .collect::<Vec<_>>(),
+                [W2, "cc"]
+            );
+            assert_eq!(
+                db.tx_message(W2, &format!("{:064x}", 299))
+                    .unwrap()
+                    .as_deref(),
+                Some("kept as it was")
+            );
+        }
+    }
+
+    /// A reader that pins the log leaves it, and says so.
+    #[test]
+    fn clearing_deleted_rows_fails_while_a_reader_holds_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(APP_DB_FILE);
+        let db = AppDb::open(&path).unwrap();
+        db.set_wallet_name(W, "Main", 1).unwrap();
+        db.conn()
+            .busy_timeout(std::time::Duration::from_millis(50))
+            .unwrap();
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT * FROM wallets;")
+            .unwrap();
+        db.set_wallet_name(W, "Other", 1).unwrap();
+        assert!(db.clear_deleted_rows_up_to(0).is_err());
+        reader.execute_batch("COMMIT").unwrap();
+        db.clear_deleted_rows().unwrap();
     }
 
     #[test]
@@ -3416,6 +3572,41 @@ mod tests {
         assert_eq!(db.wallet_names().unwrap(), vec![(W2.into(), "n".into())]);
         assert_eq!(db.address_book(W2, None).unwrap().len(), 1);
         assert_eq!(db.locks(W2).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_removed_wallet_keeps_whom_its_sends_paid() {
+        let db = AppDb::open_in_memory().unwrap();
+        let (old, now) = (local_scope(W), dispatch_scope(W));
+        let key = |id: &str| format!("{SHIELDED_PAYEE_PREFIX}{id}");
+        for (scope, id, value) in [
+            (&old, "1", "as 1.0.2 kept it"),
+            (&old, "2", "older"),
+            (&now, "2", "newer"),
+            (&local_scope(W2), "1", "another's"),
+        ] {
+            db.set_setting(scope, &key(id), Some(value)).unwrap();
+        }
+        db.set_setting(&old, "k", Some("v")).unwrap();
+        db.delete_wallet(W).unwrap();
+        // The removal may be finished later, too.
+        db.readmit_wallet(W).unwrap();
+        assert_eq!(db.settings_with_prefix(&old, "").unwrap(), []);
+        assert_eq!(
+            db.settings_with_prefix(&now, "").unwrap(),
+            [
+                (key("1"), "as 1.0.2 kept it".into()),
+                (key("2"), "newer".into())
+            ]
+        );
+        assert_eq!(
+            db.setting(&local_scope(W2), &key("1")).unwrap().as_deref(),
+            Some("another's")
+        );
+        assert_eq!(
+            db.settings_with_prefix(&dispatch_scope(W2), "").unwrap(),
+            []
+        );
     }
 
     #[test]

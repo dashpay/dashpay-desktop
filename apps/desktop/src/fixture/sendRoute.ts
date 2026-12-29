@@ -3,18 +3,25 @@
 // step 1 moving the funds to the wallet's own Dash address, step 2 paying the recipient from
 // there. Step 1 runs the fixture's own move (`platform_move_to_core`, `unshield_to_core`), so its
 // balances, grants and refusals are theirs. The route's record is `World.sendRoutes`; a scenario
-// seeds it in any state. Not modelled: the funds' arrival, which a scenario or test sets
-// (`state: ready`) as the engine derives it from the coins at the route's address.
+// seeds it in any state. The funds' arrival is not modelled: a scenario or test sets it
+// (`state: ready`) as the engine derives it from the coins at the route's address. A payment
+// started here is paid a moment later (`World.sendRoutePaysAfterMs`), as the engine's automatic
+// step 2 pays it: its record reads sent and `historyChanged` names its transaction.
 
 import type { AppError, MoveToCoreQuote, SendRouteQuote, SendRouteSource, SendRouteView, ShieldedSpendQuote } from "../api/generated/types";
+import { paymentTerms } from "./send";
 import { CREDITS_PER_DUFF } from "../api/pending";
-import { checkGrant, HANDLERS, useGrant, wallet, type Ctx } from "./handlers";
-import { PENDING_HANDLERS } from "./pending";
+import { checkGrant, HANDLERS, refuseUnsynced, useGrant, wallet, type Ctx } from "./handlers";
+import { pendingHandlers } from "./pending";
 import { FIXTURE_NOW } from "./wallet";
 
-/** dw-engine `route_step2_fee`: the minimum relay fee for a 1,000-byte payment. */
-export const ROUTE_STEP2_FEE = 1_000;
+/** dw-engine `route_step2_fee`: the recommended fee for a 400-byte payment. */
+export const ROUTE_STEP2_FEE = 40_000;
 const NOW = Math.floor(FIXTURE_NOW.getTime() / 1000);
+
+/** How long a started payment stays on its way unless the scenario says (`World.sendRoutePaysAfterMs`). */
+const PAYS_AFTER_MS = 1_200;
+const STEP2_TXID = "5e".repeat(32);
 
 const fail = (code: string, message: string, data: unknown = null): AppError => ({ code, message, data }) as AppError;
 const refused = (reason: string) => fail("send.route_refused", `the two-step payment cannot do this now: ${reason}`, { kind: "reason", reason });
@@ -27,7 +34,7 @@ const routesOf = (ctx: Ctx, walletId: string): SendRouteView[] => {
 
 /** A fixture command by name: dw-app's (HANDLERS) or one of those pending.ts keeps. */
 const call = (cmd: string, args: unknown, ctx: Ctx): unknown => {
-  const handler = ((HANDLERS as Record<string, unknown>)[cmd] ?? PENDING_HANDLERS[cmd]) as (a: unknown, c: Ctx) => unknown;
+  const handler = ((HANDLERS as Record<string, unknown>)[cmd] ?? pendingHandlers()[cmd]) as (a: unknown, c: Ctx) => unknown;
   return handler(args, ctx);
 };
 
@@ -69,6 +76,8 @@ function quote(ctx: Ctx, walletId: string, source: SendRouteSource, recipient: s
   };
 }
 
+const step2Terms = (ctx: Ctx, walletId: string, address: string, amountDuffs: number) => paymentTerms(ctx.world, walletId, { kind: "address", address, amountDuffs, receivedDuffs: null });
+
 export const SEND_ROUTE_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown> = {
   send_route_quote: ({ walletId, source, recipient, amountDuffs }: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number }, ctx: Ctx) =>
     quote(ctx, walletId, source, recipient, amountDuffs),
@@ -76,21 +85,22 @@ export const SEND_ROUTE_HANDLERS: Record<string, (args: never, ctx: Ctx) => unkn
     { walletId, source, recipient, amountDuffs, step1Credits, spendGrant, grant, confirmUnrecorded }: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number; step1Credits: string; spendGrant: string; grant: string; confirmUnrecorded: boolean },
     ctx: Ctx,
   ): SendRouteView => {
+    refuseUnsynced(ctx.world, "payment");
     const routes = routesOf(ctx, walletId);
     if (routes.some(open)) throw refused("open");
     const q = quote(ctx, walletId, source, recipient, amountDuffs);
     if (BigInt(q.step1Credits) > BigInt(step1Credits)) throw refused("changed");
-    const spend = checkGrant(ctx.world, spendGrant, walletId, ["spend"]);
-    if (spend?.grant.purpose.kind !== "spend" || spend.grant.purpose.maxDuffs !== amountDuffs + ROUTE_STEP2_FEE) throw fail("send.grant_invalid", "grant invalid");
+    const spend = checkGrant(ctx.world, spendGrant, walletId, ["payment"]);
+    if (spend?.grant.purpose.kind !== "payment" || spend.pays !== step2Terms(ctx, walletId, recipient, amountDuffs) || spend.grant.purpose.maxDuffs !== amountDuffs + ROUTE_STEP2_FEE) throw fail("send.grant_invalid", "grant invalid");
     useGrant(ctx.world, spendGrant);
     const withdraw = String(BigInt(amountDuffs + ROUTE_STEP2_FEE) * CREDITS_PER_DUFF);
     let own: string;
     if (source === "platform") {
       own = step1(ctx, walletId, source, amountDuffs + ROUTE_STEP2_FEE).to!;
-      call("platform_move_to_core", { walletId, amount: { kind: "credits", credits: withdraw }, to: own, exitOf: null, grant, progressId: null }, ctx);
+      call("platform_move_to_core", { walletId, amount: { kind: "credits", credits: withdraw }, to: own, exitOf: null, grant, progressId: null, purpose: "payment" }, ctx);
     } else {
       own = HANDLERS.current_receive_address!({ walletId }, ctx).address;
-      call("unshield_to_core", { walletId, credits: withdraw, to: own, grant, confirmUnrecorded, progressId: null }, ctx);
+      call("unshield_to_core", { walletId, credits: withdraw, to: own, grant, confirmUnrecorded, progressId: null, purpose: "payment" }, ctx);
     }
     const view: SendRouteView = {
       id: `route-${routes.length + 1}`,
@@ -109,6 +119,9 @@ export const SEND_ROUTE_HANDLERS: Record<string, (args: never, ctx: Ctx) => unkn
       auto: { kind: "armed" },
     };
     routes.unshift(view);
+    const after = ctx.world.sendRoutePaysAfterMs === undefined ? PAYS_AFTER_MS : ctx.world.sendRoutePaysAfterMs;
+    if (after !== null) setTimeout(() => payRoute(ctx, walletId, view.id), after);
+    if (ctx.world.sendRouteStartFailure) throw ctx.world.sendRouteStartFailure;
     return view;
   },
   send_routes: ({ walletId }: { walletId: string }, ctx: Ctx) => routesOf(ctx, walletId).map((route) =>
@@ -118,12 +131,12 @@ export const SEND_ROUTE_HANDLERS: Record<string, (args: never, ctx: Ctx) => unkn
     const v = routesOf(ctx, walletId).find((r) => r.id === id);
     if (!v) throw refused("notFound");
     if (v.state.kind !== "ready") throw refused(v.state.kind);
-    const g = checkGrant(ctx.world, grant, walletId, ["spend"]);
-    if (g?.grant.purpose.kind !== "spend") throw fail("send.grant_invalid", "grant invalid");
+    const g = checkGrant(ctx.world, grant, walletId, ["payment"]);
+    if (g?.pays !== step2Terms(ctx, walletId, v.recipient, v.amountDuffs)) throw fail("send.grant_invalid", "grant invalid");
     const refusal = ctx.world.sendRouteFinishRefusal;
     if (refusal) throw refusal;
     useGrant(ctx.world, grant);
-    v.state = { kind: "sent", txid: "5e".repeat(32) };
+    v.state = { kind: "sent", txid: STEP2_TXID };
     v.auto = { kind: "off" };
     return v;
   },
@@ -143,6 +156,18 @@ export const SEND_ROUTE_HANDLERS: Record<string, (args: never, ctx: Ctx) => unkn
     return null;
   },
 };
+
+/** The engine's automatic step 2 pays route `id`, armed and on its way: its record reads sent, and
+ * `historyChanged` names the payment as the engine's does. `false` when there is no such route. */
+export function payRoute(ctx: Ctx, walletId: string, id: string): boolean {
+  const routes = routesOf(ctx, walletId);
+  const i = routes.findIndex((r) => r.id === id && open(r) && r.auto.kind === "armed");
+  if (i < 0) return false;
+  // A new record: a read handed out earlier keeps saying what it said.
+  routes[i] = { ...routes[i], state: { kind: "sent", txid: STEP2_TXID }, auto: { kind: "off" } };
+  ctx.emit({ kind: "historyChanged", network: ctx.world.launch.network.dirName, walletId, txids: [STEP2_TXID] });
+  return true;
+}
 
 /** A route in `state` paying the fixture's Dash payee, for scenarios. */
 export function seededRoute(source: SendRouteSource, state: SendRouteView["state"], own: string): SendRouteView {

@@ -194,8 +194,10 @@ async function main() {
   const payee = chain.cli("-rpcwallet=miner", "getnewaddress");
   const draft = await invoke<number>("new_tx_draft", { walletId: main });
   await invoke("draft_set_recipients", { draft, recipients: [{ address: payee, amount: 1.25 * DUFFS, subtractFeeFromAmount: false, label: "Fixture payee", message: null }] });
-  const spend = await invoke<{ id: string }>("authorize", { purpose: { kind: "spend", maxDuffs: 2 * DUFFS }, walletId: main, credential: { kind: "passphrase", passphrase: PASSPHRASE } });
-  const prepared = await invoke<{ handle: number }>("draft_prepare", { draft, grantId: spend.id });
+  const authorize = (purpose: object) => invoke<{ id: string }>("authorize", { purpose, walletId: main, credential: { kind: "passphrase", passphrase: PASSPHRASE } });
+  // A release from before approvals named their payment (#644) knows only `spend`.
+  const grant = await authorize({ kind: "payment", maxDuffs: 2 * DUFFS, to: { kind: "draft", draft, receivedDuffs: 1.25 * DUFFS } }).catch(() => authorize({ kind: "spend", maxDuffs: 2 * DUFFS }));
+  const prepared = await invoke<{ handle: number }>("draft_prepare", { draft, grantId: grant.id });
   // dash-spv takes a broadcast as accepted once its one peer mines it: the block comes while it waits.
   const before = new Set(chain.json<string[]>("getrawmempool"));
   await wd.script(

@@ -27,7 +27,7 @@ export const DATA = [
   /^\p{Lu}$/u,
   /^Main$/,
   /^(?:t?DASH|mtDASH|mDASH|μtDASH|μDASH|tduffs|duffs)$/,
-  /^[+-]?[\p{Nd}.,٫٬\s]+(?: (?:t?DASH|mtDASH|mDASH|μtDASH|μDASH|tduffs|duffs))?$/u,
+  /^\u2066?[+\u2212-]?[\p{Nd}.,٫٬\s<\u2060\u2069]+(?: (?:t?DASH|mtDASH|mDASH|μtDASH|μDASH|tduffs|duffs))?$/u,
   /^\/[\w./-]+$/,
 ];
 
@@ -76,6 +76,10 @@ export async function untranslated(page: Page, areas: string[], kind: PseudoKind
             const short = id.length > 16 ? `${id.slice(0, 8)}…${id.slice(-7)}` : "";
             if (/^\S+$/.test(id) && short + suffix === shown && !/[A-Za-z]/.test(suffix ?? "") && (text === shown || text === full)) also.push(id, short);
           }
+          // An address on one line (AddressLine) is two text nodes, its head and its tail: either is
+          // data when the whole is.
+          const line = el.closest(".address-line");
+          if (line) also.push(line.textContent!.trim());
           out.push({ text, also });
         }
       }

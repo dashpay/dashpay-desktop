@@ -3,13 +3,15 @@
 // "Credits arrived" (D15). One per wallet, kept while the app runs, so the sheet can close while
 // the call runs and reopen to its result (D14). Every grant goes through U-05's GrantModel.
 
+import { errorMessage } from "../api/errorText";
 import type { Backend } from "../api/backend";
 import { hasCode, isAppError } from "../api/backend";
 import { RESCAN_TEXT } from "../app/rescan";
-import type { AuthGrant, CostTable, GrantRequest, PendingTopUp, ShieldedSpendOutcome, TopUpFromPlatformOutcome, TopUpFromPlatformQuote, TopUpOutcome, WithdrawAmount } from "../api/generated/types";
-import { CREDITS_PER_DUFF } from "../api/pending";
+import type { AuthGrant, CostTable, GrantRequest, PendingTopUp, PlatformActivity, PlatformAddressBalance, ShieldedSpendQuote, TopUpFromPlatformOutcome, TopUpFromPlatformQuote, TopUpOutcome, UnshieldToPlatformOutcome, WithdrawAmount } from "../api/generated/types";
+import { CREDITS_PER_DUFF, creditsToDuffs, SHIELDED_CODES } from "../api/pending";
 import { failureText, Model } from "../onboarding/model";
-import { GrantModel, PAYMENT_PROMPT } from "../tools/grant";
+import { GrantModel, namedElsewhere, PAYMENT_PROMPT } from "../tools/grant";
+import type { StepSummary } from "../components/stepSummary";
 import { messageTable, t } from "../i18n";
 import { platformAmount as formatPlatformAmount } from "./profile";
 import { COPY, withTable } from "./status";
@@ -26,6 +28,8 @@ export type TopUpApi = Pick<
   | "unshieldToPlatformQuote"
   | "unshieldToPlatform"
   | "platformAddressesSync"
+  | "platformActivity"
+  | "incomingTransfers"
   | "authorize"
   | "revokeGrant"
   | "lockStatus"
@@ -42,7 +46,7 @@ const MIN_TOP_UP = 1_000_000;
 export const minTopUp = (costs: Pick<CostTable, "topUpMinDuffs"> | undefined) => Math.max(MIN_TOP_UP, costs?.topUpMinDuffs ?? 0);
 
 export function identityShortfall(error: unknown): bigint | null {
-  if ((!hasCode(error, "platform.insufficient_credits") && !hasCode(error, "connect.credits")) || error.data?.kind !== "credits") return null;
+  if ((!hasCode(error, "platform.insufficient_credits") && !hasCode(error, "connect.credits") && !hasCode(error, "sign.credits")) || error.data?.kind !== "credits") return null;
   const { needed, available } = error.data;
   const shortfall = BigInt(needed) - BigInt(available);
   return shortfall > 0n ? shortfall : null;
@@ -54,9 +58,9 @@ export function topUpDuffs(shortfall: bigint, costs: Pick<CostTable, "creditsPer
   return Math.max(minTopUp(costs), Number(duffs));
 }
 
-/** Credits to unshield to Platform for a Shielded top-up of `duffs`: the top-up amount in credits
- * plus overhead for the Platform top-up's fee band. */
-export const unshieldCreditsFor = (duffs: number): string => String(BigInt(duffs) * CREDITS_PER_DUFF + PLATFORM_TOPUP_OVERHEAD);
+/** Credits to unshield to Platform for a Shielded top-up of `duffs`: the amount and what the engine
+ * keeps beside it for the Platform top-up's fee. */
+export const unshieldCreditsFor = (duffs: number, costs: Pick<CostTable, "platformTopUpReserve">): string => String(BigInt(duffs) * CREDITS_PER_DUFF + BigInt(costs.platformTopUpReserve));
 
 /** What a top-up of `duffs` adds, as the quote estimates it: the lock in credits less the table's
  * fee, never below 0 (m4 §2.8). */
@@ -72,7 +76,7 @@ export const FINISH_GRANT: GrantRequest = { maxDuffs: 1, maxCredits: "0" };
 const top = <K extends string>(prefix: string, keys: readonly K[]) => messageTable(`dashpay.topUp.${prefix}`, keys);
 
 export const TOPUP_COPY = withTable(messageTable("dashpay.topUp", ["title", "done", "close"]), {
-  amount: withTable(top("amount", ["intro", "field", "invalid", "first", "next", "cancel"]), {
+  amount: withTable(top("amount", ["field", "invalid", "first", "next", "cancel"]), {
     get other() {
       return t("dashpay.topUp.amount.custom");
     },
@@ -81,8 +85,9 @@ export const TOPUP_COPY = withTable(messageTable("dashpay.topUp", ["title", "don
     /** The chosen source holds less than the amount; `null` in discreet mode. */
     over: (available: string | null) => (available === null ? t("dashpay.topUp.amount.overHidden") : t("dashpay.topUp.amount.over", { available })),
   }),
-  confirm: withTable(top("confirm", ["message", "amount", "fee", "total", "quoting", "back", "pay"]), {
-    adds: (amount: string, estimate: string) => t("dashpay.topUp.confirm.adds", { amount, estimate }),
+  confirm: withTable(top("confirm", ["from", "amount", "fee", "total", "quoting", "back", "pay"]), {
+    /** What the credits buy follows it, in its own span. */
+    adds: (amount: string) => t("dashpay.topUp.confirm.adds", { amount }),
   }),
   running: top("running", ["title", "text"]),
   get repair() {
@@ -102,9 +107,39 @@ export type TopUpSource = "core" | "platform" | "shielded";
  * `platformTopUp` runs the existing top-up from Platform. `null` for a non-shielded source. */
 export type ShieldedPhase = "unshield" | "platformTopUp";
 
-/** Credits the Platform top-up's input 0 keeps (the fee band): enough overhead on top of the
- * top-up credits so Platform can pay both the amount and its fee. */
-export const PLATFORM_TOPUP_OVERHEAD = 4_000_000n;
+/** A move from Shielded that a top-up made as its first step, the second still to come (#2701). */
+export interface OpenMove {
+  /** Its Activity row's id. */
+  id: string;
+  state: "pending" | "done";
+  /** What the identity is to gain. */
+  duffs: number;
+  /** What the move takes to Platform: `duffs` and the fee's reserve. */
+  credits: string;
+  /** A smaller top-up of the identity from Platform came after it: it waits for Shielded to be chosen. */
+  followed: boolean;
+}
+
+type MoveRow = Pick<PlatformActivity, "id" | "kind" | "state" | "credits" | "to" | "at" | "mayLand" | "topUp">;
+
+/** `identity`'s open move, as `activity` (newest first) has it, with no top-up of that identity from Platform
+ * after it that gave as much: one still pending, else the newest that arrived. The engine keeps the row, so a
+ * restart between the two steps finds it. */
+export function openMove(activity: readonly MoveRow[], identity: string): OpenMove | null {
+  const topUps = activity.filter((a) => a.kind === "toIdentity" && a.to === identity && (a.state === "done" || a.state === "pending" || a.mayLand));
+  const moves = activity.flatMap((a): OpenMove[] => {
+    const { state, topUp } = a;
+    if (a.kind !== "fromShielded" || topUp?.identity !== identity || (state !== "pending" && state !== "done")) return [];
+    const later = topUps.filter((t) => t.at >= a.at);
+    if (later.some((t) => BigInt(t.credits) >= BigInt(topUp.credits))) return [];
+    return [{ id: a.id, state, duffs: creditsToDuffs(topUp.credits), credits: a.credits, followed: later.length > 0 }];
+  });
+  return moves.find((m) => m.state === "pending") ?? moves[0] ?? null;
+}
+
+/** Whether the second step can still take what `open` brought: it is on its way, or Platform holds as much. */
+const moveHeld = (open: OpenMove, platform: Pick<PlatformAddressBalance, "credits"> | null | undefined): boolean =>
+  open.state === "pending" || (!!platform && BigInt(platform.credits) >= BigInt(open.credits));
 
 /** What a top-up from Platform asks for: `duffs` in credits, or everything (`null`). */
 export const platformAmount = (duffs: number | null): WithdrawAmount => (duffs === null ? { kind: "all" } : { kind: "credits", credits: String(BigInt(duffs) * CREDITS_PER_DUFF) });
@@ -171,11 +206,8 @@ export function topUpErrorText(e: unknown, amount: (duffs: number) => string, di
     case "platform.grant_exceeded":
       return t("dashpay.topUp.error.grantExceeded");
     case "invalid_argument": {
-      // The engine's detail, when there is one, is the advice (the 50-coin bound of a payment).
-      const detail = e.message.replace(/^invalid argument:\s*/, "").trim();
-      if (detail === "" || detail === e.code) return t("dashpay.topUp.error.stoppedWith", { code: e.code });
-      const text = detail[0].toUpperCase() + detail.slice(1);
-      return /[.!?]$/.test(text) ? text : `${text}.`;
+      // The advice, where there is some: a payment takes at most 50 coins.
+      return errorMessage(e, t("dashpay.topUp.error.stoppedWith", { code: e.code }));
     }
     default:
       return t("dashpay.topUp.error.stoppedWith", { code: e.code });
@@ -210,6 +242,8 @@ export class TopUpFlow extends Model {
   /** The identity the flow tops up. */
   identity: string | null = null;
   choice: AmountChoice = { kind: "preset", duffs: PRESETS[0] };
+  /** The choice before "Other amount": a phone's Back from the custom step returns to it, after Confirm too. */
+  beforeOther: Exclude<AmountChoice, { kind: "other" }> = { kind: "preset", duffs: PRESETS[0] };
   /** "Pay with": the Dash wallet every time the sheet opens, never kept (C3-8). */
   source: TopUpSource = "core";
   /** The amount the confirm step quotes; `null` with `source` Platform is Max. */
@@ -231,7 +265,19 @@ export class TopUpFlow extends Model {
   /** Two-step Shielded top-up: which phase the flow is in. */
   shieldedPhase: ShieldedPhase | null = null;
   /** The unshield-to-platform outcome between phases, for resumability. */
-  unshieldOutcome: ShieldedSpendOutcome | null = null;
+  unshieldOutcome: UnshieldToPlatformOutcome | null = null;
+  /** The first step's Activity row, made in this run or found by `resume`. */
+  move: string | null = null;
+  /** Whether that move arrived: the call said so, or its row since does. */
+  moveState: OpenMove["state"] | null = null;
+  /** The attempt whose move out of Shielded waits for `#toContinue`: nothing has been asked for or sent yet. */
+  #check: symbol | null = null;
+  /** The user chose something at the amount step, or went Back to it: it stays until the sheet opens anew. */
+  #choosing = false;
+  /** The arrived move the user went Back from: Shielded, once chosen, moves anew. */
+  #passed: string | null = null;
+  /** The last top-up from Platform made here, for `openMove` until Activity lists it. */
+  #made: MoveRow | null = null;
 
   constructor(
     private readonly api: TopUpApi,
@@ -241,6 +287,11 @@ export class TopUpFlow extends Model {
     this.grants = new GrantModel(api);
     this.grants.prompt = PAYMENT_PROMPT;
     this.grants.subscribe(() => this.changed());
+  }
+
+  /** Confirm was pressed and an earlier move is looked for first. */
+  get checking(): boolean {
+    return this.#check !== null;
   }
 
   /** A result for `identity` that came while the sheet was hidden, not yet seen (D14): its page offers it.
@@ -263,6 +314,7 @@ export class TopUpFlow extends Model {
     this.identity = identity;
     this.step = "amount";
     this.choice = { kind: "preset", duffs: PRESETS[0] };
+    this.beforeOther = { kind: "preset", duffs: PRESETS[0] };
     this.source = "core";
     this.duffs = null;
     this.outcome = null;
@@ -270,11 +322,74 @@ export class TopUpFlow extends Model {
     this.error = null;
     this.shieldedPhase = null;
     this.unshieldOutcome = null;
+    this.move = null;
+    this.moveState = null;
+    this.#choosing = false;
+    this.changed();
+  }
+
+  /** The identity's open move, from `activity` and what this run has done since. */
+  openMove(activity: readonly PlatformActivity[] | null | undefined): OpenMove | null {
+    if (!activity || this.identity === null) return null;
+    const made = this.#made;
+    return openMove(made && !activity.some((a) => a.id === made.id) ? [made, ...activity] : activity, this.identity);
+  }
+
+  /** The move to go on with rather than make another: one on its way, or one that arrived, was not passed and
+   * is still held on Platform. All is read afresh; unread, this throws and nothing moves. */
+  async #toContinue(): Promise<OpenMove | null> {
+    const open = this.openMove(await this.api.platformActivity(this.walletId));
+    if (open === null || open.state === "pending") return open;
+    if (open.id === this.#passed) return null;
+    // The balance may be from before it arrived: until it shows the move, the move is listed as arriving. Listed
+    // first, so a pass that ends between the two reads is in the balance.
+    const arriving = (await this.api.incomingTransfers(this.walletId)).some((t) => t.id === open.id);
+    return moveHeld(open, await this.api.platformAddressesSync(this.walletId)) || arriving ? open : null;
+  }
+
+  /** At the amount step, before anything is chosen there, goes on with the open move an earlier try or an
+   * earlier run of the app made. */
+  resume(activity: readonly PlatformActivity[] | null | undefined, platform: PlatformAddressBalance | null | undefined) {
+    if (!this.open || this.running || this.step !== "amount" || this.#choosing) return;
+    const open = this.openMove(activity);
+    if (open === null || open.followed || open.id === this.#passed || !moveHeld(open, platform)) return;
+    this.#continueMove(open);
+    this.changed();
+  }
+
+  #continueMove(open: OpenMove) {
+    this.source = "shielded";
+    this.duffs = open.duffs;
+    const preset = PRESETS.find((p) => p === open.duffs);
+    if (preset) this.choice = { kind: "preset", duffs: preset };
+    this.shieldedPhase = "platformTopUp";
+    this.unshieldOutcome = null;
+    this.move = open.id;
+    this.moveState = open.state;
+    this.step = "confirm";
+    this.error = null;
+  }
+
+  /** The first step's move as Activity now has it. Failed, it can never land: nothing left Shielded. */
+  moveRead(state: PlatformActivity["state"]) {
+    if (this.running || this.shieldedPhase !== "platformTopUp" || this.moveState !== "pending" || state === "pending") return;
+    if (state === "done") {
+      this.moveState = "done";
+      this.changed();
+      return;
+    }
+    this.shieldedPhase = "unshield";
+    this.move = null;
+    this.moveState = null;
+    this.error = { code: SHIELDED_CODES.spendRefused, message: "" };
+    this.step = "refused";
     this.changed();
   }
 
   choose(choice: AmountChoice) {
+    if (choice.kind === "other" && this.choice.kind !== "other") this.beforeOther = this.choice;
     this.choice = choice;
+    this.#choosing = true;
     this.changed();
   }
 
@@ -282,7 +397,9 @@ export class TopUpFlow extends Model {
   chooseSource(source: TopUpSource) {
     if (this.running) return;
     this.source = source;
+    this.#choosing = true;
     if (source !== "platform" && this.choice.kind === "max") this.choice = { kind: "preset", duffs: PRESETS[0] };
+    if (source !== "platform" && this.beforeOther.kind === "max") this.beforeOther = { kind: "preset", duffs: PRESETS[0] };
     this.shieldedPhase = null;
     this.unshieldOutcome = null;
     this.changed();
@@ -298,20 +415,36 @@ export class TopUpFlow extends Model {
 
   back() {
     if (this.running) return;
+    // Step 1 already moved the amount to Platform: another try pays from there, never from Shielded again.
+    if (this.shieldedPhase === "platformTopUp") {
+      this.source = "platform";
+      if (this.moveState === "done") this.#passed = this.move;
+    }
     this.step = "amount";
+    this.#choosing = true;
     this.error = null;
     this.shieldedPhase = null;
     this.unshieldOutcome = null;
+    this.move = null;
+    this.moveState = null;
     this.grants.cancel();
     this.changed();
   }
 
   /** Hides the sheet; a running call goes on and its result waits (D14). A shielded top-up
-   * between phases keeps its state so reopening picks up at step 2. */
+   * between phases keeps its state so reopening picks up at step 2, a refused step 2 at its review. */
   close() {
     this.open = false;
+    if (this.checking) {
+      this.#check = null;
+      this.running = false;
+    }
     if (!this.running) {
       if (this.shieldedPhase !== "platformTopUp") this.#dropResult();
+      else if (this.step === "refused") {
+        this.step = "confirm";
+        this.error = null;
+      }
       this.grants.cancel();
     }
     this.changed();
@@ -339,6 +472,8 @@ export class TopUpFlow extends Model {
 
   /** Confirm & pay: the quote's grant, then `top_up` (one call at a time, D14). */
   async pay(grant: GrantRequest): Promise<void> {
+    // What the press that starts this named, taken before anything else is awaited.
+    const named = this.grants.pressed();
     const { identity, duffs } = this;
     if (this.running || this.rowRunning !== null || identity === null || duffs === null || this.source !== "core") return;
     let ran = false;
@@ -352,7 +487,7 @@ export class TopUpFlow extends Model {
         this.step = "running";
         this.changed();
         return this.api.creditsTopUp(this.walletId, identity, duffs, g.id);
-      });
+      }, undefined, undefined, named);
       if (got) {
         this.outcome = got.value;
         this.step = "done";
@@ -368,26 +503,45 @@ export class TopUpFlow extends Model {
     }
   }
 
-  /** Confirm & pay from Shielded: step 1 unshields to Platform, step 2 tops up from
-   * Platform. The two steps each need a grant. The sheet can close between them. */
-  async payFromShielded(grant: GrantRequest): Promise<void> {
+  /** Confirm & pay from Shielded: step 1 unshields the quoted credits to Platform, step 2 tops up
+   * from Platform. The two steps each need a grant. The sheet can close between them. A move already
+   * made for this identity is continued instead: Activity is read afresh before anything leaves, and closing
+   * the sheet meanwhile ends the attempt. */
+  async payFromShielded({ credits, grant }: Pick<ShieldedSpendQuote, "credits" | "grant">): Promise<void> {
+    // What the press that starts this named, taken before anything else is awaited.
+    const named = this.grants.pressed();
     const { identity, duffs } = this;
     if (this.running || this.rowRunning !== null || identity === null || duffs === null || this.source !== "shielded") return;
+    const since = this.grants.epoch;
+    const check = Symbol();
     let ran = false;
+    this.#check = check;
     this.running = true;
     this.error = null;
     this.shieldedPhase = "unshield";
     this.changed();
+    const found = await this.#toContinue().then((open) => ({ open }), (error: unknown) => ({ error }));
+    if (this.#check !== check) return;
+    this.#check = null;
     try {
-      const credits = String(BigInt(duffs) * CREDITS_PER_DUFF + PLATFORM_TOPUP_OVERHEAD);
+      if ("error" in found) throw found.error;
+      if (found.open !== null) {
+        this.#continueMove(found.open);
+        return;
+      }
+      this.changed();
+      const topUp = { identity, credits: String(BigInt(duffs) * CREDITS_PER_DUFF) };
       const got = await this.grants.withGrant(platformOp(grant), this.walletId, (g: AuthGrant) => {
         ran = true;
         this.step = "running";
         this.changed();
-        return outsideShieldedSpend(this.walletId, () => this.api.unshieldToPlatform(this.walletId, credits, null, g.id, false));
-      });
+        return outsideShieldedSpend(this.walletId, () => this.api.unshieldToPlatform(this.walletId, credits, null, g.id, false, undefined, topUp));
+      }, since, undefined, named);
       if (got) {
         this.unshieldOutcome = got.value;
+        this.move = got.value.record;
+        this.#made = null;
+        this.moveState = got.value.record === null ? null : got.value.state;
         await this.api.platformAddressesSync(this.walletId).catch(() => {});
         this.shieldedPhase = "platformTopUp";
         this.step = "confirm";
@@ -409,6 +563,8 @@ export class TopUpFlow extends Model {
    * credits, Max included, with the quote's input 0 (the fee source and its claim), so the engine
    * credits what Confirm showed and takes the fee as it showed, or refuses. */
   async payFromPlatform({ credits, grant, inputs }: Pick<TopUpFromPlatformQuote, "credits" | "grant" | "inputs">): Promise<void> {
+    // What the press that starts this named, taken before anything else is awaited.
+    const named = this.grants.pressed();
     const { identity } = this;
     if (this.running || this.rowRunning !== null || identity === null || (this.source !== "platform" && this.shieldedPhase !== "platformTopUp")) return;
     let ran = false;
@@ -422,9 +578,11 @@ export class TopUpFlow extends Model {
         this.step = "running";
         this.changed();
         return this.api.creditsTopUpFromPlatform(this.walletId, identity, { kind: "credits", credits }, inputs[0] ?? null, g.id);
-      });
+      }, undefined, undefined, named);
       if (got) {
         this.platformOutcome = got.value;
+        const { id, state, mayLand } = got.value;
+        this.#made = { id, kind: "toIdentity", state, credits: got.value.credits, to: identity, at: Infinity, mayLand };
         this.step = "done";
         this.shieldedPhase = null;
       } else this.step = "confirm";
@@ -438,20 +596,27 @@ export class TopUpFlow extends Model {
     }
   }
 
-  /** Finish (D15): `resume_top_up` under a one-duff funding budget. */
-  async finish(row: PendingTopUp): Promise<void> {
+  /** Finish (D15): `resume_top_up` under a one-duff funding budget. `said`: what its PIN step names,
+   * in the row's words (no review hosts this request). */
+  async finish(row: PendingTopUp, said?: StepSummary): Promise<void> {
     await this.#row(row.txid, async () => {
-      const got = await this.grants.withGrant(platformOp(FINISH_GRANT), this.walletId, (g) => this.api.creditsResumeTopUp(this.walletId, row.txid, g.id));
+      const got = await this.grants.withGrant(platformOp(FINISH_GRANT), this.walletId, (g) => this.api.creditsResumeTopUp(this.walletId, row.txid, g.id), undefined, undefined, said && namedElsewhere(said));
       return got ? got.value : null;
     });
   }
 
-  /** "Credits arrived" (D15): `resolve_top_up`, no grant; a proved row only. */
+  /** "Credits arrived" (D15): `resolve_top_up`, no grant; a proved row only. Refused as pending,
+   * Platform proved the payment unused, whatever a call was answered before. */
   async creditsArrived(row: PendingTopUp): Promise<void> {
     if (!row.proved) return;
     await this.#row(row.txid, async () => {
-      await this.api.creditsResolveTopUp(this.walletId, row.txid);
-      this.answeredUnknown.delete(row.txid);
+      try {
+        await this.api.creditsResolveTopUp(this.walletId, row.txid);
+        this.answeredUnknown.delete(row.txid);
+      } catch (e) {
+        if (hasCode(e, "credits.top_up_pending")) this.answeredUnknown.delete(row.txid);
+        throw e;
+      }
       return null;
     });
   }

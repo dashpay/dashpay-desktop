@@ -9,37 +9,31 @@ export const masternodes = {
     more: "More",
     showEnded: "Show ended proposals",
     hideEnded: "Hide ended proposals",
-    numbers: "Governance numbers…",
+    numbers: "Governance numbers",
     search: "Search proposals",
     sortBy: "Sort by",
     disabled: "Governance data is off for this network.",
-    disabledHelp: "Turn it on to load proposals and votes from the network.",
     turnOn: "Turn on",
     turnOnFailed: "Couldn't turn on governance data.",
+    turnOffFailed: "Couldn't turn off governance data.",
     superblocksFailed: "Couldn't read the next superblocks.",
     failed: "Couldn't load proposals: no peer is serving governance data.",
     tryAgain: "Try again",
-    syncNote: "Counts appear when the sync is complete, never partly.",
+    syncNote: "Counts appear when the sync is complete.",
     browsingOnly: "Browsing only.",
-    browsingOnlyText: "This wallet holds no masternode voting keys, so it can read proposals but not vote. You can still create a proposal.",
+    browsingOnlyText: "This wallet has no voting keys.",
     watchOnly: "Watch-only wallet.",
-    watchOnlyText: "It shows proposals and the votes peers sent. Voting and creating a proposal need the wallet that holds the keys.",
+    watchOnlyText: "Voting and creating proposals need the wallet that holds the keys.",
     voteWatchOnly: "Voting needs the wallet that holds the voting keys",
     createWatchOnly: "Creating a proposal needs a wallet that can sign transactions",
     noVotingKey: "No masternode in this wallet can vote on this proposal",
     emptyMine: "You haven't created a proposal.",
     emptyNeedsVote: "You have voted on every open proposal.",
-    mineNote: "Proposals you create are kept with this wallet, so you can finish them after a restart; they travel in wallet backups.",
-    linkNote: "Copy the link to open it in your browser.",
-    privacy: "Voting with several masternodes together shows that one person controls them. Choose fewer to keep them unlinked.",
-    voteNote: "A new vote replaces that masternode's earlier one. The network accepts one change per masternode per hour.",
-    voteCounts: "The counts update as peers relay the votes.",
+    privacy: "Voting with several masternodes at once shows they have one owner.",
+    voteNote: "Each masternode can change its vote once an hour.",
     /** The proposal fee (funds copy): `fee` is the amount with its unit, "1 DASH". */
-    feeWarning: "Creating a proposal pays {fee} to the network. This fee is non-refundable regardless of outcome.",
-    feeAfter: "After it confirms, the wallet submits the proposal for you. You can close this window; Mine shows the progress.",
-    firstPaymentHelp: "Payments happen at superblocks, about every 29 days.",
-    nameHelp: "Lower case letters, digits, - and _",
-    linkHelp: "A page describing the proposal, such as a Dash Central or forum post",
+    feeWarning: "Proposal fee: {fee}. It isn't refunded.",
+    feeAfter: "The wallet submits it once the fee confirms.",
     submitting: "Sending…",
     /** "Oct 31 at 2:02 PM". */
     dateTime: "{date} at {time}",
@@ -62,31 +56,29 @@ export const masternodes = {
     minutesAgo: { one: "{count} min ago", other: "{count} min ago" },
     hoursAgo: { one: "{count} hour ago", other: "{count} hours ago" },
     clock: {
-      lastPayout: "{date} · last payout",
+      lastPayout: "{date}",
       cycleStart: "cycle start",
-      cutoff: "estimated cutoff, {date}",
+      cutoff: "cutoff {date}",
       block: "block {height}",
       tooltip:
-        "Votes cast before about block {cutoff} (the estimated cutoff) count for the {payout} payout at block {next}. Later votes still count, but may only change later payouts.",
+        "Votes before about block {cutoff} count for the {payout} payout at block {next}.",
       dueTitle: "Payout due now ({block})",
       dueSub: "The {payout} payout is being made now.",
-      openTitle: "About {left} left to vote for the {payout} payout",
-      openSub: "Next payout to proposals: {payout}, around {hour} · {block}. Later votes may only count for later payouts.",
+      openTitle: "About {left} left to vote",
       /** The status bar's item. */
       statusBar: "{payout} votes: about {left} left",
       lateTitle: "Votes now may be too late for the {payout} payout",
-      lateSub: "They still count for later ones. Payout in about {left} · {block}.",
+      lateSub: "Payout in about {left}.",
     },
     budget: {
-      title: "Budget for {date}",
-      estimate: "from peers, an estimate",
+      title: "Budget",
       passing: {
-        one: "{allocated} of {budget} goes to {count} passing proposal",
-        other: "{allocated} of {budget} goes to {count} passing proposals",
+        one: "{allocated} of {budget} to {count} proposal",
+        other: "{allocated} of {budget} to {count} proposals",
       },
       over: {
-        one: "{count} more passes the vote but doesn't fit ({amount})",
-        other: "{count} more pass the vote but don't fit ({amount})",
+        one: "{count} more over budget ({amount})",
+        other: "{count} more over budget ({amount})",
       },
       available: "{amount} available",
       afterSync: "What passing proposals take shows after sync",
@@ -116,7 +108,6 @@ export const masternodes = {
     /** How far a proposal is over or short of the funding line: `margin` is a signed number of votes. */
     marginOver: "about {margin} over",
     marginShort: "about {margin} short",
-    marginRange: "{margin}; {low} to {high}",
     /** The part of an ask after its amount: "once", "× 3 payments". */
     once: "once",
     times: { one: "× {count} payment", other: "× {count} payments" },
@@ -125,24 +116,22 @@ export const masternodes = {
     /** "× 3 payments, Nov 4 to Jan 3". */
     askSpan: "{payments}, {from} to {to}",
     note: {
-      closeCall: "within the margin of the votes seen",
-      passing: "paid {date} if it stays above the line",
-      passingNext: "paid at the next superblock if it stays above the line",
-      unfunded: "passes the vote, but proposals with more votes use up the budget",
-      voting: "needs about {votes} more net yes votes",
-      votingUnknown: "needs more net yes votes",
-      failing: "more no than yes votes",
-      funded: "paid in the last superblock",
-      confirming: "its fee is still confirming",
-      lapsed: "all payments made or the end date passed",
+      closeCall: "within the margin",
+      passing: "paid {date}",
+      passingNext: "paid at the next superblock",
+      unfunded: "others with more votes use the budget",
+      voting: "needs about {votes} more net yes",
+      votingUnknown: "needs more net yes",
+      failing: "more no than yes",
+      funded: "paid last superblock",
+      confirming: "fee confirming",
+      lapsed: "all paid or expired",
     },
     votes: {
       head: "about {net} net yes · needs {threshold}",
       yes: "Yes about {votes}",
       no: "No about {votes}",
       abstain: "Abstain about {votes}",
-      exact: "From the votes peers sent. Unseen votes can change it.",
-      range: "From the votes peers sent: {low} to {high} net yes. Unseen votes can change it.",
     },
     /** A masternode without a label: `hash` is the start of its ProTx hash. */
     masternodeNamed: "Masternode {hash}",
@@ -153,6 +142,8 @@ export const masternodes = {
     you: {
       none: "You: no vote seen",
       one: "You: {outcome} (last seen)",
+      unsent: "You: {outcome} (not sent yet)",
+      someUnsent: "You: {count} of {total} not sent yet",
       some: "You: {seen} of {total} seen voting",
     },
     /** An ask and the wallet's votes: "1,500 Ð × 3 payments · You: Yes (last seen)". */
@@ -165,13 +156,19 @@ export const masternodes = {
       },
       undated: "{outcome} · last vote seen",
       dated: "{outcome} · last vote seen {ago}",
+      /** A vote cast here that no peer has yet, and one whose deadline passed first. */
+      waiting: "{outcome} · not sent yet",
+      missed: "Your {outcome} vote wasn't sent in time",
+      missedAfter: "Your {outcome} vote wasn't sent in time · {seen}",
     },
     node: {
       none: "None",
-      banned: "PoSe banned: a banned masternode can't vote",
+      banned: "Banned: can't vote",
       recent: "Voted {outcome} {ago} · can change after {time}",
+      waiting: "Voted {outcome} {ago}, not sent yet · can change after {time}",
+      stillWaiting: "{custody} · {outcome} not sent yet",
       /** The key a masternode votes with: the keychain's, or a key added to a tracked masternode. */
-      keychain: "key in this wallet · voting key {index}",
+      keychain: "voting key {index}",
       added: "key you added",
       eligibleShared: {
         one: "{custody} · 1 masternode uses this key",
@@ -204,16 +201,21 @@ export const masternodes = {
       same_timestamp: "A vote with the same time is already known. Try again in a second.",
       too_often: "The network accepts one change per masternode per hour.",
       too_far_ahead: "This computer's clock is ahead. Check the date and time.",
+      "too_far_ahead@mobile": "This device's clock is ahead. Check the date and time.",
       key_limit: "This voting key has voted too often on this proposal.",
+      not_kept: "The wallet couldn't save this vote. Try again.",
     },
     refusedVote: "The network refused the vote.",
     result: {
       title: { one: "{sent} of {count} vote sent", other: "{sent} of {count} votes sent" },
+      /** Cast with no peer connected. */
+      waitingTitle: { one: "{sent} of {count} vote waiting to be sent", other: "{sent} of {count} votes waiting to be sent" },
       line: "{outcome} · weight {sent} of {total}",
       sent: "weight {weight} · {peers}",
-      reconnects: "sent when the wallet reconnects",
+      reconnects: "sent when the wallet reconnects, if voting is still open",
       peers: { one: "to {count} peer", other: "to {count} peers" },
       chipSent: "Sent",
+      chipWaiting: "Waiting",
       chipNotSent: "Not sent",
     },
     errors: {
@@ -224,7 +226,7 @@ export const masternodes = {
       listUnavailable: "The masternode list hasn't loaded yet. Try again in a moment.",
       invalidProposal: "Some details of the proposal aren't valid.",
       submitRefused: "This proposal can't be submitted now.",
-      inProgress: "A proposal with this name is already in progress, and its fee may have gone out. Don't pay again: Mine shows it.",
+      inProgress: "A proposal with this name is already in progress. Don't pay again: Mine shows it.",
       notImplemented: "This isn't available yet.",
     },
     /** Why a proposal can't be submitted, by the engine's reason. */
@@ -242,19 +244,19 @@ export const masternodes = {
     mine: {
       title: "Mine",
       submit: "Submit",
-      unsent: "Created {date} · its fee hasn't been seen on the network",
+      unsent: "Created {date} · fee not seen on the network",
       /** Confirmations: "0 of 1", "3 of 6". */
       of: "{done} of {total}",
-      paidWaiting: "Fee paid {date} · waiting for its first confirmation, then the wallet submits it",
-      paidConfirmed: "Fee paid {date} · confirmed; the wallet is submitting it",
+      paidWaiting: "Fee paid {date} · confirming",
+      paidConfirmed: "Fee paid {date} · submitting",
       paid: "Fee paid {date}",
       noPeer: "No peer accepted the proposal. Try again in a few minutes.",
       syncOff: "Governance data is off. Turn it on to submit.",
-      waitingSync: "Waiting for governance data to load, then the wallet submits it",
-      confirming: "Submitted after the first confirmation · fully valid after {count}",
+      waitingSync: "Waiting for governance data",
+      confirming: "Submitted · valid after {count} confirmations",
       submittedAt: "Submitted {date}",
       created: "Created {date}",
-      feeFailed: "The fee transaction was rejected or replaced, so this proposal can't be submitted.",
+      feeFailed: "The fee was rejected or replaced, so this proposal can't be submitted.",
     },
     sort: {
       closest: "Closest to passing",
@@ -275,14 +277,14 @@ export const masternodes = {
       amountEmpty: "Enter the amount of each payment.",
     },
     cutoffSoon:
-      "The estimated cutoff for the {first} payout is in about {left}, so the first payment is {second}. New proposals rarely gather enough votes in a day.",
+      "The {first} payout closes in about {left}, so the first payment is {second}.",
     /** "Dec 4, 2026 (block 2,391,664)". */
     superblock: "{date} (block {height})",
     onePayment: "One payment.",
     lastPayment: "Last payment {date}.",
     lastPaymentAbout: "Last payment about {date}.",
     budgetNotice:
-      "Up to {budget} is available at each superblock. From the votes peers have sent, passing proposals already ask for about {allocated}, so yours fits only if it passes with more votes than others that don't fit.",
+      "Up to {budget} is paid per superblock, and passing proposals already ask about {allocated}: yours needs more votes than some of them.",
     numbersSheet: {
       title: "Governance numbers",
       cycle: "This cycle",
@@ -295,21 +297,21 @@ export const masternodes = {
       weight: "Voting weight",
       fundingLine: "Funding line",
       budget: "Budget",
-      passing: "Passing, estimated",
+      passing: "Passing",
       data: "Data",
       block: "Block {height}",
       noneYet: "None yet",
-      cutoffValue: "Block {height} · about {date}: votes after it may be too late for the {payout} payout",
+      cutoffValue: "Block {height} · about {date}",
       nextValue: "Block {height} · about {date}",
-      cycleValue: "{blocks} blocks; the network starts fixing a payout {window} blocks before its superblock",
-      weightValue: "{weight}: {regular} masternodes and {evonodes} evonodes, which count 4 each",
-      fundingLineValue: "{votes} net yes votes: a tenth of the weight, and at least the minimum quorum",
+      cycleValue: "{blocks} blocks",
+      weightValue: "{weight}",
+      fundingLineValue: "{votes} net yes",
       budgetValue: "{amount} per superblock",
-      passingValue: "about {amount} to about {passing} of {open} open · about {over} more over budget",
+      passingValue: "about {amount} to {passing} of {open}",
       afterSync: "after sync",
       dataValue: {
-        one: "Block {height} · {count} peer; some votes may be missing",
-        other: "Block {height} · {count} peers; some votes may be missing",
+        one: "Block {height} · {count} peer",
+        other: "Block {height} · {count} peers",
       },
     },
     page: {
@@ -331,7 +333,7 @@ export const masternodes = {
       link: "Link",
       copyLink: "Copy link",
       copyHash: "Copy proposal hash",
-      votesWeighted: "Votes, weighted",
+      votesWeighted: "Votes",
       yourMasternodes: "Your masternodes",
       /** After a masternode's name, when it counts more than once. */
       weight: "· weight {weight}",
@@ -345,6 +347,10 @@ export const masternodes = {
       ask: "Enter your passphrase to vote.",
       /** The ask, the chip and the votes: "1,500 Ð once · Passing about 400 net yes · needs 350". */
       summary: "{amount} {payments} · {chip} {votes}",
+      /** A phone's first header line, the ask: "1500.00 Ð × 3 payments". */
+      amountLine: "{amount} {payments}",
+      /** A phone's second header line, the standing: "Passing about 771 net yes · needs 357". */
+      standing: "{chip} {votes}",
       yourVote: "Your vote",
       with: "Vote with",
       weight: "Weight",
@@ -394,16 +400,15 @@ export const masternodes = {
       fee: "Fee",
       feeValue: "{fee} + network fee {networkFee}",
       youPay: "You pay",
-      firstMoved: "The first payment moved to {date}: the one you chose has passed. Check the dates before you pay.",
-      feeChanged: "The network fee changed to {networkFee}, so you pay {total} in all. Nothing was paid: check the figures and press Pay again.",
-      json: "Proposal data (JSON)",
+      firstMoved: "The first payment moved to {date}. Check the dates before you pay.",
+      feeChanged: "The network fee changed to {networkFee} ({total} in all). Nothing was paid. Check the figures and pay again.",
       checkingMade: "Checking whether the proposal was made…",
-      made: "<strong>{name} was made, and its fee may have gone out.</strong> Don't pay again: Mine shows it and sends it on from there.",
+      made: "<strong>{name} was made, and its fee may have gone out.</strong> Don't pay again: Mine shows it.",
       showInMine: "Show it in Mine",
       inProgress:
-        "<strong>{name} is already in progress in this wallet, so Pay stays off.</strong> Nothing was paid just now. Mine shows it and sends it on from there; for another proposal, go back and use another name.",
+        "<strong>{name} is already in progress.</strong> Nothing was paid. Mine shows it. For another proposal, use another name.",
       underway:
-        "A payment for a proposal named {name} is already under way, so Pay stays off. Nothing was paid just now. Mine shows it once it's saved; for another proposal, go back and use another name.",
+        "A payment for {name} is already under way. Nothing was paid. Mine shows it once it's saved.",
       unknown: "Couldn't check whether the proposal was made, so Pay stays off: its fee may have gone out.",
       checkAgain: "Check again",
       back: "Back",
@@ -415,9 +420,7 @@ export const masternodes = {
   },
   /** Masternodes ▸ My masternodes (MG-10 §1.2, S1). Collateral, payout and key lines are funds copy. */
   myMasternodes: {
-    tab: "My masternodes",
-    /** `height` is a block height, grouped for the display language. */
-    listHeight: "Masternode list at block {height}",
+    tab: "My nodes",
     loading: "Loading the masternode list…",
     listSyncing: "list syncing",
     failed: "Couldn't read your masternodes.",
@@ -427,41 +430,32 @@ export const masternodes = {
     payoutsFailedWith: "Couldn't read this masternode's payouts. {reason}",
     tryAgain: "Try again",
     emptyTitle: "No masternodes yet",
-    emptyText:
-      "Masternodes and evonodes registered with this wallet's keys appear here after the wallet syncs. You can also track any masternode on the network by its IP address or ProTx hash.",
+    /** Under it when no coin could be a collateral: what the list is for. */
+    emptyLine: "Masternodes you run show here.",
     /** `amount`: the collateral, 1,000 in English. */
-    emptyCoin: "This wallet holds a {amount} Dash output that can be a masternode collateral.",
-    emptyPoints: {
-      own: { title: "Own one", text: "Lock {amount} Dash ({evonode} for an evonode) as collateral. It stays in your wallet." },
-      runs: { title: "Someone runs it", text: "A hosting provider, or you, runs the server. The wallet never needs the server's key." },
-      earn: { title: "Earn and vote", text: "Payouts arrive in this wallet, and the node votes on how the network spends its budget." },
-    },
+    emptyCoin: "You have {amount} Dash that can be a masternode collateral.",
     watchOnly: "Watch-only wallet.",
     watchOnlyText:
-      "It shows the masternodes whose collateral or payout address it watches, and their payouts. Voting, registering and changing keys need the wallet that holds the keys.",
-    unmatched: "The wallet can't match these payments to a masternode.",
+      "Voting, registering and changing keys need the wallet that holds the keys.",
+    unmatched: "Some payouts can't be matched to a masternode.",
     incomplete: "This network has shared masternodes, whose payouts it can't tell apart yet.",
     /** `unmatched` and `incomplete` as one note. */
-    unmatchedIncomplete: "The wallet can't match these payments to a masternode. This network has shared masternodes, whose payouts it can't tell apart yet.",
+    unmatchedIncomplete: "Some payouts can't be matched to a masternode yet.",
     seeInActivity: "See in Activity",
-    banned: "This masternode is banned and earns nothing.",
+    banned: "Banned: it earns nothing.",
     /** The operator, not this wallet, fixes a banned node: it needs the operator key. */
-    bannedText: "The server stopped doing its work. Your operator fixes the server, then sends a service update from the node. The wallet can't do that: it needs the operator key.",
-    /** After the banned text, only when Change keys or payout is offered. */
-    bannedMove: "To move to another operator, use Change keys or payout.",
+    bannedText: "Ask your operator to fix the server.",
     bannedTextSeen:
-      "This wallet first saw it banned on {date}: the server stopped doing its work. Your operator fixes the server, then sends a service update from the node. The wallet can't do that: it needs the operator key.",
+      "Stopped working {date}. Ask your operator to fix the server.",
     vote: "Vote on proposals",
     voteWatchOnly: "Voting needs the wallet that holds the voting keys",
     voteBanned: "A banned masternode can't vote",
     voteNoKey: "Its voting key is not in this wallet",
     voteRetired: "A retired masternode can't vote",
     voteRegistering: "A masternode can vote once its registration confirms",
-    rename: "Rename…",
+    rename: "Rename",
     renameTitle: "Rename masternode",
     renameName: "Name",
-    /** A masternode's name is kept for every wallet on this network (app.sqlite's global settings, or the tracked registry). */
-    renameHelp: "Only DashPay Desktop on this computer sees it. Leave it empty for the default name.",
     cancel: "Cancel",
     save: "Save",
     copyHash: "Copy ProTx hash",
@@ -471,7 +465,6 @@ export const masternodes = {
     sharedPayout: "Matched by payout address: masternodes that share it show the same payments.",
     flaggedHeading: "Payments to this payout address (may include shared-masternode payouts)",
     payoutsHeading: "Payouts, last 30 days",
-    payoutProvenance: "from this wallet's registration records; a change made elsewhere wouldn't show here",
     /** A payout group's line: its total, then how many payments. */
     payoutsIn: { one: "{amount} in {count} payment", other: "{amount} in {count} payments" },
     kind: { masternode: "Masternode", evonode: "Evonode" },
@@ -493,7 +486,6 @@ export const masternodes = {
       active: "{count} active",
       activeTracked: "{active} active · {tracked} tracked",
       payoutsLabel: "Payouts, last 30 days",
-      payoutsNote: "in masternode payouts",
       unattributedNote: "of coinbase income to this wallet. {note}",
     },
     pane: "Masternode",
@@ -508,9 +500,10 @@ export const masternodes = {
     },
     watched: "{role} (watched)",
     registrar: {
-      registration_unavailable: "Changing keys needs this masternode's registration, which this wallet doesn't hold.",
+      registration_unavailable: "This wallet doesn't hold this masternode's registration, so it can't change keys.",
+      /** An evonode with an owner or payout key a dwcli import left (the app adds voting keys only). */
       registrationUnavailableWithdraw:
-        "Changing keys needs this masternode's registration, which this wallet doesn't hold. You can still withdraw evonode rewards with an added owner or payout key.",
+        "This wallet doesn't hold this masternode's registration, so it can't change keys. You can still withdraw evonode rewards.",
       no_owner_key: "This wallet doesn't hold this masternode's owner key.",
       vault_locked: "Unlock to check the keys you added.",
     },
@@ -537,14 +530,14 @@ export const masternodes = {
     activity: { payouts: "Payouts of {name}", flagged: "Payments to {name}'s payout address" },
     /** Change keys or payout (ProUpRegTx): signed with the owner key, never the operator key. */
     changeKeys: {
-      action: "Change keys or payout…",
+      action: "Change keys or payout",
       /** Why Change keys or payout is off while the ProRegTx is not in a block: a registrar update names the listed registration. */
       registering: "You can change keys or payout once its registration confirms",
       /** Off while the synced list doesn't have it yet, as after its registration's first block. */
       unlisted: "You can change keys or payout once the masternode list includes it",
       title: "Change keys or payout",
       intro:
-        "Sends a registrar update signed with this masternode's owner key. The masternode uses the new keys and payout address once the update is in a block.",
+        "Signed with the owner key. The new keys apply once the update is in a block.",
       operator: {
         legend: "Operator key",
         keep: "Keep the current operator key",
@@ -608,10 +601,10 @@ export const masternodes = {
       /** The grant asked for less than the fee coin selection settled on. */
       feeChanged: "The network fee changed. Check the new fee, then send again.",
       /** Sent, but the hand-off couldn't be confirmed. */
-      sentUnsure: "The wallet couldn't confirm it reached the network. It keeps checking; nothing more to do now.",
+      sentUnsure: "Couldn't confirm it reached the network. The wallet keeps checking.",
       notSent: {
         title: "This change didn't go out",
-        text: "It's signed and saved, but the wallet couldn't hand it to the network. Send it again, or discard it to make a different change.",
+        text: "Signed and saved, but not sent. Send it again, or discard it.",
         noPeers: "The wallet had no connected peers.",
         resend: "Send again",
         resending: "Sending…",
@@ -622,34 +615,33 @@ export const masternodes = {
     },
     /** More ▸ Service update or revoke…: operator-signed, so an explanation only (MG-00 D24). */
     operatorSheet: {
-      menu: "Service update or revoke…",
+      menu: "Service update or revoke",
       title: "Service update or revoke",
       hosted:
-        "Your operator signs these with the operator key, which stays on the server. DashPay Desktop doesn't hold that key, so it can't send them.",
+        "Your operator sends these from the server. This wallet can't: it doesn't hold the operator key.",
       selfRun:
-        "This wallet derives your operator key, but DashPay Desktop doesn't use it to sign service updates or revocations. Send those from your node; the secret is in Masternode keys.",
+        "Send these from your node. The operator secret is in Masternode keys.",
       covers:
-        "A service update sets a new IP address or port (and an evonode's Platform ports), and brings a banned node back once its server is fixed. A revocation ends the operator's role.",
+        "A service update changes the IP address or port and brings a banned node back. A revocation ends the operator's role.",
       instead: "From this wallet you can:",
       replace: "Replace the operator: Change keys or payout gives the masternode a new operator key.",
       end: "End the masternode: spend or move its collateral.",
       elsewhere:
-        "This wallet holds neither the owner key nor the collateral. Whoever holds the owner key can replace the operator, and whoever holds the collateral can end the masternode.",
+        "This wallet holds neither the owner key nor the collateral.",
       close: "Close",
     },
     /** Track a masternode (MG-10 §1.3). */
     track: {
-      menu: "Track a masternode…",
+      menu: "Track a masternode",
       title: "Track a masternode",
       query: "IP address or ProTx hash",
-      queryHelp: "Find any masternode on the network to follow it here.",
       find: "Find",
       results: "Masternodes found",
       votingAddress: "voting address {address}",
       alreadyTracked: "Already tracked",
       label: "Name (optional)",
       /** A tracked masternode's name is the tracked registry's, which every wallet on this network reads. */
-      labelHelp: "Only DashPay Desktop on this computer sees it.",
+      labelHelp: "Only you see this name.",
       submit: "Track",
       invalid: "Enter an IP address and port, or a 64-character ProTx hash.",
       none: "No masternode with this address or ProTx hash is in the masternode list.",
@@ -657,7 +649,7 @@ export const masternodes = {
       list_unavailable: "The masternode list is still loading. Try again in a moment.",
     },
     keys: {
-      menu: "Add keys…",
+      menu: "Add keys",
       title: "Add a key",
       votingHelp: "Lets this wallet vote on proposals and usernames with this masternode.",
       role: "Key type",
@@ -671,16 +663,17 @@ export const masternodes = {
       savedOwner: "Saved. The wallet can check this owner key once a loaded wallet holds the registration.",
       input: "Private key",
       inputHelp:
-        "Compressed WIF or 64 hex characters. This key is available to every wallet on this computer. Backups don't include it. Keep your own copy.",
+        "Compressed WIF or 64 hex characters. Every wallet on this computer can use it. Backups don't include it: keep your own copy.",
+      "inputHelp@mobile": "Compressed WIF or 64 hex characters. Every wallet on this device can use it. Backups don't include it: keep your own copy.",
       submit: "Add key",
       done: "Done",
       matched: "Matches this masternode's voting key.",
-      unchecked: "Saved. This masternode isn't in the masternode list now, so the key can't be checked. It can vote once the key matches.",
+      unchecked: "Saved. It can be checked once this masternode is in the list.",
       mismatch: "This key doesn't belong to this masternode.",
       invalid: "Enter the private key as a compressed WIF for this network, or as 64 hex characters.",
       locked: "Unlock to add a key.",
       /** A key already attached for the role: Add key never replaces one. `role`: a `roleWord`. */
-      exists: "A {role} key is already added for this masternode on this computer. Remove it first.",
+      exists: "A {role} key is already added for this masternode. Remove it first.",
       added: "Keys you added",
       addedLocked: "Keys you added: unlock to see",
       /** A key's role, lower case mid-sentence. */
@@ -691,10 +684,49 @@ export const masternodes = {
       removeRow: "Remove {role} key",
       removeTitle: "Remove the {role} key?",
       removeText:
-        "This deletes it from DashPay Desktop on this computer, for every wallet. It isn't in your backups, so keep your own copy if you'll need it again.",
+        "This deletes it from this computer, for every wallet. Backups don't include it: keep your own copy.",
+      "removeText@mobile": "This deletes it from this device, for every wallet. Backups don't include it: keep your own copy.",
       removeConfirm: "Remove key",
       check: { matched: "matches", unchecked: "not checked", key_mismatch: "doesn't match" },
       line: "{role} · {check}",
+    },
+    /** Import keys: many masternodes' keys at once, pasted or read from a file by the app itself. */
+    importKeys: {
+      menu: "Import keys",
+      title: "Import masternode keys",
+      intro: "Add the owner, voting or payout keys of many masternodes at once. Each masternode joins My masternodes.",
+      input: "Private keys, one per line",
+      inputHelp:
+        "Compressed WIF or 64 hex characters. If a key isn't found, add its masternode's ProTx hash after it: key:ProTx hash. Lines that start with # are skipped. Every wallet on this computer can use these keys. Backups don't include them: keep your own copy.",
+      "inputHelp@mobile":
+        "Compressed WIF or 64 hex characters. If a key isn't found, add its masternode's ProTx hash after it: key:ProTx hash. Lines that start with # are skipped. Every wallet on this device can use these keys. Backups don't include them: keep your own copy.",
+      file: "Choose a file",
+      /** Off: a line's ProTx hash is looked up only when it is a masternode the wallet already knows. */
+      unlisted: "Include masternodes that left the masternode list",
+      unlistedHelp: "Looks up the ProTx hash beside each WIF key on Platform. Tick this only if no line holds two keys. A line of two 64-hex values is never looked up this way.",
+      submit: "Import keys",
+      busy: "Checking each key…",
+      locked: "Unlock to import keys.",
+      empty: "Paste at least one private key.",
+      tooMany: "One import takes up to 500 keys. Import a longer list in parts.",
+      refused: "Couldn’t read keys from this file. It must be a text file of up to 500 keys, one per line.",
+      pasteRefused: "Couldn’t read these lines. Paste up to 500 keys, one per line.",
+      added: { one: "Keys added for {count} masternode.", other: "Keys added for {count} masternodes." },
+      already: { one: "{count} key was already added.", other: "{count} keys were already added." },
+      nothing: "No key was added.",
+      problems: "Not imported",
+      /** One line of the list that wasn't imported; `line` is its number in what was pasted. */
+      result: {
+        invalid: "Line {line}: not a private key for this network.",
+        not_found: "Line {line}: no masternode found for this key. Add its ProTx hash after the key.",
+        unknown_masternode: "Line {line}: no masternode found with this ProTx hash. For a masternode that left the masternode list, write the line as WIF key:ProTx hash and tick “Include masternodes that left the masternode list”.",
+        no_role: "Line {line}: not an active owner, voting or payout key of this masternode.",
+        unavailable: "Line {line}: couldn't check this key yet. Try again once the wallet has synced and Platform answers.",
+        key_exists: "Line {line}: another key is already added for this masternode. Remove it first.",
+        failed: "Line {line}: the key couldn't be saved. Try again.",
+      },
+      withdraw: "Withdraw rewards",
+      done: "Done",
     },
     /** Stop tracking (MG-10 §1.2). */
     untrack: {
@@ -705,9 +737,14 @@ export const masternodes = {
         one: "The key you added for it is deleted from DashPay Desktop on this computer, in every wallet. Keep your own copy if you'll need it again.",
         other: "The {count} keys you added for it are deleted from DashPay Desktop on this computer, in every wallet. Keep your own copy if you'll need them again.",
       },
+      "keys@mobile": {
+        one: "The key you added for it is deleted from DashPay Desktop on this device, in every wallet. Keep your own copy if you'll need it again.",
+        other: "The {count} keys you added for it are deleted from DashPay Desktop on this device, in every wallet. Keep your own copy if you'll need them again.",
+      },
       /** While the vault is locked the added keys aren't read, so their count isn't known. */
       keysUnknown:
-        "Any keys you added for it are deleted from DashPay Desktop on this computer, for every wallet. They aren't in your backups, so keep your own copy if you'll need them again.",
+        "Any keys you added for it are deleted from this computer. Keep your own copy if you'll need them.",
+      "keysUnknown@mobile": "Any keys you added for it are deleted from this device. Keep your own copy if you'll need them.",
       submit: "Stop tracking",
     },
     errors: {
@@ -732,12 +769,12 @@ export const masternodes = {
       in_flight: "Another step on this masternode is still running.",
       operation_state: "This item changed since you opened it.",
       update_pending:
-        "An earlier change to this masternode hasn't reached the masternode list yet. Wait for it, or discard it in In progress if it was never sent.",
+        "An earlier change hasn't reached the masternode list yet. Wait, or discard it in In progress if it was never sent.",
       update_pending_sent:
-        "An earlier change to this masternode was sent but hasn't reached the masternode list yet. Wait for it to confirm. If it never will, because it was replaced or dropped from the network, abandon it in Activity. That frees its coins, and you can make a new change. Don't abandon a change that may still be on the network.",
+        "An earlier change was sent but hasn't confirmed. Wait for it. If it never will, abandon it in Activity, then try again. Don't abandon one that may still confirm.",
       update_superseded: "A newer change to this masternode replaced this one.",
       update_abandoned_pending:
-        "An abandoned change to this masternode may still confirm, and it would undo this one. To clear it, send one of that change's coins to yourself. You can make this change once that payment is in a block.",
+        "An abandoned change may still confirm and undo this one. Send one of its coins to yourself, then try again once that's in a block.",
       share_not_mine: "This share isn't held by this wallet.",
       shared_too_early: "Available once the masternode list includes the registration.",
       shared_registration_unknown: "This wallet's history doesn't hold this masternode's registration.",
@@ -748,7 +785,7 @@ export const masternodes = {
   /** The registration wizard (MG-10 §1.6, MG-00 `reg-*`). Amounts and fees are funds copy. */
   register: {
     setUp: "Set up a masternode",
-    sendOff: "You can review this registration, but this version can't send it yet. Nothing has been sent.",
+    sendOff: "This version can't send registrations yet. Nothing was sent.",
     watchOnly: "To register a masternode, open the wallet that holds its keys. This wallet is watch-only.",
     titleRegular: "Set up a masternode",
     titleEvonode: "Set up an evonode",
@@ -759,6 +796,7 @@ export const masternodes = {
     continue: "Continue",
     register: "Register",
     registering: "Registering…",
+    tryAgain: "Try again",
     done: "Done",
     discardTitle: "Discard this registration?",
     discardText: "Nothing was sent.",
@@ -767,50 +805,43 @@ export const masternodes = {
     type: {
       what: "What are you setting up?",
       regular: "Masternode",
-      regularText: "{amount} Dash collateral. Runs Dash Core.",
+      regularText: "{amount} Dash collateral.",
       evonode: "Evonode",
-      evonodeText: "{amount} Dash collateral. Also runs Dash Platform and earns Platform rewards.",
+      evonodeText: "{amount} Dash collateral.",
       who: "Who runs the server?",
       hosted: "A hosting provider, or someone else",
-      hostedText: "They give you an operator key (a public key), the server's address and their fee. You keep the collateral and the owner key.",
+      hostedText: "You keep the collateral and owner key.",
       self: "I run it myself",
-      selfText: "The wallet fills in the operator key from its masternode keys. You copy the operator secret to your server later, from Masternode keys.",
     },
     collateral: {
       where: "Where is the {amount} Dash collateral?",
-      intro: "The collateral stays yours. While it is unspent the masternode stays registered; spending it ends the masternode.",
+      intro: "The collateral stays yours. Spending it ends the masternode.",
       fundNew: "Send it from this wallet",
-      fundNewText: "Moves {amount} Dash to a new address in this wallet, in the same transaction as the registration.",
       available: "Available: {amount}",
       existing: "Use a {amount} Dash output already in this wallet",
-      existingText: "Pick an unspent output of exactly {amount} Dash.",
       noCoins: "This wallet has no unspent output of exactly {amount} Dash.",
       confirmations: { one: "{count} confirmation", other: "{count} confirmations" },
       locked: "Locked",
       external: "It is in another wallet",
-      externalText: "For example dash-qt or a hardware wallet. Enter the output; before sending you sign a message with that wallet to prove it is yours.",
+      externalText: "You'll sign a message with it to prove it's yours.",
       outpoint: "Collateral output (transaction ID and index)",
-      outpointHelp: "As Dash Core shows it in Coin Control, for example 5d0e…7b42:1.",
+      outpointHelp: "For example 5d0e…7b42:1",
       address: "Collateral address",
-      addressHelp: "The address that holds the output. You'll sign a message with it before the registration is sent.",
     },
     operator: {
       hostedTitle: "Your operator's details",
-      hostedIntro: "Copy these from your hosting provider. None of them is secret.",
       selfTitle: "Your server's details",
-      selfIntro: "You run this masternode, so its operator key comes from this wallet's masternode keys (keypair {index}). After registering, copy the operator secret from Masternode keys to your server.",
-      selfIntroEvo: "You run this evonode, so the operator key and the Platform node key come from this wallet's masternode keys (operator keypair {index}, Platform node keypair {node}). After registering, copy their secrets to the server from Masternode keys.",
+      selfIntro: "After registering, copy its secret to your server.",
+      selfIntroEvo: "After registering, copy both secrets to your server.",
       key: "Operator public key",
-      keyHelp: "The key the server signs with. Your operator keeps the matching secret on the server; never paste a secret here.",
+      keyHelp: "Never paste a secret here.",
       enterInstead: "Enter one instead",
       useWallet: "Use this wallet's key",
       service: "Server address (IP and port)",
-      serviceHelp: "Ask your operator for it. A masternode registered without an address earns nothing until the operator adds one.",
       /** The server address field's placeholder: the format, not an address. */
       servicePlaceholder: "IP address:{port}",
-      serviceHelpSelf: "Your server's public IPv4 address and its port, written as address:port. Masternodes on {network} use port {port}.",
       share: "Operator's share of payouts",
-      shareHelp: "The operator gets this share of every payout once they set their payout address from the server; until then it stays with you. Leave it at 0 unless you agreed on a share.",
+      shareHelp: "Leave at 0 unless you agreed on one.",
       nodeId: "Platform node ID",
       nodeIdHelp: "Identifies the server on Dash Platform. Derived from its Platform node key.",
       p2pPort: "Platform P2P port",
@@ -846,7 +877,7 @@ export const masternodes = {
       collateralExisting: "{outpoint}, {amount} in this wallet",
       collateralExternal: "{outpoint}, in another wallet",
       collateralLocked: "Locked against spending while the masternode is registered",
-      collateralKeepUnspent: "Keep it unspent in the wallet that holds it. Spending it removes this masternode from the masternode list.",
+      collateralKeepUnspent: "Keep it unspent. Spending it ends this masternode.",
       server: "Server",
       operatorKey: "Operator key",
       fromOperator: "{key}, from your operator",
@@ -863,8 +894,8 @@ export const masternodes = {
       feeValue: "{fee}, from this wallet",
       total: "Leaves this wallet",
       then: "Then",
-      thenHosted: "Send your operator the ProTx hash. The masternode earns once the server runs and the network accepts it.",
-      thenSelf: "Start your server with the operator secret from Masternode keys. If its setup asks for the ProTx hash, you'll see it after you register. The masternode earns rewards once it's registered and your server is running.",
+      thenHosted: "Send your operator the ProTx hash.",
+      thenSelf: "Start your server with the operator secret from Masternode keys.",
       onlyFee: "Only the fee leaves this wallet.",
       withCollateral: "The collateral moves to a new address in this wallet; only the network fee leaves it.",
       external: "Next, you sign a message with the wallet that holds the collateral.",
@@ -875,7 +906,7 @@ export const masternodes = {
     prove: {
       title: "Prove the collateral",
       heading: "Sign with the wallet that holds the collateral",
-      text: "The collateral {outpoint} is in another wallet. In that wallet, sign this message with the collateral's address (in dash-qt: File ▸ Sign message), then paste the signature here.",
+      text: "The collateral {outpoint} is in another wallet. Sign this message there with its address (in dash-qt: File ▸ Sign message) and paste the signature here.",
       address: "Address",
       message: "Message",
       signature: "Signature",
@@ -889,9 +920,9 @@ export const masternodes = {
       waiting: "waiting for 1 confirmation",
       hash: "ProTx hash",
       stepHosted: "Send your operator the ProTx hash. They start the server with it.",
-      stepSelf: "Copy the operator secret from Masternode keys to your server, then start it. If its setup asks for the ProTx hash, copy it from here.",
+      stepSelf: "Copy the operator secret from Masternode keys to your server and start it.",
       /** stepSelf for an evonode whose Platform node key is also from this wallet. */
-      stepSelfEvo: "Copy the operator secret and the Platform node secret from Masternode keys to your server, then start it. If its setup asks for the ProTx hash, copy it from here.",
+      stepSelfEvo: "Copy the operator and Platform node secrets from Masternode keys to your server and start it.",
       /** Beside stepSelf: closes the wizard and opens Masternode keys on the operator role. */
       openKeys: "Open Masternode keys",
       stepActive: "The masternode shows Active once the network sees the server.",
@@ -903,13 +934,13 @@ export const masternodes = {
     role: { owner: "owner", voting: "voting", operator: "operator", platform_node: "Platform node" },
     error: {
       serviceMissing: "Enter the server's IP address and port.",
-      serviceIpv4: "Use an IPv4 address and port, written as address:port. IPv6 and Tor addresses aren't supported yet.",
+      serviceIpv4: "Use an IPv4 address and port, as address:port.",
       /** `ip` is the address typed, without its port. */
       notPublic: {
         private: "Use your server's public IPv4 address. {ip} is a private address the network can't reach.",
         local: "Use your server's public IPv4 address. {ip} is a local address the network can't reach.",
-        shared: "Use your server's public IPv4 address. {ip} is an internet provider's shared address the network can't reach.",
-        example: "Use your server's public IPv4 address. {ip} is set aside for examples in documentation, so no server has it.",
+        shared: "Use your server's public IPv4 address. {ip} is a shared provider address.",
+        example: "Use your server's public IPv4 address. {ip} is a documentation example.",
         reserved: "Use your server's public IPv4 address. {ip} is a reserved address the network can't reach.",
         unknown: "Use your server's public IPv4 address. The network can't reach this one.",
       },
@@ -924,7 +955,7 @@ export const masternodes = {
       address: "Enter an address.",
       collateralInWallet: "This output is in this wallet: choose Use a {amount} Dash output already in this wallet.",
       /** Send it from this wallet, with less than the collateral confirmed. */
-      fundNewShort: "This wallet doesn't have {amount} Dash to send. Choose an output already in this wallet, or one in another wallet.",
+      fundNewShort: "This wallet doesn't have {amount} Dash. Choose an existing output, or one in another wallet.",
       votingIsOwner: "The voting address can't be the owner address.",
     },
     refused: {
@@ -958,14 +989,14 @@ export const masternodes = {
     overdue: "If this never confirms: abandon its transaction in Activity, then unlock one of its coins and spend it.",
     overdueDissolve: "It locks none of your coins. It confirms, or another dissolution replaces it.",
     abandoned:
-      "The coins this transaction spent are available again. It may still confirm if it reached the network. To make sure it never does, send one of its coins to yourself.",
+      "Its coins are available again. To make sure it never confirms, send one of them to yourself.",
     openInActivity: "Open in Activity",
     continue: "Continue",
     newMessage: "Get a new message",
     sendAgain: "Send again",
     discard: "Discard",
-    resendSent: "Send the same transaction again. It costs at most {debit}.",
-    resendNotSent: "Send it again. It costs at most {debit}.",
+    resendSent: "Send the same transaction again. At most {debit} leaves your wallet.",
+    resendNotSent: "Send it again. At most {debit} leaves your wallet.",
     resendTitle: "Send again",
     discardTitle: "Discard",
     discardText: {
@@ -982,13 +1013,13 @@ export const masternodes = {
   },
   /** Release collateral / Lock it again (MG-10 §1.7, MG-00 `upd-release`). */
   release: {
-    action: "Release collateral…",
+    action: "Release collateral",
     lockAgain: "Lock it again",
     title: "Release collateral",
-    text: "{name}'s {amount} Dash collateral is locked so you don't spend it by accident. Releasing it makes it spendable again.",
-    warning: "Spending the collateral ends the masternode at once. It leaves the list, stops earning and can't be brought back; a new masternode needs a new registration.",
+    text: "{name}'s {amount} Dash collateral is locked so you don't spend it by accident.",
+    warning: "Spending the collateral ends the masternode for good.",
     confirm: "I understand that {name} ends when I spend this collateral",
-    note: "Nothing is sent now. Until you spend the coins you can lock them again from this masternode's details.",
+    note: "Nothing is sent now.",
     release: "Release",
     cancel: "Cancel",
     released: "Collateral released: spending it ends this masternode.",
@@ -996,9 +1027,7 @@ export const masternodes = {
   },
   /** Masternodes ▸ Username voting (MG-07). */
   names: {
-    tab: "Username voting",
-    intro:
-      "When more than one identity asks for the same username, masternodes vote on who gets it. When voting ends, the contender with the most votes gets the name, unless Lock has more votes: then nobody does.",
+    tab: "Usernames",
     search: "Search usernames",
     yourUsername: "Your username",
     browsingOnly: "Browsing only.",
@@ -1011,21 +1040,21 @@ export const masternodes = {
     empty: "No usernames are being voted on",
     emptyHelp: "A vote starts when a second identity asks for a name someone has asked for.",
     loading: "Reading the votes on usernames from Platform…",
+    loadingMore: "Loading more usernames…",
+    loadMoreFailed: "Could not load more usernames.",
     failed: "Couldn't read the votes on usernames",
     /** A later read failed: the tab keeps the last one it had. */
     stale: "These votes may be out of date.",
     ended: "Voting on this name has ended",
     endedSentence: "Voting on this name has ended.",
     tryAgain: "Try again",
-    /** `changes` is `count` less one: the first vote is not a change. */
     limitNote: {
-      one: "Each masternode has {count} votes per username: its first vote and {changes} changes. This wallet counts the votes it sent, so votes sent from another wallet aren't included.",
-      other: "Each masternode has {count} votes per username: its first vote and {changes} changes. This wallet counts the votes it sent, so votes sent from another wallet aren't included.",
+      one: "Each masternode has {count} vote per username. Votes sent from another wallet aren't counted.",
+      other: "Each masternode has {count} votes per username. Votes sent from another wallet aren't counted.",
     },
-    privacy: "Voting with several masternodes together shows that one person controls them. Choose fewer to keep them unlinked.",
-    partial: "Platform lists the first 100 contenders of this name. Only those can get votes from this wallet.",
+    privacy: "Voting with several masternodes at once shows they have one owner.",
+    partial: "Only the first 100 contenders can get votes.",
     normalized: "Usernames are shown as Platform compares them: o reads as 0, and i and l as 1.",
-    counts: "The tally updates as Platform takes the votes.",
     lock: "Lock",
     abstain: "Abstain",
     vote: "Vote",
@@ -1079,8 +1108,8 @@ export const masternodes = {
     noVoteYet: "No vote yet",
     pane: {
       label: "Username vote",
-      closed: "Voting has ended. Platform gives the name out by these votes in its next block, and then it leaves this list.",
-      votesWeighted: "Votes, weighted",
+      closed: "Voting has ended. The name is given out in Platform's next block.",
+      votesWeighted: "Votes",
       copyIdentity: "Copy identity {identity}",
       copyIdentityTitle: "Copy identity",
       mostVotes: "Most votes",
@@ -1102,7 +1131,7 @@ export const masternodes = {
       weight: "Weight",
       itsVoteNow: "Its vote now",
       none: "None",
-      keychain: "key in this wallet · voting key {index}",
+      keychain: "voting key {index}",
       added: "key you added",
       eligible: "{custody} · {left}",
       eligibleBanned: "{custody} · PoSe banned, still votes on names · {left}",
@@ -1174,7 +1203,7 @@ export const masternodes = {
   /** Shared masternodes (MG-10 §2, MG-10b S5). Coins, debit and fee lines are funds copy. */
   shared: {
     title: "Shared masternode",
-    headerButton: "Shared masternode…",
+    headerButton: "Shared masternode",
     /** The Start or join wizard (`sh-start`): one question per step. */
     landing: {
       steps: { choose: "Start or join", terms: "Terms", invitation: "Message" },
@@ -1187,7 +1216,7 @@ export const masternodes = {
         v24: "Starting one waits until this wallet has seen evidence that v24 is active on {network}.",
       },
       join: "Join or continue",
-      joinText: "Paste any shared-masternode message someone sent you: an invitation, a reply, a signing request, a dissolve-together or key-change message, or a standby file.",
+      joinText: "Paste a message someone sent you: an invitation, reply, signing request, dissolve-together or key-change message, or a standby file.",
       /** Under Join where joining is refused (the engine refuses it on mainnet and before v24; on mainnet the
        * session sheet's Join is off too): the message is still read and saved. */
       joinOff: {
@@ -1195,30 +1224,30 @@ export const masternodes = {
         v24: "Joining waits until this wallet has seen evidence that v24 is active on {network}.",
       },
       /** A watch-only wallet: both choices are off, said once above them. */
-      watchOnly: "A watch-only wallet can't start or join a shared masternode. Open the wallet that holds its keys.",
+      watchOnly: "Open the wallet that holds the keys to start or join one.",
       /** The last step, above the paste box, whose label names the standby file's line. */
-      messageText: "Any shared-masternode message goes here: an invitation, a reply, a signing request, or a dissolve-together or key-change message.",
+      messageText: "Paste the message here: an invitation, reply, signing request, dissolve-together or key-change message.",
     },
     pasteLabel: "Paste the message you received, or one transaction line from a standby file",
     readPasted: "Read message",
     openFile: "Open file…",
-    joinMenu: "Join a shared masternode…",
+    joinMenu: "Join a shared masternode",
     facts: {
       shares: "Shares",
       sharesText: "2 to 8. Each is at least 100 Dash, and together they make exactly 1,000 Dash.",
       coins: "Your coins",
-      coinsText: "Stay in this wallet, reserved for the session, until the registration is sent. The coordinator also reserves the network fee.",
+      coinsText: "Reserved in this wallet until the registration is sent.",
       leaving: "Leaving",
       leavingText:
-        "Anyone can dissolve the masternode alone at any time and everyone gets their share back. In the early period, whoever leaves alone pays a penalty to the others.",
+        "Anyone can leave at any time and everyone gets their share back. Leaving early has a penalty.",
     },
     inProgress: "Sessions in progress",
     /** Before Create invitation and before Join, on every network. */
     reservationNote:
-      "Your share is paid from whole coins, and every coin chosen for it stays unavailable for other payments until you discard the session, even the part above your share. This version can't sign or send the registration yet.",
+      "Every coin chosen for your share stays reserved until you discard the session. This version can't send the registration yet.",
     /** B7 where sends are on: without its last sentence. */
     reservationNoteSends:
-      "Your share is paid from whole coins, and every coin chosen for it stays unavailable for other payments until you discard the session, even the part above your share.",
+      "Every coin chosen for your share stays reserved until you discard the session.",
     /** Where this wallet holds the registration: collapsed until the session is `overdue` (D49), then expanded; expanded it shows `abandon.ownFirst`. Under the spend back's row it shows a `spendBack.wayOut*` sentence instead, expanded once the spend back is overdue. */
     wayOut: {
       title: "Changed your mind? Ways to get your coins back ▸",
@@ -1245,7 +1274,7 @@ export const masternodes = {
     standbyHeld: "This wallet already holds it.",
     /** MG's ruling: where the absent send actions would be on mainnet. */
     mainnetSendNote:
-      "This version can't send shared-masternode transactions on mainnet yet. You can still follow this masternode, approve steps and save a standby dissolution here.",
+      "This version can't send shared-masternode transactions on mainnet yet.",
     /** MG's mainnet line beside Dissolve: names the export button's label, "Save a copy…", verbatim. */
     mainnetDissolveNote:
       "This version can't send shared-masternode transactions on mainnet yet. To leave now, create a standby dissolution and save it with Save a copy… Then run sendrawtransaction in Dash Core's console with the hex line under FULL PRINCIPAL. Before the early period ends, use the line under IMMEDIATE instead, which pays the early-exit penalty. You can still follow this masternode and approve steps here.",
@@ -1288,16 +1317,16 @@ export const masternodes = {
       voting: "Voting address",
       runBy: "Who runs the server",
       early: "Early period",
-      earlyValue: "{blocks} blocks · leaving alone before then costs {penalty}",
+      earlyValue: "{blocks} blocks · leaving alone before then has a {penalty} penalty",
       earlyNone: "None",
       fee: "Network fee",
       /** The Network fee row's value under its own label: the coordinator's, then a participant's. */
       feeYoursValue: "{fee}, paid by you",
       feePayerValue: "Paid by {coordinator}",
-      checkHelp: "Send each reply back here. If a check code differs from the one the sender sees, the message changed on the way: ask for it again.",
+      checkHelp: "Send each reply back here. If a check code differs from the sender's, ask for the message again.",
       close: "Close",
       more: "More",
-      changeFee: "Change network fee…",
+      changeFee: "Change network fee",
       unlock: "Unlock terms",
       unlockConfirm: "Unlocking drops everyone's approvals.",
       copyFailed: "Couldn't copy. Select the text and copy it yourself.",
@@ -1310,8 +1339,8 @@ export const masternodes = {
     },
     /** Abandon's confirm (MG-10 §2.3.3): `{charge}` is exactly what the call charges, its grant cap. */
     abandon: {
-      question: "Abandon this registration? The wallet spends your reserved coins back to itself, paying a {charge} network fee, so the registration can't confirm.",
-      after: "Your coins come back only after that spend confirms. If the registration confirms first, the masternode stands and your share is in it.",
+      question: "Abandon this registration? Your reserved coins go back to this wallet for a {charge} network fee.",
+      after: "Your coins come back once that confirms. If the registration confirms first, your share stays in the masternode.",
       understand: "I understand this can't be undone",
       ask: "Enter your passphrase to abandon this session.",
       /** Refused: the wallet's own transaction spends the coins first. */
@@ -1344,7 +1373,7 @@ export const masternodes = {
       /** Activity holds this wallet's own transaction spending the coins, not the spend back. */
       wayOutOwn: "First abandon this wallet's transaction that spends these coins in Activity, then choose {action} here.",
       /** Send again's confirm: `{charge}` is the replay's grant cap. */
-      resendConfirm: "Send the same spend again. It's the same transaction, so it costs at most {charge}, once.",
+      resendConfirm: "Send the same spend again. It's the same transaction, so at most {charge} leaves, once.",
       /** Try again's and Abandon again's confirm adds this to `abandon.question`. */
       again: "This is a new spend of the same coins and pays the {charge} network fee again.",
     },
@@ -1391,7 +1420,7 @@ export const masternodes = {
       },
       /** `contested` before the read has the block: the same `next` also follows an abandon, so nothing more is known. */
       contestedPending: "Waiting for the network to settle this session's coins.",
-      resendText: "Send the same transaction again. It uses the same coins and costs at most {charge}.",
+      resendText: "Send the same transaction again. It uses the same coins; at most {charge} leaves your wallet.",
       handoffRefused: "The wallet couldn't hand the registration to the network: {sentence}.",
       handoffUnknown: "The wallet couldn't confirm the registration reached the network: {sentence}. It may still confirm.",
       /** `{sentence}` above for the resend marker; handoffCode for a code with no sentence of its own. */
@@ -1448,7 +1477,7 @@ export const masternodes = {
       /** Before coins are picked: an estimate. */
       estimate: "About {amount}: your share, plus any change too small to keep.",
       estimateCoordinator:
-        "Coins covering about {amount} will be reserved: your {share} share and the {fee} network fee. Coins are reserved whole, so if a coin is larger than needed, all of it stays unavailable for other payments while the session lasts.",
+        "Coins covering about {amount} are reserved: your {share} share and the {fee} network fee. Whole coins are reserved.",
       participant: "{debit} leaves this wallet: your {share} share",
       coordinator: "{debit} leaves this wallet: your {share} share and the {fee} network fee",
       participantDust: "{debit} leaves this wallet: your {share} share, and {dust} of change too small to keep, which goes to the network fee",
@@ -1462,11 +1491,11 @@ export const masternodes = {
     },
     close: {
       title: "Keep this session for later?",
-      text: "Keeping it leaves the coins covering your {debit} reserved, whole, so you can carry on where you left off. Discarding releases them. If the others are still waiting for you, they have to start over.",
+      text: "Keeping it keeps the coins for your {debit} reserved. Discarding releases them, and the others have to start over.",
       keep: "Keep and close",
       discard: "Discard and release {debit}",
       /** A session that reserves none of this wallet's coins. */
-      textNothing: "None of this wallet's coins are reserved for this session. Keeping it lets you carry on where you left off. If you discard it while the others are still waiting for you, they have to start over.",
+      textNothing: "Keep it to carry on later. If you discard it, the others have to start over.",
       discardNothing: "Discard",
       cancel: "Cancel",
     },
@@ -1520,14 +1549,14 @@ export const masternodes = {
       readBack: "Send it to each participant, and ask each one to read its check code back to you.",
       done: "Done",
       sharesHelp:
-        "2 to 8 people. Each share is at least 100 Dash and earns its part of every payout, after the operator's share once the operator sets a payout address. Names are labels: they go into the invitation so everyone sees the same list, and nothing else uses them.",
+        "2 to 8 people, each with at least 100 Dash. Names are labels everyone sees.",
       exitText:
-        "Anyone can always dissolve the masternode alone, and every share goes back to its owner. An early period protects the group: whoever leaves alone during it pays a penalty to the others.",
+        "Anyone can dissolve it alone at any time and get their share back. Leaving alone early has a penalty.",
       period: "Early period",
       periodHelp: "Counted from the registration.",
       periods: { none: "None", m3: "3 months", m6: "6 months (105,120 blocks)", y1: "1 year", y2: "2 years (the longest)" },
       penalty: "Early-exit penalty",
-      penaltyHelp: "Must be less than the smallest share ({smallest} Dash). Whoever leaves alone during the early period pays it, split among the others by share.",
+      penaltyHelp: "Less than the smallest share ({smallest} Dash). Paid to the others by whoever leaves alone early.",
       reward: "Your payouts go to",
       rewardRefund: "Your refund address",
       rewardNew: "A new address in this wallet",
@@ -1557,8 +1586,8 @@ export const masternodes = {
       shareN: "Share {n}",
       legend: "{label} · {amount}",
       legendMine: "{label} · {amount} · yours",
-      noSession: "This wallet holds a share of this masternode but not the session it was created in, so share names and the operator terms aren't shown.",
-      unknown: "This wallet holds a key that may belong to this shared masternode, but its history doesn't hold the registration, so it can't act on it here.",
+      noSession: "Share names and operator terms aren't shown: this wallet doesn't have the session it was created in.",
+      unknown: "This wallet can't act on this shared masternode here: its history doesn't have the registration.",
       failed: "Couldn't read this shared masternode's shares. {reason}",
       payouts: "Your payouts",
       /** With more than one share of this wallet: each by its label. */
@@ -1574,7 +1603,7 @@ export const masternodes = {
         conflicted: "A change to {address} didn't go through: a coin it used was spent elsewhere.",
       },
       caveat: "A change made from another wallet wouldn't show here.",
-      operatorShare: "Operator's share: {pct}%, paid first once the operator sets a payout address. This wallet can't see yet whether that has happened.",
+      operatorShare: "Operator's share: {pct}%, paid first once the operator sets a payout address.",
       refund: "Your refund",
       refundOf: "Your refund · {label}",
       early: "Early period",
@@ -1587,9 +1616,10 @@ export const masternodes = {
         immediate: "Immediate: valid now, you pay the {penalty} penalty",
         immediateUnknown: "Immediate: valid now, you pay the early-exit penalty",
         saved: "Saved on this computer on {date}",
+        "saved@mobile": "Saved on this device on {date}",
         imported: "Imported",
         /** MG-10 §2.8 prompt. */
-        prompt: "Save a standby dissolution. It lets you leave later even if this wallet can't reach the others.",
+        prompt: "Save a standby dissolution, so you can leave later even if you can't reach the others.",
         createIt: "Create it",
         createTitle: "Create a standby dissolution",
         createText: "Signs a dissolution of your share now and keeps it in this wallet. Nothing is sent.",
@@ -1640,8 +1670,8 @@ export const masternodes = {
         sendAsk: "Enter your passphrase to send the standby dissolution.",
         sent: "Standby dissolution sent. It applies once it's in a block.",
       },
-      dissolveAction: "Dissolve…",
-      changeKeysAction: "Change keys together…",
+      dissolveAction: "Dissolve",
+      changeKeysAction: "Change keys together",
       backups: "Shared-masternode sessions and standbys aren't in wallet backups. Save a copy of the standby to keep a way out.",
       eligibility: {
         upgrade_unknown: "Available once the masternode list has synced.",
@@ -1654,7 +1684,7 @@ export const masternodes = {
     dissolve: {
       title: "Dissolve",
       segments: { alone: "Alone, now", together: "Together", standby: "Standby" },
-      aloneIntro: "Dissolving ends the masternode and returns every share to its owner's refund address. You can do it alone at any time.",
+      aloneIntro: "Dissolving ends the masternode and returns every share. You can do it alone at any time.",
       pickShare: "Which of your shares leaves?",
       youGetBack: "You get back",
       youGetBackShare: "You get back ({share})",
@@ -1674,11 +1704,11 @@ export const masternodes = {
       sent: "Dissolution sent. It applies once it's in a block.",
       /** A dissolution, alone, together or standby, the network didn't take. */
       notSent: "The network didn't accept it. Send it again from In progress.",
-      notSentOffline: "DashPay Desktop isn't connected to the Dash network, so this wasn't sent. Send it again from In progress.",
-      handoffUnknown: "DashPay Desktop couldn't confirm that the dissolution reached the network. It may still confirm. You can send it again from In progress.",
+      notSentOffline: "Not connected, so this wasn't sent. Send it again from In progress.",
+      handoffUnknown: "Couldn't confirm the dissolution was sent. It may still confirm. You can send it again from In progress.",
       noSession: "Leave now: create a standby dissolution, then send it now and pay the {penalty} penalty.",
       noSessionFull: "Leave now: create a standby dissolution, then send its full refund.",
-      togetherText: "Every owner signs one dissolution, and nobody pays a penalty. You pay the network fee from your share.",
+      togetherText: "Every owner signs, and nobody pays a penalty. You pay the network fee from your share.",
       togetherFeeHelp: "Suggested fee for {count} shares: {fee}",
       togetherStart: "Start",
       togetherAsk: "Enter your passphrase to sign your share of the dissolution.",
@@ -1745,9 +1775,7 @@ export const masternodes = {
   keys: {
     title: "Masternode keys",
     /** The Masternodes tab's More menu item that opens the sheet. */
-    open: "Masternode keys…",
-    intro: "Keys this wallet derives for masternodes it registers.",
-    matchedCount: { one: "{count} matched to a known masternode.", other: "{count} matched to known masternodes." },
+    open: "Masternode keys",
     roles: { owner: "Owner", voting: "Voting", operator: "Operator", platform_node: "Platform node" },
     rolesLabel: "Key role",
     loading: "Loading keys…",
@@ -1756,9 +1784,7 @@ export const masternodes = {
     /** `name` is the masternode's name, `service` its IP and port. */
     matchedTo: "Matched to {name}",
     matchedToService: "Matched to {name} · {service}",
-    notMatched: "Not matched to a known masternode",
     show: "Show",
-    hide: "Hide",
     showMore: "Show more",
     path: "Derivation path",
     address: "Address",
@@ -1768,6 +1794,8 @@ export const masternodes = {
     privateKey: "Private key",
     hidden: "Hidden",
     reveal: "Reveal…",
+    /** A phone's full-width Reveal: the step itself, without the window's "…". */
+    revealAction: "Reveal",
     revealShow: "Show private key",
     revealing: "Checking…",
     /** Under the private key before a reveal, per role. */
@@ -1783,20 +1811,98 @@ export const masternodes = {
     tenderdash: "Tenderdash key",
     hideSecret: "Hide private key",
     /** Under the copy button of a revealed operator or platform node secret. */
-    copyWarning: "Paste this only into your masternode's configuration. Copied text can stay in your clipboard history, and anyone with this key can run the masternode as you.",
+    copyWarning: "Paste this only into your masternode's configuration, and clear your clipboard after. Anyone with it can run the masternode as you.",
     /** Under a revealed owner or voting secret, where a copy button would be (it has none). */
-    noCopy: "This key can't be copied, so it doesn't end up in your clipboard. Keep it in this wallet unless you're moving the masternode to another wallet.",
+    noCopy: "This key can't be copied. Keep it in this wallet unless you're moving the masternode.",
     watchOnly: "This wallet is watch-only, so it can't show masternode keys.",
     /** A wallet without its secret (Forgot Passphrase left it watch-only) still lists its public keys.
      * Restoring a backup, which carries the seed, or the phrase with its recovery passphrase brings
      * Reveal back (dw-engine tests/m3_keychain_offline.rs, test_ios_083_*). */
-    noSeed: "This wallet's private keys are no longer in DashPay Desktop, so it shows only the public part of these keys. To reveal a private key, restore the wallet from a backup, or from its recovery phrase with its recovery passphrase if it has one.",
+    noSeed: "This wallet has only the public keys. To reveal a private key, restore the wallet from a backup or its recovery phrase (with its passphrase, if it has one).",
     /** A key's match line while the known masternodes are still being read, and after a read failed. */
     checking: "Checking…",
     checkFailed: "Couldn't check",
     checkFailedLine: "Couldn't check which known masternodes these keys belong to.",
     /** Above Reveal: the app can't keep every desktop's screen sharing out (Linux). */
-    screenWarning: "Before you reveal it, stop any screen sharing or recording and make sure no one can see your screen.",
+    screenWarning: "Stop any screen sharing or recording, and make sure no one can see your screen.",
+  },
+  /** Withdraw all: every evonode's Platform rewards this wallet holds a key for, in one go. */
+  withdrawAll: {
+    menu: "Withdraw all rewards",
+    title: "Withdraw all rewards",
+    loading: "Checking Platform for rewards… {done} of {total}",
+    none: "No evonode here has rewards this wallet can withdraw.",
+    noneHelp: "Add an evonode's owner or payout key to withdraw its rewards.",
+    to: "Send to",
+    toPayout: "Payout addresses",
+    "toPayout@mobile": "Payout",
+    toWallet: "This wallet",
+    toOther: "Another address",
+    "toOther@mobile": "Other",
+    address: "Dash address",
+    /** Evonodes whose only key here is the owner key: Platform pays their registered payout address. */
+    ownerFixed: {
+      one: "{count} evonode signs with its owner key. Platform pays its registered payout address instead of this destination.",
+      other: "{count} evonodes sign with their owner keys. Platform pays their registered payout addresses instead of this destination.",
+    },
+    /** Trailing status chip on an evonode whose registered payout address is known to be P2SH. */
+    p2shBadge: "Blocked",
+    p2shTitle: {
+      one: "Withdrawal blocked for {names}",
+      other: "Withdrawal blocked for {count} evonodes: {names}",
+    },
+    p2shMore: "{names} and {count} more",
+    p2shBlocked: {
+      one: "Its registered payout address is a P2SH address. Owner-key withdrawals always pay the registered payout address rather than a chosen withdrawal destination, and Platform can't pay a P2SH address with an owner key—it would send the rewards to a different, unspendable address. Your rewards are safe on Platform. Change its registered payout address to a regular Dash address first, then withdraw again.",
+      other: "Their registered payout addresses are P2SH addresses. Owner-key withdrawals always pay each evonode's registered payout address rather than a chosen withdrawal destination, and Platform can't pay a P2SH address with an owner key—it would send the rewards to different, unspendable addresses. Your rewards are safe on Platform. Change each registered payout address to a regular Dash address first, then withdraw again.",
+    },
+    /** After an evonode's address in the list: the key that signs. */
+    ownerKey: "owner key",
+    /** Under the review when an owner key signs: Platform, not the wallet, picks where it pays. */
+    ownerWarning: "The wallet checks each registered payout address again before signing. A later change to a registered payout can still redirect that payment before Platform processes it.",
+    /** Why an evonode with a key here is left out of this withdrawal. */
+    skip: {
+      below_minimum: "Not enough rewards yet",
+      open: "An earlier withdrawal is still being checked",
+      refused: "Its last withdrawal was refused. Open its Withdraw rewards to try again.",
+      checking: "Waiting for a verified payout address",
+      p2sh: "Owner key · registered payout address is P2SH",
+      update: "Update DashPay Desktop to use the owner key",
+      unverified: "Can't check this evonode yet",
+      failed: "Couldn't read Platform",
+    },
+    select: "Withdraw from {name}",
+    total: "Total",
+    count: { one: "{count} evonode", other: "{count} evonodes" },
+    expected: "Expected after Core fees",
+    fee: "Platform fee reserves",
+    review: "Review",
+    edit: "Back",
+    confirm: "Withdraw all",
+    /** The review's summary above the PIN pad. */
+    action: "Withdraw {amount}",
+    tail: { one: "from {count} evonode", other: "from {count} evonodes" },
+    reviewTitle: "Review withdrawals",
+    changed: "Some details changed. Review the withdrawals again.",
+    sending: "Withdrawing… {done} of {total}",
+    stop: "Stop",
+    stopping: "Stopping…",
+    /** One evonode's result once the run reached it. */
+    row: {
+      waiting: "Waiting",
+      sending: "Sending…",
+      sent: "Sent. Checking the result…",
+      done: "Accepted by Platform",
+      refused: "Platform refused it",
+      changed: "Not sent: its details changed",
+      expired: "Not sent: the confirmation timed out",
+      stopped: "Not sent",
+    },
+    summary: { one: "{sent} of {count} withdrawal sent.", other: "{sent} of {count} withdrawals sent." },
+    timing: "Platform pays each withdrawal out in turn. Its daily limit can delay some by hours. Each evonode's Withdraw rewards shows its progress.",
+    again: "Continue with the rest",
+    done: "Done",
+    importKeys: "Import keys",
   },
   withdraw: {
     title: "Withdraw rewards",
@@ -1820,7 +1926,6 @@ export const masternodes = {
     invalid: "Enter a valid Dash address for this network.",
     amountLabel: "Withdrawal amount",
     fee: "Platform fee reserve",
-    acknowledged: "You confirmed this address isn’t P2SH. The wallet couldn’t verify its type.",
     passphrase: "Enter your passphrase to withdraw rewards.",
     expected: "Expected after the Core fee",
     signedWith: "Signing key",
@@ -1867,26 +1972,22 @@ export const masternodes = {
     checking: "Checking…",
     /** Under "Checking…" while a payout change only the wallet's history holds is unconfirmed. */
     payoutUnconfirmed:
-      "A payout change for this evonode hasn't confirmed yet. You can withdraw once it confirms, so the rewards go to the new payout address.",
+      "A payout change hasn't confirmed yet. You can withdraw once it does, so rewards go to the new address.",
     /** Under "Checking…" while this wallet's own payout change, abandoned in Activity, may still
      * confirm (MG-13 P16): its barrier holds until one of its coins is spent in a block. */
     heldAbandonedChange:
-      "An abandoned change to this masternode's payout address may still confirm, so withdrawals wait. To end the wait, send one of that change's coins to yourself. Withdrawals resume once that payment is in a block.",
+      "An abandoned payout change may still confirm, so withdrawals wait. Send one of its coins to yourself to end the wait.",
     /** The withdrawal refused over that change: first, wait for it. */
     payoutUnconfirmedWait:
-      "This evonode's payout is changing, and the change hasn't confirmed yet. Withdraw once it confirms, so the rewards go to the new payout address.",
-    /** The owner key's destination while the evonode's payout is a P2SH address. */
+      "This evonode's payout is changing. Withdraw once the change confirms, so rewards go to the new address.",
+    /** The owner key's destination while the evonode's payout is known to be a P2SH address. */
+    ownerPayoutP2shTitle: "Withdrawal blocked: P2SH payout address",
     ownerPayoutP2sh:
-      "Owner-key withdrawals don't work with this evonode's payout address, because it's a P2SH address: Platform would send the rewards to an address nobody can spend. To withdraw with the owner key, change the payout to a regular address first. You can withdraw once that change confirms.",
-    /** Under the owner key's fixed destination when the wallets' history doesn't show the evonode's
-     * current payout (registered elsewhere, or changed elsewhere since), so the wallet can't see
-     * whether it is P2SH (Platform issue 5840). */
-    ownerPayoutUnknown:
-      "DashPay Desktop can't confirm this evonode's current payout address, so it can't tell whether it's a P2SH address. If it is, don't withdraw with the owner key: Platform would send the rewards to an address nobody can spend. You can check the payout address in the wallet that registered the evonode.",
-    /** The checkbox under that note; the owner-key withdrawal goes only once it is ticked. */
-    ownerPayoutUnknownConfirm: "I checked that this evonode's payout address isn't a P2SH address",
+      "This evonode's registered payout address is a P2SH address. Owner-key withdrawals always pay the registered payout address, and Platform can't pay a P2SH address with an owner key—it would send the rewards to a different, unspendable address. Your rewards are safe on Platform. Change the registered payout address to a regular Dash address first, then withdraw again.",
+    /** The owner key's destination while Platform runs, or is about to run, a version newer than this app. */
+    unknownProtocol: "Update DashPay Desktop to withdraw with the owner key. This version can't tell which address Platform will pay.",
     /** Then when abandoning it is safe, and when it is not. */
     payoutUnconfirmedAbandon:
-      "If the change will never confirm, because it was replaced or dropped from the network, you can abandon it in History and withdraw then. Don't abandon a change that may still be on the network: if it confirms after you withdraw, the rewards can go to the old payout address.",
+      "If the change will never confirm, abandon it in Activity and withdraw then. Don't abandon one that may still confirm, or rewards can go to the old address.",
   },
 } as const satisfies Tree;

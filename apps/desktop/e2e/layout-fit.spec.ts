@@ -67,8 +67,10 @@ function overflow(page: Page) {
   });
 }
 
+const SCENARIOS: Partial<Record<Route, string>> = { masternodes: "governance", coinJoin: "coinjoin-enabled" };
+
 async function open(page: Page, route: Route, theme: Theme) {
-  await page.goto(fixtureUrl(route === "masternodes" ? "governance" : "dashpay-registered", theme, route === "explore" ? EXPLORE_NETWORK : ""));
+  await page.goto(fixtureUrl(SCENARIOS[route] ?? "dashpay-registered", theme, route === "explore" ? EXPLORE_NETWORK : ""));
   await page.getByTestId("toolbar").waitFor();
   if (route === "explore") await openExplore(page);
   else await page.evaluate((route) => window.__dwFixture!.shellCommand({ kind: "navigate", route }), route);
@@ -136,7 +138,7 @@ for (const theme of THEMES) {
     await expect(add).toBeDisabled();
     await expect(add).toHaveAttribute("aria-expanded", "true");
     // The open pane's own title says why the button waits; the header adds no note.
-    await expect(add).toHaveAccessibleDescription("Add a New Contact");
+    await expect(add).toHaveAccessibleDescription("Add a new contact");
     const header = page.getByTestId("page-contacts").getByTestId("page-header");
     await expect(header.locator(".dash-button-why")).toHaveCount(0);
     expect((await add.boundingBox())!.height).toBe(closed.height);

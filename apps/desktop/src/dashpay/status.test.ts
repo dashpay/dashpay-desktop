@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { DashPayStatus, IdentitySummary, RegistrationFailure, RegistrationStatus, StartupStatus } from "../api/generated/types";
-import { CLAIM_REFUSAL, COPY, FAQ, failureText, homeCard, JOIN_COPY, heldWithBoth, joinModel, namesState, QUOTE_LABEL, READINESS_FAILED, roundedCost, shieldedFunds, stepOf, VOTING_INFO, WAITS, type StatusInputs } from "./status";
+import { CLAIM_REFUSAL, COPY, FAQ, failureText, furtherVoteCards, homeCard, homeCardPending, JOIN_COPY, heldWithBoth, joinModel, namesState, QUOTE_LABEL, READINESS_FAILED, SHIELDED_NOT_OFFERED, COIN_FEE_DUFFS, roundedCost, shieldedFunds, shortfallOf, stepOf, voteOn, VOTING_INFO, WAITS, type DashElsewhere, type Funds, type StatusInputs } from "./status";
 import type { ShieldedCheckName, ShieldedReadiness } from "../api/generated/types";
 import { t } from "../i18n";
 import { INSTANT_COPY, VOTE_COPY, type InstantInputs } from "./instantOffer";
@@ -17,6 +17,7 @@ const inputs = (status: DashPayStatus | undefined, rest: Partial<StatusInputs> =
   registration: undefined,
   lock: "unlocked",
   syncPercent: null,
+  networkStopped: false,
   date: (secs) => `day ${secs}`,
   amount,
   discreet: false,
@@ -58,6 +59,9 @@ const failure = (code: string, f: Partial<RegistrationFailure> = {}): Registrati
   ...f,
 });
 
+const NOTHING_ELSEWHERE: DashElsewhere = { arriving: 0, held: null };
+/** No other balance, every read in. */
+const NO_OTHERS = [{ shielded: "no", platform: "no" }, NOTHING_ELSEWHERE, true] as const;
 const REGISTERING: DashPayStatus = { kind: "registering", draft: "reg-1" };
 const startup = (s: StartupStatus): DashPayStatus => ({ kind: "startupIncomplete", startup: s });
 
@@ -75,13 +79,14 @@ describe("IOS-065 / AND-024 Home card: one per banner state", () => {
     expect(c).toMatchObject({ state: "error", tone: "problem", title: COPY.error.title, action: { kind: "retry", disabled: false } });
     expect(homeCard(inputs({ kind: "noIdentity", reason: null }, { statusError: true }))!.state).toBe("error");
     // D24: nor does the Join page offer Create username on a cached answer.
-    expect(joinModel(inputs({ kind: "noIdentity", reason: null }, { statusError: true }), 100, 100)).toMatchObject({ kind: "card", card: { state: "error" } });
+    expect(joinModel(inputs({ kind: "noIdentity", reason: null }, { statusError: true }), 100, 100, ...NO_OTHERS)).toMatchObject({ kind: "card", card: { state: "error" } });
   });
 
   it("S3–S6: every StartupStatus has its card", () => {
     const states: Record<StartupStatus, string> = {
       notRun: "notStarted",
       starting: "looking",
+      waitingForNetwork: "waitsForNetwork",
       ready: "looking",
       noIdentity: "looking",
       partialNoIdentity: "lookFailed",
@@ -94,6 +99,18 @@ describe("IOS-065 / AND-024 Home card: one per banner state", () => {
     for (const [s, state] of Object.entries(states)) expect(homeCard(inputs(startup(s as StartupStatus)))!.state, s).toBe(state);
     expect(homeCard(inputs(startup("starting")))!.busy).toBe(true);
     expect(homeCard(inputs(startup("discoveryFailed")))!.tone).toBe("problem");
+    // The engine looks again by itself where Platform left the start unanswered (DASHPAY §3.2).
+    const lines = (s: StartupStatus, networkStopped = false) => homeCard(inputs(startup(s), { networkStopped }));
+    const waits = { state: "waitsForNetwork", tone: "quiet", busy: false, title: COPY.looking.title, lines: ["Waiting for the Dash network"] };
+    for (const stopped of [false, true]) expect(lines("waitingForNetwork", stopped)).toMatchObject(waits);
+    for (const s of ["discoveryFailed", "identityScanIncomplete", "partialNoIdentity"] as const) {
+      expect(lines(s), s).toMatchObject({ title: COPY.lookFailed.title, lines: ["DashPay Desktop looks again shortly."] });
+      expect(lines(s, true), s).toMatchObject(waits);
+    }
+    for (const stopped of [false, true]) {
+      expect(lines("partialAccountsPending", stopped)).toMatchObject({ state: "lookFailed", lines: [COPY.lookFailed.message] });
+      expect(lines("seedBindingUnverified", stopped)).toMatchObject({ state: "lookFailed", lines: [COPY.unverified.message] });
+    }
     // A seed that does not match the identity's keys is not fixed by a restart.
     expect(homeCard(inputs(startup("seedBindingUnverified")))).toMatchObject({ title: COPY.unverified.title, lines: [COPY.unverified.message] });
   });
@@ -114,8 +131,8 @@ describe("IOS-065 / AND-024 Home card: one per banner state", () => {
     const waiting = homeCard(inputs({ kind: "noIdentity", reason: "waitingForSync" }, { syncPercent: 42.25 }))!;
     expect(waiting).toMatchObject({
       state: "joinWaiting",
-      note: "Available after sync finishes · 42.3%",
-      noteLabel: "Available after sync finishes · 42.3% — Show sync progress",
+      note: "Available after sync finishes · 42%",
+      noteLabel: "Available after sync finishes · 42% — Show sync progress",
       action: { kind: "join", disabled: false },
     });
     expect(homeCard(inputs({ kind: "noIdentity", reason: "waitingForSync" }))).toMatchObject({
@@ -231,7 +248,7 @@ describe("IOS-065 / AND-024 Home card: one per banner state", () => {
   });
 
   it("S15 / AND-069–070: a contested username's vote, its end or a notice, and the temporary name", () => {
-    const contest = (endsAt: number | null): DashPayStatus => ({ kind: "contestPending", identity: "A", label: "alice", endsAt, votePollMs: null });
+    const contest = (endsAt: number | null): DashPayStatus => ({ kind: "contestPending", identity: "A", label: "alice", endsAt, votePollMs: null, others: [] });
     expect(homeCard(inputs(contest(1_900_000_000), { main: identity("alice007") }))).toMatchObject({
       state: "voting",
       tone: "pending",
@@ -242,6 +259,30 @@ describe("IOS-065 / AND-024 Home card: one per banner state", () => {
     // No end known; the temporary name only from a live read.
     expect(homeCard(inputs(contest(null), { main: identity(null, true) }))!.lines).toEqual([COPY.voting.deciding, COPY.voting.notify]);
     expect(homeCard(inputs(contest(null)))!.lines).toEqual([COPY.voting.deciding, COPY.voting.notify]);
+  });
+
+  it("a vote Platform left open for good says that it ended, never a date", () => {
+    const LEFT_OPEN = 9_223_372_036_854_775;
+    const date = (secs: number) => new Date(secs * 1000).toLocaleDateString("en-US");
+    const left: DashPayStatus = { kind: "contestPending", identity: "A", label: "alice", endsAt: LEFT_OPEN, votePollMs: null, others: [{ label: "bob", endsAt: LEFT_OPEN }] };
+    const i = { ...inputs(left, { main: identity("alice007") }), date };
+    expect(homeCard(i)!.lines).toEqual(["Voting has ended without a result."]);
+    expect(furtherVoteCards(i)[0].lines).toEqual(["Voting has ended without a result."]);
+  });
+
+  it("several votes: a card of its own for each further one, with when it is decided", () => {
+    const votes = (others: { label: string; endsAt: number | null }[]): DashPayStatus => ({ kind: "contestPending", identity: "A", label: "alice", endsAt: 5, votePollMs: null, others });
+    const two = [{ label: "bob", endsAt: 9 }, { label: "carol", endsAt: null }];
+    expect(homeCard(inputs(votes(two)))!.title).toBe("Voting – @alice");
+    expect(furtherVoteCards(inputs(votes(two)))).toMatchObject([
+      { state: "voting", title: "Voting – @bob", lines: ["Results on day 9."], action: null },
+      { state: "voting", title: "Voting – @carol", lines: [COPY.voting.notify], action: null },
+    ]);
+    expect(furtherVoteCards(inputs(votes([])))).toEqual([]);
+    expect(furtherVoteCards(inputs(votes(two), { statusError: true }))).toEqual([]);
+    expect(furtherVoteCards(inputs({ kind: "ready", main: "A" }))).toEqual([]);
+    expect(voteOn(votes(two), "B0B")).toEqual(two[0]);
+    expect(voteOn(votes(two), "dave")).toBeUndefined();
   });
 
   it("S17 (BL-153 D12): an identity without a username is asked to choose one", () => {
@@ -261,7 +302,7 @@ describe("IOS-065 / AND-024 Home card: one per banner state", () => {
     expect(namesState(identity(null))).toBe("none");
     for (const check of ["pending", "failed"] as const) {
       expect(homeCard(inputs({ kind: "ready", main: "A" }, { main: identity(null, false, check) })), check).toBeNull();
-      expect(joinModel(inputs({ kind: "ready", main: "A" }, { main: identity(null, false, check) }), null, null), check).toEqual({
+      expect(joinModel(inputs({ kind: "ready", main: "A" }, { main: identity(null, false, check) }), null, null, ...NO_OTHERS), check).toEqual({
         kind: "joined",
         username: null,
       });
@@ -273,7 +314,7 @@ describe("D4 steps and D5 failure copy", () => {
   it("counts Android's three steps; a failure counts as the phase it stopped in", () => {
     expect(stepOf("draft", null).n).toBe(1);
     expect(stepOf("fundingSent", null).n).toBe(1);
-    expect(stepOf("proofWaiting", null)).toEqual({ n: 2, text: "Creating identity" });
+    expect(stepOf("proofWaiting", null)).toEqual({ n: 2, text: "Creating your account" });
     expect(stepOf("identityRegistered", null).n).toBe(3);
     expect(stepOf("failed", failure("x", { phase: "proofWaiting" })).n).toBe(2);
     expect(stepOf("failed", null).n).toBe(3);
@@ -281,7 +322,7 @@ describe("D4 steps and D5 failure copy", () => {
 
   it("DP5-03 D10: a claim checks, then creates the identity; nothing is paid", () => {
     expect(stepOf("draft", null, true)).toEqual({ n: 1, text: "Checking the invitation" });
-    expect(stepOf("keysPrepared", null, true)).toEqual({ n: 2, text: "Creating identity" });
+    expect(stepOf("keysPrepared", null, true)).toEqual({ n: 2, text: "Creating your account" });
     expect(stepOf("identityRegistered", null, true)).toEqual({ n: 3, text: "Registering username" });
     expect(stepOf("failed", failure("x", { phase: "keysPrepared" }), true).n).toBe(2);
     expect(stepOf("draft", null).text).toBe("Processing payment");
@@ -291,14 +332,14 @@ describe("D4 steps and D5 failure copy", () => {
     expect(failureText(failure("registration.funding_insufficient"), amount)).toBe("Not enough Dash to pay for the username.");
     expect(failureText(failure("registration.islock_timeout"), amount)).toBe("The network did not confirm the payment in time.");
     expect(failureText(failure("platform.timeout"), amount)).toBe("The Dash network did not answer.");
-    expect(failureText(failure("rescan_interrupted"), amount)).toBe("The last rescan was interrupted. Finish it in Repair ▸ Rescan before sending.");
+    expect(failureText(failure("rescan_interrupted"), amount)).toBe("The last check was interrupted. Finish it in Repair ▸ Rescan before sending.");
     // Credits are not Dash: no amounts for them.
-    expect(failureText(failure("platform.insufficient_credits", { needed: "5", available: "1" }), amount)).toBe("The identity balance does not cover the username.");
-    expect(failureText(failure("platform.grant_exceeded"), amount)).toBe("The cost went above what you approved.");
-    expect(failureText(failure("name.taken"), amount)).toBe("It stopped with name.taken.");
+    expect(failureText(failure("platform.insufficient_credits", { needed: "5", available: "1" }), amount)).toBe("The DashPay balance does not cover the username.");
+    expect(failureText(failure("platform.grant_exceeded"), amount)).toBe("The fee went above what you approved.");
+    expect(failureText(failure("name.invalid"), amount)).toBe("It stopped with name.invalid.");
     // C-funding F10: a paid failure from the Platform balance; another source's has no copy yet.
     expect(failureText(failure("registration.refunded", { retryable: false }), amount, false, true)).toBe(
-      "Dash Platform could not create the identity with this wallet's keys and kept a Platform fee and a penalty from your Platform balance for the attempt. The rest of your Platform balance was not used.",
+      "The username couldn't be created. A fee and a penalty were taken from your Platform balance; the rest is untouched.",
     );
     expect(failureText(failure("registration.refunded", { retryable: false }), amount)).toBe("It stopped with registration.refunded.");
     // F12: a Shielded payment's coins spent with no identity: no refund is claimed.
@@ -306,7 +347,7 @@ describe("D4 steps and D5 failure copy", () => {
     // A run stopped by a changed Platform plan has its own line, not the code or Confirm's.
     const changed = failureText(failure("registration.quote_changed", { retryable: false }), amount, false, true);
     expect(changed).toBe(
-      "No identity was paid for. If you chose Move to Dash wallet for this registration, that Dash is in your Dash wallet now, less that move's fee. Review the cost and confirm to try again.",
+      "The username wasn't paid for. If you moved Dash to your Dash wallet for it, it's there now, less the move's fee. Review the fee and confirm to try again.",
     );
     expect(changed).not.toBe(t("dashpay.registration.startError.quoteChanged"));
     expect(changed).not.toContain("registration.quote_changed");
@@ -325,22 +366,44 @@ describe("IOS-065 Join page readiness (J1–J7)", () => {
     expect(QUOTE_LABEL).toHaveLength(20);
     expect(QUOTE_LABEL).toMatch(/[2-9]/);
     expect(roundedCost(3_002_260)).toBe(3_100_000);
-    expect(roundedCost(3_100_000)).toBe(3_100_000);
+    expect(roundedCost(3_100_000 - COIN_FEE_DUFFS)).toBe(3_100_000);
+    expect(roundedCost(3_100_000)).toBe(3_200_000);
   });
 
-  it("J1: the cost, rounded up, and a shortfall only when what the funding can spend does not cover it (D18, DP1-09 D5)", () => {
-    expect(joinModel(inputs(noIdentity()), 3_002_260, 10e8)).toEqual({
+  it("J1: no fee line (the fee screen shows it), and a shortfall only when what the funding can spend does not cover it (D18, DP1-09 D5)", () => {
+    expect(joinModel(inputs(noIdentity()), 3_002_260, 10e8, ...NO_OTHERS)).toEqual({
       kind: "join",
-      cost: JOIN_COPY.cost("0.031 tDASH"),
       shortfall: null,
       waiting: false,
+      open: null,
     });
-    expect(joinModel(inputs(noIdentity()), 3_002_260, 1_000_000)).toMatchObject({ shortfall: JOIN_COPY.shortfall("0.031 tDASH") });
+    expect(joinModel(inputs(noIdentity()), 3_002_260, 3_002_259, ...NO_OTHERS)).toMatchObject({ shortfall: { kind: "add" } });
     // Exactly enough is enough.
-    expect(joinModel(inputs(noIdentity()), 3_002_260, 3_002_260)).toMatchObject({ shortfall: null });
+    expect(joinModel(inputs(noIdentity()), 3_002_260, 3_002_260, ...NO_OTHERS)).toMatchObject({ shortfall: null });
   });
 
-  it("C-funding F16: no shortfall while the Shielded balance can pay or is unread; neither can, both balances, or neither in discreet mode", () => {
+  it("a shortfall says what to add, how much more once the wallet holds some, that what is arriving will do, or where the Dash is", () => {
+    const said = (available: number, elsewhere: Partial<DashElsewhere> = {}, discreet = false) => shortfallOf(inputs(noIdentity(), { discreet }), 3_002_260, available, { arriving: 0, held: null, ...elsewhere });
+    expect(said(0)).toEqual({ kind: "add", text: "Add about 0.031 tDASH to create a username." });
+    expect(said(1_500_000)).toEqual({ kind: "add", text: "Add about 0.016 tDASH more to create a username." });
+    // What it asks for is always enough.
+    for (const have of [0, 1, 2_260, 2_261, 2_408, 1_500_000, 2_902_260, 3_002_259]) expect(have + roundedCost(3_002_260 - have), `${have}`).toBeGreaterThanOrEqual(3_002_260 + COIN_FEE_DUFFS);
+    const arriving = { kind: "arriving", text: "Your Dash is arriving. You can create a username once it confirms." };
+    expect(said(0, { arriving: 3_100_000 })).toEqual(arriving);
+    expect(said(1_500_000, { arriving: 1_600_000 })).toEqual(arriving);
+    // What is arriving counts toward what is missing.
+    expect(said(0, { arriving: 1_000_000 })).toEqual({ kind: "add", text: "Add about 0.021 tDASH more to create a username." });
+    expect(said(500_000, { arriving: 1_000_000 }).text).toBe("Add about 0.016 tDASH more to create a username.");
+    const held = { duffs: 5_000_000, text: "0.05 locked" };
+    expect(said(0, { held })).toEqual({ kind: "held", text: "Your Dash can’t be used for this yet: 0.05 locked." });
+    expect(said(0, { held: { ...held, duffs: 2_000_000 } }).kind).toBe("add");
+    expect(said(0, { held, arriving: 3_100_000 })).toEqual(arriving);
+    // Discreet mode: the price, and the same words whatever the wallet holds.
+    for (const have of [0, 1_500_000]) expect(said(have, {}, true).text).toBe("You need about 0.031 tDASH to create a username.");
+    expect(said(0, { arriving: 3_100_000 }, true)).toEqual(arriving);
+  });
+
+  it("C-funding F16: no shortfall while the Shielded or the Platform balance can pay, or is unread", () => {
     const ready = (checks: Partial<Record<ShieldedCheckName, boolean>> = {}, denomination: string | null = "3000000000"): ShieldedReadiness => ({
       denomination,
       checks: (["poolActive", "featureOn", "denomination", "balance", "noUnsettledSpend", "synced", "rested", "poolSize"] as const).map((check) => ({ check, ready: checks[check] ?? true })),
@@ -349,67 +412,68 @@ describe("IOS-065 Join page readiness (J1–J7)", () => {
       poolRequired: 250,
       change: null,
     });
-    const short = (r: ShieldedReadiness | null, shielded: number | null, discreet = false) => {
-      const m = joinModel(inputs(noIdentity(), { discreet }), 3_002_260, 1_000_000, shieldedFunds(r, shielded));
-      return m.kind === "join" ? m.shortfall : m.kind;
+    const short = (r: ShieldedReadiness | null, platform: Funds = "no") => {
+      const m = joinModel(inputs(noIdentity()), 3_002_260, 1_000_000, { shielded: shieldedFunds(r), platform }, NOTHING_ELSEWHERE, true);
+      return m.kind === "join" ? m.shortfall?.text ?? null : m.kind;
     };
+    const more = JOIN_COPY.shortfallMore("0.021 tDASH");
     // Enough in Shielded, even while it rests: the privacy step says when it can pay.
-    expect(short(ready(), 10e8)).toBeNull();
-    expect(short(ready({ rested: false }), 10e8)).toBeNull();
-    expect(short(null, null)).toBeNull();
-    expect(short(ready({ balance: false }), 100_000)).toBe(
-      "You need at least 0.031 tDASH to create a username. Your Dash wallet has 0.01 tDASH. Your Shielded balance has 0.001 tDASH.",
-    );
-    expect(short(ready({ balance: false }), 100_000, true)).toBe(
-      "You need at least 0.031 tDASH to create a username. Neither your Dash wallet nor your Shielded balance has enough.",
-    );
-    // A network without Shielded registrations keeps the plain shortfall.
-    expect(short(ready({ poolActive: false }), null)).toBe(JOIN_COPY.shortfall("0.031 tDASH"));
-    expect(short(ready({}, null), null)).toBe(JOIN_COPY.shortfall("0.031 tDASH"));
-    // A failed readiness quote is not offered, never unread: the plain shortfall.
-    expect(short(READINESS_FAILED, null)).toBe(JOIN_COPY.shortfall("0.031 tDASH"));
-    // The Shielded balance not read yet: no amount for it.
-    expect(short(ready({ balance: false }), null)).toBe(JOIN_COPY.shortfallBothDiscreet("0.031 tDASH"));
+    expect(short(ready())).toBeNull();
+    expect(short(ready({ rested: false }))).toBeNull();
+    expect(short(null)).toBeNull();
+    expect(short(ready({ balance: false }))).toBe(more);
+    for (const platform of ["yes", "unread", "unknown"] as const) expect(short(ready({ balance: false }), platform)).toBeNull();
+    // Not scanned yet, or a spend still being checked: it may have enough.
+    expect(short(ready({ balance: false, synced: false }))).toBeNull();
+    expect(short(ready({ balance: false, noUnsettledSpend: false }))).toBeNull();
+    // A network without Shielded registrations: not a balance that can pay.
+    expect(short(ready({ poolActive: false }))).toBe(more);
+    expect(short(ready({}, null))).toBe(more);
+    expect(short(SHIELDED_NOT_OFFERED)).toBe(more);
+    // A quote that failed says nothing of the balance: no Dash is asked for.
+    expect(short(READINESS_FAILED)).toBeNull();
   });
 
-  it("mainnet (no Shielded readiness): shows the plain shortfall when short and not syncing, including in discreet mode", () => {
-    const mainnetNotOffered = { offered: false, enough: false, duffs: null };
-    const mainAmount = (duffs: number) => `${duffs / 1e8} DASH`;
-    // Short balance, not syncing: plain shortfall is shown.
-    expect(joinModel(inputs(noIdentity(), { amount: mainAmount }), 3_002_260, 1_000_000, mainnetNotOffered)).toMatchObject({
-      kind: "join",
-      cost: JOIN_COPY.cost("0.031 DASH"),
-      shortfall: JOIN_COPY.shortfall("0.031 DASH"),
-      waiting: false,
-    });
-    // Still syncing: no shortfall from a partial balance.
-    expect(joinModel(inputs(noIdentity("waitingForSync"), { amount: mainAmount }), 3_002_260, 1_000_000, mainnetNotOffered)).toMatchObject({
-      kind: "join",
-      shortfall: null,
-      waiting: true,
-    });
-    // Discreet mode: shows the plain shortfall with the cost only (no balance).
-    expect(joinModel(inputs(noIdentity(), { amount: mainAmount, discreet: true }), 3_002_260, 1_000_000, mainnetNotOffered)).toMatchObject({
-      kind: "join",
-      shortfall: JOIN_COPY.shortfall("0.031 DASH"),
-      waiting: false,
-    });
+  it("the button waits only for a first read that decides what it is", () => {
+    const open = (cost: number | null, available: number | null, others: { shielded: Funds; platform: Funds }, read = true, coins: "read" | "unread" = "read") => {
+      const m = joinModel(inputs(noIdentity()), cost, available, others, coins === "read" ? NOTHING_ELSEWHERE : undefined, read);
+      return m.kind === "join" ? m.open : m.kind;
+    };
+    const none = { shielded: "no", platform: "no" } as const;
+    expect(open(null, null, none, false)).toBe("reading");
+    expect(open(null, null, none, true)).toBeNull();
+    expect(open(3_002_260, 0, { ...none, platform: "unread" })).toBe("reading");
+    expect(open(3_002_260, 0, { ...none, shielded: "unread" })).toBe("reading");
+    // The Dash wallet has enough: nothing else decides.
+    expect(open(3_002_260, 10e8, { shielded: "unread", platform: "unread" })).toBeNull();
+    expect(open(3_002_260, 0, { shielded: "unread", platform: "yes" })).toBeNull();
+    expect(open(3_002_260, 0, { shielded: "unknown", platform: "unread" })).toBe("unknown");
+    expect(open(3_002_260, 0, { ...none, platform: "unknown" })).toBe("unknown");
+    expect(open(3_002_260, 0, none)).toBeNull();
+    // A move to finish: said, unless Platform may still pay; that read decides first.
+    expect(open(3_002_260, 0, { shielded: "finish", platform: "unknown" })).toBe("unknown");
+    expect(open(3_002_260, 0, { shielded: "finish", platform: "unread" })).toBe("reading");
+    expect(joinModel(inputs(noIdentity()), 3_002_260, 0, { shielded: "finish", platform: "no" }, NOTHING_ELSEWHERE, true)).toMatchObject({ shortfall: { kind: "finish" }, open: null });
+    // The coins say whether there is Dash to add at all, once no other balance may pay.
+    expect(open(3_002_260, 0, none, true, "unread")).toBe("reading");
+    expect(open(3_002_260, 0, { ...none, platform: "unknown" }, true, "unread")).toBe("unknown");
+    expect(open(3_002_260, 10e8, none, true, "unread")).toBeNull();
   });
 
   it("J2: Create username waits for sync, with no shortfall from a partial balance; J7: an unread or failed quote says only that votes cost more", () => {
-    expect(joinModel(inputs(noIdentity("waitingForSync")), 3_002_260, 10e8)).toMatchObject({ waiting: true });
-    expect(joinModel(inputs(noIdentity("waitingForSync")), 3_002_260, 0)).toMatchObject({ waiting: true, shortfall: null });
-    expect(joinModel(inputs(noIdentity()), null, 10e8)).toEqual({ kind: "join", cost: JOIN_COPY.costUnknown, shortfall: null, waiting: false });
+    expect(joinModel(inputs(noIdentity("waitingForSync")), 3_002_260, 10e8, ...NO_OTHERS)).toMatchObject({ waiting: true });
+    expect(joinModel(inputs(noIdentity("waitingForSync")), 3_002_260, 0, ...NO_OTHERS)).toMatchObject({ waiting: true, shortfall: null });
+    expect(joinModel(inputs(noIdentity()), null, 10e8, ...NO_OTHERS)).toEqual({ kind: "join", shortfall: null, waiting: false, open: null });
     // The status unread: the intro, its button held.
-    expect(joinModel(inputs(undefined), null, null)).toEqual({ kind: "join", cost: JOIN_COPY.costUnknown, shortfall: null, waiting: true });
+    expect(joinModel(inputs(undefined), null, null, ...NO_OTHERS)).toEqual({ kind: "join", shortfall: null, waiting: true, open: null });
   });
 
   it("J3 watch-only; J4–J6 the Home card for the state (J6 a failed read); joined", () => {
-    expect(joinModel(inputs({ kind: "noIdentity", reason: "watchOnly" }), null, null)).toEqual({ kind: "watchOnly" });
-    expect(joinModel(inputs(REGISTERING, { registration: row() }), null, null)).toMatchObject({ kind: "card", card: { state: "creating" } });
-    expect(joinModel(inputs(undefined, { statusError: true }), null, null)).toMatchObject({ kind: "card", card: { state: "error" } });
-    expect(joinModel(inputs({ kind: "ready", main: "A" }, { main: identity("alice") }), null, null)).toEqual({ kind: "joined", username: "alice" });
-    expect(joinModel(inputs({ kind: "ready", main: "A" }, { main: identity(null, true) }), null, null)).toEqual({ kind: "joined", username: null });
+    expect(joinModel(inputs({ kind: "noIdentity", reason: "watchOnly" }), null, null, ...NO_OTHERS)).toEqual({ kind: "watchOnly" });
+    expect(joinModel(inputs(REGISTERING, { registration: row() }), null, null, ...NO_OTHERS)).toMatchObject({ kind: "card", card: { state: "creating" } });
+    expect(joinModel(inputs(undefined, { statusError: true }), null, null, ...NO_OTHERS)).toMatchObject({ kind: "card", card: { state: "error" } });
+    expect(joinModel(inputs({ kind: "ready", main: "A" }, { main: identity("alice") }), null, null, ...NO_OTHERS)).toEqual({ kind: "joined", username: "alice" });
+    expect(joinModel(inputs({ kind: "ready", main: "A" }, { main: identity(null, true) }), null, null, ...NO_OTHERS)).toEqual({ kind: "joined", username: null });
     expect(JOIN_COPY.joined(null)).toBe("You have joined DashPay.");
   });
 });
@@ -424,7 +488,7 @@ describe("AND-071 / IOS-134 voting info and IOS-129 FAQ", () => {
 });
 
 describe("the voting card's instant username (D4 reversed)", () => {
-  const CONTEST: DashPayStatus = { kind: "contestPending", identity: "A", label: "alice", endsAt: 1_900_000_000, votePollMs: null };
+  const CONTEST: DashPayStatus = { kind: "contestPending", identity: "A", label: "alice", endsAt: 1_900_000_000, votePollMs: null, others: [] };
   const named = (mainName: string | null, balance: string | null = "5000000000") =>
     ({ identity: "A", mainName, names: mainName ? [mainName] : [], namesUpdating: false, namesCheck: null, balance }) as IdentitySummary;
   const on: InstantInputs = { offered: true, nameCredits: "2000000000", asked: null };
@@ -433,6 +497,13 @@ describe("the voting card's instant username (D4 reversed)", () => {
   it("hides a cached temporary name when current ownership is unconfirmed", () => {
     const instant = { ...on, asked: { label: "alice2", outcome: null, recorded: true } };
     expect(homeCard(inputs(CONTEST, { main: named("alice2"), instant }))).toMatchObject({ lines: base });
+  });
+
+  it("still offered once Platform left the vote open for good, with no word of waiting for it", () => {
+    const left = { ...CONTEST, endsAt: 9_223_372_036_854_775 };
+    expect(homeCard(inputs(left, { main: named(null), instant: on }))).toMatchObject({ lines: ["Voting has ended without a result."], action: { kind: "instantName" } });
+    const failed = { ...on, asked: { label: "alice2", outcome: "failed" as const, recorded: true } };
+    expect(homeCard(inputs(left, { main: named(null), instant: failed }))!.lines).toEqual(["Voting has ended without a result.", "The instant username “alice2” could not be registered."]);
   });
 
   it("no temporary name: the hint and Create instant username, voting info beside it", () => {
@@ -446,7 +517,7 @@ describe("the voting card's instant username (D4 reversed)", () => {
 
   it("credits short of a name: the short line and Top up", () => {
     expect(homeCard(inputs(CONTEST, { main: named(null, "100"), instant: on }))).toMatchObject({
-      lines: [...base, "Your identity balance cannot cover an instant username."],
+      lines: [...base, "Your DashPay balance cannot cover an instant username."],
       action: { kind: "buyCredits", label: "Top up" },
       secondary: { kind: "votingInfo" },
     });
@@ -466,6 +537,8 @@ describe("the voting card's instant username (D4 reversed)", () => {
       lines: [...base, INSTANT_COPY.success("alice2", "alice")],
       action: { kind: "votingInfo" },
     });
+    // Another main name picked meanwhile is the one the identity goes by.
+    expect(homeCard(inputs(CONTEST, { main: named("wonderland"), instant: asked("owned") }))!.lines).toEqual([...base, "Until then you are @wonderland."]);
     expect(homeCard(inputs(CONTEST, { main: named(null), instant: asked("failed") }))).toMatchObject({
       tone: "problem",
       lines: [...base, INSTANT_COPY.failure("alice2")],
@@ -477,7 +550,7 @@ describe("the voting card's instant username (D4 reversed)", () => {
     // Failed with credits short of the name: Top up, as for a new one, not Try again.
     expect(homeCard(inputs(CONTEST, { main: named(null, "100"), instant: asked("failed") }))).toMatchObject({
       tone: "problem",
-      lines: [...base, INSTANT_COPY.failure("alice2"), "Your identity balance cannot cover an instant username."],
+      lines: [...base, INSTANT_COPY.failure("alice2"), "Your DashPay balance cannot cover an instant username."],
       action: { kind: "buyCredits", label: "Top up" },
       secondary: { kind: "votingInfo" },
     });
@@ -489,6 +562,69 @@ describe("the voting card's instant username (D4 reversed)", () => {
   });
 
   it("the Join page shows the same card", () => {
-    expect(joinModel(inputs(CONTEST, { main: named(null), instant: on }), null, null)).toMatchObject({ kind: "card", card: { action: { kind: "instantName" } } });
+    expect(joinModel(inputs(CONTEST, { main: named(null), instant: on }), null, null, ...NO_OTHERS)).toMatchObject({ kind: "card", card: { action: { kind: "instantName" } } });
+  });
+});
+
+describe("Home's DashPay row still being found", () => {
+  const READY: DashPayStatus = { kind: "ready", main: "A" };
+  const summary = (over: Partial<IdentitySummary> = {}) =>
+    ({ identity: "A", mainName: "alice", names: ["alice"], namesUpdating: false, namesCheck: null, balance: "5000000000", ...over }) as IdentitySummary;
+
+  it("is pending while the status or a ready identity's summary or names are unread", () => {
+    expect(homeCardPending(inputs(undefined))).toBe(true);
+    expect(homeCardPending(inputs({ kind: "startupIncomplete", startup: "starting" }))).toBe(true);
+    expect(homeCardPending(inputs(READY, { mainUnread: true }))).toBe(true);
+    expect(homeCardPending(inputs(READY, { main: summary({ mainName: null, names: [], namesUpdating: true }) }))).toBe(true);
+    expect(homeCardPending(inputs(READY, { main: summary({ mainName: null, names: [], namesCheck: "pending" }) }))).toBe(true);
+    expect(homeCardPending(inputs({ kind: "startupIncomplete", startup: "ready" }))).toBe(true);
+    expect(homeCardPending(inputs({ kind: "startupIncomplete", startup: "noIdentity" }))).toBe(true);
+  });
+
+  it("waits for why an identity has no username, and says it alone: never first that one can be registered", () => {
+    const nameless = summary({ mainName: null, names: [] });
+    const unread = inputs(READY, { main: nameless, closedVote: null, closedVoteUnread: true });
+    expect(homeCardPending(unread)).toBe(true);
+    expect(homeCard(unread)).toBeNull();
+    expect(joinModel(unread, null, null, ...NO_OTHERS)).toEqual({ kind: "join", shortfall: null, waiting: true, open: null });
+    const read = { ...unread, closedVoteUnread: false };
+    expect(homeCardPending(read)).toBe(false);
+    expect(homeCard(read)).toMatchObject({ state: "noUsername", lines: [COPY.noUsername.message] });
+    expect(homeCard({ ...read, closedVote: "The vote closed." })).toMatchObject({ state: "noUsername", lines: ["The vote closed."] });
+    // An identity with a username has no such wait.
+    expect(homeCardPending(inputs(READY, { main: summary(), closedVoteUnread: true }))).toBe(false);
+  });
+
+  it("is not pending once there is an answer: a card, nothing to show, or a failure", () => {
+    expect(homeCardPending(inputs(undefined, { statusError: true }))).toBe(false);
+    expect(homeCardPending(inputs(READY, { main: summary() }))).toBe(false);
+    expect(homeCardPending(inputs(READY, { main: summary({ mainName: null, names: [] }) }))).toBe(false);
+    expect(homeCardPending(inputs(READY, { mainUnread: false }))).toBe(false);
+    expect(homeCardPending(inputs({ kind: "noIdentity", reason: null }))).toBe(false);
+    expect(homeCardPending(inputs({ kind: "startupIncomplete", startup: "discoveryFailed" }))).toBe(false);
+    expect(homeCardPending(inputs(READY, { main: summary({ mainName: null, names: [], namesCheck: "failed" }) }))).toBe(false);
+    expect(homeCardPending(inputs(READY, { main: summary({ namesUpdating: true }) }))).toBe(false);
+    expect(homeCardPending(inputs(READY, { mainFailed: true }))).toBe(false);
+    expect(homeCardPending(inputs({ kind: "registering", draft: "reg-1" }))).toBe(false);
+    expect(homeCardPending(inputs({ kind: "contestPending", identity: "A", label: "alice", endsAt: null, votePollMs: null, others: [] }))).toBe(false);
+    expect(homeCardPending(inputs({ kind: "startupIncomplete", startup: "identityUnsettled" }))).toBe(false);
+    expect(homeCardPending(inputs({ kind: "startupIncomplete", startup: "waitingForNetwork" }))).toBe(false);
+    expect(homeCardPending(inputs({ kind: "startupIncomplete", startup: "notRun" }))).toBe(false);
+    expect(homeCardPending(inputs(READY, { statusError: true, mainUnread: true }))).toBe(false);
+  });
+});
+
+describe("a wallet whose keys are not on this device", () => {
+  const paused = inputs({ kind: "registering", draft: "reg-1" } as DashPayStatus, { registration: row({ running: false, waiting: null, failure: failure("platform.unavailable") }) });
+  it("holds what its keys must sign, and says so", () => {
+    expect(homeCard(paused)?.action).toMatchObject({ kind: "continue", disabled: false });
+    const held = homeCard({ ...paused, keyless: true });
+    expect(held?.action).toMatchObject({ kind: "continue", disabled: true });
+    expect(held?.lines.at(-1)).toBe(t("home.keysFirst"));
+    const both = homeCard({ ...paused, registration: row({ running: false, waiting: "paymentHeld" }), keyless: true });
+    expect([both?.action?.disabled, both?.secondary?.disabled]).toEqual([true, true]);
+  });
+  it("leaves the rest of its cards as they are", () => {
+    for (const i of [inputs(undefined, { statusError: true }), inputs({ kind: "noIdentity", reason: "watchOnly" } as DashPayStatus)]) expect(homeCard({ ...i, keyless: true })).toEqual(homeCard(i));
   });
 });

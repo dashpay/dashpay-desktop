@@ -24,7 +24,8 @@ pub mod platform;
 pub mod protx;
 
 use dw_engine::{
-    DashNetwork, SyncPhase, SyncPhaseProgress, SyncSnapshot, WalletBalances, WalletInfo,
+    DashNetwork, ScanProgress, SyncPhase, SyncPhaseProgress, SyncSnapshot, WalletBalances,
+    WalletInfo,
 };
 use dw_vault::{LockState, VaultStatus};
 use serde::{Deserialize, Serialize};
@@ -437,10 +438,11 @@ pub struct WalletSummary {
     pub dpns_username: Option<String>,
     /// No signing keys are available (the vault holds no seed for it).
     pub watch_only: bool,
+    pub trezor: bool,
     /// The vault holds the wallet's recovery phrase.
     pub has_mnemonic: bool,
-    /// Imported from a Dash Core wallet.dat with legacy issued address
-    /// ranges, which a recovery phrase doesn't restore.
+    /// Imported from a Dash Core wallet that had gone further than a restore
+    /// of the recovery phrase scans.
     pub legacy_issued: bool,
     /// The stored address lookahead is above the default or could not be read.
     pub raised_lookahead: bool,
@@ -453,6 +455,36 @@ pub struct WalletSummary {
     pub balances: Option<Balances>,
 }
 
+/// What a wallet is called, and nothing else of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WalletName {
+    pub wallet_id: String,
+    pub name: String,
+    /// As in `WalletSummary`.
+    pub custom_name: Option<String>,
+    /// As in `WalletSummary`.
+    pub dpns_username: Option<String>,
+}
+
+impl From<WalletInfo> for WalletName {
+    fn from(w: WalletInfo) -> Self {
+        let WalletSummary {
+            wallet_id,
+            name,
+            custom_name,
+            dpns_username,
+            ..
+        } = w.into();
+        WalletName {
+            wallet_id,
+            name,
+            custom_name,
+            dpns_username,
+        }
+    }
+}
+
 impl From<WalletInfo> for WalletSummary {
     fn from(w: WalletInfo) -> Self {
         let WalletInfo {
@@ -461,6 +493,7 @@ impl From<WalletInfo> for WalletSummary {
             custom_name,
             dpns_username,
             watch_only,
+            trezor,
             has_mnemonic,
             legacy_issued,
             raised_lookahead,
@@ -475,6 +508,7 @@ impl From<WalletInfo> for WalletSummary {
             custom_name,
             dpns_username,
             watch_only,
+            trezor,
             has_mnemonic,
             legacy_issued,
             raised_lookahead,
@@ -537,6 +571,16 @@ pub struct LockStatus {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub os_key_retirement_pending: bool,
+    /// How many copies of an earlier vault a Forgot passphrase recovery
+    /// left beside this one. Each holds that vault's secrets under the
+    /// passphrase it had; deleting the vault keeps them. Absent when 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[ts(optional, as = "Option<u32>")]
+    pub replaced_vault_copies: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl From<VaultStatus> for LockStatus {
@@ -553,6 +597,8 @@ impl From<VaultStatus> for LockStatus {
             unsealed_links,
             mixing_continues,
             os_key_retirement_pending,
+            replaced_vault_copies,
+            backup_key: _,
         } = s;
         LockStatus {
             state: state.into(),
@@ -566,6 +612,7 @@ impl From<VaultStatus> for LockStatus {
             unsealed_links,
             mixing_continues,
             os_key_retirement_pending,
+            replaced_vault_copies,
         }
     }
 }
@@ -610,13 +657,61 @@ impl From<SyncPhaseProgress> for SyncPhaseStatus {
     }
 }
 
+/// The wallets' look through the blocks, while it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanStatus {
+    /// The last block that needed no look when this scan began.
+    pub from_height: u32,
+    /// How far the look has come, ahead of what is stored.
+    pub height: u32,
+    pub target_height: u32,
+    /// Blocks read for the wallets since the sync started.
+    pub blocks_read: u32,
+    /// It is below blocks already looked at: a rescan, or a new contact.
+    pub went_back: bool,
+    pub running_secs: u64,
+}
+
+impl From<ScanProgress> for ScanStatus {
+    fn from(s: ScanProgress) -> Self {
+        let ScanProgress {
+            from_height,
+            height,
+            target_height,
+            blocks_read,
+            went_back,
+            running_secs,
+        } = s;
+        ScanStatus {
+            from_height,
+            height,
+            target_height,
+            blocks_read,
+            went_back,
+            running_secs,
+        }
+    }
+}
+
+/// The stored chain data is read through before the sync runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DataCheckStatus {
+    /// `null` for a check that says nothing of its way.
+    pub percent: Option<u8>,
+}
+
 /// Raw sync state; the renderer derives the percentage (damping is the host's job).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatus {
     pub running: bool,
+    /// Set while the start takes a while and `running` is not yet.
+    pub checking: Option<DataCheckStatus>,
     /// One row per phase, in phase order: at most [`MAX_SYNC_PHASES`].
     pub phases: Vec<SyncPhaseStatus>,
+    pub scan: Option<ScanStatus>,
     pub active_phase: Option<SyncPhaseName>,
     pub tip_height: Option<u32>,
     /// UNIX seconds of the best header.
@@ -625,13 +720,17 @@ pub struct SyncStatus {
     pub connected_peers: u32,
     pub caught_up: bool,
     pub seconds_since_progress: Option<u64>,
+    /// Connected, but it has not moved for minutes.
+    pub stuck: bool,
 }
 
 impl From<SyncSnapshot> for SyncStatus {
     fn from(s: SyncSnapshot) -> Self {
         let SyncSnapshot {
             running,
+            checking,
             phases,
+            scan,
             active_phase,
             tip_height,
             tip_time,
@@ -639,14 +738,17 @@ impl From<SyncSnapshot> for SyncStatus {
             connected_peers,
             caught_up,
             seconds_since_progress,
+            stuck,
         } = s;
         SyncStatus {
             running,
+            checking: checking.map(|dw_engine::DataCheck { percent }| DataCheckStatus { percent }),
             phases: phases
                 .into_iter()
                 .take(MAX_SYNC_PHASES)
                 .map(Into::into)
                 .collect(),
+            scan: scan.map(Into::into),
             active_phase: active_phase.map(Into::into),
             tip_height,
             tip_time,
@@ -654,6 +756,7 @@ impl From<SyncSnapshot> for SyncStatus {
             connected_peers,
             caught_up,
             seconds_since_progress,
+            stuck,
         }
     }
 }
@@ -813,9 +916,18 @@ mod tests {
             unsealed_links: false,
             mixing_continues: false,
             os_key_retirement_pending: false,
+            replaced_vault_copies: 0,
+            backup_key: false,
         };
         let clean = serde_json::to_value(LockStatus::from(base.clone())).unwrap();
         assert!(clean.get("osKeyRetirementPending").is_none(), "{clean}");
+        assert!(clean.get("replacedVaultCopies").is_none(), "{clean}");
+        let copies = serde_json::to_value(LockStatus::from(VaultStatus {
+            replaced_vault_copies: 2,
+            ..base.clone()
+        }))
+        .unwrap();
+        assert_eq!(copies["replacedVaultCopies"], 2, "{copies}");
         let pending = serde_json::to_value(LockStatus::from(VaultStatus {
             os_key_retirement_pending: true,
             ..base

@@ -31,7 +31,10 @@ use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypter::{self, MasterKeyRecord};
-use crate::descriptor::PkhDescriptor;
+use crate::descriptor::{HdChain, PkhDescriptor, is_single_key};
+
+mod p2pk;
+pub use p2pk::P2pkOmission;
 
 /// `SQLite format 3\0`.
 pub const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
@@ -73,18 +76,23 @@ pub enum WalletDatError {
     Unsupported(String),
     /// A record does not parse or keys do not match.
     Corrupt(String),
+    /// Dash Core has written changes that this file does not hold yet: it
+    /// is running, or did not close the wallet.
+    NotFlushed(String),
     /// Encrypted wallet and no passphrase given.
     PassphraseRequired,
     /// The passphrase does not decrypt the master key.
     WrongPassphrase,
     /// Legacy wallet with no HD chain to restore from.
     NoHdChain,
+    /// A descriptor wallet has no private key to import.
+    NoPrivateKeys,
     /// A file has more standalone plaintext keys than the importer can check.
     TooManyPlainKeys,
     /// Legacy HD seed whose length the importer cannot store.
     SeedLength(usize),
-    /// A legacy wallet with more than [`MAX_LEGACY_CHAIN_KEYS`] keys on one
-    /// chain: read, and refused on purpose.
+    /// A wallet with more than [`MAX_LEGACY_CHAIN_KEYS`] keys on one chain:
+    /// read, and refused on purpose.
     RangeTooLarge,
     /// A legacy wallet with keys on an HD account other than 0.
     ExtraHdAccount(u32),
@@ -96,9 +104,11 @@ impl std::fmt::Display for WalletDatError {
             Self::Unreadable(d) => write!(f, "unreadable: {d}"),
             Self::Unsupported(d) => write!(f, "unsupported: {d}"),
             Self::Corrupt(d) => write!(f, "corrupt: {d}"),
+            Self::NotFlushed(d) => write!(f, "not flushed: {d}"),
             Self::PassphraseRequired => f.write_str("passphrase required"),
             Self::WrongPassphrase => f.write_str("wrong passphrase"),
             Self::NoHdChain => f.write_str("no HD chain"),
+            Self::NoPrivateKeys => f.write_str("no private keys"),
             Self::TooManyPlainKeys => write!(
                 f,
                 "more than {MAX_PLAIN_KEYS} standalone keys cannot be checked"
@@ -294,6 +304,7 @@ struct Gather {
     plain_key: bool,
     plain_keys: usize,
     skipped_labels: u32,
+    history: Option<p2pk::History>,
 }
 
 /// The records of a wallet.dat an import uses, not yet decrypted.
@@ -314,19 +325,25 @@ pub struct SqliteWallet {
     legacy: Option<LegacyChain>,
     crypted_keys: Vec<CryptedKey>,
     /// Plain or encrypted keys that are not listed as `hdpubkey`. An HD
-    /// chain does not make those keys derived from it.
+    /// chain does not make those keys derived from it. In a descriptor
+    /// wallet, the single-key descriptors outside the HD chains.
     pub loose_keys: u32,
+    /// A descriptor wallet's highest `next_index` of the receive and change
+    /// chains.
+    descriptor_issued: (u32, u32),
     /// HD public keys, with the account, change chain and address index
     /// Core stored beside them. The network is which BIP44 coin type
     /// derives them.
     hd_children: Vec<HdChild>,
     /// Persistent coin locks (`lockedutxo`), txid in internal byte order.
     pub locked_outpoints: Vec<([u8; 32], u32)>,
-    /// `cscript` and watch-only scripts, which the HD import leaves out.
+    /// `cscript` and watch-only scripts, and descriptors of anything but one
+    /// key (multisig), which the HD import leaves out.
     pub scripts: u32,
     /// `Some(true)` when the address book has a mainnet address.
     pub address_mainnet: Option<bool>,
     earliest_key_time: Option<i64>,
+    history: Option<p2pk::History>,
 }
 
 impl std::fmt::Debug for SqliteWallet {
@@ -376,14 +393,29 @@ impl SqliteWallet {
     pub fn from_records<K: AsRef<[u8]>, V: AsRef<[u8]>>(
         records: impl IntoIterator<Item = Result<(K, V), WalletDatError>>,
     ) -> Result<Self, WalletDatError> {
+        Self::read_records(records, true)
+    }
+
+    fn read_records<K: AsRef<[u8]>, V: AsRef<[u8]>>(
+        records: impl IntoIterator<Item = Result<(K, V), WalletDatError>>,
+        include_history: bool,
+    ) -> Result<Self, WalletDatError> {
         let mut wallet = empty_wallet();
-        let mut gather = Gather::default();
+        let mut gather = Gather {
+            history: include_history.then(p2pk::History::default),
+            ..Gather::default()
+        };
         for record in records {
             let (key, value) = record?;
             parse_record(key.as_ref(), value.as_ref(), &mut wallet, &mut gather)?;
         }
         finish(&mut wallet, gather)?;
         Ok(wallet)
+    }
+
+    /// P2PK outputs attributed to this wallet that the file does not show spent.
+    pub fn p2pk_omission(&self, root: &HdRoot) -> Option<P2pkOmission> {
+        self.history.as_ref()?.report(self, root)
     }
 
     /// The key derivation rounds a passphrase costs here: every `mkey`
@@ -415,31 +447,15 @@ impl SqliteWallet {
         self.descriptors.iter().find(|d| d.id == id)
     }
 
-    /// Highest `next_index` of the active descriptors: how many addresses of
-    /// a chain the wallet handed out.
-    pub fn next_index(&self) -> u32 {
-        if self.is_descriptor_wallet() {
-            return self
-                .descriptors
-                .iter()
-                .filter(|d| {
-                    Some(d.id) == self.active_external || Some(d.id) == self.active_internal
-                })
-                .map(|d| d.next_index.max(0) as u32)
-                .max()
-                .unwrap_or(0);
-        }
-        self.legacy
-            .as_ref()
-            .and_then(|c| c.accounts.values().map(|(ext, int)| (*ext).max(*int)).max())
-            .unwrap_or(0)
-    }
-
-    /// Legacy HD accounts as `(account, external counter, internal counter)`.
-    /// The counters are how many keys Core derived on each chain, keypool
-    /// included, kept apart so a restore does not treat them as one
-    /// lookahead.
+    /// HD accounts as `(account, external counter, internal counter)`, kept
+    /// apart so a restore does not treat them as one lookahead. A legacy
+    /// chain's counters are how many keys Core derived on each chain, keypool
+    /// included; a descriptor wallet's are how many addresses it handed out.
     pub fn hd_accounts(&self) -> Vec<(u32, u32, u32)> {
+        if self.is_descriptor_wallet() {
+            let (external, internal) = self.descriptor_issued;
+            return vec![(0, external, internal)];
+        }
         self.legacy
             .as_ref()
             .map(|c| {
@@ -463,18 +479,25 @@ impl SqliteWallet {
         if !self.is_descriptor_wallet() {
             return self.legacy_hd_root(passphrase);
         }
-        let record = self
-            .external_descriptor()
-            .ok_or_else(|| corrupt("no active receive descriptor"))?;
+        let Some(record) = self.external_descriptor() else {
+            return Err(if self.keys.is_empty() {
+                WalletDatError::NoPrivateKeys
+            } else {
+                WalletDatError::NoHdChain
+            });
+        };
         let external = PkhDescriptor::parse(&record.descriptor)
             .map_err(|e| WalletDatError::Unsupported(e.to_string()))?;
+        let missing_key = if self.keys.is_empty() {
+            WalletDatError::NoPrivateKeys
+        } else {
+            WalletDatError::NoHdChain
+        };
         let key = self
             .keys
             .iter()
             .find(|k| k.descriptor_id == record.id)
-            .ok_or_else(|| {
-                WalletDatError::Unsupported("watch-only descriptor wallet (no private key)".into())
-            })?;
+            .ok_or(missing_key)?;
         let master = if key.encrypted {
             let pw = passphrase.ok_or(WalletDatError::PassphraseRequired)?;
             Some(self.master_key(pw, key)?)
@@ -912,19 +935,66 @@ fn pending_log(path: &Path) -> Option<PathBuf> {
     })
 }
 
+/// The bytes the header's page count makes and those the file has, where they
+/// differ. A copy made during a large write can have more: SQLite writes pages
+/// out before the commit that counts them.
+fn lengths(path: &Path) -> Option<(u64, u64)> {
+    use std::io::Read as _;
+    let mut head = [0u8; 100];
+    let mut file = std::fs::File::open(path).ok()?;
+    file.read_exact(&mut head).ok()?;
+    let be32 = |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    let size = match u16::from_be_bytes([head[16], head[17]]) {
+        1 => 65_536,
+        size => u64::from(size),
+    };
+    // The count holds only where both change numbers agree (file format, 1.3.7).
+    if size == 0 || be32(28) == 0 || be32(24) != be32(92) {
+        return None;
+    }
+    let counted = u64::from(be32(28)).checked_mul(size)?;
+    let there = file.metadata().ok()?.len();
+    (counted != there).then_some((counted, there))
+}
+
 /// Opens `path` read-only and immutable and reads the records an import
 /// needs. Fails with `Unsupported` for a SQLite file that is not a wallet,
-/// and with `Unreadable` while a non-empty `-wal` or `-journal` file sits
-/// next to it (close Dash Core first).
+/// and with `NotFlushed` while a non-empty `-wal` or `-journal` file sits
+/// next to it (close Dash Core first) or the file is longer than its header
+/// says. One that SQLite's own check fails is `Corrupt`, as Dash Core
+/// refuses it at every start: rows on a lost page would only be missing.
 pub fn read_sqlite(path: &Path) -> Result<SqliteWallet, WalletDatError> {
+    read_sqlite_records(path, false)
+}
+
+/// Reads a wallet's keys and the transaction history needed for an import report.
+pub fn read_for_import(path: &Path, container: Container) -> Result<SqliteWallet, WalletDatError> {
+    match container {
+        Container::Sqlite => read_sqlite_records(path, true),
+        Container::BerkeleyDb => read_bdb_records(path, true),
+    }
+}
+
+fn read_sqlite_records(path: &Path, include_history: bool) -> Result<SqliteWallet, WalletDatError> {
     if let Some(log) = pending_log(path) {
-        return Err(WalletDatError::Unreadable(format!(
+        return Err(WalletDatError::NotFlushed(format!(
             "{} holds changes not yet written to the wallet file; close Dash Core (or let it shut \
              down cleanly) and import again",
             log.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
         )));
+    }
+    match lengths(path) {
+        Some((counted, there)) if there > counted => {
+            return Err(WalletDatError::NotFlushed(format!(
+                "{there} bytes, {counted} written; copy it again with Dash Core closed"
+            )));
+        }
+        Some((counted, there)) => {
+            return Err(corrupt(format!("cut off after byte {there} of {counted}")));
+        }
+        None => {}
     }
     let uri = sqlite_uri(path)?;
     let conn = rusqlite::Connection::open_with_flags(
@@ -935,20 +1005,33 @@ pub fn read_sqlite(path: &Path) -> Result<SqliteWallet, WalletDatError> {
     let mut stmt = conn
         .prepare("SELECT key, value FROM main")
         .map_err(|e| WalletDatError::Unsupported(format!("no wallet table: {e}")))?;
+    let check: String = conn
+        .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
+        .map_err(|e| corrupt(e.to_string()))?;
+    if check != "ok" {
+        return Err(corrupt(format!("integrity check: {check}")));
+    }
     let rows = stmt
         .query_map([], |r| {
             Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
         })
         .map_err(|e| WalletDatError::Unreadable(e.to_string()))?;
-    SqliteWallet::from_records(rows.map(|row| {
-        let (key, value) = row.map_err(|e| WalletDatError::Unreadable(e.to_string()))?;
-        Ok((key, Zeroizing::new(value)))
-    }))
+    SqliteWallet::read_records(
+        rows.map(|row| {
+            let (key, value) = row.map_err(|e| WalletDatError::Unreadable(e.to_string()))?;
+            Ok((key, Zeroizing::new(value)))
+        }),
+        include_history,
+    )
 }
 
 /// Reads a legacy Berkeley DB `wallet.dat` (or a descriptor wallet stored in
 /// one) into the same records [`read_sqlite`] produces.
 pub fn read_bdb(path: &Path) -> Result<SqliteWallet, WalletDatError> {
+    read_bdb_records(path, false)
+}
+
+fn read_bdb_records(path: &Path, include_history: bool) -> Result<SqliteWallet, WalletDatError> {
     let file = std::fs::File::open(path).map_err(|e| WalletDatError::Unreadable(e.to_string()))?;
     let meta = file
         .metadata()
@@ -967,7 +1050,8 @@ pub fn read_bdb(path: &Path) -> Result<SqliteWallet, WalletDatError> {
         )));
     }
     let bytes = read_into_fixed(file, meta.len() as usize)?;
-    read_bdb_bytes(&bytes)
+    let records = crate::bdb::read_pairs(&bytes)?.into_iter().map(Ok);
+    SqliteWallet::read_records(records, include_history)
 }
 
 /// Reads `source` into one zeroizing buffer sized before the first byte,
@@ -1016,11 +1100,13 @@ fn empty_wallet() -> SqliteWallet {
         legacy: None,
         crypted_keys: Vec::new(),
         loose_keys: 0,
+        descriptor_issued: (0, 0),
         hd_children: Vec::new(),
         locked_outpoints: Vec::new(),
         scripts: 0,
         address_mainnet: None,
         earliest_key_time: None,
+        history: None,
     }
 }
 
@@ -1032,6 +1118,7 @@ fn finish(w: &mut SqliteWallet, gather: Gather) -> Result<(), WalletDatError> {
         key_pubs,
         plain_key,
         skipped_labels,
+        history,
         ..
     } = gather;
     for (address, label) in names {
@@ -1058,6 +1145,44 @@ fn finish(w: &mut SqliteWallet, gather: Gather) -> Result<(), WalletDatError> {
     // A key Core did not list as `hdpubkey` is not shown to be on the HD
     // chain, including when the file has no `hdpubkey` records at all.
     w.loose_keys = key_pubs.iter().filter(|p| !hd_pubs.contains(*p)).count() as u32;
+    w.history = history;
+    if w.is_descriptor_wallet() {
+        sort_descriptors(w)?;
+    } else if let Some(history) = &mut w.history {
+        history.mark_legacy_keys(hd_pubs.into_iter().chain(key_pubs));
+    }
+    Ok(())
+}
+
+/// Tells the descriptors an import restores, the HD chains of the active
+/// receive descriptor's master key, from those it leaves out. Dash Core
+/// keeps a key imported or migrated from a non-HD wallet as a descriptor of
+/// its own.
+fn sort_descriptors(w: &mut SqliteWallet) -> Result<(), WalletDatError> {
+    let root = w
+        .external_descriptor()
+        .and_then(|d| PkhDescriptor::parse(&d.descriptor).ok())
+        .map(|d| d.key);
+    let (mut keys, mut scripts, mut issued) = (0u32, 0u32, (0u32, 0u32));
+    for d in &w.descriptors {
+        let chain = root
+            .as_ref()
+            .and_then(|root| HdChain::of(&d.descriptor, root));
+        let next = u32::try_from(d.next_index).unwrap_or(0);
+        match chain {
+            Some(HdChain::Receive) => issued.0 = issued.0.max(next),
+            Some(HdChain::Change) => issued.1 = issued.1.max(next),
+            Some(HdChain::CoinJoin) => {}
+            None if is_single_key(&d.descriptor) => keys = keys.saturating_add(1),
+            None => scripts = scripts.saturating_add(1),
+        }
+    }
+    if issued.0.max(issued.1) > MAX_LEGACY_CHAIN_KEYS {
+        return Err(WalletDatError::RangeTooLarge);
+    }
+    w.loose_keys = w.loose_keys.saturating_add(keys);
+    w.scripts = w.scripts.saturating_add(scripts);
+    w.descriptor_issued = issued;
     Ok(())
 }
 
@@ -1134,6 +1259,11 @@ fn parse_record(
     let mut v = Reader::new(value);
     let bad = |what: &str| corrupt(format!("{what} record"));
     match kind {
+        b"tx" => {
+            if let Some(history) = &mut g.history {
+                history.add_record(k, value);
+            }
+        }
         b"flags" => w.flags = v.u64().ok_or_else(|| bad("flags"))?,
         b"walletdescriptor" => {
             let id = k.hash256().ok_or_else(|| bad("walletdescriptor"))?;
@@ -1378,7 +1508,7 @@ fn valid_pubkey(pubkey: &[u8]) -> bool {
     ) && EcdsaPublicKey::from_bytes(pubkey).is_ok()
 }
 /// Most keys a legacy wallet may have derived on one HD chain, keypool
-/// included. The importer keeps the bound high enough for long-running
+/// included, or a descriptor wallet handed out. The importer keeps the bound high enough for long-running
 /// CoinJoin wallets while avoiding an unbounded address-pool allocation.
 pub const MAX_LEGACY_CHAIN_KEYS: u32 = 100_000;
 
@@ -1400,6 +1530,7 @@ pub struct ExportAddress {
     /// 0 is receive, 1 is change.
     pub chain: u32,
     pub index: u32,
+    /// Paid or handed out: the wallet's next address comes after it.
     pub used: bool,
 }
 
@@ -1462,7 +1593,7 @@ pub fn write_descriptor_wallet(
     let high_water = |chain: u32| -> i32 {
         addresses
             .iter()
-            .filter(|a| a.chain == chain)
+            .filter(|a| a.chain == chain && a.used)
             .map(|a| a.index.saturating_add(1))
             .max()
             .unwrap_or(0) as i32
@@ -1871,12 +2002,110 @@ mod tests {
         assert_eq!(&p[..], "pässwörd ñ \u{20ac} \u{1F511}".as_bytes());
     }
 
+    /// Dash Core v24.0.7 files: an HD wallet with one imported key after
+    /// `migratewallet`, one with an imported 1-of-2 multisig, and one that
+    /// handed out 1003 receive addresses.
+    #[test]
+    fn a_descriptor_wallet_counts_what_is_outside_its_hd_chains() {
+        let facts = |name: &str| {
+            let w = read_sqlite(&vector(name)).unwrap();
+            (w.loose_keys, w.scripts, w.hd_accounts())
+        };
+        assert_eq!(
+            facts("desc_core24_migrated_loose_key.dat"),
+            (1, 0, vec![(0, 103, 101)])
+        );
+        assert_eq!(facts("desc_core24_multisig.dat"), (0, 1, vec![(0, 3, 1)]));
+        assert_eq!(facts("desc_core24_far.dat"), (0, 0, vec![(0, 1003, 0)]));
+        for plain in ["desc_plain.dat", "desc_encrypted.dat"] {
+            let (keys, scripts, _) = facts(plain);
+            assert_eq!((keys, scripts), (0, 0), "{plain}");
+        }
+    }
+
+    #[test]
+    fn a_descriptor_chain_past_the_import_range_is_refused() {
+        let mut w = read_sqlite(&vector("desc_plain.dat")).unwrap();
+        let external = w.active_external.unwrap();
+        let next = |w: &mut SqliteWallet, n: u32| {
+            let d = w.descriptors.iter_mut().find(|d| d.id == external);
+            d.unwrap().next_index = n as i32;
+            sort_descriptors(w)
+        };
+        assert_eq!(next(&mut w, MAX_LEGACY_CHAIN_KEYS), Ok(()));
+        assert_eq!(
+            next(&mut w, MAX_LEGACY_CHAIN_KEYS + 1),
+            Err(WalletDatError::RangeTooLarge)
+        );
+    }
+
     #[test]
     fn reads_descriptor_wallet_without_mnemonic() {
         let w = read_sqlite(&vector("desc_nomnemonic.dat")).unwrap();
         assert!(!w.has_mnemonic());
         let root = w.hd_root(None).unwrap();
         assert!(root.mnemonic.is_none());
+    }
+
+    #[test]
+    fn blank_and_watch_only_descriptor_wallets_have_no_private_keys() {
+        let blank = SqliteWallet::from_records([Ok((
+            db_key("flags"),
+            Zeroizing::new(FLAG_DESCRIPTORS.to_le_bytes().to_vec()),
+        ))])
+        .unwrap();
+        assert_eq!(
+            blank.hd_root(None).unwrap_err(),
+            WalletDatError::NoPrivateKeys
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("watch-only.dat");
+        std::fs::copy(vector("desc_plain.dat"), &path).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "DELETE FROM main WHERE hex(key) LIKE ?1",
+            rusqlite::params![format!(
+                "{}%",
+                db_key("walletdescriptorkey")
+                    .iter()
+                    .map(|b| format!("{b:02X}"))
+                    .collect::<String>()
+            )],
+        )
+        .unwrap();
+        let wallet = read_sqlite(&path).unwrap();
+        assert_eq!(
+            wallet.hd_root(None).unwrap_err(),
+            WalletDatError::NoPrivateKeys
+        );
+
+        let imported_path = dir.path().join("imported-key.dat");
+        std::fs::copy(vector("desc_plain.dat"), &imported_path).unwrap();
+        let conn = rusqlite::Connection::open(&imported_path).unwrap();
+        let external: Vec<u8> = conn
+            .query_row(
+                "SELECT value FROM main WHERE key = ?1",
+                rusqlite::params![db_key("activeexternalspk")],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut prefix = db_key("walletdescriptorkey");
+        prefix.extend_from_slice(&external);
+        let prefix = prefix
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<String>();
+        conn.execute(
+            "DELETE FROM main WHERE hex(key) LIKE ?1",
+            rusqlite::params![format!("{prefix}%")],
+        )
+        .unwrap();
+        let imported = read_sqlite(&imported_path).unwrap();
+        assert_eq!(
+            imported.hd_root(None).unwrap_err(),
+            WalletDatError::NoHdChain
+        );
     }
 
     /// Records are parsed as SQLite yields them, so a malformed record is
@@ -2078,13 +2307,40 @@ mod tests {
         };
         assert!(uri.contains(encoded), "{uri}");
 
+        // A copy made during a write: longer than the header counts, or shorter when cut off.
+        let whole = std::fs::read(&path).unwrap();
+        let torn = odd.join("torn.dat");
+        for by in [1, 2048, 4096] {
+            std::fs::write(&torn, [&whole[..], &vec![0; by]].concat()).unwrap();
+            let longer = read_sqlite(&torn).err();
+            assert!(
+                matches!(longer, Some(WalletDatError::NotFlushed(_))),
+                "{by} more: {longer:?}"
+            );
+            std::fs::write(&torn, &whole[..whole.len() - by]).unwrap();
+            let shorter = read_sqlite(&torn).err();
+            assert!(
+                matches!(&shorter, Some(WalletDatError::Corrupt(d)) if d.starts_with("cut off")),
+                "{by} fewer: {shorter:?}"
+            );
+        }
+        // Old and new pages mixed at the same length: the table's last page is an older, empty one.
+        let mut mixed = whole.clone();
+        let last = mixed.len() - 4096;
+        mixed[last..].fill(0);
+        std::fs::write(&torn, &mixed).unwrap();
+        assert!(matches!(
+            read_sqlite(&torn),
+            Err(WalletDatError::Corrupt(_))
+        ));
+
         // An empty -wal is harmless; a non-empty one is reported.
         let wal = odd.join("wallet.dat-wal");
         std::fs::write(&wal, b"").unwrap();
         assert!(read_sqlite(&path).is_ok());
         std::fs::write(&wal, [1u8; 32]).unwrap();
         match read_sqlite(&path) {
-            Err(WalletDatError::Unreadable(d)) => assert!(d.contains("wallet.dat-wal"), "{d}"),
+            Err(WalletDatError::NotFlushed(d)) => assert!(d.contains("wallet.dat-wal"), "{d}"),
             other => panic!("expected the -wal to be reported, got {other:?}"),
         }
     }
@@ -2261,6 +2517,71 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_wallet_with_more_than_half_a_million_records_opens() {
+        let (base, _, _) = plain_hd_records();
+        let total = 500_001usize;
+        let leaf_capacity = 250usize;
+        let leaf_count = total.div_ceil(leaf_capacity);
+        let mut leaves = Vec::with_capacity(leaf_count);
+        let mut next_record = 0usize;
+        for leaf_index in 0..leaf_count {
+            let count = (total - next_record).min(leaf_capacity);
+            let mut items = Vec::with_capacity(count * 2);
+            for _ in 0..count {
+                if let Some((key, value)) = base.get(next_record) {
+                    items.push(build::data_item(key, false, false));
+                    items.push(build::data_item(value, false, false));
+                } else {
+                    items.push(build::data_item(b"x", false, false));
+                    items.push(build::data_item(b"", false, false));
+                }
+                next_record += 1;
+            }
+            leaves.push(build::pack(
+                4 + leaf_index as u32,
+                &items,
+                TYPE_LEAF,
+                1,
+                0,
+                false,
+            ));
+        }
+
+        let internal_count = leaf_count.div_ceil(leaf_capacity);
+        let first_internal = 4 + leaf_count as u32;
+        let mut internals = Vec::with_capacity(internal_count);
+        for internal_index in 0..internal_count {
+            let start = internal_index * leaf_capacity;
+            let end = (start + leaf_capacity).min(leaf_count);
+            let children: Vec<_> = (start..end)
+                .map(|leaf| build::child_item(4 + leaf as u32, false))
+                .collect();
+            internals.push(build::pack(
+                first_internal + internal_index as u32,
+                &children,
+                TYPE_INTERNAL,
+                2,
+                0,
+                false,
+            ));
+        }
+
+        let root_children: Vec<_> = (0..internal_count)
+            .map(|internal| build::child_item(first_internal + internal as u32, false))
+            .collect();
+        let root = build::pack(3, &root_children, TYPE_INTERNAL, 3, 0, false);
+        let mut rest = Vec::with_capacity(1 + leaves.len() + internals.len());
+        rest.push(root);
+        rest.extend(leaves);
+        rest.extend(internals);
+        let bytes = build::assemble_bounds(&rest, (2 + rest.len()) as u32, false);
+
+        assert_eq!(crate::bdb::read_pairs(&bytes).unwrap().len(), total);
+        let wallet = read_bdb_bytes(&bytes).unwrap();
+        assert_eq!(wallet.hd_accounts(), [(0, 2, 1)]);
+    }
+
     fn plain_hd_records() -> (Records, Vec<u8>, String) {
         let seed = core_seed(PHRASE.as_bytes(), MNEMONIC_PASS.as_bytes());
         let id = sha256d(&seed[..]);
@@ -2382,7 +2703,7 @@ mod tests {
             let wallet = read_bdb_bytes(&built.bytes).unwrap();
             assert!(!wallet.encrypted(), "swap {swap}");
             assert!(!wallet.is_descriptor_wallet());
-            assert_eq!(wallet.next_index(), 2);
+            assert_eq!(wallet.hd_accounts(), [(0, 2, 1)]);
             assert_eq!(wallet.loose_keys, 2);
             assert_eq!(wallet.scripts, 2);
             assert_eq!(wallet.coinjoin_salt, Some([0xab; 32]));
@@ -2425,7 +2746,7 @@ mod tests {
         let (phrase, pass) = root.mnemonic.unwrap();
         assert_eq!(&phrase[..], PHRASE.as_bytes());
         assert_eq!(&pass[..], b"second");
-        assert_eq!(wallet.next_index(), 3);
+        assert_eq!(wallet.hd_accounts(), [(0, 3, 0)]);
     }
 
     #[test]
@@ -2454,7 +2775,7 @@ mod tests {
         let root = wallet.hd_root(None).unwrap();
         assert!(root.mnemonic.is_none());
         assert_eq!(root.hd_seed.unwrap().as_slice(), &seed);
-        assert_eq!(wallet.next_index(), 4);
+        assert_eq!(wallet.hd_accounts(), [(0, 1, 4)]);
     }
 
     #[test]
@@ -2707,8 +3028,20 @@ mod tests {
         let mut file = build::assemble(&[leaf], false);
         let pagesize = 4096;
         let last = file.len() / pagesize - 1;
+        let refused = |file: &[u8]| crate::bdb::read_pairs(file).err().unwrap();
+        // Cut short, but closed: damaged.
+        assert!(matches!(
+            refused(&file[..last * pagesize]),
+            WalletDatError::Corrupt(_)
+        ));
         file[last * pagesize] = 9;
-        assert!(crate::bdb::read_pairs(&file).is_err());
+        assert!(matches!(refused(&file), WalletDatError::NotFlushed(_)));
+        // Copied while it grew: its length is wrong as well.
+        file[0] = 9;
+        assert!(matches!(
+            refused(&file[..last * pagesize]),
+            WalletDatError::NotFlushed(_)
+        ));
     }
 
     #[test]
@@ -3331,12 +3664,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wallet.dat");
         let master = ExtendedPrivKey::new_master(dashcore::Network::Testnet, &[7u8; 64]).unwrap();
-        let addresses = vec![ExportAddress {
-            address: "yXfake".into(),
-            chain: 0,
-            index: 3,
-            used: true,
-        }];
+        let addresses = vec![
+            ExportAddress {
+                address: "yXfake".into(),
+                chain: 0,
+                index: 3,
+                used: true,
+            },
+            ExportAddress {
+                address: "yXunused".into(),
+                chain: 0,
+                index: 1003,
+                used: false,
+            },
+        ];
         let labels = vec![("yXfake".into(), "label".into(), "receive".into())];
         let (bytes, count): (Zeroizing<Vec<u8>>, u32) = write_descriptor_wallet(
             &master,
@@ -3347,12 +3688,12 @@ mod tests {
             &labels,
         )
         .unwrap();
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
         std::fs::write(&path, bytes.as_slice()).unwrap();
         let wallet = read_sqlite(&path).unwrap();
         assert!(wallet.is_descriptor_wallet());
         assert_eq!(wallet.descriptors.len(), 3);
-        assert_eq!(wallet.next_index(), 4, "receive high-water mark + 1");
+        assert_eq!(wallet.hd_accounts(), [(0, 4, 0)], "used addresses only");
         assert_eq!(wallet.address_book[0].label, "label");
         let root = wallet.hd_root(None).unwrap();
         assert_eq!(

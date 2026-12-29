@@ -34,6 +34,7 @@ use super::records::{
 use super::sync::Flight;
 use super::voting::parse_outpoint;
 use super::{Governance, GovernanceError};
+use crate::bounded_read::{abortable, bounded, read_budget, read_handles};
 use crate::events::unix_now;
 use crate::history::depth_of;
 use crate::platform::lease::{Outcome, lease_string};
@@ -390,18 +391,22 @@ impl Governance {
         wallet: WalletId,
         draft: ProposalDraft,
     ) -> Result<ProposalPreview, GovernanceError> {
-        let (object, coins) = self.build(&draft, now())?;
-        let estimate = self.fee_draft(wallet, &object, coins)?.estimate().await?;
-        let data = proposal::parse_proposal(&object.data).unwrap_or_default();
-        Ok(ProposalPreview {
-            hash: display_hex(&object.hash()),
-            data_json: String::from_utf8_lossy(&object.data).into_owned(),
-            data_hex: hex::encode(&object.data),
-            start_epoch: data.start_epoch.unwrap_or_default(),
-            end_epoch: data.end_epoch.unwrap_or_default(),
-            fee: self.params().proposal_fee,
-            network_fee: estimate.fee,
-        })
+        let (cancel, start) = read_handles();
+        let read = abortable(start, async {
+            let (object, coins) = self.build(&draft, now())?;
+            let estimate = self.fee_draft(wallet, &object, coins)?.estimate().await?;
+            let data = proposal::parse_proposal(&object.data).unwrap_or_default();
+            Ok(ProposalPreview {
+                hash: display_hex(&object.hash()),
+                data_json: String::from_utf8_lossy(&object.data).into_owned(),
+                data_hex: hex::encode(&object.data),
+                start_epoch: data.start_epoch.unwrap_or_default(),
+                end_epoch: data.end_epoch.unwrap_or_default(),
+                fee: self.params().proposal_fee,
+                network_fee: estimate.fee,
+            })
+        });
+        bounded(read_budget(&self.session), &cancel, read).await
     }
 
     /// Creates `draft`: pays its fee from `wallet` under a "Proposal" lease

@@ -22,6 +22,7 @@
 import type { AppError, AppEvent } from "../api/generated/commands";
 import type { FlowKindName, IdentitySummary, InvitationInviter, InvitationStatus, Lease, NameAvailability, NetworkKind, RegistrationFailure, RegistrationPhaseName, RegistrationRequest, RegistrationStatus, RegistrationQuote, RegistrationWaitName, ShieldedCheckName, ShieldedReadiness, UsernameCheck } from "../api/generated/types";
 import { isExistingNamePair, onlyLocalCompletionRemains } from "../dashpay/registration";
+import { EXP, experimentalOverride, isExperimentalEnabled } from "../settings/experimental";
 import type { UsernameRuleName } from "../api/generated/types";
 import { IDENTITY, type DashPayWorld } from "./dashpay";
 import type { Ctx, Handlers } from "./handlers";
@@ -32,6 +33,7 @@ import type { PlatformWorld } from "./pending";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import type { ShieldedWorld } from "./shielded";
 import { FIXTURE_NOW, secs } from "./wallet";
+import { openVotes, voteOn } from "../dashpay/status";
 
 /** names.rs `MIN_LENGTH` and `MAX_LENGTH` (DP1-03's cap below DPNS's 63). */
 const MIN_LENGTH = 3;
@@ -114,6 +116,7 @@ export function existingNameQuote(dp: DashPayWorld, request: RegistrationRequest
     totalDuffs: 0,
     availableDuffs: 0,
     remainingCredits: String(balance > credits ? balance - credits : 0n),
+    writesCredits: String(credits),
     grant: { maxDuffs: 0, maxCredits: String(credits) },
     readiness: null,
     platform: null,
@@ -125,7 +128,11 @@ export function existingNameQuote(dp: DashPayWorld, request: RegistrationRequest
 export const NETWORK_NAMES: Record<string, NameAvailability> = {
   b0b: { kind: "taken", owner: IDENTITY.bob },
   "ma11ory": { kind: "taken", owner: IDENTITY.mallory },
-  car01: { kind: "contestOpen", endsAt: secs(FIXTURE_NOW) + 5 * 24 * 3600, contenders: 2 },
+  car01: { kind: "contestOpen", endsAt: secs(FIXTURE_NOW) + 5 * 24 * 3600, contenders: 2, joinable: true },
+  // A vote that takes no one new any more, one that is over, and one whose end could not be read.
+  n1na: { kind: "contestOpen", endsAt: secs(FIXTURE_NOW) + 5 * 24 * 3600, contenders: 2, joinable: false },
+  peggy: { kind: "contestOpen", endsAt: null, contenders: 1, joinable: false },
+  "0scar": { kind: "contestOpen", endsAt: null, contenders: 1, joinable: null },
   "sat0sh1": { kind: "locked" },
   // A plain name taken, for the instant username's form (DP1-09 D4 reversed).
   a11ce3: { kind: "taken", owner: IDENTITY.mallory },
@@ -133,6 +140,12 @@ export const NETWORK_NAMES: Record<string, NameAvailability> = {
 
 /** dpp's `convert_to_homograph_safe_chars`: lower case, `o` → `0`, `i` and `l` → `1`. */
 export const homographSafe = (label: string) => label.toLowerCase().replace(/o/g, "0").replace(/[il]/g, "1");
+
+/** users.rs `dpns_may_hold`, which contacts.rs `chosen_label` asks of a request's username: 3–63
+ * characters, letters, digits and inner hyphens. The desktop's 23, and no two hyphens in a row, hold only
+ * for a name it registers. */
+export const dpnsUsernameValid = (label: string): boolean =>
+  /^[A-Za-z0-9](?:[A-Za-z0-9-]{1,61})[A-Za-z0-9]$/.test(label);
 
 /** names.rs `username_check`. */
 export function checkUsername(label: string): UsernameCheck {
@@ -159,8 +172,13 @@ const fail = (code: AppError["code"], message: string, data: AppError["data"] = 
 export const shieldedOff = (): AppError =>
   fail("platform.feature_off", "shielded_registration", { kind: "feature", feature: "shielded_registration" });
 /** shielded_pool.rs `registration_facts`: while this build cannot spend from Shielded (m4 item 114). */
-export const shieldedSpendsOff = (s: ShieldedWorld | null | undefined): AppError | null =>
-  s?.spendsAvailable === false ? fail("platform.unavailable", "this build cannot spend from Shielded") : null;
+export const shieldedSpendsOff = (world: Pick<World, "pending" | "settings" | "launch">): AppError | null => {
+  const s = world.pending.shielded;
+  if (!s) return null;
+  const override = experimentalOverride(world.settings.ui, world.launch.network.dirName, EXP.shieldedSpends);
+  const off = override !== undefined ? !override : s.spendsAvailable === false;
+  return off ? fail("platform.unavailable", "this build cannot spend from Shielded") : null;
+};
 const platformOff = () => fail("platform.feature_off", "platform_registration", { kind: "feature", feature: "platform_registration" });
 const invalid = (detail: string) => fail("invalid_argument", detail);
 
@@ -174,11 +192,28 @@ function validLabel(label: string): UsernameCheck {
 function availability(dp: DashPayWorld, label: string, network: NetworkKind = "testnet"): NameAvailability {
   const check = checkUsername(label);
   if (!check.valid) return { kind: "invalid", rules: check.rules.filter((r) => !r.passed).map((r) => r.rule) };
+  const own = voteOn(dp.status, label);
+  if (own) return { kind: "contestOpen", endsAt: own.endsAt, contenders: 1, joinable: true };
+  if (dp.blockedNames?.includes(check.normalized)) return { kind: "locked" };
+  if (dp.closedVotes?.includes(check.normalized)) return { kind: "contestOpen", endsAt: null, contenders: 1, joinable: false };
+  const closes = dp.openVotes?.[check.normalized];
+  if (closes !== undefined) return { kind: "contestOpen", endsAt: closes + (network === "mainnet" ? 7 * 86_400 + 3_600 : 45 * 60 + 600), contenders: 1, joinable: Date.now() / 1000 < closes };
   const known = NETWORK_NAMES[check.normalized];
   if (known) return known;
   const owner = dp.directory.find((u) => homographSafe(u.username) === check.normalized);
   if (owner) return { kind: "taken", owner: owner.identity };
   return { kind: "available", contested: check.contested, votePollMs: check.contested ? (network === "mainnet" ? 1_209_600_000 : 5_400_000) : null };
+}
+
+/** registration_flow.rs `check_vote_open`: a voted name that nobody new gets, or whose vote could not
+ * be read, is refused before anything is written or paid. */
+function checkVoteOpen(dp: DashPayWorld, label: string, network: NetworkKind) {
+  if (!checkUsername(label).contested) return;
+  const known: NameAvailability = dp.searchOffline ? { kind: "unknown" } : availability(dp, label, network);
+  if (known.kind === "taken") throw fail("name.taken", "another identity holds the label");
+  if (known.kind === "locked") throw fail("name.locked", "name locked");
+  if (known.kind === "unknown" || (known.kind === "contestOpen" && known.joinable === null)) throw fail("platform.unavailable", "fixture: the vote was not read");
+  if (known.kind === "contestOpen" && !known.joinable) throw fail("name.contest_open", "username contest open");
 }
 
 function rememberRegisteredName(dp: DashPayWorld, identity: string, username: string) {
@@ -237,12 +272,15 @@ export function restarted(world: World): World {
   world.grants = [];
   world.leases = [];
   world.flowLeases = {};
+  world.leasePays = {};
   if (world.lock.encrypted && world.lock.state !== "noVault") world.lock = { ...world.lock, state: "locked" };
   for (const dp of [world.dashpay, ...Object.values(world.dashpayOf ?? {})]) dp.runs = [];
   // Mixing is memory too: nothing resumes it (U-06 D5).
   world.coinjoin.mixers = {};
   // The store upgrade's notice is one start's: the next start is past the between state.
   world.upgradeNotice = undefined;
+  if (world.phraseBackupsSaved) world.phraseBackups = world.phraseBackupsSaved;
+  world.phraseBackupsSaved = undefined;
   return world;
 }
 
@@ -292,11 +330,13 @@ export function shieldedReadiness(
   const resting = s?.restingUntil !== undefined && s.restingUntil > secs(FIXTURE_NOW) ? s.restingUntil : null;
   const poolNotes = s?.poolNotes ?? (s?.poolTooSmall ? 120 : null);
   const change = active ? changeOf(s, denomination) : null;
+  // A landed move's note, until the refresh after it finds it (shielded.ts `ledgerBalance`).
+  const unseen = s?.refreshUntil !== undefined && Date.now() < s.refreshUntil ? BigInt(s.unseenCredits ?? "0") : 0n;
   const checks: [ShieldedCheckName, boolean][] = [
     ["poolActive", active],
     ["featureOn", true],
     ["denomination", active],
-    ["balance", active && BigInt(s.balance) >= denomination],
+    ["balance", active && BigInt(s.balance) - unseen >= denomination],
     ["noUnsettledSpend", active && s.unresolved.length === 0 && s.unrecorded.length === 0 && (s.held ?? []).length === 0],
     ["synced", synced],
     ["rested", synced && resting === null],
@@ -312,7 +352,8 @@ export function shieldedReadiness(
   };
 }
 
-function shieldedNameCost(label: string, temporaryLabel: string | null) {
+/** What the names take from a new identity: a voted one its contest fund too. */
+export function newNamesCost(label: string, temporaryLabel: string | null = null) {
   const { contested, credits } = costs(label, temporaryLabel);
   return { contested, credits: contested ? credits + CONTEST_FUND : credits };
 }
@@ -321,10 +362,11 @@ function shieldedDenomination(credits: bigint): bigint {
   return SHIELDED_DENOMINATIONS.find((denomination) => denomination - CREATE_CREDITS >= credits)!;
 }
 
-/** A Shielded-funded quote (registration.rs `shielded_plan`): nothing in duffs; the grant covers
- * the denomination and the names. */
+/** A Shielded-funded quote (registration.rs `shielded_plan`): nothing in duffs; the grant is the
+ * denomination, which pays the names too. */
 export function shieldedQuote(label: string, s: ShieldedWorld | null | undefined, temporaryLabel: string | null = null): RegistrationQuote {
-  const { contested, credits } = shieldedNameCost(label, temporaryLabel);
+  if (s?.quoteFails || s?.closed) throw fail("platform.unavailable", "the Shielded balance could not be read");
+  const { contested, credits } = newNamesCost(label, temporaryLabel);
   const readiness = shieldedReadiness(s, shieldedDenomination(credits));
   const denomination = readiness.denomination === null ? 0n : BigInt(readiness.denomination);
   const held = denomination > CREATE_CREDITS ? denomination - CREATE_CREDITS : 0n;
@@ -334,8 +376,9 @@ export function shieldedQuote(label: string, s: ShieldedWorld | null | undefined
     feeDuffs: 0,
     totalDuffs: 0,
     remainingCredits: String(held > credits ? held - credits : 0n),
+    writesCredits: String(credits),
     availableDuffs: 0,
-    grant: { maxDuffs: 0, maxCredits: String(credits + denomination) },
+    grant: { maxDuffs: 0, maxCredits: String(denomination) },
     readiness,
     platform: null,
   };
@@ -350,12 +393,17 @@ const MIN_IDENTITY_FUNDING = 200_000n;
 const MAX_INPUTS = 16;
 /** registration_platform.rs `REGISTER_FEE_BAND`: input 0 keeps three fees. */
 const FEE_BAND = 3n;
+/** The engine's bound on the fee Platform meters for an identity create from `inputs` addresses with
+ * the six registration keys (`registration_platform::register_metered` at the fixture's fee version,
+ * rounded up). */
+const registerBound = (inputs: number) => 450_000_000n + 31_500_000n * BigInt(inputs);
 
 /** One input of a plan: the address and the credits it claims. */
 type PlanInput = { address: string; claim: bigint };
 
-/** A Platform-funded row's stored funding (C-funding F3): what the identity receives, what input 0
- * keeps for the fee, and each input's claim in address order, input 0 first. */
+/** A Platform-funded row's stored funding (C-funding F3): what the identity receives, the most the
+ * create's fee can take (`reserve`: the bound), and each
+ * input's claim in address order, input 0 first. */
 export interface PlatformRegisterPlan {
   funding: bigint;
   fee: bigint;
@@ -370,22 +418,24 @@ export interface PlatformRegisterPlan {
 export type PlatformCreateOutcome = "registered" | "unknown" | "held" | "paidFailure" | "replanRefused";
 
 /** What a Shielded-funded identity create comes to (C-funding F12): proved, unknown (waits),
- * executed without the identity (`registration.refunded`), or its notes spent with no identity
- * (`registration.payment_consumed`). */
-export type ShieldedCreateOutcome = "registered" | "unknown" | "refunded" | "consumed";
+ * executed without the identity (`registration.refunded`), its notes spent with no identity
+ * (`registration.payment_consumed`), or spent by another device's create, whose identity the
+ * wallet then finds, or does not (`registration.registered_elsewhere`). */
+export type ShieldedCreateOutcome = "registered" | "unknown" | "refunded" | "consumed" | "elsewhere" | "notFound";
 
 const short = (needed: bigint, available: bigint) =>
   fail("platform.insufficient_credits", "insufficient credits", { kind: "credits", needed: String(needed), available: String(available) });
 
 /** input0.rs `plan` for `funding` with input 0 keeping `reserve`: the first funded address above
- * the reserve, then the later ones that hold at least an input's minimum. */
-function input0Plan(addresses: [string, bigint][], funding: bigint, reserve: bigint): PlanInput[] {
+ * the reserve, then the later ones that hold at least an input's minimum. A refusal says what the quote
+ * would: `funding` and the fee's `bound`. */
+function input0Plan(addresses: [string, bigint][], funding: bigint, reserve: bigint, bound: bigint): PlanInput[] {
   const funded = addresses.filter(([, c]) => c > 0n);
   const first = funded.findIndex(([, c]) => c > reserve);
   const usable = first < 0 ? [] : [funded[first], ...funded.slice(first + 1).filter(([, c]) => c >= MIN_INPUT)].slice(0, MAX_INPUTS);
   const held = usable.reduce((n, [, c]) => n + c, 0n);
   if (usable.length === 0 || funding > held - reserve) {
-    throw short(funding + reserve, usable.length === 0 ? funded.reduce((n, [, c]) => (c > n ? c : n), 0n) : held);
+    throw short(funding + bound, usable.length === 0 ? funded.reduce((n, [, c]) => (c > n ? c : n), 0n) : held);
   }
   const inputs: PlanInput[] = [];
   let left = funding;
@@ -411,13 +461,14 @@ function registerPlan(addresses: PlatformWorld["addresses"], funding: bigint): P
   const wanted = funding > MIN_IDENTITY_FUNDING ? funding : MIN_IDENTITY_FUNDING;
   const planned = (from: [string, bigint][], inputs: number) => {
     const reserve = FEE_BAND * registerFee(inputs);
-    const taken = input0Plan(from, wanted, reserve);
+    const taken = input0Plan(from, wanted, reserve, registerBound(inputs));
     return { taken, reserve };
   };
-  const done = ({ taken, reserve }: { taken: PlanInput[]; reserve: bigint }): PlatformRegisterPlan => ({
+  // The grant covers the create's fee bound.
+  const done = ({ taken }: { taken: PlanInput[]; reserve: bigint }): PlatformRegisterPlan => ({
     funding: taken.reduce((n, x) => n + x.claim, 0n),
     fee: registerFee(taken.length),
-    reserve,
+    reserve: registerBound(taken.length),
     inputs: taken,
   });
   let candidates = ordered;
@@ -438,7 +489,7 @@ function registerPlan(addresses: PlatformWorld["addresses"], funding: bigint): P
     if (plan.taken.length < inputs) candidates = candidates.filter(([a]) => a >= plan.taken[0].address);
     const key = `${inputs}:${candidates.length}`;
     if (tried.has(key)) {
-      refusal = short(wanted + plan.reserve, ordered.reduce((n, [, c]) => n + c, 0n));
+      refusal = short(wanted + registerBound(inputs), ordered.reduce((n, [, c]) => n + c, 0n));
       break;
     }
     tried.add(key);
@@ -462,22 +513,24 @@ function registerPlan(addresses: PlatformWorld["addresses"], funding: bigint): P
 const creating = (r: RegistrationStatus) => r.fromPlatform && r.phase === "keysPrepared" && r.fundsCommitted;
 
 /** registration_platform.rs `register_quote`: the plan of a Platform-funded registration of
- * `label`, whose identity receives the name's credits, at least dpp's minimum, from one or more
+ * `label` and the temporary name beside it, whose identity receives the names' credits, at least dpp's minimum, from one or more
  * addresses. Refused while a move, or a registration's create, holds the addresses, and off on
  * mainnet (registration_platform.rs `FEATURE`). */
-function platformPlan(label: string, p: PlatformWorld | null, mainnet: boolean, dp: DashPayWorld): PlatformRegisterPlan {
+function platformPlan(label: string, temporaryLabel: string | null, p: PlatformWorld | null, mainnet: boolean, dp: DashPayWorld): PlatformRegisterPlan {
   if (label) validLabel(label);
   if (mainnet) throw platformOff();
   if (p === null) throw fail("platform.feature_off", "platform", { kind: "feature", feature: "platform" });
+  if (p.quoteFails) throw fail("platform.unavailable", "DAPI did not answer");
   const held = p.activity.find(isHeldOp)?.id ?? dp.registrations.find(creating)?.draft;
   if (held !== undefined) throw fail("credits.move_pending", "a move is pending", { kind: "artifact", artifact: held });
-  return registerPlan(p.addresses, costs(label).credits);
+  return registerPlan(p.addresses, newNamesCost(label, temporaryLabel).credits);
 }
 
-/** A Platform-funded quote: nothing in duffs; the grant covers the planned debit and the names. */
-export function platformQuote(label: string, p: PlatformWorld | null, mainnet: boolean, dp: DashPayWorld): RegistrationQuote {
-  const plan = platformPlan(label, p, mainnet, dp);
-  const { contested, credits } = costs(label);
+/** A Platform-funded quote: nothing in duffs; the grant is the debit (the funding and the fee's
+ * cover), which pays the names too. */
+export function platformQuote(label: string, p: PlatformWorld | null, mainnet: boolean, dp: DashPayWorld, temporaryLabel: string | null = null): RegistrationQuote {
+  const plan = platformPlan(label, temporaryLabel, p, mainnet, dp);
+  const { contested, credits } = newNamesCost(label, temporaryLabel);
   const debit = plan.funding + plan.reserve;
   return {
     contested,
@@ -485,8 +538,9 @@ export function platformQuote(label: string, p: PlatformWorld | null, mainnet: b
     feeDuffs: 0,
     totalDuffs: 0,
     remainingCredits: String(plan.funding - credits),
+    writesCredits: String(credits),
     availableDuffs: 0,
-    grant: { maxDuffs: 0, maxCredits: String(debit + credits) },
+    grant: { maxDuffs: 0, maxCredits: String(debit) },
     readiness: null,
     platform: { fundingCredits: String(plan.funding), feeCredits: String(plan.fee), feeReserveCredits: String(plan.reserve), debitCredits: String(debit) },
   };
@@ -496,9 +550,9 @@ export function platformQuote(label: string, p: PlatformWorld | null, mainnet: b
  * scenario's row without a stored plan, one input's. */
 function platformDebit(dp: DashPayWorld, row: RegistrationStatus) {
   const stored = dp.platformPlans?.[row.draft];
-  const { credits } = costs(row.label);
+  const { credits } = newNamesCost(row.label, row.temporaryLabel);
   const funding = stored?.funding ?? (credits > MIN_IDENTITY_FUNDING ? credits : MIN_IDENTITY_FUNDING);
-  const reserve = stored?.reserve ?? FEE_BAND * registerFee(1);
+  const reserve = stored?.reserve ?? registerBound(1);
   return { funding, reserve, debit: funding + reserve };
 }
 
@@ -550,6 +604,21 @@ function settleStatus(dp: DashPayWorld) {
   else if (dp.identities.length === 0) dp.status = { kind: "noIdentity", reason: null };
 }
 
+/** registration_look.rs: an identity of the phrase the wallet did not know is stored and shown
+ * instead of a second one being paid for. */
+function lookElsewhere(ctx: Ctx, walletId: string, dp: DashPayWorld) {
+  const found = dp.elsewhere;
+  if (found === undefined) return;
+  if (found === "unreachable") throw fail("registration.identity_unchecked", "whether the wallet already has an identity could not be checked");
+  if (found === "notFound") throw fail("registration.registered_elsewhere", "another device registered with this wallet's notes, and its identity is not found");
+  dp.elsewhere = undefined;
+  if (found === "outOfReach") throw fail("registration.identity_out_of_reach", "the wallet's phrase has an identity this wallet cannot find");
+  dp.identities = [found];
+  dp.status = { kind: "ready", main: found.identity };
+  ctx.emit({ kind: "platform", network: ctx.world.launch.network.dirName, walletId, change: { domain: "identities" } });
+  throw fail("registration.identity_found", "the wallet already has an identity");
+}
+
 export function registrationHandlers(d: RegistrationDeps): Handlers {
   /** Starts a funded run of `request` under `grant` (registration.rs `start`), skipping the
    * wedged blockers in `past`. */
@@ -559,6 +628,7 @@ export function registrationHandlers(d: RegistrationDeps): Handlers {
     const dp = d.dashpay(world, walletId);
     checkRegistration(request);
     if (request.identityOnly && dp.identities.length) throw invalid("this wallet already has an identity");
+    checkVoteOpen(dp, request.label, world.launch.network.kind);
     if (request.funding.kind === "invitation") return startClaim(ctx, walletId, request, grantId);
     if (request.funding.kind === "faucetAssetLock") throw fail("platform.feature_off", "faucet", { kind: "feature", feature: "faucet" });
     if (request.funding.kind === "existingIdentity") {
@@ -568,13 +638,14 @@ export function registrationHandlers(d: RegistrationDeps): Handlers {
     if (request.funding.kind === "shielded") return startFromShielded(ctx, walletId, request, grantId, request.funding.denomination);
     let plan: PlatformRegisterPlan | null = null;
     if (request.funding.kind === "platformAddresses") {
-      plan = platformPlan(request.label, world.pending.platform, world.launch.network.kind === "mainnet", dp);
+      plan = platformPlan(request.label, request.temporaryLabel, world.pending.platform, !isExperimentalEnabled(world.settings.ui, world.launch.network, EXP.platformRegistration), dp);
       // F4: the numbers the quote showed, or nothing is written.
       if (String(plan.funding) !== request.funding.fundingCredits || String(plan.reserve) !== request.funding.feeReserveCredits)
         throw fail("registration.quote_changed", "the quote changed");
     }
     const blocker = dp.registrations.find((r) => blocks(r) && !(past.includes(r.draft) && reported(world, walletId, dp, r).waiting === "fundingUnknown"));
     if (blocker) throw fail("registration.in_progress", "a registration is in progress", { kind: "draft", draft: blocker.draft });
+    lookElsewhere(ctx, walletId, dp);
     if (plan) return startFromPlatform(ctx, walletId, request, grantId, plan);
     const { totalDuffs, credits: names } = costs(request.label, request.temporaryLabel);
     const credits = request.identityOnly ? CREATE_CREDITS : names;
@@ -631,9 +702,9 @@ export function registrationHandlers(d: RegistrationDeps): Handlers {
    * that commits nothing until its create is named. */
   function startFromShielded(ctx: Ctx, walletId: string, request: RegistrationRequest, grantId: string, denomination: string): string {
     const { world } = ctx;
-    // Shielded-funded username registration remains separately gated on mainnet.
-    if (world.launch.network.kind === "mainnet") throw shieldedOff();
-    const spendsOff = shieldedSpendsOff(world.pending.shielded);
+    // Settings can turn a username paid from the Shielded balance off.
+    if (!isExperimentalEnabled(world.settings.ui, world.launch.network, EXP.shieldedRegistration)) throw shieldedOff();
+    const spendsOff = shieldedSpendsOff(world);
     if (spendsOff) throw spendsOff;
     const dp = d.dashpay(world, walletId);
     const quote = shieldedQuote(request.label, world.pending.shielded, request.temporaryLabel);
@@ -650,6 +721,7 @@ export function registrationHandlers(d: RegistrationDeps): Handlers {
       throw fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "credits", needed: String(credits), remaining: g.grant.purpose.maxCredits });
     const blocker = dp.registrations.find(blocks);
     if (blocker) throw fail("registration.in_progress", "a registration is in progress", { kind: "draft", draft: blocker.draft });
+    lookElsewhere(ctx, walletId, dp);
     d.newLease(ctx, walletId, "registration", [g]);
     const draft = `reg-${dp.assetLocks + dp.registrations.length + 1}`;
     const now = secs(FIXTURE_NOW);
@@ -685,12 +757,12 @@ export function registrationHandlers(d: RegistrationDeps): Handlers {
   }
 
   /** registration.rs `start` from the Platform balance (C-funding F4, F5): a grant with no duffs
-   * that covers the planned debit and the names, and a row whose funding and plan are stored and
+   * that covers the debit, which pays the names too, and a row whose funding and plan are stored and
    * commit nothing until its create is signed. */
   function startFromPlatform(ctx: Ctx, walletId: string, request: RegistrationRequest, grantId: string, plan: PlatformRegisterPlan): string {
     const { world } = ctx;
     const dp = d.dashpay(world, walletId);
-    const credits = plan.funding + plan.reserve + costs(request.label).credits;
+    const credits = plan.funding + plan.reserve;
     const g = d.grant(world, grantId, walletId, ["platformOp"]);
     if (g?.grant.purpose.kind !== "platformOp" || g.grant.purpose.maxDuffs !== 0) throw fail("platform.grant_invalid", "grant invalid");
     if (BigInt(g.grant.purpose.maxCredits) < credits)
@@ -810,9 +882,9 @@ export function registrationHandlers(d: RegistrationDeps): Handlers {
       const row = dp.registrations.find((r) => r.draft === draft);
       if (!row) throw invalid("unknown draft");
       // F5: a Platform-funded row is off on mainnet before anything else, its grant unredeemed.
-      if (row.fromPlatform && world.launch.network.kind === "mainnet") throw platformOff();
+      if (row.fromPlatform && !isExperimentalEnabled(world.settings.ui, world.launch.network, EXP.platformRegistration)) throw platformOff();
       // A Shielded-funded row whose create is not yet named too; a named one settles from its evidence.
-      if (row.fromShielded && !row.fundsCommitted && world.launch.network.kind === "mainnet") throw shieldedOff();
+      if (row.fromShielded && !row.fundsCommitted && !isExperimentalEnabled(world.settings.ui, world.launch.network, EXP.shieldedRegistration)) throw shieldedOff();
       if (row.phase === "failed" && !row.failure?.retryable) throw invalid(`registration ${draft} failed for good (${row.failure?.code})`);
       if (row.phase === "done" || active(world, walletId, dp, draft)) return null;
       // F12: a named Shielded payment's check runs again from its evidence alone, with no grant.
@@ -844,12 +916,14 @@ export function registrationHandlers(d: RegistrationDeps): Handlers {
       const row = d.dashpay(world, walletId).registrations.find((r) => r.draft === draft);
       if (!row) throw invalid("unknown draft");
       if (!row.invitation && !row.fromPlatform && !row.fromShielded && !isExistingNamePair(row)) throw invalid("not an invitation, existing identity, Shielded or Platform registration");
-      if (row.fromPlatform && world.launch.network.kind === "mainnet") throw platformOff();
+      if (row.fromPlatform && !isExperimentalEnabled(world.settings.ui, world.launch.network, EXP.platformRegistration)) throw platformOff();
       const at = PHASE_ORDER.indexOf(row.phase === "failed" ? row.failure!.phase : row.phase);
       let credits = row.identity ? 0n : row.fromPlatform ? platformDebit(d.dashpay(world, walletId), row).debit
-        : row.fromShielded ? shieldedDenomination(shieldedNameCost(row.label, row.temporaryLabel).credits) : IDENTITY_CREDITS;
+        : row.fromShielded ? shieldedDenomination(newNamesCost(row.label, row.temporaryLabel).credits) : IDENTITY_CREDITS;
+      // A Platform- or Shielded-funded identity still to be created pays its names out of its funding.
+      if (!row.identity && (row.fromPlatform || row.fromShielded)) return { maxDuffs: 0, maxCredits: String(credits) };
       if (!row.identityOnly && at < PHASE_ORDER.indexOf("nameRegistered")) {
-        credits += row.fromPlatform ? NAME_CREDITS : registerNameCredits(row.label);
+        credits += registerNameCredits(row.label);
         if (row.temporaryLabel !== null) credits += registerNameCredits(row.temporaryLabel);
       }
       if (row.invitation?.inviter && at < PHASE_ORDER.indexOf("done")) credits += REQUEST_CREDITS;
@@ -891,8 +965,11 @@ export function registrationHandlers(d: RegistrationDeps): Handlers {
       const known = availability(dp, label, ctx.world.launch.network.kind);
       if (known.kind === "taken" && known.owner === identity) return { kind: "registered" };
       if (known.kind === "taken") throw fail("name.taken", "another identity holds the label");
-      if (known.kind === "contestOpen") throw fail("name.contest_open", "a contest for the name is open");
       if (known.kind === "locked") throw fail("name.locked", "name locked");
+      checkVoteOpen(dp, label, ctx.world.launch.network.kind);
+      // names.rs `registration_step`: a contest the identity is in is answered, at no charge.
+      const running = dp.status.kind === "contestPending" && dp.status.identity === identity ? voteOn(dp.status, label) : undefined;
+      if (running) return { kind: "contestStarted", endsAt: running.endsAt };
       const me = dp.identities.find((i) => i.identity === identity)!;
       const cost = registerNameCredits(label);
       if (BigInt(me.balance ?? "0") < cost)
@@ -903,7 +980,8 @@ export function registrationHandlers(d: RegistrationDeps): Handlers {
       if (check.contested) {
         const endsAt = secs(FIXTURE_NOW) + CONTEST_SECS;
         dp.identities = dp.identities.map((i) => (i.identity === identity ? { ...i, balance: nextBalance } : i));
-        if (me.isMain) dp.status = { kind: "contestPending", identity, label, endsAt, votePollMs: ctx.world.launch.network.kind === "mainnet" ? 1_209_600_000 : 5_400_000 };
+        if (me.isMain && dp.status.kind === "contestPending") dp.status = { ...dp.status, others: [...dp.status.others, { label, endsAt }] };
+        else if (me.isMain) dp.status = { kind: "contestPending", identity, label, endsAt, votePollMs: ctx.world.launch.network.kind === "mainnet" ? 1_209_600_000 : 5_400_000, others: [] };
         ctx.emit({ kind: "platform", network, walletId, change: { domain: "names" } });
         ctx.emit({ kind: "platform", network, walletId, change: { domain: "identities" } });
         return { kind: "contestStarted", endsAt };
@@ -950,6 +1028,13 @@ export function advance(ctx: Ctx, walletId: string, draft: string, d: Pick<Regis
       else Object.assign(row, { phase: "proofWaiting", waiting: runningWait("proofWaiting") });
       break;
     case "platformCreate": {
+      if (!row.fundsCommitted && !isExperimentalEnabled(world.settings.ui, world.launch.network, EXP.platformRegistration)) {
+        const failure: RegistrationFailure = { phase: row.phase, code: "platform.feature_off", retryable: true, needed: null, available: null };
+        Object.assign(row, { phase: "failed", failure });
+        end(ctx, walletId, dp, row, d);
+        settleStatus(dp);
+        break;
+      }
       const outcome = dp.platformCreates?.shift() ?? "registered";
       const plan = dp.platformPlans?.[row.draft];
       const p = world.pending.platform;
@@ -996,11 +1081,18 @@ export function advance(ctx: Ctx, walletId: string, draft: string, d: Pick<Regis
       // change returns to the balance. Unknown waits; executed without the identity is refunded; its
       // notes spent with no identity (two or more notes) is consumed, with no refund claimed.
       const s = world.pending.shielded;
-      if (!row.fundsCommitted && shieldedSpendsOff(s)) {
+      if (!row.fundsCommitted && !isExperimentalEnabled(world.settings.ui, world.launch.network, EXP.shieldedRegistration)) {
+        const failure: RegistrationFailure = { phase: row.phase, code: "platform.feature_off", retryable: true, needed: null, available: null };
+        Object.assign(row, { phase: "failed", failure });
+        end(ctx, walletId, dp, row, d);
+        settleStatus(dp);
+        break;
+      }
+      if (!row.fundsCommitted && shieldedSpendsOff(world)) {
         row.waiting = "network";
         break;
       }
-      const denomination = shieldedDenomination(shieldedNameCost(row.label, row.temporaryLabel).credits);
+      const denomination = shieldedDenomination(newNamesCost(row.label, row.temporaryLabel).credits);
       const outcome = dp.shieldedCreates?.shift() ?? "registered";
       // A named create's check spends nothing again.
       if (s && !row.fundsCommitted) {
@@ -1012,12 +1104,18 @@ export function advance(ctx: Ctx, walletId: string, draft: string, d: Pick<Regis
         Object.assign(row, { waiting: "paymentUnknown", fundsCommitted: true });
         break;
       }
-      if (outcome === "refunded" || outcome === "consumed") {
-        const code = outcome === "refunded" ? "registration.refunded" : "registration.payment_consumed";
+      if (outcome === "refunded" || outcome === "consumed" || outcome === "elsewhere" || outcome === "notFound") {
+        const code = { refunded: "registration.refunded", consumed: "registration.payment_consumed", elsewhere: "registration.registered_elsewhere", notFound: "registration.registered_elsewhere" }[outcome] as RegistrationFailure["code"];
+        if (outcome === "notFound") dp.elsewhere = "notFound";
+        if (outcome === "elsewhere") {
+          dp.identities = [createdIdentity(String(denomination - CREATE_CREDITS))];
+          ctx.emit({ kind: "platform", network, walletId, change: { domain: "identities" } });
+        }
         const failure: RegistrationFailure = { phase: row.phase, code, retryable: false, needed: null, available: null };
         Object.assign(row, { phase: "failed", fundsCommitted: false, failure });
         end(ctx, walletId, dp, row, d);
-        settleStatus(dp);
+        if (outcome === "elsewhere") dp.status = { kind: "ready", main: dp.identities[0].identity };
+        else settleStatus(dp);
         break;
       }
       Object.assign(row, { phase: "identityRegistered", identity: NEW_IDENTITY, waiting: null, fundsCommitted: true });
@@ -1044,16 +1142,15 @@ export function advance(ctx: Ctx, walletId: string, draft: string, d: Pick<Regis
       }
       row.phase = "nameRequested";
       break;
-    case "nameRequested":
-      if (costs(row.label).contested) {
+    case "nameRequested": {
+      const contested = costs(row.label).contested;
+      const temp = contested ? row.temporaryLabel : null;
+      const paid = registerNameCredits(row.label) + (temp !== null && !dp.temporaryRefused ? registerNameCredits(temp) : 0n);
+      dp.identities = dp.identities.map((i) => (i.identity === row.identity ? { ...i, balance: String(BigInt(i.balance ?? "0") - paid) } : i));
+      ctx.emit({ kind: "platform", network, walletId, change: { domain: "identities" } });
+      if (contested) {
         Object.assign(row, { phase: "contested", contestEndsAt: now + CONTEST_SECS });
-        const temp = row.temporaryLabel;
         if (temp !== null) row.temporaryNameOutcome = dp.temporaryRefused ? "name.taken" : "registered";
-        if (existing) {
-          const paid = registerNameCredits(row.label) + (temp !== null && !dp.temporaryRefused ? registerNameCredits(temp) : 0n);
-          dp.identities = dp.identities.map((i) => i.identity === row.identity ? { ...i, balance: String(BigInt(i.balance ?? "0") - paid) } : i);
-          ctx.emit({ kind: "platform", network, walletId, change: { domain: "identities" } });
-        }
         if (temp !== null && !dp.temporaryRefused && row.identity !== null) {
           dp.identities = dp.identities.map((i) => (i.identity === row.identity ? { ...i, names: [...i.names, temp], mainName: existing ? (i.mainName ?? temp) : temp } : i));
           rememberRegisteredName(dp, row.identity, temp);
@@ -1065,6 +1162,7 @@ export function advance(ctx: Ctx, walletId: string, draft: string, d: Pick<Regis
         ctx.emit({ kind: "platform", network, walletId, change: { domain: "names" } });
       }
       break;
+    }
     case "nameRegistered":
     case "contested":
     case "profileCreated":
@@ -1074,7 +1172,7 @@ export function advance(ctx: Ctx, walletId: string, draft: string, d: Pick<Regis
       // BL-153 D6: an open contest of the main identity is pending beside the names it owns.
       if (!existing || (row.contestEndsAt !== null && dp.identities.some((i) => i.identity === row.identity && i.isMain)))
         dp.status = row.contestEndsAt !== null
-          ? { kind: "contestPending", identity: row.identity!, label: row.label, endsAt: row.contestEndsAt, votePollMs: ctx.world.launch.network.kind === "mainnet" ? 1_209_600_000 : 5_400_000 }
+          ? { kind: "contestPending", identity: row.identity!, label: row.label, endsAt: row.contestEndsAt, votePollMs: ctx.world.launch.network.kind === "mainnet" ? 1_209_600_000 : 5_400_000, others: openVotes(dp.status).filter((v) => v.label !== row.label) }
           : { kind: "ready", main: row.identity! };
       break;
     default:
@@ -1086,12 +1184,13 @@ export function advance(ctx: Ctx, walletId: string, draft: string, d: Pick<Regis
 }
 
 /** `draft`'s run fails in its phase (a test's `failRegistration`): `retryable` keeps the row for
- * Continue; a name refusal (`name.*`) ends it `done` with `nameFailure`, the identity kept. */
+ * Continue; a name refusal (`name.*`) of a paid row ends it `done` with `nameFailure`, the identity
+ * kept, and stops one not paid yet. */
 export function failRun(ctx: Ctx, walletId: string, draft: string, code: string, retryable: boolean, d: Pick<RegistrationDeps, "dashpay" | "setLease">): boolean {
   const dp = d.dashpay(ctx.world, walletId);
   const row = dp.registrations.find((r) => r.draft === draft);
   if (!row || finished(row)) return false;
-  if (code.startsWith("name.") || (row.identity && code === "platform.insufficient_credits")) {
+  if ((code.startsWith("name.") && (row.fundsCommitted || row.identity !== null)) || (row.identity && code === "platform.insufficient_credits")) {
     Object.assign(row, { nameFailure: code });
     end(ctx, walletId, dp, row, d);
     if (row.identity) dp.status = { kind: "ready", main: row.identity };

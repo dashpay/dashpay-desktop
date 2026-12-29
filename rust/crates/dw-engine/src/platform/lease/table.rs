@@ -91,6 +91,8 @@ pub(crate) struct Issued {
     pub(crate) funding: u64,
     pub(crate) credits: u64,
     pub(crate) spend: u64,
+    /// The one payment a `Payment` grant names, in place of any.
+    pub(crate) payment: Option<[u8; 32]>,
     pub(crate) masternode: u64,
     pub(crate) crypto: bool,
     pub(crate) voting: bool,
@@ -109,6 +111,7 @@ pub(crate) struct Entry {
     pub(crate) funding: Budget,
     pub(crate) credits: Budget,
     pub(crate) spend: Budget,
+    pub(crate) payment: Option<[u8; 32]>,
     pub(crate) masternode: Budget,
     pub(crate) crypto: bool,
     /// Carries the vote signer; never charged (MG-05 §4).
@@ -326,6 +329,9 @@ impl Effects {
     }
 }
 
+/// See [`LeaseTable::tip_time`].
+type TipTime = Box<dyn Fn() -> Option<(u64, bool)> + Send + Sync>;
+
 pub struct LeaseTable {
     j: Mutex<Inner>,
     /// Woken when the barrier, a gate, a permit or an attempt changes.
@@ -339,6 +345,10 @@ pub struct LeaseTable {
     pub(crate) journal: super::fence::JournalSlot,
     /// Mode B's evidence source (§2a.5); the session installs it.
     pub(crate) tracked: OnceLock<Arc<dyn super::mode_b::TrackedLocks>>,
+    /// The latest block time known and whether it is the chain tip's, which
+    /// bounds a release's own time ([`Self::release_time`]); the session
+    /// installs it.
+    pub(crate) tip_time: OnceLock<TipTime>,
     /// Serializes Mode B's snapshot refreshes.
     pub(crate) refresh: tokio::sync::Mutex<()>,
     /// The refreshes and resume passes running in the background, which
@@ -362,6 +372,9 @@ pub struct LeaseTable {
     /// Tests: holds the next shielded artifact's write before it runs.
     #[cfg(test)]
     pub(crate) hold_artifact_write: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// A test's failing write of a shielded artifact.
+    #[cfg(test)]
+    pub(crate) fail_artifact_write: std::sync::atomic::AtomicBool,
     /// Tests: the next erase of a removed wallet's journal rows fails
     /// before it writes.
     #[cfg(test)]
@@ -408,6 +421,7 @@ impl LeaseTable {
             process: rand::random(),
             journal: Default::default(),
             tracked: OnceLock::new(),
+            tip_time: OnceLock::new(),
             refresh: tokio::sync::Mutex::new(()),
             background: Arc::default(),
             resumer: OnceLock::new(),
@@ -419,6 +433,8 @@ impl LeaseTable {
             test_hold_rows: Default::default(),
             #[cfg(test)]
             hold_artifact_write: Default::default(),
+            #[cfg(test)]
+            fail_artifact_write: Default::default(),
             #[cfg(test)]
             fail_next_erase: Default::default(),
         })
@@ -592,6 +608,7 @@ impl LeaseTable {
                 funding: Budget::new(issued.funding),
                 credits: Budget::new(issued.credits),
                 spend: Budget::new(issued.spend),
+                payment: issued.payment,
                 masternode: Budget::new(issued.masternode),
                 crypto: issued.crypto,
                 voting: issued.voting,
@@ -1058,7 +1075,13 @@ impl Lease {
         VaultContactCrypto::new(signer).map_err(|_| LeaseError::Vault("crypto signer scope"))
     }
 
-    /// Whether the lease carries a `Spend` grant at all.
+    /// The one payment the lease was approved for; `None` without a
+    /// `Payment` grant.
+    pub(crate) fn payment(&self) -> Option<[u8; 32]> {
+        (self.table).with_j(|i, _| i.leases.get(&self.id)?.payment)
+    }
+
+    /// Whether the lease carries a `Spend` or `Payment` grant at all.
     pub(crate) fn has_spend(&self) -> bool {
         self.tx_purpose() == Some(BudgetPurpose::Spend)
     }
@@ -1116,7 +1139,8 @@ impl Lease {
     /// Charges `amount` to the `purpose` budget (`Spend` or `Masternode`)
     /// and hands out its transaction signer in one J step (§4.2): a charge
     /// up to the cap, inclusive, signs, and a lease without the signer is
-    /// charged nothing. The charge is bound to the txid with
+    /// charged nothing. An approval that names its payment signs it once:
+    /// again only after a refund. The charge is bound to the txid with
     /// `fence::bind_spend` once signed.
     pub(crate) fn charge_tx_signer(
         &self,
@@ -1127,9 +1151,13 @@ impl Lease {
             let signer = Self::pick_tx_signer(&e.signers, purpose)
                 .cloned()
                 .ok_or(LeaseError::NeedsGrant(purpose))?;
+            let named = e.payment.is_some();
             let budget = e
                 .budget_mut(purpose)
                 .ok_or(LeaseError::NeedsGrant(purpose))?;
+            if named && purpose == BudgetPurpose::Spend && budget.spent() > 0 {
+                return Err(LeaseError::Invalid);
+            }
             let charge = budget.charge(amount).map_err(|x| LeaseError::Exceeded {
                 purpose,
                 needed: x.needed,
@@ -1177,6 +1205,19 @@ impl Lease {
         })?;
         self.table.with_j(|_, fx| fx.changed(self.id));
         Ok(charge)
+    }
+
+    /// Gives back up to `amount` of `purpose`'s charges of the current
+    /// generation ([`Budget::release`]): a registration paid from the
+    /// Platform addresses or the Shielded balance draws its names and
+    /// profile on its create's charge once the identity exists (#2276).
+    pub(crate) fn release(&self, purpose: BudgetPurpose, amount: u64) {
+        self.table.with_j(|i, fx| {
+            if let Some(b) = (i.leases.get_mut(&self.id)).and_then(|e| e.budget_mut(purpose)) {
+                b.release(amount);
+                fx.changed(self.id);
+            }
+        });
     }
 
     pub(crate) fn refund(&self, purpose: BudgetPurpose, charge: Charge) {
@@ -1307,6 +1348,7 @@ impl Lease {
             e.funding.rebind(issued.funding);
             e.credits.rebind(issued.credits);
             e.spend.rebind(issued.spend);
+            e.payment = issued.payment;
             e.masternode.rebind(issued.masternode);
             e.crypto = e.crypto && issued.crypto;
             e.voting = e.voting && issued.voting;

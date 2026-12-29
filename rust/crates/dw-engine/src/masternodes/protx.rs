@@ -38,6 +38,7 @@ use super::protx_records::{
 use super::records::MasternodeType;
 use super::shared::list_settled;
 use super::{Masternodes, MasternodesError, parse_pro_tx_hash};
+use crate::bounded_read::{abortable, bounded, read_budget, read_handles};
 use crate::coins::{now_secs, wallet_funds_address};
 use crate::platform::lease::Lease;
 use crate::platform::{BudgetPurpose, FlowKind, PlatformError};
@@ -55,10 +56,20 @@ pub(crate) const CHANGE_LEN: usize = 25;
 /// Previews, discards and the exits (abandon, dissolution, standby) are not
 /// affected.
 pub(super) fn require_protx_sending(s: &NetworkSession) -> Result<(), MasternodesError> {
-    if s.network.core_network() == dashcore::Network::Mainnet {
+    if !s.feature_enabled(crate::ExperimentalFeature::ProtxSending) {
         return Err(MasternodesError::Unsupported {
             feature: "protx_sending".into(),
-            field: Some("mainnet".into()),
+            field: Some(s.network.dir_name()),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn require_shared_sending(s: &NetworkSession) -> Result<(), MasternodesError> {
+    if !s.feature_enabled(crate::ExperimentalFeature::SharedMasternodeSends) {
+        return Err(MasternodesError::Unsupported {
+            feature: "protx_sending".into(),
+            field: Some(s.network.dir_name()),
         });
     }
     Ok(())
@@ -108,28 +119,31 @@ impl Masternodes {
         wallet: WalletId,
         request: RegistrationRequest,
     ) -> Result<RegistrationPreview, MasternodesError> {
-        self.protx_op(move |s| async move {
-            s.require_wallet(&wallet)?;
-            build::check_request(&request, s.network.core_network())?;
-            let ctx = s.protx_context(wallet).await?;
-            let reg = s
-                .resolve_registration(wallet, &request, &ctx, false)
-                .await?;
-            let fence = s.coin_fence(wallet).await?;
-            let w = s.wallet(&wallet).await?;
-            let exclude = s.check_collateral(wallet, &fence, &w, &reg).await?;
-            let coins = s.protx_candidates(&fence, &w, &exclude, None).await?;
-            let utxos: Vec<_> = coins.into_iter().map(|(u, _)| u).collect();
-            let funding = plan_funding(&utxos, &reg.outputs(), reg.sized_payload(), CHANGE_LEN)
-                .map_err(EngineError::from)?;
-            Ok(RegistrationPreview {
-                fee: funding.fee,
-                total_debit: funding.fee,
-                collateral_amount: collateral_amount(reg.evo()),
-                terms: reg.display,
+        let (cancel, start) = read_handles();
+        let read = self.protx_op(move |s| {
+            abortable(start, async move {
+                s.require_wallet(&wallet)?;
+                build::check_request(&request, s.network.core_network())?;
+                let ctx = s.protx_context(wallet).await?;
+                let reg = s
+                    .resolve_registration(wallet, &request, &ctx, false)
+                    .await?;
+                let fence = s.coin_fence(wallet).await?;
+                let w = s.wallet(&wallet).await?;
+                let exclude = s.check_collateral(wallet, &fence, &w, &reg).await?;
+                let coins = s.protx_candidates(&fence, &w, &exclude, None).await?;
+                let utxos: Vec<_> = coins.into_iter().map(|(u, _)| u).collect();
+                let funding = plan_funding(&utxos, &reg.outputs(), reg.sized_payload(), CHANGE_LEN)
+                    .map_err(EngineError::from)?;
+                Ok(RegistrationPreview {
+                    fee: funding.fee,
+                    total_debit: funding.fee,
+                    collateral_amount: collateral_amount(reg.evo()),
+                    terms: reg.display,
+                })
             })
-        })
-        .await
+        });
+        bounded(read_budget(&self.session), &cancel, read).await
     }
 
     /// Registers a masternode with a `FundNew` or `ExistingUtxo`
@@ -376,6 +390,7 @@ impl Masternodes {
                 .map_err(PlatformError::from)?;
             let result = async {
                 let fence = s.coin_fence(wallet).await?;
+                s.refuse_until_taken_back(wallet)?;
                 let w = s.wallet(&wallet).await?;
                 let coins = s.input_coins(&fence, &w, &tx, true).await?;
                 let (charge, signer) = charge_fee(&lease, row.fee)?;
@@ -733,8 +748,10 @@ impl Masternodes {
             if shared {
                 sending?;
             }
-            if kind_of(&row.kind) != ProTxOperationKind::Dissolve {
-                require_protx_sending(&s)?;
+            match kind_of(&row.kind) {
+                ProTxOperationKind::Dissolve => {}
+                ProTxOperationKind::UpdateShare => require_shared_sending(&s)?,
+                _ => require_protx_sending(&s)?,
             }
             // An update resends only while no other update of its
             // masternode would race it, held against a new update (D43, D49;

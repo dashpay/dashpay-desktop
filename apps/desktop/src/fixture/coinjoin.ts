@@ -26,7 +26,7 @@ export const COINJOIN_LIMITS: CoinJoinLimits = {
   maxAmountDash: 21_000_000,
   minDenoms: 10,
   maxDenoms: 100_000,
-  defaults: { enabled: true, multiSession: false, maxSessions: 4, rounds: 4, targetAmountDash: 1000, denomsGoal: 50, denomsHardCap: 300 },
+  defaults: { enabled: false, multiSession: false, maxSessions: 4, rounds: 4, targetAmountDash: 1000, denomsGoal: 50, denomsHardCap: 300 },
 };
 
 /** One wallet's mixer: what the engine keeps in memory (`Mixer`) and its last computed progress. */
@@ -75,6 +75,13 @@ const NO_PROGRESS: CoinJoinProgress = { overallPercent: 0, denominatedPercent: 0
 
 export const newCoinJoinWorld = (): CoinJoinWorld => ({ settings: { ...COINJOIN_LIMITS.defaults }, mixers: {} });
 
+/** A phone's CoinJoin is off until its user turns it on. A world whose wallet already mixes or
+ * holds mixed coins has had it turned on; `coinjoin=on|off` decides outright. */
+export function applyPhoneCoinJoin(world: World, forced?: "on" | "off") {
+  const used = Object.keys(world.coinjoin.mixers).length > 0 || world.wallets.some((w) => w.coins.some((c) => c.coinjoinDenominated));
+  world.coinjoin.settings = { ...world.coinjoin.settings, enabled: forced ? forced === "on" : used };
+}
+
 const idleMixer = (): FixtureMixer => ({ state: "idle", stopReason: null, status: { kind: "idle" }, progress: NO_PROGRESS, sessions: [], queueSize: 0 });
 
 const fail = (code: AppError["code"], message: string, data: AppError["data"] = null): AppError => ({ code, message, data });
@@ -83,8 +90,8 @@ const fail = (code: AppError["code"], message: string, data: AppError["data"] = 
 const notShielded = () => fail("platform.not_implemented", "not implemented: move_mixed_coins.shielded", { kind: "call", call: "move_mixed_coins.shielded" });
 
 function unavailableOf(settings: CoinJoinSettings, w: FixtureWallet): CoinJoinStatus["unavailable"] {
-  if (!settings.enabled) return { kind: "disabled" };
   if (w.summary.watchOnly) return { kind: "watchOnly" };
+  if (!settings.enabled) return { kind: "disabled" };
   const total = w.summary.balances?.confirmed ?? 0;
   if (total < COINJOIN_LIMITS.minMixingBalance) return { kind: "insufficientFunds", minDuffs: COINJOIN_LIMITS.minMixingBalance };
   return null;
@@ -169,7 +176,7 @@ const RANGES: [keyof CoinJoinSettings, string, number, (s: CoinJoinSettings) => 
 // CoinJoin-account coins are its coins with mixing rounds; a chunk takes at most 500 of them above
 // 1000 duffs, largest first, and pays 1 duff a byte (MIN_FEE_PER_KB).
 const SWEEP_MIN_COIN = 1_000;
-const SWEEP_MAX_INPUTS = 500;
+export const SWEEP_MAX_INPUTS = 500;
 const sweepSize = (inputs: number) => 8 + (inputs < 253 ? 1 : 3) + inputs * 148 + 1 + 34;
 
 /** A plan's chunks' coins, in order, as one key. */
@@ -185,7 +192,7 @@ export const isRestoredBip44 = (world: World, u: Utxo) => !!world.coinjoin.resto
 
 export const isHeldHandoff = (world: World, u: Utxo) => !!world.coinjoin.heldOutpoints?.includes(`${u.outpoint.txid}:${u.outpoint.vout}`);
 
-const isCoinJoinCoin = (world: World, u: Utxo) => u.coinjoinRounds !== null && !isRestoredBip44(world, u) && u.amount > SWEEP_MIN_COIN && !u.reserved;
+export const isCoinJoinCoin = (world: World, u: Utxo) => u.coinjoinRounds !== null && !isRestoredBip44(world, u) && u.amount > SWEEP_MIN_COIN && !u.reserved;
 
 const isHeldCoinJoinCoin = (world: World, u: Utxo) =>
   !isRestoredBip44(world, u) && isHeldHandoff(world, u) && !u.userLocked && u.amount > SWEEP_MIN_COIN;
@@ -350,7 +357,7 @@ export function coinjoinHandlers({ wallet, grant, useGrant }: CoinJoinDeps): Han
       if (txid !== null && !recorded.includes(txid)) return [{ txid, state: "resolved" }];
       return recorded.filter((t) => txid === null || t === txid).map((t) => ({ txid: t, state: "unknown" }));
     },
-    coinjoin_limits: () => COINJOIN_LIMITS,
+    coinjoin_limits: (_, { world }) => (world.phone ? { ...COINJOIN_LIMITS, defaults: { ...COINJOIN_LIMITS.defaults, enabled: false } } : COINJOIN_LIMITS),
     coinjoin_settings: (_, { world }) => world.coinjoin.settings,
     // The engine's `invalid_argument` carries `SettingOutOfRange`'s text, naming the field.
     set_coinjoin_settings: ({ settings }, ctx) => {
@@ -418,9 +425,14 @@ const SESSION: CoinJoinSession = {
   lastMessage: null,
 };
 
+export function withCoinJoin(w: World): World {
+  w.coinjoin.settings.enabled = true;
+  return w;
+}
+
 function mixing(w: World, m: Partial<FixtureMixer>): World {
   w.coinjoin.mixers[w.wallets[0].summary.walletId] = { ...idleMixer(), state: "mixing", ...m };
-  return w;
+  return withCoinJoin(w);
 }
 
 type Base = (theme: ThemeName | null) => World;
@@ -529,14 +541,10 @@ export function coinjoinScenarios(base: Base) {
     /** S14 with progress: the app quit mid-mix and opened again. */
     "coinjoin-restarted": (t: ThemeName | null) => withMixedCoins(mixing(base(t), { state: "idle", stopReason: null, progress: PROGRESS_42 }), 3),
     /** S8: CoinJoin features turned off in Settings. */
-    "coinjoin-disabled": (t: ThemeName | null) => {
-      const w = base(t);
-      w.coinjoin.settings = { ...w.coinjoin.settings, enabled: false };
-      return w;
-    },
+    "coinjoin-disabled": base,
     /** S9: a watch-only wallet cannot mix. */
     "coinjoin-watch-only": (t: ThemeName | null) => {
-      const w = base(t);
+      const w = withCoinJoin(base(t));
       w.wallets[0].summary = { ...w.wallets[0].summary, watchOnly: true };
       return w;
     },
@@ -548,6 +556,18 @@ export function coinjoinScenarios(base: Base) {
     },
     /** "Move mixed coins": mixing stopped, with fully and partly mixed coins to move. */
     "coinjoin-move": (t: ThemeName | null) => withMixedCoins(mixing(base(t), { state: "idle", stopReason: "userRequested", progress: PROGRESS_42 }), 3),
+    /** "Move mixed coins" into Shielded refused by an unresumed/restored lock row (txid artifact). */
+    "coinjoin-move-shield-will-be-sent": (t: ThemeName | null) => {
+      const w = withMixedCoins(mixing(base(t), { state: "idle", stopReason: "userRequested", progress: PROGRESS_42 }), 3);
+      w.pending.shielded!.shieldWillBeSent = "row";
+      return w;
+    },
+    /** "Move mixed coins" into Shielded refused by this install's recorded funding step (`shield/0/funding`). */
+    "coinjoin-move-shield-will-be-sent-step": (t: ThemeName | null) => {
+      const w = withMixedCoins(mixing(base(t), { state: "idle", stopReason: "userRequested", progress: PROGRESS_42 }), 3);
+      w.pending.shielded!.shieldWillBeSent = "drainStep";
+      return w;
+    },
     /** "Move mixed coins" while mixing runs: the sheet offers Stop Mixing. */
     "coinjoin-move-mixing": (t: ThemeName | null) => withMixedCoins(mixing(base(t), { status: { kind: "waitingInQueue" }, progress: PROGRESS_42 }), 3),
     /** 600 coins in two chunks; the second is rejected: a partial move. */

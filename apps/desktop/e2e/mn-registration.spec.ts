@@ -65,7 +65,7 @@ async function hostedToKeys(page: Page, service = SERVICE, operatorKey = OPERATO
   await expect(page.getByTestId("reg-owner")).toBeVisible();
 }
 
-const SEND_OFF = "You can review this registration, but this version can't send it yet. Nothing has been sent.";
+const SEND_OFF = "This version can't send registrations yet. Nothing was sent.";
 
 /** Mainnet: Review and Prove end with the send-off line. */
 async function expectSendOff(page: Page) {
@@ -162,13 +162,13 @@ test("Send it from this wallet without the collateral stops on Collateral and sa
   await setUp(page);
   await page.getByTestId("reg-kind-evonode").click();
   await next(page);
-  await expect(page.getByTestId("reg-collateral-fund-new")).toContainText("Available: 9.99999416");
+  await expect(page.getByTestId("reg-collateral-fund-new")).toContainText("Available: 9.99");
   await next(page);
   await expect(step(page, "collateral")).toBeVisible();
-  await expect(page.getByTestId("reg-error-fundNew")).toHaveText("This wallet doesn't have 4,000 Dash to send. Choose an output already in this wallet, or one in another wallet.");
+  await expect(page.getByTestId("reg-error-fundNew")).toHaveText("This wallet doesn't have 4,000 Dash. Choose an existing output, or one in another wallet.");
   const radio = page.getByTestId("reg-collateral-fund-new").locator("input");
   await expect(radio).toHaveAttribute("aria-invalid", "true");
-  await expect(radio).toHaveAccessibleDescription(/doesn't have 4,000 Dash to send/);
+  await expect(radio).toHaveAccessibleDescription(/doesn't have 4,000 Dash\./);
   // Another choice: the radio no longer points at a line that isn't shown.
   await page.getByTestId("reg-collateral-external").click();
   await expect(radio).not.toHaveAttribute("aria-invalid", "true");
@@ -182,10 +182,10 @@ test("self-run evonode with an entered Platform node ID: the intro names only th
   await page.getByTestId("reg-runner-self").click();
   await next(page);
   await next(page);
-  await expect(step(page, "operator")).toContainText("(operator keypair 3, Platform node keypair 1)");
+  await expect(step(page, "operator")).toContainText("After registering, copy both secrets to your server.");
   await page.getByTestId("reg-node-enter").click();
-  await expect(step(page, "operator")).toContainText("its operator key comes from this wallet's masternode keys (keypair 3)");
-  await expect(step(page, "operator")).not.toContainText("Platform node keypair");
+  await expect(step(page, "operator")).toContainText("After registering, copy its secret to your server.");
+  await expect(step(page, "operator")).not.toContainText("both secrets");
   expect(errors).toEqual([]);
 });
 
@@ -199,7 +199,7 @@ test("self-run evonode: the wallet's operator key and Platform node, to Review",
   await next(page);
   await expect(step(page, "operator")).toContainText("Your server's details");
   // The list's masternodes use operator keypairs 1 and 2: the next unused one is the third.
-  await expect(step(page, "operator")).toContainText("come from this wallet's masternode keys (operator keypair 3, Platform node keypair 1)");
+  await expect(step(page, "operator")).toContainText("After registering, copy both secrets to your server.");
   await expect(page.getByTestId("reg-operator-wallet-key")).toHaveText(keyInfo("operator", 2).publicKeyHex.slice(0, 8));
   await expect(page.getByTestId("reg-node-wallet")).toHaveText(keyInfo("platform_node", 0).platformNodeId!);
   await expect(page.getByTestId("reg-operator-key")).toHaveCount(0);
@@ -222,7 +222,7 @@ test("self-run evonode: the wallet's operator key and Platform node, to Review",
   // Sent names both secrets, and Open Masternode keys opens on the operator role.
   await page.getByTestId("reg-passphrase").fill("demo");
   await page.getByTestId("reg-register").click();
-  await expect(page.getByTestId("reg-done-body")).toContainText("Copy the operator secret and the Platform node secret from Masternode keys");
+  await expect(page.getByTestId("reg-done-body")).toContainText("Copy the operator and Platform node secrets from Masternode keys");
   await page.getByTestId("reg-open-keys").click();
   await expect(page.getByTestId("mn-keys")).toBeVisible();
   await expect(page.getByTestId("mn-keys-role-operator")).toHaveAttribute("aria-pressed", "true");
@@ -246,7 +246,7 @@ test("ExistingUtxo: a locked coin can't be picked, Continue needs a pick, the re
   await page.getByTestId("reg-service").fill(SERVICE);
   await next(page);
   await toReview(page);
-  await expect(page.getByTestId("reg-review-collateral")).toContainText(`${REG_COIN.slice(0, 8)}:0, 1000.00000000 tDASH in this wallet`);
+  await expect(page.getByTestId("reg-review-collateral")).toContainText(`${REG_COIN.slice(0, 8)}:0, 1000.00 tDASH in this wallet`);
   await expect(sheet(page)).toContainText("Only the fee leaves this wallet.");
   await expectRegister(page);
   expect(errors).toEqual([]);
@@ -301,7 +301,7 @@ test("External: Review names the other wallet's coin; Continue saves it and open
   await expect(page.getByTestId("reg-owner")).toBeVisible();
   await toReview(page);
   await expect(page.getByTestId("reg-review-collateral")).toContainText(`${EXTERNAL_OUTPOINT.slice(0, 8)}:0, in another wallet`);
-  await expect(page.getByTestId("reg-review-collateral-note")).toHaveText("Keep it unspent in the wallet that holds it. Spending it removes this masternode from the masternode list.");
+  await expect(page.getByTestId("reg-review-collateral-note")).toHaveText("Keep it unspent. Spending it ends this masternode.");
   await expect(page.getByTestId("reg-continue")).toBeEnabled();
   await expect(page.getByTestId("reg-register")).toHaveCount(0);
   await expect(page.getByTestId("reg-send-off")).toHaveCount(0);
@@ -347,7 +347,7 @@ test("D5: Review shows the first figures, then Register's re-read, then sends", 
   expect(errors).toEqual([]);
 });
 
-test("self-run, Sent: Masternode keys… opens the keys on the operator role to copy the secret", async ({ page }) => {
+test("self-run, Sent: Masternode keys opens the keys on the operator role to copy the secret", async ({ page }) => {
   const errors = await open(page, "reg");
   await setUp(page);
   await page.getByTestId("reg-runner-self").click();
@@ -399,7 +399,7 @@ test("field errors: an IPv6 or bad IPv4 service, a bad operator key, the voting 
   await page.getByTestId("reg-operator-key").fill("abc");
   await page.getByTestId("reg-service").fill("203.0.113.300:19999");
   await next(page);
-  await expect(page.getByTestId("reg-error-service")).toHaveText("Use an IPv4 address and port, written as address:port. IPv6 and Tor addresses aren't supported yet.");
+  await expect(page.getByTestId("reg-error-service")).toHaveText("Use an IPv4 address and port, as address:port.");
   await expect(page.getByTestId("reg-error-operatorKey")).toHaveText("Enter a BLS public key: 96 hexadecimal characters.");
   await expect(page.getByTestId("reg-service")).toHaveAttribute("aria-invalid", "true");
   await page.getByTestId("reg-service").fill("[2001:db8::7]:19999");
@@ -432,13 +432,12 @@ test("step 3 refuses a private, local or example address and says why, before an
   await next(page);
   await expect(step(page, "operator")).toBeVisible();
   await expect(page.getByTestId("reg-service")).toHaveAttribute("placeholder", "IP address:19999");
-  await expect(page.getByTestId("reg-step-operator")).toContainText("Your server's public IPv4 address and its port, written as address:port. Masternodes on Testnet use port 19999.");
   const from = await page.evaluate(() => window.__dwFixture!.calls.length);
   for (const [service, text] of [
     ["192.168.1.10:19999", "Use your server's public IPv4 address. 192.168.1.10 is a private address the network can't reach."],
-    ["203.0.113.7:19999", "Use your server's public IPv4 address. 203.0.113.7 is set aside for examples in documentation, so no server has it."],
+    ["203.0.113.7:19999", "Use your server's public IPv4 address. 203.0.113.7 is a documentation example."],
     ["127.0.0.1:19999", "Use your server's public IPv4 address. 127.0.0.1 is a local address the network can't reach."],
-    ["100.64.0.9:19999", "Use your server's public IPv4 address. 100.64.0.9 is an internet provider's shared address the network can't reach."],
+    ["100.64.0.9:19999", "Use your server's public IPv4 address. 100.64.0.9 is a shared provider address."],
     ["224.0.0.1:19999", "Use your server's public IPv4 address. 224.0.0.1 is a reserved address the network can't reach."],
   ]) {
     await page.getByTestId("reg-service").fill(service);
@@ -561,7 +560,7 @@ test("In progress: each state's row and action; nothing on a conflicted one", as
   expect(await seriousAxeViolations(page)).toEqual([]);
   // A dissolution still sends again: the confirm names the row's debit (penalty and fee), and the grant sends it.
   await page.getByTestId(`mn-op-resend-${OP_DISSOLVE}`).click();
-  await expect(page.getByTestId("mn-op-resend-text")).toHaveText("Send the same transaction again. It costs at most 25.00000453 tDASH.");
+  await expect(page.getByTestId("mn-op-resend-text")).toHaveText("Send the same transaction again. At most 25.00000453 tDASH leaves your wallet.");
   await page.getByTestId("mn-op-resend-passphrase").fill("demo");
   await page.getByTestId("mn-op-resend-confirm").click();
   await expect(page.getByTestId("mn-op-resend-sheet")).toHaveCount(0);
@@ -618,14 +617,14 @@ for (const theme of ["light", "dark"] as const)
     // The engine sends no sign request for a spent row: Prove offers the new message, not an empty step.
     await expect(page.getByTestId("reg-inputs-spent")).toBeVisible();
     await expect(page.getByTestId("reg-sign-request")).toHaveCount(0);
-    // No message yet, so no "sign this message": the notice carries the step (issue 641).
-    await expect(sheet(page)).not.toContainText("sign this message");
+    // No message yet, so no "Sign this message": the notice carries the step (issue 641).
+    await expect(sheet(page)).not.toContainText("Sign this message");
     await expect(page.getByTestId("reg-submit")).toBeDisabled();
     await expect(page.getByTestId("reg-prove-debit")).toContainText("0.00000453");
     await page.getByTestId("reg-new-message").click();
     await expect(page.getByTestId("reg-sign-request")).toBeVisible();
     await expect(page.getByTestId("reg-inputs-spent")).toHaveCount(0);
-    await expect(page.getByTestId("reg-prove-text")).toContainText("sign this message");
+    await expect(page.getByTestId("reg-prove-text")).toContainText("Sign this message");
     // The new message comes with new fee inputs: Prove shows the replanned fee, and the grant is capped at it.
     await expect(page.getByTestId("reg-prove-fee")).toContainText("0.00000573");
     await expect(page.getByTestId("reg-prove-debit")).toContainText("0.00000573");
@@ -725,7 +724,7 @@ test("fee coins spent while Prove is open: the refusal hides the old message and
   await page.getByTestId("reg-submit").click();
   await expect(page.getByTestId("reg-inputs-spent")).toBeVisible();
   await expect(page.getByTestId("reg-sign-request")).toHaveCount(0);
-  await expect(sheet(page)).not.toContainText("sign this message");
+  await expect(sheet(page)).not.toContainText("Sign this message");
   await expect.poll(() => revokes(page)).toBe(before + 1);
   expect(await liveGrants(page)).toEqual([]);
   // Closed and resumed with no further read: the saved row reads spent too, and Prove asks for a new message.

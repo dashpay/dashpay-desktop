@@ -186,8 +186,16 @@ fn unloading_a_wallet_while_a_coin_read_waits_for_its_fence_does_not_panic() {
     let task = s.rt.spawn({
         let s = Arc::clone(&s);
         async move {
-            s.coin_selection_summary(id, Vec::new(), Vec::new(), FeeMode::PerKb(1_000), false)
-                .await
+            s.coin_selection_summary(
+                id,
+                Vec::new(),
+                false,
+                Vec::new(),
+                None,
+                FeeMode::PerKb(1_000),
+                false,
+            )
+            .await
         }
     });
     wait_until("the read waits for the fence", || {

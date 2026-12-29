@@ -47,6 +47,7 @@ const fixture: Fixture = {
     totalSent: prepared,
     totalDebit: prepared + 226,
     externalSent: prepared,
+    waitsForIncoming: false, spendsFullyMixed: false,
   }),
   // DashPay
   identities: ({ walletId }) => [
@@ -140,7 +141,7 @@ describe("generated commands", () => {
       .sort();
     expect(wrappers).toEqual(Object.keys(cmd.COMMANDS).map(camel).sort());
     expect(new Set(Object.values(cmd.COMMANDS))).toEqual(
-      new Set(["app", "network", "vault", "wallets", "chain", "history", "backup", "send", "coinjoin", "identity", "social", "connect", "console", "units", "shell", "files", "scan", "governance", "masternodes", "rates", "gift_cards", "dex", "bip70", "walletconnect", "updates", "selftest"]),
+      new Set(["app", "network", "vault", "wallets", "chain", "history", "backup", "send", "coinjoin", "identity", "social", "connect", "console", "units", "shell", "files", "scan", "governance", "masternodes", "rates", "gift_cards", "explore", "dex", "bip70", "walletconnect", "updates", "device", "selftest"]),
     );
   });
 });

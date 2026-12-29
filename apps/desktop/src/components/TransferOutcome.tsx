@@ -1,15 +1,18 @@
 import { useId, useState, type ReactNode } from "react";
 import type { NetworkKind } from "../api/generated/types";
 import { useBackend } from "../api/queries";
+import { useCompact } from "../app/layout";
 import { explorerUrl } from "../format/explorer";
 import { useT } from "../i18n";
 import { DashButton } from "./basics";
 import { CopyValue } from "./detail";
-import { DetailsPanel, FeeLine, type FeeLineData } from "./ReviewSummary";
+import { DetailsSheet } from "./DetailsSheet";
+import { usePhoneAmount } from "./phoneAmount";
+import { DetailsPanel, FeeParts, type FeeLineData } from "./ReviewSummary";
 
 export function TransferOutcome({
   title, text, balance, refreshing, success = false, details, identifiers = [],
-  kind, prefix, onDone, focusDone = true, doneId, progressTextId, currentStep, detailsOpen = false, fees,
+  kind, prefix, onDone, focusDone = true, doneId, progressTextId, currentStep, fees,
 }: {
   title: ReactNode;
   text?: ReactNode;
@@ -25,8 +28,7 @@ export function TransferOutcome({
   doneId?: string;
   progressTextId?: string;
   currentStep?: string;
-  detailsOpen?: boolean;
-  /** The fees, on one line under what was moved: the line the confirmation showed, or what was paid. */
+  /** The fees, under Details: the line the confirmation showed, or what was paid. */
   fees?: { line: FeeLineData; duffs: (duffs: number) => string } | null;
   onDone?: () => void;
 }) {
@@ -34,6 +36,11 @@ export function TransferOutcome({
   const id = useId();
   const backend = useBackend();
   const [explorerFailed, setExplorerFailed] = useState<string | null>(null);
+  // The result is its mark, its words and Done: the fees join the rest under Details, which a phone opens
+  // as its own sheet.
+  const phone = useCompact();
+  const paid = success && fees ? fees : null;
+  const trimmed = usePhoneAmount();
 
   return (
     <section className="transfer-outcome" data-result-success={success || undefined}>
@@ -47,14 +54,11 @@ export function TransferOutcome({
           {text && <p data-testid={success ? `${prefix}-outcome-text` : progressTextId}>{text}</p>}
         </div>
       </div>
-      {success && fees && (
-        <dl className="detail-list card-l1 review-summary-rows transfer-outcome-fees" data-testid={`${prefix}-outcome-fee-line`}>
-          <FeeLine line={fees.line} duffs={fees.duffs} testId={`${prefix}-outcome`} cover />
-        </dl>
-      )}
-      {detailsOpen ? details : details || balance || refreshing || identifiers.length > 0 ? (
-        <DetailsPanel testId={`${prefix}-details`} summary={t("transfer.outcome.details")}>
+      {/* While it runs: the ring, its title and the step it is on; the engine's steps wait under Details. */}
+      {details || balance || refreshing || identifiers.length > 0 || paid ? (
+        <Disclosure phone={phone} testId={`${prefix}-details`} label={t("transfer.outcome.details")}>
           <div className="transfer-outcome-details">
+            {paid && <FeeParts line={paid.line} duffs={trimmed ? (d) => trimmed(d).whole : paid.duffs} testId={`${prefix}-outcome-fee-line`} />}
             <div role="status">
               {balance && <p>{t.rich("transfer.outcome.balance", { balance: <bdi dir="ltr">{balance}</bdi> })}</p>}
               {refreshing && <p data-testid={`${prefix}-refreshing`}>{typeof refreshing === "string" ? refreshing : t("transfer.outcome.refreshing")}</p>}
@@ -77,7 +81,7 @@ export function TransferOutcome({
               );
             })}
           </div>
-        </DetailsPanel>
+        </Disclosure>
       ) : null}
       <div className="sheet-actions sheet-actions-fit transfer-outcome-actions" aria-hidden={!onDone || undefined}>
         {onDone && (
@@ -87,5 +91,18 @@ export function TransferOutcome({
         )}
       </div>
     </section>
+  );
+}
+
+/** A result's Details: a phone's row opening its own sheet, a window's panel over the rows above it. */
+function Disclosure({ phone, testId, label, children }: { phone: boolean; testId: string; label: string; children: ReactNode }) {
+  return phone ? (
+    <DetailsSheet label={label} testId={testId} className="card-l1 transfer-outcome-details-row">
+      {children}
+    </DetailsSheet>
+  ) : (
+    <DetailsPanel testId={testId} summary={label}>
+      {children}
+    </DetailsPanel>
   );
 }

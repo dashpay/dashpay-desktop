@@ -55,6 +55,14 @@ fn main() {
             _ => {}
         }
     }
+    if std::env::var("CARGO_CFG_TARGET_OS").ok().as_deref() == Some("android")
+        && matches!(
+            std::env::var("CARGO_CFG_TARGET_ARCH").ok().as_deref(),
+            Some("aarch64" | "x86_64")
+        )
+    {
+        println!("cargo:rustc-link-arg=-Wl,-z,max-page-size=16384");
+    }
     println!("cargo:rerun-if-changed=capabilities");
     println!("cargo:rerun-if-changed=capabilities-selftest");
     let mut commands = granted_commands(Path::new("capabilities"));

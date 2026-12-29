@@ -59,7 +59,6 @@ describe("Address Book (QT-095…098)", () => {
   it("QT095_sendingListSortedByLabel", async () => {
     const { m } = await model();
     expect(m.entries.map((e) => e.label)).toEqual(["Alice", "bob"]);
-    expect(m.header).toBe(AddressBookText.sendingHeader);
     expect(m.canCreate && m.canDelete).toBe(true);
   });
 
@@ -139,6 +138,53 @@ describe("Address Book (QT-095…098)", () => {
     await m.delete(BOB);
     expect(deletes).toEqual([BOB]);
     expect(m.entries.map((e) => e.label)).toEqual(["Alice"]);
+  });
+
+  it("keeps a failed delete visible after refreshing both lists and clears it on the next successful delete", async () => {
+    const { m, api } = await model();
+    api.addressBook.mockClear();
+    api.deleteAddressBookEntry.mockRejectedValueOnce(appError("labels.entry_not_found"));
+    await m.delete(BOB);
+    expect(api.addressBook).toHaveBeenCalledTimes(2);
+    expect(m.error).toBe(AddressBookText.entryNotFound);
+    await m.delete(BOB);
+    expect(m.error).toBeNull();
+    expect(m.entries.map((e) => e.address)).toEqual([ALICE]);
+  });
+
+  it("says a delete failed before it reads the lists again, and only then", async () => {
+    const { m, api } = await model();
+    const order: string[] = [];
+    api.addressBook.mockImplementation(async () => (order.push("read"), []));
+    api.deleteAddressBookEntry.mockRejectedValueOnce(appError("labels.entry_not_found"));
+    await m.delete(BOB, () => order.push("failed"));
+    expect(order).toEqual(["failed", "read", "read"]);
+    order.length = 0;
+    await m.delete(ALICE, () => order.push("failed"));
+    expect(order).toEqual(["read", "read"]);
+    const refused = await model();
+    const failed = vi.fn();
+    await refused.m.delete(SCRIPT, failed);
+    expect(failed).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the delete refusal when the refresh also fails", async () => {
+    const { m, api } = await model();
+    api.deleteAddressBookEntry.mockRejectedValueOnce(appError("labels.entry_not_found"));
+    api.addressBook.mockRejectedValueOnce(appError("internal"));
+    await m.delete(BOB);
+    expect(m.error).toBe(AddressBookText.entryNotFound);
+  });
+
+  it("reports a saved entry and a failed reload separately", async () => {
+    const { m, api, saves } = await model();
+    api.addressBook.mockRejectedValueOnce(appError("internal"));
+    expect(await m.save(ALICE, "Alice B.", true)).toBe(true);
+    expect(m.error).toBe("Something went wrong (internal).");
+    await m.load();
+    expect(m.error).toBeNull();
+    expect(m.entries[0].label).toBe("Alice B.");
+    expect(saves).toHaveLength(1);
   });
 
   it("QT095_exportCSVHasLabelAndAddress", async () => {

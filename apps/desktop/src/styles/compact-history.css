@@ -1,0 +1,104 @@
+/* Phone layout for history and everyday use: Home's editable shortcuts, the tax category row,
+ * the export sheet and the lock screen's scan to pay. Every rule is scoped to the compact layout. */
+
+/* A long press opens the editor, so the system's own text selection and callout stay out of it. */
+[data-layout="compact"] .shortcut-card.is-editable {
+  grid-template-columns: repeat(4, minmax(0, 1fr)) var(--compact-tap);
+}
+
+[data-layout="compact"] .shortcut-item {
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+[data-layout="compact"] .shortcut-edit {
+  width: var(--compact-tap);
+  margin-inline-start: 0;
+}
+
+[data-layout="compact"] .shortcut-edit::before {
+  inset-inline-start: 0;
+}
+
+[data-layout="compact"] .shortcut-edit[data-pressed] {
+  background: var(--dw-role-accent-tint);
+  color: var(--dw-role-accent);
+}
+
+[data-layout="compact"] .shortcut-slot {
+  min-height: var(--compact-tap);
+}
+
+[data-layout="compact"] .shortcut-slot .shortcut-icon {
+  width: 40px;
+  height: 40px;
+}
+
+[data-layout="compact"] .shortcut-move > .dash-button {
+  flex: 1;
+  min-height: var(--compact-tap);
+}
+
+[data-layout="compact"] .shortcut-choice[data-pressed] {
+  background: var(--dw-role-accent-tint);
+}
+
+/* Tax category: a row like Label and Private note, the choice at the row's end. */
+[data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field .tx-tax-menu {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  max-width: 100%;
+}
+
+/* Beside its label while both fit whole, else under it at the start, as at a large text size. */
+@container (width > 18em) {
+  [data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field.tx-tax-field {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    column-gap: var(--dw-space-m);
+    row-gap: 0;
+  }
+
+  [data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field.tx-tax-field > label,
+  [data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field.tx-tax-field .tx-tax-menu {
+    flex: 0 0 auto;
+    max-width: 100%;
+  }
+
+  [data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field.tx-tax-field > .field-error {
+    flex-basis: 100%;
+    margin-block-start: var(--dw-space-xs);
+  }
+}
+
+/* Its list hangs from the whole row, as wide as the row: it covers whole rows above or below, never
+   half the amount, and reads as this row's own. The value says the list is open. */
+[data-layout="compact"] [data-testid="tx-detail"] .tx-tax-field {
+  position: relative;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-tax-field .tx-tax-menu {
+  position: static;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-tax-field .tx-tax-menu > .dropdown-menu {
+  inset-inline: 0;
+  min-width: 0;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-tax-menu:has(> .dropdown-menu) > .select-trigger {
+  color: var(--dw-role-text-link);
+}
+
+[data-layout="compact"] .export-format {
+  min-height: var(--compact-tap);
+}
+
+[data-layout="compact"] .export-format input {
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+}

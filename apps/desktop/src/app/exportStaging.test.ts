@@ -30,12 +30,12 @@ describe("unfinished export staging files", () => {
     stop();
   });
 
-  it("reads the notices of its network sent before the renderer listened", async () => {
+  it("reads the notices of its network sent before the renderer listened", () => {
     const notice = (seq: number, network: string | null, code: RecentNotice["code"], detail: string): RecentNotice => ({ seq, network, code, detail });
     const stuck: string[][] = [];
     const stop = subscribeStuck((paths) => stuck.push([...paths]));
-    await readExportStagingNotices(
-      async () => [
+    readExportStagingNotices(
+      [
         notice(1, "testnet", "backupFailed", "wallet w: x"),
         notice(2, "mainnet", "exportStagingNotDeleted", "/other"),
         notice(3, "testnet", "exportStagingNotDeleted", "/mine"),
@@ -56,7 +56,7 @@ describe("unfinished export staging files", () => {
       const run = await import("./exportStaging");
       const shown: (readonly string[])[] = [];
       run.subscribeStuck((paths) => shown.push(paths));
-      await run.readExportStagingNotices(async () => recent, "testnet");
+      run.readExportStagingNotices(recent, "testnet");
       return { run, shown };
     };
 

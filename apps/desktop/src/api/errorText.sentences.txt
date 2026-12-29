@@ -1,0 +1,681 @@
+# dw-app/src/api/dex/address.rs
+Enter an address.
+    Enter an address.
+That looks like a Dash address. Enter a {} address instead.
+    That looks like a Dash address. Enter a 12 address instead.
+Enter a valid {} (0x…) address.
+    Enter a valid 12 address.
+That looks like an EVM (0x…) address, not a {} address.
+    That looks like an EVM (0x…) address, not a 12 address.
+That doesn't look like a valid {} address.
+    Enter a valid 12 address.
+That {} address has a typo. Check it and try again.
+    That 12 address has a typo. Check it and try again.
+
+# dw-app/src/api/dex/mod.rs
+The swap deposit differs from the reviewed quote. Review the swap again.
+    This swap changed since you reviewed it. Review it again.
+This swap quote changed. Review the swap again.
+    This swap changed since you reviewed it. Review it again.
+The swap couldn't be saved, so nothing was sent.
+    —
+The minimum for this swap is {} {symbol}.
+    The minimum for this swap is 12 12.
+The maximum for this swap is {} {symbol}.
+    The swap maximum is 12 12.
+NEAR Intents could not quote this amount. Try a larger amount.
+    This amount can't be swapped. Try a larger amount.
+No quote for this XRP address. It may need a destination tag, which swaps can't send.
+    This XRP address may need a destination tag, which swaps can't send.
+Swaps can't send to an exchange's Stellar address.
+    Swaps can't send to an exchange's Stellar address.
+This Stellar address can't receive {symbol} yet. Add {symbol} in its wallet first.
+    This Stellar address can't receive 12 yet. Add 12 in its wallet first.
+That {role} address isn't a valid {} address. Check it and try again.
+    The refund address isn't a valid 12 address. Check it and try again. / The destination address isn't a valid 12 address. Check it and try again.
+Too many decimal places for the receive asset.
+    This coin takes fewer decimal places.
+Amount is too large.
+    The amount is too large.
+The quote does not guarantee the requested receive amount.
+    This swap changed since you reviewed it. Review it again.
+The quote has no valid DASH deposit amount.
+    This swap changed since you reviewed it. Review it again.
+This quote may pay much less than it shows. Refresh it, or try again later.
+    This quote is far from what the coins are worth. Refresh it, or try again later.
+This quote asks for far more DASH than the amount is worth. Refresh it, or try again later.
+    This quote is far from what the coins are worth. Refresh it, or try again later.
+Dash DEX is available on Mainnet only.
+    Swaps are available on mainnet only.
+Selected swap asset is not available.
+    This coin can't be swapped right now.
+A fixed receive amount requires selling DASH.
+    Enter an amount in Dash for this coin.
+Buying Dash with this asset is not supported (Maya-only asset).
+    This coin can't be swapped right now.
+This asset is not routable via NEAR Intents.
+    This coin can't be swapped right now.
+DASH is temporarily unavailable on NEAR Intents.
+    Dash can't be swapped right now.
+Enter a refund address to quote this asset.
+    Enter a refund address.
+A refund address is required to buy Dash.
+    Enter a refund address.
+NEAR Intents did not return a deposit address.
+    NEAR Intents gave an answer DashPay Desktop can't read. Try again later.
+Enter a destination address to quote this asset.
+    Enter a destination address.
+Enter a destination address.
+    Enter a destination address.
+The quote requires an unsupported DASH deposit.
+    This swap changed since you reviewed it. Review it again.
+Fixed receive amounts require a NEAR Intents route. Enter a DASH amount instead.
+    Enter an amount in Dash for this coin.
+Maya Protocol declined the request.
+    Maya Protocol declined the request. Check the details and try again.
+The amount is below the Maya swap minimum.
+    The amount is below the swap minimum.
+No swap route is currently available for this amount.
+    This amount can't be swapped right now.
+Could not load swap markets from NEAR Intents or Maya Protocol.
+    The coins to swap could not be loaded. Check your connection and try again.
+Invalid explorer URL.
+    —
+Explorer URL must use HTTPS.
+    —
+Explorer host is not recognized.
+    —
+This swap quote has expired. Refresh the quote and try again.
+    This swap quote has expired. Refresh it and try again.
+The swap deposit pays more fee than expected. Review the swap again.
+    This swap changed since you reviewed it. Review it again.
+This swap was already sent. Its deposit address must not be paid again.
+    This swap was already sent. Don't pay its deposit address again.
+The swap route changed while estimating its fee. Try again.
+    This swap changed since you reviewed it. Review it again.
+Swap order not found for this wallet.
+    This swap isn't in the wallet any more.
+This draft is not a swap deposit.
+    It may have been sent. Check Activity before you try again.
+Could not open the swap explorer link.
+    The swap's page could not be opened.
+
+# dw-app/src/api/dex/providers.rs
+Could not initialize the Dash DEX network client.
+    —
+Connection interrupted while reading swap provider response.
+    —
+Swap provider response was unexpectedly large.
+    —
+Could not reach NEAR Intents. Check your connection and try again.
+    Could not reach NEAR Intents. Check your connection and try again.
+NEAR Intents declined the request.
+    NEAR Intents declined the request. Check the details and try again.
+NEAR Intents declined the request (HTTP {}).
+    NEAR Intents declined the request. Check the details and try again.
+Unexpected response format from NEAR Intents.
+    NEAR Intents gave an answer DashPay Desktop can't read. Try again later.
+Could not reach Maya Protocol. Check your connection and try again.
+    Could not reach Maya Protocol. Check your connection and try again.
+Maya Protocol declined the request (HTTP {}).
+    Maya Protocol declined the request. Check the details and try again.
+Unexpected response format from Maya Protocol.
+    Maya Protocol gave an answer DashPay Desktop can't read. Try again later.
+Could not encode swap quote request.
+    —
+Could not reach NEAR Intents to check swap status.
+    Could not read how this swap is doing. Look again later.
+Could not read NEAR Intents status (HTTP {}).
+    Could not read how this swap is doing. Look again later.
+Unexpected status payload from NEAR Intents.
+    Could not read how this swap is doing. Look again later.
+Enter a positive amount.
+    Enter an amount greater than zero.
+Enter a valid numeric amount.
+    Enter an amount greater than zero.
+Enter an amount greater than zero.
+    Enter an amount greater than zero.
+
+# dw-app/src/api/dex/store.rs
+Could not read or save Dash DEX orders.
+    The swaps could not be read or saved.
+
+# dw-app/src/api/explore.rs
+DW_EXPLORE_SOURCE is not a URL.
+    —
+DW_EXPLORE_SOURCE must be an https URL ending in /.
+    —
+Could not start the directory's network client.
+    The directory could not be read.
+A merchant id is 1 to 128 characters.
+    —
+The directory download was not agreed to.
+    The directory is not downloaded.
+No such place in the directory.
+    This place isn't in the directory.
+The directory lists no such detail for this place.
+    This place isn't in the directory.
+The faucet gives test Dash on testnet only.
+    Test Dash is only for testnet.
+
+# dw-app/src/api/gift_cards/account.rs
+Accept the PiggyCards terms and conditions first.
+    Accept the PiggyCards terms and conditions first.
+Sign out of PiggyCards before changing accounts.
+    Sign out of PiggyCards before changing accounts.
+PiggyCards did not return a user ID.
+    The PiggyCards sign-in didn't work. Try again.
+Request an email code first.
+    Ask for an email code first.
+Enter the code from your PiggyCards email.
+    Enter the code from the PiggyCards email.
+Set up a PiggyCards account first.
+    Set up a PiggyCards account first.
+Sign in to PiggyCards first.
+    Sign in to PiggyCards first.
+Verify your PiggyCards email before signing in.
+    Verify your PiggyCards email before signing in.
+
+# dw-app/src/api/gift_cards/bitrefill.rs
+Your Bitrefill session expired. Sign in again.
+    Sign in to Bitrefill again.
+Could not generate sign-in credentials.
+    —
+Could not start the Bitrefill connection.
+    Could not reach Bitrefill. Check your connection and try again.
+Bitrefill endpoint configuration is invalid.
+    —
+Could not reach Bitrefill.
+    Could not reach Bitrefill. Check your connection and try again.
+Bitrefill did not return a client identifier.
+    The Bitrefill sign-in didn't work. Try again.
+Could not sign out of Bitrefill.
+    Could not sign out of Bitrefill.
+Bitrefill sign-in request failed (HTTP {}).
+    The Bitrefill sign-in didn't work. Try again.
+Bitrefill returned an unreadable response.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill returned an unreadable JSON response.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill did not return an access token.
+    The Bitrefill sign-in didn't work. Try again.
+Bitrefill returned an unexpected response.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill returned an unreadable catalog response.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill sign-in timed out. Try again.
+    The Bitrefill sign-in took too long. Try again.
+Bitrefill sign-in was cancelled.
+    The Bitrefill sign-in was cancelled.
+Could not receive Bitrefill sign-in response.
+    The Bitrefill sign-in didn't work. Try again.
+Bitrefill returned an invalid sign-in redirect.
+    The Bitrefill sign-in didn't work. Try again.
+This sign-in link did not match DashPay Desktop. You can close this tab.
+    —
+Bitrefill sign-in was not completed. You can close this tab and return to DashPay Desktop.
+    —
+Bitrefill could not complete sign-in.
+    The Bitrefill sign-in didn't work. Try again.
+Unexpected issuer in sign-in callback. You can close this tab.
+    —
+Bitrefill returned an unexpected sign-in issuer.
+    The Bitrefill sign-in didn't work. Try again.
+Bitrefill did not return an authorization code. You can close this tab.
+    The Bitrefill sign-in didn't work. Try again.
+Bitrefill did not return an authorization code.
+    The Bitrefill sign-in didn't work. Try again.
+You can close this tab and return to DashPay Desktop to finish signing in.
+    —
+Bitrefill returned an oversized response.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Lost connection to Bitrefill.
+    Could not reach Bitrefill. Check your connection and try again.
+Bitrefill is busy right now. Wait a moment and try again.
+    Bitrefill is busy. Wait a moment and try again.
+Bitrefill request failed (HTTP {}).
+    Bitrefill declined the request. Check the details and try again.
+Bitrefill declined the request. Check the details and try again.
+    Bitrefill declined the request. Check the details and try again.
+Bitrefill guest purchase limit reached. Sign in with your Bitrefill account for higher limits.
+    The limit without an account is reached. Sign in to buy more.
+Bitrefill requires account verification on bitrefill.com to complete this order.
+    Bitrefill wants you to verify your account on its website first.
+This Bitrefill gift card is currently out of stock.
+    This card is sold out.
+Dash payment is currently unavailable for this Bitrefill card.
+    Bitrefill can't take Dash right now. Try again later.
+Bitrefill returned an unreadable JSON-RPC payload.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill returned an unreadable event payload.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill returned an unexpected response format.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill did not return an invoice identifier.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill did not return Dash payment instructions.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill returned an unreadable Dash payment amount.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill returned conflicting Dash payment instructions.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill returned unreadable Dash payment instructions.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill returned an unreadable Dash payment address.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill returned an unreadable Dash payment URI.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill returned conflicting Dash payment addresses.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill returned conflicting Dash payment amounts.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill did not return a Dash payment address.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+Bitrefill did not return a Dash payment amount.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+
+# dw-app/src/api/gift_cards/bitrefill_commands.rs
+Enable experimental Bitrefill gift cards in Settings first.
+    Turn on Bitrefill in Settings first.
+Bitrefill gift cards are available on mainnet only.
+    Bitrefill is available on mainnet only.
+Unlock the wallet to use Bitrefill gift cards.
+    Unlock the wallet to use gift cards.
+Choose a valid 2-letter country code.
+    Choose a country.
+Enter a valid email address for your receipt.
+    Enter a valid email address.
+Choose a valid gift card amount.
+    Choose a valid amount.
+This Bitrefill order is no longer awaiting payment.
+    This order no longer waits for a payment. Refresh its status.
+Bitrefill did not confirm payment instructions for this order. Create a new order before paying.
+    This order's invoice changed or is missing. If you may have paid already, check Activity first. Otherwise make a new order.
+The Bitrefill invoice changed. Create a new order before paying.
+    This order's invoice changed or is missing. If you may have paid already, check Activity first. Otherwise make a new order.
+Choose a wallet that can send DASH to buy a gift card.
+    Choose a wallet that can send Dash.
+This wallet is no longer available.
+    The wallet is not open.
+Sign in with Bitrefill or check out as guest with a receipt email.
+    Enter an email address for the receipt, or sign in.
+Could not open local sign-in listener.
+    The sign-in page could not be opened in your browser.
+Could not determine local sign-in port.
+    The sign-in page could not be opened in your browser.
+Could not open Bitrefill sign-in in your browser.
+    The sign-in page could not be opened in your browser.
+Invalid gift card currency.
+    —
+Invalid merchant name.
+    —
+Enter an email address for your Bitrefill receipt, or sign in with Bitrefill.
+    Enter an email address for the receipt, or sign in.
+This Bitrefill gift card is not currently available for Dash payment.
+    This card can't be paid with Dash right now.
+Choose an available gift card amount.
+    The shop doesn't sell that amount. Choose another amount.
+Guest checkout cannot use a Bitrefill account token.
+    —
+Bitrefill returned an order that differs from the one asked for.
+    Bitrefill gave an answer DashPay Desktop can't read. Try again later.
+This Bitrefill gift card is not ready to redeem yet.
+    The gift card isn't ready yet.
+The redemption link changed or is unavailable. Refresh the order.
+    The page to redeem the card could not be opened. Refresh the order.
+Could not open the Bitrefill redemption link.
+    The page to redeem the card could not be opened. Refresh the order.
+This Bitrefill order is unavailable.
+    This order isn't available.
+Finish or cancel the active payment before removing this order.
+    This order may still hold or take a payment, so it can't be deleted yet.
+Refresh the Bitrefill order before paying.
+    Refresh the order before you pay.
+The Bitrefill invoice is unavailable.
+    The invoice is not available, or has expired.
+A payment was already started for this Bitrefill order.
+    A payment for this order was already started. Check Activity before you pay again.
+The Bitrefill invoice is unavailable or has expired.
+    The invoice is not available, or has expired.
+This draft belongs to a different payment flow.
+    Something changed since you reviewed this. Review it again.
+
+# dw-app/src/api/gift_cards/cardsrelay.rs
+CardsRelay refused access. Sign in again.
+    Sign in to CardsRelay again.
+This merchant doesn't sell that amount. Choose another amount.
+    The shop doesn't sell that amount. Choose another amount.
+CardsRelay changed this card's currency. Close the card and open it again.
+    The card's currency changed. Close the card and open it again.
+Could not reach CardsRelay. Try again.
+    Could not reach CardsRelay. Check your connection and try again.
+CardsRelay is unavailable right now. Try again in a moment.
+    CardsRelay isn't available right now. Try again later.
+CardsRelay is busy. Try again in {} seconds.
+    CardsRelay is busy. Wait a moment and try again.
+CardsRelay returned an unexpected response.
+    CardsRelay gave an answer DashPay Desktop can't read. Try again later.
+That code is not right. {left} {} left.
+    That code is not right. 12 tries left.
+That code is not right.
+    That code is not right.
+That code expired. Ask for a new code.
+    That code expired. Ask for a new code.
+Too many wrong codes. Ask for a new code.
+    Too many wrong codes. Ask for a new code.
+Enter a valid email address.
+    Enter a valid email address.
+Enter the 6-digit code from the email.
+    Enter the 6-digit code from the email.
+CardsRelay refused this wallet's refund address.
+    This wallet's refund address was refused.
+CardsRelay refused the order details.
+    CardsRelay declined the request. Check the details and try again.
+The amount is below this card's minimum of {}.
+    The amount is below this card's minimum of 12.
+The amount is below this card's minimum.
+    The amount is below this card's minimum.
+The amount is above this card's maximum of {}.
+    The amount is above this card's maximum of 12.
+The amount is above this card's maximum.
+    The amount is above this card's maximum.
+This card is sold out. Choose another amount.
+    This card is sold out.
+The daily CardsRelay spending limit is reached. Try again tomorrow.
+    The daily spending limit is reached. Try again tomorrow.
+CardsRelay can't take Dash payments right now. Try again later.
+    CardsRelay can't take Dash right now. Try again later.
+This CardsRelay merchant is currently unavailable.
+    This shop isn't available right now.
+CardsRelay declined the order.
+    CardsRelay declined the request. Check the details and try again.
+CardsRelay has no such order for this account.
+    This order isn't available.
+CardsRelay refused a repeated order. Try again.
+    CardsRelay declined the request. Check the details and try again.
+CardsRelay is still creating the order. Try again in a moment.
+    The order is still being made. Try again in a moment.
+CardsRelay declined the request. Check the details and try again.
+    CardsRelay declined the request. Check the details and try again.
+Could not start the CardsRelay connection.
+    Could not reach CardsRelay. Check your connection and try again.
+
+# dw-app/src/api/gift_cards/cardsrelay_commands.rs
+CardsRelay gift cards work on mainnet and testnet only.
+    CardsRelay works on mainnet and testnet only.
+Turn on CardsRelay gift cards in Settings first.
+    Turn on CardsRelay in Settings first.
+Unlock the wallet to use CardsRelay gift cards.
+    Unlock the wallet to use gift cards.
+CardsRelay changed this order's price.
+    The order's price changed.
+CardsRelay changed this card's price. Check the new one and try again.
+    The price changed. Check the new price before you buy.
+Sign in to CardsRelay first.
+    Sign in to CardsRelay first.
+This order belongs to the CardsRelay account {}. Sign in with it to see the order.
+    This order belongs to another account (12). Sign in with it to see the order.
+Could not read CardsRelay orders.
+    The gift card orders could not be read or saved.
+This CardsRelay order is unavailable.
+    This order isn't available.
+Could not save the CardsRelay order.
+    The gift card orders could not be read or saved.
+This CardsRelay order is no longer awaiting payment. Refresh its status.
+    This order no longer waits for a payment. Refresh its status.
+CardsRelay changed this order's refund address. Get a new quote before paying.
+    This order's invoice changed or is missing. If you may have paid already, check Activity first. Otherwise make a new order.
+CardsRelay has not returned a payable invoice. Refresh the order before paying.
+    Refresh the order before you pay.
+The CardsRelay invoice changed. Get a new quote before paying.
+    This order's invoice changed or is missing. If you may have paid already, check Activity first. Otherwise make a new order.
+Choose a gift card merchant.
+    —
+Could not start the CardsRelay order.
+    Could not reach CardsRelay. Check your connection and try again.
+Refresh the CardsRelay order before paying.
+    Refresh the order before you pay.
+The CardsRelay invoice is unavailable.
+    The invoice is not available, or has expired.
+A payment was already started for this CardsRelay order.
+    A payment for this order was already started. Check Activity before you pay again.
+CardsRelay returned an order that differs from the one asked for.
+    CardsRelay gave an answer DashPay Desktop can't read. Try again later.
+Could not save the CardsRelay invoice. Try again.
+    The gift card orders could not be read or saved.
+Could not open the gift card redemption link.
+    The page to redeem the card could not be opened. Refresh the order.
+Finish or cancel the active payment before deleting this order.
+    This order may still hold or take a payment, so it can't be deleted yet.
+CardsRelay reports a status this wallet doesn't know for this order, so it stays.
+    This order may still hold or take a payment, so it can't be deleted yet.
+CardsRelay updated this order. Check it before deleting.
+    This order may still hold or take a payment, so it can't be deleted yet.
+CardsRelay still accepts a late payment for this order. Delete it a day after ordering.
+    This order may still hold or take a payment, so it can't be deleted yet.
+CardsRelay received a payment for this order. Delete it once it is complete or refunded.
+    This order may still hold or take a payment, so it can't be deleted yet.
+Could not delete the CardsRelay order.
+    The gift card orders could not be read or saved.
+The CardsRelay invoice is unavailable or has expired.
+    The invoice is not available, or has expired.
+
+# dw-app/src/api/gift_cards/ctx.rs
+CTX refused access. Sign in again.
+    Sign in to CTX again.
+Could not reach CTX. Try again.
+    Could not reach CTX. Check your connection and try again.
+CTX changed this order's price.
+    The order's price changed.
+Could not start the CTX connection.
+    Could not reach CTX. Check your connection and try again.
+CTX returned details for a different gift card order.
+    CTX gave an answer DashPay Desktop can't read. Try again later.
+CTX could not sign in. Check the details and try again.
+    CTX declined the request. Check the details and try again.
+CTX declined the request. Check the details and try again.
+    CTX declined the request. Check the details and try again.
+CTX returned an oversized response.
+    CTX gave an answer DashPay Desktop can't read. Try again later.
+CTX returned an unexpected response.
+    CTX gave an answer DashPay Desktop can't read. Try again later.
+
+# dw-app/src/api/gift_cards/ctx_commands.rs
+Enable experimental CTX gift cards in Settings first.
+    Turn on CTX in Settings first.
+Unlock the wallet to use CTX gift cards.
+    Unlock the wallet to use gift cards.
+Sign in to CTX first.
+    Sign in to CTX first.
+Could not read CTX orders.
+    The gift card orders could not be read or saved.
+Could not save the CTX order.
+    The gift card orders could not be read or saved.
+This CTX order is no longer awaiting payment. Refresh its status.
+    This order no longer waits for a payment. Refresh its status.
+CTX has not returned a payable invoice. Refresh the order before paying.
+    Refresh the order before you pay.
+The CTX invoice changed. Get a new quote before paying.
+    This order's invoice changed or is missing. If you may have paid already, check Activity first. Otherwise make a new order.
+Refresh the CTX order before paying.
+    Refresh the order before you pay.
+The CTX invoice is unavailable.
+    The invoice is not available, or has expired.
+A payment was already started for this CTX order.
+    A payment for this order was already started. Check Activity before you pay again.
+CTX merchant details are unavailable.
+    This shop isn't available right now.
+This CTX merchant is currently unavailable.
+    This shop isn't available right now.
+CTX returned an order that differs from the one asked for.
+    CTX gave an answer DashPay Desktop can't read. Try again later.
+This CTX order is unavailable.
+    This order isn't available.
+Could not delete the CTX order.
+    The gift card orders could not be read or saved.
+CTX has not completed this gift card.
+    The gift card isn't ready yet.
+The CTX invoice is unavailable or has expired.
+    The invoice is not available, or has expired.
+
+# dw-app/src/api/gift_cards/ctx_request.rs
+CTX changed this order's payment request. Open the order again.
+    The order's payment request changed. Open the order again.
+Can't reach CTX. Nothing was paid.
+    Could not reach CTX. Nothing was paid.
+
+# dw-app/src/api/gift_cards/mod.rs
+The gift card quote expired. Get a new quote before paying.
+    This order's quote has expired. If you may have paid already, check Activity first. Otherwise make a new order.
+The provider did not return a valid DASH payment invoice.
+    This order's invoice changed or is missing. If you may have paid already, check Activity first. Otherwise make a new order.
+The payment differs from the gift card invoice.
+    This order's invoice changed or is missing. If you may have paid already, check Activity first. Otherwise make a new order.
+The wallet network changed.
+    Something changed since you reviewed this. Review it again.
+Enable experimental PiggyCards gift cards in Settings first.
+    Turn on PiggyCards in Settings first.
+Unlock the wallet to use gift cards.
+    Unlock the wallet to use gift cards.
+PiggyCards gift cards are not available in your region.
+    PiggyCards isn't available in your region.
+PiggyCards purchases are available on mainnet only.
+    PiggyCards is available on mainnet only.
+The PiggyCards account of this order is unavailable.
+    This order isn't available.
+This gift card value is unavailable.
+    The shop doesn't sell that amount. Choose another amount.
+PiggyCards returned an order that already exists. Check My gift cards.
+    This order already exists. Look for it in My gift cards.
+PiggyCards returned an order that differs from the one asked for.
+    PiggyCards gave an answer DashPay Desktop can't read. Try again later.
+PiggyCards changed this order's price.
+    The order's price changed.
+A payment was recorded for this gift card order. Delete it once it is complete or cancelled.
+    This order may still hold or take a payment, so it can't be deleted yet.
+The gift card invoice is unavailable.
+    The invoice is not available, or has expired.
+The gift card invoice changed. Get a new quote before paying.
+    This order's invoice changed or is missing. If you may have paid already, check Activity first. Otherwise make a new order.
+This gift card order is no longer awaiting payment. Refresh its status.
+    This order no longer waits for a payment. Refresh its status.
+Refresh the gift card order before paying.
+    Refresh the order before you pay.
+A payment was already started for this gift card order.
+    A payment for this order was already started. Check Activity before you pay again.
+The provider returned an invalid identifier.
+    —
+Could not open the PiggyCards terms and conditions.
+    The browser could not be opened.
+No gift card seller gave this address.
+    —
+No payment was recorded for this order.
+    No payment is recorded for this order.
+The recorded transaction ID is invalid.
+    A payment for this order was already started. Check Activity before you pay again.
+PiggyCards has not completed this gift card.
+    The gift card isn't ready yet.
+The gift card invoice is unavailable or has expired.
+    The invoice is not available, or has expired.
+
+# dw-app/src/api/gift_cards/piggy.rs
+PiggyCards refused access. Check your code or sign in again.
+    Sign in to PiggyCards again.
+PiggyCards declined the request.
+    PiggyCards declined the request. Check the details and try again.
+Could not start the PiggyCards connection.
+    Could not reach PiggyCards. Check your connection and try again.
+Could not reach PiggyCards. Try again.
+    Could not reach PiggyCards. Check your connection and try again.
+PiggyCards declined the request. Check the details and try again.
+    PiggyCards declined the request. Check the details and try again.
+PiggyCards returned an oversized response.
+    PiggyCards gave an answer DashPay Desktop can't read. Try again later.
+PiggyCards returned an unexpected response.
+    PiggyCards gave an answer DashPay Desktop can't read. Try again later.
+PiggyCards returned an invalid sign-in response.
+    The PiggyCards sign-in didn't work. Try again.
+PiggyCards returned a different order.
+    PiggyCards gave an answer DashPay Desktop can't read. Try again later.
+
+# dw-app/src/api/gift_cards/store.rs
+This gift card order is unavailable for this wallet.
+    This order isn't available.
+Could not read or save the gift card orders.
+    The gift card orders could not be read or saved.
+
+# dw-app/src/api/walletconnect.rs
+WalletConnect is not available right now.
+    WalletConnect isn't available right now.
+WalletConnect is available on mainnet and testnet only.
+    WalletConnect is available on mainnet and testnet only.
+Enable experimental WalletConnect in Settings first.
+    Turn on WalletConnect in Settings first.
+Unlock the wallet to use WalletConnect.
+    Unlock the wallet to use WalletConnect.
+This wallet is watch-only. Add its file, keys or recovery phrase to connect it to apps.
+    This wallet is watch-only. Add its file, keys or recovery phrase to connect it to apps.
+
+# dw-app/src/state.rs
+This order is being deleted.
+    This order isn't available.
+
+# dw-engine/src/error.rs
+Run Rescan from block {0} or earlier before spending.
+    —
+
+# dw-engine/src/masternodes/shared/standby.rs
+Each block below is a complete signed transaction. Broadcast one of them with \"sendrawtransaction\" only when you want to end the masternode and get your principal back. They never expire. Store this file with your refund-address backup, separately from the wallet.
+    —
+
+# dw-engine/src/platform/restore_hold.rs
+An asset lock may have been sent and is still unresolved.
+    —
+
+# dw-engine/src/platform/shielded_pool.rs
+Shielded sync is paused because imported spend history could not be read or saved.
+    —
+
+# dw-engine/src/send/mod.rs
+Quit DashPay Desktop and open it again. A payment's record could not be read, so its coins stay set aside.
+    —
+This payment has to arrive within minutes. Choose coins that are not waiting for an incoming payment to confirm.
+    This payment has to arrive within minutes. Choose coins that aren't waiting for an incoming payment to confirm.
+Refresh the gift card quote and confirm the payment again.
+    Refresh the order before you pay.
+Gift card orders require an invoice address.
+    —
+
+# dw-engine/src/session.rs
+DashPay Desktop needs to restart first. Quit DashPay Desktop and open it again. Your wallets and their payments are kept, and Try again won't work until you've restarted.
+    —
+
+# dw-engine/src/tx_actions.rs
+Restart DashPay Desktop, run Rescan from the wallet's birth, then try Abandon again.
+    —
+A transaction record in wallet {wallet} can't be read. Restore that wallet from its recovery phrase, and wait until it has finished syncing before using Abandon or Remove Unconfirmed.
+    —
+This transaction does not belong to this order.
+    —
+Check the gift card order in Spend & buy before paying it again.
+    A payment for this order was already started. Check Activity before you pay again.
+
+# dw-explore/src/query.rs
+The merchant directory is not downloaded.
+    The directory is not downloaded.
+A page needs 1 to 50 rows.
+    —
+A coordinate is out of range.
+    —
+A radius is 1 to 500 km.
+    —
+Map bounds are out of range.
+    —
+Nearby needs a location.
+    —
+
+# dw-walletconnect/src/client.rs
+Session settlement was not acknowledged.
+    —
+User disconnected.
+    —

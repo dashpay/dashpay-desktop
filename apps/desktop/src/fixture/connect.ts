@@ -58,6 +58,10 @@ export const CONNECT_LINKS = {
   tokenCostUnknown: "a99c000000000000000000000000000d",
   /** Advances through keys, confirm and send with delays between each step. */
   slowSteps: "a99c000000000000000000000000000e",
+  /** Its group also covers a document type and a token. */
+  groupTokens: "a99c000000000000000000000000000f",
+  /** It gives no readable name, and its primary document type charges two tokens now and maybe more later. */
+  nameless: "a99c0000000000000000000000000010",
 } as const;
 
 export type ConnectOutcome = keyof typeof CONNECT_LINKS;
@@ -97,7 +101,7 @@ export const CONNECT_HOST = "yappr.example";
 const base58 = (seed: string) => (seed + "1111111111111111111111111111111111111111111").slice(0, 44);
 const POSTS = base58("7YpprPostsCntrctAq3vK8tQ");
 const LIKES = base58("8YpprLikesCntrctBm9xWb6n");
-const OWNER = base58("5YpprwnerMk2Lq9XzDhcP4fT");
+export const CONNECT_APP_OWNER = base58("5YpprwnerMk2Lq9XzDhcP4fT");
 const ADMIN = base58("6YpprAdmnRt3vZxWb6nH9cF4");
 const NEW_ADMIN = base58("4YpprNewAdmnQ2wXcT7kL8pR");
 const GROUP = base58("9YpprGrpEq1mZxWb6nH9cF4j");
@@ -118,7 +122,7 @@ const BASE_CREDITS = 20_000_000n;
 const BINDINGS: ConnectBinding[] = [
   { index: 0, primary: true, level: "high", scope: { kind: "documentType", contract: POSTS, documentType: "post" }, tokenCost: { kind: "none" } },
   { index: 1, primary: false, level: "critical", scope: { kind: "profile" }, tokenCost: { kind: "none" } },
-  { index: 2, primary: false, level: "critical", scope: { kind: "group", group: { group: GROUP, owner: OWNER, admins: [ADMIN], contracts: [POSTS, LIKES], documentTypes: [], tokens: [] } }, tokenCost: { kind: "unknown" } },
+  { index: 2, primary: false, level: "critical", scope: { kind: "group", group: { group: GROUP, owner: CONNECT_APP_OWNER, admins: [ADMIN], contracts: [POSTS, LIKES], documentTypes: [], tokens: [] } }, tokenCost: { kind: "unknown" } },
 ];
 
 /** Sample connected apps for fixture scenarios (fixture data only). */
@@ -212,6 +216,18 @@ function bindingsOf(l: FixtureConnect): ConnectBinding[] {
         : b,
     );
   }
+  if (l.outcome === "nameless") {
+    const charges = [
+      { tokenName: "Yappr Points", maxAmount: "1250", decimals: 2 },
+      { tokenName: "Badges", maxAmount: "3", decimals: 0 },
+    ];
+    return BINDINGS.map((b, i): ConnectBinding => (i === 0 ? { ...b, tokenCost: { kind: "known", charges, mutable: true } } : b));
+  }
+  if (l.outcome === "groupTokens") {
+    return BINDINGS.map((b): ConnectBinding =>
+      b.scope.kind === "group" ? { ...b, scope: { kind: "group", group: { ...b.scope.group, documentTypes: [{ contract: LIKES, documentType: "like" }], tokens: [{ contract: POSTS, position: 0 }] } } } : b,
+    );
+  }
   if (l.outcome === "tokenCostUnknown") {
     return BINDINGS.map((b, i): ConnectBinding => (i === 0 ? { ...b, tokenCost: { kind: "unknown" } } : b));
   }
@@ -254,8 +270,8 @@ export function connectHandlers({ wallet, dashpay, grant, useGrant }: ConnectDep
     return {
       request: REQUEST,
       appId: APP_ID,
-      label: "Yappr",
-      appOwner: OWNER,
+      label: l.outcome === "nameless" ? "" : "Yappr",
+      appOwner: CONNECT_APP_OWNER,
       returnsTo: l.returnsTo,
       identities,
       bindings: bindingsOf(l),

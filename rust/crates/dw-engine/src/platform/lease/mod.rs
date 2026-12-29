@@ -31,6 +31,7 @@ pub(crate) mod repair;
 pub(crate) mod resume;
 pub(crate) mod session;
 pub(crate) mod table;
+pub(crate) mod unsent;
 
 #[cfg(test)]
 mod bl76_tests;
@@ -63,10 +64,10 @@ pub use fence::{
     AdmitRequest, ArtifactKind, AttemptGuard, CallStepInfo, CallStepStatus, DispatchPermit,
     NonceSlot, NonceSpace, Outcome, Settlement, Verdict,
 };
-pub(crate) use mode_b::StoredLock;
 pub use mode_b::{
     DraftKey, FundingBlock, SelfSpend, StuckFundingRefusal, TrackedRow, TrackedStatus,
 };
+pub(crate) use mode_b::{ShieldPaymentLock, StoredLock};
 pub use table::{Lease, LeaseTable};
 
 /// A lease's id: 128 bits from the OS RNG, in memory only (H5, I7).

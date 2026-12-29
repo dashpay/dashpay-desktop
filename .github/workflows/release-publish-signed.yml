@@ -14,11 +14,23 @@
 # release-sign.yml calls this workflow too (workflow_call). Its signing job made the signatures in CI
 # and left them, with the signed .dmg, in the run artifact named by `signed_artifact`; they are read from
 # there instead of detached-sigs/<tag> and the staging draft. Every verification is the same.
+#
+# With sign_run_id, a stable tag takes its signatures from that run of release-sign-stable.yml (route=prerelease) and is
+# published as a pre-release under test, never as Latest (docs/release/STABLE-SIGNING.md). It needs no dry run first:
+# every check that can refuse runs before anything is attested or written, and a run that stopped half way is continued
+# by dispatching it again.
 name: Publish signed release
+# ship.sh finds the run by this title.
+run-name: ${{ inputs.sign_run_id && format('{0} {1} from signing run {2}', inputs.dry_run && 'Dry run of' || 'Publish', inputs.tag, inputs.sign_run_id) || format('Publish signed release {0}', inputs.tag) }}
 
 on:
   workflow_dispatch:
     inputs:
+      sign_run_id:
+        description: "Stable tags: run ID of the release-sign-stable.yml run with route=prerelease. Publishes a pre-release under test"
+        required: false
+        default: ""
+        type: string
       tag:
         description: "Release tag to publish (v1.0.0, or a candidate built with DW_SIGN_RC=1 such as v1.0.0-rc.1; dispatch with --ref <tag>)"
         required: true
@@ -99,6 +111,7 @@ jobs:
           INPUT_SIGS_REF: ${{ inputs.sigs_ref }}
           INPUT_DMG_TAG: ${{ inputs.dmg_draft_tag }}
           SIGNED_ARTIFACT: ${{ inputs.signed_artifact }}
+          SIGN_RUN: ${{ inputs.sign_run_id }}
         run: |
           [[ "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || {
             echo "::error::tag must be vX.Y.Z or vX.Y.Z-rc.N (got '$INPUT_TAG')" >&2
@@ -109,6 +122,12 @@ jobs:
             echo "::error::signed_artifact is for a release candidate; $INPUT_TAG is signed locally (docs/release/SIGNING.md)" >&2
             exit 1
           }
+          if [[ -n "$SIGN_RUN" ]]; then
+            [[ "$SIGN_RUN" =~ ^[0-9]+$ && "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && -z "$SIGNED_ARTIFACT$INPUT_SIGS_REF$INPUT_DMG_TAG" ]] || {
+              echo "::error::sign_run_id is the number of a signing run, for a stable tag only, without sigs_ref and dmg_draft_tag" >&2
+              exit 1
+            }
+          fi
           [[ "$GITHUB_REF" == "refs/tags/$INPUT_TAG" ]] || {
             echo "::error::workflow must be dispatched with --ref $INPUT_TAG (got GITHUB_REF='$GITHUB_REF')" >&2
             exit 1
@@ -226,8 +245,29 @@ jobs:
             echo "::error::expected at least 9 attested unsigned files, verified $count" >&2
             exit 1
           }
+      - name: The signing run is this tag's, on main, and green
+        if: ${{ inputs.sign_run_id }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGN_RUN: ${{ inputs.sign_run_id }}
+          BUILD_RUN: ${{ inputs.release_run_id }}
+        run: |
+          got=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SIGN_RUN" \
+            --jq '[.path, .event, .head_branch, .conclusion, .display_title, .head_sha] | @tsv')
+          want=$(printf '%s\t' .github/workflows/release-sign-stable.yml workflow_dispatch main success)
+          want+="Sign $TAG at $TAG_SHA for a pre-release, build $BUILD_RUN, Windows signature "
+          [[ "$got" == "$want"* ]] || { echo "::error::run $SIGN_RUN is not a green signing run of $TAG at $TAG_SHA from build $BUILD_RUN with route=prerelease (got: $got)" >&2; exit 1; }
+          git merge-base --is-ancestor "${got##*$'\t'}" refs/remotes/origin/main || { echo "::error::run $SIGN_RUN did not run on a commit of main" >&2; exit 1; }
+      - name: Download the signatures from the signing run
+        if: ${{ inputs.sign_run_id }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stable-signed-${{ inputs.tag }}
+          path: ${{ runner.temp }}/ci-signed
+          run-id: ${{ inputs.sign_run_id }}
+          github-token: ${{ github.token }}
       - name: Fetch the detached signatures from detached-sigs/${{ inputs.tag }}
-        if: ${{ !inputs.signed_artifact }}
+        if: ${{ !inputs.signed_artifact && !inputs.sign_run_id }}
         run: |
           # The whole branch (a few small commits), so a named commit must be on it: GitHub also serves
           # commits of forks through this repository's URL.
@@ -252,7 +292,7 @@ jobs:
             echo "SIGS_DIR=$RUNNER_TEMP/sigs-repo" >> "$GITHUB_ENV"
           fi
       - name: Fetch staged signed macOS .dmg from draft release
-        if: ${{ !inputs.signed_artifact }}
+        if: ${{ !inputs.signed_artifact && !inputs.sign_run_id }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -268,7 +308,7 @@ jobs:
           name: ${{ inputs.signed_artifact }}
           path: ${{ runner.temp }}/ci-signed
       - name: Unpack the signatures signed in CI
-        if: ${{ inputs.signed_artifact }}
+        if: ${{ inputs.signed_artifact || inputs.sign_run_id }}
         run: |
           dmg="$RUNNER_TEMP/ci-signed/dashpay-desktop-$VERSION-macos-universal.dmg"
           [[ -f "$dmg" && ! -L "$dmg" ]] || { echo "::error::the signing job's artifact has no $(basename "$dmg")" >&2; exit 1; }
@@ -309,7 +349,10 @@ jobs:
           SIGNED_MANIFEST: ${{ runner.temp }}/attached/signed-manifest.json
           OUT: ${{ runner.temp }}/publish
           DW_SIGNED_DISPATCH: "1"
+          DW_UNDER_TEST: ${{ inputs.sign_run_id && '1' || '' }}
           DW_SIGNING_REQUIRED: "1"
+          # To look for a release that an earlier run left.
+          GH_TOKEN: ${{ github.token }}
         run: ci/github/release-publish.sh prepare
       - name: Report dry-run success (skipping final attestation, publication, and cleanup)
         if: ${{ inputs.dry_run }}
@@ -328,11 +371,13 @@ jobs:
           SIGNED_MANIFEST: ${{ runner.temp }}/attached/signed-manifest.json
           OUT: ${{ runner.temp }}/publish
           DW_SIGNED_DISPATCH: "1"
+          DW_UNDER_TEST: ${{ inputs.sign_run_id && '1' || '' }}
           DW_SIGNING_REQUIRED: "1"
           GH_TOKEN: ${{ github.token }}
-        run: ci/github/release-publish.sh publish
+        # Run twice, it continues where it stopped, or leaves a release that is complete as it is.
+        run: ci/github/retry.sh 2 ci/github/release-publish.sh publish
       - name: Clean up staging draft release after successful publish
-        if: ${{ !inputs.dry_run && !inputs.signed_artifact }}
+        if: ${{ !inputs.dry_run && !inputs.signed_artifact && !inputs.sign_run_id }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

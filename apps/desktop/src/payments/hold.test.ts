@@ -15,3 +15,11 @@ describe("DEC1058_receiveHold", () => {
     expect(holdFor(true, false, true)).toBe(0);
   });
 });
+
+describe("holdFor a payment only seen", () => {
+  it("keeps the paid address until it is locked or confirmed, unless the user asked for another", () => {
+    expect(holdFor(false, true, false, true)).toBeNull();
+    expect(holdFor(false, true, false, false)).toBe(RECEIVED_HOLD_MS);
+    expect(holdFor(true, true, false, true)).toBe(0);
+  });
+});

@@ -484,10 +484,14 @@ impl ConnectNet for FakeConnect {
             for k in &add {
                 me.public_keys_mut().insert(k.id(), k.clone());
                 if k.purpose() == Purpose::ENCRYPTION {
+                    let contract = match k.contract_bounds() {
+                        Some(ContractBounds::SingleContract { id }) => *id,
+                        _ => app(),
+                    };
                     self.current
                         .lock()
                         .unwrap()
-                        .insert((id, app(), Purpose::ENCRYPTION), k.id());
+                        .insert((id, contract, Purpose::ENCRYPTION), k.id());
                 }
             }
             for d in &disable {
@@ -1301,6 +1305,28 @@ fn a_mainnet_wallet_refuses_a_test_network_request_before_anything_is_read() {
 }
 
 #[test]
+fn the_sheet_and_the_list_give_a_label_only_when_it_can_be_quoted() {
+    for (label, shown) in [
+        ("Zoé's 花店", "Zoé's 花店"),
+        ("متجر العم", "متجر العم"),
+        ("a\"b", ""),
+        ("\u{3164}", ""),
+    ] {
+        let f = Fixture::new();
+        let l = devnet(AppConnectRequest {
+            label: label.into(),
+            ..request()
+        });
+        assert_eq!(f.sheet(&l).unwrap().label, shown);
+        let choice = Fixture::choice();
+        let grant = f.quoted_grant(&l, &choice);
+        f.approve(&l, &choice, &grant).unwrap();
+        let listed = f.list_apps(&b58(&id(ME))).unwrap();
+        assert_eq!(listed.apps[0].label, shown);
+    }
+}
+
+#[test]
 fn the_sheet_shows_the_group_and_signs_nothing() {
     let f = Fixture::new();
     let l = devnet(request());
@@ -1411,6 +1437,95 @@ fn the_primary_binding_cannot_be_declined() {
             PlatformError::InvalidArgument { .. }
         ))
     ));
+}
+
+/// A sign-in without the profile key works as one with it: the app gets its
+/// own keys and nothing on the user's profile.
+#[test]
+fn a_sign_in_without_the_profile_key_registers_only_the_apps_keys() {
+    let f = Fixture::new();
+    let l = devnet(request());
+    let sheet = f.sheet(&l).unwrap();
+    assert_eq!(sheet.bindings[1].scope, ConnectScope::Profile);
+    assert!(!sheet.bindings[1].primary);
+    let choice = ConnectChoice {
+        selection: vec![0],
+        ..Fixture::choice()
+    };
+    let grant = f.quoted_grant(&l, &choice);
+    f.approve(&l, &choice, &grant).unwrap();
+    let (add, _) = f.net.updates.lock().unwrap()[0].clone();
+    assert!(!add.iter().any(|k| matches!(
+        k.contract_bounds(),
+        Some(
+            ContractBounds::SingleContract { id }
+            | ContractBounds::SingleContractDocumentType { id, .. }
+        ) if *id == dashpay_contract::ID
+    )));
+    assert_eq!(f.net.published.lock().unwrap().len(), 1);
+}
+
+/// Yappr's own request, as its published vector has it (the bytes, not a copy
+/// of its shape), signs in without the profile key, as the sheet offers it,
+/// and with it.
+#[test]
+fn yapprs_published_request_signs_in_with_and_without_the_profile_key() {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../dw-uri/testdata/app_connect/app-connect-vectors.json"
+    ))
+    .unwrap();
+    let body = hex::decode(vectors["request"]["bytes"].as_str().unwrap()).unwrap();
+    let request = AppConnectRequest::decode(&body).unwrap();
+    let now = request.created_at_ms + 1_000;
+    let Bounds::Group(group_id) = request.auth_bindings[0].bounds else {
+        panic!("Yappr's primary key is its contract group's");
+    };
+    for selection in [vec![0], vec![0, 1]] {
+        let f = Fixture::new();
+        *f.net.block_time.lock().unwrap() = now;
+        *f.net.wallet_now.lock().unwrap() = Some(now);
+        let app_id = Identifier::from(request.app_id);
+        {
+            let mut contracts = f.net.contracts.lock().unwrap();
+            let facts = contracts[&app()].clone();
+            contracts.insert(app_id, facts);
+            let mut groups = f.net.groups.lock().unwrap();
+            groups.insert(Identifier::from(group_id), yappr_group());
+        }
+        let l = devnet(request.clone());
+        let sheet = f.sheet(&l).unwrap();
+        assert_eq!(sheet.label, "Yappr");
+        assert!(sheet.bindings[0].primary && !sheet.bindings[1].primary);
+        assert_eq!(sheet.bindings[1].scope, ConnectScope::Profile);
+        assert!(sheet.encryption);
+
+        let choice = ConnectChoice {
+            identity: sheet.identities[0].identity.clone(),
+            selection: selection.clone(),
+            terms: sheet.terms,
+        };
+        let grant = f.quoted_grant(&l, &choice);
+        let done = f.approve(&l, &choice, &grant).unwrap();
+        // The selected keys and the encryption key, each with its slot.
+        assert_eq!(done.keys_added.len(), selection.len() + 1);
+        let published = f.net.published.lock().unwrap();
+        let slots = selection.len() + 1;
+        assert_eq!(published[0].1.payload.len(), 28 + 32 * slots);
+    }
+}
+
+/// The profile key is the user's to add, so a request that cannot go
+/// without it is one this wallet does not support.
+#[test]
+fn the_profile_is_never_the_primary_binding() {
+    let f = Fixture::new();
+    let mut r = request();
+    r.auth_bindings.swap(0, 1);
+    assert_eq!(f.sheet(&devnet(r)).unwrap_err(), ConnectError::Unsupported);
+    let mut r = request();
+    r.auth_bindings.remove(0);
+    assert_eq!(f.sheet(&devnet(r)).unwrap_err(), ConnectError::Unsupported);
+    assert!(f.net.updates.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -4416,19 +4531,10 @@ fn disconnect_fee_scales_with_bound_contract_and_group_size_and_refuses_over_bou
 }
 
 #[test]
-fn list_reports_proved_key_budgets_for_profile_only_approval() {
+fn list_reports_proved_key_budgets_not_the_requested_limit() {
     let f = Fixture::new();
     let me_b58 = b58(&id(ME));
-    // Profile-only request asking for 0.05 DASH; plan::budgets caps the
-    // on-chain profile key budget to PROFILE_SHARE (0.002 DASH).
-    let mut r = second_app_request();
-    r.auth_bindings = vec![AuthBinding {
-        bounds: Bounds::DocumentType(dashpay_contract::ID.to_buffer(), "profile".into()),
-        level: Level::High,
-        budget: Some(5_000_000_000),
-        expires_at_ms: Some(NOW + 30 * DAY_MS),
-    }];
-    let l = devnet(r);
+    let l = devnet(second_app_request());
     let c = ConnectChoice {
         identity: me_b58.clone(),
         selection: vec![0],
@@ -4439,6 +4545,15 @@ fn list_reports_proved_key_budgets_for_profile_only_approval() {
     };
     let g = f.quoted_grant(&l, &c);
     f.approve(&l, &c, &g).unwrap();
+    // Platform holds the key at a lower budget than the approval asked for.
+    let added = f.net.updates.lock().unwrap()[0].0[0].id();
+    let mut identities = f.net.identities.lock().unwrap();
+    let keys = identities.get_mut(&id(ME)).unwrap().public_keys_mut();
+    let Some(IdentityPublicKey::V1(key)) = keys.get_mut(&added) else {
+        panic!("a session key has limits");
+    };
+    key.total_budget = Some(plan::PROFILE_SHARE);
+    drop(identities);
 
     let listed = f.list_apps(&me_b58).unwrap();
     assert_eq!(listed.apps.len(), 1);
@@ -8710,6 +8825,12 @@ fn make_token_config(
     dpp::data_contract::TokenConfiguration::V0(cfg)
 }
 
+fn token_display_facts(name: &str) -> TokenDisplayFacts {
+    let tokens = BTreeMap::from([(0u16, make_token_config(name, name, 0))]);
+    let contract = make_real_contract(app(), true, tokens, BTreeMap::new());
+    contract_facts_from_data_contract(&contract, 512).token_display[&0].clone()
+}
+
 fn make_real_contract(
     contract_id: Identifier,
     readonly: bool,
@@ -9146,6 +9267,16 @@ fn token_cost_fails_safe_on_fetch_failure_parse_failure_and_unfetched_external_t
             &bad_map
         ),
         ConnectTokenCost::Unknown,
+    );
+
+    // A name with a quotation mark is not used either.
+    for name in ["a\"b", "a“b"] {
+        let facts = token_display_facts(name);
+        assert_eq!((facts.singular, facts.plural), (None, None), "{name}");
+    }
+    assert_eq!(
+        token_display_facts("Médaille d'or").singular.as_deref(),
+        Some("Médaille d'or")
     );
 
     // 6. Profile is always None; Group is always Unknown.

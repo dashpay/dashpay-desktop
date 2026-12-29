@@ -278,6 +278,134 @@ fn device_eligibility_uses_the_sealed_policy_without_prompting() {
 }
 
 #[test]
+fn device_session_issues_the_identity_scan_and_no_other_credential_free_grant() {
+    let fixture = Fixture::new();
+    let device = Arc::new(Device::default());
+    let vault = device_vault(&fixture, &device);
+    vault.lock();
+    vault.unlock_device().unwrap();
+    assert!(vault.status().device_unlocked);
+    let w = Some(&wallet(1));
+    let grant = vault
+        .authorize(GrantPurpose::IdentityScan, w, Credential::None)
+        .unwrap();
+    let token = vault
+        .redeem_grant(&grant.id, GrantKind::IdentityScan, w)
+        .unwrap();
+    vault.scan_key(&wallet(1), &token).unwrap();
+    assert_eq!(
+        vault.authorize(spend(1), w, Credential::None).map(drop),
+        Err(VaultError::CredentialRequired)
+    );
+    assert_eq!(
+        vault
+            .authorize_set(&[GrantPurpose::IdentityScan, spend(1)], w, Credential::None)
+            .map(drop),
+        Err(VaultError::CredentialRequired)
+    );
+}
+
+const OWNER_PURPOSES: [GrantPurpose; 3] = [
+    GrantPurpose::Governance,
+    GrantPurpose::MasternodeOp { max_duffs: 0 },
+    GrantPurpose::MasternodeOp { max_duffs: 1_000 },
+];
+
+#[test]
+fn device_never_issues_masternode_or_governance_grants() {
+    let fixture = Fixture::new();
+    let device = Arc::new(Device::default());
+    let vault = device_vault(&fixture, &device);
+    let w = Some(&wallet(1));
+    for state in [
+        LockState::Unlocked,
+        LockState::Locked,
+        LockState::UnlockedMixingOnly,
+    ] {
+        match state {
+            LockState::Locked => {
+                vault.lock();
+            }
+            LockState::UnlockedMixingOnly => {
+                vault.unlock(PASS, UnlockScope::MixingOnly).unwrap();
+            }
+            _ => {}
+        }
+        assert_eq!(vault.lock_state(), state);
+        for purpose in OWNER_PURPOSES {
+            assert!(!vault.device_approval_eligible(&[purpose]), "{purpose:?}");
+            assert!(
+                !vault.device_approval_eligible(&[spend(1), purpose]),
+                "{purpose:?}"
+            );
+            assert_eq!(
+                vault.authorize(purpose, w, Credential::Device).map(drop),
+                Err(VaultError::CredentialRequired),
+                "{state:?} {purpose:?}"
+            );
+            assert_eq!(
+                vault
+                    .authorize_set(&[spend(1), purpose], w, Credential::Device)
+                    .map(drop),
+                Err(VaultError::CredentialRequired),
+                "{state:?} {purpose:?}"
+            );
+        }
+        assert!(vault.device_approval_eligible(&[spend(1)]));
+        vault.authorize(spend(1), w, Credential::Device).unwrap();
+        assert_eq!(vault.lock_state(), state);
+    }
+}
+
+#[test]
+fn quick_unlock_never_issues_masternode_or_governance_grants() {
+    let fx = Fixture::new();
+    let (v, key) = enrolled(&fx);
+    let w = Some(&wallet(1));
+    for unlocked in [false, true] {
+        if unlocked {
+            v.unlock(PASS, UnlockScope::Full).unwrap();
+        }
+        for purpose in OWNER_PURPOSES {
+            assert_eq!(
+                v.authorize(purpose, w, Credential::QuickUnlock(&key))
+                    .map(drop),
+                Err(VaultError::CredentialRequired),
+                "{purpose:?}"
+            );
+            assert_eq!(
+                v.authorize_set(&[spend(1), purpose], w, Credential::QuickUnlock(&key))
+                    .map(drop),
+                Err(VaultError::CredentialRequired),
+                "{purpose:?}"
+            );
+        }
+        v.authorize(
+            spend(DEFAULT_QUICK_UNLOCK_SPEND_LIMIT),
+            w,
+            Credential::QuickUnlock(&key),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_device_enrollment_never_opens_through_the_phone_biometric_unlock() {
+    let fixture = Fixture::new();
+    let device = Arc::new(Device::default());
+    drop(device_vault(&fixture, &device));
+    let vault = with_device(&fixture, &device);
+    allow_window(&vault);
+    let key = device.keys.lock().unwrap().values().next().unwrap().clone();
+    assert_eq!(
+        vault.unlock_quick(&key[..], UnlockScope::Full),
+        Err(VaultError::QuickUnlockUnavailable)
+    );
+    assert_eq!(vault.lock_state(), LockState::Locked);
+    assert!(!vault.signing_window_open());
+}
+
+#[test]
 fn device_unlock_preserves_backups_but_never_grants_ambient_authority() {
     let fixture = Fixture::new();
     let device = Arc::new(Device::default());
@@ -300,11 +428,7 @@ fn device_unlock_preserves_backups_but_never_grants_ambient_authority() {
     assert_eq!(&payload[..], b"{}");
     assert_eq!(&recovered.seed[..], &secret(1).seed[..]);
     assert_eq!(&recovered.mnemonic[..], &secret(1).mnemonic[..]);
-    for purpose in [
-        GrantPurpose::IdentityScan,
-        GrantPurpose::RevealSecret,
-        spend(1),
-    ] {
+    for purpose in [GrantPurpose::RevealSecret, spend(1)] {
         assert!(
             vault
                 .authorize(purpose, Some(&wallet(1)), Credential::None)
@@ -338,6 +462,54 @@ fn device_unlock_preserves_backups_but_never_grants_ambient_authority() {
     );
     assert_eq!(vault.lock_state(), LockState::Locked);
     vault.unlock(PASS, UnlockScope::Full).unwrap();
+}
+
+/// The phone's rule, beside the desktop's above: a phone biometric unlock (`unlock_quick`, a slot B
+/// with no device record) opens the post-unlock signing window, only where the user chose the
+/// window over "Confirm every payment", and only for payments up to the sealed limit. Purposes that
+/// need a credential still ask inside it; a suspend or a lock ends it.
+#[test]
+fn phone_biometric_unlock_opens_the_signing_window_only_where_allowed_and_up_to_the_limit() {
+    let fx = Fixture::new();
+    let (v, key) = enrolled(&fx);
+    v.unlock_quick(&key, UnlockScope::Full).unwrap();
+    assert_eq!(
+        v.authorize(spend(1), Some(&wallet(1)), Credential::None)
+            .unwrap_err(),
+        VaultError::CredentialRequired
+    );
+    v.lock();
+
+    allow_window(&v);
+    v.unlock_quick(&key, UnlockScope::Full).unwrap();
+    assert!(v.signing_window_open());
+    let limit = v.quick_unlock_policy().spend_limit_duffs;
+    v.authorize(spend(limit), Some(&wallet(1)), Credential::None)
+        .unwrap();
+    assert_eq!(
+        v.authorize(spend(1), Some(&wallet(1)), Credential::None)
+            .unwrap_err(),
+        VaultError::CredentialRequired
+    );
+    for (purpose, wallet) in [
+        (GrantPurpose::RevealSecret, Some(wallet(1))),
+        (GrantPurpose::ChangeCredential, None),
+        (GrantPurpose::Wipe, None),
+        (GrantPurpose::Governance, Some(wallet(1))),
+    ] {
+        assert!(
+            v.authorize(purpose, wallet.as_ref(), Credential::None)
+                .is_err()
+        );
+    }
+
+    v.end_signing_window();
+    assert!(!v.signing_window_open());
+    v.lock();
+    v.unlock_quick(&key, UnlockScope::Full).unwrap();
+    assert!(v.signing_window_open());
+    v.lock();
+    assert!(!v.signing_window_open());
 }
 
 #[test]
@@ -801,6 +973,359 @@ fn test_IOS_014_recovery_needs_an_encrypted_vault() {
     );
 }
 
+/// The `vault.dwv.replaced-*` copies next to the vault, oldest first.
+fn replaced_copies(fx: &Fixture) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut copies: Vec<_> = std::fs::read_dir(fx.vault_dir())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("vault.dwv.replaced-")
+        })
+        .map(|e| (e.path(), std::fs::read(e.path()).unwrap()))
+        .collect();
+    copies.sort();
+    copies
+}
+
+/// Start over: an empty vault under a new passphrase, the old file kept
+/// beside it. What was sealed to a wallet's seed opens again once that
+/// wallet is back; what only the old key opened does not.
+#[test]
+fn a_start_over_leaves_an_empty_vault_and_keeps_every_old_file() {
+    let fx = Fixture::new();
+    let v = fx.open();
+    assert_eq!(v.start_over(OTHER), Err(VaultError::NoVault));
+    v.create(Some(PASS)).unwrap();
+    v.store_wallet_secret(&wallet(1), &secret(1)).unwrap();
+    v.store_wallet_secret(&wallet(2), &secret(2)).unwrap();
+    let card = v
+        .seal_wallet_data(&wallet(1), "giftcards.order", b"code")
+        .unwrap();
+    let note = v.seal_shielded_metadata("w1", "row", b"for lunch").unwrap();
+    assert!(
+        matches!(v.start_over(OTHER), Err(VaultError::InvalidArgument(_))),
+        "an open vault"
+    );
+    v.unlock(PASS, UnlockScope::MixingOnly).unwrap();
+    assert_eq!(v.status().state, LockState::UnlockedMixingOnly);
+    assert!(
+        matches!(v.start_over(OTHER), Err(VaultError::InvalidArgument(_))),
+        "one opened for mixing"
+    );
+    v.unlock(PASS, UnlockScope::Full).unwrap();
+    v.lock_for_mixing();
+    assert_eq!(v.status().state, LockState::Locked);
+    assert!(
+        matches!(v.start_over(OTHER), Err(VaultError::InvalidArgument(_))),
+        "one that locked and goes on mixing"
+    );
+    v.lock();
+    let first = fx.raw();
+    assert!(matches!(
+        v.start_over(b""),
+        Err(VaultError::PassphraseRejected(_))
+    ));
+    assert_eq!(fx.raw(), first);
+
+    let id = v.vault_id();
+    assert_eq!(v.start_over(OTHER).unwrap(), vec![wallet(1), wallet(2)]);
+    assert_ne!(v.vault_id(), id);
+    let status = v.status();
+    assert_eq!(status.state, LockState::Unlocked);
+    assert_eq!(status.wallets_with_secrets, Vec::<[u8; 32]>::new());
+    assert!(v.holds_nothing());
+    assert_eq!(status.replaced_vault_copies, 1);
+    assert!(matches!(
+        v.open_wallet_data(&wallet(1), "giftcards.order", &card),
+        Err(VaultError::NoSecret)
+    ));
+    v.store_wallet_secret(&wallet(1), &secret(1)).unwrap();
+    assert_eq!(
+        &v.open_wallet_data(&wallet(1), "giftcards.order", &card)
+            .unwrap()[..],
+        b"code"
+    );
+    assert!(v.open_shielded_metadata("w1", "row", &note).is_err());
+
+    // A second one, in the same second, keeps both files.
+    v.lock();
+    let second = fx.raw();
+    let reopened = fx.open();
+    assert_eq!(reopened.start_over(PASS).unwrap(), vec![wallet(1)]);
+    let mut kept: Vec<_> = replaced_copies(&fx)
+        .into_iter()
+        .map(|(_, raw)| raw)
+        .collect();
+    let mut old = vec![first, second];
+    kept.sort();
+    old.sort();
+    assert_eq!(kept, old);
+    let reopened = fx.open();
+    reopened.unlock(PASS, UnlockScope::Full).unwrap();
+    assert_eq!(reopened.status().replaced_vault_copies, 2);
+
+    // Only a wipe that asks for them deletes them, and only behind its credential.
+    assert!(
+        reopened
+            .destroy_with_copies(Credential::Passphrase(OTHER))
+            .is_err()
+    );
+    assert_eq!(replaced_copies(&fx).len(), 2);
+    // Until everything is out of the way a failure leaves every copy, and the vault to try again on: something is
+    // where the vault goes, or where the last copy goes.
+    let (vault, before) = (fx.vault_dir().join("vault.dwv"), replaced_copies(&fx));
+    let last = before[1].0.file_name().unwrap().to_string_lossy();
+    let last = last.replace(".replaced-", ".wiping-");
+    let fails = |why: &str| {
+        let wiped = reopened.destroy_with_copies(Credential::Passphrase(PASS));
+        assert!(wiped.is_err(), "{why}");
+        assert_eq!(replaced_copies(&fx), before, "{why}");
+        assert!(vault.exists(), "{why}");
+        assert_eq!(reopened.status().state, LockState::Unlocked, "{why}");
+        assert_eq!(reopened.status().replaced_vault_copies, 2, "{why}");
+    };
+    for name in ["vault.dwv.wiping", &last] {
+        std::fs::create_dir(fx.vault_dir().join(name)).unwrap();
+        fails(name);
+        std::fs::remove_dir(fx.vault_dir().join(name)).unwrap();
+    }
+    let status = reopened
+        .destroy_with_copies(Credential::Passphrase(PASS))
+        .unwrap();
+    assert_eq!(
+        (status.replaced_vault_copies, status.state),
+        (0, LockState::NoVault)
+    );
+    assert!(replaced_copies(&fx).is_empty());
+}
+
+/// Once everything is out of the way the wipe holds: a file that can't be deleted then goes at a later start,
+/// after the rest, and no vault made meanwhile loses its own copies.
+#[test]
+fn what_a_wipe_could_not_delete_goes_at_a_later_start() {
+    let fx = Fixture::new();
+    let v = fx.open();
+    v.create(Some(PASS)).unwrap();
+    v.lock();
+    v.start_over(OTHER).unwrap();
+    // `remove_file` refuses a folder.
+    std::fs::create_dir(fx.vault_dir().join("vault.dwv.replaced-stuck")).unwrap();
+    let status = v
+        .destroy_with_copies(Credential::Passphrase(OTHER))
+        .unwrap();
+    assert_eq!(
+        (status.state, status.replaced_vault_copies),
+        (LockState::NoVault, 0)
+    );
+    let left = || {
+        let mut names: Vec<_> = std::fs::read_dir(fx.vault_dir())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.contains("wiping"))
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(left(), ["vault.dwv.wiping", "vault.dwv.wiping-stuck"]);
+
+    v.create(Some(PASS)).unwrap();
+    v.lock();
+    v.start_over(OTHER).unwrap();
+    assert_eq!(fx.open().status().replaced_vault_copies, 1);
+    assert_eq!(left().len(), 2);
+    std::fs::remove_dir(fx.vault_dir().join("vault.dwv.wiping-stuck")).unwrap();
+    let v = fx.open();
+    assert_eq!(v.status().state, LockState::Locked);
+    assert_eq!(replaced_copies(&fx).len(), 1);
+    assert!(left().is_empty());
+}
+
+/// The app ends in the middle of a wipe that deletes the copies: the next start finishes it, but touches no
+/// copy where there is a vault again.
+#[test]
+fn a_wipe_that_stopped_is_finished_at_the_next_start() {
+    let fx = Fixture::new();
+    let v = fx.open();
+    v.create(Some(PASS)).unwrap();
+    v.lock();
+    v.start_over(OTHER).unwrap();
+    drop(v);
+    let (vault, aside) = (
+        fx.vault_dir().join("vault.dwv"),
+        fx.vault_dir().join("vault.dwv.wiping"),
+    );
+    std::fs::copy(&vault, &aside).unwrap();
+    let v = fx.open();
+    assert_eq!(v.status().state, LockState::Locked);
+    assert_eq!(replaced_copies(&fx).len(), 1);
+    assert!(!aside.exists());
+    drop(v);
+
+    std::fs::rename(&vault, &aside).unwrap();
+    let status = fx.open().status();
+    assert_eq!(
+        (status.state, status.replaced_vault_copies),
+        (LockState::NoVault, 0)
+    );
+    assert!(replaced_copies(&fx).is_empty());
+    assert!(!aside.exists() && !vault.exists());
+}
+
+/// The same after each step of the wipe: the vault moved aside, one copy, both, then one deleted, then both.
+#[test]
+fn a_wipe_is_finished_whichever_step_it_stopped_after() {
+    for gone in 0..=4 {
+        let fx = Fixture::new();
+        let v = fx.open();
+        v.create(Some(PASS)).unwrap();
+        v.lock();
+        v.start_over(OTHER).unwrap();
+        v.lock();
+        v.start_over(PASS).unwrap();
+        drop(v);
+        let aside = fx.vault_dir().join("vault.dwv.wiping");
+        std::fs::rename(fx.vault_dir().join("vault.dwv"), &aside).unwrap();
+        let copies = replaced_copies(&fx);
+        assert_eq!(copies.len(), 2);
+        for (path, _) in copies.iter().take(gone.min(2)) {
+            let name = path.file_name().unwrap().to_string_lossy();
+            let to = name.replace(".replaced-", ".wiping-");
+            std::fs::rename(path, fx.vault_dir().join(to)).unwrap();
+        }
+        // Then the deletes: the copies first, the vault last.
+        for (path, _) in copies.iter().take(gone.saturating_sub(2)) {
+            let name = path.file_name().unwrap().to_string_lossy();
+            let to = name.replace(".replaced-", ".wiping-");
+            std::fs::remove_file(fx.vault_dir().join(to)).unwrap();
+        }
+        let v = fx.open();
+        assert_eq!(v.status().state, LockState::NoVault, "after step {gone}");
+        let left = std::fs::read_dir(fx.vault_dir()).unwrap().filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with("vault.dwv")
+        });
+        assert_eq!(left.count(), 0, "after step {gone}");
+        v.create(Some(PASS)).unwrap();
+        assert_eq!(v.status().replaced_vault_copies, 0);
+    }
+}
+
+/// A crash while a new vault is first written is no wipe: the kept copies stay.
+#[test]
+fn a_half_written_vault_leaves_the_kept_copies() {
+    let fx = Fixture::new();
+    let v = fx.open();
+    v.create(Some(PASS)).unwrap();
+    v.lock();
+    v.start_over(OTHER).unwrap();
+    drop(v);
+    std::fs::rename(
+        fx.vault_dir().join("vault.dwv"),
+        fx.vault_dir().join("vault.dwv.tmp"),
+    )
+    .unwrap();
+    let v = fx.open();
+    assert_eq!(v.status().replaced_vault_copies, 1);
+    assert_eq!(replaced_copies(&fx).len(), 1);
+    // A wipe that asks for the copies deletes both, also with nothing but the half-written file there.
+    v.destroy_with_copies(Credential::None).unwrap();
+    assert!(replaced_copies(&fx).is_empty());
+    let half = fx.vault_dir().join("vault.dwv.tmp");
+    assert!(!half.exists());
+    std::fs::write(&half, b"{").unwrap();
+    v.destroy_with_copies(Credential::None).unwrap();
+    assert!(!half.exists());
+}
+
+/// A phrase is no way into a vault that holds no seed for its wallet (one
+/// added watch-only, or none at all): the vault, its seeds and its
+/// passphrase stay as they were.
+#[test]
+fn test_IOS_014_recovery_refuses_a_wallet_the_vault_holds_no_seed_for() {
+    let fx = Fixture::new();
+    let phrase_secret = mnemonic::derive_secret(PHRASE, b"", false).unwrap();
+    let id = mnemonic::wallet_id_for_seed(&phrase_secret.seed, Network::Regtest).unwrap();
+    let v = fx.open();
+    v.create(Some(PASS)).unwrap();
+    let empty = fx.raw();
+    assert_eq!(
+        v.recover_with_mnemonic(&id, PHRASE, b"", OTHER),
+        Err(VaultError::RecoveryMismatch)
+    );
+    assert_eq!(fx.raw(), empty, "a refused recovery changed the vault");
+
+    v.store_wallet_secret(&wallet(1), &secret(1)).unwrap();
+    v.store_wallet_secret(&wallet(2), &secret(2)).unwrap();
+    v.lock();
+    let held = fx.raw();
+    assert_eq!(
+        v.recover_with_mnemonic(&id, PHRASE, b"", OTHER),
+        Err(VaultError::RecoveryMismatch)
+    );
+    assert_eq!(fx.raw(), held, "a refused recovery changed the vault");
+    assert!(replaced_copies(&fx).is_empty());
+
+    let reopened = fx.open();
+    assert!(matches!(
+        reopened.unlock(OTHER, UnlockScope::Full),
+        Err(VaultError::WrongPassphrase { .. })
+    ));
+    reopened.unlock(PASS, UnlockScope::Full).unwrap();
+    assert_eq!(
+        reopened.status().wallets_with_secrets,
+        vec![wallet(1), wallet(2)]
+    );
+}
+
+/// "Delete All" after a recovery deletes the vault but keeps the copy the
+/// recovery replaced: it holds the other wallets' seeds, under the old
+/// passphrase.
+#[test]
+fn test_IOS_109_destroy_keeps_the_vault_a_recovery_replaced() {
+    let fx = Fixture::new();
+    let phrase_secret = mnemonic::derive_secret(PHRASE, b"", false).unwrap();
+    let id = mnemonic::wallet_id_for_seed(&phrase_secret.seed, Network::Regtest).unwrap();
+    let v = fx.open();
+    v.create(Some(PASS)).unwrap();
+    v.store_wallet_secret(&id, &phrase_secret).unwrap();
+    v.store_wallet_secret(&wallet(2), &secret(2)).unwrap();
+    v.lock();
+    let old_file = fx.raw();
+    assert_eq!(v.status().replaced_vault_copies, 0);
+    assert_eq!(
+        v.recover_with_mnemonic(&id, PHRASE, b"", OTHER).unwrap(),
+        vec![wallet(2)]
+    );
+    assert_eq!(v.status().replaced_vault_copies, 1);
+
+    let wipe = v
+        .authorize(GrantPurpose::Wipe, Some(&id), Credential::Passphrase(OTHER))
+        .unwrap();
+    let token = v
+        .redeem_grant(&wipe.id, GrantKind::Wipe, Some(&id))
+        .unwrap();
+    assert!(v.wipe_wallet_secret(&id, &token).unwrap());
+    assert_eq!(
+        v.destroy(Credential::Passphrase(OTHER)).unwrap().state,
+        LockState::NoVault
+    );
+    assert!(!fx.file_path().exists());
+    let copies = replaced_copies(&fx);
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].1, old_file);
+    // The status says so, with no vault and after a restart.
+    assert_eq!(v.status().replaced_vault_copies, 1);
+    assert_eq!(fx.open().status().replaced_vault_copies, 1);
+
+    // Put back, the kept copy opens with the old passphrase.
+    std::fs::copy(&copies[0].0, fx.file_path()).unwrap();
+    let old = fx.open();
+    old.unlock(PASS, UnlockScope::Full).unwrap();
+    assert!(old.status().wallets_with_secrets.contains(&wallet(2)));
+}
+
 #[test]
 fn test_IOS_109_destroy_needs_an_empty_vault_and_the_passphrase() {
     let fx = Fixture::new();
@@ -1052,4 +1577,133 @@ fn a_damaged_limit_on_an_enrolled_vault_can_be_set_again() {
         v.authorize(spend(limit + 1), Some(&w), Credential::QuickUnlock(&key))
             .is_err()
     );
+}
+
+/// A phone's biometric unlock of a passphrase vault (docs/design/MOBILE-UNLOCK.md):
+/// slot B's key unlocks, under slot B's rules, and never stands in for the passphrase.
+#[test]
+fn slot_b_unlocks_while_the_passphrase_is_fresh() {
+    let fx = Fixture::new();
+    let (v, key) = enrolled(&fx);
+    assert_eq!(v.lock_state(), LockState::Locked);
+    assert_eq!(
+        v.unlock_quick(&[7; 32], UnlockScope::Full),
+        Err(VaultError::QuickUnlockUnavailable)
+    );
+    assert!(matches!(
+        v.unlock_quick(&[7; 5], UnlockScope::Full),
+        Err(VaultError::InvalidArgument(_))
+    ));
+    assert_eq!(v.lock_state(), LockState::Locked);
+    assert_eq!(v.status().failed_attempts, 0);
+
+    v.unlock_quick(&key, UnlockScope::MixingOnly).unwrap();
+    assert_eq!(v.lock_state(), LockState::UnlockedMixingOnly);
+    v.lock();
+    v.unlock_quick(&key, UnlockScope::Full).unwrap();
+    assert_eq!(v.lock_state(), LockState::Unlocked);
+
+    // Unlocked by slot B, the passphrase is still asked where it always is.
+    assert_eq!(
+        v.authorize(
+            GrantPurpose::RevealSecret,
+            Some(&wallet(1)),
+            Credential::None
+        )
+        .unwrap_err(),
+        VaultError::CredentialRequired
+    );
+    v.lock();
+
+    fx.clock.advance(PASSPHRASE_MAX_AGE_SECS + 1);
+    assert_eq!(
+        v.unlock_quick(&key, UnlockScope::Full),
+        Err(VaultError::PassphraseStale)
+    );
+    assert_eq!(v.lock_state(), LockState::Locked);
+    v.unlock(PASS, UnlockScope::Full).unwrap();
+    v.lock();
+    v.unlock_quick(&key, UnlockScope::Full).unwrap();
+    v.lock();
+
+    assert!(!v.remove_quick_unlock().unwrap().quick_unlock_enrolled);
+    assert_eq!(
+        v.unlock_quick(&key, UnlockScope::Full),
+        Err(VaultError::QuickUnlockUnavailable)
+    );
+}
+
+#[test]
+fn slot_b_waits_out_the_passphrase_throttle() {
+    let fx = Fixture::new();
+    let (v, key) = enrolled(&fx);
+    for _ in 0..3 {
+        assert!(v.unlock(b"wrong", UnlockScope::Full).is_err());
+    }
+    assert!(matches!(
+        v.unlock_quick(&key, UnlockScope::Full),
+        Err(VaultError::Throttled { .. })
+    ));
+    assert_eq!(v.lock_state(), LockState::Locked);
+}
+
+/// The app's quit.
+fn quit(v: &Vault) -> LockState {
+    v.end_unlocks();
+    v.lock().state
+}
+
+/// After the quit's lock no unlock opens this vault again; the file is as it was, so
+/// the next open unlocks.
+#[test]
+fn a_quits_lock_keeps_every_unlock_out() {
+    let fx = Fixture::new();
+    let (v, key) = enrolled(&fx);
+    v.unlock(PASS, UnlockScope::Full).unwrap();
+    assert_eq!(quit(&v), LockState::Locked);
+    for scope in [UnlockScope::Full, UnlockScope::MixingOnly] {
+        let typed = v.unlock(PASS, scope).unwrap();
+        assert_eq!(typed.state, LockState::Locked);
+        let quick = v.unlock_quick(&key, scope).unwrap();
+        assert_eq!(quick.state, LockState::Locked);
+    }
+    assert!(!v.signing_window_open());
+    drop(v);
+    let v = fx.open();
+    let status = v.unlock(PASS, UnlockScope::Full).unwrap();
+    assert_eq!(status.state, LockState::Unlocked);
+}
+
+#[test]
+fn a_quits_lock_keeps_the_device_unlock_out() {
+    let fixture = Fixture::new();
+    let device = Arc::new(Device::default());
+    let vault = device_vault(&fixture, &device);
+    quit(&vault);
+    let status = vault.unlock_device().unwrap();
+    assert_eq!(status.state, LockState::Locked);
+    assert!(!status.device_unlocked);
+}
+
+/// A new vault and a recovered one are written whole and stay locked.
+#[test]
+fn a_quits_lock_leaves_a_new_and_a_recovered_vault_locked() {
+    let fx = Fixture::new();
+    let v = fx.open();
+    quit(&v);
+    assert_eq!(v.create(Some(PASS)).unwrap().state, LockState::Locked);
+    drop(v);
+
+    let v = fx.open();
+    v.unlock(PASS, UnlockScope::Full).unwrap();
+    let phrase = mnemonic::derive_secret(PHRASE, b"", false).unwrap();
+    let id = mnemonic::wallet_id_for_seed(&phrase.seed, Network::Regtest).unwrap();
+    v.store_wallet_secret(&id, &phrase).unwrap();
+    quit(&v);
+    v.recover_with_mnemonic(&id, PHRASE, b"", OTHER).unwrap();
+    assert_eq!(v.status().state, LockState::Locked);
+    drop(v);
+    let status = fx.open().unlock(OTHER, UnlockScope::Full).unwrap();
+    assert_eq!(status.state, LockState::Unlocked);
+    assert_eq!(status.wallets_with_secrets, vec![id]);
 }

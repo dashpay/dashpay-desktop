@@ -97,6 +97,7 @@ impl Fixture {
 
     fn write_artifact(&self, st_hash: [u8; 32]) {
         let artifact = NewShieldedArtifact {
+            source_account: 0,
             activity: [9; 32],
             origin: ArtifactOrigin::Dispatched,
             st_hash: Some(st_hash),

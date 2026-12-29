@@ -1,33 +1,35 @@
 # Stable updates
 
 Stable builds of DashPay Desktop update themselves from one signed file on the Latest GitHub release: the stable
-update manifest. Only the owner's two OpenPGP keys can sign it, and both are pinned into the app at build time. CI holds
-no key that the app trusts for stable updates, and no minisign key signs the stable track. Stable updates are on from
-1.0. The release-candidate track keeps its own CI key and feed ([`updater.md`](updater.md)).
+update manifest. Only two OpenPGP keys can sign it, and both are pinned into the app at build time: the stable release key, which CI
+holds in the locked `stable-signing` environment ([`STABLE-SIGNING.md`](STABLE-SIGNING.md)), and the owner's own key as
+the offline backup. No minisign key signs the stable track, and the candidate track's CI keys are refused on it. Stable updates are on from
+1.0. Release candidates after 1.0.1-rc.2 read this manifest too, with the same keys and checks, so they are offered the
+stable release. The release-candidate track keeps its own CI key and feed ([`updater.md`](updater.md)).
 
 ## The keys
 
 | Key | Fingerprint | Pinned in | Signs |
 | --- | --- | --- | --- |
-| Release key | `29590362EC878A81FD3C202B52527BEDABE87984` (RSA 4096; signing subkey `D7E6BFBF42F2156438576D82B5675DB01F917CFA`, Ed25519) | `docs/release/release-key.asc`, `pgp_fingerprint` | `SHA256SUMS.asc` and the stable update manifest |
-| Backup key | `60ACF70BF712645049EE6F15EFEAF16686225F64` (RSA 2048 on an offline YubiKey; signs with its primary) | `docs/release/release-backup-key.asc`, `pgp_backup_fingerprint` | the stable update manifest, when the release key cannot |
+| Release key | `ECD49C103E7D3D731285265B0A6C10C8E8E3EF6E` (Ed25519; signs with its primary; held only by the `stable-signing` environment) | `docs/release/release-key.asc`, `pgp_fingerprint` | `SHA256SUMS.asc` and the stable update manifest |
+| Backup key | `29590362EC878A81FD3C202B52527BEDABE87984` (the owner's; RSA 4096, signing subkey `D7E6BFBF42F2156438576D82B5675DB01F917CFA`, Ed25519; never in CI) | `docs/release/release-backup-key.asc`, `pgp_backup_fingerprint` | the stable update manifest, when the release key cannot |
 
 The app accepts a manifest signed by either key: by its primary key or by a signing subkey, as long as the key is
 valid, not expired and not revoked in the export pinned in that build. `SHA256SUMS.asc` is the release key's alone. The
 backup key never signs it, and `release-attach.sh` accepts only the release key there.
 
-**Expiry.** The release key's primary key and its signing subkey expire on 2028-08-16. An installed copy knows only the
-key export pinned in its own build, so extending the expiry on the owner's machine is not enough. Well before
-2028-08-16, extend it, re-run `ci/release/pin-release-keys.sh --pgp-fpr 29590362EC878A81FD3C202B52527BEDABE87984`,
-merge the refreshed `release-key.asc`, and publish a release built from it. Copies still on an older build after
-that date can be updated only through a manifest signed with the backup key, or by a manual reinstall.
+**Expiry.** The release key does not expire. The backup key's primary key and its signing subkey expire on 2028-08-16.
+An installed copy knows only the export pinned in its own build, so before then the owner extends the key, re-runs
+`ci/release/pin-release-keys.sh --pgp-backup-fpr 29590362EC878A81FD3C202B52527BEDABE87984`, and a release ships with the
+refreshed export. Copies on an older build after that date accept only the release key.
 
 ## The manifest
 
-A stable build (`DW_ENABLE_UPDATER=1`) reads two assets of the Latest release:
+A stable build (`DW_ENABLE_UPDATER=1`) and a release candidate (`DW_RC_UPDATER=1`) read two assets of the Latest
+release:
 
-- `https://github.com/PastaPastaPasta/dashwallet-desktop/releases/latest/download/stable-update.json`
-- `https://github.com/PastaPastaPasta/dashwallet-desktop/releases/latest/download/stable-update.json.asc`, an
+- `https://github.com/dashpay/dashpay-desktop/releases/latest/download/stable-update.json`
+- `https://github.com/dashpay/dashpay-desktop/releases/latest/download/stable-update.json.asc`, an
   ASCII-armored detached signature (`gpg --detach-sign --armor`) by one of the pinned keys.
 
 ```json
@@ -39,7 +41,7 @@ A stable build (`DW_ENABLE_UPDATER=1`) reads two assets of the Latest release:
   "released": "2026-12-05T17:00:00Z",
   "expires": "2027-06-03T17:00:00Z",
   "platforms": {
-    "linux-x86_64-appimage": {"url": "https://github.com/PastaPastaPasta/dashwallet-desktop/releases/download/v1.0.1/dashpay-desktop-1.0.1-linux-x86_64.AppImage", "sha256": "…", "size": 123},
+    "linux-x86_64-appimage": {"url": "https://github.com/dashpay/dashpay-desktop/releases/download/v1.0.1/dashpay-desktop-1.0.1-linux-x86_64.AppImage", "sha256": "…", "size": 123},
     "windows-x86_64-nsis": {"url": "…/v1.0.1/dashpay-desktop-1.0.1-windows-x64-setup.exe", "sha256": "…", "size": 123},
     "darwin-aarch64-app": {"url": "…/v1.0.1/dashpay-desktop-1.0.1-macos-universal.app.tar.gz", "sha256": "…", "size": 123},
     "darwin-x86_64-app": {"url": "…/v1.0.1/dashpay-desktop-1.0.1-macos-universal.app.tar.gz", "sha256": "…", "size": 123}
@@ -52,6 +54,13 @@ with whole seconds and a trailing `Z`. Each `sha256` and `size` describes the ex
 NSIS installer and the notarized macOS app archive are the files a release already lists in `SHA256SUMS`.
 `scripts/sign-stable-release.sh` writes the manifest, so it is never written by hand.
 
+**A version that never becomes Latest.** A stable version is published as a pre-release first
+([`STABLE-SIGNING.md`](STABLE-SIGNING.md)), with a manifest that is already signed and valid. No installed copy reads it
+there: the app has only the two URLs above, and GitHub serves them from a full release, never from a draft or a
+pre-release. The release is created with the pre-release flag and `make_latest=false` in one call, so there is no moment
+in which it is Latest. A version that failed its tests stays a pre-release for good, and copies go from the version before
+it to the one after.
+
 ## What the app refuses
 
 The app refuses the update, and offers nothing, when any of these is true:
@@ -61,9 +70,9 @@ The app refuses the update, and offers nothing, when any of these is true:
 - `product` is not `dashpay-desktop`, `channel` is not `stable`, or `version` is not a plain `X.Y.Z`;
 - `released` is more than one hour in the future, the manifest has expired, `expires` is not after `released`,
   or `expires` is more than 366 days after `released`;
-- a URL does not start with exactly `https://github.com/PastaPastaPasta/dashwallet-desktop/releases/download/vX.Y.Z/`
+- a URL does not start with exactly `https://github.com/dashpay/dashpay-desktop/releases/download/vX.Y.Z/`
   for the manifest's own version, or a URL names something other than one file;
-- a size is 0 or larger than 1 GiB;
+- a size is 0 or larger than 512 MiB;
 - the downloaded file's size or SHA-256 differs from the manifest;
 - the version is not newer than the running one;
 - `plugins.updater.pubkey` in `tauri.conf.json` is not empty, meaning a minisign key was put back. In that case the app
@@ -88,7 +97,8 @@ The manifest is signed before the release exists and is published with it. The r
 on ([`SIGNING.md`](SIGNING.md#repository-settings)), so nothing can be added to a release, or replaced on it, once it
 is published.
 
-1. Sign the release as usual on the owner's machine ([`SIGNING.md`](SIGNING.md) Steps 3 to 6). After
+1. `release-sign-stable.yml` signs the release ([`STABLE-SIGNING.md`](STABLE-SIGNING.md)); steps 2 to 4 are what it and the
+   publishing workflow do. After
    `sign-checksums.sh` the final files are in `$OUT/dist` (the AppImage, the NSIS installer, `SHA256SUMS`,
    `SHA256SUMS.asc`) and `$OUT/feed` (the notarized app archive).
 2. Make and sign the manifest from those files, into the detached signatures:
@@ -112,8 +122,8 @@ is published.
    detached signatures.
 4. `release-publish-signed.yml` publishes. `release-attach.sh` does these checks before it attaches anything:
    - the pair is required on a stable release and refused on a candidate;
-   - the signature must be one binary SHA-2 or SHA-3 signature by the release key (primary or signing subkey) or by
-     the backup key's primary;
+   - the signature must be one binary SHA-2 or SHA-3 signature by the release key or by
+     the backup key's signing subkey;
    - the manifest must have exactly the fields above, this version's URLs, and the payload hashes of the signed
      `SHA256SUMS`;
    - the manifest must be current.

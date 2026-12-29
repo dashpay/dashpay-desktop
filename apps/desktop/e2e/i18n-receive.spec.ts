@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { fixtureUrl, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 import { checkArea, PSEUDO } from "./pseudo";
 
 // Localization (MP-14): Receive under the two pseudo-locales (./pseudo.ts): Dash, Platform and
@@ -44,10 +44,8 @@ const DATA = [
 ];
 
 /** Still English, from modules outside the receive area:
- * - shielded/flow.ts (`SHIELDED_COPY.receive.text`)
  * - screens/notifications/Received.tsx (`receivedText`) */
 const SHARED = [
-  /^Money sent to this address stays private\. Anyone with a Shielded balance can pay it\.$/,
   /^Received [\p{Nd}.,\u066b\u066c]+ (t?DASH|mDASH|μDASH|duffs)$/u,
 ];
 
@@ -160,7 +158,7 @@ const STATES: Record<string, { open: (page: Page, theme: Theme, lang: string) =>
   },
 };
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   for (const pseudo of PSEUDO)
     for (const [name, state] of Object.entries(STATES))
       test(`Receive ${name} shows only catalog text under ${pseudo[0]}, fits, and passes axe, ${theme}`, async ({ page }, info) => {

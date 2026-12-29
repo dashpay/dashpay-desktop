@@ -16,7 +16,7 @@ use dashcore::Network;
 use dashcore::hashes::sha256;
 
 use super::TRANSACTION_PROVIDER_DISSOLVE;
-use super::json::Json;
+use super::json::{Json, JsonObject, JsonTypeError};
 use super::rawtx::SpecialTx;
 use super::session::{SESSION_TYPE, Session};
 use crate::params::MAX_ENVELOPE_BYTES;
@@ -61,15 +61,7 @@ pub fn network_id(network: Network) -> &'static str {
     }
 }
 
-/// `WithoutFingerprint`: the object rebuilt with `pushKV` minus every
-/// `fingerprint` key. `pushKV` replaces the first value of a key already
-/// pushed, so a top-level duplicate key collapses to one entry, in the first
-/// one's place, holding the last one's value. Anything but an object is
-/// returned as is.
-pub fn without_fingerprint(json: &Json) -> Json {
-    let Json::Obj(entries) = json else {
-        return json.clone();
-    };
+fn without_fingerprint_entries(entries: &[(Vec<u8>, Json)]) -> Json {
     let mut kept: Vec<(Vec<u8>, Json)> = Vec::new();
     for (key, value) in entries {
         if key == FINGERPRINT_KEY.as_bytes() {
@@ -83,13 +75,29 @@ pub fn without_fingerprint(json: &Json) -> Json {
     Json::Obj(kept)
 }
 
+/// `WithoutFingerprint`: the object rebuilt with `pushKV` minus every
+/// `fingerprint` key. `pushKV` replaces the first value of a key already
+/// pushed, so a top-level duplicate key collapses to one entry, in the first
+/// one's place, holding the last one's value. Anything but an object is
+/// returned as is.
+pub fn without_fingerprint(json: &Json) -> Json {
+    let Json::Obj(entries) = json else {
+        return json.clone();
+    };
+    without_fingerprint_entries(entries)
+}
+
+fn fingerprint_of(without_fp: &Json) -> String {
+    let digest = sha256::Hash::hash(&without_fp.write(2));
+    let hex = hex::encode_upper(&digest.as_byte_array()[..4]);
+    format!("{}-{}", &hex[..4], &hex[4..])
+}
+
 /// `EnvelopeFingerprint`: single SHA-256 of `write(2)` of
 /// [`without_fingerprint`], the first four bytes as upper-case hex,
 /// `XXXX-XXXX`.
 pub fn fingerprint(json: &Json) -> String {
-    let digest = sha256::Hash::hash(&without_fingerprint(json).write(2));
-    let hex = hex::encode_upper(&digest.as_byte_array()[..4]);
-    format!("{}-{}", &hex[..4], &hex[4..])
+    fingerprint_of(&without_fingerprint(json))
 }
 
 /// `CheckFingerprint`: `true` unless the object carries a string
@@ -105,9 +113,14 @@ pub fn fingerprint_matches(json: &Json) -> bool {
 }
 
 /// `AppendFingerprint`: the producer's last key.
-pub fn append_fingerprint(json: &mut Json) {
+pub fn append_fingerprint(json: &mut Json) -> Result<(), JsonTypeError> {
     let code = fingerprint(json);
-    json.push_kv(FINGERPRINT_KEY, Json::str(&code));
+    json.push_kv(FINGERPRINT_KEY, Json::str(&code))
+}
+
+pub(crate) fn append_fingerprint_object(obj: &mut JsonObject) {
+    let code = fingerprint_of(&without_fingerprint_entries(obj.entries()));
+    obj.push_kv(FINGERPRINT_KEY, Json::str(&code));
 }
 
 /// What a reader learns from the code of a message it received (§2.2).
@@ -232,7 +245,7 @@ pub struct SigsEnvelope {
 impl SigsEnvelope {
     /// The envelope with its code appended last.
     pub fn to_json(&self) -> Json {
-        let mut json = Json::obj();
+        let mut json = JsonObject::new();
         json.push_kv("type", Json::str(SIGS_TYPE));
         json.push_kv("version", Json::int(SIGS_VERSION.into()));
         json.push_kv("network", Json::str(network_id(self.network)));
@@ -242,8 +255,8 @@ impl SigsEnvelope {
         let mut sigs: Vec<_> = self.signatures.clone();
         sigs.sort_by_key(|(i, _)| *i);
         json.push_kv("signatures", signatures_json(&sigs));
-        append_fingerprint(&mut json);
-        json
+        append_fingerprint_object(&mut json);
+        json.into_json()
     }
 
     /// The text to copy: `write(2)`.
@@ -254,14 +267,14 @@ impl SigsEnvelope {
 
 /// `[{shareIndex, signature}]` as both envelopes write them.
 pub(crate) fn signatures_json(sigs: &[(u16, [u8; 65])]) -> Json {
-    let mut arr = Json::Arr(Vec::new());
+    let mut arr = Vec::with_capacity(sigs.len());
     for (index, sig) in sigs {
-        let mut entry = Json::obj();
+        let mut entry = JsonObject::new();
         entry.push_kv("shareIndex", Json::int((*index).into()));
         entry.push_kv("signature", Json::str(&encode_base64(sig)));
-        arr.push(entry);
+        arr.push(entry.into_json());
     }
-    arr
+    Json::Arr(arr)
 }
 
 /// One entry of a received signature list, as `addSignatures` reads it
@@ -542,20 +555,40 @@ mod tests {
     #[test]
     fn test_QT_126_fingerprint_ignores_every_fingerprint_key_and_case() {
         let mut j = Json::obj();
-        j.push_kv("type", Json::str("dash-shared-mn-sigs"));
+        j.push_kv("type", Json::str("dash-shared-mn-sigs")).unwrap();
         let code = fingerprint(&j);
         assert_eq!(code.len(), 9);
         assert_eq!(&code[4..5], "-");
-        j.push_kv(FINGERPRINT_KEY, Json::str(&code.to_lowercase()));
+        j.push_kv(FINGERPRINT_KEY, Json::str(&code.to_lowercase()))
+            .unwrap();
         assert_eq!(fingerprint(&j), code);
         assert!(fingerprint_matches(&j));
-        j.push_kv(FINGERPRINT_KEY, Json::str("0000-0000"));
+        j.push_kv(FINGERPRINT_KEY, Json::str("0000-0000")).unwrap();
         assert!(!fingerprint_matches(&j));
         // A message without a code, or with a non-string one, is not "edited".
         assert!(fingerprint_matches(&Json::obj()));
         let mut n = Json::obj();
-        n.push_kv(FINGERPRINT_KEY, Json::int(1));
+        n.push_kv(FINGERPRINT_KEY, Json::int(1)).unwrap();
         assert!(fingerprint_matches(&n));
+    }
+
+    #[test]
+    fn test_QT_126_append_fingerprint_rejects_non_objects() {
+        for value in [
+            Json::Null,
+            Json::Bool(true),
+            Json::int(1),
+            Json::str("x"),
+            Json::Arr(vec![]),
+        ] {
+            let mut v = value.clone();
+            assert_eq!(append_fingerprint(&mut v), Err(JsonTypeError::NotObject));
+            assert_eq!(v, value);
+        }
+        let mut obj = Json::obj();
+        obj.push_kv("type", Json::str(SIGS_TYPE)).unwrap();
+        assert_eq!(append_fingerprint(&mut obj), Ok(()));
+        assert!(fingerprint_matches(&obj));
     }
 
     #[test]
@@ -659,20 +692,20 @@ mod tests {
             ReceivedSigs::from_json(&json, Network::Regtest).map(|_| ())
         };
         assert_eq!(
-            read(&|j| j.push_kv("type", Json::int(1))),
+            read(&|j| j.push_kv("type", Json::int(1)).unwrap()),
             Err(EnvelopeError::NotShared)
         );
         assert_eq!(
-            read(&|j| j.push_kv("network", Json::str("test"))),
+            read(&|j| j.push_kv("network", Json::str("test")).unwrap()),
             Err(EnvelopeError::Network)
         );
         assert_eq!(read(&|j| remove(j, "network")), Err(EnvelopeError::Network));
         assert_eq!(
-            read(&|j| j.push_kv("network", Json::int(0))),
+            read(&|j| j.push_kv("network", Json::int(0)).unwrap()),
             Err(EnvelopeError::NotShared)
         );
         assert_eq!(
-            read(&|j| j.push_kv("version", Json::int(2))),
+            read(&|j| j.push_kv("version", Json::int(2)).unwrap()),
             Err(EnvelopeError::Parse("version"))
         );
         assert_eq!(
@@ -680,36 +713,40 @@ mod tests {
             Err(EnvelopeError::Parse("version"))
         );
         assert_eq!(
-            read(&|j| j.push_kv("kind", Json::str("revoke"))),
+            read(&|j| j.push_kv("kind", Json::str("revoke")).unwrap()),
             Err(EnvelopeError::Parse("kind"))
         );
         assert_eq!(
-            read(&|j| j.push_kv("kind", Json::Null)),
+            read(&|j| j.push_kv("kind", Json::Null).unwrap()),
             Err(EnvelopeError::NotShared)
         );
         assert_eq!(
-            read(&|j| j.push_kv("proTxHash", Json::str("ab"))),
+            read(&|j| j.push_kv("proTxHash", Json::str("ab")).unwrap()),
             Err(EnvelopeError::Parse("proTxHash"))
         );
         assert_eq!(
-            read(&|j| j.push_kv("tx", Json::str("0011"))),
+            read(&|j| j.push_kv("tx", Json::str("0011")).unwrap()),
             Err(EnvelopeError::Parse("tx"))
         );
         assert_eq!(
-            read(&|j| j.push_kv("tx", Json::Bool(true))),
+            read(&|j| j.push_kv("tx", Json::Bool(true)).unwrap()),
             Err(EnvelopeError::NotShared)
         );
         // An upper-case ProTx hash and an edited code are read.
         assert_eq!(
-            read(&|j| j.push_kv(
-                "proTxHash",
-                Json::str("00000000000000000000000000000000000000000000000000000000000000AB")
-            )),
+            read(&|j| j
+                .push_kv(
+                    "proTxHash",
+                    Json::str("00000000000000000000000000000000000000000000000000000000000000AB")
+                )
+                .unwrap()),
             Ok(())
         );
         let mut edited = sigs_json(|_| {});
-        edited.push_kv("tx", Json::str(""));
-        edited.push_kv(FINGERPRINT_KEY, Json::str("0000-0000"));
+        edited.push_kv("tx", Json::str("")).unwrap();
+        edited
+            .push_kv(FINGERPRINT_KEY, Json::str("0000-0000"))
+            .unwrap();
         assert!(
             ReceivedSigs::from_json(&edited, Network::Regtest)
                 .unwrap()
@@ -757,7 +794,7 @@ mod tests {
             ]
         );
         // A non-array `signatures` is read, flagged.
-        let json = sigs_json(|j| j.push_kv("signatures", Json::obj()));
+        let json = sigs_json(|j| j.push_kv("signatures", Json::obj()).unwrap());
         assert_eq!(
             ReceivedSigs::from_json(&json, Network::Regtest)
                 .unwrap()

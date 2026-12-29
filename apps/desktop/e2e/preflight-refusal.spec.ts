@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { authorize, fixtureUrl, fontsReady, moveFromPlatform, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { authorize, fixtureUrl, fontsReady, moveFromPlatform, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
 // #773: Platform's structure pre-check refuses a move to the Dash wallet, a send to a Platform address
 // and a top-up from Platform before anything is signed. Each says nothing was sent and the balance is
@@ -15,19 +15,19 @@ const RAW = /FeeStrategy|Fee strategy|credits\.|stopped with/;
 const KINDS = [
   {
     kind: "refused",
-    line: "Dash Platform would refuse this transfer as DashPay Desktop built it, so nothing was sent and your balance is unchanged. If this keeps happening, update DashPay Desktop.",
+    line: "Dash Platform would refuse this, so nothing was sent. If this keeps happening, update DashPay Desktop.",
     retry:
-      "Dash Platform would refuse this attempt as DashPay Desktop built it, so this attempt sent nothing. Your earlier payment may still go through, so check Activity before you pay again. If this keeps happening, update DashPay Desktop.",
+      "Dash Platform would refuse this, so nothing was sent. Your earlier payment may still go through: check Activity before you pay again.",
     topUp:
-      "Dash Platform would refuse this move as DashPay Desktop built it, so this attempt sent nothing. Your earlier top-up may still go through, so check Activity before you try again. If this keeps happening, update DashPay Desktop.",
+      "Dash Platform would refuse this, so nothing was sent. Your earlier top-up may still go through: check Activity before you try again.",
   },
   {
     kind: "rulesUnsupported",
-    line: "Dash Platform's rules have changed, and this version of DashPay Desktop can't send this under them. Nothing was sent, and your balance is unchanged. Update DashPay Desktop, then try again.",
+    line: "Dash Platform's rules changed. Nothing was sent. Update DashPay Desktop, then try again.",
     retry:
-      "Dash Platform's rules have changed, and this version of DashPay Desktop can't send this under them, so this attempt sent nothing. Your earlier payment may still go through. Update DashPay Desktop, and check Activity before you pay again.",
+      "Dash Platform's rules changed, so nothing was sent. Your earlier payment may still go through. Update DashPay Desktop and check Activity before you pay again.",
     topUp:
-      "Dash Platform's rules have changed, and this version of DashPay Desktop can't make this move under them, so this attempt sent nothing. Your earlier top-up may still go through. Update DashPay Desktop, and check Activity before you try again.",
+      "Dash Platform's rules changed, so nothing was sent. Your earlier top-up may still go through. Update DashPay Desktop and check Activity before you try again.",
   },
 ] as const;
 type Kind = (typeof KINDS)[number]["kind"];
@@ -61,15 +61,14 @@ const platformState = (page: Page) =>
 const stillHeld = (page: Page, id: string) =>
   page.evaluate((i) => window.__dwFixture!.world.pending.platform!.activity.some((a) => a.id === i && a.mayLand), id);
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   for (const { kind, line, retry, topUp } of KINDS) {
     test(`a move to the Dash wallet the pre-check refuses: ${kind} (${theme})`, async ({ page }) => {
       const errors = await open(page, "funded", theme);
       await moveFromPlatform(page);
       const before = await platformState(page);
       await refuseNext(page, kind);
-      await page.getByTestId("platform-move-go").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("platform-move-go"));
       const refusal = page.getByTestId("platform-move-refusal");
       await expect(refusal).toHaveText(line);
       await expect(refusal).not.toHaveText(RAW);
@@ -89,8 +88,7 @@ for (const theme of THEMES) {
       await page.getByTestId("pay-continue").click();
       const before = await platformState(page);
       await refuseNext(page, kind);
-      await page.getByTestId("platform-send-go").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("platform-send-go"));
       const refusal = page.getByTestId("platform-send-refusal");
       await expect(refusal).toHaveText(line);
       await expect(refusal).not.toHaveText(RAW);
@@ -110,8 +108,7 @@ for (const theme of THEMES) {
       await expect(page.getByTestId("topup-quote")).toBeVisible();
       const before = await platformState(page);
       await refuseNext(page, kind);
-      await page.getByTestId("topup-pay").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("topup-pay"));
       const refusal = page.getByTestId("topup-refusal");
       await expect(refusal).toHaveText(line);
       await expect(refusal).not.toHaveText(RAW);
@@ -131,8 +128,7 @@ for (const theme of THEMES) {
       await page.getByTestId("pay-continue").click();
       const before = await platformState(page);
       await refuseNext(page, kind);
-      await page.getByTestId("platform-send-go").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("platform-send-go"));
       const refusal = page.getByTestId("platform-send-refusal");
       await expect(refusal).toHaveText(retry);
       await expect(refusal).not.toHaveText(RAW);
@@ -150,8 +146,7 @@ for (const theme of THEMES) {
       await page.getByTestId("profile-top-up").click();
       await page.getByTestId("topup-source-platform").click();
       await page.getByTestId("topup-next").click();
-      await page.getByTestId("topup-pay").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("topup-pay"));
       await page.getByTestId("topup-move-to-core").click();
       await expect(page.getByTestId("transfer-sheet")).toBeVisible();
       await page.getByTestId("transfer-continue").click();
@@ -159,8 +154,7 @@ for (const theme of THEMES) {
       const held = await page.evaluate(() => window.__dwFixture!.world.pending.platform!.activity.find((a) => a.kind === "toIdentity" && a.mayLand)!.id);
       const before = await platformState(page);
       await refuseNext(page, kind);
-      await page.getByTestId("platform-move-go").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("platform-move-go"));
       const refusal = page.getByTestId("platform-move-refusal");
       await expect(refusal).toHaveText(topUp);
       await expect(refusal).not.toHaveText(RAW);

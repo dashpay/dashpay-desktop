@@ -1,0 +1,34 @@
+# The checks on a pull request tested its merge with the base branch it had then, and may have skipped what only another
+# base needs. When the base branch changes, this puts a failed commit status with the name of a required check on the
+# head commit (docs/ci.md, "Changing the base branch"). GitHub wants both to pass, the check and the status of that name.
+#
+# A status, not a job of that name: it belongs to no run, so neither a later edit nor a re-run of the old CI replaces it.
+# A push moves the pull request to a commit without it. Nothing here ever reports success.
+#
+# `pull_request_target`, because it also runs for a fork and while the pull request conflicts with its base. It has a
+# token that may write statuses and nothing else, checks nothing out, and uses nothing the pull request can choose.
+# The check must come from GitHub Actions, so the status must be set with the workflow's own token.
+name: Base branch change
+
+on:
+  pull_request_target:
+    types: [edited]
+
+permissions: {}
+
+jobs:
+  base-change:
+    name: Mark the checks of the old base branch
+    if: ${{ github.event.changes.base.ref.from && github.event.pull_request.state == 'open' }}
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: The checks have not seen the new base branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" --silent -f state=failure -f context="What this pull request changes" \
+            -f description="The base branch changed: push to this branch to run the checks against the new one"

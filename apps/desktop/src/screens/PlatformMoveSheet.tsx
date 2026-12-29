@@ -4,13 +4,14 @@
 import { useEffect, useId } from "react";
 import type { MoveToCoreQuote, NetworkInfo } from "../api/generated/types";
 import { CREDITS_PER_DUFF, creditsToDuffs } from "../api/pending";
-import { usePlatformActivity, usePlatformMoveQuote } from "../api/queries";
+import { usePlatformActivity, usePlatformAddresses, usePlatformMoveQuote } from "../api/queries";
 import { openActivity, useUi } from "../app/ui";
 import { DashButton } from "../components/basics";
 import { useT } from "../i18n";
 import { TransferOutcome } from "../components/TransferOutcome";
 import { confirmedFees, payoutFeeCredits, ReviewSummary } from "../components/ReviewSummary";
 import { MoveSteps } from "../components/MoveSteps";
+import { usePhoneAmount } from "../components/phoneAmount";
 import { useDisplay } from "../format/display";
 import { feeWarning, feeWarningText } from "../format/feeWarning";
 import { useModel } from "../onboarding/model";
@@ -18,8 +19,10 @@ import { exitUnresolved, hasUnansweredOp, moveBlock, moveExit, moveExitLine, sen
 import { platformHoldText } from "../api/platformHold";
 import { toastTransferFailure } from "../transfer/dispatch";
 
-/** Platform → Dash wallet's review of `q`: the fee reserve is a limit ("up to") when it is more than the estimate. */
-export function PlatformMoveReview({ quote: q, amount, remember }: { quote: MoveToCoreQuote; amount: (duffs: number) => string; remember?: { owner: object; key: unknown } }) {
+/** Platform → Dash wallet's review of `q`: the fee reserve is a limit ("up to") when it is more than the estimate.
+ * The Total is what the authorisation binds, the grant's cap (`credits`: the withdrawal and its reserve), "up to",
+ * and never reads above the Platform balance it takes (`balance`, the movable credits Home shows). */
+export function PlatformMoveReview({ quote: q, amount, remember, balance }: { quote: MoveToCoreQuote; amount: (duffs: number) => string; remember?: { owner: object; key: unknown }; balance?: string }) {
   const tr = useT();
   const reserve = BigInt(q.credits) - BigInt(q.withdrawalCredits);
   const capped = reserve > BigInt(q.feeCredits);
@@ -27,6 +30,7 @@ export function PlatformMoveReview({ quote: q, amount, remember }: { quote: Move
   return (
     <ReviewSummary
       testId="platform-move-quote"
+      action="withdraw"
       source="platform"
       remember={remember}
       destination={tr("transfer.pools.core")}
@@ -37,7 +41,8 @@ export function PlatformMoveReview({ quote: q, amount, remember }: { quote: Move
       receivedBound="about"
       taken={BigInt(q.credits)}
       takenId="platform-move-quote-total"
-      takenBound={capped ? "atMost" : "about"}
+      takenBound="atMost"
+      takenFrom={balance !== undefined ? BigInt(balance) : undefined}
       duffs={amount}
       fees={[
         { label: tr(capped ? "transfer.review.platformFeeAtMost" : "transfer.review.platformFeeAbout"), credits: reserve, testId: "platform-move-quote-fee", bound: capped ? "atMost" : "about" },
@@ -51,6 +56,7 @@ function ConfirmStep({ flow, walletId, credits, amount, block }: { flow: Platfor
   useT();
   const quote = usePlatformMoveQuote(walletId, true);
   const activity = usePlatformActivity(walletId);
+  const addresses = usePlatformAddresses(walletId).data;
   const q = quote.data;
   const withdrawal = q ? BigInt(q.withdrawalCredits) : 0n;
   const warning = q ? feeWarning(BigInt(q.feeCredits), withdrawal) : null;
@@ -91,7 +97,7 @@ function ConfirmStep({ flow, walletId, credits, amount, block }: { flow: Platfor
           {C.quoting}
         </p>
       ) : (
-        <PlatformMoveReview quote={q} amount={amount} remember={{ owner: flow, key: flow }} />
+        <PlatformMoveReview quote={q} amount={amount} remember={{ owner: flow, key: flow }} balance={addresses?.movableCredits} />
       )}
       {warning && (
         <p className="fee-warning" role="alert" data-testid="platform-move-fee-warning">
@@ -110,7 +116,7 @@ function ConfirmStep({ flow, walletId, credits, amount, block }: { flow: Platfor
           <DashButton
             variant="filledBlue"
             size="large"
-            data-testid="platform-move-go"
+            data-testid="platform-move-go" arm
             why={unresolved ? exitCheck : block === "checking" ? C.check.loading : block === "failed" ? C.check.failed : quote.isError ? (platformHoldText(quote.error, false) ?? moveErrorText(quote.error, credits, activity.data)) : flow.running ? C.running.title : C.quoting}
             whyId={unresolved ? checkingId : undefined}
             disabled={block !== null || !q || quote.isError || quote.isFetching || flow.running || unresolved}
@@ -132,8 +138,10 @@ export function MoveBody({ flow, walletId, network, block, soleClose = true }: {
   const shown = useDisplay(network);
   const discreet = useUi((s) => s.discreet);
   const activity = usePlatformActivity(walletId);
-  const amount = (duffs: number) => (discreet ? shown.masked() : `${shown.full(duffs)} ${shown.name}`);
+  const amount = (duffs: number) => (discreet ? shown.masked() : `${shown.exact(duffs)} ${shown.name}`);
   const credits = (c: string) => amount(creditsToDuffs(c));
+  // "About" a figure: a phone's short one, not eight decimals.
+  const phone = usePhoneAmount();
   const row = activity.data?.find((a) => a.id === flow.outcome?.id);
   // Activity's final answer replaces what the move returned: done, replaced, or failed and unable to land.
   const final = row && (row.state === "done" || row.state === "replaced" || (row.state === "failed" && !row.mayLand));
@@ -162,13 +170,12 @@ export function MoveBody({ flow, walletId, network, block, soleClose = true }: {
         <TransferOutcome
           kind={network.kind} prefix="platform-move"
           success={step === "done"}
-          detailsOpen={step === "running"}
           title={step === "done" && outcome?.expectedDuffs != null
             ? tr("transfer.outcome.onItsWay")
             : C.running.title}
           currentStep={stage && tr(`transfer.shielded.progress.stage.${stage}`)}
           text={step === "done" && outcome?.expectedDuffs != null
-            ? tr.rich("transfer.outcome.arrivesInWallet", { amount: <bdi dir="ltr">{amount(outcome.expectedDuffs)}</bdi> })
+            ? tr.rich("transfer.outcome.arrivesInWallet", { amount: <bdi dir="ltr">{phone ? phone(outcome.expectedDuffs).text : amount(outcome.expectedDuffs)}</bdi> })
             : C.running.text}
           details={<>
             {step === "done" && <p>{tr("transfer.outcome.withdrawalMined")}</p>}

@@ -57,6 +57,25 @@ pub(crate) enum InputChoice<'a> {
     UseAll(&'a [Utxo]),
 }
 
+/// When a plan makes a change output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChangeRule {
+    /// Only change above this many duffs, and never dust: the rest is fee.
+    Above(u64),
+    /// Never: the remainder is fee from the start (a CoinJoin payment, or
+    /// coins spent whole).
+    Never,
+}
+
+impl ChangeRule {
+    fn makes(self, change: u64, dust: u64) -> bool {
+        match self {
+            Self::Above(least) => change > dust.max(least),
+            Self::Never => false,
+        }
+    }
+}
+
 /// A complete payment: inputs, outputs, change and fee.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Plan {
@@ -144,20 +163,26 @@ fn base_without_budget(outputs: &[usize]) -> usize {
 
 /// What [`plan`] computes for a fixed input set: the shapes with and
 /// without a change output.
-struct Shapes {
+pub(crate) struct Shapes {
     /// Size with the change output as an explicit output.
-    with_change: usize,
+    pub with_change: usize,
     /// Size with no change output.
-    without_change: usize,
+    pub without_change: usize,
 }
 
-fn shapes(outputs: &[usize], change_len: usize, inputs: usize) -> Shapes {
+pub(crate) fn shapes(outputs: &[usize], change_len: usize, inputs: usize) -> Shapes {
     let mut with = outputs.to_vec();
     with.push(change_len);
     Shapes {
         with_change: base_without_budget(&with) + INPUT_SIZE * inputs,
         without_change: base_without_budget(outputs) + INPUT_SIZE * inputs,
     }
+}
+
+/// The fee at `rate` of a payment that spends `inputs` coins whole to
+/// `outputs` (script lengths), with no change output; `None` on overflow.
+pub(crate) fn whole_fee(rate: FeeRate, outputs: &[usize], inputs: usize) -> Option<u64> {
+    fee_for(rate, base_without_budget(outputs) + INPUT_SIZE * inputs)
 }
 
 /// Plans a payment of `outputs` from `choice` at `rate`, with change to a
@@ -171,11 +196,18 @@ pub(crate) fn plan(
     change_len: usize,
     height: u32,
 ) -> Result<Plan, PlanError> {
-    plan_with(choice, outputs, rate, change_len, height, false)
+    plan_with(
+        choice,
+        outputs,
+        rate,
+        change_len,
+        height,
+        ChangeRule::Above(0),
+    )
 }
 
-/// Plans a payment, with `no_change` for a payment that makes no change output (a
-/// CoinJoin payment): its remainder is fee from the start, so with
+/// Plans a payment. One that makes no change output ([`ChangeRule::Never`], a
+/// CoinJoin payment) has its remainder as fee from the start, so with
 /// subtract fee it pays the fee first and the recipients only what is left
 /// of it (Dash Core's CoinJoin send page).
 pub(crate) fn plan_with(
@@ -184,7 +216,7 @@ pub(crate) fn plan_with(
     rate: FeeRate,
     change_len: usize,
     height: u32,
-    no_change: bool,
+    change_rule: ChangeRule,
 ) -> Result<Plan, PlanError> {
     let total_out = outputs
         .iter()
@@ -196,7 +228,7 @@ pub(crate) fn plan_with(
     // A payment with no change output pays whatever is left over as fee:
     // first try the coins that pay the least fee, before branch-and-bound.
     let least = match choice {
-        InputChoice::Select(candidates) if no_change => {
+        InputChoice::Select(candidates) if change_rule == ChangeRule::Never => {
             let spendable: Vec<&Utxo> = candidates
                 .iter()
                 .filter(|u| u.is_spendable(height))
@@ -212,7 +244,13 @@ pub(crate) fn plan_with(
     // paid from the set branch-and-bound picks.
     if let Some(found) = least {
         match use_all(
-            found, outputs, &lens, total_out, rate, change_len, no_change,
+            found,
+            outputs,
+            &lens,
+            total_out,
+            rate,
+            change_len,
+            change_rule,
         ) {
             Err(PlanError::AmountTooSmallAfterFee { .. }) => {}
             planned => return planned,
@@ -275,7 +313,13 @@ pub(crate) fn plan_with(
         });
     }
     use_all(
-        inputs, outputs, &lens, total_out, rate, change_len, no_change,
+        inputs,
+        outputs,
+        &lens,
+        total_out,
+        rate,
+        change_len,
+        change_rule,
     )
 }
 
@@ -387,7 +431,7 @@ fn use_all(
     total_out: u64,
     rate: FeeRate,
     change_len: usize,
-    no_change: bool,
+    change_rule: ChangeRule,
 ) -> Result<Plan, PlanError> {
     let total_in = inputs
         .iter()
@@ -403,7 +447,7 @@ fn use_all(
         if let Some(change) = total_in
             .checked_sub(total_out)
             .and_then(|r| r.checked_sub(fee_with))
-            .filter(|c| *c > dust && !no_change)
+            .filter(|c| change_rule.makes(*c, dust))
         {
             return Ok(Plan {
                 inputs,
@@ -438,7 +482,7 @@ fn use_all(
         .ok_or(PlanError::AmountExceedsBalance {
             available: total_in,
         })?;
-    let (fee_share, change, size) = if remainder > dust && !no_change {
+    let (fee_share, change, size) = if change_rule.makes(remainder, dust) {
         (fee_with, Some(remainder), s.with_change)
     } else {
         (
@@ -530,7 +574,7 @@ mod tests {
         let mut builder = TransactionBuilder::new()
             .set_current_height(1000)
             .set_fee_rate(rate1())
-            .set_selection_strategy(SelectionStrategy::LargestFirst)
+            .set_selection_strategy(SelectionStrategy::SmallestFirst)
             .set_change_address(change_address.clone())
             .add_inputs(plan.inputs.clone());
         for (o, amount) in outputs.iter().zip(&plan.amounts) {
@@ -836,7 +880,7 @@ mod tests {
                 rate1(),
                 P2PKH,
                 1000,
-                true,
+                ChangeRule::Never,
             )
             .unwrap();
             let mut values: Vec<u64> = p.inputs.iter().map(Utxo::value).collect();
@@ -873,7 +917,7 @@ mod tests {
                 rate1(),
                 P2PKH,
                 1000,
-                true,
+                ChangeRule::Never,
             )
         };
         let whole = pay(&[out(9, 100_000_000, true)]).unwrap();
@@ -892,10 +936,45 @@ mod tests {
             rate1(),
             P2PKH,
             1000,
-            false,
+            ChangeRule::Above(0),
         )
         .unwrap();
         assert!(normal.change.is_some() || normal.left_over(rate1()) < 546);
+    }
+
+    /// A payment another balance funded brings its fee's room with it: what
+    /// the fee leaves of it is no coin of its own, and a small coin already
+    /// there is not spent with the one moved in.
+    #[test]
+    fn small_change_goes_to_the_fee_up_to_the_limit() {
+        const AMOUNT: u64 = 18_549_900;
+        let pay = |coins: &[Utxo], least| {
+            plan_with(
+                InputChoice::Select(coins),
+                &[out(9, AMOUNT, false)],
+                rate1(),
+                P2PKH,
+                1000,
+                ChangeRule::Above(least),
+            )
+            .unwrap()
+        };
+        let moved = [coin(1, AMOUNT + 2_000)];
+        let kept = pay(&moved, 0);
+        assert_eq!((kept.change, kept.fee), (Some(1_774), 226));
+        let absorbed = pay(&moved, 10_000);
+        assert_eq!((absorbed.change, absorbed.fee), (None, 2_000));
+        assert_eq!(absorbed.amounts, vec![AMOUNT]);
+        assert_eq!(absorbed.left_over(rate1()), 2_000 - 192);
+
+        let at = pay(&[coin(1, AMOUNT + 226 + 10_000)], 10_000);
+        assert_eq!((at.change, at.fee), (None, 10_226));
+        let above = pay(&[coin(1, AMOUNT + 226 + 10_001)], 10_000);
+        assert_eq!((above.change, above.fee), (Some(10_001), 226));
+
+        let with_dust = pay(&[coin(2, 1_774), moved[0].clone()], 10_000);
+        assert_eq!(with_dust.inputs, moved);
+        assert_eq!((with_dust.change, with_dust.fee), (None, 2_000));
     }
 
     /// U-06b: a mixed payment's change and its output's fee are the fee
@@ -911,7 +990,11 @@ mod tests {
                 rate1(),
                 P2PKH,
                 1000,
-                coinjoin,
+                if coinjoin {
+                    ChangeRule::Never
+                } else {
+                    ChangeRule::Above(0)
+                },
             )
             .unwrap();
             super::super::finish(p, coinjoin, P2PKH).unwrap()

@@ -60,14 +60,27 @@ pub(in crate::platform) async fn report<T>(
     call: impl Future<Output = Result<T, ShieldedError>>,
     outcome: impl FnOnce(&T) -> MoveProgressStatus,
 ) -> Result<T, ShieldedError> {
+    report_move(session, wallet, id, call, |value| Some(outcome(value))).await
+}
+
+/// [`report`], for a move whose outcome may have no status of its own: then
+/// no closing event is sent (a finish of a move already stopped by the
+/// user ran nothing and was refused nothing).
+pub(in crate::platform) async fn report_move<T>(
+    session: &NetworkSession,
+    wallet: WalletId,
+    id: Option<u32>,
+    call: impl Future<Output = Result<T, ShieldedError>>,
+    outcome: impl FnOnce(&T) -> Option<MoveProgressStatus>,
+) -> Result<T, ShieldedError> {
     report_scoped(session, wallet, id, call, |result| match result {
         Ok(value) => outcome(value),
         Err(ShieldedError::Platform(PlatformError::BroadcastUnknown { .. })) => {
-            MoveProgressStatus::Pending
+            Some(MoveProgressStatus::Pending)
         }
-        Err(error) => MoveProgressStatus::Failed {
+        Err(error) => Some(MoveProgressStatus::Failed {
             code: error.code().into(),
-        },
+        }),
     })
     .await
 }
@@ -79,14 +92,16 @@ pub(in crate::platform) async fn report_credits<T>(
     call: impl Future<Output = Result<T, CreditsError>>,
     outcome: impl FnOnce(&T) -> MoveProgressStatus,
 ) -> Result<T, CreditsError> {
-    report_scoped(session, wallet, id, call, |result| match result {
-        Ok(value) => outcome(value),
-        Err(CreditsError::Platform(
-            PlatformError::BroadcastUnknown { .. } | PlatformError::WillBeSent { .. },
-        )) => MoveProgressStatus::Pending,
-        Err(error) => MoveProgressStatus::Failed {
-            code: error.code().into(),
-        },
+    report_scoped(session, wallet, id, call, |result| {
+        Some(match result {
+            Ok(value) => outcome(value),
+            Err(CreditsError::Platform(
+                PlatformError::BroadcastUnknown { .. } | PlatformError::WillBeSent { .. },
+            )) => MoveProgressStatus::Pending,
+            Err(error) => MoveProgressStatus::Failed {
+                code: error.code().into(),
+            },
+        })
     })
     .await
 }
@@ -96,7 +111,7 @@ async fn report_scoped<T, E>(
     wallet: WalletId,
     id: Option<u32>,
     call: impl Future<Output = Result<T, E>>,
-    status: impl FnOnce(&Result<T, E>) -> MoveProgressStatus,
+    status: impl FnOnce(&Result<T, E>) -> Option<MoveProgressStatus>,
 ) -> Result<T, E> {
     let Some(id) = id else { return call.await };
     let progress = Arc::new(MoveProgress {
@@ -112,7 +127,9 @@ async fn report_scoped<T, E>(
         .stage
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    progress.emit(stage, status(&result));
+    if let Some(status) = status(&result) {
+        progress.emit(stage, status);
+    }
     result
 }
 
@@ -123,6 +140,22 @@ pub(in crate::platform) fn shield_outcome(outcome: &ShieldOutcome) -> MoveProgre
         ShieldState::NotApplied { error } => MoveProgressStatus::Failed {
             code: error.clone(),
         },
+    }
+}
+
+/// A move's closing status: `None` for a stop that nothing refused (the
+/// user stopped the move before; nothing ran), never a refusal it did not
+/// meet.
+pub(in crate::platform) fn move_outcome(
+    outcome: &crate::platform::ShieldedMoveOutcome,
+) -> Option<MoveProgressStatus> {
+    use crate::platform::ShieldedMoveState as S;
+    match outcome.view.state {
+        S::Done => Some(MoveProgressStatus::Done),
+        S::Pending | S::Unfinished => Some(MoveProgressStatus::Pending),
+        S::Stopped | S::Unreadable => {
+            (outcome.stopped.clone()).map(|code| MoveProgressStatus::Failed { code })
+        }
     }
 }
 

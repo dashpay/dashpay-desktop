@@ -1,6 +1,6 @@
 import { useQrMatrix } from "../../api/queries";
 import { QrCode } from "../../components/qr";
-import { encodeLinear, isLinearFormat } from "./barcode";
+import { encodeLinear, isLinearFormat } from "./linearBarcode";
 
 const QUIET = 10;
 const HEIGHT = 60;

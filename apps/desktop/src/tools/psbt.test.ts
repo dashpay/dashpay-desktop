@@ -24,6 +24,7 @@ const analysis = (patch: Partial<PsbtAnalysis> = {}): PsbtAnalysis => ({
   status: "needsSignatures",
   signability: "canSign",
   externalSent: 150_000_000,
+  finalizedTxid: null,
   unsignedTxid: "cd".repeat(32),
   ...patch,
 });
@@ -60,6 +61,22 @@ function psbt(lock: Partial<LockStatus> = { encrypted: false }, walletId: string
 }
 
 describe("PSBT (QT-076…079)", () => {
+  it("says that the wallet is catching up when signing is refused during a rescan", async () => {
+    for (const [code, text] of [
+      ["rescan_in_progress", "The wallet is catching up with the network. Try again once it has finished."],
+      ["rescan_interrupted", "A rescan was interrupted. Run it again first."],
+    ] as const) {
+      const { m, api } = psbt();
+      api.signPsbt.mockRejectedValueOnce(appError(code));
+      await m.loadText(UNSIGNED);
+      await m.sign();
+      expect(m.error).toBe(text);
+      await m.sign();
+      expect(m.error).toBeNull();
+      expect(m.psbt).toBe(SIGNED);
+    }
+  });
+
   it("rechecks Trezor coins before authorization when a loaded payment goes stale", async () => {
     const { m, byPsbt, api, vault } = psbt();
     byPsbt[UNSIGNED] = analysis({ signability: "trezor" });
@@ -72,6 +89,20 @@ describe("PSBT (QT-076…079)", () => {
     expect(api.trezorSignPsbt).not.toHaveBeenCalled();
   });
 
+  it("does not authorize a Trezor payment cancelled during reanalysis, even after a new grant model mounts", async () => {
+    const { m, byPsbt, api, vault, grants } = psbt();
+    byPsbt[UNSIGNED] = analysis({ signability: "trezor" });
+    await m.loadText(UNSIGNED);
+    const signing = m.sign(true);
+    grants.cancel();
+    m.grants = new GrantModel(vault.api);
+    await signing;
+    expect(vault.calls.authorize).toEqual([]);
+    expect(api.trezorSignPsbt).not.toHaveBeenCalled();
+    expect(m.psbt).toBe(UNSIGNED);
+    expect(m.step).toBe("ready");
+  });
+
   it("keeps the unsigned payment on a device refusal and requires a fresh grant for retry", async () => {
     const { m, byPsbt, api } = psbt();
     byPsbt[UNSIGNED] = analysis({ signability: "trezor" });
@@ -80,7 +111,7 @@ describe("PSBT (QT-076…079)", () => {
     await m.sign(true);
     expect(m.psbt).toBe(UNSIGNED);
     expect(m.canBroadcast).toBe(false);
-    expect(m.error).toContain("Cancelled on the Trezor");
+    expect(m.error).toContain("Trezor request cancelled");
     await m.sign(true);
     expect(api.trezorSignPsbt).toHaveBeenLastCalledWith(WALLET_A, UNSIGNED, "grant-2");
     expect(api.signPsbt).not.toHaveBeenCalled();
@@ -150,14 +181,14 @@ describe("PSBT (QT-076…079)", () => {
     const { m, byPsbt } = psbt();
     await m.loadText(UNSIGNED);
     expect(m.lines).toEqual([
-      " * Sends 1.50000000 tDASH to yPayee000000000000000000000000001",
-      " * Sends 0.00001000 tDASH to yChange00000000000000000000000002 (own address)",
+      " * Sends 1.50 tDASH to yPayee000000000000000000000000001",
+      " * Sends 0.00001 tDASH to yChange00000000000000000000000002 (own address)",
       "Pays transaction fee: 0.00000226 tDASH",
-      "Total Amount: 1.50000226 tDASH",
+      "Total amount: 1.50000226 tDASH",
       "Transaction has 2 unsigned inputs.",
     ]);
     expect(m.status).toBe(PsbtText.needsSignatures);
-    expect(m.suggestedFileName).toBe("yPayee000000000000000000000000001-1.50000000 tDASH.psbt");
+    expect(m.suggestedFileName).toBe("yPayee000000000000000000000000001-1.50 tDASH.psbt");
     for (const [signability, but] of [
       ["noWallet", PsbtText.noWallet],
       ["watchOnly", PsbtText.cannotSign],
@@ -185,7 +216,7 @@ describe("PSBT (QT-076…079)", () => {
     await m.loadText(UNSIGNED);
     const english = m.suggestedFileName;
     const line = m.lines[0];
-    expect(english).toBe("unknown address-0.00000005 tDASH - yPayee000000000000000000000000001-1.50000000 tDASH.psbt");
+    expect(english).toBe("unknown address-0.00000005 tDASH - yPayee000000000000000000000000001-1.50 tDASH.psbt");
     for (const language of ["en-XA", "ar-XB"]) {
       ui.set({ prefs: { ...DEFAULT_PREFS, language } });
       try {
@@ -206,7 +237,7 @@ describe("PSBT (QT-076…079)", () => {
     await vi.waitFor(() => expect(grants.pending).not.toBeNull());
     await grants.submit("pw");
     await signing;
-    expect(vault.calls.authorize[0]).toMatchObject({ purpose: { kind: "spend", maxDuffs: 150_000_226 }, walletId: WALLET_A, credential: { kind: "passphrase" } });
+    expect(vault.calls.authorize[0]).toMatchObject({ purpose: { kind: "payment", maxDuffs: 150_000_226, to: { kind: "psbt", psbt: UNSIGNED } }, walletId: WALLET_A, credential: { kind: "passphrase" } });
     expect(api.signPsbt).toHaveBeenCalledWith(WALLET_A, UNSIGNED, "grant-1");
     expect(m.psbt).toBe(SIGNED);
     expect(m.message).toBe(PsbtText.signedComplete);
@@ -300,6 +331,14 @@ describe("PSBT (QT-076…079)", () => {
       ),
     );
     expect(held.m.earlier).not.toEqual({ kind: "unknown" });
+
+    // A coin the wallet no longer has, or holds for another payment: not sent.
+    const gone = psbt();
+    gone.api.broadcastPsbt.mockRejectedValueOnce(appError("send.outpoint_unavailable"));
+    await gone.m.loadText(SIGNED);
+    await gone.m.broadcast();
+    expect(gone.m.error).toBe(PsbtText.broadcastFailed("A selected coin is no longer available. Choose the coins again."));
+    expect(gone.m.earlier).not.toEqual({ kind: "unknown" });
 
     const unknown = psbt();
     unknown.api.broadcastPsbt.mockRejectedValueOnce(appError("psbt.broadcast_unknown"));
@@ -402,7 +441,7 @@ describe("PSBT (QT-076…079)", () => {
     const { m, api, saved } = psbt();
     await m.loadText(UNSIGNED);
     await m.save();
-    expect(saved).toEqual([["psbt", "yPayee000000000000000000000000001-1.50000000 tDASH.psbt", UNSIGNED]]);
+    expect(saved).toEqual([["psbt", "yPayee000000000000000000000000001-1.50 tDASH.psbt", UNSIGNED]]);
     expect(m.message).toBe(PsbtText.saved);
     m.copied();
     api.saveFileAs.mockResolvedValueOnce(null);
@@ -419,5 +458,48 @@ describe("PSBT (QT-076…079)", () => {
     await m.loadText("bm90IGEgcHNidA==");
     expect(m.step).toBe("ready");
     expect(m.psbt).toBe(UNSIGNED);
+  });
+
+  it("ignores new PSBTs and load errors while signing or broadcasting (#2446)", async () => {
+    const OTHER = "cHNidP8BAHUCAAAAAw==";
+    const { m, api, byPsbt } = psbt();
+    byPsbt[OTHER] = analysis({ unsignedTxid: "ef".repeat(32) });
+
+    // Signing in flight: late paste, unsigned handoff, file open and file error do nothing.
+    await m.loadText(UNSIGNED);
+    let finishSign: ((v: string) => void) | null = null;
+    api.signPsbt.mockImplementationOnce(() => new Promise<string>((r) => (finishSign = r)));
+    const signing = m.sign();
+    expect(m.step).toBe("signing");
+    const analyzeBefore = api.analyzePsbt.mock.calls.length;
+    await m.loadText(OTHER);
+    await m.loadUnsigned(OTHER, true);
+    await m.loadFile({ name: "other.psbt", data: OTHER });
+    m.fileFailed(appError("app.file_read"));
+    expect(m.psbt).toBe(UNSIGNED);
+    expect(m.step).toBe("signing");
+    expect(m.error).toBeNull();
+    expect(api.analyzePsbt.mock.calls.length).toBe(analyzeBefore);
+    await vi.waitFor(() => expect(finishSign).not.toBeNull());
+    finishSign!(SIGNED);
+    await signing;
+    expect(m.psbt).toBe(SIGNED);
+    expect(m.step).toBe("ready");
+
+    // Broadcasting in flight: late loads do nothing either.
+    let finishBroadcast: ((txid: string) => void) | null = null;
+    api.broadcastPsbt.mockImplementationOnce(() => new Promise<string>((r) => (finishBroadcast = r)));
+    const broadcasting = m.broadcast();
+    expect(m.step).toBe("broadcasting");
+    await m.loadText(OTHER);
+    await m.loadUnsigned(OTHER, false);
+    m.fileFailed(appError("app.file_read"));
+    expect(m.psbt).toBe(SIGNED);
+    expect(m.step).toBe("broadcasting");
+    expect(m.error).toBeNull();
+    await vi.waitFor(() => expect(finishBroadcast).not.toBeNull());
+    finishBroadcast!(TXID);
+    await broadcasting;
+    expect(m.step).toBe("broadcast");
   });
 });

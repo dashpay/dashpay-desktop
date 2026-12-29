@@ -7,10 +7,14 @@ import { IpcBackend } from "../api/tauri";
 import { installFixture, type FixtureHandle } from "../fixture";
 import { FIXTURE_PASSPHRASE as PASS, FIXTURE_WALLET_ID as A, SECOND_WALLET_ID as B, type ScenarioName } from "../fixture/scenarios";
 import { noteFunded } from "../app/backupReminder";
-import { readTxNote, writeTxNote } from "../history/notes";
+import { legacyNote } from "../history/notes";
+import { t } from "../i18n";
+import { en } from "../i18n/en";
+import { TRANSLATED } from "../i18n/testing";
 import { failureText, WRONG_PASSPHRASE } from "../onboarding/model";
 import { appError } from "../onboarding/testWorld";
-import { RemoveWalletModel, walletName, WalletsModel, WalletsText, WatchOnlyModel } from "./wallets";
+import { needsItsKeys } from "../app/needsItsKeys";
+import { RemoveWalletModel, removeFundedKey, removeQuestionKey, walletName, WalletsModel, WalletsText, WatchOnlyModel } from "./wallets";
 
 let fixture: FixtureHandle;
 let b: IpcBackend;
@@ -58,7 +62,7 @@ describe("wallets list", () => {
     expect(model.rows[1].loaded).toBe(true);
     fixture.world.settings.unloadRefusal = "opening";
     expect(await model.close(B)).toBe(false);
-    expect(model.error).toBe("A wallet is still opening; close the network once it is open.");
+    expect(model.error).toBe("A wallet is still opening. Try again once it opens.");
     // The next call that works clears it.
     fixture.world.settings.unloadRefusal = null;
     expect(await model.close(B)).toBe(true);
@@ -76,6 +80,7 @@ describe("wallets list", () => {
       loadWallet: (id: string) => b.loadWallet(id),
       unloadWallet: (id: string) => b.unloadWallet(id),
       setLoadOnStartup: (id: string, on: boolean) => b.setLoadOnStartup(id, on),
+      accountXpub: (id: string, account: number) => b.accountXpub(id, account),
       renameWallet: (id: string, name: string) => b.renameWallet(id, name),
     };
     const model = new WalletsModel(api);
@@ -162,6 +167,20 @@ describe("wallets list", () => {
     expect(model.fallback).toBe(true);
     expect(model.rows.map((r) => r.name)).toEqual(["Main", "Savings"]);
     expect(model.canClose(model.rows[0])).toBe(false);
+  });
+
+  it("the list without load states still says where a Trezor keeps its account, unless that can't be read", async () => {
+    install("trezor");
+    const id = fixture.world.wallets[0].summary.walletId;
+    fixture.world.settings.trezorPaths = { [id]: "m/0'/7" };
+    fixture.fail("wallet_load_states", "call");
+    const model = new WalletsModel(b);
+    await model.load();
+    expect(model.fallback).toBe(true);
+    expect(model.rows[0]).toMatchObject({ trezor: true, trezorPath: "m/0'/7" });
+    fixture.fail("account_xpub", "call");
+    await model.load();
+    expect(model.rows[0]).toMatchObject({ trezor: true, trezorPath: null });
   });
 
   it("IOS110_renameTrimsAndClears", async () => {
@@ -260,18 +279,48 @@ describe("remove wallet", () => {
     const model = new WalletsModel(b);
     await model.load();
     const row = model.rows[0];
-    expect(WalletsText.removeQuestion(row)).toMatch(/recovery phrase and its BIP39 passphrase, if you set one/);
+    expect(WalletsText.removeQuestion(row)).toMatch(/recovery phrase \(and BIP39 passphrase, if set\)/);
     for (const summary of [{ hasMnemonic: false, legacyIssued: false }, { hasMnemonic: true, legacyIssued: true }]) {
       const wallet = fixture.world.wallets.find((w) => w.summary.walletId === A)!;
       wallet.summary = { ...wallet.summary, ...summary };
       await model.load();
       const question = WalletsText.removeQuestion(model.rows[0]);
-      expect(question).toContain("Only a wallet backup or export made before removal");
+      expect(question).toContain("Only a backup made before removal, or the file or keys you added it with, can restore it.");
       expect(question).not.toMatch(/recovery phrase/);
     }
     const watch = WalletsText.removeQuestion({ ...row, watchOnly: true });
-    expect(watch).toMatch(/extended public key adds it again/);
+    expect(watch).toMatch(/add it again with its extended public key/);
     expect(watch).not.toMatch(/recovery phrase/);
+  });
+
+  it("names no backup where only this phone could open one, and only what brings the wallet back", () => {
+    const row = { name: "Main", watchOnly: false, hasMnemonic: true, legacyIssued: false };
+    const said = (over: object) => {
+      const r = { ...row, ...over };
+      return [removeQuestionKey(r, true), removeFundedKey(r, true)].map((key) => t(key, { name: "Main", amount: "1 DASH" }));
+    };
+    for (const over of [{}, { hasMnemonic: false }, { legacyIssued: true }, { hasMnemonic: null, legacyIssued: null }])
+      for (const text of said(over)) expect(text).not.toMatch(/backup/i);
+    for (const text of said({})) expect(text).toMatch(/Only its recovery phrase \(and extra recovery word, if you added one\) can bring it back\./);
+    for (const over of [{ hasMnemonic: false }, { legacyIssued: true }])
+      for (const text of said(over)) expect(text).toMatch(/Only the file or keys you added it with can bring all of it back\./);
+    expect(said({ hasMnemonic: null, legacyIssued: null })[0]).toMatch(/Only its recovery phrase, or the file or keys you added it with, can bring it back\./);
+    // Wipe names those keys too, and not for a wallet that holds none.
+    expect([{}, { watchOnly: true, hasMnemonic: false }, { hasMnemonic: false }, { legacyIssued: true }].map((over) => needsItsKeys({ ...row, ...over }))).toEqual([false, false, true, true]);
+    // A wallet with a typed passphrase, and one that signs elsewhere, keep their own words.
+    expect(removeQuestionKey(row)).toBe("settings.wallets.removeQuestion");
+    expect(removeQuestionKey({ ...row, watchOnly: true }, true)).toBe("settings.wallets.removeWatchOnlyQuestion");
+    expect(removeQuestionKey({ ...row, trezor: true }, true)).toBe("settings.wallets.removeTrezorQuestion");
+  });
+
+  it("no text about deleting names an export for Dash Core as a way back: DashPay opens only some of them", () => {
+    const { wallets, security } = en.settings;
+    const ways = Object.entries({ ...wallets, ...security, ...en.dex.unfinished }).filter(([key]) => /^remove.*Question|^removeFunded|^wipe.*Message|^needs/.test(key));
+    expect(ways.length).toBeGreaterThan(20);
+    for (const [key, text] of [...ways, ["keysOnly", en.settings.backups.keysOnly] as const]) expect(text, key).not.toMatch(/export/i);
+    for (const { tag, overrides } of TRANSLATED)
+      for (const [key, text] of Object.entries(overrides))
+        if (/^(settings\.(wallets\.remove|security\.wipe\w*Message|backups\.keysOnly$)|dex\.unfinished\.needs)/.test(key)) expect(JSON.stringify(text), `${tag} ${key}`).not.toContain("Dash Core");
   });
 
   it("Q-PURGE: the question no longer says a removal deletes a pending shielded record", () => {
@@ -281,9 +330,9 @@ describe("remove wallet", () => {
   });
 
   const HELD = {
-    inFlight: "A Shielded payment from this wallet may still be going through, so nothing was removed. Try again once it has confirmed.",
+    inFlight: "A Shielded payment from this wallet is still going through, so nothing was removed. Try again once it's confirmed.",
     carriedOver:
-      "DashPay Desktop can't tell whether an earlier Shielded payment from this wallet went through, so nothing was removed. You can keep using this wallet, but this version may not be able to remove it.",
+      "An earlier Shielded payment from this wallet hasn't settled, so nothing was removed. You can keep using this wallet.",
   } as const;
 
   for (const reason of ["inFlight", "carriedOver"] as const) {
@@ -319,7 +368,7 @@ describe("remove wallet", () => {
     await model.remove(PASS);
     expect(model.step).toBe("held");
     expect(model.held).toBe(
-      "DashPay Desktop removed this wallet's keys from this computer, but it keeps the wallet in the list until it knows whether a Shielded payment from this wallet went through. Try removing it again later.",
+      "The keys were removed. The wallet stays listed until a Shielded payment from it settles. Try again later.",
     );
     expect((await b.walletLoadStates()).map((w) => w.walletId)).toEqual([A, B]);
   });
@@ -345,8 +394,8 @@ describe("remove wallet", () => {
       setItem: (k: string, v: string) => void store.set(k, v),
       removeItem: (k: string) => void store.delete(k),
     });
-    writeTxNote(B, "tx-b", "Remove me");
-    writeTxNote(A, "tx-a", "Keep me");
+    localStorage.setItem(`dashpay.tx-note.${B}.tx-b`, "Remove me");
+    localStorage.setItem(`dashpay.tx-note.${A}.tx-a`, "Keep me");
     noteFunded(B, 1000);
     noteFunded(A, 2000);
     localStorage.setItem(`dashpay.coinjoin.explainer.seen:${B}`, "1");
@@ -356,8 +405,8 @@ describe("remove wallet", () => {
     await model.load();
     await model.remove(PASS);
     expect(model.step).toBe("done");
-    expect(readTxNote(B, "tx-b")).toBe("");
-    expect(readTxNote(A, "tx-a")).toBe("Keep me");
+    expect(legacyNote(B, "tx-b")).toBeNull();
+    expect(legacyNote(A, "tx-a")).toBe("Keep me");
     expect(JSON.parse(store.get("dashwallet.backup-reminders") ?? "{}")).toEqual({ [A]: { fundedAt: 2000 } });
     expect(store.has(`dashpay.coinjoin.explainer.seen:${B}`)).toBe(false);
     expect(store.has("dashpay.last-wallet:testnet")).toBe(false);

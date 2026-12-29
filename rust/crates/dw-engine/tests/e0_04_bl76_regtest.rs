@@ -606,7 +606,7 @@ fn a_resends_acceptance_wait_does_not_hold_the_spv_stop() {
 }
 
 /// QT-091 against dashd: nor the engine's shutdown, which the app's exit
-/// runs unbounded (dw-app lib.rs, `RunEvent::Exit`).
+/// waits for (dw-app `AppState::shutdown_engine`).
 #[test]
 fn a_resends_acceptance_wait_does_not_hold_the_engine_shutdown() {
     let Some(dashd) = std::env::var_os("DASHD_PATH").map(PathBuf::from) else {

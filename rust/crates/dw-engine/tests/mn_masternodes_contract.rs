@@ -48,6 +48,7 @@ const IMPLEMENTED: &[&str] = &[
     "Masternodes.set_label",
     "Masternodes.attach_key",
     "Masternodes.detach_key",
+    "Masternodes.import_keys",
     "Masternodes.registration_keys",
     "Masternodes.preview_registration",
     "Masternodes.register",
@@ -106,6 +107,7 @@ const IMPLEMENTED: &[&str] = &[
 /// there must join this list or `NOT_FACADE`.
 const FACADE: &[&str] = &[
     "errors.rs",
+    "key_import.rs",
     "mod.rs",
     "protx.rs",
     "protx_records.rs",
@@ -125,7 +127,14 @@ const FACADE: &[&str] = &[
 /// shared-masternode session store, builder and import table behind
 /// `shared.rs`, and the evonode credit withdrawal's checks, signer, session
 /// and recheck behind `withdrawals.rs` (MG-13).
-const NOT_FACADE: &[&str] = &["aggregate.rs", "follow.rs", "protx", "shared", "withdrawal"];
+const NOT_FACADE: &[&str] = &[
+    "aggregate.rs",
+    "follow.rs",
+    "key_import_tests.rs",
+    "protx",
+    "shared",
+    "withdrawal",
+];
 
 const BEGIN: &str = "<!-- BEGIN GENERATED: masternodes-surface -->";
 const END: &str = "<!-- END GENERATED: masternodes-surface -->";
@@ -1030,6 +1039,9 @@ fn calls_refuse_as_the_contract_says_without_a_synced_list() {
             mn.detach_key("zz".into(), AttachedKeyRole::Owner)
                 .await
                 .map(drop),
+            mn.import_keys(Zeroizing::new("# no key\n\n".into()), false)
+                .await
+                .map(drop),
             mn.preview_registration(wallet, bad_request())
                 .await
                 .map(drop),
@@ -1067,7 +1079,6 @@ fn calls_refuse_as_the_contract_says_without_a_synced_list() {
                 "zz".into(),
                 WithdrawalReview::Owner {
                     address: String::new(),
-                    confirmed_not_p2sh: false,
                 },
                 WithdrawAmount::All,
                 None,
@@ -1081,7 +1092,6 @@ fn calls_refuse_as_the_contract_says_without_a_synced_list() {
                 "zz".into(),
                 WithdrawalReview::Owner {
                     address: String::new(),
-                    confirmed_not_p2sh: false,
                 },
                 WithdrawAmount::All,
                 None,

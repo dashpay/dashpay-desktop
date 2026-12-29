@@ -159,6 +159,87 @@ pub(crate) fn output_size<A, R>(_: impl FnOnce(A) -> R) -> usize {
 }
 
 /// See the module documentation.
+/// How long a command's same refusal goes unlogged again: the renderer
+/// polls some reads every few seconds while they fail.
+pub(crate) const FAILURE_LOG_EVERY: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Whether a failure of `command` with `code` at `now` is logged: the first,
+/// one with another code, or one [`FAILURE_LOG_EVERY`] after the last logged.
+pub(crate) fn failure_is_news(
+    last: &mut std::collections::HashMap<&'static str, (&'static str, std::time::Instant)>,
+    command: &'static str,
+    code: &'static str,
+    now: std::time::Instant,
+) -> bool {
+    let news = last
+        .get(command)
+        .is_none_or(|(logged, at)| *logged != code || now.duration_since(*at) >= FAILURE_LOG_EVERY);
+    if news {
+        last.insert(command, (code, now));
+    }
+    news
+}
+
+/// Whether a refusal of `command` with `code` says that a payment was being
+/// written or approved, not that something failed: a form's answers while it is
+/// filled in, and a passphrase mistyped or a prompt closed. What the form then
+/// sends has a command of its own.
+pub(crate) fn is_a_forms_answer(command: &str, code: &str) -> bool {
+    const TRY_AGAIN: [&str; 10] = [
+        "biometric",
+        "cancelled",
+        "limit_exceeded",
+        "locked",
+        "required",
+        "stale",
+        "throttled",
+        "timeout",
+        "wait",
+        "wrong",
+    ];
+    if command.starts_with("authorize") {
+        return TRY_AGAIN.iter().any(|w| code.contains(w));
+    }
+    const FORM: [&str; 4] = [
+        "coin_selection_summary",
+        "dashpay_tip_addresses",
+        "resolve_user",
+        "search_users",
+    ];
+    const PARTS: [&str; 7] = [
+        "classify", "estimate", "max", "most", "parse", "preview", "quote",
+    ];
+    FORM.contains(&command)
+        || command.starts_with("draft_set_")
+        || command.split('_').any(|part| PARTS.contains(&part))
+}
+
+/// Logs that `command` was refused with `code`, for the log file: never
+/// the message, which may quote what the user typed. Not what a form was
+/// answered, nor what a locked wallet refuses ([`crate::locked`]): that never
+/// ran, and its name says what the user was at.
+pub(crate) fn log_failure(command: &'static str, e: &crate::error::AppError) {
+    let code = e.code.as_str();
+    if is_a_forms_answer(command, code) || matches!(e.data, Some(crate::error::ErrorData::LockGate))
+    {
+        return;
+    }
+    static LAST: std::sync::Mutex<
+        Option<std::collections::HashMap<&'static str, (&'static str, std::time::Instant)>>,
+    > = std::sync::Mutex::new(None);
+    let news = failure_is_news(
+        LAST.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_default(),
+        command,
+        code,
+        std::time::Instant::now(),
+    );
+    if news {
+        tracing::info!(command, code, "command failed");
+    }
+}
+
 macro_rules! commands {
     // `#![cfg(..)]` first in the block compiles the functions and registers
     // them only under that condition (the self-test's, E0-13 D17). The specs
@@ -192,7 +273,16 @@ macro_rules! commands {
                 // On the heap: Tauri's handler builds this future and moves
                 // it into the async runtime on the thread that received the
                 // request, Windows' 1 MiB main thread (#2094).
-                ::std::boxed::Box::pin(command_body($state, $($arg),*)).await
+                let app: &$crate::state::AppState = $state.inner();
+                let body = command_body($state, $($arg),*);
+                let result =
+                    ::std::boxed::Box::pin($crate::locked::run(app, stringify!($name), body)).await;
+                // For the log file: which command was refused and its code.
+                // Never the message, which may quote what the user typed.
+                if let Err(e) = &result {
+                    $crate::ipc::log_failure(stringify!($name), e);
+                }
+                result
             }
         )*
 

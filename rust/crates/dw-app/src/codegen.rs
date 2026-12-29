@@ -124,7 +124,13 @@ fn commands_ts(cfg: &Config, imports: &Imports) -> String {
          /** The Tauri event the shell (menus, tray, deep links) sends, with a `ShellEvent` payload. */\n\
          export const SHELL_EVENT = {SHELL_EVENT:?};\n\n\
          /** Txids per `historyChanged` or `newTransactions` event. */\n\
-         export const MAX_TXIDS = {MAX_TXIDS};"
+         export const MAX_TXIDS = {MAX_TXIDS};\n\n\
+         /** Seconds without progress before the engine reports a sync stall. */\n\
+         export const ENGINE_STALL_SECS = {};\n\n\
+         /** Seconds without progress before the check of the stored blocks counts as hanging. */\n\
+         export const CHECK_STUCK_SECS = {};",
+        dw_engine::sync::STALL_AFTER.as_secs(),
+        dw_engine::sync::CHECK_STUCK.as_secs()
     );
     for (_, spec) in &specs {
         let args: Vec<(String, String)> = spec
@@ -192,6 +198,11 @@ fn commands_ts(cfg: &Config, imports: &Imports) -> String {
     );
     for code in ErrorCode::all() {
         let _ = writeln!(ts, "  {:?},", code.as_str());
+    }
+    ts.push_str("];\n");
+    ts.push_str("\n/** The commands a locked wallet answers (dw-app `locked::ALLOWED` gives each one's reason); it refuses every other. */\nexport const LOCKED_COMMANDS: readonly CommandName[] = [\n");
+    for name in crate::locked::ALLOWED.iter().flat_map(|(_, names)| *names) {
+        let _ = writeln!(ts, "  {name:?},");
     }
     ts.push_str("];\n");
     ts

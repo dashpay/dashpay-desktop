@@ -5,7 +5,7 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as cmd from "../api/generated/commands";
-import { coreRequest, invitationRequest, platformRequest } from "../dashpay/wizard";
+import { coreRequest, invitationRequest, platformRequest, shieldedRequest } from "../dashpay/wizard";
 import { IDENTITY } from "./dashpay";
 import { installFixture, type FixtureHandle } from "./index";
 import { checkUsername, NAME_CREDITS, NEW_IDENTITY } from "./registration";
@@ -104,13 +104,33 @@ describe("a registration from the Platform balance (C-funding F4, F9, F10, F22)"
     expect(f.world.dashpay.assetLocks).toBe(0);
     expect(await cmd.dashpayStatus(W)).toEqual({ kind: "registering", draft });
     const phases: string[] = [];
-    while (f.advanceRegistration(draft)) phases.push((await rowOf(draft)).phase);
+    let started: string | null = null;
+    while (f.advanceRegistration(draft)) {
+      phases.push((await rowOf(draft)).phase);
+      started ??= f.world.dashpay.identities[0]?.balance ?? null;
+    }
     expect(phases).toEqual(["keysPrepared", "identityRegistered", "nameRequested", "nameRegistered", "done"]);
     expect(await rowOf(draft)).toMatchObject({ identity: NEW_IDENTITY, fundsCommitted: true });
-    // Input 0 gives the funding and the fee; the identity starts with the funding.
+    // Input 0 gives the funding and the fee; the identity starts with the funding, which pays the name.
     expect(BigInt(credits(f)[FIRST])).toBe(BigInt(before[FIRST]) - NAME_CREDITS - 41_500_000n);
-    expect(f.world.dashpay.identities[0].balance).toBe(String(NAME_CREDITS));
+    expect(started).toBe(String(NAME_CREDITS));
+    expect(f.world.dashpay.identities[0].balance).toBe("0");
     expect(await cmd.dashpayStatus(W)).toEqual({ kind: "ready", main: NEW_IDENTITY });
+  });
+
+  it("a voted name with an instant name beside it is priced with both and the vote's fund: quote, plan and resume agree", async () => {
+    const f = install();
+    const addresses = f.world.pending.platform!.addresses;
+    f.world.pending.platform!.addresses = addresses.map((a, i) => (i === 0 ? { ...a, credits: "100000000000" } : a));
+    const alone = await cmd.registrationQuote(W, platformRequest("alice"));
+    const both = await cmd.registrationQuote(W, platformRequest("alice", undefined, "alice2"));
+    expect(alone.writesCredits).toBe("22000000000");
+    expect(both).toMatchObject({ contested: true, writesCredits: "24000000000", platform: { fundingCredits: "24000000000" } });
+    const draft = await cmd.startRegistration(W, platformRequest("alice", both.platform!, "alice2"), await grant(0, both.grant.maxCredits));
+    expect(String(f.world.dashpay.platformPlans![draft].funding)).toBe(both.platform!.fundingCredits);
+    expect(await cmd.registrationResumeGrant(W, draft)).toEqual(both.grant);
+    while ((await rowOf(draft)).phase !== "identityRegistered") f.advanceRegistration(draft);
+    expect(await cmd.registrationResumeGrant(W, draft)).toEqual({ maxDuffs: 0, maxCredits: both.writesCredits });
   });
 
   it("F5: a grant with duffs, or one short of the debit, is refused before any row", async () => {
@@ -129,10 +149,11 @@ describe("a registration from the Platform balance (C-funding F4, F9, F10, F22)"
       { ...a, credits: "1200000000" },
       { ...b, credits: "1200000000" },
     ];
-    // Two inputs: the reserve is three fees for two (3 × 42,000,000).
+    // Two inputs: input 0 keeps three fees for two (3 × 42,000,000); the grant covers the create's fee bound for
+    // two inputs, and the name is paid out of the funding.
     const q = await cmd.registrationQuote(W, platformRequest(LABEL));
-    expect(q.platform).toEqual({ fundingCredits: "2000000000", feeCredits: "42000000", feeReserveCredits: "126000000", debitCredits: "2126000000" });
-    expect(q.grant).toEqual({ maxDuffs: 0, maxCredits: String(2_126_000_000n + NAME_CREDITS) });
+    expect(q.platform).toEqual({ fundingCredits: "2000000000", feeCredits: "42000000", feeReserveCredits: "513000000", debitCredits: "2513000000" });
+    expect(q.grant).toEqual({ maxDuffs: 0, maxCredits: "2513000000" });
     const draft = await start();
     expect(f.world.dashpay.platformPlans![draft].inputs).toEqual([
       { address: a.address, claim: 1_074_000_000n },
@@ -148,13 +169,13 @@ describe("a registration from the Platform balance (C-funding F4, F9, F10, F22)"
       { ...a, credits: "50000000" },
       { ...b, credits: "3000000000" },
     ];
-    expect((await cmd.registrationQuote(W, platformRequest(LABEL))).platform).toMatchObject({ fundingCredits: "2000000000", feeReserveCredits: "124500000" });
+    expect((await cmd.registrationQuote(W, platformRequest(LABEL))).platform).toMatchObject({ fundingCredits: "2000000000", feeReserveCredits: "481500000" });
     // Too little in all: refused with the debit it needs.
     g.world.pending.platform!.addresses = [
       { ...a, credits: "1000000000" },
       { ...b, credits: "1000000000" },
     ];
-    await expect(cmd.registrationQuote(W, platformRequest(LABEL))).rejects.toMatchObject({ code: "platform.insufficient_credits", data: { kind: "credits" } });
+    await expect(cmd.registrationQuote(W, platformRequest(LABEL))).rejects.toMatchObject({ code: "platform.insufficient_credits", data: { kind: "credits", needed: "2481500000" } });
     // Input 0 above one input's reserve but not two's: planned again from the next address, alone.
     g.world.pending.platform!.addresses = [
       { ...a, credits: "125000000" },
@@ -163,8 +184,8 @@ describe("a registration from the Platform balance (C-funding F4, F9, F10, F22)"
     expect((await cmd.registrationQuote(W, platformRequest(LABEL))).platform).toEqual({
       fundingCredits: "2000000000",
       feeCredits: "41500000",
-      feeReserveCredits: "124500000",
-      debitCredits: "2124500000",
+      feeReserveCredits: "481500000",
+      debitCredits: "2481500000",
     });
   });
 
@@ -184,7 +205,8 @@ describe("a registration from the Platform balance (C-funding F4, F9, F10, F22)"
     expect(f.advanceRegistration(draft)).toBe(false);
     expect(credits(f)).toEqual(before);
     const own = await cmd.registrationResumeGrant(W, draft);
-    expect(own).toEqual({ maxDuffs: 0, maxCredits: String(NAME_CREDITS + 124_500_000n + NAME_CREDITS) });
+    // The create alone: the name is paid out of the funding.
+    expect(own).toEqual({ maxDuffs: 0, maxCredits: String(NAME_CREDITS + 481_500_000n) });
     await cmd.resumeRegistration(W, draft, await grant(0, own.maxCredits));
     f.advanceRegistration(draft);
     expect(await rowOf(draft)).toMatchObject({ phase: "identityRegistered", identity: NEW_IDENTITY });
@@ -244,6 +266,24 @@ describe("a run, step by step", () => {
     while (f.advanceRegistration(draft));
     expect(await rowOf(draft)).toMatchObject({ phase: "done", contestEndsAt: expect.any(Number) });
     expect(await cmd.dashpayStatus(W)).toMatchObject({ kind: "contestPending", label: "alice" });
+  });
+
+  it.each(["core", "platform", "shielded"] as const)("from %s, the new identity keeps what the quote said stays: its names are paid once, a refused one not", async (source) => {
+    for (const [label, temp, refused] of [[LABEL, null, false], ["alice", null, false], ["alice", "alice2", false], ["alice", "alice2", true]] as const) {
+      clearMocks();
+      const f = install();
+      f.world.dashpay.temporaryRefused = refused;
+      const p = f.world.pending;
+      if (source === "platform") p.platform!.addresses = p.platform!.addresses.map((a, i) => (i === 0 ? { ...a, credits: "100000000000" } : a));
+      const request = (q?: Awaited<ReturnType<typeof cmd.registrationQuote>>) =>
+        source === "core" ? coreRequest(label, temp) : source === "platform" ? platformRequest(label, q?.platform ?? undefined, temp) : shieldedRequest(label, q?.readiness?.denomination ?? undefined, temp);
+      const quote = await cmd.registrationQuote(W, request());
+      const draft = await cmd.startRegistration(W, request(quote), await grant(quote.grant.maxDuffs, quote.grant.maxCredits));
+      while (f.advanceRegistration(draft));
+      expect(await rowOf(draft)).toMatchObject({ phase: "done", failure: null });
+      const kept = BigInt(quote.remainingCredits) + (refused ? NAME_CREDITS : 0n);
+      expect((await cmd.identities(W))[0].balance, `${label} ${temp} ${refused}`).toBe(String(kept));
+    }
   });
 
   it("a name refused after the identity ends done with nameFailure; a retryable failure keeps the row for Continue", async () => {
@@ -551,8 +591,9 @@ describe("a temporary name beside a contested label (DP1-09 D4 reversed)", () =>
     install();
     const alone = await cmd.registrationQuote(W, contested(null));
     const both = await cmd.registrationQuote(W, contested("alice2"));
-    expect(alone.grant.maxCredits).toBe(String(NAME_CREDITS));
-    expect(both.grant.maxCredits).toBe(String(2n * NAME_CREDITS));
+    // The vote's fund, too.
+    expect(alone.grant.maxCredits).toBe("22000000000");
+    expect(both.grant.maxCredits).toBe("24000000000");
     expect(both.totalDuffs).toBe(alone.totalDuffs);
     // A plain label takes none (registration.rs `plan`).
     expect((await cmd.registrationQuote(W, coreRequest(LABEL, "alice2"))).grant.maxCredits).toBe(String(NAME_CREDITS));
@@ -591,7 +632,8 @@ describe("a temporary name beside a contested label (DP1-09 D4 reversed)", () =>
     for (const [scenario, names] of [
       ["dashpay-instant-ok", ["alice2"]],
       ["dashpay-instant-failed", []],
-      ["dashpay-instant-won", ["alice2"]],
+      ["dashpay-instant-won", ["alice", "alice2"]],
+      ["dashpay-instant-won-picked", ["alice", "alice2"]],
       ["dashpay-instant-lost", ["alice2"]],
     ] as const) {
       clearMocks();
@@ -606,5 +648,43 @@ describe("a temporary name beside a contested label (DP1-09 D4 reversed)", () =>
     expect(await cmd.contestStatus(W, IDENTITY.alice, "alice")).toMatchObject({ state: { kind: "lost" }, temporaryName: "alice2" });
     install("dashpay-contest-instant-short");
     expect(BigInt((await cmd.identities(W))[0].balance!)).toBeLessThan(NAME_CREDITS);
+  });
+});
+
+describe("a vote that takes no one new", () => {
+  it("name_availability: closed, over, an end that could not be read, and the wallet's own", async () => {
+    install();
+    expect(await cmd.nameAvailability(W, "nina")).toMatchObject({ kind: "contestOpen", joinable: false });
+    expect(await cmd.nameAvailability(W, "peggy")).toMatchObject({ kind: "contestOpen", endsAt: null, joinable: false });
+    expect(await cmd.nameAvailability(W, "oscar")).toMatchObject({ kind: "contestOpen", endsAt: null, joinable: null });
+    install("dashpay-contest-pending");
+    expect(await cmd.nameAvailability(W, "alice")).toMatchObject({ kind: "contestOpen", joinable: true });
+  });
+
+  it("refuses a start before anything is written or paid", async () => {
+    for (const [label, code] of [["nina", "name.contest_open"], ["peggy", "name.contest_open"], ["oscar", "platform.unavailable"]]) {
+      const f = install();
+      await expect(cmd.startRegistration(W, coreRequest(label), await grant(26_000_000)), label).rejects.toMatchObject({ code });
+      expect(f.world.dashpay).toMatchObject({ registrations: [], assetLocks: 0 });
+    }
+  });
+
+  it("answers the wallet's own contest at no charge, and joins an open one", async () => {
+    const f = install("dashpay-contest-pending");
+    const before = (await cmd.identities(W))[0].balance;
+    const own = f.world.dashpay.status as { label: string; identity: string };
+    expect(await cmd.registerName(W, own.identity, own.label, await grant(0, "22000000000"))).toMatchObject({ kind: "contestStarted" });
+    expect((await cmd.identities(W))[0].balance).toBe(before);
+    install("dashpay-one-username");
+    await expect(cmd.registerName(W, IDENTITY.alice, "nina", await grant(0, "22000000000"))).rejects.toMatchObject({ code: "name.contest_open" });
+    expect(await cmd.registerName(W, IDENTITY.alice, "carol", await grant(0, "22000000000"))).toMatchObject({ kind: "contestStarted" });
+  });
+
+  it("stops a registration that has paid nothing yet, and leaves a paid one its identity", async () => {
+    const f = install();
+    const quote = await cmd.registrationQuote(W, shieldedRequest(LABEL));
+    const unpaid = await cmd.startRegistration(W, shieldedRequest(LABEL, quote.readiness!.denomination!), await grant(0, quote.grant.maxCredits));
+    f.failRegistration(unpaid, "name.contest_open", false);
+    expect(await rowOf(unpaid)).toMatchObject({ phase: "failed", identity: null, fundsCommitted: false, failure: { code: "name.contest_open", retryable: false } });
   });
 });

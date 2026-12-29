@@ -31,6 +31,7 @@ fn off_by<T: std::fmt::Debug>(feature: &str, r: Result<T, CreditsError>) {
 fn held(id: &str, kind: MoveKind, input: (&str, u32, u64, u64), to: &str) -> MoveRecord {
     let (address, nonce, credits, before) = input;
     MoveRecord {
+        tip: None,
         id: id.into(),
         kind,
         inputs: vec![MoveInput {
@@ -567,7 +568,11 @@ impl World {
                 &s,
                 &w,
                 id,
-                (amount, to.as_str(), exit_of.as_deref()),
+                (
+                    amount,
+                    (to.as_str(), crate::platform::MovePurpose::Own),
+                    exit_of.as_deref(),
+                ),
                 &grant,
             )
             .await

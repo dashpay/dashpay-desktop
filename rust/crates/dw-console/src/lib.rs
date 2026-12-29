@@ -34,6 +34,8 @@ pub enum ConsoleFailure {
     AuthorizationRequired {
         purpose: dw_vault::GrantPurpose,
         wallet: Option<Box<dw_engine::WalletId>>,
+        /// The payment a `Payment` purpose names, as the line asks for it.
+        payment: Option<Box<ConsolePayment>>,
     },
     /// A wallet command with no wallet selected.
     #[error("no wallet selected")]
@@ -41,6 +43,15 @@ pub enum ConsoleFailure {
     /// An engine failure with no Core RPC equivalent.
     #[error("engine: {0}")]
     Engine(dw_engine::EngineError),
+}
+
+/// What `sendtoaddress` pays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsolePayment {
+    pub address: String,
+    pub amount: u64,
+    /// With the fee taken out of `amount`, what the payee then gets.
+    pub received: Option<u64>,
 }
 
 /// Core RPC help categories, in `help` order.

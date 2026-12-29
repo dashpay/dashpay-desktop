@@ -30,8 +30,10 @@ Sources read for this spec (all claims below come from these files):
   Home, Send confirmation, Receive, Advanced Security, Seed phrase backup), `fastlane/metadata/en-US`.
 - DashUIKit `e8d9243` (`dashwallet-desktop-deps/dashuikit-src/…/docs/*.md` and sources) and our port
   `Sources/DashUIMac/DashUIKit` (`VENDORED.md`).
-- `Sources/DesignTokens` (+ generator `scripts/gen-tokens.swift`, manifest `scripts/icon-manifest.json`,
-  output `Resources/Tokens/tokens.json`, `Resources/Icons`).
+- `Resources/Tokens/*.json` (`tokens.json`, `roles.json`, `spacing.json`, `radii.json`, `layout.json`,
+  `component-metrics.json`), `Resources/Icons`, and generator `apps/desktop/scripts/gen-tokens.mjs`
+  (the retired Swift `Sources/DesignTokens`, `scripts/gen-tokens.swift`, and `scripts/icon-manifest.json`
+  are in git history).
 - Current app: `Sources/MacUI/**`, `Sources/DashUIMac/Desktop/**`, `Sources/CrossUI/**`, `Sources/DashUICross/**`,
   every PNG in the Tauri app's visual baselines (`apps/desktop/e2e/visual.spec.ts-snapshots/`); the earlier
   Swift app screenshots (`docs/screenshots/m1`, `m2`) are in git history before #1914.
@@ -73,13 +75,14 @@ Sources read for this spec (all claims below come from these files):
 
 ## 2. Tokens
 
-Tokens live in `Sources/DesignTokens`. Colours and icons are **generated** by `scripts/gen-tokens.swift`
-from the dashwallet-ios `Shared/Resources/SharedAssets.xcassets` (→ `DashColor.App.*`) and DashUIKit
-`Media.xcassets` (→ `DashColor.*`), with the curated icon list `scripts/icon-manifest.json`; output
-`Sources/DesignTokens/Generated/{Colors,Icons}.swift`, `Resources/Tokens/tokens.json`, `Resources/Icons/*`.
-Type scale, spacing, radii and button metrics are hand-written files transcribed from DashUIKit
-(`Typography.swift`, `Spacing.swift`, `Radii.swift`, `ComponentMetrics.swift`) and tested against
-`tokens.json`. **Never hand-copy a hex value** into UI code; add a token or an alias.
+Tokens live in `Resources/Tokens/` (`tokens.json` for the palette, type scale and icon list, plus
+`roles.json`, `spacing.json`, `radii.json`, `layout.json` and `component-metrics.json`), all kept by
+hand; the original palette and exported icon set in `Resources/Icons/` came from dashwallet-ios
+`Shared/Resources/SharedAssets.xcassets` (→ `DashColor.App.*`) and DashUIKit `Media.xcassets`
+(→ `DashColor.*`). Running `pnpm tokens` in `apps/desktop` (`apps/desktop/scripts/gen-tokens.mjs`)
+generates `apps/desktop/src/styles/tokens.generated.css` and `apps/desktop/src/styles/tokens.generated.ts`,
+and `pnpm tokens:check` (plus `apps/desktop/src/styles/tokens.test.ts`) keeps the generated files and
+`Resources/Icons/` in sync. **Never hand-copy a hex value** into UI code; add a token or an alias.
 
 ### 2.1 Semantic colour roles (use these; they map to generated tokens)
 
@@ -285,12 +288,13 @@ animation API worth using — state changes are instant.
 - **Cross**: PNG only (SwiftCrossUI `Image(URL)` supports png/jpg/webp, **not SVG**). `DashUICross` gets a
   resource bundle with the exported set (same as `DashUIMac`) and a `DashIcon(_ token:)` view that picks the
   `-dark` file by appearance. Icon always next to text (A1).
-- **Add to `icon-manifest.json`** (regenerate; do not hand-copy):
-  - `shortcut-bar-receive`, `-send`, `-scan-qr`, `-send-address`, `-backup`, `shortcut_getTestDash`,
-    `shortcut_switchNetwork`, `shortcut_syncNow` (iOS `AppAssets/Shortcuts`) → group `shortcut`;
-  - `dash_logo_template`, `logo` (white-on-blue wordmark for the hero and lock screen);
-  - DashUIKit `Menu/dash-logo-square` (QR centre badge, see §4.8);
-  - rasterise `settings-wallets.svg` to PNG (it is the only SVG in the set; Cross cannot load it).
+- **Adding icons**: `Resources/Icons/` and `Resources/Tokens/tokens.json` (`icons`) are kept by hand
+  (checked 1:1 by `apps/desktop/src/styles/tokens.test.ts`). Add the asset file(s) to `Resources/Icons/`,
+  add the matching entry to `Resources/Tokens/tokens.json`, run `pnpm tokens` in `apps/desktop`
+  (`apps/desktop/scripts/gen-tokens.mjs`) to regenerate `tokens.generated.ts`, and import it in
+  `apps/desktop/src/components/icons.ts` (compact-layout vector icons live in
+  `apps/desktop/src/components/icons/vector.tsx`). The earlier M3 additions (`shortcut-*`,
+  `brand-dash-logo`, `dash-logo-square`, and rasterised `settings-wallets`) are already in `Resources/Icons/`.
 - Sizes: tx/menu icons 30 pt; shortcut icons 46 pt frame (asset ~40); sidebar/toolbar symbols 16–18 pt;
   status bar 14 pt; illustrations 90 pt.
 
@@ -341,7 +345,7 @@ Names are the same in `DashUIMac` and `DashUICross`. "Port" = vendored DashUIKit
 | C2 | `MainToolbar` | iOS nav bar | leading: none; trailing: wallet picker (≥2 wallets), discreet toggle, lock | — | system | `ToolbarItemGroup`; **no network/demo badges** (§4.1) | header row above the page (icon+text buttons) |
 | C3 | `WalletStatusBar` | dash-qt status bar | left: sync text + 120 pt progress bar; right: unit menu, HD, lock, proxy, peers, gov clock, sync | syncing / synced / stalled / offline | 28 | `DashUIMac/Desktop/StatusBar` restyled: `caption1`, 14 pt symbols, tooltips verbatim from research 02 §2.3 | text items only (A1), same order; network/demo text **removed** (shown elsewhere) |
 | C4 | `BalanceHero` | `HomeBalanceView` | network capsule · syncing caption · amount (`largeTitle`, glyph ×0.7) · fiat (`subhead`) · "Known balance"/hint · breakdown strip | shown, hidden (discreet), syncing, unknown ("—" + "Balance unavailable"), partial | band 236 / 180 | New (replaces `BalanceHeader`) | same; pulse → static caption |
-| C5 | `BalanceBreakdownStrip` | `HomeBalanceView.breakdownCard` | cells: icon? + title `footnoteMedium` + sub `caption2` @70% + amount right (`footnote` medium) separated by `heroDivider` | a pool's cell shows "…" (read "loading") while its balance loads and "—" (read "not available") when it cannot be read, so the hero, which adds only known amounts, is never short without saying why; a pool the wallet does not have, or one known to be empty, has no cell; when Core would be the only cell there is no strip, unless Core has something pending, immature or locked, which its cell then says; discreet mode shows Core and every pool the wallet has, masked, even when empty | as wide as Home's content column (`contentMaxWidth`); cells equal | New | same (no translucency issue: `Color.opacity` exists) |
+| C5 | `BalanceBreakdownStrip` | `HomeBalanceView.breakdownCard` | cells: icon? + title `footnoteMedium` + sub `caption2` @70% + amount right (`footnote` medium) separated by `heroDivider` | a pool's cell shows "…" (read "loading") while its balance loads and "—" (read "not available") when it cannot be read, so the hero, which adds only known amounts, is never short without saying why; a pool the wallet does not have, or one known to be empty, has no cell; when Core would be the only cell there is no strip, unless Core has something pending, immature or locked, which its cell then says. Discreet mode on a phone shows the same cells as with the balances shown, masked, with their captions' figures masked too, and empties the price lines (as before) keeping their room: hiding changes figures only, never a cell, a caption or a line, so nothing moves up or down (the owner's no-layout-shift rule outranks the old every-pool rule); where the strip is folded into one row (a screen 720 px tall or less) its cells are as wide as their figures, so what follows a figure moves sideways once a toggle (up to about 9.5 px measured: dividers, icons and cell edges; the old rule moved it the same in the states where its hidden cells already equalled the shown ones, and more where they did not, 17.3 px for a funded wallet), and holding it exactly still is an open decision for the owner; a cell's presence while hidden says that pool holds or awaits something, but no amount shows. The balances sheet opened from the card lists the same balances the card shows, hidden or not. A window's discreet mode shows Core and every pool the wallet has, masked, even when empty | as wide as Home's content column (`contentMaxWidth`); cells equal | New | same (no translucency issue: `Color.opacity` exists) |
 | C6 | `ShortcutCard` / `ShortcutItem` | `ShortcutsBarView`, `ShortcutItemView` | one card r20, padding 4, 4 equal items; item = 46 pt icon + `caption2` semibold 2 lines | normal, hover (tint), pressed (0.93), disabled (40 %) | card as wide as Home's content column (`contentMaxWidth`), straddles the hero edge | New (replace 4 separate cards in `HomeShortcuts.swift`) | items as `Button` with image+text, hover tint |
 | C7 | `HistoryHeader` | `SyncingHeaderView` | "History" `subhead` secondary · spacer · "Syncing 47.0%" (button → sync overlay) · "Filter" plain blue small button + filter icon | synced / syncing | full content width | New | same |
 | C8 | `TransactionGroupCard` | `HomeView` section | header (day `footnoteMedium` left, weekday `footnote` tertiary right, height 38) + rows; card r10, `card` fill, shadow L1 | — | content width | New | border instead of shadow |
@@ -509,17 +513,20 @@ Restore:            AddressField-style multi-line phrase box with per-word valid
 Full-window overlay on `hero` blue (iOS lock screen: white logo, white text, actions on the dark/blue
 background; we use the hero blue instead of iOS's photo background `image_bg`).
 ```
-                         [Dash wordmark, white]
-                         TESTNET (capsule, non-mainnet only)
-                    Unlock wallet (title2 white)
-         This operation needs your wallet passphrase… (subhead white 80%)
-                 (•••••••••••••••)  white field, r16, 360 w
-                 ☐ For mixing only   (white checkbox + label)
-          [ Unlock ] filledWhiteBlue L        [Touch ID] tintedWhite (when enabled)
-     ── Quick Receive ──  [↙ Quick Receive] tintedWhite M   [⌗ Scan to Send] tintedWhite M
+[Dash wordmark] [TESTNET]                              [QR Quick Receive]
+
+                                Lock
+                           Unlock wallet
+                ( Passphrase                         )
+                [            Use Touch ID            ]
+                ☐ For mixing only   Forgot passphrase?
 ```
-- dash-qt passphrase strings (research 02 §12.3); iOS button names "Quick Receive", "Scan to Send".
-- Wrong passphrase: field shakes (macOS; Cross: red border) + white error text; lockout countdown text.
+- Show the network capsule only off mainnet. Quick Receive opens a sheet while the wallet stays locked.
+- Center the title (title1), focused passphrase field and one large action in a 360 pt column.
+  With an enrolled device and an empty field, the action offers Touch ID or Windows Hello.
+  Only explicit activation starts a device prompt. Typing or choosing mixing only switches the
+  action to Unlock. Enter in the field submits only a nonempty passphrase.
+- Reserve space below the options for errors and retry times. Focus recovery after the last attempt.
 - `UnlockSheet` (operation-triggered unlock while the window is open) = `SheetScaffold` small on `card`
   with the same fields; title from the operation ("Unlock wallet for mixing only" for CoinJoin).
 
@@ -542,7 +549,7 @@ background; we use the hero blue instead of iOS's photo background `image_bg`).
           [See all transactions]
           [Pinned notices, backup reminder and CoinJoin when applicable]
 ```
-- **Hero** (C4): one total (dash-qt Total), floored to the Decimal digits setting (QT-036). Breakdown cells
+- **Hero** (C4): one total (dash-qt Total), in the short form (§5.2). Breakdown cells
   = dash-qt rows Available, Pending, Immature (only when non-zero) (QT-034), each with a one-line
   explanation (`caption2`, new strings: "Spendable now", "Awaiting confirmation", "Mining/masternode
   rewards maturing") — click opens a small explainer popover (iOS `BalanceInfoSheet` pattern). M4 adds
@@ -613,9 +620,10 @@ TopIntro  Send  /  "Send Dash to a Dash address" (new)
                Network fee  0.00000374 Ð
                Size         0.374 kB · 0.00001000 Ð/kB
                Total        0.25000374 Ð   (= 250.00374 mDASH …)
-  [ Cancel ] tintedGray L (default, Return)      [ Send (3) ] filledBlue L (enabled after 3 s)
+  [ Cancel ] tintedGray L (default, Return)      [ Send ] filledBlue L (takes no press for 0.6 s; no countdown)
   ```
-  PSBT variant adds [Create Unsigned] tintedBlue L. Amounts at full precision (iOS uses 8 digits here for
+  As built: no question line, and Using, the fee target and [Create Unsigned] sit in a Details sheet (a fee or
+  coins the user chose stay on the review). A PSBT review has [Create Unsigned] filledBlue L in place of Send. Amounts at full precision (iOS uses 8 digits here for
   the same reason: a confirm that names a rounded fee is wrong).
 - **Result**: iOS shows the new transaction's detail screen (`SuccessTxDetailViewController`, in
   `Tx/Details/TxDetailViewController.swift`) with a [Close] button. Desktop: `ResultView` success = green
@@ -648,7 +656,10 @@ Requested payments history  (headline)
   the buttons go icon+text on a second row.
 - QR centre badge (`dash-logo-square`, 18 % of the side) **only if** the QR is generated with ECC level
   ≥ Q; dash-qt uses level L with a 255-char URI cap (research 02 §6), where a badge would break scanning.
-  Until the engine QR call takes an ECC level, no badge.
+  Until the engine QR call takes an ECC level, no badge. Phone layout: the renderer encodes the same text
+  at level H (`MarkedQrCode`, qrcode-generator) and draws the Dash mark over a cleared centre of about a
+  fifth of the side; the engine's level-L matrix still decides whether the text fits a code at all, and a
+  unit test and a phone e2e decode the drawn code. The window keeps level L with no badge.
 - "Request payment to …" dialog = `SheetScaffold` medium with `QRCard` + `DetailList` (URI, Address,
   Amount, Label, Message, Wallet — each hidden when empty) + [Copy URI] [Copy Address] [Save Image…].
 - Watching for a payment (iOS live watcher) is M5; not in scope now.
@@ -1540,9 +1551,10 @@ glyphFactor: Double = 1.0)` where `AmountUnitDisplay = .glyph | .name(String) | 
 
 | Surface | Style | Example (0.20000000 / 30.39698287) |
 |---|---|---|
-| Overview hero + breakdown | `.floored(digits:)` from the Decimal digits setting (QT-036, default 2) | `0.20` / `30.39` |
-| Transaction rows, menu bar, toasts, notifications, Overview recent rows | **new `.compact`**: exact value, trailing zeros removed down to a minimum of 2 decimals, **never rounded** | `0.20` / `30.39698287` / `-0.50000226` |
-| Confirm sheets, tx detail, PSBT, coin control, CSV, clipboard | `.gui` / `.withUnit` full unit decimals | `0.20000000` / `30.39698287` |
+| Overview, transaction rows, toasts, notifications, balances, captions, Send's fee line | `brief` (MONEY-REVIEW.md, "Figures"): cut down to 2 decimals from one coin and 4 below, or to the Decimal places setting when above 2 (QT-036) | `0.20` / `30.39` / `-0.50` / `<0.0001` |
+| Confirm sheets, results, tx detail, PSBT, tooltips | `exact` / `withUnit`: every duff, trailing zeros removed down to 2 decimals | `0.20` / `30.39698287` |
+| Coin tables | `exact`; on a phone full unit decimals | `0.20` / `30.39698287`; `0.20000000` |
+| CSV | full unit decimals | `0.20000000` / `30.39698287` |
 | Amount entry (editing) | the user's text; on blur reformat with `.compact` | |
 | Technical tables | `.plain(separators: .standard)` full decimals, tabular digits, right-aligned | |
 

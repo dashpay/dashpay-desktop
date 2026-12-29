@@ -23,6 +23,8 @@ const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{43,44}$/;
 /** The two contenders of MG-07's fixture. */
 export const ID_1 = "8ZtWrmgDwJHJnwyoNNsCs5CbE5LedD8eKzmTzpRzR97P";
 export const ID_2 = "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF";
+/** A 63-character unhyphenated contender spelling for issue 597 layout regression checks. */
+export const LONG_CONTEST_LABEL = "dashpaycommunitytreasurygovernanceusernameproposalexample123456";
 /** The voters: a regular masternode, an evonode, a PoSe-banned masternode with an attached key
  * (the governance fixture's MN_A–MN_C). */
 export const VOTER_A = "a1".repeat(32);
@@ -91,11 +93,16 @@ export const FIXTURE_NAMES: ContestedNames = {
     },
   ],
   votesAllowed: 5,
+  nextCursor: null,
 };
 
 export interface NamesWorld {
   /** What `contested_names` answers (the open contests are those whose `endsAt` it read ahead). */
   names: ContestedNames;
+  /** Optional page size for paginated fixture scenarios; `undefined` returns every contest in one page. */
+  pageSize?: number;
+  /** When set, the next paginated call (`cursor !== null`) fails once with `platform.unavailable`. */
+  failNextPageOnce?: boolean;
   /** Both calls fail as a whole: SPV has no masternode list, or Platform can't be reached. */
   unavailable: "list" | "platform" | null;
   /** `vote_name` answers these masternodes with this `rejected` reason, after the broadcast, instead of counting. */
@@ -152,13 +159,47 @@ export function nameHandlers({
   useGrant: (w: World, id: string) => void;
 }): Handlers {
   return {
-    governance_contested_names: ({ walletId }, { world }) => {
+    governance_contested_names: ({ walletId, cursor }, { world }) => {
       const n = world.governance.names;
-      // The facade's order: the masternode list, the wallet, then Platform.
+      let after: [number, string] | null = null;
+      if (cursor !== null && cursor !== undefined) {
+        const sep = cursor.indexOf(":");
+        const msStr = sep > 0 ? cursor.slice(0, sep) : "";
+        const label = sep > 0 ? cursor.slice(sep + 1) : "";
+        if (!/^\d+$/.test(msStr) || !label || label.length > 63 || /[:\s]/.test(label)) {
+          throw fail("invalid_argument", "malformed contested names cursor");
+        }
+        after = [Number(msStr), label];
+      }
+      // The facade's order: invalid arguments, the masternode list, the wallet, then Platform.
       if (n.unavailable === "list") readable(n);
       wallet(world, walletId);
       readable(n);
-      return structuredClone(n.names);
+      if (after && n.failNextPageOnce) {
+        n.failNextPageOnce = false;
+        throw fail("platform.unavailable", "fixture: Platform can't be reached");
+      }
+      if (!n.pageSize) return structuredClone(n.names);
+      const all = n.names.contests;
+      const start = after
+        ? all.findIndex((c) => {
+            const ms = c.endsAt * 1000;
+            return ms > after[0] || (ms === after[0] && c.label > after[1]);
+          })
+        : 0;
+      const slice = start < 0 ? [] : all.slice(start, start + n.pageSize);
+      const hasMore = start >= 0 && start + n.pageSize < all.length;
+      const last = slice[slice.length - 1];
+      const labels = new Set(slice.map((c) => c.label));
+      return {
+        contests: structuredClone(slice),
+        voters: structuredClone(n.names.voters).map((v) => ({
+          ...v,
+          current: v.current.filter((s) => labels.has(s.label)),
+        })),
+        votesAllowed: n.names.votesAllowed,
+        nextCursor: hasMore && last ? `${last.endsAt * 1000}:${last.label}` : null,
+      };
     },
     governance_vote_name: ({ walletId, label, choice, masternodes, grant: grantId }, { world }) => {
       const n = world.governance.names;
@@ -173,7 +214,7 @@ export function nameHandlers({
           kind: "contestLabel",
           label,
         });
-      if (NOW >= contest.endsAt) throw fail("governance.contest_closed", `the contest for ${label} is closed`, { kind: "contestLabel", label });
+      if (NOW >= contest.endsAt) throw fail("governance.contest_closed", `fixture: the contest for ${label} takes no more votes`, { kind: "contestLabel", label });
       if (choice.kind === "towardsIdentity" && !contest.contenders.some((c) => c.identity === choice.identity))
         throw fail("governance.not_a_contender", `${choice.identity} is not a contender`, { kind: "contender", identity: choice.identity });
       wallet(world, walletId);
@@ -288,5 +329,57 @@ export function nameScenarios(base: (theme: ThemeName | null, patch?: (n: NamesW
       w.wallets[0].summary = { ...w.wallets[0].summary, watchOnly: true };
       return w;
     },
+    /** A 63-character unhyphenated contender spelling with unanimous votes from every voter (issue 597). */
+    "names-long-contender": (t: ThemeName | null) =>
+      base(t, (n) => {
+        const first = n.names.contests[0];
+        first.label = LONG_CONTEST_LABEL;
+        first.contenders[0].name = LONG_CONTEST_LABEL;
+        for (const v of n.names.voters) {
+          v.current = [{ label: LONG_CONTEST_LABEL, choice: { kind: "towardsIdentity", identity: ID_1 }, votesUsed: 1 }];
+        }
+      }),
+    /** 36 open contests served in 3 pages of 16: br-matching names span all three pages, plus a voter
+     * choice on page 3, to verify scroll-to-load and cross-page search. */
+    "names-paginated": (t: ThemeName | null) => base(t, paginatedNames),
+    /** Same 3-page list, but the first next-page request fails once and recovers on Try again. */
+    "names-page-fails": (t: ThemeName | null) =>
+      base(t, (n) => {
+        paginatedNames(n);
+        n.failNextPageOnce = true;
+      }),
   };
+}
+
+const PAGINATED_NAMES: readonly [string, string][] = [
+  ["a11ce", "Alice"], ["abraham", "Abraham"], ["char11e", "Charlie"], ["dav1d", "David"],
+  ["emma", "Emma"], ["br0wn", "Brown"], ["frank", "Frank"], ["grace", "Grace"],
+  ["br0", "Bro"], ["henry", "Henry"], ["1saac", "Isaac"], ["ju11a", "Julia"],
+  ["kev1n", "Kevin"], ["1aura", "Laura"], ["mas0n", "Mason"], ["dash-pay", "Dash-Pay"],
+  ["n0ah", "Noah"], ["br0ker", "Broker"], ["011ve", "Olive"], ["pau1", "Paul"],
+  ["qu1nn", "Quinn"], ["brad", "Brad"], ["rache1", "Rachel"], ["sam", "Sam"],
+  ["bryan", "Bryan"], ["t1na", "Tina"], ["uma", "Uma"], ["v1ct0r", "Victor"],
+  ["wendy", "Wendy"], ["xav1er", "Xavier"], ["yara", "Yara"], ["zane", "Zane"],
+  ["bruce", "Bruce"], ["brand0n", "Brandon"], ["br1an", "Brian"], ["br1anfreeman", "BrianFreeman"],
+];
+
+function paginatedNames(n: NamesWorld) {
+  n.pageSize = 16;
+  n.names.contests = PAGINATED_NAMES.map(([label, spelling], i) => ({
+    label,
+    endsAt: NOW + (i + 2) * 3600 * 6,
+    own: false,
+    contenders: [{ identity: ID_1, votes: 30 + (i % 7), name: spelling }],
+    lockVotes: 2,
+    abstainVotes: 0,
+    contendersComplete: true,
+  }));
+  const voterA = n.names.voters.find((v) => v.proTxHash === VOTER_A);
+  if (voterA) {
+    voterA.current.push({
+      label: "br1an",
+      choice: { kind: "towardsIdentity", identity: ID_1 },
+      votesUsed: 1,
+    });
+  }
 }

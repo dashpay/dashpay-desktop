@@ -142,6 +142,10 @@ for path in sorted(sources):
     except (UnicodeDecodeError, OSError):
         continue
     rel = path.relative_to(ROOT)
+    if rel == Path("apps/desktop/scripts/licenses-packages.py"):
+        # A development tool that names two repositories' pages as sources in the license notice: the bare page, in
+        # quotes, is no download. Any longer URL there still fails.
+        text = re.sub(r'"https://github\.com/AppImage/(?:type2-runtime|AppImageKit)"', '""', text)
     for no, line in enumerate(text.splitlines(), 1):
         marker = {".sh": "#", ".yml": "#", ".yaml": "#", "": "#", ".mjs": "//", ".js": "//"}.get(path.suffix)
         code = line.split(marker, 1)[0] if marker else line

@@ -5,6 +5,7 @@ import { CONNECT_LINKS } from "../fixture/connect";
 import { IDENTITY } from "../fixture/dashpay";
 import { installFixture } from "../fixture/index";
 import { FIXTURE_PASSPHRASE, FIXTURE_WALLET_ID } from "../fixture/scenarios";
+import { shortId } from "../contacts/model";
 import { needsPassphrase } from "../tools/grant";
 import { ConnectedAppsModel, connectedKeyCritical, connectedKeyText, disconnectErrorText } from "./connectedApps";
 
@@ -34,7 +35,7 @@ describe("Connected apps list and empty state", () => {
     expect(yappr.label).toBe("Yappr");
     expect(yappr.returnsTo).toBe("yappr.example");
     expect(yappr.keys).toHaveLength(2);
-    expect(connectedKeyText(yappr.keys[0])).toContain("owner and admins can add contracts");
+    expect(connectedKeyText(yappr.keys[0])).toContain("the app or its admins add later");
     expect(connectedKeyCritical(yappr.keys[0])).toContain("doesn't cap tokens");
     expect(connectedKeyText(yappr.keys[1])).toBe("A key that can edit your DashPay profile");
     expect(connectedKeyCritical(yappr.keys[1])).toBeNull();
@@ -126,6 +127,18 @@ describe("Disconnect confirm with fee, passphrase, success and errors", () => {
     expect(after.apps.map((a) => a.label)).toEqual(["Dash Forum"]);
   });
 
+  it("names a disconnected app without a readable name by its ID", async () => {
+    const { fixture, backend, model } = setup("dashpay-connected-apps");
+    fixture.world.connectedApps![0].label = "";
+    const app = (await backend.appConnectList(FIXTURE_WALLET_ID, IDENTITY.alice)).apps[0];
+    await model.openDisconnect(app);
+    const done = model.confirmDisconnect();
+    await vi.waitFor(() => expect(model.grants.pending).not.toBeNull());
+    await model.grants.submit(FIXTURE_PASSPHRASE);
+    await done;
+    expect(model.disconnectedLabel).toBe(`App ${shortId(app.appId)}`);
+  });
+
   it("records responseMayHaveLanded when an in-flight sign-in response may still reach the app", async () => {
     const { fixture, backend, model } = setup("dashpay-connected-apps");
     const { apps } = await backend.appConnectList(FIXTURE_WALLET_ID, IDENTITY.alice);
@@ -167,7 +180,7 @@ describe("Disconnect confirm with fee, passphrase, success and errors", () => {
     fixture.world.disconnectOutcome = "unverifiedKey";
     await model.openDisconnect(yappr);
     expect(model.quote).toBeNull();
-    expect(disconnectErrorText(model.quoteError)).toContain("couldn't confirm which keys on Dash Platform belong to this app");
+    expect(disconnectErrorText(model.quoteError)).toContain("Couldn't tell which keys belong to this app");
 
     // Fee too high refusal at quote time.
     fixture.world.disconnectOutcome = "feeTooHigh";
@@ -179,7 +192,7 @@ describe("Disconnect confirm with fee, passphrase, success and errors", () => {
     fixture.world.disconnectOutcome = "credits";
     await model.openDisconnect(yappr);
     expect(model.quote).toBeNull();
-    expect(disconnectErrorText(model.quoteError)).toContain("more to disable these keys");
+    expect(disconnectErrorText(model.quoteError)).toContain("to disable these keys");
 
     // Not confirmed at disconnect time: shows plain error, refreshes list, and keeps the row in the list.
     fixture.world.disconnectOutcome = "ok";
@@ -252,7 +265,7 @@ describe("Disconnect confirm with fee, passphrase, success and errors", () => {
   });
 
   it("maps generic, fee-change, and provably-unsent disconnect errors accurately", () => {
-    expect(disconnectErrorText({ code: "platform.unavailable", message: "", data: null })).toContain("Make sure Dash Platform is on and connected");
+    expect(disconnectErrorText({ code: "platform.unavailable", message: "", data: null })).toContain("Dash Platform isn't available right now");
     expect(disconnectErrorText({ code: "platform.restored", message: "", data: null })).toContain("Finish checking the restored wallet data");
     expect(disconnectErrorText({ code: "platform.grant_exceeded", message: "", data: null })).toBe(
       "The Dash Platform fee changed while disconnecting, so review the updated fee and try again.",
@@ -267,7 +280,13 @@ describe("Disconnect confirm with fee, passphrase, success and errors", () => {
       "earlier attempt may still be in flight",
     );
     expect(disconnectErrorText({ code: "connect.failed", message: "", data: { kind: "connectFailure", failure: "pendingWrite" } })).toContain(
-      "hasn't settled on Dash Platform yet",
+      "Another change hasn't finished yet",
     );
+  });
+});
+
+describe("a wallet without its keys", () => {
+  it("is told what it needs, not to try again", () => {
+    expect(disconnectErrorText({ code: "signer.no_secret", message: "", data: null })).toBe("Add this wallet's keys first.");
   });
 });

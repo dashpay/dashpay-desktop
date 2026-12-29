@@ -31,10 +31,10 @@ const header = (main: IdentitySummary, contest: string | null = null) =>
   renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
     createElement(BackendContext.Provider, { value: {} as Backend }, createElement(ProfileHeader, { main, contest, walletId: "w", onEdit: () => undefined }))));
 
-describe("Share username on My Profile (PRODUCT #12)", () => {
-  it("shows the button beside Edit Profile when the identity has a username", () => {
+describe("Share username on My profile (PRODUCT #12)", () => {
+  it("shows the button beside Edit profile when the identity has a username", () => {
     const html = header(identity({ names: ["alice"], mainName: "alice" }));
-    expect(html).toMatch(/data-testid="profile-share"[^>]*>Share Username</);
+    expect(html).toMatch(/data-testid="profile-share"[^>]*>Share</);
     expect(html).toContain('data-testid="profile-edit"');
     expect(html).not.toContain("identity-check-transfers");
     // The sheet waits for the button.
@@ -96,7 +96,7 @@ describe("Share username on My Profile (PRODUCT #12)", () => {
     expect(html).toMatch(new RegExp(`<svg[^>]*width="${SHARE_QR_SIZE}"[^>]*data-testid="add-contact-qr"`));
     expect(SHARE_QR_SIZE).toBeGreaterThanOrEqual(240);
     expect(html).toContain(LINK);
-    expect(html).toContain("Copy Link");
+    expect(html).toContain("Copy link");
   });
 
   it("shows no link read for another name than the one the sheet names", () => {

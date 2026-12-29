@@ -79,7 +79,8 @@ impl World {
             None => WithdrawAmount::All,
         };
         self.call(move |net, s, w, id| async move {
-            let ask = (amount, to.as_str(), exit_of.as_deref());
+            let to = (to.as_str(), crate::platform::MovePurpose::Own);
+            let ask = (amount, to, exit_of.as_deref());
             move_to_core(&*net, &s, &w, id, ask, &grant).await
         })
     }
@@ -87,6 +88,89 @@ impl World {
 
 fn credits(credits: u64) -> WithdrawAmount {
     WithdrawAmount::Credits { credits }
+}
+
+/// A top-up from Shielded moves the amount and the cost table's
+/// `platform_top_up_reserve` to a fresh address, then tops up from there.
+/// The quote takes it from the least amount the sheet allows up, into an
+/// empty Platform balance and beside what earlier top-ups left on addresses
+/// ordered before it.
+#[test]
+fn the_reserve_a_shielded_top_up_moves_pays_its_quote() {
+    let version = PlatformVersion::latest();
+    let table = credit_costs::cost_table(version.protocol_version).unwrap();
+    let reserve = table.platform_top_up_reserve;
+    let l = limits();
+    let least = table.top_up_min_duffs * table.credits_per_duff;
+    let w = World::new();
+    let order = w.in_order();
+    let hold = |address, credits| {
+        (w.net.state.lock().unwrap())
+            .entry(address)
+            .or_insert((0, 0))
+            .1 = credits;
+        w.net.tick();
+    };
+    for left in [
+        [reserve - 1, reserve - 1],
+        [reserve + 1, 0],
+        [l.keep(2), 0],
+        [l.keep(2), l.keep(2)],
+        [l.keep(3), l.min_input],
+        [0, 0],
+    ] {
+        hold(order[0], left[0]);
+        hold(order[1], left[1]);
+        for amount in [100 * DASH, 10 * least, 5 * least, least] {
+            hold(order[2], amount + reserve);
+            let q = w.top_up_quote(&me(), credits(amount));
+            let q = q.unwrap_or_else(|e| panic!("{amount} beside {left:?}: {e:?}"));
+            assert_eq!(q.credits, amount);
+        }
+    }
+    // The least amount into an empty Platform balance goes through.
+    let q = w.top_up_quote(&me(), credits(least)).unwrap();
+    assert!(q.debit_credits <= least + reserve);
+    let done = w.confirm_top_up(&q, credits(least), &w.f.grant(q.debit_credits));
+    assert_eq!(done.unwrap().credits, least);
+}
+
+/// The same past the 80th used address, where the balances come from several
+/// requests: what a top-up from Shielded moved to an address of the last one
+/// pays its amount and the fee, whatever smaller balances the first holds.
+#[test]
+fn the_reserve_a_shielded_top_up_moves_pays_past_a_hundred_addresses() {
+    let version = PlatformVersion::latest();
+    let table = credit_costs::cost_table(version.protocol_version).unwrap();
+    let reserve = table.platform_top_up_reserve;
+    let least = table.top_up_min_duffs * table.credits_per_duff;
+    let l = limits();
+    for used in [81, 250] {
+        for left in [
+            [0, 0],
+            [reserve - 1, reserve - 1],
+            [reserve + 1, 0],
+            [l.keep(3), l.min_input],
+        ] {
+            let w = World::new();
+            let mut order = use_addresses(&w, used);
+            order.sort();
+            let paid = order[order.len() - 1];
+            for (address, credits) in [(order[0], left[0]), (order[1], left[1])] {
+                w.net.fund(address, credits);
+            }
+            w.net.fund(paid, least + reserve);
+            let q = w.top_up_quote(&me(), credits(least)).unwrap();
+            assert_eq!(q.credits, least, "{used} {left:?}");
+            assert!(q.debit_credits <= least + reserve, "{used} {left:?}");
+            let done = w.confirm_top_up(&q, credits(least), &w.f.grant(q.debit_credits));
+            assert_eq!(done.unwrap().credits, least, "{used} {left:?}");
+            assert_eq!(w.sent(), 1);
+            let reads = w.net.read_sets.lock().unwrap().clone();
+            assert!(reads.iter().all(|r| r.len() <= MAX_READ_ADDRESSES));
+            assert!(reads.len() > 2 && reads.iter().any(|r| r.contains(&paid)));
+        }
+    }
 }
 
 /// The plan's input 0 is the first selected address in `PlatformAddress`
@@ -108,9 +192,9 @@ fn top_up_from_platform_fee_on_input_0() {
     let q = w.top_up_quote(&me(), credits(DASH)).unwrap();
     assert_eq!(q.credits, DASH);
     assert_eq!(q.fee_credits, l.fee(1));
-    // The fee can take all input 0 keeps: the grant covers the claim and
-    // that remainder, not only the band.
-    assert_eq!(q.debit_credits, 2 * DASH);
+    // The grant covers the claim and the top-up's fee bound, not what
+    // input 0 keeps (#2276).
+    assert_eq!(q.debit_credits, DASH + l.fee_bound(1));
     assert_eq!(q.grant.max_credits, q.debit_credits);
     assert_eq!(q.inputs.len(), 1);
     assert_eq!(q.inputs[0].address, bech32m(&order[1], w.network()));
@@ -757,15 +841,16 @@ fn a_send_on_a_read_behind_a_done_top_up_is_refused() {
     assert_eq!(w.sent(), sent, "nothing signed");
 }
 
-/// The fee can take more than the band, up to all input 0 keeps: the
-/// grant the quote asks for covers it.
+/// The fee can take more than the band, up to the fee bound input 0
+/// keeps: the grant the quote asks for covers it.
 #[test]
 fn a_fee_above_the_band_stays_within_the_grant() {
     let w = World::new();
     let a = w.address(0);
     w.net.fund(a, 2 * DASH);
     let q = w.top_up_quote(&me(), credits(DASH)).unwrap();
-    let fee = 4 * limits().keep(1);
+    let fee = limits().fee_bound(1);
+    assert!(fee > TRANSFER_FEE_BAND * limits().fee(1));
     w.net.fee.store(fee, Ordering::SeqCst);
     let out = w.top_up(credits(DASH)).unwrap();
     assert_eq!(out.state, PlatformActivityState::Done);
@@ -1474,7 +1559,11 @@ fn lock_order_top_up_from_platform_vs_withdraw_vs_move() {
                     &s,
                     &wallet,
                     id,
-                    (credits(DASH), to.as_str(), None),
+                    (
+                        credits(DASH),
+                        (to.as_str(), crate::platform::MovePurpose::Own),
+                        None,
+                    ),
                     &move_grant,
                 ),
             )

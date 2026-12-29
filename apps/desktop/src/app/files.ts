@@ -6,6 +6,7 @@ import { hasCode, type Backend } from "../api/backend";
 import { failureText } from "../onboarding/model";
 import { t } from "../i18n";
 import type { FilePurpose, OpenedFile } from "../api/generated/types";
+import { overOwnSurface } from "./appPresence";
 
 /** UTF-8 text as base64, for `saveFileAs`. */
 export function textToBase64(text: string): string {
@@ -24,19 +25,19 @@ export function base64ToBytes(b64: string): Uint8Array {
 }
 
 /** The open dialog for `purpose`, then the chosen file; `null` when the user cancelled. */
-export const openFile = (b: Pick<Backend, "openFile">, purpose: FilePurpose): Promise<OpenedFile | null> => b.openFile(purpose);
+export const openFile = (b: Pick<Backend, "openFile">, purpose: FilePurpose): Promise<OpenedFile | null> => overOwnSurface(() => b.openFile(purpose));
 
 /** The save dialog, offering `name`, then `text` written there owner-only; the path, `null` when
  * the user cancelled. */
 export const saveText = (b: Pick<Backend, "saveFileAs">, purpose: FilePurpose, name: string, text: string): Promise<string | null> =>
-  b.saveFileAs(purpose, name, textToBase64(text));
+  overOwnSurface(() => b.saveFileAs(purpose, name, textToBase64(text)));
 
 /** `saveText` for bytes already in base64 (a PSBT). */
-export const saveBase64 = (b: Pick<Backend, "saveFileAs">, purpose: FilePurpose, name: string, data: string): Promise<string | null> => b.saveFileAs(purpose, name, data);
+export const saveBase64 = (b: Pick<Backend, "saveFileAs">, purpose: FilePurpose, name: string, data: string): Promise<string | null> => overOwnSurface(() => b.saveFileAs(purpose, name, data));
 
 /** The dialog alone, for a file the engine reads or writes itself (U-04). */
 export const chooseFilePath = (b: Pick<Backend, "chooseFilePath">, purpose: FilePurpose, save: boolean, suggestedName: string | null): Promise<string | null> =>
-  b.chooseFilePath(purpose, save, suggestedName);
+  overOwnSurface(() => b.chooseFilePath(purpose, save, suggestedName));
 
 /** Why a file call failed, for a line under the button. The too-large text is the caller's, which
  * knows what the file was (dash-qt: "PSBT file must be smaller than 100 MiB"). */

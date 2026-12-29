@@ -26,7 +26,11 @@ macro_rules! domains {
         pub(crate) fn invoke<R: Runtime>(invoke: Invoke<R>) -> bool {
             $(
                 if $domain::NAMES.contains(&invoke.message.command()) {
-                    return $domain::invoke(invoke);
+                    // A locked wallet answers only what `locked::ALLOWED` lists.
+                    return match crate::locked::admit(invoke) {
+                        Some(invoke) => $domain::invoke(invoke),
+                        None => true,
+                    };
                 }
             )+
             false
@@ -74,10 +78,12 @@ domains!(
     shell,
     files,
     scan,
+    device,
     governance,
     masternodes,
     rates,
     gift_cards,
+    explore,
     dex,
     bip70,
     walletconnect,

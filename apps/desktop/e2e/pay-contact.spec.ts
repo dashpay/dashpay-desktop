@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { artifactPath, authorize, fixtureUrl, fontsReady, THEMES, trackPageErrors, type Theme, openPaySection } from "./helpers";
+import { artifactPath, authorize, expectNoCreateUnsigned, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, makeWalletWatchOnly, trackPageErrors, type Theme, openPaySection } from "./helpers";
 
 // DP3-06: Pay ▸ To a contact on the fixture backend, whose contact payments follow DP3-01's
 // engine rules (src/fixture/payContact.test.ts): the frequent strip and the picker, U-03's confirm
@@ -46,10 +46,12 @@ test("PAY-MIX Available and the over-balance refusal follow the coin source here
     const c = wallet.coins[0];
     const coin = (vout: number, amount: number, extra: object) => ({ ...c, outpoint: { ...c.outpoint, vout }, amount, spendable: true, confirmations: 10, ...extra });
     wallet.coins = [coin(1, 50_000_000, { coinjoinDenominated: false, coinjoinRounds: null }), coin(2, 10_000_100, { coinjoinDenominated: true, coinjoinRounds: 4 })];
+    w.coinjoin.settings.targetAmountDash = 0.01;
+    w.coinjoin.settings.enabled = true;
     w.coinjoin.mixers[wallet.summary.walletId] = {
-      state: "idle",
+      state: "mixing",
       stopReason: null,
-      status: { kind: "idle" },
+      status: { kind: "mixingInProgress" },
       progress: { overallPercent: 10, denominatedPercent: 10, partiallyMixedPercent: 10, mixedPercent: 10, averageRounds: 4 },
       sessions: [],
       queueSize: 0,
@@ -57,18 +59,18 @@ test("PAY-MIX Available and the over-balance refusal follow the coin source here
   });
   await page.evaluate(`(() => { const f = window.__dwFixture; f.emit({ kind: "coinJoin", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId }); })()`);
   await page.getByTestId("pay-frequent-chip").first().click();
-  await expect(page.getByText("Available: 0.50000000 tDASH")).toBeVisible();
+  await expect(page.getByText("Available: 0.50 tDASH")).toBeVisible();
   await page.getByTestId("pay-amount").fill("0.8");
   const reason =
-    "The amount exceeds the 0.50000000 tDASH a normal payment can spend. To spend fully mixed coins, choose Advanced ▸ Fully mixed funds only (CoinJoin).";
+    "The amount exceeds the 0.50 tDASH a normal payment can spend. To spend fully mixed coins, choose Advanced ▸ Fully mixed funds only (CoinJoin).";
   await expect(page.locator(".field-error")).toHaveText(reason);
   await expect(page.getByTestId("pay-problem")).toHaveText(reason);
   await expect(page.getByTestId("pay-continue")).toBeDisabled();
   expect(await seriousAxeViolations(page)).toEqual([]);
-  await expect(page.getByTestId("pay-from-mixed-balance")).toHaveText("0.10000100 tDASH");
+  await expect(page.getByTestId("pay-from-mixed-balance")).toHaveText("0.10 tDASH");
   await page.getByTestId("pay-from-mixed").getByRole("radio").check();
   await page.getByTestId("pay-amount").fill("0.05");
-  await expect(page.getByText("Available (fully mixed): 0.10000100 tDASH")).toBeVisible();
+  await expect(page.getByText("Available (fully mixed): 0.10 tDASH")).toBeVisible();
   await expect(page.getByTestId("pay-continue")).toBeEnabled();
   expect(errors).toEqual([]);
 });
@@ -85,6 +87,7 @@ test("PAY-MIX r1 a refusal under Selected coins gives no normal-payment or mixin
       coin(2, 40_000_000, { coinjoinDenominated: false, coinjoinRounds: null }),
       coin(3, 10_000_100, { coinjoinDenominated: true, coinjoinRounds: 4 }),
     ];
+    w.coinjoin.settings.enabled = true;
     w.coinjoin.mixers[wallet.summary.walletId] = {
       state: "idle",
       stopReason: null,
@@ -108,7 +111,7 @@ test("PAY-MIX r1 a refusal under Selected coins gives no normal-payment or mixin
 
 test("IOS-050 pays a frequent contact; the confirm sheet names them and Activity attributes it", async ({ page }) => {
   const errors = await openPay(page);
-  await expect(page.getByTestId("pay-frequent-chip").locator(".pay-frequent-name")).toHaveText(["Bob Builder", "dave"]);
+  await expect(page.getByTestId("pay-frequent-chip").locator(".pay-frequent-name")).toHaveText(["Bob Builder", "@dave"]);
   await page.getByTestId("pay-frequent-chip").first().click();
   await expect(page.getByTestId("pay-payee-name")).toHaveText("Bob Builder");
   await expect(page.getByTestId("pay-payee")).toContainText("@bob");
@@ -122,7 +125,7 @@ test("IOS-050 pays a frequent contact; the confirm sheet names them and Activity
   await expect(sheet.locator(".contact-avatar")).toHaveText("BB");
   await expect(sheet).toContainText("Lunch");
   // The contact's address exists only once prepared: no unsigned contact payment.
-  await expect(sheet.getByTestId("pay-confirm-unsigned")).toHaveCount(0);
+  await expectNoCreateUnsigned(page);
   await expect(sheet.getByTestId("pay-confirm-send")).toHaveText("Send");
   await send(page);
   await expect(page.getByTestId("pay-result-sent")).toBeVisible();
@@ -134,39 +137,44 @@ test("IOS-050 pays a frequent contact; the confirm sheet names them and Activity
   expect(errors).toEqual([]);
 });
 
-for (const theme of THEMES) {
-  test(`IOS-050 #82 a wallet that turns watch-only while the contact sheet is open keeps the confirm wording and says why Send went (${theme})`, async ({ page }, info) => {
-    const errors = await openPay(page, "dashpay-registered", theme);
-    await page.getByTestId("pay-frequent-chip").first().click();
-    await fillAmount(page, "0.01");
-    const sheet = page.getByTestId("pay-confirm");
-    await expect(sheet.getByTestId("pay-confirm-send")).toBeVisible();
-    // The status region is there, empty, before the wallet changes, so the reason is announced when it fills.
-    const status = sheet.getByTestId("pay-confirm-watch-only-status");
-    await expect(status).toHaveAttribute("role", "status");
-    await expect(status).toHaveText("");
-    // A refresh of the wallet list while the sheet is open (not the first load: Pay waits for the list)
-    // reports the wallet watch-only.
-    await page.evaluate(`(() => {
-      const f = window.__dwFixture;
-      const wallet = f.world.wallets[0];
-      wallet.summary = { ...wallet.summary, watchOnly: true };
-      f.emit({ kind: "walletLoadChanged", network: f.world.launch.network.dirName, walletId: wallet.summary.walletId, loaded: true });
-    })()`);
-    await expect(sheet.getByTestId("pay-confirm-send")).toHaveCount(0);
-    await expect(sheet.getByRole("heading", { name: "Confirm payment" })).toBeVisible();
-    await expect(sheet).not.toContainText("Unsigned transaction");
-    await expect(sheet).not.toContainText("PSBT");
-    await expect(status).toHaveText("A watch-only wallet cannot pay contacts.");
-    await expect(sheet.getByTestId("pay-confirm-watch-only")).toHaveText("A watch-only wallet cannot pay contacts.");
-    await expect(sheet.getByTestId("pay-confirm-unsigned")).toHaveCount(0);
-    await expect(sheet.getByTestId("pay-confirm-passphrase")).toHaveCount(0);
-    await expect(sheet.getByTestId("pay-confirm-cancel")).toBeVisible();
-    expect(await seriousAxeViolations(page)).toEqual([]);
-    await fontsReady(page);
-    await page.screenshot({ path: artifactPath(info, `${theme}-pay-contact-watch-only-confirm.png`) });
-    expect(errors).toEqual([]);
-  });
+for (const theme of FUNCTIONAL_THEMES) {
+  for (const payee of ["Bob Builder", GRACE]) {
+    test(`IOS-050 #97 a watch-only wallet keeps the payment details for ${payee} without asking to send (${theme})`, async ({ page }, info) => {
+      const errors = await openPay(page, "dashpay-registered", theme);
+      await pickerRow(page, payee).click();
+      await fillAmount(page, "0.01");
+      const sheet = page.getByTestId("pay-confirm");
+      await expect(sheet.getByTestId("pay-confirm-send")).toBeVisible();
+      const question = sheet.locator(".confirm-question");
+      await (payee === GRACE ? expect(question).toHaveText(`Accept ${GRACE}'s contact request and send this payment?`) : expect(question).toHaveCount(0));
+      await expect(sheet.getByTestId("pay-confirm-accept")).toHaveCount(payee === GRACE ? 1 : 0);
+      // The status region is there, empty, before the wallet changes, so the reason is announced when it fills.
+      const status = sheet.getByTestId("pay-confirm-watch-only-status");
+      await expect(status).toHaveAttribute("role", "status");
+      await expect(status).toHaveText("");
+      await makeWalletWatchOnly(page);
+      await expect(sheet.getByTestId("pay-confirm-send")).toHaveCount(0);
+      await expect(sheet).not.toContainText("send this payment?");
+      await expect(sheet).not.toContainText("Accepted with this payment");
+      await expect(sheet.getByTestId("pay-confirm-accept")).toHaveCount(0);
+      await expect(sheet.getByTestId("pay-confirm-contact")).toContainText(payee);
+      await expect(sheet.getByTestId("pay-confirm-total")).toBeVisible();
+      await expect(sheet.getByRole("heading", { name: "Confirm payment" })).toBeVisible();
+      await expect(sheet).not.toContainText("Unsigned transaction");
+      await expect(sheet).not.toContainText("PSBT");
+      await expect(status).toHaveText("A watch-only wallet cannot pay contacts.");
+      await expect(sheet.getByTestId("pay-confirm-watch-only")).toHaveText("A watch-only wallet cannot pay contacts.");
+      await expectNoCreateUnsigned(page);
+      await expect(sheet.getByTestId("pay-confirm-passphrase")).toHaveCount(0);
+      await expect(sheet.getByTestId("pay-confirm-cancel")).toBeVisible();
+      expect(await seriousAxeViolations(page)).toEqual([]);
+      await fontsReady(page);
+      await page.screenshot({ path: artifactPath(info, `${theme}-pay-contact-watch-only${payee === GRACE ? "-request" : ""}-confirm.png`) });
+      await sheet.getByTestId("pay-confirm-cancel").click();
+      await expect(sheet).toHaveCount(0);
+      expect(errors).toEqual([]);
+    });
+  }
 }
 
 test("a picked contact with no amount asks only for an amount; To an address still asks for both", async ({ page }) => {
@@ -182,7 +190,7 @@ test("a picked contact with no amount asks only for an amount; To an address sti
 test("IOS-050 the picker searches the contacts and requests, and Change goes back to it", async ({ page }) => {
   await openPay(page);
   await expect(page.getByTestId("pay-picker-contacts").locator(".contact-row-name")).toContainText(["Bob Builder", "Carol"]);
-  await expect(page.getByTestId("pay-picker-requests").locator(".contact-row-name")).toHaveText(["heidi", GRACE]);
+  await expect(page.getByTestId("pay-picker-requests").locator(".contact-row-name")).toHaveText(["@heidi", GRACE]);
   // Requests are newest first (the engine's order); Pending and Hidden are not payable from here.
   await expect(pickerRow(page, "Frank")).toHaveCount(0);
   await expect(pickerRow(page, "Judy")).toHaveCount(0);
@@ -192,7 +200,8 @@ test("IOS-050 the picker searches the contacts and requests, and Change goes bac
   // A search hides the frequent strip.
   await expect(page.getByTestId("pay-frequent")).toHaveCount(0);
   await pickerRow(page, "Carol").click();
-  await expect(page.getByTestId("pay-banner")).toHaveAttribute("data-kind", "note");
+  // Carol's channel is still being set up, which a payment finishes: no banner.
+  await expect(page.getByTestId("pay-banner")).toHaveCount(0);
   await expect(page.getByTestId("pay-amount")).toBeVisible();
   await page.getByTestId("pay-payee-change").click();
   await expect(page.getByTestId("pay-address")).toBeVisible();
@@ -203,12 +212,12 @@ test("IOS-050 the picker searches the contacts and requests, and Change goes bac
 test("IOS-050 Accept and pay accepts the request and pays it under one passphrase", async ({ page }) => {
   const errors = await openPay(page);
   await pickerRow(page, GRACE).click();
-  await expect(page.getByTestId("pay-banner")).toContainText("Accept and send accepts it and sends the payment in one step.");
+  await expect(page.getByTestId("pay-banner")).toContainText("Accept and pay accepts it and pays in one step.");
   await fillAmount(page, "0.02");
   const sheet = page.getByTestId("pay-confirm");
   await expect(sheet).toContainText(`Accept ${GRACE}'s contact request and send this payment?`);
   await expect(sheet.getByTestId("pay-confirm-accept")).toContainText("Accepted with this payment");
-  await expect(sheet.getByTestId("pay-confirm-send")).toHaveText("Accept and send");
+  await expect(sheet.getByTestId("pay-confirm-send")).toHaveText("Accept and pay");
   await send(page);
   await expect(page.getByTestId("pay-result-sent")).toBeVisible();
   await expect(page.getByTestId("pay-result-note")).toHaveText(`You and ${GRACE} are now contacts.`);
@@ -231,7 +240,7 @@ test("IOS-050 C8: an accept that went through with a payment that did not says b
   await fillAmount(page, "0.02");
   await send(page);
   await expect(page.getByTestId("pay-result-failed")).toBeVisible();
-  await expect(page.getByTestId("pay-result-text")).toHaveText(`You and ${GRACE} are now contacts. No connection to the Dash network. The payment was not sent.`);
+  await expect(page.getByTestId("pay-result-text")).toHaveText(`You and ${GRACE} are now contacts. No connection to the Dash network. Try again once connected.`);
   expect(await world(page, (w) => w.leases.filter((l) => l.flow === "acceptAndPay").map((l) => l.state.kind))).toEqual(["ended"]);
   await page.getByTestId("pay-result-back").click();
   await world(page, (w) => (w.send.broadcast = "ok"));
@@ -262,8 +271,7 @@ test("an unfunded accept-and-pay offers a top-up and keeps the payment for revie
   await page.getByTestId("pay-confirm-send").click();
   await expect(page.getByTestId("pay-confirm-error")).toHaveText("The passphrase you entered was incorrect.");
   await send(page);
-  await page.getByTestId("topup-pay").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("topup-pay"));
   await expect(page.getByTestId("topup-body")).toHaveAttribute("data-outcome", "applied");
   await page.getByTestId("topup-done").click();
   await expect(page.getByTestId("pay-confirm")).toHaveCount(0);
@@ -279,7 +287,7 @@ test("IOS-050 Accept and pay when another device accepted first pays under the s
   await openPay(page);
   await pickerRow(page, GRACE).click();
   await fillAmount(page, "0.02");
-  await expect(page.getByTestId("pay-confirm-send")).toHaveText("Accept and send");
+  await expect(page.getByTestId("pay-confirm-send")).toHaveText("Accept and pay");
   // Accepted elsewhere while the sheet was open: the engine says `contact.already_contact`.
   await world(page, (w) => {
     const grace = w.dashpay.contacts.find((c) => c.summary.username === "grace")!;
@@ -375,11 +383,11 @@ test("IOS-074 the pane's Pay and Accept and pay open the tab on that contact", a
   await row(GRACE).click();
   await page.getByTestId("contact-accept-pay").click();
   await expect(page.getByTestId("pay-payee-name")).toHaveText(GRACE);
-  await expect(page.getByTestId("pay-banner")).toContainText("Accept and send");
+  await expect(page.getByTestId("pay-banner")).toContainText("Accept and pay");
   // dave's lock: the pane says so and Pay leads to the banner.
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "contacts" }));
   await row("dave").click();
-  await expect(page.getByTestId("contact-pane-note")).toHaveText("A payment to this contact may have been sent. The Send screen shows it and checks it again.");
+  await expect(page.getByTestId("contact-pane-note")).toHaveText("A payment to this contact may have been sent. Send shows it.");
   await page.getByTestId("contact-pay").click();
   await expect(page.getByTestId("pay-banner")).toHaveAttribute("data-kind", "paymentLock");
 });
@@ -404,7 +412,7 @@ const STATES: Record<string, { scenario?: string; go: (page: Page) => Promise<un
   none: { scenario: "dashpay-no-identity", go: (page) => page.getByTestId("pay-contact-none").waitFor() },
 };
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   for (const [name, { scenario, go }] of Object.entries(STATES)) {
     test(`pay-contact ${name} ${theme}: 0 serious axe issues`, async ({ page }, info) => {
       const errors = await openPay(page, scenario, theme);
@@ -463,10 +471,12 @@ test("ROW73 a payment of all the normal funds shows no refusal behind its result
     wallet.coins = [coin(1, 50_000_000, { coinjoinDenominated: false, coinjoinRounds: null }), coin(2, 100_001_000, { coinjoinDenominated: true, coinjoinRounds: 1 })];
     const b = wallet.summary.balances!;
     wallet.summary = { ...wallet.summary, balances: { ...b, confirmed: 150_001_000, total: b.total - b.confirmed + 150_001_000 } };
+    w.coinjoin.settings.targetAmountDash = 0.01;
+    w.coinjoin.settings.enabled = true;
     w.coinjoin.mixers[wallet.summary.walletId] = {
-      state: "idle",
+      state: "mixing",
       stopReason: null,
-      status: { kind: "idle" },
+      status: { kind: "mixingInProgress" },
       progress: { overallPercent: 20, denominatedPercent: 100, partiallyMixedPercent: 100, mixedPercent: 0, averageRounds: 1 },
       sessions: [],
       queueSize: 0,
@@ -508,12 +518,12 @@ test("ROW73 a payment of all the normal funds shows no refusal behind its result
   expect((await calls()).filter((c) => c === "draft_prepare" || c === "draft_broadcast")).toEqual(["draft_prepare", "draft_broadcast"]);
 });
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`private request cannot be paid (${theme})`, async ({ page }, info) => {
     await openPay(page, "dashpay-private-request", theme);
     await pickerRow(page, GRACE).click();
     await page.getByTestId("pay-amount").fill("0.02");
-    const refusal = page.getByText("They sent you a private contact request. DashPay Desktop can't reply to private requests yet, so it can't pay them. You can ignore the request in Contacts.");
+    const refusal = page.getByText("They sent you a private contact request, which this version can't pay. You can ignore it in Contacts.");
     await expect(refusal).toBeVisible();
     await expect(page.getByTestId("pay-continue")).toBeDisabled();
     await refusal.scrollIntoViewIfNeeded();
@@ -521,3 +531,17 @@ for (const theme of THEMES) {
     await page.screenshot({ path: artifactPath(info, `private-request-pay-${theme}.png`) });
   });
 }
+
+test("a contact payment whose prepare fails inside the engine reads as a plain not-sent result; its message is under Details only", async ({ page }) => {
+  await openPay(page);
+  await page.evaluate(() => window.__dwFixture!.fail("draft_prepare", "none"));
+  await pickerRow(page, "Bob Builder").click();
+  await fillAmount(page, "0.02");
+  await send(page);
+  await expect(page.getByTestId("pay-result-failed")).toBeVisible();
+  // Any failure of a contact payment's prepare sent nothing; the engine's words wait under Details.
+  await expect(page.getByTestId("pay-result-text")).toHaveText("No money was sent. Try again.");
+  await expect(page.getByTestId("pay-result").getByText(/fixture: an internal error/)).toBeHidden();
+  await page.getByTestId("pay-result-error-toggle").click();
+  await expect(page.getByTestId("pay-result-error-code")).toContainText("internal: fixture: an internal error with no data");
+});

@@ -10,24 +10,41 @@ pub mod bridge;
 pub mod codegen;
 pub mod coverage;
 mod device;
+pub mod device_unlock;
+#[cfg(test)]
+mod device_unlock_tests;
 pub mod dto;
 pub mod error;
 #[cfg(test)]
 mod governance_vectors_tests;
 #[cfg(test)]
 mod history_vectors_tests;
+mod https;
 pub mod instance;
 mod ipc;
 #[cfg(test)]
 mod ipc_tests;
 pub mod launch;
+mod locked;
+#[cfg(test)]
+mod locked_tests;
+mod log_line;
+pub mod logfile;
 #[cfg(test)]
 mod masternodes_tests;
+mod payment_words;
+pub mod phrase_backup;
+pub mod pin_unlock;
+#[cfg(test)]
+mod pin_unlock_tests;
 #[cfg(target_os = "linux")]
 mod portal;
+#[cfg(test)]
+mod quit_tests;
 pub mod settings;
 pub mod shell;
 pub mod state;
+mod sync_owner;
 pub mod updates;
 #[cfg(test)]
 mod upgrade_path_tests;
@@ -36,11 +53,15 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+#[cfg(desktop)]
+use tauri::RunEvent;
 use tauri::plugin::TauriPlugin;
-use tauri::{Manager, RunEvent, Runtime, Url};
+use tauri::{Manager, Runtime, Url};
 
 use crate::error::{AppCode, AppError};
-use crate::launch::{LaunchOptions, ParseOutcome};
+use crate::launch::LaunchOptions;
+#[cfg(desktop)]
+use crate::launch::ParseOutcome;
 use crate::shell::Shell;
 use crate::shell::links::LinkSource;
 use crate::state::AppState;
@@ -122,7 +143,7 @@ fn exit_on_signal<R: Runtime>(app: tauri::AppHandle<R>) {
 ///   create GBM EGL display", so the window never draws. A hybrid laptop whose
 ///   display runs on the integrated GPU loses DMA-BUF too: slower, not broken.
 ///   Flatpak hides `/sys/module`; the other probes are visible there.
-/// - In the AppImage ([`shell::appimage::current`]). It bundles Ubuntu 22.04's WebKitGTK,
+/// - In the AppImage ([`shell::appimage::current`]). It bundles a WebKitGTK built on Ubuntu 22.04,
 ///   whose DMA-BUF buffers go through the host's own GBM, Mesa and kernel
 ///   driver, of any age: a pairing no one tested (#1638). The .deb and the
 ///   Flatpak use a WebKitGTK built for the graphics stack they run on.
@@ -230,23 +251,124 @@ fn ms_since_process_start(stat: &str, uptime: &str) -> Option<u64> {
     Some(now.checked_sub(start)? * 10)
 }
 
-/// Installs the process's logger: `filter` (EnvFilter syntax) to stderr,
-/// every line through [`dw_uri::redact::RedactingWriter`], so no link or
-/// part of one reaches a log (DASHPAY §3.8, DP5-01 D14).
-pub fn install_logging(filter: &str) -> Result<(), String> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
-        // No colour: the redaction reads escape sequences as delimiters,
-        // and plain text leaves it nothing to get wrong (review r1 #1).
-        .with_ansi(false)
-        .with_writer(|| dw_uri::redact::RedactingWriter::new(std::io::stderr()))
+/// What the log file keeps; `DW_LOG`'s filter is added to it. Warnings and
+/// errors from every source; info only from those named here, whose lines are
+/// the same whether or not a block, or a moment, had a payment of the wallet's.
+/// So a source added later writes no info by itself. The sources at `error` warn
+/// of what ordinary payments bring too: a lock's proof that takes long, a
+/// broadcast that waits for a peer. [`log_line`] judges single lines.
+pub const FILE_LOG_FILTER: &str = "warn,dw_app=info,dw_engine::engine=info,\
+     dw_engine::platform::bringup=info,dw_engine::rates=info,\
+     dw_engine::store_upgrade=info,dw_store_upgrade=info,\
+     dash_spv::client::lifecycle=info,dash_spv::client::sync_coordinator=info,\
+     dash_spv::network=info,dash_spv::storage=info,\
+     dash_spv::sync::block_headers=info,dash_spv::sync::chainlock=info,\
+     dash_spv::sync::filter_headers=info,dash_spv::sync::filters=info,\
+     dash_spv::sync::masternodes=info,dash_spv::sync::sync_coordinator=info,\
+     dash_spv::sync::sync_manager=info,\
+     dash_spv::client::transactions=error,dash_spv::sync::filters::pipeline=error,\
+     dash_spv::sync::mempool=error,dash_spv::validation::instantlock=error,\
+     dash_sdk::platform::transition=error,\
+     platform_wallet::wallet::asset_lock=error,\
+     platform_wallet::wallet::identity::network::registration=error,\
+     platform_wallet::wallet::platform_addresses=error,\
+     platform_wallet::wallet::shielded::fund_from_asset_lock=error,\
+     platform_wallet::wallet::shielded::operations=error";
+
+/// The log file's filter: [`FILE_LOG_FILTER`], then `DW_LOG`'s directives,
+/// which win where both name a target.
+pub fn file_log_filter(dw_log: Option<&str>) -> String {
+    match dw_log {
+        Some(more) => format!("{FILE_LOG_FILTER},{more}"),
+        None => FILE_LOG_FILTER.to_owned(),
+    }
+}
+
+/// A phone's filters, of what is printed and of the log file. A `debug` build
+/// prints at info where `DW_LOG` says nothing, which the file does not follow.
+#[cfg(any(mobile, test))]
+pub(crate) fn phone_log_filters(dw_log: Option<String>, debug: bool) -> (Option<String>, String) {
+    let file = file_log_filter(dw_log.as_deref());
+    (dw_log.or_else(|| debug.then(|| "info".to_owned())), file)
+}
+
+/// Whether [`install_logging`] gave the logger a file sink.
+static LOGS_TO_FILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Installs the process's logger. Each sink takes its own filter (EnvFilter
+/// syntax): `stderr`, and `file` for the log file, which keeps the events
+/// until [`open_log_file`] names it. Every line goes through
+/// [`dw_uri::redact::RedactingWriter`], so no link or part of one reaches
+/// a log (DASHPAY §3.8, DP5-01 D14). The file, which people send on, also
+/// holds nothing of a payment or of who made it ([`log_line`]).
+pub fn install_logging(stderr: Option<&str>, file: Option<&str>) -> Result<(), String> {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
+    use tracing_subscriber::{EnvFilter, Layer as _};
+    // No colour: the redaction reads escape sequences as delimiters,
+    // and plain text leaves it nothing to get wrong (review r1 #1).
+    let stderr = stderr.map(|filter| {
+        tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(|| dw_uri::redact::RedactingWriter::new(std::io::stderr()))
+            .with_filter(EnvFilter::new(filter))
+    });
+    let to_file = file.map(|filter| {
+        tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .event_format(log_line::LogLine)
+            .fmt_fields(log_line::NoFields)
+            .with_writer(|| dw_uri::redact::RedactingWriter::new(logfile::LogFile))
+            .with_filter(EnvFilter::new(filter))
+    });
+    tracing_subscriber::registry()
+        .with(stderr)
+        .with(to_file)
         .try_init()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    LOGS_TO_FILE.store(file.is_some(), std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+/// Names the log file of the data root `root`, when the logger has a file
+/// sink, and says which build this launch is. A file that cannot be opened
+/// is reported and the app runs on without it.
+pub fn open_log_file(root: &Path) {
+    if !LOGS_TO_FILE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    match logfile::open(root) {
+        Ok(()) => tracing::info!(
+            version = dw_engine::BUILD_VERSION,
+            os = std::env::consts::OS,
+            arch = std::env::consts::ARCH,
+            "DashPay started"
+        ),
+        Err(e) => eprintln!("dashpay-desktop: no log file: {e}"),
+    }
+}
+
+/// Also logs every panic, so the log file a phone shares after a crash says
+/// what ended the last run. The logger's writers redact it.
+#[cfg_attr(desktop, allow(dead_code))]
+pub fn log_panics() {
+    let printed = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        printed(info);
+        let thread = std::thread::current();
+        let at = info.location();
+        tracing::error!(
+            thread = thread.name().unwrap_or("<unnamed>"),
+            file = at.map_or("", |at| at.file()),
+            line = at.map_or(0, |at| at.line()),
+            "panicked: {}",
+            info.payload_as_str().unwrap_or_default()
+        );
+    }));
 }
 
 /// One startup phase, milliseconds from `run`. The same line the cold-start
-/// harness reads (`dw-app: startup <phase> <ms>`), and an info log when
-/// `DW_LOG` is set.
+/// harness reads (`dw-app: startup <phase> <ms>`), and an info log.
 pub(crate) fn startup_phase(started: Instant, phase: &str) {
     let ms = started.elapsed().as_millis();
     tracing::info!(phase, elapsed_ms = ms as u64, "startup");
@@ -310,18 +432,28 @@ fn app_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
-/// Entry point of the `dashpay-desktop` binary.
+/// The app's entry point: `main` of the `dashpay-desktop` binary, and on
+/// Android and iOS the native library's start (`mobile_entry_point`).
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(desktop)]
+    run_desktop();
+    #[cfg(mobile)]
+    shell::mobile::run();
+}
+
+#[cfg(desktop)]
+fn run_desktop() {
     let started = Instant::now();
     // A panic message may quote a link: printed redacted (DP5-01 D14).
     dw_uri::redact::redact_panics();
     // `DW_LOG=info,dw_engine=debug` (EnvFilter syntax) logs to stderr, as
-    // dwcli's `DWCLI_LOG` does (BL-162). Off by default, without colour,
-    // and a logger already set is reported, not a panic.
-    if let Ok(filter) = std::env::var("DW_LOG")
-        && let Err(e) = install_logging(&filter)
-    {
-        eprintln!("DW_LOG ignored: {e}");
+    // dwcli's `DWCLI_LOG` does (BL-162), without colour; a logger already
+    // set is reported, not a panic. The log file is kept with or without
+    // it; `DW_LOG` adds to what the file keeps.
+    let filter = std::env::var("DW_LOG").ok();
+    if let Err(e) = install_logging(filter.as_deref(), Some(&file_log_filter(filter.as_deref()))) {
+        eprintln!("logging is off: {e}");
     }
     // U5 measures cold start from spawn: harnesses add this to the marks.
     #[cfg(target_os = "linux")]
@@ -332,7 +464,7 @@ pub fn run() {
     {
         eprintln!("dw-app: startup before-run {ms}");
     }
-    let mut launch = match launch::parse(std::env::args().skip(1)) {
+    let mut launch = match launch::parse(shell::appimage::launch_args()) {
         Ok(ParseOutcome::Run(o)) => *o,
         Ok(ParseOutcome::Help) => {
             println!("{}", launch::usage());
@@ -380,6 +512,7 @@ pub fn run() {
         exit_launch("data-root", 1);
     });
     launch.data_dir = Some(root.clone());
+    shell::texts::load(&root);
     startup_phase(started, "data-root");
     // The instance lock ends a second launch on this root that cannot hand
     // its links over; it is taken before the main window, webview or tray
@@ -422,9 +555,7 @@ pub fn run() {
         base = base.plugin(window_state);
     }
     base = base.plugin(tauri_plugin_dialog::init());
-    if updates::build_has_updater(context.config()) {
-        base = base.plugin(updates::plugin());
-    }
+    base = updates::register(base, context.config());
     let vault = dw_vault::VaultConfig {
         device_auth: device::provider(),
         ..Default::default()
@@ -487,12 +618,20 @@ pub fn run() {
         if let RunEvent::Exit = event
             && let Some(state) = handle.try_state::<AppState>()
         {
+            #[cfg(desktop)]
+            shell::quit::end_if_stuck(shell::quit::ENGINE_LIMIT);
             shell::quit::hide_for_exit(handle);
-            // Flush and release every wallet database before the process ends.
-            // Boxed: this is the main thread (#2094).
-            if let Err(e) = tauri::async_runtime::block_on(Box::pin(state.shutdown_engine())) {
-                eprintln!("dashpay-desktop: engine shutdown: {e}");
-            }
+            // First: neither the clipboard nor the claim, which may wait for others, holds it up.
+            let limit = state.begin_quit();
+            #[cfg(desktop)]
+            shell::quit::end_if_stuck(limit);
+            #[cfg(desktop)]
+            shell::device::clear_secret();
+            // Before the wait: a launch during it would hand itself to this
+            // process and end, showing nothing. Without the claim it waits
+            // for the instance lock, or says why it can't open.
+            shell::native::release_single_instance(handle);
+            shell::quit::close_engine(handle, limit);
         }
         // An AppImage restarts off its old mount; elsewhere Tauri restarts.
         #[cfg(target_os = "linux")]
@@ -507,6 +646,7 @@ pub fn run() {
 /// Ends a launch that cannot run. A `selftest` build first appends `exit
 /// <reason>` to the link trace: a launch the OS starts has no console
 /// (U-01 D25).
+#[cfg(desktop)]
 fn exit_launch(reason: &str, code: i32) -> ! {
     #[cfg(feature = "selftest")]
     selftest_trace(&format!("exit {reason}"));
@@ -530,7 +670,7 @@ pub fn builder_with_vault<R: Runtime>(
 }
 
 /// The app on `base` (which `run` gives the native plugins).
-fn app_builder<R: Runtime>(
+pub(crate) fn app_builder<R: Runtime>(
     base: tauri::Builder<R>,
     mut launch: LaunchOptions,
     started: Instant,
@@ -545,10 +685,15 @@ fn app_builder<R: Runtime>(
         .plugin(shell::camera::plugin())
         .on_permission_request(shell::camera::on_permission_request)
         // Start-up breakdown for U5, next to the renderer's own marks (`startup_mark`).
-        .on_page_load(move |_, payload| {
+        .on_page_load(move |webview, payload| {
             let mark = match payload.event() {
                 tauri::webview::PageLoadEvent::Started => {
                     shell::webview_health::page_load_started();
+                    if let Some(state) = webview.try_state::<AppState>()
+                        && let Some(session) = state.session_for_lock()
+                    {
+                        session.no_draft_waits();
+                    }
                     "page-load-started"
                 }
                 tauri::webview::PageLoadEvent::Finished => "page-load-finished",
@@ -568,16 +713,28 @@ fn app_builder<R: Runtime>(
                     .and_then(|root| settings::read(root).theme)
             });
             let window_size = launch.window_size;
+            #[cfg(mobile)]
+            let launch_theme_unset = theme.is_none();
             let handle = app.handle().clone();
             // No engine yet. This hook is the event loop's Ready: it has
             // already created the window, and nothing paints until it
             // returns. The build (runtime, rates client) runs afterwards.
+            // Without `--datadir` (Android and iOS, and tests): the app's own
+            // data directory, created owner-only and canonical as `run` makes it.
             let state = AppState::pending(&handle, launch, started, vault, || {
-                handle
+                let dir = handle
                     .path()
                     .app_data_dir()
-                    .map_err(|e| AppError::app(AppCode::DataDir, e.to_string()))
+                    .map_err(|e| AppError::app(AppCode::DataDir, e.to_string()))?;
+                instance::data_root(Some(&dir), || None).map_err(|e| {
+                    AppError::app(
+                        AppCode::DataDir,
+                        format!("cannot create {}: {e}", dir.display()),
+                    )
+                })
             })?;
+            // The data root is this launch's alone now (the instance lock).
+            open_log_file(&state.data_root);
             // After the state: it resolves the saved network choice.
             let title = window_title(&state.window_network());
             #[cfg(all(target_os = "linux", not(test)))]
@@ -591,6 +748,7 @@ fn app_builder<R: Runtime>(
                     window.set_size(tauri::LogicalSize::new(width, height))?;
                     // Centred for the configured size; a smaller desktop would
                     // otherwise leave the resized window partly off-screen.
+                    #[cfg(desktop)]
                     window.center()?;
                 }
                 window.show()?;
@@ -598,6 +756,11 @@ fn app_builder<R: Runtime>(
                 shell::webview_health::install(&window);
             }
             startup_phase(started, "window-ready");
+            // A phone's data root is found only now: its saved appearance too.
+            #[cfg(mobile)]
+            if launch_theme_unset {
+                (state.apply_theme)(settings::read(&state.data_root).theme);
+            }
             app.manage(state);
             #[cfg(test)]
             if let Some(hook) = crate::state::take_engine_start_hook() {
@@ -607,6 +770,15 @@ fn app_builder<R: Runtime>(
             }
             #[cfg(not(test))]
             app.state::<AppState>().start_engine();
+            // A phone's web view takes a while to start: the network opens meanwhile.
+            #[cfg(all(mobile, not(test)))]
+            {
+                let app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    api::network::prewarm_window_network(&state).await;
+                });
+            }
             exit_on_signal(handle);
             Ok(())
         })
@@ -615,6 +787,39 @@ fn app_builder<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The log file keeps its own sources' info, and `DW_LOG` adds to that
+    /// rather than replacing it.
+    #[test]
+    fn the_log_file_filter_adds_dw_log_to_its_own() {
+        use tracing_subscriber::EnvFilter;
+        assert_eq!(file_log_filter(None), FILE_LOG_FILTER);
+        let filter = |dw_log| {
+            file_log_filter(dw_log)
+                .parse::<EnvFilter>()
+                .unwrap()
+                .to_string()
+        };
+        let own = filter(None);
+        assert!(own.contains("dw_app=info"), "{own}");
+        let more = filter(Some("dw_engine=debug"));
+        assert!(more.contains("dw_engine=debug"), "{more}");
+        assert!(more.contains("dash_spv::sync::mempool=error"), "{more}");
+        assert!(more.contains("dw_app=info"), "{more}");
+    }
+
+    /// A tester's build prints more and keeps the same file as a release.
+    #[test]
+    fn a_debug_phone_build_keeps_the_same_file() {
+        for debug in [true, false] {
+            let (printed, file) = phone_log_filters(None, debug);
+            assert_eq!(printed.as_deref(), debug.then_some("info"));
+            assert_eq!(file, FILE_LOG_FILTER);
+        }
+        let (printed, file) = phone_log_filters(Some("dw_app=debug".into()), true);
+        assert_eq!(printed.as_deref(), Some("dw_app=debug"));
+        assert_eq!(file, format!("{FILE_LOG_FILTER},dw_app=debug"));
+    }
 
     #[test]
     fn time_since_process_start_reads_the_kernel_clocks() {
@@ -1030,7 +1235,7 @@ mod tests {
         let desktop = include_str!("../linux/dashpay-desktop.desktop");
         assert!(desktop.lines().any(|line| line == "Name=DashPay Desktop"));
         assert!(!desktop.contains("Name={{name}}"));
-        assert!(desktop.lines().any(|line| line == "Exec={{exec}} %u"));
+        assert!(desktop.lines().any(|line| line == "Exec={{exec}} -- %u"));
         assert!(desktop.lines().any(|line| line == "Icon={{icon}}"));
         let schemes: Vec<&str> = conf["plugins"]["deep-link"]["desktop"]["schemes"]
             .as_array()

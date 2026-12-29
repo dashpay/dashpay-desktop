@@ -4,6 +4,9 @@
 // unit; the text is built from that exact integer, so nothing rounds again (no float ever reaches
 // Intl.NumberFormat). testdata/fiat_convert.json pins the rounding.
 
+import { isolated } from "./amount";
+import { typedAmount } from "./typedAmount";
+
 const DUFFS_PER_DASH = 100_000_000n;
 
 /** ISO 4217 minor units where they are not 2. Pinned here rather than read from Intl: the webviews
@@ -15,7 +18,7 @@ const MINOR_UNITS: Record<string, number> = {
 };
 
 /** Codes a source lists that are not a local currency: crypto, metals, units of account. */
-const NOT_LOCAL = new Set(["BTC", "ETH", "LTC", "XAG", "XAU", "XDR", "CLF", "USDT", "USDC"]);
+const NOT_LOCAL = new Set(["BTC", "ETH", "LTC", "XAG", "XAU", "XDR", "CLF", "USDT", "USDC", "APE", "BCH", "PAX", "SOL", "XRP"]);
 
 export function isLocalCurrency(code: string): boolean {
   return /^[A-Z]{3}$/.test(code) && !NOT_LOCAL.has(code);
@@ -74,7 +77,7 @@ export function minorToDuffs(minor: bigint, price: string, currency: string): bi
 /** Typed fiat text to minor units: digits with at most one "." and at most the currency's decimals;
  * spaces and thin spaces are ignored, as in DASH amounts. `null` when it is not such a number. */
 export function parseFiat(text: string, currency: string): bigint | null {
-  const t = text.replace(/[\s ]/g, "");
+  const t = (typedAmount(text) ?? "").replace(/[\s ]/g, "");
   const m = /^([0-9]*)(?:\.([0-9]*))?$/.exec(t);
   if (!m || t === "" || t === "." || m[1].length > 15) return null;
   const e = minorUnits(currency);
@@ -111,23 +114,17 @@ export function formatMinor(minor: bigint, currency: string, locale?: string): s
 }
 
 /** The fiat line of an amount: `null` for 0 or a bad price ("never 0"); "< US$0.01" when a non-zero
- * amount rounds to nothing. The sign is the DASH amount's to show, so this is of the magnitude. */
+ * amount rounds to nothing, isolated so right-to-left text cannot mirror it (B-18). The sign is the
+ * DASH amount's to show, so this is of the magnitude. */
 export function fiatText(duffs: number, price: string, currency: string, locale?: string): string | null {
   if (!Number.isSafeInteger(duffs) || duffs === 0) return null;
   const minor = duffsToMinor(Math.abs(duffs), price, currency);
   if (minor === null) return null;
-  if (minor === 0n) return `< ${formatMinor(1n, currency, locale)}`;
+  if (minor === 0n) return isolated(`< ${formatMinor(1n, currency, locale)}`);
   return formatMinor(minor, currency, locale);
 }
 
-/** The currency's name in the locale, or its code. */
-export function currencyName(code: string, locale?: string): string {
-  try {
-    return new Intl.DisplayNames(locale ? [locale] : undefined, { type: "currency" }).of(code) ?? code;
-  } catch {
-    return code;
-  }
-}
+export { currencyName } from "./currencies";
 
 /** The currency prices start in: the saved one, else the system region's (`Backend.regionLocale`),
  * never the UI language's. */
@@ -146,12 +143,14 @@ export function localeCurrency(locale: string | undefined): string {
   return (region && REGION_CURRENCY[region]) || "USD";
 }
 
-const EURO = "AD AT BE CY DE EE ES FI FR GR HR IE IT LT LU LV MC ME MT NL PT SI SK SM VA XK".split(" ");
+const EURO = "AD AT AX BE BG BL CY DE EA EE ES FI FR GF GP GR HR IC IE IT LT LU LV MC ME MF MQ MT NL PM PT RE SI SK SM TF VA XK YT".split(" ");
+const EAST_CARIBBEAN = "AG AI DM GD KN LC MS VC".split(" ");
 
-const REGION_CURRENCY: Record<string, string> = {
+export const REGION_CURRENCY: Record<string, string> = {
   ...Object.fromEntries(EURO.map((r) => [r, "EUR"])),
+  ...Object.fromEntries(EAST_CARIBBEAN.map((r) => [r, "XCD"])),
   AE: "AED", AF: "AFN", AL: "ALL", AM: "AMD", AO: "AOA", AR: "ARS", AU: "AUD", AZ: "AZN", BA: "BAM", BB: "BBD",
-  BD: "BDT", BG: "BGN", BH: "BHD", BI: "BIF", BM: "BMD", BN: "BND", BO: "BOB", BR: "BRL", BS: "BSD", BT: "BTN",
+  BD: "BDT", BH: "BHD", BI: "BIF", BM: "BMD", BN: "BND", BO: "BOB", BR: "BRL", BS: "BSD", BT: "BTN",
   BW: "BWP", BY: "BYN", BZ: "BZD", CA: "CAD", CD: "CDF", CH: "CHF", CL: "CLP", CN: "CNY", CO: "COP", CR: "CRC",
   CU: "CUP", CV: "CVE", CZ: "CZK", DJ: "DJF", DK: "DKK", DO: "DOP", DZ: "DZD", EG: "EGP", ER: "ERN", ET: "ETB",
   FJ: "FJD", GB: "GBP", GE: "GEL", GH: "GHS", GM: "GMD", GN: "GNF", GT: "GTQ", GY: "GYD", HK: "HKD", HN: "HNL",
@@ -167,4 +166,9 @@ const REGION_CURRENCY: Record<string, string> = {
   CM: "XAF", CF: "XAF", TD: "XAF", CG: "XAF", GQ: "XAF", GA: "XAF",
   BJ: "XOF", BF: "XOF", CI: "XOF", GW: "XOF", ML: "XOF", NE: "XOF", SN: "XOF", TG: "XOF",
   PF: "XPF", NC: "XPF", WF: "XPF", EC: "USD", PR: "USD",
+  // Territories and small states on a larger neighbour's money, or their own. A region left out starts in USD: it uses it,
+  // or no price source quotes its currency (Curaçao, Sint Maarten, Sierra Leone, Zimbabwe).
+  AC: "SHP", AW: "AWG", BV: "NOK", CC: "AUD", CK: "NZD", CQ: "GBP", CX: "AUD", EH: "MAD", FK: "FKP", FO: "DKK", GG: "GBP", GI: "GIP",
+  GL: "DKK", GS: "GBP", HM: "AUD", IM: "GBP", JE: "GBP", KI: "AUD", KP: "KPW", LI: "CHF", LS: "ZAR", NF: "AUD",
+  NR: "AUD", NU: "NZD", PN: "NZD", PS: "ILS", SH: "SHP", SJ: "NOK", ST: "STN", SZ: "SZL", TA: "GBP", TK: "NZD", TV: "AUD",
 };

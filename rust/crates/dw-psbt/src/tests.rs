@@ -174,6 +174,40 @@ async fn test_qt_079_signatures_equal_walletprocesspsbt() {
     assert!(rate < MAX_BROADCAST_FEE_PER_KB);
 }
 
+/// A special transaction's sighash commits to its payload, which the review
+/// does not show: nothing of one is signed, whatever its type.
+#[tokio::test]
+async fn special_transactions_are_not_signed() {
+    use dashcore::transaction::special_transaction::TransactionPayload;
+    let base = parse(vector("psbt/unsigned.b64").as_bytes()).unwrap();
+    let p = paths(&base);
+    let cases = [
+        (3, TransactionPayload::RawPayloadType(1, vec![1, 2, 3])),
+        (3, TransactionPayload::RawPayloadType(8, vec![0x42])),
+        (
+            2,
+            TransactionPayload::ClassicalWithNonStandardVersionTypeBytesPayloadType(1),
+        ),
+    ];
+    for (version, payload) in cases {
+        let mut psbt = base.clone();
+        psbt.unsigned_tx.version = version;
+        psbt.unsigned_tx.special_transaction_payload = Some(payload);
+        let signed = sign(&mut psbt, &p, &signer()).await;
+        assert_eq!(
+            signed,
+            Err(PsbtError::SpecialTransaction),
+            "version {version}"
+        );
+        assert!(psbt.inputs.iter().all(|i| i.partial_sigs.is_empty()));
+        assert!(is_special(&psbt));
+    }
+    let mut plain = base.clone();
+    plain.unsigned_tx.version = 3;
+    assert!(!is_special(&plain));
+    assert_eq!(sign(&mut plain, &p, &signer()).await.unwrap(), 2);
+}
+
 #[tokio::test]
 async fn signing_with_a_wrong_key_is_refused() {
     let mut psbt = parse(vector("psbt/unsigned.b64").as_bytes()).unwrap();

@@ -1,0 +1,45 @@
+# A release candidate publishes without a phone app whose job failed. This opens an issue for it, "Nightly failure: phone
+# builds of a release candidate" (ci/github/phone-candidate-issue.sh), closed by the next candidate published
+# with both.
+name: Phone candidate result
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  phone-candidate:
+    name: Report the phone builds of a release candidate
+    if: >-
+      ${{ github.event.workflow_run.head_repository.full_name == github.repository
+      && github.event.workflow_run.event == 'push'
+      && startsWith(github.event.workflow_run.head_branch, 'v') && contains(github.event.workflow_run.head_branch, '-rc.') }}
+    # On the job, not the workflow: a run that `if` skips would take the group and replace a pending report.
+    concurrency:
+      group: phone-candidate
+      cancel-in-progress: false
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: ci/github
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
+        run: ci/github/phone-candidate-issue.sh "$WORKFLOW"

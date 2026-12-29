@@ -102,7 +102,8 @@ export const CHECKS: Check[] = [
   color("textPrimary", "overview", ".tx-row-title", "color", role("textPrimary")),
   color("textPrimary.history", "overview", ".history-title", "color", role("textPrimary")),
   color("textSecondary.time", "overview", ".tx-row-time", "color", role("textSecondary")),
-  color("textTertiary", "overview", ".tx-group-weekday", "color", role("textTertiary")),
+  // Only a dated day has a weekday beside it, not Today or Yesterday: Activity reaches one.
+  ...optional(color("textTertiary", "transactions", ".tx-group-weekday", "color", role("textTertiary"))),
   color("accentTint.sidebar", "overview", ".sidebar-item.is-current", "background-color", role("accentTint")),
   color("textLink.sidebar", "overview", ".sidebar-item.is-current", "color", role("textLink")),
   ...optional(color("accentTint.chip", "overview", ".chip-info", "background-color", role("accentTint"))),
@@ -126,7 +127,7 @@ export const CHECKS: Check[] = [
   radiusCheck("radius.card.sheet", "txDetail", '[data-testid="tx-detail"]', radius.card),
   radiusCheck("radius.card.facts", "txDetail", '[data-testid="tx-detail-facts"]', radius.card),
   radiusCheck("radius.textField.lock", "unlock", '[data-testid="lock-field"]', radius.textField),
-  radiusCheck("radius.button.large", "unlock", '[data-testid="lock-submit"]', buttons.large.cornerRadius),
+  radiusCheck("radius.button.large", "unlock", ".lock-action", buttons.large.cornerRadius),
 
   // Elevation (§2.5): level 1 cards, level 2 floating shortcut card
   shadow("elevation.card", "overview", ".tx-group", "card"),
@@ -138,7 +139,7 @@ export const CHECKS: Check[] = [
   ...type("type.rowTime", "overview", ".tx-row-time", "footnote"),
   ...type("type.rowAmount", "overview", ".tx-row-amount .amount-number", "subheadMedium", 600),
   ...type("type.dayHeader", "overview", ".tx-group-day", "footnoteMedium"),
-  ...type("type.weekday", "overview", ".tx-group-weekday", "footnote"),
+  ...optional(type("type.weekday", "transactions", ".tx-group-weekday", "footnote")),
   ...optional(type("type.chip", "overview", ".chip", "caption1Medium")),
   ...type("type.history", "overview", ".history-title", "headline"),
   ...type("type.shortcut", "overview", ".shortcut-title", "subheadMedium"),
@@ -150,8 +151,8 @@ export const CHECKS: Check[] = [
   ...type("type.sheetTitle", "txDetail", ".sheet-title", "headline"),
   ...type("type.detailTitle", "txDetail", ".tx-detail-title", "title3"),
   ...type("type.detailAmount", "txDetail", ".tx-detail-amount .amount-number", "title1"),
-  ...type("type.lockTitle", "unlock", ".lock-title", "title2"),
-  ...type("type.lockPrompt", "unlock", ".lock-prompt", "subhead"),
+  ...type("type.lockTitle", "unlock", ".lock-title", "title1"),
+  ...type("type.lockCheck", "unlock", ".lock-check", "subhead"),
   { id: "type.family", spec: "§2.2", screen: "overview", selector: "body", property: "font-family", expected: same("Inter"), kind: "contains" },
   // The capsule exists only off mainnet.
   ...optional({ id: "type.capsule.tracking", spec: "§2.2", screen: "overview", selector: '[data-testid="hero-capsule"]', property: "letter-spacing", expected: px(1.2), kind: "px" }),

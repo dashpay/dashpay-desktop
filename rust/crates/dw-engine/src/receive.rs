@@ -15,8 +15,11 @@ use dw_appdb::{AppDbError, BookPurpose, LabelKind};
 use dw_uri::core::{SendCoinsRecipient, format_request_uri};
 use dw_uri::keyio::{AddressKind, classify_address};
 use key_wallet::managed_account::address_pool::{AddressPool, AddressState};
+use key_wallet::managed_account::managed_account_ref::ManagedAccountRef;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::managed_account_type::ManagedAccountType;
+use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+use key_wallet::{AccountType, KeySource, account::StandardAccountType};
 
 use crate::events::unix_now;
 use crate::history::AddressChain;
@@ -138,17 +141,43 @@ fn current_receiving<'v>(
         .ok_or(EngineError::GapLimit)
 }
 
-fn pool_addresses(pool: &AddressPool, chain: AddressChain) -> Vec<PoolAddress> {
+/// The addresses of `pool`, at the paths the paired Trezor of `device` has them.
+fn pool_addresses(
+    pool: &AddressPool,
+    chain: AddressChain,
+    device: Option<&dw_hw::AccountPath>,
+    network: dashcore::Network,
+) -> Vec<PoolAddress> {
     pool.addresses()
         .values()
         .map(|a| PoolAddress {
             address: a.address.clone(),
             chain,
             index: a.index,
-            path: a.path.to_string(),
+            path: match device {
+                Some(device) => device.on_device(a.path.clone(), network).to_string(),
+                None => a.path.to_string(),
+            },
             state: a.state,
         })
         .collect()
+}
+
+/// Whether `pool`, or its next [`SEARCH_WINDOW`](crate::restore::SEARCH_WINDOW)
+/// addresses, hold one `is` accepts.
+pub(crate) async fn pool_owns(
+    mut pool: AddressPool,
+    source: KeySource,
+    is: impl Fn(&Address) -> bool + Send + 'static,
+) -> Result<bool, EngineError> {
+    if pool.addresses().values().any(|a| is(&a.address)) {
+        return Ok(true);
+    }
+    let ahead = tokio::task::spawn_blocking(move || {
+        pool.generate_addresses(crate::restore::SEARCH_WINDOW, &source)
+            .map(|next| next.iter().any(|a| is(&a.address)))
+    });
+    ahead.await?.map_err(|e| EngineError::Wallet(e.to_string()))
 }
 
 /// Builds the `dash:` URI of a request (dash-qt `formatBitcoinURI`, then
@@ -170,7 +199,136 @@ fn request_uri(
 }
 
 impl NetworkSession {
+    /// key-wallet still marks an issued address available until it receives a payment.
+    pub(crate) async fn issued_receive_addresses(
+        &self,
+        wallet: WalletId,
+    ) -> Result<BTreeSet<String>, EngineError> {
+        let appdb = self.live()?.appdb;
+        let wallet = wallet.to_string();
+        tokio::task::spawn_blocking(move || -> Result<BTreeSet<String>, dw_appdb::AppDbError> {
+            let mut issued = appdb
+                .address_book(&wallet, Some(BookPurpose::Receive))?
+                .into_iter()
+                .map(|entry| entry.address)
+                .collect::<BTreeSet<_>>();
+            issued.extend(
+                appdb
+                    .receive_requests(&wallet)?
+                    .into_iter()
+                    .map(|request| request.address),
+            );
+            Ok(issued)
+        })
+        .await?
+        .map_err(|e| EngineError::Storage(e.to_string()))
+    }
+
+    pub(crate) async fn core_tip_addresses(
+        &self,
+        wallet: WalletId,
+    ) -> Result<HashSet<String>, EngineError> {
+        let scope = dw_appdb::local_scope(&wallet.to_string());
+        let mut tips: HashSet<String> = self
+            .appdb_op(move |db| {
+                Ok(db
+                    .settings_with_prefix(&scope, "tip.core/")?
+                    .into_iter()
+                    .map(|(_, a)| a)
+                    .collect())
+            })
+            .await?;
+        let manager = self.manager()?;
+        let wm = manager.wallet_manager_arc();
+        let wm = wm.read().await;
+        let info = wm
+            .get_wallet_info(&wallet.0)
+            .ok_or_else(|| EngineError::WalletNotFound(wallet.to_string()))?;
+        for identity in info.identity_manager.wallet_managed_identities(&wallet.0) {
+            if let Some(bytes) = identity
+                .dashpay()
+                .profile
+                .as_ref()
+                .and_then(|p| p.core_payment_address.as_deref())
+                && let Some(address) = platform_wallet::profile_payment_address_to_string(
+                    platform_wallet::ProfilePaymentAddressKind::Core,
+                    bytes,
+                    self.network.core_network(),
+                )
+            {
+                tips.insert(address);
+            }
+        }
+        Ok(tips)
+    }
+
+    /// Whether `address` is the wallet's: in an account of its own, or up to
+    /// [`SEARCH_WINDOW`](crate::restore::SEARCH_WINDOW) past the BIP44 account
+    /// 0's receiving pool. `None` until this wallet is scanned as far as Core
+    /// is: the pool of a wallet restored from its phrase only then reaches
+    /// what was handed out. The scan's height is read first and the wallet's
+    /// own checkpoint under the lock the pool is copied under, which a commit
+    /// or a rewind of either also takes, so the copy covers that height.
+    pub(crate) async fn owns_core_address(
+        &self,
+        wallet: WalletId,
+        address: &str,
+    ) -> Result<Option<bool>, EngineError> {
+        let address = address
+            .parse::<Address<dashcore::address::NetworkUnchecked>>()
+            .map_err(|e| EngineError::InvalidArgument(format!("address: {e}")))?
+            .require_network(self.network.core_network())
+            .map_err(|e| EngineError::InvalidArgument(format!("address: {e}")))?;
+        let scanned_to = self.core_scanned_to();
+        let (pool, source) = {
+            let manager = self.manager()?;
+            let wm = manager.wallet_manager_arc();
+            let wm = wm.read().await;
+            let (core, info) = wm
+                .get_wallet_and_info(&wallet.0)
+                .ok_or_else(|| EngineError::WalletNotFound(wallet.to_string()))?;
+            let mine = (info.core_wallet.accounts.all_accounts().into_iter())
+                .map(|a| match a {
+                    ManagedAccountRef::Funds(f) => f.managed_account_type(),
+                    ManagedAccountRef::Keys(k) => k.managed_account_type(),
+                })
+                .filter(|t| !t.is_contact_owned())
+                .any(|t| t.contains_address(&address));
+            if mine {
+                return Ok(Some(true));
+            }
+            if scanned_to.is_none_or(|height| info.core_wallet.synced_height() < height) {
+                return Ok(None);
+            }
+            let source = core.key_source_for_account(AccountType::Standard {
+                index: 0,
+                standard_account_type: StandardAccountType::BIP44Account,
+            });
+            let account = info.core_wallet.accounts.standard_bip44_accounts.get(&0);
+            match account.map(|a| a.managed_account_type()) {
+                Some(ManagedAccountType::Standard {
+                    external_addresses, ..
+                }) => (external_addresses.clone(), source),
+                _ => return Ok(None),
+            }
+        };
+        pool_owns(pool, source, move |a| *a == address)
+            .await
+            .map(Some)
+    }
+
+    fn core_scanned_to(&self) -> Option<u32> {
+        #[cfg(test)]
+        if let Some(synced) = *self.hub.restore.core_synced.lock().unwrap() {
+            return synced.then_some(0);
+        }
+        self.hub.tracker().scanned_to()
+    }
+
     async fn pool_view(&self, wallet: WalletId) -> Result<PoolView, EngineError> {
+        // A damaged path stops the device, not receiving.
+        let device = self.trezor_path(wallet).await.ok().flatten();
+        let network = self.network.core_network();
         let manager = self.manager()?;
         let wm = manager.wallet_manager_arc();
         let wm = wm.read().await;
@@ -190,8 +348,18 @@ impl NetworkSession {
             ..
         } = account.managed_account_type()
         {
-            addresses.extend(pool_addresses(external_addresses, AddressChain::Receiving));
-            addresses.extend(pool_addresses(internal_addresses, AddressChain::Change));
+            addresses.extend(pool_addresses(
+                external_addresses,
+                AddressChain::Receiving,
+                device.as_ref(),
+                network,
+            ));
+            addresses.extend(pool_addresses(
+                internal_addresses,
+                AddressChain::Change,
+                device.as_ref(),
+                network,
+            ));
         }
         // An excluded coin (`crate::withhold`) counts in no balance.
         let excluded = self.hub.excluded_coins(wallet, &info.core_wallet);
@@ -291,7 +459,10 @@ impl NetworkSession {
         self.on_runtime(async move {
             let _op = this.enter().await?;
             let view = this.pool_view(wallet).await?;
-            let current = current_receiving(&view, &BTreeSet::new())?;
+            let issued = this.issued_receive_addresses(wallet).await?;
+            let mut except = issued;
+            except.extend(this.core_tip_addresses(wallet).await?);
+            let current = current_receiving(&view, &except)?;
             let labels = this.address_labels(wallet).await?;
             Ok(this.address_info(current, &view, &labels, &this.tx_counts(&wallet)))
         })
@@ -308,7 +479,10 @@ impl NetworkSession {
         except: &BTreeSet<String>,
     ) -> Result<Address, EngineError> {
         let view = self.pool_view(wallet).await?;
-        Ok(current_receiving(&view, except)?.address.clone())
+        let mut except = except.clone();
+        except.extend(self.issued_receive_addresses(wallet).await?);
+        except.extend(self.core_tip_addresses(wallet).await?);
+        Ok(current_receiving(&view, &except)?.address.clone())
     }
 
     /// Whether `address` is one of the wallet's BIP44 account 0 receiving
@@ -348,54 +522,11 @@ impl NetworkSession {
         wallet: WalletId,
         label: Option<String>,
     ) -> Result<AddressInfo, EngineError> {
+        let _issue = self.address_issue.lock().await;
         let view = self.pool_view(wallet).await?;
+        let fresh = self.fresh_address(wallet, &view).await?;
         let appdb = self.live()?.appdb;
         let w = wallet.to_string();
-        let issued: HashSet<String> = {
-            let appdb = Arc::clone(&appdb);
-            let w = w.clone();
-            tokio::task::spawn_blocking(move || -> Result<HashSet<String>, dw_appdb::AppDbError> {
-                let mut set: HashSet<String> = appdb
-                    .address_book(&w, Some(BookPurpose::Receive))?
-                    .into_iter()
-                    .map(|e| e.address)
-                    .collect();
-                set.extend(appdb.receive_requests(&w)?.into_iter().map(|r| r.address));
-                Ok(set)
-            })
-            .await?
-            .map_err(|e| EngineError::Storage(e.to_string()))?
-        };
-        // Single pass over the pool: track the lowest Available receiving
-        // address (`current_receive_address`, already on display) and the two
-        // lowest unissued Available receiving addresses. Skipping `current`
-        // ensures the first New address never returns the displayed address
-        // (#1279).
-        let mut current_index: Option<u32> = None;
-        let mut candidates: [Option<&PoolAddress>; 2] = [None, None];
-        for a in view.addresses.iter().filter(|a| {
-            a.chain == AddressChain::Receiving && matches!(a.state, AddressState::Available)
-        }) {
-            if current_index.is_none_or(|min| a.index < min) {
-                current_index = Some(a.index);
-            }
-            if issued.contains(&a.address.to_string()) {
-                continue;
-            }
-            if candidates[0].is_none_or(|c| a.index < c.index) {
-                candidates[1] = candidates[0];
-                candidates[0] = Some(a);
-            } else if candidates[1].is_none_or(|c| a.index < c.index) {
-                candidates[1] = Some(a);
-            }
-        }
-        let current_index = current_index.ok_or(EngineError::GapLimit)?;
-        let fresh = candidates
-            .into_iter()
-            .flatten()
-            .find(|a| a.index != current_index)
-            .ok_or(EngineError::GapLimit)?
-            .clone();
         let text = fresh.address.to_string();
         let stored_label = label.clone().unwrap_or_default();
         let addr = text.clone();
@@ -409,6 +540,38 @@ impl NetworkSession {
             labels.insert(text, l);
         }
         Ok(self.address_info(&fresh, &view, &labels, &self.tx_counts(&wallet)))
+    }
+
+    pub(crate) async fn core_tip_address(
+        &self,
+        wallet: WalletId,
+        confirm: Option<&str>,
+    ) -> Result<String, EngineError> {
+        let _issue = self.address_issue.lock().await;
+        let view = self.pool_view(wallet).await?;
+        let fresh = self.fresh_address(wallet, &view).await?;
+        let address = fresh.address.to_string();
+        if confirm == Some(&address) {
+            let scope = dw_appdb::local_scope(&wallet.to_string());
+            let key = format!("tip.core/{}", fresh.index);
+            let value = address.clone();
+            self.appdb_op(move |db| db.set_setting_durable(&scope, &key, Some(&value)))
+                .await?;
+        }
+        Ok(address)
+    }
+
+    async fn fresh_address(
+        &self,
+        wallet: WalletId,
+        view: &PoolView,
+    ) -> Result<PoolAddress, EngineError> {
+        let mut issued = self.issued_receive_addresses(wallet).await?;
+        issued.extend(self.core_tip_addresses(wallet).await?);
+        let current = current_receiving(view, &issued)?;
+        issued.insert(current.address.to_string());
+        let fresh = current_receiving(view, &issued)?;
+        Ok(fresh.clone())
     }
 
     /// Picks a BIP44 receive address for a Return to Core chunk: prefers a
@@ -437,6 +600,7 @@ impl NetworkSession {
             Err(e) => return Err(e),
         }
         let view = self.pool_view(wallet).await?;
+        let tips = self.core_tip_addresses(wallet).await?;
         let appdb = self.live()?.appdb;
         let w = wallet.to_string();
         let requested: HashSet<String> = tokio::task::spawn_blocking(move || {
@@ -453,6 +617,7 @@ impl NetworkSession {
                 a.chain == AddressChain::Receiving
                     && matches!(a.state, AddressState::Available)
                     && !used_in_sweep.contains(&a.address)
+                    && !tips.contains(&a.address.to_string())
             })
             .collect();
         available.sort_by_key(|a| a.index);
@@ -526,7 +691,7 @@ impl NetworkSession {
             ReceivePool::Shielded => {
                 let address = self
                     .dashpay(wallet)
-                    .shielded_receive_address()
+                    .shielded_new_address()
                     .await
                     .map_err(|error| EngineError::Wallet(error.to_string()))?;
                 (Some(address.address), Some(false))
@@ -890,7 +1055,9 @@ mod tests {
                 ))
                 .unwrap();
             assert_eq!(request.pool, pool);
-            assert_eq!(request.address, address);
+            // A Shielded request takes an address of its own, as a Dash one does.
+            assert_eq!(request.address == address, pool == ReceivePool::Platform);
+            let address = request.address.clone();
             assert_eq!(
                 request.include_username,
                 Some(pool == ReceivePool::Platform)
@@ -935,6 +1102,11 @@ mod tests {
             .block_on(session.create_wallet(12))
             .unwrap()
             .wallet_id;
+        engine.block_on(session.store_lookahead(wallet, 30));
+        engine
+            .block_on(engine.close_network(crate::DashNetwork::Regtest))
+            .unwrap();
+        let session = open_regtest(&engine);
 
         let receiving_before = engine
             .block_on(session.addresses(
@@ -1025,6 +1197,10 @@ mod tests {
             matches!(last_err, Some(EngineError::GapLimit)),
             "expected GapLimit, got {last_err:?}"
         );
+        // A payment address for the profile says the same, by its own code.
+        let tip = engine.block_on(session.core_tip_address(wallet, None));
+        let refused = crate::platform::PlatformError::from(tip.unwrap_err());
+        assert_eq!(refused.code(), "gap_limit");
         assert_eq!(
             seen.len(),
             gap,
@@ -1047,9 +1223,54 @@ mod tests {
         engine.block_on(engine.shutdown()).unwrap();
     }
 
-    /// After the initial address is paid and `current_receive_address` rotates
-    /// to index 1, the first `next_receive_address` still skips the displayed
-    /// current address and returns index 2.
+    #[test]
+    fn reserved_core_tip_remains_in_addresses_and_core_export() {
+        let dir = dw_testutil::private_tempdir();
+        let engine = test_engine(dir.path());
+        let session = open_regtest(&engine);
+        engine
+            .block_on(session.vault_op(|vault| vault.create(None)))
+            .unwrap();
+        let wallet = engine
+            .block_on(session.create_wallet(12))
+            .unwrap()
+            .wallet_id;
+
+        let tip = engine
+            .block_on(session.core_tip_address(wallet, None))
+            .unwrap();
+        engine
+            .block_on(session.core_tip_address(wallet, Some(&tip)))
+            .unwrap();
+        let listed = engine
+            .block_on(session.addresses(wallet, AddressFilter::default()))
+            .unwrap();
+        assert!(listed.iter().any(|address| address.address == tip));
+
+        let grant = engine
+            .block_on(session.vault_op(move |vault| {
+                vault.authorize(
+                    dw_vault::GrantPurpose::RevealSecret,
+                    Some(&wallet.0),
+                    dw_vault::Credential::None,
+                )
+            }))
+            .unwrap()
+            .id;
+        let path = dir.path().join("tip-dump.txt");
+        engine
+            .block_on(session.export_for_core(
+                wallet,
+                crate::CoreExportFormat::DumpWallet,
+                path.clone(),
+                grant,
+            ))
+            .unwrap();
+        assert!(std::fs::read_to_string(path).unwrap().contains(&tip));
+        engine.block_on(engine.shutdown()).unwrap();
+    }
+
+    /// Rotation passes over issued addresses and New address skips the displayed one.
     #[test]
     fn next_receive_address_skips_current_after_initial_address_is_paid() {
         use dash_spv::EventHandler;
@@ -1071,6 +1292,13 @@ mod tests {
             .block_on(session.current_receive_address(wallet))
             .unwrap();
         assert_eq!(initial.index, 0);
+
+        // An address handed to an in-flight payment must not become the
+        // current address after the displayed address is paid.
+        let issued = engine
+            .block_on(session.next_receive_address(wallet, None))
+            .unwrap();
+        assert_eq!(issued.index, 1);
 
         let to = initial
             .address
@@ -1124,13 +1352,18 @@ mod tests {
         let current = engine
             .block_on(session.current_receive_address(wallet))
             .unwrap();
-        assert_eq!(current.index, 1);
+        assert_eq!(current.index, 2);
         assert_ne!(current.address, initial.address);
+        assert_ne!(current.address, issued.address);
+        let for_tips = engine
+            .block_on(session.current_receiving_address(wallet, &BTreeSet::new()))
+            .unwrap();
+        assert_eq!(for_tips.to_string(), current.address);
 
         let next = engine
             .block_on(session.next_receive_address(wallet, None))
             .unwrap();
-        assert_eq!(next.index, 2);
+        assert_eq!(next.index, 3);
         assert_ne!(next.address, current.address);
         assert!(!next.used);
         engine.block_on(engine.shutdown()).unwrap();

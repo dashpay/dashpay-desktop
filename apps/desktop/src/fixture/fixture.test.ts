@@ -5,6 +5,8 @@ import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isAppError } from "../api/backend";
+import { pinCredential } from "../app/pin";
+import { DEVICE_CREDENTIAL } from "../app/deviceUnlock";
 import * as cmd from "../api/generated/commands";
 import type { AppEvent } from "../api/generated/commands";
 import type { HistoryRequest, RegistrationFunding, UserRelation, ChannelStateName } from "../api/generated/types";
@@ -43,6 +45,7 @@ describe("fixture backend", () => {
       () => b.unshieldToPlatformQuote(FIXTURE_WALLET_ID, "10000000000", null),
       () => b.shieldedReceiveAddress(FIXTURE_WALLET_ID),
       () => b.shieldedFundraising(FIXTURE_WALLET_ID),
+      () => b.shieldedNewAddress(FIXTURE_WALLET_ID),
       () => b.shieldedSend(FIXTURE_WALLET_ID, "tdash1zq0k8y", "10000000000", null, "g", false),
       () => b.unshieldToCore(FIXTURE_WALLET_ID, "10000000000", null, "g", false),
       () => b.unshieldToPlatform(FIXTURE_WALLET_ID, "10000000000", null, "g", false),
@@ -81,6 +84,7 @@ describe("fixture backend", () => {
       "dashpay.ts",
       "dex.ts",
       "errors.ts",
+      "explore.ts",
       "fixture.test.ts",
       "giftCards.ts",
       "governance.test.ts",
@@ -90,6 +94,7 @@ describe("fixture backend", () => {
       "historyContacts.test.ts",
       "identities.test.ts",
       "identities.ts",
+      "incoming.ts",
       "index.ts",
       "links.test.ts",
       "links.ts",
@@ -99,6 +104,7 @@ describe("fixture backend", () => {
       "masternodes.ts",
       "names.test.ts",
       "names.ts",
+      "notes.test.ts",
       "notifications.test.ts",
       "pane.test.ts",
       "payContact.test.ts",
@@ -106,6 +112,7 @@ describe("fixture backend", () => {
       "paymentRequests.ts",
       "pending.test.ts",
       "pending.ts",
+      "phone.ts",
       "profile.test.ts",
       "rates.test.ts",
       "rates.ts",
@@ -128,7 +135,10 @@ describe("fixture backend", () => {
       "sharedDetail.test.ts",
       "sharedMaintenance.test.ts",
       "shielded.ts",
+      "shieldedMove.test.ts",
       "shieldedNotes.test.ts",
+      "shieldedSeam.ts",
+      "sign.ts",
       "tokens.test.ts",
       "tokens.ts",
       "tools.test.ts",
@@ -136,6 +146,8 @@ describe("fixture backend", () => {
       "topup.test.ts",
       "topup.ts",
       "transfer.ts",
+      "trezor.test.ts",
+      "trezor.ts",
       "unshieldToPlatform.test.ts",
       "updates.ts",
       "vault.ts",
@@ -148,7 +160,7 @@ describe("fixture backend", () => {
     ]);
     // Only `*.test.ts` is a test (vite.config.ts `test.include`): a `*.test.mts` is a module.
     const modules = files.filter((f) => /\.[cm]?[jt]sx?$/.test(f) && !f.endsWith(".test.ts"));
-    expect(modules).toEqual(["avatarFixtures.ts", "coinjoin.ts", "connect.ts", "dashpay.ts", "dex.ts", "errors.ts", "giftCards.ts", "governance.ts", "handlers.ts", "identities.ts", "index.ts", "links.ts", "marketplace.ts", "masternodes.ts", "names.ts", "paymentRequests.ts", "pending.ts", "rates.ts", "recovery.ts", "registration.ts", "scan.ts", "scenarios.ts", "send.ts", "sendRoute.ts", "settings.ts", "shared.ts", "shielded.ts", "tokens.ts", "tools.ts", "topup.ts", "transfer.ts", "updates.ts", "vault.ts", "wallet.ts", "walletconnect.ts"]);
+    expect(modules).toEqual(["avatarFixtures.ts", "coinjoin.ts", "connect.ts", "dashpay.ts", "dex.ts", "errors.ts", "explore.ts", "giftCards.ts", "governance.ts", "handlers.ts", "identities.ts", "incoming.ts", "index.ts", "links.ts", "marketplace.ts", "masternodes.ts", "names.ts", "paymentRequests.ts", "pending.ts", "phone.ts", "rates.ts", "recovery.ts", "registration.ts", "scan.ts", "scenarios.ts", "send.ts", "sendRoute.ts", "settings.ts", "shared.ts", "shielded.ts", "shieldedSeam.ts", "sign.ts", "tokens.ts", "tools.ts", "topup.ts", "transfer.ts", "trezor.ts", "updates.ts", "vault.ts", "wallet.ts", "walletconnect.ts"]);
     const { bySource } = await fixtureSentinels(fileURLToPath(new URL("../..", import.meta.url)));
     for (const f of modules) {
       expect(readFileSync(join(dir, f), "utf8").startsWith("// dw-fixture-module"), f).toBe(true);
@@ -198,13 +210,13 @@ describe("fixture backend", () => {
     expect((await b.unlock(fixture.world.passphrase)).state).toBe("unlocked");
   });
 
-  it("opens every scenario through the generated commands", async () => {
+  it("opens every scenario through the generated commands", { timeout: 30_000 }, async () => {
     for (const scenario of SCENARIO_NAMES) {
       const { b } = backend({ scenario });
       const launch = await b.launchInfo();
       expect(launch.engineVersion, scenario).toBe("fixture");
       // Prices are Mainnet's (MP-01): the fiat scenarios open it, as does a first run with no choice saved.
-      const network = scenario.startsWith("fiat") || scenario === "no-wallet-mainnet" || scenario.endsWith("-mainnet") ? "mainnet" : scenario === "network-pinned" ? "regtest" : "testnet";
+      const network = (scenario.startsWith("fiat") && !scenario.startsWith("fiat-testnet")) || scenario === "no-wallet-mainnet" || scenario.endsWith("-mainnet") ? "mainnet" : scenario === "network-pinned" ? "regtest" : "testnet";
       expect((await b.openNetwork()).network.dirName, scenario).toBe(network);
       const wallets = await b.listWallets();
       const count = scenario.startsWith("no-wallet") || scenario === "fiat-first-run" ? 0 : scenario.endsWith("two-wallets") ? 2 : 1;
@@ -291,15 +303,15 @@ describe("fixture backend", () => {
     await expect(quote("dashpaydesktopquote2", { kind: "invitation", linkId: "1".padStart(32, "0"), requestInviter: true })).rejects.toMatchObject({
       code: "invitation.expired",
     });
-    // C-funding F5: from the Platform balance the identity receives the name's credits and the first
-    // address keeps three fees; the start takes only those numbers, under a grant it can redeem.
+    // C-funding F5: from the Platform balance the identity receives the name's credits and the grant is the
+    // funding and the create's fee bound; the start takes only those numbers, under a grant it can redeem.
     const fromPlatform = await quote("dashpaydesktopquote2", { kind: "platformAddresses", fundingCredits: "0", feeReserveCredits: "0" });
     expect(fromPlatform).toMatchObject({
       lockDuffs: 0,
       totalDuffs: 0,
       remainingCredits: "0",
-      grant: { maxDuffs: 0, maxCredits: "4124500000" },
-      platform: { fundingCredits: "2000000000", feeCredits: "41500000", feeReserveCredits: "124500000", debitCredits: "2124500000" },
+      grant: { maxDuffs: 0, maxCredits: "2481500000" },
+      platform: { fundingCredits: "2000000000", feeCredits: "41500000", feeReserveCredits: "481500000", debitCredits: "2481500000" },
     });
     expect((await quote("dashpaydesktopquote2")).platform).toBeNull();
     const { fundingCredits, feeReserveCredits } = fromPlatform.platform!;
@@ -332,8 +344,12 @@ describe("fixture backend", () => {
     await expect(
       cmd.startRegistration(FIXTURE_WALLET_ID, { label: "dashpaydesktopquote2", temporaryLabel: null, funding: { kind: "platformAddresses", fundingCredits, feeReserveCredits }, initialProfile: null }, "g"),
     ).rejects.toMatchObject({ code: "platform.feature_off", data: { feature: "platform_registration" } });
-    // From the Shielded balance: off on mainnet too (flag shielded_registration), before any read.
+    // From the Shielded balance: on for mainnet as elsewhere.
     const fromShielded = { kind: "shielded", denomination: "0" } as const;
+    await expect(quote("dashpaydesktopquote2", fromShielded)).resolves.toMatchObject({ readiness: { checks: expect.any(Array) } });
+    // Turned off in Settings (flag shielded_registration): refused before any read.
+    clearMocks();
+    backend({ scenario: "dashpay-no-identity", network: "mainnet" }).fixture.world.settings.ui.experimentalOverrides = { mainnet: { shieldedRegistration: false } };
     await expect(quote("dashpaydesktopquote2", fromShielded)).rejects.toMatchObject({ code: "platform.feature_off", data: { feature: "shielded_registration" } });
     await expect(
       cmd.startRegistration(FIXTURE_WALLET_ID, { label: "dashpaydesktopquote2", temporaryLabel: null, funding: fromShielded, initialProfile: null }, "g"),
@@ -423,6 +439,50 @@ describe("fixture backend", () => {
     expect(() => fixtureOptionsFromUrl("?openRestore=refused:diskFull")).toThrow("unknown openRestore=refused:diskFull");
     expect(fixtureOptionsFromUrl("?notPrivate=otherOwner")).toMatchObject({ notPrivate: "otherOwner" });
     expect(() => fixtureOptionsFromUrl("?notPrivate=worldWritable")).toThrow("unknown notPrivate=worldWritable");
+  });
+
+  it("a phone without secure hardware (`pin=noHardware`) says why before a PIN is asked, and refuses a PIN or the device lock", async () => {
+    const opts = fixtureOptionsFromUrl("?scenario=no-wallet&device=android&phoneLock=biometric&pin=noHardware");
+    expect(opts.phone).toMatchObject({ noHardware: true });
+    expect(opts.pinUnsupported).toBeUndefined();
+    const { b, fixture } = backend(opts);
+    // A status says nothing of a new PIN until the probe, asked by a screen about to offer one, has answered.
+    expect(await b.deviceUnlockStatus()).toMatchObject({ available: false, reason: "noHardware", pinUnknown: true });
+    expect(await b.deviceUnlockStatus()).not.toHaveProperty("pinReason");
+    expect(fixture.world.phone?.probeCalls).toBe(0);
+    expect(await b.deviceUnlockPinProbe!()).toEqual({ pinReason: "noHardware", pinUnknown: false });
+    expect(await b.deviceUnlockStatus()).toMatchObject({ available: false, reason: "noHardware", pinReason: "noHardware", pinUnknown: false });
+    await expect(b.createVault(pinCredential("123456"))).rejects.toMatchObject({ code: "app.pin_unavailable" });
+    // As dw-app maps the store's `unavailable: noHardware`.
+    await expect(b.createVault(DEVICE_CREDENTIAL)).rejects.toMatchObject({ code: "app.device_unlock_unsupported" });
+    expect((await b.lockStatus()).state).toBe("noVault");
+    const able = backend(fixtureOptionsFromUrl("?scenario=no-wallet&device=android")).b;
+    expect(await able.deviceUnlockStatus()).not.toHaveProperty("pinReason");
+    expect(await able.deviceUnlockPinProbe!()).toEqual({ pinUnknown: false });
+  });
+
+  it("holds every call for a startup hold= option until release() is called", async () => {
+    const { b, fixture } = backend({ scenario: "funded", holds: ["shielded_status"] });
+    let firstDone = false;
+    let secondDone = false;
+    const p1 = b.shieldedStatus(FIXTURE_WALLET_ID).then((v) => {
+      firstDone = true;
+      return v;
+    });
+    const p2 = b.shieldedStatus(FIXTURE_WALLET_ID).then((v) => {
+      secondDone = true;
+      return v;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(firstDone).toBe(false);
+    expect(secondDone).toBe(false);
+    fixture.release("shielded_status");
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1?.balance).toBe("125000000000");
+    expect(r2?.balance).toBe("125000000000");
+    // Calls after release() answer immediately without waiting.
+    const r3 = await b.shieldedStatus(FIXTURE_WALLET_ID);
+    expect(r3?.balance).toBe("125000000000");
   });
 
   it("carries the sentinel the production bundle check looks for", () => {

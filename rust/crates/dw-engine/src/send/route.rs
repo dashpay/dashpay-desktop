@@ -14,7 +14,9 @@
 //! paid at most once, across any restart.
 //!
 //! The state is derived on every read:
-//! - a binding for the route's key: [`RouteState::Sent`];
+//! - a binding for the route's key: [`RouteState::Sent`], unless the bound
+//!   payment can never confirm (below): then [`RouteState::Cancelled`] with
+//!   the funds moved, and still no second payment;
 //! - cancelled: [`RouteState::Cancelled`] (step 2 never runs);
 //! - step 1 refused, failed at its source, or recorded with no evidence of
 //!   it at the source and no funds at the address while no call runs:
@@ -22,11 +24,35 @@
 //! - funds spendable at the route's address and trusted (confirmed or
 //!   InstantSend-locked, not reserved, not locked by the user), now or at an
 //!   earlier read: [`RouteState::Ready`];
+//! - step 1's payout seen at the address before a block mines it, carrying
+//!   a Platform quorum's signature ([`super::payout`]) and covering the
+//!   payment and its fee on its own: [`RouteState::Ready`] too, so step 2
+//!   does not wait for a block;
 //! - otherwise [`RouteState::Moving`].
 //!
+//! Step 2 spends the coins at the route's address whole when they cover the
+//! payment: the recipient gets exactly the amount and the rest, at most the
+//! fee step 1 moved for it, is the network fee. No change comes back, so the
+//! route leaves no small coin behind.
+//!
+//! A step 2 that spent a payout in no block can lose it: a version 1
+//! payout a block did not mine within its window is signed again by Platform
+//! under another txid, and the funds reach the route's address with that
+//! one. The route reads its step 2 in the wallet's history at every read.
+//! Once the payout it spends is in no block and past its window, the
+//! recipient was not paid and never will be by this route, which says so
+//! and is noted `unpaid`. A dismissed route whose step 2 is in no block yet
+//! is kept, out of the views (`left`), so that this can still be told: its
+//! record goes once step 2 is in a block or InstantSend-locked.
+//!
 //! Facts that must hold whatever happens later are noted on the record:
-//! - the funds arrived, at the first read that sees them (spending them from
-//!   the Dash wallet does not take the route back to Moving);
+//! - the funds arrived, at the first read that sees them trusted (spending
+//!   them from the Dash wallet does not take the route back to Moving). A
+//!   payout in no block is never noted: its signature is checked at every
+//!   read, so a restart or a quorum SPV no longer verifies takes the route
+//!   back to Moving until the block;
+//! - step 2 can never confirm, at the first read that sees it (taken back
+//!   if the wallet later sees that it can);
 //! - step 1 moved nothing, at the first read where its source says the move
 //!   failed for good, and when a new route starts beside a route that reads
 //!   as not moved: funds that reach the old route's address later never
@@ -39,7 +65,7 @@
 //! restart nothing is armed until that unlock. [`NetworkSession::
 //! route_auto_finish`] runs one pass: it signs only while the vault is fully
 //! unlocked (or unencrypted) and the wallet does not ask for the passphrase
-//! for every payment, under a credential-free `Spend` grant the vault issues
+//! for every payment, under a credential-free `Payment` grant the vault issues
 //! by its own rules. Each armed route gets one attempt per arming; a refused
 //! one is kept for the card, which offers Finish.
 
@@ -50,26 +76,28 @@ use std::sync::{Arc, LazyLock, Mutex};
 use dashcore::hashes::sha256;
 use serde::{Deserialize, Serialize};
 
+use super::payout::PayoutSignature;
 use super::{FeeMode, Recipient, SendFailure, TxDraft, validate_recipients};
-use crate::coins::CoinFilter;
-use crate::platform::{BudgetPurpose, FlowKind, lease::Lease};
+use crate::coins::{CoinFilter, CoinInfo};
+use crate::platform::{BudgetPurpose, FlowKind, Waiting, lease::Lease};
 use crate::session::NetworkSession;
 use crate::{EngineError, WalletId};
+use dashcore::Txid;
+use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dw_vault::{Credential, GrantPurpose, LockState, VaultError};
 
 /// Settings key prefix of a route record in its wallet's scope.
 pub(crate) const ROUTE_PREFIX: &str = "send-route:";
 
-/// The fee policy of step 2: on SPV every target pays the minimum relay fee.
-pub const ROUTE_FEE: FeeMode = FeeMode::Recommended { target_blocks: 6 };
+/// What step 2's fee is quoted at before its coins exist: a payment of two
+/// inputs, where step 1 pays one coin.
+pub const ROUTE_STEP2_FEE_BYTES: u64 = 400;
 
-/// What step 2's fee is quoted at before its coins exist: one kilobyte at
-/// the policy's rate covers a payment of several inputs.
-pub const ROUTE_STEP2_FEE_BYTES: u64 = 1000;
-
-/// Step 2's quoted fee: [`ROUTE_STEP2_FEE_BYTES`] at the policy's rate.
+/// Step 2's quoted fee: [`ROUTE_STEP2_FEE_BYTES`] at the recommended rate.
+/// Step 1 moves it on top of the amount, and step 2 pays all of it when it
+/// spends step 1's coin whole.
 pub fn route_step2_fee() -> u64 {
-    super::MIN_FEE_PER_KB * ROUTE_STEP2_FEE_BYTES / 1000
+    super::RECOMMENDED_FEE_PER_KB * ROUTE_STEP2_FEE_BYTES / 1000
 }
 
 /// Which balance step 1 moves from.
@@ -125,6 +153,16 @@ pub struct RouteRecord {
     /// the automatic step 2, or started while it was off, wait for Finish.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto: bool,
+    /// A read saw that step 2 can never confirm ([`Step2::Dead`]): the
+    /// recipient was not paid, and what step 1 moved stays in the Dash
+    /// wallet. Noted: an Abandon may take the transactions out of sight.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpaid: bool,
+    /// Dismissed while step 2 was in no block yet: kept out of the views
+    /// until step 2 is final, when the record goes, or can never confirm,
+    /// when the route shows again as not paid.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
 }
 
 /// A route as the caller plans it from step 1's quote.
@@ -230,6 +268,10 @@ pub enum RouteAuto {
     Refused(RouteAutoRefusal),
 }
 
+/// Tests: whether the quorum of a public key signed a payout.
+#[cfg(test)]
+pub(crate) type PayoutCheck = fn(&PayoutSignature, [u8; 48]) -> bool;
+
 /// A route's key in the session's automatic step 2 state.
 type AutoKey = (WalletId, String);
 
@@ -237,7 +279,9 @@ type AutoKey = (WalletId, String);
 /// arms nothing until the vault is fully unlocked.
 #[derive(Default)]
 pub(crate) struct RouteAutoRuntime {
-    payments: Mutex<HashMap<AutoKey, (String, u64, Lease)>>,
+    /// Each route's approved payment: its recipient, amount, lease and the
+    /// vault grant that lease was redeemed from.
+    payments: Mutex<HashMap<AutoKey, (String, u64, Lease, String)>>,
     /// Routes whose ready funds step 2 sends without Finish.
     armed: Mutex<HashSet<AutoKey>>,
     /// The refusal of a route's last automatic attempt.
@@ -250,6 +294,10 @@ pub(crate) struct RouteAutoRuntime {
     /// One pass at a time; `again`: a pass was asked for while one ran.
     pass: tokio::sync::Mutex<()>,
     again: AtomicBool,
+    /// Tests: stands in for the quorum signature check of a payout (the
+    /// wallet holds no BLS secret to sign a test payout with).
+    #[cfg(test)]
+    pub(crate) payout_check: Mutex<Option<PayoutCheck>>,
     /// Tests: the broadcaster of the automatic step 2's draft.
     #[cfg(test)]
     pub(crate) broadcaster: Mutex<Option<Arc<dyn super::TestBroadcaster>>>,
@@ -282,7 +330,7 @@ impl RouteAutoRuntime {
     fn payment(&self, wallet: WalletId, record: &RouteRecord) -> Option<Lease> {
         let mut payments = self.payments.lock().unwrap();
         let key = (wallet, record.id.clone());
-        let (recipient, amount, lease) = payments.get(&key)?;
+        let (recipient, amount, lease, _) = payments.get(&key)?;
         if *recipient == record.recipient && *amount == record.amount_duffs && lease.can_sign() {
             return Some(lease.clone());
         }
@@ -332,7 +380,7 @@ fn waits(e: &EngineError) -> bool {
     )
 }
 
-/// The `Spend` cap of step 2: the route's amount and room for its network
+/// The `Payment` cap of step 2: the route's amount and room for its network
 /// fee (the renderer's Finish asks for the same).
 pub fn route_finish_cap(record: &RouteRecord) -> u64 {
     record.amount_duffs + (record.step2_fee_duffs * 10).max(FINISH_FEE_ROOM)
@@ -340,6 +388,31 @@ pub fn route_finish_cap(record: &RouteRecord) -> u64 {
 
 /// The least room step 2's grant leaves for its fee.
 const FINISH_FEE_ROOM: u64 = 10_000;
+
+/// How old the best header may be for the chain's height to count as
+/// current: about a dozen blocks, half of the margin a payout in no block
+/// keeps before its window ends.
+const FRESH_TIP_SECS: u64 = 30 * 60;
+
+/// Where a route's step 2 stands in the wallet's history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step2 {
+    /// In a block or InstantSend-locked: the recipient is paid.
+    Final,
+    /// In no block yet, and everything it spends is in a block: it can
+    /// confirm.
+    Funded,
+    /// In no block yet, and neither is a payout it spends, whose window is
+    /// not known to be over.
+    Pending,
+    /// The wallet holds no copy of it: nothing is known either way.
+    Unread,
+    /// It spends a payout of Platform's that no block can mine any more:
+    /// the payout's window ended in no block, on a chain a ChainLock has
+    /// made final, so Platform signs the withdrawal again under another
+    /// txid and this payment never confirms.
+    Dead,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteView {
@@ -355,6 +428,40 @@ pub struct RouteView {
     /// for a route given up for a new one while its source held no record
     /// of it: a read can miss one.
     pub step1_known: bool,
+}
+
+/// The coins at a route's address.
+#[derive(Debug, Default)]
+struct RouteCoins {
+    /// Spendable and trusted: confirmed or InstantSend-locked.
+    trusted: Vec<CoinInfo>,
+    /// Spendable and in no block yet: outputs of payouts a Platform quorum
+    /// signed ([`super::payout`]).
+    signed: Vec<CoinInfo>,
+    /// Any coin is there at all, trusted or not.
+    any: bool,
+}
+
+fn sum(coins: &[CoinInfo]) -> u64 {
+    coins.iter().map(|coin| coin.amount).sum()
+}
+
+impl RouteCoins {
+    /// The coins step 2 spends on their own, with what they hold: every
+    /// trusted and signed coin, when together they cover `needed`.
+    fn own(&self, needed: impl Fn(usize) -> Option<u64>) -> Option<(Vec<&CoinInfo>, u64)> {
+        let all: Vec<&CoinInfo> = self.trusted.iter().chain(&self.signed).collect();
+        let total = sum(&self.trusted).checked_add(sum(&self.signed))?;
+        (!all.is_empty() && total >= needed(all.len())?).then_some((all, total))
+    }
+
+    /// What counts as arrived: the coins step 2 spends on their own, else
+    /// the trusted ones (a coin in no block is spent only by name, never
+    /// together with the wallet's other coins).
+    fn arrived(&self, needed: impl Fn(usize) -> Option<u64>) -> u64 {
+        self.own(needed)
+            .map_or_else(|| sum(&self.trusted), |(_, total)| total)
+    }
 }
 
 /// Routes whose step 1 runs in this process: the source may not have
@@ -390,9 +497,15 @@ pub(crate) fn derive(
     in_flight: bool,
     arrived: u64,
     bound: Option<String>,
+    unpaid: bool,
 ) -> RouteState {
     if let Some(txid) = bound {
-        return RouteState::Sent { txid };
+        // Step 2 is bound and can never confirm: nothing reaches the
+        // recipient, and no second payment is ever sent for the route.
+        return match unpaid {
+            true => RouteState::Cancelled { moved: true },
+            false => RouteState::Sent { txid },
+        };
     }
     let moved = record.arrived
         || match &record.step1 {
@@ -456,16 +569,41 @@ fn step1_known(
 }
 
 /// The record with the fact a read shows and it does not note yet: the
-/// funds arrived, or step 1's source says the move failed for good (an
+/// funds arrived (`settled`: trusted funds alone ready the route; a payout
+/// in no block readies it only while a read can check its signature, so it
+/// is never noted), or step 1's source says the move failed for good (an
 /// absent record at the source is not noted: a read can miss one).
 /// Cancelled routes keep their record as it is.
 fn noted_fact(
     record: &RouteRecord,
     state: &RouteState,
     evidence: Step1Evidence,
+    settled: bool,
+    step2: Option<Step2>,
 ) -> Option<RouteRecord> {
+    if let Some(step2) = step2 {
+        // A step 2 that can never confirm is noted and shown, whether or
+        // not the route was dismissed. The note goes only on what shows it
+        // can confirm after all: its own block or lock, or its payout's
+        // block. A scan that steps back (a restart, a fork being followed)
+        // shows nothing either way, and keeps the note. Nothing else is
+        // noted of a bound route: a binding can still be taken back, when
+        // the first hand-off is refused.
+        let unpaid = match step2 {
+            Step2::Dead => true,
+            Step2::Final | Step2::Funded => false,
+            Step2::Pending | Step2::Unread => record.unpaid,
+        };
+        let left = record.left && !unpaid;
+        let noted = RouteRecord {
+            unpaid,
+            left,
+            ..record.clone()
+        };
+        return (noted != *record).then_some(noted);
+    }
     match state {
-        RouteState::Ready if !record.arrived => Some(RouteRecord {
+        RouteState::Ready if !record.arrived && settled => Some(RouteRecord {
             arrived: true,
             ..record.clone()
         }),
@@ -532,7 +670,7 @@ impl NetworkSession {
     }
 
     /// Replaces the record, only if it still reads as `before`.
-    async fn route_replace(
+    pub(super) async fn route_replace(
         &self,
         wallet: WalletId,
         before: &RouteRecord,
@@ -560,14 +698,15 @@ impl NetworkSession {
         Ok(())
     }
 
-    /// Spendable and trusted at `address` in the wallet now (an unconfirmed
-    /// coin without an InstantSend lock does not count, as step 2's coin
-    /// selection would not spend it), and whether any coin is there at all.
+    /// The coins at `address` in the wallet now. An unconfirmed coin without
+    /// an InstantSend lock is trusted by no coin selection; it counts as
+    /// signed only when it is the output of a payout a Platform quorum
+    /// signed.
     async fn route_coins(
         self: &Arc<Self>,
         wallet: WalletId,
         address: &str,
-    ) -> Result<(Vec<crate::coins::CoinInfo>, bool), EngineError> {
+    ) -> Result<RouteCoins, EngineError> {
         let coins = self
             .utxos(
                 wallet,
@@ -577,13 +716,105 @@ impl NetworkSession {
                 },
             )
             .await?;
-        let mut at: Vec<_> = coins
-            .into_iter()
-            .filter(|coin| coin.address == address)
-            .collect();
-        let any_coin = !at.is_empty();
-        at.retain(|coin| coin.spendable && (coin.block_height.is_some() || coin.instant_locked));
-        Ok((at, any_coin))
+        let mut found = RouteCoins::default();
+        for coin in coins.into_iter().filter(|coin| coin.address == address) {
+            found.any = true;
+            if !coin.spendable {
+                continue;
+            }
+            if coin.block_height.is_some() || coin.instant_locked {
+                found.trusted.push(coin);
+            } else if self.route_payout_signed(wallet, coin.outpoint.txid).await {
+                found.signed.push(coin);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Whether `txid`, a transaction of the wallet in no block, is a payout
+    /// of Platform's that a block mines as it is: an asset unlock with a
+    /// txid that lasts ([`PayoutSignature::lasts`]) and the signature of a
+    /// Platform quorum SPV verified. Checked at every read, with nothing
+    /// kept: anything unread or unverified is not.
+    async fn route_payout_signed(self: &Arc<Self>, wallet: WalletId, txid: Txid) -> bool {
+        // On the engine's runtime: the quorum lookup waits under a timer.
+        let this = Arc::clone(self);
+        let checked = self
+            .on_runtime(async move {
+                let (tx, tip) = {
+                    let _op = this.enter().await?;
+                    let live = this.live()?;
+                    this.with_view(&live.manager, wallet, |view| {
+                        (view.history.get(&txid).map(|e| e.tx.clone()), view.tip)
+                    })
+                    .await?
+                };
+                Ok(match tx {
+                    Some(tx) => this.route_payout_check(txid, &tx, tip).await,
+                    None => false,
+                })
+            })
+            .await;
+        checked.unwrap_or_else(|e| {
+            tracing::debug!(%txid, error = %e, "a two-step payment's payout in no block could not be read");
+            false
+        })
+    }
+
+    async fn route_payout_check(&self, txid: Txid, tx: &dashcore::Transaction, tip: u32) -> bool {
+        let quorum_type = self.network.core_network().platform_type();
+        let Some(payout) = PayoutSignature::of(tx, quorum_type) else {
+            return false;
+        };
+        // The chain's height as the peers have it on this connection: a
+        // wallet still catching up, one that has not heard from them yet,
+        // or one whose best header is old (back from a pause, before the
+        // new headers came) must not take an old payout for a fresh one.
+        let network = {
+            let tracker = self.hub.tracker();
+            let recent = tracker.current_tip_time().is_some_and(|mined| {
+                crate::events::unix_now().saturating_sub(mined) <= FRESH_TIP_SECS
+            });
+            tracker.network_tip().filter(|_| recent)
+        }
+        .map(|best| best.max(tip));
+        if !payout.lasts(network) {
+            tracing::debug!(%txid, peers_height = ?network, "a two-step payment's payout in no block waits for its block");
+            return false;
+        }
+        // SPV's newest list at or before that height holds a quorum that
+        // signs now.
+        let key = (self.trust)
+            .spv_verified_key(
+                u32::from(quorum_type.index()),
+                payout.quorum_display(),
+                network.unwrap_or(tip).max(payout.request_height),
+            )
+            .await;
+        let signed = key.is_some_and(|key| self.route_payout_by(&payout, key));
+        tracing::debug!(%txid, peers_height = ?network, verified_quorum = key.is_some(), signed, "a two-step payment's payout in no block was checked");
+        signed
+    }
+
+    fn route_payout_by(&self, payout: &PayoutSignature, key: [u8; 48]) -> bool {
+        #[cfg(test)]
+        if let Some(check) = *self.route_auto.payout_check.lock().unwrap() {
+            return check(payout, key);
+        }
+        payout.by(key)
+    }
+
+    /// What the coins at the route's address must hold for step 2 to spend
+    /// `inputs` of them on their own: the amount and the fee of that
+    /// payment with no change output.
+    fn route_needed(&self, record: &RouteRecord, inputs: usize) -> Option<u64> {
+        let recipient = super::l1_address(&record.recipient, self.network.core_network()).ok()?;
+        let fee = super::plan::whole_fee(
+            FeeMode::PerKb(record.fee_per_kb).rate().ok()?,
+            &[recipient.script_pubkey().len()],
+            inputs,
+        )?;
+        record.amount_duffs.checked_add(fee)
     }
 
     /// The route's view. A fact the record does not note yet (the funds
@@ -593,16 +824,36 @@ impl NetworkSession {
     async fn route_view(
         self: &Arc<Self>,
         wallet: WalletId,
-        mut record: RouteRecord,
+        record: RouteRecord,
         evidence: Step1Evidence,
         locked: bool,
     ) -> Result<RouteView, EngineError> {
+        let (view, _) = self
+            .route_view_step2(wallet, record, evidence, locked)
+            .await?;
+        Ok(view)
+    }
+
+    /// [`Self::route_view`], with where step 2 stands once it is bound.
+    async fn route_view_step2(
+        self: &Arc<Self>,
+        wallet: WalletId,
+        mut record: RouteRecord,
+        evidence: Step1Evidence,
+        locked: bool,
+    ) -> Result<(RouteView, Option<Step2>), EngineError> {
         let bound = self.invoice_payment(route_key(wallet, &record.id)).await?;
-        let (arrived, any_coin) = match bound {
-            Some(_) => (0, false),
+        let step2 = match &bound {
+            Some(txid) => Some(self.route_step2(wallet, txid).await),
+            None => None,
+        };
+        let (arrived, settled, any_coin) = match bound {
+            Some(_) => (0, false, false),
             None => {
-                let (coins, any_coin) = self.route_coins(wallet, &record.own_address).await?;
-                (coins.iter().map(|coin| coin.amount).sum(), any_coin)
+                let coins = self.route_coins(wallet, &record.own_address).await?;
+                let needed = |inputs| self.route_needed(&record, inputs);
+                let settled = sum(&coins.trusted) >= ready_threshold(&record);
+                (coins.arrived(needed), settled, coins.any)
             }
         };
         // A coin at the route's own fresh address, trusted or not, is step 1's.
@@ -611,9 +862,17 @@ impl NetworkSession {
             false => evidence,
         };
         let in_flight = IN_FLIGHT.lock().unwrap().contains(&record.id);
-        let state = derive(&record, evidence, in_flight, arrived, bound);
-        let known = step1_known(&record, evidence, in_flight, arrived);
-        if let Some(noted) = noted_fact(&record, &state, evidence) {
+        // A payment seen in a block, or whose payout was, outranks an
+        // earlier note that it could never confirm.
+        let unpaid = match step2 {
+            Some(Step2::Final | Step2::Funded) | None => false,
+            Some(Step2::Dead) => true,
+            Some(Step2::Pending | Step2::Unread) => record.unpaid,
+        };
+        // Step 2 spent the funds: step 1 moved them, whatever was noted.
+        let known = bound.is_some() || step1_known(&record, evidence, in_flight, arrived);
+        let state = derive(&record, evidence, in_flight, arrived, bound, unpaid);
+        if let Some(noted) = noted_fact(&record, &state, evidence, settled, step2) {
             let _guard = match locked {
                 true => None,
                 false => Some(ROUTE_LOCK.lock().await),
@@ -625,19 +884,121 @@ impl NetworkSession {
                 }
             }
         }
+        // Not one that reads as sent: its hand-off ends that, and may fail yet.
+        if matches!(state, RouteState::NotMoved | RouteState::Cancelled { .. }) {
+            self.payment_waits_no_more(Waiting::route(wallet, &record.id));
+        }
         let auto = match self.route_auto.state(&(wallet, record.id.clone())) {
             RouteAuto::Off if record.auto && state.open() && self.route_auto.rearm_pending() => {
                 RouteAuto::Armed
             }
             auto => auto,
         };
-        Ok(RouteView {
+        let view = RouteView {
             step1_known: known,
             auto,
             record,
             state,
             arrived_duffs: arrived,
+        };
+        Ok((view, step2))
+    }
+
+    /// Where the transaction bound to a route stands in the wallet.
+    async fn route_step2(self: &Arc<Self>, wallet: WalletId, txid: &str) -> Step2 {
+        let Ok(txid) = txid.parse::<Txid>() else {
+            return Step2::Unread;
+        };
+        let this = Arc::clone(self);
+        let read = self
+            .on_runtime(async move {
+                let _op = this.enter().await?;
+                let live = this.live()?;
+                let wm = live.manager.wallet_manager_arc();
+                let wm = wm.read().await;
+                let info = wm
+                    .get_wallet_info(&wallet.0)
+                    .ok_or_else(|| EngineError::WalletNotFound(wallet.to_string()))?;
+                Ok(this.route_step2_in(wallet, txid, &info.core_wallet))
+            })
+            .await;
+        read.unwrap_or_else(|e| {
+            tracing::debug!(%txid, error = %e, "a two-step payment's step 2 could not be read");
+            Step2::Unread
         })
+    }
+
+    /// [`Self::route_step2`] under the wallet manager's lock `core` is held
+    /// under. A transaction is in a block, or locked, when key-wallet's
+    /// record or the history's entry says so. "Past its window" is read at
+    /// the height the wallet has scanned and stored every block to
+    /// (key-wallet's `synced_height`) and a ChainLock covers, whichever is
+    /// lower. A header alone says nothing of what its block mined, and
+    /// headers run ahead of the blocks while the wallet catches up; nor does
+    /// `last_processed_height`, which after a failed store and a restart
+    /// can stand past blocks whose transactions the wallet no longer holds.
+    /// And a block no ChainLock covers can still give way to another that
+    /// mines the payout in time.
+    fn route_step2_in(
+        &self,
+        wallet: WalletId,
+        txid: Txid,
+        core: &key_wallet::wallet::managed_wallet_info::ManagedWalletInfo,
+    ) -> Step2 {
+        use dashcore::blockdata::transaction::special_transaction::TransactionType;
+        use key_wallet::transaction_checking::TransactionContext;
+        let closed = (core.metadata.synced_height).min(self.chainlock_height(core).unwrap_or(0));
+        let accounts = core.accounts.all_accounts();
+        let instant =
+            |context: &TransactionContext| matches!(context, TransactionContext::InstantSend(_));
+        // The transaction when the wallet holds a copy, whether it is in a
+        // block, and whether it is locked. Key-wallet keeps the txid alone
+        // of a transaction a ChainLock finalized, and the history hears of
+        // a block after key-wallet does: any one of them saying so decides.
+        let known = |txid: &Txid| {
+            let records: Vec<_> = (accounts.iter())
+                .filter_map(|a| a.transactions().get(txid).cloned())
+                .collect();
+            let entry = (self.hub.history).read_wallet(&wallet, |h| {
+                h.txs.get(txid).map(|e| {
+                    let mined = e.context.block_info().is_some();
+                    (e.tx.clone(), mined, e.instant_locked || instant(&e.context))
+                })
+            });
+            let mined = accounts.iter().any(|a| a.transaction_is_finalized(txid))
+                || records.iter().any(|r| r.context.block_info().is_some())
+                || entry.as_ref().is_some_and(|e| e.1);
+            let locked = core.instant_send_locks().contains(txid)
+                || records.iter().any(|r| instant(&r.context))
+                || entry.as_ref().is_some_and(|e| e.2);
+            let tx =
+                (entry.map(|e| e.0)).or_else(|| records.into_iter().next().map(|r| r.transaction));
+            (tx, mined, locked)
+        };
+        let (tx, mined, locked) = known(&txid);
+        if mined || locked {
+            return Step2::Final;
+        }
+        let Some(tx) = tx else {
+            return Step2::Unread;
+        };
+        let parents: Vec<_> = (tx.input.iter())
+            .map(|input| known(&input.previous_output.txid))
+            .collect();
+        let dead = parents.iter().any(|(parent, mined, _)| {
+            parent.as_ref().is_some_and(|parent| {
+                parent.tx_type() == TransactionType::AssetUnlock
+                    && !mined
+                    && !crate::tx_actions::unlock_minable(parent, *mined, closed)
+            })
+        });
+        if dead {
+            return Step2::Dead;
+        }
+        match parents.iter().all(|(_, mined, _)| *mined) {
+            true => Step2::Funded,
+            false => Step2::Pending,
+        }
     }
 
     /// The wallet's routes with their state; `evidence` is the source's
@@ -696,7 +1057,24 @@ impl NetworkSession {
                 .get(&record.id)
                 .copied()
                 .unwrap_or(Step1Evidence::Unknown);
-            views.push(self.route_view(wallet, record, e, locked).await?);
+            let (view, step2) = self.route_view_step2(wallet, record, e, locked).await?;
+            // A paid route the user dismissed before its payment was final
+            // stays out of sight, and goes once the payment is final. One
+            // whose payment can never confirm is no longer `left` here: the
+            // read above noted that, and it shows as not paid.
+            if view.record.left && matches!(view.state, RouteState::Sent { .. }) {
+                if step2 == Some(Step2::Final) {
+                    let _guard = match locked {
+                        true => None,
+                        false => Some(ROUTE_LOCK.lock().await),
+                    };
+                    if let Err(e) = self.route_replace(wallet, &view.record, None).await {
+                        tracing::debug!(error = %e, "a dismissed two-step payment is forgotten at a later read");
+                    }
+                }
+                continue;
+            }
+            views.push(view);
         }
         Ok(views)
     }
@@ -729,6 +1107,17 @@ impl NetworkSession {
         Ok(())
     }
 
+    /// The terms of a route's step 2, whose approval its Start and its
+    /// Finish take.
+    pub(crate) fn route_terms(
+        &self,
+        wallet: WalletId,
+        recipient: &str,
+        amount_duffs: u64,
+    ) -> Result<super::PaymentTerms, EngineError> {
+        self.address_terms(wallet, recipient.trim(), amount_duffs, None)
+    }
+
     /// Records a new route before step 1 is handed off; refused while
     /// another route of the wallet is open, for an invalid recipient or
     /// amount, and unless `own_address` is one of the wallet's own
@@ -749,20 +1138,31 @@ impl NetworkSession {
         if plan.step1_expected_duffs == 0 {
             return Err(refused("notReady"));
         }
-        let fee_per_kb = super::MIN_FEE_PER_KB;
+        let fee_per_kb = super::RECOMMENDED_FEE_PER_KB;
         let payment = if let Some(grant) = plan.spend_grant {
+            let terms = self.route_terms(wallet, &plan.recipient, plan.amount_duffs)?;
+            // The lease takes the grant: one for another payment is left unused.
+            self.require_named(&wallet, &grant)?;
+            if (self.named_payment(&wallet, &grant)).is_some_and(|named| named != terms.id) {
+                return Err(SendFailure::GrantInvalid.into());
+            }
             let lease = self
-                .begin_lease(wallet, FlowKind::ContactPayment, &[grant])
+                .begin_lease(
+                    wallet,
+                    FlowKind::ContactPayment,
+                    std::slice::from_ref(&grant),
+                )
                 .await
                 .map_err(|error| super::lease_failure(error, 0))?;
-            if lease
-                .available(BudgetPurpose::Spend)
-                .map_err(|error| super::lease_failure(error, 0))?
-                != plan.amount_duffs.saturating_add(route_step2_fee())
+            if lease.payment() != Some(terms.id)
+                || lease
+                    .available(BudgetPurpose::Spend)
+                    .map_err(|error| super::lease_failure(error, 0))?
+                    != plan.amount_duffs.saturating_add(route_step2_fee())
             {
                 return Err(SendFailure::GrantInvalid.into());
             }
-            Some(lease)
+            Some((lease, grant))
         } else {
             None
         };
@@ -798,6 +1198,8 @@ impl NetworkSession {
             cancelled: false,
             arrived: false,
             auto: false,
+            unpaid: false,
+            left: false,
         };
         let record = RouteRecord {
             auto: shown_auto && payment.is_none() && self.route_auto_usable(&record).await?,
@@ -810,10 +1212,10 @@ impl NetworkSession {
             serde_json::to_string(&record).map_err(|e| EngineError::Internal(e.to_string()))?;
         self.appdb_op(move |db| db.set_setting_durable(&scope, &key, Some(&value)))
             .await?;
-        if let Some(lease) = payment {
+        if let Some((lease, grant)) = payment {
             self.route_auto.payments.lock().unwrap().insert(
                 (wallet, record.id.clone()),
-                (record.recipient.clone(), record.amount_duffs, lease),
+                (record.recipient.clone(), record.amount_duffs, lease, grant),
             );
             self.route_auto.arm((wallet, record.id.clone()));
         } else if record.auto {
@@ -822,7 +1224,9 @@ impl NetworkSession {
         Ok((record, running))
     }
 
-    /// Notes step 1's outcome on a route still recorded as unnoted.
+    /// Notes step 1's outcome on a route still recorded as unnoted. Refused, the
+    /// route's payment is not due either: its approval ends, and what that was
+    /// charged to the signing window comes back.
     pub async fn route_note_step1(
         &self,
         wallet: WalletId,
@@ -833,6 +1237,14 @@ impl NetworkSession {
         let before = self.route_record(wallet, id).await?;
         if before.step1 != RouteStep1::Recorded {
             return Ok(before);
+        }
+        if matches!(step1, RouteStep1::Refused { .. }) {
+            let key = (wallet, id.to_owned());
+            let payment = self.route_auto.payments.lock().unwrap().remove(&key);
+            if let Some((_, _, lease, grant)) = payment {
+                self.give_back_unused(&lease, &grant);
+            }
+            self.route_auto.forget(&key);
         }
         let after = RouteRecord {
             step1,
@@ -866,10 +1278,14 @@ impl NetworkSession {
         };
         self.route_replace(wallet, &before, Some(&after)).await?;
         self.route_auto.forget(&(wallet, id.to_owned()));
+        self.payment_waits_no_more(Waiting::route(wallet, id));
         self.route_view(wallet, after, evidence, true).await
     }
 
-    /// Forgets a route that ended (sent, not moved or cancelled).
+    /// Forgets a route that ended (sent, not moved or cancelled). A sent
+    /// route whose payment is in no block yet is kept out of the views
+    /// instead ([`RouteRecord::left`]) until the payment is final, and one
+    /// this very read finds can never confirm is kept and shown.
     pub async fn route_dismiss(
         self: &Arc<Self>,
         wallet: WalletId,
@@ -878,11 +1294,27 @@ impl NetworkSession {
     ) -> Result<(), EngineError> {
         let _write = ROUTE_LOCK.lock().await;
         let record = self.route_record(wallet, id).await?;
-        let view = self.route_view(wallet, record, evidence, true).await?;
+        let told_unpaid = record.unpaid;
+        let (view, step2) = (self.route_view_step2(wallet, record, evidence, true)).await?;
         if view.state.open() {
             return Err(refused(view.state.reason()));
         }
-        self.route_replace(wallet, &view.record, None).await?;
+        // This read is the first to see that the payment can never confirm:
+        // the user dismissed a route that said sent, and is shown this one.
+        if step2 == Some(Step2::Dead) && !told_unpaid {
+            self.route_auto.forget(&(wallet, id.to_owned()));
+            return Ok(());
+        }
+        // A payment in no block yet is not forgotten: the route goes out of
+        // sight, and comes back if its payment can never confirm.
+        let pending = matches!(view.state, RouteState::Sent { .. }) && step2 != Some(Step2::Final);
+        let kept = pending.then(|| RouteRecord {
+            left: true,
+            ..view.record.clone()
+        });
+        if kept.as_ref() != Some(&view.record) {
+            (self.route_replace(wallet, &view.record, kept.as_ref())).await?;
+        }
         self.route_auto.forget(&(wallet, id.to_owned()));
         Ok(())
     }
@@ -899,9 +1331,12 @@ impl NetworkSession {
         ROUTE_LOCK.lock().await
     }
 
-    /// Step 2's draft: the recipient and exactly the route's amount, the
-    /// route's fee policy, any coins of the wallet. Refused unless the route
-    /// is ready.
+    /// Step 2's draft: the recipient and exactly the route's amount at the
+    /// route's fee policy. It spends the coins at the route's address alone
+    /// when they cover the payment, whole (no change) when what they hold
+    /// beyond the amount is within the fee step 1 moved for it; else the
+    /// trusted ones there under the Start's own authorization, or any coins
+    /// of the wallet. Refused unless the route is ready.
     pub async fn route_draft(
         self: &Arc<Self>,
         wallet: WalletId,
@@ -915,14 +1350,21 @@ impl NetworkSession {
             return Err(refused(view.state.reason()));
         }
         let draft = self.new_tx_draft(wallet)?;
-        if self.route_auto.payment(wallet, &view.record).is_some() {
-            let (coins, _) = self.route_coins(wallet, &view.record.own_address).await?;
-            if coins.is_empty() {
+        let record = &view.record;
+        let coins = self.route_coins(wallet, &record.own_address).await?;
+        let outpoints = |coins: &[&CoinInfo]| {
+            super::CoinSource::Outpoints(coins.iter().map(|coin| coin.outpoint).collect())
+        };
+        if let Some((own, total)) = coins.own(|inputs| self.route_needed(record, inputs)) {
+            draft.set_source(outpoints(&own))?;
+            if total - record.amount_duffs <= record.step2_fee_duffs {
+                draft.spend_whole();
+            }
+        } else if self.route_auto.payment(wallet, record).is_some() {
+            if coins.trusted.is_empty() {
                 return Err(refused("notReady"));
             }
-            draft.set_source(super::CoinSource::Outpoints(
-                coins.into_iter().map(|coin| coin.outpoint).collect(),
-            ))?;
+            draft.set_source(outpoints(&coins.trusted.iter().collect::<Vec<_>>()))?;
         }
         draft.set_recipients(vec![Recipient {
             address: view.record.recipient.clone(),
@@ -931,7 +1373,9 @@ impl NetworkSession {
             label: None,
             message: None,
         }])?;
-        draft.set_fee(ROUTE_FEE)?;
+        // The rate step 1 moved the fee for: a route begun before an update
+        // finishes at its own.
+        draft.set_fee(FeeMode::PerKb(record.fee_per_kb))?;
         Ok(draft)
     }
 
@@ -955,27 +1399,41 @@ impl NetworkSession {
             return Err(refused(view.state.reason()));
         }
         let record = view.record;
-        let prepared = draft.prepare(grant).await?;
+        let prepared = match draft.prepare_approved(grant, None).await {
+            Ok(prepared) => prepared,
+            Err(e) => {
+                if !waits(&e) {
+                    self.payment_waits_no_more(Waiting::route(wallet, id));
+                }
+                return Err(e);
+            }
+        };
         let paid: u64 = (prepared.summary().outputs.iter())
             .filter(|o| o.address.as_deref() == Some(record.recipient.as_str()))
             .map(|o| o.amount)
             .sum();
         if paid != record.amount_duffs {
             let _ = draft.abandon(prepared).await;
+            self.payment_waits_no_more(Waiting::route(wallet, id));
             return Err(EngineError::Internal(
                 "step 2 does not pay the route's amount".into(),
             ));
         }
-        draft
+        let sent = draft
             .broadcast_invoice(prepared, route_key(wallet, id))
-            .await?;
+            .await;
+        // Not after an answer that a later pass tries again.
+        if !sent.as_ref().is_err_and(waits) {
+            self.payment_waits_no_more(Waiting::route(wallet, id));
+        }
+        sent?;
         self.route_auto.forget(&(wallet, id.to_owned()));
         self.route_view(wallet, record, Step1Evidence::Unknown, true)
             .await
     }
 
-    /// Finish: step 2 of a ready route under `grant` (a `Spend` grant of at
-    /// least [`route_finish_cap`]), as [`Self::route_draft`] then
+    /// Finish: step 2 of a ready route under `grant` (a `Payment` grant for
+    /// [`Self::route_terms`] of at least [`route_finish_cap`]), as [`Self::route_draft`] then
     /// [`Self::route_send`]. The user's Finish and the automatic step 2 both
     /// go through here.
     pub async fn route_finish(
@@ -1010,7 +1468,7 @@ impl NetworkSession {
     /// the vault is fully unlocked (or unencrypted) and the wallet does not
     /// ask for the passphrase for every payment. Each ready route gets one
     /// attempt per arming, through [`Self::route_finish`] under a
-    /// credential-free `Spend` grant the vault issues by its own rules
+    /// credential-free `Payment` grant the vault issues by its own rules
     /// (never while locked or unlocked for mixing only). A route still
     /// moving stays armed. Returns each attempt's outcome. A pass asked for
     /// while one runs makes that one run again.
@@ -1073,6 +1531,10 @@ impl NetworkSession {
             && !vault.signing_window_open()
             && auto.payments.lock().unwrap().is_empty()
         {
+            // Only the user sends them now, maybe in days.
+            for (wallet, id) in &armed {
+                self.payment_waits_no_more(Waiting::route(*wallet, id));
+            }
             return Ok(Vec::new());
         }
         let mut outcomes = Vec::new();
@@ -1132,6 +1594,7 @@ impl NetworkSession {
                 if self.route_auto_window_short(route_finish_cap(&record))
                     && self.route_auto.payment(wallet, &record).is_none() =>
             {
+                self.payment_waits_no_more(Waiting::route(wallet, id));
                 return None;
             }
             Ok(record) => {
@@ -1153,11 +1616,13 @@ impl NetworkSession {
             // would draw on other coins, so Finish asks first.
             RouteState::Ready if view.arrived_duffs < view.record.amount_duffs => {
                 self.route_auto.forget(key);
+                self.payment_waits_no_more(Waiting::route(wallet, id));
                 return None;
             }
             RouteState::Ready => {}
             _ => {
                 self.route_auto.forget(key);
+                self.payment_waits_no_more(Waiting::route(wallet, id));
                 return None;
             }
         }
@@ -1166,6 +1631,7 @@ impl NetworkSession {
             if outcome.as_ref().is_err_and(waits) {
                 return Some(outcome);
             }
+            self.payment_waits_no_more(Waiting::route(wallet, id));
             self.route_auto.armed.lock().unwrap().remove(key);
             self.route_auto.payments.lock().unwrap().remove(key);
             if let Err(error) = &outcome {
@@ -1179,6 +1645,7 @@ impl NetworkSession {
         }
         if !view.record.auto {
             self.route_auto.forget(key);
+            self.payment_waits_no_more(Waiting::route(wallet, id));
             return None;
         }
         let cap = route_finish_cap(&view.record);
@@ -1186,6 +1653,7 @@ impl NetworkSession {
             Ok(true) => {}
             Ok(false) => {
                 self.route_auto.forget(key);
+                self.payment_waits_no_more(Waiting::route(wallet, id));
                 return None;
             }
             Err(_) => return None,
@@ -1198,15 +1666,23 @@ impl NetworkSession {
         // One attempt per arming: a refusal waits for Finish or the next unlock.
         self.route_auto.armed.lock().unwrap().remove(key);
         let wallet_key = wallet.0;
-        let grant = self
-            .vault_op(move |v| {
-                v.authorize(
-                    GrantPurpose::Spend { max_duffs: cap },
-                    Some(&wallet_key),
-                    Credential::None,
-                )
-            })
-            .await;
+        let terms = self.route_terms(wallet, &view.record.recipient, view.record.amount_duffs);
+        let grant = match terms {
+            Ok(terms) => {
+                self.vault_op(move |v| {
+                    v.authorize(
+                        GrantPurpose::Payment {
+                            max_duffs: cap,
+                            payment: terms.id,
+                        },
+                        Some(&wallet_key),
+                        Credential::None,
+                    )
+                })
+                .await
+            }
+            Err(e) => Err(e),
+        };
         let outcome = match grant {
             Ok(grant) => {
                 #[cfg(test)]
@@ -1232,6 +1708,7 @@ impl NetworkSession {
                 tracing::debug!(error = %e, "the automatic step 2 waits for a later pass");
                 self.route_auto.armed.lock().unwrap().insert(key.clone());
             } else if !route_answer {
+                self.payment_waits_no_more(Waiting::route(wallet, id));
                 tracing::info!(error = %e, "the automatic step 2 was refused; Finish is offered");
                 (self.route_auto.refused.lock().unwrap())
                     .insert(key.clone(), RouteAutoRefusal::of(e));
@@ -1262,6 +1739,8 @@ mod tests {
             cancelled,
             arrived: false,
             auto: false,
+            unpaid: false,
+            left: false,
         }
     }
 
@@ -1271,7 +1750,14 @@ mod tests {
     fn a_binding_is_sent_whatever_else_holds() {
         for r in [record(RouteStep1::Recorded, true), record(SENT, false)] {
             assert_eq!(
-                derive(&r, Step1Evidence::NotSeen, false, 0, Some("t".into())),
+                derive(
+                    &r,
+                    Step1Evidence::NotSeen,
+                    false,
+                    0,
+                    Some("t".into()),
+                    false
+                ),
                 RouteState::Sent { txid: "t".into() }
             );
         }
@@ -1281,23 +1767,23 @@ mod tests {
     fn an_unnoted_step1_with_no_evidence_moved_nothing_unless_it_runs_or_funds_came() {
         let r = record(RouteStep1::Recorded, false);
         assert_eq!(
-            derive(&r, Step1Evidence::NotSeen, false, 0, None),
+            derive(&r, Step1Evidence::NotSeen, false, 0, None, false),
             RouteState::NotMoved
         );
         assert_eq!(
-            derive(&r, Step1Evidence::NotSeen, true, 0, None),
+            derive(&r, Step1Evidence::NotSeen, true, 0, None, false),
             RouteState::Moving
         );
         assert_eq!(
-            derive(&r, Step1Evidence::Unknown, false, 0, None),
+            derive(&r, Step1Evidence::Unknown, false, 0, None, false),
             RouteState::Moving
         );
         assert_eq!(
-            derive(&r, Step1Evidence::Seen, false, 0, None),
+            derive(&r, Step1Evidence::Seen, false, 0, None, false),
             RouteState::Moving
         );
         assert_eq!(
-            derive(&r, Step1Evidence::NotSeen, false, 2_000, None),
+            derive(&r, Step1Evidence::NotSeen, false, 2_000, None, false),
             RouteState::Ready
         );
     }
@@ -1306,16 +1792,16 @@ mod tests {
     fn ready_needs_the_quoted_arrival_and_a_refusal_never_readies() {
         let r = record(SENT, false);
         assert_eq!(
-            derive(&r, Step1Evidence::Unknown, false, 1_799, None),
+            derive(&r, Step1Evidence::Unknown, false, 1_799, None, false),
             RouteState::Moving
         );
         assert_eq!(
-            derive(&r, Step1Evidence::Unknown, false, 1_800, None),
+            derive(&r, Step1Evidence::Unknown, false, 1_800, None, false),
             RouteState::Ready
         );
         let refused = record(RouteStep1::Refused { code: "x".into() }, false);
         assert_eq!(
-            derive(&refused, Step1Evidence::Seen, false, 5_000, None),
+            derive(&refused, Step1Evidence::Seen, false, 5_000, None, false),
             RouteState::NotMoved
         );
     }
@@ -1325,11 +1811,11 @@ mod tests {
         for step1 in [RouteStep1::Recorded, SENT] {
             let r = record(step1, false);
             assert_eq!(
-                derive(&r, Step1Evidence::Failed, false, 0, None),
+                derive(&r, Step1Evidence::Failed, false, 0, None, false),
                 RouteState::NotMoved
             );
             assert_eq!(
-                derive(&r, Step1Evidence::Failed, false, 2_000, None),
+                derive(&r, Step1Evidence::Failed, false, 2_000, None, false),
                 RouteState::Ready
             );
         }
@@ -1337,7 +1823,7 @@ mod tests {
         // went out.
         for e in [Step1Evidence::Unknown, Step1Evidence::NotSeen] {
             assert_eq!(
-                derive(&record(SENT, false), e, false, 0, None),
+                derive(&record(SENT, false), e, false, 0, None, false),
                 RouteState::Moving
             );
         }
@@ -1350,7 +1836,7 @@ mod tests {
             ..record(SENT, false)
         };
         assert_eq!(
-            derive(&r, Step1Evidence::Failed, false, 0, None),
+            derive(&r, Step1Evidence::Failed, false, 0, None, false),
             RouteState::Ready
         );
         assert_eq!(
@@ -1362,7 +1848,8 @@ mod tests {
                 Step1Evidence::Failed,
                 false,
                 0,
-                None
+                None,
+                false
             ),
             RouteState::Cancelled { moved: true }
         );
@@ -1372,19 +1859,32 @@ mod tests {
     fn a_read_notes_arrival_and_a_failed_move_once_but_never_a_missing_record() {
         use Step1Evidence::{Failed, NotSeen, Seen, Unknown};
         let r = record(SENT, false);
-        let ready = noted_fact(&r, &RouteState::Ready, Unknown).unwrap();
+        let ready = noted_fact(&r, &RouteState::Ready, Unknown, true, None).unwrap();
         assert!(ready.arrived);
-        assert_eq!(noted_fact(&ready, &RouteState::Ready, Unknown), None);
-        let gone = noted_fact(&r, &RouteState::NotMoved, Failed).unwrap();
+        assert_eq!(
+            noted_fact(&ready, &RouteState::Ready, Unknown, true, None),
+            None
+        );
+        // Ready on a payout in no block: nothing a later read could rely on.
+        assert_eq!(
+            noted_fact(&r, &RouteState::Ready, Unknown, false, None),
+            None
+        );
+        let gone = noted_fact(&r, &RouteState::NotMoved, Failed, false, None).unwrap();
         assert!(matches!(gone.step1, RouteStep1::Refused { .. }));
-        assert_eq!(noted_fact(&gone, &RouteState::NotMoved, Failed), None);
+        assert_eq!(
+            noted_fact(&gone, &RouteState::NotMoved, Failed, false, None),
+            None
+        );
         // No record at the source is not proof: a read can miss one.
         for e in [NotSeen, Seen, Unknown] {
             assert_eq!(
                 noted_fact(
                     &record(RouteStep1::Recorded, false),
                     &RouteState::NotMoved,
-                    e
+                    e,
+                    false,
+                    None
                 ),
                 None
             );
@@ -1394,7 +1894,53 @@ mod tests {
             RouteState::Sent { txid: "t".into() },
             RouteState::Cancelled { moved: false },
         ] {
-            assert_eq!(noted_fact(&r, &s, Failed), None);
+            assert_eq!(noted_fact(&r, &s, Failed, true, None), None);
+        }
+    }
+
+    #[test]
+    fn a_bound_route_that_can_never_confirm_reads_as_not_paid_with_the_funds_moved() {
+        let r = record(SENT, false);
+        assert_eq!(
+            derive(&r, Step1Evidence::Unknown, false, 0, Some("t".into()), true),
+            RouteState::Cancelled { moved: true }
+        );
+        // Nothing is bound: the note alone says nothing.
+        assert_eq!(
+            derive(&r, Step1Evidence::Unknown, false, 2_000, None, true),
+            RouteState::Ready
+        );
+    }
+
+    #[test]
+    fn a_read_notes_what_step2_shows_and_brings_back_a_dismissed_route_never_paid() {
+        let sent = RouteState::Sent { txid: "t".into() };
+        let unpaid = RouteState::Cancelled { moved: true };
+        let note = |r: &RouteRecord, s: &RouteState, step2| {
+            noted_fact(r, s, Step1Evidence::Unknown, false, Some(step2))
+        };
+        let r = RouteRecord {
+            left: true,
+            ..record(SENT, false)
+        };
+        // Nothing is noted of a payment that can still confirm, final or
+        // unread: a binding the first hand-off takes back leaves no trace.
+        for step2 in [Step2::Pending, Step2::Funded, Step2::Final, Step2::Unread] {
+            assert_eq!(note(&r, &sent, step2), None, "{step2:?}");
+        }
+        // One that can never confirm is noted, and shows again.
+        let noted = note(&r, &unpaid, Step2::Dead).unwrap();
+        assert!(noted.unpaid && !noted.left && !noted.arrived);
+        assert_eq!(note(&noted, &unpaid, Step2::Dead), None);
+        // The note stays while nothing shows the payment can confirm: the
+        // wallet holds no copy of it, or the scan stepped back.
+        for step2 in [Step2::Unread, Step2::Pending] {
+            assert_eq!(note(&noted, &unpaid, step2), None, "{step2:?}");
+        }
+        // A block mined the payment after all, or its payout: the note goes.
+        for step2 in [Step2::Final, Step2::Funded] {
+            let paid = note(&noted, &sent, step2).unwrap();
+            assert!(!paid.unpaid && !paid.left, "{step2:?}");
         }
     }
 
@@ -1406,7 +1952,8 @@ mod tests {
                 Step1Evidence::Unknown,
                 false,
                 2_000,
-                None
+                None,
+                false
             ),
             RouteState::Cancelled { moved: true }
         );
@@ -1416,7 +1963,8 @@ mod tests {
                 Step1Evidence::NotSeen,
                 false,
                 0,
-                None
+                None,
+                false
             ),
             RouteState::Cancelled { moved: false }
         );

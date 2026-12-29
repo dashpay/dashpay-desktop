@@ -1,8 +1,9 @@
 import { mkdirSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, fontsReady, THEMES, trackPageErrors, type Theme, openPaySection } from "./helpers";
+import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme, openPaySection } from "./helpers";
 import { PAYEE } from "./wallet";
+import { exact } from "../src/format/amount";
 
 // QT-052 on the fixture: Add recipient pays several addresses in one transaction; the confirm sheet
 // lists each with what it receives; one recipient at most subtracts the fee; the signed transaction
@@ -31,7 +32,7 @@ async function shot(page: Page, name: string, theme: Theme) {
 const world = <T>(page: Page, fn: (w: NonNullable<Window["__dwFixture"]>["world"]) => T) =>
   page.evaluate(`(${fn.toString()})(window.__dwFixture.world)`) as Promise<T>;
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   test(`the pay footer stays in the viewport at the default height, with extra recipients (${theme})`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 820 });
     const errors = await open(page, "funded", theme);
@@ -49,7 +50,7 @@ for (const theme of THEMES)
     expect(errors).toEqual([]);
   });
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   test(`pays two recipients in one transaction ${theme}: each row, the confirm list, the signed outputs`, async ({ page }) => {
     const errors = await open(page, "funded", theme);
     await page.getByTestId("pay-address").fill(PAYEE);
@@ -67,14 +68,20 @@ for (const theme of THEMES)
     await expect(page.getByTestId("pay-subtract-fee")).not.toBeChecked();
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
     await shot(page, "pay-many-form", theme);
+    // The fee comes out of Bob's amount, so the total is what was typed, to the duff.
+    await page.getByTestId("pay-more-2-amount").fill("0.20000226");
+    await expect(page.getByTestId("pay-total").locator(".amount-number")).toHaveText(/^\d+\.\d{6}26$/);
+    await page.getByTestId("pay-more-2-amount").fill("0.2");
+    await expect(page.getByTestId("pay-total").locator(".amount-number")).toHaveText(/^\d+\.\d{1,4}$/);
     await page.getByTestId("pay-continue").click();
     await expect(page.getByTestId("pay-confirm")).toBeVisible();
     await expect(page.getByTestId("pay-confirm-recipient-0")).toContainText("Alice");
-    await expect(page.getByTestId("pay-confirm-recipient-0")).toContainText("0.30000000");
+    await expect(page.getByTestId("pay-confirm-recipient-0")).toContainText("0.30");
     await expect(page.getByTestId("pay-confirm-recipient-1")).toContainText("Bob");
+    await expect(page.getByTestId("pay-confirm-label-source")).toHaveCount(0);
     const fee = Number((await page.getByTestId("pay-confirm-fee").innerText()).replace(/[^0-9.]/g, ""));
-    await expect(page.getByTestId("pay-confirm-recipient-1")).toContainText((0.2 - fee).toFixed(8));
-    await expect(page.getByTestId("pay-confirm-subtract-many")).toContainText("of the fee is subtracted from Bob's amount");
+    await expect(page.getByTestId("pay-confirm-recipient-1")).toContainText(exact(Math.round((0.2 - fee) * 1e8), false));
+    await expect(page.getByTestId("pay-confirm-subtract-many")).toContainText(`of the fee is subtracted from ${SECOND}'s amount`);
     await shot(page, "pay-many-confirm", theme);
     await page.getByTestId("pay-confirm-passphrase").fill("demo");
     await page.getByTestId("pay-confirm-send").click();
@@ -86,11 +93,11 @@ for (const theme of THEMES)
       [PAYEE, 30_000_000, false],
       [SECOND, 20_000_000, true],
     ]);
-    expect(await world(page, (w) => w.grants.at(-1)?.grant.purpose)).toEqual({ kind: "spend", maxDuffs: 50_000_000 });
+    expect(await world(page, (w) => w.grants.at(-1)?.grant.purpose)).toMatchObject({ kind: "payment", maxDuffs: 50_000_000, to: { kind: "draft" } });
     expect(errors).toEqual([]);
   });
 
-test("a duplicate address asks for confirmation, a removed row leaves the payment, and Clear All resets", async ({ page }) => {
+test("a duplicate address asks for confirmation, a removed row leaves the payment, and Clear all resets", async ({ page }) => {
   await open(page);
   await page.getByTestId("pay-address").fill(PAYEE);
   await page.getByTestId("pay-amount").fill("0.1");
@@ -142,8 +149,8 @@ test("confirming a duplicate address proceeds to the confirm sheet and sends bot
   await expect(page.getByTestId("pay-duplicate-confirm")).toBeVisible();
   await page.getByTestId("pay-duplicate-yes").click();
   await expect(page.getByTestId("pay-confirm")).toBeVisible();
-  await expect(page.getByTestId("pay-confirm-recipient-0")).toContainText("0.10000000");
-  await expect(page.getByTestId("pay-confirm-recipient-1")).toContainText("0.20000000");
+  await expect(page.getByTestId("pay-confirm-recipient-0")).toContainText("0.10");
+  await expect(page.getByTestId("pay-confirm-recipient-1")).toContainText("0.20");
   await page.getByTestId("pay-confirm-passphrase").fill("demo");
   await expect(page.getByTestId("pay-confirm-send")).toBeEnabled();
   await page.getByTestId("pay-confirm-send").click();

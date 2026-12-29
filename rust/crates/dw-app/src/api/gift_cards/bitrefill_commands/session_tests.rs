@@ -16,6 +16,10 @@ use crate::api::network::SessionSettings;
 use crate::error::{EngineCode, ErrorCode};
 use crate::ipc_tests::Demo;
 
+/// How long a fixture server waits for the app's next step: it only ends a
+/// test that hangs. The app may need many seconds for a step on a busy machine.
+const HANG: Duration = Duration::from_secs(120);
+
 const ACCOUNT_COMMANDS: [&str; 3] = [
     "gift_card_account",
     "ctx_gift_card_account",
@@ -70,7 +74,7 @@ fn connect(demo: &Demo, base: &Url) {
 }
 
 fn accept(listener: &std::net::TcpListener) -> std::net::TcpStream {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + HANG;
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -94,9 +98,7 @@ fn read_request(stream: &mut std::net::TcpStream) -> (String, String) {
 }
 
 fn read_request_with_auth(stream: &mut std::net::TcpStream) -> (String, String, Option<String>) {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    stream.set_read_timeout(Some(HANG)).unwrap();
     let mut reader = BufReader::new(stream);
     let mut request = String::new();
     reader.read_line(&mut request).unwrap();
@@ -177,10 +179,7 @@ fn sign_in(demo: &Demo, wallet: &str, email: &str) {
         let store = WalletStore::new(Arc::clone(&session), id);
         let account = Account {
             signup: GiftSignup {
-                first_name: "Fixture".into(),
-                last_name: "Buyer".into(),
                 email: email.into(),
-                state: "CA".into(),
             },
             user_id: email.into(),
             password: Some(Zeroizing::new("piggy-password".into())),
@@ -402,7 +401,7 @@ fn cancelling_bitrefill_during_refresh_keeps_rotation_without_signing_in() {
         assert!(request.starts_with("POST /oauth/mcp/token "));
         assert!(body.contains("refresh_token=old-fixture"));
         requested.send(()).unwrap();
-        respond.recv_timeout(Duration::from_secs(10)).unwrap();
+        respond.recv_timeout(HANG).unwrap();
         reply(&mut stream, json!({ "access_token": "new-fixture", "refresh_token": "rotated-fixture", "expires_in": 3600 }));
     });
 
@@ -464,7 +463,7 @@ fn signing_in_to_a_second_wallet_preserves_the_first_wallets_accounts() {
         let (request, _) = read_request(&mut stream);
         assert!(request.starts_with("GET /merchants?country=US"));
         requested.send(()).unwrap();
-        respond.recv_timeout(Duration::from_secs(5)).unwrap();
+        respond.recv_timeout(HANG).unwrap();
         reply(
             &mut stream,
             json!({
@@ -496,7 +495,7 @@ fn signing_in_to_a_second_wallet_preserves_the_first_wallets_accounts() {
 }
 
 #[test]
-fn switching_networks_clears_sessions_when_returning_to_mainnet() {
+fn switching_networks_preserves_sessions_when_returning_to_mainnet() {
     const CHANGED: &str = "The wallet network changed.";
     let root = dw_testutil::private_tempdir();
     let demo = launch(root.path());
@@ -529,19 +528,8 @@ fn switching_networks_clears_sessions_when_returning_to_mainnet() {
     demo.ok("switch_network", json!({ "network": "mainnet" }));
     assert_ne!(check_active(&state, &old).unwrap_err().message, CHANGED);
     demo.ok("load_wallet", json!({ "walletId": unloaded }));
-    for wallet in [wallet, unloaded] {
-        let piggy = account(&demo, &wallet, "gift_card_account");
-        assert_eq!(piggy["kind"], "canSignIn");
-        assert_eq!(piggy["autoResume"], false);
-        assert_eq!(
-            account(&demo, &wallet, "ctx_gift_card_account")["kind"],
-            "signedOut"
-        );
-        assert_eq!(
-            account(&demo, &wallet, "bitrefill_gift_card_account")["kind"],
-            "guest"
-        );
-    }
+    assert_signed_in(&demo, &wallet, "mainnet@example.invalid");
+    assert_signed_in(&demo, &unloaded, "offline-wallet@example.invalid");
 }
 
 #[test]
@@ -704,4 +692,347 @@ fn piggycards_renews_a_rejected_saved_token_before_preparing_payment() {
     assert_eq!((recipient.as_str(), duffs), (address, 10_000_000));
     server.join().unwrap();
     assert_signed_in(&demo, &wallet, email);
+}
+
+#[test]
+fn piggycards_transient_renewal_error_preserves_auto_resume_and_refusal_disables_it() {
+    let root = dw_testutil::private_tempdir();
+    let demo = launch(root.path());
+    demo.ok("create_vault", json!({ "passphrase": null }));
+    let wallet = create_wallet(&demo);
+    let email = "transient@example.invalid";
+    let (base, listener, sign_in_server) = responses(&["transient@example.invalid"]);
+    connect(&demo, &base);
+    sign_in(&demo, &wallet, email);
+    sign_in_server.join().unwrap();
+
+    let server = thread::spawn(move || {
+        // First request hits 401, and renewal hits a transient 503.
+        let mut stale = accept(&listener);
+        let (request, _) = read_request(&mut stale);
+        assert!(request.starts_with("GET /brands/US "));
+        write!(
+            stale,
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut transient = accept(&listener);
+        let (request, _) = read_request(&mut transient);
+        assert!(request.starts_with("POST /login "));
+        write!(
+            transient,
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+
+        // Next account check should still auto-resume via POST /login.
+        let mut recovered = accept(&listener);
+        let (request, body) = read_request(&mut recovered);
+        assert!(request.starts_with("POST /login "));
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["userId"], email);
+        reply(
+            &mut recovered,
+            json!({ "access_token": "recovered-fixture", "expires_in": 3600 }),
+        );
+
+        // A post-renewal API 401 (after POST /login succeeded) clears the rejected token
+        // but keeps auto_resume enabled.
+        let mut post_renewal_stale = accept(&listener);
+        let (request, _) = read_request(&mut post_renewal_stale);
+        assert!(request.starts_with("GET /brands/US "));
+        write!(
+            post_renewal_stale,
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut post_renewal_login = accept(&listener);
+        let (request, _) = read_request(&mut post_renewal_login);
+        assert!(request.starts_with("POST /login "));
+        reply(
+            &mut post_renewal_login,
+            json!({ "access_token": "post-renewal-fixture", "expires_in": 3600 }),
+        );
+        let mut post_renewal_retry = accept(&listener);
+        let (request, _) = read_request(&mut post_renewal_retry);
+        assert!(request.starts_with("GET /brands/US "));
+        write!(
+            post_renewal_retry,
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+
+        // Because auto_resume stayed enabled, account_status re-logs in cleanly.
+        let mut re_resumed = accept(&listener);
+        let (request, _) = read_request(&mut re_resumed);
+        assert!(request.starts_with("POST /login "));
+        reply(
+            &mut re_resumed,
+            json!({ "access_token": "re-resumed-fixture", "expires_in": 3600 }),
+        );
+
+        // A subsequent 401 on GET followed by a 401 on POST /login is a genuine refusal.
+        let mut refused_get = accept(&listener);
+        let (request, _) = read_request(&mut refused_get);
+        assert!(request.starts_with("GET /brands/US "));
+        write!(
+            refused_get,
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut refused_login = accept(&listener);
+        let (request, _) = read_request(&mut refused_login);
+        assert!(request.starts_with("POST /login "));
+        write!(
+            refused_login,
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+    });
+
+    let err = demo
+        .call("gift_card_brands", json!({ "walletId": wallet }))
+        .unwrap_err();
+    assert_ne!(err["message"], crate::api::gift_cards::piggy::ACCESS_REFUSED);
+
+    let resumed = account(&demo, &wallet, "gift_card_account");
+    assert_eq!(resumed["kind"], "signedIn");
+    assert_eq!(resumed["email"], email);
+
+    let err = demo
+        .call("gift_card_brands", json!({ "walletId": wallet }))
+        .unwrap_err();
+    assert_eq!(err["message"], crate::api::gift_cards::piggy::ACCESS_REFUSED);
+    let after_post_renewal_refusal = account(&demo, &wallet, "gift_card_account");
+    assert_eq!(after_post_renewal_refusal["kind"], "signedIn");
+    assert_eq!(after_post_renewal_refusal["email"], email);
+
+    let err = demo
+        .call("gift_card_brands", json!({ "walletId": wallet }))
+        .unwrap_err();
+    assert_eq!(err["message"], crate::api::gift_cards::piggy::ACCESS_REFUSED);
+    server.join().unwrap();
+
+    // After genuine refusal, auto_resume is off (no HTTP request made).
+    let after_refusal = account(&demo, &wallet, "gift_card_account");
+    assert_eq!(after_refusal["kind"], "canSignIn");
+    assert_eq!(after_refusal["autoResume"], false);
+}
+
+#[test]
+fn piggycards_sign_in_emails_a_new_code_only_when_the_stored_password_is_refused() {
+    let root = dw_testutil::private_tempdir();
+    let demo = launch(root.path());
+    demo.ok("create_vault", json!({ "passphrase": null }));
+    let wallet = create_wallet(&demo);
+    let email = "refused@example.invalid";
+    let (base, listener, sign_in_server) = responses(&["refused@example.invalid"]);
+    connect(&demo, &base);
+    sign_in(&demo, &wallet, email);
+    sign_in_server.join().unwrap();
+    let stored = demo.ok("gift_card_accounts", json!({ "walletId": wallet }));
+    demo.ok("gift_card_sign_out", json!({ "walletId": wallet }));
+
+    let server = thread::spawn(move || {
+        let login = |status: &str| {
+            let mut stream = accept(&listener);
+            let (request, body) = read_request(&mut stream);
+            assert!(request.starts_with("POST /login "));
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            serde_json::from_str::<Value>(&body).unwrap()["password"].clone()
+        };
+        login("503 Service Unavailable");
+        let old_password = login("401 Unauthorized");
+
+        let mut signup = accept(&listener);
+        let (request, body) = read_request(&mut signup);
+        assert!(request.starts_with("POST /signup "));
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["email"], email);
+        assert_eq!(body["state"], "CA");
+        reply(&mut signup, json!({ "userId": email }));
+
+        let mut verify = accept(&listener);
+        let (request, body) = read_request(&mut verify);
+        assert!(request.starts_with("POST /verify-otp "));
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({ "email": email, "otp": "123456" })
+        );
+        reply(&mut verify, json!({ "generatedPassword": "replacement-password" }));
+
+        let mut renewed = accept(&listener);
+        let (request, body) = read_request(&mut renewed);
+        assert!(request.starts_with("POST /login "));
+        let password = serde_json::from_str::<Value>(&body).unwrap()["password"].clone();
+        assert_eq!(password, "replacement-password");
+        assert_ne!(password, old_password);
+        reply(&mut renewed, json!({ "access_token": "renewed-fixture", "expires_in": 3600 }));
+    });
+
+    let args = json!({ "walletId": wallet, "account": null });
+    demo.call("gift_card_sign_in", args.clone()).unwrap_err();
+    assert_eq!(account(&demo, &wallet, "gift_card_account")["kind"], "canSignIn");
+
+    let code_sent = json!({ "kind": "codeSent", "email": email });
+    assert_eq!(demo.ok("gift_card_sign_in", args), code_sent);
+    assert_eq!(account(&demo, &wallet, "gift_card_account"), code_sent);
+
+    let verified = demo.ok("gift_card_verify_email", json!({ "walletId": wallet, "code": "123456" }));
+    assert_eq!(verified["kind"], "signedIn");
+    assert_eq!(demo.ok("gift_card_accounts", json!({ "walletId": wallet })), stored);
+    server.join().unwrap();
+}
+
+#[test]
+fn bitrefill_sign_in_propagates_transient_refresh_error_without_registering() {
+    let root = dw_testutil::private_tempdir();
+    let demo = launch(root.path());
+    demo.ok("create_vault", json!({ "passphrase": null }));
+    let wallet = create_wallet(&demo);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    connect(
+        &demo,
+        &Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap(),
+    );
+    let server = thread::spawn(move || {
+        let mut stream = accept(&listener);
+        let (request, body) = read_request(&mut stream);
+        assert!(request.starts_with("POST /oauth/mcp/token "));
+        assert!(body.contains("refresh_token=saved-refresh"));
+        write!(
+            stream,
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+    });
+
+    let state = demo.state();
+    tauri::async_runtime::block_on(async {
+        let context = BitrefillContext::open(&state, &wallet).await.unwrap();
+        context
+            .write_auth(&StoredAuth {
+                client_id: Some("fixture-client".into()),
+                refresh_token: Some(Zeroizing::new("saved-refresh".into())),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        drop(context);
+
+        let Err(err) = bitrefill_sign_in(&state, &wallet).await else {
+            panic!("Bitrefill sign-in succeeded despite HTTP 503");
+        };
+        assert!(
+            err.message.contains("HTTP 503"),
+            "expected transient HTTP 503 error, got: {}",
+            err.message
+        );
+        let context = BitrefillContext::open(&state, &wallet).await.unwrap();
+        let saved = context.read_auth().await.unwrap();
+        assert_eq!(saved.client_id.as_deref(), Some("fixture-client"));
+        assert_eq!(
+            saved.refresh_token.as_deref().map(String::as_str),
+            Some("saved-refresh")
+        );
+    });
+    server.join().unwrap();
+}
+
+#[test]
+fn bitrefill_sign_in_falls_through_to_registration_on_non_transient_4xx() {
+    let root = dw_testutil::private_tempdir();
+    let demo = launch(root.path());
+    demo.ok("create_vault", json!({ "passphrase": null }));
+    let wallet = create_wallet(&demo);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    connect(
+        &demo,
+        &Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap(),
+    );
+    let server = thread::spawn(move || {
+        // Background account status receives a non-standard 400 (unauthorized_client):
+        // must keep the stored credentials intact.
+        let mut status_stream = accept(&listener);
+        let (request, body) = read_request(&mut status_stream);
+        assert!(request.starts_with("POST /oauth/mcp/token "));
+        assert!(body.contains("refresh_token=stale-refresh"));
+        let err_body = r#"{"error":"unauthorized_client"}"#;
+        write!(
+            status_stream,
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            err_body.len(),
+            err_body
+        )
+        .unwrap();
+
+        // Explicit sign-in receives the same non-standard 400 and must clear the dead
+        // credentials and fall through to fresh OAuth client registration.
+        let mut signin_token = accept(&listener);
+        let (request, body) = read_request(&mut signin_token);
+        assert!(request.starts_with("POST /oauth/mcp/token "));
+        assert!(body.contains("refresh_token=stale-refresh"));
+        write!(
+            signin_token,
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            err_body.len(),
+            err_body
+        )
+        .unwrap();
+
+        let mut register_stream = accept(&listener);
+        let (request, _) = read_request(&mut register_stream);
+        assert!(
+            request.starts_with("POST /oauth/mcp/register "),
+            "expected fallback to client registration, got: {request}"
+        );
+        // Abort registration with 503 so the test never opens a browser.
+        write!(
+            register_stream,
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+    });
+
+    let state = demo.state();
+    tauri::async_runtime::block_on(async {
+        let context = BitrefillContext::open(&state, &wallet).await.unwrap();
+        context
+            .write_auth(&StoredAuth {
+                client_id: Some("fixture-client".into()),
+                redirect_uri: Some("http://127.0.0.1:4242/callback".into()),
+                refresh_token: Some(Zeroizing::new("stale-refresh".into())),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        drop(context);
+
+        let status = account(&demo, &wallet, "bitrefill_gift_card_account");
+        assert_eq!(status["kind"], "canSignIn");
+        let context = BitrefillContext::open(&state, &wallet).await.unwrap();
+        let after_status = context.read_auth().await.unwrap();
+        assert_eq!(after_status.client_id.as_deref(), Some("fixture-client"));
+        assert_eq!(
+            after_status.refresh_token.as_deref().map(String::as_str),
+            Some("stale-refresh")
+        );
+        drop(context);
+
+        let Err(err) = bitrefill_sign_in(&state, &wallet).await else {
+            panic!("Bitrefill sign-in succeeded despite 503 on registration");
+        };
+        assert!(
+            err.message.contains("503") || err.message.contains("register"),
+            "expected registration failure after fallback, got: {}",
+            err.message
+        );
+        let context = BitrefillContext::open(&state, &wallet).await.unwrap();
+        let after_signin = context.read_auth().await.unwrap();
+        assert!(after_signin.client_id.is_none());
+        assert!(after_signin.redirect_uri.is_none());
+        assert!(after_signin.refresh_token.is_none());
+    });
+    server.join().unwrap();
 }

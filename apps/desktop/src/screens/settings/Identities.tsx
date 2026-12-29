@@ -2,13 +2,17 @@
 // with the main one marked (L1–L5), each identity's keys (the detail sheet), Refresh, Refresh all,
 // Find my identities and the read-only look-up. The view models are dashpay/identities.ts.
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { NetworkInfo } from "../../api/generated/types";
 import { mainIdentityOf, useBackend, useDashPayShell, useWallets } from "../../api/queries";
+import { useKeysFirst } from "../../app/useKeysFirst";
 import { navigate, useUi } from "../../app/ui";
 import { DashButton } from "../../components/basics";
+import { ActionOnPhone, RowIcon } from "../../components/adaptive";
+import { useCompact } from "../../app/layout";
 import { CopyValue, DetailRow } from "../../components/detail";
 import { Sheet } from "../../components/sheet";
+import { DirectorySettingsCard } from "../explore/DirectorySettings";
 import {
   IDENTITIES_COPY as C,
   identitiesFor,
@@ -27,6 +31,7 @@ import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
 import { Avatar } from "../contacts/Avatar";
 import { addUsername, chooseName } from "../dashpay/MyProfile";
+import { TransferUsername } from "../marketplace/TransferUsername";
 import { GrantSheet } from "../tools/common";
 import { ConnectedAppsCard } from "./ConnectedApps";
 import { SettingsCard } from "./parts";
@@ -53,6 +58,7 @@ function AdvancedTabWallet({ walletId, network }: { walletId: string; network: N
           identity={main}
         />
       )}
+      <DirectorySettingsCard net={network.dirName} />
     </>
   );
 }
@@ -68,27 +74,41 @@ function IdentitiesCard({ walletId, network }: { walletId: string; network: Netw
   const discreet = useUi((s) => s.discreet);
   const [open, setOpen] = useState<string | null>(null);
   const [finding, setFinding] = useState(false);
+  const compact = useCompact();
+  const keysFirst = useKeysFirst(walletId);
   const page = listModel(list);
   const balance = (credits: string | null) =>
-    credits === null ? C.unknown : creditBalance(credits, costs, discreet, (duffs) => `${shown.compact(duffs)} ${shown.name}`, shown.masked());
+    credits === null ? C.unknown : creditBalance(credits, costs, discreet, (duffs) => shown.briefWithUnit(duffs), shown.masked());
   const busy = model.running !== null;
   const header = model.result?.identity === null ? model.result : null;
   return (
     <SettingsCard title={C.title} testId="identities-page">
-      <p className="field-hint settings-hint">{C.intro}</p>
       <div className="identities-actions">
-        <DashButton variant="tintedBlue" size="small" data-testid="identities-refresh-all" disabled={busy || page.kind !== "rows"} onClick={() => void model.refreshAll()}>
+        <ActionOnPhone icon="sync" tone="green" chevron={false} variant="tintedBlue" size="small" data-testid="identities-refresh-all" disabled={busy || page.kind !== "rows"} onClick={() => void model.refreshAll()}>
           {C.refreshAll}
-        </DashButton>
-        <DashButton variant="tintedBlue" size="small" data-testid="identities-find-mine" disabled={busy} onClick={() => void model.discover()}>
+        </ActionOnPhone>
+        <ActionOnPhone icon="wallet" chevron={false} variant="tintedBlue" size="small" data-testid="identities-find-mine" disabled={busy || keysFirst !== null} onClick={() => void model.discover()}>
           {C.findMine}
-        </DashButton>
-        <DashButton variant="tintedGray" size="small" data-testid="identities-look-up" aria-expanded={finding} onClick={() => setFinding(!finding)}>
+        </ActionOnPhone>
+        <ActionOnPhone icon="search" tone="gray" variant="tintedGray" size="small" data-testid="identities-look-up" aria-expanded={compact ? undefined : finding} aria-haspopup={compact ? "dialog" : undefined} onClick={() => setFinding(!finding)}>
           {C.lookUp}
-        </DashButton>
+        </ActionOnPhone>
       </div>
+      {keysFirst && (
+        <p className="field-hint" data-testid="identities-keys-first">
+          {keysFirst}
+        </p>
+      )}
       {header && <ResultLine ok={header.ok} text={header.text} testId="identities-result" />}
-      {finding && <FindPanel model={model} balance={balance} />}
+      {/* A phone looks one up in a sheet over the page: nothing under it moves (screen-level phone branch). */}
+      {finding &&
+        (compact ? (
+          <Sheet title={C.lookUp} width="small" testId="identities-look-up-sheet" onClose={() => setFinding(false)}>
+            <FindPanel model={model} balance={balance} />
+          </Sheet>
+        ) : (
+          <FindPanel model={model} balance={balance} />
+        ))}
       {page.kind === "loading" && (
         <p className="placeholder-note" role="status" data-testid="identities-loading">
           {C.loading}
@@ -106,11 +126,19 @@ function IdentitiesCard({ walletId, network }: { walletId: string; network: Netw
       )}
       {page.kind === "none" && (
         <div className="identities-empty" data-testid="identities-none">
-          <p>{C.none}</p>
+          {/* A phone: a line of the group on its text edge, not a paragraph at the card's. */}
+          {compact ? (
+            <p className="ph-item ph-row">
+              <RowIcon name="person" tone="gray" />
+              <span className="ph-item-title">{C.none}</span>
+            </p>
+          ) : (
+            <p>{C.none}</p>
+          )}
           {mainIdentityOf(shell.status) === null && (
-            <DashButton variant="tintedBlue" size="small" data-testid="identities-join" onClick={() => navigate("joinDashPay")}>
+            <ActionOnPhone icon="person" variant="tintedBlue" size="small" data-testid="identities-join" onClick={() => navigate("joinDashPay")}>
               {PROFILE_COPY.settings.join}
-            </DashButton>
+            </ActionOnPhone>
           )}
         </div>
       )}
@@ -139,7 +167,9 @@ function ResultLine({ ok, text, testId }: { ok: boolean; text: string; testId: s
 function IdentityRowView({ row, model, balance, onKeys }: { row: IdentityRow; model: IdentitiesModel; balance: (c: string | null) => string; onKeys: () => void }) {
   useT();
   const b = useBackend();
+  const id = useId();
   const walletId = model.walletId;
+  const keysFirst = useKeysFirst(walletId);
   const busy = model.running !== null;
   const result = model.result?.identity === row.identity ? model.result : null;
   return (
@@ -160,13 +190,18 @@ function IdentityRowView({ row, model, balance, onKeys }: { row: IdentityRow; mo
           )}
         </p>
         <p className="field-hint">
-          {row.index} · <CopyValue value={row.identity} action={PROFILE_COPY.copyIdentityId} mono truncate />
+          {row.index} · <CopyValue value={row.identity} action={PROFILE_COPY.copyIdentityId} mono truncate line />
         </p>
         <p className="identity-row-balance" data-testid="identity-balance">
           <bdi>{balance(row.credits)}</bdi>
           {row.stale && row.credits !== null && <span className="profile-credits-updating">{C.updating}</span>}
         </p>
         {result && <ResultLine ok={result.ok} text={result.text} testId="identity-result" />}
+        {row.noName && keysFirst && (
+          <p className="field-hint" id={id} data-testid="identity-keys-first">
+            {keysFirst}
+          </p>
+        )}
       </div>
       <div className="identity-row-actions">
         {!row.isMain && (
@@ -175,7 +210,7 @@ function IdentityRowView({ row, model, balance, onKeys }: { row: IdentityRow; mo
           </DashButton>
         )}
         {row.noName && (
-          <DashButton variant="tintedBlue" size="small" data-testid="identity-choose-name" onClick={() => chooseName(b, walletId, row.identity, false)}>
+          <DashButton variant="tintedBlue" size="small" data-testid="identity-choose-name" disabled={keysFirst !== null} why={keysFirst} whyId={id} onClick={() => chooseName(b, walletId, row.identity, false)}>
             {PROFILE_COPY.chooseName}
           </DashButton>
         )}
@@ -225,8 +260,12 @@ function KeysTable({ keys, testId }: { keys: KeyRow[]; testId: string }) {
 }
 
 function DetailSheet({ walletId, identity, model, onClose }: { walletId: string; identity: string; model: IdentitiesModel; onClose: () => void }) {
-  useT();
+  const tr = useT();
   const b = useBackend();
+  const id = useId();
+  const keysFirst = useKeysFirst(walletId);
+  const [giving, setGiving] = useState<string | null>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
   const q = useIdentityDetail(walletId, identity);
   const D = C.detail;
   const d = q.data;
@@ -252,7 +291,7 @@ function DetailSheet({ walletId, identity, model, onClose }: { walletId: string;
         <>
           <dl className="detail-list">
             <DetailRow label={D.identity} testId="identity-detail-id">
-              <CopyValue value={d.summary.identity} action={PROFILE_COPY.copyIdentityId} mono truncate />
+              <CopyValue value={d.summary.identity} action={PROFILE_COPY.copyIdentityId} mono truncate line />
             </DetailRow>
             <DetailRow label={D.index} testId="identity-detail-index">
               {d.summary.index}
@@ -269,19 +308,34 @@ function DetailSheet({ walletId, identity, model, onClose }: { walletId: string;
                     {d.summary.names.map((n) => (
                       <li key={n} data-testid="identity-name" data-main={n === d.summary.mainName || undefined}>
                         <bdi className="verbatim" dir="ltr">{`@${n}`}</bdi>
-                        {n === d.summary.mainName ? (
-                          <span className="identity-badge">{D.mainName}</span>
-                        ) : (
+                        <span className="identity-name-actions">
+                          {n === d.summary.mainName ? (
+                            <span className="identity-badge">{D.mainName}</span>
+                          ) : (
+                            <DashButton
+                              variant="tintedGray"
+                              size="small"
+                              data-testid="identity-set-main-name"
+                              disabled={model.running !== null}
+                              onClick={() => void model.setMainName(identity, n)}
+                            >
+                              {D.setMainName}
+                            </DashButton>
+                          )}
                           <DashButton
                             variant="tintedGray"
                             size="small"
-                            data-testid="identity-set-main-name"
-                            disabled={model.running !== null}
-                            onClick={() => void model.setMainName(identity, n)}
+                            data-testid="identity-transfer-name"
+                            aria-label={tr("marketplace.transfer.title", { name: `@${n}` })}
+                            aria-haspopup="dialog"
+                            disabled={keysFirst !== null}
+                            why={keysFirst}
+                            whyId={id}
+                            onClick={() => setGiving(n)}
                           >
-                            {D.setMainName}
+                            {tr("marketplace.action.transfer")}
                           </DashButton>
-                        )}
+                        </span>
                       </li>
                     ))}
                   </ul>
@@ -289,6 +343,9 @@ function DetailSheet({ walletId, identity, model, onClose }: { walletId: string;
                     variant="tintedBlue"
                     size="small"
                     data-testid="identity-add-username"
+                    disabled={keysFirst !== null}
+                    why={keysFirst}
+                    whyId={id}
                     onClick={() => {
                       onClose();
                       addUsername(b, walletId, identity, "settings");
@@ -296,6 +353,11 @@ function DetailSheet({ walletId, identity, model, onClose }: { walletId: string;
                   >
                     {PROFILE_COPY.addUsername}
                   </DashButton>
+                  {keysFirst && (
+                    <p className="field-hint" id={id} data-testid="identity-keys-first">
+                      {keysFirst}
+                    </p>
+                  )}
                 </div>
               )}
             </DetailRow>
@@ -310,10 +372,13 @@ function DetailSheet({ walletId, identity, model, onClose }: { walletId: string;
         </>
       )}
       <div className="sheet-actions">
-        <DashButton variant="tintedGray" size="large" data-testid="identity-detail-close" onClick={onClose}>
+        <DashButton variant="tintedGray" size="large" data-testid="identity-detail-close" ref={closeButton} onClick={onClose}>
           {D.close}
         </DashButton>
       </div>
+      {giving !== null && d !== undefined && (
+        <TransferUsername walletId={walletId} identity={identity} label={giving} last={d.summary.names.length === 1} after={() => closeButton.current} onClose={() => setGiving(null)} />
+      )}
     </Sheet>
   );
 }
@@ -373,7 +438,7 @@ function FindPanel({ model, balance }: { model: IdentitiesModel; balance: (c: st
         <div className="identity-found" data-testid="identity-found">
           <dl className="detail-list">
             <DetailRow label={C.detail.identity} testId="identity-found-id">
-              <CopyValue value={s.found.identity} action={PROFILE_COPY.copyIdentityId} mono truncate />
+              <CopyValue value={s.found.identity} action={PROFILE_COPY.copyIdentityId} mono truncate line />
             </DetailRow>
             <DetailRow label={C.detail.usernames} testId="identity-found-names">
               <bdi className="verbatim">{s.found.usernames}</bdi>

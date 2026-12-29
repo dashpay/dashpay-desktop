@@ -1,3 +1,4 @@
+import { initials } from "../contacts/model";
 import { describe, expect, it } from "vitest";
 import { walletAvatarLetter, walletDisplayName } from "./walletName";
 
@@ -33,8 +34,10 @@ describe("walletDisplayName", () => {
     expect(walletDisplayName({ name: "Wallet 1", customName: null, dpnsUsername: null })).toBe("Wallet 1");
   });
 
-  it("derives the single-character fallback avatar letter", () => {
+  it("derives the avatar letters as a contact's are, from the same name", () => {
     expect(walletAvatarLetter("alice.dash")).toBe("A");
+    expect(walletAvatarLetter("DW Compare")).toBe(initials("DW Compare"));
+    expect(walletAvatarLetter("DW Compare")).toBe("DC");
     expect(walletAvatarLetter("Savings")).toBe("S");
     expect(walletAvatarLetter("Wallet 3")).toBe("W");
     expect(walletAvatarLetter("")).toBe("?");

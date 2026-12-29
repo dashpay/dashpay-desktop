@@ -1,18 +1,19 @@
 import { useId } from "react";
 import { useT } from "../../i18n";
 import ctxLogo from "./assets/ctx.svg";
-import piggyLogo from "./assets/piggycards.svg";
+import { useCardCountryName } from "./country";
 import {
+  cardCountry,
   formatDiscountBps,
   formatMoney,
-  formatMoneyWithCode,
   type ProviderCatalog,
   type ProviderId,
   type ProviderOffer,
   type UnifiedMerchant,
 } from "./model";
 
-const LOGOS: Partial<Record<ProviderId, string>> = { ctx: ctxLogo, piggy: piggyLogo };
+/** Logos that spell the provider's name. */
+const WORDMARKS: Partial<Record<ProviderId, string>> = { ctx: ctxLogo };
 
 const NAME_KEYS = {
   ctx: "giftCards.ctxName",
@@ -36,31 +37,40 @@ export function merchantProviders(merchant: UnifiedMerchant): ProviderId[] {
   return out;
 }
 
+/** A seller said once: CTX's logo spells its name, so it stands alone (named for screen readers);
+ * the others by name, without a mark beside it. */
 export function ProviderIdentity({ provider, context }: {
   provider: ProviderId;
   context?: "soldBy" | "paymentGoesTo";
 }) {
   const t = useT();
   const name = t(NAME_KEYS[provider]);
-  const logo = LOGOS[provider];
+  const wordmark = WORDMARKS[provider];
+  const said = context === "soldBy" ? t("giftCards.soldBy", { provider: name }) : context === "paymentGoesTo" ? t("giftCards.paymentGoesTo", { provider: name }) : name;
   return (
     <span className="gift-provider" data-provider={provider} data-testid={`gift-provider-${provider}`}>
-      {logo && <img src={logo} className="gift-provider-logo" alt="" />}
-      <span className="gift-provider-name">
-        {context === "soldBy"
-          ? t("giftCards.soldBy", { provider: name })
-          : context === "paymentGoesTo"
-            ? t("giftCards.paymentGoesTo", { provider: name })
-            : name}
-      </span>
+      {wordmark && !context ? (
+        <img src={wordmark} className="gift-provider-logo" alt={name} />
+      ) : (
+        <span className="gift-provider-name">{said}</span>
+      )}
     </span>
   );
 }
 
-export function MerchantProviders({ merchant, context }: { merchant: UnifiedMerchant; context?: "soldBy" }) {
+/** Where a seller's card works, beside the seller's name; nothing for a country the app doesn't know. */
+export function WorksIn({ country }: { country: string | null }) {
+  const t = useT();
+  const name = useCardCountryName()(country);
+  return name && <span className="gift-works-in" data-testid="gift-works-in">{t("giftCards.worksIn", { country: name })}</span>;
+}
+
+export function MerchantProviders({ merchant, context, country }: { merchant: UnifiedMerchant; context?: "soldBy"; country?: string }) {
+  const providers = merchantProviders(merchant);
   return (
     <span className="gift-provider-list" data-testid="gift-merchant-providers">
-      {merchantProviders(merchant).map((p) => <ProviderIdentity key={p} provider={p} context={context} />)}
+      {providers.map((p) => <ProviderIdentity key={p} provider={p} context={context} />)}
+      {country && providers.length > 0 && <WorksIn country={cardCountry(merchant, providers[0], country)} />}
     </span>
   );
 }
@@ -115,8 +125,8 @@ export function ProviderOfferPicker({ catalogs, offers, selected, cents, currenc
             />
             <span className="gift-offer-body">
               <ProviderIdentity provider={catalog.provider} />
-              {discountBps !== null && (
-                <span className="gift-offer-discount">
+              {discountBps !== null && !(upTo && discountBps <= 0) && (
+                <span className={`gift-offer-discount${discountBps > 0 ? " is-saving" : discountBps < 0 ? " is-premium" : ""}`}>
                   {discountBps > 0
                     ? t(upTo ? "giftCards.saveUpTo" : "giftCards.saveBadge", { percent: formatDiscountBps(discountBps) })
                     : discountBps < 0
@@ -127,7 +137,7 @@ export function ProviderOfferPicker({ catalogs, offers, selected, cents, currenc
               <span className="gift-offer-values">{denominations(catalog, currency)}</span>
               {unavailable && <span className="gift-offer-values">{t("giftCards.offerNotThisAmount")}</span>}
               {offer && offer.paymentCents !== null && (
-                <span className="gift-offer-total">{t("giftCards.offerTotal", { total: formatMoneyWithCode(offer.paymentCents, currency) })}</span>
+                <span className="gift-offer-total">{t("giftCards.offerTotal", { total: formatMoney(offer.paymentCents, currency) })}</span>
               )}
             </span>
           </label>

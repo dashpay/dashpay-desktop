@@ -3,26 +3,37 @@
 // before the phrase and adds the wallet at the last correct chip; restore asks for it last.
 // Nothing is stored before the wallet is added, and the phrase is dropped once it is.
 
+import { DEVICE_CREDENTIAL } from "../app/deviceUnlock";
+import { isPinCredential, pinCredential } from "../app/pin";
 import type { Backend } from "../api/backend";
 import { hasCode } from "../api/backend";
+import { dismissBackupReminder } from "../app/backupReminder";
 import { noteBip39Restore } from "../app/bip39Restore";
-import type { LockStateName, NetworkInfo, TrezorAccount } from "../api/generated/types";
+import { forgetCreatedWallet, noteCreatedWallet } from "../app/createdWallet";
+import type { CoreP2pkOmission, LockStateName, NetworkInfo, PhraseCheck, TrezorAccount } from "../api/generated/types";
 import { t } from "../i18n";
-import { ImportFileModel, type ImportApi } from "../settings/files";
-import { birthHeightFor } from "./birthHeight";
+import { ImportFileModel, p2pkOmissionLine, type ImportApi } from "../settings/files";
+import { AnswerNotKept, downloadFailureText, LARGE_DOWNLOAD, type Download } from "../app/downloadAnswer";
+import { birthHeightFor, scanDownload } from "./birthHeight";
 import { LockModel } from "./lock";
 import { failureText, Model } from "./model";
 import { passphraseProblem } from "./passphrase";
+import { drawChallenge, systemRandom, type VerifyChip } from "./phraseCheck";
 import { PhraseEntry } from "./phraseEntry";
+import { accountPath, MAX_ACCOUNT, parseAccount, parsePath, type TrezorNetwork } from "./trezorPath";
 import { CREATE_COUNTS, wordsOf, type CreateCount } from "./words";
 
 export type OnboardingStep =
   | "welcome"
   | "hardware"
-  /** The vault passphrase for a network without a vault (QT-111, IOS-010). */
+  /** The vault passphrase for a network without a vault (QT-111, IOS-010); a phone's app PIN. */
   | "choosePassphrase"
+  /** A phone's PIN is set: "Use Face ID?" (briefs/pin-unlock.md). */
+  | "biometricOffer"
   /** The vault is locked or unlocked for mixing only: its passphrase comes first (D3). */
   | "unlockVault"
+  /** A phone's new wallet: "Back up now", or "Later" straight to Home (backed up from there). */
+  | "backupOffer"
   /** The new phrase is on screen (IOS-003). */
   | "showPhrase"
   /** Word chips (IOS-004). */
@@ -38,12 +49,7 @@ export type OnboardingFlow = "create" | "restore" | "file" | "hardware";
 
 type DeviceApi = Pick<Backend, "trezorAccount" | "importTrezorAccount">;
 
-/** One word chip on the verify screen. */
-export interface VerifyChip {
-  id: number;
-  word: string;
-  used: boolean;
-}
+export type { VerifyChip } from "./phraseCheck";
 
 /** Where a restore's scan starts: genesis, a creation date's estimate, or a block height. */
 export type ScanStart = "genesis" | "date" | "height";
@@ -63,10 +69,10 @@ export const OnboardingText = {
   },
 };
 
-type Api = Pick<Backend, "lockStatus" | "unlock" | "unlockMixingOnly" | "createVault" | "generateMnemonic" | "checkMnemonic" | "importWallet">;
+type Api = Pick<Backend, "lockStatus" | "unlock" | "unlockMixingOnly" | "createVault" | "generateMnemonic" | "checkMnemonic" | "importWallet"> &
+  Partial<Pick<Backend, "setPinBiometric" | "checkNewPhrase" | "confirmPhraseBackup" | "dropPhraseCheck" | "setHomePools" | "answerWifi" | "wifiImportEnded">>;
 
 /** A number in [0, 1) from the system's CSPRNG. */
-const systemRandom = () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
 
 /** Vault states that need the passphrase before a wallet can be added. */
 const NEEDS_UNLOCK: ReadonlySet<LockStateName> = new Set(["locked", "unlockedMixingOnly"]);
@@ -80,6 +86,10 @@ export class OnboardingModel extends Model {
 
   // Create.
   wordCount: CreateCount = 12;
+  /** Bumped each time a new create phrase is generated; lets the screen reset its local state. */
+  phraseGeneration = 0;
+  /** Error from regenerating the phrase when changing 12 ↔ 24 words on `showPhrase`. */
+  wordCountError: string | null = null;
   /** Display only: filled while the phrase step shows, cleared when it ends. */
   phraseWords: string[] = [];
   /** Phrase positions (0-based) to confirm, ascending. */
@@ -108,25 +118,57 @@ export class OnboardingModel extends Model {
   /** The user said a phrase that passes only Dash Core's weak checksum came from Dash Core. */
   coreConfirmed = false;
   #coreCompatChosen = false;
+  /** The restore waits for an answer: its download, in bytes at most, may cost the user on this connection. */
+  download: number | null = null;
+  #downloadAnswer: Download | null = null;
+
+  /** A phone: a new wallet's backup can wait ("Later"), and a restore's biometric is the system
+   * prompt itself, not a question first (it was just typed in full). */
+  phone = false;
+  /** A new vault is protected by a passphrase (Advanced) rather than the phone's PIN: no "Use Face ID?" step. */
+  passphraseRoute = false;
+
+  setPassphraseRoute(on: boolean) {
+    if (this.passphraseRoute === on) return;
+    this.passphraseRoute = on;
+    this.changed();
+  }
 
   walletId: string | null = null;
   /** The wallet just made was imported with a BIP39 passphrase (the ready step says it's needed). */
   withBip39Passphrase = false;
-  /** How many wallets the file restored (a backup can hold several). */
-  restoredCount = 0;
+  /** The wallets the file restored (a backup can hold several). */
+  restoredIds: string[] = [];
   /** What a Dash Core file's import left out: keys outside its HD wallet, and scripts. */
   restoredSkipped: { keys: number; scripts: number } | null = null;
+  private restoredP2pk: CoreP2pkOmission | null = null;
+
+  get restoredP2pkLine(): string | null {
+    return this.restoredP2pk ? p2pkOmissionLine(this.restoredP2pk, this.network) : null;
+  }
   failure: string | null = null;
 
   /** Restore from a file: `null` when the app gave no file commands. */
   readonly file: ImportFileModel | null;
   readonly device?: DeviceApi;
   account: TrezorAccount | null = null;
+  /** The Trezor account to add: a Dash account by number, or a custom path. */
+  trezorBy: "account" | "path" = "account";
+  trezorAccountText = "1";
+  trezorPathText = "";
+  trezorProblem: string | null = null;
 
   #phrase: string | null = null;
+  /** dw-app's check for the new phrase: the positions asked, and the ticket that records the answer
+   * (src/phrase_backup.rs). Without it the wallet is added as not backed up. */
+  #check: PhraseCheck | null = null;
   #bip39: string | null = null;
   #vaultPassphrase: string | null = null;
   #skipEncryption = false;
+  /** The new PIN wallet also opens with the phone's biometric (the offer was taken). */
+  #enrollBiometric = false;
+  /** "Later": the new wallet is made without its phrase shown, and is marked not backed up. */
+  #backupLater = false;
   /** The file's passphrase and the wallet name typed for it, kept from Restore until the vault exists. */
   #fileInputs: { passphrase: string | null; name: string } | null = null;
   /** What a successful unlock goes on with. */
@@ -138,11 +180,13 @@ export class OnboardingModel extends Model {
   #callEpoch = 0;
   readonly #random: () => number;
   readonly #now: () => Date;
+  /** Whether the connection may charge for data; absent where nobody can say. */
+  readonly #metered: (() => Promise<boolean | null>) | undefined;
 
   constructor(
     private readonly api: Api,
     private readonly network: NetworkInfo["kind"],
-    opts: { random?: () => number; now?: () => Date; files?: { api: ImportApi; network: string }; device?: DeviceApi } = {},
+    opts: { random?: () => number; now?: () => Date; files?: { api: ImportApi; network: string }; device?: DeviceApi; metered?: () => Promise<boolean | null> } = {},
   ) {
     super();
     this.entry = new PhraseEntry(api.checkMnemonic);
@@ -152,6 +196,7 @@ export class OnboardingModel extends Model {
     this.lock = new LockModel(api);
     this.#random = opts.random ?? systemRandom;
     this.#now = opts.now ?? (() => new Date());
+    this.#metered = opts.metered;
   }
 
   get verifiedCount(): number {
@@ -162,9 +207,40 @@ export class OnboardingModel extends Model {
     return this.verifyChallenge.length > 0 && this.verifiedCount === this.verifyChallenge.length;
   }
 
-  setWordCount(count: number) {
+  async setWordCount(count: number): Promise<void> {
     if (!CREATE_COUNTS.includes(count as CreateCount)) return;
-    this.wordCount = count as CreateCount;
+    const next = count as CreateCount;
+    if (next === this.wordCount) return;
+    if (this.step === "showPhrase" && this.flow === "create") {
+      await this.#exclusive(async () => {
+        if (this.step !== "showPhrase" || this.flow !== "create" || next === this.wordCount) return;
+        this.wordCountError = null;
+        let phrase: string;
+        try {
+          phrase = await this.api.generateMnemonic(next);
+        } catch (e) {
+          if (!this.#stale) this.wordCountError = failureText(e);
+          return;
+        }
+        if (this.#stale) return;
+        const check = (await this.api.checkNewPhrase?.(phrase).catch(() => null)) ?? null;
+        if (this.#stale) {
+          if (check) void this.api.dropPhraseCheck?.(check.ticket).catch(() => null);
+          return;
+        }
+        const prevCheck = this.#check;
+        this.wordCount = next;
+        this.#phrase = phrase;
+        this.#check = check;
+        this.phraseGeneration++;
+        this.phraseWords = wordsOf(phrase);
+        this.#resetVerify();
+        if (prevCheck) void this.api.dropPhraseCheck?.(prevCheck.ticket).catch(() => null);
+      });
+      return;
+    }
+    if (this.busy || this.flow !== null) return;
+    this.wordCount = next;
     this.changed();
   }
 
@@ -175,30 +251,45 @@ export class OnboardingModel extends Model {
     this.#go("hardware");
   }
 
+  setTrezorAccount(change: Partial<Pick<OnboardingModel, "trezorBy" | "trezorAccountText" | "trezorPathText">>) {
+    if (this.busy) return;
+    Object.assign(this, change);
+    this.trezorProblem = null;
+    this.failure = null;
+    this.changed();
+  }
+
+  get firstTrezorPath(): string {
+    return accountPath(this.network as TrezorNetwork, 1);
+  }
+
+  /** Where the account chosen is on the device; `null` when what is typed names none. */
+  get trezorPath(): string | null {
+    if (this.trezorBy === "path") return parsePath(this.trezorPathText);
+    const account = parseAccount(this.trezorAccountText);
+    return account === null ? null : accountPath(this.network as TrezorNetwork, account);
+  }
+
   async connectHardware() {
     const device = this.device;
-    if (!device || this.step !== "hardware") return;
+    if (!device || this.step !== "hardware" || this.busy) return;
+    const path = this.trezorPath;
+    if (path === null) {
+      this.trezorProblem = t(this.trezorBy === "path" ? "onboarding.hardware.errors.invalidPath" : "onboarding.hardware.accounts.numberProblem", { max: MAX_ACCOUNT });
+      this.changed();
+      return;
+    }
     await this.#exclusive(async () => {
       this.failure = null;
       try {
-        const account = await device.trezorAccount();
+        const account = await device.trezorAccount(path);
         if (this.#stale) return;
-        if (this.account && (this.account.xpub !== account.xpub || this.account.firstAddress !== account.firstAddress)) {
-          this.account = null;
-          this.failure = t("onboarding.hardware.errors.mismatch");
-          return;
-        }
         this.account = account;
       } catch (error) {
         this.account = null;
         if (!this.#stale) this.failure = failureText(error);
+        return;
       }
-    });
-  }
-
-  async confirmHardware() {
-    if (this.step !== "hardware" || !this.account) return;
-    await this.#exclusive(async () => {
       if (!(await this.#readVault())) return;
       if (this.#needsUnlock()) await this.#askUnlock("finish");
       else await this.#finish();
@@ -222,17 +313,27 @@ export class OnboardingModel extends Model {
     });
   }
 
+  /** "Back up now": the phrase, then its check. */
+  backUpNow() {
+    if (this.step !== "backupOffer" || this.busy) return;
+    this.#backupLater = false;
+    this.#showPhrase();
+  }
+
+  /** "Later": the wallet is made now, its phrase unseen; Home and Security ask for the backup. */
+  async backUpLater() {
+    if (this.step !== "backupOffer" || this.busy || !this.#phrase) return;
+    this.#backupLater = true;
+    await this.#exclusive(() => this.#finish());
+  }
+
   /** The user wrote the phrase down: hide it and draw the verify challenge (D4). */
   confirmWrittenDown() {
-    if (this.step !== "showPhrase" || !this.#phrase) return;
-    const words = wordsOf(this.#phrase);
-    const positions = this.#shuffled(words.map((_, i) => i));
-    const size = Math.min(4, words.length);
-    this.verifyChallenge = positions.slice(0, size).sort((a, b) => a - b);
-    const asked = new Set(this.verifyChallenge.map((i) => words[i]));
-    const decoys = [...new Set(positions.slice(size).map((i) => words[i]).filter((w) => !asked.has(w)))].sort().slice(0, 2);
-    const chipWords = this.#shuffled([...this.verifyChallenge.map((i) => words[i]), ...decoys]);
-    this.verifyChips = chipWords.map((word, id) => ({ id, word, used: false }));
+    if (this.step !== "showPhrase" || this.busy || !this.#phrase) return;
+    this.wordCountError = null;
+    const { challenge, chips } = drawChallenge(wordsOf(this.#phrase), this.#random, this.#check?.positions);
+    this.verifyChallenge = challenge;
+    this.verifyChips = chips;
     this.verifiedWords = [];
     this.verifyMistake = false;
     this.phraseWords = [];
@@ -256,7 +357,7 @@ export class OnboardingModel extends Model {
       this.verifiedWords = [...this.verifiedWords, chip.word];
       this.verifyMistake = false;
       this.changed();
-      if (this.isVerified) await this.#exclusive(() => this.#finish());
+      if (this.isVerified) await this.#exclusive(() => this.#confirmCheck().then(() => this.#finish()));
     } else {
       this.verifyMistake = true;
       this.verifyMistakes++;
@@ -285,6 +386,34 @@ export class OnboardingModel extends Model {
     this.#skipEncryption = false;
     await this.#exclusive(() => this.#afterPassphrase());
     return true;
+  }
+
+  /** A phone's app PIN, entered twice by the screen (briefs/pin-unlock.md): the vault's passphrase
+   * is its credential marker. `offerBiometric`: the phone has one, so "Use Face ID?" comes next. */
+  async choosePin(pin: string, offerBiometric: boolean) {
+    if (this.step !== "choosePassphrase" || this.busy) return;
+    this.#vaultPassphrase = pinCredential(pin);
+    this.#skipEncryption = false;
+    this.#enrollBiometric = false;
+    this.passphraseError = null;
+    if (offerBiometric) return this.#go("biometricOffer");
+    await this.#exclusive(() => this.#afterPassphrase());
+  }
+
+  /** This phone's lock instead (docs/design/MOBILE-UNLOCK.md), where the build makes no PIN wallet
+   * yet: the vault's passphrase is a random secret the phone keeps behind its own prompt. */
+  async chooseDeviceLock() {
+    if (this.step !== "choosePassphrase" || this.busy) return;
+    this.#vaultPassphrase = DEVICE_CREDENTIAL;
+    this.#skipEncryption = false;
+    await this.#exclusive(() => this.#afterPassphrase());
+  }
+
+  /** The answer to "Use Face ID?": the wallet is made with it (or without), then the flow goes on. */
+  async answerBiometric(use: boolean) {
+    if (this.step !== "biometricOffer" || this.busy) return;
+    this.#enrollBiometric = use;
+    await this.#exclusive(() => this.#afterPassphrase());
   }
 
   /** No passphrase: the vault's key goes to the OS secret store (D17). */
@@ -352,6 +481,12 @@ export class OnboardingModel extends Model {
     const problem = file.problem(passphrase, nameText);
     if (problem) return file.refuse(problem);
     this.#fileInputs = { passphrase, name: nameText };
+    // The file does not say from where its wallets are scanned: at most from the first block.
+    if (await this.#asksDownload(0)) return;
+    await this.#finishRestoreFile();
+  }
+
+  async #finishRestoreFile() {
     if (this.vaultState === "noVault") this.#go("choosePassphrase");
     else await this.#exclusive(() => this.#finish());
   }
@@ -376,8 +511,9 @@ export class OnboardingModel extends Model {
     return this.entry.valid && (!this.entry.coreOnly || this.coreConfirmed) && this.birthDateError === null;
   }
 
+  /** Whether Advanced holds a choice; a phone asks the wallet's date on the phrase's own screen. */
   get customRestoreOptions(): boolean {
-    return !!this.#bip39 || this.#coreCompatChosen || this.scanStart !== "genesis";
+    return !!this.#bip39 || this.#coreCompatChosen || this.scanStart === "height" || (this.scanStart === "date" && !this.phone);
   }
 
   /** The BIP39 passphrase ("25th word"); empty means none. */
@@ -446,8 +582,68 @@ export class OnboardingModel extends Model {
 
   async finishRestore() {
     if (this.step !== "restorePhrase" || !this.canContinueRestore || this.busy) return;
+    if (await this.#asksDownload(this.options.birthHeight ?? 0)) return;
     if (this.vaultState === "noVault") this.#go("choosePassphrase");
     else await this.#exclusive(() => this.#finish());
+  }
+
+  /** Asks once, before a large download over a connection that may charge for data. Without a
+   * connection it waits for Wi-Fi unasked: the next one may charge, and Home offers the start. */
+  async #asksDownload(fromHeight: number): Promise<boolean> {
+    const bytes = scanDownload(fromHeight, this.network, this.#now());
+    // An answer given for more blocks does not hold a small download back.
+    if (bytes < LARGE_DOWNLOAD) this.#downloadAnswer = null;
+    if (this.#downloadAnswer !== null || bytes < LARGE_DOWNLOAD || !this.#metered) return false;
+    await this.#exclusive(async () => {
+      const metered = await this.#metered!();
+      if (this.#stale) return;
+      if (metered === null) this.#downloadAnswer = "wait";
+      else if (metered) this.download = bytes;
+    });
+    return this.download !== null;
+  }
+
+  /** The answer: download now, or once the phone is on Wi-Fi. The restore goes on either way. */
+  async answerDownload(answer: Download) {
+    this.download = null;
+    this.#downloadAnswer = answer;
+    this.changed();
+    if (this.flow === "file") await this.#finishRestoreFile();
+    else await this.finishRestore();
+  }
+
+  /** Back to the restore's screen, nothing answered. */
+  dismissDownload() {
+    this.download = null;
+    this.changed();
+  }
+
+  /** Whether a large restore nobody was asked about would use a connection that may charge by now: Wi-Fi may go
+   * while the PIN is chosen. It then waits unasked, and Home offers the start. */
+  async #chargesByNow(): Promise<boolean> {
+    if ((this.flow !== "restore" && this.flow !== "file") || !this.#metered) return false;
+    const from = this.flow === "file" ? 0 : (this.options.birthHeight ?? 0);
+    return scanDownload(from, this.network, this.#now()) >= LARGE_DOWNLOAD && (await this.#metered()) !== false;
+  }
+
+  /** Keeps the answer before the import begins: a download it holds back must not start on its own after a
+   * restart. Its number, for `#importEnded`; `null` without an answer. */
+  async #keepAnswer(): Promise<number | null> {
+    if (!this.api.answerWifi) return null;
+    const answer = this.#downloadAnswer ?? ((await this.#chargesByNow()) ? "wait" : null);
+    if (answer === null) return null;
+    try {
+      return await this.api.answerWifi(answer === "wait" ? "wait" : "downloadNow", true);
+    } catch {
+      // Asked again on the next try.
+      this.#downloadAnswer = null;
+      throw new AnswerNotKept();
+    }
+  }
+
+  /** A failed import takes its answer back: the one before it, for another wallet, holds again. */
+  #importEnded(answer: number | null, failed: boolean) {
+    if (answer !== null) void this.api.wifiImportEnded?.(answer, failed).catch(() => null);
   }
 
   /** Returns to the previous screen; from a failure, to where the user can try again. Not while
@@ -457,6 +653,14 @@ export class OnboardingModel extends Model {
     switch (this.step) {
       case "hardware":
       case "showPhrase":
+        this.wordCountError = null;
+        if (this.phone && this.flow === "create") {
+          this.phraseWords = [];
+          this.#go("backupOffer");
+        }
+        else this.cancel();
+        return;
+      case "backupOffer":
       case "restorePhrase":
         this.cancel();
         return;
@@ -466,6 +670,10 @@ export class OnboardingModel extends Model {
       case "restoreFile":
         if (this.file?.step === "details") this.file.back();
         else this.cancel();
+        return;
+      case "biometricOffer":
+        this.#dropVaultChoice();
+        this.#go("choosePassphrase");
         return;
       case "choosePassphrase":
         if (this.flow === "restore") this.#go("restorePhrase");
@@ -481,13 +689,13 @@ export class OnboardingModel extends Model {
           this.#go("restoreFile");
         }
         else if (this.#afterUnlock === "finish" && this.flow === "restore") this.#go("restorePhrase");
-        else if (this.#afterUnlock === "finish") this.#showPhrase();
+        else if (this.#afterUnlock === "finish") this.#backToPhrase();
         else this.cancel();
         return;
       case "failed":
         if (!this.#activePhrase) this.cancel();
         else if (this.flow === "restore") this.#go("restorePhrase");
-        else this.#showPhrase();
+        else this.#backToPhrase();
         return;
       default:
     }
@@ -497,6 +705,7 @@ export class OnboardingModel extends Model {
   cancel() {
     if (this.busy) return;
     this.#clear();
+    this.wordCount = 12;
     this.flow = null;
     this.#go("welcome");
   }
@@ -539,11 +748,17 @@ export class OnboardingModel extends Model {
     if (!ready || this.step === "working") return;
     if (this.vaultState === "noVault" && !this.#vaultPassphrase && !this.#skipEncryption) return this.#go("choosePassphrase");
     this.#go("working");
+    // A restore's biometric is asked once the wallet is added, over Done: a prompt the phone never
+    // shows, or that times out, holds nothing up, and the PIN opens the wallet meanwhile.
+    let enrollWith: string | null = null;
     if (this.vaultState === "noVault") {
+      const credential = this.#skipEncryption ? null : this.#vaultPassphrase;
+      const enroll = this.#enrollBiometric && isPinCredential(credential);
       try {
-        const status = await this.api.createVault(this.#skipEncryption ? null : this.#vaultPassphrase);
+        const status = await this.api.createVault(credential);
         if (this.#stale) return;
         this.vaultState = status.state;
+        if (enroll) enrollWith = credential;
       } catch (e) {
         if (this.#stale) return;
         this.passphraseError = failureText(e);
@@ -553,9 +768,16 @@ export class OnboardingModel extends Model {
         this.#dropVaultChoice();
       }
     }
-    if (this.flow === "file") return this.#finishFile();
+    if (this.flow === "file") {
+      await this.#finishFile();
+      // As below: the PIN's vault is made, whatever the import did.
+      if (enrollWith && !this.#stale) void this.#enroll(enrollWith);
+      return;
+    }
     const withBip39 = this.flow === "restore" && !!this.#bip39;
+    let answer: number | null = null;
     try {
+      answer = await this.#keepAnswer();
       const id = this.flow === "hardware"
         ? await this.device!.importTrezorAccount(this.account!.xpub)
         : await this.api.importWallet(phrase!, this.#bip39, {
@@ -564,22 +786,49 @@ export class OnboardingModel extends Model {
             coreCompat: this.options.coreCompat,
             lookahead: null,
           });
+      this.#importEnded(answer, false);
+      answer = null;
       if (withBip39) noteBip39Restore(id);
+      // A phrase typed in to restore is a phrase the user holds: Home asks for no backup of it.
+      if (this.flow === "restore") dismissBackupReminder(id, Math.floor(this.#now().getTime() / 1000));
+      // A wallet made here has no Shielded, Platform, or DashPay identity yet: Home counts pools as
+      // zero and goes straight to "Join DashPay" from its first frame. A restore or an import of the
+      // same seed gets the same id and looks its identity up, as any restore does.
+      if (this.flow === "create") {
+        noteCreatedWallet(id);
+        await this.api.setHomePools?.(id, { shielded: 0, platform: 0 }).catch(() => null);
+      } else forgetCreatedWallet(id);
       if (this.#stale) return;
       const withBip39Passphrase = this.#bip39 !== null;
       this.#clear();
+      this.wordCount = 12;
       this.walletId = id;
       this.withBip39Passphrase = withBip39Passphrase;
       this.#go("done");
+      if (enrollWith) void this.#enroll(enrollWith);
     } catch (e) {
+      this.#importEnded(answer, true);
       if (this.#stale) return;
+      // The vault is made with its PIN: the Face ID asked for goes with it, whatever the import did.
+      if (enrollWith) void this.#enroll(enrollWith);
       if (hasCode(e, "vault.locked") || hasCode(e, "vault.mixing_only")) {
         this.vaultState = "locked";
         await this.#askUnlock("finish");
       } else {
-        this.failure = failureText(e);
+        this.failure = this.flow === "hardware" && hasCode(e, "wallet_already_exists") ? t("onboarding.hardware.errors.alreadyAdded") : downloadFailureText(e);
         this.#go("failed");
       }
+    }
+  }
+
+  /** Turns on the new PIN wallet's biometric (the phone's prompt shows now). A refusal, a cancel or
+   * a timeout leaves it off: the wallet opens with the PIN, and Security turns it on later. Never
+   * asked again by itself. */
+  async #enroll(credential: string) {
+    try {
+      await this.api.setPinBiometric?.(credential, true);
+    } catch {
+      // Cancelled or refused: the PIN alone.
     }
   }
 
@@ -590,13 +839,24 @@ export class OnboardingModel extends Model {
     const inputs = this.#fileInputs;
     if (!file || !inputs) return;
     this.#go("working");
+    let answer: number | null;
+    try {
+      answer = await this.#keepAnswer();
+    } catch {
+      if (this.#stale) return;
+      this.#fileInputs = null;
+      file.refuse(t("onboarding.download.notKept"));
+      return this.#go("restoreFile");
+    }
     await file.run(inputs.passphrase, inputs.name);
+    this.#importEnded(answer, !file.done?.walletIds.length);
     if (this.#stale) return;
     if (file.step === "done" && file.done && file.done.walletIds.length > 0) {
       const { walletIds: ids, report } = file.done;
       this.#clear();
       this.walletId = ids[0];
-      this.restoredCount = ids.length;
+      this.restoredIds = ids;
+      this.restoredP2pk = report?.p2pkOmission ?? null;
       this.restoredSkipped = report && (report.keysNotImported > 0 || report.scriptsNotImported > 0) ? { keys: report.keysNotImported, scripts: report.scriptsNotImported } : null;
       this.#go("done");
     } else if (file.step === "done") {
@@ -628,7 +888,15 @@ export class OnboardingModel extends Model {
     try {
       const phrase = await this.api.generateMnemonic(this.wordCount);
       if (this.#stale) return;
+      const check = (await this.api.checkNewPhrase?.(phrase).catch(() => null)) ?? null;
+      if (this.#stale) {
+        if (check) void this.api.dropPhraseCheck?.(check.ticket).catch(() => null);
+        return;
+      }
+      if (this.#check) void this.api.dropPhraseCheck?.(this.#check.ticket).catch(() => null);
       this.#phrase = phrase;
+      this.#check = check;
+      this.phraseGeneration++;
     } catch (e) {
       if (this.#stale) return;
       // Nothing will use the vault passphrase now (review r1-Sol minor 2).
@@ -637,11 +905,28 @@ export class OnboardingModel extends Model {
       this.#go("failed");
       return;
     }
-    this.#showPhrase();
+    this.#toPhrase();
+  }
+
+  /** The check answered: dw-app records the phrase as checked, and the wallet as backed up when it
+   * is added. A refusal (an expired check) leaves it to be backed up later; nothing stops here. */
+  async #confirmCheck() {
+    const check = this.#check;
+    this.#check = null;
+    if (!check || check.positions.length !== this.verifiedWords.length) return;
+    await this.api.confirmPhraseBackup?.(check.ticket, this.verifiedWords).catch(() => null);
+  }
+
+  /** The new phrase's first step: on a phone the backup offer, else the phrase itself. */
+  #toPhrase() {
+    if (this.phone && this.flow === "create") this.#go("backupOffer");
+    else this.#showPhrase();
   }
 
   #showPhrase() {
     if (!this.#phrase) return;
+    this.failure = null;
+    this.wordCountError = null;
     this.phraseWords = wordsOf(this.#phrase);
     this.#resetVerify();
     this.#go("showPhrase");
@@ -650,7 +935,7 @@ export class OnboardingModel extends Model {
   async #afterPassphrase() {
     this.passphraseError = null;
     // A create flow comes back here verified when the vault refused its passphrase.
-    if (this.flow === "create" && !this.isVerified) await this.#generate();
+    if (this.flow === "create" && !this.isVerified && !this.#backupLater) await this.#generate();
     else if (this.flow === "file" && !this.#fileInputs) this.#go("restoreFile");
     else await this.#finish();
   }
@@ -688,15 +973,6 @@ export class OnboardingModel extends Model {
     this.verifyMistake = false;
   }
 
-  #shuffled<T>(items: T[]): T[] {
-    const out = [...items];
-    for (let i = out.length - 1; i > 0; i--) {
-      const j = Math.floor(this.#random() * (i + 1));
-      [out[i], out[j]] = [out[j], out[i]];
-    }
-    return out;
-  }
-
   #go(step: OnboardingStep) {
     this.step = step;
     this.changed();
@@ -705,20 +981,42 @@ export class OnboardingModel extends Model {
   #dropVaultChoice() {
     this.#vaultPassphrase = null;
     this.#skipEncryption = false;
+    this.#enrollBiometric = false;
+  }
+
+  /** Back to the phrase from after it: the offer again when "Later" was taken. */
+  #backToPhrase() {
+    if (this.#backupLater) {
+      this.#backupLater = false;
+      this.#go("backupOffer");
+    } else this.#showPhrase();
   }
 
   #clear() {
+    this.passphraseRoute = false;
+    this.#backupLater = false;
     this.account = null;
+    this.trezorBy = "account";
+    this.trezorAccountText = "1";
+    this.trezorPathText = "";
+    this.trezorProblem = null;
     this.#fileInputs = null;
-    this.restoredCount = 0;
+    this.restoredIds = [];
     this.restoredSkipped = null;
+    this.restoredP2pk = null;
+    this.download = null;
+    this.#downloadAnswer = null;
     this.file?.reset();
     this.#phrase = null;
+    // The check goes from dw-app's memory too, unanswered.
+    if (this.#check) void this.api.dropPhraseCheck?.(this.#check.ticket).catch(() => null);
+    this.#check = null;
     this.#bip39 = null;
     this.#dropVaultChoice();
     this.phraseWords = [];
     this.#resetVerify();
     this.entry.clear();
+    this.wordCountError = null;
     this.failure = null;
     this.walletId = null;
     this.withBip39Passphrase = false;

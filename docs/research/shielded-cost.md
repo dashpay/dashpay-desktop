@@ -123,7 +123,6 @@ shielded operation does not wait.
 
 ## Reproducing
 
-The nightly's `shielded` job (`.github/workflows/nightly.yml`, `docs/ci.md`) builds `dwcli` with the feature,
-lints `dw-engine` with it and runs the warm-up example on every run, so the feature stays green; it does not
-record timings. To repeat the measurement here, use the commands above with a fresh `CARGO_TARGET_DIR` and
+Every build has the feature, so pull request CI builds, lints and tests it; the nightly's kill -9 job
+(`.github/workflows/nightly.yml`, `docs/ci.md`) runs the warm-up example. Neither records timings. To repeat the measurement here, use the commands above with a fresh `CARGO_TARGET_DIR` and
 `RUSTC_WRAPPER=` set empty, and record `uptime` with each run.

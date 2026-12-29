@@ -10,15 +10,15 @@ describe("the splash's open failure", () => {
     const f = openFailure({ code: "storage_too_new", message: "fork schema version 2", data: null });
     expect(f.kind).toBe("message");
     if (f.kind !== "message") return;
-    expect(f.text).toContain("written by a newer version of DashPay Desktop");
+    expect(f.text).toContain("A newer version of DashPay Desktop wrote this wallet");
     expect(f.text).not.toContain("backup");
-    expect(f.text).toContain("(fork schema version 2)");
+    expect(f.text).toContain("(storage_too_new)");
     expect(f.retry).toBe(false);
   });
 
-  it("keeps the engine's text and the retry for anything else", () => {
+  it("says what went wrong and keeps the retry for anything else", () => {
     const f = openFailure({ code: "storage", message: "disk full", data: null });
-    expect(f).toEqual({ kind: "message", text: "DashPay Desktop could not open the wallet: disk full", retry: true });
+    expect(f).toEqual({ kind: "message", text: "DashPay Desktop could not open the wallet: DashPay Desktop could not read or write its data folder. Check that the disk has free space, then try again or restart DashPay Desktop.", retry: true });
   });
 
   it("gives a store refusal its own screen, with the engine's screen", () => {
@@ -42,15 +42,15 @@ describe("the splash's open failure", () => {
   it("does not take a storage_restore without whole data for a restore screen, and offers no retry", () => {
     const whole = restoreFailure("incomplete:other", "/data");
     const broken = [null, { ...whole, kind: "storeRefused" }, { ...whole, state: "partial" }, { ...whole, cause: 3 }, { ...whole, folder: undefined }, { ...whole, neededBytes: "1" }, { ...whole, neededBytes: -1 }];
-    for (const data of broken) expect(openFailure({ code: "storage_restore", message: "stopped", data })).toEqual({ kind: "message", text: "DashPay Desktop could not open the wallet: stopped", retry: false });
+    for (const data of broken) expect(openFailure({ code: "storage_restore", message: "stopped", data })).toEqual({ kind: "message", text: "DashPay Desktop could not open the wallet: This wallet's data must be restored first.", retry: false });
     const { neededBytes: _, ...withoutBytes } = whole;
     expect(openFailure({ code: "storage_restore", message: "stopped", data: withoutBytes })).toEqual({ kind: "restore", restore: whole });
   });
 
-  it("gives an upgrade that stopped on the machine its own screen; without whole data, the engine's text and no retry", () => {
+  it("gives an upgrade that stopped on the machine its own screen; without whole data, a sentence and no retry", () => {
     expect(openFailure(storeRetryError("/data"))).toEqual({ kind: "retry", retry: { kind: "retry", folder: "/data" } });
     for (const data of [null, { kind: "retry" }, { kind: "retry", folder: 3 }, { kind: "restore", folder: "/data" }])
-      expect(openFailure({ code: "storage_retry", message: "stopped", data })).toEqual({ kind: "message", text: "DashPay Desktop could not open the wallet: stopped", retry: false });
+      expect(openFailure({ code: "storage_retry", message: "stopped", data })).toEqual({ kind: "message", text: "DashPay Desktop could not open the wallet: This wallet's data could not be prepared. Restart DashPay Desktop.", retry: false });
   });
 
   it("does not take a storage_refused without its screen for a refusal", () => {
@@ -83,7 +83,7 @@ describe("the splash's open failure", () => {
     for (const data of broken)
       expect(openFailure({ code: "storage_not_private", message: "the data folder is not private", data })).toEqual({
         kind: "message",
-        text: "DashPay Desktop could not open the wallet: the data folder is not private",
+        text: "DashPay Desktop could not open the wallet: Other users of this computer can change this wallet's data folder.",
         retry: true,
       });
   });

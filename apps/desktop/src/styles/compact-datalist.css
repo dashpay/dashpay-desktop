@@ -1,0 +1,248 @@
+/* DataList (components/DataList.tsx) on a phone: a table's rows as an inset grouped list, the
+   columns a row has no room for in its sheet, the sort in a sheet of its own. A window renders the
+   table and never these classes. */
+
+[data-layout="compact"] .data-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-s);
+  min-width: 0;
+}
+
+[data-layout="compact"] .data-list-group {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-card);
+  list-style: none;
+}
+
+/* A list inside a card, or a group inside its section, already has a surface: it runs edge to edge in it. */
+[data-layout="compact"] :is(.card-l1, .tool-card, .data-list-section) .data-list-group {
+  border-radius: 0;
+  background: transparent;
+}
+
+[data-layout="compact"] .tool-card .data-list {
+  margin-inline: calc(var(--dw-layout-card-padding) * -1);
+}
+
+[data-layout="compact"] .table-card:has(> .data-list) {
+  overflow: visible;
+}
+
+[data-layout="compact"] .data-list-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+[data-layout="compact"] .data-list-group > .data-list-row + .data-list-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  inset-inline: var(--dw-space-l) 0;
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .data-list-group > .data-list-row:has(> .data-list-lead) + .data-list-row::before {
+  inset-inline-start: calc(var(--compact-tap) + var(--dw-space-xs));
+}
+
+[data-layout="compact"] .data-list-lead {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: var(--compact-tap);
+  min-height: var(--compact-tap);
+  margin-inline-start: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .data-list-lead input[type="checkbox"] {
+  width: 22px;
+  height: 22px;
+}
+
+[data-layout="compact"] .data-list-main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--dw-space-m);
+  min-width: 0;
+  min-height: 56px;
+  padding: var(--dw-space-s) var(--dw-space-m) var(--dw-space-s) var(--dw-space-l);
+  border: 0;
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  font: inherit;
+  text-align: start;
+}
+
+[data-layout="compact"] .data-list-lead + .data-list-main {
+  padding-inline-start: var(--dw-space-xs);
+}
+
+[data-layout="compact"] button.data-list-main[data-pressed] {
+  background: var(--dw-role-neutral-tint);
+}
+
+[data-layout="compact"] .data-list-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+[data-layout="compact"] .data-list-title {
+  overflow: hidden;
+  font-size: var(--dw-type-body-size);
+  line-height: var(--dw-type-body-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .data-list-subtitle {
+  overflow: hidden;
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+  color: var(--dw-role-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .data-list-trailing {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  max-width: 45%;
+  text-align: end;
+}
+
+[data-layout="compact"] .data-list-value {
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .data-list-value.num {
+  font-variant-numeric: tabular-nums;
+}
+
+[data-layout="compact"] .data-list-chevron {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-inline-start: calc(var(--dw-space-s) * -1);
+  fill: none;
+  stroke: var(--dw-role-text-tertiary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+[data-layout="compact"][dir="rtl"] .data-list-chevron {
+  transform: scaleX(-1);
+}
+
+/* Grouped rows (Coin Selection's tree): each group a section with its own header. */
+[data-layout="compact"] .data-list-section {
+  list-style: none;
+}
+
+[data-layout="compact"] .data-list-section + .data-list-section {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .data-list-section-header {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-s);
+  min-height: var(--compact-tap);
+  padding: var(--dw-space-xs) var(--dw-space-m) var(--dw-space-xs) var(--dw-space-xs);
+  background: var(--dw-role-neutral-tint);
+  font-size: var(--dw-type-footnote-medium-size);
+  font-weight: var(--dw-type-footnote-medium-weight);
+  line-height: var(--dw-type-footnote-medium-line);
+  color: var(--dw-role-text-secondary);
+}
+
+/* The sort control: one quiet line above the list; the choices open in a sheet. */
+[data-layout="compact"] .data-list-sort {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--dw-space-xs);
+  min-height: var(--compact-tap);
+  padding: 0 var(--dw-space-s);
+  border: 0;
+  border-radius: var(--dw-radius-small);
+  background: transparent;
+  color: var(--dw-role-text-link);
+  font: inherit;
+  font-size: var(--dw-type-subhead-size);
+}
+
+[data-layout="compact"] .data-list-sort svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+[data-layout="compact"] .data-list-sort-options {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-neutral-tint);
+}
+
+[data-layout="compact"] .data-list-sort-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dw-space-m);
+  min-height: 52px;
+  padding: 0 var(--dw-space-l);
+  border: 0;
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  font: inherit;
+  text-align: start;
+}
+
+[data-layout="compact"] .data-list-sort-option + .data-list-sort-option {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .data-list-sort-option[aria-checked="true"] {
+  color: var(--dw-role-text-link);
+  font-weight: var(--dw-type-callout-medium-weight);
+}
+
+[data-layout="compact"] .data-list-sort-dir {
+  font-size: var(--dw-type-footnote-size);
+}
+
+[data-layout="compact"] .data-list-detail .detail-value {
+  overflow-wrap: anywhere;
+}
+
+[data-layout="compact"] .data-list-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dw-space-s);
+  margin-top: var(--dw-space-l);
+}
+
+[data-layout="compact"] .data-list-detail-actions > * {
+  flex: 1 1 auto;
+}

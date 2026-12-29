@@ -5,6 +5,7 @@ import { useState } from "react";
 import type { MasternodeRow, NetworkInfo, WalletSummary } from "../../api/generated/types";
 import { isAppError } from "../../api/backend";
 import { useBackend } from "../../api/queries";
+import { useUi } from "../../app/ui";
 import { DashButton } from "../../components/basics";
 import { Sheet } from "../../components/sheet";
 import { useT, type Translate } from "../../i18n";
@@ -20,7 +21,8 @@ export const collateralErrorText = (e: unknown, t: Translate) =>
 
 export function ReleaseSheet({ row, wallet, network, onClose }: { row: MasternodeRow; wallet: WalletSummary; network: NetworkInfo; onClose: () => void }) {
   const t = useT();
-  const b = registrationCalls(useBackend(), registrationSends(network));
+  const prefs = useUi((s) => s.prefs);
+  const b = registrationCalls(useBackend(), registrationSends(network, prefs));
   const refresh = useMasternodesRefresh();
   const [understood, setUnderstood] = useState(false);
   const [busy, setBusy] = useState(false);

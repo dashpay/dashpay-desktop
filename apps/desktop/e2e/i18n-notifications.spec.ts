@@ -1,17 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
-import { fixtureUrl, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 import { checkArea, PSEUDO } from "./pseudo";
 
 // Localization (MP-14) for the notifications area: the bell popover and Notifications page
 // (Payments, Contact requests, New, Earlier, empty, no-identity and error states) under the
-// two pseudo-locales, light and dark, at 1280×820 and 920×600, with axe.
+// two pseudo-locales at 1280×820 and 920×600, with axe.
 
-/** Text in the notifications views that is data, not copy: fixture contact names and two-letter
- * initials (`Grace Hopper`, `heidi`, `GH`, `BB`, …). */
-const ALLOWED_DATA: RegExp[] = [/^(Grace Hopper|heidi)$/, /^\p{Lu}{2}$/u];
-
-/** Engine-supplied AppError.message from fixture `fail=dashpay_events:none` (not translated). */
-const FIXTURE_ERROR: RegExp[] = [/^fixture: an internal error with no data$/];
+/** Text in the notifications views that is data, not copy: fixture contact names, two-letter
+ * initials (`Grace Hopper`, `@heidi`, `GH`, `BB`, …), and a row's time or day as the locale writes
+ * it (`11:00 AM`, `Oct 5`, `Mar 20, 2025`). */
+const ALLOWED_DATA: RegExp[] = [/^(Grace Hopper|@heidi)$/, /^\p{Lu}{2}$/u, /^\d{1,2}:\d\d\s?[AP]M$/, /^\p{L}{3} \d{1,2}(, \d{4})?$/u];
 
 async function openScenario(page: Page, scenario: string, theme: Theme, lang: string, extra = "") {
   await page.goto(fixtureUrl(scenario, theme, `&lang=${lang}${extra}`));
@@ -32,7 +30,7 @@ async function openPage(page: Page) {
 
 const receivePayment = (page: Page, duffs: number) => page.evaluate(`window.__dwFixture.receivePayment(${duffs})`) as Promise<string>;
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   for (const pseudo of PSEUDO) {
     const [lang] = pseudo;
 
@@ -96,7 +94,6 @@ for (const theme of THEMES) {
         name: "notifications-popover-error",
         roots: ["bell-popover"],
         panes: ['[data-testid="bell-popover"]'],
-        data: FIXTURE_ERROR,
         open: async (l) => {
           await openScenario(page, "dashpay-registered", theme, l, "&fail=dashpay_events:none");
           await openBell(page);
@@ -162,7 +159,6 @@ for (const theme of THEMES) {
       await checkArea(page, info, theme, pseudo, {
         name: "notifications-page-error",
         roots: ["page-notifications"],
-        data: FIXTURE_ERROR,
         open: async (l) => {
           await openScenario(page, "dashpay-registered", theme, l, "&fail=dashpay_events:none");
           await openPage(page);

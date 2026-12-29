@@ -134,9 +134,8 @@ test(`a send from Shielded that settles (${answer}) while Send is hidden, Transf
   await expect(page.getByTestId("pay-from-shielded").getByRole("radio")).toBeChecked();
   await page.getByTestId("pay-amount").fill("0.1");
   await page.getByTestId("pay-continue").click();
-  await page.getByTestId("shielded-go").click();
   const release = await page.evaluateHandle(() => window.__dwFixture!.hold("shielded_send"));
-  await authorize(page);
+  await authorize(page, page.getByTestId("shielded-go"));
   await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.includes("shielded_send"))).toBe(true);
   await page.getByTestId("shielded-sheet").getByRole("button", { name: "Close", exact: true }).click();
   await expect(page.getByTestId("shielded-sheet")).toHaveCount(0);
@@ -183,8 +182,7 @@ test(`a Platform send that settles (${answer}) while Send is hidden is not offer
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-continue").click();
   const release = await page.evaluateHandle(() => window.__dwFixture!.hold("platform_send"));
-  await page.getByTestId("platform-send-go").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("platform-send-go"));
   await expect(page.getByTestId("platform-send-body")).toHaveAttribute("data-step", "running");
   await page.getByTestId("platform-send-sheet").getByRole("button", { name: "Close", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -246,8 +244,7 @@ test("a pending Platform send whose result was closed, settled while Send is hid
   await page.getByTestId("platform-send-intro").waitFor();
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-continue").click();
-  await page.getByTestId("platform-send-go").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("platform-send-go"));
   await expect(page.getByTestId("platform-send-body")).toHaveAttribute("data-step", "done");
   await page.getByTestId("platform-send-done").click();
   await expect(page.getByTestId("platform-send-sheet")).toHaveCount(0);
@@ -282,8 +279,7 @@ async function platformSendTo(page: Page, scenario: string, nextSend?: "pending"
   await page.getByTestId("platform-send-intro").waitFor();
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-continue").click();
-  await page.getByTestId("platform-send-go").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("platform-send-go"));
   await expect(page.getByTestId("platform-send-body")).toHaveAttribute("data-step", "done");
 }
 
@@ -317,8 +313,7 @@ test(`a pending Platform send whose result was closed ends the form once it land
 test("a Platform send that went leaves no trace on a new payment to the same address", async ({ page }) => {
   await platformSendTo(page, "platform-send-failed");
   await page.getByTestId("platform-send-retry").click();
-  await page.getByTestId("platform-send-go").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("platform-send-go"));
   await expect(page.getByTestId("platform-send-outcome-title")).toHaveText("Sent");
   await page.getByTestId("platform-send-done").click();
   await expect(page.getByTestId("pay-address")).toHaveValue("");

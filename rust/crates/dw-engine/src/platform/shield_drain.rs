@@ -283,6 +283,9 @@ pub(crate) async fn drain(
         .map_err(PlatformError::from)?;
     let funded = lease
         .scope_step(Some(step.clone()), async {
+            if lib.no_peers() {
+                return Err(FundError::Refused(PlatformError::ContextUnavailable));
+            }
             let permit = (session.drain_call_permit(
                 &lease,
                 step.clone(),
@@ -295,7 +298,7 @@ pub(crate) async fn drain(
             .map_err(FundError::Refused)?;
             let floor = drain_floor(pool_fee);
             let funded = (lib.fund_drain(&coins, quote.total_duffs, floor, &permit)).await;
-            permit.finish(funded.is_ok());
+            permit.finish_funded(&funded).await;
             funded
         })
         .await;

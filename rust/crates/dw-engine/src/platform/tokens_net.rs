@@ -16,6 +16,7 @@ use dpp::data_contract::DataContract;
 use dpp::data_contract::accessors::v1::DataContractV1Getters;
 use dpp::data_contract::associated_token::token_configuration::TokenConfiguration;
 use dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
+use dpp::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Getters;
 use dpp::data_contract::associated_token::token_configuration_convention::accessors::v0::TokenConfigurationConventionV0Getters;
 use dpp::data_contract::associated_token::token_configuration_localization::accessors::v0::TokenConfigurationLocalizationV0Getters;
 use dpp::data_contract::associated_token::token_keeps_history_rules::accessors::v0::TokenKeepsHistoryRulesV0Getters;
@@ -39,6 +40,8 @@ pub(crate) struct TokenConfig {
     pub(crate) plural: String,
     pub(crate) decimals: u8,
     pub(crate) keeps_transfer_history: bool,
+    pub(crate) has_shielded_pool: bool,
+    pub(crate) transferable: bool,
 }
 
 /// One transfer document of the token-history contract.
@@ -85,20 +88,25 @@ pub(crate) trait TokenNet: Send + Sync {
 }
 
 /// The wallet's view of `config`: its English names (the first
-/// localization without one, empty without any; dpp's own `_or_default`
-/// accessors panic then), decimals and whether Platform keeps its transfer
+/// localization without one, empty without any or for one that can't stand in
+/// a sentence; dpp's own `_or_default` accessors panic then), decimals and whether Platform keeps its transfer
 /// history.
 pub(crate) fn config_of(config: &TokenConfiguration) -> TokenConfig {
     let conventions = config.conventions();
     let localizations = conventions.localizations();
     let names = (localizations.get("en"))
         .or_else(|| localizations.values().next())
-        .map(|l| (l.singular_form().to_owned(), l.plural_form().to_owned()));
+        .map(|l| {
+            let name = |raw| dw_uri::text::quotable_name(raw).unwrap_or_default();
+            (name(l.singular_form()), name(l.plural_form()))
+        });
     let (singular, plural) = names.unwrap_or_default();
     TokenConfig {
         singular,
         plural,
         decimals: conventions.decimals(),
+        has_shielded_pool: config.has_shielded_pool(),
+        transferable: config.is_transferable(),
         keeps_transfer_history: config.keeps_history().keeps_transfer_history(),
     }
 }

@@ -46,7 +46,7 @@ describe("dashpay_contacts (fixture, as the engine)", () => {
     lastActivity: ["bob", "carol", "erin", "dave"],
   };
   for (const [sort, order] of Object.entries(ORDERS) as [ContactSortName, string[]][]) {
-    it(`AND-090 sorts My Contacts by ${sort}`, async () => {
+    it(`AND-090 sorts My contacts by ${sort}`, async () => {
       const sections = await usernames("dashpay-registered", { sort });
       expect(sections.contacts).toEqual(order);
       // Requests and Pending ignore the sort: newest first. Heidi's came an hour after Grace's,

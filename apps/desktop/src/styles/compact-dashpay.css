@@ -1,0 +1,2545 @@
+/* DashPay on a phone: Contacts and a contact's page, Join DashPay and its wizard, My Profile and
+   Notifications. Every rule starts with `[data-layout="compact"]` (checked by compact.test.ts), so
+   a regular window draws exactly app.css's layout. Values come from tokens. */
+
+/* ------------------------------------------------------------------ a pushed pane (components/PushedPane.tsx) */
+
+/* The page's detail as a page of its own: between the top bar and the tab bar (or the keyboard),
+   over the list, sliding in as a pushed page does. */
+[data-layout="compact"] .pushed-pane {
+  position: fixed;
+  z-index: var(--z-sticky);
+  inset-inline: 0;
+  top: calc(var(--safe-top) + var(--dw-layout-compact-top-bar-height));
+  bottom: calc(var(--compact-chrome-bottom) + var(--keyboard-inset, 0px));
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  padding: var(--dw-space-s) var(--compact-gutter-end) var(--dw-layout-section-gap) var(--compact-gutter-start);
+  background: var(--dw-role-canvas);
+  animation: compact-push 220ms var(--compact-ease);
+}
+
+[data-layout="compact"] .pushed-pane:has(.action-bar) {
+  padding-bottom: calc(50px + 2 * var(--dw-space-m) + var(--dw-layout-section-gap));
+}
+
+[data-layout="compact"] .pushed-pane > * {
+  position: static;
+}
+
+[data-layout="compact"][dir="rtl"] .pushed-pane {
+  animation-name: compact-fade;
+}
+
+/* Closed by back, it slides out to the end as it came, over the page now live under it
+   (components/PushedPane.tsx); nothing in it takes a tap meanwhile. */
+[data-layout="compact"] .pushed-pane[data-closing] {
+  animation: compact-pane-out 200ms ease-in forwards;
+  pointer-events: none;
+}
+
+[data-layout="compact"][dir="rtl"] .pushed-pane[data-closing] {
+  animation-name: compact-pane-fade-out;
+}
+
+@keyframes compact-pane-out {
+  to {
+    opacity: 0.6;
+    transform: translateX(100%);
+  }
+}
+
+@keyframes compact-pane-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] .pushed-pane {
+    animation: none;
+  }
+}
+
+/* ------------------------------------------------------------------ Contacts */
+
+/* One column: the list is the page; a contact or Add contact is pushed over it. */
+[data-layout="compact"] .contacts-split {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+/* Search and sort share a line: the field takes the room, the sort a compact menu at its end. */
+[data-layout="compact"] .page-contacts .tx-filter-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--dw-space-s);
+  margin-bottom: var(--dw-space-m);
+}
+
+[data-layout="compact"] .page-contacts .tx-filter-bar .search-field {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 44px;
+}
+
+/* The field's own clear (x) replaces the engine's cancel glyph, which some web views draw as a
+ * backspace key; it is a full 44 pt target at the field's end. */
+[data-layout="compact"] .page-contacts .tx-filter-bar .search-field input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+
+[data-layout="compact"] .page-contacts .search-clear {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-inline-end: calc(-1 * var(--dw-space-s));
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+[data-layout="compact"] .page-contacts .search-clear::before {
+  content: "";
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--dw-role-text-tertiary);
+  -webkit-mask: radial-gradient(circle, black 99%, transparent 100%), var(--rc-glyph-cross) center / 12px no-repeat;
+  -webkit-mask-composite: xor;
+  mask: radial-gradient(circle, black 99%, transparent 100%), var(--rc-glyph-cross) center / 12px no-repeat;
+  mask-composite: exclude;
+}
+
+@media (forced-colors: active) {
+  [data-layout="compact"] .page-contacts .search-clear::before {
+    background: ButtonText;
+    forced-color-adjust: none;
+  }
+}
+
+/* Others on DashPay is as tall as what it holds: its empty line does not reach the tab bar. */
+[data-layout="compact"] .page-contacts .contacts-list > .contacts-network {
+  flex: 0 0 auto;
+}
+
+/* The sort is a 44 pt button with the sort glyph; tapping it opens the system's picker. */
+[data-layout="compact"] .page-contacts .tx-filter-bar .filter-select {
+  position: relative;
+  flex: none;
+  gap: 0;
+}
+
+[data-layout="compact"] .page-contacts .tx-filter-bar .filter-select::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 22px;
+  height: 22px;
+  background: var(--dw-role-text-link);
+  pointer-events: none;
+  -webkit-mask: var(--rc-glyph-sort) center / contain no-repeat;
+  mask: var(--rc-glyph-sort) center / contain no-repeat;
+}
+
+[data-layout="compact"] .page-contacts .tx-filter-bar .filter-select > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .page-contacts .tx-filter-bar .filter-select select {
+  width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dw-radius-search-field);
+  background: var(--dw-role-accent-tint);
+  color: transparent;
+  appearance: none;
+}
+
+/* The setup and Enable lines take only the room they need, as slim status rows. */
+[data-layout="compact"] .contacts-feedback {
+  flex-direction: column;
+  block-size: auto;
+  margin-bottom: var(--dw-space-m);
+}
+
+[data-layout="compact"] .contacts-feedback .contacts-hint {
+  flex: none;
+}
+
+[data-layout="compact"] .contacts-hint {
+  min-height: var(--compact-tap);
+  padding: var(--dw-space-xs) var(--dw-space-m);
+  border-radius: var(--dw-radius-standard);
+  box-shadow: none;
+  color: var(--dw-role-text-secondary);
+}
+
+[data-layout="compact"] .contacts-hint.contacts-enable {
+  flex-wrap: wrap;
+  padding-block: var(--dw-space-s);
+  color: var(--dw-role-text-primary);
+}
+
+/* Groups: the shared grouped list (compact-list.css): each section's title above its card, one
+   step between sections; the section itself draws no card. */
+[data-layout="compact"] .page-contacts .tx-groups {
+  gap: 0;
+}
+
+[data-layout="compact"] .page-contacts .tx-group.ph-section {
+  padding: 0;
+  overflow: visible;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-layout="compact"] .page-contacts .tx-group.ph-section > .ph-group-title {
+  padding-block: 0;
+}
+
+[data-layout="compact"] .contacts-disclosure {
+  min-height: var(--compact-tap);
+  text-transform: inherit;
+}
+
+[data-layout="compact"] .page-contacts .contact-row {
+  min-height: 64px;
+  padding: var(--dw-space-s) var(--dw-space-l);
+  gap: var(--dw-space-m);
+  border-radius: 0;
+}
+
+[data-layout="compact"] .page-contacts .contact-row[aria-current="true"] {
+  background: transparent;
+}
+
+[data-layout="compact"] .page-contacts .contact-row[data-pressed] {
+  background: var(--dw-role-accent-tint);
+}
+
+/* Rows after the first sit under a hairline from the text's start, as a phone's list does. */
+[data-layout="compact"] .contacts-list .tx-group-rows > li + li {
+  position: relative;
+}
+
+[data-layout="compact"] .contacts-list .tx-group-rows > li + li::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: calc(var(--dw-space-l) + 44px + var(--dw-space-m)) 0;
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .contact-avatar-row {
+  width: 44px;
+  height: 44px;
+  font-size: var(--dw-type-subhead-medium-size);
+}
+
+/* A long name takes two lines at most, in either inbox. */
+[data-layout="compact"] .notifications .bell-row.has-actions .bell-row-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* A person's name: the row title's size and line, bold, here and in the bell's requests. */
+[data-layout="compact"] :is(.page-contacts .contact-row-name, .notifications .bell-row.has-actions .bell-row-title) {
+  font-size: var(--dw-type-body-size);
+  font-weight: var(--dw-type-headline-weight);
+  line-height: var(--dw-type-body-line);
+}
+
+/* A person's row: the avatar, then one stack centred beside it: the name, the username and what
+   trails them (a chip) under it. */
+[data-layout="compact"] .contact-row {
+  display: flex;
+  align-items: center;
+}
+
+[data-layout="compact"] .contact-row > .contact-avatar {
+  flex: none;
+}
+
+[data-layout="compact"] .contact-row > :is(.contact-row-body, .contact-row-text) {
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: var(--dw-space-xxs);
+}
+
+[data-layout="compact"] .contact-row-body > .contact-row-trailing {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .contact-row-body > .contact-row-trailing:empty {
+  display: none;
+}
+
+/* Under Requests, "Request received" says what the section already says. */
+[data-layout="compact"] .contacts-group-requests .contact-row-note {
+  display: none;
+}
+
+[data-layout="compact"] .contacts-group-requests .contact-row-trailing:not(:has(.chip)) {
+  display: none;
+}
+
+/* A request's Accept and Ignore on the row's own line, at its end: one row per request. */
+[data-layout="compact"] .page-contacts .contact-row-item.has-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+[data-layout="compact"] .page-contacts .contact-row-item.has-actions > .contact-row {
+  padding-inline-end: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .page-contacts .contact-row-item.has-actions > .contact-row-actions {
+  margin: 0;
+  padding-inline-end: var(--dw-space-l);
+}
+
+/* Accept and Ignore as round buttons, a tick and a cross, named for the person by their labels. */
+[data-layout="compact"] :is(.contacts-list, .page-notifications) .contact-row-actions .dash-button {
+  width: 44px;
+  min-width: 0;
+  height: 44px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 0;
+}
+
+[data-layout="compact"] :is(.contacts-list, .page-notifications) .contact-row-actions .dash-button::before {
+  content: "";
+  width: 20px;
+  height: 20px;
+  background: currentColor;
+  -webkit-mask: var(--rc-glyph) center / contain no-repeat;
+  mask: var(--rc-glyph) center / contain no-repeat;
+}
+
+[data-layout="compact"] :is(.contacts-list, .page-notifications) .contact-row-actions .dash-button:first-child {
+  --rc-glyph: var(--rc-glyph-check);
+}
+
+[data-layout="compact"] :is(.contacts-list, .page-notifications) .contact-row-actions .dash-button:last-child {
+  --rc-glyph: var(--rc-glyph-cross);
+}
+
+/* Others on DashPay: its Add stays a labelled button. */
+[data-layout="compact"] .contacts-list .contacts-network .contact-row-actions .dash-button {
+  width: auto;
+  height: 36px;
+  padding-inline: var(--dw-space-m);
+  border-radius: var(--dw-radius-capsule);
+  font-size: var(--dw-type-footnote-medium-size);
+}
+
+[data-layout="compact"] .contacts-list .contacts-network .contact-row-actions .dash-button::before {
+  content: none;
+}
+
+/* A refresh over a list already on screen is told to assistive tech only: a visible line would push
+   every group down while it runs. */
+[data-layout="compact"] .contacts-updating {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* A contact's page: who they are, large and centred; Pay under the name; then the details. No card
+   of its own: the shared card ring (compact-design.css, loaded later) would draw a frame round it. */
+[data-layout="compact"] .contact-detail,
+[data-layout="compact"] .contact-detail.card-l1 {
+  gap: var(--dw-space-l);
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-layout="compact"] .contact-detail-header {
+  flex-direction: column;
+  gap: var(--dw-space-s);
+  padding-top: var(--dw-space-m);
+  text-align: center;
+}
+
+[data-layout="compact"] .contact-detail-header > .contact-avatar-pane {
+  width: 96px;
+  height: 96px;
+  font-size: var(--dw-type-title1-size);
+}
+
+[data-layout="compact"] .contact-detail-names {
+  align-items: center;
+}
+
+[data-layout="compact"] .contact-detail .add-contact-title {
+  font-size: var(--dw-type-title2-size);
+  font-weight: var(--dw-type-title2-weight);
+  line-height: var(--dw-type-title2-line);
+}
+
+[data-layout="compact"] .contact-detail .contact-row-username {
+  font-size: var(--dw-type-body-size);
+}
+
+[data-layout="compact"] .contact-detail .contact-detail-chips {
+  justify-content: center;
+}
+
+[data-layout="compact"] .contact-detail > .contact-pane-actions {
+  order: -1;
+}
+
+[data-layout="compact"] .contact-detail > .contact-detail-header {
+  order: -2;
+}
+
+[data-layout="compact"] .contact-pane-message {
+  block-size: auto;
+  text-align: center;
+}
+
+[data-layout="compact"] .contact-pane-message:empty {
+  display: none;
+}
+
+[data-layout="compact"] .contact-pane-action-slot {
+  flex-wrap: wrap;
+  block-size: auto;
+}
+
+[data-layout="compact"] .contact-pane-action-slot:empty {
+  display: none;
+}
+
+/* A contact's page answers with 50 pt buttons, set as every other 50 pt button is. */
+[data-layout="compact"] .contact-pane-action-slot .dash-button {
+  flex: 1 1 40%;
+  min-height: 50px;
+  font-size: var(--ph-headline-size);
+  font-weight: var(--ph-weight-semibold);
+  line-height: var(--ph-headline-line);
+}
+
+[data-layout="compact"] .contact-pane-action-slot [data-testid="contact-pay"] {
+  flex-basis: 100%;
+}
+
+
+/* The relation and the payment channel are what the buttons and the chips already say. */
+[data-layout="compact"] .contact-detail-facts .contact-fact-relation,
+[data-layout="compact"] .contact-detail-facts .contact-fact-channel {
+  display: none;
+}
+
+/* The copy button sits on the identity's line, centred on its text. */
+[data-layout="compact"] :is(.contact-detail-facts, .profile-details) .copy-value {
+  align-items: center;
+}
+
+/* The facts, the private details and the payments: each a card of its own. */
+[data-layout="compact"] .contact-detail-facts,
+[data-layout="compact"] .contact-detail > .contact-pane-section {
+  padding: var(--dw-space-m) var(--dw-space-l);
+  border: 0;
+  border-radius: var(--dw-radius-card);
+  background: var(--dw-role-card);
+}
+
+[data-layout="compact"] .contact-detail-facts {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dw-space-xxxs);
+}
+
+[data-layout="compact"] .contact-detail-facts dd + dt {
+  margin-top: var(--dw-space-s);
+}
+
+[data-layout="compact"] .contact-detail-facts dt {
+  font-size: var(--dw-type-footnote-size);
+}
+
+[data-layout="compact"] .contact-detail > [data-testid="contact-activity"] {
+  order: -1;
+}
+
+/* Activity's heading, the payments it names while the filter is on, and the filter's 44 pt button
+ * on one line: turning the filter on or off moves nothing. */
+[data-layout="compact"] .contact-activity-head {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-s);
+  min-height: var(--compact-tap);
+}
+
+[data-layout="compact"] .contact-activity-head > .contact-pane-heading {
+  flex: none;
+}
+
+/* The filter's one button: the choice it shows (while on) and its disc, the rest of the row. */
+[data-layout="compact"] .contact-activity-filter-open {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--dw-space-s);
+  min-width: 0;
+  min-height: var(--compact-tap);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+[data-layout="compact"] .contact-activity-chosen {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dw-role-text-link);
+  font-size: var(--dw-type-footnote-medium-size);
+  font-weight: var(--dw-type-footnote-medium-weight);
+  line-height: var(--dw-type-footnote-medium-line);
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .contact-activity-rows .tx-row {
+  min-height: 56px;
+  padding-inline: 0;
+}
+
+/* The payments by day: the day as a small heading over its rows, as Activity's cards have. */
+[data-layout="compact"] .contact-activity-days {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .contact-activity-day-title {
+  margin: var(--dw-space-s) 0 0;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-medium-size);
+  font-weight: var(--dw-type-footnote-medium-weight);
+}
+
+[data-layout="compact"] .contact-activity-rows .tx-row-subtitle {
+  white-space: nowrap;
+}
+
+/* Tabular figures give the minus a digit's width, which parts it from the number; each amount here
+ * stands alone at the row's end, so its figures are proportional. */
+[data-layout="compact"] .contact-activity-rows .tx-row-amount {
+  font-variant-numeric: proportional-nums;
+}
+
+/* Add contact as a page: the back button closes it, so the card's Close goes. */
+[data-layout="compact"] .pushed-pane .add-contact-slot {
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-layout="compact"] .pushed-pane .add-contact-header {
+  display: none;
+}
+
+[data-layout="compact"] .pushed-pane .add-contact-slot .tabs {
+  flex-wrap: nowrap;
+  width: auto;
+}
+
+[data-layout="compact"] .pushed-pane .add-contact-slot .tab {
+  flex: 1 1 0;
+  min-height: var(--compact-tap);
+  white-space: nowrap;
+}
+
+/* My QR in Add contact: the code centred under its hint. */
+[data-layout="compact"] .pushed-pane .add-contact-my-qr {
+  align-items: center;
+  text-align: center;
+}
+
+[data-layout="compact"] .pushed-pane .add-contact-qr-footer {
+  justify-items: center;
+}
+
+/* ------------------------------------------------------------------ glyphs */
+
+/* Line glyphs drawn in the current colour through a mask (`--rc-glyph`), so they follow the theme. */
+[data-layout="compact"] {
+  --rc-glyph-at: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='3.6'/%3E%3Cpath d='M15.6 8.4v4.8a2.4 2.4 0 0 0 4.8 0V12a8.4 8.4 0 1 0-3.3 6.7'/%3E%3C/svg%3E");
+  --rc-glyph-people: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='8' r='3.3'/%3E%3Cpath d='M2.8 19.5c.6-3.3 3-5 6.2-5s5.6 1.7 6.2 5M15.5 4.9a3.3 3.3 0 0 1 0 6.3M18 14.7c1.9.6 3 2.2 3.3 4.8'/%3E%3C/svg%3E");
+  --rc-glyph-pencil: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4ZM13.5 6.5l4 4'/%3E%3C/svg%3E");
+  --rc-glyph-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E");
+  --rc-glyph-cross: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M6.5 6.5l11 11m0-11-11 11'/%3E%3C/svg%3E");
+  --rc-glyph-plus: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M12 5v14M5 12h14'/%3E%3C/svg%3E");
+  --rc-glyph-clock: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='8.5'/%3E%3Cpath d='M12 7.5V12l3 2'/%3E%3C/svg%3E");
+  --rc-glyph-alert: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='8.5'/%3E%3Cpath d='M12 7.5v5.5M12 16.4v.1'/%3E%3C/svg%3E");
+  --rc-glyph-shield: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3.5 5 6v5.5c0 4.3 2.9 7.6 7 9 4.1-1.4 7-4.7 7-9V6l-7-2.5Z'/%3E%3Cpath d='m9 12 2.2 2.2L15.5 10'/%3E%3C/svg%3E");
+  --rc-glyph-vote: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 13.5h16V20H4zM7.5 13.5 13 4l4.5 2.6-4 6.9'/%3E%3C/svg%3E");
+  --rc-glyph-sort: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 4v16m-3.5-3.5L7 20l3.5-3.5M17 20V4m-3.5 3.5L17 4l3.5 3.5'/%3E%3C/svg%3E");
+  --rc-glyph-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9.5 6 6 6-6 6'/%3E%3C/svg%3E");
+  --rc-glyph-user: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cdefs%3E%3Cmask id='m'%3E%3Crect width='48' height='48' fill='white'/%3E%3Ccircle cx='24' cy='19' r='6.5' fill='black'/%3E%3Cpath d='M12.5 36c1.5-6.2 6-9.3 11.5-9.3S34 29.8 35.5 36Z' fill='black'/%3E%3C/mask%3E%3C/defs%3E%3Ccircle cx='24' cy='24' r='24' fill='black' mask='url(%23m)'/%3E%3C/svg%3E");
+}
+
+/* ------------------------------------------------------------------ Join DashPay */
+
+/* The pitch: the Dash mark, then what a username gets you as three icon rows, and About DashPay
+   and Advanced under them, centred between the title and the pinned actions so the space above
+   and below is shared, and none when it is tight. A phone's title already says "Join DashPay", so
+   the headline is for a screen reader. */
+[data-layout="compact"] .app-page > main.page-joinDashPay:has(.join-actions.action-bar) > .page-column {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+/* An iPhone's page runs on under the tab bar to its own end space (compact-design.css): the column
+   fills the page above that. */
+[data-layout="compact"][data-os="ios"] .app-body:has(> .tab-bar) > :where(.app-pages) > :where(.app-page) > main.page-joinDashPay:has(.join-actions.action-bar) > .page-column {
+  min-height: calc(100% - var(--compact-chrome-bottom) - var(--ph-scrim-fade));
+}
+
+[data-layout="compact"] .page-joinDashPay .join-intro {
+  margin-top: auto;
+}
+
+[data-layout="compact"] .page-joinDashPay .join-links {
+  margin-bottom: auto;
+}
+
+[data-layout="compact"] .join-hero {
+  display: grid;
+  place-items: center;
+  align-self: center;
+  width: 96px;
+  height: 96px;
+  margin-bottom: var(--dw-space-m);
+  border-radius: 50%;
+  background: var(--dw-role-accent);
+  color: var(--dw-role-text-on-hero);
+}
+
+[data-layout="compact"] .join-hero svg {
+  width: 52px;
+  height: auto;
+  fill: currentColor;
+}
+
+/* Under an 800 pt screen (SE, a 740 dp Android) the picture gives way, so the rows, About DashPay
+   and Advanced stay above the pinned actions. */
+@media (max-height: 800px) {
+  [data-layout="compact"] .join-hero {
+    display: none;
+  }
+}
+
+[data-layout="compact"] .page-joinDashPay .join-intro {
+  align-items: stretch;
+  gap: 0;
+  margin-bottom: var(--dw-space-l);
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-layout="compact"] .join-intro-headline {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The feature icons are a window's (three columns); a phone's rows are their titles alone. */
+[data-layout="compact"] .join-feature > .join-icon {
+  display: none;
+}
+
+[data-layout="compact"] .join-features {
+  align-self: stretch;
+  gap: 0;
+  margin-top: var(--dw-space-m);
+  padding: var(--dw-space-xs) var(--dw-space-l);
+  border-radius: var(--dw-radius-card);
+  background: var(--dw-role-card);
+  text-align: start;
+}
+
+[data-layout="compact"] .join-feature {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  column-gap: var(--dw-space-m);
+  align-items: center;
+  padding-block: var(--dw-space-s);
+}
+
+[data-layout="compact"] .join-feature + .join-feature {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .join-feature::before,
+[data-layout="compact"] .join-feature::after {
+  content: "";
+  grid-area: 1 / 1;
+  place-self: center;
+}
+
+[data-layout="compact"] .join-feature::before {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--dw-role-accent-tint);
+}
+
+[data-layout="compact"] .join-feature::after {
+  width: 22px;
+  height: 22px;
+  background: var(--dw-role-text-link);
+  -webkit-mask: var(--rc-glyph) center / contain no-repeat;
+  mask: var(--rc-glyph) center / contain no-repeat;
+}
+
+[data-layout="compact"] .join-feature:nth-child(3n + 1) {
+  --rc-glyph: var(--rc-glyph-at);
+}
+
+[data-layout="compact"] .join-feature:nth-child(3n + 2) {
+  --rc-glyph: var(--rc-glyph-people);
+}
+
+[data-layout="compact"] .join-feature:nth-child(3n) {
+  --rc-glyph: var(--rc-glyph-pencil);
+}
+
+[data-layout="compact"] .join-feature-title {
+  grid-column: 2;
+  font-size: var(--dw-type-callout-medium-size);
+}
+
+/* Shielded funds that are ready are good news the privacy step already gives: a phone's pitch keeps
+ * only a readiness that is not there yet. */
+[data-layout="compact"] .join-shielded-readiness[data-ready="true"] {
+  display: none;
+}
+
+/* Private funding: one status row (ready, or what it waits for); the checks fold under it. */
+[data-layout="compact"] .join-shielded-readiness {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  column-gap: var(--dw-space-m);
+  row-gap: var(--dw-space-xxs);
+  align-items: center;
+  margin-bottom: var(--dw-space-m);
+  padding: var(--dw-space-m) var(--dw-space-l);
+  box-shadow: none;
+}
+
+[data-layout="compact"] .join-shielded-readiness::before {
+  content: "";
+  grid-area: 1 / 1 / 3 / 2;
+  align-self: start;
+  width: 26px;
+  height: 26px;
+  background: var(--dw-role-success);
+  -webkit-mask: var(--rc-glyph-shield) center / contain no-repeat;
+  mask: var(--rc-glyph-shield) center / contain no-repeat;
+}
+
+[data-layout="compact"] .join-shielded-readiness[data-ready="false"]::before {
+  background: var(--dw-role-warning);
+  -webkit-mask-image: var(--rc-glyph-clock);
+  mask-image: var(--rc-glyph-clock);
+}
+
+[data-layout="compact"] .join-shielded-readiness > * {
+  grid-column: 2;
+}
+
+[data-layout="compact"] .join-shielded-readiness-title {
+  font-size: var(--dw-type-subhead-medium-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+  line-height: var(--dw-type-subhead-medium-line);
+}
+
+[data-layout="compact"] .join-shielded-readiness .join-line {
+  color: var(--dw-role-text-secondary);
+}
+
+[data-layout="compact"] .join-shielded-checks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-xs);
+  margin-top: var(--dw-space-xs);
+  padding: 0;
+  list-style: none;
+}
+
+[data-layout="compact"] .join-shielded-check {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--dw-space-m);
+}
+
+[data-layout="compact"] .join-shielded-check + .join-shielded-check {
+  margin: 0;
+}
+
+[data-layout="compact"] .join-shielded-check-state {
+  margin: 0;
+  color: var(--dw-role-success-text);
+  text-align: end;
+}
+
+[data-layout="compact"] .join-shielded-check[data-ready="false"] .join-shielded-check-state {
+  color: var(--dw-role-warning);
+}
+
+/* A phone's fold (components/PhoneDisclosure.tsx): a link-coloured row with a turning chevron. */
+[data-layout="compact"] .phone-disclosure {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: var(--dw-space-xxs);
+  min-height: var(--compact-tap);
+  margin-block: calc(-1 * var(--dw-space-xs));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dw-role-text-link);
+  font: inherit;
+  font-size: var(--dw-type-footnote-medium-size);
+  font-weight: var(--dw-type-footnote-medium-weight);
+}
+
+[data-layout="compact"] .phone-disclosure::after {
+  content: "";
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  transform: rotate(90deg);
+  transition: transform 160ms ease-out;
+  -webkit-mask: var(--rc-glyph-chevron) center / contain no-repeat;
+  mask: var(--rc-glyph-chevron) center / contain no-repeat;
+}
+
+[data-layout="compact"] .phone-disclosure[aria-expanded="true"]::after {
+  transform: rotate(-90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] .phone-disclosure::after {
+    transition: none;
+  }
+}
+
+/* The cost, from the quote, in a card of its own; what is missing likewise. */
+[data-layout="compact"] .page-joinDashPay .join-readiness {
+  gap: var(--dw-space-s);
+  margin-bottom: var(--dw-space-l);
+}
+
+/* With only the pinned actions in it, the block takes no room. */
+[data-layout="compact"] .page-joinDashPay .join-readiness[data-kind="join"]:not(:has(> :not(.action-bar))) {
+  margin-bottom: 0;
+}
+
+[data-layout="compact"] .page-joinDashPay .join-line[data-testid="join-cost"],
+[data-layout="compact"] .page-joinDashPay .join-shortfall {
+  padding: var(--dw-space-m) var(--dw-space-l);
+  border-radius: var(--dw-radius-card);
+  background: var(--dw-role-card);
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+/* Create username, or Receive Dash, is the one action, full width; an invitation is the quiet line under it. */
+[data-layout="compact"] .join-actions.action-bar {
+  row-gap: var(--dw-space-xxs);
+  padding-bottom: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .join-actions.action-bar > :is([data-testid="join-create"], [data-testid="join-receive"]) {
+  flex-basis: 100%;
+}
+
+[data-layout="compact"] :is(.join-actions, .registration-actions) > .dash-button-filledBlue[aria-disabled="true"]:not([data-arming]) {
+  background: color-mix(in srgb, var(--dw-role-accent) 70%, var(--dw-role-card));
+  color: var(--dw-role-text-on-hero);
+}
+
+[data-layout="compact"] .join-actions.action-bar > [data-testid="join-invitation"] {
+  flex-basis: 100%;
+  order: 2;
+  min-height: var(--compact-tap);
+  background: transparent;
+}
+
+/* The claim screen, as Join: its first action full width, Not now the quiet line under it; an
+   invitation says who sent it, and nothing more. */
+[data-layout="compact"] .claim[data-testid="claim"] .registration-actions.action-bar {
+  row-gap: var(--dw-space-xxs);
+  padding-bottom: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .claim[data-testid="claim"] .registration-actions.action-bar > .dash-button {
+  flex-basis: 100%;
+}
+
+[data-layout="compact"] .claim[data-testid="claim"] .registration-actions.action-bar > [data-testid="claim-notNow"] {
+  order: 2;
+  min-height: var(--compact-tap);
+  background: transparent;
+}
+
+[data-layout="compact"] .claim[data-testid="claim"][data-state="invited"] [data-testid="claim-lines"] {
+  display: none;
+}
+
+[data-layout="compact"] .join-actions.action-bar > .dashpay-card-note {
+  order: 1;
+  justify-self: center;
+  text-align: center;
+}
+
+[data-layout="compact"] .app-page > main.page-joinDashPay:has(.join-actions.action-bar) > .page-column {
+  padding-bottom: calc(50px + var(--compact-tap) + 2 * var(--dw-space-m) + var(--dw-layout-section-gap));
+}
+
+[data-layout="compact"] .notifications button.bell-row-open > .bell-row-text::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: auto;
+  inset-inline-end: var(--dw-space-l);
+  inset-block: calc(50% - 8px) auto;
+  width: 16px;
+  height: 16px;
+  background: var(--dw-role-text-tertiary);
+  -webkit-mask: var(--rc-glyph-chevron) center / contain no-repeat;
+  mask: var(--rc-glyph-chevron) center / contain no-repeat;
+}
+
+/* About DashPay and Advanced: two rows of one group, no gap between them. */
+[data-layout="compact"] .join-links.ph-group {
+  gap: 0;
+}
+
+/* ------------------------------------------------------------------ the registration wizard */
+
+/* Each step is the page: no card; its step line, a large title, then its one question. */
+[data-layout="compact"] .page-joinDashPay .registration {
+  gap: var(--dw-space-l);
+  max-width: none;
+  padding: var(--dw-space-xs) 0 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* The smallest phones: a voted name's line shows whole above the actions in more languages. */
+@media (max-height: 600px) {
+  [data-layout="compact"] .page-joinDashPay .registration:has(.registration-vote) {
+    gap: var(--dw-space-s);
+    padding-top: 0;
+  }
+
+  [data-layout="compact"] .page-joinDashPay .registration-cost:has(.registration-vote),
+  [data-layout="compact"] .page-joinDashPay .registration-vote {
+    padding: var(--dw-space-s);
+  }
+}
+
+/* A screen with nothing to press draws no action bar (its hairline would cut the page). */
+[data-layout="compact"] .registration-actions:empty {
+  display: none;
+}
+
+/* The step's number is for a screen reader: the page's title and the step's own title already
+   lead, and Back says there was a step before. */
+[data-layout="compact"] .page-joinDashPay .registration-step {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .page-joinDashPay .registration-title {
+  font-size: var(--dw-type-title2-size);
+  font-weight: var(--dw-type-title2-weight);
+  line-height: var(--dw-type-title2-line);
+}
+
+[data-layout="compact"] .page-joinDashPay .registration-line {
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+/* The name field: large, "@" before it as the name will read. */
+[data-layout="compact"] .page-joinDashPay .registration-form > .form-field {
+  position: relative;
+  font-size: var(--dw-type-footnote-medium-size);
+}
+
+/* A username is Latin and reads left to right, "@" first, in every language. */
+[data-layout="compact"] .page-joinDashPay .registration-form > .form-field > input {
+  direction: ltr;
+  height: 56px;
+  padding-left: calc(var(--dw-space-l) + 1ch);
+  border-radius: var(--dw-radius-text-field);
+  font-size: var(--dw-type-title3-size);
+}
+
+[data-layout="compact"] .page-joinDashPay .registration-form > .form-field::after {
+  content: "@";
+  position: absolute;
+  left: var(--dw-space-m);
+  bottom: 0;
+  height: 56px;
+  color: var(--dw-role-text-tertiary);
+  font-size: var(--dw-type-title3-size);
+  line-height: 56px;
+  pointer-events: none;
+}
+
+/* The first rule a typed name breaks: a cross in a red dot. */
+[data-layout="compact"] .registration-rules {
+  min-block-size: max(20px, var(--dw-type-subhead-line));
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+[data-layout="compact"] .registration-rules li {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .registration-rules li::before {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--dw-role-neutral-tint);
+  content: "";
+}
+
+[data-layout="compact"] .registration-rules li[data-passed]::before {
+  -webkit-mask: var(--rc-glyph-check) center / 14px no-repeat;
+  mask: var(--rc-glyph-check) center / 14px no-repeat;
+}
+
+[data-layout="compact"] .registration-rules li[data-passed="false"]::before {
+  background: var(--dw-role-danger);
+  -webkit-mask-image: var(--rc-glyph-cross);
+  mask-image: var(--rc-glyph-cross);
+}
+
+/* One status line under the field, the same place and look for every answer: the first rule the
+   name breaks, else the network's answer; a dot (a tick or a cross) and coloured text. Empty, the
+   line keeps its place. */
+[data-layout="compact"] .registration-rules:not(:has(li)) {
+  display: none;
+}
+
+[data-layout="compact"] .registration-rules:has(li) + .registration-status {
+  display: none;
+}
+
+[data-layout="compact"] .registration-availability {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-s);
+  min-block-size: max(20px, var(--dw-type-subhead-line));
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+[data-layout="compact"] .registration-availability::before {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  content: "";
+}
+
+[data-layout="compact"] .registration-availability:empty {
+  visibility: hidden;
+}
+
+[data-layout="compact"] .registration-availability[data-tone="ok"] {
+  color: var(--dw-role-success-text);
+}
+
+[data-layout="compact"] .registration-availability[data-tone="ok"]::before {
+  background: var(--dw-role-success-text);
+  -webkit-mask: var(--rc-glyph-check) center / 14px no-repeat;
+  mask: var(--rc-glyph-check) center / 14px no-repeat;
+}
+
+[data-layout="compact"] .registration-availability[data-tone="problem"]::before {
+  background: var(--dw-role-danger);
+  -webkit-mask: var(--rc-glyph-cross) center / 14px no-repeat;
+  mask: var(--rc-glyph-cross) center / 14px no-repeat;
+}
+
+[data-layout="compact"] .registration-availability[data-tone="vote"] {
+  display: block;
+}
+
+[data-layout="compact"] .registration-availability[data-tone="vote"]::before {
+  display: none;
+}
+
+[data-layout="compact"] .registration-status {
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+/* "Try again" goes under its line. */
+[data-layout="compact"] .registration-status:has(> .registration-recheck) {
+  flex-wrap: wrap;
+  row-gap: var(--dw-space-m);
+}
+
+[data-layout="compact"] .registration-status:has(> .registration-recheck) > .registration-availability {
+  flex: 1 0 100%;
+}
+
+/* The cost: the amount large, its notes under it. */
+[data-layout="compact"] .page-joinDashPay .registration-cost {
+  gap: var(--dw-space-s);
+  padding: var(--dw-space-l);
+  border-radius: var(--dw-radius-card);
+  background: var(--dw-role-card);
+}
+
+[data-layout="compact"] .registration-fee {
+  flex-direction: column-reverse;
+  align-items: center;
+  gap: var(--dw-space-xxs);
+  padding-bottom: var(--dw-space-s);
+  border-bottom: 1px solid var(--dw-role-separator);
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-medium-size);
+  text-align: center;
+}
+
+[data-layout="compact"] .registration-fee-amount {
+  color: var(--dw-role-text-primary);
+  font-size: var(--dw-type-title1-size);
+  font-weight: var(--dw-type-title1-weight);
+  line-height: var(--dw-type-title1-line);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The phone's cost card, one shape for every source (CostCard): the cost line centred, its value
+   in a currency under it in a slot kept when there is none, then Details. From the Dash wallet the
+   line is the review's marked total; it keeps this card's type. */
+[data-layout="compact"] .registration-offer {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: center;
+}
+
+[data-layout="compact"] .registration-offer-price {
+  margin: 0;
+}
+
+[data-layout="compact"] .registration-offer-price > .registration-offer-line {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dw-space-xxxs);
+  padding: 0;
+  border: 0;
+  container-type: inline-size;
+}
+
+[data-layout="compact"] .registration-offer-line > .registration-offer-label {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  font-weight: var(--dw-type-footnote-weight);
+  line-height: var(--dw-type-footnote-line);
+}
+
+/* The amount on one line: it shrinks to the card's width, its line's height stays. */
+[data-layout="compact"] .registration-offer-line > .registration-fee-amount {
+  margin: 0;
+  color: var(--dw-role-text-primary);
+  font-size: min(var(--dw-type-title1-size), calc(100cqi / (var(--amount-chars, 12) * 0.66)));
+  font-weight: var(--dw-type-title1-weight);
+  line-height: var(--dw-type-title1-line);
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .registration-offer-line > .registration-offer-fiat-slot {
+  min-height: var(--dw-type-headline-line);
+  margin: 0;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-headline-size);
+  line-height: var(--dw-type-headline-line);
+}
+
+/* Details' sheet: the name's price and the network fee, each amount over its value. */
+[data-layout="compact"] .registration-offer-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-m);
+  margin: 0;
+  text-align: start;
+}
+
+[data-layout="compact"] .registration-offer-rows > .registration-offer-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0 var(--dw-space-m);
+  font-size: var(--dw-type-subhead-size);
+}
+
+[data-layout="compact"] .registration-offer-rows > .registration-offer-row > .registration-offer-row-fiat {
+  grid-column: 2;
+}
+
+[data-layout="compact"] .registration-offer-rows > .registration-offer-row > dt {
+  color: var(--dw-role-text-secondary);
+}
+
+[data-layout="compact"] .registration-offer-row dd {
+  margin: 0;
+  color: var(--dw-role-text-primary);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+[data-layout="compact"] .registration-offer-row .registration-offer-fiat {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+}
+
+[data-layout="compact"] .registration-vote {
+  padding: var(--dw-space-m);
+  border-radius: var(--dw-radius-standard);
+  text-align: start;
+}
+
+[data-layout="compact"] .registration-offer > .registration-vote {
+  margin-bottom: var(--dw-space-l);
+}
+
+[data-layout="compact"] .registration-accept {
+  min-height: 52px;
+  padding-inline: var(--dw-space-l);
+  border-radius: var(--dw-radius-card);
+  background: var(--dw-role-card);
+  font-size: var(--dw-type-callout-size);
+}
+
+[data-layout="compact"] .registration-accept input {
+  width: 22px;
+  height: 22px;
+}
+
+/* The source choice: each a tappable card. */
+[data-layout="compact"] .page-joinDashPay .pay-with-source {
+  min-height: 64px;
+}
+
+/* The progress screen: an icon for where it stands, the title, the three steps, the lines. */
+[data-layout="compact"] .page-joinDashPay [data-testid="registration-screen"] {
+  align-items: stretch;
+  text-align: center;
+}
+
+[data-layout="compact"] .page-joinDashPay [data-testid="registration-screen"]::before {
+  content: "";
+  align-self: center;
+  width: 64px;
+  height: 64px;
+  margin-top: var(--dw-space-l);
+  border-radius: 50%;
+  background: var(--rc-state, var(--dw-role-accent)) var(--rc-state-glyph, var(--rc-glyph-clock)) center / 34px no-repeat;
+  -webkit-mask: radial-gradient(circle, black 99%, transparent 100%), var(--rc-state-glyph, var(--rc-glyph-clock)) center / 34px no-repeat;
+  -webkit-mask-composite: xor;
+  mask: radial-gradient(circle, black 99%, transparent 100%), var(--rc-state-glyph, var(--rc-glyph-clock)) center / 34px no-repeat;
+  mask-composite: exclude;
+}
+
+[data-layout="compact"] .page-joinDashPay [data-testid="registration-screen"]:is([data-kind="done"], [data-kind="extraDone"], [data-kind="found"]) {
+  --rc-state: var(--dw-role-success);
+  --rc-state-glyph: var(--rc-glyph-check);
+}
+
+[data-layout="compact"] .page-joinDashPay [data-testid="registration-screen"][data-kind="voting"] {
+  --rc-state-glyph: var(--rc-glyph-vote);
+}
+
+[data-layout="compact"] .page-joinDashPay [data-testid="registration-screen"]:is([data-kind="retry"], [data-kind="failed"], [data-kind="stopped"], [data-kind="nameFailed"]) {
+  --rc-state: var(--dw-role-danger);
+  --rc-state-glyph: var(--rc-glyph-alert);
+}
+
+[data-layout="compact"] .page-joinDashPay [data-testid="registration-screen"]:is([data-kind="paused"], [data-kind="unlock"], [data-kind="repair"], [data-kind="held"]) {
+  --rc-state: var(--dw-role-warning);
+}
+
+[data-layout="compact"] .page-joinDashPay [data-testid="registration-screen"] .registration-title {
+  justify-content: center;
+}
+
+/* The stepper shows the step; the live line that announces it stays for screen readers. */
+[data-layout="compact"] .page-joinDashPay [data-testid="registration-screen"]:has(.registration-stepper) :is(.dashpay-card-step, .registration-spinner) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Its actions one over the other: the first the primary, the others under it. */
+[data-layout="compact"] .page-joinDashPay [data-testid="registration-screen"] .action-bar > .dash-button {
+  flex-basis: 100%;
+}
+
+[data-layout="compact"] .page-joinDashPay [data-testid="registration-screen"] .action-bar > .dash-button + .dash-button {
+  min-height: var(--compact-tap);
+}
+
+[data-layout="compact"] .app-page > main.page-joinDashPay:has([data-testid="registration-screen"] .action-bar > .dash-button + .dash-button) > .page-column {
+  padding-bottom: calc(50px + var(--compact-tap) + 3 * var(--dw-space-m) + var(--dw-layout-section-gap));
+}
+
+[data-layout="compact"] .app-page > main.page-joinDashPay:has([data-testid="registration-screen"] .action-bar > .dash-button + .dash-button + .dash-button) > .page-column {
+  padding-bottom: calc(50px + 2 * var(--compact-tap) + 4 * var(--dw-space-m) + var(--dw-layout-section-gap));
+}
+
+[data-layout="compact"] .registration-stepper {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: var(--dw-space-xs) var(--dw-space-l);
+  border-radius: var(--dw-radius-card);
+  background: var(--dw-role-card);
+  list-style: none;
+  text-align: start;
+}
+
+[data-layout="compact"] .registration-stepper > li {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-m);
+  min-height: 48px;
+  color: var(--dw-role-text-tertiary);
+  font-size: var(--dw-type-callout-size);
+}
+
+/* The line that joins each step's dot to the next. */
+[data-layout="compact"] .registration-stepper > li + li::after {
+  content: "";
+  position: absolute;
+  top: calc(-50% + 13px);
+  inset-inline-start: 12px;
+  width: 2px;
+  height: calc(100% - 26px);
+  background: var(--dw-role-separator);
+}
+
+[data-layout="compact"] .registration-stepper > li[data-state="done"] + li::after {
+  background: var(--dw-role-success);
+}
+
+[data-layout="compact"] .registration-stepper > li::before {
+  content: "";
+  flex: none;
+  box-sizing: border-box;
+  width: 26px;
+  height: 26px;
+  border: 2px solid var(--dw-role-separator);
+  border-radius: 50%;
+}
+
+[data-layout="compact"] .registration-stepper > li[data-state="done"] {
+  color: var(--dw-role-text-primary);
+}
+
+[data-layout="compact"] .registration-stepper > li[data-state="done"]::before {
+  border: 0;
+  background: var(--dw-role-success) var(--rc-glyph-check) center / 16px no-repeat;
+  -webkit-mask: radial-gradient(circle, black 99%, transparent 100%), var(--rc-glyph-check) center / 16px no-repeat;
+  -webkit-mask-composite: xor;
+  mask: radial-gradient(circle, black 99%, transparent 100%), var(--rc-glyph-check) center / 16px no-repeat;
+  mask-composite: exclude;
+}
+
+[data-layout="compact"] .registration-stepper > li:is([data-state="current"], [data-state="waiting"], [data-state="failed"]) {
+  color: var(--dw-role-text-primary);
+  font-weight: var(--dw-type-callout-medium-weight);
+}
+
+[data-layout="compact"] .registration-stepper > li[data-state="current"]::before {
+  border-color: var(--dw-role-accent);
+  border-top-color: transparent;
+  animation: rc-spin 900ms linear infinite;
+}
+
+[data-layout="compact"] .registration-stepper > li[data-state="waiting"]::before {
+  border-color: var(--dw-role-warning);
+}
+
+[data-layout="compact"] .registration-stepper > li[data-state="failed"]::before {
+  border-color: var(--dw-role-danger);
+  background: var(--dw-role-danger-tint);
+}
+
+@keyframes rc-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] .registration-stepper > li[data-state="current"]::before {
+    animation: none;
+    border-top-color: var(--dw-role-accent);
+  }
+}
+
+/* The welcome's next steps: rows as tappable cards. */
+[data-layout="compact"] .page-joinDashPay .welcome-step {
+  min-height: 64px;
+  text-align: start;
+}
+
+/* ------------------------------------------------------------------ My Profile */
+
+/* The identity card: who you are, centred and large, the code that adds you, then three actions. */
+[data-layout="compact"] .profile-header {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: var(--dw-space-m);
+  padding-top: var(--dw-space-xl);
+  text-align: center;
+}
+
+[data-layout="compact"] .profile-header > .contact-avatar-pane {
+  width: 96px;
+  height: 96px;
+  font-size: var(--dw-type-title1-size);
+}
+
+[data-layout="compact"] .profile-header-text {
+  align-items: center;
+  width: 100%;
+}
+
+[data-layout="compact"] .profile-name {
+  font-size: var(--dw-type-title2-size);
+  font-weight: var(--dw-type-title2-weight);
+  line-height: var(--dw-type-title2-line);
+}
+
+[data-layout="compact"] .profile-username {
+  font-size: var(--dw-type-callout-size);
+  line-height: var(--dw-type-callout-line);
+}
+
+[data-layout="compact"] .profile-message {
+  max-width: 32ch;
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+[data-layout="compact"] .profile-qr {
+  width: 100%;
+  margin-top: var(--dw-space-m);
+  padding-top: var(--dw-space-m);
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .profile-qr .add-contact-my-qr {
+  align-items: center;
+  gap: var(--dw-space-s);
+}
+
+/* Edit, Share and Connect: three equal buttons, each a glyph over its label. */
+[data-layout="compact"] .profile-header > .profile-edit {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  grid-auto-flow: column;
+  justify-self: stretch;
+  gap: var(--dw-space-s);
+  width: 100%;
+  max-width: none;
+  text-align: center;
+}
+
+[data-layout="compact"] .profile-header > .profile-edit > .dash-button {
+  flex-direction: column;
+  gap: var(--dw-space-xxs);
+  min-width: 0;
+  min-height: 68px;
+  padding: var(--dw-space-s) var(--dw-space-xs);
+  border-radius: var(--dw-radius-standard);
+  white-space: normal;
+  line-height: var(--dw-type-caption1-size);
+  font-size: var(--dw-type-caption1-medium-size);
+}
+
+[data-layout="compact"] .profile-header > .profile-edit > .dash-button::before {
+  content: "";
+  width: 22px;
+  height: 22px;
+  background: currentColor;
+  -webkit-mask: var(--rc-glyph) center / contain no-repeat;
+  mask: var(--rc-glyph) center / contain no-repeat;
+}
+
+[data-layout="compact"] [data-testid="profile-edit"] {
+  --rc-glyph: var(--rc-glyph-pencil);
+}
+
+[data-layout="compact"] [data-testid="profile-share"] {
+  --rc-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 15V3.5M7.5 8 12 3.5 16.5 8M7 11H5.5v9.5h13V11H17'/%3E%3C/svg%3E");
+}
+
+/* Usernames and the identity: a grouped list. */
+[data-layout="compact"] .profile-details .detail-row {
+  padding-block: var(--dw-space-xs);
+}
+
+/* The card and its list both pad: on a phone the card's own vertical padding goes. */
+[data-layout="compact"] .profile-details {
+  padding-block: var(--dw-space-xs);
+}
+
+/* The identity balance: a secondary card, its figure on the title's line, Top up and Withdraw
+   side by side under it. */
+[data-layout="compact"] .profile-credits {
+  gap: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .profile-credits .card-title {
+  font-size: var(--dw-type-subhead-medium-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+  line-height: var(--dw-type-subhead-medium-line);
+  color: var(--dw-role-text-secondary);
+}
+
+[data-layout="compact"] .profile-credits-figure {
+  font-size: var(--dw-type-title3-medium-size);
+  font-weight: var(--dw-type-title3-medium-weight);
+  line-height: var(--dw-type-title3-medium-line);
+}
+
+[data-layout="compact"] .profile-credits-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .profile-credits-actions > .field-hint {
+  grid-column: 1 / -1;
+}
+
+[data-layout="compact"] .profile-credits-actions .dash-button {
+  min-height: var(--compact-tap);
+}
+
+[data-layout="compact"] .profile-row {
+  flex-wrap: wrap;
+}
+
+/* A grouped card's own title stays small: the page's large title is the only large one. */
+[data-layout="compact"] .page-profile .card-title {
+  font-size: var(--dw-type-headline-size);
+}
+
+/* Tokens: the list, a token's facts and its transfers are grouped lists (compact-list.css), Add token
+   the list's last row; a failed read is one line and one Try again the sheet's width. */
+/* Their sheets are the canvas the cards stand on, as a balance's sheet (A-50). */
+[data-layout="compact"] .sheet:is([data-testid="profile-tokens-row-sheet"], [data-testid="wallet-tokens"], [data-testid="token-sheet"]) {
+  background: var(--dw-role-canvas);
+  --ph-sheet-surface: var(--dw-role-canvas);
+}
+
+/* The list in a sheet stands on the sheet's own gutter, as Profile's does (the card's padding is a
+   window's). */
+[data-layout="compact"] .profile-tokens:not(.card-l1) {
+  padding: 0;
+}
+
+[data-layout="compact"] .tokens-group .tokens-row {
+  justify-content: flex-start;
+}
+
+[data-layout="compact"] .tokens-group .tokens-row .tokens-balances {
+  flex: none;
+  max-width: 60%;
+}
+
+[data-layout="compact"] .tokens-group > .tokens-note,
+[data-layout="compact"] .tokens-group > .tokens-empty .ph-item-title {
+  color: var(--dw-role-text-secondary);
+}
+
+[data-layout="compact"] .tokens-retry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-m);
+}
+
+[data-layout="compact"] .tokens-retry > .dash-button {
+  width: 100%;
+}
+
+[data-layout="compact"] .tokens-history-title.ph-group-title {
+  margin: 0 0 calc(var(--dw-space-s) - var(--dw-space-l));
+}
+
+[data-layout="compact"] .tokens-history .ph-group-footer {
+  margin: 0;
+}
+
+[data-layout="compact"] .tokens-transfers.ph-group > .tokens-transfer.ph-item {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  row-gap: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .tokens-transfers.ph-group > .tokens-transfer.ph-item > .tokens-transfer-main {
+  flex: 1 1 calc(11 * var(--dw-type-subhead-size));
+}
+
+[data-layout="compact"] .tokens-transfers.ph-group > .tokens-transfer.ph-item > .tokens-transfer-side {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  max-width: 100%;
+}
+
+[data-layout="compact"] .tokens-transfers.ph-group > .tokens-transfer.ph-item .tokens-transfer-amount {
+  overflow-wrap: anywhere;
+}
+
+[data-layout="compact"] .tokens-transfer-main > .profile-credits-line:has(> .address-line) {
+  display: flex;
+  min-width: 0;
+}
+
+/* A balance is never cut: every fact row is its label over its figure in normal flow, so the row grows
+   with a figure that wraps (TokensCard's Figure picks where; compact-list.css, imported later, makes rows flex). */
+[data-layout="compact"] .tokens-facts.ph-group > .tokens-fact.ph-item {
+  display: block;
+}
+
+/* A sheet's body is a scrolling flex column, and a card clips its overflow, so a card may shrink below
+   its rows and a row (min-height 52) below its text. In every token sheet nothing in those columns
+   shrinks: each keeps its content's height and the body scrolls. */
+[data-layout="compact"] .sheet:is([data-testid="wallet-tokens"], [data-testid="profile-tokens-row-sheet"], [data-testid="token-sheet"], [data-testid="token-details-sheet"], [data-testid="token-send-sheet"], [data-testid="token-add-sheet"]) :is(.sheet-body, .fold-sheet, .profile-tokens, .tokens-history, .tokens-add-form) > * {
+  flex-shrink: 0;
+}
+
+[data-layout="compact"] .tokens-facts.ph-group > .tokens-fact.ph-item > .ph-item-title {
+  display: block;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+[data-layout="compact"] .tokens-facts.ph-group > .tokens-fact.ph-item > .tokens-fact-figure {
+  display: block;
+  margin-top: var(--dw-space-xxxs);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* Send's source row stands with the fields under it: their edge and their stroke. */
+[data-layout="compact"] .token-send-source.ph-group {
+  border: 1px solid var(--dw-role-field-stroke);
+  border-radius: var(--ph-radius-field);
+}
+
+/* Send's and Add's field is Send's recipient field: Paste in it, at its end. Out of focus, a long ID shows
+   on one line with its middle elided over the field's own text. */
+[data-layout="compact"] .tokens-field-control {
+  position: relative;
+}
+
+[data-layout="compact"] .tokens-field-control:has(> .tokens-field-shown) > input {
+  color: transparent;
+}
+
+[data-layout="compact"] .tokens-field-shown {
+  position: absolute;
+  inset-block: 0;
+  inset-inline: 0 calc(var(--ph-tap) + 2 * var(--dw-space-xxs));
+  display: flex;
+  align-items: center;
+  padding-inline-start: var(--dw-space-m);
+  pointer-events: none;
+}
+
+[data-layout="compact"] .tokens-field-shown > .address-line {
+  justify-content: flex-start;
+  width: 100%;
+  color: var(--dw-role-text-primary);
+  font-size: max(16px, var(--dw-type-callout-size));
+}
+
+/* ------------------------------------------------------------------ Notifications */
+
+/* The shared grouped list (compact-list.css): requests first with their tick and cross, then New
+   (a dot) and each earlier day, every section's title above its card. Each row reads as who, what,
+   when; a row that leads somewhere ends in a chevron. */
+[data-layout="compact"] .notifications .bell-section.ph-section {
+  padding: 0;
+  overflow: visible;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-layout="compact"] .page-notifications .notifications .ph-section + .ph-section {
+  margin-top: 0;
+}
+
+[data-layout="compact"] .notifications .bell-row-open {
+  gap: var(--dw-space-m);
+  min-height: 64px;
+  padding: var(--dw-space-s) var(--dw-space-l);
+  border-radius: 0;
+}
+
+[data-layout="compact"] .notifications button.bell-row-open[data-pressed] {
+  background: var(--dw-role-accent-tint);
+}
+
+[data-layout="compact"] .notifications .bell-row.is-new {
+  background: color-mix(in srgb, var(--dw-role-accent) 6%, var(--dw-role-card));
+}
+
+[data-layout="compact"] .notifications .bell-row.is-new .bell-row-title {
+  font-weight: var(--dw-type-subhead-medium-weight);
+}
+
+[data-layout="compact"] .notifications .bell-dot {
+  inset-inline-start: var(--dw-space-xxs);
+}
+
+[data-layout="compact"] .notifications .contact-avatar-row {
+  flex: none;
+}
+
+[data-layout="compact"] .notifications .bell-row-title {
+  font-size: var(--dw-type-callout-size);
+  line-height: var(--dw-type-callout-line);
+}
+
+/* An event about no one (a name, a vote) takes a glyph in the avatar's place. */
+[data-layout="compact"] .notifications .bell-row-open:not(:has(.contact-avatar))::before {
+  content: "";
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--dw-role-accent-tint) var(--rc-row-glyph, var(--rc-glyph-at)) center / 22px no-repeat;
+  -webkit-mask: radial-gradient(circle, black 99%, transparent 100%);
+  mask: radial-gradient(circle, black 99%, transparent 100%);
+}
+
+[data-layout="compact"] .notifications .bell-row-open:not(:has(.contact-avatar))::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(var(--dw-space-l) + 11px);
+  inset-block: calc(50% - 11px) auto;
+  width: 22px;
+  height: 22px;
+  background: var(--dw-role-text-link);
+  -webkit-mask: var(--rc-row-glyph, var(--rc-glyph-at)) center / contain no-repeat;
+  mask: var(--rc-row-glyph, var(--rc-glyph-at)) center / contain no-repeat;
+}
+
+[data-layout="compact"] .notifications [data-testid="bell-payment"] {
+  --rc-row-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 5v14m-6-6 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+[data-layout="compact"] .notifications [data-kind^="contest"] {
+  --rc-row-glyph: var(--rc-glyph-vote);
+}
+
+[data-layout="compact"] .notifications button.bell-row-open {
+  padding-inline-end: calc(var(--dw-space-l) + 20px);
+}
+
+[data-layout="compact"] .notifications .bell-row.has-actions > .bell-row-open {
+  padding-inline-end: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .notifications .bell-row.has-actions > .bell-row-open > .bell-row-text::after {
+  content: none;
+}
+
+[data-layout="compact"] .notifications .bell-row.has-actions > .contact-row-actions {
+  padding-inline-end: var(--dw-space-l);
+}
+
+[data-layout="compact"] .notifications [data-testid="notifications-more"] {
+  align-self: center;
+  min-height: var(--compact-tap);
+}
+
+/* ------------------------------------------------------------------ Home's DashPay card */
+
+/* Its actions take the card's width under the text: thumb-sized, never a small pill in a corner. */
+[data-layout="compact"] .dashpay-card .dashpay-card-actions {
+  grid-column: 1 / -1;
+}
+
+[data-layout="compact"] .dashpay-card .dashpay-card-actions > .dash-button {
+  flex: 1 1 0;
+  min-height: var(--compact-tap);
+}
+
+/* The invitation to join: the accent's tint, so it reads as an offer rather than a status. */
+[data-layout="compact"] .dashpay-card[data-state="join"] {
+  background: color-mix(in srgb, var(--dw-role-accent) 8%, var(--dw-role-card));
+}
+
+/* Chevrons point the way the page goes: leftwards in a right-to-left language. */
+[data-layout="compact"][dir="rtl"] .notifications button.bell-row-open > .bell-row-text::after {
+  transform: scaleX(-1);
+}
+
+/* ------------------------------------------------------------------ Edit Profile */
+
+/* The picture leads, centred, with its sources under it. A build with no upload service offers
+ * no picture from the device: no disabled button and no apology, only a link and Gravatar. */
+[data-layout="compact"] .edit-profile-picture {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  margin-bottom: var(--dw-space-s);
+  text-align: center;
+}
+
+[data-layout="compact"] .edit-profile-picture-side {
+  align-items: center;
+  width: 100%;
+}
+
+[data-layout="compact"] .edit-profile-sources {
+  justify-content: center;
+  gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .edit-profile-sources .dash-button {
+  min-height: var(--compact-tap);
+}
+
+/* Without an upload host a phone offers only a link and Gravatar; the buttons name every source,
+   so no line under them lists them again. */
+[data-layout="compact"] .edit-profile-picture[data-upload="off"] [data-testid="edit-profile-file"],
+[data-layout="compact"] [data-testid="edit-profile-file-hint"] {
+  display: none;
+}
+
+/* A field's count shows once it nears its limit; its line stays, so nothing moves as it appears. */
+[data-layout="compact"] .edit-profile-count:not([data-near], .is-over) {
+  visibility: hidden;
+}
+
+/* An identity id, token id or key beside its copy icon (CopyValue `line`): one line that takes the
+   room the icon leaves, whole when it fits, its middle elided when not. */
+[data-layout="compact"] .copy-value-line {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+[data-layout="compact"] .copy-value-line > .address-line {
+  flex: 1 1 auto;
+  justify-content: flex-start;
+  font-size: inherit;
+}
+
+/* My QR: no link under the code; Share and the copy icon side by side, as tall as one button. */
+[data-layout="compact"] .add-contact-qr-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--dw-space-s);
+  inline-size: 100%;
+  block-size: var(--compact-tap);
+}
+
+/* ------------------------------------------------------------------ DashPay: says only what helps */
+
+/* A contact whose payments can't be sent: the list and the page say nothing of it; Pay, disabled
+   on the page, says why. */
+[data-layout="compact"] :is(.contacts-list, .contact-detail) [data-chip="unavailable"] {
+  display: none;
+}
+
+/* Details (the ID, the dates) is the page's last row: a grouped row like Settings'. */
+[data-layout="compact"] .contact-detail > .contact-detail-more {
+  order: 1;
+}
+
+/* Inside its sheet the facts are the sheet's own list, not a card on it. */
+[data-layout="compact"] .fold-sheet .contact-detail-facts {
+  padding: 0;
+  background: transparent;
+}
+
+[data-layout="compact"] .profile-details-more {
+  margin-top: var(--dw-space-s);
+}
+
+/* The join wizard's source step, while a phone picks the source itself: a quiet spinner. */
+[data-layout="compact"] .registration-auto-source {
+  display: flex;
+  justify-content: center;
+  padding-block: var(--dw-space-xl);
+}
+
+/* The fee screen's "Pay with": one grouped row (the shared row) over the actions, a group's step
+   under the fee's card, its text on the same edge as Details above it. */
+[data-layout="compact"] .registration-pay-with-row.ph-group {
+  margin-top: calc(var(--ph-group-gap) - var(--dw-space-l));
+}
+
+/* What pays is said whole beside its short title, past the 55% a value has elsewhere. */
+[data-layout="compact"] .registration-pay-with-row.ph-group .ph-item-value {
+  max-width: none;
+}
+
+/* Details, the card's last row, brings its own room; a reason under it, or alone, has the card's. */
+[data-layout="compact"] .registration-cost:has(+ .registration-pay-with-row):not(:has(> .registration-problem:last-child)) {
+  padding-bottom: 0;
+}
+
+/* Withdraw's To: the address on one line over the field (its middle elided) until the field is
+   edited; then the field shows what is typed. */
+[data-layout="compact"] .withdraw-to-line {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding-inline: var(--dw-space-m);
+  color: var(--dw-role-text-primary);
+  font-weight: var(--dw-type-body-weight);
+  container-type: inline-size;
+  pointer-events: none;
+}
+
+[data-layout="compact"] .withdraw-to-line > .address-line {
+  justify-content: flex-start;
+  inline-size: 100%;
+}
+
+[data-layout="compact"] .withdraw-to-box:not(:focus-within) > input {
+  color: transparent;
+}
+
+[data-layout="compact"] .withdraw-to-box:focus-within > .withdraw-to-line {
+  display: none;
+}
+
+/* Details is every cost card's last row, under a hairline. */
+[data-layout="compact"] .registration-offer > .fold-row {
+  min-height: var(--ph-row-min);
+  margin-top: var(--dw-space-l);
+  padding-inline: 0;
+  border-top: 1px solid var(--dw-role-separator);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* A row whose only chip is that hidden one reads as a row with none. */
+[data-layout="compact"] .contacts-list .contact-row-trailing:not(:has(.contact-row-note, [data-chip]:not([data-chip="unavailable"]))) {
+  display: none;
+}
+
+/* A phone's list is as tall as its cards: no card stretches to the screen's bottom. */
+[data-layout="compact"] .page-contacts .contacts-list > .tx-groups,
+[data-layout="compact"] .page-contacts .contacts-list > .tx-groups > .tx-group:last-child,
+[data-layout="compact"] .page-contacts .contacts-list > .contacts-network {
+  flex: 0 0 auto;
+}
+
+/* Edit Profile: the picture is the button that changes it, a pencil on its edge; its sources open
+   in a sheet. */
+[data-layout="compact"] .edit-profile-avatar-button {
+  position: relative;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+}
+
+[data-layout="compact"] .edit-profile-avatar-button > .contact-avatar {
+  width: 88px;
+  height: 88px;
+  font-size: var(--dw-type-title1-size);
+}
+
+[data-layout="compact"] .edit-profile-avatar-badge {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-end: 0;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 2px solid var(--dw-role-card);
+  border-radius: 50%;
+  background: var(--dw-role-accent);
+  color: var(--dw-role-text-on-hero);
+}
+
+[data-layout="compact"] .edit-profile-avatar-badge > svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+[data-layout="compact"] .edit-profile-avatar-button:disabled {
+  opacity: 0.6;
+}
+
+[data-layout="compact"] .edit-profile-picture-side:empty {
+  display: none;
+}
+
+/* The photo row is a label over a hidden file input: the input's focus shows on the row. */
+[data-layout="compact"] .overflow-row:has(> input:focus-visible) {
+  outline: 2px solid var(--dw-role-accent);
+  outline-offset: -2px;
+}
+
+[data-layout="compact"] .overflow-row.is-danger {
+  color: var(--dw-role-danger);
+}
+
+/* Change picture's sources are the shared action rows: a glyph tile and the action's name on one
+   line, the hairline from the text. */
+[data-layout="compact"] .overflow-list.ph-group .overflow-row {
+  flex-direction: row;
+}
+
+[data-layout="compact"] .overflow-list.ph-group > li + li {
+  border-top: 0;
+}
+
+/* ------------------------------------------------------------------ My code (one presentation) */
+
+/* The user's own code, wherever a phone shows it: who, the code in Receive's white tile with the
+   Dash mark, Share as the one full-width action. */
+[data-layout="compact"] .my-code {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dw-space-l);
+  margin-bottom: var(--dw-space-l);
+  padding: var(--dw-space-xl) var(--dw-space-l) var(--dw-space-l);
+  border-radius: var(--dw-radius-card);
+  background: var(--dw-role-card);
+  text-align: center;
+}
+
+[data-layout="compact"] .my-code-who {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dw-space-xxs);
+}
+
+[data-layout="compact"] .my-code-who > .contact-avatar {
+  width: 72px;
+  height: 72px;
+  margin-bottom: var(--dw-space-xs);
+  font-size: var(--dw-type-title2-size);
+}
+
+[data-layout="compact"] .my-code-name {
+  margin: 0;
+  font-size: var(--dw-type-title2-size);
+  font-weight: var(--dw-type-title2-weight);
+  line-height: var(--dw-type-title2-line);
+}
+
+[data-layout="compact"] .my-code-username,
+[data-layout="compact"] .my-code-message {
+  max-width: 32ch;
+  margin: 0;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+[data-layout="compact"] .my-code-edit {
+  position: absolute;
+  inset-block-start: var(--dw-space-xs);
+  inset-inline-end: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .my-code-edit svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+[data-layout="compact"] .my-code-tile .qr,
+[data-layout="compact"] .my-code-tile .qr-placeholder {
+  display: block;
+  width: min(62vw, 240px) !important; /* overrides QrPlaceholder's inline size */
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: var(--dw-radius-card);
+  box-shadow: 0 0 0 1px var(--dw-role-separator), var(--dw-shadow-floating);
+}
+
+[data-layout="compact"] .my-code-note {
+  max-width: 32ch;
+  text-align: center;
+}
+
+[data-layout="compact"] .my-code-note .placeholder-note {
+  margin: 0;
+}
+
+[data-layout="compact"] .my-code-actions {
+  display: flex;
+  align-self: stretch;
+  gap: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .my-code-actions .my-code-share {
+  flex: 1;
+}
+
+/* Copy is the small action beside Share: a round tinted button as tall as Share. */
+[data-layout="compact"] .my-code-copy .copy-button {
+  display: grid;
+  place-items: center;
+  width: 50px;
+  height: 50px;
+  border-radius: 50%;
+  background: var(--dw-role-accent-tint);
+  color: var(--dw-role-text-link);
+}
+
+[data-layout="compact"] .my-code-share {
+  align-self: stretch;
+  gap: var(--dw-space-xs);
+  min-height: 50px;
+}
+
+[data-layout="compact"] .my-code-share-glyph {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* My Profile: one list of rows under the block. Inside a row's sheet, its card is the sheet: no
+   second title, no card on the sheet, no hover tip. */
+[data-layout="compact"] .profile-rows.ph-group {
+  margin-bottom: var(--dw-space-l);
+}
+
+[data-layout="compact"] .profile-rows.ph-group:has(+ .profile-rows-note) {
+  margin-bottom: var(--dw-space-s);
+}
+
+[data-layout="compact"] .profile-rows-note {
+  margin-bottom: var(--dw-space-l);
+}
+
+[data-layout="compact"] .fold-sheet :is(.profile-details, .profile-credits, .profile-tokens) {
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-layout="compact"] .fold-sheet .profile-credits-head,
+[data-layout="compact"] .fold-sheet .profile-tokens > .card-title,
+[data-layout="compact"] .fold-sheet [data-testid="profile-credits-estimate"],
+[data-layout="compact"] .info-tip-bubble {
+  display: none;
+}
+
+[data-layout="compact"] .profile-rows .fold-row-value {
+  font-variant-numeric: tabular-nums;
+}
+
+/* A phone's Add a contact is a page: its results run down it, not in a two-row box that scrolls. */
+[data-layout="compact"] .add-contact-search-results,
+[data-layout="compact"] .add-contact-search-results.has-space {
+  overflow: visible;
+  block-size: auto;
+}
+
+[data-layout="compact"] .add-contact-more {
+  display: flex;
+  justify-content: center;
+  padding-block: var(--dw-space-s);
+}
+
+/* Add a contact: the field, then Scan and My QR side by side, then what the search finds. */
+[data-layout="compact"] .add-contact-ways {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--dw-space-s);
+  margin-top: var(--dw-space-s);
+}
+
+[data-layout="compact"] .add-contact-ways > .qr-sources {
+  display: contents;
+}
+
+[data-layout="compact"] .add-contact-ways .dash-button {
+  width: 100%;
+  min-height: var(--compact-tap);
+  gap: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .add-contact-scan-status {
+  margin: var(--dw-space-s) 0 0;
+  color: var(--dw-role-text-secondary);
+  text-align: center;
+}
+
+/* The one picked in Add a contact, as a sheet: the name is its title, then who, then one full-width action. */
+[data-layout="compact"] .sheet .add-contact-candidate {
+  padding: 0;
+  border: 0;
+  text-align: center;
+}
+
+[data-layout="compact"] .sheet .add-contact-candidate .contact-detail-header {
+  padding-top: 0;
+}
+
+[data-layout="compact"] .sheet .add-contact-candidate .add-contact-name {
+  display: none;
+}
+
+[data-layout="compact"] .sheet .add-contact-candidate :is(.add-contact-identity > *, .add-contact-meta) {
+  justify-content: center;
+}
+
+[data-layout="compact"] .sheet .add-contact-action-row {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto calc(2 * var(--dw-type-footnote-line));
+}
+
+[data-layout="compact"] .sheet .add-contact-action-slot {
+  block-size: var(--ph-button-large);
+}
+
+/* In a sheet, the code needs no card of its own. */
+[data-layout="compact"] .sheet .my-code {
+  margin: 0;
+  padding: 0 0 var(--dw-space-s);
+  background: transparent;
+}
+
+/* The round Accept: its tick gives way to the ring while it runs. */
+[data-layout="compact"] :is(.contacts-list, .page-notifications) .contact-row-actions .accept-button:not([data-phase="idle"])::before {
+  visibility: hidden;
+}
+
+[data-layout="compact"] :is(.contacts-list, .page-notifications) .contact-row-actions .accept-button:not([data-phase="idle"]):disabled {
+  background: var(--dw-role-accent);
+  color: var(--dw-role-text-on-hero);
+  opacity: 1;
+}
+
+[data-layout="compact"] :is(.contacts-list, .page-notifications) .contact-row-actions .accept-button[data-phase="done"]:disabled {
+  background: var(--dw-role-success);
+}
+
+/* Edit profile's zoom: the platform's slider, drawn by us. iOS: a thin track filled in the accent to
+   the thumb, a white thumb with its shadow. Android: Material's track and an accent thumb. */
+[data-layout="compact"] .crop-zoom input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: var(--compact-tap);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  --zoom-track: linear-gradient(to right, var(--dw-role-accent) var(--zoom-fill, 0%), var(--dw-role-progress-track) var(--zoom-fill, 0%));
+}
+
+[data-layout="compact"] .crop-zoom input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--zoom-track);
+}
+
+[data-layout="compact"] .crop-zoom input[type="range"]::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--zoom-track);
+}
+
+[data-layout="compact"] .crop-zoom input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 28px;
+  height: 28px;
+  margin-top: -12px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--dw-role-text-on-hero);
+  box-shadow: 0 0 0 0.5px var(--dw-role-separator), var(--dw-shadow-floating);
+}
+
+[data-layout="compact"] .crop-zoom input[type="range"]::-moz-range-thumb {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--dw-role-text-on-hero);
+  box-shadow: 0 0 0 0.5px var(--dw-role-separator), var(--dw-shadow-floating);
+}
+
+[data-layout="compact"][data-os="android"] .crop-zoom input[type="range"]::-webkit-slider-thumb {
+  width: 20px;
+  height: 20px;
+  margin-top: -8px;
+  background: var(--dw-role-accent);
+  box-shadow: none;
+}
+
+[data-layout="compact"][data-os="android"] .crop-zoom input[type="range"]::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  background: var(--dw-role-accent);
+  box-shadow: none;
+}
+
+[data-layout="compact"] .crop-zoom input[type="range"]:focus {
+  outline: none;
+}
+
+[data-layout="compact"] .crop-zoom input[type="range"]:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--dw-role-accent);
+  outline-offset: 2px;
+}
+
+[data-layout="compact"] .crop-zoom input[type="range"]:focus-visible::-moz-range-thumb {
+  outline: 2px solid var(--dw-role-accent);
+  outline-offset: 2px;
+}
+
+[data-layout="compact"] .crop-zoom input[type="range"]:disabled {
+  opacity: 0.4;
+}
+
+/* Notifications refused in the OS: one grouped row, the state and the way to the OS settings. */
+[data-layout="compact"] .notifications-off {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dw-space-m);
+  min-height: var(--compact-tap);
+  margin-bottom: var(--dw-space-l);
+  padding: var(--dw-space-s) var(--dw-layout-card-padding);
+  border-radius: var(--dw-radius-card);
+  background: var(--dw-role-card);
+  font-size: var(--dw-type-body-size);
+  line-height: var(--dw-type-body-line);
+}
+
+/* Notifications as Activity draws history (A-48, A-49): each list's title over its card at the rows'
+   inset, a day a list of its own, one step between lists, hairlines from the text to the card's
+   edge, and the page's first title a full step under the bar. */
+[data-layout="compact"] .page-notifications .notifications {
+  gap: var(--ph-group-gap);
+  padding-top: var(--dw-space-l);
+}
+
+[data-layout="compact"] .page-notifications .notifications .bell-days {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ph-group-gap);
+  overflow: visible;
+  border-radius: 0;
+  background: transparent;
+}
+
+[data-layout="compact"] .page-notifications .notifications :is(.bell-section, .bell-days > .bell-section) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-s);
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-layout="compact"] .page-notifications .notifications .bell-days > .bell-section + .bell-section {
+  border-top: 0;
+}
+
+/* Each heading stands on its card's edge, as History's day headings do. */
+[data-layout="compact"] .page-notifications .notifications .bell-section-title {
+  margin: 0;
+  padding: 0;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-medium-size);
+  font-weight: var(--dw-type-footnote-medium-weight);
+  line-height: var(--dw-type-footnote-medium-line);
+}
+
+[data-layout="compact"] .page-notifications .notifications .bell-rows {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--ph-radius-card);
+  background: var(--dw-role-card);
+  list-style: none;
+}
+
+[data-layout="compact"] .page-notifications .notifications .bell-row + .bell-row {
+  position: relative;
+  border-top: 0;
+}
+
+[data-layout="compact"] .page-notifications .notifications .bell-row + .bell-row::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: calc(var(--dw-space-l) + 44px + var(--dw-space-m)) 0;
+  border-top: var(--ph-hairline) solid var(--dw-role-separator);
+  pointer-events: none;
+}
+
+/* A pushed page's action in the top bar (My profile's Edit): the link colour, a tap's size. */
+[data-layout="compact"] .compact-topbar-action {
+  min-width: var(--compact-tap);
+  min-height: var(--compact-tap);
+  padding: 0 var(--dw-space-s);
+  border: 0;
+  background: transparent;
+  color: var(--ph-tab-active);
+  font-family: inherit;
+  font-size: var(--dw-type-body-size);
+  line-height: var(--dw-type-body-line);
+}
+
+[data-layout="compact"][data-os="android"] .compact-topbar-action {
+  min-width: 48px;
+  min-height: 48px;
+}
+
+/* The Contacts header: the title and a round add button on one centre line, as the other tabs'
+   headers have it; its name stays "Add contact". */
+[data-layout="compact"] .page-contacts .top-intro {
+  align-items: center;
+}
+
+[data-layout="compact"] .page-contacts [data-testid="contacts-add"] {
+  width: var(--compact-tap);
+  min-width: 0;
+  height: var(--compact-tap);
+  min-height: 0;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 0;
+}
+
+[data-layout="compact"][data-os="android"] .page-contacts [data-testid="contacts-add"] {
+  width: 48px;
+  height: 48px;
+}
+
+[data-layout="compact"] .page-contacts [data-testid="contacts-add"]::before {
+  content: "";
+  width: 22px;
+  height: 22px;
+  background: currentColor;
+  -webkit-mask: var(--rc-glyph-plus) center / contain no-repeat;
+  mask: var(--rc-glyph-plus) center / contain no-repeat;
+}
+
+@media (forced-colors: active) {
+  [data-layout="compact"] .page-contacts [data-testid="contacts-add"]::before {
+    background: ButtonText;
+    forced-color-adjust: none;
+  }
+}
+
+/* Connected apps: a key's ids in its Details sheet, at the sheet's inset. */
+[data-layout="compact"] .sheet .connect-group {
+  padding-inline-start: 0;
+}
+
+/* Each id's line is at least the platform's target tall: its copy button's press is a whole target, so the presses
+   of two ids one above the other, or of an id and the sheet's close, never meet. */
+[data-layout="compact"] :is(.connect-group-id, .connected-app-key-detail):has(> .copy-value) {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: var(--ph-target);
+}
+
+/* An app's id: one line beside its copy, its middle elided. */
+[data-layout="compact"] .connect-app-id-value {
+  align-items: center;
+}
+
+[data-layout="compact"] .connect-app-id-value > bdi {
+  flex: 1 1 auto;
+  min-width: 0;
+}

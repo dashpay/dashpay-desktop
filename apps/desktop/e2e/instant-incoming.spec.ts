@@ -4,11 +4,11 @@
 
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, fontsReady, THEMES, trackPageErrors } from "./helpers";
+import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors } from "./helpers";
 
 const ROW = "tx-row-5f0c2a6e9d-0";
-const SYNCING = "Still syncing, balance may change";
-const STOPPED = "Syncing has stopped, balance may be out of date";
+const SYNCING = "Syncing, balance may change";
+const STOPPED = "Sync stopped";
 
 async function checked(page: Page, errors: string[]) {
   await fontsReady(page);
@@ -28,7 +28,7 @@ async function expectLine(page: Page, text: string) {
   await expect(page.getByRole("status").filter({ hasText: text })).toHaveCount(1);
 }
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   for (const [scenario, chip] of [
     ["catching-up-payment", "InstantSend"],
     ["catching-up-pending-payment", "Pending"],

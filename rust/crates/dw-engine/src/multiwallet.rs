@@ -32,7 +32,7 @@ use platform_wallet::changeset::{
 };
 
 use crate::gate::Lifecycle;
-use crate::keys::MAX_LOOKAHEAD;
+use crate::keys::{CORE_COMPAT_LOOKAHEAD, MAX_LOOKAHEAD};
 use crate::platform::runtime::PlatformSignal;
 use crate::session::WALLET_DB_FILE;
 use crate::wallets::validate_name;
@@ -44,10 +44,13 @@ const STARTUP_LIST_KEY: &str = "load_on_startup";
 /// wallet loads); an empty one, as earlier builds stored an emptied list,
 /// loads no wallet, so a start with wallets repairs it.
 const NOTHING_ON_STARTUP: &str = "none";
-/// Wallet-scope setting: the account xpub a watch-only wallet came from.
+pub(crate) const TREZOR_SETTING: &str = "trezor";
+/// Where the paired Trezor keeps the wallet's account
+/// ([`dw_hw::AccountPath`]); absent for the network's first account. The
+/// wallet itself holds the account as its own first one, wherever the device
+/// has it: that is the account receiving, coins and sends read.
+pub(crate) const TREZOR_PATH_SETTING: &str = "trezor_path";
 const WATCH_ONLY_XPUB_KEY: &str = "watch_only_xpub";
-/// Default gap limit of a watch-only wallet's chains.
-const WATCH_ONLY_DEFAULT_LOOKAHEAD: u32 = 30;
 
 /// Load state of one registered wallet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +64,9 @@ pub struct WalletLoadState {
     pub loaded: bool,
     pub load_on_startup: bool,
     pub watch_only: bool,
+    pub trezor: bool,
+    /// Where the paired Trezor keeps the account, such as `m/44'/5'/0'`.
+    pub trezor_path: Option<String>,
 }
 
 /// Options of [`NetworkSession::import_watch_only`].
@@ -68,6 +74,7 @@ pub struct WalletLoadState {
 pub struct WatchOnlyOptions {
     pub name: Option<String>,
     pub birth_height: Option<u32>,
+    /// As [`crate::ImportOptions::lookahead`].
     pub lookahead: Option<u32>,
 }
 
@@ -297,6 +304,7 @@ impl NetworkSession {
             .map(|id| {
                 let stored = self.hub.name_of(&id);
                 let is_loaded = loaded.contains(&id.0);
+                let trezor = !self.vault.has_wallet_secret(&id.0) && self.paired_trezor(id);
                 WalletLoadState {
                     name: stored
                         .as_ref()
@@ -309,6 +317,8 @@ impl NetworkSession {
                     loaded: is_loaded,
                     load_on_startup: startup.as_ref().is_none_or(|l| l.contains(&id)),
                     watch_only: !self.vault.has_wallet_secret(&id.0),
+                    trezor,
+                    trezor_path: trezor.then(|| self.paired_trezor_path(id)).flatten(),
                     wallet_id: id,
                 }
             })
@@ -378,6 +388,18 @@ impl NetworkSession {
                     return Err(e);
                 }
             };
+            // Its next load resumes a rescan from what is stored now.
+            live.replay.catch_up(Some(id)).await;
+            // Stored before it closes.
+            this.write_scanned_blocks().await;
+            let was_closed = match this.mark_closed(id).await {
+                Ok(was_closed) => was_closed,
+                Err(e) => {
+                    this.set_wide_scan(id, marked).await;
+                    this.spawn_ensure_background();
+                    return Err(e);
+                }
+            };
             // Buffer locks through removal so one arriving after the
             // last wallet record or sent mark is written can still match it.
             let _lock_replay = this.hub.begin_lock_replay(id);
@@ -392,6 +414,9 @@ impl NetworkSession {
             {
                 live.store.set_unloaded(id.0, false);
                 this.set_wide_scan(id, marked).await;
+                if let Err(error) = this.unmark_closed(id, was_closed).await {
+                    tracing::warn!(wallet_id = %id, %error, "the next start looks back over the last blocks of a wallet that was not closed");
+                }
                 // The revocation dropped its background lease, without
                 // which every shielded pass of the network is held back.
                 this.spawn_ensure_background();
@@ -410,6 +435,7 @@ impl NetworkSession {
                 tracing::warn!(wallet = %id, %error, "could not index all closed-wallet InstantSend targets");
             }
             this.hub.unload_wallet(&id);
+            this.clear_coinjoin_rounds_history(id);
             this.hub.restore.forget_wallet_checks(id, false);
             this.spends.forget_wallet(&id);
             this.coin_fences.forget(&id);
@@ -428,6 +454,29 @@ impl NetworkSession {
     /// dash-qt "Open Wallet": loads a registered, unloaded wallet from
     /// wallet.sqlite; its scan resumes from its last checkpoint. Idempotent.
     pub async fn load_wallet(self: &Arc<Self>, id: WalletId) -> Result<(), EngineError> {
+        let loaded = self.load_closed(id).await;
+        if loaded.is_err() {
+            let this = Arc::clone(self);
+            let marked = self.on_runtime(async move { this.stays_closed(id).await });
+            if let Err(error) = marked.await {
+                tracing::warn!(wallet_id = %id, %error, "a wallet that did not open can be opened by the next start without a look back over its last blocks");
+            }
+        }
+        loaded
+    }
+
+    /// Its load failed: what the network replaces from here on is unknown to it as
+    /// before, also when it was looked through already.
+    async fn stays_closed(self: &Arc<Self>, id: WalletId) -> Result<(), EngineError> {
+        let _op = self.enter().await?;
+        let _lifecycle = self.wallet_lifecycle.hold().await;
+        if self.live()?.store.is_unloaded(&id.0) {
+            self.mark_closed(id).await?;
+        }
+        Ok(())
+    }
+
+    async fn load_closed(self: &Arc<Self>, id: WalletId) -> Result<(), EngineError> {
         let this = Arc::clone(self);
         self.on_runtime(async move {
             // A wallet loads with its stored shielded spends: not between an
@@ -454,11 +503,33 @@ impl NetworkSession {
                 this.persist_pending_locks_before_open(&live, id).await?;
                 let (persister, appdb) = (Arc::clone(&live.persister), Arc::clone(&live.appdb));
                 let db_path = this.data_dir().join(crate::session::WALLET_DB_FILE);
+                let dir = this.data_dir().to_path_buf();
                 let holds = tokio::task::spawn_blocking(move || {
+                    crate::mined_records::put_back(&persister, &appdb, &dir, id)?;
                     crate::tx_actions::finish_marked_abandons(&persister, &appdb, &db_path, &[id])
                 })
                 .await??;
                 this.hub.note_dropped_holds(holds);
+            }
+            let synced = this.hub.tracker().headers_synced();
+            let closed = crate::off_chain::Closed {
+                appdb: &live.appdb,
+                persister: &live.persister,
+                replay: &live.replay,
+                forks: &live.store.forks,
+                data_dir: this.data_dir(),
+                synced: synced.then_some(&*this.hub),
+            };
+            // Compared with the headers as they are now.
+            {
+                let _alone = this.scanned_blocks.lock().await;
+                // One can be closed without a mark.
+                this.mark_closed(id).await?;
+                if synced && let Err(e) = this.note_replaced_blocks_held(id).await {
+                    tracing::warn!(wallet_id = %id, error = %e, "its blocks are not compared with the chain");
+                }
+                live.store.forks.followed.forget(id);
+                closed.take_back_or_log(id).await;
             }
             let stored = this.stored_spends(id).await?;
             this.hub.admit(id);
@@ -496,12 +567,15 @@ impl NetworkSession {
             }
             let in_flight = live.manager.platform_address_sync_arc().is_syncing();
             this.hub.restore.forget_wallet_checks(id, in_flight);
+            live.replay.wallet_opens(id).await;
             live.store.set_unloaded(id.0, false);
             if let Err(e) = live.manager.load_from_persistor().await {
                 live.store.set_unloaded(id.0, true);
                 this.hub.unload_wallet(&id);
                 return Err(e.into());
             }
+            let loaded = live.store.loaded_checkpoint(&id.0);
+            (live.replay.wallet_opened(&live.manager, id, loaded)).await;
             #[cfg(test)]
             let pause = this.hub.pause_claims.lock().unwrap().take();
             #[cfg(test)]
@@ -545,15 +619,30 @@ impl NetworkSession {
             if history.is_err() {
                 (this.hub.history).with_wallet(id, |h| h.load_incomplete = true);
             }
-            this.hub.update_wallet_state(id, |s| s.loading = false);
+            this.hub.note_opened(id);
             // The drops that waited for this open go now (#818, S1).
             this.drain_deferred_drops(&live.manager).await;
+            // As at a start, for the wallets open then.
+            this.follow_forks(&live.manager).await;
+            // Compared again now that it is open.
+            if this.hub.tracker().headers_synced()
+                && let Err(e) = this.note_replaced_blocks_of(id).await
+            {
+                tracing::warn!(wallet_id = %id, error = %e, "its blocks are not compared with the chain");
+            }
             this.refresh_wallet_state(&live.manager, id).await;
             this.load_identity_choices(id).await;
             this.load_payment_locks(id).await;
             // Its contacts' profiles are fetched on its next pass (DP4-01 D12).
             this.expire_contact_profiles(&live.manager, id).await;
-            if this.hub.restore.row_present(&live.appdb, id) {
+            let present = {
+                let (hub, appdb) = (Arc::clone(&this.hub), Arc::clone(&live.appdb));
+                crate::session::blocking_io(&this.rt, this.data_dir(), "restore row", move || {
+                    hub.restore.row_present(&appdb, id)
+                })
+                .await
+            };
+            if !matches!(present, Ok(false)) {
                 this.hub.restore.wake_for_retry();
             }
             history?;
@@ -612,6 +701,9 @@ impl NetworkSession {
                 if list.is_empty() {
                     return Err(EngineError::LastStartupWallet);
                 }
+            }
+            if load_on_startup && live.store.is_unloaded(&id.0) {
+                this.mark_closed(id).await?;
             }
             let stored = list.clone();
             this.appdb_op(move |db| write_startup_list(db, &stored))
@@ -745,6 +837,7 @@ impl NetworkSession {
             let _op = this.enter().await?;
             let manager = this.manager()?;
             this.require_wallet(&id)?;
+            let device_path = this.trezor_path(id).await?.filter(|_| account == 0);
             let wm = manager.wallet_manager_arc();
             let wm = wm.read().await;
             let wallet = wm
@@ -762,7 +855,7 @@ impl NetworkSession {
                 .map_err(|e| EngineError::Internal(format!("derivation path: {e}")))?;
             Ok(AccountXpub {
                 account,
-                derivation_path: path.to_string(),
+                derivation_path: device_path.map_or_else(|| path.to_string(), |p| p.to_string()),
                 xpub: acct.account_xpub.to_string(),
             })
         })
@@ -778,30 +871,32 @@ impl NetworkSession {
         xpub: String,
         options: WatchOnlyOptions,
     ) -> Result<WalletId, EngineError> {
-        crate::store_upgrade::refuse_while_restored(self.data_dir())?;
+        let dir = self.data_dir().to_path_buf();
+        crate::session::blocking_io(&self.rt, self.data_dir(), "restored mark", move || {
+            crate::store_upgrade::refuse_while_restored(&dir)
+        })
+        .await??;
         let network = self.network.core_network();
         let (key, account) = parse_account_xpub(&xpub, network)?;
-        self.register_watch_only(key, account, options).await
+        self.register_watch_only(key, account, options, None).await
     }
 
     pub async fn import_trezor_account(
         self: &Arc<Self>,
         xpub: String,
     ) -> Result<WalletId, EngineError> {
-        let (key, _) = self
+        let (account, _) = self
             .pending_trezor
             .lock()
             .unwrap()
             .take()
             .filter(|(_, paired)| paired.elapsed() < std::time::Duration::from_secs(600))
             .ok_or(crate::HardwareError::PairingExpired)?;
-        if key.network != self.network.core_network()
-            || key.child_number != (ChildNumber::Hardened { index: 0 })
-            || key.to_string() != xpub
-        {
+        if account.network() != self.network.core_network() || account.key().to_string() != xpub {
             return Err(crate::HardwareError::Mismatch.into());
         }
-        self.register_watch_only(key, 0, WatchOnlyOptions::default())
+        let path = account.path().clone();
+        self.register_watch_only(*account.key(), 0, WatchOnlyOptions::default(), Some(path))
             .await
     }
 
@@ -810,10 +905,11 @@ impl NetworkSession {
         key: ExtendedPubKey,
         account: u32,
         options: WatchOnlyOptions,
+        trezor: Option<dw_hw::AccountPath>,
     ) -> Result<WalletId, EngineError> {
         let network = self.network.core_network();
         let name = options.name.as_deref().map(validate_name).transpose()?;
-        let lookahead = options.lookahead.unwrap_or(WATCH_ONLY_DEFAULT_LOOKAHEAD);
+        let lookahead = options.lookahead.unwrap_or(CORE_COMPAT_LOOKAHEAD);
         if !(1..=MAX_LOOKAHEAD).contains(&lookahead) {
             return Err(EngineError::InvalidArgument(format!(
                 "lookahead {lookahead} outside 1..={MAX_LOOKAHEAD}"
@@ -821,13 +917,38 @@ impl NetworkSession {
         }
         let birth_height = options.birth_height.unwrap_or(0);
         let id = watch_only_wallet_id(&key, network);
+        let paired = trezor.is_some();
+        let path = (trezor.filter(|path| dw_hw::AccountPath::first(network).as_ref() != Ok(path)))
+            .map(|path| path.to_string());
+        let write_pairing = move |db: &AppDb| {
+            db.set_settings_durable(
+                &id.to_string(),
+                &[
+                    (TREZOR_SETTING, paired.then_some("1")),
+                    (TREZOR_PATH_SETTING, path.as_deref()),
+                ],
+            )
+        };
         let this = Arc::clone(self);
         self.on_runtime(async move {
             let _op = this.enter().await?;
             let held = this.wallet_lifecycle.hold().await;
             let live = this.live()?;
             this.require_journal()?;
-            if live.store.is_unloaded(&id.0) || live.manager.get_wallet(&id.0).await.is_some() {
+            let loaded = live.manager.get_wallet(&id.0).await.is_some();
+            if loaded || live.store.is_unloaded(&id.0) {
+                // Earlier releases stored paired accounts as ordinary xpub imports.
+                // One of a later account keeps it in another slot: `Unsupported`.
+                if paired && loaded {
+                    match this.device_account_key(id).await {
+                        Ok(held) if held == key => {
+                            this.appdb_op(write_pairing).await?;
+                            return Ok(id);
+                        }
+                        Ok(_) | Err(EngineError::Hardware(crate::HardwareError::Unsupported)) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
                 return Err(EngineError::WalletAlreadyExists(id.to_string()));
             }
             let account_type = AccountType::Standard {
@@ -839,21 +960,16 @@ impl NetworkSession {
             // DEC-210: before the first write, as an import of a seed.
             let readmit = id.to_string();
             let readmitted = this.appdb_op(move |db| db.readmit_wallet(&readmit)).await?;
+            live.replay.forget(id).await;
             // Before SPV can match a batch with the pools it publishes: the
             // lookahead it is to scan with and the marker, put back if
             // nothing is registered.
             let pending = async {
+                this.appdb_op(write_pairing).await?;
                 let previous = this.wide_scan(id).await?;
                 this.mark_pending(id, crate::keys::WideScan::Birth).await?;
-                // A row an earlier attempt left does not narrow this one.
                 let previous_gap = this.lookahead_row(id).await?;
-                if lookahead == WATCH_ONLY_DEFAULT_LOOKAHEAD {
-                    if !this.stored_registration(id).await? {
-                        this.set_lookahead_row(id, None).await?;
-                    }
-                } else {
-                    this.write_lookahead(id, lookahead).await?;
-                }
+                this.write_lookahead(id, lookahead).await?;
                 Ok::<_, EngineError>((previous, previous_gap))
             }
             .await;
@@ -912,9 +1028,7 @@ impl NetworkSession {
             #[cfg(test)]
             this.hub.run_on_published(id);
             let mut raised = true;
-            if lookahead != WATCH_ONLY_DEFAULT_LOOKAHEAD
-                && let Err(e) = crate::keys::apply_lookahead(&wallet, lookahead, false).await
-            {
+            if let Err(e) = crate::keys::apply_lookahead(&wallet, lookahead, false).await {
                 raised = false;
                 tracing::warn!(wallet_id = %id, error = %e, "could not set the watch-only lookahead");
             }

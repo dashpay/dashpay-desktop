@@ -172,7 +172,7 @@ class DwdCoinJoinClient(DashTestFramework):
             dw.run("init-vault")
             wallet = re.search(r"wallet_id (\w+)", dw.run("create").stdout).group(1)
             dw.run("coinjoin-settings", "--set", f"rounds={rounds}", "--set", "amount=4",
-                   "--set", "goal=10", "--set", "multi=0")
+                   "--set", "goal=10", "--set", "multi=0", "--set", "enabled=1")
             return dw, wallet
 
         self.dw, self.wallet = new_client("dwcli", 2)
@@ -253,7 +253,7 @@ class DwdCoinJoinClient(DashTestFramework):
         assert "exceeds" in p.stderr, p.stderr
         coins = self.dw.run("coinjoin-utxos", self.wallet, "--fully-mixed").stdout
         values = sorted(int(l.split()[2]) for l in coins.splitlines() if l.startswith("cjutxo"))
-        amount = values[0] - 2000
+        amount = values[0] - 20000
         # dash-spv accepts a broadcast once it sees it in a block (it cannot verify regtest
         # InstantSend locks of the rotating quorum), so blocks keep coming while dwcli waits.
         self.start_miner()

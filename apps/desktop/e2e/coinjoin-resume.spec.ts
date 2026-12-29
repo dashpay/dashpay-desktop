@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_WALLET_ID } from "../src/fixture/scenarios";
 import { seriousAxeViolations } from "./axe";
 import { seedExplainerDismissed } from "./coinjoin";
-import { fixtureUrl, fontsReady, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
 // Resume mixing from Home: the Mixing tile and the Mixing balance sheet start the mixer again with
 // the saved settings in one click, or say why they cannot. And the Mixing card: no line while the
@@ -24,7 +24,7 @@ const calls = (page: Page) =>
   page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "start_mixing" || c === "stop_mixing" || c === "set_coinjoin_settings"));
 const settings = (page: Page) => page.evaluate(() => JSON.stringify(window.__dwFixture!.world.coinjoin.settings));
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`the Mixing tile resumes mixing in one click with the saved settings (${theme})`, async ({ page }) => {
     const errors = await open(page, "coinjoin-resume", theme);
     const before = await settings(page);
@@ -62,7 +62,7 @@ test("a resume the engine refuses opens the sheet, which says why; the tile keep
   // A move of mixed coins started behind the page's back: the engine refuses the start.
   await page.evaluate((w) => void (window.__dwFixture!.world.coinjoin.sweeping = [w]), FIXTURE_WALLET_ID);
   await tileResume(page).click();
-  await expect(sheet(page).getByTestId("balance-info-resume-problem")).toHaveText("A move of your mixed coins is running. Start mixing once it ends.");
+  await expect(sheet(page).getByTestId("balance-info-resume-problem")).toHaveText("Wait for the move of your mixed coins to finish, then start mixing.");
   await expect(sheet(page).getByTestId("balance-info-mixing-state")).toHaveText("Mixing stopped");
   await expect(sheet(page).getByTestId("balance-info-resume")).toBeEnabled();
   await expect(tileSubtitle(page)).toHaveText("Mixing stopped");
@@ -85,7 +85,7 @@ test("while syncing, Resume mixing says the mixer waits for the sync", async ({ 
   for (const pool of ["mixing", "mixed"]) await expect(page.getByTestId(`breakdown-${pool}`)).toContainText("#.##");
   await tile(page).click();
   await expect(sheet(page).getByTestId("balance-info-resume-why")).toHaveText(
-    "The wallet is still syncing. Mixing resumes now and takes its next step once syncing finishes.",
+    "Mixing resumes once the wallet has synced.",
   );
   await sheet(page).getByTestId("balance-info-resume").click();
   await expect(sheet(page).getByTestId("balance-info-mixing-state")).toHaveText("Starting…");
@@ -117,7 +117,7 @@ test("a block announced before its header keeps the CoinJoin tiles and Resume mi
     }, { phase, tip });
     await expect.poll(reads).toBeGreaterThan(before);
     expect(await resume.evaluate((button) => button.isConnected)).toBe(true);
-    await expect(page.getByTestId("breakdown-mixed")).toContainText("0.200002");
+    await expect(page.getByTestId("breakdown-mixed")).toContainText("0.20");
     await expect(page.getByTestId("hero-sync-line")).toHaveText("");
   }
   expect(errors).toEqual([]);
@@ -136,7 +136,7 @@ test("scanning past CoinJoin rounds does not offer Resume mixing until the walle
     fixture.world.wallets[0].scanHeight = 1;
     fixture.emit({ kind: "sync", network: fixture.world.launch.network.dirName, status: fixture.world.sync });
   });
-  await expect(page.getByTestId("hero-sync-line")).toContainText("Still syncing");
+  await expect(page.getByTestId("hero-sync-line")).toContainText("Syncing, balance may change");
   await expect(sheet(page).getByTestId("balance-info-resume")).toHaveCount(0);
   await page.keyboard.press("Escape");
   for (const confirmed of [false, true]) {
@@ -162,7 +162,7 @@ test("scanning past CoinJoin rounds does not offer Resume mixing until the walle
     delete fixture.world.wallets[0].scanHeight;
     fixture.emit({ kind: "sync", network: fixture.world.launch.network.dirName, status: fixture.world.sync });
   });
-  await expect(mixed).toContainText("0.200002");
+  await expect(mixed).toContainText("0.20");
   await expect(tileResume(page)).toBeVisible();
   await expect(total).toHaveText(initial);
   expect(errors).toEqual([]);
@@ -174,7 +174,7 @@ test("not enough to mix: the reason in place of the button, and the minimum in t
   await expect(tileResume(page)).toHaveCount(0);
   await expect(page.getByTestId("breakdown-mixing-resume-why")).toHaveText("Not enough to mix");
   await tile(page).click();
-  await expect(sheet(page).getByTestId("balance-info-resume-why")).toHaveText("CoinJoin requires at least 0.00140001 tDASH to use.");
+  await expect(sheet(page).getByTestId("balance-info-resume-why")).toHaveText("You need at least 0.00140001 tDASH to mix.");
   await expect(sheet(page).getByTestId("balance-info-resume")).toHaveCount(0);
   expect(await calls(page)).toEqual([]);
   expect(errors).toEqual([]);
@@ -184,7 +184,7 @@ test("coins still held from an earlier round: the sheet sends to the CoinJoin pa
   const errors = await open(page, "coinjoin-resume-held");
   await expect(page.getByTestId("breakdown-mixing-resume-why")).toHaveText("Coins still held");
   await tile(page).click();
-  await expect(sheet(page).getByTestId("balance-info-resume-why")).toContainText("is still held from an earlier mixing round");
+  await expect(sheet(page).getByTestId("balance-info-resume-why")).toContainText("is held from an earlier round");
   await sheet(page).getByTestId("balance-info-resume").click();
   await expect(page.getByTestId("page-coinJoin")).toBeVisible();
   await expect(page.getByTestId("coinjoin-held-note")).toBeVisible();
@@ -209,7 +209,7 @@ test("the Mixing card shows no line while the masternode reports no error, and p
   await expect(page.getByTestId("coinjoin-card-line")).toHaveCount(0);
   await expect(page.getByTestId("coinjoin-card")).not.toContainText("No errors detected");
   await open(page, "coinjoin-pool-problem");
-  await expect(page.getByTestId("coinjoin-card-line")).toHaveText("A mixing session ended before it finished. Mixing tries again on its own.");
+  await expect(page.getByTestId("coinjoin-card-line")).toHaveText("A mixing round ended early. Trying again.");
   await expect(page.getByTestId("coinjoin-card")).not.toContainText("Session not complete");
 });
 

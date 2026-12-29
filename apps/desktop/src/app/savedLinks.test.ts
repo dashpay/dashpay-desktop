@@ -65,9 +65,17 @@ describe("saved links", () => {
     expect(offerTarget([], false)).toBeNull();
   });
 
-  it("DP5-03 D12: a Remove refused for a claim's hold says so; other refusals as they are", () => {
+  it("A-53: on a phone an invitation alone opens nothing; Home's card shows it", () => {
+    const link = (n: number, kind: StashedLinkKindName) => ({ id: String(n).padStart(32, "0"), kind, stashedAt: n, expiresAt: n + 1 });
+    expect(offerTarget([link(1, "invitation")], false, true)).toBeNull();
+    expect(offerTarget([link(1, "invitation"), link(2, "payment")], false, true)).toBe("sheet");
+    expect(offerTarget([link(1, "invitation")], true, true)).toEqual({ claim: link(1, "invitation").id });
+    expect(offerTarget([link(1, "invitation")], false)).toBe("sheet");
+  });
+
+  it("DP5-03 D12: a Remove refused for a claim's hold says so; other refusals as everywhere", () => {
     expect(removeErrorText(appError("invalid_argument", null, "the invitation is in use by a claim in progress"))).toBe(SavedLinksText.held);
-    expect(removeErrorText(appError("platform.unavailable", null, "unavailable"))).toBe("unavailable");
+    expect(removeErrorText(appError("platform.unavailable", null, "unavailable"))).toBe("Dash Platform did not answer.");
   });
 });
 

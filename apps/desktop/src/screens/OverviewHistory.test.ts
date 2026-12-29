@@ -1,13 +1,16 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { errorMessage } from "../api/errorText";
 import { BackendContext, keys } from "../api/queries";
 import { feedSync } from "../api/syncDisplay";
 import { IpcBackend } from "../api/tauri";
+import { ui } from "../app/ui";
 import { installFixture } from "../fixture";
+import { sampleError } from "../fixture/errors";
 import { FIXTURE_WALLET_ID as walletId } from "../fixture/scenarios";
 import { Overview } from "./Overview";
 
@@ -228,6 +231,64 @@ async function renderOverview(configure: (client: QueryClient) => void | Promise
   );
 }
 
+/** Mounts Home on a fake DOM with Core history failing and a Platform row, effects run. */
+async function mountFailedOverview() {
+  const { doc, container } = makeFakeDom();
+  const win = {
+    document: doc,
+    HTMLIFrameElement: class {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    setTimeout,
+    clearTimeout,
+    matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+    requestAnimationFrame: (cb: () => void) => {
+      cb();
+      return 0;
+    },
+    cancelAnimationFrame: () => {},
+  };
+  doc.defaultView = win;
+  vi.stubGlobal("window", win);
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("requestAnimationFrame", win.requestAnimationFrame);
+  vi.stubGlobal("cancelAnimationFrame", win.cancelAnimationFrame);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+  const fixture = installFixture({ scenario: "empty-activity" });
+  fixture.world.pending.platform = {
+    ...(fixture.world.pending.platform ?? ({} as NonNullable<typeof fixture.world.pending.platform>)),
+    activity: [PLATFORM_ROW],
+  };
+  fixture.fail("history_page", "none");
+  const backend = new IpcBackend("fixture");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const balances = (await backend.balance(walletId))!;
+  const sync = await backend.syncStatus();
+  const wallets = await backend.listWallets();
+  feedSync(backend, sync);
+  client.setQueryData(keys.balance(walletId), balances);
+  client.setQueryData(keys.sync, sync);
+  client.setQueryData(keys.wallets, wallets);
+  client.setQueryData(keys.scanHeight(walletId), sync.tipHeight);
+  client.setQueryData(keys.platformActivity(walletId), [PLATFORM_ROW]);
+
+  const root = createRoot(container as unknown as Element);
+  await act(async () => {
+    root.render(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(BackendContext.Provider, { value: backend }, createElement(Overview, { walletId, network: fixture.world.launch.network, onOpen: () => {} })),
+      ),
+    );
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  return { container, fixture, root };
+}
+
 describe("Overview empty-history card with optional sources", () => {
   it("shows arriving (not empty) while Shielded history is still loading, and empty once it settles", async () => {
     const htmlLoading = await renderOverview((client) => {
@@ -257,7 +318,8 @@ describe("Overview empty-history card with optional sources", () => {
         .catch(() => {});
     });
     expect(htmlFailed).toContain('data-testid="history-error"');
-    expect(htmlFailed).toContain("shielded read failed");
+    expect(htmlFailed).toContain("Could not load transactions");
+    expect(htmlFailed).not.toContain("shielded read failed");
     expect(htmlFailed).not.toContain('data-testid="history-empty-receive"');
   });
 
@@ -276,64 +338,14 @@ describe("Overview empty-history card with optional sources", () => {
     });
     expect(htmlPartial).toContain('data-txid="platform:incoming:pa-1"');
     expect(htmlPartial).toContain('data-testid="history-error"');
-    expect(htmlPartial).toContain("core read failed");
+    expect(htmlPartial).toContain("Could not load transactions");
+    expect(htmlPartial).not.toContain("core read failed");
     expect(htmlPartial).toContain('data-testid="history-retry"');
   });
 
   it("clicking Try again refetches the failed Core history query alongside partial rows", async () => {
-    const { doc, container } = makeFakeDom();
-    const win = {
-      document: doc,
-      HTMLIFrameElement: class {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
-      requestAnimationFrame: (cb: () => void) => {
-        cb();
-        return 0;
-      },
-      cancelAnimationFrame: () => {},
-    };
-    doc.defaultView = win;
-    vi.stubGlobal("window", win);
-    vi.stubGlobal("document", doc);
-    vi.stubGlobal("requestAnimationFrame", win.requestAnimationFrame);
-    vi.stubGlobal("cancelAnimationFrame", win.cancelAnimationFrame);
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-
-    const fixture = installFixture({ scenario: "empty-activity" });
-    fixture.world.pending.platform = {
-      ...(fixture.world.pending.platform ?? ({} as NonNullable<typeof fixture.world.pending.platform>)),
-      activity: [PLATFORM_ROW],
-    };
-    fixture.fail("history_page", "none");
-    const backend = new IpcBackend("fixture");
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const balances = (await backend.balance(walletId))!;
-    const sync = await backend.syncStatus();
-    const wallets = await backend.listWallets();
-    feedSync(backend, sync);
-    client.setQueryData(keys.balance(walletId), balances);
-    client.setQueryData(keys.sync, sync);
-    client.setQueryData(keys.wallets, wallets);
-    client.setQueryData(keys.scanHeight(walletId), sync.tipHeight);
-    client.setQueryData(keys.platformActivity(walletId), [PLATFORM_ROW]);
-
-    let root: Root | null = null;
+    const { container, fixture, root } = await mountFailedOverview();
     try {
-      root = createRoot(container as unknown as Element);
-      await act(async () => {
-        root!.render(
-          createElement(
-            QueryClientProvider,
-            { client },
-            createElement(BackendContext.Provider, { value: backend }, createElement(Overview, { walletId, network: fixture.world.launch.network, onOpen: () => {} })),
-          ),
-        );
-      });
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 20));
-      });
       expect(findByAttr(container, "data-txid", "platform:incoming:pa-1")).not.toBeNull();
       expect(findByTestId(container, "history-error")).not.toBeNull();
       const retry = findByTestId(container, "history-retry");
@@ -349,7 +361,24 @@ describe("Overview empty-history card with optional sources", () => {
       expect(findByTestId(container, "history-error")).toBeNull();
       expect(findByAttr(container, "data-txid", "platform:incoming:pa-1")).not.toBeNull();
     } finally {
-      if (root) await act(async () => root!.unmount());
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("logs a failed read with what the error state showed before, and nothing while the balance is hidden", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const shown = await mountFailedOverview();
+      expect(warn.mock.calls.filter((c) => c[0] === "history read failed:")).toEqual([["history read failed:", errorMessage(sampleError("none"))]]);
+      await act(async () => shown.root.unmount());
+      warn.mockClear();
+      ui.set({ discreet: true });
+      const hidden = await mountFailedOverview();
+      expect(warn.mock.calls.filter((c) => c[0] === "history read failed:")).toEqual([]);
+      await act(async () => hidden.root.unmount());
+    } finally {
+      ui.set({ discreet: false });
+      warn.mockRestore();
     }
   });
 });

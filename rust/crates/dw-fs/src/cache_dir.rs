@@ -11,7 +11,8 @@ use std::io;
 use std::path::Path;
 use std::time::SystemTime;
 
-fn check_leaf(name: &str) -> io::Result<()> {
+/// Refuses a `name` that is not one plain entry of a folder.
+pub(crate) fn check_leaf(name: &str) -> io::Result<()> {
     if name.is_empty()
         || name == "."
         || name == ".."
@@ -22,7 +23,7 @@ fn check_leaf(name: &str) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "invalid cache entry name",
+            "not the name of an entry",
         ));
     }
     let mut components = Path::new(name).components();
@@ -32,7 +33,7 @@ fn check_leaf(name: &str) -> io::Result<()> {
     ) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "invalid cache entry name",
+            "not the name of an entry",
         ));
     }
     Ok(())

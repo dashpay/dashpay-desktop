@@ -146,7 +146,8 @@ fn the_engine_takes_a_key_set_only_for_one_library_call() {
         &mut out,
     );
     let mut named = Vec::new();
-    let mut calls = 0;
+    let mut calls = Vec::new();
+    let mut forwards = 0;
     for path in &out {
         let rel = path.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap();
         if is_test_file(rel) {
@@ -162,16 +163,36 @@ fn the_engine_takes_a_key_set_only_for_one_library_call() {
         {
             named.push(rel.clone());
         }
+        let mut method = "";
         for (i, line) in src.lines().enumerate() {
-            if line.contains(".shielded_keys()") {
-                calls += 1;
+            let line = line.trim();
+            if let Some(sig) = line.strip_prefix("async fn ") {
+                method = sig.split('(').next().unwrap();
+            }
+            if line.contains(".shielded_keys(") || line.contains(".shielded_account_keys(") {
+                if rel == "src/platform/lease/call.rs" {
+                    assert_eq!(
+                        line,
+                        "self.shielded_account_keys(dw_vault::SHIELDED_ACCOUNT)"
+                    );
+                    forwards += 1;
+                    continue;
+                }
                 assert_eq!(
-                    line.trim(),
-                    "let keys = permit.shielded_keys()?;",
+                    rel, "src/platform/shielded_pool.rs",
+                    "{rel} takes a key set"
+                );
+                calls.push(method.to_owned());
+                assert_eq!(
+                    line,
+                    if matches!(method, "transfer" | "withdraw" | "unshield") {
+                        "let keys = permit.shielded_account_keys(account)?;"
+                    } else {
+                        "let keys = permit.shielded_keys()?;"
+                    },
                     "{rel}:{}: a key set is bound to one local for the call",
                     i + 1
                 );
-                assert!(rel.ends_with("shielded_pool.rs"), "{rel} takes a key set");
             }
         }
     }
@@ -180,9 +201,17 @@ fn the_engine_takes_a_key_set_only_for_one_library_call() {
         vec!["src/platform/lease/call.rs".to_owned()],
         "only the permit's release names the key set type: no field, cache or channel holds one"
     );
+    assert_eq!(forwards, 1);
+    calls.sort();
     assert_eq!(
-        calls, 4,
-        "transfer, withdraw, unshield and the identity create each take one"
+        calls,
+        [
+            "identity_create",
+            "transfer",
+            "transfer_token",
+            "unshield",
+            "withdraw"
+        ]
     );
     let call = fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/platform/lease/call.rs"),
@@ -197,6 +226,7 @@ fn the_engine_takes_a_key_set_only_for_one_library_call() {
         [
             "use platform_wallet::wallet::shielded::OrchardKeySet;",
             "pub(crate) fn shielded_keys(&self) -> Result<OrchardKeySet, LeaseError> {",
+            "pub(crate) fn shielded_account_keys(&self, account: u32) -> Result<OrchardKeySet, LeaseError> {",
         ],
         "the permit names the key set only to return it"
     );

@@ -26,6 +26,32 @@ impl EventSink for Quiet {
     fn emit(&self, _event: EngineEvent) {}
 }
 
+#[test]
+fn imports_dash_cores_p2pk_wallet_snapshots_with_an_omission_only_before_the_spend() {
+    for (kind, amount) in [
+        ("ordinary", None),
+        ("unspent", Some(50_000_000_000)),
+        ("spent", None),
+    ] {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine(dir.path());
+        let session = open(&engine, None);
+        let path = testdata(&format!("compat/walletdat/bdb_core24_p2pk_{kind}.dat"));
+        let report = engine
+            .block_on(session.import_wallet_dat(path, None, ImportOptions::default()))
+            .unwrap();
+        assert_eq!(
+            report.p2pk_omission,
+            amount.map(dw_engine::P2pkOmission::Duffs),
+            "{kind}"
+        );
+        assert_eq!(
+            session.balances(&report.wallet_id).unwrap().unwrap().total,
+            0
+        );
+    }
+}
+
 fn testdata(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../testdata")
@@ -257,7 +283,10 @@ fn test_qt_106_import_wallet_dat() {
         opts(),
     ));
     assert!(
-        matches!(&xprv_only, Err(EngineError::NotImplemented(c)) if c.starts_with("import_wallet_dat.xprv")),
+        matches!(
+            &xprv_only,
+            Err(EngineError::Compat(CompatFailure::UnsupportedHdMaterial(_)))
+        ),
         "{xprv_only:?}"
     );
 
@@ -304,6 +333,44 @@ fn test_qt_106_import_wallet_dat() {
         ),
         "{locked:?}"
     );
+}
+
+/// Looking at the file says it already, before a passphrase or a name is asked.
+#[test]
+fn test_qt_106_a_wallet_dat_dash_core_has_not_finished_is_told_from_a_damaged_one() {
+    let dir = dw_testutil::private_tempdir();
+    let e = engine(dir.path());
+    let s = open(&e, None);
+    let not_flushed = |path: &Path| {
+        let inspected = inspect_wallet_file(path);
+        let imported = e.block_on(s.import_wallet_dat(path.into(), None, ImportOptions::default()));
+        for refused in [inspected.err(), imported.err()] {
+            assert!(
+                matches!(
+                    refused,
+                    Some(EngineError::Compat(CompatFailure::NotFlushed(_)))
+                ),
+                "{refused:?}"
+            );
+        }
+    };
+    let sqlite = dir.path().join("wallet.dat");
+    std::fs::copy(testdata("compat/walletdat/desc_plain.dat"), &sqlite).unwrap();
+    assert!(inspect_wallet_file(&sqlite).is_ok());
+    for beside in ["wallet.dat-wal", "wallet.dat-journal"] {
+        let log = dir.path().join(beside);
+        std::fs::write(&log, [1u8; 32]).unwrap();
+        not_flushed(&sqlite);
+        std::fs::remove_file(log).unwrap();
+    }
+    let legacy = dir.path().join("legacy.dat");
+    let mut bytes = std::fs::read(testdata("compat/walletdat/bdb_hd_plain.dat")).unwrap();
+    std::fs::write(&legacy, &bytes).unwrap();
+    assert!(inspect_wallet_file(&legacy).is_ok());
+    // The first page's log number, which Dash Core resets when it has written everything.
+    bytes[0] = 9;
+    std::fs::write(&legacy, &bytes).unwrap();
+    not_flushed(&legacy);
 }
 
 /// Dash Core v24.0.2 regtest wallets (`createwallet` with `descriptors=false`,
@@ -370,6 +437,166 @@ fn test_qt_106_import_dash_core_bdb() {
             "yfd64jEpzzTLrHnR1wq3iiYXh68AiU8mcw",
         ]
     );
+}
+
+/// Dash Core v24.0.7 regtest descriptor wallets: what is outside the HD
+/// chains is reported, and an address past the 1000-address lookahead is
+/// derived.
+#[test]
+fn test_qt_106_descriptor_wallet_reports_other_keys_and_covers_issued_addresses() {
+    let dir = dw_testutil::private_tempdir();
+    let e = engine(dir.path());
+    let s = open(&e, Some(b"vault pass"));
+    e.block_on(s.vault_op(|v| v.unlock(b"vault pass", UnlockScope::Full)))
+        .unwrap();
+    let import = |file: &str| {
+        e.block_on(s.import_wallet_dat(
+            testdata(&format!("compat/walletdat/{file}")),
+            None,
+            ImportOptions::default(),
+        ))
+        .unwrap()
+    };
+    let migrated = import("desc_core24_migrated_loose_key.dat");
+    assert_eq!(
+        (migrated.keys_not_imported, migrated.scripts_not_imported),
+        (1, 0)
+    );
+    let multisig = import("desc_core24_multisig.dat");
+    assert_eq!(
+        (multisig.keys_not_imported, multisig.scripts_not_imported),
+        (0, 1)
+    );
+    let far = import("desc_core24_far.dat");
+    // Only a wallet past the lookahead can't be restored from its phrase.
+    let wallets = s.wallet_infos().unwrap();
+    let past = |id| {
+        let wallet = wallets.iter().find(|w| w.wallet_id == id);
+        wallet.unwrap().legacy_issued
+    };
+    assert!(!past(migrated.wallet_id));
+    assert!(!past(multisig.wallet_id));
+    assert!(past(far.wallet_id));
+    assert_eq!((far.keys_not_imported, far.scripts_not_imported), (0, 0));
+    let receive = receive_addresses(&e, &s, far.wallet_id, 5000);
+    assert_eq!(receive[1002], "ya5LLCdK6BHn5uGX15chNzwF2wkweL2YVt");
+    assert!(receive.len() >= 2003, "{}", receive.len());
+}
+
+/// `listdescriptors true` output of a wallet that handed out this many
+/// receive and change addresses. It has no labels.
+fn listdescriptors_with_next(receive: u32, change: u32) -> Zeroizing<Vec<u8>> {
+    let mut listed: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(testdata("compat/listdescriptors_plain.json")).unwrap(),
+    )
+    .unwrap();
+    for d in listed["descriptors"].as_array_mut().unwrap() {
+        match d["internal"].as_bool() {
+            Some(false) => d["next_index"] = receive.into(),
+            Some(true) => d["next_index"] = change.into(),
+            None => {}
+        }
+    }
+    Zeroizing::new(serde_json::to_vec(&listed).unwrap())
+}
+
+/// Every export for Dash Core keeps the range an imported file handed out,
+/// also of addresses with no label and no payment.
+#[test]
+fn test_qt_109_exports_keep_the_range_dash_core_handed_out() {
+    let dir = dw_testutil::private_tempdir();
+    let e = engine(&dir.path().join("a"));
+    let s = open(&e, None);
+    let json = listdescriptors_with_next(1500, 1200);
+    let id = e
+        .block_on(s.import_key_material(KeyMaterial::Descriptors(json), ImportOptions::default()))
+        .unwrap()
+        .wallet_id;
+    let export = |format, name: &str| {
+        let path = dir.path().join(name);
+        let grant = reveal_grant(&e, &s, id, Credential::None);
+        e.block_on(s.export_for_core(id, format, path.clone(), grant))
+            .unwrap();
+        path
+    };
+    let dump = std::fs::read_to_string(export(CoreExportFormat::DumpWallet, "d.txt")).unwrap();
+    let dump = dw_compat::dump::parse(&dump).unwrap();
+    assert_eq!(dump.issued(), (1500, 1200));
+    let dat = export(CoreExportFormat::WalletDat, "wallet.dat");
+    let dat = dw_compat::walletdat::read_sqlite(&dat).unwrap();
+    assert_eq!(dat.hd_accounts(), [(0, 1500, 1200)]);
+    let json = std::fs::read(export(CoreExportFormat::ImportDescriptorsJson, "i.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(json[0]["next_index"], 1500);
+    assert_eq!(json[1]["next_index"], 1200);
+}
+
+/// A `dumpwallet` file's keys outside the keypool reach past the lookahead
+/// too, and its keypool is not taken as handed out.
+#[test]
+fn test_qt_107_dump_addresses_past_the_lookahead_are_covered() {
+    let dir = dw_testutil::private_tempdir();
+    let e = engine(dir.path());
+    let s = open(&e, None);
+    let dump = std::fs::read_to_string(testdata("dumpwallet/dump_hd_basic.txt")).unwrap();
+    let import = |text: String| {
+        let path = dir.path().join("dump.txt");
+        std::fs::write(&path, text).unwrap();
+        e.block_on(s.import_dump_wallet(path, ImportOptions::default()))
+    };
+    let key = dump.lines().find(|l| l.contains("hdkeypath=")).unwrap();
+    let wif = key.split(' ').next().unwrap();
+    let with_key = |index: u32| {
+        let line = format!(
+            "{wif} 1970-01-01T00:00:01Z change=1 # addr=x hdkeypath=m/44'/1'/0'/1/{index}\n"
+        );
+        dump.replacen("# End of dump", &format!("{line}# End of dump"), 1)
+    };
+    let too_large = import(with_key(100_000));
+    assert!(
+        matches!(
+            too_large,
+            Err(EngineError::Compat(CompatFailure::WalletTooLarge))
+        ),
+        "{too_large:?}"
+    );
+    let second = import(dump.replacen(
+        "# internal chain counter: ",
+        "# internal chain counter: 1\n# external chain counter: 1\n# internal chain counter: ",
+        1,
+    ));
+    assert!(
+        matches!(
+            second,
+            Err(EngineError::Compat(CompatFailure::ExtraHdAccount {
+                account: 1
+            }))
+        ),
+        "{second:?}"
+    );
+    let parsed = dw_compat::dump::parse(&dump).unwrap();
+    let (external, internal) = parsed.issued();
+    assert_eq!((external, internal), (4, 2));
+    let id = import(with_key(1500)).unwrap().wallet_id;
+    assert_eq!(
+        stored_setting(&s, id, "bip44.legacy_issued").as_deref(),
+        Some("4,1501")
+    );
+    assert!(chain_addresses(&e, &s, id, AddressChain::Change, 5000).len() >= 2501);
+}
+
+/// The counters of `listdescriptors` output reach past the lookahead too.
+#[test]
+fn test_qt_108_listdescriptors_counters_past_the_lookahead_are_covered() {
+    let dir = dw_testutil::private_tempdir();
+    let e = engine(dir.path());
+    let s = open(&e, None);
+    let json = listdescriptors_with_next(4, 1500);
+    let id = e
+        .block_on(s.import_key_material(KeyMaterial::Descriptors(json), ImportOptions::default()))
+        .unwrap()
+        .wallet_id;
+    assert!(chain_addresses(&e, &s, id, AddressChain::Change, 5000).len() >= 2500);
 }
 
 fn regtest_address(phrase: &str, pass: &str, path: &str) -> String {
@@ -892,7 +1119,10 @@ fn test_qt_108_import_key_material() {
         ImportOptions::default(),
     ));
     assert!(
-        matches!(&short, Err(EngineError::NotImplemented(c)) if c.starts_with("import_key_material.seed_length")),
+        matches!(
+            &short,
+            Err(EngineError::Compat(CompatFailure::UnsupportedHdMaterial(_)))
+        ),
         "{short:?}"
     );
     let tiny = e.block_on(s.import_key_material(
@@ -913,7 +1143,10 @@ fn test_qt_108_import_key_material() {
         ImportOptions::default(),
     ));
     assert!(
-        matches!(&x, Err(EngineError::NotImplemented(c)) if c.starts_with("import_key_material.xprv")),
+        matches!(
+            &x,
+            Err(EngineError::Compat(CompatFailure::UnsupportedHdMaterial(_)))
+        ),
         "{x:?}"
     );
     let mainnet = e.block_on(s.import_key_material(
@@ -940,6 +1173,58 @@ fn reveal_grant(
     e.block_on(s.vault_op(move |v| v.authorize(GrantPurpose::RevealSecret, Some(&id.0), cred)))
         .unwrap()
         .id
+}
+
+/// Settings, Backups names the dumpwallet file for a wallet without a phrase, and no other export.
+#[test]
+fn test_qt_109_a_wallet_without_a_phrase_comes_back_from_its_dumpwallet_export_only() {
+    let dir = dw_testutil::private_tempdir();
+    let e = engine(&dir.path().join("a"));
+    let s = open(&e, None);
+    let id = e
+        .block_on(s.import_key_material(
+            KeyMaterial::HdSeed(Zeroizing::new(vec![7; 64])),
+            ImportOptions::default(),
+        ))
+        .unwrap()
+        .wallet_id;
+    let addresses = receive_addresses(&e, &s, id, 5);
+    let export = |format, name: &str| {
+        let path = dir.path().join(name);
+        let grant = reveal_grant(&e, &s, id, Credential::None);
+        e.block_on(s.export_for_core(id, format, path.clone(), grant))
+            .unwrap();
+        path
+    };
+    let dump = export(CoreExportFormat::DumpWallet, "dump.txt");
+    let dat = export(CoreExportFormat::WalletDat, "wallet.dat");
+    let json = export(CoreExportFormat::ImportDescriptorsJson, "import.json");
+
+    let e2 = engine(&dir.path().join("b"));
+    let s2 = open(&e2, None);
+    let refused = e2.block_on(s2.import_wallet_dat(dat, None, ImportOptions::default()));
+    assert!(
+        matches!(
+            &refused,
+            Err(EngineError::Compat(CompatFailure::UnsupportedHdMaterial(_)))
+        ),
+        "{refused:?}"
+    );
+    let json = Zeroizing::new(std::fs::read(json).unwrap());
+    let refused = e2
+        .block_on(s2.import_key_material(KeyMaterial::Descriptors(json), ImportOptions::default()));
+    assert!(
+        matches!(
+            &refused,
+            Err(EngineError::Compat(CompatFailure::UnsupportedHdMaterial(_)))
+        ),
+        "{refused:?}"
+    );
+    let back = e2
+        .block_on(s2.import_dump_wallet(dump, ImportOptions::default()))
+        .unwrap();
+    assert_eq!(back.wallet_id, id);
+    assert_eq!(receive_addresses(&e2, &s2, id, 5), addresses);
 }
 
 #[test]
@@ -1042,6 +1327,9 @@ fn test_qt_109_exports_for_dash_qt_read_back() {
     assert!(dat_report.key_count > 0);
     let dat = dw_compat::walletdat::read_sqlite(&dat_path).unwrap();
     assert!(dat.is_descriptor_wallet());
+    // The lookahead of an unused wallet is not handed out.
+    assert_eq!(dat.hd_accounts(), [(0, 0, 0)]);
+    assert_eq!(dump.issued(), (0, 0));
     assert_eq!(
         dat.hd_root(None).unwrap().master_pubkey,
         hd.xprv
@@ -1239,7 +1527,7 @@ fn test_qt_116_automatic_backups_rotate() {
         Err(EngineError::InvalidArgument(_))
     ));
     e.block_on(s.set_backup_policy(0)).unwrap();
-    assert!(e.block_on(s.automatic_backups(None)).unwrap().is_empty());
+    assert_eq!(e.block_on(s.automatic_backups(None)).unwrap(), list);
     assert_eq!(s.backup_policy().unwrap().keep, 0);
 }
 
@@ -1441,37 +1729,56 @@ fn a_failed_restore_puts_back_the_settings_of_a_wallet_already_there() {
     let multi = dir.path().join("multi.dwbackup");
     craft_backup(&s, &multi, &[(a, rows), (a, again)]);
 
-    let e2 = engine(&dir.path().join("dst"));
-    let s2 = open(&e2, None);
-    assert_eq!(import(&e2, &s2, PHRASE_A, "A"), a);
-    app_db(&s2)
-        .execute(
-            "INSERT INTO settings_kv (scope, key, value) VALUES (?1, 'bip44.legacy_issued', '3,2')",
-            [a.to_string()],
-        )
-        .unwrap();
-    assert_eq!(stored_setting(&s2, a, "coinjoin.salt"), None);
-    assert!(s2.vault().delete_wallet_secret(&a.0).unwrap());
+    for window in [1000, 30] {
+        let e2 = engine(&dir.path().join(format!("dst{window}")));
+        let s2 = open(&e2, None);
+        let there = e2.block_on(s2.import_wallet(
+            Zeroizing::new(PHRASE_A.as_bytes().to_vec()),
+            Zeroizing::new(Vec::new()),
+            ImportOptions {
+                birth_height: Some(3),
+                name: Some("A".into()),
+                lookahead: Some(window),
+                ..ImportOptions::default()
+            },
+        ));
+        assert_eq!(there.unwrap(), a);
+        app_db(&s2)
+            .execute(
+                "INSERT INTO settings_kv (scope, key, value) VALUES (?1, 'bip44.legacy_issued', '3,2')",
+                [a.to_string()],
+            )
+            .unwrap();
+        assert_eq!(stored_setting(&s2, a, "coinjoin.salt"), None);
+        assert!(s2.vault().delete_wallet_secret(&a.0).unwrap());
 
-    let r = e2.block_on(s2.restore_backup(multi, Some(Zeroizing::new(b"bk".to_vec()))));
-    assert!(
-        matches!(r, Err(EngineError::Backup(BackupFailure::AlreadyExists(id))) if id == a),
-        "{r:?}"
-    );
-    assert!(!s2.vault().has_wallet_secret(&a.0));
-    let as_before = |s: &Arc<NetworkSession>| {
-        assert_eq!(
-            stored_setting(s, a, "bip44.legacy_issued").as_deref(),
-            Some("3,2")
+        let r = e2.block_on(s2.restore_backup(multi.clone(), Some(Zeroizing::new(b"bk".to_vec()))));
+        assert!(
+            matches!(r, Err(EngineError::Backup(BackupFailure::AlreadyExists(id))) if id == a),
+            "{r:?}"
         );
-        assert_eq!(stored_setting(s, a, "coinjoin.salt"), None);
-    };
-    as_before(&s2);
-    drop(s2);
-    e2.block_on(e2.close_network(DashNetwork::Regtest)).unwrap();
-    let s2 = session(&e2, DashNetwork::Regtest);
-    as_before(&s2);
-    assert!(!reaches_index_1000(&e2, &s2, a));
+        assert!(!s2.vault().has_wallet_secret(&a.0));
+        let as_before = |s: &Arc<NetworkSession>| {
+            assert_eq!(
+                stored_setting(s, a, "bip44.legacy_issued").as_deref(),
+                Some("3,2")
+            );
+            assert_eq!(stored_setting(s, a, "coinjoin.salt"), None);
+        };
+        as_before(&s2);
+        assert_eq!(
+            stored_setting(&s2, a, "bip44.lookahead"),
+            Some(window.to_string())
+        );
+        drop(s2);
+        e2.block_on(e2.close_network(DashNetwork::Regtest)).unwrap();
+        let s2 = session(&e2, DashNetwork::Regtest);
+        as_before(&s2);
+        // 1000 past its own counter of 2, not past the bundle's 2600: the open
+        // raises a smaller window.
+        let change = chain_addresses(&e2, &s2, a, AddressChain::Change, usize::MAX);
+        assert_eq!(change.len(), 1002);
+    }
 }
 
 /// Fix-review L1: a restore schedules the automatic backups only after

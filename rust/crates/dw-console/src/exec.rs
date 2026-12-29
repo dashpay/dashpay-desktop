@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 
 use crate::json::Json;
 use crate::parse::{Executor, Parsed, execute};
-use crate::{CATEGORIES, COMMANDS, ConsoleFailure, command};
+use crate::{CATEGORIES, COMMANDS, ConsoleFailure, ConsolePayment, command};
 
 /// Core RPC error codes used here (src/rpc/protocol.h).
 pub(crate) mod code {
@@ -35,6 +35,7 @@ pub(crate) mod code {
     pub const CLIENT_IN_INITIAL_DOWNLOAD: i32 = -10;
     pub const WALLET_UNLOCK_NEEDED: i32 = -13;
     pub const WALLET_PASSPHRASE_INCORRECT: i32 = -14;
+    pub const WALLET_WRONG_ENC_STATE: i32 = -15;
     pub const WALLET_NOT_FOUND: i32 = -18;
     pub const WALLET_ALREADY_LOADED: i32 = -35;
     pub const INTERNAL_ERROR: i32 = -32603;
@@ -122,6 +123,9 @@ pub struct ConsoleContext {
     pub session: Arc<NetworkSession>,
     pub wallet: Option<WalletId>,
     pub grant_id: Option<String>,
+    /// The wallet takes no typed passphrase (a phone-lock wallet):
+    /// `walletpassphrase` is refused before the vault sees it.
+    pub refuse_typed_passphrase: bool,
 }
 
 impl ConsoleContext {
@@ -151,6 +155,7 @@ impl ConsoleContext {
             .ok_or_else(|| ConsoleFailure::AuthorizationRequired {
                 purpose,
                 wallet: self.wallet.map(Box::new),
+                payment: None,
             })
     }
 }
@@ -850,7 +855,7 @@ impl ConsoleContext {
                 let draft = s.new_tx_draft(w).rpc()?;
                 draft
                     .set_recipients(vec![Recipient {
-                        address,
+                        address: address.clone(),
                         amount,
                         subtract_fee_from_amount: subtract,
                         label: None,
@@ -859,12 +864,29 @@ impl ConsoleContext {
                     .rpc()?;
                 // Checked before a grant is asked for, so a bad address or
                 // amount does not cost an authorization.
-                let fee = draft.estimate().await.rpc()?.fee;
+                let estimate = draft.estimate().await.rpc()?;
+                let terms = draft.terms().await.rpc()?;
+                let pays = ConsolePayment {
+                    address,
+                    amount,
+                    received: subtract.then_some(terms.amount),
+                };
                 // The grant caps what leaves the wallet, fee included.
-                let grant = self.take_grant(GrantPurpose::Spend {
-                    max_duffs: amount.saturating_add(fee),
+                let purpose = GrantPurpose::Payment {
+                    max_duffs: estimate.total_sent.saturating_add(estimate.fee),
+                    payment: terms.id,
+                };
+                let grant = self.take_grant(purpose).map_err(|e| match e {
+                    ConsoleFailure::AuthorizationRequired {
+                        purpose, wallet, ..
+                    } => ConsoleFailure::AuthorizationRequired {
+                        purpose,
+                        wallet,
+                        payment: Some(Box::new(pays)),
+                    },
+                    e => e,
                 })?;
-                let prepared = draft.prepare(grant).await.rpc()?;
+                let prepared = draft.prepare_approved(grant, None).await.rpc()?;
                 let outcome = draft.broadcast(prepared).await.rpc()?;
                 Ok(Json::Str(outcome.txid))
             }
@@ -874,6 +896,12 @@ impl ConsoleContext {
                 Ok(Json::Null)
             }
             "walletpassphrase" => {
+                if self.refuse_typed_passphrase {
+                    return Err(rpc(
+                        code::WALLET_WRONG_ENC_STATE,
+                        "Error: this wallet unlocks with the device lock, not a passphrase.",
+                    ));
+                }
                 arity(method, args, 2, 3)?;
                 let pass = Zeroizing::new(arg(args, 0).unwrap_or_default().as_bytes().to_vec());
                 if pass.is_empty() {

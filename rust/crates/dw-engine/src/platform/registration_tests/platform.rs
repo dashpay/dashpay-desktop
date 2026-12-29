@@ -10,7 +10,7 @@ use crate::platform::registration::RegistrationWait;
 use crate::platform::registration::{PlatformRegistrationQuote, RegistrationQuote};
 use crate::platform::registration_flow::is_unsupported;
 use crate::platform::registration_platform::{
-    FEATURE, REGISTER_FEE_BAND, min_funding, register_fee,
+    FEATURE, REGISTER_FEE_BAND, min_funding, register_fee, register_keep, register_metered,
 };
 use crate::platform::registration_rows::PlatformPlan;
 
@@ -105,6 +105,7 @@ fn the_quote_names_what_leaves_the_platform_balance_and_the_grant_covers_it() {
     let names = f.engine.block_on(lib.name_credits(PLAIN)).unwrap();
     let keys = crate::platform::keys_policy::registration_specs().len();
     let fee = register_fee(version, 1, keys);
+    let bound = register_metered(version, 1, keys);
     let funding = names.max(min_funding(version));
     let p = q.platform.clone().unwrap();
     assert_eq!(
@@ -112,16 +113,19 @@ fn the_quote_names_what_leaves_the_platform_balance_and_the_grant_covers_it() {
         PlatformRegistrationQuote {
             funding_credits: funding,
             fee_credits: fee,
-            fee_reserve_credits: REGISTER_FEE_BAND * fee,
-            debit_credits: funding + REGISTER_FEE_BAND * fee,
+            fee_reserve_credits: bound,
+            debit_credits: funding + bound,
         }
     );
+    assert!(bound > REGISTER_FEE_BAND * fee);
     assert_eq!(
         (q.lock_duffs, q.fee_duffs, q.total_duffs, q.available_duffs),
         (0, 0, 0, 0)
     );
     assert_eq!(q.grant.max_duffs, 0);
-    assert_eq!(q.grant.max_credits, p.debit_credits + names);
+    // One budget (#2276): the identity pays the name out of its funding.
+    assert_eq!(q.grant.max_credits, p.debit_credits);
+    assert_eq!(q.writes_credits, names);
     assert_eq!(q.remaining_credits, funding - names);
     assert!(q.readiness.is_none());
     // Only Platform funding carries it.
@@ -168,10 +172,14 @@ fn a_start_checks_the_quoted_numbers_and_writes_nothing() {
     // another reserve.
     let version = PlatformVersion::get(PROTOCOL_VERSION_13).unwrap();
     let keys = crate::platform::keys_policy::registration_specs().len();
-    let two = REGISTER_FEE_BAND * register_fee(version, 2, keys);
+    let (one, two) = (
+        register_keep(version, 1, keys),
+        register_keep(version, 2, keys),
+    );
     lib.w().platform = [
-        (PlatformAddress::P2pkh([2; 20]), two + 1_000_000),
-        (PlatformAddress::P2pkh([3; 20]), HELD),
+        (PlatformAddress::P2pkh([2; 20]), one + 1_000_000),
+        (PlatformAddress::P2pkh([3; 20]), two + 1_000_000),
+        (PlatformAddress::P2pkh([4; 20]), HELD),
     ]
     .into();
     assert_ne!(two, p.fee_reserve_credits);
@@ -227,7 +235,7 @@ fn a_platform_row_is_run_by_this_build() {
 const FUNDING: u64 = 25_000_000;
 const RESERVE: u64 = 64_500_000;
 
-fn platform_row(plan: Option<PlatformPlan>) -> NewRegistration {
+pub(super) fn platform_row(plan: Option<PlatformPlan>) -> NewRegistration {
     NewRegistration {
         identity_index: Some(0),
         funding: Funding::PlatformAddresses {
@@ -604,14 +612,13 @@ fn a_platform_rows_resume_grant_is_its_own() {
             .map(|g| (g.max_duffs, g.max_credits))
             .map_err(|e| e.code())
     };
+    // The create alone while the identity is to be created: its names and
+    // profile are paid out of the funding (#2276); after it, those writes.
     let later = NAME_CREDITS + flow::PROFILE_CREDITS;
-    assert_eq!(
-        grant(platform_row(None)),
-        Ok((0, FUNDING + RESERVE + later))
-    );
+    assert_eq!(grant(platform_row(None)), Ok((0, FUNDING + RESERVE)));
     assert_eq!(
         grant(platform_row(Some(platform_plan_of(FUNDING)))),
-        Ok((0, FUNDING + RESERVE + later))
+        Ok((0, FUNDING + RESERVE))
     );
     assert_eq!(
         grant(NewRegistration {
@@ -626,7 +633,7 @@ fn a_platform_rows_resume_grant_is_its_own() {
     lib.w().platform_held = Some("move-7-0".into());
     assert_eq!(
         grant(platform_row(Some(platform_plan_of(FUNDING)))),
-        Ok((0, FUNDING + RESERVE + later))
+        Ok((0, FUNDING + RESERVE))
     );
     assert_eq!(grant(core_row(PLAIN)), Err("invalid_argument"));
     let platform = f.insert(platform_row(Some(platform_plan_of(FUNDING))));
@@ -813,14 +820,18 @@ fn a_plan_the_funding_step_makes_sizes_a_grant() {
     let lib = f.fake();
     let version = PlatformVersion::latest();
     let keys = registration_specs().len();
-    let reserve = |inputs: usize| REGISTER_FEE_BAND * register_fee(version, inputs, keys);
+    let reserve = |inputs: usize| register_keep(version, inputs, keys);
     let min_input = version.dpp.state_transitions.address_funds.min_input_amount;
     let address = |b: u8| PlatformAddress::P2pkh([b; 20]);
     let short = 50_000;
     for (entries, inputs, raised, why) in [
         (vec![(1u8, HELD)], 1, false, "one input"),
         (
-            vec![(1, reserve(2) + 10_000_000), (2, 20_000_000)],
+            vec![
+                (1, reserve(1) + 10_000_000),
+                (2, reserve(2) + 10_000_000),
+                (3, 20_000_000),
+            ],
             2,
             false,
             "two inputs",
@@ -877,13 +888,7 @@ fn a_plan_the_funding_step_makes_sizes_a_grant() {
             .unwrap_or_else(|e| panic!("{why}: {e:?}"));
         assert_eq!(
             (grant.max_duffs, grant.max_credits),
-            (
-                0,
-                planned.funding_credits
-                    + planned.fee_reserve_credits
-                    + NAME_CREDITS
-                    + flow::PROFILE_CREDITS
-            ),
+            (0, planned.funding_credits + planned.fee_reserve_credits),
             "{why}"
         );
     }
@@ -932,4 +937,41 @@ fn mainnet_refuses_a_platform_resume_before_redeeming_its_grant() {
                 .begin_lease(f.wallet, FlowKind::Registration, &[grant]),
         )
         .expect("the refused resume left its grant unredeemed");
+}
+
+/// One budget (#2276): a Platform-funded row's grant is its debit alone,
+/// the funding and the fee bound. The create charges it; once the identity
+/// exists, the name and the profile it pays draw on its funding, so the row
+/// finishes under that grant, with only the fee bound left charged.
+#[test]
+fn the_name_and_profile_draw_on_the_creates_funding() {
+    let f = fixture(false);
+    let lib = f.fake();
+    lib.w().charges = true;
+    let funding = NAME_CREDITS + flow::PROFILE_CREDITS;
+    let draft = f.insert(NewRegistration {
+        funding: Funding::PlatformAddresses {
+            funding_credits: funding,
+            fee_reserve_credits: RESERVE,
+            plan: None,
+        }
+        .encode(),
+        ..platform_row(None)
+    });
+    let g = f.grant(0, funding + RESERVE, f.credential());
+    let lease = (f.engine)
+        .block_on(
+            f.session
+                .begin_lease(f.wallet, FlowKind::Registration, &[g]),
+        )
+        .unwrap();
+    script(
+        &lib,
+        [(true, Ok(RegisterOutcome::Registered(platform_identity())))],
+    );
+    f.drive(&lib, draft, Some(lease.clone()), false);
+    let row = f.row(draft);
+    assert_eq!(phase(&row), Phase::Done, "{:?}", f.status(&lib, draft));
+    assert_eq!(lib.w().names, [(platform_identity(), PLAIN.to_owned())]);
+    assert_eq!(lease.available(BudgetPurpose::Credits).unwrap(), 0);
 }

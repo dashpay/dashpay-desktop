@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use dw_appdb::{BookPurpose, LabelKind};
+use dw_appdb::{BookPurpose, LabelKind, NoteImport, TaxCategory, TxNoteRow};
 
 use crate::coins::{now_secs, wallet_funds_address};
 use crate::send::l1_address;
@@ -64,6 +64,18 @@ pub(crate) fn wildcard_contains(pattern: &str, text: &str) -> bool {
         }
     }
     (0..=t.len()).any(|start| at(&p, &t[start..]))
+}
+
+/// The longest private note, in characters.
+pub const MAX_TX_NOTE_CHARS: usize = 10_000;
+
+fn check_note(note: &str) -> Result<(), EngineError> {
+    if note.chars().count() > MAX_TX_NOTE_CHARS {
+        return Err(EngineError::InvalidArgument(format!(
+            "a note is at most {MAX_TX_NOTE_CHARS} characters"
+        )));
+    }
+    Ok(())
 }
 
 /// Txid argument: 64 lowercase hex characters.
@@ -249,6 +261,85 @@ impl NetworkSession {
         .await
     }
 
+    /// Every private note and tax category of a wallet.
+    pub async fn tx_notes(
+        self: &Arc<Self>,
+        wallet_id: WalletId,
+    ) -> Result<Vec<TxNoteRow>, EngineError> {
+        let id = wallet_id.to_string();
+        let this = Arc::clone(self);
+        self.on_runtime(async move {
+            let _op = this.enter().await?;
+            this.appdb_op(move |db| db.tx_notes(&id)).await
+        })
+        .await
+    }
+
+    /// Sets (`Some`, non-empty after trimming) or clears a transaction's
+    /// private note, at most [`MAX_TX_NOTE_CHARS`] characters.
+    pub async fn set_tx_note(
+        self: &Arc<Self>,
+        wallet_id: WalletId,
+        txid: String,
+        note: Option<String>,
+    ) -> Result<(), EngineError> {
+        check_txid(&txid)?;
+        if let Some(n) = &note {
+            check_note(n)?;
+        }
+        let this = Arc::clone(self);
+        self.on_runtime(async move {
+            let _op = this.enter().await?;
+            this.wallet(&wallet_id).await?;
+            let id = wallet_id.to_string();
+            this.appdb_op(move |db| db.set_tx_note(&id, &txid, note.as_deref(), now_secs()))
+                .await
+        })
+        .await
+    }
+
+    /// Sets or clears (`None`: the transaction's default) its tax category.
+    pub async fn set_tx_tax_category(
+        self: &Arc<Self>,
+        wallet_id: WalletId,
+        txid: String,
+        category: Option<TaxCategory>,
+    ) -> Result<(), EngineError> {
+        check_txid(&txid)?;
+        let this = Arc::clone(self);
+        self.on_runtime(async move {
+            let _op = this.enter().await?;
+            this.wallet(&wallet_id).await?;
+            let id = wallet_id.to_string();
+            this.appdb_op(move |db| db.set_tx_category(&id, &txid, category, now_secs()))
+                .await
+        })
+        .await
+    }
+
+    /// Stores `(txid, note)` pairs kept outside the wallet (the web view's
+    /// storage) where the transaction has no note yet, all or none: one bad
+    /// txid or note refuses the whole call. What happened to each, in order.
+    pub async fn import_tx_notes(
+        self: &Arc<Self>,
+        wallet_id: WalletId,
+        notes: Vec<(String, String)>,
+    ) -> Result<Vec<NoteImport>, EngineError> {
+        for (txid, note) in &notes {
+            check_txid(txid)?;
+            check_note(note)?;
+        }
+        let this = Arc::clone(self);
+        self.on_runtime(async move {
+            let _op = this.enter().await?;
+            this.wallet(&wallet_id).await?;
+            let id = wallet_id.to_string();
+            this.appdb_op(move |db| db.import_tx_notes(&id, &notes, now_secs()))
+                .await
+        })
+        .await
+    }
+
     /// The message stored with a sent transaction (QT-054).
     pub async fn tx_message(
         self: &Arc<Self>,
@@ -279,6 +370,12 @@ mod tests {
         assert!(!wildcard_contains("bob", "Alice"));
         assert!(wildcard_contains("", "anything"));
         assert!(!wildcard_contains("x?", "x"));
+    }
+
+    #[test]
+    fn notes_have_a_length_limit_in_characters() {
+        assert!(check_note(&"é".repeat(MAX_TX_NOTE_CHARS)).is_ok());
+        assert!(check_note(&"a".repeat(MAX_TX_NOTE_CHARS + 1)).is_err());
     }
 
     #[test]

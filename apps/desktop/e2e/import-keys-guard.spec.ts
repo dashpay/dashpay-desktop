@@ -1,9 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { ShellCommand } from "../src/api/generated/types";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, fontsReady, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
-// Settings ▸ Backups ▸ Import keys takes an HD seed or an extended private key: like the
+// Settings ▸ Backups ▸ Import keys takes an HD seed: like the
 // recovery-phrase flows (onboarding.spec.ts, D27), the field is not on the page until the shell
 // has answered that the window is kept out of screen captures.
 
@@ -27,7 +27,7 @@ async function axeClean(page: Page) {
 
 const field = (page: Page) => page.getByTestId("settings-keys-text");
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`Import keys shows no key field until the window is protected (${theme})`, async ({ page }) => {
     const errors = await backups(page, theme);
     const release = await page.evaluateHandle(() => window.__dwFixture!.hold("shell_sync"));
@@ -53,7 +53,7 @@ for (const theme of THEMES) {
     const errors = await backups(page, theme);
     await page.evaluate(() => window.__dwFixture!.fail("shell_sync", "none"));
     await page.getByTestId("settings-import-keys").click();
-    await expect(page.getByTestId("protection-failed")).toContainText("so it will not take a seed or private key");
+    await expect(page.getByTestId("protection-failed")).toContainText("This screen can't be opened right now.");
     await expect(field(page)).toHaveCount(0);
     await axeClean(page);
 

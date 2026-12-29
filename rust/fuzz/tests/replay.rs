@@ -34,6 +34,28 @@ fn regressions_run_clean() {
     }
 }
 
+/// The QR target scans every seed and the crafted 260 x 260 picture that once
+/// kept a scan busy, and leaves out only what is too large for its time limit:
+/// `slow-unit-…` is 65,366 x 116 pixels in 596 bytes.
+#[test]
+fn the_qr_target_leaves_out_only_large_pictures() {
+    for seed in dw_fuzz::seeds::seeds("qr_image") {
+        assert!(dw_fuzz::scans_qr_image(&seed));
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("regressions/qr_image");
+    let mut left_out = Vec::new();
+    for entry in std::fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if !dw_fuzz::scans_qr_image(&std::fs::read(&path).unwrap()) {
+            left_out.push(path.file_name().unwrap().to_str().unwrap().to_owned());
+        }
+    }
+    assert_eq!(
+        left_out,
+        ["slow-unit-cefce2ab8a446f729cff0ddb43a6af7640e07809"]
+    );
+}
+
 /// The saved finding is a version 2 PSBT with 99 bytes after its
 /// transaction, which the parser now refuses; the special-payload fix it
 /// found is replayed by an accepted version 3 PSBT whose round trips the

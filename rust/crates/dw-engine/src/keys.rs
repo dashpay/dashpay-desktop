@@ -96,9 +96,12 @@ impl NetworkSession {
     }
 }
 
-/// Address lookahead of restores in Dash Core compatibility mode: dash-qt
-/// restores scan 1000 keys ahead (QT-105), which also finds funds Core mixed
-/// on its BIP44 chains (DESIGN.md R2).
+/// Address lookahead of every wallet added without one, on its BIP44 and
+/// BIP32 chains: dash-qt restores scan 1000 keys ahead (QT-105), which also
+/// finds funds Core mixed on its BIP44 chains (DESIGN.md R2), and wallets the
+/// mobile apps used held runs of 373 unused change addresses (dash-wallet
+/// b8ab079df). A wallet created here has it too: its phrase may be in use on
+/// another device, whose receive addresses run this far ahead.
 pub const CORE_COMPAT_LOOKAHEAD: u32 = 1000;
 /// CoinJoin scan window on restore and rescan. The account's default gap
 /// derives indexes 0 through 99 only, so a key used at index 100 or beyond
@@ -108,14 +111,12 @@ pub const CORE_COMPAT_LOOKAHEAD: u32 = 1000;
 pub(crate) const COINJOIN_SCAN_GAP: u32 = MAX_LOOKAHEAD;
 /// Largest lookahead key-wallet supports (`MAX_GAP_LIMIT`).
 pub const MAX_LOOKAHEAD: u32 = key_wallet::managed_account::address_pool::MAX_GAP_LIMIT;
-/// dw-appdb setting (wallet scope) holding a raised lookahead, applied again
-/// whenever the session opens (key-wallet keeps the gap limit in memory).
+/// dw-appdb setting (wallet scope) holding the wallet's lookahead, applied
+/// whenever the session opens (key-wallet keeps the gap limit in memory, 30
+/// on a load). Absent until its next open on a wallet an older build added.
 pub(crate) const LOOKAHEAD_SETTING: &str = "bip44.lookahead";
-/// The lookahead key-wallet gives a wallet none is stored for.
-pub(crate) const DEFAULT_LOOKAHEAD: u32 =
-    key_wallet::managed_account::address_pool::DEFAULT_EXTERNAL_GAP_LIMIT;
 /// dw-appdb setting (local wallet scope) saying whether the wallet's history
-/// is known to have been scanned with [`COINJOIN_SCAN_GAP`] and its raised
+/// is known to have been scanned with [`COINJOIN_SCAN_GAP`] and its stored
 /// lookahead ([`WideScan`]). Absent on a wallet an older build scanned.
 pub(crate) const WIDE_SCAN_SETTING: &str = "coinjoin.wide_scan";
 
@@ -125,10 +126,17 @@ pub(crate) const WIDE_SCAN_SETTING: &str = "coinjoin.wide_scan";
 /// that finds no record and when the user starts a rescan.
 pub(crate) const UPGRADE_REPLAY_SETTING: &str = "coinjoin.upgrade_replay";
 
-/// What [`UPGRADE_REPLAY_SETTING`] holds for replay record `r`: a record
-/// any later rewind merged into, or a new one, does not match it.
+/// What [`UPGRADE_REPLAY_SETTING`] holds for replay record `r`.
 pub(crate) fn upgrade_mark(r: &crate::replay_record::ReplayRecord) -> String {
     format!("{}:{}", r.reached, r.target)
+}
+
+/// Whether `mark` ([`upgrade_mark`]) names replay record `r`, whose start
+/// has followed the replay since. A record a lower rewind merged into, or
+/// one with another target, does not match it.
+pub(crate) fn is_upgrade_replay(mark: &str, r: &crate::replay_record::ReplayRecord) -> bool {
+    let (start, target) = mark.split_once(':').unwrap_or_default();
+    start.parse().is_ok_and(|start: u32| start <= r.reached) && target.parse() == Ok(r.target)
 }
 
 /// What [`WIDE_SCAN_SETTING`] holds.
@@ -140,21 +148,32 @@ pub(crate) enum WideScan {
     From(u32),
     /// Blocks above the wallet's birth checkpoint may have been.
     Birth,
-    /// A height a build up to 0.3.0 stored ([`MARKER_VERSION`]): blocks
-    /// above it or the birth checkpoint, the lower, may have been. Stored
-    /// bare again, so it stays owed from no higher than the birth.
+    /// As [`Self::From`], from the birth checkpoint when that is lower, and
+    /// the next open raises the lookahead first: what an older build stored,
+    /// or an attach with less than the whole one. Stored bare
+    /// ([`MARKER_VERSION`]), so it stays owed from no higher than the birth.
     Legacy(u32),
 }
 
-/// Prefixes every marker this build stores. Builds up to 0.3.0 stored
+/// Prefixes every marker this build stores but [`WideScan::Legacy`]. Builds up to 0.3.0 stored
 /// bare markers, and their upgrade gate could write `done` for a wallet an
 /// older build scanned without replaying it (#172); an unload then turned
 /// that `done` into a bare height. So a bare `done` reads as no marker, and
 /// a bare height as [`WideScan::Legacy`].
-const MARKER_VERSION: &str = "2:";
+const MARKER_VERSION: &str = "3:";
+/// Prefixes the markers of builds up to 1.0.0-rc.63, whose BIP32 accounts,
+/// and BIP44 ones with no stored lookahead, were scanned 30 addresses ahead:
+/// owed from the birth, whatever the marker says.
+const NARROW_MARKER_VERSION: &str = "2:";
 
 impl WideScan {
     pub(crate) fn parse(value: &str) -> Option<Self> {
+        if let Some(body) = value.strip_prefix(NARROW_MARKER_VERSION) {
+            return Some(match body {
+                "done" | "birth" => Self::Legacy(u32::MAX),
+                height => Self::Legacy(height.parse().unwrap_or(0)),
+            });
+        }
         let (body, legacy) = match value.strip_prefix(MARKER_VERSION) {
             Some(body) => (body, false),
             None => (value, true),
@@ -201,32 +220,31 @@ impl WideScan {
     }
 }
 
-/// Tests: wallets whose CoinJoin pools [`ensure_coinjoin_scan_gap`] fails to
-/// widen.
 #[cfg(test)]
-pub(crate) static FAIL_WIDEN: std::sync::Mutex<Vec<[u8; 32]>> = std::sync::Mutex::new(Vec::new());
+pub(crate) type WalletFaults = std::sync::Mutex<Vec<(std::path::PathBuf, [u8; 32])>>;
 
-/// Tests: wallets whose [`WIDE_SCAN_SETTING`] cannot be read or durably
-/// written.
+/// Tests: wallets whose CoinJoin pools cannot widen.
 #[cfg(test)]
-pub(crate) static FAIL_WIDE_SCAN_IO: std::sync::Mutex<Vec<[u8; 32]>> =
-    std::sync::Mutex::new(Vec::new());
+pub(crate) static FAIL_WIDEN: WalletFaults = std::sync::Mutex::new(Vec::new());
 
-/// Tests: wallets whose [`WIDE_SCAN_SETTING`] cannot be read (it can be
-/// written).
+/// Tests: `(data_dir, wallet_id)` pairs whose [`WIDE_SCAN_SETTING`] cannot be
+/// read or durably written.
 #[cfg(test)]
-pub(crate) static FAIL_WIDE_SCAN_READ: std::sync::Mutex<Vec<[u8; 32]>> =
-    std::sync::Mutex::new(Vec::new());
+pub(crate) static FAIL_WIDE_SCAN_IO: WalletFaults = std::sync::Mutex::new(Vec::new());
 
-/// Tests: wallets whose refused attach cannot put its birth back.
+/// Tests: `(data_dir, wallet_id)` pairs whose [`WIDE_SCAN_SETTING`] cannot be
+/// read (it can be written).
 #[cfg(test)]
-pub(crate) static FAIL_BIRTH_PUT_BACK: std::sync::Mutex<Vec<[u8; 32]>> =
-    std::sync::Mutex::new(Vec::new());
+pub(crate) static FAIL_WIDE_SCAN_READ: WalletFaults = std::sync::Mutex::new(Vec::new());
 
-/// Tests: wallets whose lookahead cannot be stored.
+/// Tests: `(data_dir, wallet_id)` pairs whose refused attach cannot put its
+/// birth back.
 #[cfg(test)]
-pub(crate) static FAIL_LOOKAHEAD_WRITE: std::sync::Mutex<Vec<[u8; 32]>> =
-    std::sync::Mutex::new(Vec::new());
+pub(crate) static FAIL_BIRTH_PUT_BACK: WalletFaults = std::sync::Mutex::new(Vec::new());
+
+/// Tests: `(data_dir, wallet_id)` pairs whose lookahead cannot be stored.
+#[cfg(test)]
+pub(crate) static FAIL_LOOKAHEAD_WRITE: WalletFaults = std::sync::Mutex::new(Vec::new());
 
 /// Tests: data dirs whose next stored-range apply fails.
 #[cfg(test)]
@@ -239,14 +257,17 @@ pub(crate) static FAIL_RANGES_IN: std::sync::Mutex<Vec<std::path::PathBuf>> =
 pub(crate) static REACH_BEFORE_PUBLISH_IN: std::sync::Mutex<Vec<std::path::PathBuf>> =
     std::sync::Mutex::new(Vec::new());
 
-/// Tests: wallets whose stored range and lookahead cannot be read.
+/// Tests: `(data_dir, wallet_id)` pairs whose stored range and lookahead
+/// cannot be read.
 #[cfg(test)]
-pub(crate) static FAIL_RESTORE_READ: std::sync::Mutex<Vec<[u8; 32]>> =
-    std::sync::Mutex::new(Vec::new());
+pub(crate) static FAIL_RESTORE_READ: WalletFaults = std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
-pub(crate) fn fails_for(list: &std::sync::Mutex<Vec<[u8; 32]>>, id: WalletId) -> bool {
-    list.lock().unwrap().contains(&id.0)
+pub(crate) fn fails_for(list: &WalletFaults, data_dir: &std::path::Path, id: WalletId) -> bool {
+    list.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|(dir, w)| dir == data_dir && *w == id.0)
 }
 
 /// app.sqlite setting of "ask for my passphrase for every payment", one
@@ -386,11 +407,10 @@ pub struct ImportOptions {
     pub core_compat: bool,
     /// Display name (1–64 characters after trimming); `None` = "Wallet N".
     pub name: Option<String>,
-    /// Address lookahead (gap limit) of the BIP44 account's receive and
-    /// change chains, 1..=1000. `None` = the default (30), or
-    /// [`CORE_COMPAT_LOOKAHEAD`] with `core_compat`, as dash-qt keeps a
-    /// 1000-key pool. A raised gap is stored with the wallet and applied
-    /// again each time the session opens.
+    /// Address lookahead (gap limit) of the BIP44 and BIP32 accounts'
+    /// receive and change chains, 1..=1000. `None` = [`CORE_COMPAT_LOOKAHEAD`].
+    /// It is stored with the wallet and applied again each time the session
+    /// opens.
     pub lookahead: Option<u32>,
 }
 
@@ -455,9 +475,10 @@ pub(crate) fn parse_lookahead(value: &str) -> Option<u32> {
     (value.parse().ok()).filter(|g| (1..=MAX_LOOKAHEAD).contains(g))
 }
 
-/// Raises the receive/change lookahead of the wallet's BIP44 accounts and of
-/// its DIP9 CoinJoin accounts to `gap` (DESIGN.md R2: Core-mixed funds sit on the
-/// BIP44 chains, dashj-mixed funds on the CoinJoin account; both need the
+/// Raises the receive/change lookahead of the wallet's BIP44 and BIP32
+/// accounts and of its DIP9 CoinJoin accounts to `gap` (DESIGN.md R2:
+/// Core-mixed funds sit on the BIP44 chains, dashj-mixed funds on the CoinJoin
+/// account, breadwallet's and old dashj's on BIP32 `m/0'`; all need the
 /// restore gap). An account that fails doesn't stop the others; the first
 /// error is returned. `keep_wider` (an attach) lowers no pool.
 pub(crate) async fn apply_lookahead(
@@ -478,6 +499,10 @@ pub(crate) async fn apply_lookahead(
         (accounts.standard_bip44_accounts.iter())
             .map(|(i, a)| (AccountTypePreference::BIP44, *i, widest(a)))
             .chain(
+                (accounts.standard_bip32_accounts.iter())
+                    .map(|(i, a)| (AccountTypePreference::BIP32, *i, widest(a))),
+            )
+            .chain(
                 (accounts.coinjoin_accounts.iter())
                     .map(|(i, a)| (AccountTypePreference::CoinJoin, *i, widest(a))),
             )
@@ -492,48 +517,51 @@ pub(crate) async fn apply_lookahead(
     first_error.map_or(Ok(()), |e| Err(e.into()))
 }
 
-/// Raises each CoinJoin account of open wallet `id` to [`COINJOIN_SCAN_GAP`]
-/// when a pool of it is narrower, so a restore or rescan derives index 100
-/// and beyond. BIP44 is untouched. A wallet no longer open is skipped.
-pub(crate) async fn ensure_coinjoin_scan_gap(
-    manager: &crate::session::Manager,
-    id: WalletId,
-) -> Result<(), EngineError> {
-    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-    #[cfg(test)]
-    if FAIL_WIDEN.lock().unwrap().contains(&id.0) {
-        return Err(EngineError::Internal("test: widening refused".into()));
-    }
-    let narrow: Vec<u32> = {
-        let wm = manager.wallet_manager_arc();
-        let wm = wm.read().await;
-        let Some(info) = wm.get_wallet_info(&id.0) else {
+impl NetworkSession {
+    /// Raises each CoinJoin account of open wallet `id` to [`COINJOIN_SCAN_GAP`]
+    /// when a pool of it is narrower, so a restore or rescan derives index 100
+    /// and beyond. BIP44 is untouched. A wallet no longer open is skipped.
+    pub(crate) async fn ensure_coinjoin_scan_gap(
+        &self,
+        manager: &crate::session::Manager,
+        id: WalletId,
+    ) -> Result<(), EngineError> {
+        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+        #[cfg(test)]
+        if fails_for(&FAIL_WIDEN, self.data_dir(), id) {
+            return Err(EngineError::Internal("test: widening refused".into()));
+        }
+        let narrow: Vec<u32> = {
+            let wm = manager.wallet_manager_arc();
+            let wm = wm.read().await;
+            let Some(info) = wm.get_wallet_info(&id.0) else {
+                return Ok(());
+            };
+            (info.core_wallet.accounts.coinjoin_accounts.iter())
+                .filter(|(_, account)| {
+                    (account.managed_account_type().address_pools().iter())
+                        .any(|pool| pool.gap_limit() < COINJOIN_SCAN_GAP)
+                })
+                .map(|(index, _)| *index)
+                .collect()
+        };
+        if narrow.is_empty() {
+            return Ok(());
+        }
+        let Some(wallet) = manager.get_wallet(&id.0).await else {
             return Ok(());
         };
-        (info.core_wallet.accounts.coinjoin_accounts.iter())
-            .filter(|(_, account)| {
-                (account.managed_account_type().address_pools().iter())
-                    .any(|pool| pool.gap_limit() < COINJOIN_SCAN_GAP)
-            })
-            .map(|(index, _)| *index)
-            .collect()
-    };
-    if narrow.is_empty() {
-        return Ok(());
-    }
-    let Some(wallet) = manager.get_wallet(&id.0).await else {
-        return Ok(());
-    };
-    let mut first_error = None;
-    for index in narrow {
-        if let Err(e) = (wallet.core())
-            .set_gap_limit(AccountTypePreference::CoinJoin, index, COINJOIN_SCAN_GAP)
-            .await
-        {
-            first_error.get_or_insert(e);
+        let mut first_error = None;
+        for index in narrow {
+            if let Err(e) = (wallet.core())
+                .set_gap_limit(AccountTypePreference::CoinJoin, index, COINJOIN_SCAN_GAP)
+                .await
+            {
+                first_error.get_or_insert(e);
+            }
         }
+        first_error.map_or(Ok(()), |e| Err(e.into()))
     }
-    first_error.map_or(Ok(()), |e| Err(e.into()))
 }
 
 /// The filter checkpoint open wallet `id` starts its scan from: one below
@@ -571,23 +599,31 @@ impl NetworkSession {
         let _op = self.enter().await?;
         self.manager()?;
         self.leases.wait_gates().await;
-        let (out, epoch_changed, unlocked) = self
+        let (out, epoch_changed, unlocked, backups_due) = self
             .rt
             .spawn_blocking(move || {
                 let before = this.vault.lock_state_with_origin();
+                let had_backup_key = this.vault.status().backup_key;
                 let epoch = this.vault.epoch();
                 let out = f(&this.vault);
                 this.emit_lock_state_change(before);
                 let unlocked = before.0 != LockState::Unlocked
                     && this.vault.lock_state() == LockState::Unlocked;
+                // The passphrase, to a vault a phone's biometric opened.
+                let backup_key_came = !had_backup_key && this.vault.status().backup_key;
                 let after = this.vault.epoch();
                 if after != epoch {
                     this.leases.epoch_changed(after);
                 }
-                (out.map_err(EngineError::from), after != epoch, unlocked)
+                let backups_due = unlocked || backup_key_came;
+                let out = out.map_err(EngineError::from);
+                (out, after != epoch, unlocked, backups_due)
             })
             .await?;
         if unlocked {
+            crate::platform::shielded_metadata::migrate_best_effort(self).await;
+        }
+        if backups_due {
             self.back_up_every_wallet_once();
         }
         if epoch_changed {
@@ -741,7 +777,8 @@ impl NetworkSession {
     /// end: a change of the setting lands before the read, or after the
     /// write, where its grant (the old vault's) is refused. The choice is
     /// written only for a new vault id; a failed write leaves the new vault
-    /// asking every payment. Returns the wallets left without secrets.
+    /// asking every payment. Returns the wallets left without secrets. The
+    /// replaced vault's file and its automatic backups stay as they are.
     pub async fn recover_vault(
         self: &Arc<Self>,
         wallet: dw_vault::WalletId,
@@ -749,6 +786,42 @@ impl NetworkSession {
         bip39_passphrase: Zeroizing<Vec<u8>>,
         new_passphrase: Zeroizing<Vec<u8>>,
     ) -> Result<Vec<dw_vault::WalletId>, EngineError> {
+        let recovery = self.replace_vault(move |v| {
+            v.recover_with_mnemonic(&wallet, &mnemonic, &bip39_passphrase, &new_passphrase)
+        });
+        self.changing_passphrase(recovery).await
+    }
+
+    /// Start over (`Vault::start_over`): [`Self::recover_vault`] with no
+    /// wallet carried over. The caller has made sure who may ask, and that
+    /// nothing opens the vault any more. A vault that locked but goes on mixing
+    /// locks first, and every wallet's mixing stops: its keys go.
+    pub async fn start_over(
+        self: &Arc<Self>,
+        new_passphrase: Zeroizing<Vec<u8>>,
+    ) -> Result<Vec<dw_vault::WalletId>, EngineError> {
+        let start = async {
+            // An open vault is refused below.
+            if self.vault().lock_state() != dw_vault::LockState::Unlocked {
+                self.lock_vault().await?;
+                self.stop_all_mixing().await?;
+            }
+            self.replace_vault(move |v| v.start_over(&new_passphrase))
+                .await
+        };
+        self.changing_passphrase(start).await
+    }
+
+    /// The callers hold [`Self::changing_passphrase`] around it.
+    async fn replace_vault<F>(
+        self: &Arc<Self>,
+        replace: F,
+    ) -> Result<Vec<dw_vault::WalletId>, EngineError>
+    where
+        F: FnOnce(&dw_vault::Vault) -> Result<Vec<dw_vault::WalletId>, dw_vault::VaultError>
+            + Send
+            + 'static,
+    {
         let this = Arc::clone(self);
         self.on_runtime(async move {
             let _auth = this.payment_auth.lock().await;
@@ -758,9 +831,7 @@ impl NetworkSession {
                 None => true,
             };
             let lost = this
-                .revoking_vault_op(crate::platform::RevokeCause::Lock, move |v| {
-                    v.recover_with_mnemonic(&wallet, &mnemonic, &bip39_passphrase, &new_passphrase)
-                })
+                .revoking_vault_op(crate::platform::RevokeCause::Lock, replace)
                 .await?;
             let new_id = this
                 .vault()
@@ -769,7 +840,7 @@ impl NetworkSession {
             if let Some(new_id) = new_id
                 && let Err(e) = this.carry_payment_authentication(&new_id, asks).await
             {
-                tracing::warn!(error = %e, "the recovered vault's payment setting was not stored; every payment asks");
+                tracing::warn!(error = %e, "the new vault's payment setting was not stored; every payment asks");
             }
             Ok(lost)
         })
@@ -942,15 +1013,23 @@ impl NetworkSession {
     pub(crate) fn emit_lock_state_change(&self, before: (LockState, bool)) {
         let (state, device_unlocked) = self.vault.lock_state_with_origin();
         if (state, device_unlocked) != before {
+            self.note_lock_for_payments(state);
             if state == LockState::Unlocked && !device_unlocked {
                 self.route_note_unlock();
             }
-            self.platform.note_lock_state(state, device_unlocked);
+            self.platform
+                .note_lock_state(state, before.1 && !device_unlocked);
             self.sink.emit(EngineEvent::VaultLockState {
                 network: self.network.clone(),
                 state,
             });
         }
+    }
+
+    /// Tests: while held, a wallet being added stops before its seed is stored.
+    #[cfg(all(debug_assertions, feature = "test-support"))]
+    pub async fn hold_wallet_adds_for_test(&self) -> impl Sized + '_ {
+        self.wallet_lifecycle.hold().await
     }
 
     /// Creates a wallet from a fresh English phrase of `word_count` words
@@ -1142,6 +1221,9 @@ impl NetworkSession {
         if registered && had_secret {
             return Err(EngineError::WalletAlreadyExists(wallet_id.to_string()));
         }
+        if !registered {
+            self.live()?.replay.forget(wallet_id).await;
+        }
         // Keys for a watch-only wallet: it gets Core's range first. A range
         // applied before a later step fails is not narrowed again: its
         // addresses are the wallet's own.
@@ -1188,13 +1270,17 @@ impl NetworkSession {
                 .clone()
                 .flatten()
                 .and_then(|v| parse_lookahead(&v));
-            let lookahead = lookahead.map(|gap| gap.max(stored.unwrap_or(DEFAULT_LOOKAHEAD)));
+            let lookahead = lookahead.map(|gap| gap.max(stored.unwrap_or(CORE_COMPAT_LOOKAHEAD)));
             let requested = if ranged {
                 birth_height.map_or(birth, |h| h.saturating_sub(1).min(birth))
             } else {
                 earlier.into_iter().chain(owed).min().unwrap_or(birth)
             };
-            let (from, replaced) = (self.note_narrow_below(&manager, wallet_id, requested)).await?;
+            // As stored now: the attach can end before it stores its own.
+            let gap = self.stored_lookahead(wallet_id).await.ok().flatten();
+            let whole = gap == Some(CORE_COMPAT_LOOKAHEAD);
+            let (from, replaced) =
+                (self.note_narrow_below(&manager, wallet_id, requested, whole)).await?;
             undo = (previous_gap, None, replaced);
             // Lowered to the start the replay owes now, with the replay
             // marked, not once the keys are stored: a quit in between would
@@ -1311,10 +1397,11 @@ impl NetworkSession {
                 // A stored range start-up left unapplied goes on before the
                 // replay, or the replay stays owed.
                 let (_, ranges) = self.apply_stored_ranges(&manager, wallet_id, true).await;
-                if self.widen_published_wallet(&manager, wallet_id, from).await
-                    && raised
-                    && ranges.is_ok()
-                {
+                let widened = self.widen_published_wallet(&manager, wallet_id, from).await;
+                let gap = self.stored_lookahead(wallet_id).await.ok().flatten();
+                // With less than the whole lookahead the marker stays: the
+                // next open raises it and replays.
+                if gap == Some(CORE_COMPAT_LOOKAHEAD) && widened && raised && ranges.is_ok() {
                     self.set_wide_scan(wallet_id, Some(WideScan::Done)).await;
                 }
                 // The replay it started holds spends: it shows as a rescan,
@@ -1357,6 +1444,7 @@ impl NetworkSession {
             return Ok(wallet_id);
         }
 
+        let lookahead = lookahead.unwrap_or(CORE_COMPAT_LOOKAHEAD);
         let default_name = self.next_default_name();
         // Before SPV can match a batch with the pools it publishes: the
         // lookahead it is to scan with and the marker, put back if nothing is
@@ -1365,15 +1453,7 @@ impl NetworkSession {
             self.import_fault(IMPORT_SECRET)?;
             let previous = self.wide_scan(wallet_id).await?;
             self.mark_pending(wallet_id, WideScan::Birth).await?;
-            // A row an earlier attempt left does not narrow this one; one of
-            // a wallet still stored (a failed removal) stays.
-            match lookahead {
-                Some(gap) => self.write_lookahead(wallet_id, gap).await?,
-                None if !self.stored_registration(wallet_id).await? => {
-                    self.set_lookahead_row(wallet_id, None).await?
-                }
-                None => {}
-            }
+            self.write_lookahead(wallet_id, lookahead).await?;
             Ok::<_, EngineError>(previous)
         }
         .await;
@@ -1465,11 +1545,9 @@ impl NetworkSession {
             }
         }
         let mut raised = true;
-        if let Some(gap) = lookahead
-            && let Err(e) = apply_lookahead(&wallet, gap, false).await
-        {
+        if let Err(e) = apply_lookahead(&wallet, lookahead, false).await {
             raised = false;
-            tracing::warn!(%wallet_id, error = %e, "could not raise the restore lookahead");
+            tracing::warn!(%wallet_id, error = %e, "could not raise the wallet's lookahead");
         }
         // Not announced without Core's range: taken out again, with the rows
         // written for it.
@@ -1556,7 +1634,7 @@ impl NetworkSession {
     /// before a wallet is published, so a load after a crash scans with it.
     pub(crate) async fn write_lookahead(&self, id: WalletId, gap: u32) -> Result<(), EngineError> {
         #[cfg(test)]
-        if fails_for(&FAIL_LOOKAHEAD_WRITE, id) {
+        if fails_for(&FAIL_LOOKAHEAD_WRITE, self.data_dir(), id) {
             return Err(EngineError::Storage("test: lookahead not stored".into()));
         }
         let key = id.to_string();
@@ -1581,22 +1659,12 @@ impl NetworkSession {
     /// Wallet `id`'s lookahead row as stored; `Err` when it cannot be read.
     pub(crate) async fn lookahead_row(&self, id: WalletId) -> Result<Option<String>, EngineError> {
         #[cfg(test)]
-        if fails_for(&FAIL_RESTORE_READ, id) {
+        if fails_for(&FAIL_RESTORE_READ, self.data_dir(), id) {
             return Err(EngineError::Storage("test: lookahead not read".into()));
         }
         let key = id.to_string();
         self.appdb_op(move |db| db.setting(&key, LOOKAHEAD_SETTING))
             .await
-    }
-
-    /// Whether wallet.sqlite holds wallet `id`.
-    pub(crate) async fn stored_registration(&self, id: WalletId) -> Result<bool, EngineError> {
-        let db_path = self.data_dir().join(crate::session::WALLET_DB_FILE);
-        let heights =
-            tokio::task::spawn_blocking(move || crate::store::stored_heights(&db_path, &id.0));
-        let (_, birth) = (heights.await?)
-            .map_err(|e| EngineError::Storage(format!("the stored registration: {e}")))?;
-        Ok(birth.is_some())
     }
 
     /// Stores wallet `id`'s lookahead row `value` as read, or deletes it,
@@ -1640,7 +1708,7 @@ impl NetworkSession {
             if current == Some(lowered) {
                 let put_back = async {
                     #[cfg(test)]
-                    if fails_for(&FAIL_BIRTH_PUT_BACK, id) {
+                    if fails_for(&FAIL_BIRTH_PUT_BACK, self.data_dir(), id) {
                         return Err(EngineError::Storage("test: birth not put back".into()));
                     }
                     self.store_birth_height(id, old).await
@@ -1769,6 +1837,21 @@ impl NetworkSession {
         Ok(Some(WideScan::From(floor)))
     }
 
+    /// Stores [`CORE_COMPAT_LOOKAHEAD`], durably, for a wallet an older build
+    /// scanned with less, whose marker still owes the replay from its birth:
+    /// a quit in between repeats the replay at the next open. `Err` when the
+    /// marker or the lookahead cannot be read, or the lookahead stored.
+    async fn adopt_wallet_lookahead(&self, id: WalletId) -> Result<(), EngineError> {
+        let marker = self.wide_scan(id).await?;
+        let row = self.lookahead_row(id).await?;
+        let older = matches!(marker, None | Some(WideScan::Legacy(_)));
+        let whole = row.as_deref().and_then(parse_lookahead) == Some(CORE_COMPAT_LOOKAHEAD);
+        if whole || (row.is_some() && !older) {
+            return Ok(());
+        }
+        self.write_lookahead(id, CORE_COMPAT_LOOKAHEAD).await
+    }
+
     /// Applies wallet `id`'s stored legacy address range and lookahead, if
     /// any, then places the coins the load left outside the account that
     /// derives them ([`crate::restore`]), before SPV can replay them. Then
@@ -1784,6 +1867,10 @@ impl NetworkSession {
         manager: &crate::session::Manager,
         id: WalletId,
     ) -> Result<(), EngineError> {
+        let adopted = self.adopt_wallet_lookahead(id).await;
+        if let Err(e) = &adopted {
+            tracing::warn!(wallet_id = %id, error = %e, "could not raise the lookahead an older build stored; its replay stays owed");
+        }
         let (lookahead, raised) = self.apply_stored_ranges(manager, id, false).await;
         // A partial raise still grew some pools, so the restore runs either way.
         if let Err(e) = self.restore_coins(manager, id).await {
@@ -1794,9 +1881,13 @@ impl NetworkSession {
             .ok()
             .and_then(|live| live.store.loaded_checkpoint(&id.0));
         let marker = self.wide_scan(id).await;
+        // An older build's marker owes the birth as it is: kept, so that the
+        // next load raises the lookahead and replays.
+        let stays_owed = adopted.is_err() && matches!(marker, Ok(None | Some(WideScan::Legacy(_))));
         // A wallet whose marker cannot be read is replayed and keeps that
-        // marker, so its next load reads it again.
-        let mut unsure = false;
+        // marker, so its next load reads it again; so does one whose
+        // lookahead could not be raised.
+        let mut unsure = adopted.is_err();
         let mut upgrade = false;
         let from = match &marker {
             Ok(Some(WideScan::Done)) => loaded_at,
@@ -1850,12 +1941,15 @@ impl NetworkSession {
         };
         let widened = match from {
             Some(checkpoint) => self.widen_published_wallet(manager, id, checkpoint).await,
-            None => ensure_coinjoin_scan_gap(manager, id)
+            None => self.ensure_coinjoin_scan_gap(manager, id)
                 .await
                 .inspect_err(|e| tracing::warn!(wallet_id = %id, error = %e, "could not widen the CoinJoin scan gap"))
                 .is_ok(),
         };
         self.note_upgrade_replay(id, upgrade).await;
+        if stays_owed {
+            return Ok(());
+        }
         if !(widened && raised.is_ok()) {
             // The session scans on with what pools it has: the next load
             // replays from the earliest start still owed.
@@ -1938,7 +2032,9 @@ impl NetworkSession {
     /// Wallet `id`'s [`WIDE_SCAN_SETTING`].
     pub(crate) async fn wide_scan(&self, id: WalletId) -> Result<Option<WideScan>, EngineError> {
         #[cfg(test)]
-        if fails_for(&FAIL_WIDE_SCAN_IO, id) || fails_for(&FAIL_WIDE_SCAN_READ, id) {
+        if fails_for(&FAIL_WIDE_SCAN_IO, self.data_dir(), id)
+            || fails_for(&FAIL_WIDE_SCAN_READ, self.data_dir(), id)
+        {
             return Err(EngineError::Storage("test: marker not read".into()));
         }
         let scope = dw_appdb::local_scope(&id.to_string());
@@ -1953,7 +2049,9 @@ impl NetworkSession {
 
     /// Notes that wallet `id`'s blocks above `from` may be matched with
     /// narrow pools, unless its marker already names a start at or below it,
-    /// even one below the wallet's birth. Returns where a replay starts and
+    /// even one below the wallet's birth. Unless `whole` (the whole lookahead
+    /// is stored), it is a marker whose next open raises the lookahead too
+    /// ([`WideScan::Legacy`]). Returns where a replay starts and
     /// the marker replaced, if any. `Err` when the marker cannot be read or
     /// stored.
     async fn note_narrow_below(
@@ -1961,17 +2059,22 @@ impl NetworkSession {
         manager: &crate::session::Manager,
         id: WalletId,
         from: u32,
+        whole: bool,
     ) -> Result<(u32, Option<Option<WideScan>>), EngineError> {
         let marked = self.wide_scan(id).await?;
         let birth = birth_checkpoint(manager, id).await;
-        let lower = marked.and_then(|m| m.owed_from(birth));
-        match lower {
-            Some(h) if h <= from => Ok((h, None)),
-            _ => {
-                self.mark_pending(id, WideScan::From(from)).await?;
-                Ok((from, Some(marked)))
-            }
+        let lower = (marked.and_then(|m| m.owed_from(birth))).filter(|&h| h <= from);
+        let start = lower.unwrap_or(from);
+        if lower.is_some() && (whole || matches!(marked, Some(WideScan::Legacy(_)))) {
+            return Ok((start, None));
         }
+        let marker = if whole {
+            WideScan::From(start)
+        } else {
+            WideScan::Legacy(start)
+        };
+        self.mark_pending(id, marker).await?;
+        Ok((start, Some(marked)))
     }
 
     /// Applies wallet `id`'s stored ranges and widens its CoinJoin pools
@@ -1985,7 +2088,7 @@ impl NetworkSession {
         start: Option<u32>,
     ) -> Result<(), EngineError> {
         let (_, ranges) = self.apply_stored_ranges(manager, id, true).await;
-        let widened = ensure_coinjoin_scan_gap(manager, id).await;
+        let widened = self.ensure_coinjoin_scan_gap(manager, id).await;
         if let Err(e) = &widened {
             tracing::warn!(wallet_id = %id, error = %e, "could not widen the CoinJoin scan gap before the rescan");
         }
@@ -2036,7 +2139,7 @@ impl NetworkSession {
         marker: WideScan,
     ) -> Result<(), EngineError> {
         #[cfg(test)]
-        if fails_for(&FAIL_WIDE_SCAN_IO, id) {
+        if fails_for(&FAIL_WIDE_SCAN_IO, self.data_dir(), id) {
             return Err(EngineError::Storage("test: marker not stored".into()));
         }
         let scope = dw_appdb::local_scope(&id.to_string());
@@ -2061,11 +2164,11 @@ impl NetworkSession {
         gap: u32,
     ) -> Result<(), EngineError> {
         #[cfg(test)]
-        if marker.is_some() && fails_for(&FAIL_WIDE_SCAN_IO, id) {
+        if marker.is_some() && fails_for(&FAIL_WIDE_SCAN_IO, self.data_dir(), id) {
             return Err(EngineError::Storage("test: marker not stored".into()));
         }
         #[cfg(test)]
-        if fails_for(&FAIL_LOOKAHEAD_WRITE, id) {
+        if fails_for(&FAIL_LOOKAHEAD_WRITE, self.data_dir(), id) {
             return Err(EngineError::Storage("test: lookahead not stored".into()));
         }
         let wallet = id.to_string();
@@ -2113,7 +2216,7 @@ impl NetworkSession {
         id: WalletId,
         published_at: u32,
     ) -> bool {
-        let widened = ensure_coinjoin_scan_gap(manager, id).await;
+        let widened = self.ensure_coinjoin_scan_gap(manager, id).await;
         if let Err(e) = &widened {
             tracing::warn!(wallet_id = %id, error = %e, "could not widen the CoinJoin scan gap");
         }
@@ -2143,7 +2246,7 @@ impl NetworkSession {
         }
     }
 
-    /// Raises open wallet `id`'s BIP44 and CoinJoin lookahead to `gap` and
+    /// Raises open wallet `id`'s [`apply_lookahead`] accounts to `gap` and
     /// covers its stored Core counters with it, then places the coins only
     /// the larger gap reaches in the accounts that derive them
     /// ([`Self::restore_coins`]), before anything replays them. Callers

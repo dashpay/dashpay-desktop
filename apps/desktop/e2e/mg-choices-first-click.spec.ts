@@ -21,8 +21,21 @@ async function open(page: Page, scenario: string) {
   return errors;
 }
 
+/** The sheet's box once it has stopped changing: its step may still be filling in (a lazily loaded
+ * part, a read that answers) when it first shows. */
+async function settledBox(page: Page, sheet: Locator) {
+  let box = await sheet.boundingBox();
+  for (let i = 0; i < 50; i++) {
+    await page.waitForTimeout(100);
+    const now = await sheet.boundingBox();
+    if (now && box && now.height === box.height && now.y === box.y) return now;
+    box = now;
+  }
+  return box;
+}
+
 async function steady(page: Page, sheet: Locator) {
-  const before = await sheet.boundingBox();
+  const before = await settledBox(page, sheet);
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   const after = await sheet.boundingBox();
   expect(after!.height).toBeCloseTo(before!.height, 0);

@@ -24,9 +24,14 @@ use super::provenance::{Entity, Provenance, contact_request_key, kind};
 use super::reverify::{Held, Refetcher, ShownProfile, confirmed, record_all, reverify};
 use super::startup::QuorumSource;
 use super::trust::{
-    BoxFuture, DEFAULT_MODE, SpvAnswer, SpvQuorums, TrustMode, TrustProvider, TrustedQuorums,
-    is_trust_mismatch, scoped,
+    BoxFuture, DEFAULT_MODE, INTERACTIVE_QUORUM_WAIT, SpvAnswer, SpvQuorums, TrustMode,
+    TrustProvider, TrustedQuorums, WaitBound, is_trust_mismatch, scoped,
 };
+use crate::bounded_read::{
+    READ_BUDGET, ReadStart, abortable, bounded, interactive, interactive_with, read_handles,
+    read_handles_with,
+};
+use crate::gate::OpGate;
 use crate::{DashNetwork, EngineEvent, EventSink, NoticeCode};
 
 /// LLMQ_TEST_PLATFORM, regtest's Platform quorum type.
@@ -80,6 +85,33 @@ impl SpvQuorums for FakeSpv {
         }
         Box::pin(async move { a })
     }
+}
+
+/// Runs `then` on another thread once a lookup has entered its wait for
+/// SPV: its first lookup and one poll after it have reached `spv` since the
+/// call. Bounded: a lookup that never waits fails the test.
+fn once_waiting(
+    spv: &Arc<FakeSpv>,
+    then: impl FnOnce() + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    after_polls(spv, 1, then)
+}
+
+/// [`once_waiting`] after `polls` polls of the wait.
+fn after_polls(
+    spv: &Arc<FakeSpv>,
+    polls: usize,
+    then: impl FnOnce() + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let (spv, from) = (Arc::clone(spv), spv.calls());
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while spv.calls() < from + 1 + polls {
+            assert!(Instant::now() < deadline, "the lookup never waited");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        then();
+    })
 }
 
 type Hook = Box<dyn Fn() + Send + Sync>;
@@ -378,13 +410,8 @@ fn while_spv_syncs_a_lookup_waits_for_its_verified_key() {
     });
     r.trusted.set(A, FORGED);
     let spv = Arc::clone(&r.spv);
-    let later = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(150));
-        spv.set(A, SpvAnswer::Verified(REAL));
-    });
-    let started = Instant::now();
-    assert_eq!(r.lookup(A).unwrap(), REAL);
-    assert!(started.elapsed() >= Duration::from_millis(100), "it waited");
+    let later = once_waiting(&r.spv, move || spv.set(A, SpvAnswer::Verified(REAL)));
+    assert_eq!(r.lookup(A).unwrap(), REAL, "served once SPV verified it");
     later.join().unwrap();
     assert_eq!(r.trusted.calls(), 0);
     assert!(!r.latched());
@@ -407,10 +434,7 @@ fn while_spv_syncs_an_unverified_quorum_fails_closed() {
         t.with_waits(Duration::from_secs(10), Duration::from_millis(20))
     });
     let trust = Arc::clone(&r.trust);
-    let stop = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(150));
-        trust.note_spv_running(false);
-    });
+    let stop = once_waiting(&r.spv, move || trust.note_spv_running(false));
     let started = Instant::now();
     assert!(r.lookup(A).is_err());
     assert!(
@@ -508,10 +532,7 @@ fn after_masternode_sync_a_quorum_verified_during_the_wait_is_served() {
     });
     r.trust.note_masternodes_synced();
     let spv = Arc::clone(&r.spv);
-    let later = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(150));
-        spv.set(A, SpvAnswer::Verified(REAL));
-    });
+    let later = once_waiting(&r.spv, move || spv.set(A, SpvAnswer::Verified(REAL)));
     assert_eq!(r.lookup(A).unwrap(), REAL);
     later.join().unwrap();
     assert_eq!(r.trusted.calls(), 0);
@@ -824,6 +845,45 @@ fn nothing_is_served_before_attach() {
         DashNetwork::Regtest,
     );
     assert!(trust.quorum_public_key(A.0, A.1, 1).is_err());
+}
+
+/// The key a signature may move money on alone (`send::payout`): SPV's
+/// verified one and nothing else, in every mode and under the toggle, with
+/// the trusted service never asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_spv_verified_key_is_never_the_trusted_services() {
+    for (mode, toggled) in [
+        (TrustMode::Enforcing, false),
+        (TrustMode::Degraded, false),
+        (TrustMode::Degraded, true),
+    ] {
+        let r = rig(mode);
+        r.trust.set_trusted_only(toggled);
+        r.trusted.set(A, REAL);
+        r.trusted.set(B, REAL);
+        r.trusted.set(C, REAL);
+        // Held unverified, judged invalid, absent or unanswered: no key.
+        r.spv.set(A, SpvAnswer::Held(REAL));
+        r.spv.set(B, SpvAnswer::Invalid);
+        for q in [A, B, C] {
+            assert_eq!(r.trust.spv_verified_key(q.0, q.1, 1000).await, None);
+        }
+        assert_eq!(r.trusted.calls(), 0, "{mode:?} toggled {toggled}");
+        // Verified: SPV's key, though the service holds another, kept for
+        // the next lookup.
+        r.trusted.set(A, FORGED);
+        r.spv.set(A, SpvAnswer::Verified(REAL));
+        let asked = r.spv.calls();
+        assert_eq!(r.trust.spv_verified_key(A.0, A.1, 1000).await, Some(REAL));
+        assert_eq!(r.trust.spv_verified_key(A.0, A.1, 1000).await, Some(REAL));
+        assert_eq!(r.spv.calls(), asked + 1);
+        assert_eq!(r.trusted.calls(), 0);
+        // Another quorum type signs no Platform payout: not even looked up.
+        r.spv.set((1, A.1), SpvAnswer::Verified(REAL));
+        let asked = r.spv.calls();
+        assert_eq!(r.trust.spv_verified_key(1, A.1, 1000).await, None);
+        assert_eq!(r.spv.calls(), asked);
+    }
 }
 
 /// Design §4 on the engine's multi-thread runtime: a scope is verified only
@@ -1362,10 +1422,7 @@ fn the_hub_tells_the_provider_whether_spv_runs() {
 
     hub.set_spv_running(true);
     let spv = Arc::clone(&r.spv);
-    let later = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(150));
-        spv.set(B, SpvAnswer::Verified(REAL));
-    });
+    let later = once_waiting(&r.spv, move || spv.set(B, SpvAnswer::Verified(REAL)));
     assert_eq!(r.lookup(B).unwrap(), REAL, "running: it waited");
     later.join().unwrap();
 
@@ -1722,10 +1779,8 @@ fn a_wait_ends_when_spvs_run_loop_has_ended() {
     });
     r.spv.stopped_readings.store(1, Ordering::SeqCst);
     let spv = Arc::clone(&r.spv);
-    let later = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(200));
-        spv.set(A, SpvAnswer::Verified(REAL));
-    });
+    // After the second poll, which follows the stopped reading.
+    let later = after_polls(&r.spv, 2, move || spv.set(A, SpvAnswer::Verified(REAL)));
     assert_eq!(r.lookup(A).unwrap(), REAL, "one reading: it waited on");
     later.join().unwrap();
 
@@ -1816,4 +1871,446 @@ async fn wait_synced_needs_spv_and_ends_at_sync() {
         Err(crate::EngineError::SpvNotRunning)
     ));
     assert!(started.elapsed() < Duration::from_secs(4));
+}
+
+/// A lookup that began waiting while SPV's list was below the proof's
+/// height ends once the list reaches it with the quorum still absent:
+/// unavailable then, as a lookup made after that progress is, not at the
+/// wait's deadline.
+#[test]
+fn a_wait_ends_once_spvs_list_reaches_the_cited_height() {
+    let r = rig_with(TrustMode::Enforcing, |t| {
+        t.with_waits(Duration::from_secs(10), Duration::from_millis(20))
+    });
+    r.trust.note_masternodes_synced();
+    r.trust.note_masternode_list_height(1000);
+    let trust = Arc::clone(&r.trust);
+    let reached = once_waiting(&r.spv, move || trust.note_masternode_list_height(2000));
+    let started = Instant::now();
+    assert!(matches!(
+        r.trust.quorum_public_key(A.0, A.1, 1500),
+        Err(ContextProviderError::QuorumSourceUnavailable(m)) if m.contains("not in SPV's masternode lists")
+    ));
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "it waited {:?}",
+        started.elapsed()
+    );
+    reached.join().unwrap();
+    assert_eq!(r.trusted.calls(), 0);
+    // Not failed closed: a lookup once SPV holds the quorum waits for it
+    // to verify, rather than failing at once.
+    r.spv.set(A, SpvAnswer::Held(REAL));
+    let spv = Arc::clone(&r.spv);
+    let later = once_waiting(&r.spv, move || spv.set(A, SpvAnswer::Verified(REAL)));
+    assert_eq!(r.trust.quorum_public_key(A.0, A.1, 1500).unwrap(), REAL);
+    later.join().unwrap();
+}
+
+/// A read's proof as it reaches the provider: inside the read's task, the
+/// session slot held, the worker parked while it waits for SPV.
+fn bounded_lookup(
+    trust: &Arc<TrustProvider>,
+    gate: &Arc<OpGate>,
+    inside: &Arc<AtomicUsize>,
+    start: ReadStart,
+) -> tokio::task::JoinHandle<Result<[u8; 48], PlatformError>> {
+    let (trust, gate, inside) = (Arc::clone(trust), Arc::clone(gate), Arc::clone(inside));
+    tokio::spawn(abortable(start, async move {
+        let _slot = gate.enter().await.unwrap();
+        inside.fetch_add(1, Ordering::SeqCst);
+        let key = trust.quorum_public_key(A.0, A.1, 1000);
+        inside.fetch_sub(1, Ordering::SeqCst);
+        key.map_err(|_| PlatformError::ContextUnavailable)
+    }))
+}
+
+/// Until `spv` has seen `calls` lookups.
+async fn until_calls(spv: &FakeSpv, calls: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while spv.calls() < calls {
+        assert!(Instant::now() < deadline, "the lookup never waited");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// A read left while its proof waits for SPV gives back the worker the wait
+/// parked and its session slot within 500 ms of the cancel (a few ms here),
+/// not at the end of the 20 s wait. It is `platform.cancelled`, nothing is
+/// served, and the quorum is not marked failed closed: verified a moment
+/// later, the next read has it at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_left_in_the_quorum_wait_gives_back_its_worker_and_slot() {
+    let r = rig_with(TrustMode::Enforcing, |t| {
+        t.with_waits(Duration::from_secs(20), Duration::from_millis(20))
+    });
+    r.trusted.set(A, REAL);
+    r.spv.set(A, SpvAnswer::Held(REAL));
+    let (gate, inside) = (Arc::new(OpGate::default()), Arc::new(AtomicUsize::new(0)));
+    let (cancel, start) = read_handles();
+    let read = bounded_lookup(&r.trust, &gate, &inside, start);
+    until_calls(&r.spv, 2).await;
+    assert_eq!((gate.admitted(), inside.load(Ordering::SeqCst)), (1, 1));
+
+    let left = Instant::now();
+    cancel.cancel();
+    let ended = tokio::time::timeout(Duration::from_secs(5), read)
+        .await
+        .expect("the wait held its worker past the cancel")
+        .unwrap();
+    let took = left.elapsed();
+    assert_eq!(ended, Err(PlatformError::Cancelled));
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    assert_eq!((gate.admitted(), inside.load(Ordering::SeqCst)), (0, 0));
+    assert_eq!(r.trusted.calls(), 0);
+    assert!(!r.latched());
+
+    r.spv.set(A, SpvAnswer::Verified(REAL));
+    let read = bounded_lookup(&r.trust, &gate, &inside, read_handles().1);
+    assert_eq!(read.await.unwrap(), Ok(REAL));
+}
+
+/// A read's own budget leaves it the same way ([`bounded`]): the caller has
+/// `platform.timeout` at the budget and the parked wait ends with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_out_of_budget_gives_back_its_worker_and_slot() {
+    let r = rig_with(TrustMode::Enforcing, |t| {
+        t.with_waits(Duration::from_secs(20), Duration::from_millis(20))
+    });
+    r.spv.set(A, SpvAnswer::Held(REAL));
+    let (gate, inside) = (Arc::new(OpGate::default()), Arc::new(AtomicUsize::new(0)));
+    let (cancel, start) = read_handles();
+    let read = bounded_lookup(&r.trust, &gate, &inside, start);
+    let started = Instant::now();
+    let ended = bounded(Duration::from_millis(300), &cancel, async {
+        read.await.unwrap()
+    })
+    .await;
+    assert_eq!(ended, Err(PlatformError::Timeout));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while gate.admitted() + inside.load(Ordering::SeqCst) > 0 {
+        assert!(Instant::now() < deadline, "the wait held its worker");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert!(started.elapsed() < Duration::from_millis(800));
+}
+
+/// How long the tests' reads wait for a quorum: production's
+/// [`INTERACTIVE_QUORUM_WAIT`](super::trust::INTERACTIVE_QUORUM_WAIT) (10 s,
+/// `bounded_read`'s tests pin it) in
+/// miniature, so the tests do not sleep through it.
+const SHORT_WAIT: Duration = Duration::from_millis(400);
+
+/// An interactive read whose quorum SPV has not verified ends
+/// `platform.timeout` at its quorum-wait deadline, not at the background
+/// passes' wait; the same quorum verified a moment later is the next read's
+/// at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interactive_read_ends_at_its_deadline_and_the_next_has_the_verified_quorum() {
+    let r = rig_with(TrustMode::Enforcing, |t| {
+        t.with_waits(Duration::from_secs(25), Duration::from_millis(50))
+    });
+    r.trusted.set(A, REAL);
+    r.spv.set(A, SpvAnswer::Held(REAL));
+    let (gate, inside) = (Arc::new(OpGate::default()), Arc::new(AtomicUsize::new(0)));
+    let started = Instant::now();
+    let read = bounded_lookup(&r.trust, &gate, &inside, read_handles_with(SHORT_WAIT).1);
+    let ended = tokio::time::timeout(Duration::from_secs(15), read)
+        .await
+        .expect("the read waited past its deadline")
+        .unwrap();
+    let took = started.elapsed();
+    assert_eq!(ended, Err(PlatformError::Timeout));
+    assert!(
+        took >= SHORT_WAIT - Duration::from_millis(100)
+            && took < SHORT_WAIT + Duration::from_millis(500),
+        "{took:?}"
+    );
+    assert_eq!((gate.admitted(), r.trusted.calls()), (0, 0));
+
+    r.spv.set(A, SpvAnswer::Verified(REAL));
+    let started = Instant::now();
+    let read = bounded_lookup(&r.trust, &gate, &inside, read_handles().1);
+    assert_eq!(read.await.unwrap(), Ok(REAL));
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+/// A background pass (no read's bound on its task: the sync passes, and a
+/// task a read starts with a plain spawn; the engine's runtime helpers carry
+/// a read's bound on purpose, `WaitBound::carry`) keeps its whole wait:
+/// still waiting past the interactive deadline, and served once SPV
+/// verifies the quorum. This one test keeps production's 10 s: what it pins
+/// is that a pass without a bound outlives [`INTERACTIVE_QUORUM_WAIT`].
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_background_pass_keeps_its_whole_wait() {
+    let r = rig_with(TrustMode::Enforcing, |t| {
+        t.with_waits(Duration::from_secs(25), Duration::from_millis(50))
+    });
+    r.spv.set(A, SpvAnswer::Held(REAL));
+    let trust = Arc::clone(&r.trust);
+    let started = Instant::now();
+    let mut pass = None;
+    WaitBound::scope(WaitBound::new(Duration::ZERO), async {
+        pass = Some(tokio::spawn(async move {
+            trust.quorum_public_key(A.0, A.1, 1000)
+        }));
+    })
+    .await;
+    let pass = pass.unwrap();
+    let spv = Arc::clone(&r.spv);
+    let verify = tokio::spawn(async move {
+        tokio::time::sleep(INTERACTIVE_QUORUM_WAIT + Duration::from_secs(1)).await;
+        spv.set(A, SpvAnswer::Verified(REAL));
+    });
+    assert_eq!(
+        pass.await.unwrap().unwrap(),
+        REAL,
+        "it waited and was served"
+    );
+    assert!(started.elapsed() > INTERACTIVE_QUORUM_WAIT + Duration::from_secs(1));
+    verify.await.unwrap();
+}
+
+/// Fail closed: however a read's bound ends its waits (a cancel in the
+/// wait, or in a hung SPV lookup in either mode, or a deadline already
+/// past), the lookup refuses; no key comes from the trusted service and no
+/// latch is set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_bound_never_serves_an_unverified_key() {
+    let cases = [
+        (TrustMode::Enforcing, false),
+        (TrustMode::Enforcing, true),
+        (TrustMode::Degraded, true),
+    ];
+    for (mode, hung) in cases {
+        let r = rig_with(mode, |t| {
+            t.with_waits(Duration::from_secs(20), Duration::from_millis(20))
+                .with_lookup_timeout(Duration::from_secs(20))
+        });
+        r.trusted.set(A, REAL);
+        r.spv.set(A, SpvAnswer::Held(REAL));
+        r.spv.hung.store(hung, Ordering::SeqCst);
+        let (cancel, start) = read_handles();
+        let (gate, inside) = (Arc::new(OpGate::default()), Arc::new(AtomicUsize::new(0)));
+        let read = bounded_lookup(&r.trust, &gate, &inside, start);
+        until_calls(&r.spv, if hung { 1 } else { 2 }).await;
+        cancel.cancel();
+        let ended = tokio::time::timeout(Duration::from_secs(5), read)
+            .await
+            .expect("the read ended")
+            .unwrap();
+        let what = format!("{mode:?} hung={hung}");
+        assert_eq!(ended, Err(PlatformError::Cancelled), "{what}");
+        assert_eq!(r.trusted.calls(), 0, "{what}");
+        assert!(!r.latched(), "{what}");
+    }
+
+    let r = rig_with(TrustMode::Enforcing, |t| {
+        t.with_waits(Duration::from_secs(20), Duration::from_millis(20))
+    });
+    r.trusted.set(A, REAL);
+    r.spv.set(A, SpvAnswer::Held(REAL));
+    let trust = Arc::clone(&r.trust);
+    let refused = WaitBound::scope(WaitBound::new(Duration::ZERO), async move {
+        trust.quorum_public_key(A.0, A.1, 1000)
+    })
+    .await;
+    assert!(
+        matches!(refused, Err(ContextProviderError::Config(_))),
+        "a bound past its deadline refuses at once, and no node is asked again: {refused:?}"
+    );
+    assert_eq!(r.trusted.calls(), 0);
+}
+
+/// Trusted-only mode (debug builds) serves the trusted service's key at
+/// once, but not to a read whose bound already ended: cancelled, or past its
+/// deadline, it refuses as in every other mode and asks no one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trusted_only_serves_no_key_to_an_ended_read() {
+    let ended_bounds = || {
+        let cancelled = WaitBound::new(Duration::from_secs(60));
+        cancelled.cancel();
+        [
+            ("cancelled", cancelled),
+            ("past its deadline", WaitBound::new(Duration::ZERO)),
+        ]
+    };
+    let mut served = Vec::new();
+    for (what, bound) in ended_bounds() {
+        let r = rig(TrustMode::Enforcing);
+        r.trusted.set(A, REAL);
+        r.trust.set_trusted_only(true);
+        assert!(r.trust.trusted_only());
+        let trust = Arc::clone(&r.trust);
+        let refused = WaitBound::scope(
+            bound,
+            async move { trust.quorum_public_key(A.0, A.1, 1000) },
+        )
+        .await;
+        if !matches!(refused, Err(ContextProviderError::Config(_)))
+            || (r.spv.calls(), r.trusted.calls()) != (0, 0)
+        {
+            served.push((what, refused.is_ok()));
+        }
+    }
+    assert!(
+        served.is_empty(),
+        "ended reads that were answered: {served:?}"
+    );
+
+    let r = rig(TrustMode::Enforcing);
+    r.trusted.set(A, REAL);
+    r.trust.set_trusted_only(true);
+    let trust = Arc::clone(&r.trust);
+    let served = WaitBound::scope(WaitBound::new(Duration::from_secs(60)), async move {
+        trust.quorum_public_key(A.0, A.1, 1000)
+    })
+    .await;
+    assert!(
+        served.is_ok(),
+        "a live bound still gets the trusted key: {served:?}"
+    );
+}
+
+/// A read the engine runs on its runtime (`on_runtime`, `on_wallet`,
+/// `on_lib`): the task it spawns for the read.
+fn on_runtime_lookup(
+    trust: &Arc<TrustProvider>,
+    inside: &Arc<AtomicUsize>,
+) -> impl std::future::Future<Output = Result<[u8; 48], PlatformError>> + use<> {
+    let (trust, inside) = (Arc::clone(trust), Arc::clone(inside));
+    let task = tokio::spawn(WaitBound::carry(async move {
+        inside.fetch_add(1, Ordering::SeqCst);
+        let key = trust.quorum_public_key(A.0, A.1, 1000);
+        inside.fetch_sub(1, Ordering::SeqCst);
+        key.map_err(|_| PlatformError::ContextUnavailable)
+    }));
+    async move { task.await.unwrap() }
+}
+
+/// An interactive read ([`interactive`]) whose proof runs in the runtime
+/// task the engine spawns for it ends `platform.timeout` at its quorum-wait
+/// deadline, within its 30 s budget and the 25 s wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interactive_read_carries_its_deadline_into_the_runtime_task() {
+    let r = rig_with(TrustMode::Enforcing, |t| {
+        t.with_waits(Duration::from_secs(25), Duration::from_millis(50))
+    });
+    r.spv.set(A, SpvAnswer::Held(REAL));
+    let inside = Arc::new(AtomicUsize::new(0));
+    let started = Instant::now();
+    let read = interactive_with(SHORT_WAIT, READ_BUDGET, async {
+        on_runtime_lookup(&r.trust, &inside).await
+    });
+    let ended = tokio::time::timeout(Duration::from_secs(15), read)
+        .await
+        .expect("the read waited past its deadline");
+    let took = started.elapsed();
+    assert_eq!(ended, Err(PlatformError::Timeout));
+    assert!(
+        took >= SHORT_WAIT - Duration::from_millis(100)
+            && took < SHORT_WAIT + Duration::from_millis(500),
+        "{took:?}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while inside.load(Ordering::SeqCst) > 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the runtime task held its worker"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(r.trusted.calls(), 0);
+}
+
+/// A caller that drops an interactive read (the command's future is gone)
+/// ends the wait in the runtime task within 500 ms.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_interactive_read_ends_its_runtime_tasks_wait() {
+    let r = rig_with(TrustMode::Enforcing, |t| {
+        t.with_waits(Duration::from_secs(20), Duration::from_millis(20))
+    });
+    r.spv.set(A, SpvAnswer::Held(REAL));
+    let inside = Arc::new(AtomicUsize::new(0));
+    let (trust, seen) = (Arc::clone(&r.trust), Arc::clone(&inside));
+    let caller = tokio::spawn(async move {
+        interactive(READ_BUDGET, async move {
+            on_runtime_lookup(&trust, &seen).await
+        })
+        .await
+    });
+    until_calls(&r.spv, 2).await;
+    assert_eq!(inside.load(Ordering::SeqCst), 1);
+    let left = Instant::now();
+    caller.abort();
+    while inside.load(Ordering::SeqCst) > 0 {
+        assert!(
+            left.elapsed() < Duration::from_millis(500),
+            "the wait outlived its caller"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(r.trusted.calls(), 0);
+}
+
+/// #2415: a protocol refresh ends its own quorum waits at its deadline. The
+/// wait for a quorum SPV has not verified blocks its thread, so the
+/// refresh's timeout alone would wait the trust wait's whole length; under
+/// the refresh's bound it refuses as a cut read does: no key, and no quorum
+/// marked failed closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_protocol_refresh_cuts_its_quorum_wait_at_its_deadline() {
+    use super::protocol::ProtocolRuntime;
+    let poll = Duration::from_millis(5);
+    let r = rig_with(TrustMode::Enforcing, |t| {
+        t.with_waits(Duration::from_secs(5), poll)
+    });
+    r.trusted.set(A, REAL);
+    r.spv.set(A, SpvAnswer::Held(REAL));
+    let limit = Duration::from_millis(100);
+    let runtime = ProtocolRuntime::default();
+    let seen = Arc::new(Mutex::new(None));
+    let (trust, out) = (Arc::clone(&r.trust), Arc::clone(&seen));
+    *runtime.test_fetch.lock().unwrap() = Some(Arc::new(move || {
+        let deadline = WaitBound::current().map(|b| b.deadline());
+        let (lookup, at) = (trust.quorum_public_key(A.0, A.1, 1000), Instant::now());
+        *out.lock().unwrap() = Some((deadline, lookup, at));
+        Err(PlatformError::Unavailable)
+    }));
+    let sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let started = Instant::now();
+    assert_eq!(runtime.fetch_within(&sdk, limit).await, None);
+    let (deadline, lookup, at) = seen.lock().unwrap().take().expect("the read looked up");
+    assert!(
+        matches!(lookup, Err(ContextProviderError::Config(_))),
+        "the bound cut the wait, not the trust wait's own end: {lookup:?}"
+    );
+    let deadline = deadline.expect("the refresh's read runs under a bound");
+    assert!(deadline >= started + limit && deadline <= at + limit);
+    assert!(
+        at + poll >= deadline,
+        "the wait ran to the refresh's deadline"
+    );
+    assert_eq!(r.trusted.calls(), 0);
+    assert!(!r.latched());
+    assert_eq!(runtime.observed(), None);
+}
+
+/// A refresh inside a read with its own bound keeps that bound, so the
+/// read's deadline and its cancel still reach the refresh's quorum waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_protocol_refresh_keeps_its_callers_bound() {
+    use super::protocol::ProtocolRuntime;
+    let runtime = ProtocolRuntime::default();
+    let seen = Arc::new(Mutex::new(None));
+    let out = Arc::clone(&seen);
+    *runtime.test_fetch.lock().unwrap() = Some(Arc::new(move || {
+        *out.lock().unwrap() = Some(WaitBound::current().map(|b| b.deadline()));
+        Err(PlatformError::Unavailable)
+    }));
+    let sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let caller = WaitBound::new(Duration::from_secs(5));
+    let fetched = WaitBound::scope(Arc::clone(&caller), runtime.fetch(&sdk)).await;
+    assert_eq!(fetched, None);
+    assert_eq!(*seen.lock().unwrap(), Some(Some(caller.deadline())));
 }

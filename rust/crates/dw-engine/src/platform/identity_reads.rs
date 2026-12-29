@@ -24,7 +24,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dash_sdk::platform::Fetch;
-use dash_sdk::platform::dpns_usernames::is_valid_username;
 use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
@@ -48,6 +47,7 @@ use super::identity_writes::identity_locks;
 use super::registration_flow::parse_identity;
 use super::reverify::{Held, Refetcher, SdkRefetcher};
 use super::trust::{self, BoxFuture};
+use super::users::dpns_may_hold;
 use crate::{NetworkSession, WalletId};
 
 /// The names a lookup shows at most.
@@ -158,7 +158,7 @@ fn query(text: &str) -> Result<Query, PlatformError> {
         return Ok(Query::Id(id));
     }
     let label = dpns_label(text);
-    if is_valid_username(label) {
+    if dpns_may_hold(label) {
         return Ok(Query::Name(label.to_string()));
     }
     Err(PlatformError::InvalidArgument {

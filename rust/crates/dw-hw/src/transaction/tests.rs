@@ -1,22 +1,26 @@
 use super::*;
-use crate::tests::{ACCOUNT, Emulator};
+use crate::tests::{Emulator, account};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::consensus::encode::deserialize;
 use dashcore::{OutPoint, ScriptBuf, TxOut};
 use dw_psbt::PsbtSighashType;
 
-fn fixture() -> (ExtendedPubKey, Psbt, KeyPaths, DerivationPath) {
-    let key: ExtendedPubKey = ACCOUNT.parse().unwrap();
-    let change = "m/44'/1'/0'/1/3".parse().unwrap();
+fn fixture() -> (Account, Psbt, KeyPaths, DerivationPath) {
+    fixture_of(&account())
+}
+
+fn fixture_of(account: &Account) -> (Account, Psbt, KeyPaths, DerivationPath) {
+    let at = |address: &str| -> DerivationPath {
+        format!("{}/{address}", account.path()).parse().unwrap()
+    };
+    let change = at("1/3");
     let pay = |path, value| TxOut {
         value,
-        script_pubkey: Address::p2pkh(&derive(&key, path).unwrap().1, key.network).script_pubkey(),
+        script_pubkey: Address::p2pkh(&derive(account, path).unwrap().1, account.network())
+            .script_pubkey(),
     };
-    let paths = KeyPaths::from([
-        (0, "m/44'/1'/0'/0/0".parse().unwrap()),
-        (1, "m/44'/1'/0'/1/2".parse().unwrap()),
-    ]);
+    let paths = KeyPaths::from([(0, at("0/0")), (1, at("1/2"))]);
     let mut coinbase = [0; 38];
     coinbase[0] = 1;
     coinbase[2] = 42;
@@ -53,25 +57,39 @@ fn fixture() -> (ExtendedPubKey, Psbt, KeyPaths, DerivationPath) {
                 ..Default::default()
             })
             .collect(),
-        output: vec![
-            pay(&"m/44'/1'/0'/0/4".parse().unwrap(), 900_000),
-            pay(&change, 190_000),
-        ],
+        output: vec![pay(&at("0/4"), 900_000), pay(&change, 190_000)],
         special_transaction_payload: None,
     };
     let mut psbt = Psbt::from_unsigned_tx(tx).unwrap();
     for (data, parent) in psbt.inputs.iter_mut().zip(parents) {
         data.non_witness_utxo = Some(parent);
     }
-    (key, psbt, paths, change)
+    (account.clone(), psbt, paths, change)
 }
 
-pub(crate) fn emulator_payment() {
-    let (key, psbt, paths, change) = fixture();
+pub(crate) fn emulator_payment(account: &Account) {
+    let (key, mut psbt, mut paths, change) = fixture_of(account);
+    if std::env::var_os("DW_TREZOR_LOCKED_ONE").is_some() {
+        for index in 2..128 {
+            let mut data = psbt.inputs[0].clone();
+            let prev = data.non_witness_utxo.as_mut().unwrap();
+            prev.lock_time = index as u32;
+            let mut input = psbt.unsigned_tx.input[0].clone();
+            input.previous_output.txid = prev.txid();
+            psbt.unsigned_tx.output[1].value += prev.output[0].value;
+            psbt.unsigned_tx.input.push(input);
+            psbt.inputs.push(data);
+            paths.insert(index, paths[&0].clone());
+        }
+    }
     let payment = Payment::new(&key, &psbt, &paths, Some((1, change))).unwrap();
-    let signed = crate::session(Emulator::new(true), key.network, Some(&key), |device, _| {
-        payment.exchange(device)
-    })
+    let signed = crate::session(
+        Emulator::new(true),
+        key.network(),
+        key.path(),
+        Some(&key),
+        |device, _| payment.exchange(device),
+    )
     .unwrap();
     let keys = payment.keys;
     signed.verify(psbt, keys).unwrap();

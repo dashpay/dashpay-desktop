@@ -45,6 +45,9 @@ export function useActionToast(walletId: string): (outcome: ActionOutcome | null
   );
 }
 
+/** `rows` without those leaving their list (components/leavingRows.tsx): focus goes to a row that stays. */
+export const staying = (rows: Iterable<HTMLElement>) => [...rows].filter((el) => !el.closest("[data-collapsing]"));
+
 /** How long an armed refocus waits for its row to leave (the re-read after the action). */
 const REFOCUS_WAIT_MS = 10_000;
 

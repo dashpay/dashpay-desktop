@@ -6,17 +6,24 @@ import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ShellEvent } from "../api/generated/commands";
 import type { LockOutcome, LockStatus } from "../api/generated/types";
-import { closeWalletGate, confirmLockState, disposeConfirm, followLockStatus, lockGeneration, resetWalletGate, seedLockStatus, walletGateClosed } from "../api/lockGate";
+import { closeWalletGate, confirmLockState, disposeConfirm, followLockStatus, guardWhileLocked, LOCK_ANSWER_MS, lockAsked, lockGeneration, resetWalletGate, seedLockStatus, subscribeLockEnd, walletGateClosed } from "../api/lockGate";
+import type { Backend } from "../api/backend";
 import { keys } from "../api/queries";
 import type { AutoLockClock } from "../settings/autoLock";
 import { DEFAULT_PREFS, ui } from "./ui";
+import { installDeviceBridge, webDeviceInfo, device } from "./device";
+import { LOCK_ON_LEAVE_SECS } from "../settings/autoLock";
+import { deviceUnlockKey } from "./useDeviceUnlock";
 import { startVaultLockGuard } from "./vaultLockGuard";
-import { showShellToast } from "../components/toast";
+import { lockedBy, promptMayStart, promptWaitsForTap } from "./lockPromptWait";
+import { overOwnSurface, ownSurfaceUntilReturn } from "./appPresence";
+import { dropShellToast, showShellToast } from "../components/toast";
 import { SecurityText } from "../settings/security";
 
 vi.mock("../components/toast", async (original) => ({
   ...(await original<typeof import("../components/toast")>()),
   showShellToast: vi.fn(),
+  dropShellToast: vi.fn(),
 }));
 
 const initialUi = ui.get();
@@ -75,6 +82,23 @@ function fakeTarget() {
   };
 }
 
+/** A page the test hides and shows (`document.visibilityState`). */
+function fakePage() {
+  const target = fakeTarget();
+  let state: DocumentVisibilityState = "visible";
+  return {
+    addEventListener: target.addEventListener.bind(target),
+    removeEventListener: target.removeEventListener.bind(target),
+    get visibilityState() {
+      return state;
+    },
+    set(next: DocumentVisibilityState) {
+      state = next;
+      target.emit("visibilitychange");
+    },
+  };
+}
+
 function unlockedStatus(): LockStatus {
   return { state: "unlocked", encrypted: true, quickUnlockEnrolled: false, failedAttempts: 0, retryAfterSecs: null, walletsWithSecrets: [] };
 }
@@ -96,6 +120,9 @@ function lockOutcome(): LockOutcome {
   };
 }
 
+/** The phone's unlock state was read, and asks for no new PIN. */
+const noNewPinDue = (client: QueryClient) => client.setQueryData(deviceUnlockKey(client.getQueryData<LockStatus>(keys.lockStatus)), {});
+
 function setup(
   options: {
     autoLockSecs?: number | null;
@@ -106,6 +133,8 @@ function setup(
     gateClosed?: boolean;
     followGate?: boolean;
     gcTime?: number;
+    page?: ReturnType<typeof fakePage>;
+    shellKeepsClock?: boolean;
   } = {},
 ) {
   const client = new QueryClient(options.gcTime !== undefined ? { defaultOptions: { queries: { gcTime: options.gcTime } } } : undefined);
@@ -137,7 +166,7 @@ function setup(
   };
   const clock = fakeClock(options.clockStart ?? 0);
   const target = fakeTarget();
-  const guard = startVaultLockGuard(backend, client, { clock, target, bindBrowserShortcut: true });
+  const guard = startVaultLockGuard(backend, client, { clock, target, bindBrowserShortcut: true, page: options.page ?? null, shellKeepsClock: options.shellKeepsClock });
   const dispose = guard.dispose;
   guard.dispose = () => {
     dispose();
@@ -201,6 +230,283 @@ describe("VaultLockGuard", () => {
     expect(await guard.beforeRecover()).toBe(false);
     expect(walletGateClosed()).toBe(false);
     guard.dispose();
+  });
+
+  it("Reload with the state unread asks for a lock that ends, and once the wallet reads open every lock reaches the engine", async () => {
+    vi.useFakeTimers();
+    let asked = 0;
+    const engine = guardWhileLocked({ lock: () => (asked++, new Promise(() => undefined)) } as unknown as Backend);
+    const { client, guard } = setup({ autoLockSecs: null, followGate: true, lockImpl: () => engine.lock() });
+    let state: LockStatus | null = null;
+    confirmLockState(client, async () => state ?? Promise.reject(new Error("unreadable")));
+    guard.onRootCrash();
+    const reload = guard.beforeReload();
+    await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS);
+    expect(await reload).toBe(false);
+    state = unlockedStatus();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(walletGateClosed()).toBe(false);
+    expect(asked).toBe(1);
+    void guard.lockNow("manual");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(asked).toBe(2);
+    guard.dispose();
+  });
+
+  it("an expired Auto-Lock without an answer is no longer due once the wallet is known to have locked, and the next countdown runs", async () => {
+    vi.useFakeTimers();
+    const engine = guardWhileLocked({ autoLock: () => new Promise(() => undefined) } as unknown as Backend);
+    const { client, clock, guard } = setup({ autoLockSecs: 60, followGate: true, autoLockImpl: () => engine.autoLock() });
+    clock.advance(60_000);
+    await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS);
+    expect(guard.armed).toBe(false);
+    confirmLockState(client, () => Promise.reject(new Error("unreadable")));
+    closeWalletGate(client, undefined, true);
+    seedLockStatus(client, unlockedStatus(), lockGeneration());
+    expect(walletGateClosed()).toBe(false);
+    expect(guard.armed).toBe(true);
+    guard.dispose();
+  });
+
+  it("the message that a lock failed goes with the next lock, not while the status is only read again", async () => {
+    let fail = true;
+    const { client, guard } = setup({ autoLockSecs: null, followGate: true, lockImpl: () => (fail ? Promise.reject(new Error("no")) : Promise.resolve(lockOutcome())) });
+    vi.mocked(dropShellToast).mockClear();
+    await guard.lockNow("manual");
+    expect(guard.lockError).not.toBeNull();
+    seedLockStatus(client, unlockedStatus(), lockGeneration());
+    confirmLockState(client, async () => unlockedStatus());
+    await flushMicrotasks();
+    expect(walletGateClosed()).toBe(false);
+    expect(dropShellToast).not.toHaveBeenCalled();
+    fail = false;
+    await guard.lockNow("manual");
+    expect(walletGateClosed()).toBe(true);
+    expect(dropShellToast).toHaveBeenCalledWith("Could not lock the wallet. Try locking again before continuing.");
+    guard.dispose();
+  });
+
+  describe.each(["manual", "auto"] as const)("a lock the engine has confirmed (%s)", (source) => {
+    const message = "Could not lock the wallet. Try locking again before continuing.";
+    /** A guard whose locks answer by hand; `asked` is every one that reached the engine. */
+    const byHand = () => {
+      const asked: { answer: (mixingContinues?: boolean) => void; fail: () => void }[] = [];
+      const ask = () =>
+        new Promise<LockOutcome>((settle, fail) =>
+          asked.push({ answer: (mixingContinues = false) => settle({ ...lockOutcome(), status: { ...lockedStatus(), mixingContinues } }), fail: () => fail(new Error("no")) }),
+        );
+      const engine = guardWhileLocked({ lock: ask, autoLock: ask } as unknown as Backend);
+      const all = setup({ autoLockSecs: null, followGate: true, lockImpl: () => new Promise(() => undefined) });
+      all.backend.lock.mockImplementation(() => engine.lock());
+      all.backend.autoLock.mockImplementation(() => engine.autoLock());
+      vi.mocked(showShellToast).mockClear();
+      const said = () => vi.mocked(showShellToast).mock.calls.map(([text]) => text);
+      const confirmed = () => closeWalletGate(all.client, undefined, true);
+      const unlock = () => seedLockStatus(all.client, unlockedStatus(), lockGeneration());
+      return { ...all, asked, said, confirmed, unlock };
+    };
+
+    it("is heard without its answer, and the next lock reaches the engine", async () => {
+      const g = byHand();
+      const heard = g.guard.lockNow(source);
+      await flushMicrotasks();
+      g.confirmed();
+      expect(await heard).toBe(true);
+      for (const next of ["manual", "auto"] as const) {
+        g.unlock();
+        expect(walletGateClosed()).toBe(false);
+        const before = g.asked.length;
+        const again = g.guard.lockNow(next);
+        await flushMicrotasks();
+        expect(g.asked).toHaveLength(before + 1);
+        g.confirmed();
+        expect(await again).toBe(true);
+      }
+      expect(g.guard.lockError).toBeNull();
+      g.guard.dispose();
+    });
+
+    it("answers after the unlock: nothing is said, the wallet stays open, and the lock asked for since is not over", async () => {
+      const g = byHand();
+      void g.guard.lockNow(source);
+      await flushMicrotasks();
+      g.confirmed();
+      g.unlock();
+      let over = false;
+      const next = g.guard.lockNow("manual").then((ok) => ((over = true), ok));
+      await flushMicrotasks();
+      g.asked[0].answer();
+      await flushMicrotasks();
+      expect([over, walletGateClosed(), lockAsked(), g.said()]).toEqual([false, false, true, []]);
+      g.asked[1].answer();
+      expect(await next).toBe(true);
+      expect(walletGateClosed()).toBe(true);
+      g.guard.dispose();
+    });
+
+    it("answers late with an error: locking is not said to have failed, before the unlock or after it", async () => {
+      for (const unlockFirst of [false, true]) {
+        const g = byHand();
+        const heard = g.guard.lockNow(source);
+        await flushMicrotasks();
+        g.confirmed();
+        if (unlockFirst) g.unlock();
+        g.asked[0].fail();
+        await flushMicrotasks();
+        expect(await heard).toBe(true);
+        expect(g.said()).not.toContain(message);
+        expect(g.guard.lockError).toBeNull();
+        expect(walletGateClosed()).toBe(!unlockFirst);
+        g.guard.dispose();
+      }
+    });
+
+    it("is asked for once by two presses, also when the engine has confirmed it and not answered", async () => {
+      const g = byHand();
+      const first = g.guard.lockNow(source);
+      const second = g.guard.lockNow("manual");
+      await flushMicrotasks();
+      g.confirmed();
+      expect([await first, await second]).toEqual([true, true]);
+      expect([await g.guard.lockNow("manual"), await g.guard.lockNow("auto")]).toEqual([true, true]);
+      expect(g.asked).toHaveLength(1);
+      g.guard.dispose();
+    });
+
+    it("is not under way after the unlock: every way to lock reaches the engine", async () => {
+      const ways: [string, (g: ReturnType<typeof byHand>) => unknown][] = [
+        ["the button", (g) => g.guard.lockNow("manual")],
+        ["the menu", (g) => g.emitShell({ kind: "command", command: { kind: "lock" } })],
+        ["the shortcut", (g) => g.target.emit("keydown", { key: "l", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false })],
+        ["Auto-Lock", (g) => (ui.set({ prefs: { ...ui.get().prefs, autoLockSecs: 60 } }), g.clock.advance(60_000))],
+        ["Try again after a crash", (g) => (ui.set({ prefs: { ...ui.get().prefs, autoLockSecs: 60 } }), g.guard.onRootCrash(), g.clock.jumpWithoutFiring(60_000), g.guard.beforeRecover())],
+        ["Reload after a crash", (g) => (g.guard.onRootCrash(), g.guard.beforeReload())],
+      ];
+      for (const [name, lock] of ways) {
+        const g = byHand();
+        void g.guard.lockNow(source);
+        await flushMicrotasks();
+        g.confirmed();
+        g.unlock();
+        void lock(g);
+        await flushMicrotasks();
+        expect(g.asked, name).toHaveLength(2);
+        g.guard.dispose();
+      }
+    });
+
+    it("answers after the unlock, or fails: an expired Auto-Lock stays due, its countdown and the prompt stay as they are", async () => {
+      for (const late of ["answer", "fail"] as const) {
+        const g = byHand();
+        ui.set({ prefs: { ...ui.get().prefs, autoLockSecs: 60 } });
+        void g.guard.lockNow(source);
+        await flushMicrotasks();
+        g.confirmed();
+        g.unlock();
+        // The countdown of the open wallet runs on, not from the start.
+        g.clock.advance(50_000);
+        lockedBy("manual");
+        expect(promptWaitsForTap()).toBe(true);
+        g.asked[0][late]();
+        await flushMicrotasks();
+        expect([promptWaitsForTap(), g.guard.armed, g.said()], late).toEqual([true, true, []]);
+        expect(g.client.getQueryData<LockStatus>(keys.lockStatus)?.state).toBe("unlocked");
+        g.clock.advance(10_000);
+        await flushMicrotasks();
+        expect(g.asked, late).toHaveLength(2);
+        // Expired, and that lock fails: still due, whatever comes of the first.
+        g.asked[1].fail();
+        await flushMicrotasks();
+        expect(g.guard.lockError, late).toBe(message);
+        expect(g.guard.armed, late).toBe(false);
+        void g.guard.beforeRecover();
+        await flushMicrotasks();
+        expect(g.asked, late).toHaveLength(3);
+        promptMayStart();
+        g.guard.dispose();
+      }
+    });
+
+    it("answers after the unlock, or fails: the guard still knows the wallet as open, also without the cached status", async () => {
+      for (const late of ["answer", "fail"] as const) {
+        const g = byHand();
+        void g.guard.lockNow(source);
+        await flushMicrotasks();
+        g.confirmed();
+        g.unlock();
+        g.asked[0][late]();
+        await flushMicrotasks();
+        g.client.removeQueries({ queryKey: keys.lockStatus });
+        void g.guard.lockNow("manual");
+        await flushMicrotasks();
+        expect(g.asked, late).toHaveLength(2);
+        g.guard.dispose();
+      }
+    });
+
+    it("answers while an expired Auto-Lock is due: it does not make up for it, and no recovery or reload goes on because of it", async () => {
+      for (const go of ["beforeRecover", "beforeReload"] as const) {
+        const g = byHand();
+        ui.set({ prefs: { ...ui.get().prefs, autoLockSecs: 60 } });
+        void g.guard.lockNow(source);
+        await flushMicrotasks();
+        g.confirmed();
+        g.unlock();
+        g.clock.advance(60_000);
+        await flushMicrotasks();
+        expect(g.asked).toHaveLength(2);
+        let went: boolean | null = null;
+        void g.guard[go]().then((ok) => (went = ok));
+        g.asked[0].answer();
+        await flushMicrotasks();
+        expect([went, g.guard.armed], go).toEqual([null, false]);
+        g.asked[1].fail();
+        await flushMicrotasks();
+        expect(went, go).toBe(false);
+        void g.guard[go]();
+        await flushMicrotasks();
+        expect(g.asked, go).toHaveLength(3);
+        g.guard.dispose();
+      }
+    });
+
+    it("still says what its answer brings while the wallet is locked", async () => {
+      const g = byHand();
+      void g.guard.lockNow(source);
+      await flushMicrotasks();
+      g.confirmed();
+      expect(g.said()).toEqual([]);
+      g.asked[0].answer(true);
+      await flushMicrotasks();
+      expect(g.said()).toEqual(source === "auto" ? [SecurityText.lockedMixingContinues] : []);
+      g.guard.dispose();
+    });
+  });
+
+  it("a lock that does not answer is said to have failed only once the status says the wallet is open", async () => {
+    vi.useFakeTimers();
+    for (const [state, error] of [["unlocked", "Could not lock the wallet. Try locking again before continuing."], ["locked", null]] as const) {
+      const silent = guardWhileLocked({ lock: () => new Promise(() => undefined) } as unknown as Backend);
+      const { client, guard } = setup({ autoLockSecs: null, lockImpl: () => silent.lock() });
+      vi.mocked(showShellToast).mockClear();
+      const stop = subscribeLockEnd((how) => how === "unknown" && confirmLockState(client, async () => ({ ...unlockedStatus(), state })));
+      const done = guard.lockNow("manual");
+      await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS);
+      expect(await done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(walletGateClosed()).toBe(state === "locked");
+      if (state === "locked") {
+        seedLockStatus(client, unlockedStatus(), lockGeneration());
+        const unfollow = followLockStatus(client);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(walletGateClosed()).toBe(false);
+        unfollow();
+      }
+      expect(vi.mocked(showShellToast).mock.calls.map(([text]) => text)).toEqual(error === null ? [] : [error]);
+      expect(guard.lockError).toBe(error);
+      stop();
+      guard.dispose();
+    }
   });
 
   it("keeps Auto-Lock armed across a root crash and locks when idle time expires", async () => {
@@ -501,5 +807,299 @@ describe("VaultLockGuard", () => {
     overdue.guard.onRootCrash();
     expect(overdue.guard.lockError).toBe("Could not lock the wallet. Try locking again before continuing.");
     overdue.guard.dispose();
+  });
+});
+
+describe("after a lock the user asked for, the lock screen waits for a tap", () => {
+  const desktop = device.info;
+  afterEach(() => {
+    installDeviceBridge({ info: desktop });
+    promptMayStart();
+  });
+
+  it("a manual lock waits from before the engine answers", async () => {
+    let answer: (outcome: LockOutcome) => void = () => undefined;
+    const { guard } = setup({ autoLockSecs: null, lockImpl: () => new Promise((resolve) => (answer = resolve)) });
+    const locking = guard.lockNow("manual");
+    expect(promptWaitsForTap()).toBe(true);
+    answer(lockOutcome());
+    expect(await locking).toBe(true);
+    expect(promptWaitsForTap()).toBe(true);
+    guard.dispose();
+  });
+
+  it("the shell's lock command is the user's too", async () => {
+    const { guard, emitShell } = setup({ autoLockSecs: null });
+    emitShell({ kind: "command", command: { kind: "lock" } } as ShellEvent);
+    await flushMicrotasks();
+    expect(promptWaitsForTap()).toBe(true);
+    guard.dispose();
+  });
+
+  it("an automatic lock asks by itself, whatever came before", async () => {
+    lockedBy("manual");
+    const { guard, clock, backend } = setup({ autoLockSecs: 60 });
+    clock.advance(60_000);
+    await flushMicrotasks();
+    expect(backend.autoLock).toHaveBeenCalledTimes(1);
+    expect(promptWaitsForTap()).toBe(false);
+    guard.dispose();
+  });
+
+  it("leaving the app asks again on return: the shell's away (not a cover), or the page hidden", async () => {
+    installDeviceBridge({ info: webDeviceInfo("", "?device=ios") });
+    const shell = setup({ autoLockSecs: null, page: fakePage() });
+    await shell.guard.lockNow("manual");
+    shell.emitShell({ kind: "presence", state: "covered" } as ShellEvent);
+    expect(promptWaitsForTap()).toBe(true);
+    shell.emitShell({ kind: "presence", state: "away" } as ShellEvent);
+    expect(promptWaitsForTap()).toBe(false);
+    shell.guard.dispose();
+
+    const page = fakePage();
+    const browser = setup({ autoLockSecs: null, page });
+    await browser.guard.lockNow("manual");
+    expect(promptWaitsForTap()).toBe(true);
+    page.set("hidden");
+    await flushMicrotasks();
+    expect(promptWaitsForTap()).toBe(false);
+    browser.guard.dispose();
+  });
+
+  it("the wallet opening by any path ends the wait, and a lock that failed leaves none", async () => {
+    const opened = setup({ autoLockSecs: null, followGate: true });
+    await opened.guard.lockNow("manual");
+    expect(walletGateClosed()).toBe(true);
+    expect(promptWaitsForTap()).toBe(true);
+    seedLockStatus(opened.client, unlockedStatus(), lockGeneration());
+    await flushMicrotasks();
+    expect(walletGateClosed()).toBe(false);
+    expect(promptWaitsForTap()).toBe(false);
+    opened.guard.dispose();
+
+    const refused = setup({ autoLockSecs: null, lockImpl: () => Promise.reject(new Error("refused")) });
+    expect(await refused.guard.lockNow("manual")).toBe(false);
+    expect(promptWaitsForTap()).toBe(false);
+    refused.guard.dispose();
+  });
+});
+
+describe("a phone's Immediately", () => {
+  const desktop = device.info;
+  afterEach(() => installDeviceBridge({ info: desktop }));
+
+  it("locks when the page is hidden, never after an idle second in front", async () => {
+    installDeviceBridge({ info: webDeviceInfo("", "?device=ios") });
+    const page = fakePage();
+    const { clock, backend, guard } = setup({ autoLockSecs: LOCK_ON_LEAVE_SECS, page });
+    clock.advance(10_000);
+    await flushMicrotasks();
+    expect(backend.autoLock).not.toHaveBeenCalled();
+    page.set("hidden");
+    await flushMicrotasks();
+    expect(backend.autoLock).toHaveBeenCalledTimes(1);
+    guard.dispose();
+  });
+
+  it("a computer with one second saved keeps its idle timer and ignores hiding", async () => {
+    const page = fakePage();
+    const { clock, backend, guard } = setup({ autoLockSecs: LOCK_ON_LEAVE_SECS, page });
+    page.set("hidden");
+    await flushMicrotasks();
+    expect(backend.autoLock).not.toHaveBeenCalled();
+    clock.advance(1_000);
+    await flushMicrotasks();
+    expect(backend.autoLock).toHaveBeenCalledTimes(1);
+    guard.dispose();
+  });
+});
+
+describe("a phone counts the time away from the app", () => {
+  const desktop = device.info;
+  afterEach(() => installDeviceBridge({ info: desktop }));
+  const phone = () => installDeviceBridge({ info: webDeviceInfo("", "?device=ios") });
+
+  it("never locks in front, however long without a tap", async () => {
+    phone();
+    const page = fakePage();
+    const { clock, backend, guard } = setup({ autoLockSecs: 60, page });
+    clock.advance(30 * 60_000);
+    await flushMicrotasks();
+    expect(backend.autoLock).not.toHaveBeenCalled();
+    expect(guard.armed).toBe(false);
+    guard.dispose();
+  });
+
+  it("a short leave does not lock; a leave as long as the setting does, at its end", async () => {
+    phone();
+    const page = fakePage();
+    const { clock, backend, guard } = setup({ autoLockSecs: 60, page });
+    page.set("hidden");
+    clock.advance(30_000);
+    page.set("visible");
+    await flushMicrotasks();
+    expect(backend.autoLock).not.toHaveBeenCalled();
+    clock.advance(10 * 60_000);
+    await flushMicrotasks();
+    expect(backend.autoLock).not.toHaveBeenCalled();
+    page.set("hidden");
+    clock.advance(60_000);
+    await flushMicrotasks();
+    expect(backend.autoLock).toHaveBeenCalledTimes(1);
+    guard.dispose();
+  });
+
+  it("a leave whose timer could not run locks on return", async () => {
+    phone();
+    const page = fakePage();
+    const { clock, backend, guard } = setup({ autoLockSecs: 300, page });
+    page.set("hidden");
+    clock.jumpWithoutFiring(301_000);
+    page.set("visible");
+    await flushMicrotasks();
+    expect(backend.autoLock).toHaveBeenCalledTimes(1);
+    guard.dispose();
+  });
+
+  it("the share sheet, a scanner or a picker of ours is not leaving", async () => {
+    phone();
+    const page = fakePage();
+    const { clock, backend, guard } = setup({ autoLockSecs: 60, page });
+    let close!: () => void;
+    const sheet = overOwnSurface(() => new Promise<void>((r) => (close = r)));
+    page.set("hidden");
+    clock.advance(5 * 60_000);
+    page.set("visible");
+    close();
+    await sheet;
+    await flushMicrotasks();
+    expect(backend.autoLock).not.toHaveBeenCalled();
+    ownSurfaceUntilReturn();
+    page.set("hidden");
+    clock.advance(5 * 60_000);
+    page.set("visible");
+    await flushMicrotasks();
+    expect(backend.autoLock).not.toHaveBeenCalled();
+    // Back in front, the next leave counts again.
+    page.set("hidden");
+    clock.advance(60_000);
+    await flushMicrotasks();
+    expect(backend.autoLock).toHaveBeenCalledTimes(1);
+    guard.dispose();
+  });
+
+  it("where the shell sends presence, it keeps the clock: the renderer's deadline goes and none starts again", async () => {
+    phone();
+    const page = fakePage();
+    const { clock, backend, guard, emitShell } = setup({ autoLockSecs: 60, page });
+    await flushMicrotasks();
+    page.set("hidden");
+    emitShell({ kind: "presence", state: "away" });
+    clock.advance(5 * 60_000);
+    await flushMicrotasks();
+    expect(backend.autoLock).not.toHaveBeenCalled();
+    page.set("visible");
+    emitShell({ kind: "presence", state: "front", awayMs: 300_000 });
+    page.set("hidden");
+    clock.advance(5 * 60_000);
+    page.set("visible");
+    await flushMicrotasks();
+    expect(backend.autoLock).not.toHaveBeenCalled();
+    guard.dispose();
+  });
+
+  it("in a phone app the shell's clock is the only one: a page timer frozen away never locks on wake", async () => {
+    phone();
+    const page = fakePage();
+    const { clock, backend, guard } = setup({ autoLockSecs: 60, page, shellKeepsClock: true });
+    // An in-app browser over the app hides the page before any presence arrives; its timers
+    // freeze, then the page wakes far past the setting.
+    page.set("hidden");
+    clock.jumpWithoutFiring(10 * 60_000);
+    page.set("visible");
+    clock.advance(60_000);
+    await flushMicrotasks();
+    expect(backend.autoLock).not.toHaveBeenCalled();
+    expect(guard.armed).toBe(false);
+    // Nor does a wall clock set back or forward decide anything here.
+    page.set("hidden");
+    clock.advance(24 * 3600_000);
+    page.set("visible");
+    await flushMicrotasks();
+    expect(backend.autoLock).not.toHaveBeenCalled();
+    guard.dispose();
+  });
+
+  it("while the shell keeps the screen on, no touch for the Auto-Lock time locks, a minute at least", async () => {
+    phone();
+    const { clock, backend, client, guard, emitShell, target } = setup({ autoLockSecs: 1, page: fakePage(), shellKeepsClock: true });
+    await flushMicrotasks();
+    emitShell({ kind: "awake", on: true });
+    noNewPinDue(client);
+    clock.advance(50_000);
+    target.dispatchEvent(new Event("pointerdown"));
+    clock.advance(59_000);
+    await flushMicrotasks();
+    expect(backend.autoLock).not.toHaveBeenCalled();
+    // Under a system surface, or away, the shell's clock counts instead; back in front it starts anew.
+    emitShell({ kind: "presence", state: "covered" });
+    clock.advance(5 * 60_000);
+    emitShell({ kind: "presence", state: "front" });
+    clock.advance(59_000);
+    await flushMicrotasks();
+    expect(backend.autoLock).not.toHaveBeenCalled();
+    clock.advance(1_000);
+    await flushMicrotasks();
+    expect(backend.autoLock).toHaveBeenCalledTimes(1);
+    guard.dispose();
+  });
+
+  it("once the screen may sleep again, or with Never, nothing locks in front", async () => {
+    phone();
+    for (const [autoLockSecs, on] of [[60, false], [null, true]] as const) {
+      const { clock, backend, client, guard, emitShell } = setup({ autoLockSecs, page: fakePage(), shellKeepsClock: true });
+      await flushMicrotasks();
+      noNewPinDue(client);
+      emitShell({ kind: "awake", on: true });
+      emitShell({ kind: "awake", on });
+      clock.advance(3600_000);
+      await flushMicrotasks();
+      expect(backend.autoLock).not.toHaveBeenCalled();
+      guard.dispose();
+    }
+  });
+
+  it("a wallet whose lost key waits for a new PIN is not locked in front, until it has one", async () => {
+    phone();
+    const { clock, backend, client, guard, emitShell } = setup({ autoLockSecs: 60, page: fakePage(), shellKeepsClock: true });
+    await flushMicrotasks();
+    emitShell({ kind: "awake", on: true });
+    const key = deviceUnlockKey(client.getQueryData<LockStatus>(keys.lockStatus));
+    expect(client.getQueryDefaults(key).gcTime, "kept while no screen reads it").toBe(Infinity);
+    // Not known yet: it may.
+    clock.advance(3600_000);
+    client.setQueryData(key, {});
+    clock.advance(30_000);
+    client.setQueryData(key, { newPinDue: true });
+    clock.advance(3600_000);
+    await flushMicrotasks();
+    expect(backend.autoLock).not.toHaveBeenCalled();
+    client.setQueryData(key, {});
+    clock.advance(60_000);
+    await flushMicrotasks();
+    expect(backend.autoLock).toHaveBeenCalledTimes(1);
+    guard.dispose();
+  });
+
+  it("Never stays never, in front and away", async () => {
+    phone();
+    const page = fakePage();
+    const { clock, backend, guard } = setup({ autoLockSecs: null, page });
+    page.set("hidden");
+    clock.advance(24 * 3600_000);
+    page.set("visible");
+    await flushMicrotasks();
+    expect(backend.autoLock).not.toHaveBeenCalled();
+    guard.dispose();
   });
 });

@@ -26,6 +26,13 @@ pub fn on_permission_request<R: Runtime>(
     webview: Webview<R>,
     kind: PermissionKind,
 ) -> PermissionResponse {
+    // On Android the request comes on the UI thread, where `url()` waits
+    // for that same thread and wry then aborts the process: the page is the
+    // app's there because the navigation guard lets the web view show
+    // nothing else.
+    #[cfg(mobile)]
+    let app_page = webview.label() == "main";
+    #[cfg(desktop)]
     let app_page = webview.url().is_ok_and(|url| crate::is_app_url(&url));
     permission(kind, app_page)
 }

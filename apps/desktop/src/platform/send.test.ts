@@ -333,7 +333,7 @@ describe("Pay from Platform", () => {
 
     it("never says a payment went through when its group names no winner", () => {
       const credits = (c: string) => `${c} credits`;
-      const copy = { title: "Settled with another payment or move", text: "This payment and another payment or move from the same Platform addresses couldn't both go through, and only one did. DashPay Desktop can't tell which. Before paying again, check whether the recipient was paid." };
+      const copy = { title: "Settled with another payment or move", text: "Only one of this payment and another one from the same Platform addresses went through. Check whether the recipient was paid before paying again." };
       expect(settledBy(unsettled, [row("ps-1", { state: "done", mayLand: false, winnerKnown: false })])).toBe("unknown");
       expect(settledBy(unsettled, [row("ps-1", { state: "replaced", mayLand: false, winnerKnown: false })])).toBe("unknown");
       expect(sendOutcomeCopy({ ...OUTCOME, winnerKnown: false }, credits, null, false)).toEqual(copy);
@@ -377,15 +377,15 @@ describe("Pay from Platform", () => {
 
   it("names the minimum, the shortfall and a held payment or move", () => {
     expect(sendErrorText(appError("credits.send_out_of_range", { kind: "creditMinimum", min: "500000" }), credits)).toBe(
-      "Dash Platform cannot send this amount: the payment, and what it takes from each of your Platform addresses, must be at least 0.000005 tDASH. Try another amount, or Max.",
+      "The amount, and what it takes from each Platform address, must be at least 0.000005 tDASH. Try another amount, or Max.",
     );
     expect(sendErrorText(appError("platform.insufficient_credits", { kind: "credits", needed: "2000000000", available: "1000000000" }), credits)).toBe(
-      "Not enough on your Platform addresses: 0.02 tDASH needed with the fee, 0.01 tDASH available.",
+      "Not enough on Platform: 0.02 tDASH needed with the fee, 0.01 tDASH available.",
     );
     // The text names the way out that exists for what holds.
     const held = (activity: PlatformActivity[]) => sendErrorText(appError("credits.move_pending", { kind: "artifact", artifact: "x-1" }), credits, activity);
-    expect(held([row("x-1")])).toBe("An earlier payment from Platform may still go through. Wait for it to finish, or press Retry that payment: only that same payment can go now.");
-    expect(held([row("x-1", { kind: "moveToCore", to: null })])).toBe("A move to your Dash wallet may still go through. Wait for it to finish, or move again from Transfer on Home.");
+    expect(held([row("x-1")])).toBe("An earlier payment from Platform may still go through. Wait for it, or retry that same payment.");
+    expect(held([row("x-1", { kind: "moveToCore", to: null })])).toBe("A move to your Dash wallet may still go through. Wait for it, or move again from Transfer.");
     expect(held([])).toBe("An earlier payment or move from Platform may still go through. Wait for it to finish.");
     expect(sendErrorText(appError("platform.broadcast_unknown", { kind: "artifact", artifact: "x" }), credits)).toMatch(/may have been sent/);
   });
@@ -396,7 +396,7 @@ describe("Pay from Platform", () => {
     expect(SEND_COPY.fee("a", false)).toBe("Platform fee usually about a");
     expect(SEND_COPY.fee("a", true)).toBe("Platform fee usually about a, from the amount");
     expect(SEND_COPY.feeValue("a")).toBe("usually about a");
-    expect(SEND_COPY.feeSource("a", "b")).toMatch(/usually about a, but it can be more: up to everything that address holds then \(b after this payment, plus anything sent to it later\)/);
+    expect(SEND_COPY.feeSource("a", "b")).toMatch(/usually about a, and at most b\./);
     expect(JSON.stringify(SEND_COPY).toLowerCase()).not.toMatch(/at most|expected/);
   });
 });

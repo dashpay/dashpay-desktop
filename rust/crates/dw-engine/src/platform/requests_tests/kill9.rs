@@ -33,7 +33,7 @@ const PROFILE_CHILD: &str = "platform::requests::tests::kill9::profile_child";
 const PASS: &[u8] = b"kill9 requests";
 
 /// A grant for the sends' Platform writes.
-fn grant(s: &NetworkSession, wallet: WalletId) -> String {
+pub(crate) fn grant(s: &NetworkSession, wallet: WalletId) -> String {
     let purpose = GrantPurpose::PlatformOp {
         max_duffs: 0,
         max_credits: u64::MAX,
@@ -47,7 +47,7 @@ fn grant(s: &NetworkSession, wallet: WalletId) -> String {
 /// [`Fixture`] on `root`: the wallet imported, our identity and Frank's
 /// request added on the first launch, opened as stored on the relaunch;
 /// Platform holding our request if `landed`.
-fn fixture_at(
+pub(crate) fn fixture_at(
     dir: tempfile::TempDir,
     root: &std::path::Path,
     first: bool,

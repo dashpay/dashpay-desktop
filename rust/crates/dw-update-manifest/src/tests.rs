@@ -61,13 +61,24 @@ fn sig_refused(r: Result<Option<Offer>, Rejection>) -> String {
 }
 
 #[test]
+fn a_payload_of_512_mib_is_allowed_but_one_byte_more_is_refused() {
+    let mut manifest: Manifest = serde_json::from_slice(&read("manifests/good.json")).unwrap();
+    let version = Version::parse(&manifest.version).unwrap();
+    let entry = manifest.platforms.get_mut(PLATFORMS[0]).unwrap();
+    entry.size = 512 * 1024 * 1024;
+    entry.check(&version).unwrap();
+    entry.size += 1;
+    assert_eq!(entry.check(&version), Err(Rejection::Size(entry.size)));
+}
+
+#[test]
 fn a_good_manifest_offers_the_platforms_file() {
     let offer = check_named("good").unwrap().unwrap();
     assert_eq!(*offer.version(), Version::new(1, 0, 1));
     assert_eq!(offer.platform(), "linux-x86_64-appimage");
     assert_eq!(
         offer.url(),
-        "https://github.com/PastaPastaPasta/dashwallet-desktop/releases/download/v1.0.1/dashpay-desktop-1.0.1-linux-x86_64.AppImage"
+        "https://github.com/dashpay/dashpay-desktop/releases/download/v1.0.1/dashpay-desktop-1.0.1-linux-x86_64.AppImage"
     );
     assert_eq!(offer.size(), 3);
     assert_eq!(offer.sha256().as_slice(), Sha256::digest(b"foo").as_slice());
@@ -228,6 +239,9 @@ fn a_revoked_or_expired_signing_subkey_is_refused() {
 fn every_content_rule_is_enforced() {
     use Rejection as R;
     type Expected = fn(&Rejection) -> bool;
+    // Keep this aligned with the signed size-huge fixture. It remains over the cap
+    // when MAX_PAYLOAD is lowered, so the test checks the actual refused size.
+    const SIZE_HUGE: u64 = 1 << 30 | 1;
     let cases: &[(&str, Expected)] = &[
         ("channel-candidate", |r| {
             *r == R::Channel("candidate".into())
@@ -277,7 +291,9 @@ fn every_content_rule_is_enforced() {
         ("url-http", |r| matches!(r, R::Url(_))),
         ("platform-missing", |r| matches!(r, R::Platform(_))),
         ("size-zero", |r| *r == R::Size(0)),
-        ("size-huge", |r| *r == R::Size(MAX_PAYLOAD + 1)),
+        ("size-huge", |r| {
+            *r == R::Size(SIZE_HUGE) && SIZE_HUGE > MAX_PAYLOAD
+        }),
         ("sha-uppercase", |r| matches!(r, R::Hash(_))),
         ("sha-short", |r| *r == R::Hash("2c26b46b".into())),
     ];
@@ -359,9 +375,10 @@ fn pin_refusal(armored: &str, fingerprint: &str, refused: &[&str]) -> String {
     }
 }
 
-/// The owner's keys this repository pins (docs/release): the primary key
-/// signs with its signing subkey (or itself) until 2028-08-16, the offline
-/// backup key with itself. The expired signing subkeys are not pinned.
+/// The keys this repository pins (docs/release): the stable release key
+/// signs with itself and never expires; the owner's key, the offline backup,
+/// signs with its signing subkey until 2028-08-16. Its expired signing
+/// subkeys are not pinned.
 #[test]
 fn the_repositorys_owner_keys_pin_their_signers() {
     let root = path("../../../..");
@@ -378,23 +395,25 @@ fn the_repositorys_owner_keys_pin_their_signers() {
     let backup = pin("release-backup-key.asc", "pgp_backup_fingerprint");
     assert_eq!(
         primary.fingerprint(),
-        "29590362EC878A81FD3C202B52527BEDABE87984"
+        "ECD49C103E7D3D731285265B0A6C10C8E8E3EF6E"
     );
     assert_eq!(
         backup.fingerprint(),
-        "60ACF70BF712645049EE6F15EFEAF16686225F64"
+        "29590362EC878A81FD3C202B52527BEDABE87984"
     );
     let at = |t: &str| utc(t).unwrap().unix_timestamp() as u64;
-    // The release key signs only with its signing subkey.
+    for t in ["2026-12-22T18:00:00Z", "2036-12-22T18:00:00Z"] {
+        assert_eq!(
+            primary.signers(at(t)),
+            ["ECD49C103E7D3D731285265B0A6C10C8E8E3EF6E"]
+        );
+    }
+    // The backup key signs only with its signing subkey.
     assert_eq!(
-        primary.signers(at("2026-12-05T18:00:00Z")),
+        backup.signers(at("2026-12-22T18:00:00Z")),
         ["D7E6BFBF42F2156438576D82B5675DB01F917CFA"]
     );
-    assert!(primary.signers(at("2028-08-17T00:00:00Z")).is_empty());
-    assert_eq!(
-        backup.signers(at("2026-12-05T18:00:00Z")),
-        ["60ACF70BF712645049EE6F15EFEAF16686225F64"]
-    );
+    assert!(backup.signers(at("2028-08-17T00:00:00Z")).is_empty());
     // The owner's real signature does not stand in for a test key's, nor
     // the other way round.
     let r = check(

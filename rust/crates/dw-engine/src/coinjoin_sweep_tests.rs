@@ -314,6 +314,34 @@ fn start(f: &Fixture) -> Result<(), EngineError> {
     within(f, f.session.start_mixing(f.wallet))
 }
 
+#[test]
+fn restoring_defaults_cancels_a_pending_start_even_after_reenabling() {
+    let f = fixture(false);
+    f.enable_coinjoin();
+    f.credit_coinjoin(1, COIN);
+    let read = pause_at(&f, |h, p| h.start_after_read = Some(p));
+    let _release = ReleaseOnDrop(vec![Arc::clone(&read)]);
+    let (s, w) = (Arc::clone(&f.session), f.wallet);
+    let starting = f.session.rt.spawn(async move { s.start_mixing(w).await });
+    reached(&read);
+    within(&f, f.session.set_coinjoin_settings(Default::default())).unwrap();
+    f.enable_coinjoin();
+    read.release.notify_one();
+    refused(
+        within(&f, async { starting.await.unwrap() }),
+        CoinJoinFailure::Disabled,
+    );
+    assert!(!f.session.coinjoin.is_mixing(&w));
+    f.session
+        .coinjoin
+        .sweep_hooks
+        .lock()
+        .unwrap()
+        .start_after_read = None;
+    start(&f).unwrap();
+    assert!(f.session.coinjoin.is_mixing(&w));
+}
+
 fn move_running(r: Result<(), EngineError>) {
     assert!(
         matches!(r, Err(EngineError::CoinJoin(CoinJoinFailure::MoveRunning))),
@@ -330,6 +358,7 @@ fn move_running(r: Result<(), EngineError>) {
 #[test]
 fn mixing_does_not_start_while_a_move_runs() {
     let f = fixture(false);
+    f.enable_coinjoin();
     for n in 1..=4 {
         f.credit_coinjoin(n, COIN);
     }
@@ -353,6 +382,7 @@ fn mixing_does_not_start_while_a_move_runs() {
     // A start read its view, then the move claimed the account: the start
     // is refused when it would set the flag.
     let f = fixture(false);
+    f.enable_coinjoin();
     for n in 1..=4 {
         f.credit_coinjoin(n, COIN);
     }
@@ -378,6 +408,7 @@ fn mixing_does_not_start_while_a_move_runs() {
 
     // Between the chunks of a multi-chunk broadcast.
     let f = fixture(false);
+    f.enable_coinjoin();
     for n in 1..=4 {
         f.credit_coinjoin(n, COIN);
     }
@@ -450,6 +481,49 @@ fn a_move_to_the_wallet_pays_bip44() {
     assert_eq!(move_to_wallet(&f).unwrap().txids.len(), 1);
     let path = path_of(&f, &wire.txs()[0].output[0].script_pubkey);
     assert!(is_bip44_path(&path, dashcore::Network::Regtest), "{path}");
+}
+
+#[test]
+fn a_move_to_the_wallet_skips_issued_addresses_for_every_chunk() {
+    let f = fixture(false);
+    for n in 1..=4 {
+        f.credit_coinjoin(n, COIN);
+    }
+    let wire = hook(&f, 2, &[]);
+    let current = || {
+        f.engine
+            .block_on(f.session.current_receive_address(f.wallet))
+            .unwrap()
+    };
+    let request = current().address;
+    let issued = f
+        .engine
+        .block_on(f.session.next_receive_address(f.wallet, None))
+        .unwrap();
+    f.session
+        .live()
+        .unwrap()
+        .appdb
+        .add_receive_request(&f.wallet.to_string(), 1, &request, Some(COIN), None, None)
+        .unwrap();
+    let expected = current().address;
+    assert_ne!(expected, request);
+    assert_ne!(expected, issued.address);
+
+    assert_eq!(move_to_wallet(&f).unwrap().txids.len(), 2);
+    let destinations = wire
+        .txs()
+        .iter()
+        .map(|tx| {
+            dashcore::Address::from_script(&tx.output[0].script_pubkey, dashcore::Network::Regtest)
+                .unwrap()
+                .to_string()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(destinations[0], expected);
+    assert_ne!(destinations[0], destinations[1]);
+    assert!(!destinations.contains(&request));
+    assert!(!destinations.contains(&issued.address));
 }
 
 /// Q3's interrupted round, for both sweeps: chunk 1 out, chunk 2 of unknown
@@ -1149,7 +1223,7 @@ fn an_abandoned_chunk_is_not_sent_again_after_reconnect_or_restart() {
 
 fn start_sweep_spv(f: &Fixture) {
     within(f, async {
-        f.session.start_spv().await?;
+        f.session.start_spv_unreachable().await?;
         while !f.session.sync_snapshot()?.running {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
@@ -2641,6 +2715,7 @@ fn a_reset_of_chain_data_waits_for_mixing_and_a_signed_rounds_inputs() {
 #[test]
 fn mixing_does_not_start_while_chain_data_is_reset() {
     let f = fixture(false);
+    f.enable_coinjoin();
     for n in 1..=4 {
         f.credit_coinjoin(n, COIN);
     }

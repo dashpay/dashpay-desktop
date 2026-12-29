@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { CLUB, HOME, OLD } from "../src/fixture/masternodes";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
-import { fixtureUrl, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 import { checkArea, PSEUDO, readFirst } from "./pseudo";
 
 // Localization (MP-14): Masternodes ▸ My masternodes under the two pseudo-locales (./pseudo.ts): the
@@ -17,7 +17,6 @@ const DATA = [
   /^[1-9A-HJ-NP-Za-km-z]{4}…[1-9A-HJ-NP-Za-km-z]{4}$/,
   /^⁨?[A-Z][a-z]{2} \d{1,2}(, \d{4})?⁩?$/,
   /^—$/,
-  /^fixture: [a-z ]+$/,
 ];
 
 const open = async (page: Page, scenario: string, theme: Theme, lang: string, extra = "") => {
@@ -77,7 +76,7 @@ export const STATES: Record<string, State> = {
   locked: { scenario: "mn-locked", roots: PAGE, go: async (p) => (await select(p, CLUB), await expect(p.getByTestId("mn-unlock")).toBeVisible()) },
 };
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   for (const pseudo of PSEUDO)
     for (const [name, s] of Object.entries(STATES))
       test(`My masternodes ${name} shows only catalog text under ${pseudo[0]}, fits, and passes axe, ${theme}`, async ({ page }, info) => {
@@ -98,14 +97,13 @@ for (const theme of THEMES)
 test("My masternodes follows a language change with no reload", async ({ page }) => {
   const errors = trackPageErrors(page);
   await open(page, "mn-list", "light", "en");
-  await expect(page.getByTestId("masternodes-tabs-myMasternodes")).toHaveText("My masternodes");
-  await expect(page.getByTestId("mn-list-height")).toHaveText("Masternode list at block 1,214,880");
+  await expect(page.getByTestId("masternodes-tabs-myMasternodes")).toHaveText("My nodes");
   await expect(page.getByTestId("mn-group-retired")).toContainText("Retired (1)");
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "settings" } as never));
   await page.getByTestId("settings-tabs-general").click();
   await page.getByTestId("settings-language").selectOption("en-XA");
   await page.getByTestId("sidebar-masternodes").click();
-  for (const id of ["masternodes-tabs-myMasternodes", "masternodes-tabs-names", "mn-list-height", "mn-pane-chip", "mn-retired-toggle"]) await expect(page.getByTestId(id)).toHaveText(/^⟦.+⟧$/);
+  for (const id of ["masternodes-tabs-myMasternodes", "masternodes-tabs-names", "mn-pane-chip", "mn-retired-toggle"]) await expect(page.getByTestId(id)).toHaveText(/^⟦.+⟧$/);
   expect(errors).toEqual([]);
 });
 
@@ -141,7 +139,6 @@ test.describe("amounts and counts keep their order under ar-XB", () => {
     await readFirst(page.getByTestId("mn-roles").locator("li", { hasText: /\p{Nd}/u }), "a masternode's collateral", COLLATERAL);
     await go(page, "mn-empty-coin");
     await readFirst(page.getByTestId("mn-empty-coin"), "the collateral coin", COLLATERAL);
-    await readFirst(page.getByTestId("mn-empty").locator("li").first(), "Own one", COLLATERAL);
   });
 
   test("the operator's share is read number first, then %", async ({ page }) => {

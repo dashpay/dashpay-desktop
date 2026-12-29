@@ -3,14 +3,23 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { useBackend } from "../api/queries";
-import { IS_MAC } from "../app/sidebar";
+import { device, type DeviceOs } from "../app/device";
 import { useT } from "../i18n";
 import { useModel } from "../onboarding/model";
 import { DashButton } from "./basics";
-import { CameraScanModel, grabFrame, type CameraState } from "./cameraScan";
+import { CameraScanModel, grabFrame, showStream, type CameraState } from "./cameraScan";
 import { Sheet } from "./sheet";
+import { SelectMenu } from "./SelectMenu";
 
-const IS_WINDOWS = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+/** Where each OS lets the user give the camera back: its own settings path. */
+const DENIED_HELP = {
+  macos: "components.camera.deniedMac",
+  windows: "components.camera.deniedWindows",
+  ios: "components.camera.deniedIos",
+  android: "components.camera.deniedAndroid",
+  linux: "components.camera.deniedLinux",
+  web: "components.camera.deniedLinux",
+} as const satisfies Record<DeviceOs, string>;
 
 /** The camera's live preview; `onCodes` gets the first frame's codes, as an image's. */
 export function CameraScanSheet({ testId, onClose, onCodes }: { testId: string; onClose: () => void; onCodes: (texts: string[]) => void }) {
@@ -48,10 +57,8 @@ export function CameraScanSheet({ testId, onClose, onCodes }: { testId: string; 
   const stream = model.stream;
   useEffect(() => {
     const el = video.current;
-    if (!el) return;
-    el.srcObject = stream;
-    if (stream) void el.play().catch(() => undefined);
-  }, [stream]);
+    return el ? showStream(el, stream, () => model.stalled()) : undefined;
+  }, [stream, model]);
 
   const state = model.state;
   const live = state.kind === "live";
@@ -66,16 +73,18 @@ export function CameraScanSheet({ testId, onClose, onCodes }: { testId: string; 
         {live ? t("components.camera.hint") : " "}
       </p>
       {live && state.cameras.length > 1 && (
-        <label className="form-field" htmlFor={`${id}-camera`}>
-          {t("components.camera.camera")}
-          <select id={`${id}-camera`} data-testid={`${testId}-picker`} value={state.deviceId ?? ""} onChange={(e) => void model.pick(e.target.value)}>
-            {state.cameras.map((c, i) => (
-              <option key={c.deviceId} value={c.deviceId}>
-                {c.label || t("components.camera.unnamed", { n: i + 1 })}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="form-field">
+          <span id={`${id}-camera`}>{t("components.camera.camera")}</span>
+          <SelectMenu
+            label={t("components.camera.camera")}
+            labelledBy={`${id}-camera`}
+            testId={`${testId}-picker`}
+            value={state.deviceId ?? ""}
+            placeholder={t("components.camera.default")}
+            options={state.cameras.map((c, i) => ({ value: c.deviceId, label: c.label || t("components.camera.unnamed", { n: i + 1 }) }))}
+            onChange={(deviceId) => void model.pick(deviceId)}
+          />
+        </div>
       )}
       <div className="sheet-actions">
         <DashButton type="button" variant="tintedGray" data-testid={`${testId}-cancel`} onClick={onClose}>
@@ -91,14 +100,14 @@ export function CameraScanSheet({ testId, onClose, onCodes }: { testId: string; 
   );
 }
 
-function CameraMessage({ state, testId }: { state: CameraState; testId: string }) {
+export function CameraMessage({ state, testId }: { state: CameraState; testId: string }) {
   const t = useT();
   let title: string;
   let detail: string | null = null;
   switch (state.kind) {
     case "denied":
       title = t("components.camera.denied");
-      detail = t(IS_MAC ? "components.camera.deniedMac" : IS_WINDOWS ? "components.camera.deniedWindows" : "components.camera.deniedLinux");
+      detail = t(DENIED_HELP[device.info.os]);
       break;
     case "noCamera":
       title = t("components.camera.noCamera");

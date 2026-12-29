@@ -2,6 +2,7 @@
 
 use bech32::Bech32;
 use bech32::primitives::decode::CheckedHrpstring;
+use sha3::{Digest, Keccak256};
 
 const BASE58: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
@@ -23,6 +24,7 @@ pub(crate) fn is_evm_chain(chain: &str) -> bool {
     matches!(
         chain,
         "ETH" | "ARB" | "AVAX" | "BASE" | "BSC" | "BERA" | "MONAD" | "POL" | "OP" | "GNO" | "XLAYER"
+            | "SCROLL" | "PLASMA" | "HOOD" | "ADI"
     )
 }
 
@@ -54,13 +56,16 @@ pub(crate) fn validate_external_address(chain: &str, address: &str) -> Result<()
 
     let looks_evm = is_evm_address(addr);
     if is_evm_chain(&chain) {
-        return if looks_evm {
-            Ok(())
-        } else {
-            Err(format!(
+        if !looks_evm {
+            return Err(format!(
                 "Enter a valid {} (0x…) address.",
                 chain_display_name(&chain)
-            ))
+            ));
+        }
+        return if eip55_ok(&addr[2..]) {
+            Ok(())
+        } else {
+            Err(typo(&chain))
         };
     }
     if looks_evm {
@@ -99,11 +104,12 @@ pub(crate) fn validate_external_address(chain: &str, address: &str) -> Result<()
         }
         "TRON" => addr.len() == 34 && addr.starts_with('T') && is_base58(addr),
         "TON" => validate_ton(addr),
+        // Neither has a checksum of its own, so a cut-off one must not pass. Starknet's may leave out leading zeros.
         "SUI" | "STRK" => {
-            (addr.starts_with("0x") || addr.starts_with("0X"))
-                && (3..=66).contains(&addr.len())
-                && is_hex(&addr[2..])
+            let digits = if chain == "SUI" { 64..=64 } else { 60..=64 };
+            addr.strip_prefix("0x").or(addr.strip_prefix("0X")).is_some_and(|hex| digits.contains(&hex.len()) && is_hex(hex))
         }
+        "STELLAR" => addr.len() == 56 && addr.starts_with(['G', 'C']) && base32(addr).is_some(),
         "THOR" => validate_bech32_exact(addr, "thor1", 38),
         "MAYA" => validate_bech32_exact(addr, "maya1", 38),
         "KUJI" => validate_bech32_exact(addr, "kujira1", 38),
@@ -117,12 +123,31 @@ pub(crate) fn validate_external_address(chain: &str, address: &str) -> Result<()
         ));
     }
     if !checksum_ok(&chain, addr) {
-        return Err(format!(
-            "That {} address has a typo. Check it and try again.",
-            chain_display_name(&chain)
-        ));
+        return Err(typo(&chain));
     }
     Ok(())
+}
+
+fn typo(chain: &str) -> String {
+    format!(
+        "That {} address has a typo. Check it and try again.",
+        chain_display_name(chain)
+    )
+}
+
+/// EIP-55: the case of an address's hex letters is its checksum, a letter
+/// upper case where the Keccak-256 of the lower-case hex has a digit of 8
+/// or more. An address all in one case carries none.
+fn eip55_ok(hex: &str) -> bool {
+    let has = |case: fn(&u8) -> bool| hex.as_bytes().iter().any(case);
+    if !has(u8::is_ascii_uppercase) || !has(u8::is_ascii_lowercase) {
+        return true;
+    }
+    let hash = Keccak256::digest(hex.to_ascii_lowercase());
+    hex.bytes().enumerate().all(|(i, c)| {
+        let digit = (hash[i / 2] >> (4 * (1 - i % 2))) & 0xf;
+        c.is_ascii_digit() || c.is_ascii_uppercase() == (digit >= 8)
+    })
 }
 
 fn checksum_ok(chain: &str, addr: &str) -> bool {
@@ -132,11 +157,42 @@ fn checksum_ok(chain: &str, addr: &str) -> bool {
         "BCH" if addr.starts_with(['1', '3']) => base58check_len(addr) == Some(21),
         "DOGE" | "TRON" => base58check_len(addr) == Some(21),
         "ZEC" => base58check_len(addr) == Some(22),
+        "STELLAR" => stellar_checksum_ok(addr),
         "THOR" => bech32_ok(addr, "thor"),
         "MAYA" => bech32_ok(addr, "maya"),
         "KUJI" => bech32_ok(addr, "kujira"),
         _ => true,
     }
+}
+
+fn base32(text: &str) -> Option<Vec<u8>> {
+    let (mut held, mut bits, mut bytes) = (0u32, 0, Vec::new());
+    for b in text.bytes() {
+        let value = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'2'..=b'7' => b - b'2' + 26,
+            _ => return None,
+        };
+        held = ((held << 5) | u32::from(value)) & 0xfff;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((held >> bits) as u8);
+        }
+    }
+    Some(bytes)
+}
+
+/// A Stellar address ends in its own CRC16 (XMODEM, low byte first).
+fn stellar_checksum_ok(addr: &str) -> bool {
+    let Some(bytes) = base32(addr).filter(|b| b.len() == 35) else {
+        return false;
+    };
+    let (payload, checksum) = bytes.split_at(33);
+    let crc = payload.iter().fold(0u16, |crc, byte| {
+        (0..8).fold(crc ^ (u16::from(*byte) << 8), |c, _| if c & 0x8000 != 0 { (c << 1) ^ 0x1021 } else { c << 1 })
+    });
+    checksum == crc.to_le_bytes()
 }
 
 fn base58check_len(addr: &str) -> Option<usize> {
@@ -280,6 +336,20 @@ pub(crate) fn chain_display_name(chain: &str) -> &'static str {
         "THOR" => "THORChain",
         "MAYA" => "Maya",
         "KUJI" => "Kujira",
+        "STELLAR" => "Stellar",
+        "APTOS" => "Aptos",
+        "ABS" => "Abstract",
+        "SCROLL" => "Scroll",
+        "PLASMA" => "Plasma",
+        "MOVEMENT" => "Movement",
+        "ALEO" => "Aleo",
+        "MIDEN" => "Miden",
+        "FOGO" => "Fogo",
+        "HOOD" => "Robinhood Chain",
+        "HYPERCORE" => "HyperCore",
+        "ADI" => "ADI Chain",
+        "QTC" => "QTC",
+        "PRL" => "PRL",
         "DASH" => "Dash",
         _ => "External",
     }
@@ -290,19 +360,22 @@ pub(crate) fn example_address(chain: &str) -> Option<&'static str> {
     match chain.to_ascii_uppercase().as_str() {
         "BTC" => Some("bc1qxhgnnp745zryn2ud8hm6k3mygkkpkm35020js0"),
         "ETH" | "ARB" | "AVAX" | "BASE" | "BSC" | "BERA" | "GNO" | "MONAD" | "OP" | "POL"
-        | "XLAYER" => Some("0x51a1449b3B6D635EddeC781cD47a99221712De97"),
+        | "XLAYER" | "SCROLL" | "PLASMA" | "HOOD" | "ADI" => Some("0x51a1449b3B6D635EddeC781cD47a99221712De97"),
         "BCH" => Some("qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a"),
         "DOGE" => Some("DH5yaieqoZN36fDVciNyRueRGvGLR3mr7L"),
         "LTC" => Some("ltc1qd5wm03t5kcdupjuyq5jffpuacnaqahvfsdu8smf8z0u0pqdqpatqsdrn8h"),
         "SOL" => Some("DYw8jCTfwHNRJhhmFcbXvVDTqWMEVFBX6ZKUmG5CNSKK"),
         "NEAR" => Some("alice.near"),
-        "ADA" => Some("addr1q9c8e2wjwj4uxsmrk2lqkkpqalwzvxgyx7uxjkfeg7xc3xa07c6qzwrcfh2x4f4z4uyez5lpd07v3jkh3ttn0xc2x7qspewtaa"),
-        "XRP" => Some("rEb8TK3gBgk5auZkwc6sHnwrGVJH8DuaLh"),
-        "TRON" => Some("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"),
+        "ADA" => Some("addr1qx2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgse35a3x"),
+        // Not an account that requires a destination tag: those are never quoted.
+        "XRP" => Some("rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH"),
+        // Not a token's own contract: USDT is never quoted to it.
+        "TRON" => Some("TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL"),
         "TON" => Some("EQDrjaLahLkMB-hMCmkzOyBuHJ139ZUYmPHu6RRBKnbdLIYI"),
         "SUI" => Some("0xd1b72982e40348d069bb1ff701e634c117bb5f741f44dff91e472d3b01461e55"),
-        "STRK" => Some("0x05dcaeae5fde9a4cdb44ea21cba29ad9e6e0c1e9ae7e7e2b6b2f0f6e2e3e4e5e6"),
+        "STRK" => Some("0x049d36570d4e46f48e99674bd3fcc84644ddd6b96f7c741b1562b82f9e004dc7"),
         "ZEC" => Some("t1K79TgQbqu74d6rBmsMu2oFEXEwAmdYiT7"),
+        "STELLAR" => Some("GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ"),
         "THOR" => Some("thor166n4w5039meulfa3p6ydg60ve6ueac7tlt0jws"),
         "MAYA" => Some("maya166n4w5039meulfa3p6ydg60ve6ueac7tlu37cq"),
         _ => None,
@@ -316,8 +389,8 @@ mod tests {
     #[test]
     fn validates_major_chains_and_rejects_cross_chain_and_dash() {
         assert!(validate_external_address("BTC", "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh").is_ok());
-        assert!(validate_external_address("ETH", "0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb1").is_ok());
-        assert!(validate_external_address("ARB", "0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb1").is_ok());
+        assert!(validate_external_address("ETH", "0x742d35cC6634c0532925A3b844bc9E7595F0beB1").is_ok());
+        assert!(validate_external_address("ARB", "0x742d35cC6634c0532925A3b844bc9E7595F0beB1").is_ok());
         assert!(validate_external_address("SOL", "DYw8jCTfwHNRJhhmFcbXvVDTqWMEVFBX6ZKUmG5CNSKK").is_ok());
         assert!(validate_external_address("NEAR", "alice.near").is_ok());
         assert!(validate_external_address("THOR", "thor166n4w5039meulfa3p6ydg60ve6ueac7tlt0jws").is_ok());
@@ -329,8 +402,8 @@ mod tests {
         assert!(validate_external_address("BTC", "Xs6DNcUzKPYSvDDxpwFdDpGk4kNqhnUQ1T").is_err());
         assert!(validate_external_address("SOL", "Xs6DNcUzKPYSvDDxpwFdDpGk4kNqhnUQ1T").is_err());
         // EVM address rejected for non-EVM chain.
-        assert!(validate_external_address("BTC", "0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb1").is_err());
-        assert!(validate_external_address("NEAR", "0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb1").is_err());
+        assert!(validate_external_address("BTC", "0x742d35cC6634c0532925A3b844bc9E7595F0beB1").is_err());
+        assert!(validate_external_address("NEAR", "0x742d35cC6634c0532925A3b844bc9E7595F0beB1").is_err());
     }
 
     #[test]
@@ -386,9 +459,83 @@ mod tests {
         }
     }
 
+    /// EIP-55's own test addresses, on every chain that uses them.
     #[test]
-    fn checksummed_example_addresses_validate() {
-        for chain in ["BTC", "LTC", "DOGE", "ZEC", "TRON", "THOR", "MAYA"] {
+    fn a_mixed_case_evm_address_is_checked_and_one_case_carries_no_checksum() {
+        const VECTORS: [&str; 8] = [
+            "0x52908400098527886E0F7030069857D2E4169EE7",
+            "0x8617E340B3D01FA5F11F306F4090FD50E238070D",
+            "0xde709f2102306220921060314715629080e2fb77",
+            "0x27b1fdb04752bbc536007a920d24acb045561c26",
+            "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+            "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359",
+            "0xdbF03B407c01E7cD3CBea99509d93f8DDDC8C6FB",
+            "0xD1220A0cf47c7B9Be7A2E6BA89F429762e7b9aDb",
+        ];
+        for chain in [
+            "ETH", "ARB", "AVAX", "BASE", "BSC", "BERA", "MONAD", "POL", "OP", "GNO", "XLAYER", "SCROLL",
+            "PLASMA", "HOOD", "ADI",
+        ] {
+            let typo = Err(format!(
+                "That {} address has a typo. Check it and try again.",
+                chain_display_name(chain)
+            ));
+            for addr in VECTORS {
+                assert_eq!(validate_external_address(chain, addr), Ok(()), "{chain} {addr}");
+                let hex = &addr[2..];
+                for one_case in [
+                    format!("0x{}", hex.to_ascii_lowercase()),
+                    format!("0x{}", hex.to_ascii_uppercase()),
+                ] {
+                    assert_eq!(validate_external_address(chain, &one_case), Ok(()), "{one_case}");
+                }
+            }
+            // One digit changed, two swapped, and one letter in the other case.
+            for addr in [
+                "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAec",
+                "0x5aAeb6053F3E94C9b9A09f33669453E7Ef1BeAed",
+                "0x5aaeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+            ] {
+                assert_eq!(validate_external_address(chain, addr), typo, "{chain} {addr}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_mistyped_stellar_and_a_cut_off_starknet_address_are_refused() {
+        let stellar = example_address("STELLAR").unwrap();
+        assert_eq!(
+            validate_external_address("STELLAR", &stellar.replace("GMZ", "GMB")),
+            Err("That Stellar address has a typo. Check it and try again.".into())
+        );
+        assert_eq!(validate_external_address("STELLAR", "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75"), Ok(()));
+        for wrong in [format!("{stellar}?memo=1"), format!("{stellar}:1"), stellar.to_ascii_lowercase(), stellar[..55].to_owned()] {
+            assert!(validate_external_address("STELLAR", &wrong).is_err(), "{wrong}");
+        }
+        for chain in ["STRK", "SUI"] {
+            let full = example_address(chain).unwrap();
+            assert_eq!(validate_external_address(chain, full), Ok(()));
+            assert!(validate_external_address(chain, &full[..20]).is_err(), "{chain}");
+        }
+    }
+
+    #[test]
+    fn chains_the_provider_lists_have_names() {
+        assert_eq!(chain_display_name(&canonical_chain("stellar")), "Stellar");
+        for slug in [
+            "abs", "adi", "aleo", "aptos", "arb", "avax", "base", "bch", "bera", "bsc", "btc", "cardano", "doge", "eth", "fogo", "gnosis", "hood",
+            "hypercore", "ltc", "miden", "monad", "movement", "near", "op", "plasma", "pol", "prl", "qtc", "scroll", "sol", "starknet", "sui",
+            "ton", "tron", "xlayer", "xrp", "zec",
+        ] {
+            assert_ne!(chain_display_name(&canonical_chain(slug)), "External", "{slug}");
+        }
+    }
+
+    #[test]
+    fn example_addresses_validate() {
+        for chain in [
+            "BTC", "ETH", "GNO", "SCROLL", "PLASMA", "HOOD", "ADI", "BCH", "DOGE", "LTC", "SOL", "NEAR", "ADA", "XRP", "TRON", "TON", "SUI", "STRK", "ZEC", "STELLAR", "THOR", "MAYA",
+        ] {
             let addr = example_address(chain).expect("example");
             assert_eq!(validate_external_address(chain, addr), Ok(()), "{chain} {addr}");
         }

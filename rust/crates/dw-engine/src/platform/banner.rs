@@ -8,6 +8,7 @@
 //! (`docs/design/BL-153-dashpay-status.md`); [`NetworkSession::dashpay_status_of`]
 //! gathers what they read.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,7 +23,7 @@ use super::names::same_name;
 use super::registration_flow::failure_of;
 use super::registration_rows::{Decoded, Funding, Phase};
 use super::runtime::guard;
-use super::startup::{DashPayStatus, NoIdentityReason, StartupStatus};
+use super::startup::{DashPayStatus, NoIdentityReason, OpenContest, StartupStatus};
 use crate::events::{SessionHub, unix_now};
 use crate::{EngineError, NetworkSession, PlatformChange, WalletId};
 
@@ -94,14 +95,17 @@ pub(super) fn derive_status(i: &StatusInputs) -> DashPayStatus {
     if let Some(row) = newest(creating_main) {
         return registering(row);
     }
-    if let Some(m) = i.main.as_ref()
-        && let Some((label, ends_at)) = open_contest(i, m)
-    {
+    let mut contests = (i.main.as_ref())
+        .map(|m| open_contests(i, m))
+        .unwrap_or_default()
+        .into_iter();
+    if let Some(OpenContest { label, ends_at }) = contests.next() {
         return DashPayStatus::ContestPending {
             identity: main.to_owned(),
             label,
             ends_at,
             vote_poll_ms: None,
+            others: contests.collect(),
         };
     }
     DashPayStatus::Ready {
@@ -150,12 +154,13 @@ fn before_name(p: Phase) -> bool {
     )
 }
 
-/// The main identity's open contest for a name it does not show yet, on a
-/// live read (D6): its label and end, `None` while the watch has not read
-/// it. Other names the identity owns do not hide it.
-fn open_contest(i: &StatusInputs, m: &MainIdentity) -> Option<(String, Option<u64>)> {
+/// The main identity's open contests for names it does not show yet, on a
+/// live read (D6): the newest `Contested` registration's, then the watched
+/// ones by their end. An end is `None` while the watch has not read it.
+/// Other names the identity owns do not hide them.
+fn open_contests(i: &StatusInputs, m: &MainIdentity) -> Vec<OpenContest> {
     if !i.live {
-        return None;
+        return Vec::new();
     }
     let shown = |label: &str| m.names.iter().any(|n| same_name(n, label));
     let open = |w: &&ContestWatch| {
@@ -165,24 +170,38 @@ fn open_contest(i: &StatusInputs, m: &MainIdentity) -> Option<(String, Option<u6
     };
     // A `Contested` flow whose contest the watch ended stays `Contested`
     // while its profile step is parked: only a contest still open counts.
-    let registered = newest(i.registrations.iter().filter(|r| {
-        r.identity.as_deref() == Some(m.identity.as_str())
-            && in_progress(r) == Some(Phase::Contested)
-            && m.open_contests.iter().any(|c| same_name(c, &r.label))
-            && !shown(&r.label)
-    }));
-    let label = match registered {
-        Some(row) => row.label.clone(),
-        None => (i.contests.iter().filter(open))
-            .min_by_key(|w| (w.ends_at == 0, w.ends_at, w.label.as_str()))?
-            .label
-            .clone(),
-    };
-    let ends_at = watch_of(&i.contests, &m.identity, &label)
-        .filter(open)
-        .map(|w| w.ends_at)
-        .filter(|&end| end > 0);
-    Some((label, ends_at))
+    let mut registered: Vec<_> = (i.registrations.iter())
+        .filter(|r| {
+            r.identity.as_deref() == Some(m.identity.as_str())
+                && in_progress(r) == Some(Phase::Contested)
+                && m.open_contests.iter().any(|c| same_name(c, &r.label))
+                && !shown(&r.label)
+        })
+        .collect();
+    registered.sort_by_key(|r| Reverse(r.id));
+    let mut watched: Vec<_> = i.contests.iter().filter(open).collect();
+    watched.sort_by_key(|w| (w.ends_at == 0, w.ends_at, w.label.as_str()));
+
+    let mut rows = registered.iter().map(|r| &r.label);
+    let newest = rows.next();
+    let labels = (newest.into_iter())
+        .chain(watched.iter().map(|w| &w.label))
+        .chain(rows);
+    let mut contests: Vec<OpenContest> = Vec::new();
+    for label in labels {
+        if contests.iter().any(|c| same_name(&c.label, label)) {
+            continue;
+        }
+        let ends_at = watch_of(&i.contests, &m.identity, label)
+            .filter(open)
+            .map(|w| w.ends_at)
+            .filter(|&end| end > 0);
+        contests.push(OpenContest {
+            label: label.clone(),
+            ends_at,
+        });
+    }
+    contests
 }
 
 /// The row's phase while its flow is in progress: short of `Done`, and not

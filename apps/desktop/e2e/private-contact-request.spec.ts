@@ -6,7 +6,7 @@ import { artifactPath, authorize, fixtureUrl, fontsReady, THEMES, trackPageError
 // public, which would publish what the sender kept private, so Accept is refused in words that say
 // so and point to Ignore, which still dismisses the request.
 
-const PRIVATE = "They sent you a private contact request. DashPay Desktop can't reply to private requests yet, so it can't be accepted here. You can ignore it.";
+const PRIVATE = "They sent you a private contact request, which this version can't accept. You can ignore it.";
 
 async function openContacts(page: Page, theme: Theme) {
   const errors = trackPageErrors(page);
@@ -25,18 +25,17 @@ for (const theme of THEMES) {
   test(`#1298 accepting a private request says why it can't be accepted here; Ignore dismisses it (${theme})`, async ({ page }, info) => {
     const errors = await openContacts(page, theme);
     await row(page, "Grace Hopper").click();
-    await page.getByTestId("contact-accept").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("contact-accept"));
     await expect(page.getByText(PRIVATE)).toBeVisible();
     await expect(page.getByTestId("contact-accept")).toHaveText("Accept");
-    await expect(names(page, "requests")).toHaveText(["heidi", "Grace Hopper"]);
+    await expect(names(page, "requests")).toHaveText(["@heidi", "Grace Hopper"]);
     expect(await seriousAxeViolations(page)).toEqual([]);
     await fontsReady(page);
     await page.screenshot({ path: artifactPath(info, `private-request-refused-${theme}.png`) });
 
     await page.getByTestId("contact-ignore").click();
     await expect(page.getByTestId("contact-unignore")).toBeVisible();
-    await expect(names(page, "requests")).toHaveText(["heidi"]);
+    await expect(names(page, "requests")).toHaveText(["@heidi"]);
     expect(errors).toEqual([]);
   });
 }
@@ -44,8 +43,7 @@ for (const theme of THEMES) {
 test("#1298 a public request from someone else is still accepted", async ({ page }) => {
   const errors = await openContacts(page, "light");
   await row(page, "heidi").click();
-  await page.getByTestId("contact-accept").click();
-  await authorize(page);
-  await expect(page.locator(".toast-host")).toHaveText("You and heidi are now contacts.");
+  await authorize(page, page.getByTestId("contact-accept"));
+  await expect(page.locator(".toast-host")).toHaveText("You and @heidi are now contacts.");
   expect(errors).toEqual([]);
 });

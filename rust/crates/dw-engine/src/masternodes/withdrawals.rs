@@ -282,7 +282,6 @@ fn quote_of(q: &Quote, pro_tx_hash: String, network: Network) -> WithdrawalQuote
             fee_credits: q.rules.fee,
         },
         owner_destination: q.owner_destination.as_ref().map(destination_of),
-        owner_payout_unknown: q.owner_payout_unknown,
         payout_destination: q.payout_destination.as_ref().map(destination_of),
         status: WithdrawalPlatformStatus {
             identity_found: s.identity_found,

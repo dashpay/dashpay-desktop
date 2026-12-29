@@ -29,17 +29,16 @@ use crate::platform::shielded_pool::drain_passes;
 const MIXING_LOCK_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Which vault grant kinds a flow's lease may carry: a `PlatformOp`, plus a
-/// `Spend` for "Accept and pay"'s payment (§16.1); a contact payment's own
-/// lease only the `Spend` (DP3-01), as a proposal's fee (MG-06 D10) and a
+/// `Spend` for "Accept and pay"'s payment (§16.1), or the `Payment` that
+/// names it; a contact payment's own lease only that (DP3-01), as a proposal's fee (MG-06 D10) and a
 /// CoinJoin drain its coins (0.2 MIX-SHIELD: no `PlatformOp` grant reaches a
 /// CoinJoin coin); the masternode flows their own grant alone (MG-05 §4), as
 /// a masternode withdrawal (MG-13 P12).
 fn kinds_for(flow: FlowKind) -> &'static [GrantKind] {
     match flow {
-        FlowKind::AcceptAndPay => &[GrantKind::PlatformOp, GrantKind::Spend],
-        FlowKind::ContactPayment | FlowKind::Proposal | FlowKind::ShieldDrain => {
-            &[GrantKind::Spend]
-        }
+        FlowKind::AcceptAndPay => &[GrantKind::PlatformOp, GrantKind::Payment, GrantKind::Spend],
+        FlowKind::ContactPayment => &[GrantKind::Payment, GrantKind::Spend],
+        FlowKind::Proposal | FlowKind::ShieldDrain => &[GrantKind::Spend],
         FlowKind::Voting => &[GrantKind::Governance],
         FlowKind::MasternodeRegistration
         | FlowKind::KeyChange
@@ -48,6 +47,7 @@ fn kinds_for(flow: FlowKind) -> &'static [GrantKind] {
         FlowKind::MasternodeWithdraw => &[GrantKind::MasternodeWithdraw],
         FlowKind::AppConnect => &[GrantKind::AppConnect],
         FlowKind::AppDisconnect => &[GrantKind::AppDisconnect],
+        FlowKind::AppSign => &[GrantKind::AppSign],
         FlowKind::Registration
         | FlowKind::TopUp
         | FlowKind::Withdraw
@@ -61,6 +61,7 @@ fn kinds_for(flow: FlowKind) -> &'static [GrantKind] {
         | FlowKind::PlatformAddressSend
         | FlowKind::ContactPayFromBalance
         | FlowKind::MarketplaceTrade
+        | FlowKind::TokenTransfer
         | FlowKind::Shield
         | FlowKind::PlatformAddressFund
         | FlowKind::ShieldedSpend => &[GrantKind::PlatformOp],
@@ -114,7 +115,8 @@ pub(crate) fn issue(
             .copied()
             .find(|k| vault.check_grant(g, *k, Some(&wallet.0)).is_ok())
             .ok_or(LeaseError::Invalid)?;
-        if kinds.contains(&kind) {
+        let pays = |k: &GrantKind| matches!(k, GrantKind::Payment | GrantKind::Spend);
+        if kinds.contains(&kind) || (pays(&kind) && kinds.iter().any(pays)) {
             // One grant per kind; a set is summed per purpose by kind.
             return Err(LeaseError::Invalid);
         }
@@ -145,15 +147,22 @@ pub(crate) fn issue(
     order.sort_by_key(|(_, k)| {
         !matches!(
             **k,
-            GrantKind::PlatformOp | GrantKind::AppConnect | GrantKind::AppDisconnect
+            GrantKind::PlatformOp
+                | GrantKind::AppConnect
+                | GrantKind::AppDisconnect
+                | GrantKind::AppSign
         )
     });
     let redeem = |g: &String, kind: GrantKind| match (kind, keys) {
-        (GrantKind::PlatformOp | GrantKind::AppConnect | GrantKind::AppDisconnect, Some(keys)) => {
-            vault
-                .redeem_grant_holding_key(g, kind, &wallet.0, keys)?
-                .ok_or(VaultError::NoSecret)
-        }
+        (
+            GrantKind::PlatformOp
+            | GrantKind::AppConnect
+            | GrantKind::AppDisconnect
+            | GrantKind::AppSign,
+            Some(keys),
+        ) => vault
+            .redeem_grant_holding_key(g, kind, &wallet.0, keys)?
+            .ok_or(VaultError::NoSecret),
         _ => vault.redeem_grant(g, kind, Some(&wallet.0)),
     };
     let mut tokens = order
@@ -302,8 +311,11 @@ pub(crate) fn issue(
                     out.signers.life = Some(life);
                 }
             }
-            GrantPurpose::Spend { max_duffs } => {
+            GrantPurpose::Spend { max_duffs } | GrantPurpose::Payment { max_duffs, .. } => {
                 out.spend = max_duffs;
+                if let GrantPurpose::Payment { payment, .. } = token.purpose() {
+                    out.payment = Some(payment);
+                }
                 let signer = match &key {
                     Some(hold) => vault.signer_held(&wallet.0, hold, token),
                     None => vault.signer(&wallet.0, token),
@@ -347,6 +359,15 @@ pub(crate) fn issue(
                 // (MASTER) alone; no AppConnect signer, no funding signer,
                 // no contact crypto.
                 out.credits = max_credits;
+                out.signers.identity =
+                    Some(scoped(SignerScope::PlatformIdentity).map_err(issuing)?);
+            }
+            GrantPurpose::AppSign { .. } if flow == FlowKind::AppSign => {
+                // Signing one external state transition (`dashpay://sign`):
+                // `PlatformIdentity` signer alone, narrowed to the approved key.
+                // A nominal credit budget of 1 satisfies the lease table's
+                // identity-signer gate (`e.credits.granted()`).
+                out.credits = 1;
                 out.signers.identity =
                     Some(scoped(SignerScope::PlatformIdentity).map_err(issuing)?);
             }
@@ -453,6 +474,13 @@ impl NetworkSession {
             .await
     }
 
+    /// Ends `lease`, under which nothing was sent, and gives back all that its
+    /// vault grant `grant` was charged to the signing window, if it was.
+    pub(crate) fn give_back_unused(&self, lease: &Lease, grant: &str) {
+        lease.end();
+        self.vault.return_window_charge(grant, u64::MAX);
+    }
+
     /// [`Self::begin_lease`] for a write that signs with one of `keys`:
     /// its `PlatformOp` grant is redeemed only while the vault holds one
     /// ([`issue`]); `KeysNotHeld` with the grants unused otherwise (DP2-02).
@@ -465,6 +493,33 @@ impl NetworkSession {
     ) -> Result<Lease, LeaseError> {
         self.begin_issuing((wallet, flow, None), grants, Some(keys), false)
             .await
+    }
+
+    /// [`Self::begin_lease`] for a write that hands over something the
+    /// signing window's DASH limit cannot count (a username, tokens): only
+    /// for a grant the user gave a credential for ([`Self::require_asked`]).
+    pub(crate) async fn begin_asked_lease(
+        self: &Arc<Self>,
+        wallet: WalletId,
+        flow: FlowKind,
+        grant: String,
+    ) -> Result<Lease, LeaseError> {
+        self.require_asked(&grant)?;
+        self.begin_lease(wallet, flow, &[grant]).await
+    }
+
+    /// `NeedsGrant` for a grant the signing window issued without asking,
+    /// the grant left unused; `Invalid` for a lease, which does not say how
+    /// its grants were given, and for a grant that is gone. An unencrypted
+    /// vault has no credential to ask for, so its grants pass.
+    pub(crate) fn require_asked(&self, grant: &str) -> Result<(), LeaseError> {
+        match self.vault.grant_was_asked(grant) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(LeaseError::NeedsGrant(
+                crate::platform::flows::BudgetPurpose::Credits,
+            )),
+            Err(_) => Err(LeaseError::Invalid),
+        }
     }
 
     /// Refuses a funds-moving flow when Platform funds are off or when the
@@ -693,6 +748,25 @@ impl NetworkSession {
         Ok(self.lock_now())
     }
 
+    /// The host's fail-closed lock, for when [`Self::auto_lock_vault`] fails
+    /// or is held up (a phone's Auto-Lock): [`Self::lock_vault_sync`] without
+    /// admission, so it locks once a close has sealed the session's gate and
+    /// before that close's own lock, as a lock request beside its freeze.
+    /// Revokes the leases, emits the lock and drains in the background, as
+    /// every lock does. A full lock: mixing stops.
+    pub fn lock_vault_unadmitted(&self) -> VaultStatus {
+        self.cancel_relock();
+        self.lock_now()
+    }
+
+    /// [`Self::lock_vault_unadmitted`] at a quit: no Shielded spend goes out any more, and the vault
+    /// stays locked for the rest of the session (`Vault::end_unlocks`), an unlock under way included.
+    pub fn lock_for_quit(&self) -> VaultStatus {
+        self.platform.hook_fence.close();
+        self.vault.end_unlocks();
+        self.lock_vault_unadmitted()
+    }
+
     /// A lock without admission (the relock timer holds its own).
     pub(crate) fn lock_now(&self) -> VaultStatus {
         // A shielded pass admitted before the freeze ends before `Done`
@@ -739,16 +813,63 @@ impl NetworkSession {
     /// verified, and the new one validated, before anything is revoked
     /// (DEC-134): a refusal returns its error and every lease stays as it
     /// was. A correct one revokes every lease like any revoking call.
+    /// The automatic backups follow: they stop opening with `old`
+    /// ([`Self::make_old_copies_over`]).
     pub async fn change_passphrase(
         self: &Arc<Self>,
         old: Zeroizing<Vec<u8>>,
         new: Zeroizing<Vec<u8>>,
     ) -> Result<VaultStatus, EngineError> {
+        self.changing_passphrase(self.replace_passphrase(old, new, true))
+            .await
+    }
+
+    /// [`Self::change_passphrase`] to a secret nobody types (an app PIN's or
+    /// the device lock's): earlier automatic backups keep opening with
+    /// `old`, as nothing the user knows would open them otherwise.
+    pub async fn change_to_device_secret(
+        self: &Arc<Self>,
+        old: Zeroizing<Vec<u8>>,
+        new: Zeroizing<Vec<u8>>,
+    ) -> Result<VaultStatus, EngineError> {
+        self.changing_passphrase(self.replace_passphrase(old, new, false))
+            .await
+    }
+
+    async fn replace_passphrase(
+        self: &Arc<Self>,
+        old: Zeroizing<Vec<u8>>,
+        new: Zeroizing<Vec<u8>>,
+        typed: bool,
+    ) -> Result<VaultStatus, EngineError> {
         self.checked_revoking_vault_op(
             RevokeCause::PassphraseChange,
-            move |v| v.check_passphrase_change(&old, &new),
+            move |v| {
+                let change = v.check_passphrase_change(&old, &new)?;
+                Ok(if typed {
+                    change.copies_follow()
+                } else {
+                    change
+                })
+            },
             |v, change| v.apply_passphrase_change(change),
         )
+        .await
+    }
+
+    /// [`Self::change_passphrase`] of an open vault whose passphrase is lost
+    /// (`Vault::check_lost_passphrase_change`), to a secret nobody types: the
+    /// earlier automatic backups stay as they are. The caller has made sure
+    /// who may ask.
+    pub async fn change_lost_passphrase(
+        self: &Arc<Self>,
+        new: Zeroizing<Vec<u8>>,
+    ) -> Result<VaultStatus, EngineError> {
+        self.changing_passphrase(self.checked_revoking_vault_op(
+            RevokeCause::PassphraseChange,
+            move |v| v.check_lost_passphrase_change(&new),
+            |v, change| v.apply_passphrase_change(change),
+        ))
         .await
     }
 

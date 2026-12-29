@@ -1,0 +1,5 @@
+/* Written by apps/desktop/scripts/i18n.mjs from src/i18n/catalog/native.ts. */
+"NSCameraUsageDescription" = "DashPay escanea códigos QR para pagar, añadir contactos e iniciar sesión en apps.";
+"NSFaceIDUsageDescription" = "DashPay usa Face ID para desbloquear tu billetera.";
+"NSLocationWhenInUseUsageDescription" = "Para mostrar tiendas cercanas.";
+"StoresNearby" = "Para mostrar tiendas cercanas.";

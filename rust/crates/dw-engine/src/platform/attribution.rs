@@ -167,7 +167,8 @@ impl Payees {
                 if let (Some(party), Some(profile)) =
                     (payees.parties.get_mut(contact), &cached.profile)
                 {
-                    party.display_name = profile.display_name.clone();
+                    party.display_name =
+                        (profile.display_name.as_deref()).and_then(dw_uri::text::profile_name);
                     party.avatar_url = profile.avatar_url.clone();
                 }
             }
@@ -332,7 +333,7 @@ fn payments_of(txid: &Txid, entry: &TxEntry, view: &ChainView<'_>) -> Vec<(Side,
 
 /// The block time of a mined transaction (DEC-114: authoritative only).
 fn block_time(entry: &TxEntry) -> Option<u64> {
-    entry.context.block_info().map(|b| u64::from(b.timestamp()))
+    entry.block_time()
 }
 
 /// Where an activity item sorts, newest first: mined ones by block time,
@@ -474,7 +475,7 @@ pub(crate) fn activity(
                     direction: side.direction,
                     amount,
                     height,
-                    timestamp: block_time(entry).or(entry.first_seen),
+                    timestamp: crate::history::timestamp_of(entry),
                     source: PaymentSource::Core,
                     reference: txid.to_string(),
                     core_txid: Some(txid.to_string()),
@@ -510,7 +511,7 @@ pub(crate) fn activity(
                 amount: p.expected_duffs,
                 height: seen.and_then(|(_, e)| e.context.block_info().map(|b| b.height())),
                 timestamp: seen
-                    .and_then(|(_, e)| block_time(e).or(e.first_seen))
+                    .and_then(|(_, e)| crate::history::timestamp_of(e))
                     .or(Some(p.since)),
                 source: p.source,
                 reference: p.reference.clone(),

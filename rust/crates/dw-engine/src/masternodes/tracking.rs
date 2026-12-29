@@ -16,7 +16,7 @@ use platform_wallet::masternode::MasternodeListSummary;
 
 use super::aggregate::OwnedMasternode;
 use super::follow::{
-    Notes, all_owned, clear_key_id_durably, load_notes, read_list, set_key_id, set_label,
+    ListView, Notes, all_owned, clear_key_id_durably, load_notes, read_list, set_key_id, set_label,
 };
 use super::reads::{list_facts, not_found};
 use super::records::{AttachedKeyRole, KeyCheck, ListedMasternode, UntrackOutcome};
@@ -49,7 +49,7 @@ fn normalize_label(label: Option<String>) -> Result<Option<String>, EngineError>
 /// characters, and the hash160 of its compressed public key. An
 /// uncompressed WIF is refused: the vault keeps the bare secret, whose id
 /// is always read back compressed (D36).
-fn parse_secret(
+pub(super) fn parse_secret(
     key: &str,
     network: dashcore::Network,
 ) -> Result<(Zeroizing<[u8; 32]>, [u8; 20]), EngineError> {
@@ -140,6 +140,55 @@ impl KeyReferences {
     }
 }
 
+/// What the session knows of every masternode's keys at one read: the
+/// list, the loaded wallets' ProTx records and the masternodes seen shared.
+pub(super) struct Known {
+    pub(super) list: ListView,
+    pub(super) owned: Vec<OwnedMasternode>,
+    shared_seen: std::collections::HashSet<String>,
+}
+
+impl Known {
+    /// Caller holds the guard.
+    pub(super) async fn read(session: &NetworkSession) -> Result<Self, MasternodesError> {
+        let manager = session.manager()?;
+        let list = read_list(session, &manager).await;
+        let hub = Arc::clone(&session.hub);
+        let owned = tokio::task::spawn_blocking(move || all_owned(&manager, &hub.history)).await?;
+        let shared_seen = session
+            .appdb_op(|db| Ok(load_notes(db)?.shared_seen))
+            .await?;
+        Ok(Self {
+            list,
+            owned,
+            shared_seen,
+        })
+    }
+
+    /// Tests: `list`, with no wallet's ProTx and nothing seen shared.
+    #[cfg(test)]
+    pub(super) fn of(list: ListView) -> Self {
+        Self {
+            list,
+            owned: Vec::new(),
+            shared_seen: Default::default(),
+        }
+    }
+
+    pub(super) fn owned(&self, hash: &[u8; 32]) -> Option<&OwnedMasternode> {
+        self.owned.iter().find(|o| &o.record.pro_tx_hash == hash)
+    }
+
+    /// The references of `hash`'s keys.
+    pub(super) fn references(&self, hash: &[u8; 32]) -> KeyReferences {
+        let (entry, owned) = (self.list.entry(hash), self.owned(hash));
+        let shared = self.shared_seen.contains(&display_hex(hash))
+            || entry.is_some_and(|e| e.has_extended_net_info)
+            || owned.is_some_and(|o| o.shared_unsupported);
+        KeyReferences::new(entry, owned, shared)
+    }
+}
+
 /// The references for `role` of `hash`: a voting key needs the synced
 /// list. Caller holds the guard.
 async fn references(
@@ -147,27 +196,11 @@ async fn references(
     hash: [u8; 32],
     role: AttachedKeyRole,
 ) -> Result<KeyReferences, MasternodesError> {
-    let manager = session.manager()?;
-    let list = read_list(session, &manager).await;
-    if role == AttachedKeyRole::Voting && !list.synced {
+    let known = Known::read(session).await?;
+    if role == AttachedKeyRole::Voting && !known.list.synced {
         return Err(MasternodesError::ListUnavailable);
     }
-    let hub = Arc::clone(&session.hub);
-    let owned = tokio::task::spawn_blocking(move || {
-        all_owned(&manager, &hub.history)
-            .into_iter()
-            .find(|o| o.record.pro_tx_hash == hash)
-    })
-    .await?;
-    let key = display_hex(&hash);
-    let seen = session
-        .appdb_op(move |db| Ok(load_notes(db)?.shared_seen.contains(&key)))
-        .await?;
-    let entry = list.entry(&hash);
-    let shared = seen
-        || entry.is_some_and(|e| e.has_extended_net_info)
-        || owned.as_ref().is_some_and(|o| o.shared_unsupported);
-    Ok(KeyReferences::new(entry, owned.as_ref(), shared))
+    Ok(known.references(&hash))
 }
 
 /// Brings the recorded ids in line with the keys the vault holds, under the
@@ -375,6 +408,29 @@ impl Masternodes {
         Ok(listed)
     }
 
+    /// Tracks `hash` for a key import, which has established that it is a
+    /// masternode: unlike [`Self::track`] it needs no list entry, so a
+    /// masternode that left the list, or one read before the list synced,
+    /// can hold its keys. `false` when it was tracked already. The caller
+    /// holds the mutation and tells the host of the change.
+    pub(super) async fn track_unlisted(&self, hash: [u8; 32]) -> Result<bool, MasternodesError> {
+        self.op(move |session| async move {
+            let manager = session.manager()?;
+            if manager.tracked_masternode(&hash).is_some() {
+                return Ok(false);
+            }
+            let service = manager.tracked_masternodes_service();
+            tokio::task::spawn_blocking(move || {
+                service
+                    .track_blocking(hash, None)
+                    .map_err(EngineError::from)
+            })
+            .await??;
+            Ok(true)
+        })
+        .await
+    }
+
     /// Stops tracking: the attached keys are deleted first (MG-00 D22), so
     /// a vault that can't delete them (locked) leaves it tracked.
     pub async fn untrack(&self, pro_tx_hash: String) -> Result<UntrackOutcome, MasternodesError> {
@@ -469,16 +525,42 @@ impl Masternodes {
         drop(key);
         let _mutation = self.session.masternodes.mutation().await;
         self.require_tracked(&hash)?;
-        // A vault without its full-scope key refuses the write below: refuse
-        // first, so the recorded id of a key already attached is kept.
+        self.require_full_vault()?;
+        self.refuse_attached(hash, role).await?;
+        let check = self
+            .op(move |session| async move {
+                let check = references(&session, hash, role).await?.check(role, id);
+                if check == KeyCheck::KeyMismatch {
+                    return Err(MasternodesError::KeyMismatch { role });
+                }
+                Ok(check)
+            })
+            .await?;
+        let written = self.write_key(hash, role, secret, id).await;
+        self.session.masternodes.local_change();
+        written?;
+        Ok(check)
+    }
+
+    /// A vault without its full-scope key refuses a key's write: refuse
+    /// first, so the recorded id of a key already attached is kept.
+    pub(super) fn require_full_vault(&self) -> Result<(), MasternodesError> {
         if matches!(
             self.session.vault.lock_state(),
             dw_vault::LockState::Locked | dw_vault::LockState::UnlockedMixingOnly
         ) {
             return Err(EngineError::from(dw_vault::VaultError::Locked).into());
         }
-        // Never replace an attached key: one could be lost without a copy.
-        // Checked under the mutation, so no attach can slip in between.
+        Ok(())
+    }
+
+    /// Never replace an attached key: one could be lost without a copy.
+    /// Checked under the mutation, so no attach can slip in between.
+    pub(super) async fn refuse_attached(
+        &self,
+        hash: [u8; 32],
+        role: AttachedKeyRole,
+    ) -> Result<(), MasternodesError> {
         let held = self
             .session
             .vault_op(move |v| v.masternode_key_roles(&hash))
@@ -486,26 +568,36 @@ impl Masternodes {
         if held.iter().any(|r| r == role.vault_name()) {
             return Err(MasternodesError::KeyExists { role });
         }
-        // The id is cleared, durably (D34), before the vault write and
-        // recorded only after it succeeded, so an interruption leaves a key
-        // without an id, which holds no role, never an id that names a key
-        // the vault doesn't hold (D24). A failed write may have stored the key all the same (a
-        // read-back or directory fsync failing after the rename), so no id
-        // is put back: the next session records the id of what the vault
-        // then holds (D31).
+        Ok(())
+    }
+
+    /// Writes `secret` (its id `id`) as `role`'s key of the tracked `hash`.
+    /// The caller holds the tracking mutation, has refused a key already
+    /// attached ([`Self::refuse_attached`]) and checked this one against
+    /// the references, and tells the host of the change afterwards.
+    ///
+    /// The id is cleared, durably (D34), before the vault write and
+    /// recorded only after it succeeded, so an interruption leaves a key
+    /// without an id, which holds no role, never an id that names a key
+    /// the vault doesn't hold (D24). A failed write may have stored the key
+    /// all the same (a read-back or directory fsync failing after the
+    /// rename), so no id is put back: the next session records the id of
+    /// what the vault then holds (D31).
+    pub(super) async fn write_key(
+        &self,
+        hash: [u8; 32],
+        role: AttachedKeyRole,
+        secret: Zeroizing<[u8; 32]>,
+        id: [u8; 20],
+    ) -> Result<(), MasternodesError> {
         let key = display_hex(&hash);
-        let check = self
-            .op(move |session| async move {
-                let check = references(&session, hash, role).await?.check(role, id);
-                if check == KeyCheck::KeyMismatch {
-                    return Err(MasternodesError::KeyMismatch { role });
-                }
-                session
-                    .appdb_op(move |db| clear_key_id_durably(db, &key, role))
-                    .await?;
-                Ok(check)
-            })
-            .await?;
+        self.op(move |session| async move {
+            session
+                .appdb_op(move |db| clear_key_id_durably(db, &key, role))
+                .await?;
+            Ok(())
+        })
+        .await?;
         let runtime = &self.session.masternodes;
         let stored = self
             .session
@@ -513,18 +605,14 @@ impl Masternodes {
             .await;
         if let Err(e) = stored {
             runtime.unsettle(hash, role);
-            runtime.local_change();
             return Err(e.into());
         }
         runtime.settle(hash, role);
         let key = display_hex(&hash);
-        let written = self
-            .session
+        self.session
             .appdb_op(move |db| set_key_id(db, &key, role, Some(id)))
-            .await;
-        runtime.local_change();
-        written?;
-        Ok(check)
+            .await?;
+        Ok(())
     }
 
     /// Deletes the key attached for `role`; `false` when none was.

@@ -1,6 +1,6 @@
 Icons in this directory were copied from two repositories owned by Dash Core Group
-(github.com/dashpay) by scripts/gen-tokens.swift, which is no longer run; the set is now kept by
-hand. Both repositories are MIT-licensed.
+(github.com/dashpay) by the former scripts/gen-tokens.swift script (retired, in git history); the
+set is now kept by hand. Both repositories are MIT-licensed.
 
 dashwallet-ios (commit cc85f56f1b08b65ac964a9ffe6712458949277e7)
   Source: DashWallet/Resources/AppAssets.xcassets

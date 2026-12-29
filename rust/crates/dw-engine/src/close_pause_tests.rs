@@ -98,6 +98,7 @@ fn refused_busy(r: Result<bool, CloseRefused<Busy>>, expected: Busy) {
 #[test]
 fn a_mixing_start_admitted_before_the_check_refuses_the_close() {
     let f = fixture(false);
+    f.enable_coinjoin();
     for n in 1..=4 {
         f.credit_coinjoin(n, COIN);
     }
@@ -300,6 +301,7 @@ fn held_mixing_start(
     Arc<GateHolds>,
     tokio::task::JoinHandle<Result<(), crate::EngineError>>,
 ) {
+    f.enable_coinjoin();
     for n in 1..=4 {
         f.credit_coinjoin(n, COIN);
     }

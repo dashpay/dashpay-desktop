@@ -49,6 +49,7 @@ mix-shield-test = ["dw-engine/test-mix-shield"]
 [target.'cfg(target_os = "linux")'.dependencies]
 # Debug builds' fault injection (`-spawn-fail`) lowers RLIMIT_NPROC.
 libc = "0.2.191"
+rayon-core = "1.13"
 
 [dev-dependencies]
 # private_tempdir(): engine data roots that pass the storage permission check under any umask.

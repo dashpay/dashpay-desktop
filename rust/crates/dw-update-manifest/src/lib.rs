@@ -24,10 +24,10 @@ pub const PRODUCT: &str = "dashpay-desktop";
 pub const CHANNEL: &str = "stable";
 pub const SCHEMA: u32 = 1;
 /// Every download is a file of the release it names, on this repository.
-pub const RELEASE_DOWNLOADS: &str =
-    "https://github.com/PastaPastaPasta/dashwallet-desktop/releases/download/";
-/// The largest file a manifest may name.
-pub const MAX_PAYLOAD: u64 = 1 << 30;
+pub const RELEASE_DOWNLOADS: &str = "https://github.com/dashpay/dashpay-desktop/releases/download/";
+/// The largest file a manifest may name. Stable downloads are held in memory,
+/// so keep the cap aligned with the candidate updater's memory bound.
+pub const MAX_PAYLOAD: u64 = 512 * 1024 * 1024;
 pub const MAX_MANIFEST: usize = 64 * 1024;
 pub const MAX_SIGNATURE: usize = 16 * 1024;
 /// How far ahead of this machine's clock a release time may be.

@@ -1,6 +1,8 @@
 use dw_vault::DeviceAuth;
 use std::sync::Arc;
 
+// Phones unlock through their own device store (shell::mobile), not this one.
+#[cfg_attr(mobile, allow(dead_code))]
 pub(crate) fn provider() -> Option<Arc<dyn DeviceAuth>> {
     #[cfg(any(windows, target_os = "macos"))]
     if !cfg!(any(test, feature = "selftest"))

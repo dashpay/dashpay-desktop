@@ -22,6 +22,7 @@ use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::{NoParamQuery, ShieldedAnchors};
 use dpp::serialization::PlatformDeserializableTrusted;
 use dpp::shielded::SerializedAction;
+use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::accessors::TokenShieldedTransferWithShieldedFeeTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::accessors::IdentityTopUpFromShieldedPoolTransitionAccessorsV0;
 use dpp::state_transition::shielded_transfer_transition::accessors::ShieldedTransferTransitionAccessorsV0;
@@ -286,6 +287,10 @@ fn bundle(kind: &ShieldedDispatchKind, st_bytes: &[u8]) -> Option<([u8; 32], Vec
         (ShieldedDispatchKind::Transfer, StateTransition::ShieldedTransfer(t)) => {
             Some((t.anchor(), nullifiers(t.actions())))
         }
+        (
+            ShieldedDispatchKind::TokenShieldedTransfer,
+            StateTransition::TokenShieldedTransferWithShieldedFee(t),
+        ) => Some((t.fee_anchor(), nullifiers(t.fee_actions()))),
         (ShieldedDispatchKind::Unshield, StateTransition::Unshield(t)) => {
             Some((t.anchor(), nullifiers(t.actions())))
         }
@@ -312,6 +317,7 @@ pub(super) fn spend_output_commitments(st_bytes: &[u8]) -> Vec<[u8; 32]> {
     };
     let actions = match &st {
         StateTransition::ShieldedTransfer(t) => t.actions(),
+        StateTransition::TokenShieldedTransferWithShieldedFee(t) => t.fee_actions(),
         StateTransition::Unshield(t) => t.actions(),
         StateTransition::ShieldedWithdrawal(t) => t.actions(),
         StateTransition::IdentityTopUpFromShieldedPool(t) => t.actions(),

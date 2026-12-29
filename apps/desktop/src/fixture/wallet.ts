@@ -213,6 +213,8 @@ export function caughtUp(): SyncStatus {
       targetHeight: TIP,
       done: true,
     })),
+    checking: null,
+    scan: null,
     activePhase: null,
     tipHeight: TIP,
     tipTime: secs(FIXTURE_NOW) - 90,
@@ -220,6 +222,7 @@ export function caughtUp(): SyncStatus {
     connectedPeers: 8,
     caughtUp: true,
     secondsSinceProgress: null,
+    stuck: false,
   };
 }
 
@@ -335,13 +338,31 @@ function matches(r: TxRow, f: Filter, needle: string | null): boolean {
       r.txid.includes(needle) ||
       !!r.address?.toLowerCase().includes(needle) ||
       !!r.label?.toLowerCase().includes(needle) ||
-      (r.purpose?.kind === "usernameRegistration"
-        ? r.purpose.username.toLowerCase().includes(needle)
-        : r.purpose?.kind === "shield"
-          ? "added to shielded".includes(needle)
-          : r.purpose?.kind === "shieldPayment" && "sent to shielded".includes(needle))
+      (r.purpose?.kind === "usernameRegistration" && r.purpose.username.toLowerCase().includes(needle)) ||
+      shownNames(r).some((name) => name.includes(needle))
     );
   return true;
+}
+
+/** Rust `shown_names`: the lowercase names a row's title shows for its move. */
+function shownNames(r: TxRow): string[] {
+  switch (r.purpose?.kind) {
+    case "shield":
+      return ["shield", "shielded"];
+    case "fromShielded":
+      return ["unshield", "shielded"];
+    case "shieldPayment":
+      return ["sent to shielded"];
+    case "platformTopUp":
+    case "identityTopUp":
+      return ["top up"];
+    case "fromPlatform":
+      return ["withdraw"];
+    case undefined:
+      return r.txType === "assetLock" ? ["top up"] : [];
+    default:
+      return [];
+  }
 }
 
 /** Rust `str` order (UTF-8 bytes, i.e. code points), not JS UTF-16 code-unit order. */
@@ -413,6 +434,15 @@ function decodeCursor(cursor: string, tag: bigint): CursorKey {
   };
 }
 
+/** Rust `TxPurpose::own_move`, which the engine sends with every purpose: the money stayed the
+ * wallet's own, except an invitation, a Shielded payment and a top-up bound to no identity of the wallet. */
+function withOwnMove(r: TxRow): TxRow {
+  if (!r.purpose || r.ownMove !== undefined) return r;
+  const kind = r.purpose.kind;
+  const own = !(kind === "invitation" || kind === "shieldPayment" || (kind === "identityTopUp" && r.purpose.identityIndex === null));
+  return { ...r, ownMove: own };
+}
+
 /** `history_page` over `rows`: the engine's validation, filters, order and keyset cursors.
  * Throws the engine's `invalid_query` / `stale_cursor` AppErrors. */
 export function historyPage(rows: TxRow[], request: HistoryRequest): HistoryRows {
@@ -439,7 +469,7 @@ export function historyPage(rows: TxRow[], request: HistoryRequest): HistoryRows
   const page = hits.slice(start, start + limit);
   const more = hits.length - start > limit;
   return {
-    rows: page.map((h) => h.row),
+    rows: page.map((h) => withOwnMove(h.row)),
     nextCursor: more ? encodeCursor(tag, page[page.length - 1].key) : null,
     totalMatching: hits.length,
   };
@@ -475,7 +505,7 @@ export function txDetails(row: TxRow): TxDetails {
   const change = incoming ? 0 : Math.floor(rand() * COIN);
   const details = {
     txid,
-    rows: [row],
+    rows: [withOwnMove(row)],
     status: row.status,
     timestamp: row.timestamp,
     blockHeight: row.blockHeight,

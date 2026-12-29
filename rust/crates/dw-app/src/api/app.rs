@@ -2,7 +2,7 @@
 //! the renderer's display settings (U-04 D2) and the refusal probe. The
 //! self-test's commands are in `selftest`.
 
-use crate::bridge::RecentNotice;
+use crate::bridge::{HeldTransaction, RecentNotice};
 use crate::dto::LaunchInfo;
 use crate::error::{AppCode, AppError, ErrorData};
 use crate::ipc::commands;
@@ -12,11 +12,12 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[];
 
 /// The repository's GitHub releases page, built in Rust so the renderer has
 /// no opener or shell grant (`open_releases_page`).
-pub(crate) const RELEASES_URL: &str =
-    "https://github.com/PastaPastaPasta/dashwallet-desktop/releases";
+pub(crate) const RELEASES_URL: &str = "https://github.com/dashpay/dashpay-desktop/releases";
 
-/// The project pages Settings ▸ About links to. The renderer names one; the
-/// URL is fixed here, so it cannot open anything else (`open_project_link`).
+/// The project pages Settings ▸ About links to, and the Play Store page the
+/// Android System WebView update screen opens (apps/desktop/public/webview-floor.js).
+/// The renderer names one; the URL is fixed here, so it cannot open anything
+/// else (`open_project_link`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ProjectLinkName {
@@ -26,16 +27,33 @@ pub enum ProjectLinkName {
     Issues,
     /// Dash's website.
     Website,
+    /// Android System WebView in the Play Store (the app's Android WebView is
+    /// too old to run it). The Play Store app takes the link where it is
+    /// installed; elsewhere it opens in the browser.
+    WebViewUpdate,
 }
 
 impl ProjectLinkName {
     pub(crate) fn url(self) -> &'static str {
         match self {
-            Self::SourceCode => "https://github.com/PastaPastaPasta/dashwallet-desktop",
-            Self::Issues => "https://github.com/PastaPastaPasta/dashwallet-desktop/issues",
+            Self::SourceCode => "https://github.com/dashpay/dashpay-desktop",
+            Self::Issues => "https://github.com/dashpay/dashpay-desktop/issues",
             Self::Website => "https://www.dash.org",
+            Self::WebViewUpdate => {
+                "https://play.google.com/store/apps/details?id=com.google.android.webview"
+            }
         }
     }
+}
+
+/// The folder of the app's log files and whether the file manager took it
+/// (`open_logs_directory`). A failed open still names the folder, so the
+/// renderer can show its path to copy.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LogsFolder {
+    pub path: String,
+    pub opened: bool,
 }
 
 /// Opens `url`, a page under [`RELEASES_URL`], in the system browser.
@@ -46,7 +64,7 @@ pub(crate) async fn open_official(url: String) -> Result<(), AppError> {
             format!("not a release page: {url}"),
         ));
     }
-    tauri::async_runtime::spawn_blocking(move || open::that_detached(url))
+    tauri::async_runtime::spawn_blocking(move || crate::shell::open_detached(url))
         .await
         .map_err(|e| AppError::app(AppCode::BrowserOpen, e.to_string()))?
         .map_err(|e| AppError::app(AppCode::BrowserOpen, e.to_string()))
@@ -77,14 +95,33 @@ commands! {
         Ok(notices)
     }
 
+    /// Payments the native bridge withheld during lock, oldest first. Each
+    /// read drains the active network's pending list after unlock.
+    #[facade()]
+    fn take_held_transactions(state, network: String) -> Vec<HeldTransaction> {
+        let session = state.session().await?;
+        if session.network().dir_name() != network {
+            return Ok(Vec::new());
+        }
+        crate::locked::take_held_transactions(&state, &session)
+    }
+
     /// A start-up milestone of the renderer (`shell`: the window's first
-    /// frame; `first-paint`: the first Overview frame with data). Returns
-    /// milliseconds since the top of `main` and logs them (U5 cold start).
+    /// frame; `lock`: the lock screen's; `ready`: the first frame worth
+    /// showing, when a phone's launch screen comes down; `first-paint`: the
+    /// first Overview frame with data). Returns milliseconds since the top of
+    /// `main` and logs them (U5 cold start).
     #[facade()]
     fn startup_mark(state, mark: String) -> u64 {
         let ms = state.started.elapsed().as_millis() as u64;
         if mark == "shell" {
             crate::shell::webview_health::renderer_drew();
+        }
+        // The launch screen a phone keeps up comes down; the native call waits
+        // for the main thread, so not on this one.
+        if mark == "ready" {
+            let device = state.shell.device();
+            std::thread::spawn(move || device.launch_done());
         }
         // Escaped: the harness reads these lines, so a mark cannot forge one.
         eprintln!("dw-app: startup {} {ms}", mark.escape_debug());
@@ -102,11 +139,52 @@ commands! {
     /// 1 s to 24 hours, a BCP 47 language tag; `invalid_argument`
     /// otherwise), and gives the main
     /// window the chosen appearance unless `--theme` forced one (U-04 D3).
-    #[facade()]
+    #[facade(
+        "NetworkSession::vault",
+        "NetworkSession::set_retain_block_filters",
+        "NetworkSession::set_experimental_overrides"
+    )]
     fn set_ui_settings(state, settings: UiSettings) -> UiSettings {
         let mut settings = settings;
-        settings.wallet_connect_networks.retain(|n| n == "testnet");
-        settings::write(&state.data_root, &settings)?;
+        settings
+            .wallet_connect_networks
+            .retain(|n| n == "mainnet" || n == "testnet");
+        {
+            let slot = state.session_slot().await;
+            let mut rollback_on_lock: Option<(UiSettings, bool)> = None;
+            if let Some(session) = slot.as_ref() {
+                let next = settings.engine_experimental_overrides(session.network());
+                let next_cj = next.is_enabled(
+                    dw_engine::ExperimentalFeature::CoinJoinConversions,
+                    session.network(),
+                );
+                let current_cj =
+                    session.feature_enabled(dw_engine::ExperimentalFeature::CoinJoinConversions);
+                if next_cj != current_cj {
+                    if session.vault().mixing_continues() {
+                        return Err(AppError::from(dw_engine::CoinJoinFailure::VaultLocked));
+                    }
+                    rollback_on_lock = Some((settings::read(&state.data_root), next_cj));
+                }
+            }
+            settings::write(&state.data_root, &settings)?;
+            if let Some(session) = slot.as_ref() {
+                session.set_experimental_overrides(
+                    settings.engine_experimental_overrides(session.network()),
+                );
+                if let Some((previous, expected_cj)) = rollback_on_lock
+                    && session.feature_enabled(dw_engine::ExperimentalFeature::CoinJoinConversions)
+                        != expected_cj
+                {
+                    let _ = settings::write(&state.data_root, &previous);
+                    session.set_experimental_overrides(
+                        previous.engine_experimental_overrides(session.network()),
+                    );
+                    return Err(AppError::from(dw_engine::CoinJoinFailure::VaultLocked));
+                }
+                session.set_retain_block_filters(settings.retain_block_filters);
+            }
+        }
         if state.launch.theme.is_none() {
             (state.apply_theme)(settings.theme);
         }
@@ -130,10 +208,33 @@ commands! {
         let _ = state;
         let url = link.url();
         let failed = |e: String| AppError::app(AppCode::BrowserOpen, e).with(ErrorData::Link { url: url.into() });
-        tauri::async_runtime::spawn_blocking(move || open::that_detached(url))
+        tauri::async_runtime::spawn_blocking(move || crate::shell::open_detached(url))
             .await
             .map_err(|e| failed(e.to_string()))?
             .map_err(|e| failed(e.to_string()))
+    }
+
+    /// Shows the folder of the app's log files in the system file manager
+    /// (Settings ▸ About ▸ Open logs folder), for a person to attach them
+    /// to a report. The folder is the data root's own, never an argument;
+    /// it is made when missing. A phone has no file manager and keeps no
+    /// log file: `app.folder_open`.
+    #[facade()]
+    fn open_logs_directory(state) -> LogsFolder {
+        if cfg!(mobile) {
+            return Err(AppError::app(AppCode::FolderOpen, "no file manager".to_string()));
+        }
+        let root = state.data_root.clone();
+        let failed = |e: String| AppError::app(AppCode::FolderOpen, e);
+        // The folder and the opener both touch the disk: off the async runtime.
+        tauri::async_runtime::spawn_blocking(move || {
+            let dir = crate::logfile::ensure(&root).map_err(|e| failed(e.to_string()))?;
+            // Detached: the file manager can outlive this command.
+            let opened = crate::shell::open_detached(&dir).is_ok();
+            Ok(LogsFolder { path: dir.to_string_lossy().into_owned(), opened })
+        })
+        .await
+        .map_err(|e| failed(e.to_string()))?
     }
 
     /// Quits the app through its normal exit path: the engine flushes and
@@ -173,6 +274,7 @@ mod tests {
             ("sourceCode", ProjectLinkName::SourceCode),
             ("issues", ProjectLinkName::Issues),
             ("website", ProjectLinkName::Website),
+            ("webViewUpdate", ProjectLinkName::WebViewUpdate),
         ] {
             let line = format!("{name}: \"{}\",", link.url());
             assert!(

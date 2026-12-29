@@ -5,11 +5,12 @@
 // link's amount, label, message and Shielded memo. Other codes are skipped without side effects (an invitation is not
 // stashed). Nothing is sent: Review and Confirm still run.
 
+import { Said } from "../../api/errorText";
 import type { Backend } from "../../api/backend";
 import type { PaymentUri } from "../../api/generated/types";
 import { imageError, MAX_IMAGE_BYTES } from "../../contacts/add";
 import { bytesToBase64 } from "../../app/files";
-import { detectExternalCrypto } from "../../dex/address";
+import { linkRefusal, payableAmong } from "../../dex/address";
 import { t } from "../../i18n";
 import { Model } from "../../onboarding/model";
 import { linkProblem } from "../../app/shellBridge";
@@ -26,7 +27,7 @@ const bare = (address: string): Scanned => ({ address, amount: null, label: null
 const PAY_LINK = /^(dash|pay):/i;
 const ANY_LINK = /^[a-z][a-z0-9+.-]*:/i;
 
-class TooLarge extends Error {}
+class TooLarge extends Said {}
 
 export class PayScanModel extends Model {
   state: PayScanState = { kind: "idle" };
@@ -115,6 +116,11 @@ export class PayScanModel extends Model {
     for (const text of texts) {
       const code = text.trim();
       if (!code) continue;
+      const refusal = linkRefusal(code);
+      if (refusal !== null) {
+        problem ??= refusal;
+        continue;
+      }
       let scanned: Scanned | null = null;
       try {
         if (PAY_LINK.test(code)) {
@@ -126,8 +132,8 @@ export class PayScanModel extends Model {
           else if (route.kind === "unsupported" || route.kind === "rejected") problem ??= linkProblem(route);
         } else if (!ANY_LINK.test(code)) {
           const kind = (await this.api.classifyAddress(this.network, code)).kind;
-          if (kind === "core" || kind === "platform" || kind === "shielded" || detectExternalCrypto(code)) scanned = bare(code);
-        } else if (detectExternalCrypto(code)) {
+          if (kind === "core" || kind === "platform" || kind === "shielded" || payableAmong(texts, code)) scanned = bare(code);
+        } else if (payableAmong(texts, code)) {
           scanned = bare(code);
         }
       } catch (e) {

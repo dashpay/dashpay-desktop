@@ -171,10 +171,19 @@ pub struct RegistrationQuote {
     #[ts(type = "string")]
     #[serde(with = "crate::dto::credits")]
     pub remaining_credits: u64,
+    /// What the registration's Platform writes take: the names and the
+    /// profile (and, funded from the Dash wallet or an invitation, the
+    /// identity create and the inviter's contact request). A Platform- or
+    /// Shielded-funded identity pays them out of its funding.
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub writes_credits: u64,
     /// What the funding can spend now (the set the start checks the total
     /// against); 0 for funding that is not the Core balance.
     pub available_duffs: u64,
-    /// The grant to ask for.
+    /// The grant to ask for: from the Platform or Shielded balance, the
+    /// funding alone (`platform.debitCredits`, the denomination), which
+    /// pays the names and the profile too.
     pub grant: GrantRequest,
     /// Shielded funding only: whether the Shielded balance can pay now.
     pub readiness: Option<ShieldedReadiness>,
@@ -190,16 +199,17 @@ pub struct PlatformRegistrationQuote {
     #[ts(type = "string")]
     #[serde(with = "crate::dto::credits")]
     pub funding_credits: u64,
-    /// The network fee, about: Platform meters it.
+    /// The network fee's estimate (dpp's minimum).
     #[ts(type = "string")]
     #[serde(with = "crate::dto::credits")]
     pub fee_credits: u64,
-    /// What stays on the first address for that fee.
+    /// The most the fee can take, shown as "up to": a bound on the fee
+    /// Platform meters for this create.
     #[ts(type = "string")]
     #[serde(with = "crate::dto::credits")]
     pub fee_reserve_credits: u64,
-    /// The planned debit (the funding and the reserve), which sizes the
-    /// grant; not shown, and not a bound: Platform meters the fee.
+    /// The funding and `feeReserveCredits`: the grant's cap, shown as
+    /// "Total, up to".
     #[ts(type = "string")]
     #[serde(with = "crate::dto::credits")]
     pub debit_credits: u64,
@@ -286,6 +296,7 @@ impl From<engine::RegistrationQuote> for RegistrationQuote {
             fee_duffs,
             total_duffs,
             remaining_credits,
+            writes_credits,
             available_duffs,
             grant,
             readiness,
@@ -297,6 +308,7 @@ impl From<engine::RegistrationQuote> for RegistrationQuote {
             fee_duffs,
             total_duffs,
             remaining_credits,
+            writes_credits,
             available_duffs,
             grant: grant.into(),
             readiness: readiness.map(Into::into),

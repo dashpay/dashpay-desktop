@@ -54,6 +54,29 @@ pub struct DumpHeader {
     pub best_block_time: String,
 }
 
+impl DumpFile {
+    /// How far account 0's receive and change chains were handed out: one
+    /// past the last key of each that is not in the keypool. The header's
+    /// counters include the keypool.
+    pub fn issued(&self) -> (u32, u32) {
+        let mut issued = (0, 0);
+        for key in self.keys.iter().filter(|k| k.role != KeyRole::Reserve) {
+            let mut steps = key.hdkeypath.as_deref().unwrap_or_default().rsplit('/');
+            let index = steps.next().and_then(|s| s.parse::<u32>().ok());
+            let (Some(index), chain) = (index, steps.next()) else {
+                continue;
+            };
+            let last = match chain {
+                Some("0") => &mut issued.0,
+                Some("1") => &mut issued.1,
+                _ => continue,
+            };
+            *last = index.saturating_add(1).max(*last);
+        }
+        issued
+    }
+}
+
 /// One HD account's chain counters, or Core's "missing account" marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HdAccount {
@@ -206,8 +229,12 @@ fn header_value<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
     line.strip_prefix(prefix)
 }
 
+/// The last line Core writes.
+const END: &str = "# End of dump";
+
 /// Parses a dump file. Lines that are neither comments nor key/script lines
-/// are skipped, as Core's `importwallet` skips them.
+/// are skipped, as Core's `importwallet` skips them. A file without its last
+/// line was cut off and is refused: the keys it lost could not be told.
 pub fn parse(text: &str) -> Result<DumpFile, ParseError> {
     let lines: Vec<&str> = text
         .split('\n')
@@ -217,6 +244,9 @@ pub fn parse(text: &str) -> Result<DumpFile, ParseError> {
         line: line + 1,
         reason,
     };
+
+    let last = lines.iter().rposition(|l| !l.trim().is_empty());
+    let cut_off = last.is_none_or(|at| lines[at].trim_end() != END);
 
     let created_by = lines
         .first()
@@ -256,6 +286,12 @@ pub fn parse(text: &str) -> Result<DumpFile, ParseError> {
         best_block_hash: hash.to_owned(),
         best_block_time,
     };
+    if cut_off {
+        return Err(err(
+            last.unwrap_or(0),
+            "the file is cut off: missing \"# End of dump\"",
+        ));
+    }
 
     let mut mnemonic = None;
     let mut passphrase = None;
@@ -502,7 +538,8 @@ pub fn write(dump: &DumpFile, network: Network) -> Zeroizing<String> {
         );
     }
     out.push('\n');
-    out.push_str("# End of dump\n");
+    out.push_str(END);
+    out.push('\n');
     out
 }
 

@@ -4,6 +4,7 @@
 use dw_engine::platform::{
     AvatarError, ConnectError, ConnectFailure, ContactError, CreditsError, IdentityError,
     InvitationError, NameError, PlatformError, ProfileError, RegistrationError, ShieldedError,
+    SignError,
 };
 
 use super::{AppError, EngineCode, ErrorData, codes};
@@ -28,6 +29,7 @@ codes! {
         LeaseRevoked = "platform.lease_revoked",
         LeaseExpired = "platform.lease_expired",
         FeatureOff = "platform.feature_off",
+        SyncNotReady = "platform.sync_not_ready",
         NotImplemented = "platform.not_implemented",
         PriceChanged = "platform.price_changed",
         NotForSale = "platform.not_for_sale",
@@ -58,6 +60,9 @@ codes! {
         IslockTimeout = "registration.islock_timeout",
         Recoverable = "registration.recoverable",
         AlreadyHasUsername = "registration.already_has_username",
+        IdentityFound = "registration.identity_found",
+        IdentityOutOfReach = "registration.identity_out_of_reach",
+        IdentityUnchecked = "registration.identity_unchecked",
         Unsupported = "registration.unsupported",
         FundedElsewhere = "registration.funded_elsewhere",
         FundingCancelled = "registration.funding_cancelled",
@@ -67,6 +72,7 @@ codes! {
         QuoteChanged = "registration.quote_changed",
         Refunded = "registration.refunded",
         PaymentConsumed = "registration.payment_consumed",
+        RegisteredElsewhere = "registration.registered_elsewhere",
     }
 }
 
@@ -115,6 +121,25 @@ codes! {
 }
 
 codes! {
+    SignCode {
+        Network = "sign.network",
+        Unsupported = "sign.unsupported",
+        Invalid = "sign.invalid",
+        Stale = "sign.stale",
+        UnknownIdentity = "sign.unknown_identity",
+        WrongWallet = "sign.wrong_wallet",
+        NoEligibleKey = "sign.no_eligible_key",
+        FeeTooHigh = "sign.fee_too_high",
+        Answered = "sign.answered",
+        Credits = "sign.credits",
+        BroadcastFailed = "sign.broadcast_failed",
+        OutcomeUnknown = "sign.outcome_unknown",
+        NothingToRetry = "sign.nothing_to_retry",
+        Rejected = "sign.rejected",
+    }
+}
+
+codes! {
     CreditsCode {
         FundingInsufficient = "credits.funding_insufficient",
         BelowMinimum = "credits.below_minimum",
@@ -126,6 +151,7 @@ codes! {
         RecipientInvalid = "credits.recipient_invalid",
         SendOutOfRange = "credits.send_out_of_range",
         QuoteChanged = "credits.quote_changed",
+        TipChanged = "credits.tip_changed",
         FundPending = "credits.fund_pending",
         TooManyInputs = "credits.too_many_inputs",
         CoinsChanged = "credits.coins_changed",
@@ -150,6 +176,14 @@ codes! {
         TooManyInputs = "shielded.too_many_inputs",
         TooManyNotes = "shielded.too_many_notes",
         UnrecordedSpend = "shielded.unrecorded_spend",
+        TipPending = "shielded.tip_pending",
+        EarlierOpen = "shielded.earlier_open",
+        EarlierUnconfirmed = "shielded.earlier_unconfirmed",
+        EarlierArrived = "shielded.earlier_arrived",
+        EarlierUnchecked = "shielded.earlier_unchecked",
+        PaidSince = "shielded.paid_since",
+        PaidSinceUnread = "shielded.paid_since_unread",
+        SpendPending = "shielded.spend_pending",
         SpendRefused = "shielded.spend_refused",
         MixingActive = "shielded.mixing_active",
         NothingToMove = "shielded.nothing_to_move",
@@ -215,6 +249,26 @@ impl From<ShieldedError> for AppError {
             S::ShieldPending { txid } => {
                 (ShieldedCode::ShieldPending, Some(ErrorData::Txid { txid }))
             }
+            S::EarlierOpen { txid } => (ShieldedCode::EarlierOpen, Some(ErrorData::Txid { txid })),
+            S::EarlierUnconfirmed { txid } => (
+                ShieldedCode::EarlierUnconfirmed,
+                Some(ErrorData::Txid { txid }),
+            ),
+            S::EarlierArrived { txid } => {
+                (ShieldedCode::EarlierArrived, Some(ErrorData::Txid { txid }))
+            }
+            S::PaidSince(review) => (
+                ShieldedCode::PaidSince,
+                Some(ErrorData::FinishReview(Box::new((*review).into()))),
+            ),
+            S::PaidSinceUnread { txid } => (
+                ShieldedCode::PaidSinceUnread,
+                Some(ErrorData::Txid { txid }),
+            ),
+            S::EarlierUnchecked { txid } => (
+                ShieldedCode::EarlierUnchecked,
+                Some(ErrorData::Txid { txid }),
+            ),
             S::PoolTooSmall { notes, required } => (
                 ShieldedCode::PoolTooSmall,
                 Some(ErrorData::PoolNotes { notes, required }),
@@ -227,7 +281,13 @@ impl From<ShieldedError> for AppError {
                 ShieldedCode::TooManyNotes,
                 Some(ErrorData::SpendNotes { notes, max, most }),
             ),
+            S::MoveUnderMinimum { min, most } => (
+                ShieldedCode::BelowMinimum,
+                Some(ErrorData::CreditRange { min, max: most }),
+            ),
             S::UnrecordedSpend => (ShieldedCode::UnrecordedSpend, None),
+            S::TipPending => (ShieldedCode::TipPending, None),
+            S::SpendPending => (ShieldedCode::SpendPending, None),
             S::SpendRefused => (ShieldedCode::SpendRefused, None),
             S::MixingActive => (ShieldedCode::MixingActive, None),
             S::NothingToMove => (ShieldedCode::NothingToMove, None),
@@ -318,6 +378,12 @@ impl From<PlatformError> for AppError {
                 PlatformCode::FeatureOff.into(),
                 Some(ErrorData::Feature { feature }),
             ),
+            P::SyncNotReady { state } => (
+                PlatformCode::SyncNotReady.into(),
+                Some(ErrorData::Reason {
+                    reason: state.as_str().into(),
+                }),
+            ),
             P::NotImplemented { call } => (
                 PlatformCode::NotImplemented.into(),
                 Some(ErrorData::Call { call }),
@@ -350,6 +416,7 @@ impl From<PlatformError> for AppError {
             P::InvalidArgument { .. } => (EngineCode::InvalidArgument.into(), None),
             P::NetworkNotOpen => (EngineCode::NetworkNotOpen.into(), None),
             P::WalletNotFound => (EngineCode::WalletNotFound.into(), None),
+            P::GapLimit => (EngineCode::GapLimit.into(), None),
             P::RescanInterrupted => (EngineCode::RescanInterrupted.into(), None),
             P::Storage { .. } => (EngineCode::Storage.into(), None),
             P::Internal { .. } => (EngineCode::Internal.into(), None),
@@ -385,6 +452,9 @@ impl From<RegistrationError> for AppError {
                 Some(ErrorData::Draft { draft }),
             ),
             R::AlreadyHasUsername => (RegistrationCode::AlreadyHasUsername, None),
+            R::IdentityFound => (RegistrationCode::IdentityFound, None),
+            R::IdentityOutOfReach => (RegistrationCode::IdentityOutOfReach, None),
+            R::IdentityUnchecked => (RegistrationCode::IdentityUnchecked, None),
             R::Unsupported => (RegistrationCode::Unsupported, None),
             R::FundedElsewhere => (RegistrationCode::FundedElsewhere, None),
             R::FundingCancelled => (RegistrationCode::FundingCancelled, None),
@@ -403,6 +473,7 @@ impl From<RegistrationError> for AppError {
             R::QuoteChanged => (RegistrationCode::QuoteChanged, None),
             R::Refunded => (RegistrationCode::Refunded, None),
             R::PaymentConsumed => (RegistrationCode::PaymentConsumed, None),
+            R::RegisteredElsewhere => (RegistrationCode::RegisteredElsewhere, None),
             R::Name(e) => return e.into(),
             R::Invitation(e) => return e.into(),
             R::Credits(e) => return e.into(),
@@ -600,6 +671,56 @@ impl From<ConnectError> for AppError {
     }
 }
 
+impl From<SignError> for AppError {
+    fn from(e: SignError) -> Self {
+        use SignError as S;
+        let message = e.code().to_owned();
+        let (code, data) = match e {
+            S::Network => (SignCode::Network, None),
+            S::Unsupported => (SignCode::Unsupported, None),
+            S::Invalid => (SignCode::Invalid, None),
+            S::Stale => (SignCode::Stale, None),
+            S::UnknownIdentity { identity } => (
+                SignCode::UnknownIdentity,
+                Some(ErrorData::SignUnknownIdentity { identity }),
+            ),
+            S::WrongWallet {
+                wallet_id,
+                wallet_name,
+                identity,
+                username,
+            } => (
+                SignCode::WrongWallet,
+                Some(ErrorData::SignWrongWallet(Box::new(
+                    super::SignWrongWalletData {
+                        wallet_id,
+                        wallet_name,
+                        identity,
+                        username,
+                    },
+                ))),
+            ),
+            S::NoEligibleKey => (SignCode::NoEligibleKey, None),
+            S::FeeTooHigh => (SignCode::FeeTooHigh, None),
+            S::Answered => (SignCode::Answered, None),
+            S::Credits { needed, available } => (
+                SignCode::Credits,
+                Some(ErrorData::Credits { needed, available }),
+            ),
+            S::BroadcastFailed => (SignCode::BroadcastFailed, None),
+            S::OutcomeUnknown => (SignCode::OutcomeUnknown, None),
+            S::NothingToRetry => (SignCode::NothingToRetry, None),
+            S::Rejected => (SignCode::Rejected, None),
+            S::Platform(e) => return e.into(),
+        };
+        AppError {
+            code: code.into(),
+            message,
+            data,
+        }
+    }
+}
+
 impl From<AvatarError> for AppError {
     fn from(e: AvatarError) -> Self {
         use AvatarError as A;
@@ -668,6 +789,7 @@ impl From<CreditsError> for AppError {
                 Some(ErrorData::CreditMinimum { min }),
             ),
             C::QuoteChanged => (CreditsCode::QuoteChanged, None),
+            C::TipChanged => (CreditsCode::TipChanged, None),
             C::FundPending { txid } => (CreditsCode::FundPending, Some(ErrorData::Txid { txid })),
             C::TooManyInputs { inputs, .. } => (
                 CreditsCode::TooManyInputs,
@@ -746,6 +868,9 @@ mod tests {
             },
             PlatformError::LeaseExpired,
             PlatformError::FeatureOff { feature: s() },
+            PlatformError::SyncNotReady {
+                state: dw_engine::platform::PaymentSync::Stopped,
+            },
             PlatformError::NotImplemented { call: s() },
             PlatformError::PriceChanged {
                 expected: 2,
@@ -767,6 +892,7 @@ mod tests {
             PlatformError::InvalidArgument { detail: s() },
             PlatformError::NetworkNotOpen,
             PlatformError::WalletNotFound,
+            PlatformError::GapLimit,
             PlatformError::RescanInterrupted,
             PlatformError::Storage { detail: s() },
             PlatformError::Internal { detail: s() },
@@ -784,6 +910,9 @@ mod tests {
             RegistrationError::IslockTimeout,
             RegistrationError::Recoverable { draft: s() },
             RegistrationError::AlreadyHasUsername,
+            RegistrationError::IdentityFound,
+            RegistrationError::IdentityOutOfReach,
+            RegistrationError::IdentityUnchecked,
             RegistrationError::Unsupported,
             RegistrationError::FundedElsewhere,
             RegistrationError::FundingCancelled,
@@ -799,6 +928,7 @@ mod tests {
             RegistrationError::QuoteChanged,
             RegistrationError::Refunded,
             RegistrationError::PaymentConsumed,
+            RegistrationError::RegisteredElsewhere,
             RegistrationError::Name(NameError::Taken),
             RegistrationError::Invitation(InvitationError::Expired),
             RegistrationError::Credits(CreditsError::MovePending { id: s() }),
@@ -879,6 +1009,7 @@ mod tests {
             },
             CreditsError::SendOutOfRange { min: 1 },
             CreditsError::QuoteChanged,
+            CreditsError::TipChanged,
             CreditsError::FundPending { txid: s() },
             CreditsError::TooManyInputs {
                 inputs: 51,
@@ -931,7 +1062,10 @@ mod tests {
                 max: 6,
                 most: 5,
             },
+            ShieldedError::MoveUnderMinimum { min: 3, most: 4 },
             ShieldedError::UnrecordedSpend,
+            ShieldedError::TipPending,
+            ShieldedError::SpendPending,
             ShieldedError::SpendRefused,
             ShieldedError::MixingActive,
             ShieldedError::NothingToMove,
@@ -975,6 +1109,39 @@ mod tests {
             AppError::from(ConnectError::Platform(PlatformError::Timeout)).code_str(),
             "platform.timeout"
         );
+        let sign = [
+            SignError::Network,
+            SignError::Unsupported,
+            SignError::Invalid,
+            SignError::Stale,
+            SignError::UnknownIdentity { identity: s() },
+            SignError::WrongWallet {
+                wallet_id: s(),
+                wallet_name: s(),
+                identity: s(),
+                username: None,
+            },
+            SignError::NoEligibleKey,
+            SignError::FeeTooHigh,
+            SignError::Answered,
+            SignError::Credits {
+                needed: 2,
+                available: 1,
+            },
+            SignError::BroadcastFailed,
+            SignError::OutcomeUnknown,
+            SignError::NothingToRetry,
+            SignError::Rejected,
+        ];
+        assert_eq!(sign.len(), SignCode::ALL.len());
+        for e in sign {
+            let code = e.code();
+            assert_eq!(AppError::from(e).code_str(), code);
+        }
+        assert_eq!(
+            AppError::from(SignError::Platform(PlatformError::Timeout)).code_str(),
+            "platform.timeout"
+        );
     }
 
     #[test]
@@ -992,6 +1159,20 @@ mod tests {
                 "needed": "30000000000000000",
                 "remaining": "7"
             })
+        );
+        // A move whose last transition would fall under the minimum: the
+        // most under it that moves.
+        let e = AppError::from(ShieldedError::MoveUnderMinimum {
+            min: 1_190_000,
+            most: 599_625_240_000,
+        });
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(
+            (&v["code"], &v["data"]),
+            (
+                &serde_json::json!("shielded.below_minimum"),
+                &serde_json::json!({"kind": "creditRange", "min": "1190000", "max": "599625240000"})
+            )
         );
         // An unknown outcome with no artifact carries no data to look up.
         let e = AppError::from(PlatformError::BroadcastUnknown {

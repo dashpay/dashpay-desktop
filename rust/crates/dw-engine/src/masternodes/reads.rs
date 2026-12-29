@@ -1070,8 +1070,10 @@ mod tests {
             coins: CoinSnapshot {
                 height: 100,
                 coins: Vec::new(),
+                spend_unconfirmed: false,
                 excluded: Default::default(),
                 in_round: Vec::new(),
+                masternode_held: Default::default(),
             },
             unspent: HashSet::new(),
             locked: HashSet::new(),

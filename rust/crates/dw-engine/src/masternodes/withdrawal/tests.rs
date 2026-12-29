@@ -56,7 +56,9 @@ use zeroize::Zeroizing;
 
 use super::background::{Background, Job};
 use super::check::{Destination, gated, identity_of, look, quote, unpaid_changes};
-use super::drive::{Window, candidates, identity_key, matches, window};
+use super::drive::{
+    NEWEST_PROTOCOL, Rule, Window, candidates, identity_key, matches, under, window,
+};
 use super::net::{Answer, MnWithdrawNet, Proved, classify};
 use super::recheck::{Outcome, mark, recheck_all, recheck_group, recheck_record};
 use super::sign::{Request, WithdrawalKeyChoice, retry, shown, withdraw};
@@ -74,7 +76,10 @@ use crate::platform::withdrawal::{
 };
 use crate::platform::{CreditsError, PlatformError, WithdrawAmount};
 
+#[cfg(feature = "fee-meter")]
+mod drive_answers;
 mod facade;
+mod key_import;
 
 impl WithdrawalError {
     /// What the facade's code for it is (the facade maps the variants).
@@ -250,6 +255,8 @@ struct World {
     height: u64,
     core_height: u32,
     time_ms: u64,
+    /// The protocol version Platform runs.
+    protocol: u32,
     documents: Vec<Document>,
 }
 
@@ -276,6 +283,8 @@ enum Read {
     Nonce,
     Balance,
     Document,
+    /// The identities holding a key (the key import's lookup).
+    Holders,
 }
 
 /// How the next reads of one kind deviate.
@@ -334,6 +343,7 @@ impl Platform {
                 height: 10,
                 core_height: TIP,
                 time_ms: 2_000_000,
+                protocol: 15,
                 documents: Vec::new(),
             }),
             old: Mutex::default(),
@@ -354,6 +364,19 @@ impl Platform {
 
     fn with<T>(&self, f: impl FnOnce(&mut World) -> T) -> T {
         f(&mut self.world.lock().unwrap())
+    }
+
+    /// The identities with a key on `key_hash` (the key import's lookup).
+    pub(super) fn holding(&self, key_hash: [u8; 20]) -> Result<Vec<Identity>, PlatformError> {
+        let read = self.read(Read::Holders, |w| {
+            (w.identity.iter().chain(&w.others))
+                .filter(|i| {
+                    (i.public_keys().values()).any(|k| k.data().as_slice() == key_hash.as_slice())
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        })?;
+        Ok(read.value)
     }
 
     fn identity_mut<T>(&self, f: impl FnOnce(&mut Identity) -> T) -> T {
@@ -466,6 +489,7 @@ impl Platform {
             core_height,
             time_ms: world.time_ms,
             verified: !self.take(kind, Dev::Unverified),
+            protocol: world.protocol,
         })
     }
 
@@ -476,6 +500,10 @@ impl Platform {
         let w = decoded(bytes);
         let mut world = self.world.lock().unwrap();
         let state = world.nonce_state();
+        let rule = match world.protocol {
+            ..16 => Rule::Varint,
+            _ => Rule::Numeric,
+        };
         let Some(identity) = world.identity.as_mut() else {
             return false;
         };
@@ -486,7 +514,7 @@ impl Platform {
             .is_some_and(|k| !k.is_disabled());
         let script = match &w.output_script {
             Some(s) => Some(s.clone()),
-            None => window(identity).script().ok().cloned(),
+            None => under(rule, identity).script().ok().cloned(),
         };
         let (Some(script), true) = (script, key_ok) else {
             return false;
@@ -1075,8 +1103,9 @@ fn state(row: &WithdrawalRow) -> WithdrawalState {
 // P2, F3: keys and Drive's window.
 
 #[test]
-fn drives_window_pays_the_highest_transfer_key_or_the_highest_enabled_of_the_next_five() {
+fn the_old_rule_pays_the_last_transfer_key_or_the_highest_enabled_of_the_next_five() {
     let id = |keys: Vec<IdentityPublicKey>| masternode_identity(&PRO_TX, keys);
+    let window = |i: &Identity| under(Rule::Varint, i);
     let paid = |i: &Identity| match window(i) {
         Window::Pays { key, .. } => Some(key),
         _ => None,
@@ -1119,12 +1148,275 @@ fn drives_window_pays_the_highest_transfer_key_or_the_highest_enabled_of_the_nex
     );
     let secp = key(3, Purpose::TRANSFER, KeyType::ECDSA_SECP256K1, &[2; 33]);
     assert_eq!(window(&id(vec![other_key(0, 1), secp])), Window::OtherType);
-    for refused in [Window::Disabled, Window::NoTransferKey, Window::OtherType] {
+    for refused in [
+        Window::Disabled,
+        Window::NoTransferKey,
+        Window::OtherType,
+        Window::TooManyKeys,
+        Window::RulesDiffer,
+    ] {
         assert_eq!(
             refused.script().unwrap_err().code(),
             "masternodes.withdrawal_no_payout_key"
         );
     }
+}
+
+/// What Drive itself answers for each identity: its own code's answers,
+/// recorded (`drive_destinations.txt` says how).
+const DRIVE_DESTINATIONS: &str = include_str!("tests/drive_destinations.txt");
+
+/// One recorded case: the TRANSFER keys as text, and Drive's answer at
+/// protocol versions 15 and 16.
+pub(super) struct Recorded {
+    pub(super) keys: &'static str,
+    pub(super) at_15: &'static str,
+    pub(super) at_16: &'static str,
+}
+
+pub(super) fn recorded() -> Vec<Recorded> {
+    let cases: Vec<_> = (DRIVE_DESTINATIONS.lines())
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let [keys, at_15, at_16] = line.split(" | ").collect::<Vec<_>>()[..] else {
+                panic!("{line}");
+            };
+            Recorded { keys, at_15, at_16 }
+        })
+        .collect();
+    assert!(cases.len() > 200, "{}", cases.len());
+    cases
+}
+
+/// The TRANSFER keys `text` names: `4` or `0-6`, then `s` for a
+/// BIP13_SCRIPT_HASH key and `k` for an ECDSA_SECP256K1 one (else
+/// ECDSA_HASH160), then `!` for a disabled one. A key's data names its id.
+pub(super) fn transfer_keys(text: &str) -> Vec<IdentityPublicKey> {
+    let mut keys = Vec::new();
+    for token in text.split(' ').filter(|t| *t != "none") {
+        let ids = token.trim_end_matches(['!', 's', 'k']);
+        let flags = &token[ids.len()..];
+        let (key_type, len) = match flags {
+            f if f.contains('s') => (KeyType::BIP13_SCRIPT_HASH, 20),
+            f if f.contains('k') => (KeyType::ECDSA_SECP256K1, 33),
+            _ => (KeyType::ECDSA_HASH160, 20),
+        };
+        let (first, last) = ids.split_once('-').unwrap_or((ids, ids));
+        for id in first.parse::<u32>().unwrap()..=last.parse().unwrap() {
+            let mut data = vec![2; len];
+            data[1..5].copy_from_slice(&id.to_be_bytes());
+            let key = key(id, Purpose::TRANSFER, key_type, &data);
+            keys.push(match flags.contains('!') {
+                true => disabled(key),
+                false => key,
+            });
+        }
+    }
+    keys
+}
+
+/// `window` as [`Recorded`] writes Drive's answers.
+fn answer(window: &Window) -> String {
+    match window {
+        Window::Pays { script, key } => {
+            let script = dashcore::Script::from_bytes(script.as_bytes());
+            let (kind, hash) = match script.is_p2sh() {
+                true => ("p2sh", &script.as_bytes()[2..22]),
+                false => ("p2pkh", &script.as_bytes()[3..23]),
+            };
+            assert_eq!(hash[1..5], key.to_be_bytes(), "the script is key {key}'s");
+            format!("{kind}:{key}")
+        }
+        Window::NoTransferKey => "missing".into(),
+        Window::Disabled => "disabled".into(),
+        Window::TooManyKeys | Window::OtherType => "unavailable".into(),
+        Window::RulesDiffer => "differ".into(),
+        Window::UnknownProtocol => "unknown".into(),
+    }
+}
+
+/// #2729: both rules give Drive's own answer, over the ids where varint
+/// bytes and numbers disagree (from 256 on), more than 6 keys, more than
+/// the limit, disabled newest keys, P2SH keys and keys of a refused type.
+#[test]
+fn each_rule_answers_as_drive_does() {
+    for case in recorded() {
+        let id = masternode_identity(&PRO_TX, transfer_keys(case.keys));
+        let old = answer(&under(Rule::Varint, &id));
+        assert_eq!(old, case.at_15, "version 15: {}", case.keys);
+        let new = answer(&under(Rule::Numeric, &id));
+        assert_eq!(new, case.at_16, "version 16: {}", case.keys);
+    }
+}
+
+/// #2729: up to version 15 the window pays only a script version 16 pays
+/// too, since the upgrade may come before the withdrawal executes. From 16
+/// it is the new rule's, and a version this build doesn't know, or none,
+/// pays nothing.
+#[test]
+fn the_window_never_names_a_script_drive_would_not_pay_after_the_upgrade() {
+    let mut differ = 0;
+    for case in recorded() {
+        let id = masternode_identity(&PRO_TX, transfer_keys(case.keys));
+        let paid = case.at_15.contains(':');
+        let now = match paid && case.at_15 != case.at_16 {
+            true => "differ",
+            false => case.at_15,
+        };
+        differ += u32::from(now == "differ");
+        for (protocol, want) in [
+            (1, now),
+            (14, now),
+            (15, now),
+            (16, case.at_16),
+            (0, "unknown"),
+            (17, "unknown"),
+            (u32::MAX, "unknown"),
+        ] {
+            let got = answer(&window(&id, protocol));
+            assert_eq!(got, want, "version {protocol}: {}", case.keys);
+        }
+    }
+    assert!(differ > 5, "{differ}");
+}
+
+/// #2729's vectors by hand: the keys, then the window at 15 and at 16.
+#[test]
+fn the_window_at_the_rules_edges() {
+    for (keys, at_15, at_16) in [
+        // The old rule looks at 6 keys, the new one at all of them.
+        ("0-6! 1", "p2pkh:1", "p2pkh:1"),
+        ("0-7! 1", "disabled", "p2pkh:1"),
+        // 256's varint bytes sort below 255's.
+        ("255 256", "differ", "p2pkh:256"),
+        ("255! 256", "p2pkh:256", "p2pkh:256"),
+        ("255 256!", "p2pkh:255", "p2pkh:255"),
+        ("249-256! 256", "disabled", "p2pkh:256"),
+        // The limit is 256 keys, disabled ones included.
+        ("0-255! 255", "p2pkh:255", "p2pkh:255"),
+        ("0-256! 255", "differ", "unavailable"),
+        ("0-256! 256", "disabled", "unavailable"),
+        // The type is checked on the chosen key only.
+        ("0 5s", "p2sh:5", "p2sh:5"),
+        ("0 3k", "unavailable", "unavailable"),
+        ("0 3k!", "p2pkh:0", "p2pkh:0"),
+        ("255k 256", "unavailable", "p2pkh:256"),
+        ("none", "missing", "missing"),
+    ] {
+        let id = masternode_identity(&PRO_TX, transfer_keys(keys));
+        assert_eq!(answer(&window(&id, 15)), at_15, "version 15: {keys}");
+        assert_eq!(answer(&window(&id, 16)), at_16, "version 16: {keys}");
+    }
+    // One script from two keys is one destination.
+    let same = |id| key(id, Purpose::TRANSFER, KeyType::ECDSA_HASH160, &[9; 20]);
+    let id = masternode_identity(&PRO_TX, vec![same(255), same(256)]);
+    let script = CoreScript::new_p2pkh([9; 20]);
+    assert_eq!(window(&id, 15).script().unwrap(), &script);
+}
+
+/// A Platform pin that knows a newer protocol version: read its
+/// `fetch_withdrawal_destination_key` before raising [`NEWEST_PROTOCOL`].
+#[test]
+fn the_window_knows_the_rule_of_every_version_the_pin_knows() {
+    assert_eq!(PlatformVersion::latest().protocol_version, NEWEST_PROTOCOL);
+}
+
+/// An identity with the owner key and the TRANSFER keys `text` names.
+fn owned(text: &str) -> Identity {
+    // The owner key's id is 1 on Platform; here out of the cases' way.
+    let mut owner = owner_key();
+    owner.set_id(1_000_000);
+    let mut keys = transfer_keys(text);
+    keys.push(owner);
+    masternode_identity(&PRO_TX, keys)
+}
+
+#[tokio::test]
+async fn an_owner_key_withdrawal_the_upgrade_would_redirect_signs_nothing() {
+    let f = fx();
+    f.plat.with(|w| w.identity = Some(owned("255 256")));
+    let e = f.withdraw(Owner, AMOUNT).await.unwrap_err();
+    assert_eq!(e.code(), "masternodes.withdrawal_no_payout_key");
+    assert_eq!(f.signatures(), 0);
+    assert!(f.plat.sent().is_empty());
+    // Once Platform runs version 16, its rule alone counts.
+    f.plat.with(|w| w.protocol = 16);
+    let row = f.withdraw(Owner, AMOUNT).await.unwrap();
+    assert_eq!(f.plat.block(), 1);
+    assert_eq!(f.recheck(3).await, Outcome::Done);
+    let done = f.row(&row.signed.id);
+    assert!(done.paid_script.is_some());
+    assert_eq!(done.paid_script, row.signed.expected_script);
+}
+
+#[tokio::test]
+async fn an_upgrade_between_signing_and_execution_pays_the_reviewed_script() {
+    let f = fx();
+    f.plat.with(|w| w.identity = Some(owned("255! 256")));
+    let row = f.withdraw(Owner, AMOUNT).await.unwrap();
+    f.plat.with(|w| w.protocol = 16);
+    assert_eq!(f.plat.block(), 1);
+    assert_eq!(f.recheck(3).await, Outcome::Done);
+    let done = f.row(&row.signed.id);
+    assert!(done.paid_script.is_some());
+    assert_eq!(done.paid_script, row.signed.expected_script);
+}
+
+/// The version changes to one this build doesn't know between the wait and
+/// the final look: the owner key signs nothing, the payout key, which signs
+/// its script, still withdraws.
+#[tokio::test]
+async fn an_unknown_protocol_version_refuses_the_owner_key_only() {
+    for protocol in [0, 17] {
+        let f = fx();
+        let plat = Arc::clone(&f.plat);
+        *f.plat.hook.lock().unwrap() = Some((
+            Read::Identity,
+            Box::new(move || {
+                let next = Arc::clone(&plat);
+                *plat.hook.lock().unwrap() = Some((
+                    Read::Identity,
+                    Box::new(move || next.with(|w| w.protocol = protocol)),
+                ));
+            }),
+        ));
+        match f.withdraw(Owner, AMOUNT).await.unwrap_err() {
+            WithdrawalError::DestinationChecking { reason } => {
+                assert_eq!(reason, CheckingReason::UnknownProtocol);
+            }
+            e => panic!("{e:?}"),
+        }
+        assert_eq!(f.plat.reads(Read::Identity), 2, "the final look's read");
+        assert_eq!(f.signatures(), 0);
+        assert!(f.rows().is_empty());
+        assert!(f.withdraw(Payout, AMOUNT).await.is_ok(), "{protocol}");
+    }
+}
+
+/// An open owner-key record whose hand-off was lost is not sent again while
+/// the wallet can't tell what Drive would pay.
+#[tokio::test]
+async fn an_owner_key_record_is_not_sent_again_while_its_payout_is_unsure() {
+    let f = fx();
+    f.plat.answer(Answer::Unknown("lost".into()), false);
+    let row = f.withdraw(Owner, AMOUNT).await.unwrap();
+    let sent = f.plat.sent().len();
+    f.plat.with(|w| w.protocol = 17);
+    assert_eq!(f.recheck(3).await, Outcome::Pending);
+    assert_eq!(f.plat.sent().len(), sent, "an unknown version");
+    f.plat.with(|w| w.protocol = 15);
+    let before = f.plat.identity_mut(|i| i.clone());
+    f.plat.identity_mut(|i| {
+        i.public_keys_mut().insert(255, other_key(255, 1));
+        i.public_keys_mut().insert(256, other_key(256, 2));
+    });
+    assert_eq!(f.recheck(3).await, Outcome::Pending);
+    assert_eq!(f.plat.sent().len(), sent, "the rules differ");
+    assert!(f.row(&row.signed.id).state.is_open());
+    f.plat.with(|w| w.identity = Some(before));
+    assert_eq!(f.recheck(3).await, Outcome::Pending);
+    assert_eq!(f.plat.sent().len(), sent + 1);
+    assert_eq!(f.plat.sent().last().unwrap(), &row.signed.signed_bytes);
 }
 
 /// #361: with no window (no identity, or no TRANSFER key Drive would pay),
@@ -1137,6 +1429,7 @@ fn with_no_window_every_payout_change_counts() {
         core_height: 100,
         time_ms: 0,
         verified: true,
+        protocol: 15,
     };
     let paid = Some(payout_script().as_bytes().to_vec());
     let changes = |height: Option<u32>| {
@@ -3034,6 +3327,7 @@ async fn gated_reads_follow_rule_5_in_each_mode() {
     let read = |verified: bool| {
         Ok::<_, PlatformError>(Proved {
             value: verified,
+            protocol: 15,
             height: 1,
             core_height: 1,
             time_ms: 1,

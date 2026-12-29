@@ -26,6 +26,7 @@ fn listed(f: &SendFailure) {
         | F::OutpointUnavailable(_)
         | F::AbsurdFee { .. }
         | F::TxTooLarge
+        | F::TooLongMempoolChain
         | F::InvalidChangeAddress
         | F::WatchOnly
         | F::Restored
@@ -62,6 +63,7 @@ fn failures() -> Vec<SendFailure> {
         F::OutpointUnavailable(OutPoint::null()),
         F::AbsurdFee { fee: 1 },
         F::TxTooLarge,
+        F::TooLongMempoolChain,
         F::InvalidChangeAddress,
         F::WatchOnly,
         F::Restored,

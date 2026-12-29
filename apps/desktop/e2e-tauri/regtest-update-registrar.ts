@@ -5,7 +5,7 @@
 // masternode F with its keychain's owner key 0. That suite starts this file and is the judge: Core's
 // `protx info` must show the new payout and voting key.
 //
-// Flow: unlock → Show Masternodes → F in My masternodes → Change keys or payout… (offered once the
+// Flow: unlock → Show Masternodes → F in My masternodes → Change keys or payout (offered once the
 // list is synced and the wallet holds F's registration) → voting: this wallet's next key; payout:
 // another address (Core's) → the review says both change → passphrase, Send change → "Change sent"
 // → the transaction in dashd's mempool, one block. Screenshots, the app's log and result.json (the
@@ -104,7 +104,7 @@ async function main() {
     await wd.waitFor(tid(row), "F in My masternodes", LOAD_WAIT_MS);
     await wd.press(tid(row));
     // Offered once the list is synced and the wallet's records hold F's registration (EP 6).
-    await poll(LOAD_WAIT_MS, "Change keys or payout… offered", async () => ((await exists("mn-change-keys")) ? true : undefined));
+    await poll(LOAD_WAIT_MS, "Change keys or payout offered", async () => ((await exists("mn-change-keys")) ? true : undefined));
     evidence.pane = await textOf("mn-facts");
     await wd.screenshot("1-pane");
     step(`F's pane: "${evidence.pane}"`);

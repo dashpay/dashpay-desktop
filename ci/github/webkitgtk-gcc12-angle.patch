@@ -1,0 +1,19 @@
+# GCC 12 (Ubuntu 22.04) evaluates this static_assert even in the discarded
+# `if constexpr (kAdditionalFlatResourcesSize > 0)` branch, for resource types
+# whose additional size is 0; GCC 13 does not. The added term is always true in
+# that discarded branch and never changes the result in the taken one, where
+# kAdditionalFlatResourcesSize > 0 already implies kNeedsLock (asserted at the
+# class level in the same header). Drop this patch when the build compiler is
+# GCC 13 or newer; building with a newer libstdc++ than 22.04's would raise the
+# GLIBCXX floor for AppImage users, so the release build stays on gcc-12.
+--- a/Source/ThirdParty/ANGLE/src/libANGLE/ResourceMap.h
++++ b/Source/ThirdParty/ANGLE/src/libANGLE/ResourceMap.h
+@@ -460,7 +460,7 @@
+     {
+         // This should only possible when lock is needed. Otherwise we could just grow
+         // mFlatResources.
+-        static_assert(kNeedsLock);
++        static_assert(kNeedsLock || kAdditionalFlatResourcesSize == 0);
+         if (handle < kLocklessFlatResourcesLimit)
+         {
+             ResourceType **additionalResources =

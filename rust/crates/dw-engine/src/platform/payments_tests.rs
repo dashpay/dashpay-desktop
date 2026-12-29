@@ -160,6 +160,7 @@ impl Pure {
     fn view(&self) -> ChainView<'_> {
         ChainView {
             owned: &self.owned,
+            funding: &crate::history::NO_FUNDING,
             history: &self.history,
             tip: 1_000,
             chainlock_height: None,
@@ -488,6 +489,37 @@ fn activity_is_the_pairs_payments_newest_first() {
         None,
     );
     assert!(other_owner.unwrap().items.is_empty());
+}
+
+/// A payment that its spends put in a block sorts by the time of that block, and as one
+/// without a block time where it is not known. Its first-seen time orders nothing.
+#[test]
+fn a_first_seen_time_does_not_order_activity_as_a_block_time() {
+    for (time, first) in [(0, true), (2_000, false), (4_000, true)] {
+        let mut p = Pure::new();
+        let other = p.received(1, BOB, 70_000, 3_000);
+        let coin = Txid::from_byte_array([0xF1; 32]);
+        let payment = tx(5, vec![input(coin, 5)], vec![out(90_000, external(BOB))]);
+        let txid = payment.txid();
+        let mut payment = ours(entry(payment, TransactionContext::Mempool), 100_000);
+        payment.first_seen = Some(1_000);
+        let mut h = crate::history::WalletHistory::default();
+        h.txs.insert(txid, payment);
+        assert!(h.mined_by_spends(&txid, 10, BlockHash::all_zeros(), time));
+        p.add(h.txs.remove(&txid).unwrap());
+        let items = p.page(BOB, ActivityFilter::All, None).0;
+        let rows: Vec<_> = (items.into_iter())
+            .map(|i| (i.txid, i.height, i.timestamp))
+            .collect();
+        let mut expected = [
+            (txid.to_string(), Some(10), Some(1_000)),
+            (other.to_string(), Some(10), Some(3_000)),
+        ];
+        if !first {
+            expected.reverse();
+        }
+        assert_eq!(rows, expected, "block time {time}");
+    }
 }
 
 /// Pages of [`ACTIVITY_PAGE`] items; each cursor is 64 characters of
@@ -902,7 +934,8 @@ fn with_contacts() -> Fixture {
             id(BOB),
             ContactProfileEntry {
                 profile: Some(DashPayProfile {
-                    display_name: Some("Bob".into()),
+                    // The library keeps the text as published.
+                    display_name: Some("@Bob\u{200B}".into()),
                     avatar_url: Some("https://example.com/bob.png".into()),
                     ..Default::default()
                 }),
@@ -985,8 +1018,8 @@ fn the_facade_attributes_payments_both_ways() {
     );
     assert_eq!(
         page.items[0].timestamp,
-        Some(2_000),
-        "block time, not first seen"
+        Some(500),
+        "the history's time: first seen, before its block"
     );
     assert_eq!(page.next_cursor, None);
     let carol =
@@ -1085,7 +1118,8 @@ fn an_account_on_another_contacts_xpub_is_nobodys() {
 /// first-seen times), a fresh external pool that no longer reaches the
 /// address we paid, and the library's entries as its DashPay pass rebuilds
 /// them (`Sent` from the transaction history; no `Received` for a spent
-/// coin). Attribution, activity and the strip read the same as before.
+/// coin). Attribution, activity and the strip read the same as before, each
+/// activity item at its own history's time.
 #[test]
 fn a_replayed_restore_attributes_the_same() {
     use PaymentDirection::{Received, Sent};
@@ -1138,7 +1172,22 @@ fn a_replayed_restore_attributes_the_same() {
             .block_on(dp.contact_activity(b58(ME), b58(BOB), None, ActivityFilter::All)))
         .unwrap()
     };
-    assert_eq!(activity_of(&restored), activity_of(&live));
+    // Each reads its own history's time: the live one first saw them, the
+    // restore knows only their blocks.
+    for f in [&live, &restored] {
+        for item in activity_of(f).items {
+            let txid = item.txid.parse().unwrap();
+            assert_eq!(item.timestamp, row(f, txid).timestamp);
+        }
+    }
+    let untimed = |f: &Fixture| {
+        let mut page = activity_of(f);
+        for item in &mut page.items {
+            item.timestamp = None;
+        }
+        page
+    };
+    assert_eq!(untimed(&restored), untimed(&live));
     assert_eq!(activity_of(&live).items.len(), 2);
 }
 

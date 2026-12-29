@@ -17,7 +17,8 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         eprintln!("dw-app: no AppIndicator library; the tray icon is off");
         return Ok(());
     }
-    let it = |id| menu_item(app, id);
+    let mut shown = Vec::new();
+    let mut it = |id| menu_item(app, id, &mut shown);
     let lock = it("tray.lock")?;
     lock.set_enabled(false)?;
     let menu = Menu::with_items(
@@ -34,6 +35,7 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             &it("tray.quit")?,
         ],
     )?;
+    super::texts::follow("tray", shown);
     if let Some(shell) = super::shell(app) {
         shell.on_sync(Box::new(move |s| {
             let _ = lock.set_enabled(s.can_lock);

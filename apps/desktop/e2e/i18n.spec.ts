@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { fixtureUrl, fontsReady, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 import { checkArea, PSEUDO, untranslated } from "./pseudo";
 
@@ -19,7 +19,7 @@ async function openSettings(page: Page, theme: Theme, lang: string | null) {
 
 const SHELL = ["toolbar", "sidebar", "status-bar"];
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`the language picker saves the choice and the window follows it, ${theme}`, async ({ page }) => {
     const errors = trackPageErrors(page);
     await openSettings(page, theme, null);
@@ -153,7 +153,8 @@ for (const mode of ["list", "table"] as const) {
     await page.getByTestId("toolbar").waitFor();
     await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "activity" }));
     if (mode === "table") await page.getByTestId("tx-mode-table").click();
-    const debit = mode === "list" ? page.locator(".tx-row-amount .amount-number", { hasText: /^-/ }).first() : page.locator("td.num", { hasText: /^-/ }).first();
+    // A debit draws the real minus (U+2212), not a hyphen.
+    const debit = mode === "list" ? page.locator(".tx-row-amount .amount-number", { hasText: /^\u2212/ }).first() : page.locator("td.num", { hasText: /^\u2212/ }).first();
     await expect(debit).toBeVisible();
     // The drawn order, not the DOM's: the sign's box is left of the first digit's.
     const [sign, digit] = await debit.evaluate(firstTwo);

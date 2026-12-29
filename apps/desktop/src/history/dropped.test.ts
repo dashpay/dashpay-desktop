@@ -6,18 +6,18 @@ const drop = (state: TxDropInfo["state"], cause: TxDropInfo["cause"] = "invalidS
 
 describe("a dropped transaction's details", () => {
   it("say where the engine's state puts its coins", () => {
-    expect(droppedLine(drop({ kind: "released" }))).toContain("are back in your balance.");
-    expect(droppedLine(drop({ kind: "releasing" }))).toContain("when the current rescan finishes.");
-    expect(droppedLine(drop({ kind: "held" }))).toContain("open What can I do? under that amount on Home.");
+    expect(droppedLine(drop({ kind: "released" }))).toContain("is back in your balance.");
+    expect(droppedLine(drop({ kind: "releasing" }))).toContain("when the current check finishes.");
+    expect(droppedLine(drop({ kind: "held" }))).toContain("open What can I do? under the held amount on Home.");
     expect(droppedLine(drop({ kind: "rescanNeeded" }))).toContain("open Tools and run Rescan from the wallet's birth.");
     expect(droppedLine(drop({ kind: "rescanFromHeight", height: 1200 }))).toContain("open Tools and set Wallet birth height to 1200 or lower.");
-    expect(droppedLine(drop({ kind: "awaitingFunding" }))).toContain("hasn't confirmed yet.");
+    expect(droppedLine(drop({ kind: "awaitingFunding" }))).toContain("if the payment that funded them confirms.");
   });
 
   it("say a never-valid incoming transaction counts nowhere, whatever its state", () => {
     for (const state of [{ kind: "released" }, { kind: "rescanNeeded" }] as const) {
       expect(droppedLine(drop(state, "invalidClaim"))).toBe(
-        "DashPay Desktop dropped this transaction because it was never valid, so it can never confirm. It no longer counts toward your balance.",
+        "This transaction was never valid. It no longer counts toward your balance.",
       );
     }
   });
@@ -29,8 +29,8 @@ describe("a dropped transaction's details", () => {
   });
 
   it("name the recipient by contact, then label, then address", () => {
-    const counterparty = { identityId: "id", username: "alice", displayName: "Alice A." } as never;
-    expect(recipientOf({ counterparty, label: "Rent", address: "yAddr" })).toBe("Alice A.");
+    const counterparty = { identity: "id", username: "alice", displayName: "Alice A." } as never;
+    expect(recipientOf({ counterparty, label: "Rent", address: "yAddr" })).toBe("Alice A. (@alice)");
     expect(recipientOf({ label: "Rent", address: "yAddr" })).toBe("Rent");
     expect(recipientOf({ label: null, address: "yAddr" })).toBe("yAddr");
     expect(recipientOf({ label: null, address: null })).toBeNull();

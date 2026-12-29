@@ -81,6 +81,8 @@ const refusedScreen = (folder: string, cause: string, detail: Detail, wayOut: Wa
 type Samples = { [K in ErrorData["kind"]]: { code: AppError["code"]; data: Extract<ErrorData, { kind: K }> } };
 
 const SAMPLES: Samples = {
+  lockGate: { code: "vault.locked", data: { kind: "lockGate" } },
+  notDispatched: { code: "storage", data: { kind: "notDispatched" } },
   hardware: { code: "hardware", data: { kind: "hardware", reason: "mismatch" } },
   dexSellLimit: { code: "invalid_argument", data: { kind: "dexSellLimit", duffs: 200_000, minimum: true } },
   sharedMessage: { code: "masternodes.shared_message", data: { kind: "sharedMessage", reason: "bad_signature", share: 2 } },
@@ -92,6 +94,7 @@ const SAMPLES: Samples = {
   retryAfter: { code: "vault.throttled", data: { kind: "retryAfter", secs: 90 } },
   spendNotes: { code: "shielded.too_many_notes", data: { kind: "spendNotes", notes: 7, max: 6, most: "59940000000" } },
   wrongPassphrase: { code: "vault.wrong_passphrase", data: { kind: "wrongPassphrase", failedAttempts: 3, retryAfterSecs: 60 } },
+  pinWrong: { code: "app.pin_wrong", data: { kind: "pinWrong", attemptsLeft: 2 } },
   rpc: { code: "console.rpc_error", data: { kind: "rpc", rpcCode: -8, rpcMessage: "Block height out of range" } },
   authorize: {
     code: "console.authorization_required",
@@ -100,6 +103,17 @@ const SAMPLES: Samples = {
   duffs: { code: "send.amount_exceeds_balance", data: { kind: "duffs", needed: 5_000_000_000, available: 3_019_698_287 } },
   connectFailure: { code: "connect.failed", data: { kind: "connectFailure", failure: "keyConflict" } },
   connectNetwork: { code: "connect.network", data: { kind: "connectNetwork", requested: "mainnet" } },
+  signUnknownIdentity: { code: "sign.unknown_identity", data: { kind: "signUnknownIdentity", identity: "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF" } },
+  signWrongWallet: {
+    code: "sign.wrong_wallet",
+    data: {
+      kind: "signWrongWallet",
+      walletId: W,
+      walletName: "Savings",
+      identity: "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF",
+      username: "alice",
+    },
+  },
   credits: { code: "platform.insufficient_credits", data: { kind: "credits", needed: "120000000", available: "4000000" } },
   creditRange: { code: "credits.withdrawal_out_of_range", data: { kind: "creditRange", min: "1190000", max: "50000000000000" } },
   creditMinimum: { code: "credits.send_out_of_range", data: { kind: "creditMinimum", min: "500000" } },
@@ -168,6 +182,7 @@ const SAMPLES: Samples = {
   keysNetwork: { code: "compat.network_mismatch", data: { kind: "keysNetwork", mainnet: true } },
   feeRate: { code: "psbt.fee_rate_too_high", data: { kind: "feeRate", duffsPerKb: 1_000_000 } },
   protocol: { code: "shielded.not_active", data: { kind: "protocol", protocolVersion: 11, activationVersion: 12 } },
+  finishReview: { code: "shielded.paid_since", data: { kind: "finishReview", txid: TXID, delivers: 50_000_000, paidSince: { madeAt: 1_766_000_000, count: 1, last: { duffs: 20_000_000, at: 1_766_100_000 }, unnamed: false }, paymentPlan: "plan" } },
   poolNotes: { code: "shielded.pool_too_small", data: { kind: "poolNotes", notes: 12, required: 250 } },
   stuckFunding: {
     code: "stuck_funding",

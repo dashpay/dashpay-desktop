@@ -43,7 +43,8 @@ pub enum RatesOff {
     Disabled,
     /// The disclosure was not shown yet.
     NotDisclosed,
-    /// No mainnet network is open: test coins have no price.
+    /// Neither Mainnet nor Testnet is open: a local test network's coins
+    /// have no price.
     NotMainnet,
 }
 

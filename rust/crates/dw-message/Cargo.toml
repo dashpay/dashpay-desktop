@@ -9,12 +9,12 @@ description = "Dash Core signmessage / verifymessage (\"DarkCoin Signed Message:
 
 [dependencies]
 # Same git source and revision that the platform pin (rust/Cargo.toml) pins.
-dashcore = { git = "https://github.com/PastaPastaPasta/rust-dashcore", rev = "6d86b334c435599319a7fc15466e03b5b0117661", default-features = false }
+dashcore = { git = "https://github.com/PastaPastaPasta/rust-dashcore", rev = "edb93599519c2a254c776af722c060f5a6c91a14", default-features = false }
 dw-uri = { path = "../dw-uri" }
 zeroize = "1.9.0"
 
 [dev-dependencies]
 # For cross-checking against rust-dashcore's own message-signing helpers.
-dashcore = { git = "https://github.com/PastaPastaPasta/rust-dashcore", rev = "6d86b334c435599319a7fc15466e03b5b0117661", default-features = false, features = ["base64"] }
+dashcore = { git = "https://github.com/PastaPastaPasta/rust-dashcore", rev = "edb93599519c2a254c776af722c060f5a6c91a14", default-features = false, features = ["base64"] }
 serde_json = "1"
 proptest = "1.11.0"

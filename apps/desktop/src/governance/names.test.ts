@@ -12,6 +12,8 @@ import { FIXTURE_NOW, secs } from "../fixture/wallet";
 import {
   choiceOptions,
   choiceText,
+  compactContenderText,
+  compactVoteButtonText,
   contenderText,
   contestRow,
   defaultVoters,
@@ -19,6 +21,7 @@ import {
   isClosed,
   lastVoteNotice,
   listContests,
+  mergeContestedNamesPages,
   nameErrorText,
   nameRejectedText,
   nameVoteResult,
@@ -237,6 +240,28 @@ describe("contenders by their own spelling (F1)", () => {
       expect(voteButtonText(towards(ID_1), c)).toBe(`Vote for ${name} (8ZtW…R97P)`);
     }
   });
+
+  it("truncates 63-character contender spellings in list You: summaries and vote button labels so the identity stays visible (issue 597)", () => {
+    const longSpelling = "a".repeat(63);
+    const c = { ...lookAlike(), contenders: [{ identity: ID_1, votes: 9, name: longSpelling }] };
+    const compact = compactContenderText(ID_1, longSpelling);
+    expect(compact).toContain("(8ZtW…R97P)");
+    expect(compact.length).toBeLessThan(40);
+    const n = names();
+    const voter = { ...n.voters[0], current: [{ label: c.label, choice: towards(ID_1), votesUsed: 1 }] };
+    const summary = youText([voter], c);
+    expect(summary).toContain("(8ZtW…R97P)");
+    expect(summary).toContain("…");
+    expect(summary!.length).toBeLessThan(45);
+    const btn = compactVoteButtonText(towards(ID_1), c);
+    expect(btn).toContain("(8ZtW…R97P)");
+    expect(btn).toContain("…");
+    expect(btn.length).toBeLessThan(45);
+    expect(compactVoteButtonText(towards(ID_1), A11CE)).toBe("Vote for Alice (8ZtW…R97P)");
+    expect(compactVoteButtonText(null, c)).toBe("Vote");
+    expect(compactVoteButtonText(LOCK, c)).toBe("Vote Lock");
+    expect(compactVoteButtonText(ABSTAIN, c)).toBe("Vote Abstain");
+  });
 });
 
 describe("the vote sheet's voters", () => {
@@ -244,7 +269,7 @@ describe("the vote sheet's voters", () => {
     const n = names();
     const rows = nameVoterRows(n.voters, A11CE, null, n.votesAllowed);
     expect(rows.map((r) => [r.name, r.eligible, r.sub, r.present])).toEqual([
-      ["Masternode a1a1a1a1", true, "key in this wallet · voting key 1 · 3 votes left", "Alice (8ZtW…R97P)"],
+      ["Masternode a1a1a1a1", true, "voting key 1 · 3 votes left", "Alice (8ZtW…R97P)"],
       ["Evonode b2b2b2b2", false, "No votes left: it used its 5 votes on this name", "Lock"],
       ["Masternode c3c3c3c3", true, "key you added · PoSe banned, still votes on names · 5 votes left", "None"],
     ]);
@@ -262,7 +287,7 @@ describe("the vote sheet's voters", () => {
     // At 4 of 5 it may still vote, and the sheet says it is its last.
     n.voters[0].current[0].votesUsed = 4;
     const rows = nameVoterRows(n.voters, A11CE, ABSTAIN, n.votesAllowed);
-    expect(rows[0]).toMatchObject({ eligible: true, sub: "key in this wallet · voting key 1 · One vote left" });
+    expect(rows[0]).toMatchObject({ eligible: true, sub: "voting key 1 · One vote left" });
     expect(lastVoteNotice(pickedVoters(rows, new Set([VOTER_A, VOTER_C])))).toBe("This is the last vote Masternode a1a1a1a1 has on this name: after it, its choice can't change.");
     expect(lastVoteNotice(pickedVoters(rows, new Set([VOTER_C])))).toBeNull();
   });
@@ -390,8 +415,8 @@ describe("counts and weights", () => {
       "1 of 1 vote counted",
       "Lock on a11ce · weight 1,234 of 1,234",
       "weight 1,234 · Platform counted it",
-      "Each masternode has 5 votes per username: its first vote and 4 changes. This wallet counts the votes it sent, so votes sent from another wallet aren't included.",
-      "Each masternode has 1 votes per username: its first vote and 0 changes. This wallet counts the votes it sent, so votes sent from another wallet aren't included.",
+      "Each masternode has 5 votes per username. Votes sent from another wallet aren't counted.",
+      "Each masternode has 1 vote per username. Votes sent from another wallet aren't counted.",
     ]);
   });
 
@@ -409,5 +434,35 @@ describe("counts and weights", () => {
 
   it("an unknown rejection reason never reads an inherited property", () => {
     expect(nameRejectedText("toString" as never)).toBe("Not counted, for a reason this version of the wallet doesn't know.");
+  });
+});
+
+describe("mergeContestedNamesPages", () => {
+  it("deduplicates contests in place and merges voter states across pages", () => {
+    const base = names();
+    const page1: ContestedNames = {
+      contests: [base.contests[0]],
+      voters: [
+        { ...base.voters[0], current: [base.voters[0].current[0]] },
+        { ...base.voters[1], current: [base.voters[1].current[0]] },
+      ],
+      votesAllowed: 5,
+      nextCursor: "1800003600000:a11ce",
+    };
+    const updatedAlice = { ...base.contests[0], lockVotes: 9 };
+    const page2: ContestedNames = {
+      contests: [updatedAlice, base.contests[1]],
+      voters: [
+        { ...base.voters[0], current: [] },
+        { ...base.voters[1], current: [base.voters[1].current[1]] },
+      ],
+      votesAllowed: 5,
+      nextCursor: null,
+    };
+    const merged = mergeContestedNamesPages([page1, page2]);
+    expect(merged.contests.map((c) => c.label)).toEqual(["a11ce", "dash-pay"]);
+    expect(merged.contests[0].lockVotes).toBe(9);
+    expect(merged.voters.find((v) => v.proTxHash === VOTER_B)?.current.map((s) => s.label)).toEqual(["a11ce", "dash-pay"]);
+    expect(merged.nextCursor).toBeNull();
   });
 });

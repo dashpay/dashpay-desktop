@@ -1,7 +1,9 @@
 // Restore from a file during setup: a backup or a Dash Core file instead of a phrase. The vault's
 // passphrase comes last, as a phrase restore's does, and nothing is read or stored before Restore.
 
-import { describe, expect, it } from "vitest";
+import { pinCredential } from "../app/pin";
+import { describe, expect, it, vi } from "vitest";
+import { isCreatedWallet, noteCreatedWallet } from "../app/createdWallet";
 import type { CoreImportReport, ImportOptions, WalletFileInfo } from "../api/generated/types";
 import type { ImportApi } from "../settings/files";
 import { OnboardingModel } from "./onboarding";
@@ -39,10 +41,10 @@ class FakeFiles implements ImportApi {
     return this.emptyRestore ? [] : [WALLET_A, WALLET_B];
   };
   importDumpWallet = async (): Promise<CoreImportReport> =>
-    ({ walletId: WALLET_B, labelsImported: 3, labelsNotImported: 0, keysNotImported: 2, scriptsNotImported: 0 }) as CoreImportReport;
+    ({ walletId: WALLET_B, labelsImported: 3, labelsNotImported: 0, keysNotImported: 2, scriptsNotImported: 0, p2pkOmission: null }) as CoreImportReport;
   importWalletDat = async (path: string, passphrase: string | null, options: ImportOptions): Promise<CoreImportReport> => {
     this.dats.push({ path, passphrase, options });
-    return { walletId: WALLET_B, labelsImported: 1, labelsNotImported: 0, keysNotImported: 0, scriptsNotImported: 0 } as CoreImportReport;
+    return { walletId: WALLET_B, labelsImported: 1, labelsNotImported: 0, keysNotImported: 0, scriptsNotImported: 0, p2pkOmission: null } as CoreImportReport;
   };
 }
 
@@ -77,8 +79,27 @@ describe("onboarding: restore from a file", () => {
     expect(files.restores).toEqual([{ path: BACKUP, passphrase: BACKUP_PASS, vault: "unlocked" }]);
     expect(model.step).toBe("done");
     expect(model.walletId).toBe(WALLET_A);
-    expect(model.restoredCount).toBe(2);
+    expect(model.restoredIds).toHaveLength(2);
     expect(model.keepsVaultChoice).toBe(false);
+  });
+
+  it("a phone's PIN and the Face ID asked for with it are on after the restore, and also when the file is refused", async () => {
+    for (const passphrase of [BACKUP_PASS, "wrong"]) {
+      const world = new FakeWorld();
+      world.status = status({ state: "noVault", encrypted: false });
+      const enrolled: string[] = [];
+      Object.assign(world, { setPinBiometric: async (pin: string) => void enrolled.push(pin) });
+      const { model } = make(world);
+      await model.startFileRestore();
+      await model.file!.inspect(BACKUP);
+      await model.restoreFromFile(passphrase, "");
+      await model.choosePin("258036", true);
+      expect(enrolled).toEqual([]);
+      await model.answerBiometric(true);
+      expect(model.step).toBe(passphrase === BACKUP_PASS ? "done" : "restoreFile");
+      expect(world.creates).toEqual([pinCredential("258036")]);
+      expect(enrolled).toEqual([pinCredential("258036")]);
+    }
   });
 
   it("a wrong backup passphrase goes back to the file with the vault kept; the next try restores", async () => {
@@ -210,5 +231,33 @@ describe("onboarding: restore from a file", () => {
     expect(model.step).toBe("restoreFile");
     await model.skipEncryption();
     expect(files.restores).toEqual([]);
+  });
+});
+
+// Issue 2398: a wallet restored from a file is never treated as created here, even with an id a
+// Create marked before.
+describe("onboarding: a file restore and the created-here mark", () => {
+  it("drops the mark of every restored wallet", async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    try {
+      noteCreatedWallet(WALLET_A);
+      noteCreatedWallet(WALLET_B);
+      const world = new FakeWorld();
+      world.status = status({ walletsWithSecrets: [] });
+      const { model } = make(world);
+      await model.startFileRestore();
+      await model.file!.inspect(BACKUP);
+      await model.restoreFromFile(BACKUP_PASS, "");
+      expect(model.step).toBe("done");
+      expect(isCreatedWallet(WALLET_A)).toBe(false);
+      expect(isCreatedWallet(WALLET_B)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -2,29 +2,19 @@ import type { Tree } from "../core";
 
 export const rates = {
   disclosure:
-    "The wallet asks rates.ctx.com for DASH prices about every 5 minutes, and BitPay and DashCentral when it cannot reach it. No address, balance or transaction is sent; the requests show these services your IP address, the time, and that a Dash wallet is running.",
-  consent: {
-    onboardingOn: "Show values in {name} ({currency})",
-    onboardingHint: "{disclosure} You can change this in Settings ▸ General.",
-    cardLabel: "Prices in local currency",
-    cardTitle: "Show prices in {name}?",
-    cardText: "The wallet fetches exchange rates from CTX to show what amounts are worth in {currency}. {disclosure}",
-    turnOff: "Turn off",
-    ok: "OK",
-  },
-  testOnly: "Test coins have no price: prices are fetched only while Mainnet is open.",
+    "Prices come from rates.ctx.com, or BitPay and DashCentral as a backup. No address, balance or transaction is sent; the requests show these services your IP address, the time, and that a Dash wallet is running.",
+  testOnly: "Test networks have no prices.",
   lastFailed: "Last update failed at {time}.",
-  updated: "Updated {time} from {source}.",
+  updated: "Updated {time}.",
   overHalfHour: "Prices are over 30 minutes old.",
   movedHalf: "Prices moved more than 50% since the last update.",
   unavailable: "Prices unavailable",
   staleTitle: "Price from {time}, may be out of date",
-  sourceFallback: "BitPay and DashCentral",
   reason: {
-    neverFetched: "Prices have not been fetched yet.",
-    failed: "Prices could not be fetched. The wallet tries again in a few minutes.",
-    expired: "The last prices are over 24 hours old, so none are shown.",
+    neverFetched: "No prices yet.",
+    failed: "Couldn't get prices. Trying again in a few minutes.",
+    expired: "Prices are over a day old, so none are shown.",
     noCurrency: "Choose a local currency in Settings ▸ General.",
-    currencyMissing: "There is no price for the chosen currency. Choose another in Settings ▸ General.",
+    currencyMissing: "No price for this currency. Choose another in Settings ▸ General.",
   },
 } as const satisfies Tree;

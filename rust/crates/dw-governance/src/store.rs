@@ -576,6 +576,12 @@ pub struct GovernanceStore {
     /// tests.
     max_refused: usize,
     max_unstored_lost: usize,
+    /// The wallet's own votes no peer took yet, by hash, each with the vote
+    /// it replaced: that one still counts on the network until it is sent.
+    unsent: HashMap<[u8; 32], Option<CurrentVote>>,
+    /// When a peer took an own vote that waited: the nodes count the hour to
+    /// its next change from then.
+    taken_at: HashMap<[u8; 32], i64>,
     /// The current sync run, and how many objects announced in it the cap
     /// evicted or refused (D47).
     run: u64,
@@ -699,6 +705,8 @@ impl GovernanceStore {
             max_expired: MAX_EXPIRED_PROPOSALS,
             max_refused: MAX_REFUSED_PER_PROPOSAL,
             max_unstored_lost: MAX_UNSTORED_LOST,
+            unsent: HashMap::new(),
+            taken_at: HashMap::new(),
             run: 0,
             overflow: 0,
         }
@@ -1950,6 +1958,33 @@ impl GovernanceStore {
         Some(v)
     }
 
+    /// Takes back the own vote `hash` on `object`, which no peer was sent:
+    /// the vote it replaced counts again, as it does on the network. Whether
+    /// it was counted.
+    pub fn drop_vote(&mut self, object: &[u8; 32], hash: &[u8; 32]) -> bool {
+        let Some(replaced) = self.unsent.remove(hash) else {
+            return false;
+        };
+        let slot = (self.votes.get(object).into_iter().flatten())
+            .find(|(_, v)| v.vote_hash == *hash)
+            .map(|((outpoint, key), _)| (*object, *outpoint, *key));
+        let Some(slot) = slot.filter(|slot| self.remove_vote(slot).is_some()) else {
+            return false;
+        };
+        if let Some(v) = replaced.filter(|v| self.key_ok(&v.outpoint, &v.key_id).is_ok()) {
+            self.settle_uncounted(object, &v);
+            if !self.resolved.contains_key(&v.outpoint) {
+                *self.per_key.entry((*object, v.key_id)).or_default() += 1;
+            }
+            self.vote_count += 1;
+            self.seen_votes.insert(v.vote_hash, *object);
+            (self.votes.entry(*object).or_default()).insert((slot.1, slot.2), v);
+        }
+        // One refused meanwhile as older than it may be offered again.
+        self.forget_dismissed();
+        true
+    }
+
     fn remove_signal_vote(&mut self, object: &[u8; 32], slot: &SignalSlot) -> Option<CurrentVote> {
         let v = self
             .signal_votes
@@ -2183,7 +2218,34 @@ impl GovernanceStore {
         if checked.vote.time > now + MAX_TIME_FUTURE_DEVIATION {
             return Err(VoteRejection::TooNew);
         }
-        self.place(checked, None, now, true)
+        let slot = (checked.vote.masternode_outpoint, checked.key_id);
+        let (hash, parent) = (checked.hash, checked.vote.parent_hash);
+        let current = self.votes.get(&parent).and_then(|m| m.get(&slot)).cloned();
+        self.place(checked, None, now, true)?;
+        self.unsent.insert(hash, current);
+        Ok(())
+    }
+
+    /// The own vote `hash` stands for the wallet: the unsent one it replaced
+    /// is given up, so dropping `hash` goes back to what the network counts.
+    pub fn own_vote_kept(&mut self, hash: &[u8; 32]) {
+        while let Some(Some(replaced)) = self.unsent.get(hash)
+            && let Some(before) = self.unsent.remove(&{ replaced.vote_hash })
+        {
+            self.unsent.insert(*hash, before);
+        }
+    }
+
+    /// A peer took the own vote `hash` at `at`.
+    pub fn own_vote_taken(&mut self, hash: &[u8; 32], at: i64) {
+        self.unsent.remove(hash);
+        self.taken_at.insert(*hash, at);
+    }
+
+    /// When the nodes took the vote, as far as the wallet knows: the time a
+    /// peer took an own one that waited, else its own.
+    pub fn accepted_at(&self, v: &CurrentVote) -> i64 {
+        (self.taken_at.get(&v.vote_hash)).map_or(v.time, |at| v.time.max(*at))
     }
 
     fn place(
@@ -2258,8 +2320,9 @@ impl GovernanceStore {
         if let Some(c) = current {
             replaces(c.time, c.outcome)?;
             // Core's last update is when the node accepted the current
-            // vote; its own time stands in for it (D37).
-            if rate_checked && c.time > now - VOTE_UPDATE_MIN_SECS {
+            // vote; its own time stands in for it (D37), or when a peer took
+            // the wallet's own.
+            if rate_checked && self.accepted_at(c) > now - VOTE_UPDATE_MIN_SECS {
                 return Err(VoteRejection::TooOften);
             }
         }

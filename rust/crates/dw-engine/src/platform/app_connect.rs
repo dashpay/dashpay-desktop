@@ -32,6 +32,7 @@ use dpp::util::hash::hash_double;
 use dpp::version::PlatformVersion;
 use dpp::version::fee::FeeVersion;
 use dw_uri::connect::{Age, AppConnectRequest, Bounds, ConnectUri, EncPurpose, Level};
+use dw_uri::text::quotable_name;
 use dw_vault::app_connect::AppKey;
 use dw_vault::{GrantKind, GrantPurpose, SignerError, SignerScope, VaultSigner};
 use platform_wallet::PlatformWallet;
@@ -69,8 +70,13 @@ const CONNECT_MAX_CREDITS: u64 = CONNECT_UPDATE_CREDITS + CONNECT_SENDS * CONNEC
 /// Platform's most keys added, and disabled, in one IdentityUpdate.
 const MAX_ADDED: usize = 6;
 const MAX_DISABLED: usize = 10;
-/// The confirmation reads after the update: three, 2 s then 4 s apart.
-const CONFIRM_WAITS_MS: [u64; 3] = [0, 2_000, 4_000];
+/// The confirmation reads after the update: three, 2 s then 4 s apart. The
+/// tests' Platform changes between reads, not with time.
+const CONFIRM_WAITS_MS: [u64; 3] = if cfg!(test) {
+    [0, 20, 40]
+} else {
+    [0, 2_000, 4_000]
+};
 /// Inactive (`Disconnected`) App Connect records kept per wallet; active
 /// records whose keys may still be enabled are never evicted.
 const MAX_RECORDS: usize = 64;
@@ -528,7 +534,8 @@ pub struct ConnectIdentity {
 }
 
 /// What the sheet shows before the user decides. The label is the app's
-/// claim: nothing verifies it.
+/// claim: nothing verifies it. Empty when it can't stand in quotes
+/// (`dw_uri::text::quotable_name`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectSheet {
     /// `hash160(appEphPub)`, hex.
@@ -597,8 +604,8 @@ pub struct ConnectedAppKey {
 }
 
 /// One app this wallet approved for an identity that still has enabled
-/// session keys on Platform. `label` is the app's own claim: nothing
-/// verifies it.
+/// session keys on Platform. `label` is the app's own claim, as
+/// [`ConnectSheet`]'s.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectedApp {
     /// `hash160(appEphPub)`, hex: identifies this approval for Disconnect.
@@ -1255,7 +1262,7 @@ pub(crate) async fn sheet(
     Ok(ConnectSheet {
         request: hex::encode(request.request_hash()),
         app_id: b58(&plan::id(&request.app_id)),
-        label: request.label.clone(),
+        label: quotable_name(&request.label).unwrap_or_default(),
         app_owner: b58(&facts.app_owner),
         identities: (identities.into_iter())
             .map(|c| ConnectIdentity {
@@ -3168,7 +3175,7 @@ pub(crate) async fn list(
         apps.push(ConnectedApp {
             request: r.request,
             app_id: r.app_id,
-            label: r.label,
+            label: quotable_name(&r.label).unwrap_or_default(),
             returns_to: r.returns_to,
             identity: r.identity,
             keys,

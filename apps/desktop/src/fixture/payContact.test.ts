@@ -42,7 +42,7 @@ async function draftFor(r: ContactRecipient) {
 async function prepared(r: ContactRecipient) {
   const d = await draftFor(r);
   const est = await cmd.draftEstimate(d);
-  const [grant] = await cmd.authorizeSet([{ kind: "spend", maxDuffs: est.totalSent + est.fee }], W, PASS);
+  const [grant] = await cmd.authorizeSet([{ kind: "payment", maxDuffs: est.totalSent + est.fee, to: { kind: "draft", draft: d, receivedDuffs: est.totalSent } }], W, PASS);
   return { d, est, p: await cmd.draftPrepare(d, grant.id) };
 }
 
@@ -132,11 +132,11 @@ describe("fixture contact payment", () => {
     expect(await draft(to("frank", 0))).toMatchObject({ code: "send.invalid_amount" });
     // A request may be drafted (Accept and pay) but not prepared before the accept.
     const grace = await draftFor(to("grace"));
-    const [grant] = await cmd.authorizeSet([{ kind: "spend", maxDuffs: 10_000_000 }], W, PASS);
+    const [grant] = await cmd.authorizeSet([{ kind: "payment", maxDuffs: 10_000_000, to: { kind: "draft", draft: grace, receivedDuffs: 1_000_000 } }], W, PASS);
     expect(await refusal(cmd.draftPrepare(grace, grant.id))).toEqual({ code: "contact.ineligible", data: { kind: "ineligible", reason: "pendingIncoming" } });
     // A vault grant too small is exceeded, as for an address.
     const bob = await draftFor(to("bob"));
-    const [small] = await cmd.authorizeSet([{ kind: "spend", maxDuffs: 1000 }], W, PASS);
+    const [small] = await cmd.authorizeSet([{ kind: "payment", maxDuffs: 1000, to: { kind: "draft", draft: bob, receivedDuffs: 1_000_000 } }], W, PASS);
     expect(await refusal(cmd.draftPrepare(bob, small.id))).toMatchObject({ code: "send.grant_exceeded", data: { kind: "spendCap", maxDuffs: 1000 } });
   });
 
@@ -158,7 +158,7 @@ describe("fixture contact payment", () => {
     const grants = await cmd.authorizeSet(
       [
         { kind: "platformOp", maxDuffs: quote.maxDuffs, maxCredits: quote.maxCredits },
-        { kind: "spend", maxDuffs: est.totalSent + est.fee },
+        { kind: "payment", maxDuffs: est.totalSent + est.fee, to: { kind: "draft", draft: d, receivedDuffs: est.totalSent } },
       ],
       W,
       PASS,
@@ -199,7 +199,7 @@ describe("fixture contact payment", () => {
     const [op] = await cmd.authorizeSet([{ kind: "platformOp", maxDuffs: quote.maxDuffs, maxCredits: quote.maxCredits }], W, PASS);
     const accept = await cmd.beginFlow(W, "accept", [op.id], null);
     expect(await refusal(cmd.draftPrepare(d, accept))).toMatchObject({ code: "send.grant_invalid" });
-    const [spend] = await cmd.authorizeSet([{ kind: "spend", maxDuffs: 10_000_000 }], W, PASS);
+    const [spend] = await cmd.authorizeSet([{ kind: "payment", maxDuffs: 10_000_000, to: { kind: "draft", draft: d, receivedDuffs: 1_000_000 } }], W, PASS);
     const pay = await cmd.beginFlow(W, "contactPayment", [spend.id], null);
     await cmd.lock();
     await cmd.unlock(FIXTURE_PASSPHRASE);

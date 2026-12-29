@@ -8,8 +8,10 @@ import { useId } from "react";
 import type { NetworkInfo } from "../../api/generated/types";
 import { DashButton } from "../../components/basics";
 import { confirmedFees, DetailsPanel, paidFee, ReviewSummary } from "../../components/ReviewSummary";
+import { usePhoneAmount } from "../../components/phoneAmount";
 import { TransferOutcome } from "../../components/TransferOutcome";
 import { Sheet } from "../../components/sheet";
+import { summaryMark } from "../../components/stepSummary";
 import { CREDITS_PER_DUFF, creditsToDuffs } from "../../api/pending";
 import {
   canRetry,
@@ -22,7 +24,7 @@ import {
   shieldResultText,
   type MoveMixedFlow,
 } from "../../coinjoin/move";
-import { useCoinJoinAmount, useMaskedAmount } from "../../coinjoin/queries";
+import { useMaskedAmount } from "../../coinjoin/queries";
 import { useDisplay } from "../../format/display";
 import { useT } from "../../i18n";
 import { useShieldedStatus } from "../../api/queries";
@@ -43,14 +45,14 @@ function Row({ label, value, testId, total }: { label: string; value: string; te
 
 export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network: NetworkInfo }) {
   const t = useT();
+  // As the review decides a phone: its Details sheet then says these rows too.
+  const phone = usePhoneAmount();
   useModel(flow);
   const shieldedStatus = useShieldedStatus(flow.walletId).data;
-  const plain = useCoinJoinAmount(network);
   const masked = useMaskedAmount(network);
-  const amount = (duffs: number) => masked ?? plain(duffs);
   const display = useDisplay(network);
-  const exact = (duffs: number) => masked ?? `${display.full(duffs)} ${display.name}`;
-  const credits = (c: string) => amount(creditsToDuffs(c));
+  const exact = (duffs: number) => masked ?? display.withUnit(duffs);
+  const credits = (c: string) => exact(creditsToDuffs(c));
   const outcomeId = useId();
   if (!flow.open) return <GrantSheet grants={flow.grants} />;
   const { step, plan, result, shieldQuote: quote, consolidation } = flow;
@@ -60,9 +62,9 @@ export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network
       : flow.shielded
         ? { kind: "shielded" as const, ...shieldResultText(flow.shielded) }
         : result && flow.combined
-          ? { ...combineResultText(result, amount), combined: true }
+          ? { ...combineResultText(result, exact), combined: true }
           : result
-            ? resultText(result, amount)
+            ? resultText(result, exact)
             : null;
   const shield = flow.shielded;
   const shieldApplied = shield?.state.kind === "applied" ? shield.state : null;
@@ -73,12 +75,15 @@ export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network
       {MOVE_COPY.planChanged}
     </p>
   );
-  const mixedRows = (fully: number, partly: number) => (
+  const mixedRows = (fully: number, partly: number, figure = exact) => (
     <>
-      <Row label={MOVE_COPY.confirm.fullyMixed} value={amount(fully)} testId="move-mixed-fully" />
-      <Row label={MOVE_COPY.confirm.notFullyMixed} value={amount(partly)} testId="move-mixed-partly" />
+      <Row label={MOVE_COPY.confirm.fullyMixed} value={figure(fully)} testId="move-mixed-fully" />
+      <Row label={MOVE_COPY.confirm.notFullyMixed} value={figure(partly)} testId="move-mixed-partly" />
     </>
   );
+  // In the review's Details sheet, as its fee rows are drawn (`FeeParts`): one card, every figure whole.
+  const phoneRows = (fully: number, partly: number) =>
+    phone && <dl className="detail-list card-l1 review-summary-rows review-fee-sheet-parts">{mixedRows(fully, partly, (d) => phone(d).whole)}</dl>;
   const combinedNote = (fully: number) =>
     fully > 0 && (
       <p className="sheet-text" data-testid="move-mixed-combined">
@@ -96,7 +101,7 @@ export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network
       <DashButton variant="tintedGray" size="large" data-testid="move-mixed-cancel" disabled={flow.running} onClick={() => flow.close()}>
         {MOVE_COPY.confirm.cancel}
       </DashButton>
-      <DashButton variant="filledBlue" size="large" data-testid={testId} disabled={flow.running} onClick={onGo}>
+      <DashButton variant="filledBlue" size="large" data-testid={testId} arm disabled={flow.running} onClick={onGo}>
         {go}
       </DashButton>
     </div>
@@ -110,7 +115,7 @@ export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network
   );
   return (
     <>
-      <Sheet title={MOVE_COPY.title} width="small" testId="move-mixed-sheet" onClose={() => flow.close()}>
+      <Sheet title={MOVE_COPY.title} width="small" testId="move-mixed-sheet" grants={flow.grants} onClose={() => flow.close()}>
         <div className="coinjoin-move-body" data-testid="move-mixed-body" data-step={step} data-destination={flow.destination} data-outcome={outcome?.kind}>
           {step === "plan" && (
             <p className="sheet-text" role="status">
@@ -124,19 +129,23 @@ export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network
               <p className="sheet-text">{MOVE_COPY.confirm.message}</p>
               <ReviewSummary
                 testId="move-mixed-plan"
+                action="move"
                 source="mixed"
                 destination={t("transfer.pools.core")}
                 received={BigInt(planReceives(plan)) * CREDITS_PER_DUFF}
                 receivedId="move-mixed-receive"
-                receivedBound="about"
                 taken={BigInt(plan.total) * CREDITS_PER_DUFF}
                 takenId="move-mixed-total"
                 duffs={exact}
                 fees={[{ label: t("transfer.review.networkFee"), credits: BigInt(planFee(plan)) * CREDITS_PER_DUFF, testId: "move-mixed-fee" }]}
+                more={phoneRows(plan.fullyMixed, plan.notFullyMixed) || undefined}
               />
-              <DetailsPanel testId="move-mixed-plan-details" summary={t("transfer.outcome.details")}>
-                <dl className="detail-list">{mixedRows(plan.fullyMixed, plan.notFullyMixed)}</dl>
-              </DetailsPanel>
+              {/* A phone says these under the review's one Details. */}
+              {!phone && (
+                <DetailsPanel testId="move-mixed-plan-details" summary={t("transfer.outcome.details")}>
+                  <dl className="detail-list">{mixedRows(plan.fullyMixed, plan.notFullyMixed)}</dl>
+                </DetailsPanel>
+              )}
               {combinedNote(plan.fullyMixed)}
               <p className="sheet-text" data-testid="move-mixed-transactions">
                 {MOVE_COPY.confirm.transactions(plan.chunks.length)}
@@ -151,6 +160,7 @@ export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network
               <p className="sheet-text">{MOVE_COPY.shielded.message}</p>
               <ReviewSummary
                 testId="move-mixed-plan"
+                action="move"
                 source="mixed"
                 destination={t("transfer.pools.shielded")}
                 remember={{ owner: flow, key: quote }}
@@ -164,10 +174,14 @@ export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network
                   { label: t("transfer.review.networkFeeAtMost"), credits: BigInt(quote.feeDuffs) * CREDITS_PER_DUFF, testId: "move-mixed-fee", bound: "atMost" },
                   { label: t("transfer.review.poolFee"), credits: BigInt(quote.poolFeeCredits), testId: "move-mixed-pool-fee" },
                 ]}
+                more={phoneRows(quote.fullyMixedDuffs, quote.notFullyMixedDuffs) || undefined}
               />
-              <DetailsPanel testId="move-mixed-plan-details" summary={t("transfer.outcome.details")}>
-                <dl className="detail-list">{mixedRows(quote.fullyMixedDuffs, quote.notFullyMixedDuffs)}</dl>
-              </DetailsPanel>
+              {/* A phone says these under the review's one Details. */}
+              {!phone && (
+                <DetailsPanel testId="move-mixed-plan-details" summary={t("transfer.outcome.details")}>
+                  <dl className="detail-list">{mixedRows(quote.fullyMixedDuffs, quote.notFullyMixedDuffs)}</dl>
+                </DetailsPanel>
+              )}
               {combinedNote(quote.fullyMixedDuffs)}
               {actions(MOVE_COPY.confirm.move, "move-mixed-confirm", () => void flow.move())}
             </>
@@ -178,9 +192,13 @@ export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network
               <p className="sheet-text" data-testid="move-mixed-combine-text">
                 {MOVE_COPY.combine.text(consolidation.chunks.reduce((n, c) => n + c.inputs, 0))}
               </p>
-              <dl className="detail-list topup-quote" data-testid="move-mixed-plan">
+              <dl
+                className="detail-list topup-quote"
+                data-testid="move-mixed-plan"
+                {...summaryMark(t("components.pinStep.combine", { coins: String(consolidation.chunks.reduce((n, c) => n + c.inputs, 0)), amount: exact(planFee(consolidation)) }))}
+              >
                 {mixedRows(consolidation.fullyMixed, consolidation.notFullyMixed)}
-                <Row label={MOVE_COPY.confirm.fee} value={amount(planFee(consolidation))} testId="move-mixed-fee" />
+                <Row label={MOVE_COPY.confirm.fee} value={exact(planFee(consolidation))} testId="move-mixed-fee" />
                 <Row label={MOVE_COPY.combine.after} value={String(consolidation.coinsAfter)} testId="move-mixed-coins-after" total />
               </dl>
               <p className="sheet-text" data-testid="move-mixed-transactions">
@@ -199,7 +217,7 @@ export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network
             </>
           )}
           {(step === "running" || swept || (step === "done" && shieldApplied)) && (
-            <TransferOutcome kind={network.kind} prefix="move-mixed" detailsOpen={step === "running"} success={step === "done"}
+            <TransferOutcome kind={network.kind} prefix="move-mixed" success={step === "done"}
               title={swept ? t("transfer.outcome.sentToWallet") : step === "done" ? outcome?.title : MOVE_COPY.running.title}
               text={swept ? t.rich("transfer.outcome.toWallet", { amount: <bdi dir="ltr">{exact(swept.received)}</bdi> }) : step === "done" ? outcome?.text : MOVE_COPY.running.text}
               fees={swept ? { line: paidFee(t("transfer.review.networkFee"), swept.fee, "move-mixed-outcome-fee"), duffs: exact } : shieldLine && { line: shieldLine, duffs: exact }}
@@ -244,7 +262,7 @@ export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network
           {step === "refused" && (
             <>
               <p className="form-problem" role="alert" data-testid="move-mixed-refusal">
-                {refusalText(flow, amount, shieldedWait(shieldedStatus))}
+                {refusalText(flow, exact, shieldedWait(shieldedStatus))}
               </p>
               <div className="sheet-actions">
                 {canRetry(flow.error) && (

@@ -1,6 +1,6 @@
 // The status bar's voting item (§4.25.1, MG-00 D19, D7): "Oct 10 votes: about 1 d 7 h left" while
 // the estimated cutoff is ahead and one of the wallet's voting masternodes can vote. It opens
-// Masternodes.
+// Masternodes. In a narrow window the bar cuts it, so its tooltip starts with the whole text.
 
 import { navigate } from "../../app/ui";
 import { clockView } from "../../governance/model";
@@ -19,7 +19,7 @@ export function GovernanceStatusItem({ walletId }: { walletId: string }) {
   const clock = info.data && clockView(info.data, now);
   if (!synced || !canVote || !clock?.statusBar) return null;
   return (
-    <button type="button" className="status-button" data-testid="status-governance" title={clock.statusTooltip} onClick={() => navigate("masternodes")}>
+    <button type="button" className="status-button status-governance" data-testid="status-governance" title={`${clock.statusBar}\n${clock.statusTooltip}`} onClick={() => navigate("masternodes")}>
       {clock.statusBar}
     </button>
   );

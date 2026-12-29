@@ -24,7 +24,7 @@ describe("buildDepositUri", () => {
   it("builds Solana Pay, Cardano, Sui, and falls back to bare address when memo is required", () => {
     expect(buildDepositUri({ id: "SOL.SOL", chain: "SOL", decimals: 9 }, "7xKXtg", "2")).toBe("solana:7xKXtg?amount=2");
     expect(buildDepositUri({ id: "ADA.ADA", chain: "ADA", decimals: 6 }, "addr1test", "50")).toBe("web+cardano:addr1test?amount=50");
-    expect(buildDepositUri({ id: "SUI.SUI", chain: "SUI", decimals: 9 }, "0xabc", "1.2")).toBe("sui:pay?receiver=0xabc&amount=1200000000");
+    expect(buildDepositUri({ id: "SUI.SUI", chain: "SUI", decimals: 9 }, "0xabc", "1.2")).toBe("sui:pay?receiver=0xabc&amount=1200000000&coinType=0x2%3A%3Asui%3A%3ASUI");
     expect(buildDepositUri({ id: "XRP.XRP", chain: "XRP", decimals: 6 }, "rDeposit", "20", "123456")).toBe("rDeposit");
   });
 });

@@ -2,10 +2,12 @@
 // is in this wallet, a governance grant from the passphrase (MG-05), then `governance_vote`; the
 // result lists each masternode's cast, a refusal in the engine's words as a sentence.
 
-import { useMemo, useRef, useState } from "react";
+import { summaryMark } from "../../components/stepSummary";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { NetworkInfo, ProposalRow, VoteCast, VoteOutcomeName, VotingMasternode, WalletSummary } from "../../api/generated/types";
 import { useBackend } from "../../api/queries";
-import { AmountText, DashButton } from "../../components/basics";
+import { useCompact } from "../../app/layout";
+import { AmountText, DashButton, drawsGlyph } from "../../components/basics";
 import { LoadingState } from "../../components/history";
 import { Sheet } from "../../components/sheet";
 import { chainOf, useDisplay } from "../../format/display";
@@ -28,7 +30,7 @@ import { useT } from "../../i18n";
 import { useNodeNames } from "../../masternodes/queries";
 import { failureText } from "../pay/model";
 import { StatusChip, useNowSecs } from "./common";
-import { CredentialField, useCredential } from "./credential";
+import { CredentialField, CredentialFoot, useCredential } from "./credential";
 
 const OUTCOMES: VoteOutcomeName[] = ["yes", "no", "abstain"];
 
@@ -41,12 +43,14 @@ interface VoteDone {
 
 export function VoteSheet({ row, wallet, network, onClose }: { row: ProposalRow; wallet: WalletSummary; network: NetworkInfo; onClose: () => void }) {
   const t = useT();
+  // A phone names the proposal alone: the sheet's buttons say it is a vote (audit C-28).
+  const compact = useCompact();
   const nodes = useVotingMasternodes(wallet.walletId, row.hash);
   const names = useNodeNames(wallet.walletId);
   const [result, setResult] = useState<VoteDone | null>(null);
   const [busy, setBusy] = useState(false);
   return (
-    <Sheet title={t("masternodes.governance.vote.title", { name: row.name })} width="medium" testId="vote-sheet" closable={!busy} onClose={onClose} focusKey={result ? "result" : nodes.data ? "form" : "loading"}>
+    <Sheet title={compact ? <span className="verbatim">{row.name}</span> : t("masternodes.governance.vote.title", { name: row.name })} width="medium" testId="vote-sheet" closable={!busy} onClose={onClose} focusKey={result ? "result" : nodes.data ? "form" : "loading"}>
       {result ? (
         <VoteResult {...result} names={names} onDone={onClose} />
       ) : nodes.data ? (
@@ -83,6 +87,7 @@ function VoteForm({
   onResult: (r: VoteDone) => void;
 }) {
   const t = useT();
+  const compact = useCompact();
   const b = useBackend();
   const shown = useDisplay(network);
   const now = useNowSecs();
@@ -101,6 +106,19 @@ function VoteForm({
       return next;
     });
   const threshold = info.data?.passingThreshold;
+  // A phone's title is the proposal's name on one line: where it is cut, the name is read in full
+  // above the ask (names run to 40 characters, and two can differ only at their end).
+  const form = useRef<HTMLFormElement>(null);
+  const [titleCut, setTitleCut] = useState(false);
+  useLayoutEffect(() => {
+    const title = form.current?.closest(".sheet")?.querySelector<HTMLElement>(".sheet-title");
+    if (!compact || !title || typeof ResizeObserver === "undefined") return;
+    const check = () => setTitleCut(title.scrollWidth > title.clientWidth + 0.5);
+    check();
+    const watch = new ResizeObserver(check);
+    watch.observe(title);
+    return () => watch.disconnect();
+  }, [compact]);
 
   // `busy` is state, so it changes only at the next render: two clicks in one task would both pass
   // it. The ref changes at once (MG-11 review m3).
@@ -131,20 +149,45 @@ function VoteForm({
 
   return (
     <form
+      ref={form}
       className="mg-sheet-body form-stack"
+      {...summaryMark(outcome ? t(`components.pinStep.vote.${outcome}`) : "", t("components.pinStep.tail.vote", { what: row.name }))}
       onSubmit={(e) => {
         e.preventDefault();
         void vote();
       }}
     >
-      <p className="mg-muted mg-small mg-flush">
-        {t.rich("masternodes.governance.vote.summary", {
-          amount: <AmountText text={shown.compact(row.paymentAmount)} unitName={shown.name} />,
-          payments: paymentsSuffix(row.paymentsRequested),
-          chip: <StatusChip chip={statusChip(row.status, row.closeCall)} />,
-          votes: threshold !== undefined ? votesView(row.tally, threshold).head : "",
-        })}
-      </p>
+      {compact ? (
+        <div className="mg-vote-head">
+          {titleCut && (
+            <p className="mg-vote-name verbatim" data-testid="vote-name">
+              {row.name}
+            </p>
+          )}
+          {/* What the proposal asks, exactly (a review states its figures every duff), then its standing, on one line where both fit. */}
+          <p className="mg-muted mg-small mg-flush mg-vote-amount">
+            {t.rich("masternodes.governance.vote.amountLine", {
+              amount: <AmountText text={shown.exact(row.paymentAmount)} unitName={shown.name} glyph={drawsGlyph(shown.name)} />,
+              payments: paymentsSuffix(row.paymentsRequested),
+            })}
+          </p>
+          <p className="mg-muted mg-small mg-flush mg-vote-summary">
+            {t.rich("masternodes.governance.vote.standing", {
+              chip: <StatusChip chip={statusChip(row.status, row.closeCall)} />,
+              votes: threshold !== undefined ? votesView(row.tally, threshold).head : "",
+            })}
+          </p>
+        </div>
+      ) : (
+        <p className="mg-muted mg-small mg-flush">
+          {t.rich("masternodes.governance.vote.summary", {
+            amount: <AmountText text={shown.exact(row.paymentAmount)} unitName={shown.name} glyph={drawsGlyph(shown.name)} />,
+            payments: paymentsSuffix(row.paymentsRequested),
+            chip: <StatusChip chip={statusChip(row.status, row.closeCall)} />,
+            votes: threshold !== undefined ? votesView(row.tally, threshold).head : "",
+          })}
+        </p>
+      )}
       <OutcomePicker outcome={outcome} disabled={busy} onChange={setOutcome} />
       <ul className="mg-nodes card-l1" aria-label={t("masternodes.governance.vote.with")} data-testid="vote-nodes">
         <li className="mg-node mg-node-head" aria-hidden="true">
@@ -179,33 +222,35 @@ function VoteForm({
           {GovText.privacy}
         </p>
       )}
-      <div className="mg-spread mg-vote-bottom">
-        <p className="mg-muted mg-small mg-flush mg-vote-note">{GovText.voteNote}</p>
-        <CredentialField c={credential} busy={busy} testId="vote" className="mg-vote-credential" />
-      </div>
-      <footer className="mg-sheet-footer">
-        <span className="mg-sheet-footer-note" data-testid="vote-selection">
-          {selectionNote(picked)}
-        </span>
-        <span className="mg-actions">
-          <DashButton variant="tintedGray" size="medium" data-testid="vote-cancel" disabled={busy} onClick={onCancel}>
-            {t("common.cancel")}
-          </DashButton>
-          <DashButton
-            type="submit"
-            variant="filledBlue"
-            size="medium"
-            data-testid="vote-send"
-            disabled={busy || outcome === null || picked.length === 0 || !credential.ready}
-          >
-            {busy
-              ? t("masternodes.governance.vote.voting")
-              : outcome
-                ? t("masternodes.governance.vote.voteFor", { outcome: outcomeText(outcome) })
-                : t("masternodes.governance.pane.vote")}
-          </DashButton>
-        </span>
-      </footer>
+      <CredentialFoot c={credential}>
+        <div className="mg-spread mg-vote-bottom">
+          <p className="mg-muted mg-small mg-flush mg-vote-note">{GovText.voteNote}</p>
+          <CredentialField c={credential} busy={busy} testId="vote" className="mg-vote-credential" />
+        </div>
+        <footer className="mg-sheet-footer">
+          <span className="mg-sheet-footer-note" data-testid="vote-selection">
+            {selectionNote(picked)}
+          </span>
+          <span className="mg-actions ph-footer">
+            <DashButton variant="tintedGray" size="medium" data-testid="vote-cancel" disabled={busy} onClick={onCancel}>
+              {t("common.cancel")}
+            </DashButton>
+            <DashButton
+              type="submit"
+              variant="filledBlue"
+              size="medium"
+              data-testid="vote-send"
+              disabled={busy || outcome === null || picked.length === 0 || !credential.ready}
+            >
+              {busy
+                ? t("masternodes.governance.vote.voting")
+                : outcome
+                  ? t("masternodes.governance.vote.voteFor", { outcome: outcomeText(outcome) })
+                  : t("masternodes.governance.pane.vote")}
+            </DashButton>
+          </span>
+        </footer>
+      </CredentialFoot>
     </form>
   );
 }
@@ -270,18 +315,19 @@ function VoteResult({ casts, nodes, outcome, names, onDone }: VoteDone & { names
             </span>
             <StatusChip
               chip={
-                r.sent
+                r.state === "sent"
                   ? { text: t("masternodes.governance.result.chipSent"), tone: "success", tooltip: "" }
-                  : { text: t("masternodes.governance.result.chipNotSent"), tone: "neutral", tooltip: "" }
+                  : r.state === "waiting"
+                    ? { text: t("masternodes.governance.result.chipWaiting"), tone: "warning", tooltip: "" }
+                    : { text: t("masternodes.governance.result.chipNotSent"), tone: "neutral", tooltip: "" }
               }
             />
           </li>
         ))}
       </ul>
-      <p className="mg-muted mg-small mg-flush">{GovText.voteCounts}</p>
       <footer className="mg-sheet-footer">
         <span />
-        <span className="mg-actions">
+        <span className="mg-actions ph-footer">
           <DashButton variant="filledBlue" size="medium" data-testid="vote-done" data-autofocus onClick={onDone}>
             {t("masternodes.governance.vote.done")}
           </DashButton>

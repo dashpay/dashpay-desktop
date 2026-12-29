@@ -6,10 +6,12 @@
 // `strings-dashpay.xml`), adapted where the desktop differs (DP1-08 D-rows).
 
 import type { DashPayStatus, IdentitySummary, LockStateName, RegistrationFailure, RegistrationPhaseName, RegistrationRequest, RegistrationStatus, RegistrationWaitName, ShieldedCheckName, ShieldedReadiness, StartupStatus } from "../api/generated/types";
+import { CREDITS_PER_DUFF } from "../api/pending";
+import type { ShieldedHold } from "../api/queries";
 import { RESCAN_TEXT } from "../app/rescan";
-import { oneDecimal } from "../format/sync";
+import { wholePercent } from "../format/sync";
 import { messageTable, t } from "../i18n";
-import { INSTANT_COPY, instantOffer, temporaryForDisplay, VOTE_COPY, type AskedTemporary, type InstantInputs } from "./instantOffer";
+import { homographSafe, INSTANT_COPY, instantOffer, nameDuringVote, VOTE_COPY, type AskedTemporary, type InstantInputs } from "./instantOffer";
 
 
 /** Each rendered state of the Home card (the design's state inventory, S2–S17; DP1-10's S19, S20). */
@@ -18,6 +20,7 @@ export type CardState =
   | "looking"
   | "notStarted"
   | "unlockToLook"
+  | "waitsForNetwork"
   | "lookFailed"
   | "join"
   | "joinWaiting"
@@ -92,20 +95,32 @@ export interface StatusInputs {
   statusError: boolean;
   /** The main identity's summary, `undefined` while unread. */
   main: IdentitySummary | undefined;
+  /** The status names a main identity whose summary has no answer yet (a failed read is not unread). */
+  mainUnread?: boolean;
+  /** The main identity's summary read failed. */
+  mainFailed?: boolean;
   /** The registration the `registering` status names, `undefined` while unread or missing. */
   registration: RegistrationStatus | undefined;
   lock: LockStateName | undefined;
   deviceUnlocked?: boolean;
   /** Sync progress (0–100) while syncing, else `null`. */
   syncPercent: number | null;
+  /** The Dash network does not run, and DashPay looks again only while it does. */
+  networkStopped: boolean;
   /** A contest's end (UNIX s) as the screen shows a date. */
   date: (secs: number) => string;
   /** Duffs with the unit. */
   amount: (duffs: number) => string;
   /** Discreet mode: the card leaves out the wallet's balance. */
   discreet: boolean;
+  /** Why the identity has no username yet, for one paid for whose vote closed first (registration.ts `closedVoteLine`). */
+  closedVote?: string | null;
+  /** The registrations that say so are not read yet. */
+  closedVoteUnread?: boolean;
   /** While the own contest is open: what the instant username's offer reads (D4 reversed). */
   instant?: InstantInputs;
+  /** The wallet's keys are not on this device (api/queries.ts `useKeyless`). */
+  keyless?: boolean;
 }
 
 /** `table` with `rest`'s members, its getters kept (a spread would read them once). */
@@ -137,6 +152,9 @@ export const COPY = {
     endsOn: (date: string) => t("dashpay.card.voting.endsOn", { date }),
     get notify() {
       return t("dashpay.card.voting.notify");
+    },
+    get noResult() {
+      return t("dashpay.card.voting.noResult");
     },
     temporary: (name: string) => t("dashpay.card.voting.temporary", { username: `@${name}` }),
     get action() {
@@ -271,6 +289,8 @@ export function failureText(failure: RegistrationFailure, amount: (duffs: number
       return fromPlatform ? t("dashpay.failure.refundedPlatform") : t("dashpay.failure.stoppedWith", { code: failure.code });
     case "registration.payment_consumed":
       return identityOnly ? t("dashpay.identityOnly.consumed") : t("dashpay.failure.consumedShielded");
+    case "registration.registered_elsewhere":
+      return t("dashpay.failure.registeredElsewhere");
     case "registration.shielded_not_ready":
       return identityOnly ? t("dashpay.identityOnly.shieldedNotReady") : t("dashpay.failure.shieldedNotReady");
     case "shielded.spend_refused":
@@ -301,6 +321,20 @@ export function failureText(failure: RegistrationFailure, amount: (duffs: number
     case "platform.unavailable":
     case "platform.timeout":
       return t("dashpay.failure.unavailable");
+    case "platform.proof_invalid":
+    case "platform.trust_mismatch":
+      return t("errors.platform.unverified");
+    // Asked for just before the row pays: a name refused here is not paid for.
+    case "name.contest_open":
+      return t("dashpay.registration.startError.contestOpen");
+    case "name.taken":
+      return t("dashpay.failure.nameTaken");
+    case "name.locked":
+      return t("dashpay.failure.nameLocked");
+    case "registration.identity_found":
+      return t("dashpay.registration.startError.identityFound");
+    case "registration.identity_out_of_reach":
+      return t("dashpay.registration.startError.identityOutOfReach");
     case "invitation.already_has_identity":
       return identityOnly ? t("dashpay.identityOnly.existing") : CLAIM_REFUSAL.hasIdentity;
     case "invitation.claimed":
@@ -335,7 +369,8 @@ function unlockAction(lock: LockStateName | undefined, deviceUnlocked?: boolean)
 }
 
 /** S3–S6: DashPay has not said whether the wallet has an identity (BL-153 D2, D16). */
-function startupCard(startup: StartupStatus, lock: LockStateName | undefined, deviceUnlocked = false): CardModel {
+function startupCard(startup: StartupStatus, lock: LockStateName | undefined, networkStopped: boolean, deviceUnlocked = false): CardModel {
+  const waits = () => card("waitsForNetwork", "quiet", COPY.looking.title, [t("shell.sync.items.network")]);
   switch (startup) {
     case "notRun":
       return card("notStarted", "quiet", COPY.notStarted.title, [COPY.notStarted.message]);
@@ -346,9 +381,14 @@ function startupCard(startup: StartupStatus, lock: LockStateName | undefined, de
     // The identity's keys do not check against the seed: a restart does not change that.
     case "seedBindingUnverified":
       return card("lookFailed", "problem", COPY.unverified.title, [COPY.unverified.message]);
+    case "waitingForNetwork":
+      return waits();
     case "discoveryFailed":
     case "identityScanIncomplete":
     case "partialNoIdentity":
+      return networkStopped
+        ? waits()
+        : card("lookFailed", "problem", COPY.lookFailed.title, [t("dashpay.card.looksAgainShortly")]);
     case "partialAccountsPending":
       return card("lookFailed", "problem", COPY.lookFailed.title, [COPY.lookFailed.message]);
     // Running, or an outcome read from a snapshot (D16): the pass will say.
@@ -396,6 +436,33 @@ export function temporaryLine(temporary: string, requested: string, asked: Asked
   return asked?.outcome === "owned" && asked.label === temporary ? INSTANT_COPY.success(temporary, requested) : COPY.voting.temporary(temporary);
 }
 
+/** A username the network still votes on. */
+export interface ContestRef {
+  label: string;
+  endsAt: number | null;
+}
+
+/** Every open vote on the main identity's names: the status's own first. */
+export const openVotes = (status: DashPayStatus | undefined): ContestRef[] =>
+  status?.kind === "contestPending" ? [{ label: status.label, endsAt: status.endsAt }, ...status.others] : [];
+
+/** The main identity's open vote on `label`, in any spelling DPNS takes as the same name. */
+export const voteOn = (status: DashPayStatus | undefined, label: string): ContestRef | undefined =>
+  openVotes(status).find((v) => homographSafe(v.label) === homographSafe(label));
+
+/** The last second a date can say. Platform leaves a vote whose winner it could not settle open until a time beyond it. */
+const LAST_DATE_SECS = 8_640_000_000_000;
+
+export const leftOpen = (endsAt: number | null) => endsAt !== null && endsAt > LAST_DATE_SECS;
+
+/** When a vote is decided; one Platform left open for good has ended without a result. */
+export const resultLine = (endsAt: number | null, date: StatusInputs["date"]) =>
+  endsAt === null ? COPY.voting.notify : leftOpen(endsAt) ? COPY.voting.noResult : COPY.voting.endsOn(date(endsAt));
+
+/** What is said of an open vote: who decides, when, and the name `until` then. Of one left open for good, that it ended. */
+export const votingLines = (endsAt: number | null, date: StatusInputs["date"], until: string | null): string[] =>
+  leftOpen(endsAt) ? [resultLine(endsAt, date)] : [COPY.voting.deciding, resultLine(endsAt, date), ...(until ? [until] : [])];
+
 /** What the main identity's names say (D23): it has a name; they are not known yet (unread, a
  * sync pass holds them, or the engine's names pass has not ended); they could not be fetched; or
  * it owns none. Only the last asks for a username. */
@@ -412,23 +479,68 @@ export function isWaitingForSync(status: DashPayStatus | undefined): boolean {
   return status?.kind === "noIdentity" && status.reason === "waitingForSync";
 }
 
+/** The card while the wallet's DashPay state is still being found: a phone shows it from the first
+ * frame, so the card that follows takes its place rather than arriving. */
+export const lookingCard = (): CardModel => card("looking", "quiet", COPY.looking.title, [], { busy: true });
+
+/** An identity known to have no username, while it is not known yet whether a closed vote is why. */
+const whyUnread = (i: StatusInputs): boolean => i.status?.kind === "ready" && namesState(i.main) === "none" && i.closedVoteUnread === true;
+
+/** Whether Home's DashPay row is still being found: the status unread, a startup pass still looking,
+ * or a ready identity whose summary or names, or why it has none, are not read yet. A failed read is not pending. */
+export function homeCardPending(i: StatusInputs): boolean {
+  if (i.statusError) return false;
+  switch (i.status?.kind) {
+    case undefined:
+      return true;
+    case "startupIncomplete":
+      return homeCard(i)?.state === "looking";
+    case "ready":
+      return !!i.mainUnread || (i.main !== undefined && namesState(i.main) === "updating") || whyUnread(i);
+    default:
+      return false;
+  }
+}
+
 /**
  * The Home card for the wallet's DashPay state (S1–S18), or `null` where Home shows none (D2):
- * the status unread, a `ready` identity with a name, or one whose names are not known yet. A named
+ * the status unread, a `ready` identity with a name, or one whose names, or why it has none, are not known yet. A named
  * identity whose credits are low or depleted has DP1-10's card (S19, S20, D8).
  */
 export function homeCard(i: StatusInputs): CardModel | null {
+  const c = cardFor(i);
+  return c && i.keyless ? withoutKeys(c) : c;
+}
+
+/** Home's cards for the main identity's further votes, below `homeCard`'s: which name, and when it is decided. */
+export function furtherVoteCards(i: StatusInputs): CardModel[] {
+  if (i.statusError) return [];
+  return openVotes(i.status)
+    .slice(1)
+    .map((v) => card("voting", "pending", COPY.voting.title(v.label), [resultLine(v.endsAt, i.date)]));
+}
+
+/** What the wallet's keys must sign: off until they are back, and the card says so. */
+const NEEDS_KEYS = new Set<CardActionKind>(["join", "continue", "moveToCore", "chooseName", "buyCredits", "instantName", "instantRetry"]);
+
+function withoutKeys(c: CardModel): CardModel {
+  const off = (a: CardAction | null) => (a && NEEDS_KEYS.has(a.kind) ? { ...a, disabled: true } : a);
+  const held = [c.action, c.secondary].some((a) => a !== null && NEEDS_KEYS.has(a.kind));
+  return held ? { ...c, lines: [...c.lines, t("home.keysFirst")], action: off(c.action), secondary: off(c.secondary) } : c;
+}
+
+function cardFor(i: StatusInputs): CardModel | null {
   if (i.statusError) return card("error", "problem", COPY.error.title, [COPY.error.message], { action: action("retry", COPY.error.action) });
   const s = i.status;
   switch (s?.kind) {
     case undefined:
       return null;
     case "startupIncomplete":
-      return startupCard(s.startup, i.lock, i.deviceUnlocked);
+      return startupCard(s.startup, i.lock, i.networkStopped, i.deviceUnlocked);
     case "noIdentity":
       if (s.reason === "watchOnly") return card("watchOnly", "quiet", COPY.watchOnly.title, [COPY.watchOnly.message]);
       if (s.reason === "waitingForSync") {
-        const percent = i.syncPercent === null ? null : oneDecimal(i.syncPercent);
+        const percent = i.syncPercent === null ? null : wholePercent(i.syncPercent);
         return card("joinWaiting", "quiet", COPY.join.title, [COPY.join.message], {
           note: percent === null ? COPY.joinWaiting.note : t("dashpay.card.joinWaiting.notePercent", { percent }),
           noteLabel: percent === null ? COPY.joinWaiting.openSync : t("dashpay.card.joinWaiting.openSyncPercent", { percent }),
@@ -439,27 +551,26 @@ export function homeCard(i: StatusInputs): CardModel | null {
     case "registering":
       return registeringCard(i.registration?.draft === s.draft ? i.registration : undefined, i);
     case "contestPending": {
-      const lines: string[] = [COPY.voting.deciding, s.endsAt === null ? COPY.voting.notify : COPY.voting.endsOn(i.date(s.endsAt))];
       // The temporary name shows on a live read only (DASHPAY F5).
       const candidate = i.main && !i.main.namesUpdating && i.main.mainName !== s.label ? i.main.mainName : null;
-      const temporary = temporaryForDisplay(candidate, i.instant);
-      if (temporary) lines.push(temporaryLine(temporary, s.label, i.instant?.asked));
+      const temporary = nameDuringVote(candidate, null, i.instant);
+      const lines = votingLines(s.endsAt, i.date, temporary && temporaryLine(temporary, s.label, i.instant?.asked));
       const title = COPY.voting.title(s.label);
       const info = action("votingInfo", COPY.voting.action);
       const offer = instantOffer(i.main, temporary, i.instant);
       switch (offer?.kind) {
         case "create":
-          return card("voting", "pending", title, [...lines, VOTE_COPY.instantHint(s.label)], { action: action("instantName", VOTE_COPY.instantAction), secondary: info });
+          return card("voting", "pending", title, leftOpen(s.endsAt) ? lines : [...lines, VOTE_COPY.instantHint(s.label)], { action: action("instantName", VOTE_COPY.instantAction), secondary: info });
         case "short":
           return card("voting", "pending", title, [...lines, VOTE_COPY.instantShort], { action: action("buyCredits", VOTE_COPY.topUp), secondary: info });
         case "failed":
           // Credits short of the name: Top up first, as for a new one.
           if (offer.short)
-            return card("voting", "problem", title, [...lines, INSTANT_COPY.failure(offer.label), VOTE_COPY.instantShort], {
+            return card("voting", "problem", title, [...lines, INSTANT_COPY.failure(offer.label, leftOpen(s.endsAt)), VOTE_COPY.instantShort], {
               action: action("buyCredits", VOTE_COPY.topUp),
               secondary: info,
             });
-          return card("voting", "problem", title, [...lines, INSTANT_COPY.failure(offer.label)], {
+          return card("voting", "problem", title, [...lines, INSTANT_COPY.failure(offer.label, leftOpen(s.endsAt))], {
             action: action("instantRetry", INSTANT_COPY.retry),
             secondary: info,
             retryLabel: offer.label,
@@ -470,8 +581,9 @@ export function homeCard(i: StatusInputs): CardModel | null {
     }
     case "ready": {
       const names = namesState(i.main);
+      if (whyUnread(i)) return null;
       if (names === "none")
-        return card("noUsername", "quiet", COPY.noUsername.title, [COPY.noUsername.message], { action: action("chooseName", COPY.noUsername.action) });
+        return card("noUsername", "quiet", COPY.noUsername.title, [i.closedVote ?? COPY.noUsername.message], { action: action("chooseName", COPY.noUsername.action) });
       const level = names === "named" ? i.main?.creditLevel : null;
       if (level !== "low" && level !== "empty") return null;
       const copy = level === "low" ? COPY.lowCredits : COPY.emptyCredits;
@@ -494,20 +606,30 @@ export const QUOTE_REQUEST: RegistrationRequest = {
   initialProfile: null,
 };
 
-/** The quote's figure: its total rounded up to 0.001 Dash, so "about" never undersells it. */
-export const roundedCost = (totalDuffs: number) => Math.ceil(totalDuffs / 100_000) * 100_000;
+/** What one more coin adds to a lock's fee bound (dw-engine fees.rs `MAX_INPUT_BYTES`). */
+export const COIN_FEE_DUFFS = 149;
+
+/** The quote's figure: its total, with the fee of the coin that brings it, rounded up to 0.001 Dash, so
+ * "about" never undersells it. */
+export const roundedCost = (totalDuffs: number) => Math.ceil((totalDuffs + COIN_FEE_DUFFS) / 100_000) * 100_000;
 
 const JOIN_FEATURES = ["usernames", "friends", "profile"] as const;
 
-export const JOIN_COPY = withTable(messageTable("dashpay.join", ["headline", "costUnknown", "create", "watchOnly", "votingLink", "faqLink"]), {
+export const JOIN_COPY = withTable(messageTable("dashpay.join", ["headline", "create", "watchOnly", "faqLink"]), {
   mixFirst: messageTable("dashpay.join.mixFirst", ["title", "message", "continue", "start"]),
   get features() {
-    return JOIN_FEATURES.map((kind) => ({ kind, title: t(`dashpay.join.features.${kind}.title`), text: t(`dashpay.join.features.${kind}.text`) }));
+    return JOIN_FEATURES.map((kind) => ({ kind, title: t(`dashpay.join.features.${kind}.title`) }));
   },
-  cost: (amount: string) => t("dashpay.join.cost", { amount }),
   shortfall: (amount: string) => t("dashpay.join.shortfall", { amount }),
-  shortfallBoth: (amount: string, core: string, shielded: string) => t("dashpay.join.shortfallBoth", { amount, core, shielded }),
-  shortfallBothDiscreet: (amount: string) => t("dashpay.join.shortfallBothDiscreet", { amount }),
+  shortfallMore: (amount: string) => t("dashpay.join.shortfallMore", { amount }),
+  shortfallHeld: (parts: string) => t("dashpay.join.shortfallHeld", { parts }),
+  shortfallDiscreet: (amount: string) => t("dashpay.join.shortfallDiscreet", { amount }),
+  get shortfallArriving() {
+    return t("dashpay.join.shortfallArriving");
+  },
+  get shortfallFinish() {
+    return t("dashpay.registration.payWith.finish");
+  },
   get waiting() {
     return COPY.joinWaiting.note;
   },
@@ -516,8 +638,15 @@ export const JOIN_COPY = withTable(messageTable("dashpay.join", ["headline", "co
 
 /** What the Join page shows under its intro (J1–J7). */
 export type JoinModel =
-  /** J1, J2, J7: the costs, a shortfall, Create username (disabled until synced). */
-  | { kind: "join"; cost: string; shortfall: string | null; waiting: boolean }
+  /** J1, J2, J7: Create username (disabled until synced), or Receive Dash under a shortfall. The fee shows where it is paid. */
+  | {
+      kind: "join";
+      shortfall: Shortfall | null;
+      waiting: boolean;
+      /** `reading`: a first read that decides is out, so the button waits; `unknown`: Dash wallet
+       * short, and another balance may still pay. */
+      open: "reading" | "unknown" | null;
+    }
   /** J3 */
   | { kind: "watchOnly" }
   /** J4–J6: the Home card for the state, with its action. */
@@ -525,29 +654,76 @@ export type JoinModel =
   /** An identity with a name, or one whose names are not known yet. */
   | { kind: "joined"; username: string | null };
 
-/** Whether the Shielded balance can pay a username, whether or not it may yet (resting, an
- * unsettled spend), and what it holds: `null` while its quote is unread. */
-export interface ShieldedFunds {
-  /** The network takes Shielded registrations (no `notOffered` check fails). */
-  offered: boolean;
-  enough: boolean;
-  duffs: number | null;
+/** Whether a balance has what the registration takes: `unread` while its first read is out,
+ * `unknown` when the read failed or the balance may still turn out to have it, `finish` when it will
+ * once the user finishes their move into it. */
+export type Funds = "yes" | "no" | "unread" | "unknown" | "finish";
+
+/** Dash of the wallet its funding cannot spend now (payments/coreGap.ts). */
+export interface DashElsewhere {
+  /** Confirming, and spendable once it has. */
+  arriving: number;
+  /** Everything Home counts and the funding leaves out, as `useCoreGapText` names it. */
+  held: { duffs: number; text: string } | null;
+}
+
+/** What a wallet with no balance that can pay is told: to add Dash, that what is arriving will do,
+ * where the Dash it has is, or to finish its move into Shielded. */
+export interface Shortfall {
+  kind: "add" | "arriving" | "held" | "finish";
+  text: string;
 }
 
 /** The checks that say the network takes no Shielded registration. */
 export const NOT_OFFERED: readonly ShieldedCheckName[] = ["poolActive", "featureOn", "denomination"];
 
-/** A Shielded readiness quote that failed: the Shielded balance is not offered, so the source
- * step offers the Dash wallet and Join says the plain shortfall, rather than waiting on it. */
-export const READINESS_FAILED: ShieldedReadiness = { denomination: null, checks: [{ check: "poolActive", ready: false }], readyAt: null, poolNotes: null, poolRequired: 0, change: null };
+/** A network that takes no Shielded registration (`platform.feature_off`). */
+export const SHIELDED_NOT_OFFERED: ShieldedReadiness = { denomination: null, checks: [{ check: "poolActive", ready: false }], readyAt: null, poolNotes: null, poolRequired: 0, change: null };
 
-/** The Shielded readiness as the Join page's shortfall reads it: enough when a member of the
- * network's set fits and the notes cover it. */
-export function shieldedFunds(readiness: ShieldedReadiness | null, duffs: number | null): ShieldedFunds | null {
-  if (readiness === null) return null;
-  const ready = (check: string) => readiness.checks.find((c) => c.check === check)?.ready === true;
-  const offered = readiness.denomination !== null && readiness.checks.every((c) => c.ready || !NOT_OFFERED.includes(c.check));
-  return { offered, enough: offered && ready("balance"), duffs };
+/** A readiness quote that failed: this one object, compared as itself. The source step then offers the Dash wallet
+ * when it can pay, rather than waiting on it. It says nothing of the balance, which may be enough. */
+export const READINESS_FAILED: ShieldedReadiness = { ...SHIELDED_NOT_OFFERED };
+
+/** Why a Shielded balance that reads too small may still have enough: an earlier payment's hold
+ * covers the rest, Dash on its way there does by itself (`arrivingDuffs`), or does together with a move the
+ * user has to finish (`toFinishDuffs`, both), the first scan has not found its notes yet, or a spend of unknown size is still
+ * being checked. `null` when it is too small. */
+export function shieldedWaits(readiness: ShieldedReadiness, hold: ShieldedHold | null, balanceDuffs: number | null, arrivingDuffs: number | null = null, toFinishDuffs: number | null = null): "held" | "finish" | "arriving" | "syncing" | "unsettled" | null {
+  const failed = (check: ShieldedCheckName) => readiness.checks.some((c) => c.check === check && !c.ready);
+  if (readiness.denomination === null || !failed("balance")) return null;
+  const short = BigInt(readiness.denomination) - BigInt(balanceDuffs ?? 0) * CREDITS_PER_DUFF - BigInt(hold?.credits ?? 0);
+  if (hold !== null && short <= 0n) return "held";
+  if (arrivingDuffs !== null && short <= BigInt(arrivingDuffs) * CREDITS_PER_DUFF) return "arriving";
+  if (toFinishDuffs !== null && short <= BigInt(toFinishDuffs) * CREDITS_PER_DUFF) return "finish";
+  if (failed("synced")) return "syncing";
+  return hold === null && failed("noUnsettledSpend") ? "unsettled" : null;
+}
+
+/** The Shielded balance as the Join page's shortfall reads it: enough when a member of the
+ * network's set fits and the notes cover it, whether or not they may be spent yet. */
+export function shieldedFunds(readiness: ShieldedReadiness | null, hold: ShieldedHold | null = null, balanceDuffs: number | null = null, arrivingDuffs: number | null = null, toFinishDuffs: number | null = null): Funds {
+  if (readiness === null) return "unread";
+  if (readiness === READINESS_FAILED) return "unknown";
+  if (readiness.denomination === null || readiness.checks.some((c) => !c.ready && NOT_OFFERED.includes(c.check))) return "no";
+  if (readiness.checks.some((c) => c.check === "balance" && c.ready)) return "yes";
+  const wait = shieldedWaits(readiness, hold, balanceDuffs, arrivingDuffs, toFinishDuffs);
+  return wait === null ? "no" : wait === "finish" ? "finish" : "unknown";
+}
+
+/** The Join page's line. Discreet mode shows the price alone. */
+export function shortfallOf(i: Pick<StatusInputs, "amount" | "discreet">, costDuffs: number, available: number, elsewhere: DashElsewhere): Shortfall {
+  if (available + elsewhere.arriving >= costDuffs) return { kind: "arriving", text: JOIN_COPY.shortfallArriving };
+  if (elsewhere.held && available + elsewhere.held.duffs >= costDuffs) return { kind: "held", text: JOIN_COPY.shortfallHeld(elsewhere.held.text) };
+  if (i.discreet) return { kind: "add", text: JOIN_COPY.shortfallDiscreet(i.amount(roundedCost(costDuffs))) };
+  const have = available + elsewhere.arriving;
+  const missing = i.amount(roundedCost(costDuffs - have));
+  return { kind: "add", text: have > 0 ? JOIN_COPY.shortfallMore(missing) : JOIN_COPY.shortfall(missing) };
+}
+
+/** Every wording the line may change between while the page is open: it keeps the longest one's room. */
+export function shortfallRoom(i: Pick<StatusInputs, "amount" | "discreet">, costDuffs: number): string[] {
+  const price = i.amount(roundedCost(costDuffs));
+  return [...(i.discreet ? [JOIN_COPY.shortfallDiscreet(price)] : [JOIN_COPY.shortfall(price), JOIN_COPY.shortfallMore(price)]), JOIN_COPY.shortfallArriving, JOIN_COPY.shortfallFinish, JOIN_COPY.shortfallHeld(t("home.core.gap.locked", { amount: price }))];
 }
 
 export function joinModel(
@@ -557,32 +733,35 @@ export function joinModel(
   /** What the funding can spend now (duffs, the quote's `availableDuffs`, DP1-09 D5), `null`
    * while unread. */
   available: number | null,
-  /** The Shielded balance (C-funding F16): no shortfall while it can pay, or is unread. */
-  shielded: ShieldedFunds | null = { offered: false, enough: false, duffs: null },
+  /** The other balances (C-funding F16): no shortfall unless neither has enough. */
+  others: { shielded: Funds; platform: Funds },
+  /** `undefined` while unread: never a default, which would stand in for it. */
+  elsewhere: DashElsewhere | undefined,
+  /** The quote was answered or failed. */
+  quoteRead: boolean,
 ): JoinModel {
   const s = i.status;
   if (!i.statusError && s?.kind === "noIdentity") {
     if (s.reason === "watchOnly") return { kind: "watchOnly" };
     const waiting = s.reason === "waitingForSync";
-    if (costDuffs === null) return { kind: "join", cost: JOIN_COPY.costUnknown, shortfall: null, waiting };
-    const price = i.amount(roundedCost(costDuffs));
+    const join = (shortfall: Shortfall | null, open: "reading" | "unknown" | null = null): JoinModel => ({ kind: "join", shortfall, waiting, open });
     // D18, as DP1-09 D5 measures it: the coins a start can spend, and no shortfall while the
-    // balance is still syncing in, nor while the Shielded balance can pay or is unread. Discreet
-    // mode shows the price but no balance.
-    const short = !waiting && available !== null && available < costDuffs && shielded !== null && !shielded.enough;
-    const both = (core: number) =>
-      !shielded?.offered
-        ? JOIN_COPY.shortfall(price)
-        : i.discreet || shielded.duffs === null
-          ? JOIN_COPY.shortfallBothDiscreet(price)
-          : JOIN_COPY.shortfallBoth(price, i.amount(core), i.amount(shielded.duffs));
-    return { kind: "join", cost: JOIN_COPY.cost(price), shortfall: short ? both(available) : null, waiting };
+    // balance is still syncing in.
+    if (waiting) return join(null);
+    if (costDuffs === null || available === null) return join(null, quoteRead ? null : "reading");
+    const { shielded, platform } = others;
+    if (available >= costDuffs || shielded === "yes" || platform === "yes") return join(null);
+    if (shielded === "unread" || ((shielded === "no" || shielded === "finish") && platform === "unread")) return join(null, "reading");
+    if (shielded === "unknown" || platform === "unknown") return join(null, "unknown");
+    if (shielded === "finish") return join({ kind: "finish", text: JOIN_COPY.shortfallFinish });
+    if (elsewhere === undefined) return join(null, "reading");
+    return join(shortfallOf(i, costDuffs, available, elsewhere));
   }
   // The credits cards are My Profile's business: the Join page says the user has joined.
   const c = homeCard(i);
   if (c && c.state !== "lowCredits" && c.state !== "emptyCredits") return { kind: "card", card: c };
   // Unread: the intro alone, its button held until the status says.
-  if (!s) return { kind: "join", cost: JOIN_COPY.costUnknown, shortfall: null, waiting: true };
+  if (!s || whyUnread(i)) return { kind: "join", shortfall: null, waiting: true, open: null };
   return { kind: "joined", username: i.main?.mainName ?? null };
 }
 

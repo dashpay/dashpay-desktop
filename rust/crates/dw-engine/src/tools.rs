@@ -15,6 +15,7 @@ use dashcore::BlockHash;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use platform_wallet::changeset::{PlatformWalletChangeSet, PlatformWalletPersistence};
 
+use crate::chain_files::SetAside;
 use crate::events::unix_now;
 use crate::session::SPV_DIR;
 use crate::{DashNetwork, EngineError, NetworkSession, WalletId};
@@ -345,9 +346,23 @@ impl NetworkSession {
         floor: u32,
     ) -> Result<u32, EngineError> {
         self.refuse_while_restored()?;
+        self.refuse_until_taken_back(wallet_id)?;
         let replay = self.replay_wait(wallet_id, floor).await;
         self.hub.check_fork_spend(wallet_id)?;
         replay
+    }
+
+    /// A wallet that knows a block the network replaced, and could not be taken back
+    /// for it at its load, may hold coins that are none any more, or offer one a
+    /// payment spends: no rescan ends that, only a load that stores it. Asked by
+    /// [`Self::replay_guard`], and where a masternode's kept inputs are signed.
+    pub(crate) fn refuse_until_taken_back(&self, wallet: WalletId) -> Result<(), EngineError> {
+        match self.live()?.store.forks.followed.not_taken_back(wallet) {
+            false => Ok(()),
+            true => Err(EngineError::Storage(
+                "blocks the network replaced could not be taken out of the wallet".into(),
+            )),
+        }
     }
 
     /// [`Self::replay_guard`] without the money gate: what waits for a
@@ -409,11 +424,12 @@ impl NetworkSession {
         let tip = self.hub.tracker().tip_height();
         let target = tip.map_or(target, |tip| target.min(tip)).max(live);
         let floor = || {
+            let height_or_birth = |height| if height == 0 { birth } else { height };
             let contacts = (info.identity_manager.managed_identities())
                 .flat_map(|m| m.dashpay().established_contacts().values())
                 .map(|c| {
-                    (c.outgoing_request.core_height_created_at)
-                        .min(c.incoming_request.core_height_created_at)
+                    height_or_birth(c.outgoing_request.core_height_created_at)
+                        .min(height_or_birth(c.incoming_request.core_height_created_at))
                 })
                 .min();
             match contacts {
@@ -506,7 +522,10 @@ impl NetworkSession {
         }
         if lower {
             replay.note_stale(wallet, current);
+            let before = info.core_wallet.account_generation();
             info.core_wallet.update_synced_height(checkpoint);
+            let after = info.core_wallet.account_generation();
+            replay.note_lowered(wallet, (before, current), (after, checkpoint));
             tracing::info!(wallet = %wallet, checkpoint, target, "rewound the filter checkpoint for a replay");
         }
         let flipped = self.hub.update_wallet_state(wallet, |s| {
@@ -550,6 +569,7 @@ impl NetworkSession {
         let replay = self.live()?.replay;
         self.hub.detect_truncation(wallet, &info.core_wallet);
         let target = (self.record_locked(&replay, wallet, info, checkpoint, Rewind::Ahead)).await?;
+        replay.note_ahead(wallet, checkpoint);
         // A filter batch in flight applied blocks above the scan: the
         // record covers them, so an open after a quit keeps the coins this
         // rewind holds until the scan is past them (#818).
@@ -708,8 +728,8 @@ impl NetworkSession {
         match resumed {
             Ok(Some(target)) => {
                 self.pause_publish().await;
-                let upgrade =
-                    self.upgrade_replay(wallet).await == Some(crate::keys::upgrade_mark(&record));
+                let upgrade = (self.upgrade_replay(wallet).await)
+                    .is_some_and(|mark| crate::keys::is_upgrade_replay(&mark, &record));
                 // The scan may have passed heights, or reached the target,
                 // since the rewind: their events found no rescan to note.
                 let wm = manager.wallet_manager_arc();
@@ -802,6 +822,16 @@ impl NetworkSession {
         guard.is_some()
     }
 
+    /// The app may be ended soon and hear no more of it (a phone put it in
+    /// the background): what a running rescan has stored is noted now, so
+    /// the next start goes on from there. Does not wait for it.
+    pub fn keep_rescan_progress(&self) {
+        if let Ok(live) = self.live() {
+            live.replay
+                .note(crate::replay_record::ReplayNote::Catchup(None));
+        }
+    }
+
     /// dash-qt `abortrescan`: every wallet's filter checkpoint goes back to
     /// where it was before the rescan (or stays where the rescan has got to
     /// when that is further), so the scan stops; what it found stays.
@@ -887,7 +917,11 @@ impl NetworkSession {
     /// Open wallets whose history starts below the first stored header.
     /// While SPV runs, a scan still below that header waits for automatic
     /// backfill. Only a scan already past the gap warrants a reset notice.
-    pub async fn history_gap(self: &Arc<Self>) -> Result<Option<HistoryGap>, EngineError> {
+    /// `resumes`: SPV is stopped for a while only, so the same holds.
+    pub async fn history_gap(
+        self: &Arc<Self>,
+        resumes: bool,
+    ) -> Result<Option<HistoryGap>, EngineError> {
         let this = Arc::clone(self);
         self.on_runtime(async move {
             let _op = this.enter().await?;
@@ -901,7 +935,7 @@ impl NetworkSession {
                 use dashcore::network::constants::NetworkExt;
                 this.network.core_network().hd_wallet_sync_floor()
             };
-            let syncing = this.platform_spv_state(&manager) != crate::SpvState::Stopped;
+            let syncing = resumes || this.platform_spv_state(&manager) != crate::SpvState::Stopped;
             let births: Vec<(WalletId, u32)> = {
                 let wm = manager.wallet_manager_arc();
                 let wm = wm.read().await;
@@ -939,7 +973,7 @@ impl NetworkSession {
         // Stored first: a failed write leaves memory as it was, so a retry
         // cannot rewind against a birth that was never stored.
         #[cfg(test)]
-        if crate::keys::fails_for(&FAIL_BIRTH_STORE, wallet_id) {
+        if crate::keys::fails_for(&FAIL_BIRTH_STORE, self.data_dir(), wallet_id) {
             return Err(EngineError::Storage("test: birth height not stored".into()));
         }
         let persister = Arc::clone(&live.persister);
@@ -1117,7 +1151,8 @@ impl NetworkSession {
         Ok(())
     }
 
-    /// QT-148 "Rebuild Index" equivalent: deletes the SPV chain data and
+    /// QT-148 "Rebuild Index" equivalent: deletes the SPV chain data, as a
+    /// whole or not at all ([`crate::chain_files`]), and
     /// keeps wallets, vault and app data, but for the drops' spend notes. SPV must be stopped, no wallet
     /// mixing or with a session open (`MixingActive`), and no signed
     /// round's inputs held (`InputsHeld`): the reset would hide that
@@ -1134,6 +1169,11 @@ impl NetworkSession {
             if this.platform_spv_state(&manager) != crate::SpvState::Stopped {
                 return Err(EngineError::SpvRunning);
             }
+            // A client whose stop ran out of time reads as stopped while it
+            // still saves: waited for, as it would make a new folder with
+            // only what it had not saved yet.
+            manager.spv().stop().await?;
+            this.hub.end_rebroadcast_holds();
             // Refused before any replay record is stored.
             this.expire_all_held();
             let _coinjoin = this.coinjoin.claim_reset()?;
@@ -1146,26 +1186,28 @@ impl NetworkSession {
                     (wallet, birth.saturating_sub(1))
                 })
                 .collect();
-            for (wallet, checkpoint) in &wallets {
-                this.record_rewind(&manager, *wallet, *checkpoint).await?;
-            }
-            this.record_closed_rewinds().await?;
-            // The drops' spend notes are proven against the header chain
-            // this deletes: none outlives it (#749, Q81b S3).
-            let every: Vec<WalletId> = (wallets.iter().map(|(w, _)| *w))
-                .chain(this.live()?.store.unloaded().into_iter().map(WalletId))
-                .collect();
-            this.appdb_op(move |db| {
-                (every.iter()).try_for_each(|w| crate::tx_actions::forget_spend_notes(db, *w))
-            })
-            .await?;
-            let dir = this.data_dir().join(SPV_DIR);
-            tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(EngineError::from(e)),
+            // Aside first: a refused rename (a file held open) has stored and
+            // deleted nothing. Deleted only once every record is stored.
+            let dir = this.data_dir().to_path_buf();
+            let aside = tokio::task::spawn_blocking({
+                let dir = dir.clone();
+                move || SetAside::take(&dir, || Ok(()))
             })
             .await??;
+            crate::chain_files::cut(&dir, "chain_reset.aside")?;
+            if let Err(e) = this.record_reset(&manager, &wallets).await {
+                if let Some(aside) = aside {
+                    tokio::task::spawn_blocking(move || aside.put_back()).await?;
+                }
+                return Err(e);
+            }
+            crate::chain_files::cut(&dir, "chain_reset.stored")?;
+            // An error leaves the chain data as it was; the records stored
+            // for its reset then have the wallets scanned again below.
+            let deleted = match aside {
+                Some(aside) => tokio::task::spawn_blocking(move || aside.delete()).await?,
+                None => Ok(()),
+            };
             // Its blocks are fetched again, and kept again if still needed.
             (manager.wallet_manager_arc().write().await).clear_awaiting_chain_lock();
             *this.hub.rescan() = None;
@@ -1177,30 +1219,67 @@ impl NetworkSession {
                 this.hub.pump.mark_balances(wallet);
             }
             this.hub.pump.mark_sync();
-            Ok(())
+            Ok(deleted?)
         })
         .await
     }
 
-    /// A reset's replay record for each closed wallet: its next open rescans
-    /// it from its birth height, below the stored checkpoint the old block
-    /// data held it at, as the reset does for an open one.
-    async fn record_closed_rewinds(&self) -> Result<(), EngineError> {
+    /// What a reset stores before the chain data goes: each wallet's replay,
+    /// and no spend note, as those are proven against the header chain it
+    /// deletes (#749, Q81b S3).
+    async fn record_reset(
+        &self,
+        manager: &crate::session::Manager,
+        wallets: &[(WalletId, u32)],
+    ) -> Result<(), EngineError> {
+        for (wallet, checkpoint) in wallets {
+            self.record_rewind(manager, *wallet, *checkpoint).await?;
+        }
+        self.record_closed_rewinds(|_, birth| Some(birth.saturating_sub(1)))
+            .await?;
+        let every: Vec<WalletId> = (wallets.iter().map(|(w, _)| *w))
+            .chain(self.live()?.store.unloaded().into_iter().map(WalletId))
+            .collect();
+        self.appdb_op(move |db| {
+            (every.iter()).try_for_each(|w| {
+                // Each is scanned again from its birth, on whatever chain comes.
+                let scope = dw_appdb::local_scope(&w.to_string());
+                db.set_setting(&scope, crate::scanned_block::KEY, None)?;
+                db.set_setting(&scope, crate::scanned_before::KEY, None)?;
+                crate::tx_actions::forget_spend_notes(db, *w)
+            })
+        })
+        .await
+    }
+
+    /// The replay record of a rewind of each closed wallet to the checkpoint
+    /// `back_to` says from its stored one and its birth height: its next open
+    /// rescans it from there. Returns how many it lowers.
+    pub(crate) async fn record_closed_rewinds(
+        &self,
+        back_to: impl Fn(u32, u32) -> Option<u32>,
+    ) -> Result<usize, EngineError> {
         let live = self.live()?;
+        let mut lowered = 0;
         for id in live.store.unloaded() {
             let db_path = self.data_dir().join(crate::session::WALLET_DB_FILE);
             let (synced, birth) =
                 tokio::task::spawn_blocking(move || crate::store::stored_heights(&db_path, &id))
                     .await?
                     .map_err(|e| EngineError::Storage(format!("the stored checkpoint: {e}")))?;
-            let floor = birth.map_or(0, |b| b.saturating_sub(1));
-            if let Some(synced) = synced.filter(|s| *s > floor) {
-                (live.replay)
-                    .note_rewind(WalletId(id), floor, synced, floor)
-                    .await?;
-            }
+            let birth = birth.unwrap_or(0);
+            let Some((synced, checkpoint)) = synced
+                .and_then(|s| Some((s, back_to(s, birth)?)))
+                .filter(|(s, checkpoint)| s > checkpoint)
+            else {
+                continue;
+            };
+            (live.replay)
+                .note_rewind(WalletId(id), checkpoint, synced, birth.saturating_sub(1))
+                .await?;
+            lowered += 1;
         }
-        Ok(())
+        Ok(lowered)
     }
 
     /// IOS-113 "edit birth height": stores `height` as the wallet's birth
@@ -1352,8 +1431,7 @@ pub(crate) async fn store_test_headers(spv_dir: &std::path::Path, height: u32, c
 
 /// Tests: wallets whose birth height cannot be stored.
 #[cfg(test)]
-pub(crate) static FAIL_BIRTH_STORE: std::sync::Mutex<Vec<[u8; 32]>> =
-    std::sync::Mutex::new(Vec::new());
+pub(crate) static FAIL_BIRTH_STORE: crate::keys::WalletFaults = std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
 mod tests {

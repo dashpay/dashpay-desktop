@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { PREVIEW_GIVE_UP_MS } from "../src/components/cameraScan";
 import { IDENTITY } from "../src/fixture/dashpay";
 import { seriousAxeViolations } from "./axe";
 import { artifactPath, fixtureUrl, fontsReady, THEMES, trackPageErrors, type Theme } from "./helpers";
@@ -11,7 +12,7 @@ import { artifactPath, fixtureUrl, fontsReady, THEMES, trackPageErrors, type The
 const ADDRESS = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
 const LINK = (id: string, username: string) => `dashpay://user?id=${id}&username=${username}`;
 
-type Camera = "live" | "two" | "denied" | "none" | "busy" | "unsupported";
+type Camera = "live" | "two" | "denied" | "none" | "busy" | "unsupported" | "frozen";
 
 declare global {
   interface Window {
@@ -62,6 +63,18 @@ async function stubCamera(page: Page, camera: Camera) {
         for (let y = 0; y < 21; y++) for (let x = 0; x < 21; x++) if ((x * 7 + y * 13 + x * y) % 3 === 0 || ((x < 7 || x > 13) && y < 7) || (x < 7 && y > 13)) ctx.fillRect(230 + x * 8.5, 150 + y * 8.5, 8.5, 8.5);
       };
       draw();
+      // "frozen": a preview that never gets a frame, as WebKit's sometimes stays: its video has none.
+      if (mode === "frozen") {
+        const frozen = canvas.captureStream(0);
+        const readyState = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "readyState")!;
+        Object.defineProperty(HTMLMediaElement.prototype, "readyState", {
+          configurable: true,
+          get(this: HTMLMediaElement) {
+            return this.srcObject === frozen ? 0 : readyState.get!.call(this);
+          },
+        });
+        return frozen;
+      }
       const s = canvas.captureStream(10);
       setInterval(draw, 100);
       return s;
@@ -124,7 +137,7 @@ test("Pay: the camera's payment link fills Pay as an image's would, closes the c
   expect(await tracksLive(page)).toBe(0);
   await expect(page.getByTestId("pay-address")).toHaveValue(ADDRESS);
   await expect(page.getByTestId("pay-label")).toHaveValue("Rent");
-  await expect(page.getByTestId("pay-amount")).toHaveValue("0.25000000");
+  await expect(page.getByTestId("pay-amount")).toHaveValue("0.25");
   expect(await sent(page)).toBe(before);
   expect(errors).toEqual([]);
 });
@@ -213,8 +226,9 @@ test("several cameras: a picker switches between them, stopping the one before",
   await page.getByTestId("pay-scan-camera").click();
   const picker = sheet(page).getByTestId("pay-scan-camera-sheet-picker");
   await expect(picker).toBeVisible();
-  await expect(picker.locator("option")).toHaveText(["FaceTime HD Camera", "USB Document Camera"]);
-  await picker.selectOption("usb");
+  await picker.click();
+  await expect(sheet(page).getByRole("option")).toHaveText(["FaceTime HD Camera", "USB Document Camera"]);
+  await sheet(page).getByTestId("pay-scan-camera-sheet-picker-usb").click();
   await expect.poll(() => page.evaluate(() => window.__camera!.requests.length)).toBe(2);
   expect(await page.evaluate(() => (window.__camera!.requests[1].video as MediaTrackConstraints).deviceId)).toEqual({ exact: "usb" });
   await expect(view(page)).toHaveAttribute("data-state", "live");
@@ -244,6 +258,33 @@ for (const [camera, state, title] of [
   });
 }
 
+test("a preview that never shows a frame keeps its place, then says the camera could not be started; Try again asks again", async ({ page }) => {
+  test.setTimeout(PREVIEW_GIVE_UP_MS + 45_000);
+  const errors = await openPay(page, "frozen");
+  await page.getByTestId("pay-scan-camera").click();
+  const box = view(page);
+  await expect(box).toHaveAttribute("data-state", "live");
+  const live = await box.boundingBox();
+  // Given its stream again (PREVIEW_STALL_MS apart): the preview stays where it is.
+  await page.waitForTimeout(2_000);
+  await expect(box).toHaveAttribute("data-state", "live");
+  expect(await box.boundingBox()).toEqual(live);
+  // A slow camera still has time: past its last re-attach the preview waits on.
+  await page.waitForTimeout(6_000);
+  await expect(box).toHaveAttribute("data-state", "live");
+  expect(await box.boundingBox()).toEqual(live);
+  await expect(box).toHaveAttribute("data-state", "unavailable", { timeout: PREVIEW_GIVE_UP_MS });
+  await expect(box).toContainText("The camera could not be started.");
+  expect(await tracksLive(page)).toBe(0);
+  await sheet(page).getByTestId("pay-scan-camera-sheet-retry").click();
+  await expect(box).toHaveAttribute("data-state", "live");
+  expect(await page.evaluate(() => window.__camera!.requests.length)).toBe(2);
+  await sheet(page).getByTestId("pay-scan-camera-sheet-cancel").click();
+  await expect(sheet(page)).toHaveCount(0);
+  expect(await tracksLive(page)).toBe(0);
+  expect(errors).toEqual([]);
+});
+
 test("Add Contact: the camera's contact code is verified as a scanned image's", async ({ page }) => {
   await stubCamera(page, "live");
   await page.goto(fixtureUrl("dashpay-registered", "light"));
@@ -265,7 +306,6 @@ test("Join ▸ Have an invitation? ▸ Scan: the camera's invitation link opens 
   await page.locator("[data-testid=onboarding], [data-testid=toolbar]").first().waitFor();
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "joinDashPay" }));
   await page.getByTestId("join-invitation").click();
-  await page.getByTestId("claim-paste-scan").click();
   await page.getByTestId("claim-qr-camera").click();
   await expect(view(page, "claim-qr-camera")).toHaveAttribute("data-state", "live");
   await show(page, ["dashpay://invite?du=bob&assetlocktx=00ff&pk=cMadeUpKey&islock=00"]);
@@ -274,25 +314,21 @@ test("Join ▸ Have an invitation? ▸ Scan: the camera's invitation link opens 
   expect(await tracksLive(page)).toBe(0);
 });
 
-test("Join's invitation scan: a screen pick under way is cancelled at once; Back is the footer", async ({ page }) => {
+test("Join's invitation scan: a screen pick under way is cancelled at once, and the link field stays", async ({ page }) => {
   await stubCamera(page, "live");
   await page.goto(fixtureUrl("dashpay-no-identity", "light"));
   await page.locator("[data-testid=onboarding], [data-testid=toolbar]").first().waitFor();
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "joinDashPay" }));
   await page.getByTestId("join-invitation").click();
-  await page.getByTestId("claim-paste-scan").click();
   const scan = page.getByTestId("claim-qr-scan");
-  await expect(scan.locator(".sheet-text")).toHaveText("Scan the invitation's QR code with your camera, from your screen or from an image.");
   await expect(scan.getByRole("group", { name: "Scan a QR code" }).getByRole("button")).toHaveText(["Camera", "Screen", "Image"]);
-  await expect(scan.locator(".sheet-actions").getByRole("button")).toHaveText(["Back"]);
   await page.evaluate(() => (window.__dwFixture!.world.scan.holdScreen = true));
   await page.getByTestId("claim-qr-screen").click();
   await expect(page.getByTestId("claim-qr-camera")).toBeDisabled();
   await page.getByTestId("claim-qr-screen-cancel").click();
   await expect(page.getByTestId("claim-qr-screen")).toBeEnabled();
   await expect(page.getByTestId("claim-qr-camera")).toBeEnabled();
-  await expect(page.getByTestId("claim-qr-error")).toHaveCount(0);
-  await page.getByTestId("claim-qr-back").click();
+  await expect(page.getByTestId("claim-paste-error")).toHaveCount(0);
   await expect(page.getByTestId("claim-paste-field")).toBeVisible();
 });
 
@@ -358,7 +394,6 @@ for (const theme of THEMES) {
     await join.locator("[data-testid=onboarding], [data-testid=toolbar]").first().waitFor();
     await join.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "joinDashPay" }));
     await join.getByTestId("join-invitation").click();
-    await join.getByTestId("claim-paste-scan").click();
     await shot(join, "invitation-buttons");
     await join.getByTestId("claim-qr-camera").click();
     await expect(view(join, "claim-qr-camera")).toHaveAttribute("data-state", "live");

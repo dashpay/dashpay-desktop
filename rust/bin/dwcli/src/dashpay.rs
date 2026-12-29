@@ -41,10 +41,11 @@ use clap::{Args, Parser, Subcommand};
 use dw_engine::platform::{
     ActivityFilter, AvatarChange, AvatarError, AvatarSize, AvatarSource, BearerSecret,
     ContactError, ContactQuery, ContactSection, ContactSort, CreditsError, DashPay, FlowKind,
-    GrantAction, GrantRequest, IdentityError, InitialProfile, InvitationError, LockKindId,
-    MoveToCoreQuote, NameError, PlatformError, PrivateDetails, ProfileBaseline, ProfileEdit,
-    ProfileError, RegistrationError, RegistrationFunding, RegistrationRequest, RegistrationWait,
-    ScannedCode, ShieldedError, ShieldedStatus, WithdrawAmount, check_username,
+    GrantAction, GrantRequest, IdentityError, InitialProfile, InvitationError, LockKindId, MoveFor,
+    MovePurpose, MoveToCoreQuote, NameError, PlatformError, PrivateDetails, ProfileBaseline,
+    ProfileEdit, ProfileError, RegistrationError, RegistrationFunding, RegistrationRequest,
+    RegistrationWait, ScannedCode, ShieldedError, ShieldedMoveTo, ShieldedSpendKind,
+    ShieldedStatus, WithdrawAmount, check_username,
 };
 use dw_engine::{
     ContactRecipient, Engine, EngineError, NetworkSession, PreparedSummary, PreparedTx,
@@ -93,7 +94,7 @@ pub enum DashPayCommand {
         cmd: ContactCmd,
     },
     /// Pay a contact (DP3-01): a `TxDraft` whose recipient is the
-    /// contact, prepared under a `Spend` grant of the amount and fee, and
+    /// contact, prepared under a `Payment` grant of the amount and fee, and
     /// broadcast. `--accept`: "Accept and pay" a pending request, both
     /// under one credential and one `AcceptAndPay` lease.
     PayContact {
@@ -170,8 +171,6 @@ pub enum ShieldedCmd {
     Status,
     /// Run a sync pass now and show the status, or report a local hold.
     Sync,
-    /// The shielded receive address.
-    Address,
     /// The fundraising address (diversifier index 1) and how many notes
     /// the Shielded balance has received, spent ones and change included.
     /// A fresh process has scanned nothing, so it runs a sync pass first
@@ -183,6 +182,12 @@ pub enum ShieldedCmd {
     Fundraising {
         #[arg(long)]
         reveal_viewing_key: bool,
+    },
+    /// The shielded receive address, or with `--new` another of the same
+    /// account, new on every call.
+    Address {
+        #[arg(long)]
+        new: bool,
     },
     /// Core -> Shielded: an asset lock of `--duffs` from the Core balance
     /// into the pool.
@@ -202,7 +207,7 @@ pub enum ShieldedCmd {
         to: String,
         #[arg(long)]
         credits: u64,
-        /// At most 36 bytes.
+        /// At most 32 bytes.
         #[arg(long)]
         memo: Option<String>,
         #[arg(long)]
@@ -239,6 +244,26 @@ pub enum ShieldedCmd {
         /// go through (`shielded.unrecorded_spend`).
         #[arg(long)]
         confirm_unrecorded: bool,
+    },
+    /// Shielded -> the wallet's own Dash wallet (`core`) or Platform address
+    /// (`platform`): `--credits`, or the most it can move (`--max`), in as
+    /// many transitions as the notes take.
+    Move {
+        #[arg(long, value_parser = ["core", "platform"])]
+        to: String,
+        #[arg(long, conflicts_with = "max")]
+        credits: Option<u64>,
+        #[arg(long)]
+        max: bool,
+        #[arg(long)]
+        quote_only: bool,
+        #[arg(long)]
+        confirm_unrecorded: bool,
+        /// Lock the vault first, so the passphrase authorises this move
+        /// alone and its lease holds its own key, as a payment authorised
+        /// on a locked vault does.
+        #[arg(long)]
+        locked: bool,
     },
     /// The shielded history, pending rows first, then newest first.
     History {
@@ -399,6 +424,10 @@ pub enum IdentityCmd {
         /// File holding the faucet's `assetLockProof` (hex).
         #[arg(long, requires = "faucet_key")]
         faucet_proof_file: Option<PathBuf>,
+        /// Fund from the Shielded balance, at the denomination its quote
+        /// names.
+        #[arg(long, group = "funding")]
+        from_shielded: bool,
     },
     /// The registration rows and what each waits for.
     Registrations,
@@ -739,6 +768,8 @@ pub enum PlatformAddrCmd {
     Status,
     /// The activity rows, newest first (a pending move settled first).
     Activity,
+    /// Money on its way between the wallet's own balances, oldest first.
+    Incoming,
     /// Run a sync pass now and print the balance after it.
     Sync,
     /// "Move to Dash wallet": withdraw to the wallet's own Core receiving
@@ -880,6 +911,7 @@ fn platform_params(e: &PlatformError) -> Value {
         | P::LeaseExpired
         | P::NetworkNotOpen
         | P::WalletNotFound
+        | P::GapLimit
         | P::RescanInterrupted
         | P::NotForSale
         | P::Identity(IdentityError::NotFound)
@@ -903,6 +935,7 @@ fn platform_params(e: &PlatformError) -> Value {
         P::Profile(ProfileError::Conflict { current }) => json!({"current": current}),
         P::LeaseRevoked { cause } => json!({"cause": cause}),
         P::FeatureOff { feature } => json!({"feature": feature}),
+        P::SyncNotReady { state } => json!({"state": state.as_str()}),
         P::SessionOff => json!({"feature": "platform"}),
         P::NotImplemented { call } => json!({"call": call}),
         P::PriceChanged { expected, listed } => json!({"expected": expected, "listed": listed}),
@@ -938,6 +971,9 @@ fn registration_params(e: &RegistrationError) -> Value {
     match e {
         R::IslockTimeout
         | R::AlreadyHasUsername
+        | R::IdentityFound
+        | R::IdentityOutOfReach
+        | R::IdentityUnchecked
         | R::Unsupported
         | R::FundedElsewhere
         | R::FundingCancelled
@@ -945,7 +981,8 @@ fn registration_params(e: &RegistrationError) -> Value {
         | R::CoinsLocked
         | R::QuoteChanged
         | R::Refunded
-        | R::PaymentConsumed => json!({}),
+        | R::PaymentConsumed
+        | R::RegisteredElsewhere => json!({}),
         R::ShieldedNotReady { reason, ready_at } => {
             json!({"reason": reason, "ready_at": ready_at})
         }
@@ -1002,6 +1039,7 @@ fn credits_params(e: &CreditsError) -> Value {
         CreditsError::BelowMinimum { min, .. } => json!({"min": min}),
         CreditsError::CoinsLocked
         | CreditsError::QuoteChanged
+        | CreditsError::TipChanged
         | CreditsError::CoinsChanged
         | CreditsError::MixingActive
         | CreditsError::MoveRunning
@@ -1031,6 +1069,8 @@ fn shielded_params(e: &ShieldedError) -> Value {
         ShieldedError::NotSynced { reason } => json!({"reason": reason}),
         ShieldedError::CoinsLocked
         | ShieldedError::UnrecordedSpend
+        | ShieldedError::TipPending
+        | ShieldedError::SpendPending
         | ShieldedError::SpendRefused
         | ShieldedError::MixingActive
         | ShieldedError::NothingToMove
@@ -1043,7 +1083,13 @@ fn shielded_params(e: &ShieldedError) -> Value {
             json!({"needed": needed, "available": available})
         }
         ShieldedError::BelowMinimum { min, .. } => json!({"min": min}),
-        ShieldedError::ShieldPending { txid } => json!({"txid": txid}),
+        ShieldedError::ShieldPending { txid }
+        | ShieldedError::EarlierOpen { txid }
+        | ShieldedError::EarlierUnconfirmed { txid }
+        | ShieldedError::EarlierArrived { txid }
+        | ShieldedError::EarlierUnchecked { txid }
+        | ShieldedError::PaidSinceUnread { txid } => json!({"txid": txid}),
+        ShieldedError::PaidSince(review) => json!({"txid": review.txid}),
         ShieldedError::PoolTooSmall { notes, required } => {
             json!({"notes": notes, "required": required})
         }
@@ -1051,6 +1097,7 @@ fn shielded_params(e: &ShieldedError) -> Value {
         ShieldedError::TooManyNotes { notes, max, most } => {
             json!({"notes": notes, "max": max, "most": most})
         }
+        ShieldedError::MoveUnderMinimum { min, most } => json!({"min": min, "most": most}),
         ShieldedError::StoreClosed { reason } => json!({"reason": reason.as_str()}),
         ShieldedError::Platform(p) => platform_params(p),
     }
@@ -1767,6 +1814,7 @@ fn platform_addr_cmd(ctx: &Ctx, cmd: PlatformAddrCmd) -> Result<Value, CliError>
     match cmd {
         PlatformAddrCmd::Status => out(ctx.block_on(dp.platform_addresses())?),
         PlatformAddrCmd::Activity => out(ctx.block_on(dp.platform_activity())?),
+        PlatformAddrCmd::Incoming => out(ctx.block_on(dp.incoming_transfers())?),
         PlatformAddrCmd::Sync => out(ctx.block_on(dp.sync_platform_addresses())?),
         PlatformAddrCmd::MoveToCore {
             credits,
@@ -1783,7 +1831,8 @@ fn platform_addr_cmd(ctx: &Ctx, cmd: PlatformAddrCmd) -> Result<Value, CliError>
             let grant = ctx.platform_op(&dp, quote.grant)?;
             let amount = quoted_move_amount(&quote, amount);
             let ask = (quote.to.clone(), quote.exit_of.clone());
-            let outcome = ctx.block_on(dp.move_to_core(amount, ask.0, ask.1, grant, None))?;
+            let outcome =
+                ctx.block_on(dp.move_to_core(amount, ask.0, ask.1, grant, None, MovePurpose::Own))?;
             Ok(json!({"quote": quote, "outcome": outcome}))
         }
         #[cfg(feature = "platform-addr-fund")]
@@ -1826,7 +1875,6 @@ fn shielded_cmd(ctx: &Ctx, cmd: ShieldedCmd) -> Result<Value, CliError> {
     match cmd {
         ShieldedCmd::Status => out(ctx.block_on(dp.shielded_status())?),
         ShieldedCmd::Sync => out(ctx.block_on(dp.shielded_sync())?),
-        ShieldedCmd::Address => out(ctx.block_on(dp.shielded_receive_address())?),
         ShieldedCmd::Fundraising { reveal_viewing_key } => {
             let mut fundraising = ctx.block_on(dp.shielded_fundraising())?;
             if fundraising.received_notes.is_none() {
@@ -1842,6 +1890,8 @@ fn shielded_cmd(ctx: &Ctx, cmd: ShieldedCmd) -> Result<Value, CliError> {
             shown["viewing_key"] = Value::from(key.key.as_str());
             Ok(shown)
         }
+        ShieldedCmd::Address { new: false } => out(ctx.block_on(dp.shielded_receive_address())?),
+        ShieldedCmd::Address { new: true } => out(ctx.block_on(dp.shielded_new_address())?),
         ShieldedCmd::Shield { duffs, quote_only } => {
             let amount = dw_engine::platform::FundAmount::Duffs { duffs };
             let quote = ctx.block_on(dp.shield_quote(amount))?;
@@ -1876,8 +1926,19 @@ fn shielded_cmd(ctx: &Ctx, cmd: ShieldedCmd) -> Result<Value, CliError> {
                 return Ok(json!({"quote": quote}));
             }
             let grant = ctx.platform_op(&dp, quote.grant)?;
-            let outcome =
-                ctx.block_on(dp.shielded_send(to, credits, memo, grant, confirm_unrecorded))?;
+            let outcome = ctx.block_on(dp.shielded_send(
+                to,
+                credits,
+                memo,
+                grant,
+                dw_engine::platform::ShieldedSendOptions {
+                    confirm_unrecorded,
+                    tip: None,
+                    invoice: None,
+                    accept_earlier: Vec::new(),
+                },
+                None,
+            ))?;
             Ok(json!({"quote": quote, "outcome": outcome}))
         }
         ShieldedCmd::Unshield {
@@ -1891,8 +1952,14 @@ fn shielded_cmd(ctx: &Ctx, cmd: ShieldedCmd) -> Result<Value, CliError> {
                 return Ok(json!({"quote": quote}));
             }
             let grant = ctx.platform_op(&dp, quote.grant)?;
-            let outcome =
-                ctx.block_on(dp.unshield_to_core(credits, to, grant, confirm_unrecorded, None))?;
+            let outcome = ctx.block_on(dp.unshield_to_core(
+                credits,
+                to,
+                grant,
+                confirm_unrecorded,
+                MovePurpose::Own,
+                None,
+            ))?;
             Ok(json!({"quote": quote, "outcome": outcome}))
         }
         ShieldedCmd::UnshieldToPlatform {
@@ -1912,8 +1979,43 @@ fn shielded_cmd(ctx: &Ctx, cmd: ShieldedCmd) -> Result<Value, CliError> {
                 grant,
                 confirm_unrecorded,
                 None,
+                None,
             ))?;
             Ok(json!({"quote": quote, "outcome": outcome}))
+        }
+        ShieldedCmd::Move {
+            to,
+            credits,
+            max,
+            quote_only,
+            confirm_unrecorded,
+            locked,
+        } => {
+            let (to, kind) = match to.as_str() {
+                "core" => (ShieldedMoveTo::Core, ShieldedSpendKind::Core),
+                _ => (ShieldedMoveTo::Platform, ShieldedSpendKind::Platform),
+            };
+            if credits.is_none() && !max {
+                return Err(CliError::invalid("give --credits or --max"));
+            }
+            if locked {
+                ctx.session.lock_vault_sync()?;
+            }
+            let credits = match credits {
+                Some(credits) => credits,
+                None => ctx.block_on(dp.shielded_most(kind))?.whole,
+            };
+            let quote = ctx.block_on(dp.shielded_move_quote(to, credits))?;
+            if quote_only {
+                return Ok(json!({"quote": quote}));
+            }
+            let grant = ctx.platform_op(&dp, quote.grant)?;
+            let started = std::time::Instant::now();
+            let own = MoveFor::Own;
+            let outcome =
+                ctx.block_on(dp.shielded_move(to, credits, grant, confirm_unrecorded, None, own))?;
+            let seconds = started.elapsed().as_secs_f64();
+            Ok(json!({"quote": quote, "outcome": outcome, "seconds": seconds}))
         }
         ShieldedCmd::History { offset, limit } => {
             out(ctx.block_on(dp.shielded_history(offset, limit))?)
@@ -1979,7 +2081,7 @@ fn register(
     reg: RegistrationArgs,
     funding: RegistrationFunding,
 ) -> Result<Value, CliError> {
-    let req = RegistrationRequest {
+    let mut req = RegistrationRequest {
         identity_only: false,
         initial_profile: initial_profile(ctx, dp, &reg)?,
         label: reg.label,
@@ -1987,6 +2089,11 @@ fn register(
         funding,
     };
     let quote = ctx.block_on(dp.registration_quote(req.clone()))?;
+    if let RegistrationFunding::Shielded { denomination } = &mut req.funding {
+        *denomination = (quote.readiness.as_ref())
+            .and_then(|r| r.denomination)
+            .unwrap_or_default();
+    }
     let caps = quote.grant;
     let mut result = json!({"quote": quote});
     if !reg.quote_only {
@@ -2024,8 +2131,10 @@ fn identity_cmd(ctx: &Ctx, cmd: IdentityCmd) -> Result<Value, CliError> {
             existing_identity,
             faucet_key,
             faucet_proof_file,
+            from_shielded,
         } => {
             let funding = match (invitation_id, existing_identity, faucet_key) {
+                _ if from_shielded => RegistrationFunding::Shielded { denomination: 0 },
                 (Some(link_id), _, _) => RegistrationFunding::Invitation {
                     link_id,
                     request_inviter: true,
@@ -2234,15 +2343,16 @@ fn pay_contact(
     let draft = ctx.session.new_tx_draft(dp.wallet_id())?;
     draft.set_contact_recipient(recipient)?;
     let estimate = ctx.block_on(draft.estimate())?;
-    let spend = GrantPurpose::Spend {
+    let payment = GrantPurpose::Payment {
         max_duffs: if subtract_fee {
             amount
         } else {
             amount + estimate.fee
         },
+        payment: ctx.block_on(draft.terms())?.id,
     };
     if !accept {
-        let grant = ctx.grant(dp, spend)?;
+        let grant = ctx.grant(dp, payment)?;
         let prepared = ctx.block_on(draft.prepare(grant))?;
         if cancel {
             ctx.block_on(draft.abandon(Arc::clone(&prepared)))?;
@@ -2266,7 +2376,7 @@ fn pay_contact(
         max_credits: request.max_credits,
     };
     let grants = ctx.session.vault().authorize_set(
-        &[platform, spend],
+        &[platform, payment],
         Some(&dp.wallet_id().0),
         credential(ctx.session, ctx.passphrase),
     )?;
@@ -2328,7 +2438,7 @@ fn after_accept(grant: Value, payment: Result<Value, PaymentFailed>) -> Value {
          `contact resolve-lock` settles it"
     } else {
         "accepted, payment cancelled: pay now with `pay-contact` without \
-         --accept (a new Spend grant)"
+         --accept (a new approval)"
     };
     let e = CliError::from(e);
     json!({
@@ -2825,6 +2935,7 @@ mod tests {
             r#"{"ok":true,"result":{"credits":0,"movable_credits":0,"duffs":0,"addresses":[],"synced_at":null,"syncing":false,"sends_active":true,"sends_off":null}}"#,
         ),
         ("platform-addr activity", r#"{"ok":true,"result":[]}"#),
+        ("platform-addr incoming", r#"{"ok":true,"result":[]}"#),
         // Offline (DAPI refuses): the pass and the plan's proved read.
         ("platform-addr sync", UNAVAILABLE),
         (
@@ -3013,6 +3124,7 @@ mod tests {
         // issued and no way into or out of the pool is quoted.
         ("shielded address", NO_PLATFORM),
         ("shielded fundraising", NO_PLATFORM),
+        ("shielded address --new", NO_PLATFORM),
         ("shielded shield --duffs 100000", NO_PLATFORM),
         (
             "shielded shield-resume ab12",
@@ -3024,6 +3136,7 @@ mod tests {
             "shielded unshield-to-platform --credits 5 --to yA",
             NO_PLATFORM,
         ),
+        ("shielded move --to core --credits 5", NO_PLATFORM),
         (
             "shielded history --offset 1 --limit 5",
             r#"{"ok":true,"result":[]}"#,
@@ -3040,14 +3153,14 @@ mod tests {
     /// The cost table at the SDK's seed protocol version (14, the floor
     /// `dash_sdk::sdk::min_protocol_version` sets on every network), priced at
     /// its fee version.
-    const COSTS: &str = r#"{"ok":true,"result":{"protocol_version":14,"contact_request":139638280,"profile_update":228255720,"contact_info":230453000,"enable_dashpay_keys":98301600,"credits_per_duff":1000,"top_up_fee":50500000,"top_up_min_duffs":1000000,"low_credits":2282557200,"empty_credits":228255720}}"#;
+    const COSTS: &str = r#"{"ok":true,"result":{"protocol_version":14,"contact_request":139638280,"profile_update":228255720,"contact_info":230453000,"enable_dashpay_keys":98301600,"credits_per_duff":1000,"top_up_fee":50500000,"top_up_min_duffs":1000000,"platform_top_up_reserve":60424880,"low_credits":2282557200,"empty_credits":228255720}}"#;
 
     /// `SECRET`'s `dapk` is not Base58; the error does not quote it.
     const NOT_A_CODE: &str = r#"{"ok":false,"error":{"code":"invalid_argument","message":"invalid argument: not a DashPay contact code","params":{"detail":"not a DashPay contact code"}}}"#;
 
     /// A fresh wallet before `start_spv`: nothing ran, and quorum keys come
     /// from SPV only (strict mode, E0-10b).
-    const SYNC_STATUS: &str = r#"{"ok":true,"result":{"startup":"not_run","last_pass":null,"pending_contact_crypto":0,"loops":[{"sync_loop":"identity_sync","running":false,"last_run_at":null,"next_run_at":null},{"sync_loop":"dash_pay_sync","running":false,"last_run_at":null,"next_run_at":null},{"sync_loop":"dpns_sync","running":false,"last_run_at":null,"next_run_at":null},{"sync_loop":"platform_address_sync","running":false,"last_run_at":null,"next_run_at":null}],"quorum_source":"spv","platform_enabled":true,"addresses":"pending"}}"#;
+    const SYNC_STATUS: &str = r#"{"ok":true,"result":{"startup":"not_run","last_pass":null,"pending_contact_crypto":0,"contacts_paused":false,"loops":[{"sync_loop":"identity_sync","running":false,"last_run_at":null,"next_run_at":null},{"sync_loop":"dash_pay_sync","running":false,"last_run_at":null,"next_run_at":null},{"sync_loop":"dpns_sync","running":false,"last_run_at":null,"next_run_at":null},{"sync_loop":"platform_address_sync","running":false,"last_run_at":null,"next_run_at":null}],"quorum_source":"spv","platform_enabled":true,"addresses":"pending"}}"#;
 
     /// `I` and `C` are not identity ids.
     const NOT_BASE58: &str = r#"{"ok":false,"error":{"code":"invalid_argument","message":"invalid argument: not a Base58 identity id","params":{"detail":"not a Base58 identity id"}}}"#;
@@ -3079,6 +3192,7 @@ mod tests {
     const TABLE: &[(&str, &str)] = &[
         ("platform-addr status", "DashPay.platform_addresses"),
         ("platform-addr activity", "DashPay.platform_activity"),
+        ("platform-addr incoming", "DashPay.incoming_transfers"),
         ("platform-addr sync", "DashPay.sync_platform_addresses"),
         (
             "platform-addr move-to-core --credits 5 --quote-only",
@@ -3261,6 +3375,7 @@ mod tests {
         ("shielded sync", "DashPay.shielded_sync"),
         ("shielded address", "DashPay.shielded_receive_address"),
         ("shielded fundraising", "DashPay.shielded_fundraising"),
+        ("shielded address --new", "DashPay.shielded_new_address"),
         ("shielded shield --duffs 100000", "DashPay.shield_quote"),
         ("shielded shield-resume ab12", "DashPay.resume_shield"),
         (
@@ -3274,6 +3389,10 @@ mod tests {
         (
             "shielded unshield-to-platform --credits 5 --to yA",
             "DashPay.unshield_to_platform_quote",
+        ),
+        (
+            "shielded move --to core --credits 5",
+            "DashPay.shielded_move_quote",
         ),
         (
             "shielded history --offset 1 --limit 5",
@@ -3410,6 +3529,8 @@ mod tests {
             total_sent: 7,
             external_sent: 7,
             total_debit: 10,
+            waits_for_incoming: false,
+            spends_fully_mixed: false,
         };
         let r = cancelled(&s);
         assert_eq!(

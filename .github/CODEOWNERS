@@ -1,46 +1,47 @@
 # What builds, signs and publishes a release, and what an installed app trusts for updates (#1929).
-# The owner reviews changes to these paths (docs/release/SIGNING.md, "Repository settings").
+# These paths decide what installed copies trust, and main is the only branch the stable key signs from, so a second
+# account approves every change to them: the one that also approves stable signing (docs/release/STABLE-SIGNING.md).
 
 # CI, workflows, release and signing scripts.
-/.github/ @PastaPastaPasta
-/ci/ @PastaPastaPasta
+/.github/ @thepastaclaw
+/ci/ @thepastaclaw
 
 # The app's config: bundle identity, updater feeds and keys, signing identity, what each window may call.
-/rust/crates/dw-app/tauri*.json @PastaPastaPasta
-/rust/crates/dw-app/capabilities/ @PastaPastaPasta
-/rust/crates/dw-app/build.rs @PastaPastaPasta
+/rust/crates/dw-app/tauri*.json @thepastaclaw
+/rust/crates/dw-app/capabilities/ @thepastaclaw
+/rust/crates/dw-app/build.rs @thepastaclaw
 
 # What every build compiles: the toolchain, the locked dependencies, the packaging.
-/rust/rust-toolchain.toml @PastaPastaPasta
-/rust/.cargo/config.toml @PastaPastaPasta
-/rust/Cargo.toml @PastaPastaPasta
-/rust/Cargo.lock @PastaPastaPasta
-/rust/crates/dw-app/Cargo.toml @PastaPastaPasta
-/apps/desktop/package.json @PastaPastaPasta
-/apps/desktop/pnpm-lock.yaml @PastaPastaPasta
-/apps/desktop/pnpm-workspace.yaml @PastaPastaPasta
-/apps/desktop/.npmrc @PastaPastaPasta
-/.npmrc @PastaPastaPasta
-/packaging/ @PastaPastaPasta
+/rust/rust-toolchain.toml @thepastaclaw
+/rust/.cargo/config.toml @thepastaclaw
+/rust/Cargo.toml @thepastaclaw
+/rust/Cargo.lock @thepastaclaw
+/rust/crates/dw-app/Cargo.toml @thepastaclaw
+/apps/desktop/package.json @thepastaclaw
+/apps/desktop/pnpm-lock.yaml @thepastaclaw
+/apps/desktop/pnpm-workspace.yaml @thepastaclaw
+/apps/desktop/.npmrc @thepastaclaw
+/.npmrc @thepastaclaw
+/packaging/ @thepastaclaw
 
 # The in-app updater, the candidate key it pins, and the stable manifest check and signing script.
-/rust/crates/dw-app/src/updates.rs @PastaPastaPasta
-/rust/crates/dw-app/src/updates_tests.rs @PastaPastaPasta
-/rust/crates/dw-app/src/api/updates.rs @PastaPastaPasta
-/rust/crates/dw-app/dashpay-desktop-rc-updater.pub @PastaPastaPasta
-/rust/crates/dw-update-manifest/ @PastaPastaPasta
-/scripts/sign-stable-release.sh @PastaPastaPasta
-/scripts/sign-stable-release-test.sh @PastaPastaPasta
+/rust/crates/dw-app/src/updates.rs @thepastaclaw
+/rust/crates/dw-app/src/updates_tests.rs @thepastaclaw
+/rust/crates/dw-app/src/api/updates.rs @thepastaclaw
+/rust/crates/dw-app/dashpay-desktop-rc-updater.pub @thepastaclaw
+/rust/crates/dw-update-manifest/ @thepastaclaw
+/scripts/sign-stable-release.sh @thepastaclaw
+/scripts/sign-stable-release-test.sh @thepastaclaw
 
 # Pinned signer identities, release keys and the signing runbooks.
-/docs/release/signing-identities.json @PastaPastaPasta
-/docs/release/*.asc @PastaPastaPasta
-/docs/release/*.pem @PastaPastaPasta
-/docs/release/SIGNING.md @PastaPastaPasta
-/docs/release/CI-SIGNING.md @PastaPastaPasta
-/docs/release/RC-SIGNING.md @PastaPastaPasta
-/docs/release/SIGNER-CHECKLIST-1.0.md @PastaPastaPasta
-/docs/release/updater.md @PastaPastaPasta
-/docs/release/STABLE-UPDATES.md @PastaPastaPasta
-/docs/release/verifying.md @PastaPastaPasta
-/docs/release/CHECKLIST.md @PastaPastaPasta
+/docs/release/signing-identities.json @thepastaclaw
+/docs/release/*.asc @thepastaclaw
+/docs/release/*.pem @thepastaclaw
+/docs/release/SIGNING.md @thepastaclaw
+/docs/release/CI-SIGNING.md @thepastaclaw
+/docs/release/RC-SIGNING.md @thepastaclaw
+/docs/release/STABLE-SIGNING.md @thepastaclaw
+/docs/release/updater.md @thepastaclaw
+/docs/release/STABLE-UPDATES.md @thepastaclaw
+/docs/release/verifying.md @thepastaclaw
+/docs/release/CHECKLIST.md @thepastaclaw

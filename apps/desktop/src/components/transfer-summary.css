@@ -45,12 +45,12 @@
   color: var(--dw-role-text-secondary);
 }
 
-.review-summary-rows > .review-summary-total {
+.review-summary-rows > :is(.review-summary-total, .review-summary-sum, .review-fee-parts-total) {
   border-top-color: var(--dw-role-text-tertiary);
 }
 
-.review-summary-total > .detail-label,
-.review-summary-total > .detail-value {
+.review-summary-rows > :is(.review-summary-total, .review-summary-sum, .review-fee-parts-total) > .detail-label,
+.review-summary-rows > :is(.review-summary-total, .review-summary-sum, .review-fee-parts-total) > .detail-value {
   color: var(--dw-role-text-primary);
   font-weight: var(--dw-type-subhead-medium-weight);
 }
@@ -105,26 +105,12 @@
   outline: none;
 }
 
-/* Over a result's summary the breakdown covers everything above the fees line, its parts at the bottom by
- * the line, so no text above shows cut at its edge. */
-.review-fee-popover[data-cover] {
-  display: flex;
-  flex-direction: column;
-  box-sizing: border-box;
-  block-size: max(0px, calc(var(--room, 0px) - var(--dw-space-xxs)));
-  overflow: auto;
-}
-
 .review-fee-popover[hidden] {
   display: none;
 }
 
 .review-fee-parts {
   margin: 0;
-}
-
-.review-fee-popover[data-cover] > .review-fee-parts {
-  margin-block-start: auto;
 }
 
 .transfer-summary-disclosure {
@@ -209,9 +195,41 @@
   background: var(--dw-role-card-raised);
 }
 
+/* Working: the ring is the mark, at its full size. Done: the disc and its check arrive in its place. */
+.transfer-outcome-mark:not([data-success="true"]) {
+  background: transparent;
+}
+
+.transfer-outcome-mark > .spinner {
+  --spinner-stroke: 4px;
+  width: 100%;
+  height: 100%;
+}
+
 .transfer-outcome-mark[data-success="true"] {
   color: var(--dw-role-success-text);
   background: var(--dw-role-success-tint);
+  animation: outcome-arrive 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+.transfer-outcome-mark[data-success="true"] > svg > path {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 24;
+  animation: outcome-check 0.3s 0.12s ease-out backwards;
+}
+
+@keyframes outcome-arrive {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+@keyframes outcome-check {
+  from {
+    stroke-dashoffset: 24;
+  }
 }
 
 .transfer-outcome-mark > svg {

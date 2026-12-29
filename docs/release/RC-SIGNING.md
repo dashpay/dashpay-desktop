@@ -21,7 +21,7 @@ there is no `SHA256SUMS.asc`, and the candidate publishes its 8 assets at once.
   credentials.
 - If signing or notarization fails, the run stops before `checksums` and nothing is published. Fix it and run the
   tag's failed jobs again, or cut the next candidate.
-- `gh variable set DW_RC_MACOS_SIGNING --body 0 --repo PastaPastaPasta/dashwallet-desktop` turns it off (keyless
+- `gh variable set DW_RC_MACOS_SIGNING --body 0 --repo dashpay/dashpay-desktop` turns it off (keyless
   candidates, as rc.1 to rc.5). `DW_SIGN_RC=1` replaces it with the detached path below.
 - A tag `vX.Y.Z-signcheck.N` on a commit of `main` builds and signs the same way and publishes nothing: a rehearsal.
   The signed dmg is the run's `dist-macos` artifact. Delete the tag afterwards.
@@ -33,10 +33,13 @@ there is no `SHA256SUMS.asc`, and the candidate publishes its 8 assets at once.
 - The candidate is also an update for testers who turned on "Get release candidates": `macos-sign` packs the notarized
   app into `dashpay-desktop-X.Y.Z-rc.N-macos-universal.app.tar.gz`, the `dashpay-desktop-rc-feed` job signs it, the
   AppImage and the NSIS installer with CI's candidate updater key (`release-signing` secrets
-  `DASHPAY_DESKTOP_RC_UPDATER_KEY` and `DASHPAY_DESKTOP_RC_UPDATER_KEY_PASSWORD`, key ID `62E35E5FD661FA21`, never a
-  stable key), and the release gets `latest.json` and the app archive too: 10 assets. The rolling
-  `dashpay-desktop-rc-feed` prerelease then serves the newest candidate. `gh variable set DW_RC_UPDATER --body 0` turns
+  `DASHPAY_DESKTOP_RC_UPDATER_KEY` and `DASHPAY_DESKTOP_RC_UPDATER_KEY_PASSWORD`, key ID `204CD5E2247145F9`, never a
+  stable key), and the release gets `latest.json` and the app archive too: 10 assets. The branch
+  `update-feed` then serves the newest candidate. `gh variable set DW_RC_UPDATER --body 0` turns
   it off. See [`updater.md`](updater.md#the-release-candidate-track).
+- The candidate also carries the phone app: an Android APK signed by the `android-sign` job with CI's candidate Android
+  key (`release-signing` secrets `ANDROID_RC_*`), its Gradle SBOM, and an unsigned iOS IPA. That makes up to 13 assets.
+  Without the Android key it publishes no APK and says so. See [`MOBILE-CANDIDATES.md`](MOBILE-CANDIDATES.md).
 
 The rest of this file is the detached path, which also signs the Windows installer and `SHA256SUMS`.
 
@@ -53,7 +56,7 @@ account. Do (a) to (c) before the candidate's tag; (d) is the cut itself. The re
   gpg --list-secret-keys --keyid-format long --with-subkey-fingerprints   # the 40-hex primary fingerprint
   security find-identity -v -p codesigning     # the 10-character team ID, in parentheses after the name
   export PGP_FPR=<40 hex> TEAM_ID=<10 chars>
-  export WIN_LEAF=$(ykman piv certificates export 9c - | openssl x509 -noout -fingerprint -sha256 |
+  export WIN_LEAF=$(ykman piv certificates export 9a - | openssl x509 -noout -fingerprint -sha256 |
     sed 's/.*=//; s/://g' | tr 'A-F' 'a-f' | sed 's/^/sha256:/')       # slot 9a if ykman piv info says so
   echo "$WIN_LEAF"                             # sha256: and 64 lower-case hex
   jq --arg f "$PGP_FPR" --arg t "$TEAM_ID" --arg w "$WIN_LEAF" \
@@ -69,11 +72,11 @@ account. Do (a) to (c) before the candidate's tag; (d) is the cut itself. The re
   The jq checks in [Public identity values](#public-identity-values-the-signer-fills-in) each print `true`.
 - [ ] **b. Nothing to create for the detached signatures.** They are stored in this repository, on the branch
   `detached-sigs/<tag>`, by `ci/release/push-detached-sigs.sh` (section 5). Optionally protect those branches
-  against deletion and rewrites ([`SIGNER-CHECKLIST-1.0.md`](SIGNER-CHECKLIST-1.0.md) A4).
+  against deletion and rewrites; GitHub Actions still has to be able to add commits to them.
 - [ ] **c. Opt candidates in to signing** before the tag is pushed:
-  `gh variable set DW_SIGN_RC --body 1 --repo PastaPastaPasta/dashwallet-desktop`. Or on github.com:
-  **dashwallet-desktop ▸ Settings ▸ Secrets and variables ▸ Actions ▸ Variables ▸ New repository variable**, name
-  `DW_SIGN_RC`, value `1`. `gh variable list --repo PastaPastaPasta/dashwallet-desktop` then shows
+  `gh variable set DW_SIGN_RC --body 1 --repo dashpay/dashpay-desktop`. Or on github.com:
+  **dashpay-desktop ▸ Settings ▸ Secrets and variables ▸ Actions ▸ Variables ▸ New repository variable**, name
+  `DW_SIGN_RC`, value `1`. `gh variable list --repo dashpay/dashpay-desktop` then shows
   `DW_SIGN_RC  1`.
 - [ ] **d. The signing session** on the Mac with the YubiKey, after the version bump and (a) are on `main`:
   [one-time setup](#2-one-time-setup-on-the-signers-mac) (once), then
@@ -84,8 +87,8 @@ account. Do (a) to (c) before the candidate's tag; (d) is the cut itself. The re
 
 In the same Settings visit (section 1 lists it too): open the `release` environment (**Settings ▸ Environments ▸
 release**). Neither workflow reads `TAURI_SIGNING_PRIVATE_KEY` or `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. If either
-secret is listed, delete it: a key that can sign updates for 0.3.x should not stay in GitHub. If you are not a
-required reviewer there, add yourself. The candidate doesn't wait on this.
+secret is listed, delete it: a key that can sign updates for 0.3.x should not stay in GitHub. The environment has
+no required reviewer. The candidate doesn't wait on this.
 
 The release signer signs a release candidate `vX.Y.Z-rc.N` on their own Mac, the same way as a stable release
 ([`SIGNING.md`](SIGNING.md), the Dash Core detached-signatures model). CI builds and attests the unsigned files. The
@@ -157,12 +160,12 @@ lands by pull request before the tag.
 Once, in GitHub (the signer, with admin rights on the repository):
 
 - [ ] Environment `release` (Settings ▸ Environments): **zero secrets**, deployment rule limited to tags `v*` (this
-      covers `-rc.N`), the signer as required reviewer. If `TAURI_SIGNING_*`, `APPLE_*`, `AZURE_*` or `RELEASE_PGP_*`
+      covers `-rc.N`), no required reviewer. If `TAURI_SIGNING_*`, `APPLE_*`, `AZURE_*` or `RELEASE_PGP_*`
       secrets are still there from before #780, delete them ([`SIGNING.md`](SIGNING.md) item 6). Neither workflow
       reads them.
-- [ ] Opt candidates in: `gh variable set DW_SIGN_RC --body 1 --repo PastaPastaPasta/dashwallet-desktop`. Check it
-      with `gh variable list --repo PastaPastaPasta/dashwallet-desktop`, which should list `DW_SIGN_RC  1`. To return
-      to keyless candidates later, run `gh variable delete DW_SIGN_RC --repo PastaPastaPasta/dashwallet-desktop`.
+- [ ] Opt candidates in: `gh variable set DW_SIGN_RC --body 1 --repo dashpay/dashpay-desktop`. Check it
+      with `gh variable list --repo dashpay/dashpay-desktop`, which should list `DW_SIGN_RC  1`. To return
+      to keyless candidates later, run `gh variable delete DW_SIGN_RC --repo dashpay/dashpay-desktop`.
 
 ## 2. One-time setup on the signer's Mac
 
@@ -175,7 +178,7 @@ brew install osslsigncode libp11 yubico-piv-tool ykman opensc gnupg gh jq
 osslsigncode --version              # expect 2.14 or newer, "using: OpenSSL 3.x/4.x"
 gh auth status                      # expect "Logged in to github.com" (read access is enough to fetch; the
                                     # dispatch in step 6 needs Actions write)
-git clone https://github.com/PastaPastaPasta/dashwallet-desktop ~/src/dashwallet-desktop
+git clone https://github.com/dashpay/dashpay-desktop ~/src/dashwallet-desktop
 ```
 
 Run every script from a checkout of the candidate tag (step 3), so the scripts match the build being signed.
@@ -216,7 +219,7 @@ Expected `ykman piv info` output: `PIV version`, `PIN tries remaining`, and a `S
 its CA. Note which slot holds it. Check the certificate and compute its pinned hash:
 
 ```sh
-SLOT=9c                             # or 9a, from ykman piv info
+SLOT=9a
 ykman piv certificates export "$SLOT" - | openssl x509 -noout -subject -issuer -enddate -fingerprint -sha256
 # windows_leaf_sha256 for signing-identities.json, in the exact form the pin expects:
 ykman piv certificates export "$SLOT" - | openssl x509 -noout -fingerprint -sha256 |
@@ -235,13 +238,13 @@ pkcs11-tool --module "$YKCS11" --list-objects --type cert
 # expect a "Certificate Object; type = X.509 cert" whose "ID:" is the slot's ID below
 ```
 
-libykcs11 maps PIV slots to IDs as follows: `9a` → `01`, `9c` → `02`, `9d` → `03`, `9e` → `04`. For slot `9c` the URIs
-are `pkcs11:id=%02;type=cert` and `pkcs11:id=%02;type=private`.
+libykcs11 maps PIV slots to IDs as follows: `9a` → `01`, `9c` → `02`, `9d` → `03`, `9e` → `04`. For slot `9a` the URIs
+are `pkcs11:id=%01;object=X.509%20Certificate%20for%20PIV%20Authentication;type=cert` and
+`pkcs11:id=%01;type=private`.
 
-libykcs11 can also list a "PIV Attestation" certificate for the slot. Check how many certificates carry the ID:
-`pkcs11-tool --module "$YKCS11" --list-objects --type cert` should show exactly one with `ID: 02`. If it shows more,
-pin the code-signing certificate by its label as well, using the `label:` that `pkcs11-tool` printed (URL-encoded),
-for example `pkcs11:id=%02;object=X.509%20Certificate%20for%20Digital%20Signature;type=cert`. A wrong certificate
+The certificate needs its label (`object=`): libykcs11 also lists the slot's "PIV Attestation" certificate under the
+same ID, and `pkcs11:id=%01;type=cert` picks that one. Compare the label with the `label:` that
+`pkcs11-tool --module "$YKCS11" --list-objects --type cert` prints for the code-signing certificate. A wrong certificate
 fails closed later, in `osslsigncode verify` and in the pinned leaf hash, but it costs a signing round.
 
 Save the CA's intermediate certificates (PEM) next to your other signing material, for example
@@ -271,7 +274,7 @@ Prerequisites: everything in section 1 is on `main`, and `DW_SIGN_RC` is `1`. Pi
 `main`; see [`CHECKLIST.md`](CHECKLIST.md) §1). From `~/src/dashwallet-desktop`:
 
 ```sh
-export REPO=PastaPastaPasta/dashwallet-desktop TAG=v1.0.0-rc.1 VERSION=1.0.0-rc.1
+export REPO=dashpay/dashpay-desktop TAG=v1.0.0-rc.1 VERSION=1.0.0-rc.1
 export RC_SHA=<full 40-hex commit on main>
 git fetch origin && git merge-base --is-ancestor "$RC_SHA" origin/main && echo "on main"
 gh variable list --repo "$REPO" | grep -w DW_SIGN_RC           # expect: DW_SIGN_RC  1
@@ -389,7 +392,7 @@ the **PIV PIN**. Touch the key if its touch policy asks. It needs the network (t
 ```sh
 ci/release/sign-windows.sh --version "$VERSION" --unsigned-dir "$UNSIGNED" --sigs-dir "$SIGS" --out-dir "$OUT" \
   --pkcs11-module "$YKCS11" \
-  --pkcs11-cert "pkcs11:id=%02;type=cert" --pkcs11-key "pkcs11:id=%02;type=private" \
+  --pkcs11-cert "pkcs11:id=%01;object=X.509%20Certificate%20for%20PIV%20Authentication;type=cert" --pkcs11-key "pkcs11:id=%01;type=private" \
   --chain "$HOME/certs/dashcore-win-chain.pem" --tsa "http://timestamp.digicert.com"
 ```
 
@@ -401,7 +404,8 @@ installer is `$OUT/dist/dashpay-desktop-1.0.0-rc.1-windows-x64-setup.exe`, and t
 
 If signing fails with `CKR_USER_NOT_LOGGED_IN` or `PKCS11_get_private_key returned NULL`, check the object ID with
 `pkcs11-tool --list-objects`. Then retry with OpenSC's module: `--pkcs11-module "$(brew --prefix opensc)/lib/opensc-pkcs11.so"`.
-In OpenSC, slot 9c is also `id=%02`.
+In OpenSC, slot 9a is also `id=%01`, but the certificate's label has no "X.509":
+`pkcs11:id=%01;object=Certificate%20for%20PIV%20Authentication;type=cert`.
 
 Verification anyone can run (Linux or macOS with osslsigncode; Windows with PowerShell):
 
@@ -474,7 +478,7 @@ only the commit's hash.
 
 ## 6. Publish: verify, attach, attest (`release-publish-signed.yml`)
 
-Credential: `gh` login with Actions write on the repository, and approval of the `release` environment.
+Credential: `gh` login with Actions write on the repository. The `release` environment asks for no approval.
 
 Stage the signed `.dmg` in a draft release, which the workflow downloads and deletes only after a successful publish:
 
@@ -492,7 +496,7 @@ sleep 15; gh run list --repo "$REPO" --workflow release-publish-signed.yml --eve
 gh run watch "<the newest run's ID from the list above>" --repo "$REPO" --exit-status
 ```
 
-Approve the `release` environment when GitHub asks. A green rehearsal ends with the notice
+A green rehearsal ends with the notice
 `dry_run=true on v1.0.0-rc.1 (…): all unsigned-input attestations, detached signatures, pinned identities, …
 succeeded`. Its log shows `release-attach: all 7 final release files match SHA256SUMS` and
 `release-attach: verified PGP signature SHA256SUMS.asc (GOODSIG + pinned primary key …)`.
@@ -517,16 +521,16 @@ new signatures (a new `$SIGS_COMMIT`), and replace the staged `.dmg`.
 
 ```sh
 mkdir dw-rc && cd dw-rc
-sha=$(gh api repos/PastaPastaPasta/dashwallet-desktop/commits/v1.0.0-rc.1 --jq .sha)
-gh release download v1.0.0-rc.1 --repo PastaPastaPasta/dashwallet-desktop
+sha=$(gh api repos/dashpay/dashpay-desktop/commits/v1.0.0-rc.1 --jq .sha)
+gh release download v1.0.0-rc.1 --repo dashpay/dashpay-desktop
 ls | wc -l                                   # 9
-gh release view v1.0.0-rc.1 --repo PastaPastaPasta/dashwallet-desktop --json isPrerelease --jq .isPrerelease   # true
+gh release view v1.0.0-rc.1 --repo dashpay/dashpay-desktop --json isPrerelease --jq .isPrerelease   # true
 for f in *; do
-  gh attestation verify "$f" --repo PastaPastaPasta/dashwallet-desktop \
-    --signer-workflow PastaPastaPasta/dashwallet-desktop/.github/workflows/release-publish-signed.yml \
+  gh attestation verify "$f" --repo dashpay/dashpay-desktop \
+    --signer-workflow dashpay/dashpay-desktop/.github/workflows/release-publish-signed.yml \
     --source-ref refs/tags/v1.0.0-rc.1 --source-digest "$sha"
 done
-curl -fsSLO https://raw.githubusercontent.com/PastaPastaPasta/dashwallet-desktop/v1.0.0-rc.1/docs/release/release-key.asc
+curl -fsSLO https://raw.githubusercontent.com/dashpay/dashpay-desktop/v1.0.0-rc.1/docs/release/release-key.asc
 gpg --import release-key.asc && gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum -c SHA256SUMS
 # macOS: shasum -a 256 -c SHA256SUMS
 ```

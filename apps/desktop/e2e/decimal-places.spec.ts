@@ -2,8 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations, settleAnimations } from "./axe";
 import { artifactPath, fixtureUrl, fontsReady, THEMES, trackPageErrors, type Theme } from "./helpers";
 
-// QT-036, QT-139: Settings ▸ General ▸ Decimal places, the fewest decimals a compact amount shows.
-// It pads only: an amount with more digits shows them all (DEC-1058).
+// QT-036, QT-139: Settings ▸ General ▸ Decimal places, the decimals a short amount keeps: at 2, the
+// default, two from one coin and four below; at 8 every duff. Zeros are never padded on.
 
 async function openGeneral(page: Page, theme: Theme) {
   await page.goto(fixtureUrl("funded", theme));
@@ -30,6 +30,9 @@ for (const theme of THEMES) {
     await fontsReady(page);
     await page.getByTestId("settings-display").screenshot({ path: artifactPath(info, `${theme}-settings-decimals-2.png`) });
     await shootHome(page, artifactPath(info, `${theme}-home-decimals-2.png`));
+    const rows = () => page.locator(".tx-row-amount .amount-number").allTextContents();
+    await expect(page.getByTestId("hero-amount").locator(".amount-number")).toHaveText("32.04");
+    for (const text of await rows()) expect(text).toMatch(/\.\d{2,4}\u2069?$/);
 
     await page.getByTestId("sidebar-settings").click();
     await page.getByTestId("settings-tabs-general").click();
@@ -39,8 +42,8 @@ for (const theme of THEMES) {
     expect(await seriousAxeViolations(page)).toEqual([]);
     await page.getByTestId("settings-display").screenshot({ path: artifactPath(info, `${theme}-settings-decimals-8.png`) });
     await shootHome(page, artifactPath(info, `${theme}-home-decimals-8.png`));
-    // Every compact amount on Home now has eight decimals; none lost a digit.
-    for (const text of await page.locator(".tx-row-amount .amount-number").allTextContents()) expect(text).toMatch(/\.\d{8}$/);
+    await expect(page.getByTestId("hero-amount").locator(".amount-number")).toHaveText("32.04698287");
+    expect(await rows()).toEqual(expect.arrayContaining(["+0.20", "\u22120.00000226"]));
     expect(errors).toEqual([]);
   });
 }

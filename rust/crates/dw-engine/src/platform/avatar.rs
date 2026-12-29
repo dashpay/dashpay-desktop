@@ -48,8 +48,8 @@ const CANDIDATE_LIFE: Duration = Duration::from_secs(30 * 60);
 /// `editProfile.ts`, DP4-03 D26; a test pins both sides).
 pub(super) const UNKNOWN_CANDIDATE: &str = "unknown avatar candidate";
 pub(super) const CANDIDATE_WITHOUT_URL: &str = "the avatar candidate has no URL; upload it first";
-/// Profiles of identities the wallet does not hold (D14), and the
-/// Platform reads of them at once (D35).
+/// Profiles read from Platform for contacts held without one (D14, D43),
+/// and the reads of them at once (D35).
 const REMOTE_PROFILES: usize = 256;
 const REMOTE_PROFILE_LIFE: Duration = Duration::from_secs(600);
 const REMOTE_READS: usize = 4;
@@ -1309,8 +1309,8 @@ impl AvatarRuntime {
         })
     }
 
-    /// The profile of an identity the wallet holds nothing of, or holds
-    /// with no profile (D43), from Platform, kept [`REMOTE_PROFILE_LIFE`] (D14). Reads of one identity
+    /// The profile of a contact the wallet holds with none (D43), from
+    /// Platform, kept [`REMOTE_PROFILE_LIFE`] (D14). Reads of one identity
     /// share one Platform read, its failure too (kept
     /// [`REMOTE_FAILURE_LIFE`], in the toggle's epoch it was read in: D38),
     /// and at most [`REMOTE_READS`] run at once (D35). None starts or
@@ -1491,29 +1491,30 @@ impl NetworkSession {
             Whose::Other
         };
         *whose_read = Some(whose);
+        let mut owners: Vec<_> = read.summaries.iter().collect();
+        owners.sort_by_key(|s| !s.is_main);
+        let owners: Vec<Identifier> = (owners.into_iter())
+            .filter_map(|s| Identifier::from_string(&s.identity, Encoding::Base58).ok())
+            .collect();
+        let accepted = || {
+            self.accepted_profile(wallet_id, &user, &owners)
+                .map_err(PlatformError::from)
+        };
         let profile = match own {
             Some(own) => own.profile.clone(),
             None if !ticket.allows() => return Ok(None),
-            None => {
-                let mut owners: Vec<_> = read.summaries.iter().collect();
-                owners.sort_by_key(|s| !s.is_main);
-                let owners: Vec<Identifier> = (owners.into_iter())
-                    .filter_map(|s| Identifier::from_string(&s.identity, Encoding::Base58).ok())
-                    .collect();
-                let known = self
-                    .known_profile(wallet_id, &user, &owners)
-                    .map_err(PlatformError::from)?;
-                // A held user without a profile is read too (D43).
-                match known.flatten() {
-                    Some(profile) => Some(profile),
-                    None => avatars
-                        .remote_profile(net, user, &ticket)
-                        .await
-                        .inspect_err(|e| {
-                            tracing::warn!(code = e.code(), host = "", "avatar read failed");
-                        })?,
-                }
-            }
+            None => match accepted()? {
+                // Only a contact's picture is read (D44).
+                None => return Ok(None),
+                Some(Some(profile)) => Some(profile),
+                // A contact held without a profile is read too (D43).
+                Some(None) => avatars
+                    .remote_profile(net, user, &ticket)
+                    .await
+                    .inspect_err(|e| {
+                        tracing::warn!(code = e.code(), host = "", "avatar read failed");
+                    })?,
+            },
         };
         let Some(profile) = profile else {
             return Ok(None);
@@ -1527,6 +1528,10 @@ impl NetworkSession {
             );
         })?;
         let png = pipeline.for_profile(&profile, size, whose, ticket).await?;
+        // Hidden while the picture loaded.
+        if whose == Whose::Other && accepted()?.is_none() {
+            return Ok(None);
+        }
         Ok(png.map(|png| AvatarImage { png, size }))
     }
 }

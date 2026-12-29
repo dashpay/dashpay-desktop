@@ -1,26 +1,41 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { companyMessage } from "../../api/errorText";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { isAppError, type Backend } from "../../api/backend";
-import type { BitrefillAccount, BitrefillOrder, CardsRelayAccount, CardsRelayOrder, CtxAccount, CtxOrder, GiftAccount, GiftOrder, GiftStoredAccount, NetworkInfo, WalletSummary } from "../../api/generated/types";
+import type { BitrefillAccount, BitrefillOrder, CardsRelayAccount, CardsRelayNetwork, CardsRelayOrder, CtxAccount, CtxOrder, GiftAccount, GiftOrder, GiftStoredAccount, NetworkInfo, WalletSummary } from "../../api/generated/types";
+import { useCompact } from "../../app/layout";
 import { useBackend, usePlainSpendable } from "../../api/queries";
+import { useBackHandler } from "../../app/navigation";
+import { ActionBar } from "../../components/ActionBar";
 import { DashButton } from "../../components/basics";
 import { LoadingState } from "../../components/history";
+import { useSheetDrag } from "../../components/sheetDrag";
 import { useRateCurrencies, useRates } from "../../fiat/rates";
+import { MINUS } from "../../format/amount";
 import { useT } from "../../i18n";
 import { FormField } from "../pay/form";
 import { CardsRelayAccountPanel, CtxAccountPanel, PiggyAccountPanel, useBitrefillAuth } from "./AccountForms";
+import { useGiftCountry } from "./country";
+import { FavoriteStar } from "./FavoriteStar";
+import { coveredWith, useShieldedReach, useShieldedWaiting } from "./funding";
+import { cardsrelayNetwork, useShieldedPaysWhole } from "./shieldedInvoice";
 import { InsufficientNote } from "./InsufficientNote";
 import { MerchantLogo } from "./MerchantLogo";
-import { MerchantProviders, ProviderIdentity, ProviderOfferPicker, QuoteProviderRow, useProviderName } from "./ProviderIdentity";
+import { TextRow } from "./RedeemCard";
+import { MerchantProviders, ProviderIdentity, ProviderOfferPicker, QuoteProviderRow, useProviderName, WorksIn } from "./ProviderIdentity";
 import {
   amountProblem,
+  cardCountry,
+  CARDSRELAY_CURRENCY_CHANGED,
+  CARDSRELAY_PRICE_CHANGED,
+  cardsrelayBySaving,
+  cardsrelayTexts,
   chipMoney,
   chooseOffer,
   computeDiscountBreakdown,
   estimateDuffs,
   formatDiscountBps,
   formatMoney,
-  formatMoneyWithCode,
   formatPlainAmount,
   parseCents,
   pickOffersForAmount,
@@ -37,9 +52,6 @@ import {
   type UnifiedMerchant,
 } from "./model";
 
-function problem(error: unknown, fallback: string): string {
-  return isAppError(error) ? error.message : fallback;
-}
 
 const REFUSALS = {
   ctx: { message: "CTX refused access. Sign in again.", key: "ctxGiftCards" },
@@ -65,14 +77,15 @@ export async function placeGiftOrder(
   cents: number,
   merchantName: string,
   guestEmail: string,
+  network: CardsRelayNetwork = "core",
 ): Promise<CreatedOrder> {
   if (chosen.provider === "ctx") {
     const order = await b.ctxGiftCardPurchase(walletId, chosen.merchantId, cents);
     return { provider: "ctx", id: order.id, preview: { merchantName, cents, currency: "USD" }, initialCtxOrder: order };
   }
   if (chosen.provider === "cardsrelay") {
-    const order = await b.cardsrelayGiftCardPurchase(walletId, chosen.merchantId, merchantName, cents);
-    return { provider: "cardsrelay", id: order.id, preview: { merchantName, cents, currency: "USD" }, initialCardsRelayOrder: order };
+    const order = await b.cardsrelayGiftCardPurchase(walletId, chosen.merchantId, merchantName, cents, chosen.currency, chosen.discountBps, network);
+    return { provider: "cardsrelay", id: order.id, preview: { merchantName, cents, currency: chosen.currency }, initialCardsRelayOrder: order };
   }
   if (chosen.provider === "bitrefill") {
     const isGuest = !chosen.accountSignedIn;
@@ -109,6 +122,8 @@ export function PurchasePane({
   cardsrelayAccount,
   onClose,
   onOrderCreated,
+  details,
+  signInOffers = [],
 }: {
   merchant: UnifiedMerchant;
   wallet: WalletSummary;
@@ -121,10 +136,26 @@ export function PurchasePane({
   cardsrelayAccount: CardsRelayAccount | null;
   onClose: () => void;
   onOrderCreated: (created: CreatedOrder) => void;
+  /** Where the merchant is (its places, directions), under the purchase. */
+  details?: ReactNode;
+  /** A seller one sign-in away (PiggyCards before its account, on mainnet), offered beside the live
+   * ones; its price shows once signed in (the directory's figure can be stale). */
+  signInOffers?: readonly { provider: "piggy" }[] | null;
 }) {
   const t = useT();
   const b = useBackend();
   const client = useQueryClient();
+  const compact = useCompact();
+  const pane = useRef<HTMLElement>(null);
+  // On a phone the merchant covers the list as a page of its own: back returns to the merchants.
+  useBackHandler(true, onClose, { page: true });
+  // The purchase page behaves like a phone sheet at its scroll origin: a downward swipe dismisses
+  // it, while fields and content that has been scrolled down keep their own touch gestures.
+  useSheetDrag(pane, compact, true, onClose, {
+    backdrop: false,
+    scrollRootSelector: ".page",
+    transformChildren: true,
+  });
   const networkDir = network.dirName;
   const spendable = usePlainSpendable(wallet.walletId);
   const ratesOn = useRates().data?.settings.enabled === true;
@@ -135,6 +166,7 @@ export function PurchasePane({
   const cardsrelaySignedIn = cardsrelayAccount?.kind === "signedIn";
   const signedIn = { ctx: ctxSignedIn, piggy: piggySignedIn, bitrefill: bitrefillSignedIn, cardsrelay: cardsrelaySignedIn };
   const currency = merchant.currency || "USD";
+  const country = useGiftCountry();
 
   const defaultGuestEmail = bitrefillAccount?.guestEmail ?? "";
   const [guestEmail, setGuestEmail] = useState(defaultGuestEmail);
@@ -167,7 +199,7 @@ export function PurchasePane({
 
   const cardsrelayDetailQueries = useQueries({
     queries: merchant.cardsrelayOffers.map((listing) => ({
-      queryKey: ["cardsrelayGiftCards", networkDir, "merchant", listing.id] as const,
+      queryKey: ["cardsrelayGiftCards", networkDir, "merchant", listing.id, listing.currency] as const,
       queryFn: () => b.cardsrelayGiftCardMerchant(listing.id, listing.name),
       staleTime: 60_000,
       retry: false,
@@ -212,7 +244,7 @@ export function PurchasePane({
       merchant.cardsrelayOffers.flatMap((listing, idx) => {
         const q = cardsrelayDetailQueries[idx];
         if (q?.isError) return [];
-        return [q?.data ? { ...q.data, hasLogo: listing.hasLogo, delayed: listing.delayed } : listing];
+        return q?.data ? cardsrelayBySaving({ ...q.data, currency: listing.currency, hasLogo: listing.hasLogo, delayed: listing.delayed, countries: listing.countries }) : [listing];
       }),
     [merchant.cardsrelayOffers, cardsrelayDetailQueries],
   );
@@ -246,6 +278,7 @@ export function PurchasePane({
     [ctxOffers, products, effectiveBitrefill, cardsrelayOffers],
   );
   const loading =
+    signInOffers === null ||
     (othersLoading && !cardsrelayHasAmounts) ||
     (comparingCardsrelay && options.fixedValues.length === 0 && options.range === null);
 
@@ -289,6 +322,12 @@ export function PurchasePane({
   const [fixedCents, setFixedCents] = useState<number | null>(null);
   const [customInput, setCustomInput] = useState("");
   const [authNeeded, setAuthNeeded] = useState<ProviderId | null>(null);
+  const [joining, setJoining] = useState(false);
+  const joinPanel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (joining) joinPanel.current?.scrollIntoView({ block: "nearest" });
+  }, [joining]);
+  const joinable = piggySignedIn || !piggyAccount ? [] : (signInOffers ?? []).filter((o) => o.provider === "piggy");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [quotedShort, setQuotedShort] = useState<Shortfall | null>(null);
@@ -340,6 +379,20 @@ export function PurchasePane({
   const chosen = chooseOffer(offers, preferredProvider);
   const pickedProvider =
     chosen?.provider ?? catalogs.find((c) => c.provider === preferredProvider)?.provider ?? catalogs[0]?.provider ?? null;
+  // What the seller says of the card before it is paid: how to use it, its terms.
+  const said =
+    pickedProvider === "cardsrelay"
+      ? cardsrelayTexts(cardsrelayOffers, chosen?.provider === "cardsrelay" ? chosen.merchantId : null, cardsrelayDetailQueries.some((q) => q.isPending))
+      : pickedProvider === "bitrefill" && effectiveBitrefill
+        ? { instructions: effectiveBitrefill.instructions, terms: null, links: effectiveBitrefill.links }
+        : null;
+  // Bitrefill's product says where it works; the catalogue may only repeat the country it was asked for.
+  const worksIn =
+    pickedProvider === null
+      ? null
+      : pickedProvider === "bitrefill" && effectiveBitrefill
+        ? effectiveBitrefill.country || null
+        : cardCountry(merchant, pickedProvider, country, chosen?.provider === "cardsrelay" ? chosen.merchantId : null);
   const providerName = useProviderName();
   const pickProvider = (provider: ProviderId | null) => {
     setPreferredChoice(provider === null ? null : { key: merchant.key, provider });
@@ -364,15 +417,21 @@ export function PurchasePane({
 
   const needsBitrefillGuestEmail = chosen?.provider === "bitrefill" && !chosen.accountSignedIn;
   useEffect(() => setQuotedShort(null), [cents, chosen?.provider]);
-  const estimatedShort =
+  const dashShort =
     chosen && !wallet.watchOnly
       ? shortfall(
-          estimateDuffs(chosen.paymentCents, chosen.provider === "bitrefill" ? chosen.currency : "USD", rates, Date.now()),
+          estimateDuffs(chosen.paymentCents, chosen.provider === "bitrefill" || chosen.provider === "cardsrelay" ? chosen.currency : "USD", rates, Date.now()),
           spendable.data,
           false,
         )
       : null;
+  // What the Dash wallet lacks the Shielded balance may pay (funding.ts): the card is short only of both,
+  // and of neither while the Shielded balance is still being read.
+  const shielded = useShieldedReach(wallet.walletId, dashShort !== null);
+  const paysWhole = useShieldedPaysWhole(wallet.walletId, dashShort && chosen?.provider === "cardsrelay" && chosen.shielded ? dashShort.needed : null);
+  const estimatedShort = dashShort && shielded !== undefined && paysWhole === false && !coveredWith(dashShort, shielded) ? dashShort : null;
   const short = estimatedShort ?? quotedShort;
+  const waiting = useShieldedWaiting(wallet.walletId, short !== null);
   const blocker = quoteBlocker(chosen, {
     busy,
     watchOnly: wallet.watchOnly,
@@ -393,9 +452,12 @@ export function PurchasePane({
     setError(null);
     setQuotedShort(null);
     try {
-      onOrderCreated(await placeGiftOrder(b, wallet.walletId, chosen, cents, merchant.name, guestEmail));
+      const network = chosen.provider === "cardsrelay" && chosen.shielded && dashShort ? await cardsrelayNetwork(b, wallet.walletId, dashShort.needed) : "core";
+      onOrderCreated(await placeGiftOrder(b, wallet.walletId, chosen, cents, merchant.name, guestEmail, network));
     } catch (err) {
       if (chosen.provider !== "bitrefill") refreshAccountOnRefusal(chosen.provider, err);
+      if (chosen.provider === "cardsrelay" && isAppError(err) && err.message === CARDSRELAY_PRICE_CHANGED) void client.invalidateQueries({ queryKey: ["cardsrelayGiftCards", networkDir, "merchant", chosen.merchantId] });
+      if (isAppError(err) && err.message === CARDSRELAY_CURRENCY_CHANGED) void client.invalidateQueries({ queryKey: ["cardsrelayGiftCards", networkDir, "merchants"] });
       const lacking = quotedShortfall(err);
       if (lacking) {
         setQuotedShort(lacking);
@@ -409,7 +471,7 @@ export function PurchasePane({
             : chosen.provider === "cardsrelay"
               ? "giftCards.cardsrelay.providerError"
               : "giftCards.providerError";
-      setError(problem(err, t(fallbackKey)));
+      setError(companyMessage(err, t(fallbackKey)));
     } finally {
       working.current = false;
       setBusy(false);
@@ -435,16 +497,16 @@ export function PurchasePane({
       ? options.bestDiscountBps
       : Math.max(options.bestDiscountBps, merchant.bestDiscountBps);
   const activeDiscountBps = chosen && chosen.discountBps !== null && chosen.discountBps > 0 ? chosen.discountBps : 0;
-  const headerDiscountBps = activeDiscountBps > 0 ? activeDiscountBps : maxDiscountBps;
+  const headerDiscountBps = Math.max(activeDiscountBps, maxDiscountBps);
   const loadError =
     piggyFailed && ctxOffers.length === 0 && effectiveBitrefill === null
-      ? problem(piggyProducts.error, t("giftCards.providerError"))
+      ? companyMessage(piggyProducts.error, t("giftCards.providerError"))
       : ctxAnyFailed && ctxOffers.length === 0 && products === null && effectiveBitrefill === null
-        ? problem(failedCtxQuery.error, t("giftCards.ctx.providerError"))
+        ? companyMessage(failedCtxQuery.error, t("giftCards.ctx.providerError"))
         : bitrefillFailed && ctxOffers.length === 0 && products === null && !cardsrelayHasAmounts
-          ? problem(bitrefillDetail.error, t("giftCards.bitrefill.providerError"))
+          ? companyMessage(bitrefillDetail.error, t("giftCards.bitrefill.providerError"))
           : cardsrelayAnyFailed && !cardsrelayHasAmounts && ctxOffers.length === 0 && products === null && effectiveBitrefill === null
-            ? problem(failedCardsrelayQuery.error, t("giftCards.cardsrelay.providerError"))
+            ? companyMessage(failedCardsrelayQuery.error, t("giftCards.cardsrelay.providerError"))
             : null;
   const needsPiggyOnlySignIn =
     !loading &&
@@ -472,7 +534,7 @@ export function PurchasePane({
     (merchant.piggy === null || piggySignedIn);
 
   return (
-    <aside className="gift-detail-pane" aria-label={merchant.name} data-testid="gift-purchase-pane">
+    <aside ref={pane} className="gift-detail-pane gift-detail-pane--drag-children" aria-label={merchant.name} data-testid="gift-purchase-pane">
       <DashButton variant="tintedGray" size="small" className="gift-back" onClick={onClose} data-testid="gift-back">
         ← {t("giftCards.backToMerchants")}
       </DashButton>
@@ -490,18 +552,20 @@ export function PurchasePane({
           {pickedProvider !== null ? (
             <span className="gift-provider-list" data-testid="gift-merchant-providers">
               <ProviderIdentity provider={pickedProvider} context="soldBy" />
+              <WorksIn country={worksIn} />
             </span>
           ) : (
-            <MerchantProviders merchant={merchant} context="soldBy" />
+            <MerchantProviders merchant={merchant} context="soldBy" country={country} />
           )}
           {headerDiscountBps > 0 && (
             <span className="gift-discount-pill" data-testid="gift-detail-discount">
-              {t(activeDiscountBps > 0 ? "giftCards.saveBadge" : "giftCards.saveUpTo", {
-                percent: formatDiscountBps(headerDiscountBps),
-              })}
+              {/* The merchant's best saving, the same before and after a value is picked: the summary
+                  states the chosen value's own. */}
+              {t("giftCards.saveUpTo", { percent: formatDiscountBps(headerDiscountBps) })}
             </span>
           )}
         </div>
+        <FavoriteStar walletId={wallet.walletId} network={networkDir} merchant={merchant} />
         <button
           type="button"
           className="gift-icon-close gift-close"
@@ -534,6 +598,14 @@ export function PurchasePane({
               onSelect={pickProvider}
             />
           )}
+          {joinable.map((o) => (
+            <button key={o.provider} type="button" className="gift-offer is-join" data-testid={`gift-offer-${o.provider}-join`} aria-expanded={joining} onClick={() => setJoining(true)}>
+              <span className="gift-offer-body">
+                <ProviderIdentity provider={o.provider} />
+                <span className="gift-offer-values">{t("giftCards.joinToBuy")}</span>
+              </span>
+            </button>
+          ))}
           {hasFixed && hasRange && (
             <div className="segmented" role="group" aria-label={t("giftCards.value", { currency })} data-testid="gift-amount-mode">
               <button
@@ -692,7 +764,7 @@ export function PurchasePane({
                 {chosen.discountBps !== null && chosen.discountBps > 0 && (
                   <div className="gift-summary-row is-discount">
                     <dt>{t("giftCards.discountRow", { percent: formatDiscountBps(chosen.discountBps) })}</dt>
-                    <dd>-{formatMoney(chosen.paymentCents !== null ? Math.max(0, cents - chosen.paymentCents) : savingsCents(cents, chosen.discountBps), currency)}</dd>
+                    <dd>{MINUS}{formatMoney(chosen.paymentCents !== null ? Math.max(0, cents - chosen.paymentCents) : savingsCents(cents, chosen.discountBps), currency)}</dd>
                   </div>
                 )}
                 {chosen.discountBps !== null && chosen.discountBps < 0 && chosen.paymentCents !== null && chosen.paymentCents > cents && (
@@ -704,7 +776,7 @@ export function PurchasePane({
                 {chosen.paymentCents !== null ? (
                   <div className="gift-summary-row is-total">
                     <dt>{t("giftCards.youPayApprox")}</dt>
-                    <dd>{formatMoneyWithCode(chosen.paymentCents, currency)}</dd>
+                    <dd>{formatMoney(chosen.paymentCents, currency)}</dd>
                   </div>
                 ) : (
                   <div className="gift-summary-row" data-testid="gift-estimate-unavailable">
@@ -791,9 +863,17 @@ export function PurchasePane({
           )}
 
           {wallet.watchOnly && <p className="field-hint">{t("giftCards.watchOnly")}</p>}
-          {short && !busy && <InsufficientNote short={short} network={network} />}
+          {short && !busy && (waiting > 0 && coveredWith(short, waiting) ? <p className="form-problem" role="alert" data-testid="gift-syncing">{t("errors.stillSyncing")}</p> : <InsufficientNote short={short} network={network} />)}
           {error && <p className="form-problem" role="alert">{error}</p>}
 
+          {(said?.instructions || said?.terms) && (
+            <div className="gift-card-texts" data-testid="gift-card-texts">
+              {said.instructions && <TextRow label={t("giftCards.howToUse")} text={said.instructions} links={said.links} testId="gift-buy-how" sheetTestId="gift-buy-how-sheet" />}
+              {said.terms && <TextRow label={t("giftCards.cardTerms")} text={said.terms} links={said.links} testId="gift-buy-terms" sheetTestId="gift-buy-terms-sheet" />}
+            </div>
+          )}
+
+          <ActionBar className="action-bar-inline">
           <DashButton
             type="submit"
             variant="filledBlue"
@@ -803,16 +883,15 @@ export function PurchasePane({
             why={
               blocker === "receipt"
                 ? t("giftCards.bitrefill.receiptEmailRequired")
-                : blocker === "amount"
-                  ? activeMode === "custom" && customInput.trim() !== ""
-                    ? amountWhy ?? t("giftCards.chooseValue")
-                    : t("giftCards.chooseValue")
+                : blocker === "amount" && activeMode === "custom" && customInput.trim() !== ""
+                  ? amountWhy ?? undefined
                   : undefined
             }
             data-testid="gift-quote-submit"
           >
             {busy ? t("giftCards.gettingQuote") : blocker === "comparing" ? t("giftCards.comparingRates") : t("giftCards.quote")}
           </DashButton>
+          </ActionBar>
           {chosen && comparingRates && <p className="field-hint" role="status">{t("giftCards.comparingRates")}</p>}
           {altBitrefillOffer && !busy && (
             <DashButton
@@ -825,12 +904,12 @@ export function PurchasePane({
               {altBitrefillOffer.accountSignedIn
                 ? altBitrefillOffer.paymentCents !== null
                   ? t("giftCards.bitrefill.buyAccountAt", {
-                      total: formatMoneyWithCode(altBitrefillOffer.paymentCents, altBitrefillOffer.currency),
+                      total: formatMoney(altBitrefillOffer.paymentCents, altBitrefillOffer.currency),
                     })
                   : t("giftCards.bitrefill.buyAccount")
                 : altBitrefillOffer.paymentCents !== null
                   ? t("giftCards.bitrefill.buyGuestAt", {
-                      total: formatMoneyWithCode(altBitrefillOffer.paymentCents, altBitrefillOffer.currency),
+                      total: formatMoney(altBitrefillOffer.paymentCents, altBitrefillOffer.currency),
                     })
                   : t("giftCards.bitrefill.buyGuest")}
             </DashButton>
@@ -867,15 +946,18 @@ export function PurchasePane({
         />
       )}
 
-      {authNeeded === "piggy" && piggyAccount && !piggySignedIn && (
-        <PiggyAccountPanel
-          walletId={wallet.walletId}
-          status={piggyAccount}
-          stored={piggyStored}
-          compact
-          onSignedIn={() => setAuthNeeded(null)}
-        />
+      {(authNeeded === "piggy" || (joining && joinable.length > 0)) && piggyAccount && !piggySignedIn && (
+        <div ref={joinPanel}>
+          <PiggyAccountPanel
+            walletId={wallet.walletId}
+            status={piggyAccount}
+            stored={piggyStored}
+            compact
+            onSignedIn={() => setAuthNeeded(null)}
+          />
+        </div>
       )}
+      {details}
     </aside>
   );
 }

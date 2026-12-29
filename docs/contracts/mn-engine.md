@@ -47,8 +47,13 @@ buried). While it is `confirming`, an out registration session's `next` reads `n
 signed registration saved, a spend this wallet records of any of its inputs counts for this, a participant's too (one
 that pays this wallet). Key-change sessions keep their `next`.
 
+Version 34 (#2729) has an owner key's destination follow Platform's protocol version, and adds
+`WithdrawalCheckingReason::UnknownProtocol` (`unknown_protocol`), the owner key's only: Platform runs, or has decided
+to run, a version this build has no destination rule for. The payout key signs its script as before; only an unpaid
+payout change can hold it longer, since the window is no evidence then that Platform applied the change.
+
 Withdrawal and retry require a `WithdrawalReview`. Under the identity lock, before any signature, the final owner
-payout must match the reviewed address and an unknown type requires explicit confirmation that it is not P2SH.
+payout must match the reviewed address.
 A payout-key review instead pins the identity key ID and source. Its grant binds the explicit output script.
 
 Code: `rust/crates/dw-engine/src/masternodes/` (§0). Design: [`MG-03-masternodes.md`](../design/MG-03-masternodes.md);
@@ -80,6 +85,7 @@ After `close_network` every call returns `network_not_open`.
 | `masternodes/records.rs` | MG-03 | the records of §3 |
 | `masternodes/reads.rs` | MG-03 | §2.1 |
 | `masternodes/tracking.rs` | MG-03 | §2.2 |
+| `masternodes/key_import.rs` | — | §2.2's `import_keys` and its records |
 | `masternodes/errors.rs` | MG-03 | `MasternodesError` |
 | `masternodes/aggregate.rs` | MG-03 | a wallet's masternodes from its provider transactions (not facade) |
 | `masternodes/follow.rs` | MG-03 | the list reader, the app.sqlite notes and the follower (not facade) |
@@ -142,6 +148,7 @@ Every call here sends §6's event after it changes something.
 | `set_label(pro_tx_hash: String, label: Option<String>)` | async | Trims the label; blank or `None` clears it (back to the default name, `type_index`). A tracked masternode's label is the registry's; a loaded wallet's masternode's or a listed one's is kept in app.sqlite (D12). Refusals in order: `invalid_argument` for a malformed hash or a label over `MAX_MASTERNODE_LABEL` characters, then for any other hash `masternodes.not_found`, or `masternodes.list_unavailable` while the list that might hold it isn't synced (D27). **Implemented.** | `MasternodesError` |
 | `attach_key(pro_tx_hash: String, role: AttachedKeyRole, key: Zeroizing<String>)` | async | Stores a compressed WIF (mainnet's for mainnet, a test network's otherwise; an uncompressed one is refused, D36) or 64-hex secp256k1 secret for `role` of a tracked masternode, never over a key already attached for `role` (`masternodes.key_exists{role}`; `detach_key` first, so no key is lost without a copy). Checked first (MG-00 D13): `voting` against the synced list's voting key id (`masternodes.list_unavailable` while it isn't synced; `unchecked` when the list no longer holds it); `owner` against the owner key id of a ProRegTx/ProUpRegTx a loaded wallet holds, otherwise `unchecked`; `payout` is `matched` when it pays that wallet's P2PKH payout script, otherwise `unchecked`, never refused (that script can be stale, D19). The hash160 of its public key is recorded in app.sqlite: the old id is cleared, durably (D34), before the vault write and the new one recorded after it succeeds, and every read compares it again (§5, D24). After a failed vault write no id is recorded: the key may be stored all the same, so it reads `key_id: None`, `unchecked`, holding nothing, until a later session's read records the id of the key the vault holds (D31). Tracking changes (`track`, `untrack`, `set_label`, `attach_key`, `detach_key`) run one at a time per session, so a key can't be stored for a masternode an `untrack` is removing. Returns `KeyCheck`. Refusals in order: `invalid_argument` (hash, key), `masternodes.not_tracked`, `vault` (locked or unlocked for mixing only: refused before any recorded id is cleared), `masternodes.key_exists{role}` (checked under the tracking mutation), `masternodes.list_unavailable`, `masternodes.key_mismatch{role}`, then the vault's write. **Implemented.** | `MasternodesError` |
 | `detach_key(pro_tx_hash: String, role: AttachedKeyRole)` | async | Deletes the key attached for `role`, then its recorded id. Returns whether there was one. `invalid_argument`, `masternodes.not_tracked`, then the vault's. **Implemented.** | `MasternodesError` |
+| `import_keys(text: Zeroizing<String>, unlisted: bool)` | async | Stores many keys at once. `text` holds one key a line, `key` or `key:proTxHash` (the key a compressed WIF of the session's network or 64 hex, as `attach_key` takes it; the two may also be parted by a comma, a semicolon or blanks, and the hash may come first; two 64-hex values read as the key, then the hash); an empty line and one that starts with `#` are skipped; `MAX_KEY_IMPORT_LINES` (500) keys at most. **Which masternode.** A line's second value is a ProTx hash only by the user's word, and two keys on one line look the same, so a value that may be a key never leaves the engine: an identity is read from Platform by id only for a hash the session knows as a masternode (in the synced list, of a loaded wallet, or tracked; of two 64-hex values, the one it knows is the hash). Any other hash is confirmed only through Platform's non-unique key index, which is asked which identities hold the key's hash160 (64 at most; both readings of a two-hex line): the hash counts once a masternode owner identity holding the key has it as its id, else `unknown_masternode` (`unavailable` while the list isn't synced, since it may still name it). That index holds the keys added to a masternode identity after its creation (a payout changed later), not the owner key or the first payout key, so it rarely confirms one; `unlisted` is for that: the caller vouches that what stands beside a WIF is a ProTx hash, and one the session doesn't know is then read by id (a masternode that left the list keeps its owner identity and its credits). A WIF is the key, so such a line's order is not in doubt; of two 64-hex values nothing tells the key from the hash, so with `unlisted` too neither is read by id and only the key index may confirm the line. A key with no hash goes to every masternode that has it: by the synced list's voting key, by a held ProTx (owner key or P2PKH payout), by the owner identities read for this import (those of the tracked masternodes, of the loaded wallets' and of the hashes other lines name), and by the key index. **Which roles.** `voting` when it is the synced list's voting key; `owner` and `payout` when the masternode's owner identity on Platform has an enabled ECDSA_HASH160 OWNER or TRANSFER key on its hash160 (MG-13 P2's selector), or a ProTx a loaded wallet holds says so (a held ProTx that names another owner key overrules Platform). The identity reads are proved but carry no rule-5 gate: they pick the role a key is stored for and move nothing, and every withdrawal reads the identity again (MG-13 P4, P12); they run outside the operation guard, each identity and key once. **Storing.** The masternode is tracked first when it isn't, with no label: one in the synced list, of a loaded wallet, tracked already, or one whose Platform identity has an OWNER key (only a masternode's owner identity does), so unlike `track` it needs no list entry. Each role's key is then stored as `attach_key` stores it, under the tracking mutation held for the whole store phase, never over another key (`key_exists`), and the same key again changes nothing. Returns one `KeyImportLine` per key and masternode, in line order: `added` (`roles`: stored now; `tracked`: this import started tracking), `already_added`, `key_exists` (`roles`: taken by another key), `invalid` (not a line of this form), `not_found` (no masternode holds the key of a line with no hash), `unknown_masternode` (above; with `unlisted`, Platform keeps no owner identity for the hash), `no_role` (a masternode, but the key is none of its active keys), `unavailable` (Platform or the list could not be read, so the role isn't known: try again) and `failed` (the vault or app.sqlite refused the write). No row and no refusal repeats a line, and `pro_tx_hash` is set only once the hash is a masternode's. One §6 event when anything was stored or tracked, or a write failed (D31). Refusals of the whole call, in order: `invalid_argument` (no key, or more than the most), then `vault` (locked or unlocked for mixing only), before any read and again before anything is stored. **Implemented.** | `MasternodesError` |
 
 ### 2.3 ProTx owner flows (MG-04)
 
@@ -177,7 +184,7 @@ signing call saves its row durably, with its inputs locked (MG-04 D25), before t
 | Call | Kind | Semantics | Errors |
 |---|---|---|---|
 | `registration_keys(wallet: WalletId, kind: MasternodeType)` | async | `ProTxKeys`: the keychain owner, voting and operator keys (and an evonode's platform node key) a registration of `kind` would use by default, the lowest index 0–19 no masternode of the list, of the wallet or of a saved operation uses (MG-04 D13). Public keys and addresses only. `wallet_not_found`, `masternodes.list_unavailable`, `masternodes.keys_exhausted{role}`. **Implemented.** | `MasternodesError` |
-| `preview_registration(wallet: WalletId, request: RegistrationRequest)` | async | `RegistrationPreview`: the resolved terms, the fee and `total_debit` (the fee: a `FundNew` collateral stays in the wallet), and the collateral amount. Locks, reserves, issues and signs nothing; a `NewAddress` payout and a `FundNew` collateral address are issued at registration, so the preview leaves them empty. Refusals as above, then the funding's `send.*` (`send.amount_exceeds_balance`, …). **Implemented.** | `MasternodesError` |
+| `preview_registration(wallet: WalletId, request: RegistrationRequest)` | async | `RegistrationPreview`: the resolved terms, the fee and `total_debit` (the fee: a `FundNew` collateral stays in the wallet), and the collateral amount. Locks, reserves, issues and signs nothing; a `NewAddress` payout and a `FundNew` collateral address are issued at registration, so the preview leaves them empty. Refusals as above, then the funding's `send.*` (`send.amount_exceeds_balance`, …). Ends within 30 s (`READ_BUDGET`), else `platform.timeout`, its read then aborted. **Implemented.** | `MasternodesError` |
 | `register(wallet: WalletId, request: RegistrationRequest, grant: String)` | async | A version-2 ProRegTx with a `FundNew` collateral (an output of the transaction to a fresh address) or an `ExistingUtxo` one (an unspent wallet coin of the type's amount at a P2PKH address, locked, MG-04 D9; its key signs Core's `MakeSignString`; a `FundNew` output is locked in the write that saves the row, MG-04 D53), regular or evonode, funded from the wallet's standard coins, BIP69-sorted (MG-04 D2, D3). Returns the `ProTxOperation`. `invalid_argument` for an `External` collateral. **Implemented.** | `MasternodesError` |
 | `prepare_external_registration(wallet: WalletId, request: RegistrationRequest)` | async | An `External` collateral (another wallet's coin, MG-04 D4): plans and saves the unsigned transaction with its fee inputs locked (MG-04 D8) and returns the operation as `needs_signature` with its `SignRequest`: the collateral address and Core's message, byte-identical to `protx register_prepare`'s `signMessage`. Takes no grant and signs nothing (MG-04 D19). `invalid_argument` for another collateral, or for a coin or address of this wallet. **Implemented.** | `MasternodesError` |
 | `submit_external_registration(wallet: WalletId, operation: String, signature: String, grant: String)` | async | Checks `signature` (base64, Core's `signmessage`) by the collateral address over the saved message (`masternodes.signature_mismatch`), refuses an operator key, platform node id or service another pending operation of the wallet names (`masternodes.protx_refused{reason: "protx-dup", operation}`, MG-04 D51), signs the inputs under the grant, saves and hands off as `register` does. Only from `needs_signature`. **Implemented.** | `MasternodesError` |
@@ -291,13 +298,15 @@ wallet and restoring it from its phrase drops a change the network forgot and se
 that way out. Rescan keeps the entry. The owner key's destination also reads `checking{owner_payout_p2sh}` when the
 others hold and the latest payout of the masternode in the loaded wallets' history is P2SH while Drive's window pays
 P2PKH (Drive would pay the P2PKH of its 20 bytes, which nobody can spend), and the recheck holds the rebroadcast of an
-open owner-key record then; a payout key is unaffected. When the owner destination is fixed and Drive's window pays a
-P2PKH script that the latest payout in the loaded wallets' history neither is nor is P2SH (no registration or payout
-change of the masternode there, as for a tracked evonode registered elsewhere; a latest change this version doesn't
-decode; or a history missing a later change made elsewhere), the quote's `owner_payout_unknown` is `true`: neither the
-SPV list nor Platform's identity carries the payout script, so the wallet can't tell whether that P2PKH is the 20 bytes
-of a P2SH payout. The engine requires the user's acknowledgement before an owner-key withdrawal
-(`dwcli mn withdraw` and `withdraw-retry` take `--payout-not-p2sh`). While only Platform is behind, the quote starts one wait per masternode in the background (every 20 s, for at
+open owner-key record then; a payout key is unaffected. Which TRANSFER key Drive's window pays depends on the protocol
+version the identity proof was signed under (MG-13 F3): up to version 15 the destination is fixed only when the rules
+of 15 and 16 pay one script, else the quote carries no owner destination and the signing calls refuse with
+`withdrawal_no_payout_key`; from 16 the new rule decides. The destination reads `checking{unknown_protocol}`, before
+`owner_payout_p2sh`, when the proof, another verified answer or a node's status (its next epoch's version included)
+names a version above 16. The recheck holds the rebroadcast of an open owner-key record in both cases. As a known and accepted edge case, if the masternode's latest
+payout is not visible in any loaded wallet's history (for example, a tracked evonode registered or updated elsewhere,
+or an undecoded change), `owner_payout_p2sh` does not trigger and owner-key withdrawals proceed without an
+unknown-payout warning (MG-13 §4). While only Platform is behind, the quote starts one wait per masternode in the background (every 20 s, for at
 most 240 s) and sends §6's event (`withdrawal_ready`) when the destination is fixed; the host reads the quote again
 and asks for consent then. The grant is that consent: a `MasternodeWithdraw{pro_tx_hash, max_credits, destination}`
 grant (m4 item 86) bound to the masternode the user acted on, whose `max_credits` covers the amount and Drive's fee
@@ -338,7 +347,7 @@ otherwise unchanged.
 
 | Call | Kind | Semantics | Errors |
 |---|---|---|---|
-| `withdrawal_quote(wallet: WalletId, pro_tx_hash: String)` | async | What `wallet` can withdraw from the evonode's identity and where to (P13): `owner_key` and `payout_keys` (each wallet key the identity holds as an enabled key of its purpose, and its source: a keychain owner key 0–19, an attached `owner` key, the wallet's payout address key with its path, or an attached `payout` key), `claimable_credits` and `expected_duffs`, Drive's `rules` (`min_credits`, `max_credits`, `fee_credits`), `owner_destination` (Drive's window, when an owner key is held), `owner_payout_unknown` (§2.5) and `payout_destination` (the first payout key's address), each `fixed{address, platform_height, core_height, header_tip, lag}` or `checking{reason}` as above, `status` (the identity found, its keys with purpose and disabled flag, balance, heights, lag) and the identity's `open` record. Reads once and returns at once; starts the wait above while only Platform is behind. Signs nothing. `invalid_argument`, `wallet_not_found`, `platform_unavailable`, `withdrawal_shared`, `no_identity`, rule 5's mismatch. **Implemented.** | `MasternodesError` |
+| `withdrawal_quote(wallet: WalletId, pro_tx_hash: String)` | async | What `wallet` can withdraw from the evonode's identity and where to (P13): `owner_key` and `payout_keys` (each wallet key the identity holds as an enabled key of its purpose, and its source: a keychain owner key 0–19, an attached `owner` key, the wallet's payout address key with its path, or an attached `payout` key), `claimable_credits` and `expected_duffs`, Drive's `rules` (`min_credits`, `max_credits`, `fee_credits`), `owner_destination` (Drive's window, when an owner key is held) and `payout_destination` (the first payout key's address), each `fixed{address, platform_height, core_height, header_tip, lag}` or `checking{reason}` as above, `status` (the identity found, its keys with purpose and disabled flag, balance, heights, lag) and the identity's `open` record. Reads once and returns at once; starts the wait above while only Platform is behind. Signs nothing. `invalid_argument`, `wallet_not_found`, `platform_unavailable`, `withdrawal_shared`, `no_identity`, rule 5's mismatch. **Implemented.** | `MasternodesError` |
 | `withdrawal_expected_duffs(credits: u64)` | async | Expected Core payout for the requested amount, using the same SDK version and protocol conversion as signing. No grant or signature. | `MasternodesError` |
 | `withdraw_credits(wallet: WalletId, pro_tx_hash: String, review: WithdrawalReview, amount: WithdrawAmount, destination: Option<String>, grant: String)` | async | Withdraws `amount` (`all`, or `credits{credits}`) of the identity's credits signed by the wallet's `owner` or `payout` key, in the order above (P3–P5, P10, P12). The record is written `signed` before anything is sent; the stored bytes are sent once (`sent_at` durable first), and read back (P7). Returns the record, whatever the send's outcome: `sent`, `done`, or `refused{reason}` (a CheckTx refusal on the merits, not definitive, `state_reason`). **Implemented.** | `MasternodesError` |
 | `retry_withdrawal(wallet: WalletId, pro_tx_hash: String, id: String, review: WithdrawalReview, amount: WithdrawAmount, destination: Option<String>, grant: String)` | async | Try again (P15) on the masternode `pro_tx_hash` the user acted on: `id` must be one of its records: an `id` matching no record is `withdrawal_not_found`, and an existing record of another masternode is `withdraw_target_mismatch`, each before any read, grant or signature. A `refused` record's sibling at the record's nonce while Drive still takes it (else `withdrawal_retry_state`), with `key`, `amount` and `destination` as `withdraw_credits` takes them (they may change; P2–P4 apply again) under a new grant. In one transaction the refused record turns `superseded` and the sibling is inserted; both stay in the nonce group and are decided together, and at most one pays. Returns the sibling. **Implemented.** | `MasternodesError` |
@@ -408,9 +417,36 @@ impl MasternodesError {
 }
 impl From<dw_vault::VaultError> for MasternodesError;
 impl From<tokio::task::JoinError> for MasternodesError;
+// src/masternodes/key_import.rs
+pub const MAX_KEY_IMPORT_LINES: usize;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyImportResult {
+    Added,
+    AlreadyAdded,
+    KeyExists,
+    Invalid,
+    NotFound,
+    UnknownMasternode,
+    NoRole,
+    Unavailable,
+    Failed,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyImportLine {
+    pub line: u32,
+    pub pro_tx_hash: Option<String>,
+    pub result: KeyImportResult,
+    pub roles: Vec<AttachedKeyRole>,
+    pub tracked: bool,
+}
+impl Masternodes {
+    pub async fn import_keys(&self, text: Zeroizing<String>, unlisted: bool) -> Result<Vec<KeyImportLine>, MasternodesError>;
+}
 // src/masternodes/mod.rs
 pub use shared::standby_file_transactions;
 pub use errors::MasternodesError;
+pub use key_import::{ KeyImportLine, KeyImportResult, MAX_KEY_IMPORT_LINES };
 pub use protx_records::{ CollateralChoice, CollateralKind, EvonodeTerms, KeepOr, KeyPick, OperatorChoice, OwnerKeySource, PayoutChoice, PlatformFacts, PlatformNodeChoice, ProTxKeys, ProTxOperation, ProTxOperationKind, ProTxOperationState, ProTxTerms, RegistrationPreview, RegistrationRequest, SignRequest, UpdateRegistrarPreview, UpdateRegistrarRequest, VotingChoice, };
 pub use records::{ AttachedKey, AttachedKeyRole, CollateralCoin, CollateralState, EvonodeCredits, HeldShares, KeyCheck, ListFacts, ListedMasternode, MasternodeDetail, MasternodeListState, MasternodeOverview, MasternodePayout, MasternodeRoles, MasternodeRow, MasternodeStatus, MasternodeType, RegistrarCapability, RegistrarSigner, RegistrationFacts, UntrackOutcome, };
 pub use shared_records::{ AbandonSpend, AbandonSpendState, Activation, Blocked, BlockedReason, DeadReason, DissolvePreview, DissolveRequest, HandoffError, HandoffErrorOutcome, HandoffTx, JoinSharedRequest, KeyBase, KeyChangeRequest, KeyChangeView, MaintenanceSent, RecoveryAction, RewardAttempt, RewardAttemptState, RewardChoice, RewardDestination, RewardUpdate, SettledBy, Settlement, ShareFact, ShareReturn, ShareRow, ShareSlot, ShareTerms, ShareTermsView, SharedCapability, SharedEligibility, SharedImport, SharedKind, SharedMessage, SharedNext, SharedOutcome, SharedRecovery, SharedRole, SharedSession, SharedShares, SharedStage, SharedWarning, Standby, StandbyDescription, StandbyFile, StandbySource, StandbyVariant, StartSharedRequest, UnreadableSession, UpdateSharePreview, UpdateShareRequest, };
@@ -1299,7 +1335,7 @@ impl Masternodes {
 // src/masternodes/withdrawal_records.rs
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WithdrawalReview {
-    Owner { address: String, confirmed_not_p2sh: bool },
+    Owner { address: String },
     Payout { identity_key_id: u32, source: WithdrawalKeySource },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1330,6 +1366,7 @@ pub enum WithdrawalCheckingReason {
     PayoutChangeAbandoned,
     PayoutChangeUnconfirmed,
     OwnerPayoutP2sh,
+    UnknownProtocol,
     Unverified,
     SpvUnsynced,
 }
@@ -1370,7 +1407,6 @@ pub struct WithdrawalQuote {
     pub expected_duffs: Option<u64>,
     pub rules: WithdrawalRules,
     pub owner_destination: Option<WithdrawalDestinationCheck>,
-    pub owner_payout_unknown: bool,
     pub payout_destination: Option<WithdrawalDestinationCheck>,
     pub status: WithdrawalPlatformStatus,
     pub open: Option<CreditWithdrawal>,
@@ -1539,10 +1575,11 @@ a hash's shape (D23).
 - `masternodes.withdrawal_shared`: a `shared_unsupported` masternode (§5): a shared masternode has no owner identity
   (MG-13 F8).
 - `masternodes.withdrawal_no_payout_key{detail}`: an owner-key withdrawal while Drive's window holds no key it pays
-  to: `no transfer key`, `every transfer key disabled`, or `a transfer key of a type Core can't be paid to` (F3).
+  to: `no transfer key`, `every transfer key disabled`, `a transfer key of a type Core can't be paid to`,
+  `more transfer keys than Platform reads` or `Platform's next protocol version pays another transfer key` (F3).
 - `masternodes.withdrawal_destination_checking{reason}`: P4's (a)–(c) don't hold after the signing call's wait or at
   its final look: `reason` is `spv_unsynced`, `unverified`, `payout_change_pending`, `payout_change_unconfirmed`,
-  `platform_behind`, or for an owner key `owner_payout_p2sh` (§2.5).
+  `platform_behind`, or for an owner key `unknown_protocol` or `owner_payout_p2sh` (§2.5).
   Nothing is signed and the grant is unspent.
 - `masternodes.withdrawal_pending`: the identity has an open record (`signed`, `sent`, `refused`, `couldnt_confirm`),
   another process won the open-record index, or P10 can't choose a nonce (an undecided group's nonce above a stale

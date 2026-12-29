@@ -1,7 +1,7 @@
 //! Bring-up internals: the status mapping, the local markers and the
 //! cadence. The end-to-end behaviour is in `tests/e0_05_bringup.rs`.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,8 @@ use platform_wallet::manager::startup::WalletStartupStatus;
 use zeroize::Zeroizing;
 
 use super::bringup::{CREATED_HERE_KEY, NO_IDENTITY_KEY};
-use super::runtime::{TestPause, guard, prompt_free};
+use super::errors::PlatformError;
+use super::runtime::{CONTACT_DRAIN_BACKOFF, TestPause, guard, prompt_free};
 use super::{PlatformCadence, SpvState, StartupStatus};
 use crate::{
     DashNetwork, Engine, EngineConfig, EngineError, EngineEvent, EventSink, ImportOptions,
@@ -128,6 +129,7 @@ fn startup_status_maps_the_library_and_serializes_as_the_facade() {
     for (ours, json) in [
         (StartupStatus::NotRun, "not_run"),
         (StartupStatus::Starting, "starting"),
+        (StartupStatus::WaitingForNetwork, "waiting_for_network"),
         (StartupStatus::IdentityUnsettled, "identity_unsettled"),
     ] {
         assert_eq!(serde_json::to_value(ours).unwrap(), json);
@@ -207,6 +209,15 @@ fn a_proven_absence_skips_the_bring_up() {
     engine.block_on(engine.shutdown()).unwrap();
 }
 
+/// The phone app comes to the front or leaves.
+fn show(s: &NetworkSession, window_visible: bool) {
+    s.set_platform_cadence(PlatformCadence {
+        window_visible,
+        ..PlatformCadence::default()
+    })
+    .unwrap();
+}
+
 #[test]
 fn the_cadence_paces_the_loops() {
     let dir = dw_testutil::private_tempdir();
@@ -214,17 +225,149 @@ fn the_cadence_paces_the_loops() {
     let manager = s.manager().unwrap();
     s.set_platform_cadence(PlatformCadence {
         window_visible: false,
-        contest_ending_soon: true,
+        contest_ending_soon: Some(true),
     })
     .unwrap();
     assert_eq!(manager.dashpay_sync().interval(), Duration::from_secs(60));
     assert_eq!(manager.dpns_sync().interval(), Duration::from_secs(60));
-    s.set_platform_cadence(PlatformCadence::default()).unwrap();
+    // The phone app comes back and leaves: the contest's pace stays.
+    for (visible, every) in [(true, 15), (false, 60)] {
+        show(&s, visible);
+        let interval = manager.dashpay_sync().interval();
+        assert_eq!(interval, Duration::from_secs(every));
+        assert_eq!(manager.dpns_sync().interval(), Duration::from_secs(60));
+    }
+    s.set_platform_cadence(PlatformCadence {
+        window_visible: true,
+        contest_ending_soon: Some(false),
+    })
+    .unwrap();
     assert_eq!(manager.dashpay_sync().interval(), Duration::from_secs(15));
     assert_eq!(manager.dpns_sync().interval(), Duration::from_secs(600));
     // Nothing runs before SPV does.
     s.dashpay_sync_soon().unwrap();
     assert!(!manager.dashpay_sync().is_syncing());
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A try that records no time (a pass already in flight, or one that panicked;
+/// a pass that only failed records it): the first comes at once, each further
+/// one the visible pace later, whether a pass ever completed or not.
+#[test]
+fn a_pass_that_does_not_complete_is_tried_again_at_the_visible_pace() {
+    let _serial = serial();
+    let dir = dw_testutil::private_tempdir();
+    let (engine, s) = session(dir.path());
+    s.platform.loops_on.store(true, Ordering::SeqCst);
+    let secs = Duration::from_secs;
+    let tries = [None, Some(1)].map(|last| {
+        let tries = Arc::new(Mutex::new(Vec::new()));
+        let (seen, back) = (Arc::clone(&tries), Instant::now());
+        s.keep_pace(
+            (secs(4), secs(60)),
+            move || Some(last),
+            move || {
+                guard(&seen).push(back.elapsed());
+                std::future::ready(())
+            },
+        );
+        tries
+    });
+    for tries in tries {
+        wait_until("three tries", secs(30), || guard(&tries).len() >= 3);
+        let at = guard(&tries).clone();
+        assert!(at[0] < secs(4), "the first is not at once: {at:?}");
+        assert!(
+            at[1] - at[0] >= secs(4) && at[2] - at[1] >= secs(4),
+            "{at:?}"
+        );
+    }
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A balance that went stale meanwhile is refreshed when the user is back,
+/// not when they leave, nor at the next turn of the 60 s timer.
+#[test]
+fn coming_back_refreshes_a_stale_balance() {
+    let _serial = serial();
+    let dir = dw_testutil::private_tempdir();
+    let (engine, s, _) = started_with_identity(dir.path());
+    wait_until("SPV", Duration::from_secs(30), || {
+        s.spv_state().unwrap() == SpvState::Running
+    });
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&refreshes);
+    *guard(&s.platform.balances.test_refresh) = Some(Arc::new(move |_, _| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        Err(PlatformError::Unavailable)
+    }));
+    show(&s, false);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(refreshes.load(Ordering::SeqCst), 0, "left");
+    show(&s, true);
+    wait_until("the refresh", Duration::from_secs(10), || {
+        refreshes.load(Ordering::SeqCst) > 0
+    });
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// Leaving the app and coming back, as often as the user likes, starts no
+/// pass before one is due at the visible pace; the loops that fell asleep at
+/// their hidden pace meanwhile do not stay slow; and SPV goes on untouched.
+#[test]
+fn coming_and_going_adds_no_pass_and_leaves_none_out() {
+    let _serial = serial();
+    let dir = dw_testutil::private_tempdir();
+    let (engine, s) = session_at(dir.path(), vec!["http://127.0.0.1:1".into()], true);
+    let show = |window_visible| {
+        s.set_platform_cadence(PlatformCadence {
+            window_visible,
+            ..PlatformCadence::default()
+        })
+        .unwrap();
+    };
+    // The loops' first sleeps are the hidden ones.
+    show(false);
+    engine.block_on(s.start_spv()).unwrap();
+    let manager = s.manager().unwrap();
+    let last = || manager.dashpay_sync().last_sync_unix_seconds();
+    let addresses = || manager.platform_address_sync().last_sync_unix_seconds();
+    wait_until("the first passes", Duration::from_secs(20), || {
+        last().is_some() && addresses().is_some()
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    let (first, epoch) = (last(), s.platform.recovery.names_runs.epoch());
+    let first_addresses = addresses();
+    for _ in 0..20 {
+        show(true);
+        show(false);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    show(true);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(last(), first, "a pass ran before one was due");
+    // The loop itself sleeps for 60 seconds.
+    wait_until("the pass due", Duration::from_secs(20), || last() > first);
+    let second = last();
+    assert!(second.unwrap() - first.unwrap() >= 15);
+    wait_until("the one after", Duration::from_secs(20), || last() > second);
+    assert!(last().unwrap() - second.unwrap() >= 15);
+    // The address loop sleeps for five minutes.
+    assert_eq!(
+        addresses(),
+        first_addresses,
+        "a pass ran before one was due"
+    );
+    wait_until("the addresses' pass", Duration::from_secs(60), || {
+        addresses() > first_addresses
+    });
+    assert!(addresses().unwrap() - first_addresses.unwrap() >= 60);
+    assert_eq!(s.spv_state().unwrap(), SpvState::Running);
+    assert_eq!(
+        s.platform.recovery.names_runs.epoch(),
+        epoch,
+        "SPV restarted"
+    );
     engine.block_on(engine.shutdown()).unwrap();
 }
 
@@ -921,19 +1064,6 @@ fn a_proven_absence_expires_after_seven_days() {
         "an 8-day-old absence skipped discovery"
     );
     engine.block_on(engine.shutdown()).unwrap();
-}
-
-/// DP6-01's "find" forgets the proven absence, so the next start runs
-/// discovery.
-#[test]
-fn find_forgets_the_proven_absence() {
-    let dir = dw_testutil::private_tempdir();
-    let (engine, s) = session(dir.path());
-    let id = engine.block_on(s.create_wallet(12)).unwrap().wallet_id;
-    set_no_identity(&engine, &s, id, Duration::from_secs(60));
-    assert!(marker(&engine, &s, id, NO_IDENTITY_KEY));
-    engine.block_on(s.forget_proven_absence(id)).unwrap();
-    assert!(!marker(&engine, &s, id, NO_IDENTITY_KEY));
 }
 
 /// Holds the thread that emits `WalletCreated` while `armed`: a restore
@@ -1639,8 +1769,12 @@ fn device_cleanup_runs_when_a_session_opens_without_an_enrollment() {
     engine.block_on(engine.shutdown()).unwrap();
 }
 
+/// A Touch ID or Windows Hello unlock runs the discovery a locked startup
+/// left unsettled, as a passphrase unlock does, with the vault's scan key:
+/// Platform syncs, the fundings held on it (Shield, Top Up, Add to Platform)
+/// go ahead, and contact work the locked startup queued drains.
 #[test]
-fn device_unlock_drains_known_contacts_after_locked_startup_without_discovery() {
+fn device_unlock_runs_discovery_again_after_locked_startup() {
     let _serial = serial();
     let dir = dw_testutil::private_tempdir();
     let (engine, session) = session_at(dir.path(), vec!["http://127.0.0.1:1".into()], true);
@@ -1658,21 +1792,49 @@ fn device_unlock_drains_known_contacts_after_locked_startup_without_discovery() 
     wait_until("locked startup", Duration::from_secs(30), || {
         startup(&session, &id) == StartupStatus::IdentityUnsettled
     });
-    assert_eq!(queued_contact_work(&engine, &session, id), 1);
     engine
         .block_on(session.vault_op(dw_vault::Vault::unlock_device))
         .unwrap();
-    wait_until("receiving account", Duration::from_secs(20), || {
-        let status = session.dashpay_startup(&id).unwrap();
-        status.contact_accounts_pending == 0 && queued_contact_work(&engine, &session, id) == 0
+    wait_until("discovery again", Duration::from_secs(30), || {
+        !matches!(
+            startup(&session, &id),
+            StartupStatus::IdentityUnsettled | StartupStatus::Starting
+        )
     });
-    assert_eq!(startup(&session, &id), StartupStatus::IdentityUnsettled);
-    assert!(!session.platform.lock.borrow().scan_ready);
+    assert_ne!(startup(&session, &id), StartupStatus::DiscoveryFailed);
+    wait_until("receiving account", Duration::from_secs(20), || {
+        queued_contact_work(&engine, &session, id) == 0
+    });
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A passphrase entered over a device session ends the vault's epoch, and
+/// with it the keys a bring-up holds: it counts as a lock and an unlock.
+#[test]
+fn a_passphrase_over_a_device_session_counts_as_a_lock_and_an_unlock() {
+    let _serial = serial();
+    let dir = dw_testutil::private_tempdir();
+    let (engine, session) = session_at(dir.path(), vec!["http://127.0.0.1:1".into()], true);
+    engine
+        .block_on(session.vault_op(|vault| device_auth::enroll(vault, PASSPHRASE)))
+        .unwrap();
+    session.lock_vault_sync().unwrap();
+    engine
+        .block_on(session.vault_op(dw_vault::Vault::unlock_device))
+        .unwrap();
+    let view = *session.platform.lock.borrow();
+    assert!(view.prompt_free);
+    engine
+        .block_on(session.vault_op(|v| v.unlock(PASSPHRASE, dw_vault::UnlockScope::Full)))
+        .unwrap();
+    let after = *session.platform.lock.borrow();
+    assert!(after.prompt_free);
+    assert_eq!(after.locks, view.locks + 1);
     engine.block_on(engine.shutdown()).unwrap();
 }
 
 #[test]
-fn device_unlock_drains_existing_and_new_contact_work_without_scan_authority() {
+fn device_unlock_drains_existing_and_new_contact_work() {
     let _serial = serial();
     let dir = dw_testutil::private_tempdir();
     let (engine, session, id) = started_with_identity(dir.path());
@@ -1693,7 +1855,6 @@ fn device_unlock_drains_existing_and_new_contact_work_without_scan_authority() {
     wait_until("new queued drain", Duration::from_secs(20), || {
         drains_run(&session) > before && queued_contact_work(&engine, &session, id) == 0
     });
-    assert!(!session.platform.lock.borrow().scan_ready);
     engine.block_on(engine.shutdown()).unwrap();
 }
 
@@ -1740,6 +1901,208 @@ fn queued_changesets_before_a_drain_make_one_drain() {
     engine.block_on(engine.shutdown()).unwrap();
 }
 
+/// The field case (rc.63): a bring-up out of time left the contact accounts
+/// to the session, which built them all, and the status still said it had not
+/// finished until a restart. It is Ready once they are built and a contact
+/// pass completes; until then the last try's failure shows.
+#[test]
+fn built_contact_accounts_settle_the_bring_up() {
+    let _serial = serial();
+    let dir = dw_testutil::private_tempdir();
+    let (engine, s, id) = started_with_identity(dir.path());
+    let dashpay = s.dashpay(id);
+    s.platform
+        .set_status(id, StartupStatus::PartialAccountsPending);
+
+    // Platform does not answer the pass.
+    queue_contact_account(&engine, &s, id);
+    wait_until("the failed pass", Duration::from_secs(40), || {
+        dashpay.sync_status().unwrap().contacts_paused
+    });
+    assert_eq!(queued_contact_work(&engine, &s, id), 0, "built");
+    assert_eq!(startup(&s, &id), StartupStatus::PartialAccountsPending);
+
+    // The session asks again by itself, with nothing new queued, but not at
+    // once.
+    s.platform
+        .contact_pass_completes
+        .store(true, Ordering::SeqCst);
+    let before = drains_run(&s);
+    let manager = s.manager().unwrap();
+    engine.block_on({
+        let s = Arc::clone(&s);
+        async move { s.ask_for_contact_pass(&manager).await }
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(drains_run(&s), before);
+    s.platform.contact_drains_unlocked();
+    let manager = s.manager().unwrap();
+    engine.block_on({
+        let s = Arc::clone(&s);
+        async move { s.ask_for_contact_pass(&manager).await }
+    });
+    wait_until("the settled bring-up", Duration::from_secs(40), || {
+        startup(&s, &id) == StartupStatus::Ready
+    });
+    assert!(!dashpay.sync_status().unwrap().contacts_paused);
+
+    // Nothing is left to ask for.
+    let before = drains_run(&s);
+    let manager = s.manager().unwrap();
+    engine.block_on({
+        let s = Arc::clone(&s);
+        async move { s.ask_for_contact_pass(&manager).await }
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(drains_run(&s), before);
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A bring-up whose seed check ran out of time settles too, once a drain,
+/// which makes that check, built something; and an identity scan still on
+/// record as incomplete is what is left to say then, not Ready.
+#[test]
+fn a_drain_settles_an_unanswered_seed_check_but_no_open_identity_scan() {
+    let _serial = serial();
+    for scan_open in [false, true] {
+        let dir = dw_testutil::private_tempdir();
+        let (engine, s, id) = started_with_identity(dir.path());
+        s.platform
+            .contact_pass_completes
+            .store(true, Ordering::SeqCst);
+        if scan_open {
+            let manager = s.manager().unwrap();
+            engine.block_on(async move {
+                let wm = manager.wallet_manager_arc();
+                let mut wm = wm.write().await;
+                let info = wm.get_wallet_info_mut(&id.0).unwrap();
+                info.identity_manager.record_identity_scan(
+                    id.0,
+                    platform_wallet::changeset::IdentityScanStateEntry {
+                        complete: false,
+                        probed_from: 0,
+                        probed_through: 1,
+                        failed_indices: vec![0],
+                        ..Default::default()
+                    },
+                );
+            });
+        }
+        s.platform
+            .set_status(id, StartupStatus::SeedBindingUnverified);
+        queue_contact_account(&engine, &s, id);
+        let expected = if scan_open {
+            StartupStatus::IdentityScanIncomplete
+        } else {
+            StartupStatus::Ready
+        };
+        wait_until("the settled bring-up", Duration::from_secs(40), || {
+            startup(&s, &id) == expected
+        });
+        assert_eq!(
+            s.dashpay_startup(&id).unwrap().identity_scan_incomplete,
+            scan_open
+        );
+        engine.block_on(engine.shutdown()).unwrap();
+    }
+}
+
+/// A drain that built something and left something waits out the back-off, as
+/// one that built nothing does, but only the latter reads as paused. Nothing
+/// drains sooner: not the changeset a sweep stores for a contact still
+/// without its accounts, not a sweep, not the session's own ask.
+#[test]
+fn a_drain_that_left_work_waits_and_reads_as_paused_once_it_builds_nothing() {
+    let _serial = serial();
+    let dir = dw_testutil::private_tempdir();
+    let (engine, s, id) = started_with_identity(dir.path());
+    std::thread::sleep(Duration::from_millis(500));
+    // Held, so that both are queued when it starts.
+    let pause = Arc::new(TestPause::default());
+    *guard(&s.platform.pause_contact_drain) = Some(Arc::clone(&pause));
+    let before = drains_run(&s);
+    queue_contact_account(&engine, &s, id);
+    wait_until("the drain job", Duration::from_secs(10), || {
+        pause.reached.load(Ordering::SeqCst)
+    });
+    // The contact's identity cannot be fetched: this one stays queued.
+    let unbuildable = || PendingContactCryptoOp::RegisterExternal {
+        encrypted_public_key: vec![1; 96],
+        our_decryption_key_index: 0,
+        contact_encryption_key_index: 0,
+    };
+    queue_contact_op(&engine, &s, id, unbuildable());
+    pause.release.notify_one();
+    wait_until("the drain's end", Duration::from_secs(90), || {
+        s.platform.contact_drain_backed_off(&id)
+    });
+    assert_eq!(queued_contact_work(&engine, &s, id), 1, "one was built");
+    let paused = || s.dashpay(id).sync_status().unwrap().contacts_paused;
+    assert!(!paused(), "it goes on");
+    assert_eq!(CONTACT_DRAIN_BACKOFF, Duration::from_secs(300));
+    for _ in 0..2 {
+        queue_contact_op(&engine, &s, id, unbuildable());
+        s.dashpay_sync_soon().unwrap();
+        let manager = s.manager().unwrap();
+        engine.block_on({
+            let s = Arc::clone(&s);
+            async move { s.ask_for_contact_pass(&manager).await }
+        });
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(drains_run(&s) - before, 1, "not before the back-off");
+    }
+    // An unlock drains at once, so the tries count from it.
+    let other = WalletId([9; 32]);
+    assert!(s.platform.contact_tries_stopped(&other, Some(0)));
+    s.platform.contact_drains_unlocked();
+    assert!(!s.platform.contact_tries_stopped(&other, Some(0)));
+    queue_contact_op(&engine, &s, id, unbuildable());
+    wait_until(
+        "a drain that builds nothing",
+        Duration::from_secs(90),
+        paused,
+    );
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// Unlocked after a long time locked, the session tries the contacts at once.
+/// It must not read as if the tries had stopped, also while the supervisor is
+/// still at something else: for a seed not checked in time that sends the
+/// user to a restart.
+#[test]
+fn an_unlock_counts_as_a_try_at_the_contacts() {
+    let _serial = serial();
+    let dir = dw_testutil::private_tempdir();
+    let (engine, s, id) = started_with_identity(dir.path());
+    // Holds the supervisor in the job this asks for.
+    let busy = Arc::new(TestPause::default());
+    *guard(&s.platform.pause_contact_drain) = Some(Arc::clone(&busy));
+    s.lock_vault_sync().unwrap();
+    queue_contact_account(&engine, &s, id);
+    wait_until("the busy supervisor", Duration::from_secs(30), || {
+        busy.reached.load(Ordering::SeqCst)
+    });
+    if let Some(entry) = s.platform.write_startup().get_mut(&id) {
+        entry.startup = StartupStatus::PartialAccountsPending;
+        entry.contact_accounts_pending = 1;
+        entry.finished_at = Some(crate::events::unix_now() - 3_600);
+    }
+    // An earlier try that got nowhere.
+    s.platform.contact_pass_ended(id, false);
+    let paused = || s.dashpay(id).sync_status().unwrap().contacts_paused;
+    assert!(paused(), "locked for an hour");
+
+    engine
+        .block_on(s.vault_op(|v| v.unlock(PASSPHRASE, dw_vault::UnlockScope::Full)))
+        .unwrap();
+    assert!(!paused(), "the unlock tries them");
+    busy.release.notify_one();
+    wait_until("the account", Duration::from_secs(30), || {
+        queued_contact_work(&engine, &s, id) == 0
+    });
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
 /// #84: a drain that leaves the work queued is not run again for the next
 /// sweep's changeset within the back-off; an unlock drains it, and after
 /// the unlock a changeset asks for a drain again.
@@ -1783,5 +2146,324 @@ fn a_failed_drain_waits_for_the_back_off_or_an_unlock() {
     wait_until("a drain after the unlock", Duration::from_secs(30), || {
         drains_run(&s) > unlocked
     });
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// Platform's answers about identity `indexes` of [`ABANDON_12`]: an identity
+/// at 0, none elsewhere.
+async fn answer_identity_indexes(sdk: &mut dash_sdk::Sdk, indexes: impl Iterator<Item = u32>) {
+    use dash_sdk::platform::types::identity::PublicKeyHash;
+    use dpp::identity::Identity;
+    use key_wallet::{bip32::ExtendedPrivKey, mnemonic::Mnemonic};
+    use platform_wallet::wallet::identity::network::derive_identity_auth_key_hash_from_master;
+    let network = dashcore::Network::Regtest;
+    let phrase = Mnemonic::from_phrase(std::str::from_utf8(ABANDON_12).unwrap()).unwrap();
+    let master = ExtendedPrivKey::new_master(network, &phrase.to_seed("")[..]).unwrap();
+    for index in indexes {
+        let key = derive_identity_auth_key_hash_from_master(&master, network, index, 0).unwrap();
+        let identity = (index == 0)
+            .then(|| Identity::create_basic_identity([7; 32].into(), sdk.version()).unwrap());
+        (sdk.mock().expect_fetch(PublicKeyHash(key), identity).await).unwrap();
+    }
+}
+
+/// The search before a registration goes 20 empty indexes far, and one read
+/// there got no answer. A bring-up asks about that index again, though its own
+/// search ends far below it: answered, the scan is on record as complete.
+/// Left open, it would hold the wallet's fundings at every start
+/// ([`StartupStatus::IdentityScanIncomplete`]).
+#[test]
+fn a_bring_up_asks_again_about_an_index_a_wider_search_left_open() {
+    let _serial = serial();
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), 4);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    engine.block_on(answer_identity_indexes(
+        &mut sdk,
+        (0..60).filter(|index| *index != 17),
+    ));
+    let options = SessionOptions {
+        spv_peers: vec!["127.0.0.1:1".into()],
+        sdk: Some(sdk.clone()),
+        ..Default::default()
+    };
+    let s = engine
+        .block_on(engine.open_network(DashNetwork::Regtest, options))
+        .unwrap();
+    engine.block_on(s.vault_op(|v| v.create(None))).unwrap();
+    let id = engine
+        .block_on(s.import_wallet(
+            Zeroizing::new(ABANDON_12.to_vec()),
+            Zeroizing::new(Vec::new()),
+            ImportOptions::default(),
+        ))
+        .unwrap();
+    let open = || {
+        let manager = s.manager().unwrap();
+        engine.block_on(async move {
+            let wallet = manager.get_wallet(&id.0).await.unwrap();
+            let info = crate::wallet_read::info_of(&wallet).await.unwrap();
+            let state = info.identity_manager.identity_scan_state(&id.0).unwrap();
+            state.failed_indices.clone()
+        })
+    };
+    let bring_up = || {
+        engine.block_on(s.start_spv()).unwrap();
+        wait_until("the bring-up", Duration::from_secs(40), || {
+            !matches!(
+                startup(&s, &id),
+                StartupStatus::NotRun | StartupStatus::Starting
+            )
+        });
+        let incomplete = s.dashpay_startup(&id).unwrap().identity_scan_incomplete;
+        engine.block_on(s.stop_spv()).unwrap();
+        incomplete
+    };
+
+    let searched = engine.block_on(s.search_identities_of(id, 20));
+    assert_eq!(searched, Err(super::errors::PlatformError::Unavailable));
+    let manager = s.manager().unwrap();
+    let stored = engine.block_on(super::recovery::wallet_identities(&manager, id));
+    assert_eq!((stored.len(), open()), (1, vec![17]));
+
+    assert!(bring_up());
+    assert_eq!(open(), [17], "still no answer");
+
+    engine.block_on(answer_identity_indexes(&mut sdk, 17..18));
+    assert!(!bring_up(), "asked again and answered");
+    assert!(open().is_empty());
+}
+
+fn offline_testnet(engine: &Engine) -> Arc<NetworkSession> {
+    let options = SessionOptions {
+        dapi_addresses: vec!["https://127.0.0.1:1".into()],
+        quorum_url: Some("https://127.0.0.1:1".into()),
+        spv_peers: vec!["127.0.0.1:1".into()],
+        no_platform: true,
+        ..Default::default()
+    };
+    engine
+        .block_on(engine.open_network(DashNetwork::Testnet, options))
+        .unwrap()
+}
+
+/// A start that failed is tried again by itself, and no more once SPV was
+/// stopped.
+#[test]
+fn a_failed_spv_start_is_tried_again_until_spv_is_stopped() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), 2);
+    let session = offline_testnet(&engine);
+    let running = || session.spv_state().unwrap() == SpvState::Running;
+    // A file where its folder goes: SPV cannot start, and the call says so.
+    let spv = session.data_dir().join(crate::session::SPV_DIR);
+    std::fs::write(&spv, b"").unwrap();
+    engine.block_on(session.start_spv()).unwrap_err();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!running());
+    // A run that failed as it began stays unjoined: no start is taken until a stop.
+    let manager = session.manager().unwrap();
+    engine.block_on({
+        let spv = manager.spv_arc();
+        async move { spv.spawn_run_loop() }
+    });
+    std::fs::remove_file(&spv).unwrap();
+    wait_until("SPV started again", Duration::from_secs(20), running);
+
+    engine.block_on(session.stop_spv()).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(session.spv_state().unwrap(), SpvState::Stopped);
+    drop(manager);
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A close ends the wish before it waits for anything: a start that failed is
+/// not tried again meanwhile.
+#[test]
+fn a_failed_spv_start_is_not_tried_again_while_the_session_closes() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), 2);
+    let session = offline_testnet(&engine);
+    let spv = session.data_dir().join(crate::session::SPV_DIR);
+    std::fs::write(&spv, b"").unwrap();
+    engine.block_on(session.start_spv()).unwrap_err();
+    assert!(session.spv_is_wanted());
+    let op = engine.block_on(session.enter()).unwrap();
+    let close = session.rt.spawn({
+        let session = Arc::clone(&session);
+        async move { session.close().await }
+    });
+    wait_until("the wish to end", Duration::from_secs(20), || {
+        !session.spv_is_wanted()
+    });
+    assert!(!close.is_finished(), "it waits for an operation");
+    drop(op);
+    engine.block_on(close).unwrap();
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A close that begins just as the watch is about to start SPV again lets go of
+/// the wallet store at once: the network opens again right after it.
+#[test]
+fn a_close_lets_go_of_the_store_while_spv_is_about_to_start_again() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), 2);
+    let session = offline_testnet(&engine);
+    let spv = session.data_dir().join(crate::session::SPV_DIR);
+    std::fs::write(&spv, b"").unwrap();
+    engine.block_on(session.start_spv()).unwrap_err();
+    let pause = Arc::<crate::coins::TestPause>::default();
+    *guard(&session.pause_revive) = Some(Arc::clone(&pause));
+    wait_until("the watch", Duration::from_secs(20), || {
+        pause.reached.load(Ordering::SeqCst)
+    });
+    let store = Arc::downgrade(&session.live().unwrap().persister);
+    let closed = engine.block_on(engine.close_network(DashNetwork::Testnet));
+    assert!(closed.unwrap());
+    assert_eq!(store.strong_count(), 0);
+    drop(offline_testnet(&engine));
+    pause.release.notify_one();
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A sync that is off for Wi-Fi stays off: what starts a failed one again must
+/// not use mobile data. Let go, it is started again by who held it, and kept
+/// going as before.
+#[test]
+fn a_sync_on_hold_is_not_started_again() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), 2);
+    let session = offline_testnet(&engine);
+    let running = || session.spv_state().unwrap() == SpvState::Running;
+    engine.block_on(session.start_spv()).unwrap();
+    wait_until("SPV running", Duration::from_secs(10), running);
+    assert!(!engine.block_on(session.hold_sync(|| true)).unwrap());
+    assert!(running(), "something was on its way");
+    assert!(engine.block_on(session.hold_sync(|| false)).unwrap());
+    // Longer than its first pauses, with a client left or without one.
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(session.spv_state().unwrap(), SpvState::Stopped);
+
+    session.set_sync_on_hold(false);
+    engine.block_on(session.start_spv()).unwrap();
+    wait_until("SPV running", Duration::from_secs(10), running);
+    let manager = session.manager().unwrap();
+    let run = manager.spv().run_session();
+    session.spv_ended.store(true, Ordering::SeqCst);
+    wait_until("another run", Duration::from_secs(20), || {
+        manager.spv().run_session() > run
+    });
+    session.spv_ended.store(false, Ordering::SeqCst);
+    drop(manager);
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A start that failed is off already when its host begins to wait for Wi-Fi,
+/// so nothing is stopped then. It is not tried again before the host lets go,
+/// but for a payment between its two steps.
+#[test]
+fn a_failed_start_is_not_tried_again_while_the_sync_is_on_hold() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), 2);
+    let session = offline_testnet(&engine);
+    let running = || session.spv_state().unwrap() == SpvState::Running;
+    let spv = session.data_dir().join(crate::session::SPV_DIR);
+    std::fs::write(&spv, b"").unwrap();
+    engine.block_on(session.start_spv()).unwrap_err();
+    session.set_sync_on_hold(true);
+    std::fs::remove_file(&spv).unwrap();
+    // One that began before the hold may still end.
+    std::thread::sleep(Duration::from_millis(100));
+    let tried = session.spv_revived.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(session.spv_revived.load(Ordering::SeqCst), tried);
+    assert!(!running(), "no mobile data");
+
+    let sending = session.payment_broadcasts();
+    wait_until("SPV for a payment", Duration::from_secs(20), running);
+    drop(sending);
+    assert!(engine.block_on(session.hold_sync(|| false)).unwrap());
+    assert!(!running());
+    session.set_sync_on_hold(false);
+    engine.block_on(session.start_spv()).unwrap();
+    wait_until("SPV after the hold", Duration::from_secs(20), running);
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A sync loop that ended by itself leaves its client behind: SPV is
+/// restarted, though it reads as started.
+#[test]
+fn an_ended_sync_loop_is_restarted() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), 2);
+    let session = offline_testnet(&engine);
+    engine.block_on(session.start_spv()).unwrap();
+    wait_until("SPV running", Duration::from_secs(10), || {
+        session.spv_state().unwrap() == SpvState::Running
+    });
+    let manager = session.manager().unwrap();
+    let run = manager.spv().run_session();
+    // As dash-spv reports it: nothing syncs, though the client is there.
+    session.hub.tracker().set_failed();
+    session.spv_ended.store(true, Ordering::SeqCst);
+    assert!(!session.sync_snapshot().unwrap().running);
+    assert_eq!(session.spv_state().unwrap(), SpvState::Running);
+    wait_until("another run", Duration::from_secs(20), || {
+        manager.spv().run_session() > run
+    });
+    session.spv_ended.store(false, Ordering::SeqCst);
+    wait_until("SPV running", Duration::from_secs(10), || {
+        manager.spv().is_running() && session.spv_state().unwrap() == SpvState::Running
+    });
+    assert!(session.sync_snapshot().unwrap().running, "it syncs again");
+    drop(manager);
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A new start of the sync goes on with the count, and nothing counts while a
+/// phone's app is off the screen.
+#[test]
+fn a_standstill_is_counted_on_through_a_start_but_not_off_the_screen() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), 2);
+    let session = offline_testnet(&engine);
+    // One time that only goes on. The session looks as well, at its own: here every
+    // look is under one lock, after one that ends what was before.
+    let mut now = crate::standstill::Now::read();
+    let mut still_for = |secs: u64| {
+        let mut tracker = session.hub.tracker();
+        let clock = tracker.standstill();
+        clock.look(now, true, true);
+        clock.heard_of_headers();
+        for _ in 0..secs {
+            now.steady += Duration::from_secs(1);
+            now.wall += Duration::from_secs(1);
+            clock.look(now, true, true);
+        }
+        clock.is_stuck()
+    };
+    let on_screen = |window_visible| {
+        let cadence = crate::PlatformCadence {
+            window_visible,
+            ..Default::default()
+        };
+        session.set_platform_cadence(cadence).unwrap();
+    };
+    // Once it runs, it has reported its heights.
+    let runs_and_stops = || {
+        engine.block_on(session.start_spv()).unwrap();
+        wait_until("SPV running", Duration::from_secs(30), || {
+            session.spv_state().unwrap() == SpvState::Running
+        });
+        engine.block_on(session.stop_spv()).unwrap();
+    };
+    runs_and_stops();
+    assert!(!still_for(400));
+    runs_and_stops();
+    on_screen(false);
+    assert!(!still_for(1_000), "off the screen");
+    on_screen(true);
+    assert!(!still_for(190));
+    assert!(still_for(20));
     engine.block_on(engine.shutdown()).unwrap();
 }

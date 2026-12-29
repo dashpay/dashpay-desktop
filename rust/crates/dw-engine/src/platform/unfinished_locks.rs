@@ -560,8 +560,12 @@ pub(crate) async fn record(
     let write = on_appdb(session, move |db| {
         write_mark(db, wallet, kind, mark, outpoint)
     });
-    if let Err(e) = write.await {
-        tracing::warn!(%outpoint, ?kind, ?mark, error = %e, "could not record a lock");
+    match write.await {
+        Ok(()) if mark == Mark::Used => session.leases.request_refresh(wallet),
+        Ok(()) => {}
+        Err(e) => {
+            tracing::warn!(%outpoint, ?kind, ?mark, error = %e, "could not record a lock");
+        }
     }
 }
 

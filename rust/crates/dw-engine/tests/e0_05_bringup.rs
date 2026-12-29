@@ -14,9 +14,7 @@ use dw_engine::{
     ImportOptions, NetworkSession, NoticeCode, SessionOptions, SpvState, StartupStatus, SyncLoop,
     WalletId, WatchOnlyOptions,
 };
-use dw_vault::{
-    KdfParams, KdfPolicy, MemoryOsStore, OsSecretStore, UnlockScope, VaultConfig, VaultError,
-};
+use dw_vault::{KdfParams, KdfPolicy, MemoryOsStore, OsSecretStore, VaultConfig, VaultError};
 #[path = "common/device_auth.rs"]
 mod device_auth;
 use key_wallet::bip32::{DerivationPath, ExtendedPrivKey, ExtendedPubKey};
@@ -27,9 +25,9 @@ const ABANDON_12: &str =
 const PASSPHRASE: &[u8] = b"correct horse battery staple";
 /// A bring-up the blackholed DAPI leaves unanswered (`PartialNoIdentity`),
 /// as `dashpay_startup` shows it: strict trust runs it again at masternode
-/// sync, which this offline session never reaches, and shows it starting
-/// meanwhile.
-const UNANSWERED: StartupStatus = StartupStatus::Starting;
+/// sync, which this offline session never reaches, and shows it waiting for
+/// the network meanwhile.
+const UNANSWERED: StartupStatus = StartupStatus::WaitingForNetwork;
 /// platform-wallet's `DEFAULT_STARTUP_BUDGET`, for a restored wallet.
 const RESTORE_BUDGET: Duration = Duration::from_secs(20);
 /// The acceptance bound past the budget for SPV's start (ROADMAP E0-05).
@@ -457,12 +455,6 @@ fn a_locked_vault_defers_the_bring_up_to_the_unlock() {
         started - called
     );
     assert_eq!(f.startup(&id), StartupStatus::IdentityUnsettled);
-    let status = f
-        .engine
-        .block_on(f.session.vault_op(dw_vault::Vault::unlock_device))
-        .unwrap();
-    assert!(status.device_unlocked);
-    assert_eq!(f.startup(&id), StartupStatus::IdentityUnsettled);
     // Unsettled until the unlock: not reported as incomplete.
     assert!(
         f.rec
@@ -470,12 +462,13 @@ fn a_locked_vault_defers_the_bring_up_to_the_unlock() {
             .is_empty()
     );
 
-    f.engine
-        .block_on(
-            f.session
-                .vault_op(|v| v.unlock(PASSPHRASE, UnlockScope::Full)),
-        )
+    // A Touch ID or Windows Hello unlock runs it again, as a passphrase
+    // unlock does.
+    let status = f
+        .engine
+        .block_on(f.session.vault_op(dw_vault::Vault::unlock_device))
         .unwrap();
+    assert!(status.device_unlocked);
     f.wait_startup(&id, StartupStatus::Starting, Duration::from_secs(5));
     // The locked run's `finished_at` stays while the unlock's runs: its end
     // is the incomplete notice the locked run did not send.

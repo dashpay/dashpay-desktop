@@ -21,8 +21,9 @@
 
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use dw_appdb::{SqlValue, TableRows};
@@ -30,7 +31,9 @@ use dw_vault::{Credential, GrantPurpose, LockState, Vault, VaultError, WalletBac
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::compat::{TEMP_MARK, is_staging_name, move_new, publish_new_private, sync_dir};
+use crate::compat::{
+    TEMP_MARK, is_staging_name, move_new, publish_new_private, replace_private, sync_dir,
+};
 use crate::events::unix_now;
 use crate::gate::Lifecycle;
 use crate::keys::{AutoBackup, Checked, Origin};
@@ -58,12 +61,15 @@ pub const EXTENSION: &str = "dwbackup";
 /// The tag of a user's backup's staging file.
 const MANUAL_STAGING_TAG: &str = "dash-wallet-backup";
 /// Largest backup file read back.
-const MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 /// dw-appdb setting holding the automatic backup count.
 const KEEP_SETTING: &str = "backup.keep";
 /// dw-appdb setting, in a wallet's `local:` scope, holding when its latest
 /// automatic backup failed (UNIX seconds); absent once one succeeds.
 const AUTO_FAILED_SETTING: &str = "backup.auto_failed_at";
+/// dw-appdb setting naming the passphrase every copy the app made is known to
+/// have followed ([`Vault::old_copies_follow`], in hex).
+const COPIES_FOLLOWED_SETTING: &str = "backup.copies_followed";
 
 /// Why a backup call failed (`backup.*` codes).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -345,9 +351,21 @@ fn base64_value(v: &serde_json::Value) -> Option<Vec<u8>> {
 
 /// The header of a `.dwbackup` file (no decryption).
 pub fn read_header(path: &Path) -> Result<BackupHeader, EngineError> {
+    let meta = std::fs::metadata(path).map_err(|e| BackupFailure::Corrupt(e.to_string()))?;
+    if !meta.is_file() {
+        return Err(BackupFailure::Corrupt("not a regular file".into()).into());
+    }
+    let file = std::fs::File::open(path).map_err(|e| BackupFailure::Corrupt(e.to_string()))?;
+    if !file
+        .metadata()
+        .map_err(|e| BackupFailure::Corrupt(e.to_string()))?
+        .is_file()
+    {
+        return Err(BackupFailure::Corrupt("not a regular file".into()).into());
+    }
     let mut start = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(64 * 1024).read_to_end(&mut start))
+    file.take(64 * 1024)
+        .read_to_end(&mut start)
         .map_err(|e| BackupFailure::Corrupt(e.to_string()))?;
     let (header, _, _) = split_header(&start)?;
     Ok(header)
@@ -536,6 +554,67 @@ fn vault_failure(e: VaultError) -> EngineError {
     }
 }
 
+/// Which passphrase a backup file takes by itself
+/// ([`NetworkSession::backup_to_share`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpensWith {
+    /// The vault's passphrase of today.
+    Today,
+    /// One of its own: another vault's, or any where only this device opens
+    /// the vault. A restore from it took that very passphrase.
+    Own,
+    /// An earlier passphrase of this vault, or none. A restore from it may
+    /// have taken today's, with this vault's own key.
+    Earlier,
+}
+
+/// Wrong passphrases typed for backups this vault wrote, and for any in the
+/// app's own folder (one from before a wipe may take the same). Most are not
+/// checked as the vault's, whose count would lock the unlock out, but whoever
+/// holds an unlocked wallet must not try its passphrase on them without end:
+/// they wait as long as the vault's own would. Kept while the session is open;
+/// a restart needs the unlock.
+#[derive(Default)]
+struct Guesses {
+    failed: u32,
+    last: Option<Instant>,
+}
+
+impl Guesses {
+    fn wait(&self, now: Instant) -> Option<u64> {
+        let since = now.saturating_duration_since(self.last?);
+        let wait = Duration::from_secs(dw_vault::throttle_wait_secs(self.failed));
+        let left = wait.checked_sub(since)?;
+        (!left.is_zero()).then(|| left.as_secs() + 1)
+    }
+
+    /// Runs `open` unless a wait is on, and counts its wrong passphrase. A
+    /// right one starts the count anew where it `proves` whose wallet it is:
+    /// who knows only an earlier passphrase goes on counting.
+    fn guess<T>(
+        &mut self,
+        proves: bool,
+        now: impl Fn() -> Instant,
+        open: impl FnOnce() -> Result<T, VaultError>,
+    ) -> Result<T, VaultError> {
+        if let Some(retry_after_secs) = self.wait(now()) {
+            return Err(VaultError::Throttled { retry_after_secs });
+        }
+        let opened = open();
+        match &opened {
+            Ok(_) if proves => *self = Self::default(),
+            Ok(_) => {}
+            // The slot refused it, then the vault, whose own wait is on.
+            Err(VaultError::WrongPassphrase { .. } | VaultError::Throttled { .. }) => {
+                self.failed = self.failed.saturating_add(1);
+                self.last = Some(now());
+            }
+            Err(_) => {}
+        }
+        opened
+    }
+}
+
 /// Opens one bundle of a restore. A bundle of another vault opens only with
 /// its passphrase. One this vault wrote also opens with this vault's key,
 /// under a `RevealSecret` grant authorized with the credential a reveal of
@@ -547,12 +626,15 @@ fn vault_failure(e: VaultError) -> EngineError {
 /// passphrase is checked as the vault's (and counted) only for a bundle
 /// that just the vault's key opens with it ([`Vault::own_key_only`]: one
 /// made before a passphrase change, after its slot was tried, or an
-/// automatic backup from before `encrypt`).
+/// automatic backup from before `encrypt`). Without `typed`, a secret only
+/// the device keeps opens the vault: no words the user types can be it, and
+/// guessing an old passphrase must not lock out the PIN.
 fn open_bundle(
     vault: &Vault,
     bundle: &WalletBackupBundle,
     passphrase: Option<&[u8]>,
     header: &[u8],
+    typed: bool,
 ) -> Result<(dw_vault::WalletSecret, Zeroizing<Vec<u8>>), VaultError> {
     let by_slot = || vault.open_backup_bundle(bundle, passphrase, None, header);
     let wallet = match bundle.wallet_id() {
@@ -564,7 +646,7 @@ fn open_bundle(
     } else {
         match (by_slot(), passphrase) {
             (Err(VaultError::WrongPassphrase { .. } | VaultError::CredentialRequired), Some(p))
-                if vault.own_key_only(bundle) =>
+                if typed && vault.own_key_only(bundle) =>
             {
                 Credential::Passphrase(p)
             }
@@ -777,6 +859,9 @@ impl NetworkSession {
         ) {
             return Err(BackupFailure::VaultLocked.into());
         }
+        let typed = !self.vault_is_device_bound().await;
+        let guesses = Arc::clone(&self.backups.guesses);
+        let in_app = path.parent() == Some(self.backup_directory().as_path());
         // Read and open every bundle before anything is stored.
         let opened = self
             .on_runtime(async move {
@@ -797,13 +882,26 @@ impl NetworkSession {
                     let ids = bundle_ids(&header, &body)?;
                     let mut out = Vec::new();
                     for (bundle, id) in body.bundles.iter().zip(ids) {
-                        let (secret, plain) = open_bundle(
-                            &vault,
-                            bundle,
-                            passphrase.as_deref().map(|p| &p[..]),
-                            header_line,
-                        )
-                        .map_err(vault_failure)?;
+                        let open = || {
+                            let passphrase = passphrase.as_deref().map(|p| &p[..]);
+                            open_bundle(&vault, bundle, passphrase, header_line, typed)
+                        };
+                        let (secret, plain) = if in_app || vault.wrote_bundle(bundle) {
+                            // Where only the device opens the vault, no passphrase is at stake.
+                            let proves = !typed || vault.takes_current_passphrase(bundle);
+                            let mut guesses = guesses.lock().unwrap_or_else(|e| e.into_inner());
+                            guesses.guess(proves, Instant::now, open)
+                        } else {
+                            open()
+                        }
+                        .map_err(|e| match e {
+                            // Sealed to the vault's own key: with only the device opening
+                            // the vault, no passphrase opens it.
+                            VaultError::CredentialRequired if !typed => {
+                                BackupFailure::WrongPassphrase.into()
+                            }
+                            e => vault_failure(e),
+                        })?;
                         let payload: Payload = serde_json::from_slice(&plain)
                             .map_err(|e| BackupFailure::Corrupt(format!("payload: {e}")))?;
                         out.push((id, secret, payload));
@@ -913,7 +1011,9 @@ impl NetworkSession {
         }
         strip_name_bidi_controls(&mut tables);
         let issued = bundled_issued(&tables, id)?;
-        let lookahead = bundled_lookahead(&tables, id)?;
+        // Checked only: a restore scans no fewer addresses ahead than any
+        // bundle's.
+        bundled_lookahead(&tables, id)?;
         let existed = self.manager()?.get_wallet(&id.0).await.is_some();
         // A wallet already there gets back, if the restore fails later, the
         // settings it writes: its range and the bundle's rows (its salt).
@@ -939,9 +1039,7 @@ impl NetworkSession {
             name: (payload.name.as_deref())
                 .map(crate::wallets::without_bidi_controls)
                 .filter(|n| !n.trim().is_empty()),
-            // A wallet there before gets it with its rows, as on main: an
-            // attach would rewind it before the restore commits.
-            lookahead: lookahead.filter(|_| !existed),
+            lookahead: None,
         };
         match self
             .import_secret_locked(
@@ -989,6 +1087,7 @@ impl NetworkSession {
         self.platform.recovery.fence_names(&id);
         removal?;
         self.hub.forget_wallet(&id);
+        self.clear_coinjoin_rounds_history(id);
         self.coin_fences.forget(&id);
         let (persister, appdb) = (Arc::clone(&live.persister), Arc::clone(&live.appdb));
         #[cfg(test)]
@@ -1087,6 +1186,78 @@ impl NetworkSession {
         .await
     }
 
+    /// Every backup in the network's backup folder, newest first: the
+    /// automatic ones and those of "Back up wallet" (`automatic` says which).
+    /// Rotation and its count never look at the latter.
+    pub async fn backups(self: &Arc<Self>) -> Result<Vec<BackupInfo>, EngineError> {
+        drop(self.try_enter()?);
+        let (dir, network) = (self.backup_directory(), self.network.dir_name());
+        self.on_runtime(async move {
+            tokio::task::spawn_blocking(move || list_all(&dir, &network)).await?
+        })
+        .await
+    }
+
+    /// The backup at `path`, read once, and what opens these very bytes on
+    /// another device, where this vault's key does not help: `Earlier` where
+    /// they can't tell. `None` when no backup file is there any more.
+    pub async fn backup_to_share(
+        self: &Arc<Self>,
+        path: PathBuf,
+    ) -> Result<Option<(Vec<u8>, OpensWith)>, EngineError> {
+        let typed = !self.vault_is_device_bound().await;
+        let vault = self.vault.clone();
+        let opens_with = move |bytes: &[u8]| -> Result<OpensWith, EngineError> {
+            let (_, _, body) = split_header(bytes)?;
+            let body: Body = parse_body(body)?;
+            let all = |of: &dyn Fn(&WalletBackupBundle) -> bool| body.bundles.iter().all(of);
+            Ok(if typed && all(&|b| vault.takes_current_passphrase(b)) {
+                OpensWith::Today
+            } else if all(&|b| b.has_passphrase_slot() && !(typed && vault.own_key_only(b))) {
+                OpensWith::Own
+            } else {
+                OpensWith::Earlier
+            })
+        };
+        let read = move || {
+            let Some(bytes) = read_file(&path)? else {
+                return Ok(None);
+            };
+            let opens = opens_with(&bytes).unwrap_or(OpensWith::Earlier);
+            Ok(Some((bytes, opens)))
+        };
+        tokio::task::spawn_blocking(read).await?
+    }
+
+    /// Whether the backup folder holds a backup of a wallet that is here, with
+    /// or without its keys, that an earlier passphrase may open: one with a
+    /// passphrase slot that does not take what opens the vault now. For a
+    /// locked vault whose device lost its key: none that this key alone opens.
+    pub async fn has_earlier_backup(&self) -> Result<bool, EngineError> {
+        let wallets = self.wallet_load_states()?;
+        let vault = self.vault.clone();
+        let (dir, network) = (self.backup_directory(), self.network.dir_name());
+        let look = move || -> Result<bool, EngineError> {
+            for backup in list_all(&dir, &network)? {
+                if !wallets.iter().any(|w| w.wallet_id == backup.wallet_id) {
+                    continue;
+                }
+                let Some(bytes) = read_file(&backup.path)? else {
+                    continue;
+                };
+                let (_, _, body) = split_header(&bytes)?;
+                let earlier = |b: &WalletBackupBundle| {
+                    b.has_passphrase_slot() && !vault.takes_current_passphrase(b)
+                };
+                if parse_body(body)?.bundles.iter().all(earlier) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        tokio::task::spawn_blocking(look).await?
+    }
+
     pub fn backup_policy(&self) -> Result<BackupPolicy, EngineError> {
         let _op = self.try_enter()?;
         Ok(BackupPolicy {
@@ -1095,8 +1266,9 @@ impl NetworkSession {
         })
     }
 
-    /// Sets how many automatic backups to keep per wallet (0..=10) and
-    /// deletes the oldest beyond the new count.
+    /// Sets how many automatic backups to keep per wallet (0..=10). Deletes
+    /// no backup: each wallet's oldest beyond the count go when its next
+    /// automatic backup is written, and with 0 none is written.
     pub async fn set_backup_policy(
         self: &Arc<Self>,
         keep: u32,
@@ -1111,7 +1283,6 @@ impl NetworkSession {
             let _op = this.enter().await?;
             let _policy = this.backups.hold_policy().await;
             let appdb = this.live()?.appdb;
-            let (dir, network) = (this.backup_directory(), this.network.dir_name());
             tokio::task::spawn_blocking(move || -> Result<(), EngineError> {
                 let value = keep.to_string();
                 if keep == 0 {
@@ -1124,7 +1295,7 @@ impl NetworkSession {
                 } else {
                     appdb.set_setting("", KEEP_SETTING, Some(&value))?;
                 }
-                prune(&dir, &network, None, keep, None)
+                Ok(())
             })
             .await??;
             Ok(BackupPolicy {
@@ -1194,6 +1365,7 @@ impl NetworkSession {
     /// `Notice{BackupFailed}`; a missing data key skips quietly (dash-qt
     /// backs up when the wallet loads; here the key may not be there yet),
     /// and so does a backup of the same minute that is already written.
+    /// None is made of a device-bound vault ([`Self::set_device_bound`]).
     /// With `keep` 0 it only deletes the wallet's record. Runs under the
     /// wallet lifecycle lock (a wallet removed or a restore rolled back is
     /// not backed up) and the policy lock (`set_backup_policy` waits for
@@ -1220,6 +1392,13 @@ impl NetworkSession {
             LockState::Unlocked | LockState::Unencrypted
         ) {
             return AutomaticRun::Locked;
+        }
+        if self.vault_is_device_bound().await {
+            if self.automatic_backup_failed(id).await {
+                self.record_automatic_outcome(id, None).await;
+                self.emit_backups();
+            }
+            return AutomaticRun::Done;
         }
         let dir = self.backup_directory();
         let network = self.network.dir_name();
@@ -1275,6 +1454,14 @@ impl NetworkSession {
         crate::coins::pause_at(&self.backups.pause).await;
         let result = async {
             let bytes = self.backup_bytes(id, None, true).await?;
+            #[cfg(test)]
+            self.backups.sealed.fetch_add(1, Ordering::SeqCst);
+            // The vault may have become device-bound since the check above.
+            // Its slot is written before its key changes, so a file sealed
+            // under the new key finds the slot here.
+            if self.vault_is_device_bound().await {
+                return Ok(false);
+            }
             let (data_dir, d) = (self.data_dir().to_path_buf(), dir.clone());
             tokio::task::spawn_blocking(move || -> Result<bool, EngineError> {
                 crate::fsutil::create_owned_dir(&data_dir, Path::new(BACKUP_DIR))?;
@@ -1393,6 +1580,26 @@ impl NetworkSession {
         }
     }
 
+    /// Asks `bound` before each automatic backup, and again once its bytes
+    /// are sealed: a file sealed under a secret only this device keeps opens
+    /// nowhere else, and goes with the wallet, so none is made. Once per
+    /// session, before a wallet opens.
+    pub fn set_device_bound(&self, bound: DeviceBound) {
+        let _ = self.backups.device_bound.set(bound);
+    }
+
+    async fn vault_is_device_bound(&self) -> bool {
+        let Some(bound) = self.backups.device_bound.get().cloned() else {
+            return false;
+        };
+        let Some(id) = self.vault.vault_id() else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || bound(&id))
+            .await
+            .unwrap_or(true)
+    }
+
     /// Starts an automatic backup of `id` in the background.
     pub(crate) fn schedule_automatic_backup(self: &Arc<Self>, id: WalletId) {
         #[cfg(test)]
@@ -1409,17 +1616,24 @@ impl NetworkSession {
     /// Starts an automatic backup of every wallet in the background, once
     /// per session: at open (dash-qt backs a wallet up when it loads,
     /// QT-116), or while an encrypted vault is locked then, at its first
-    /// unlock. A wallet that finds the vault locked again ends the run, and
-    /// the next unlock starts it over (at once, if one came while the run
-    /// was ending).
+    /// unlock. A wallet that finds the vault locked again, or unlocked
+    /// without the key a backup is sealed with (a phone's biometric unlock,
+    /// [`Vault::unlock_quick`]), ends the run, and the next unlock, or the
+    /// passphrase given to the open vault, starts it over (at once, if one
+    /// came since the run started).
     pub(crate) fn back_up_every_wallet_once(self: &Arc<Self>) {
         if !matches!(
             self.vault.lock_state(),
             LockState::Unlocked | LockState::Unencrypted
-        ) || self.backups.started.swap(true, Ordering::SeqCst)
-        {
+        ) {
             return;
         }
+        // Before `started` is read, so a run that is ending can't miss it.
+        self.backups.asked_again.store(true, Ordering::SeqCst);
+        if self.backups.started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.backups.asked_again.store(false, Ordering::SeqCst);
         #[cfg(test)]
         self.backups.runs.fetch_add(1, Ordering::SeqCst);
         let this = Arc::clone(self);
@@ -1428,14 +1642,22 @@ impl NetworkSession {
                 this.backups.started.store(false, Ordering::SeqCst);
                 return;
             };
+            let mut run = AutomaticRun::Done;
             for id in manager.list_wallet_ids_blocking() {
                 let Ok(_op) = this.enter().await else { return };
-                if this.automatic_backup(WalletId(id)).await == AutomaticRun::Locked {
-                    #[cfg(test)]
-                    crate::coins::pause_at(&this.backups.pause_locked).await;
-                    this.backups.started.store(false, Ordering::SeqCst);
-                    this.back_up_every_wallet_once();
+                run = this.automatic_backup(WalletId(id)).await;
+                if run == AutomaticRun::Locked {
                     break;
+                }
+            }
+            if run == AutomaticRun::Locked
+                || this.make_old_copies_over().await == AutomaticRun::Locked
+            {
+                #[cfg(test)]
+                crate::coins::pause_at(&this.backups.pause_locked).await;
+                this.backups.started.store(false, Ordering::SeqCst);
+                if this.backups.asked_again.load(Ordering::SeqCst) {
+                    this.back_up_every_wallet_once();
                 }
             }
             #[cfg(test)]
@@ -1447,9 +1669,220 @@ impl NetworkSession {
     /// passphrase change): the backups made this session are sealed under
     /// the credential it replaced, so every wallet is backed up again, now
     /// or at the next unlock.
-    pub(crate) fn back_up_after_credential_change(self: &Arc<Self>) {
+    pub fn back_up_after_credential_change(self: &Arc<Self>) {
         self.backups.started.store(false, Ordering::SeqCst);
         self.back_up_every_wallet_once();
+    }
+}
+
+impl NetworkSession {
+    /// Runs `change`, which replaces the vault's passphrase, while no
+    /// [`Self::make_old_copies_over`] does: one that began under the earlier
+    /// passphrase would seal copies to a secret they were not meant for.
+    pub(crate) async fn changing_passphrase<T>(
+        self: &Arc<Self>,
+        change: impl Future<Output = Result<T, EngineError>>,
+    ) -> Result<T, EngineError> {
+        let _copies = self.backups.old_copies.lock().await;
+        change.await
+    }
+
+    /// The passphrase the copies the app made have yet to follow, if any, of
+    /// a vault that is not device-bound. One an earlier version set counts
+    /// where the host said which vaults are ([`Self::set_device_bound`]).
+    pub(crate) fn copies_to_follow(&self) -> Result<Option<String>, EngineError> {
+        let typed = self.backups.device_bound.get().is_some();
+        let Some(to) = self.vault.old_copies_follow(typed).map(hex::encode) else {
+            return Ok(None);
+        };
+        let followed = self.live()?.appdb.setting("", COPIES_FOLLOWED_SETTING)?;
+        Ok(Some(to).filter(|to| followed.as_ref() != Some(to)))
+    }
+
+    /// After a passphrase change to one the user types, or at the first
+    /// unlock that brings the backup key after an update from a version that
+    /// did not do this (a phone's biometric unlock does not), once the
+    /// wallets' backups under it are written: the automatic backups this
+    /// vault made under an earlier passphrase are made over to open with the
+    /// new one instead. Nothing is deleted. A file the user saved is never
+    /// touched, nor one that is not, on the very bytes rewritten, a whole
+    /// automatic backup of its name's wallet: what can't be told, read or
+    /// written durably stays as it is, and is tried again after the next
+    /// start or change. `Locked` when the backup key is missing: the next
+    /// unlock that brings it goes on.
+    /// While the vault counts as device-bound no backup is written
+    /// ([`Self::set_device_bound`]), so all of it waits.
+    async fn make_old_copies_over(self: &Arc<Self>) -> AutomaticRun {
+        // Before the gate, as a passphrase change takes them: a close waits
+        // for whoever is inside.
+        let _copies = self.backups.old_copies.lock().await;
+        let Ok(_op) = self.enter().await else {
+            return AutomaticRun::Done;
+        };
+        if self.vault_is_device_bound().await {
+            return AutomaticRun::Done;
+        }
+        let _policy = self.backups.hold_policy().await;
+        let this = Arc::clone(self);
+        let made = tokio::task::spawn_blocking(move || this.make_old_copies_over_now()).await;
+        match made {
+            Ok(Ok(false)) => {}
+            Ok(Ok(true)) => self.emit_backups(),
+            Ok(Err(EngineError::Backup(BackupFailure::VaultLocked))) => {
+                return AutomaticRun::Locked;
+            }
+            Ok(Err(e)) => tracing::warn!(error = %e, "old backups wait for a later start"),
+            Err(e) => tracing::warn!(error = %e, "old backups wait for a later start"),
+        }
+        AutomaticRun::Done
+    }
+
+    /// [`Self::make_old_copies_over`]; whether a backup changed.
+    fn make_old_copies_over_now(&self) -> Result<bool, EngineError> {
+        let Some(to) = self.copies_to_follow()? else {
+            return Ok(false);
+        };
+        let network = self.network.dir_name();
+        let dir = self.backup_directory();
+        let mut names = Vec::new();
+        match std::fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() => {
+                for entry in std::fs::read_dir(&dir)? {
+                    names.push(entry?.file_name());
+                }
+            }
+            // Whose folder a link leads to can't be told.
+            Ok(_) => {
+                return Err(EngineError::Storage(
+                    "the folder of the automatic backups is a link".into(),
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        let (mut changed, mut waits) = (false, false);
+        for name in names {
+            let Some(id) = automatic_wallet(&name.to_string_lossy()) else {
+                continue;
+            };
+            let path = dir.join(name);
+            match self.make_copy_over(&path, id, &network) {
+                Ok(made) => changed |= made,
+                Err(e @ EngineError::Backup(BackupFailure::VaultLocked)) => return Err(e),
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), error = %e, "an automatic backup was not made over for the new passphrase");
+                    waits = true;
+                }
+            }
+        }
+        if !waits {
+            let appdb = self.live()?.appdb;
+            appdb.set_setting("", COPIES_FOLLOWED_SETTING, Some(&to))?;
+        }
+        Ok(changed)
+    }
+
+    /// Makes the file at `path`, whose name is an automatic backup's of `id`,
+    /// open with the vault's passphrase; `false`, with nothing written, for
+    /// one that need not or can't be made over.
+    fn make_copy_over(
+        &self,
+        path: &Path,
+        id: WalletId,
+        network: &str,
+    ) -> Result<bool, EngineError> {
+        let Some(file) = OwnBackup::read(path, id, network)? else {
+            return Ok(false);
+        };
+        if !(self.vault.own_key_only(&file.bundle) && file.bundle.has_passphrase_slot()) {
+            return Ok(false);
+        }
+        let next = match self.vault.reseal_backup_bundle(&file.bundle, file.header()) {
+            Ok(next) => next,
+            // From before backups had a key of their own, or damaged.
+            Err(VaultError::InvalidArgument(_) | VaultError::Corrupt(_)) => return Ok(false),
+            Err(e) => return Err(vault_failure(e)),
+        };
+        replace_private(path, &file.bytes, &file.with(&next)?, &id.to_string())?;
+        Ok(true)
+    }
+}
+
+/// The bytes of the regular file at `path`, never through a link. `None` when
+/// something else is there, more than [`MAX_FILE_BYTES`], or nothing.
+fn read_file(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_FILE_BYTES => {}
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => return Ok(None),
+    }
+    let file = match dw_fs::open_regular_read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    let mut bytes = Vec::new();
+    // It may grow meanwhile.
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= MAX_FILE_BYTES).then_some(bytes))
+}
+
+/// An automatic backup file as read: the lines before its body, kept byte
+/// for byte, and its one bundle.
+struct OwnBackup {
+    bytes: Vec<u8>,
+    header: std::ops::Range<usize>,
+    body: serde_json::Value,
+    bundle: WalletBackupBundle,
+}
+
+impl OwnBackup {
+    /// The automatic backup of `id` on `network` at `path`. `None` when what
+    /// is there is something else: a link, a file the user saved (its header
+    /// does not say automatic), a damaged one or one of a later version.
+    /// `Err` when it could not be read.
+    fn read(path: &Path, id: WalletId, network: &str) -> Result<Option<Self>, EngineError> {
+        Ok(read_file(path)?.and_then(|bytes| Self::parse(bytes, id, network)))
+    }
+
+    fn parse(bytes: Vec<u8>, id: WalletId, network: &str) -> Option<Self> {
+        let (header, line, body) = split_header(&bytes).ok()?;
+        let parsed = parse_body(body).ok()?;
+        if !header.automatic
+            || header.network != network
+            || bundle_ids(&header, &parsed).ok()? != [id]
+        {
+            return None;
+        }
+        let at = bytes.len() - body.len();
+        let header = at - 1 - line.len()..at - 1;
+        let body = serde_json::from_slice(body).ok()?;
+        let [bundle] = <[_; 1]>::try_from(parsed.bundles).ok()?;
+        Some(Self {
+            bytes,
+            header,
+            body,
+            bundle,
+        })
+    }
+
+    /// The header line, which the payload is sealed with.
+    fn header(&self) -> &[u8] {
+        &self.bytes[self.header.clone()]
+    }
+
+    /// The file with `next` for its bundle, whatever else its body holds.
+    fn with(&self, next: &WalletBackupBundle) -> Result<Vec<u8>, EngineError> {
+        let corrupt = |e: serde_json::Error| BackupFailure::Corrupt(format!("body: {e}"));
+        let mut body = self.body.clone();
+        body["bundles"][0]["slot"] = serde_json::to_value(next).map_err(corrupt)?["slot"].take();
+        let mut bytes = self.bytes[..=self.header.end].to_vec();
+        serde_json::to_writer(&mut bytes, &body).map_err(corrupt)?;
+        bytes.push(b'\n');
+        let (_, header, body) = split_header(&bytes)?;
+        if header != self.header() || parse_body(body)?.bundles != [next.clone()] {
+            return Err(BackupFailure::Corrupt("the rewritten backup".into()).into());
+        }
+        Ok(bytes)
     }
 }
 
@@ -1519,6 +1952,10 @@ fn set_aside(path: &Path) -> std::io::Result<()> {
 /// The suffix of an automatic backup file set aside as incomplete.
 const INCOMPLETE: &str = ".incomplete";
 
+/// Whether the vault with this id opens with a secret only this device keeps
+/// (a phone's PIN, biometric or lock).
+pub type DeviceBound = Arc<dyn Fn(&[u8]) -> bool + Send + Sync>;
+
 /// What [`NetworkSession::automatic_backup`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AutomaticRun {
@@ -1533,8 +1970,15 @@ pub(crate) enum AutomaticRun {
 pub(crate) struct BackupRuntime {
     /// [`NetworkSession::back_up_every_wallet_once`] ran.
     started: AtomicBool,
+    /// It was called again since that run started.
+    asked_again: AtomicBool,
     /// Orders `set_backup_policy` with each automatic backup.
     policy: tokio::sync::Mutex<()>,
+    /// Held while the vault's passphrase changes and while the old copies
+    /// follow it: taken before every other lock.
+    old_copies: tokio::sync::Mutex<()>,
+    device_bound: std::sync::OnceLock<DeviceBound>,
+    guesses: Arc<Mutex<Guesses>>,
     /// Wallets whose automatic backup is being written.
     in_flight: std::sync::Mutex<std::collections::HashSet<WalletId>>,
     /// Tests: how often it ran, and how often its run ended.
@@ -1548,6 +1992,9 @@ pub(crate) struct BackupRuntime {
     scheduled: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     scheduled_done: std::sync::atomic::AtomicUsize,
+    /// Tests: how many automatic backups have had their bytes sealed.
+    #[cfg(test)]
+    pub(crate) sealed: std::sync::atomic::AtomicUsize,
     /// Tests: holds the next automatic backup after its same-minute check.
     #[cfg(test)]
     pub(crate) pause: std::sync::Mutex<Option<Arc<crate::coins::TestPause>>>,
@@ -1597,9 +2044,59 @@ impl BackupRuntime {
     }
 }
 
+/// The complete backups directly in `dir`, no links: those the rotation made,
+/// under their own names, and those the user asked for, under any.
+fn list_all(dir: &Path, network: &str) -> Result<Vec<BackupInfo>, EngineError> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        if name.starts_with('.') || path.extension().is_none_or(|e| e != EXTENSION) {
+            continue;
+        }
+        // Of the entry itself: a link is none of the app's own files.
+        let Ok(meta) = path.symlink_metadata() else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+            continue;
+        }
+        let Ok(header) = read_header(&path) else {
+            continue;
+        };
+        let [id] = &header.wallet_ids[..] else {
+            continue;
+        };
+        let Ok(id) = id.parse::<WalletId>() else {
+            continue;
+        };
+        if header.automatic && automatic_wallet(&name) != Some(id) {
+            continue;
+        }
+        let Ok(AtName::Complete(header)) = check_automatic(&path, id, network) else {
+            continue;
+        };
+        out.push(BackupInfo {
+            size_bytes: meta.len(),
+            path,
+            wallet_id: id,
+            created_at: header.created_at,
+            automatic: header.automatic,
+        });
+    }
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.path.cmp(&a.path)));
+    Ok(out)
+}
+
 /// The complete automatic backups of `network` in `dir` (of `wallet` only,
 /// when given), newest first. A file that is not a complete backup of the
-/// wallet its name names is skipped.
+/// wallet its name names is skipped, and so is one the user saved.
 fn list_automatic(
     dir: &Path,
     network: &str,
@@ -1623,6 +2120,9 @@ fn list_automatic(
         let Ok(AtName::Complete(header)) = check_automatic(&path, id, network) else {
             continue;
         };
+        if !header.automatic {
+            continue;
+        }
         out.push(BackupInfo {
             size_bytes: entry.metadata().map(|m| m.len()).unwrap_or(0),
             path,
@@ -1934,8 +2434,58 @@ mod tests {
             let bytes = std::fs::read(&path).unwrap();
             let (_, header_line, body) = split_header(&bytes).unwrap();
             let body: Body = serde_json::from_slice(body).unwrap();
-            open_bundle(session.vault(), &body.bundles[0], Some(b"pw"), header_line).unwrap();
+            open_bundle(
+                session.vault(),
+                &body.bundles[0],
+                Some(b"pw"),
+                header_line,
+                true,
+            )
+            .unwrap();
         }
+    }
+
+    /// Three wrong ones are free, then the vault's waits; the right one while
+    /// a wait is on waits too, and after it starts the count anew.
+    #[test]
+    fn wrong_passphrases_of_a_backup_wait_like_the_vaults() {
+        let start = Instant::now();
+        let at = |secs| move || start + Duration::from_secs(secs);
+        let wrong = || {
+            Err::<(), _>(VaultError::WrongPassphrase {
+                failed_attempts: 0,
+                retry_after_secs: None,
+            })
+        };
+        let mut guesses = Guesses::default();
+        for _ in 0..3 {
+            assert_eq!(guesses.guess(true, at(0), wrong), wrong());
+        }
+        let waits = |g: &mut Guesses, secs| {
+            let asked = g.guess(true, at(secs), || panic!("tried during the wait"));
+            matches!(asked, Err::<(), _>(VaultError::Throttled { .. }))
+        };
+        assert!(waits(&mut guesses, 0) && waits(&mut guesses, 59));
+        assert_eq!(guesses.guess(true, at(60), wrong), wrong());
+        assert!(waits(&mut guesses, 60 + 359));
+        assert_eq!(guesses.guess(true, at(60 + 360), || Ok(())), Ok(()));
+        for _ in 0..2 {
+            assert_eq!(guesses.guess(true, at(421), wrong), wrong());
+        }
+        // Another failure is no guess.
+        assert!(
+            guesses
+                .guess(true, at(421), || Err::<(), _>(VaultError::NotEncrypted))
+                .is_err()
+        );
+        assert_eq!(guesses.guess(true, at(421), || Ok(())), Ok(()));
+        // An earlier passphrase opens its backup and clears nothing.
+        for _ in 0..2 {
+            assert_eq!(guesses.guess(true, at(422), wrong), wrong());
+        }
+        assert_eq!(guesses.guess(false, at(422), || Ok(())), Ok(()));
+        assert_eq!(guesses.guess(true, at(422), wrong), wrong());
+        assert!(waits(&mut guesses, 422));
     }
 
     /// Review DW-E0-03 r3: a restore opens a bundle of this vault with its
@@ -1972,15 +2522,15 @@ mod tests {
         let v = vault(&dir.path().join("enc"), Some(b"old pw"));
         let bundle = v.backup_bundle(&w, None, b"p", b"h").unwrap();
         assert_eq!(
-            open_bundle(&v, &bundle, None, b"h").unwrap_err(),
+            open_bundle(&v, &bundle, None, b"h", true).unwrap_err(),
             VaultError::NotEncrypted
         );
-        open_bundle(&v, &bundle, Some(b"old pw"), b"h").unwrap();
+        open_bundle(&v, &bundle, Some(b"old pw"), b"h", true).unwrap();
         v.change_passphrase(b"old pw", b"new pw").unwrap();
         // The slot still takes the old passphrase; the new one opens it
         // through the vault's key, under a grant.
-        open_bundle(&v, &bundle, Some(b"old pw"), b"h").unwrap();
-        let (secret, payload) = open_bundle(&v, &bundle, Some(b"new pw"), b"h").unwrap();
+        open_bundle(&v, &bundle, Some(b"old pw"), b"h", true).unwrap();
+        let (secret, payload) = open_bundle(&v, &bundle, Some(b"new pw"), b"h", true).unwrap();
         assert_eq!(
             (&secret.mnemonic[..], &payload[..]),
             (&b"phrase"[..], &b"p"[..])
@@ -1992,16 +2542,16 @@ mod tests {
         assert!(!v.own_key_only(&current) && v.own_key_only(&bundle));
         for _ in 0..3 {
             assert!(matches!(
-                open_bundle(&v, &current, Some(b"wrong"), b"h"),
+                open_bundle(&v, &current, Some(b"wrong"), b"h", true),
                 Err(VaultError::WrongPassphrase { .. })
             ));
         }
         assert_eq!(v.status().failed_attempts, 0);
-        open_bundle(&v, &current, Some(b"new pw"), b"h").unwrap();
+        open_bundle(&v, &current, Some(b"new pw"), b"h", true).unwrap();
         // One made under the old passphrase: only the vault's key opens it
         // with the new one, so a wrong one is checked (and counted) there.
         assert!(matches!(
-            open_bundle(&v, &bundle, Some(b"wrong"), b"h"),
+            open_bundle(&v, &bundle, Some(b"wrong"), b"h", true),
             Err(VaultError::WrongPassphrase { .. })
         ));
         assert_eq!(v.status().failed_attempts, 1);
@@ -2015,7 +2565,7 @@ mod tests {
                 .unwrap_err(),
             VaultError::NotEncrypted
         );
-        open_bundle(&v, &automatic, None, b"h").unwrap();
+        open_bundle(&v, &automatic, None, b"h", true).unwrap();
 
         // After `encrypt`: the automatic backup opens with the vault
         // passphrase through the vault's key; a mistyped backup passphrase
@@ -2027,15 +2577,15 @@ mod tests {
         v.unlock(b"vault pw", UnlockScope::Full).unwrap();
         assert!(v.own_key_only(&automatic) && !v.own_key_only(&with_pw));
         assert_eq!(
-            open_bundle(&v, &automatic, None, b"h").unwrap_err(),
+            open_bundle(&v, &automatic, None, b"h", true).unwrap_err(),
             VaultError::NotEncrypted
         );
-        open_bundle(&v, &automatic, Some(b"vault pw"), b"h").unwrap();
+        open_bundle(&v, &automatic, Some(b"vault pw"), b"h", true).unwrap();
         assert!(matches!(
-            open_bundle(&v, &with_pw, Some(b"typo"), b"h"),
+            open_bundle(&v, &with_pw, Some(b"typo"), b"h", true),
             Err(VaultError::WrongPassphrase { .. })
         ));
         assert_eq!(v.status().failed_attempts, 0);
-        open_bundle(&v, &with_pw, Some(b"backup pw"), b"h").unwrap();
+        open_bundle(&v, &with_pw, Some(b"backup pw"), b"h", true).unwrap();
     }
 }

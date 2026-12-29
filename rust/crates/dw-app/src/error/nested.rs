@@ -23,6 +23,7 @@ use dw_engine::{
 use dw_vault::SignerError;
 
 use super::{AppError, ErrorCode, ErrorData, codes};
+use crate::api::vault::{GrantPurposeSpec, PaymentTarget};
 
 codes! {
     /// `SignerError`: the vault signer refused or failed. dw-ffi folds these
@@ -54,6 +55,9 @@ codes! {
         OutpointUnavailable = "send.outpoint_unavailable",
         AbsurdFee = "send.absurd_fee",
         TxTooLarge = "send.tx_too_large",
+        /// The payment's unconfirmed ancestors would pass the mempool's
+        /// chain limits: the network would refuse it.
+        TooLongMempoolChain = "send.too_long_mempool_chain",
         InvalidChangeAddress = "send.invalid_change_address",
         WatchOnly = "send.watch_only",
         Restored = "send.restored",
@@ -98,6 +102,8 @@ codes! {
         PassphraseRequired = "compat.passphrase_required",
         WrongPassphrase = "compat.wrong_passphrase",
         NoHdChain = "compat.no_hd_chain",
+        NoPrivateKeys = "compat.no_private_keys",
+        UnsupportedHdMaterial = "compat.unsupported_hd_material",
         NetworkMismatch = "compat.network_mismatch",
         InvalidKeyMaterial = "compat.invalid_key_material",
         WatchOnly = "compat.watch_only",
@@ -105,6 +111,7 @@ codes! {
         TooManyPlainKeys = "compat.too_many_plain_keys",
         WalletTooLarge = "compat.wallet_too_large",
         ExtraHdAccount = "compat.extra_hd_account",
+        NotFlushed = "compat.not_flushed",
     }
 }
 
@@ -243,10 +250,27 @@ impl From<ConsoleFailure> for AppError {
                 }),
             ),
             F::NotAvailable(_) => (ConsoleCode::NotAvailable.into(), None),
-            F::AuthorizationRequired { purpose, wallet } => (
+            F::AuthorizationRequired {
+                purpose,
+                wallet,
+                payment,
+            } => (
                 ConsoleCode::AuthorizationRequired.into(),
                 Some(ErrorData::Authorize {
-                    purpose: Box::new(purpose.into()),
+                    purpose: Box::new(match payment {
+                        Some(p) => GrantPurposeSpec::Payment {
+                            max_duffs: purpose.quick_unlock_value().unwrap_or(0),
+                            to: PaymentTarget::Address {
+                                address: p.address,
+                                amount_duffs: p.amount,
+                                received_duffs: p.received,
+                            },
+                        },
+                        None => match GrantPurposeSpec::try_from(purpose) {
+                            Ok(purpose) => purpose,
+                            Err(unnamed) => return unnamed.into(),
+                        },
+                    }),
                     wallet_id: wallet.map(|w| w.to_string()),
                 }),
             ),
@@ -308,6 +332,7 @@ impl From<SendFailure> for AppError {
                 }),
             ),
             F::TxTooLarge => (SendCode::TxTooLarge.into(), None),
+            F::TooLongMempoolChain => (SendCode::TooLongMempoolChain.into(), None),
             F::InvalidChangeAddress => (SendCode::InvalidChangeAddress.into(), None),
             F::WatchOnly => (SendCode::WatchOnly.into(), None),
             F::Restored => (SendCode::Restored.into(), None),
@@ -362,9 +387,12 @@ impl From<CompatFailure> for AppError {
             F::FileUnreadable(_) => (CompatCode::FileUnreadable.into(), None),
             F::UnsupportedFormat(_) => (CompatCode::UnsupportedFormat.into(), None),
             F::Corrupt(_) => (CompatCode::Corrupt.into(), None),
+            F::NotFlushed(_) => (CompatCode::NotFlushed.into(), None),
             F::PassphraseRequired => (CompatCode::PassphraseRequired.into(), None),
             F::WrongPassphrase => (CompatCode::WrongPassphrase.into(), None),
             F::NoHdChain => (CompatCode::NoHdChain.into(), None),
+            F::NoPrivateKeys => (CompatCode::NoPrivateKeys.into(), None),
+            F::UnsupportedHdMaterial(_) => (CompatCode::UnsupportedHdMaterial.into(), None),
             F::NetworkMismatch { mainnet } => (
                 CompatCode::NetworkMismatch.into(),
                 Some(ErrorData::KeysNetwork { mainnet }),
@@ -556,6 +584,10 @@ mod tests {
             (SendFailure::AbsurdFee { fee: 9 }, "send.absurd_fee"),
             (SendFailure::TxTooLarge, "send.tx_too_large"),
             (
+                SendFailure::TooLongMempoolChain,
+                "send.too_long_mempool_chain",
+            ),
+            (
                 SendFailure::InvalidChangeAddress,
                 "send.invalid_change_address",
             ),
@@ -634,12 +666,18 @@ mod tests {
                 "compat.unsupported_format",
             ),
             (CompatFailure::Corrupt(s()), "compat.corrupt"),
+            (CompatFailure::NotFlushed(s()), "compat.not_flushed"),
             (
                 CompatFailure::PassphraseRequired,
                 "compat.passphrase_required",
             ),
             (CompatFailure::WrongPassphrase, "compat.wrong_passphrase"),
             (CompatFailure::NoHdChain, "compat.no_hd_chain"),
+            (CompatFailure::NoPrivateKeys, "compat.no_private_keys"),
+            (
+                CompatFailure::UnsupportedHdMaterial(s()),
+                "compat.unsupported_hd_material",
+            ),
             (
                 CompatFailure::NetworkMismatch { mainnet: true },
                 "compat.network_mismatch",

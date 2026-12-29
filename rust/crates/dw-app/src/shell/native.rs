@@ -292,6 +292,7 @@ pub fn release_single_instance<R: Runtime, M: tauri::Manager<R>>(app: &M) {
 /// without the single-instance plugin, before Tauri starts), so it is the
 /// OS's own message box (GTK's on Linux), not the dialog plugin's.
 pub fn show_refusal(dialog: crate::instance::RefusalDialog) {
+    let [title, body, button] = [dialog.title, dialog.body, dialog.button].map(super::texts::say);
     #[cfg(debug_assertions)]
     if std::env::var_os(NO_LAUNCH_DIALOG).is_some() {
         return;
@@ -310,19 +311,19 @@ pub fn show_refusal(dialog: crate::instance::RefusalDialog) {
             gtk::DialogFlags::MODAL,
             gtk::MessageType::Info,
             gtk::ButtonsType::None,
-            dialog.body,
+            &body,
         );
-        message.set_title(dialog.title);
-        message.add_button(dialog.button, gtk::ResponseType::Ok);
+        message.set_title(&title);
+        message.add_button(&button, gtk::ResponseType::Ok);
         message.run();
         message.close();
     }
     #[cfg(not(target_os = "linux"))]
     let _ = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Info)
-        .set_title(dialog.title)
-        .set_description(dialog.body)
-        .set_buttons(rfd::MessageButtons::OkCustom(dialog.button.to_owned()))
+        .set_title(title)
+        .set_description(body)
+        .set_buttons(rfd::MessageButtons::OkCustom(button))
         .show();
 }
 
@@ -382,6 +383,11 @@ pub fn rejoin_split_args(args: Vec<String>) -> Vec<String> {
     };
     while i < args.len() {
         let arg = &args[i];
+        if arg == "--" {
+            out.push(arg.clone());
+            i += 1;
+            continue;
+        }
         if super::links::link_scheme(arg).is_some() {
             out.push(args[i..].join("|"));
             break;
@@ -554,6 +560,8 @@ mod tests {
         // No link: nothing changes.
         let flags = vec![exe.clone(), "--datadir".into(), "C:\\w".into()];
         assert_eq!(rejoin_split_args(flags.clone()), flags);
+        let separated = vec![exe.clone(), "--".into(), "dashwallet://scanqr".into()];
+        assert_eq!(rejoin_split_args(separated.clone()), separated);
     }
 
     #[test]

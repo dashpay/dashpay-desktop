@@ -3,7 +3,7 @@
 
 import type { ReactNode } from "react";
 
-export const EMPTY_ARTS = ["activity", "contacts", "requests", "address", "payment", "coinjoin", "notifications", "coins", "search", "peers", "wallet", "username"] as const;
+export const EMPTY_ARTS = ["activity", "contacts", "requests", "address", "payment", "coinjoin", "notifications", "coins", "search", "peers", "wallet", "username", "error"] as const;
 
 export type EmptyArtId = (typeof EMPTY_ARTS)[number];
 
@@ -99,6 +99,14 @@ const DRAW: Record<EmptyArtId, ReactNode> = {
       <circle cx="32" cy="32" r="16" />
       <circle cx="32" cy="32" r="6" />
       <path d="M38 26v12" />
+    </>
+  ),
+  /** A list that could not be read: an alert, not the list's own drawing (A-58). */
+  error: (
+    <>
+      <circle cx="32" cy="32" r="18" />
+      <path d="M32 22v12" />
+      <path d="M32 41.5v.5" strokeWidth="3" />
     </>
   ),
 };

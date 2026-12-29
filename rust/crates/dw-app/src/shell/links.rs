@@ -126,6 +126,7 @@ pub struct Inbox {
     /// deep links.
     pre_routed: Mutex<VecDeque<(String, LinkRoute)>>,
     pub connect: ConnectLinks,
+    pub sign: SignLinks,
 }
 
 /// Where an App Connect request came from.
@@ -161,28 +162,16 @@ pub fn peer_https_host(raw: &str) -> Option<String> {
         return None;
     }
     let host = parsed.host_str()?;
-    if host.is_empty()
-        || host.len() > 253
-        || !host.contains('.')
+    if !host.contains('.')
         || host.parse::<std::net::IpAddr>().is_ok()
+        || !dw_uri::connect::is_plain_host_name(host)
     {
         return None;
     }
-    let valid_labels = host.split('.').all(|label| {
-        !label.is_empty()
-            && label.len() <= 63
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    });
-    let tld_starts_alpha = host
-        .rsplit('.')
-        .next()
-        .and_then(|last| last.bytes().next())
-        .is_some_and(|b| b.is_ascii_lowercase());
-    (valid_labels && tld_starts_alpha).then(|| host.to_owned())
+    let no_edge_hyphens = host
+        .split('.')
+        .all(|label| !label.starts_with('-') && !label.ends_with('-'));
+    no_edge_hyphens.then(|| host.to_owned())
 }
 
 /// Error returned when a WalletConnect `dashevo_appConnect` request cannot be
@@ -685,6 +674,171 @@ impl ConnectLinks {
     }
 }
 
+/// The most `dashpay://sign` requests kept in the inbox at once.
+pub const MAX_SIGN_LINKS: usize = 8;
+
+/// One `dashpay://sign` request and its lifecycle state.
+#[derive(Debug, Clone)]
+pub struct SignLink {
+    pub uri: dw_uri::sign::SignUri,
+    pub origin: LinkOrigin,
+    /// The status the app gets back (`ac=<status>`), once answered.
+    pub answer: Option<dw_uri::connect::Status>,
+    /// Signing/broadcast started: Deny no longer answers it.
+    pub started: bool,
+    /// Signing or retry broadcast is currently running.
+    pub approving: bool,
+    /// Its sheet is the one the window currently shows.
+    pub shown: bool,
+}
+
+impl SignLink {
+    /// Host displayed as the return target (only for OS-delivered links with `cb`).
+    pub fn returns_to(&self) -> Option<String> {
+        (self.origin == LinkOrigin::Os)
+            .then(|| self.uri.callback.as_ref().map(|c| c.host().to_owned()))
+            .flatten()
+    }
+
+    /// Return link with `ac=<status>` when OS-delivered, has `cb`, and answered.
+    pub fn return_url(&self) -> Option<String> {
+        let callback = self.uri.callback.as_ref()?;
+        let answer = self.answer?;
+        (self.origin == LinkOrigin::Os).then(|| callback.with_status(answer))
+    }
+}
+
+/// What "Retry broadcast" finds for a started `dashpay://sign` request.
+#[derive(Debug)]
+pub enum SignResend {
+    Ready(Box<SignLink>),
+    Approving,
+    Answered(dw_uri::connect::Status),
+}
+
+/// Bounded in-memory inbox of `dashpay://sign` requests kept by opaque id so
+/// raw URIs never cross IPC from the renderer.
+#[derive(Default)]
+pub struct SignLinks(Mutex<VecDeque<(String, SignLink)>>);
+
+impl SignLinks {
+    pub fn put(&self, link: SignLink) -> Option<String> {
+        let mut id = [0u8; 16];
+        getrandom::getrandom(&mut id).expect("OS random source");
+        let id = hex::encode(id);
+        let mut links = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if links.len() >= MAX_SIGN_LINKS {
+            let oldest = links.iter().position(|(_, l)| !l.started && !l.shown)?;
+            links.remove(oldest);
+        }
+        links.push_back((id.clone(), link));
+        Some(id)
+    }
+
+    pub fn get(&self, id: &str) -> Option<SignLink> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, l)| l.clone())
+    }
+
+    pub fn show(&self, id: &str) -> Option<SignLink> {
+        let mut links = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut found = None;
+        for (i, link) in links.iter_mut() {
+            if i == id {
+                link.shown = true;
+                found = Some(link.clone());
+            } else {
+                link.shown = false;
+            }
+        }
+        found
+    }
+
+    pub fn start(&self, id: &str) -> Option<SignLink> {
+        let mut links = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, link) = links.iter_mut().find(|(i, _)| i == id)?;
+        if link.started || link.answer.is_some() {
+            return None;
+        }
+        link.started = true;
+        link.approving = true;
+        Some(link.clone())
+    }
+
+    pub fn unstart(&self, id: &str) {
+        let mut links = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, link)) = links.iter_mut().find(|(i, _)| i == id) {
+            link.started = false;
+            link.approving = false;
+        }
+    }
+
+    pub fn finish(&self, id: &str) {
+        let mut links = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, link)) = links.iter_mut().find(|(i, _)| i == id) {
+            link.approving = false;
+        }
+    }
+
+    pub fn resend(&self, id: &str) -> Option<SignResend> {
+        let mut links = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, link) = links.iter_mut().find(|(i, _)| i == id)?;
+        if !link.started {
+            return None;
+        }
+        if let Some(status) = link.answer {
+            return Some(SignResend::Answered(status));
+        }
+        if link.approving {
+            return Some(SignResend::Approving);
+        }
+        link.approving = true;
+        Some(SignResend::Ready(Box::new(link.clone())))
+    }
+
+    pub fn decline(&self, id: &str) -> bool {
+        let mut links = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((_, link)) = links.iter_mut().find(|(i, _)| i == id) else {
+            return false;
+        };
+        if link.started || link.answer.is_some() {
+            return false;
+        }
+        link.answer = Some(dw_uri::connect::Status::Declined);
+        true
+    }
+
+    pub fn refuse(&self, id: &str, status: dw_uri::connect::Status) {
+        let mut links = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, link)) = links.iter_mut().find(|(i, _)| i == id)
+            && !link.started
+            && link.answer.is_none()
+        {
+            link.answer = Some(status);
+        }
+    }
+
+    pub fn answer(&self, id: &str, status: dw_uri::connect::Status) {
+        let mut links = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, link)) = links.iter_mut().find(|(i, _)| i == id)
+            && link.answer.is_none()
+        {
+            link.answer = Some(status);
+        }
+    }
+
+    pub fn forget(&self, id: &str) {
+        let mut links = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = links.iter().position(|(i, _)| i == id) {
+            links.remove(pos);
+        }
+    }
+}
+
 impl Inbox {
     /// Queues `link`; `false` when the queue is full and it was dropped.
     pub fn deliver(&self, link: String) -> bool {
@@ -693,7 +847,12 @@ impl Inbox {
         if queue.len() >= MAX_QUEUED {
             return false;
         }
-        queue.push_back(if link.len() > MAX_LINK_BYTES {
+        let max_bytes = if dw_uri::sign::is_sign_link(&link) {
+            dw_uri::sign::MAX_SIGN_URI_BYTES_OS
+        } else {
+            MAX_LINK_BYTES
+        };
+        queue.push_back(if link.len() > max_bytes {
             Queued::TooLong
         } else {
             Queued::Link(link)
@@ -787,13 +946,15 @@ impl Inbox {
         Ok(routes)
     }
 
-    /// Parses a testnet `dashpay://connect?...` URI received over WalletConnect,
-    /// validates the session peer's `https` DNS host (and any `cb` callback host
-    /// against it), stores it in [`ConnectLinks`] with a WalletConnect return
-    /// channel, and queues the [`LinkRoute::AppConnect`] for the renderer's
-    /// existing App Connect sheet showing `peer_host` as the origin.
-    pub fn deliver_walletconnect_app_connect(
+    /// Parses a `dashpay://connect?...` URI received over WalletConnect for
+    /// `network` (mainnet or testnet), validates the session peer's `https` DNS
+    /// host (and any `cb` callback host against it), stores it in
+    /// [`ConnectLinks`] with a WalletConnect return channel, and queues the
+    /// [`LinkRoute::AppConnect`] for that network's window.
+    #[allow(clippy::too_many_arguments)]
+    pub fn deliver_walletconnect_app_connect_for_network(
         &self,
+        network: &dw_engine::DashNetwork,
         uri_text: &str,
         peer_url: &str,
         peer_name: &str,
@@ -802,6 +963,15 @@ impl Inbox {
         wallet_id: String,
     ) -> Result<(String, tokio::sync::oneshot::Receiver<ConnectOutcome>), WalletConnectIntakeError>
     {
+        let expected_network = match network {
+            dw_engine::DashNetwork::Mainnet => dw_uri::connect::NetworkSel::Mainnet,
+            dw_engine::DashNetwork::Testnet => dw_uri::connect::NetworkSel::Testnet,
+            _ => {
+                return Err(WalletConnectIntakeError::InvalidParams(
+                    "WalletConnect only supports mainnet and testnet App Connect requests".into(),
+                ));
+            }
+        };
         let peer_host = peer_https_host(peer_url).ok_or_else(|| {
             WalletConnectIntakeError::InvalidParams(
                 "WalletConnect peer URL must be https with a plain DNS host".into(),
@@ -821,9 +991,9 @@ impl Inbox {
         let parsed = dw_uri::connect::parse(trimmed).map_err(|_| {
             WalletConnectIntakeError::InvalidParams("invalid App Connect URI".into())
         })?;
-        if parsed.network != dw_uri::connect::NetworkSel::Testnet {
+        if parsed.network != expected_network {
             return Err(WalletConnectIntakeError::InvalidParams(
-                "WalletConnect only supports testnet App Connect requests".into(),
+                "App Connect request network does not match this WalletConnect session".into(),
             ));
         }
         if let Some(cb) = &parsed.callback
@@ -856,7 +1026,7 @@ impl Inbox {
             return Err(WalletConnectIntakeError::InboxFull);
         }
         pre.push_back((
-            "testnet".into(),
+            network.dir_name(),
             LinkRoute::AppConnect {
                 link_id: link_id.clone(),
                 returns_to: None,
@@ -868,6 +1038,28 @@ impl Inbox {
             },
         ));
         Ok((link_id, rx))
+    }
+
+    #[cfg(test)]
+    pub fn deliver_walletconnect_app_connect(
+        &self,
+        uri_text: &str,
+        peer_url: &str,
+        peer_name: &str,
+        session_topic: String,
+        request_id: u64,
+        wallet_id: String,
+    ) -> Result<(String, tokio::sync::oneshot::Receiver<ConnectOutcome>), WalletConnectIntakeError>
+    {
+        self.deliver_walletconnect_app_connect_for_network(
+            &dw_engine::DashNetwork::Testnet,
+            uri_text,
+            peer_url,
+            peer_name,
+            session_topic,
+            request_id,
+            wallet_id,
+        )
     }
 
     /// Drops an un-taken `pre_routed` App Connect route matching `link_id`.
@@ -942,6 +1134,13 @@ pub enum LinkRoute {
         #[ts(optional)]
         wallet_connect: Option<WalletConnectOrigin>,
     },
+    /// A `dashpay://sign` transition-signing request, kept in the inbox under
+    /// `link_id`. `returns_to` is the host the return link opens, only for an
+    /// OS-delivered link with a valid `cb`.
+    AppSign {
+        link_id: String,
+        returns_to: Option<String>,
+    },
     /// A payment or contact link that arrived while the network has no
     /// wallet: kept in the link stash and offered once a wallet exists.
     Saved {
@@ -970,6 +1169,7 @@ impl LinkRoute {
             LinkRoute::AddContact { .. } => "addContact",
             LinkRoute::Invitation { .. } => "invitation",
             LinkRoute::AppConnect { .. } => "appConnect",
+            LinkRoute::AppSign { .. } => "appSign",
             LinkRoute::Saved { .. } => "saved",
             LinkRoute::Unsupported { .. } => "unsupported",
             LinkRoute::Rejected { .. } => "rejected",
@@ -1069,6 +1269,7 @@ pub(crate) enum Routed {
     Route(LinkRoute),
     Invitation,
     Connect(Box<dw_uri::connect::ConnectUri>),
+    Sign(Box<dw_uri::sign::SignUri>),
 }
 
 /// Takes one link in (DP5-01 D2, D3): routes it for `network`, then keeps
@@ -1086,7 +1287,7 @@ impl Inbox {
         text: &str,
         origin: LinkOrigin,
     ) -> Result<LinkRoute, AppError> {
-        let routed = route_text(network, text)?;
+        let routed = route_text_with_origin(network, text, origin)?;
         let session = session.filter(|s| s.network().dir_name() == network);
         let stash = |s: Arc<NetworkSession>| async move {
             s.stash_link(BearerSecret::new(text.trim().to_owned()))
@@ -1141,6 +1342,26 @@ impl Inbox {
                     }),
                 }
             }
+            (Routed::Sign(uri), _) => {
+                let link = SignLink {
+                    uri: *uri,
+                    origin,
+                    answer: None,
+                    started: false,
+                    approving: false,
+                    shown: false,
+                };
+                let returns_to = link.returns_to();
+                match self.sign.put(link) {
+                    Some(link_id) => LinkRoute::AppSign {
+                        link_id,
+                        returns_to,
+                    },
+                    None => LinkRoute::rejected(LinkRejected::Connect {
+                        reason: ConnectRejected::Busy,
+                    }),
+                }
+            }
         };
         // The route's kind only: never the link or what it carries (D14).
         tracing::debug!(route = route.kind_name(), "link taken in");
@@ -1160,12 +1381,32 @@ pub(crate) fn route(network: &str, text: &str) -> Result<LinkRoute, AppError> {
             returns_to: None,
             wallet_connect: None,
         },
+        Routed::Sign(_) => LinkRoute::AppSign {
+            link_id: String::new(),
+            returns_to: None,
+        },
     })
 }
 
 /// Routes one link (Open URI, or a queued one) for `network`.
 pub(crate) fn route_text(network: &str, text: &str) -> Result<Routed, AppError> {
-    if text.len() > MAX_LINK_BYTES {
+    route_text_with_origin(network, text, LinkOrigin::Entered)
+}
+
+pub(crate) fn route_text_with_origin(
+    network: &str,
+    text: &str,
+    origin: LinkOrigin,
+) -> Result<Routed, AppError> {
+    let max_bytes = if dw_uri::sign::is_sign_link(text) {
+        match origin {
+            LinkOrigin::Os => dw_uri::sign::MAX_SIGN_URI_BYTES_OS,
+            LinkOrigin::Entered => dw_uri::sign::MAX_SIGN_URI_BYTES_SCANNER,
+        }
+    } else {
+        MAX_LINK_BYTES
+    };
+    if text.len() > max_bytes {
         return Ok(Routed::Route(LinkRoute::rejected(LinkRejected::TooLong)));
     }
     let text = text.trim();
@@ -1195,6 +1436,9 @@ pub(crate) fn route_text(network: &str, text: &str) -> Result<Routed, AppError> 
         {
             return Ok(connect_link(&text));
         }
+        DeepLink::DashSign(text) => {
+            return Ok(sign_link(&text, origin));
+        }
         DeepLink::DashConnectKey(_) | DeepLink::DashConnectSt(_) | DeepLink::DashConnect(_) => {
             LinkRoute::Unsupported {
                 what: UnsupportedLink::DashConnect,
@@ -1208,6 +1452,24 @@ pub(crate) fn route_text(network: &str, text: &str) -> Result<Routed, AppError> 
         },
         DeepLink::Unknown => LinkRoute::rejected(LinkRejected::NotALink),
     }))
+}
+
+/// A `dashpay://sign` request, parsed with the origin's URI byte ceiling.
+fn sign_link(text: &str, origin: LinkOrigin) -> Routed {
+    use dw_uri::connect::Status;
+    let max_bytes = match origin {
+        LinkOrigin::Os => dw_uri::sign::MAX_SIGN_URI_BYTES_OS,
+        LinkOrigin::Entered => dw_uri::sign::MAX_SIGN_URI_BYTES_SCANNER,
+    };
+    match dw_uri::sign::parse(text, max_bytes) {
+        Ok(uri) => Routed::Sign(Box::new(uri)),
+        Err(refusal) => Routed::Route(LinkRoute::rejected(LinkRejected::Connect {
+            reason: match refusal.status {
+                Status::Unsupported => ConnectRejected::Unsupported,
+                _ => ConnectRejected::Invalid,
+            },
+        })),
+    }
 }
 
 /// An App Connect request, parsed: refused as the codec says, else kept

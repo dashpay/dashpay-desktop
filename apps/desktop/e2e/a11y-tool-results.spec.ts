@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
-import { fixtureUrl, openToolsTab, trackPageErrors } from "./helpers";
+import { authorize as answerGrant, fixtureUrl, openToolsTab, trackPageErrors } from "./helpers";
 import { expectSaid, liveRegion, liveState, regionWhenAdded } from "./liveRegion";
 
 // A tool's result goes in `Outcome` (src/screens/tools/common.tsx). A live region that appears
@@ -18,12 +18,7 @@ async function open(page: Page, scenario: string, tab?: Parameters<typeof openTo
   return errors;
 }
 
-async function authorize(page: Page) {
-  const sheet = page.getByTestId("grant-sheet");
-  await sheet.locator("input[type=password]").fill("demo");
-  await sheet.locator("input[type=password]").press("Enter");
-  await expect(sheet).toHaveCount(0);
-}
+const authorize = (page: Page) => answerGrant(page, "pending");
 
 const OUTCOME_SITES: {
   where: string;
@@ -82,7 +77,7 @@ const OUTCOME_SITES: {
     where: "Information ▸ DashPay ▸ Sync now (information-dashpay-outcome)",
     region: '[data-testid="information-dashpay-outcome"]',
     politeness: "polite",
-    said: "A DashPay pass was asked for. It runs in the background. Passes don't report their results yet, so this card may not show when it ends.",
+    said: "Started in the background. This card may not show when it ends.",
     reach: (page) => open(page, "dashpay-info-spv", "information"),
     act: (page) => page.getByTestId("information-dashpay-sync-now").click(),
   },

@@ -6,10 +6,10 @@ use dashcore::crypto::ecdsa;
 use dashcore::sighash::{EcdsaSighashType, SighashCache};
 use dashcore::{Address, PublicKey, Transaction, TxIn, Txid};
 use dw_psbt::{KeyPaths, PartiallySignedTransaction as Psbt, SigKey, spent_output};
-use key_wallet::bip32::{DerivationPath, ExtendedPubKey};
+use key_wallet::bip32::DerivationPath;
 use secp256k1::{Message, ecdsa::Signature};
 
-use crate::{Error, Link, Result, Wire, coin, derive, proto, usb};
+use crate::{Account, Error, Link, Result, Wire, coin, derive, on_account, proto};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -143,13 +143,13 @@ pub fn validate_shape(psbt: &Psbt) -> Result<()> {
 }
 
 pub fn validate_payment(
-    key: &ExtendedPubKey,
+    account: &Account,
     psbt: &Psbt,
     paths: &KeyPaths,
     change: Option<(usize, DerivationPath)>,
 ) -> Result<()> {
-    checked_inputs(key, psbt, paths)?;
-    checked_change(key, &psbt.unsigned_tx, change)?;
+    checked_inputs(account, psbt, paths)?;
+    checked_change(account, &psbt.unsigned_tx, change)?;
     Ok(())
 }
 
@@ -159,11 +159,7 @@ struct CheckedInput {
     amount: u64,
 }
 
-fn checked_inputs(
-    key: &ExtendedPubKey,
-    psbt: &Psbt,
-    paths: &KeyPaths,
-) -> Result<Vec<CheckedInput>> {
+fn checked_inputs(account: &Account, psbt: &Psbt, paths: &KeyPaths) -> Result<Vec<CheckedInput>> {
     validate_shape(psbt)?;
     if paths.len() != psbt.inputs.len() {
         return Err(Error::Unsupported);
@@ -172,8 +168,8 @@ fn checked_inputs(
     let mut available = 0u64;
     for index in 0..psbt.inputs.len() {
         let spent = spent_output(psbt, index).ok_or(Error::Unsupported)?;
-        let (address_n, public) = derive(key, paths.get(&index).ok_or(Error::Unsupported)?)?;
-        if Address::p2pkh(&public, key.network).script_pubkey() != spent.script_pubkey {
+        let (address_n, public) = derive(account, paths.get(&index).ok_or(Error::Unsupported)?)?;
+        if Address::p2pkh(&public, account.network()).script_pubkey() != spent.script_pubkey {
             return Err(Error::Mismatch);
         }
         available = available
@@ -194,7 +190,7 @@ fn checked_inputs(
 }
 
 fn checked_change(
-    key: &ExtendedPubKey,
+    account: &Account,
     tx: &Transaction,
     change: Option<(usize, DerivationPath)>,
 ) -> Result<Option<(usize, Vec<u32>)>> {
@@ -202,9 +198,9 @@ fn checked_change(
         return Ok(None);
     };
     let output = tx.output.get(index).ok_or(Error::Mismatch)?;
-    let (address_n, public) = derive(key, &path)?;
-    if address_n[3] != 1
-        || Address::p2pkh(&public, key.network).script_pubkey() != output.script_pubkey
+    let (address_n, public) = derive(account, &path)?;
+    if address_n[address_n.len() - 2] != 1
+        || Address::p2pkh(&public, account.network()).script_pubkey() != output.script_pubkey
     {
         return Err(Error::Mismatch);
     }
@@ -213,14 +209,14 @@ fn checked_change(
 
 impl<'tx> Payment<'tx> {
     fn new(
-        key: &ExtendedPubKey,
+        account: &Account,
         psbt: &'tx Psbt,
         paths: &KeyPaths,
         change: Option<(usize, DerivationPath)>,
     ) -> Result<Self> {
         let tx = &psbt.unsigned_tx;
-        let checked = checked_inputs(key, psbt, paths)?;
-        let change = checked_change(key, tx, change)?;
+        let checked = checked_inputs(account, psbt, paths)?;
+        let change = checked_change(account, tx, change)?;
         let mut previous = BTreeMap::new();
         let mut inputs = Vec::new();
         let mut keys = Vec::new();
@@ -252,7 +248,7 @@ impl<'tx> Payment<'tx> {
                 output.address_n = address_n.clone();
             } else {
                 output.address = Some(
-                    Address::from_script(script, key.network)
+                    Address::from_script(script, account.network())
                         .map_err(|_| Error::Unsupported)?
                         .to_string(),
                 );
@@ -262,7 +258,7 @@ impl<'tx> Payment<'tx> {
         let request = proto::SignTx {
             outputs_count: outputs.len() as u32,
             inputs_count: inputs.len() as u32,
-            coin_name: coin(key.network)?.0.into(),
+            coin_name: coin(account.network())?.0.into(),
             version: tx.version.into(),
             lock_time: tx.lock_time,
         };
@@ -376,16 +372,14 @@ impl Signed {
 }
 
 pub fn sign(
-    key: &ExtendedPubKey,
+    account: &Account,
     psbt: Psbt,
     paths: &KeyPaths,
     change: Option<(usize, DerivationPath)>,
-    cancelled: &dyn Fn() -> bool,
+    interaction: crate::Interaction<'_>,
 ) -> Result<Psbt> {
-    let payment = Payment::new(key, &psbt, paths, change)?;
-    let signed = usb(key.network, Some(key), cancelled, |device, _| {
-        payment.exchange(device)
-    })?;
+    let payment = Payment::new(account, &psbt, paths, change)?;
+    let signed = on_account(account, interaction, |device| payment.exchange(device))?;
     let keys = payment.keys;
     signed.verify(psbt, keys)
 }

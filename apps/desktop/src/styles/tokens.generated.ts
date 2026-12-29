@@ -219,7 +219,13 @@ export const layout = {
   "windowMinHeight": 600,
   "statusBarHeight": 28,
   "statusProgressWidth": 120,
-  "detailLabelWidth": 160
+  "detailLabelWidth": 160,
+  "compactMaxWidth": 700,
+  "compactPagePaddingH": 16,
+  "compactTopBarHeight": 52,
+  "tabBarHeight": 56,
+  "touchTargetMin": 44,
+  "compactSheetRadius": 20
 } as const;
 export const opacity = {
   "heroCard": 0.08,

@@ -1,0 +1,5 @@
+/* Written by apps/desktop/scripts/i18n.mjs from src/i18n/catalog/native.ts. */
+"NSCameraUsageDescription" = "DashPay, ödeme yapmak, kişi eklemek ve uygulamalara giriş yapmak için QR kodlarını tarar.";
+"NSFaceIDUsageDescription" = "DashPay, cüzdanınızın kilidini açmak için Face ID kullanır.";
+"NSLocationWhenInUseUsageDescription" = "Yakınınızdaki mağazaları göstermek için.";
+"StoresNearby" = "Yakınınızdaki mağazaları göstermek için.";

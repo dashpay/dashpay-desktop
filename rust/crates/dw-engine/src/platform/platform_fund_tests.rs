@@ -98,6 +98,18 @@ enum Script {
     RemovedBeforeSend,
     /// Signed, then platform-wallet's `AssetLockTooManyInputs`, likewise.
     OverInputCap,
+    /// The vault refuses a key after the call's first signature, as when it
+    /// locks partway: its second input, or the lock's credit key.
+    RefusedMidway { input: bool },
+    /// Signed and recorded as the step's, then lost: nothing tracked, the
+    /// outcome unknown.
+    LostRecorded,
+    /// Signed and recorded, then refused by the library for want of a peer
+    /// (`TransactionBroadcast`): the lock is no longer tracked.
+    NoPeers,
+    /// The same refusal, the wallet still holding the lock's row: in memory
+    /// and on disk, or on disk only.
+    NoPeersKept { on_disk_only: bool },
 }
 
 /// How the next apply ends, as platform-wallet would answer it.
@@ -153,6 +165,7 @@ pub(super) struct FakeFund {
     spendable: Spendable,
     coins: Vec<u64>,
     hold: Option<RegistrationWait>,
+    no_peers: AtomicBool,
     /// Held as the library holds a funding on the session's bring-up of
     /// the wallet ([`super::registration_flow::startup_hold`]).
     startup_held: AtomicBool,
@@ -213,6 +226,7 @@ impl FakeFund {
             },
             coins: vec![10_000_000_000],
             hold: None,
+            no_peers: AtomicBool::new(false),
             startup_held: AtomicBool::new(false),
             receive: PlatformAddress::P2pkh([0x42; 20]),
             in_fund: AtomicBool::new(false),
@@ -369,6 +383,10 @@ impl FundLib for FakeFund {
         self.session.fee_bound_worst(self.wallet).await
     }
 
+    fn no_peers(&self) -> bool {
+        self.no_peers.load(Ordering::SeqCst)
+    }
+
     fn funding_hold(&self) -> Option<RegistrationWait> {
         if self.startup_held.load(Ordering::SeqCst) {
             // As the library's: a closed session holds.
@@ -415,6 +433,24 @@ impl FundLib for FakeFund {
                 permit.note_signed([0xfe; 32]);
                 return Err(FundError::Failed(PlatformError::Unavailable));
             }
+            Script::RefusedMidway { input } => {
+                let signer = permit.funding_signer().unwrap();
+                let path = self.key.lock().unwrap().clone();
+                let other = DerivationPath::from_str("m/9'/1'/3'/0'/0").unwrap();
+                let lock = self.lock(n, duffs, AssetLockStatus::Built, false);
+                let sighash = lock.out_point.txid.to_byte_array();
+                (key_wallet::Signer::sign_ecdsa(&signer, &path, sighash).await).unwrap();
+                assert!(match input {
+                    true =>
+                        (key_wallet::Signer::sign_ecdsa(&signer, &other, [2; 32]).await).is_err(),
+                    false => (key_wallet::Signer::public_key(&signer, &other).await).is_err(),
+                });
+                let again = key_wallet::Signer::sign_ecdsa(&signer, &path, sighash).await;
+                assert!(again.is_err(), "the call signs nothing more");
+                return Err(fund_error(PlatformWalletError::AssetLockTransaction(
+                    "Asset lock builder failed: refused".into(),
+                )));
+            }
             Script::TooMany => {
                 return Err(FundError::TooManyInputs {
                     max: MAX_LOCK_INPUTS as u64,
@@ -434,7 +470,7 @@ impl FundLib for FakeFund {
                 }));
             }
             Script::Proved => (AssetLockStatus::InstantSendLocked, true),
-            Script::Unproved | Script::UnprovedErr => (AssetLockStatus::Broadcast, false),
+            _ => (AssetLockStatus::Broadcast, false),
         };
         let row = self.lock(n, duffs, status, proof);
         let outpoint = row.out_point;
@@ -451,6 +487,19 @@ impl FundLib for FakeFund {
                 built: true,
             }],
         );
+        let refused = || PlatformWalletError::TransactionBroadcast("no connected peers".to_owned());
+        match script {
+            Script::LostRecorded => return Err(FundError::Failed(PlatformError::Unavailable)),
+            Script::NoPeers => return Err(fund_error(refused())),
+            Script::NoPeersKept { on_disk_only } => {
+                match on_disk_only {
+                    true => on_disk(&self.session, self.wallet, row).await,
+                    false => track_in_wallet(&self.session, self.wallet, row).await,
+                }
+                return Err(fund_error(refused()));
+            }
+            _ => {}
+        }
         self.track(row);
         if script == Script::UnprovedErr {
             return Err(FundError::Refused(PlatformError::Unavailable));
@@ -524,8 +573,16 @@ impl FundLib for FakeFund {
     async fn core_coins(
         &self,
         _: &crate::coins::CoinFence,
+        include_mixed: bool,
     ) -> Result<super::core_max::CoreCoins, PlatformError> {
-        Ok(self.core.lock().unwrap().clone())
+        let mut read = self.core.lock().unwrap().clone();
+        if !include_mixed {
+            let (mixed, core): (Vec<_>, Vec<_>) =
+                read.coins.into_iter().partition(|c| c.fully_mixed);
+            read.left_duffs += mixed.iter().map(|c| c.value).sum::<u64>();
+            read.coins = core;
+        }
+        Ok(read)
     }
 
     /// The library's drain build (`core_built`'s coins, else the plan's)
@@ -1506,15 +1563,20 @@ fn estimate() -> u64 {
 /// Tracks `row` in the wallet as the library does: its state and, through
 /// the session's store, `wallet.sqlite`.
 async fn track_in_wallet(s: &Arc<NetworkSession>, wallet: WalletId, row: TrackedAssetLock) {
-    use platform_wallet::changeset::{
-        AssetLockChangeSet, AssetLockEntry, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
-    let (outpoint, entry) = (row.out_point, AssetLockEntry::from(&row));
     let w = s.wallet(&wallet).await.unwrap();
     w.state_mut()
         .await
         .tracked_asset_locks
-        .insert(outpoint, row);
+        .insert(row.out_point, row.clone());
+    on_disk(s, wallet, row).await;
+}
+
+/// `row` in `wallet.sqlite`, through the session's store.
+async fn on_disk(s: &Arc<NetworkSession>, wallet: WalletId, row: TrackedAssetLock) {
+    use platform_wallet::changeset::{
+        AssetLockChangeSet, AssetLockEntry, PlatformWalletChangeSet, PlatformWalletPersistence,
+    };
+    let (outpoint, entry) = (row.out_point, AssetLockEntry::from(&row));
     let changes = PlatformWalletChangeSet {
         asset_locks: Some(AssetLockChangeSet {
             asset_locks: [(outpoint, entry)].into(),
@@ -3849,3 +3911,5 @@ fn fund_and_resume_report_queued_and_activity_upgrades_with_sent_evidence() {
 
 #[cfg(unix)]
 mod kill9;
+
+pub(in crate::platform) mod unsent;

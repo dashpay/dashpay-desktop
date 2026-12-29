@@ -155,6 +155,35 @@ mod tests {
         conn.shutdown().await;
     }
 
+    /// A pong carries the ping's 8-byte nonce and nothing else; a ping
+    /// without a whole nonce gets no pong.
+    #[tokio::test]
+    async fn a_pong_echoes_only_the_nonce() {
+        let peer = MockPeer::bind(Network::Regtest).await.unwrap();
+        let addr = peer.addr();
+        let server = tokio::spawn(async move {
+            let mut conn = peer.accept().await.unwrap();
+            let mut long = vec![0xab; codec::MAX_PAYLOAD];
+            long[..8].copy_from_slice(&1u64.to_le_bytes());
+            conn.send("ping", &long).await.unwrap();
+            let first = conn.recv_command("pong").await.unwrap();
+            conn.send("ping", &[7; 7]).await.unwrap();
+            conn.send("ping", &2u64.to_le_bytes()).await.unwrap();
+            let second = conn.recv_command("pong").await.unwrap();
+            (first.payload, second.payload)
+        });
+        let _session = Session::connect(addr, Network::Regtest, SessionConfig::default())
+            .await
+            .unwrap();
+        let (first, second) = tokio::time::timeout(Duration::from_secs(30), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.len(), 8);
+        assert_eq!(first, 1u64.to_le_bytes());
+        assert_eq!(second, 2u64.to_le_bytes());
+    }
+
     #[tokio::test]
     async fn counts_bytes_received() {
         let peer = MockPeer::bind(Network::Regtest).await.unwrap();

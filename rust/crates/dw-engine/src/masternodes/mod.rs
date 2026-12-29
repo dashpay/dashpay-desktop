@@ -15,6 +15,7 @@
 mod aggregate;
 mod errors;
 pub(crate) mod follow;
+mod key_import;
 pub(crate) mod protx;
 mod protx_records;
 mod reads;
@@ -33,6 +34,7 @@ use std::sync::Arc;
 pub(crate) use aggregate::fixtures as provider_fixtures;
 pub(crate) use aggregate::{registration_collaterals, registrations_by_collateral};
 pub use errors::MasternodesError;
+pub use key_import::{KeyImportLine, KeyImportResult, MAX_KEY_IMPORT_LINES};
 pub use protx_records::{
     CollateralChoice, CollateralKind, EvonodeTerms, KeepOr, KeyPick, OperatorChoice,
     OwnerKeySource, PayoutChoice, PlatformFacts, PlatformNodeChoice, ProTxKeys, ProTxOperation,

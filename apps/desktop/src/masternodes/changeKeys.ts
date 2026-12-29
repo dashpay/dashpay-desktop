@@ -3,8 +3,10 @@
 // public key the operator gives, or this wallet's keychain key, never a secret.
 
 import { isAppError } from "../api/backend";
-import type { MasternodeDetail, ProTxOperation, UpdateRegistrarPreview, UpdateRegistrarRequest } from "../api/generated/types";
+import type { MasternodeDetail, NetworkKind, ProTxOperation, UiSettings, UpdateRegistrarPreview, UpdateRegistrarRequest } from "../api/generated/types";
+import { ui } from "../app/ui";
 import { t } from "../i18n";
+import { isExperimentalEnabled } from "../settings/experimental";
 import { mnErrorText } from "./model";
 import { DUP_KEY, PAYEE_REUSE, PENDING_DUP } from "./protxReasons";
 
@@ -84,10 +86,13 @@ export function pinToPreview(r: UpdateRegistrarRequest, p: UpdateRegistrarPrevie
   return { ...r, operator, voting };
 }
 
-/** A registrar update may be sent on testnet, regtest and devnet. Mainnet stays off until a sent
- * update whose transaction never confirms releases its fee coins. Still loading: off. */
-export const registrarUpdateSends = (network: { kind: string } | null | undefined): boolean =>
-  network != null && network.kind !== "mainnet";
+/** A registrar update may be sent on testnet, regtest and devnet by default, or wherever Settings
+ * overrides `protxSending`. Still loading: off. */
+export const registrarUpdateSends = (
+  network: { kind: string; dirName?: string } | null | undefined,
+  prefs: Pick<UiSettings, "experimentalOverrides"> = ui.get().prefs,
+): boolean =>
+  network != null && isExperimentalEnabled(prefs, { kind: network.kind as NetworkKind, dirName: network.dirName }, "protxSending");
 
 /** A registrar update of this masternode that is signed but didn't go out: resend or discard it. */
 export const unsentUpdate = (ops: ProTxOperation[] | undefined, proTxHash: string) =>

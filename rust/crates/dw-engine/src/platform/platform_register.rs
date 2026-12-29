@@ -88,7 +88,7 @@ pub(crate) async fn register_fund<'w>(
     (ask, lease): (RegisterAsk, Option<&Lease>),
     write_plan: impl FnOnce(PlatformPlan) -> PlanWrite<'w> + Send,
 ) -> Result<RegisterOutcome, CreditsError> {
-    registration_platform::refuse_on_mainnet(session.network())?;
+    registration_platform::require_enabled(session)?;
     let version = net.sends_version().await;
     sends_active(version)?;
     let lock = wallet_lock(wallet_id);
@@ -105,7 +105,7 @@ pub(crate) async fn register_fund<'w>(
     // a read taken before it executed.
     let (mut shielded, _) = from_shielded(session, wallet_id, &store).await?;
     // Rule 5 and the one read every decision below rests on.
-    let seen = read(session, net, addresses, true).await?;
+    let seen = read(session, net, wallet_id, addresses, true).await?;
     let mut funds = store.funds().await?;
     let held = fund_holds(session, wallet_id);
     let evidence = exits(session, net, &moves, &seen).await;
@@ -406,6 +406,7 @@ async fn sign(
     let debit = claims.saturating_add(ask.fee_reserve_credits);
     let first = inputs.keys().next().copied();
     let mut record = MoveRecord {
+        tip: None,
         id: record_id(ask.draft, &plan.identity),
         kind: MoveKind::Register,
         inputs: (inputs.iter())
@@ -532,7 +533,7 @@ async fn sign(
     } else {
         // Done only on its proved nonces, whatever the call answered.
         let signed = moves[at].inputs.iter().filter_map(|i| parse(&i.address));
-        match read(session, net, signed.collect(), false).await {
+        match read(session, net, wallet_id, signed.collect(), false).await {
             Ok(after) => {
                 let evidence = exits(session, net, moves, &after).await;
                 let docs = documents(session, net, moves, &after).await;

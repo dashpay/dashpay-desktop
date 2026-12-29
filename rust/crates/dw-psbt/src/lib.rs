@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 use base64::Engine as _;
 use dashcore::blockdata::script::{Builder, PushBytesBuf, ScriptBuf};
 use dashcore::blockdata::transaction::Transaction;
+use dashcore::consensus::{deserialize, serialize};
 use dashcore::crypto::ecdsa::{self, EcdsaPublicKey};
 use dashcore::sighash::{EcdsaSighashType, SighashCache};
 use dashcore::{Address, Network, PubkeyHash, Txid};
@@ -55,6 +56,8 @@ pub enum PsbtError {
     NotComplete,
     #[error("signing input {index}: {detail}")]
     Signing { index: usize, detail: String },
+    #[error("a special transaction is not signed: its payload is not shown for review")]
+    SpecialTransaction,
 }
 
 /// Parses a PSBT from a file (binary, or base64 text) or the clipboard
@@ -82,7 +85,8 @@ pub fn parse(data: &[u8]) -> Result<PartiallySignedTransaction, PsbtError> {
 }
 
 /// Dash Core refuses a PSBT whose `non_witness_utxo` is not the transaction
-/// the input spends.
+/// the input spends. One that does not read back the same from its own bytes is
+/// refused too: the PSBT saved here would not be the one opened.
 fn check_utxos(psbt: &PartiallySignedTransaction) -> Result<(), PsbtError> {
     for (index, (txin, input)) in psbt.unsigned_tx.input.iter().zip(&psbt.inputs).enumerate() {
         if let Some(prev) = &input.non_witness_utxo {
@@ -91,6 +95,11 @@ fn check_utxos(psbt: &PartiallySignedTransaction) -> Result<(), PsbtError> {
                 || prev.output.len() <= txin.previous_output.vout as usize
             {
                 return Err(PsbtError::UtxoMismatch { index, txid });
+            }
+            if deserialize::<Transaction>(&serialize(prev)).ok().as_ref() != Some(prev) {
+                return Err(PsbtError::Invalid(format!(
+                    "input {index}: previous transaction {txid} does not read back the same from its bytes"
+                )));
             }
         }
     }
@@ -305,6 +314,13 @@ pub fn estimated_size(psbt: &PartiallySignedTransaction) -> usize {
     dashcore::consensus::serialize(&tx).len()
 }
 
+/// Whether `psbt` is a DIP2 special transaction (a ProRegTx, an asset lock
+/// and the like). Its sighash commits to a payload the review does not show,
+/// so the wallet never signs one, as a hardware wallet does not.
+pub fn is_special(psbt: &PartiallySignedTransaction) -> bool {
+    psbt.unsigned_tx.special_transaction_payload.is_some()
+}
+
 /// Which inputs a wallet can sign: for each input, the derivation path of
 /// the key its P2PKH script pays, when the wallet owns it.
 pub type KeyPaths = BTreeMap<usize, DerivationPath>;
@@ -313,12 +329,16 @@ pub type KeyPaths = BTreeMap<usize, DerivationPath>;
 /// `SIGHASH_ALL` (an input asking for another sighash type is refused), and
 /// returns how many inputs got a signature. With a low-R signer (the vault's, like Dash
 /// Core's `CKey::Sign`) the signatures equal `walletprocesspsbt`'s. Each signature is checked against the input's
-/// script before it is stored.
+/// script before it is stored. A special transaction is refused
+/// ([`is_special`]).
 pub async fn sign<S: Signer>(
     psbt: &mut PartiallySignedTransaction,
     paths: &KeyPaths,
     signer: &S,
 ) -> Result<usize, PsbtError> {
+    if is_special(psbt) {
+        return Err(PsbtError::SpecialTransaction);
+    }
     let tx = psbt.unsigned_tx.clone();
     let cache = SighashCache::new(&tx);
     let mut signed = 0;

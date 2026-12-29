@@ -460,6 +460,7 @@ fn no_held_note_is_selectable_after_the_drain_and_the_upstream_open() {
         lock.try_lock().is_err(),
         "upstream's open holds shielded.sqlite.lock"
     );
+    drop(c);
     o.close();
 }
 
@@ -514,6 +515,7 @@ fn a_refused_drain_keeps_the_shielded_store_closed_until_a_start_drains() {
     let c = o.bound();
     o.save_notes(&c, &[1, 2]);
     assert_eq!(o.selectable(&c), (vec![nf(2)], NOTE));
+    drop(c);
     o.close();
 }
 
@@ -627,6 +629,7 @@ fn a_never_sent_record_is_retired_and_its_notes_freed() {
             .unwrap()
     });
     assert!(records.is_empty(), "nothing to re-send");
+    drop(c);
     o.close();
 }
 
@@ -650,6 +653,7 @@ fn admit_refuses_a_transition_a_drained_disposition_names() {
                 .record_shielded_artifact(
                     main_wallet(),
                     NewShieldedArtifact {
+                        source_account: 0,
                         activity: [st; 32],
                         origin: ArtifactOrigin::Dispatched,
                         st_hash: Some([st; 32]),
@@ -679,6 +683,7 @@ fn admit_refuses_a_transition_a_drained_disposition_names() {
         admit(5),
         Err("a drained fork disposition names the spend".into())
     );
+    drop(c);
     o.close();
 }
 
@@ -734,6 +739,7 @@ fn the_hold_lifts_when_the_journal_reads_the_note_spent() {
             .unwrap();
     });
     assert_eq!(o.selectable(&c), (vec![nf(1), nf(3)], 2 * NOTE));
+    drop(c);
     o.close();
 }
 
@@ -752,6 +758,7 @@ fn every_start_after_the_drain_holds_the_drained_notes() {
         let c = o.bound();
         o.save_notes(&c, &[1, 2, 3]);
         assert_eq!(o.selectable(&c), (vec![nf(3)], NOTE));
+        drop(c);
         o.close();
     }
 }
@@ -774,6 +781,7 @@ fn dispatch_refuses_a_spend_of_a_drained_note() {
         o.dispatch(&c, 8, 2),
         Err("the library stored no spend for the activity".into())
     );
+    drop(c);
     o.close();
 }
 
@@ -841,6 +849,7 @@ fn an_unreadable_holds_table_keeps_the_account_unbound() {
         "{refused}"
     );
     drop(journal);
+    drop(c);
     o.close();
 }
 
@@ -964,6 +973,7 @@ fn a_pass_releases_a_drained_spend_only_once_the_pool_proves_its_anchor_pruned()
                 sorted(vec![nf(1), nf(2), nf(3)]),
                 "nothing holds the released notes at the next start"
             );
+            drop(c);
             o.close();
         }
     }
@@ -1162,6 +1172,7 @@ fn a_retired_dispatch_is_released_only_after_a_covering_prune_proof() {
     let c = o.bound();
     o.save_notes(&c, &[1, 2]);
     assert_eq!(o.selectable(&c).0, sorted(vec![nf(1), nf(2)]));
+    drop(c);
     o.close();
 }
 
@@ -1211,6 +1222,7 @@ fn an_orphan_with_one_input_spent_releases_its_other_inputs() {
     o.save_notes(&c, &[1, 2]);
     assert!(o.pass());
     assert_eq!(o.selectable(&c).0, vec![nf(2)]);
+    drop(c);
     o.close();
 }
 
@@ -1260,7 +1272,7 @@ fn a_migrated_cancelled_disposition_shows_held_then_released() {
     o.close();
 
     let o = root.open();
-    let _c = o.bound();
+    let c = o.bound();
     assert_eq!(
         activity(&o),
         (
@@ -1268,6 +1280,7 @@ fn a_migrated_cancelled_disposition_shows_held_then_released() {
             Some(ShieldedRefusal::Released)
         )
     );
+    drop(c);
     o.close();
 }
 
@@ -1297,6 +1310,7 @@ fn a_recorded_anchors_height_is_kept_and_later_proves_the_spend() {
     assert_eq!(o.release_row(1), Some((Some(SET_HEIGHT), true)));
     assert_eq!(o.holds(), vec![]);
     assert_eq!(o.selectable(&c).0, sorted(vec![nf(1), nf(2)]));
+    drop(c);
     o.close();
 }
 
@@ -1336,6 +1350,7 @@ fn no_spend_of_this_build_is_fed_or_released() {
     assert_eq!(o.release_row(1), Some((None, true)));
     assert_eq!(o.release_row(9), None);
     assert_eq!(o.artifact_status(9), ("unresolved".into(), None));
+    drop(c);
     o.close();
 }
 

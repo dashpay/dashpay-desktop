@@ -1,0 +1,115 @@
+import { expect, test, type Page } from "./base";
+import { LANGS } from "../languageFit";
+import { openPhone, settle } from "./phone";
+
+// On a short phone Home's balances are side by side. Whatever the amounts, their unit, the text size and the language,
+// each is whole and clear of every glyph and text around it: one that is cut or touches a glyph can be misread.
+
+type Balances = { wrong: string[]; smallest: number };
+
+/** What is wrong with the balances now drawn: a glyph or text over another, closer than 4 px to the next balance's on its
+ * line, or out of the strip; and the smallest size of an amount or of the line under it. */
+const read = (page: Page): Promise<Balances> =>
+  page.getByTestId("hero-breakdown").evaluate((strip) => {
+    type Part = { cell: number; says: string; box: DOMRect };
+    const parts: Part[] = [];
+    const cells = [...strip.querySelectorAll(".breakdown-cell")];
+    cells.forEach((el, cell) => {
+      for (const glyph of el.querySelectorAll(".breakdown-icon, .glyph")) parts.push({ cell, says: glyph.matches(".glyph") ? "its Dash sign" : "its glyph", box: glyph.getBoundingClientRect() });
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+        const of = node.parentElement!;
+        // Text for a screen reader alone is a pixel wide; a balance being hidden or shown is drawn twice.
+        if (!node.textContent!.trim() || !of.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || of.closest("[inert]") || of.getBoundingClientRect().width <= 1) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const box of range.getClientRects()) if (box.width > 1 && box.height > 3) parts.push({ cell, says: `“${node.textContent!.trim()}”`, box });
+      }
+    });
+    const drawn = parts.filter((p) => p.box.width > 0);
+    const wrong: string[] = [];
+    const line = strip.getBoundingClientRect();
+    if (cells.length === 0) wrong.push("no balance is drawn");
+    if (strip.scrollWidth > strip.clientWidth) wrong.push(`the strip scrolls sideways: ${strip.scrollWidth} in ${strip.clientWidth}`);
+    for (const p of drawn) if (p.box.left < line.left || p.box.right > line.right) wrong.push(`${p.says} of balance ${p.cell} leaves the strip`);
+    drawn.forEach((a, i) => {
+      for (const b of drawn.slice(i + 1)) {
+        const high = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
+        if (high < 4) continue;
+        const gap = Math.max(a.box.left, b.box.left) - Math.min(a.box.right, b.box.right);
+        if (gap < (a.cell === b.cell ? -1 : 4)) wrong.push(`${a.says} of balance ${a.cell} is ${Math.round(gap)} px from ${b.says} of balance ${b.cell}`);
+      }
+    });
+    return { wrong, smallest: Math.min(...[...strip.querySelectorAll<HTMLElement>(".breakdown-amounts .amount, .breakdown-subtitle")].filter((el) => el.innerText.trim()).map((el) => parseFloat(getComputedStyle(el).fontSize))) };
+  });
+
+const SCALES = [1, 1.15, 1.3, 1.5];
+const open = async (page: Page, width: number, scale: number, extra = "") => {
+  await page.setViewportSize({ width, height: 640 });
+  await openPhone(page, "funded", "light", `&textScale=${scale}${extra}`);
+  await expect(page.getByTestId("breakdown-platform")).toBeVisible();
+};
+
+for (const width of [320, 360])
+  for (const scale of SCALES) {
+    test(`three balances side by side are whole and apart in every language, ${width} wide, text ×${scale}`, async ({ page }) => {
+      await open(page, width, scale);
+      const found: string[] = [];
+      for (const lang of ["en", ...LANGS]) {
+        await page.evaluate((tag) => window.__dwFixture!.setLanguage(tag), lang);
+        await expect(page.locator("html")).toHaveAttribute("lang", lang);
+        await settle(page);
+        found.push(...(await read(page)).wrong.map((what) => `${lang}: ${what}`));
+      }
+      expect(found).toEqual([]);
+    });
+
+    test(`long amounts step down or take a second line, never too small, ${width} wide, text ×${scale}`, async ({ page }) => {
+      const found: string[] = [];
+      for (const [unit, extra] of [["dash", ""], ["dash in Arabic", "&lang=ar"], ["milliDash", "&unit=milliDash"], ["duffs", "&unit=duffs"]]) {
+        await open(page, width, scale, extra);
+        const amount = page.getByTestId("breakdown-core").locator(".breakdown-amounts .amount-number");
+        let before = await amount.innerText();
+        for (const confirmed of [3_019_698_287, 123_456_789_012, 12_345_678_901_234]) {
+          await page.evaluate((duffs) => {
+            const f = window.__dwFixture!;
+            const { summary } = f.world.wallets[0];
+            summary.balances = { ...summary.balances!, confirmed: duffs };
+            f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: summary.walletId, balances: summary.balances });
+          }, confirmed);
+          if (confirmed !== 3_019_698_287) await expect(amount).not.toHaveText(before);
+          before = await amount.innerText();
+          await settle(page);
+          const { wrong, smallest } = await read(page);
+          found.push(...wrong.map((what) => `${confirmed} in ${unit}: ${what}`));
+          if (smallest < 11) found.push(`${confirmed} in ${unit}: an amount is ${smallest} px high`);
+        }
+        // With a payment on its way the line under a balance has an amount too.
+        for (const unconfirmed of [150_000_000, 123_456_789_012]) {
+          await page.evaluate((duffs) => {
+            const f = window.__dwFixture!;
+            const { summary } = f.world.wallets[0];
+            summary.balances = { ...summary.balances!, confirmed: 3_019_698_287, unconfirmed: duffs };
+            f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: summary.walletId, balances: summary.balances });
+          }, unconfirmed);
+          await expect(page.getByTestId("breakdown-core").locator(".breakdown-subtitle")).not.toHaveText("");
+          await settle(page);
+          const { wrong, smallest } = await read(page);
+          found.push(...wrong.map((what) => `${unconfirmed} on its way in ${unit}: ${what}`));
+          if (smallest < 11) found.push(`${unconfirmed} on its way in ${unit}: an amount is ${smallest} px high`);
+        }
+        // Hidden and shown again: the balances have the room they had.
+        const shown = await page.getByTestId("hero-breakdown").innerText();
+        for (const hidden of [true, false]) {
+          await page.getByTestId("compact-discreet").tap();
+          await expect(page.getByTestId("compact-discreet")).toHaveAttribute("aria-pressed", String(hidden));
+          await expect(page.getByTestId("hide-leaving")).toHaveCount(0);
+          if (hidden) expect(await page.getByTestId("hero-breakdown").innerText()).not.toBe(shown);
+          await settle(page);
+          found.push(...(await read(page)).wrong.map((what) => `${hidden ? "hidden" : "shown again"} in ${unit}: ${what}`));
+        }
+        expect(await page.getByTestId("hero-breakdown").innerText()).toBe(shown);
+      }
+      expect(found).toEqual([]);
+    });
+  }

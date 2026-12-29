@@ -1,0 +1,33 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "device",
+  "description": "The device the app runs on and its native calls (app/device.ts): haptics, the share sheet, the system bars, maps, notifications, the pasteboard, the app's settings page, the location switch, screen brightness and location. Granted to the main window only.",
+  "windows": [
+    "main"
+  ],
+  "local": true,
+  "permissions": [
+    "allow-device-info",
+    "allow-device-haptic",
+    "allow-device-share",
+    "allow-device-set-status-bar",
+    "allow-device-open-maps",
+    "allow-device-notifications",
+    "allow-device-notify",
+    "allow-device-set-texts",
+    "allow-device-paste-text",
+    "allow-device-paste-hint",
+    "allow-device-paste-button",
+    "allow-device-open-app-settings",
+    "allow-device-open-location-settings",
+    "allow-device-set-screen-bright",
+    "allow-device-locate",
+    "allow-device-metered",
+    "allow-device-uncover",
+    "allow-device-page-loaded",
+    "allow-device-copy-secret",
+    "allow-device-scanner-start",
+    "allow-device-scanner-stop",
+    "allow-device-scanner-torch"
+  ]
+}

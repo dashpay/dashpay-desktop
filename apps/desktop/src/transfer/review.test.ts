@@ -15,7 +15,8 @@ function quotes(n: bigint): ReviewQuote[] {
   const out: ShieldedSpendQuote = { credits: String(n * CREDITS_PER_DUFF), feeCredits: "3700000", totalCredits: String(n * CREDITS_PER_DUFF + 3_700_000n), expectedDuffs: Number(n) - 190, grant } as unknown as ShieldedSpendQuote;
   const toPlatform: ShieldedSpendQuote = { ...out, expectedDuffs: null } as ShieldedSpendQuote;
   const move: MoveToCoreQuote = { credits: String(n * CREDITS_PER_DUFF + 400_500_000n), feeCredits: "400500000", withdrawalCredits: String(n * CREDITS_PER_DUFF), expectedDuffs: Number(n) - 190, to: "yAddr", grant, exitOf: null };
-  const platformShield: PlatformShieldQuote = { credits: String(n * CREDITS_PER_DUFF + 123n), poolFeeCredits: "2000000", feeReserveCredits: "4000000", debitCredits: "0", inputs: [], grant };
+  const platformShieldCredits = n * CREDITS_PER_DUFF + 123n;
+  const platformShield: PlatformShieldQuote = { credits: String(platformShieldCredits), poolFeeCredits: "2000000", feeReserveCredits: "4000000", debitCredits: String(platformShieldCredits + 6_000_000n), inputs: [], grant };
   return [
     { route: "coreToShielded", quote: shield },
     { route: "coreToPlatform", quote: fund },
@@ -48,7 +49,7 @@ describe("every Transfer direction's review", () => {
     expect(fees(fund)).toBe(2_270n * CREDITS_PER_DUFF + 4_500_000n);
     expect(fees(out)).toBe(3_700_000n + 190n * CREDITS_PER_DUFF);
     expect(fees(move)).toBe(400_500_000n + 190n * CREDITS_PER_DUFF);
-    expect(fees(platformShield)).toBe(2_000_000n);
+    expect(fees(platformShield)).toBe(6_000_000n);
   });
 
   it("fixes #1882's figures: the move's fee row took the Core payout fee out of the sum", () => {
@@ -92,7 +93,7 @@ describe("Platform → Shielded", () => {
   });
 
   const api = () => ({
-    platformShieldQuote: vi.fn(async (_w: string, amount: { kind: string; credits?: string }) => ({ credits: amount.kind === "all" ? "396000000" : amount.credits!, poolFeeCredits: "2000000", feeReserveCredits: "4000000", debitCredits: "0", inputs: [], grant: { maxDuffs: 0, maxCredits: "406000000" } }) as PlatformShieldQuote),
+    platformShieldQuote: vi.fn(async (_w: string, amount: { kind: string; credits?: string }) => ({ credits: amount.kind === "all" ? "396000000" : amount.credits!, poolFeeCredits: "2000000", feeReserveCredits: "4000000", debitCredits: amount.kind === "all" ? "402000000" : String(BigInt(amount.credits!) + 6000000n), inputs: [], grant: { maxDuffs: 0, maxCredits: "406000000" } }) as PlatformShieldQuote),
     platformShield: vi.fn(async (_w: string, _a: unknown, g: string) => ({ id: "ps-1", credits: "396000000", feeCredits: "2000000", state: "done" as const, mayLand: false, g })),
     authorize: vi.fn(async () => ({ id: "g1" })),
     revokeGrant: vi.fn(),
@@ -110,7 +111,7 @@ describe("Platform → Shielded", () => {
     expect(a.platformShieldQuote).toHaveBeenCalledWith("w", { kind: "all" });
     expect(flow.step).toBe("confirm");
     const f = reviewFigures({ route: "platformToShielded", quote: flow.quote! });
-    expect([f.taken, f.fees, f.received]).toEqual([398_000_000n, 2_000_000n, 396_000_000n]);
+    expect([f.taken, f.fees, f.received]).toEqual([402_000_000n, 6_000_000n, 396_000_000n]);
     vi.spyOn(flow.grants, "withGrant").mockImplementation(async (_p, _w, run) => ({ value: await run({ id: "g1" } as never) }) as never);
     await flow.confirm();
     expect(a.platformShield).toHaveBeenCalledTimes(1);
@@ -127,6 +128,25 @@ describe("Platform → Shielded", () => {
     expect(flow.pending).toBe(true);
     flow.settle(row("done"));
     expect([flow.pending, flow.step]).toEqual([false, "form"]);
+  });
+
+  it("uses the quoted debit when Max spans multiple Platform addresses", () => {
+    const q: PlatformShieldQuote = {
+      credits: "32000000000",
+      poolFeeCredits: "2000000",
+      feeReserveCredits: "4000000",
+      debitCredits: "32006000000",
+      inputs: [
+        { address: "tdash1first", credits: "12000000002" },
+        { address: "tdash1second", credits: "20000000000" },
+      ],
+      grant,
+    };
+    expect(reviewFigures({ route: "platformToShielded", quote: q })).toEqual({
+      taken: 32_006_000_000n,
+      fees: 6_000_000n,
+      received: 32_000_000_000n,
+    });
   });
 
   it("says the least it moves in plain words", () => {

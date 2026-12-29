@@ -13,10 +13,11 @@ import { MOVE_COPY, PlatformMoveFlow, resetPlatformMoves } from "../platform/mov
 import { PlatformShieldFlow, resetPlatformShields } from "../platform/shield";
 import { pendingSpendOutcome, resetShielded, SHIELDED_COPY, ShieldedFlow } from "../shielded/flow";
 import { SHIELDED_SYNC_COPY } from "../shielded/syncing";
-import { engineSpendQuote, NOTE_SETS, NOTES_BALANCE } from "../shielded/testNotes";
+import { engineMoveQuote, engineSpendQuote, moveThrough, NINE_NOTES, NOTE_SETS, NOTES_BALANCE } from "../shielded/testNotes";
+import { protocolBaseFee } from "../fixture/shielded";
 import { fakeVault } from "../tools/testApi";
 import { SHIELDED_SPENDS_COPY } from "../shielded/spends";
-import { canSwap, coreMaxNotes, defaultRoute, feeText, heldExitRest, listedPools, mainnetOff, MAX_DERIVE, noRouteText, OFF_ON_MAINNET, platformChip, platformToCoreOff, QuoteLine, ROUTES, routeOf, routeWhy, shieldedSpendMax, TRANSFER_COPY, TransferModel, unsupportedText, type MainnetOff, type Pools, type Settled, type Timers } from "./model";
+import { canSwap, coreMaxNotes, defaultRoute, feeText, heldExitRest, listedPools, mainnetOff, MAX_DERIVE, noRouteText, offeredAsSource, OFF_ON_MAINNET, platformChip, platformToCoreOff, QuoteLine, ROUTES, routeOf, routeWhy, shieldedLimit, shieldedRest, shieldedSpendMax, TRANSFER_COPY, TransferModel, unsupportedText, withMixedPools, type MainnetOff, type Pools, type Settled, type Timers } from "./model";
 import { MixAmountFlow } from "../coinjoin/mixAmount";
 import { showToast } from "../components/toast";
 
@@ -81,6 +82,9 @@ function flows() {
     shieldedSend: vi.fn(),
     unshieldToCore: vi.fn(),
     unshieldToPlatform: vi.fn(),
+    shieldedMove: vi.fn((...a: Parameters<ReturnType<typeof moveThrough>>) => moveThrough(api)(...a)),
+    shieldedMoveFinish: vi.fn(),
+    shieldedMoveDismiss: vi.fn(),
     platformAddressesSync: vi.fn(),
     platformFund: vi.fn(),
     resumePlatformFund: vi.fn(),
@@ -93,6 +97,7 @@ function flows() {
     coinjoinLimits: vi.fn(),
     coinjoinStatus: vi.fn(),
     setMixingTarget: vi.fn(),
+    setCoinjoinSettings: vi.fn(),
     startMixing: vi.fn(),
     listWallets: vi.fn(),
   };
@@ -101,7 +106,7 @@ function flows() {
 
 function model() {
   const f = flows();
-  const quotes = { shieldQuote: vi.fn(), unshieldQuote: vi.fn(), unshieldToPlatformQuote: vi.fn(), platformFundQuote: vi.fn(), platformShieldQuote: vi.fn() };
+  const quotes = { shieldQuote: vi.fn(), shieldedMoveQuote: vi.fn(), platformFundQuote: vi.fn(), platformShieldQuote: vi.fn() };
   return { t: new TransferModel(f, quotes, WALLET_A, manualTimers().timers), ...f, quotes };
 }
 
@@ -261,6 +266,12 @@ describe("Dash wallet → Mixing", () => {
     expect(mix.text).toBe("");
   });
 
+  it("on a phone offers Mixing only to a wallet that asked for CoinJoin; a window always", () => {
+    expect(listedPools(POOLS, "to", "core", true, false)).not.toContain("mixing");
+    expect(listedPools(POOLS, "to", "core", true, true)).toContain("mixing");
+    expect(listedPools(POOLS, "to", "core", false)).toContain("mixing");
+  });
+
   it("offers Mixing as a destination of the Dash wallet only", () => {
     const pools: Pools = { ...POOLS, mixed: { duffs: 1, movable: 1, held: 0, mixing: false } };
     expect(listedPools(pools, "to")).toContain("mixing");
@@ -321,14 +332,14 @@ describe("routes", () => {
     const empty = mainnetOff("0", 0, fmt);
     expect(platformToCoreOff(on(empty))).toBe("This version can move and send from Platform addresses on test networks only.");
     expect(platformToCoreOff(on(mainnetOff("999", 0, fmt)))).toBe(empty.text);
-    expect(platformToCoreOff(on(mainnetOff("40000000000", 0, fmt)))).toBe("0.4 DASH is on your Platform addresses. It's still yours. This version can move it to your Dash wallet on test networks only.");
+    expect(platformToCoreOff(on(mainnetOff("40000000000", 0, fmt)))).toBe("0.4 DASH is on Platform. It's still yours, but this version can only move it on test networks.");
     expect([platformChip(on(empty), "from", "platform"), platformChip(on(empty), "to", "core")]).toEqual([true, true]);
     // One held record: Move stays offered as its exit, and the line names no amount.
     const one = mainnetOff("40000000000", 1, fmt);
     expect(one).toEqual({
       held: true,
       credits: "40000000000",
-      text: "A payment or move you made earlier from your Platform balance hasn't finished, and DashPay Desktop can't tell yet whether it will go through. You can move what's on those Platform addresses to your Dash wallet instead. Only one of the two can go through, never both. If the earlier one goes through first, its recipient is paid and this move fails. If this move goes through, the earlier one doesn't, so whatever it paid for stays unpaid.",
+      text: "An earlier payment or move from Platform hasn't finished. You can move these funds to your Dash wallet instead. Only one of the two can go through: if the move does, the earlier one doesn't.",
     });
     expect(one.text).not.toMatch(/\d/);
     expect(platformToCoreOff(on(one))).toBeNull();
@@ -344,16 +355,26 @@ describe("routes", () => {
     // Rest: the credits outside what the exit's quote takes, only when there are some.
     expect(heldExitRest(one, "40000000000", fmt)).toBeNull();
     expect(heldExitRest(one, "39999999500", fmt)).toBeNull();
-    expect(heldExitRest(mainnetOff("50000000000", 1, fmt), "40000000000", fmt)).toBe("The rest of your Platform balance, 0.1 DASH, is still yours. This version can move it on test networks only.");
+    expect(heldExitRest(mainnetOff("50000000000", 1, fmt), "40000000000", fmt)).toBe("The rest of your Platform balance, 0.1 DASH, is still yours. This version can only move it on test networks.");
     // Once the hold settles, the line falls back by the balance, with no other notice.
-    expect(mainnetOff("10000000000", 0, fmt).text).toBe("0.1 DASH is on your Platform addresses. It's still yours. This version can move it to your Dash wallet on test networks only.");
+    expect(mainnetOff("10000000000", 0, fmt).text).toBe("0.1 DASH is on Platform. It's still yours, but this version can only move it on test networks.");
     expect(mainnetOff("0", 0, fmt).text).toBe(empty.text);
+    // Disabled via Settings on a non-mainnet network uses settings-aware copy instead of mainnet wording.
+    expect(mainnetOff("0", 0, fmt, false).text).toBe("Disabled in Settings for this network.");
+    expect(mainnetOff("40000000000", 0, fmt, false).text).toBe("0.4 DASH is on Platform. It's still yours, but Platform address transfers are disabled in Settings for this network.");
+    expect(heldExitRest(mainnetOff("50000000000", 1, fmt, false), "40000000000", fmt)).toBe("The rest of your Platform balance, 0.1 DASH, is still yours. Platform address transfers are disabled in Settings for this network.");
   });
 
   it("list the pools this dw-app has; Mixed coins is not one", () => {
     expect(listedPools(POOLS)).toEqual(["core", "shielded", "platform"]);
     expect(listedPools({ ...POOLS, shielded: null })).toEqual(["core", "platform"]);
     expect(listedPools({ ...POOLS, shielded: null, platform: null })).toEqual(["core"]);
+    // A phone lists Mixed only while it has something to move, or is the choice; a window always.
+    const mixed = { duffs: 10_000_000, movable: 0, held: 10_000_000, mixing: false };
+    expect(listedPools({ ...POOLS, mixed }, "from", "core", true)).not.toContain("mixed");
+    expect(listedPools({ ...POOLS, mixed }, "from", "mixed", true)).toContain("mixed");
+    expect(listedPools({ ...POOLS, mixed: { ...mixed, movable: 5 } }, "from", "core", true)).toContain("mixed");
+    expect(listedPools({ ...POOLS, mixed }, "from", "core")).toContain("mixed");
   });
 
   it("hold the moves out of Shielded with one reason, and into it with another, where this build cannot spend from it", () => {
@@ -534,7 +555,7 @@ describe("Max", () => {
     const { timers, tick } = manualTimers();
     const shieldQuote = vi.fn(async (_w: string, a: FundAmount) => (a.kind !== "duffs" ? coreMaxQuote(199_998_956) : ({ duffs: a.duffs } as never)));
     const f = flows();
-    const t = new TransferModel(f, { shieldQuote, unshieldQuote: vi.fn(), unshieldToPlatformQuote: vi.fn(), platformFundQuote: vi.fn(), platformShieldQuote: vi.fn() }, WALLET_A, timers);
+    const t = new TransferModel(f, { shieldQuote, shieldedMoveQuote: vi.fn(), platformFundQuote: vi.fn(), platformShieldQuote: vi.fn() }, WALLET_A, timers);
     t.start("coreToShielded");
     await t.max("coreToShielded", 3_000_000_000, (d) => f.shielded.setText(String(d)), String);
     // The sheet reads the figure back at the balance Max read: still the Core Max, nothing quoted again.
@@ -575,10 +596,11 @@ describe("Max", () => {
     const fmt = (d: number) => `${d} duffs`;
     const ARRIVING = "5000 duffs still arriving stays in your Dash wallet. Move it once it confirms.";
     it.each([
-      ["nothing left or arriving", { inputs: 2, leftDuffs: 0, arrivingDuffs: 0, coinSet: "fixture" }, []],
-      ["CoinJoin coins only", { inputs: 2, leftDuffs: 633, arrivingDuffs: 0, coinSet: "fixture" }, []],
-      ["coins still arriving only", { inputs: 2, leftDuffs: 0, arrivingDuffs: 5_000, coinSet: "fixture" }, [ARRIVING]],
-      ["both", { inputs: 2, leftDuffs: 633, arrivingDuffs: 5_000, coinSet: "fixture" }, [ARRIVING]],
+      ["nothing left or arriving", { inputs: 2, leftDuffs: 0, arrivingDuffs: 0, coinSet: "fixture", mixedDuffs: 0 }, []],
+      ["CoinJoin coins only", { inputs: 2, leftDuffs: 633, arrivingDuffs: 0, coinSet: "fixture", mixedDuffs: 0 }, []],
+      ["coins still arriving only", { inputs: 2, leftDuffs: 0, arrivingDuffs: 5_000, coinSet: "fixture", mixedDuffs: 0 }, [ARRIVING]],
+      ["both", { inputs: 2, leftDuffs: 633, arrivingDuffs: 5_000, coinSet: "fixture", mixedDuffs: 0 }, [ARRIVING]],
+      ["mixed coins included", { inputs: 3, leftDuffs: 0, arrivingDuffs: 0, coinSet: "both", mixedDuffs: 7_000 }, ["Continue moves the 7000 duffs of mixed coins first, in their own step. Then use Max again for the rest."]],
     ] as const)("%s", (_name, max, notes) => {
       expect(coreMaxNotes(max, fmt)).toEqual(notes);
     });
@@ -588,7 +610,7 @@ describe("Max", () => {
   });
 
   it("of Shielded → Dash wallet is the balance less the fee, in whole duffs", () => {
-    const quote = { credits: "125000000000", feeCredits: "20000500", totalCredits: "0", expectedDuffs: 0, grant: { maxDuffs: 0, maxCredits: "0" } } satisfies ShieldedSpendQuote;
+    const quote = { credits: "125000000000", feeCredits: "20000500", totalCredits: "0", expectedDuffs: 0, grant: { maxDuffs: 0, maxCredits: "0" }, transitions: 1 } satisfies ShieldedSpendQuote;
     expect(shieldedSpendMax({ ok: true, quote }, 125_000_000)).toBe(124_979_999);
     const short = appError(SHIELDED_CODES.insufficientFunds, { kind: "credits", needed: "125020000000", available: "125000000000" });
     expect(shieldedSpendMax({ ok: false, error: short }, 125_000_000)).toBe(124_980_000);
@@ -601,26 +623,62 @@ describe("Max", () => {
     [5, 124_950_000, 3],
   ] as const)("of Shielded → Dash wallet over %i notes derives again from each refusal until a quote takes it", async (n, max, calls) => {
     const { t, quotes } = model();
-    quotes.unshieldQuote.mockImplementation(async (_w: string, c: string) => engineSpendQuote(NOTE_SETS[n], c));
+    quotes.shieldedMoveQuote.mockImplementation(async (_w: string, to: string, c: string) => (expect(to).toBe("core"), engineSpendQuote(NOTE_SETS[n], c)));
     let filled: number | null = null;
     await t.max("shieldedToCore", Number(NOTES_BALANCE / 1000n), (d) => (filled = d));
     expect(filled).toBe(max);
-    expect(quotes.unshieldQuote).toHaveBeenCalledTimes(calls);
+    expect(quotes.shieldedMoveQuote).toHaveBeenCalledTimes(calls);
     expect(t.lines.shieldedToCore.state).toMatchObject({ kind: "quoted", amount: max, quote: { totalCredits: String(NOTES_BALANCE) } });
   });
 
   it.each([
     [2, 124_980_000, 2],
     [5, 124_950_000, 3],
-  ] as const)("of Shielded → Platform over %i notes derives from unshield_to_platform_quote the same way", async (n, max, calls) => {
+  ] as const)("of Shielded → Platform over %i notes derives from the move's quote to Platform the same way", async (n, max, calls) => {
     const { t, quotes } = model();
-    quotes.unshieldToPlatformQuote.mockImplementation(async (_w: string, c: string, to: string | null) => (expect(to).toBeNull(), engineSpendQuote(NOTE_SETS[n], c)));
+    quotes.shieldedMoveQuote.mockImplementation(async (_w: string, to: string, c: string) => (expect(to).toBe("platform"), engineSpendQuote(NOTE_SETS[n], c)));
     let filled: number | null = null;
     await t.max("shieldedToPlatform", Number(NOTES_BALANCE / 1000n), (d) => (filled = d));
     expect(filled).toBe(max);
-    expect(quotes.unshieldToPlatformQuote).toHaveBeenCalledTimes(calls);
-    expect(quotes.unshieldQuote).not.toHaveBeenCalled();
+    expect(quotes.shieldedMoveQuote).toHaveBeenCalledTimes(calls);
     expect(t.lines.shieldedToPlatform.state).toMatchObject({ kind: "quoted", amount: max });
+  });
+
+  it("of Shielded over more notes than one transition takes is the whole balance less every transition's fee", async () => {
+    const { t, quotes } = model();
+    quotes.shieldedMoveQuote.mockImplementation(async (_w: string, _to: string, c: string) => engineMoveQuote(NINE_NOTES, c));
+    let filled: number | null = null;
+    await t.max("shieldedToCore", 750_000_000, (d) => (filled = d));
+    const whole = 750_000_000_000n - protocolBaseFee(6) - protocolBaseFee(3);
+    expect(filled).toBe(Number(whole / 1000n));
+    expect(quotes.shieldedMoveQuote).toHaveBeenCalledTimes(2);
+    expect(t.lines.shieldedToCore.state).toMatchObject({ kind: "quoted", quote: { feeCredits: String(protocolBaseFee(6) + protocolBaseFee(3)) } });
+  });
+
+  it.each([
+    ["under the cap", 100_000_000n, [2]],
+    ["at the cap", 600_000_000_000n - protocolBaseFee(6), [6]],
+    ["above the cap", 650_000_000_000n, [6, 1]],
+  ] as const)("a typed amount %s is quoted at its transitions' fees", (_name, credits, notes) => {
+    const q = engineMoveQuote(NINE_NOTES, String(credits));
+    expect(BigInt(q.feeCredits)).toBe(notes.reduce((n, k) => n + protocolBaseFee(k), 0n));
+    expect(BigInt(q.totalCredits)).toBe(credits + BigInt(q.feeCredits));
+  });
+
+  it("a move from Shielded has a limit only when it can't take every note", () => {
+    expect(shieldedLimit({ shieldedMost: { core: 520_000_000, platform: null } }, "core")).toBe(520_000_000);
+    expect(shieldedLimit({ shieldedMost: { core: 520_000_000, platform: null } }, "platform")).toBeNull();
+    expect(shieldedLimit({}, "core")).toBeNull();
+  });
+
+  it("with what one move takes filled, the limit's line says what later moves take; else it keeps the limit", () => {
+    const pools = { shieldedMost: { core: 297_000_000, platform: null }, shieldedRest: { core: 357_000_000, platform: null } };
+    expect(shieldedRest(pools, "core", true)).toBe(357_000_000);
+    expect(shieldedRest(pools, "core", false)).toBeNull();
+    // No limit (one move takes every note), or nothing later moves take.
+    expect(shieldedRest(pools, "platform", true)).toBeNull();
+    expect(shieldedRest({ shieldedMost: { core: 297_000_000, platform: null } }, "core", true)).toBeNull();
+    expect(shieldedRest({ shieldedMost: { core: null, platform: null }, shieldedRest: { core: 357_000_000, platform: null } }, "core", true)).toBeNull();
   });
 
   it("re-quotes once and fills only from the quote that took it", async () => {
@@ -699,6 +757,63 @@ describe("Max", () => {
   });
 });
 
+describe("mixed coins in a transfer from the Dash wallet", () => {
+  it("are not included until the user includes them; including them makes Max a mixed quote", async () => {
+    const { t, quotes, shielded } = model();
+    expect(t.includeMixed).toBe(false);
+    quotes.shieldQuote.mockResolvedValue(coreMaxQuote(199_998_956));
+    t.start("coreToShielded");
+    await t.max("coreToShielded", 3_000_000_000, (d) => shielded.setText(String(d)), String);
+    expect(quotes.shieldQuote.mock.calls).toEqual([[WALLET_A, { kind: "all" }]]);
+    expect(t.isMax("coreToShielded")).toBe(true);
+    t.setIncludeMixed(true);
+    // What Max filled was read without mixed coins: an amount of its own now.
+    expect(t.isMax("coreToShielded")).toBe(false);
+    await t.max("coreToShielded", 3_400_000_000, (d) => shielded.setText(String(d)), String);
+    expect(quotes.shieldQuote.mock.calls.at(-1)).toEqual([WALLET_A, { kind: "allWithMixed" }]);
+    expect(t.isMax("coreToShielded")).toBe(true);
+    t.setIncludeMixed(false);
+    expect(t.isMax("coreToShielded")).toBe(false);
+  });
+
+  it("a Max still being read when the switch flips fills nothing: it was read under the other setting", async () => {
+    const { t, quotes, shielded } = model();
+    let answer!: (q: ShieldQuote) => void;
+    quotes.shieldQuote.mockReturnValue(new Promise<ShieldQuote>((r) => (answer = r)));
+    t.start("coreToShielded");
+    shielded.setText("");
+    const filled: number[] = [];
+    const max = t.max("coreToShielded", 3_000_000_000, (d) => filled.push(d), String);
+    t.setIncludeMixed(true);
+    answer(coreMaxQuote(199_998_956));
+    await max;
+    expect(filled).toEqual([]);
+    expect(t.isMax("coreToShielded")).toBe(false);
+  });
+
+  it("are off again each time the sheet opens, however the last one closed", () => {
+    const { t } = model();
+    t.start("coreToShielded");
+    t.setIncludeMixed(true);
+    t.close();
+    expect(t.includeMixed).toBe(false);
+    t.setIncludeMixed(true);
+    t.start("coreToPlatform");
+    expect(t.includeMixed).toBe(false);
+  });
+
+  it("From and Max read the same coins: the mixed pools add the whole movable CoinJoin account", () => {
+    const pools = { core: 100_000, coreCoins: 90_000, coreGapCoinJoin: "0.4 in CoinJoin", mixed: { duffs: 45_000, movable: 40_000, held: 0, mixing: false }, shielded: null, platform: null } satisfies Pools;
+    expect(withMixedPools(pools, false)).toBe(pools);
+    const on = withMixedPools(pools, true);
+    expect(on.core).toBe(140_000);
+    expect(on.coreCoins).toBe(130_000);
+    expect(on.coreGapCoinJoin).toBeNull();
+    expect(withMixedPools({ ...pools, mixed: { ...pools.mixed, movable: 0 } }, true).core).toBe(100_000);
+    expect(withMixedPools({ ...pools, core: null }, true).core).toBeNull();
+  });
+});
+
 describe("the fee line", () => {
   it("reads the quote once the amount has stayed the same for 400 ms", async () => {
     const { timers, tick } = manualTimers();
@@ -769,7 +884,7 @@ describe("a refusal never outlives its inputs", () => {
       if (d > balance) throw appError(SHIELDED_CODES.fundingInsufficient, { kind: "duffs", needed: d + 1_000, available: balance });
       return { duffs: d } as never;
     });
-    const t = new TransferModel(flows(), { shieldQuote, unshieldQuote: vi.fn(), unshieldToPlatformQuote: vi.fn(), platformFundQuote: vi.fn(), platformShieldQuote: vi.fn() }, WALLET_A, timers);
+    const t = new TransferModel(flows(), { shieldQuote, shieldedMoveQuote: vi.fn(), platformFundQuote: vi.fn(), platformShieldQuote: vi.fn() }, WALLET_A, timers);
     t.typed("coreToShielded", 500_000, balance);
     tick(400);
     await flush();
@@ -793,7 +908,7 @@ describe("a refusal never outlives its inputs", () => {
     const platformFundQuote = vi.fn(async (): Promise<never> => {
       throw appError("credits.fund_pending", { kind: "txid", txid: "t" });
     });
-    const t = new TransferModel(flows(), { shieldQuote: vi.fn(), unshieldQuote: vi.fn(), unshieldToPlatformQuote: vi.fn(), platformFundQuote, platformShieldQuote: vi.fn() }, WALLET_A, timers);
+    const t = new TransferModel(flows(), { shieldQuote: vi.fn(), shieldedMoveQuote: vi.fn(), platformFundQuote, platformShieldQuote: vi.fn() }, WALLET_A, timers);
     t.typed("coreToPlatform", null, 3_000_000_000);
     await t.max("coreToPlatform", 3_000_000_000, vi.fn());
     expect(t.lines.coreToPlatform.state).toMatchObject({ kind: "refused" });
@@ -813,7 +928,7 @@ describe("Dash wallet → Platform quotes only on Continue", () => {
       return { duffs: a.duffs } as never;
     });
     const shieldQuote = vi.fn(async (_wallet: string, a: FundAmount) => ({ duffs: duffsOf(a) }) as never);
-    const t = new TransferModel(flows(), { shieldQuote, unshieldQuote: vi.fn(), unshieldToPlatformQuote: vi.fn(), platformFundQuote, platformShieldQuote: vi.fn() }, WALLET_A, timers);
+    const t = new TransferModel(flows(), { shieldQuote, shieldedMoveQuote: vi.fn(), platformFundQuote, platformShieldQuote: vi.fn() }, WALLET_A, timers);
     return { t, tick, platformFundQuote, shieldQuote };
   }
 
@@ -860,7 +975,7 @@ describe("Dash wallet → Platform quotes only on Continue", () => {
       throw appError("credits.too_many_inputs", { kind: "number", value: 60 });
     });
     const f = flows();
-    const t = new TransferModel(f, { shieldQuote: vi.fn(), unshieldQuote: vi.fn(), unshieldToPlatformQuote: vi.fn(), platformFundQuote, platformShieldQuote: vi.fn() }, WALLET_A, timers);
+    const t = new TransferModel(f, { shieldQuote: vi.fn(), shieldedMoveQuote: vi.fn(), platformFundQuote, platformShieldQuote: vi.fn() }, WALLET_A, timers);
     t.start("coreToPlatform");
     // The field as the sheet binds it: the fund flow's text, which Max fills.
     f.fund.setText("0.3");
@@ -876,7 +991,7 @@ describe("Dash wallet → Platform quotes only on Continue", () => {
     const platformFundQuote = vi.fn(async (): Promise<never> => {
       throw appError("credits.fund_pending", { kind: "txid", txid: "t" });
     });
-    const t = new TransferModel(flows(), { shieldQuote: vi.fn(), unshieldQuote: vi.fn(), unshieldToPlatformQuote: vi.fn(), platformFundQuote, platformShieldQuote: vi.fn() }, WALLET_A, timers);
+    const t = new TransferModel(flows(), { shieldQuote: vi.fn(), shieldedMoveQuote: vi.fn(), platformFundQuote, platformShieldQuote: vi.fn() }, WALLET_A, timers);
     await t.max("coreToPlatform", 3_000_000_000, vi.fn());
     expect(t.lines.coreToPlatform.state).toMatchObject({ kind: "refused", error: { code: "credits.fund_pending" } });
     t.typed("coreToPlatform", 1_000_000);
@@ -1052,14 +1167,17 @@ describe("test gaps (review r1 §8)", () => {
     const quoted = <Q,>(quote: Q) => ({ kind: "quoted" as const, amount: 1, quote });
     // Dash wallet → Shielded: the lock's fee plus the pool's, in credits; you receive the credits.
     expect(feeText("coreToShielded", quoted({ duffs: 100_000, feeDuffs: 1_000, totalDuffs: 101_000, poolFeeCredits: "500000", credits: "99500000" } as ShieldQuote), fmt)).toBe("Fee about 1500 duffs · You receive about 99500 duffs");
+    // A phone: the fee as a phone says fees (a stand-in here), with no second "about".
+    expect(feeText("coreToShielded", quoted({ duffs: 100_000, feeDuffs: 1_000, totalDuffs: 101_000, poolFeeCredits: "500000", credits: "99500000" } as ShieldQuote), fmt, (d) => `< ${d} cents`)).toBe("Fee < 1500 cents");
     // Dash wallet → Platform: the lock's fee plus Platform's.
     expect(feeText("coreToPlatform", quoted({ duffs: 50_000, feeDuffs: 1_000, totalDuffs: 51_000, feeCredits: "2000000", credits: "48000000" } as PlatformFundQuote), fmt)).toBe("Fee about 3000 duffs · You receive about 48000 duffs");
     // Shielded → Dash wallet: the pool's fee and the payout's Core fee; what arrives in the Dash wallet.
     expect(feeText("shieldedToCore", quoted({ feeCredits: "3000000", totalCredits: "55000000", expectedDuffs: 49_000, credits: "52000000" } as ShieldedSpendQuote), fmt)).toBe("Fee about 6000 duffs · You receive about 49000 duffs");
     expect(feeText("shieldedToCore", quoted({ feeCredits: "3000000", totalCredits: "55000000", expectedDuffs: null, credits: "52000000" } as ShieldedSpendQuote), fmt)).toBe("Fee about 3000 duffs · You receive about 52000 duffs");
     expect(feeText("shieldedToPlatform", quoted({ feeCredits: "3000000", totalCredits: "55000000", expectedDuffs: null, credits: "52000000" } as ShieldedSpendQuote), fmt)).toBe("Fee about 3000 duffs · You receive about 52000 duffs");
-    // Platform → Shielded: the pool's fee from the Platform balance; the note is the amount.
-    expect(feeText("platformToShielded", quoted({ credits: "52000000", poolFeeCredits: "2000000", feeReserveCredits: "4000000", debitCredits: "58000000", inputs: [], grant: { maxDuffs: 0, maxCredits: "58000000" } }), fmt)).toBe("Fee about 2000 duffs · You receive about 52000 duffs");
+    // Platform → Shielded: the quoted approval cap includes the pool fee and input 0's reserve.
+    expect(feeText("platformToShielded", quoted({ credits: "52000000", poolFeeCredits: "2000000", feeReserveCredits: "4000000", debitCredits: "58000000", inputs: [], grant: { maxDuffs: 0, maxCredits: "58000000" } }), fmt)).toBe("Fee up to 6000 duffs · You receive about 52000 duffs");
+    expect(feeText("platformToShielded", quoted({ credits: "52000000", poolFeeCredits: "2000000", feeReserveCredits: "4000000", debitCredits: "58000000", inputs: [], grant: { maxDuffs: 0, maxCredits: "58000000" } }), fmt, (d) => `${d} cents`)).toBe("Fee up to 6000 cents");
     expect(feeText("coreToShielded", { kind: "quoting" }, fmt)).toBe(TRANSFER_COPY.quoting);
     expect(feeText("coreToShielded", { kind: "idle" }, fmt)).toBeNull();
     expect(feeText("coreToShielded", { kind: "refused", amount: 1, error: null }, fmt)).toBeNull();
@@ -1084,5 +1202,154 @@ describe("Platform → Shielded's Max", () => {
     platformShield.setText("1");
     t.edited("platformToShielded");
     expect(t.platformAmount(100_000_000)).toEqual({ kind: "credits", credits: "100000000000" });
+  });
+});
+
+describe("Max follows the source balance, from every source", () => {
+  const platformQuote = { credits: "396000123", poolFeeCredits: "2000000", feeReserveCredits: "4000000", debitCredits: "402000123", inputs: [], grant: { maxDuffs: 0, maxCredits: "402000123" } };
+
+  it.each([500_000, 300_000])("from Platform: the balance changes to %i after Max, and Continue sends the figure shown, not the whole new balance", async (basis) => {
+    const { t, quotes, platformShield } = model();
+    quotes.platformShieldQuote.mockResolvedValue(platformQuote);
+    t.start("platformToShielded");
+    let filled = 0;
+    await t.max("platformToShielded", 400_000, (d) => {
+      filled = d;
+      platformShield.setText(String(d));
+    }, String);
+    t.typed("platformToShielded", filled, 400_000);
+    expect(t.platformAmount(filled)).toEqual({ kind: "all" });
+    expect(t.maxText.platformToShielded).toBe(String(filled));
+    t.typed("platformToShielded", filled, basis);
+    expect(t.isMax("platformToShielded")).toBe(false);
+    expect(t.maxText.platformToShielded).toBeUndefined();
+    expect(t.platformAmount(filled)).toEqual({ kind: "credits", credits: String(BigInt(filled) * 1000n) });
+  });
+
+  it.each(["shieldedToCore", "shieldedToPlatform"] as const)("from Shielded (%s): the balance changes after Max, and Max's figure is forgotten", async (route) => {
+    const { t, quotes } = model();
+    quotes.shieldedMoveQuote.mockImplementation(async (_w: string, _to: string, c: string) => engineSpendQuote(NOTE_SETS[2], c));
+    t.start(route);
+    let filled = 0;
+    await t.max(route, Number(NOTES_BALANCE / 1000n), (d) => (filled = d), String);
+    t.typed(route, filled, Number(NOTES_BALANCE / 1000n));
+    expect(t.maxText[route]).toBe(String(filled));
+    t.typed(route, filled, Number(NOTES_BALANCE / 1000n) + 50_000_000);
+    expect(t.maxText[route]).toBeUndefined();
+  });
+
+  it("from the Dash wallet, as before: the balance changes after Max, and Continue sends the figure shown", async () => {
+    const { t, quotes, shielded } = model();
+    quotes.shieldQuote.mockResolvedValue(coreMaxQuote(199_998_956));
+    t.start("coreToShielded");
+    await t.max("coreToShielded", 3_000_000_000, (d) => shielded.setText(String(d)), String);
+    t.typed("coreToShielded", 199_998_956, 3_000_000_000);
+    expect(t.isMax("coreToShielded")).toBe(true);
+    t.typed("coreToShielded", 199_998_956, 3_050_000_000);
+    expect(t.isMax("coreToShielded")).toBe(false);
+    expect(t.maxText.coreToShielded).toBeUndefined();
+  });
+
+  it("from the Dash wallet: Max holds while its balance and its coins stay, and is forgotten when its coins change", async () => {
+    const { t, quotes, shielded } = model();
+    quotes.shieldQuote.mockResolvedValue(coreMaxQuote(199_998_956));
+    t.start("coreToShielded");
+    await t.max("coreToShielded", 3_000_000_000, (d) => shielded.setText(String(d)), String, "a:0,b:1");
+    // A coin Max does not take (still confirming) arrives: the balance and the coins Max takes stay, and so does Max.
+    t.typed("coreToShielded", 199_998_956, 3_000_000_000, "a:0,b:1");
+    expect(t.holdsMax("coreToShielded", "199998956", 3_000_000_000, "a:0,b:1")).toBe(true);
+    expect(t.isMax("coreToShielded")).toBe(true);
+    // The same balance in other coins: what Max would fill is another figure, so the field's is an amount of its own.
+    expect(t.holdsMax("coreToShielded", "199998956", 3_000_000_000, "a:0,c:2")).toBe(false);
+    t.typed("coreToShielded", 199_998_956, 3_000_000_000, "a:0,c:2");
+    expect(t.isMax("coreToShielded")).toBe(false);
+    expect(t.holdsMax("coreToShielded", "199998956", 3_000_000_000, "a:0,b:1")).toBe(false);
+  });
+
+  it("from Shielded: Max is forgotten when the most one move takes changes", async () => {
+    const { t, quotes } = model();
+    quotes.shieldedMoveQuote.mockImplementation(async (_w: string, _to: string, c: string) => engineSpendQuote(NOTE_SETS[2], c));
+    t.start("shieldedToCore");
+    const basis = Number(NOTES_BALANCE / 1000n);
+    let filled = 0;
+    await t.max("shieldedToCore", basis, (d) => (filled = d), String, "400000000");
+    t.typed("shieldedToCore", filled, basis, "400000000");
+    expect(t.holdsMax("shieldedToCore", String(filled), basis, "400000000")).toBe(true);
+    t.typed("shieldedToCore", filled, basis, "300000000");
+    expect(t.maxText.shieldedToCore).toBeUndefined();
+    expect(t.holdsMax("shieldedToCore", String(filled), basis, "400000000")).toBe(false);
+  });
+
+  it("a bound read only after Max is taken, not a change; a later read of another bound forgets Max, an unread one does not", async () => {
+    const { t, quotes } = model();
+    quotes.shieldedMoveQuote.mockImplementation(async (_w: string, _to: string, c: string) => engineSpendQuote(NOTE_SETS[2], c));
+    t.start("shieldedToCore");
+    const basis = Number(NOTES_BALANCE / 1000n);
+    let filled = 0;
+    await t.max("shieldedToCore", basis, (d) => (filled = d), String, null);
+    const text = String(filled);
+    expect(t.holdsMax("shieldedToCore", text, basis, "476792851")).toBe(true);
+    t.typed("shieldedToCore", filled, basis, "476792851");
+    expect(t.maxText.shieldedToCore).toBe(text);
+    // Read again: not known for a moment, then the same.
+    t.typed("shieldedToCore", filled, basis, null);
+    expect(t.holdsMax("shieldedToCore", text, basis, null)).toBe(true);
+    t.typed("shieldedToCore", filled, basis, "476792851");
+    expect(t.holdsMax("shieldedToCore", text, basis, "476792851")).toBe(true);
+    // Another read value: Max no longer holds.
+    expect(t.holdsMax("shieldedToCore", text, basis, "300000000")).toBe(false);
+    t.typed("shieldedToCore", filled, basis, "300000000");
+    expect(t.maxText.shieldedToCore).toBeUndefined();
+  });
+
+  it("discreet mode's mask outlasts Max: a balance change forgets Max but keeps the mask; the user's edit drops both", async () => {
+    const { t, quotes, platformShield } = model();
+    quotes.platformShieldQuote.mockResolvedValue({ credits: "396000123", poolFeeCredits: "2000000", feeReserveCredits: "4000000", debitCredits: "402000123", inputs: [], grant: { maxDuffs: 0, maxCredits: "402000123" } });
+    t.start("platformToShielded");
+    let filled = 0;
+    await t.max("platformToShielded", 400_000, (d) => {
+      filled = d;
+      platformShield.setText(String(d));
+    }, String);
+    t.typed("platformToShielded", filled, 500_000);
+    expect(t.isMax("platformToShielded")).toBe(false);
+    expect(t.maskText.platformToShielded).toBe(String(filled));
+    t.edited("platformToShielded");
+    expect(t.maskText.platformToShielded).toBeUndefined();
+  });
+
+  it("Max holds only for the text it filled: an edit, even back to the same digits, forgets it", async () => {
+    const { t, quotes, shielded } = model();
+    quotes.shieldQuote.mockResolvedValue(coreMaxQuote(199_998_956));
+    t.start("coreToShielded");
+    await t.max("coreToShielded", 3_000_000_000, (d) => shielded.setText(String(d)), String);
+    expect(t.holdsMax("coreToShielded", "199998956", 3_000_000_000)).toBe(true);
+    expect(t.holdsMax("coreToShielded", "19999895", 3_000_000_000)).toBe(false);
+    t.edited("coreToShielded");
+    expect(t.holdsMax("coreToShielded", "199998956", 3_000_000_000)).toBe(false);
+  });
+});
+
+describe("offeredAsSource", () => {
+  const platform = { duffs: 0, dust: false, dustText: "", block: null, waitingText: "" };
+
+  it("does not offer an empty pool", () => {
+    expect(offeredAsSource("shielded", { ...POOLS, shielded: { active: true, syncing: false, duffs: 0 } })).toBe(false);
+    expect(offeredAsSource("platform", { ...POOLS, platform })).toBe(false);
+    expect(offeredAsSource("core", { ...POOLS, core: 0, coreBalance: 0 })).toBe(false);
+    expect(offeredAsSource("mixed", { ...POOLS, mixed: { duffs: 0, movable: 0, held: 0, mixing: false } })).toBe(false);
+  });
+
+  it("offers a pool the sheet has something to say about", () => {
+    expect(offeredAsSource("platform", { ...POOLS, platform: { ...platform, dust: true } })).toBe(true);
+    expect(offeredAsSource("platform", { ...POOLS, platform: { ...platform, block: "pending" } })).toBe(true);
+    expect(offeredAsSource("core", { ...POOLS, core: 0, coreBalance: 50_000 })).toBe(true);
+    expect(offeredAsSource("core", { ...POOLS, core: 0, coreBalance: 0, rescanHold: true })).toBe(true);
+    expect(offeredAsSource("mixed", { ...POOLS, mixed: { duffs: 0, movable: 1, held: 0, mixing: false } })).toBe(true);
+  });
+
+  it("offers a pool not read yet", () => {
+    expect(offeredAsSource("shielded", { ...POOLS, shielded: { active: true, syncing: true, duffs: null } })).toBe(true);
+    expect(offeredAsSource("platform", { ...POOLS, platform: undefined })).toBe(true);
   });
 });

@@ -3,12 +3,13 @@
 import { createElement, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_PREFS, ui } from "../app/ui";
-import { LANGUAGES, t, type Language } from "../i18n";
+import { Said } from "../api/errorText";
+import { t } from "../i18n";
 import type { MasternodeDetail, MasternodeOverview, MasternodePayout, MasternodeRow } from "../api/generated/types";
 import { CLUB, HOME, newMasternodesWorld, OFFICE, OLD } from "../fixture/masternodes";
-import { compact } from "../format/amount";
+import { exact } from "../format/amount";
 import { nodeName, voteRows } from "../governance/model";
+import { nodeNameParts } from "../governance/nodeName";
 import {
   activityChip,
   addKeyWaitText,
@@ -56,11 +57,11 @@ const pay = (txid: string, amount: number, unattributed: boolean): MasternodePay
 
 describe("formatCredits", () => {
   it("shows the Dash value of the credits through the Dash formatter", () => {
-    const dash = (d: number) => compact(d, false);
+    const dash = (d: number) => exact(d, false);
     expect(formatCredits("100000000000", dash)).toBe("1.00");
     expect(formatCredits("42000000000", dash)).toBe("0.42");
     expect(formatCredits("999", dash)).toBe("0.00");
-    expect(formatCredits("100000000000", (d) => compact(d, false, "mDASH"))).toBe(compact(100_000_000, false, "mDASH"));
+    expect(formatCredits("100000000000", (d) => exact(d, false, "mDASH"))).toBe(exact(100_000_000, false, "mDASH"));
     expect(formatCredits("100000000000", (d) => `${d} duffs`)).toBe("100000000 duffs");
   });
 });
@@ -124,7 +125,7 @@ describe("summary", () => {
   it("adds coinbase income the wallet can't match, and the shared-masternode note", () => {
     const s = summary(overview(world().rows, { unattributed30d: 210_000_000, payoutsIncomplete: true }));
     expect(s.unattributed).toBe(210_000_000);
-    expect(s.unattributedNote).toBe(`${MnText.unmatched} ${MnText.incomplete}`);
+    expect(s.unattributedNote).toBe(t("masternodes.myMasternodes.unmatchedIncomplete"));
     expect(summary(overview(world().rows, { unattributed30d: 5 })).unattributedNote).toBe(MnText.unmatched);
   });
 });
@@ -160,7 +161,7 @@ describe("pane", () => {
     expect(registrarLine(detail({ kind: "no_owner_key" }))).toEqual({ text: "This wallet doesn't hold this masternode's owner key.", unlock: false });
     expect(registrarLine(detail({ kind: "vault_locked" }))).toEqual({ text: "Unlock to check the keys you added.", unlock: true });
     const unavailable = (row: MasternodeRow) => registrarLine({ registrar: { kind: "registration_unavailable" }, row } as MasternodeDetail)?.text;
-    const short = "Changing keys needs this masternode's registration, which this wallet doesn't hold.";
+    const short = "This wallet doesn't hold this masternode's registration, so it can't change keys.";
     const club = rowOf(CLUB);
     const added = (role: "owner" | "payout" | "voting", check: "matched" | "unchecked" | "key_mismatch" = "matched") => ({ ...club, roles: { ...club.roles, attached: [{ role, keyId: null, check }] } });
     // A regular masternode has no credits, and the app adds no owner or payout key: one sentence.
@@ -172,8 +173,8 @@ describe("pane", () => {
     expect(unavailable(added("owner", "unchecked"))).toBe(short);
     expect(unavailable(added("payout", "key_mismatch"))).toBe(short);
     // An evonode with a matching owner or payout key a dwcli import left can still withdraw its credits.
-    expect(unavailable(added("owner"))).toBe(`${short} You can still withdraw evonode rewards with an added owner or payout key.`);
-    expect(unavailable(added("payout"))).toBe(`${short} You can still withdraw evonode rewards with an added owner or payout key.`);
+    expect(unavailable(added("owner"))).toBe(`${short} You can still withdraw evonode rewards.`);
+    expect(unavailable(added("payout"))).toBe(`${short} You can still withdraw evonode rewards.`);
   });
 
   it("splits 30 days of payouts into attributed and flagged, each with its txids", () => {
@@ -238,9 +239,7 @@ describe("track and keys (MG-10 §1.3, §1.4; MG-00 D13 amended for 1.0)", () =>
     );
     // A tracked masternode's name is the tracked registry's (tracking.rs `set_label`), which every wallet on
     // this network reads, not this wallet's alone.
-    expect(t("masternodes.myMasternodes.track.labelHelp")).toBe("Only DashPay Desktop on this computer sees it.");
-    // Rename too: an own masternode's name is in app.sqlite's global settings (follow.rs `set_label`), shared alike.
-    expect(t("masternodes.myMasternodes.renameHelp")).toBe("Only DashPay Desktop on this computer sees it. Leave it empty for the default name.");
+    expect(t("masternodes.myMasternodes.track.labelHelp")).toBe("Only you see this name.");
   });
 
   it("keeps only the latest search current, so an earlier query's answer never shows under a later one", () => {
@@ -256,7 +255,7 @@ describe("track and keys (MG-10 §1.3, §1.4; MG-00 D13 amended for 1.0)", () =>
 
   it("says what each attach answered", () => {
     expect(keyResultText("matched", "voting", "regular")).toBe("Matches this masternode's voting key.");
-    expect(keyResultText("unchecked", "voting", null)).toBe("Saved. This masternode isn't in the masternode list now, so the key can't be checked. It can vote once the key matches.");
+    expect(keyResultText("unchecked", "voting", null)).toBe("Saved. It can be checked once this masternode is in the list.");
     expect(keyResultText("key_mismatch", "owner", "regular")).toBe("This key doesn't belong to this masternode.");
     expect(keyResultText("unchecked", "owner", "regular")).toContain("registration");
     expect(keyResultText("unchecked", "owner", "evonode")).toContain("Platform identity");
@@ -291,14 +290,14 @@ describe("track and keys (MG-10 §1.3, §1.4; MG-00 D13 amended for 1.0)", () =>
       ["Payout key · not checked", "Remove payout key", "Remove the payout key?"],
     ]);
     expect(t("masternodes.myMasternodes.keys.removeText")).toBe(
-      "This deletes it from DashPay Desktop on this computer, for every wallet. It isn't in your backups, so keep your own copy if you'll need it again.",
+      "This deletes it from this computer, for every wallet. Backups don't include it: keep your own copy.",
     );
     expect(attachedLines({ ...club, roles: { ...club.roles, attached: null } })).toBeNull();
   });
 
   it("refuses an occupied role in so many words, and waits for the roles before offering a key", () => {
     const e = { code: "masternodes.key_exists", message: "a key is already attached", data: { kind: "masternodeKey" as const, role: "voting" as const } };
-    expect(keyErrorText(e)).toBe("A voting key is already added for this masternode on this computer. Remove it first.");
+    expect(keyErrorText(e)).toBe("A voting key is already added for this masternode. Remove it first.");
     const club = rowOf(CLUB);
     // Unread (locked or not re-read yet): no key field until the attached keys are known.
     expect(keyRoles({ ...club, roles: { ...club.roles, attached: null } })).toEqual([]);
@@ -313,7 +312,7 @@ describe("track and keys (MG-10 §1.3, §1.4; MG-00 D13 amended for 1.0)", () =>
     const club = rowOf(CLUB);
     const key = { role: "voting" as const, keyId: null, check: "matched" as const };
     expect(untrackKeysText({ roles: { ...club.roles, attached: null } })).toBe(
-      "Any keys you added for it are deleted from DashPay Desktop on this computer, for every wallet. They aren't in your backups, so keep your own copy if you'll need them again.",
+      "Any keys you added for it are deleted from this computer. Keep your own copy if you'll need them.",
     );
     expect(untrackKeysText({ roles: { ...club.roles, attached: [] } })).toBeNull();
     expect(untrackKeysText({ roles: { ...club.roles, attached: [key, { ...key, role: "payout" as const }] } })).toMatch(/^The 2 keys you added for it are deleted/);
@@ -332,17 +331,18 @@ describe("Activity and errors", () => {
     expect(activityChip("Home node", true)).toBe("Payments to Home node's payout address");
   });
 
-  it("turns masternode codes into §3.8's sentences and keeps unknown messages", () => {
+  it("turns masternode codes into §3.8's sentences and never shows the engine's words", () => {
     const e = (code: string, message = "engine text") => ({ code, message, data: null });
-    expect(mnErrorText(e("masternodes.update_pending"))).toMatch(/^An earlier change to this masternode/);
+    expect(mnErrorText(e("masternodes.update_pending"))).toMatch(/^An earlier change hasn't reached/);
     expect(mnErrorText(e("masternodes.update_abandoned_pending"))).toBe(
-      "An abandoned change to this masternode may still confirm, and it would undo this one. To clear it, send one of that change's coins to yourself. You can make this change once that payment is in a block.",
+      "An abandoned change may still confirm and undo this one. Send one of its coins to yourself, then try again once that's in a block.",
     );
     expect(mnErrorText(e("masternodes.in_flight"))).toBe("Another step on this masternode is still running.");
     expect(mnErrorText(e("masternodes.no_owner_key"))).toBe("This wallet doesn't hold this masternode's owner key.");
     expect(mnErrorText(e("masternodes.shared_registration_unknown"))).toBe("This wallet's history doesn't hold this masternode's registration.");
-    expect(mnErrorText(e("internal", "fixture: the masternode list read failed"))).toBe("fixture: the masternode list read failed");
-    expect(mnErrorText(new Error("boom"))).toBe("boom");
+    expect(mnErrorText(e("internal", "fixture: the masternode list read failed"))).toBe("Something went wrong (internal).");
+    expect(mnErrorText(new Error("boom"))).toBe("Something went wrong.");
+    expect(mnErrorText(new Said("Not checked yet."))).toBe("Not checked yet.");
   });
 });
 
@@ -358,24 +358,14 @@ describe("governance vote rows (MG-09 F3)", () => {
     expect(nodeName(home, unlabelled)).toBe(`${rowName({ ...rowOf(HOME), label: null, typeIndex: 2 })} · 203.0.113.7:19999`);
     expect(nodeName(home, unlabelled)).toBe("Masternode 2 · 203.0.113.7:19999");
     expect(nodeName(home)).toBe(`Masternode ${HOME.slice(0, 8)}`);
-    const rows = voteRows([{ proTxHash: HOME, kind: "regular", weight: 1, valid: true, key: { kind: "keychain", index: 0 }, collateralResolved: true, currentVote: null, voteTime: null, keyHolders: 1, keyLastVote: null, keyLastVoteTime: null }], 0, "en-US", names);
+    const rows = voteRows([{ proTxHash: HOME, kind: "regular", weight: 1, valid: true, key: { kind: "keychain", index: 0 }, collateralResolved: true, currentVote: null, voteTime: null, changeAfter: null, unsentVote: null, keyHolders: 1, keyLastVote: null, keyLastVoteTime: null }], 0, "en-US", names);
     expect(rows[0].name).toBe("Home node · 203.0.113.7:19999");
   });
-});
 
-describe("the masternode list's height", () => {
-  it("reads as before in English, and is grouped for the display language", () => {
-    expect(MnText.listHeight(2_358_432)).toBe("Masternode list at block 2,358,432");
-    expect(MnText.listHeight(999)).toBe("Masternode list at block 999");
-    const de: Language = { tag: "de-x-dwtest", name: "Deutsch", dir: "ltr", messages: new Map() };
-    LANGUAGES.push(de);
-    try {
-      ui.set({ prefs: { ...DEFAULT_PREFS, language: "de-x-dwtest" } });
-      expect(MnText.listHeight(2_358_432)).toBe("Masternode list at block 2.358.432");
-    } finally {
-      LANGUAGES.pop();
-      ui.set({ prefs: { ...DEFAULT_PREFS, language: null } });
-    }
+  it("give a voting row's name and service apart, so a row can keep the service whole", () => {
+    const names = nodeNames(overview(world().rows));
+    expect(nodeNameParts({ proTxHash: HOME, kind: "regular" }, names)).toEqual({ name: "Home node", service: "203.0.113.7:19999" });
+    expect(nodeNameParts({ proTxHash: "ab".repeat(32), kind: "regular" }, names)).toEqual({ name: "Masternode abababab", service: null });
   });
 });
 

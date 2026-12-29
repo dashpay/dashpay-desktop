@@ -2,10 +2,10 @@ import { expect, test, type Page } from "@playwright/test";
 import type { ShellCommand } from "../src/api/generated/types";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 import { CREATED_12, MAIN_PHRASE, SECOND_PHRASE } from "../src/fixture/vault";
-import { fixtureUrl, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 import { checkArea, PSEUDO } from "./pseudo";
 
-// Onboarding, Forgot passphrase, Show Recovery Phrase and the first-run notice under the two
+// Onboarding, Forgot passphrase and Show Recovery Phrase under the two
 // pseudo-locales (./pseudo.ts), reached as e2e/onboarding.spec.ts reaches them.
 
 /** The fixture's data: its second wallet's name and the phrases typed into the restore field. */
@@ -76,11 +76,11 @@ type State = { name: string; roots: string[]; open: (page: Page, theme: Theme, l
 const ONBOARDING = ["onboarding"];
 const FORGOT = ["forgot-passphrase"];
 const RECOVERY = ["recovery-phrase"];
-const panesOf = (roots: string[]) => [...roots.map((id) => `[data-testid="${id}"]`), ...(roots.some((id) => id === "onboarding" || id === "pre-release-notice") ? [".onboarding-panel"] : [])];
+const panesOf = (roots: string[]) => [...roots.map((id) => `[data-testid="${id}"]`), ...(roots.some((id) => id === "onboarding") ? [".onboarding-panel"] : [])];
 
 const STATES: State[] = [
   {
-    // Mainnet's last step carries the price disclosure (fiat/consent.tsx); test networks never show it.
+    // Mainnet's last step (it no longer asks about prices: fiat/consent.tsx).
     name: "onboarding-done-mainnet-rates",
     roots: ONBOARDING,
     open: async (page, theme, lang) => {
@@ -92,18 +92,10 @@ const STATES: State[] = [
       await page.getByTestId("onboarding-passphrase-new").fill("restored pass");
       await page.getByTestId("onboarding-passphrase-repeat").fill("restored pass");
       await page.getByTestId("onboarding-passphrase-submit").click();
-      await page.getByTestId("onboarding-rates").waitFor();
+      await page.getByTestId("onboarding-done").waitFor();
     },
   },
-  {
-    name: "onboarding-welcome",
-    roots: ONBOARDING,
-    open: async (page, theme, lang) => {
-      await welcome(page, theme, lang);
-      await page.locator(".onboarding-advanced summary").click();
-      await page.getByTestId("onboarding-24-words").waitFor();
-    },
-  },
+  { name: "onboarding-welcome", roots: ONBOARDING, open: welcome },
   {
     name: "onboarding-passphrase-error",
     roots: ONBOARDING,
@@ -116,7 +108,15 @@ const STATES: State[] = [
       await page.getByTestId("onboarding-skip-passphrase").waitFor();
     },
   },
-  { name: "onboarding-show-phrase", roots: ONBOARDING, open: showPhrase },
+  {
+    name: "onboarding-show-phrase",
+    roots: ONBOARDING,
+    open: async (page, theme, lang) => {
+      await showPhrase(page, theme, lang);
+      await page.getByTestId("create-advanced").locator("summary").click();
+      await page.getByTestId("onboarding-24-words").waitFor();
+    },
+  },
   {
     name: "onboarding-verify-mistake",
     roots: ONBOARDING,
@@ -204,20 +204,12 @@ const STATES: State[] = [
       await page.getByTestId("recovery-words").waitFor();
     },
   },
-  {
-    name: "pre-release-notice",
-    roots: ["pre-release-notice"],
-    open: async (page, theme, lang) => {
-      await page.goto(fixtureUrl("pre-release-notice", theme, `&lang=${lang}`));
-      await page.getByTestId("pre-release-notice").waitFor();
-    },
-  },
 ];
 
 /** The fixture's phrase words are data. */
 const WORDS = new RegExp(`^(${[...new Set([...CREATED_12.split(" "), ...MAIN_PHRASE.split(" ")])].join("|")})$`);
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   for (const pseudo of PSEUDO)
     for (const state of STATES)
       test(`${state.name} shows only catalog text under ${pseudo[0]}, fits, and passes axe, ${theme}`, async ({ page }, info) => {

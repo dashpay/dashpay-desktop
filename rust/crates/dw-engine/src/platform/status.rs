@@ -28,8 +28,9 @@ pub struct PlatformStatus {
     pub dpns_contract_version: u32,
     /// Base58 owner identity of the contract.
     pub dpns_contract_owner: String,
-    /// Protocol version the SDK settled on after the fetch (it starts at the
-    /// per-network floor, or `initial_protocol_version`, and ratchets up).
+    /// Protocol version the SDK settled on after the fetch (it starts at what
+    /// mainnet and testnet run, the library's floor elsewhere, or
+    /// `initial_protocol_version`, and ratchets up).
     pub protocol_version: u32,
 }
 

@@ -22,6 +22,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { APP, CHAIN, dwcli, env, poll, startDriver, stopDriver, tid, TIMEOUT_MS, WebDriver } from "./driver.ts";
+import { wrongPassphrase } from "./copy.ts";
 
 const OUT = resolve(env("DW_E2E_OUT", "test-results/tauri-e2e"));
 const PORT = Number(env("DW_E2E_PORT", "4744"));
@@ -103,7 +104,7 @@ async function main() {
     await wd.type(field, "not the passphrase");
     await wd.press(tid("lock-submit"));
     const error = await wd.waitFor("#lock-error:not(:empty)", "the wrong-passphrase message");
-    if (!(await wd.text(error)).includes("incorrect")) throw new Error(`unexpected lock error: ${await wd.text(error)}`);
+    if (!wrongPassphrase(7).test(await wd.text(error))) throw new Error(`unexpected lock error: ${await wd.text(error)}`);
     step("wrong passphrase refused by the vault");
 
     await wd.fill(tid("lock-field"), PASSPHRASE);

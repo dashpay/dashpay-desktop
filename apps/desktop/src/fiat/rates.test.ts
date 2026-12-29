@@ -43,15 +43,15 @@ describe("what the hero says about prices", () => {
 });
 
 describe("the Settings status line", () => {
-  it("names the source and the time, and a failed attempt", () => {
-    expect(ratesStatusText(view({ kind: "fresh" }), "en-US")).toMatch(/^Updated .+ from rates\.ctx\.com\.$/);
+  it("names the time, and a failed attempt", () => {
+    expect(ratesStatusText(view({ kind: "fresh" }), "en-US")).toBeNull();
+    expect(ratesStatusText(view({ kind: "unavailable", reason: "neverFetched" }), "en-US")).toBeNull();
+    expect(ratesStatusText(view({ kind: "stale" }), "en-US")).toMatch(/^Updated [^ ]+.*\.$/);
+    expect(ratesStatusText(view({ kind: "stale" }), "en-US")).not.toContain("rates.ctx.com");
     expect(ratesStatusText(view({ kind: "stale" }, { lastAttemptFailed: true }), "en-US")).toMatch(/over 30 minutes old\. Last update failed at /);
-    const fallback = view({ kind: "fresh" });
-    fallback.rate!.source = "bitPayDashCentral";
-    expect(ratesStatusText(fallback, "en-US")).toContain("BitPay and DashCentral");
-    expect(ratesStatusText(view({ kind: "off", reason: "notMainnet" }), "en-US")).toContain("Mainnet");
+    expect(ratesStatusText(view({ kind: "off", reason: "notMainnet" }), "en-US")).toContain("Test networks");
     expect(ratesStatusText(view({ kind: "off", reason: "disabled" }), "en-US")).toBeNull();
-    expect(ratesStatusText(view({ kind: "unavailable", reason: "failed" }), "en-US")).toContain("could not be fetched");
+    expect(ratesStatusText(view({ kind: "unavailable", reason: "failed" }), "en-US")).toContain("Couldn't get prices");
   });
 });
 

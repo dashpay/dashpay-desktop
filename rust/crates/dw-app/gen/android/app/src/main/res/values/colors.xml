@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The renderer's dw-role-canvas token (light): the window behind the web view, so the launch
+         and the first paint show no white flash. values-night has the dark one. -->
+    <color name="dw_canvas">#FFF7F7F7</color>
+</resources>

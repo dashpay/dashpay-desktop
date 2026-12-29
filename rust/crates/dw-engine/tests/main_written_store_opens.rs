@@ -199,7 +199,11 @@ fn a_store_main_wrote_opens_with_the_same_balances_locks_and_held_coins() {
     assert_eq!(ids, vec![w], "the one wallet main wrote loads");
     let got = observe(&engine, &s, w, &txids);
     eprintln!("main: {want:#}\nthis build: {got:#}");
-    for key in ["balances", "coins", "locked_outpoints", "txs"] {
+    // Main scanned it 30 addresses ahead: its one replay is under way.
+    let mut balances = want["balances"].clone();
+    balances["catching_up"] = json!(true);
+    assert_eq!(got["balances"], balances, "balances");
+    for key in ["coins", "locked_outpoints", "txs"] {
         assert_eq!(got[key], want[key], "{key}");
     }
     drop(s);

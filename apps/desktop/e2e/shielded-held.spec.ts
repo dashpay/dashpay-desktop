@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
 import { seriousAxeViolations } from "./axe";
-import { authorize, fixtureUrl, fontsReady, openTransfer, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { authorize, fixtureUrl, fontsReady, openTransfer, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
 // Issue 809: a Shielded payment Platform refused at broadcast may still go through, so its notes
 // stay held, out of the balance. Home's Shielded row, Pay from Shielded and Activity say so, and
@@ -36,7 +36,7 @@ async function open(page: Page, scenario: string, theme: Theme) {
 const heldRow = (page: Page, n: number) => page.locator(`button.tx-row[data-txid="shielded:sent:sh-held-${n}:mayland"]`);
 
 test.describe("Shielded funds held for a payment that may still go through", () => {
-  for (const theme of THEMES) {
+  for (const theme of FUNCTIONAL_THEMES) {
     test(`Home, Pay from Shielded and Activity explain one hold (${theme})`, async ({ page }) => {
       const errors = await open(page, "shielded-held", theme);
       const row = page.getByTestId("breakdown-shielded");
@@ -109,7 +109,7 @@ test.describe("Shielded funds held for a payment that may still go through", () 
     await expect(page.getByTestId("breakdown-shielded").locator("[role=tooltip]")).toHaveCount(0);
   });
 
-  for (const theme of THEMES) {
+  for (const theme of FUNCTIONAL_THEMES) {
     test(`a held pool-floor refusal explains the pool floor and hold instead of generic pending (${theme})`, async ({ page }) => {
       const errors = await open(page, "funded", theme);
       await page.evaluate(() => {
@@ -118,12 +118,11 @@ test.describe("Shielded funds held for a payment that may still go through", () 
       await openTransfer(page, "shieldedToCore");
       await page.getByTestId("transfer-amount").fill("0.1");
       await page.getByTestId("transfer-continue").click();
-      await page.getByTestId("shielded-go").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("shielded-go"));
       await expect(page.getByTestId("shielded-outcome-title")).toHaveText("Shielded pool too small");
-      await expect(page.getByTestId("shielded-outcome-text")).toContainText("Shielded withdrawals open once the network's shielded pool has enough activity.");
-      await expect(page.getByTestId("shielded-outcome-text")).toContainText("stays held until DashPay Desktop proves the move can no longer go through");
-      await expect(page.getByTestId("shielded-outcome-text")).toContainText("Don't send it again until it's back in your Shielded balance.");
+      await expect(page.getByTestId("shielded-outcome-text")).toContainText("Not enough people use Shielded yet for this.");
+      await expect(page.getByTestId("shielded-outcome-text")).toContainText("returns to Shielded once it's safe");
+      await expect(page.getByTestId("shielded-outcome-text")).toContainText("Don't send it again until it's back.");
       await expect(page.getByTestId("shielded-outcome-text")).not.toContainText("try again later");
       await expect(page.getByTestId("shielded-outcome-title")).not.toHaveText("Not confirmed yet");
       expect(await seriousAxeViolations(page)).toEqual([]);
@@ -143,8 +142,7 @@ test.describe("Shielded funds held for a payment that may still go through", () 
     await page.getByTestId("pay-amount").fill("0.1");
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
     await page.getByTestId("pay-continue").click();
-    await page.getByTestId("shielded-go").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("shielded-go"));
     await expect(page.getByTestId("shielded-sheet")).toHaveCount(0);
     await expect(page.locator(".toast")).toHaveText("Sending… Don't send it again: Activity shows it until it's confirmed.");
     // It may still go through: Pay's form clears, so Review can't send it again as it stood.

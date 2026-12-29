@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { IDENTITY } from "../src/fixture/dashpay";
-import { authorize, fixtureUrl, fontsReady, openProfileFromHeader, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { armed, authorize, fixtureUrl, fontsReady, openProfileFromHeader, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
 // DP1-10: My Profile, the username request card, the credits block and the top-up sheet on the
 // fixture backend, by parity ID: IOS-068 (the username request status: tallies, deadline,
@@ -47,26 +47,29 @@ const STATES: Record<string, { scenario: string; extra?: string; ready: (page: P
   R6: { scenario: "dashpay-contest-pending", extra: "&fail=contest_status:none", ready: (p) => expect(p.getByTestId("profile-request-failed")).toBeVisible() },
 };
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   for (const [state, { scenario, extra, ready }] of Object.entries(STATES)) {
-    test(`IOS-068 / IOS-069 My Profile ${state} ${theme}: renders, 0 serious axe issues`, async ({ page }) => {
+    test(`IOS-068 / IOS-069 My profile ${state} ${theme}: renders, 0 serious axe issues`, async ({ page }) => {
       const errors = await openProfile(page, scenario, theme, extra);
       await ready(page);
       await fontsReady(page);
+      // Add token is disabled until the token list loads; axe must not catch it changing colour.
+      const addToken = page.getByTestId("tokens-add");
+      if (await addToken.isVisible()) await expect(addToken).toBeEnabled();
       expect(await seriousAxeViolations(page)).toEqual([]);
       expect(errors).toEqual([]);
     });
   }
 
-  test(`My Profile identity balance tooltip ${theme}: opens on hover and focus, dismisses on Escape`, async ({ page }) => {
+  test(`My profile DashPay balance tooltip ${theme}: opens on hover and focus, dismisses on Escape`, async ({ page }) => {
     const errors = await openProfile(page, "dashpay-registered", theme);
-    await expect(credits(page)).toContainText("Identity balance");
+    await expect(credits(page)).toContainText("DashPay balance");
     const trigger = page.getByTestId("profile-credits-tip-trigger");
     const tip = page.getByTestId("profile-credits-tooltip");
     await expect(tip).toBeHidden();
     await trigger.hover();
     await expect(tip).toBeVisible();
-    await expect(tip).toHaveText("Your identity balance pays Dash Platform fees for your username, profile and contacts. It's separate from your Platform address funds.");
+    await expect(tip).toHaveText("Your DashPay balance pays for your username, profile and contacts.");
     await trigger.focus();
     await expect(tip).toBeVisible();
     await page.keyboard.press("Escape");
@@ -82,8 +85,7 @@ for (const theme of THEMES) {
     await page.getByTestId("topup-next").click();
     await expect(page.getByTestId("topup-quote")).toBeVisible();
     expect(await seriousAxeViolations(page)).toEqual([]);
-    await page.getByTestId("topup-pay").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("topup-pay"));
     await expect(sheet(page)).toHaveAttribute("data-step", "done");
     expect(await seriousAxeViolations(page)).toEqual([]);
     expect(errors).toEqual([]);
@@ -98,7 +100,7 @@ test("Share username shows a large DashPay QR and link; Copy Link copies it; Esc
   });
   const errors = await openProfile(page, "dashpay-registered");
   const share = page.getByTestId("profile-share");
-  await expect(share).toHaveText("Share Username");
+  await expect(share).toHaveText("Share");
   await share.click();
   const shareSheet = page.getByTestId("profile-share-sheet");
   await expect(shareSheet).toBeVisible();
@@ -296,7 +298,7 @@ test("IOS-069 P4: header, usernames, identity id with copy, credits and the cont
   await expect(page.getByTestId("profile-header")).toContainText("Down the rabbit hole");
   await expect(page.getByTestId("profile-edit")).toBeEnabled();
   await expect(page.getByTestId("profile-usernames")).toContainText("@alice");
-  await expect(page.getByTestId("profile-identity").getByRole("button", { name: "Copy identity ID" })).toBeVisible();
+  await expect(page.getByTestId("profile-identity").getByRole("button", { name: "Copy DashPay ID" })).toBeVisible();
   await expect(page.getByTestId("profile-credits-figure")).toHaveText(/^1\.845/);
   await expect(page.getByTestId("profile-credits-estimate")).toHaveText("≈ 1,961 contact requests · 1,537 profile updates");
   // The fixture's journal holds a lost contest for "al" (D12).
@@ -327,6 +329,22 @@ test("C8 / D7: discreet mode masks the credit figure and the estimate", async ({
   await expect(page.getByTestId("profile-credits-estimate")).not.toContainText("1,961");
 });
 
+test("a custom amount is checked again against the source picked after it was typed", async ({ page }) => {
+  await openProfile(page, "dashpay-registered");
+  await page.getByTestId("profile-top-up").click();
+  await page.getByTestId("topup-other").click();
+  await page.getByTestId("topup-other-field").fill("1");
+  await expect(page.getByTestId("topup-next")).toBeEnabled();
+  await expect(page.getByTestId("topup-amount-problem")).toBeEmpty();
+  // Platform holds 0.40: the same 1 is more than it has.
+  await page.getByTestId("topup-source-platform").click();
+  await expect(page.getByTestId("topup-amount-problem")).toHaveText(/^Not enough here: .+ available\.$/);
+  await expect(page.getByTestId("topup-next")).toBeDisabled();
+  await page.getByTestId("topup-source-core").click();
+  await expect(page.getByTestId("topup-amount-problem")).toBeEmpty();
+  await expect(page.getByTestId("topup-next")).toBeEnabled();
+});
+
 test("IOS-069 D5: a custom amount below the floor is refused before Continue; a preset tops up and the balance moves", async ({ page }) => {
   await openProfile(page, "dashpay-registered");
   await page.getByTestId("profile-top-up").click();
@@ -344,13 +362,21 @@ test("IOS-069 D5: a custom amount below the floor is refused before Continue; a 
   await expect(page.getByTestId("topup-amount-problem")).toBeEmpty();
   await page.getByTestId("topup-next").click();
   await expect(page.getByTestId("topup-quote")).toContainText("Top-up fee");
-  await expect(sheet(page)).toContainText("You have chosen to top up your identity.");
-  await page.getByTestId("topup-pay").click();
-  await authorize(page);
+  await expect(page.getByTestId("topup-from")).toHaveText("FromDash");
+  await expect(page.getByTestId("topup-adds")).toHaveText(/^Adds about .+: ≈ .+ contact requests · .+ profile updates$/);
+  await authorize(page, page.getByTestId("topup-pay"));
   await expect(page.getByTestId("topup-outcome-title")).toHaveText("Funds added");
   await page.getByTestId("topup-done").click();
   await expect(page.getByTestId("topup-sheet")).toHaveCount(0);
   await expect(page.getByTestId("profile-credits-figure")).toHaveText(/^1\.94/);
+});
+
+test("a pending top-up's Finish on a PIN wallet: its PIN step names that transfer", async ({ page }) => {
+  const errors = await openProfile(page, "dashpay-top-up-pending", "light", "&device=ios&unlock=pin-nobio");
+  await page.getByTestId("profile-pending-finish").click();
+  await expect(page.getByTestId("grant-sheet-pin-keys")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("grant-sheet-summary")).toContainText(/^Finish this transfer of 0\.05 tDASH/);
+  expect(errors).toEqual([]);
 });
 
 test("IOS-069 D15: a pending top-up holds Top up; Finish applies it", async ({ page }) => {
@@ -358,8 +384,7 @@ test("IOS-069 D15: a pending top-up holds Top up; Finish applies it", async ({ p
   await expect(page.getByTestId("profile-top-up")).toBeDisabled();
   await expect(page.getByTestId("profile-top-up-reason")).toHaveText("Finish the pending top-up first.");
   await expect(page.getByTestId("profile-pending-arrived")).toHaveCount(0);
-  await page.getByTestId("profile-pending-finish").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("profile-pending-finish"));
   await expect(page.getByTestId("profile-pending-finish")).toHaveCount(0);
   await expect(page.getByTestId("profile-top-up")).toBeEnabled();
 });
@@ -371,18 +396,30 @@ test("IOS-069 D15: Credits arrived resolves a proved lock whose consumption is u
   await expect(page.getByTestId("profile-top-up")).toBeEnabled();
 });
 
+test("Credits arrived is refused for a top-up Platform shows unused, which is then ready to add", async ({ page }) => {
+  await openProfile(page, "dashpay-top-up-unused");
+  await page.getByTestId("profile-pending-arrived").click();
+  await expect(page.getByTestId("profile-pending-result")).toHaveText("Finish the pending top-up first.");
+  await expect(page.getByTestId("profile-top-up-reason"), "said once").toHaveCount(0);
+  await expect(page.getByTestId("profile-top-up")).toBeDisabled();
+  await expect(page.getByTestId("profile-top-up")).toHaveAccessibleDescription("Finish the pending top-up first.");
+  await expect(page.getByTestId("profile-pending-arrived")).toHaveCount(0);
+  await authorize(page, page.getByTestId("profile-pending-finish"));
+  await expect(page.getByTestId("profile-pending-finish")).toHaveCount(0);
+  await expect(page.getByTestId("profile-top-up")).toBeEnabled();
+});
+
 test("D16: a stuck top-up funding routes to Tools ▸ Repair, which resolves it", async ({ page }) => {
   await openProfile(page, "dashpay-top-up-stuck");
   await expect(page.getByTestId("profile-top-up")).toBeDisabled();
   await page.getByTestId("profile-stuck-repair").click();
   await expect(page.getByTestId("tools-repair")).toBeVisible();
   const row = page.getByTestId("repair-stuck-topup/0-1/funding");
-  await expect(row).toContainText("A top-up of @alice's identity balance");
+  await expect(row).toContainText("A top-up of @alice's DashPay balance");
   await page.getByTestId("repair-resolve-topup/0-1/funding").click();
-  await expect(page.getByTestId("repair-confirm")).toContainText("Whether the top-up's payment reached the network");
-  await page.getByTestId("repair-confirm-ok").click();
-  await authorize(page);
-  await expect(page.getByTestId("repair-outcome")).toContainText("You can top up again once it is confirmed.");
+  await expect(page.getByTestId("repair-confirm")).toContainText("Send coins to yourself to settle this top-up’s payment?");
+  await authorize(page, page.getByTestId("repair-confirm-ok"));
+  await expect(page.getByTestId("repair-outcome")).toHaveText(/^Coins were sent to yourself .*You can top up again once it confirms\.$/);
   await expect(row).toHaveCount(0);
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "profile" }));
   await expect(page.getByTestId("profile-top-up")).toBeEnabled();
@@ -393,6 +430,7 @@ test("T8 / D17: the quote's refusal shows before Confirm; a refusal at pay route
   await page.getByTestId("profile-top-up").click();
   await page.getByTestId("topup-next").click();
   await expect(page.getByTestId("topup-quote-error")).toBeVisible();
+  await armed(page.getByTestId("topup-pay"));
   await expect(page.getByTestId("topup-pay")).toBeDisabled();
 });
 
@@ -400,13 +438,12 @@ test("T8 / D16 / D22: a funding left unknown at pay routes to Repair, which list
   await openProfile(page, "dashpay-top-up-lost");
   await page.getByTestId("profile-top-up").click();
   await page.getByTestId("topup-next").click();
-  await page.getByTestId("topup-pay").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("topup-pay"));
   await expect(sheet(page)).toHaveAttribute("data-step", "refused");
   await expect(page.getByTestId("topup-refused-back")).toHaveCount(0);
   await page.getByTestId("topup-repair").click();
   await expect(page.getByTestId("tools-repair")).toBeVisible();
-  await expect(page.getByTestId("repair-stuck-topup/0-1/funding")).toContainText("A top-up of @alice's identity balance");
+  await expect(page.getByTestId("repair-stuck-topup/0-1/funding")).toContainText("A top-up of @alice's DashPay balance");
   // No Platform signal followed the refusal; the page read the stuck funding again anyway.
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "profile" }));
   await expect(page.getByTestId("profile-stuck")).toBeVisible();
@@ -418,8 +455,7 @@ test("D14: a top-up that ends while the sheet is closed is offered on the page a
   const release = await page.evaluateHandle(() => window.__dwFixture!.hold("credits_top_up"));
   await page.getByTestId("profile-top-up").click();
   await page.getByTestId("topup-next").click();
-  await page.getByTestId("topup-pay").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("topup-pay"));
   await expect(sheet(page)).toHaveAttribute("data-step", "running");
   await page.getByTestId("topup-sheet").getByRole("button", { name: "Close" }).click();
   await expect(page.getByTestId("profile-top-up-reason")).toHaveText("Topping up…");
@@ -445,6 +481,37 @@ test("IOS-068 R1 / D11: the tally, the deadline and the temporary name; voting i
   await expect(page.getByTestId("voting-info")).toBeVisible();
 });
 
+test("several votes: a card for each, and until then the primary username, not an earlier temporary one", async ({ page }) => {
+  await openProfile(page, "dashpay-contests");
+  await expect(request(page)).toHaveCount(3);
+  for (const [n, label, result] of [
+    [0, "alice", "Results on Mar 17, 2030."],
+    [1, "wonder", "Results on Mar 24, 2030."],
+    [2, "hatter", "We will notify you when voting ends."],
+  ] as const) {
+    const card = request(page).nth(n);
+    await expect(card).toContainText(`Voting – @${label}`);
+    await expect(card).toContainText(result);
+    await expect(card).toContainText("Until then you are @looking-glass.");
+    await expect(card.getByTestId("profile-tally")).toContainText("Votes for you12");
+  }
+});
+
+test("several votes: the username form knows a name in a later one", async ({ page }) => {
+  await openProfile(page, "dashpay-contests");
+  await page.getByTestId("profile-add-username").click();
+  await page.getByTestId("registration-name-field").fill("wonder");
+  await expect(page.getByTestId("registration-availability")).toHaveText("The network is now voting on @wonder.");
+  await expect(page.getByTestId("registration-next")).toBeDisabled();
+});
+
+test("several votes without a username: the instant username is offered once", async ({ page }) => {
+  await openProfile(page, "dashpay-contests-no-temporary");
+  await expect(request(page)).toHaveCount(3);
+  await expect(request(page).nth(0).getByTestId("profile-instant")).toBeVisible();
+  await expect(page.getByTestId("profile-instant")).toHaveCount(1);
+});
+
 test("D13: Create instant username opens the credits path and refuses a contested label", async ({ page }) => {
   await openProfile(page, "dashpay-contest-no-temporary");
   await expect(page.getByTestId("profile-username")).toHaveText("@alice · Pending");
@@ -468,13 +535,13 @@ test("R6: a failed contest read keeps the card and Try again reads it", async ({
   await expect(page.getByTestId("profile-tally")).toContainText("Votes for you12");
 });
 
-test("D21: the contested menu item opens My Profile", async ({ page }) => {
+test("D21: the contested menu item opens My profile", async ({ page }) => {
   await page.goto(fixtureUrl("dashpay-contest-pending", "light"));
   await openProfileFromHeader(page);
   await expect(page.getByTestId("page-profile")).toBeVisible();
 });
 
-test("S19 / D8: Home's low-credit card buys credits: My Profile with the top-up sheet open", async ({ page }) => {
+test("S19 / D8: Home's low-credit card buys credits: My profile with the top-up sheet open", async ({ page }) => {
   await page.goto(fixtureUrl("dashpay-credits-low", "light"));
   const card = page.getByTestId("dashpay-card");
   await expect(card).toHaveAttribute("data-state", "lowCredits");
@@ -483,9 +550,9 @@ test("S19 / D8: Home's low-credit card buys credits: My Profile with the top-up 
   await expect(sheet(page)).toHaveAttribute("data-step", "amount");
 });
 
-test("D20: Settings ▸ General's DashPay card opens My Profile, or Join without an identity", async ({ page }) => {
+test("D20: Settings ▸ General's DashPay card opens My profile, or Join without an identity", async ({ page }) => {
   for (const [scenario, label, route] of [
-    ["dashpay-registered", "My Profile", "profile"],
+    ["dashpay-registered", "My profile", "profile"],
     ["dashpay-no-identity", "Join DashPay", "joinDashPay"],
   ] as const) {
     await page.goto(fixtureUrl(scenario, "light"));
@@ -498,7 +565,7 @@ test("D20: Settings ▸ General's DashPay card opens My Profile, or Join without
   }
 });
 
-test("D2: My Profile without an identity is DP1-08's card with its action", async ({ page }) => {
+test("D2: My profile without an identity is DP1-08's card with its action", async ({ page }) => {
   await openProfile(page, "dashpay-no-identity");
   await expect(page.getByTestId("profile-body")).toContainText("You have no DashPay profile yet");
   await page.getByTestId("dashpay-card-action").click();
@@ -508,13 +575,13 @@ test("D2: My Profile without an identity is DP1-08's card with its action", asyn
 // DP1-09 D4 reversed: the request's details while the own contest is open, and the won card.
 test("the request card: a temporary name that failed offers Try again prefilled; short credits offer Top up", async ({ page }) => {
   await openProfile(page, "dashpay-instant-failed");
-  await expect(request(page)).toContainText("The instant username “alice2” could not be registered");
+  await expect(request(page)).toContainText("“alice2” couldn't be registered");
   await expect(page.getByTestId("profile-instant")).toHaveCount(0);
   await page.getByTestId("profile-instant-retry").click();
   await expect(page.getByTestId("registration-name-field")).toHaveValue("alice2");
 
   await openProfile(page, "dashpay-contest-instant-short");
-  await expect(request(page)).toContainText("Your identity balance cannot cover an instant username.");
+  await expect(request(page)).toContainText("Your DashPay balance cannot cover an instant username.");
   await page.getByTestId("profile-instant-top-up").click();
   await expect(sheet(page)).toBeVisible();
 });
@@ -524,6 +591,10 @@ test("vote won: the contested name is now the main one, the instant one kept; no
   await expect(request(page)).toHaveAttribute("data-state", "won");
   await expect(request(page)).toContainText("“alice” is now your main username. Your instant username “alice2” stays yours too.");
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  await openProfile(page, "dashpay-instant-won-picked");
+  await expect(request(page)).toHaveAttribute("data-state", "won");
+  await expect(request(page)).toContainText("The network approved your username.");
+  await expect(request(page)).not.toContainText("main username");
   await openProfile(page, "dashpay-instant-lost");
   await expect(request(page)).toHaveAttribute("data-state", "lost");
   await expect(request(page)).not.toContainText("main username");
@@ -531,5 +602,5 @@ test("vote won: the contested name is now the main one, the instant one kept; no
 
 test("the success line on the request card", async ({ page }) => {
   await openProfile(page, "dashpay-instant-ok");
-  await expect(request(page)).toContainText("In the meantime you are reachable at “alice2”");
+  await expect(request(page)).toContainText("Until then, friends can find you as “alice2”");
 });

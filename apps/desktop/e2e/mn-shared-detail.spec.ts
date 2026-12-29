@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
-import { fixtureUrl, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
 // A confirmed shared masternode in My masternodes (MG-10b S6): the operator's share line only when the
 // registration carries one, and a standby's one valid send, never one whose penalty is unknown.
@@ -19,7 +19,7 @@ const open = async (page: Page, scenario: string, theme: Theme) => {
   return errors;
 };
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`shared masternode detail ${theme}: the operator's share line follows the registration`, async ({ page }, info) => {
     const errors = await open(page, "sh-detail", theme);
     await expect(page.getByTestId("sh-detail-operator-share")).toContainText("5%");

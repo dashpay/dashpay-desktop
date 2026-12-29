@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { BackendContext } from "../api/queries";
 import type { Backend } from "../api/backend";
 import { DEFAULT_PREFS, ui } from "../app/ui";
+import { byTag, loadLanguage } from "../i18n";
 import { FeeLine } from "./ReviewSummary";
 import { TransferOutcome } from "./TransferOutcome";
 
@@ -19,7 +20,6 @@ const render = (identifiers: readonly { value: string; transaction?: boolean }[]
         success: true,
         kind: "testnet",
         prefix: "transfer",
-        detailsOpen: false,
         identifiers,
       }),
     ),
@@ -59,14 +59,15 @@ describe("result Details", () => {
     expect(panel).not.toContain("data-open");
   });
 
-  it("names the fees line with the language's own separator", () => {
+  it("names the fees line with the language's own separator", async () => {
+    for (const tag of ["fr", "ja"]) await loadLanguage(byTag(tag));
     const line = { label: "Frais", total: 1000n, parts: [{ label: "A", duffs: 400n }, { label: "B", duffs: 600n }] };
     const name = (language: string) => {
       ui.set({ prefs: { ...DEFAULT_PREFS, language } });
       const html = renderToStaticMarkup(createElement(FeeLine, { line, duffs: (d: number) => `${d}`, testId: "x" }));
       return /data-testid="x-fees-toggle"[^>]*aria-label="([^"]+)"/.exec(html)?.[1] ?? /aria-label="([^"]+)"[^>]*data-testid="x-fees-toggle"/.exec(html)?.[1];
     };
-    expect(name("fr")).toBe("Frais : 1000");
+    expect(name("fr")).toBe("Frais\u00a0: 1000");
     expect(name("ja")).toBe("Frais：1000");
     expect(name("en")).toBe("Frais: 1000");
   });

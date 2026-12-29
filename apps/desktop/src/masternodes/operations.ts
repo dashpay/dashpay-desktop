@@ -1,7 +1,7 @@
 // The In progress group (MG-10 §1.10). Shared sessions join it in S5.
 
 import type { AppError } from "../api/generated/commands";
-import type { ProTxOperation, ProTxOperationKindName, SharedSession } from "../api/generated/types";
+import type { ProTxOperation, ProTxOperationKindName, SharedSession, UiSettings } from "../api/generated/types";
 import { sendErrorText } from "../screens/pay/model";
 import { t } from "../i18n";
 import { registrarUpdateSends } from "./changeKeys";
@@ -36,11 +36,14 @@ export const togetherOperation = (s: Pick<SharedSession, "kind" | "stage" | "txi
   (s.kind === "dissolve_together" && s.stage.kind === "sent" && s.txid !== null ? ops?.find((o) => o.kind === "dissolve" && o.txid === s.txid) : undefined) ?? null;
 
 /** Which held kinds may be acted on. Unknown network (still loading) stays off. */
-export const proTxSends = (network: { kind: string } | null | undefined): Record<ProTxOperationKindName, boolean> => ({
-  registration: registrationSends(network),
-  update_registrar: registrarUpdateSends(network),
-  update_share: sharedSendsOn(network),
-  dissolve: sharedSendsOn(network),
+export const proTxSends = (
+  network: { kind: string; dirName?: string } | null | undefined,
+  prefs?: Pick<UiSettings, "experimentalOverrides">,
+): Record<ProTxOperationKindName, boolean> => ({
+  registration: registrationSends(network, prefs),
+  update_registrar: registrarUpdateSends(network, prefs),
+  update_share: sharedSendsOn(network, prefs),
+  dissolve: sharedSendsOn(network, prefs),
 });
 
 /** A ProTx operation row is acted on only while its kind sends (D14, issue 990); Discard always stays.

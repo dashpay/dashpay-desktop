@@ -450,7 +450,10 @@ fn find_reads_any_identity_by_name_or_id_and_adds_nothing() {
                 (id(STRANGER), stranger),
                 (id(SECOND), identity(SECOND, base_keys(), 1_000, 1)),
             ])),
-            domains: HashMap::from([("a11ce".to_string(), ("Alice".to_string(), id(STRANGER)))]),
+            domains: HashMap::from([
+                ("a11ce".to_string(), ("Alice".to_string(), id(STRANGER))),
+                ("a--b".to_string(), ("A--b".to_string(), id(STRANGER))),
+            ]),
             names: HashMap::from([(
                 id(STRANGER),
                 vec!["Alice".to_string(), "alice-2".to_string()],
@@ -475,6 +478,12 @@ fn find_reads_any_identity_by_name_or_id_and_adds_nothing() {
     assert_eq!((found.balance, found.revision), (Some(42_000), Some(7)));
     assert_eq!(found.public_keys.len(), 3);
     assert!(!found.own && !found.unverified);
+    // DPNS allows hyphens in a row.
+    let hyphens = (f.engine)
+        .block_on(dp(&f).find_identity("a--B.dash".into()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(hyphens.identity, b58(STRANGER));
 
     let by_id = f
         .engine
@@ -524,7 +533,7 @@ fn find_answers_none_for_unknown_names_and_ids_and_refuses_other_text() {
             .unwrap(),
         None
     );
-    for bad in ["", "-bad", "a b", "x"] {
+    for bad in ["", "-bad", "bad--", "a b", "x"] {
         let err = f
             .engine
             .block_on(dp(&f).find_identity(bad.into()))

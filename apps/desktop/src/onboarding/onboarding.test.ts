@@ -2,15 +2,19 @@
 // `OnboardingViewModelTests`, ported by parity ID, in U-02's order (D2: create asks for the vault
 // passphrase first and adds the wallet at the last correct chip).
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Backend } from "../api/backend";
+import { guardWhileLocked, resetWalletGate } from "../api/lockGate";
+import { effectiveDashPayStatus, isCreatedWallet, noteCreatedWallet } from "../app/createdWallet";
 import { failureText } from "./model";
 import { birthHeightFor } from "./birthHeight";
 import { OnboardingModel, OnboardingText } from "./onboarding";
 import { passphraseStrength, PassphraseText } from "./passphrase";
 import { PhraseText } from "./phraseEntry";
-import { appError, FakeWorld, NEXT_WALLET, PHRASE, seeded, status, WALLET_A } from "./testWorld";
+import { appError, FakeWorld, NEXT_WALLET, PHRASE, PHRASE_24, seeded, status, WALLET_A } from "./testWorld";
 
 const WORDS = PHRASE.split(" ");
+const WORDS_24 = PHRASE_24.split(" ");
 
 function make(world: FakeWorld, network: "mainnet" | "testnet" | "regtest" = "testnet") {
   return new OnboardingModel(world, network, { random: seeded(42n), now: () => new Date(world.clock) });
@@ -24,30 +28,40 @@ function unlockedWorld(): FakeWorld {
 }
 
 /** Picks the right chips for the whole challenge. */
-async function solve(model: OnboardingModel) {
+async function solve(model: OnboardingModel, words: readonly string[] = WORDS) {
   for (const position of model.verifyChallenge.slice(model.verifiedCount)) {
-    const chip = model.verifyChips.find((c) => c.word === WORDS[position] && !c.used)!;
+    const chip = model.verifyChips.find((c) => c.word === words[position] && !c.used)!;
     await model.select(chip.id);
   }
 }
 
 describe("hardware onboarding", () => {
-  it("drops the pending import if rechecking returns another account", async () => {
+  it("does not import a wallet when the device rejects the address", async () => {
     const device = {
-      trezorAccount: vi.fn().mockResolvedValueOnce({ xpub: "first", firstAddress: "address" }).mockResolvedValueOnce({ xpub: "other", firstAddress: "address" }),
+      trezorAccount: vi.fn().mockRejectedValue({ code: "hardware", message: "", data: { kind: "hardware", reason: "mismatch" } }),
       importTrezorAccount: vi.fn(),
     };
     const model = new OnboardingModel(unlockedWorld(), "testnet", { device });
     model.startHardware();
     await model.connectHardware();
-    await model.connectHardware();
     expect(model.account).toBeNull();
     expect(model.failure).toContain("does not match");
-    await model.confirmHardware();
     expect(device.importTrezorAccount).not.toHaveBeenCalled();
   });
 
-  it("waits for address confirmation and imports only the public account", async () => {
+  it("says what to do about a Trezor account DashPay already has", async () => {
+    const device = {
+      trezorAccount: vi.fn(async () => ({ xpub: "tpub", firstAddress: "address" })),
+      importTrezorAccount: vi.fn().mockRejectedValue(appError("wallet_already_exists")),
+    };
+    const model = new OnboardingModel(unlockedWorld(), "testnet", { device });
+    model.startHardware();
+    await model.connectHardware();
+    expect(model.step).toBe("failed");
+    expect(model.failure).toBe("This account is already in DashPay. If it's a watch-only wallet, remove it in Settings, then add it from your Trezor.");
+  });
+
+  it("imports the public account once the device confirms the address", async () => {
     const world = unlockedWorld();
     const device = {
       trezorAccount: vi.fn(async () => ({ xpub: "tpub", firstAddress: "address" })),
@@ -56,14 +70,38 @@ describe("hardware onboarding", () => {
     const model = new OnboardingModel(world, "testnet", { device });
     model.startHardware();
     await model.connectHardware();
-    expect(model.account?.firstAddress).toBe("address");
-    expect(device.importTrezorAccount).not.toHaveBeenCalled();
-    await model.confirmHardware();
+    expect(device.trezorAccount).toHaveBeenCalledWith("m/44'/1'/0'");
     expect(device.importTrezorAccount).toHaveBeenCalledWith("tpub");
     expect(model.walletId).toBe(NEXT_WALLET);
     expect(model.step).toBe("done");
     expect(model.account).toBeNull();
     expect(new OnboardingModel(world, "regtest", { device }).device).toBeUndefined();
+  });
+
+  it("asks the device for the account or path chosen, and for nothing while that is none", async () => {
+    const device = {
+      trezorAccount: vi.fn().mockRejectedValue({ code: "hardware", message: "", data: { kind: "hardware", reason: "forbiddenPath" } }),
+      importTrezorAccount: vi.fn(),
+    };
+    const model = new OnboardingModel(unlockedWorld(), "mainnet", { device });
+    model.startHardware();
+    model.setTrezorAccount({ trezorAccountText: "0" });
+    await model.connectHardware();
+    expect(model.trezorProblem).toBe("Enter an account number from 1 to 101.");
+    model.setTrezorAccount({ trezorBy: "path" });
+    expect(model.trezorProblem).toBeNull();
+    await model.connectHardware();
+    expect(model.trezorProblem).toContain("such as m/44'/5'/0'");
+    expect(device.trezorAccount).not.toHaveBeenCalled();
+
+    model.setTrezorAccount({ trezorPathText: "0h" });
+    await model.connectHardware();
+    expect(device.trezorAccount).toHaveBeenLastCalledWith("m/0'");
+    expect(model.failure).toContain("strict safety checks");
+    expect(model.trezorPathText).toBe("0h");
+    model.setTrezorAccount({ trezorBy: "account", trezorAccountText: "3" });
+    await model.connectHardware();
+    expect(device.trezorAccount).toHaveBeenLastCalledWith("m/44'/5'/2'");
   });
 });
 
@@ -95,11 +133,119 @@ describe("onboarding view model: create", () => {
   it("IOS002_offers12And24Words", async () => {
     const world = unlockedWorld();
     const model = make(world);
-    model.setWordCount(15);
+    await model.setWordCount(15);
     expect(model.wordCount).toBe(12);
-    model.setWordCount(24);
+    await model.setWordCount(24);
     await model.startCreate();
     expect(world.generateCalls).toEqual([24]);
+    expect(model.phraseWords).toEqual(WORDS_24);
+  });
+
+  it("regenerates the phrase when wordCount changes on showPhrase and drops the previous check", async () => {
+    const world = unlockedWorld();
+    const model = make(world);
+    await model.startCreate();
+    expect(model.step).toBe("showPhrase");
+    expect(model.phraseWords).toEqual(WORDS);
+    const initialGen = model.phraseGeneration;
+    const initialTickets = [...world.phraseTickets.keys()];
+    expect(initialTickets).toHaveLength(1);
+
+    // Same size is a no-op.
+    await model.setWordCount(12);
+    expect(world.generateCalls).toEqual([12]);
+    expect(model.phraseGeneration).toBe(initialGen);
+
+    // Switching to 24 words regenerates, drops the old check ticket, and keeps the BIP39 passphrase.
+    model.setBip39Passphrase("25th word");
+    await model.setWordCount(24);
+    expect(model.step).toBe("showPhrase");
+    expect(model.wordCount).toBe(24);
+    expect(model.phraseWords).toEqual(WORDS_24);
+    expect(model.phraseGeneration).toBe(initialGen + 1);
+    expect(world.generateCalls).toEqual([12, 24]);
+    expect(world.phraseTickets.has(initialTickets[0])).toBe(false);
+    expect(world.phraseTickets.size).toBe(1);
+    expect(model.bip39Passphrase).toBe("25th word");
+
+    // Switching back to 12 words regenerates again.
+    await model.setWordCount(12);
+    expect(model.wordCount).toBe(12);
+    expect(model.phraseWords).toEqual(WORDS);
+    expect(model.phraseGeneration).toBe(initialGen + 2);
+    expect(world.generateCalls).toEqual([12, 24, 12]);
+
+    // Switching to 24 words and completing verifies and imports the 24-word phrase.
+    await model.setWordCount(24);
+    model.confirmWrittenDown();
+    await solve(model, WORDS_24);
+    expect(model.step).toBe("done");
+    expect(world.imports).toEqual([
+      { mnemonic: PHRASE_24, bip39Passphrase: "25th word", options: { name: null, birthHeight: null, coreCompat: false, lookahead: null } },
+    ]);
+    // Completing resets wordCount to the 12-word default for the next wallet.
+    expect(model.wordCount).toBe(12);
+  });
+
+  it("keeps the existing phrase and vault choice when regeneration fails on showPhrase", async () => {
+    const world = new FakeWorld();
+    const model = make(world);
+    await model.startCreate();
+    await model.submitPassphrase("vault pass", "vault pass");
+    expect(model.step).toBe("showPhrase");
+    const gen = model.phraseGeneration;
+    world.generateErrors = [appError("io")];
+    await model.setWordCount(24);
+    expect(model.step).toBe("showPhrase");
+    expect(model.wordCount).toBe(12);
+    expect(model.phraseWords).toEqual(WORDS);
+    expect(model.phraseGeneration).toBe(gen);
+    expect(model.wordCountError).toBeTruthy();
+    expect(model.failure).toBeNull();
+    expect(model.keepsVaultChoice).toBe(true);
+    // Proceeding with the existing phrase clears the error and finishes normally.
+    model.confirmWrittenDown();
+    expect(model.wordCountError).toBeNull();
+    await solve(model);
+    expect(model.step).toBe("done");
+    expect(world.imports[0].mnemonic).toBe(PHRASE);
+  });
+
+  it("clears a failed import's error on Back to showPhrase and ignores off-step setWordCount", async () => {
+    const world = unlockedWorld();
+    const model = make(world);
+    await model.startCreate();
+    model.confirmWrittenDown();
+    // Changing wordCount off showPhrase during an active create flow does nothing.
+    await model.setWordCount(24);
+    expect(model.wordCount).toBe(12);
+    expect(world.generateCalls).toEqual([12]);
+    world.importErrors = [appError("io")];
+    await solve(model);
+    expect(model.step).toBe("failed");
+    expect(model.failure).toBeTruthy();
+    model.back();
+    expect(model.step).toBe("showPhrase");
+    expect(model.failure).toBeNull();
+    expect(model.wordCountError).toBeNull();
+  });
+
+  it("stays on showPhrase when regenerating on a phone, and cancel resets wordCount to 12", async () => {
+    const world = unlockedWorld();
+    const model = make(world);
+    model.phone = true;
+    await model.startCreate();
+    expect(model.step).toBe("backupOffer");
+    // Changing wordCount on backupOffer (mid-create) does nothing.
+    await model.setWordCount(24);
+    expect(model.wordCount).toBe(12);
+    model.backUpNow();
+    expect(model.step).toBe("showPhrase");
+    await model.setWordCount(24);
+    expect(model.step).toBe("showPhrase");
+    expect(model.phraseWords).toEqual(WORDS_24);
+    model.cancel();
+    expect(model.wordCount).toBe(12);
   });
 
   it("IOS006_theWordsAreOnScreenOnlyOnThePhraseStep", async () => {
@@ -199,6 +345,8 @@ describe("onboarding view model: create", () => {
       // H-5: a new wallet lets the engine start at its tip.
       { mnemonic: PHRASE, bip39Passphrase: null, options: { name: null, birthHeight: null, coreCompat: false, lookahead: null } },
     ]);
+    // A wallet made here holds nothing in Shielded or Platform: Home counts them as zero at once.
+    expect(world.homePools).toEqual([{ walletId: NEXT_WALLET, pools: { shielded: 0, platform: 0 } }]);
   });
 
   it("createAddsTheOptionalBIP39PassphraseThroughRestoresImport", async () => {
@@ -472,7 +620,7 @@ describe("onboarding view model: unlock before adding", () => {
     await model.unlockVault("wrong");
     expect(model.step).toBe("unlockVault");
     // The lock screen's policy and copy (D12): the count of attempts left.
-    expect(model.lock.message).toBe("The passphrase entered for the wallet decryption was incorrect. 7 attempts remaining");
+    expect(model.lock.message).toBe("Wrong passphrase. 7 attempts remaining");
     await model.unlockVault("right");
     expect(world.unlockCalls).toEqual([
       { passphrase: "wrong", mixingOnly: false },
@@ -589,9 +737,14 @@ describe("onboarding view model: restore", () => {
     const model = make(world);
     await model.startRestore();
     await model.updateRestoreText(unknown);
-    expect(model.entry.problem).toBe("Word 2 is not in the word list.");
+    expect(model.entry.problem).toBe("“xyzzy” isn't in the word list.");
     // While the last word is typed, only an earlier unknown word is worth saying.
-    expect(model.entry.shownProblem(true)).toBe("Word 2 is not in the word list.");
+    expect(model.entry.shownProblem(true)).toBe("“xyzzy” isn't in the word list.");
+    const two = "abandon xyzzy able about above absent absorb abstract absurd abuse access plugh";
+    world.checks.set(two, { wordCount: 12, unknownWordIndices: [1, 11], language: null, checksum: "invalid" });
+    await model.updateRestoreText(two);
+    expect(model.entry.problem).toBe("2 words aren't in the word list.");
+    expect(model.entry.shownProblem(true)).toBe("“xyzzy” isn't in the word list.");
     await model.updateRestoreText(badSum);
     expect(model.entry.problem).toBe(PhraseText.invalid);
     expect(model.entry.shownProblem(true)).toBeNull();
@@ -697,6 +850,8 @@ describe("onboarding view model: restore", () => {
     expect(world.creates).toEqual(["vault pass"]);
     expect(world.imports[0].mnemonic).toBe(PHRASE);
     expect(model.step).toBe("done");
+    // A restored wallet may hold Shielded or Platform money: Home reads them, nothing is kept for it.
+    expect(world.homePools).toEqual([]);
   });
 
   it("QT105_birthDateBecomesAConservativeHeight", async () => {
@@ -845,9 +1000,12 @@ describe("onboarding view model: restore", () => {
 });
 
 describe("failureText: Close Wallet and the network close (DEC-1046)", () => {
-  it("names an unresolved shielded payment, and shows a wallet still opening in the engine's words", () => {
+  it("names an unresolved shielded payment, and gives the same retry advice for structured and legacy wallet-opening errors", () => {
     expect(failureText(appError("shielded_spend_unresolved"))).toBe("DashPay Desktop doesn't know yet whether a Shielded payment from this wallet went through, so closing the wallet now would lose track of it. This usually clears on its own once the payment is confirmed. You can still quit DashPay Desktop.");
-    expect(failureText({ code: "wallet", message: "a wallet is still opening; close the network once it is open", data: null })).toBe("A wallet is still opening; close the network once it is open.");
+    const opening = "A wallet is still opening. Try again once it opens.";
+    expect(failureText({ code: "wallet", message: "busy", data: { kind: "networkCloseRefused", reason: "walletOpening" } })).toBe(opening);
+    expect(failureText({ code: "wallet", message: "a wallet is still opening; close the network once it is open", data: null })).toBe(opening);
+    expect(failureText({ code: "wallet", message: "still opening", data: { kind: "networkCloseRefused", reason: "transferPreparing" } })).toBe("Something went wrong (wallet).");
     // Any other `wallet` failure stays generic: the code is shared.
     expect(failureText({ code: "wallet", message: "disk full", data: null })).toBe("Something went wrong (wallet).");
   });
@@ -856,5 +1014,226 @@ describe("failureText: Close Wallet and the network close (DEC-1046)", () => {
     expect(failureText(appError("storage"))).toBe(
       "DashPay Desktop could not read or write its data folder. Check that the disk has free space, then try again or restart DashPay Desktop.",
     );
+  });
+});
+
+describe("a restore's large download", () => {
+  beforeEach(() => resetWalletGate(false));
+  afterEach(() => resetWalletGate(false));
+  const phone = (metered: boolean | null, network: "mainnet" | "regtest" = "mainnet") => {
+    const world = unlockedWorld();
+    const order: string[] = [];
+    const wait = vi.fn(async (answer: string, _forImport: boolean) => (order.push(answer), 7));
+    const ended = vi.fn(async (_answer: number, _failed: boolean) => null);
+    const importing = world.importWallet.bind(world);
+    world.importWallet = async (...args) => (order.push("import"), importing(...args));
+    const api = guardWhileLocked(Object.assign(world, { answerWifi: wait, wifiImportEnded: ended }) as unknown as Backend) as unknown as typeof world;
+    const model = new OnboardingModel(api, network, { random: seeded(42n), now: () => new Date("2026-12-21T00:00:00Z"), metered: async () => metered });
+    model.phone = true;
+    return { world, wait, ended, order, model };
+  };
+  const typed = async (model: OnboardingModel) => {
+    await model.startRestore();
+    await model.updateRestoreText(PHRASE);
+  };
+
+  it("is asked about once, before anything is imported, and closing it answers nothing", async () => {
+    const { world, wait, ended, order, model } = phone(true);
+    await typed(model);
+    await model.finishRestore();
+    expect(model.download).toBeGreaterThan(1.4e9);
+    expect([model.step, world.imports.length]).toEqual(["restorePhrase", 0]);
+    model.dismissDownload();
+    await model.finishRestore();
+    expect(model.download).not.toBeNull();
+    await model.answerDownload("wait");
+    expect(model.step).toBe("done");
+    expect(wait.mock.calls).toEqual([["wait", true]]);
+    expect([order, ended.mock.calls]).toEqual([["wait", "import"], [[7, false]]]);
+  });
+
+  it("takes the answer back when the import fails, and asks again when it could not be kept", async () => {
+    const { world, wait, ended, model } = phone(true);
+    await typed(model);
+    await model.finishRestore();
+    world.importWallet = async () => Promise.reject(appError("storage"));
+    await model.answerDownload("wait");
+    expect([model.step, ended.mock.calls]).toEqual(["failed", [[7, true]]]);
+
+    const full = phone(true);
+    full.wait.mockRejectedValueOnce(appError("io"));
+    await typed(full.model);
+    await full.model.finishRestore();
+    await full.model.answerDownload("wait");
+    expect([full.model.step, full.world.imports.length, full.ended.mock.calls]).toEqual(["failed", 0, []]);
+    expect(full.model.failure).toBe("Your choice couldn't be saved, so nothing was done. Try again.");
+    full.model.back();
+    await full.model.finishRestore();
+    expect(full.model.download).not.toBeNull();
+    expect(wait).toHaveBeenCalledTimes(1);
+  });
+
+  it("Download now also ends an earlier wallet's wait", async () => {
+    const { wait, model } = phone(true);
+    await typed(model);
+    await model.finishRestore();
+    await model.answerDownload("now");
+    expect(model.step).toBe("done");
+    expect(wait.mock.calls).toEqual([["downloadNow", true]]);
+  });
+
+  it("keeps the answer when the screen goes while the wallet is added", async () => {
+    const { world, wait, model } = phone(true);
+    await typed(model);
+    await model.finishRestore();
+    const importing = world.importWallet.bind(world);
+    world.importWallet = async (...args) => {
+      model.dispose();
+      resetWalletGate(true);
+      return importing(...args);
+    };
+    await model.answerDownload("wait");
+    expect(wait.mock.calls).toEqual([["wait", true]]);
+  });
+
+  it("forgets the answer once a date makes the download small", async () => {
+    const world = new FakeWorld();
+    const wait = vi.fn(async () => 7);
+    const model = new OnboardingModel(Object.assign(world, { answerWifi: wait }), "mainnet", { random: seeded(42n), now: () => new Date("2026-12-21T00:00:00Z"), metered: async () => true });
+    model.phone = true;
+    await typed(model);
+    await model.finishRestore();
+    await model.answerDownload("wait");
+    expect(model.step).toBe("choosePassphrase");
+    model.back();
+    model.setScanDate("2026-12-01");
+    model.setScanStart("date");
+    await model.finishRestore();
+    expect(model.step).toBe("choosePassphrase");
+    expect(await model.submitPassphrase("vault pass", "vault pass")).toBe(true);
+    expect(model.step).toBe("done");
+    expect(wait).not.toHaveBeenCalled();
+  });
+
+  it("waits unasked without a connection, whose next one may charge", async () => {
+    const { wait, model } = phone(null);
+    await typed(model);
+    await model.finishRestore();
+    expect([model.download, model.step]).toEqual([null, "done"]);
+    expect(wait.mock.calls).toEqual([["wait", true]]);
+  });
+
+  it("waits unasked if Wi-Fi goes while the PIN is chosen, and only then", async () => {
+    for (const [after, day] of [[true, ""], [null, ""], [false, ""], [true, "2026-12-01"]] as const) {
+      const world = new FakeWorld();
+      const wait = vi.fn(async () => 7);
+      let metered: boolean | null = false;
+      const model = new OnboardingModel(Object.assign(world, { answerWifi: wait }), "mainnet", { random: seeded(42n), now: () => new Date("2026-12-21T00:00:00Z"), metered: async () => metered });
+      model.phone = true;
+      await typed(model);
+      if (day) {
+        model.setScanDate(day);
+        model.setScanStart("date");
+      }
+      await model.finishRestore();
+      expect([model.download, model.step]).toEqual([null, "choosePassphrase"]);
+      metered = after;
+      expect(await model.submitPassphrase("vault pass", "vault pass")).toBe(true);
+      expect(model.step).toBe("done");
+      expect(wait.mock.calls, `${after} ${day}`).toEqual(after !== false && !day ? [["wait", true]] : []);
+    }
+  });
+
+  it("asks nothing on a free connection, for a recent wallet, or on a network of little data", async () => {
+    for (const [metered, network, day] of [[false, "mainnet", ""], [true, "mainnet", "2026-12-01"], [true, "regtest", ""]] as const) {
+      const { wait, model } = phone(metered, network);
+      await typed(model);
+      if (day) {
+        model.setScanDate(day);
+        model.setScanStart("date");
+      }
+      await model.finishRestore();
+      expect([model.download, model.step]).toEqual([null, "done"]);
+      expect(wait).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe("the one-screen restore (a phone's and, since main's, a computer's)", () => {
+  it("goes from the phrase to the vault choice without an options step; Back returns to the phrase", async () => {
+    const model = make(new FakeWorld());
+    await model.startRestore();
+    await model.updateRestoreText(PHRASE);
+    await model.finishRestore();
+    expect(model.step).toBe("choosePassphrase");
+    model.back();
+    expect(model.step).toBe("restorePhrase");
+  });
+
+  it("with a vault already open, adds the wallet straight from the phrase's screen", async () => {
+    const world = unlockedWorld();
+    const model = make(world);
+    await model.startRestore();
+    await model.updateRestoreText(PHRASE);
+    const steps: string[] = [];
+    model.subscribe(() => steps.push(model.step));
+    await model.finishRestore();
+    expect(steps).not.toContain("restoreOptions");
+    expect(model.step).toBe("done");
+  });
+});
+
+// Issue 2398: only a wallet made by Create skips the DashPay lookup during its first sync. A wallet
+// id comes from the seed, so a restore of the same phrase gets the id a Create marked: the restore
+// drops the mark and looks its identity up, never offering Join meanwhile.
+describe("onboarding: the created-here mark", () => {
+  const store = new Map<string, string>();
+  beforeEach(() => {
+    store.clear();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("Create marks the new wallet; a Restore of the same phrase does not", async () => {
+    const world = unlockedWorld();
+    const create = make(world);
+    await create.startCreate();
+    create.confirmWrittenDown();
+    await solve(create);
+    expect(create.walletId).toBe(NEXT_WALLET);
+    expect(isCreatedWallet(NEXT_WALLET)).toBe(true);
+    const restore = make(world);
+    await restore.startRestore();
+    await restore.updateRestoreText(PHRASE);
+    await restore.finishRestore();
+    expect(restore.walletId).toBe(NEXT_WALLET);
+    expect(isCreatedWallet(NEXT_WALLET)).toBe(false);
+  });
+
+  it("a phrase restore of a marked id drops the mark and never offers Join on a failed lookup", async () => {
+    noteCreatedWallet(NEXT_WALLET);
+    const model = make(unlockedWorld());
+    await model.startRestore();
+    await model.updateRestoreText(PHRASE);
+    await model.finishRestore();
+    expect(model.walletId).toBe(NEXT_WALLET);
+    expect(isCreatedWallet(NEXT_WALLET)).toBe(false);
+    for (const startup of ["discoveryFailed", "starting", "noIdentity"] as const) {
+      expect(effectiveDashPayStatus(NEXT_WALLET, { kind: "startupIncomplete", startup }, { caughtUp: true })).toEqual({ kind: "startupIncomplete", startup });
+    }
+  });
+
+  it("a hardware import of a marked id drops the mark", async () => {
+    noteCreatedWallet(NEXT_WALLET);
+    const device = { trezorAccount: vi.fn(async () => ({ xpub: "tpub", firstAddress: "address" })), importTrezorAccount: vi.fn(async () => NEXT_WALLET) };
+    const model = new OnboardingModel(unlockedWorld(), "testnet", { device });
+    model.startHardware();
+    await model.connectHardware();
+    expect(model.walletId).toBe(NEXT_WALLET);
+    expect(isCreatedWallet(NEXT_WALLET)).toBe(false);
   });
 });

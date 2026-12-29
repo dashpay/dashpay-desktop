@@ -76,7 +76,7 @@ export function defaultCardAction(kind: CardActionKind, retry: () => void, moveT
   }
 }
 
-export function DashPayCard({ card, onAction }: { card: CardModel; onAction: (kind: CardActionKind) => void }) {
+export function DashPayCard({ card, onAction, className }: { card: CardModel; onAction: (kind: CardActionKind) => void; className?: string }) {
   const tr = useT();
   const id = useId();
   const [votingInfo, setVotingInfo] = useState(false);
@@ -84,7 +84,7 @@ export function DashPayCard({ card, onAction }: { card: CardModel; onAction: (ki
   const press = (kind: CardActionKind) => (kind === "votingInfo" ? setVotingInfo(true) : onAction(kind));
   return (
     <section
-      className={`dashpay-card card-l1 is-${card.tone}`}
+      className={`dashpay-card card-l1 is-${card.tone}${className ? ` ${className}` : ""}`}
       data-testid="dashpay-card"
       data-state={card.state}
       aria-labelledby={`${id}-title`}

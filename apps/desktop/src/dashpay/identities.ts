@@ -8,7 +8,7 @@ import { hasCode, isAppError, type Backend } from "../api/backend";
 import type { FoundIdentity, IdentityKeyInfo, IdentityRefresh, IdentitySummary, KeyPurposeName, KeyTypeName, SecurityLevelName } from "../api/generated/types";
 import { messageTable, t } from "../i18n";
 import { Model } from "../onboarding/model";
-import { GrantModel } from "../tools/grant";
+import { GrantModel, nothingReviewed } from "../tools/grant";
 import { headerModel } from "./profile";
 import { withTable } from "./status";
 
@@ -17,7 +17,6 @@ const id = <K extends string>(prefix: string, keys: readonly K[]) => messageTabl
 export const IDENTITIES_COPY = withTable(
   id("", [
     "title",
-    "intro",
     "loading",
     "readFailed",
     "tryAgain",
@@ -304,7 +303,7 @@ export class IdentitiesModel extends Model {
   /** Find my identities: same-seed discovery under an identity-scan grant (D5). */
   discover() {
     return this.#run("discover", null, async () => {
-      const r = await this.grants.withGrant({ kind: "identityScan" }, this.walletId, (g) => this.api.discoverIdentities(this.walletId, g.id));
+      const r = await this.grants.withGrant({ kind: "identityScan" }, this.walletId, (g) => this.api.discoverIdentities(this.walletId, g.id), undefined, undefined, nothingReviewed("identity-scan"));
       return r === null ? null : { ok: true, text: discoverText(r.value) };
     });
   }

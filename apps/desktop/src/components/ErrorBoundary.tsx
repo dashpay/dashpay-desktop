@@ -2,6 +2,7 @@
 // render-time exception shows a recoverable error state instead of blanking the whole window.
 
 import { Component, useEffect, useId, useRef, type ErrorInfo, type ReactNode, type RefObject } from "react";
+import { launchReady } from "../app/startup";
 import { useThemeAttribute } from "../app/theme";
 import { useLanguageAttributes, useT } from "../i18n";
 import { bootAgain } from "../network/switch";
@@ -508,6 +509,8 @@ export function RootErrorFallback({
 }) {
   useThemeAttribute();
   useLanguageAttributes();
+  // On a phone the launch screen stays up until a frame worth showing: this is one.
+  useEffect(launchReady, []);
   const tr = useT();
   const titleId = useId();
   const details = formatErrorDetails(scope, error, componentStack);

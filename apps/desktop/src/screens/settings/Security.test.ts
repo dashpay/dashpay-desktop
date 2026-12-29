@@ -7,7 +7,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Backend } from "../../api/backend";
-import type { LockStatus } from "../../api/generated/types";
+import type { LockStatus, NetworkInfo } from "../../api/generated/types";
 import { BackendContext, keys } from "../../api/queries";
 import { SecurityText } from "../../settings/security";
 import { SecurityTab } from "./Security";
@@ -20,11 +20,14 @@ vi.mock("react", async (importOriginal) => {
 
 const UNLOCKED: LockStatus = { state: "unlocked", encrypted: true, quickUnlockEnrolled: false, failedAttempts: 0, retryAfterSecs: null, walletsWithSecrets: [] };
 
-function render(status: LockStatus): string {
+const MAINNET: NetworkInfo = { kind: "mainnet", dirName: "mainnet", unitName: "DASH" };
+const TESTNET: NetworkInfo = { kind: "testnet", dirName: "testnet", unitName: "tDASH" };
+
+function render(status: LockStatus, network = MAINNET): string {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(keys.lockStatus, status);
   const backend = { kind: "fixture", locale: "en-US" } as unknown as Backend;
-  return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(BackendContext.Provider, { value: backend }, createElement(SecurityTab))));
+  return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(BackendContext.Provider, { value: backend }, createElement(SecurityTab, { network }))));
 }
 
 const WARNING = 'data-testid="settings-old-key-not-removed"';
@@ -39,5 +42,16 @@ describe("the OS-store key left after encrypting", () => {
   it("shows none once it is gone", () => {
     expect(render(UNLOCKED)).not.toContain(WARNING);
     expect(render({ ...UNLOCKED, osKeyRetirementPending: false })).not.toContain(WARNING);
+  });
+});
+
+describe("spending limit unit", () => {
+  it("renders tDASH options on testnet and DASH options on mainnet", () => {
+    const testHtml = render(UNLOCKED, TESTNET);
+    expect(testHtml).toContain("0.5 tDASH");
+    expect(testHtml).not.toContain("0.5 DASH");
+    const mainHtml = render(UNLOCKED, MAINNET);
+    expect(mainHtml).toContain("0.5 DASH");
+    expect(mainHtml).not.toContain("0.5 tDASH");
   });
 });

@@ -6,6 +6,7 @@
 
 import type { AppError, FinishReport, LockFinish, LockKind, RecoverQuote, TransfersReport, UnfinishedLock, UnfinishedTransfers } from "../api/generated/types";
 import { SHIELDED_CODES } from "../api/pending";
+import { EXP, isExperimentalEnabled } from "../settings/experimental";
 import { checkGrant, useGrant, wallet, type Ctx } from "./handlers";
 import type { PlatformWorld } from "./pending";
 import type { World } from "./scenarios";
@@ -243,7 +244,7 @@ const partlyUsedAt = (r: RecoveryWorld, txid: string, vout: number) => r.locks.f
 export const REMAINDER_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown> = {
   recover_transfer_quote: ({ walletId, txid, vout }: { walletId: string; txid: string; vout: number }, ctx: Ctx): RecoverQuote => {
     wallet(ctx.world, walletId);
-    if (ctx.world.launch.network.kind === "mainnet") return { kind: "notApplied", error: "platform.feature_off" };
+    if (!isExperimentalEnabled(ctx.world.settings.ui, ctx.world.launch.network, EXP.shieldedRemainderRecover)) return { kind: "notApplied", error: "platform.feature_off" };
     const lock = partlyUsedAt(ctx.world.pending.recovery, txid, vout);
     if (!lock?.remainingCredits) return { kind: "notApplied", error: "recovery.not_recoverable" };
     const credits = lock.remainingCredits;
@@ -253,7 +254,7 @@ export const REMAINDER_HANDLERS: Record<string, (args: never, ctx: Ctx) => unkno
   recover_transfer: ({ walletId, txid, vout, grant }: { walletId: string; txid: string; vout: number; grant: string }, ctx: Ctx): LockFinish => {
     wallet(ctx.world, walletId);
     // Off on mainnet, first (engine `unfinished_remainder::FEATURE`).
-    if (ctx.world.launch.network.kind === "mainnet") return { kind: "notApplied", error: "platform.feature_off" };
+    if (!isExperimentalEnabled(ctx.world.settings.ui, ctx.world.launch.network, EXP.shieldedRemainderRecover)) return { kind: "notApplied", error: "platform.feature_off" };
     const r = ctx.world.pending.recovery;
     const lock = partlyUsedAt(r, txid, vout);
     if (!lock?.remainingCredits) return { kind: "notApplied", error: "recovery.not_recoverable" };

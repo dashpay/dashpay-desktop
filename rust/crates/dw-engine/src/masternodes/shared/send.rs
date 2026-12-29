@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use dashcore::{OutPoint, ScriptBuf, Transaction, TxIn, TxOut};
 use dw_appdb::AbandonOutcome;
-use dw_protx::shared::session::Stage;
+use dw_protx::shared::session::funding::decode_frozen;
+use dw_protx::shared::session::{Session, Stage};
 use dw_protx::shared::{ProRegTxV3, SpecialTx};
 
 use super::super::MasternodesError;
@@ -20,7 +21,10 @@ use super::super::protx::charge_fee;
 use super::super::protx::ops::{encode_inputs, error_code};
 use super::super::shared_records::SharedStage;
 use super::build::sign_own_inputs;
-use super::recovery::{AbandonCoins, CHANGE_SCRIPT_LEN, abandon_log, latest, spend_state};
+use super::recovery::{
+    AbandonCoins, CHANGE_SCRIPT_LEN, abandon_log, imported_evidence_key, latest, spend_state,
+    verify_p2pkh_input,
+};
 use super::store::{
     ChainView, Loaded, Recorded, contested, message_refusal, out_stage, role_of, stage_refusal,
 };
@@ -222,6 +226,8 @@ impl NetworkSession {
                 stage: "unsigned".into(),
             });
         }
+        self.verify_other_inputs(&frozen.tx, &l.session, &mine)
+            .await?;
         let lease = self.shared_lease(wallet, grant).await?;
         let result = async {
             let (charge, signer) = charge_fee(&lease, rec.debit())?;
@@ -230,9 +236,15 @@ impl NetworkSession {
             let tx = typed(&signed)?;
             let txid = tx.txid().to_string();
             let (w, id, out) = (wallet.to_string(), l.row.id.clone(), bytes.clone());
+            let evidence = imported_evidence_key(&id);
             let saved = self
                 .appdb_op(move |db| {
-                    db.mark_shared_session_out_durable(&w, &id, &out, &txid, now_secs())
+                    let marked =
+                        db.mark_shared_session_out_durable(&w, &id, &out, &txid, now_secs())?;
+                    if marked && db.setting(&w, &evidence)?.is_some() {
+                        db.set_setting_durable(&w, &evidence, None)?;
+                    }
+                    Ok(marked)
                 })
                 .await?;
             if !saved {
@@ -262,6 +274,112 @@ impl NetworkSession {
         result
     }
 
+    async fn fetch_prevout(&self, outpoint: OutPoint) -> Option<TxOut> {
+        #[cfg(test)]
+        if let Some(map) = self
+            .masternodes
+            .protx_seam()
+            .and_then(|s| s.prevouts.lock().unwrap().clone())
+        {
+            return map
+                .get(&outpoint.txid)
+                .and_then(|tx| tx.output.get(outpoint.vout as usize))
+                .cloned();
+        }
+        let from_history = self.hub.history.read_wallets_with_locks(|map, _| {
+            map.values()
+                .find_map(|h| h.txs.get(&outpoint.txid))
+                .and_then(|e| e.tx.output.get(outpoint.vout as usize))
+                .cloned()
+        });
+        if from_history.is_some() {
+            return from_history;
+        }
+        #[cfg(test)]
+        if let Ok(manager) = self.manager() {
+            for id in manager.list_wallet_ids_blocking() {
+                if let Ok(w) = self.wallet(&WalletId(id)).await
+                    && let Ok(state) = crate::wallet_read::info_of(&w).await
+                    && let Some(txout) = crate::coins::read_coins(&state.core_wallet)
+                        .coins
+                        .into_iter()
+                        .find(|c| c.utxo.outpoint == outpoint)
+                        .map(|c| c.utxo.txout)
+                {
+                    return Some(txout);
+                }
+            }
+        }
+        let source = self.governance.tx_source()?;
+        let tx = source
+            .registration(outpoint.txid.to_byte_array())
+            .await
+            .ok()??;
+        if tx.txid() != outpoint.txid {
+            return None;
+        }
+        tx.output.get(outpoint.vout as usize).cloned()
+    }
+
+    /// Verifies every co-participant's P2PKH funding signature (enforcing low-S
+    /// and minimal pushes per Dash Core mempool policy) before this wallet
+    /// signs its own inputs (#1232). Checks the prevout scriptPubKey whenever
+    /// available, and refuses `prevout_unavailable` whenever a prevout source
+    /// (DAPI or regtest RPC) is configured; explicit `--no-platform` sessions
+    /// without `--collateral-rpc` still verify the embedded P2PKH signature and
+    /// any locally known prevout.
+    async fn verify_other_inputs(
+        &self,
+        tx: &SpecialTx,
+        session: &Session,
+        mine: &HashSet<OutPoint>,
+    ) -> Result<(), MasternodesError> {
+        let share_of = |outpoint: OutPoint| -> Option<u16> {
+            let txid = outpoint.txid.to_string();
+            let contrib = session.contributions.iter().find(|c| {
+                c.inputs
+                    .iter()
+                    .any(|i| i.txid.eq_ignore_ascii_case(&txid) && i.vout == outpoint.vout)
+            })?;
+            session
+                .shares
+                .iter()
+                .position(|s| s.label == contrib.label)
+                .and_then(|idx| u16::try_from(idx).ok())
+        };
+        let require_prevout = cfg!(test) || self.governance.tx_source().is_some();
+        for (index, input) in tx.input.iter().enumerate() {
+            if mine.contains(&input.previous_output) {
+                continue;
+            }
+            let share = share_of(input.previous_output);
+            let Some(pubkey) = verify_p2pkh_input(tx, index, true) else {
+                return Err(MasternodesError::SharedMessage {
+                    reason: "bad_signature".into(),
+                    share,
+                });
+            };
+            match self.fetch_prevout(input.previous_output).await {
+                Some(prevout) => {
+                    if prevout.script_pubkey != ScriptBuf::new_p2pkh(&pubkey.pubkey_hash()) {
+                        return Err(MasternodesError::SharedMessage {
+                            reason: "bad_signature".into(),
+                            share,
+                        });
+                    }
+                }
+                None if require_prevout => {
+                    return Err(MasternodesError::SharedMessage {
+                        reason: "prevout_unavailable".into(),
+                        share,
+                    });
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
     /// A resend of the coordinator's saved registration (§7's "resend the
     /// same way"): the same bytes under a new lease charged the debit, since
     /// a first hand-off that never left was released and refunded; the
@@ -277,7 +395,7 @@ impl NetworkSession {
         fence: CoinFence,
     ) -> Result<(), MasternodesError> {
         let rec = l.recorded.as_ref().ok_or_else(super::unrecorded)?;
-        let tx = self.registration_resend_checks(wallet, l, chain)?;
+        let tx = self.registration_resend_checks(wallet, l, chain).await?;
         let fee = rec.fee.unwrap_or(0);
         let lease = self.shared_lease(wallet, grant).await?;
         let result = async {
@@ -297,9 +415,12 @@ impl NetworkSession {
 
     /// The resend's checks before its lease: a spend of the session's coins
     /// in a block that may still become final refuses `shared_stage
-    /// {conflicting}` ([`contested`], #954), and no other pending spend may
-    /// hold an input of the saved registration (MG-04 D7). The saved bytes.
-    pub(super) fn registration_resend_checks(
+    /// {conflicting}` ([`contested`], #954), imported evidence from a refused
+    /// copy is never resent and the saved bytes must match the locally
+    /// approved transaction (inputs, outputs including change, payload) (#698),
+    /// and no other pending spend may hold an input of the saved registration
+    /// (MG-04 D7). The saved bytes.
+    pub(super) async fn registration_resend_checks(
         &self,
         wallet: WalletId,
         l: &Loaded,
@@ -310,12 +431,30 @@ impl NetworkSession {
                 stage: "conflicting".into(),
             });
         }
-        let tx: Transaction = l
+        let (w, evidence_key) = (wallet.to_string(), imported_evidence_key(&l.row.id));
+        if self
+            .appdb_op(move |db| db.setting(&w, &evidence_key))
+            .await?
+            .is_some()
+        {
+            return Err(sent());
+        }
+        let signed_bytes = l
             .row
             .signed_tx
             .as_deref()
-            .and_then(|b| dashcore::consensus::deserialize(b).ok())
             .ok_or_else(|| EngineError::Internal("the saved registration".into()))?;
+        let saved_special = SpecialTx::from_bytes(signed_bytes)
+            .map_err(|_| EngineError::Internal("the saved registration".into()))?;
+        let approved = l.approved.as_ref().ok_or_else(sent)?;
+        let local_frozen = decode_frozen(&l.session).map_err(|_| sent())?;
+        if ProRegTxV3::display_hash(&local_frozen.consent_hash) != approved.consent_hash
+            || !same_unsigned_tx(&saved_special, &local_frozen.tx)
+        {
+            return Err(sent());
+        }
+        let tx: Transaction = dashcore::consensus::deserialize(signed_bytes)
+            .map_err(|_| EngineError::Internal("the saved registration".into()))?;
         self.check_resend_inputs(wallet, &tx)?;
         Ok(tx)
     }
@@ -340,6 +479,7 @@ impl NetworkSession {
         row: &dw_appdb::SharedSessionRow,
         fence: CoinFence,
     ) -> Result<(), MasternodesError> {
+        self.refuse_until_taken_back(wallet)?;
         let chain = self.shared_chain(wallet).await?;
         let facts = self.coin_facts(wallet, row, &chain).await?;
         let (coins, fee) = match facts.test(chain.history()) {
@@ -535,6 +675,22 @@ pub(super) fn typed(signed: &SpecialTx) -> Result<Transaction, MasternodesError>
         .ok_or_else(|| {
             EngineError::Internal("the pin doesn't read back a shared transaction".into()).into()
         })
+}
+
+/// Whether two special transactions are identical once their scriptSigs are
+/// stripped: same version, type, lock time, payload, outputs (including change)
+/// and input outpoints/sequences (#698).
+fn same_unsigned_tx(a: &SpecialTx, b: &SpecialTx) -> bool {
+    a.version == b.version
+        && a.tx_type == b.tx_type
+        && a.lock_time == b.lock_time
+        && a.payload == b.payload
+        && a.output == b.output
+        && a.input.len() == b.input.len()
+        && a.input
+            .iter()
+            .zip(&b.input)
+            .all(|(x, y)| x.previous_output == y.previous_output && x.sequence == y.sequence)
 }
 
 /// The change address a recorded contribution names.

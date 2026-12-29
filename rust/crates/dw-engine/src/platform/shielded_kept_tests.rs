@@ -234,6 +234,31 @@ fn a_row_put_back_confirmed_is_kept_confirmed() {
     assert_eq!(to_keep(&rows, &kept), [recorded()[0].clone()]);
 }
 
+/// A payment of this device's that failed, or that nothing proved yet, hides
+/// no payment the scan found: another device of the same wallet may have
+/// spent the note it took.
+#[test]
+fn a_payment_not_proved_hides_none_that_spent_its_note() {
+    let other = ShieldedActivityEntry {
+        id: [0xb2; 32],
+        note_cmxs: vec![[8; 32]],
+        ..scanned_merge()
+    };
+    for status in [Status::Failed, Status::Pending] {
+        let ours = ShieldedActivityEntry {
+            status,
+            ..recorded()[0].clone()
+        };
+        let rows = merge(
+            vec![ours.clone(), other.clone()],
+            vec![ours],
+            &HashSet::new(),
+        );
+        let ids: HashSet<_> = ids(&rows).into_iter().collect();
+        assert_eq!(ids, HashSet::from([[0xa1; 32], [0xb2; 32]]), "{status:?}");
+    }
+}
+
 /// A kept pending row comes back only once its spend executed, confirmed;
 /// one the journal has not settled is the open spend's (the engine rebuilds
 /// that row itself), and a failed or unknown one never comes back.
@@ -272,6 +297,8 @@ fn only_recorded_rows_are_kept_and_a_confirmed_one_stays_confirmed() {
 #[test]
 fn kept_rows_survive_the_database() {
     let db = dw_appdb::AppDb::open_in_memory().unwrap();
+    let dir = dw_testutil::private_tempdir();
+    let vault = super::shielded_metadata::test_vault(dir.path());
     let wallet = WalletId([5; 32]);
     let mut rows = recorded();
     rows.push(ShieldedActivityEntry {
@@ -287,11 +314,238 @@ fn kept_rows_survive_the_database() {
         kind: Kind::TokenUnshield { identity_id: None },
         ..recorded()[1].clone()
     });
-    write(&db, wallet, &rows).unwrap();
-    let mut back = read(&db, wallet).unwrap();
+    write(&db, &vault, wallet, &rows).unwrap();
+    let mut back = read(&db, &vault, wallet).unwrap();
     back.sort_by_key(|r| r.id);
     assert_eq!(back, rows);
-    assert!(read(&db, WalletId([6; 32])).unwrap().is_empty());
+    assert!(read(&db, &vault, WalletId([6; 32])).unwrap().is_empty());
+}
+
+const PRIVATE_RECIPIENT: &[u8] = b"fixture-wallet-shielded-recipient-57a9";
+const PRIVATE_MEMO: &[u8] = b"fixture-wallet-shielded-memo-491f";
+
+fn private_row() -> ShieldedActivityEntry {
+    ShieldedActivityEntry {
+        counterparty: Some(PRIVATE_RECIPIENT.to_vec()),
+        memo: Some(PRIVATE_MEMO.to_vec()),
+        ..recorded().remove(0)
+    }
+}
+
+fn assert_no_plaintext(dir: &std::path::Path) {
+    for name in ["app.sqlite", "app.sqlite-wal"] {
+        let bytes = match std::fs::read(dir.join(name)) {
+            Ok(bytes) => bytes,
+            Err(e) if name.ends_with("-wal") && e.kind() == std::io::ErrorKind::NotFound => {
+                continue;
+            }
+            Err(e) => panic!("could not read {name}: {e}"),
+        };
+        for secret in [PRIVATE_RECIPIENT, PRIVATE_MEMO] {
+            let hex = hex::encode(secret);
+            for needle in [secret, hex.as_bytes()] {
+                assert!(
+                    !bytes.windows(needle.len()).any(|window| window == needle),
+                    "private details found in {name}",
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn shielded_metadata_kept_rows_are_private_and_survive_locked_writes() {
+    use dw_vault::UnlockScope;
+    const PASS: &[u8] = b"shielded metadata fixture";
+
+    let dir = dw_testutil::private_tempdir();
+    let db = dw_appdb::AppDb::open(&dir.path().join("app.sqlite")).unwrap();
+    let vault = super::shielded_metadata::test_vault(dir.path());
+    let wallet = WalletId([5; 32]);
+    let row = private_row();
+    vault.lock();
+    write(&db, &vault, wallet, std::slice::from_ref(&row)).unwrap();
+    db.checkpoint_full().unwrap();
+    assert_no_plaintext(dir.path());
+
+    let mut generic = row.clone();
+    generic.counterparty = None;
+    generic.memo = None;
+    assert_eq!(read(&db, &vault, wallet).unwrap(), [generic.clone()]);
+
+    vault.unlock(PASS, UnlockScope::MixingOnly).unwrap();
+    assert_eq!(read(&db, &vault, wallet).unwrap(), [generic.clone()]);
+    generic.block_height = Some(120);
+    write(&db, &vault, wallet, &[generic]).unwrap();
+
+    vault.unlock(PASS, UnlockScope::Full).unwrap();
+    assert_eq!(
+        read(&db, &vault, wallet).unwrap(),
+        [ShieldedActivityEntry {
+            block_height: Some(120),
+            ..row
+        }],
+    );
+}
+
+#[test]
+fn shielded_metadata_wrong_vault_or_tampering_hides_only_private_fields() {
+    let dir = dw_testutil::private_tempdir();
+    let other = dw_testutil::private_tempdir();
+    let db = dw_appdb::AppDb::open_in_memory().unwrap();
+    let vault = super::shielded_metadata::test_vault(dir.path());
+    let wrong_vault = super::shielded_metadata::test_vault(other.path());
+    let wallet = WalletId([5; 32]);
+    let row = private_row();
+    write(&db, &vault, wallet, std::slice::from_ref(&row)).unwrap();
+
+    let mut generic = row.clone();
+    generic.counterparty = None;
+    generic.memo = None;
+    assert_eq!(read(&db, &wrong_vault, wallet).unwrap(), [generic.clone()]);
+
+    let scope = dw_appdb::local_scope(&wallet.to_string());
+    let key = format!("shielded.history_row.{}", hex::encode(row.id));
+    let value = db.setting(&scope, &key).unwrap().unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&value).unwrap();
+    let seal = value["private"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("v1:")
+        .unwrap();
+    let mut seal: serde_json::Value = serde_json::from_str(seal).unwrap();
+    let mut ct = hex::decode(seal["ct"].as_str().unwrap()).unwrap();
+    ct[0] ^= 1;
+    seal["ct"] = serde_json::Value::String(hex::encode(ct));
+    value["private"] = serde_json::Value::String(format!("v1:{seal}"));
+    db.set_setting_durable(&scope, &key, Some(&value.to_string()))
+        .unwrap();
+    assert_eq!(read(&db, &vault, wallet).unwrap(), [generic]);
+}
+
+/// A vault that cannot open a value now, locked or its OS store away, is told
+/// from a value that never opens: only the second is given up on.
+#[test]
+fn shielded_metadata_that_may_open_later_is_an_error() {
+    use std::sync::Arc;
+
+    use super::shielded_metadata::{seal, test_vault, try_open};
+    use dw_vault::{MemoryOsStore, OsSecretStore, UnlockScope, Vault, VaultError};
+
+    let open = |vault: &Vault, value: &str| try_open::<u64>(vault, "wallet", "row", value);
+    let dir = dw_testutil::private_tempdir();
+    let vault = test_vault(dir.path());
+    let value = seal(&vault, "wallet", "row", &7u64).unwrap();
+    vault.lock();
+    assert_eq!(open(&vault, &value), Err(VaultError::Locked));
+    (vault.unlock(b"shielded metadata fixture", UnlockScope::MixingOnly)).unwrap();
+    assert_eq!(open(&vault, &value), Err(VaultError::MixingOnly));
+    (vault.unlock(b"shielded metadata fixture", UnlockScope::Full)).unwrap();
+    assert_eq!(open(&vault, &value), Ok(Some(7)));
+
+    let other = dw_testutil::private_tempdir();
+    let keyring: Arc<dyn OsSecretStore> = Arc::new(MemoryOsStore::new());
+    let no_passphrase = |os_store: Arc<dyn OsSecretStore>| {
+        let config = dw_vault::VaultConfig {
+            os_store,
+            ..Default::default()
+        };
+        Vault::open(other.path(), dashcore::Network::Regtest, "regtest", config).unwrap()
+    };
+    let vault = no_passphrase(Arc::clone(&keyring));
+    vault.create(None).unwrap();
+    assert_eq!(open(&vault, &value), Ok(None), "another vault's");
+    assert_eq!(open(&vault, "{}"), Ok(None), "not sealed");
+    let value = seal(&vault, "wallet", "row", &8u64).unwrap();
+    drop(vault);
+    let away = no_passphrase(Arc::new(MemoryOsStore::unavailable()));
+    assert!(matches!(
+        open(&away, &value),
+        Err(VaultError::OsStoreUnavailable(_))
+    ));
+    drop(away);
+    assert_eq!(open(&no_passphrase(keyring), &value), Ok(Some(8)));
+}
+
+#[test]
+fn shielded_metadata_unlock_migrates_pending_and_kept_rows() {
+    use super::shielded_pool::{dispatch_activity, dispatch_activity_key};
+    use crate::platform::topup_tests::{PASS, fixture};
+
+    let f = fixture(true);
+    let dir = f.session.data_dir();
+    let db = &f.session.live().unwrap().appdb;
+    let row = private_row();
+    let scope = dw_appdb::local_scope(&f.wallet.to_string());
+    let name = format!("shielded.history_row.{}", hex::encode(row.id));
+    let hash = [0x63; 32];
+    let dispatch = dispatch_activity_key(hash);
+    let mut legacy = serde_json::json!({
+        "kind": row.kind.tag(),
+        "direction": 1,
+        "amount": row.amount,
+        "fee": row.fee,
+        "counterparty": hex::encode(PRIVATE_RECIPIENT),
+        "memo": hex::encode(PRIVATE_MEMO),
+        "block_height": row.block_height,
+        "status": 1,
+        "created_at_ms": row.created_at_ms,
+        "note_cmxs": row.note_cmxs.iter().map(hex::encode).collect::<Vec<_>>(),
+        "spent_nullifiers": row.spent_nullifiers.iter().map(hex::encode).collect::<Vec<_>>(),
+    });
+    db.set_setting_durable(
+        dw_appdb::GLOBAL_SCOPE,
+        super::shielded_metadata::MIGRATED,
+        None,
+    )
+    .unwrap();
+    db.set_setting_durable(&scope, &name, Some(&legacy.to_string()))
+        .unwrap();
+    legacy = serde_json::json!({
+        "amount": row.amount,
+        "fee": row.fee,
+        "counterparty": PRIVATE_RECIPIENT,
+        "memo": PRIVATE_MEMO,
+    });
+    db.set_setting_durable(&scope, &dispatch, Some(&legacy.to_string()))
+        .unwrap();
+    db.checkpoint_full().unwrap();
+    let before = std::fs::read(dir.join("app.sqlite")).unwrap();
+    let needle = hex::encode(PRIVATE_MEMO);
+    assert!(
+        before
+            .windows(needle.len())
+            .any(|window| window == needle.as_bytes())
+    );
+
+    f.session.vault().lock();
+    assert_eq!(read(db, f.session.vault(), f.wallet).unwrap()[0].memo, None);
+    assert!(
+        f.engine
+            .block_on(dispatch_activity(&f.session, f.wallet, vec![hash]))
+            .is_empty()
+    );
+    f.engine
+        .block_on(
+            f.session
+                .vault_op(|v| v.unlock(PASS, dw_vault::UnlockScope::Full)),
+        )
+        .unwrap();
+
+    assert_no_plaintext(dir);
+    assert_eq!(
+        read(db, f.session.vault(), f.wallet).unwrap().as_slice(),
+        std::slice::from_ref(&row)
+    );
+    let details = f
+        .engine
+        .block_on(dispatch_activity(&f.session, f.wallet, vec![hash]));
+    assert_eq!(
+        details[&hash].counterparty.as_deref(),
+        Some(PRIVATE_RECIPIENT)
+    );
+    assert_eq!(details[&hash].memo.as_deref(), Some(PRIVATE_MEMO));
+    assert_eq!(details[&hash].amount, row.amount);
 }
 
 /// Issues 2090 and 2098: an unlock another wallet of the install withdrew
@@ -312,6 +566,8 @@ fn kept_withdrawals_name_another_wallets_unlock_once() {
     const FEE: u64 = 190;
     const AT: u64 = OUT_AT / 1_000;
     let db = dw_appdb::AppDb::open_in_memory().unwrap();
+    let dir = dw_testutil::private_tempdir();
+    let vault = super::shielded_metadata::test_vault(dir.path());
     let (a, b, c) = (WalletId([5; 32]), WalletId([6; 32]), WalletId([7; 32]));
     let to = |n: u8| ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([n; 20]));
     let withdrawal = |id: u8, n: u8, status: Status| ShieldedActivityEntry {
@@ -323,6 +579,7 @@ fn kept_withdrawals_name_another_wallets_unlock_once() {
     };
     write(
         &db,
+        &vault,
         a,
         &[
             withdrawal(1, 1, Status::Confirmed),
@@ -337,6 +594,7 @@ fn kept_withdrawals_name_another_wallets_unlock_once() {
     .unwrap();
     write(
         &db,
+        &vault,
         b,
         &[
             withdrawal(3, 2, Status::Confirmed),
@@ -460,6 +718,7 @@ fn outcomes_let_go_only_a_spend_with_no_start_mark() {
 
     use super::shielded_kept::Outcomes;
     let artifact = |id: u8, status: ArtifactStatus| ShieldedArtifact {
+        source_account: 0,
         activity: [id; 32],
         origin: ArtifactOrigin::Dispatched,
         st_hash: Some([id + 50; 32]),
@@ -486,14 +745,14 @@ fn outcomes_let_go_only_a_spend_with_no_start_mark() {
     assert_eq!(outcomes.not_executed, HashSet::from([[3; 32]]));
 }
 
-/// A send to the wallet's own address (its default one, or any whose
+/// A send to the wallet's own address (one the keys know, or one whose
 /// outputs are all the wallet's notes) is a self-transfer: only its fee
 /// left the balance. A send with an output the wallet does not hold is a
 /// payment out.
 #[test]
 fn a_send_to_the_wallets_own_address_is_a_self_transfer() {
     let notes = notes();
-    let own = [7; 43];
+    let own = HashSet::from([[7; 43]]);
     let sent = |to: u8, cmxs: Vec<[u8; 32]>| ShieldedActivityEntry {
         counterparty: Some(vec![to; 43]),
         note_cmxs: cmxs,
@@ -506,7 +765,7 @@ fn a_send_to_the_wallets_own_address_is_a_self_transfer() {
         sent(8, Vec::new()),
         recorded()[1].clone(),
     ];
-    mark_sends_to_self(&mut rows, Some(own), Some(&notes));
+    mark_sends_to_self(&mut rows, &own, Some(&notes));
     let directions: Vec<_> = rows.iter().map(|r| r.direction).collect();
     assert_eq!(
         directions,
@@ -518,7 +777,18 @@ fn a_send_to_the_wallets_own_address_is_a_self_transfer() {
             Direction::Out,
         ]
     );
+    let scan = |cmxs| ShieldedActivityEntry {
+        created_at_ms: 0,
+        ..sent(7, cmxs)
+    };
+    let mut merged = vec![
+        scan(vec![[2; 32], [3; 32]]),
+        scan(vec![[2; 32], [0x55; 32]]),
+    ];
+    mark_sends_to_self(&mut merged, &own, Some(&notes));
+    assert_eq!(merged[0].direction, Direction::SelfTransfer);
+    assert_eq!(merged[1].direction, Direction::Out);
     let mut unread = vec![sent(8, vec![[2; 32], [3; 32]])];
-    mark_sends_to_self(&mut unread, None, None);
+    mark_sends_to_self(&mut unread, &HashSet::new(), None);
     assert_eq!(unread[0].direction, Direction::Out);
 }

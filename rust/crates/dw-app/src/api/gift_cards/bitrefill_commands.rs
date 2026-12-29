@@ -23,7 +23,7 @@ use super::store::{AccessToken, WalletScope, WalletStore};
 use super::{
     BitrefillAccount, BitrefillCardSecret, BitrefillMerchant, BitrefillMerchantDetails,
     BitrefillOrder, BitrefillOrderDetails, BitrefillOrderStatus, BitrefillPurchase, GiftInvoice,
-    checked_id, claim_url, fail, logo_cache_dir, now,
+    checked_id, claim_url, fail, logo_cache_dir, now, redeem_page,
 };
 use crate::error::AppError;
 use crate::settings;
@@ -491,9 +491,11 @@ impl<'a> BitrefillContext<'a> {
 
     /// Refreshes a signed-in user session using the sealed single-use refresh token,
     /// atomically persisting the rotated refresh token before returning.
-    /// Only clears the stored refresh token on explicit OAuth `invalid_grant` /
-    /// `invalid_client` rejection; transient network / WAF 403 / 429 / 5xx errors
-    /// preserve the token and propagate.
+    /// Background refreshes (`pending == None`) only clear stored credentials on
+    /// explicit OAuth `invalid_grant` / `invalid_client` rejection. Explicit sign-in
+    /// (`pending == Some(_)`) also clears and falls through to fresh registration on
+    /// non-retryable token-endpoint rejections (`TokenError::Rejected`), while
+    /// preserving the token and propagating outages (`TokenError::Transient`).
     async fn refresh_user_session_for(
         &self,
         pending: Option<&Arc<watch::Sender<bool>>>,
@@ -550,7 +552,12 @@ impl<'a> BitrefillContext<'a> {
                 }
                 Ok(Some(tok.access_token))
             }
-            Err(error @ (TokenError::InvalidGrant(_) | TokenError::InvalidClient(_))) => {
+            Err(error)
+                if matches!(
+                    error,
+                    TokenError::InvalidGrant(_) | TokenError::InvalidClient(_)
+                ) || (pending.is_some() && matches!(error, TokenError::Rejected(_))) =>
+            {
                 let _commit = self.state.gift_cards.bitrefill_auth_commit.lock().await;
                 if self
                     .state
@@ -563,7 +570,7 @@ impl<'a> BitrefillContext<'a> {
                     && latest.refresh_token.as_deref().map(String::as_str)
                         == Some(refresh.as_str())
                 {
-                    if matches!(error, TokenError::InvalidClient(_)) {
+                    if matches!(error, TokenError::InvalidClient(_) | TokenError::Rejected(_)) {
                         latest.client_id = None;
                         latest.redirect_uri = None;
                     }
@@ -573,7 +580,7 @@ impl<'a> BitrefillContext<'a> {
                 }
                 Ok(None)
             }
-            Err(TokenError::Transient(err)) => Err(err),
+            Err(err) => Err(err.into_app()),
         }
     }
 
@@ -788,10 +795,10 @@ pub(super) async fn bitrefill_sign_in(
         }
         super::check_session(state, &session)?;
         if context.live_stored_access().await?.is_some()
-            || matches!(
-                context.refresh_user_session_for(Some(&cancel_tx)).await,
-                Ok(Some(_))
-            )
+            || context
+                .refresh_user_session_for(Some(&cancel_tx))
+                .await?
+                .is_some()
         {
             let auth = context.read_auth().await?;
             return Ok(BitrefillAccount::SignedIn {
@@ -843,7 +850,7 @@ pub(super) async fn bitrefill_sign_in(
             return Err(fail("Bitrefill sign-in was cancelled."));
         }
         let open_url = auth_url.as_str().to_owned();
-        let open_ok = tauri::async_runtime::spawn_blocking(move || open::that_detached(open_url))
+        let open_ok = tauri::async_runtime::spawn_blocking(move || crate::shell::open_detached(open_url))
             .await
             .is_ok_and(|res| res.is_ok());
         if !open_ok {
@@ -1046,6 +1053,10 @@ pub(super) async fn bitrefill_merchant_details(
             async move { client.product_details(&tok, &id, &cur).await }
         })
         .await
+        .map(|details| BitrefillMerchantDetails {
+            links: state.gift_cards.links.give([details.instructions.as_deref(), None]),
+            ..details
+        })
 }
 
 pub(super) async fn bitrefill_purchase(
@@ -1165,6 +1176,9 @@ pub(super) async fn bitrefill_purchase(
 
     checked_id(&buy.invoice_id)?;
     let invoice = GiftInvoice::parse(&buy.payment_uri, network)?;
+    if super::costs_far_over(state, invoice.duffs(), verified_face_minor, &verified_currency).await {
+        return Err(fail("Bitrefill returned an order that differs from the one asked for."));
+    }
     let window_secs = (buy.expiration_minutes * 60)
         .clamp(60, 900)
         .saturating_sub(30)
@@ -1181,6 +1195,7 @@ pub(super) async fn bitrefill_purchase(
         invoice: Some(invoice),
         txid: None,
         payment_unknown: false,
+        country: normalize_country(&product.country).ok(),
         created_at: ts,
         expires_at: ts.saturating_add(window_secs),
     };
@@ -1270,6 +1285,7 @@ pub(super) async fn bitrefill_orders(
                     invoice: None,
                     txid: None,
                     payment_unknown: false,
+                    country: None,
                     created_at: item.created_at,
                     expires_at: 0,
                 },
@@ -1344,6 +1360,7 @@ pub(super) async fn bitrefill_order_details(
             invoice: None,
             txid: None,
             payment_unknown: false,
+            country: None,
             created_at: 0,
             expires_at: 0,
         },
@@ -1420,15 +1437,27 @@ pub(super) async fn bitrefill_order_details(
     let cards = if matches!(status, BitrefillOrderStatus::Complete) {
         data.cards
             .into_iter()
-            .map(|c: InvoiceOrderCard| BitrefillCardSecret {
-                code: c.code,
-                pin: c.pin,
-                claim_host: c
-                    .claim_link
-                    .as_deref()
-                    .and_then(claim_url)
-                    .and_then(|u| u.domain().map(str::to_owned)),
-                instructions: c.instructions,
+            .map(|c: InvoiceOrderCard| {
+                let claim_host = redeem_page(c.claim_link.as_deref(), c.code.as_deref())
+                    .and_then(|u| u.domain().map(str::to_owned));
+                let mut extras = c.extras;
+                // A link the wallet does not open is still shown as text.
+                if let Some(link) = c.claim_link.filter(|link| claim_url(link).is_none()) {
+                    extras.push(super::GiftCardField {
+                        label: "Link".to_owned(),
+                        value: link,
+                    });
+                }
+                BitrefillCardSecret {
+                    code: c.code,
+                    pin: c.pin,
+                    claim_host,
+                    links: state.gift_cards.links.give([c.instructions.as_deref(), None]),
+                    instructions: c.instructions,
+                    barcode: c.barcode,
+                    expires: c.expires,
+                    extras,
+                }
             })
             .collect()
     } else {
@@ -1469,15 +1498,14 @@ pub(super) async fn bitrefill_open_claim(
     let url = data
         .cards
         .get(card as usize)
-        .and_then(|c| c.claim_link.as_deref())
-        .and_then(claim_url)
+        .and_then(|c| redeem_page(c.claim_link.as_deref(), c.code.as_deref()))
         .filter(|u| u.domain() == Some(host.as_str()))
         .ok_or_else(|| {
             fail("The redemption link changed or is unavailable. Refresh the order.")
         })?;
     check_bitrefill_enabled(state, &context.session)?;
     let open_failed = || fail("Could not open the Bitrefill redemption link.");
-    tauri::async_runtime::spawn_blocking(move || open::that_detached(url.as_str()))
+    tauri::async_runtime::spawn_blocking(move || crate::shell::open_detached(url.as_str()))
         .await
         .map_err(|_| open_failed())?
         .map_err(|_| open_failed())
@@ -1548,6 +1576,7 @@ pub(super) async fn bitrefill_check_before_prepare(
         )
         .await?;
     verify_bitrefill_quote(&data, invoice, network)?;
+    super::check_worth(state, "Bitrefill", invoice.duffs(), stored.view.face_minor, &stored.view.currency).await?;
     let deadline = state.gift_cards.open_quote(&key)?;
     check_bitrefill_enabled(state, &context.session)?;
     Ok((invoice.address().to_owned(), invoice.duffs(), deadline))
@@ -1592,6 +1621,7 @@ pub(super) async fn bitrefill_draft(
     check_bitrefill_enabled(state, &context.session)?;
     let draft = context.session.new_tx_draft(context.store.wallet())?;
     draft.keep_out_of_address_book();
+    draft.small_change_to_fee();
     let id = state
         .sends
         .insert_send_draft(context.epoch, draft, Some(key))?;
@@ -1865,7 +1895,7 @@ mod tests {
                             let n = calls_ref.fetch_add(1, Ordering::SeqCst);
                             let args = &rpc["params"]["arguments"];
                             assert_eq!(args["invoice_access_token"].as_str(), Some("secret-access-token"));
-                            let status = if n <= 1 { "unpaid" } else { "complete" };
+                            let status = if n <= 2 { "unpaid" } else { "complete" };
                             json!({
                                 "invoice_id": "inv-br-1",
                                 "invoice_status": status,
@@ -1962,6 +1992,33 @@ mod tests {
                 .is_err()
             );
 
+            // Asking for DASH worth over twice the card is refused and not kept.
+            // The €25 card is $27.50 here: 0.12345678 DASH is $61.73, then
+            // $53.09, which is under twice the card only in its own currency.
+            let far_over = |usd: f64| {
+                state.gift_cards.price_dash("USD", usd);
+                state.gift_cards.price_dash("EUR", usd / 1.1);
+            };
+            far_over(500.0);
+            let refused = bitrefill_purchase(
+                &state,
+                &wallet_id,
+                BitrefillPurchase {
+                    merchant_id: "amazon_de-germany".into(),
+                    merchant_name: "Amazon.de".into(),
+                    currency: "EUR".into(),
+                    package_value: "25".into(),
+                    face_minor: 2500,
+                    payment_minor: Some(2625),
+                    email: Some("buyer@example.com".into()),
+                    guest: true,
+                },
+            )
+            .await;
+            assert_eq!(refused.err().unwrap().message, "Bitrefill returned an order that differs from the one asked for.");
+            assert!(bitrefill_orders(&state, &wallet_id).await.unwrap().is_empty());
+            far_over(430.0);
+
             let order = bitrefill_purchase(
                 &state,
                 &wallet_id,
@@ -1988,6 +2045,11 @@ mod tests {
             assert!(state.gift_cards.is_bitrefill_key(&key));
             // Ordinary broadcast / PSBT paths cannot hijack a Bitrefill draft.
             assert!(state.sends.for_payment(draft_id, None).is_err());
+
+            far_over(500.0);
+            let refused = bitrefill_check_before_prepare(&state, key, wallet).await.err().unwrap();
+            assert_eq!(refused.message, "Bitrefill asks for far more DASH than this card is worth. Get a new price.");
+            far_over(430.0);
 
             // First check_before_prepare sees unpaid & matching URI -> succeeds.
             let (addr, duffs, _) =
@@ -2167,7 +2229,7 @@ mod tests {
                         "get-product-details" => json!({
                             "id": "amazon_com-usa",
                             "name": "Amazon.com",
-                            "country": "US",
+                            "country_code": "US",
                             "currency": "USD",
                             "in_stock": true,
                             "recipient_type": "none",
@@ -2273,6 +2335,7 @@ mod tests {
             )
             .await
             .unwrap();
+            assert_eq!(order.country.as_deref(), Some("US"), "the country Bitrefill gives the product");
             let key = bitrefill_invoice_key(&order.id);
 
             let d0 = bitrefill_order_details(&state, &wallet_id, order.id.clone()).await.unwrap();
@@ -2889,6 +2952,7 @@ mod tests {
                         invoice: None,
                         txid: None,
                         payment_unknown: false,
+                        country: None,
                         created_at: 1_735_779_845,
                         expires_at: 0,
                     },

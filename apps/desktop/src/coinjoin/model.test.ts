@@ -9,7 +9,6 @@ import {
   announcement,
   checkSettings,
   CoinJoinText,
-  coinjoinCaveats,
   coinjoinView,
   formOf,
   levelOf,
@@ -58,7 +57,7 @@ const LIMITS: CoinJoinLimits = {
   maxAmountDash: 21_000_000,
   minDenoms: 10,
   maxDenoms: 100_000,
-  defaults: { enabled: true, multiSession: false, maxSessions: 4, rounds: 4, targetAmountDash: 1000, denomsGoal: 50, denomsHardCap: 300 },
+  defaults: { enabled: false, multiSession: false, maxSessions: 4, rounds: 4, targetAmountDash: 1000, denomsGoal: 50, denomsHardCap: 300 },
 };
 
 const appError = (code: AppError["code"], data: AppError["data"] = null): AppError => ({ code, message: "m", data });
@@ -137,7 +136,7 @@ describe("coinjoinView", () => {
       const v = view(status({ state: "mixing", status: { kind } }));
       expect(v, kind).toMatchObject({ state: "paused", title: CoinJoinText.paused, line: statusLine({ kind }), onHome: true, busy: false });
     }
-    expect(view(status({ state: "mixing", status: { kind: "noMasternodes" } })).line).toBe("No Masternodes detected.");
+    expect(view(status({ state: "mixing", status: { kind: "noMasternodes" } })).line).toBe("Looking for a masternode to mix with…");
   });
 
   it("S6 finished: running at 100 %, also while it waits for new coins", () => {
@@ -156,7 +155,7 @@ describe("coinjoinView", () => {
 
   it("S7 mixing: the percent is the mixed amount of the target, floored, beside Core's line", () => {
     const v = view(status({ state: "mixing", status: { kind: "waitingInQueue" } }));
-    expect(v).toMatchObject({ state: "mixing", title: CoinJoinText.mixing, percent: 25, line: "Submitted to masternode, waiting in queue ." });
+    expect(v).toMatchObject({ state: "mixing", title: CoinJoinText.mixing, percent: 25, line: "Waiting for other people to mix with." });
     expect(v.mixed).toBe("0.25000000 tDASH of 1.00000000 tDASH");
   });
 
@@ -236,7 +235,7 @@ describe("coinjoinView", () => {
 
   it("S12 tooLittle: the minimum and a disabled Start", () => {
     const v = view(status({ unavailable: { kind: "insufficientFunds", minDuffs: 140_001 } }));
-    expect(v).toMatchObject({ state: "tooLittle", line: "CoinJoin requires at least 0.00140001 tDASH to use.", action: { kind: "start", disabled: true }, onHome: false });
+    expect(v).toMatchObject({ state: "tooLittle", line: "You need at least 0.00140001 tDASH to mix.", action: { kind: "start", disabled: true }, onHome: false });
   });
 
   it("S13 done and S14 off; a stop asked for or by Settings is not news", () => {
@@ -273,14 +272,14 @@ describe("a masternode's message (poolMessageLine)", () => {
   });
 
   it("says a real problem in plain words, with what mixing does about it", () => {
-    expect(line("queueFull")).toBe("A masternode was busy. Mixing tries another one on its own.");
-    expect(line("recent")).toBe("A masternode was busy. Mixing tries another one on its own.");
-    expect(line("entriesFull")).toBe("A masternode was busy. Mixing tries another one on its own.");
-    expect(line("denom")).toBe("No matching mixing session was found this time. Mixing keeps looking on its own.");
-    expect(line("session")).toBe("A mixing session ended before it finished. Mixing tries again on its own.");
-    expect(line("version")).toBe("A masternode would not mix with this version of DashPay Desktop. Mixing tries another one; if this keeps happening, update DashPay Desktop.");
+    expect(line("queueFull")).toBe("A masternode was busy. Trying another.");
+    expect(line("recent")).toBe("A masternode was busy. Trying another.");
+    expect(line("entriesFull")).toBe("A masternode was busy. Trying another.");
+    expect(line("denom")).toBe("No mixing round matched. Still looking.");
+    expect(line("session")).toBe("A mixing round ended early. Trying again.");
+    expect(line("version")).toBe("A masternode won't mix with this version. If this keeps happening, update DashPay Desktop.");
     for (const m of ["nonStandardPubkey", "notAMasternode", "invalidCollateral", "fees", "mnList"] as const)
-      expect(line(m), m).toBe("A masternode turned down this mixing step. Mixing tries again on its own; you don't need to do anything.");
+      expect(line(m), m).toBe("A masternode turned down this step. Trying again.");
   });
 
   it("never shows Core's protocol text or a Masternode: prefix", () => {
@@ -292,7 +291,7 @@ describe("a masternode's message (poolMessageLine)", () => {
   });
 
   it("a paused mixer keeps its waiting line", () => {
-    expect(view(status({ state: "mixing", status: { kind: "noMasternodes" } })).line).toBe("No Masternodes detected.");
+    expect(view(status({ state: "mixing", status: { kind: "noMasternodes" } })).line).toBe("Looking for a masternode to mix with…");
   });
 });
 
@@ -313,14 +312,14 @@ describe("resumeView (Home's Mixing tile and its info sheet)", () => {
   });
 
   it("locked: Unlock to resume, and why", () => {
-    expect(resumeView(status(), { ...inputs, lock: "locked" })).toEqual({ kind: "unlock", short: null, reason: "The wallet is locked. Unlock it, at least for mixing, to resume mixing." });
+    expect(resumeView(status(), { ...inputs, lock: "locked" })).toEqual({ kind: "unlock", short: null, reason: "Unlock the wallet to resume mixing." });
   });
 
   it("syncing: Resume mixing, saying the mixer waits for the sync", () => {
     expect(resumeView(status(), { ...inputs, syncing: true })).toEqual({
       kind: "resume",
       short: null,
-      reason: "The wallet is still syncing. Mixing resumes now and takes its next step once syncing finishes.",
+      reason: "Mixing resumes once the wallet has synced.",
     });
   });
 
@@ -328,7 +327,7 @@ describe("resumeView (Home's Mixing tile and its info sheet)", () => {
     expect(resumeView(status({ unavailable: { kind: "insufficientFunds", minDuffs: 140_001 } }), inputs)).toEqual({
       kind: "tooLittle",
       short: "Not enough to mix",
-      reason: "CoinJoin requires at least 0.00140001 tDASH to use.",
+      reason: "You need at least 0.00140001 tDASH to mix.",
     });
     // The lock does not help: the funds are the reason.
     expect(resumeView(status({ unavailable: { kind: "insufficientFunds", minDuffs: 140_001 } }), { ...inputs, lock: "locked" })?.kind).toBe("tooLittle");
@@ -339,13 +338,13 @@ describe("resumeView (Home's Mixing tile and its info sheet)", () => {
     const expected = {
       kind: "held",
       short: "Coins still held",
-      reason: "0.20000200 tDASH is still held from an earlier mixing round, and there is nothing else to mix. Return it to Core on the CoinJoin page, then resume mixing.",
+      reason: "0.20000200 tDASH is held from an earlier round. Return it to your wallet on the CoinJoin page, then resume.",
     };
     expect(resumeView(status({ balances: held }), inputs)).toEqual(expected);
     // The engine counts held denominations as unfinished too: up to the held amount, they may all be held.
     expect(resumeView(status({ balances: { ...held, mixableUnfinished: 10_000_100 } }), inputs)).toEqual(expected);
     // Discreet mode masks the held amount.
-    expect(resumeView(status({ balances: held }), { ...inputs, masked: "*** tDASH" })?.reason).toMatch(/^\*\*\* tDASH is still held/);
+    expect(resumeView(status({ balances: held }), { ...inputs, masked: "*** tDASH" })?.reason).toMatch(/^\*\*\* tDASH is held/);
     // Held coins beside coins mixing can use: it resumes with those, and the held ones wait.
     expect(resumeView(status({ balances: { ...held, plainMixable: 100_000_000 } }), inputs)?.kind).toBe("resume");
     expect(resumeView(status({ balances: { ...held, mixableUnfinished: 30_000_000 } }), inputs)?.kind).toBe("resume");
@@ -359,9 +358,9 @@ describe("resumeView (Home's Mixing tile and its info sheet)", () => {
   });
 
   it("a refused start says why (D9), for each refusal the engine has", () => {
-    expect(actionFailureText(appError("coinjoin.vault_locked"), amount)).toBe("Unlock the wallet, at least for mixing, and try again.");
+    expect(actionFailureText(appError("coinjoin.vault_locked"), amount)).toBe("Unlock the wallet and try again.");
     expect(actionFailureText(appError("coinjoin.move_running"), amount)).toBe(CoinJoinText.moveRunning);
-    expect(actionFailureText(appError("coinjoin.insufficient_funds"), amount)).toBe("CoinJoin requires at least the minimum balance to use.");
+    expect(actionFailureText(appError("coinjoin.insufficient_funds"), amount)).toBe("You don't have enough Dash to mix.");
   });
 });
 
@@ -388,7 +387,7 @@ describe("checkSettings (D11)", () => {
     expect(checkSettings({ ...formOf(current), targetAmountDash: "2,5,00" }, current, LIMITS)).toMatchObject({ field: "targetAmountDash" });
     expect(checkSettings({ ...formOf(current), denomsHardCap: "100001" }, current, LIMITS)).toEqual({
       field: "denomsHardCap",
-      text: "Inputs per denomination: Maximum must be a whole number from 10 to 100,000.",
+      text: "Maximum must be a whole number from 10 to 100,000.",
     });
   });
 
@@ -403,7 +402,7 @@ describe("checkSettings (D11)", () => {
     });
     try {
       const wrong = checkSettings({ ...formOf(current), denomsHardCap: "5" }, current, LIMITS);
-      expect(wrong).toEqual({ field: "denomsHardCap", text: "Inputs per denomination: Maximum must be a whole number from 10 to 100,000." });
+      expect(wrong).toEqual({ field: "denomsHardCap", text: "Maximum must be a whole number from 10 to 100,000." });
       const [, low, high] = /from (\S+) to (\S+)\.$/.exec("text" in wrong ? wrong.text : "")!;
       expect(checkSettings({ ...formOf(current), denomsHardCap: high }, current, LIMITS)).toMatchObject({ ok: { denomsHardCap: 100000 } });
       expect(checkSettings({ ...formOf(current), denomsHardCap: low }, current, LIMITS)).toMatchObject({ field: "denomsGoal" });
@@ -414,7 +413,7 @@ describe("checkSettings (D11)", () => {
   });
 
   it("refuses a target above the maximum", () => {
-    expect(checkSettings({ ...formOf(current), denomsGoal: "400" }, current, LIMITS)).toEqual({ field: "denomsGoal", text: "The target number of inputs cannot be above the maximum." });
+    expect(checkSettings({ ...formOf(current), denomsGoal: "400" }, current, LIMITS)).toEqual({ field: "denomsGoal", text: "Target can't be above Maximum." });
   });
 });
 
@@ -424,25 +423,25 @@ describe("texts", () => {
     expect(actionFailureText(appError("coinjoin.disabled"), amount)).toBe(CoinJoinText.disabled);
     expect(actionFailureText(appError("coinjoin.watch_only"), amount)).toBe(CoinJoinText.watchOnly);
     expect(actionFailureText(appError("coinjoin.insufficient_funds", { kind: "limit", duffs: 140_001 }), amount)).toBe(
-      "CoinJoin requires at least 0.00140001 tDASH to use.",
+      "You need at least 0.00140001 tDASH to mix.",
     );
   });
 
-  it("D11: the engine's refusal of a setting names it", () => {
+  it("D11: a refused setting says it was not saved", () => {
     expect(settingsFailureText({ code: "invalid_argument", message: "rounds = 1 is outside 2..=16", data: null })).toBe(
-      "The settings were not saved: rounds = 1 is outside 2..=16",
+      "Not saved: This isn't accepted. Check it and try again.",
     );
   });
 
   it("announces the state, and a stop's reason, not the moving status line", () => {
     expect(announcement(view(status({ state: "mixing", status: { kind: "signing" } })))).toBe(CoinJoinText.mixing);
     expect(announcement(view(status({ stopReason: "vaultLocked" })))).toBe(`${CoinJoinText.stopped}. ${CoinJoinText.stoppedLocked}`);
-    expect(announcement(view(status({ unavailable: { kind: "insufficientFunds", minDuffs: 140_001 } })))).toContain("requires at least");
+    expect(announcement(view(status({ unavailable: { kind: "insufficientFunds", minDuffs: 140_001 } })))).toContain("You need at least");
   });
 
   it("the lock line follows the vault", () => {
     expect(lockLine("unlockedMixingOnly")).toBe(CoinJoinText.mixingOnly);
-    expect(lockLine("unlocked")).toBe(CoinJoinText.mixingOnlyHow);
+    expect(lockLine("unlocked")).toBeNull();
     expect(lockLine("unencrypted")).toBeNull();
   });
 });
@@ -479,21 +478,5 @@ describe("pageFacts (the CoinJoin page's status)", () => {
 
   it("says nothing while there is no status", () => {
     expect(pageFacts(view(undefined), null)).toMatchObject({ state: "loading", mixed: null });
-  });
-});
-
-describe("coinjoinCaveats (what may stop mixing, under the page's button)", () => {
-  it("warns of auto lock while an encrypted wallet is fully unlocked, beside the lock line", () => {
-    expect(coinjoinCaveats("unlocked", true, 300)).toEqual({ lock: CoinJoinText.mixingOnlyHow, autoLock: true });
-  });
-
-  it("warns of auto lock while the wallet is unlocked for mixing only, beside the lock line", () => {
-    expect(coinjoinCaveats("unlockedMixingOnly", true, 60)).toEqual({ lock: CoinJoinText.mixingOnly, autoLock: true });
-  });
-
-  it("says nothing of auto lock where it cannot run: off, locked, or a vault without a passphrase", () => {
-    expect(coinjoinCaveats("unlocked", true, null)).toEqual({ lock: CoinJoinText.mixingOnlyHow, autoLock: false });
-    expect(coinjoinCaveats("locked", true, 300)).toEqual({ lock: null, autoLock: false });
-    expect(coinjoinCaveats("unlocked", false, 300)).toEqual({ lock: CoinJoinText.mixingOnlyHow, autoLock: false });
   });
 });

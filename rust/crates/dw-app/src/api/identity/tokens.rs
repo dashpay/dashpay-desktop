@@ -6,6 +6,37 @@ use dw_engine::platform as engine;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+pub(super) fn parse_amount(amount: &str) -> Result<u64, crate::error::AppError> {
+    amount.parse::<u64>().ok().filter(|v| *v > 0 && v.to_string() == amount)
+        .ok_or_else(|| crate::error::AppError::invalid_argument("invalid token amount"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum TokenTransferSource {
+    Identity,
+    Shielded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum TokenTransferState {
+    Done,
+    Pending,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenTransferOutcome {
+    /// The proved transfer document id, empty when execution has not been proved.
+    pub id: String,
+    pub token_id: String,
+    pub amount: String,
+    pub source: TokenTransferSource,
+    pub recipient: String,
+    pub state: TokenTransferState,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum TokenSourceName {
@@ -35,6 +66,8 @@ pub struct TokenInfo {
     pub plural_name: String,
     pub decimals: u8,
     pub keeps_transfer_history: bool,
+    pub has_shielded_pool: bool,
+    pub transferable: bool,
     pub source: TokenSourceName,
 }
 
@@ -48,6 +81,8 @@ impl From<engine::TokenInfo> for TokenInfo {
             plural_name,
             decimals,
             keeps_transfer_history,
+        has_shielded_pool,
+        transferable,
             source,
         } = t;
         Self {
@@ -58,6 +93,8 @@ impl From<engine::TokenInfo> for TokenInfo {
             plural_name,
             decimals,
             keeps_transfer_history,
+        has_shielded_pool,
+        transferable,
             source: source.into(),
         }
     }
@@ -95,6 +132,8 @@ pub struct TokenBalance {
     /// Proved, in the token's smallest unit; `null` when the token is
     /// unreadable or Platform gave no proved answer.
     pub balance: Option<String>,
+    pub shielded_balance: Option<String>,
+    pub shielded_reserved: String,
 }
 
 impl From<engine::TokenBalance> for TokenBalance {
@@ -104,6 +143,8 @@ impl From<engine::TokenBalance> for TokenBalance {
             source: b.source.into(),
             token: b.token.map(Into::into),
             unreadable: b.unreadable.map(Into::into),
+            shielded_balance: b.shielded_balance.map(|v| v.to_string()),
+            shielded_reserved: b.shielded_reserved.to_string(),
             balance: b.balance.map(|v| v.to_string()),
         }
     }

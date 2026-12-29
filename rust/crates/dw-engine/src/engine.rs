@@ -22,6 +22,10 @@ use crate::{DashNetwork, EngineError, EngineEvent, EventSink, NetworkSession, Se
 /// (`on_runtime`).
 pub const ENGINE_THREAD_STACK_SIZE: usize = 8 * 1024 * 1024;
 
+/// How long a dropped engine's own thread waits for the runtime's threads to
+/// end.
+const DROP_WAIT: Duration = Duration::from_secs(10);
+
 /// The name of the engine runtime's threads.
 const ENGINE_THREAD_NAME: &str = "dw-engine";
 
@@ -54,6 +58,13 @@ fn close_load_wait(_session: &NetworkSession) -> Duration {
         return wait;
     }
     CLOSE_LOAD_WAIT
+}
+
+/// Networks whose wallets show fiat values: Mainnet, and Testnet at
+/// Mainnet's price so a test wallet looks as a real one does. Display only:
+/// only Mainnet stamps transactions with a price (`stamp_rate`).
+pub(crate) fn shows_prices(network: &DashNetwork) -> bool {
+    matches!(network, DashNetwork::Mainnet | DashNetwork::Testnet)
 }
 
 /// Why [`Engine::close_network_unless_busy`] left the session open.
@@ -340,7 +351,9 @@ impl Engine {
                 sessions.insert(network.clone(), Arc::clone(&session));
                 if network == DashNetwork::Mainnet {
                     session.hub.set_rates(Arc::downgrade(&shared.rates));
-                    shared.rates.mainnet_opened();
+                }
+                if shows_prices(&network) {
+                    shared.rates.priced_opened();
                 }
                 shared.sink.emit(EngineEvent::SessionOpened { network });
                 Ok(session)
@@ -359,20 +372,6 @@ impl Engine {
         let _sessions = self.shared.sessions.lock().await;
         let dir = self.network_dir(network)?;
         self.handle.spawn_blocking(move || f(&dir)).await?
-    }
-
-    /// Clears sign-ins for every wallet of the network, including unloaded wallets.
-    pub async fn clear_gift_card_sessions(&self, network: &DashNetwork) -> Result<(), EngineError> {
-        network.validate()?;
-        let sessions = self.shared.sessions.lock().await;
-        if sessions.contains_key(network) {
-            return Err(EngineError::InvalidArgument(
-                "close the network before clearing gift card sessions".into(),
-            ));
-        }
-        let dir = self.network_dir(network)?;
-        self.run_blocking(move || crate::gift_card_rows::clear_gift_card_sessions(&dir))
-            .await
     }
 
     /// Whether `network` has a verified before-upgrade snapshot to restore.
@@ -559,8 +558,8 @@ impl Engine {
             }
             let _loads = hold.commit();
             sessions.remove(&network);
-            if network == DashNetwork::Mainnet {
-                shared.rates.mainnet_closed();
+            if shows_prices(&network) {
+                shared.rates.priced_closed();
             }
             session.close().await;
             Ok(true)
@@ -575,12 +574,10 @@ impl Engine {
             .spawn(async move {
                 let mut sessions = shared.sessions.lock().await;
                 let drained: Vec<_> = sessions.drain().collect();
-                for (_, session) in &drained {
-                    session.platform.hook_fence.close();
-                }
+                lock_all(&drained);
                 for (network, session) in drained {
-                    if network == DashNetwork::Mainnet {
-                        shared.rates.mainnet_closed();
+                    if shows_prices(&network) {
+                        shared.rates.priced_closed();
                     }
                     session.close().await;
                 }
@@ -616,6 +613,14 @@ impl Engine {
     }
 }
 
+/// The start of every session's end: each is locked before the first close, whose drains may take long
+/// or hang.
+fn lock_all(sessions: &[(DashNetwork, Arc<NetworkSession>)]) {
+    for (_, session) in sessions {
+        session.lock_for_quit();
+    }
+}
+
 impl Drop for Engine {
     /// Hosts should call [`Engine::shutdown`] first. Otherwise the open
     /// sessions are closed (databases flushed and released) on a background
@@ -635,14 +640,15 @@ impl Drop for Engine {
                 rt.block_on(async move {
                     let mut sessions = shared.sessions.lock().await;
                     let drained: Vec<_> = sessions.drain().collect();
-                    for (_, session) in &drained {
-                        session.platform.hook_fence.close();
-                    }
+                    lock_all(&drained);
                     for (_, session) in drained {
                         session.close().await;
                     }
                 });
-                rt.shutdown_background();
+                // Not `shutdown_background`: it detaches threads it has just
+                // told to end, and glibc before 2.43 may then read one's
+                // memory after it is freed (glibc bug 19951).
+                rt.shutdown_timeout(DROP_WAIT);
             });
         if let Err(e) = spawned {
             // Without a thread the sessions cannot be closed without

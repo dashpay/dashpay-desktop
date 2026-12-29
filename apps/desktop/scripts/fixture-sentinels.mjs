@@ -21,10 +21,15 @@
 //   Computed from those files, not kept by hand: they are exactly what dw-app's codegen writes
 //   (`codegen::tests::bindings_are_current` refuses an extra or edited file), so a fixture copy
 //   anywhere else exempts nothing;
+// - minus the catalog's message keys, which every language's chunk holds as they are (MESSAGE_KEYS);
+// - minus the engine's phrases the app knows and what it says for them (ERROR_TEXTS): the fixture
+//   refuses in the engine's words, which the app has to recognise;
 // - minus GENERIC, fixture literals a production dependency holds too. Empty: an entry needs its
 //   reason, a generic shape (a power of two, a published PRNG constant, an alphabet;
 //   src/fixture/sentinels.test.ts) and a real collision, since check-bundle fails a production
-//   build that does not hold it.
+//   build that does not hold it;
+// - minus the engine's sentences the app knows (ENGINE_WORDS): the fixture writes in the engine's
+//   words, which the app has to recognise.
 //
 // Every fixture module and test-data file must contribute a sentinel (or be in NO_SENTINEL with a
 // reason), and a file in `src/fixture/` of any other type fails, so no fixture file goes unread.
@@ -56,8 +61,17 @@ export const EXTENSIONS = {
 /** The generated files whose literals are shared with the fixture rather than its own. */
 export const GENERATED = "src/api/generated";
 
+/** The catalog's message keys (scripts/i18n.mjs writes them all here). */
+export const MESSAGE_KEYS = "src/i18n/locales/sources.json";
+
+/** Where the app holds the engine's refusals (api/errorText.ts, DETAILS) and its own words for them. */
+export const ERROR_TEXTS = ["src/api/errorText.ts", "src/i18n/catalog/errors.ts"];
+
 /** Every type of test data the sentinels read: its literals, as `literalsOf` gives a module's. */
 export const DATA_TYPES = { ".json": (text) => jsonLiterals(JSON.parse(text)) };
+
+/** Where the app holds sentences the engine writes: those of a signing request, which it recognises (dashpay/signText.ts). */
+export const ENGINE_WORDS = ["src/i18n/catalog/signing.ts"];
 
 /** Files in `src/fixture/` that are neither modules nor tests: test data no module imports (the
  * tests read it from disk), of a DATA_TYPES type. Sentinel sources all the same. */
@@ -67,7 +81,7 @@ export const TEST_DATA = { "vectors/accept.json": "accept_grant_vectors for acce
 export const NO_SENTINEL = {};
 
 /** Fixture literals a production dependency holds too, each with its reason: `{ literal, reason }`. */
-export const GENERIC = [];
+export const GENERIC = [{ literal: "#4294967296", reason: "2^32: MapLibre GL (the Stores and ATMs map) divides by it, as fixture/wallet.ts's PRNG does" }];
 
 /** Files no tool reads: Finder's folder data and editor swap and backup files. */
 export const IGNORED = /(^|\/)\.DS_Store$|\.sw[op]$|~$/;
@@ -184,15 +198,22 @@ export function fixtureSentinels(app) {
 
 async function derive(app) {
   const generated = await generatedLiterals(app);
+  const messageKeys = new Set(Object.keys(JSON.parse(readFileSync(join(app, MESSAGE_KEYS), "utf8"))));
+  // Their source: some phrases are held as regular expressions, which `literalsOf` leaves out.
+  const errorTexts = ERROR_TEXTS.map((f) => readFileSync(join(app, f), "utf8")).join("\n");
   const generic = new Set(GENERIC.map((g) => g.literal));
   const sentinels = new Map();
   const bySource = new Map();
   const bundled = new Set();
   const modules = [...fixtureModules(app)];
+  const literals = async (paths) => (await Promise.all(paths.map((path) => literalsOf(path)))).flatMap((l) => [...l]);
+  const engineWords = await literals(ENGINE_WORDS.map((f) => join(app, f)));
+  // Part of a sentence too: check-bundle finds a sentinel anywhere in a literal.
+  for (const l of await literals([...modules, ...fixtureTestData(app)])) if (engineWords.some((said) => said.includes(l))) generic.add(l);
   for (const path of [...modules, ...fixtureTestData(app)]) {
     const source = relative(app, path).split(sep).join("/");
     if (modules.includes(path)) bundled.add(source);
-    const own = [...(await literalsOf(path))].filter((l) => distinctive(l) && !generated.has(l) && !generic.has(l));
+    const own = [...(await literalsOf(path))].filter((l) => distinctive(l) && !generated.has(l) && !messageKeys.has(l) && !errorTexts.includes(l) && !generic.has(l));
     bySource.set(source, own);
     for (const literal of own) if (!sentinels.has(literal)) sentinels.set(literal, source);
     const exempt = source.slice("src/fixture/".length) in NO_SENTINEL;

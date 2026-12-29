@@ -60,8 +60,8 @@ was broadcast; `rejected` says why the vote does not count (§3).
 
 ## 2. Authorization: MG-05's scope and grant, signing only in the vault
 
-- The grant is a `Governance` grant of `wallet` (any unlock that issues one: the passphrase, or quick unlock at
-  value 0, MG-05 D2), redeemed as the `voting` flow. No new purpose, flow or budget: a name vote moves no funds, its
+- The grant is a `Governance` grant of `wallet` (the passphrase; quick unlock never issues one, MG-05 D2),
+  redeemed as the `voting` flow. No new purpose, flow or budget: a name vote moves no funds, its
   fee comes out of the contest's fund (Drive `PaidFixedCost` from `contested_document_single_vote_cost`), and the
   voter identity holds no credits (D1).
 - **The vault builds the transition.** `VoteSigner::sign_name_vote(key, vote)` takes `NameVote{pro_tx_hash, label,

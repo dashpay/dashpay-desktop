@@ -13,7 +13,8 @@
 //! ask it for quorum keys, through the layered provider (`platform/trust.rs`,
 //! DASHPAY §2.2); a strict session never builds it. Contracts, token
 //! configurations and the activation height come from the build itself
-//! (`trust::SharedContext`, rule 6).
+//! (`trust::SharedContext`, rule 6), and contracts also from a
+//! `dashpay://sign` approval's proved fetch.
 //!
 //! The SDK calls the `ContextProvider` methods synchronously from tokio
 //! workers. Those calls never build the provider themselves: when it is

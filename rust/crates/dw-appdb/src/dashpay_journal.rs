@@ -18,6 +18,9 @@ pub struct JournalEntry {
     pub reference: String,
     /// `Some` stores the event as read (catch-up silence, §2.7).
     pub read_at: Option<u64>,
+    /// When the event happened, UNIX seconds, where its source says
+    /// (DEC-114); `None` is the write's own time.
+    pub at: Option<u64>,
     /// Skip the event when the identity already has a row of one of these
     /// kinds for the same contact (once-per-relationship events).
     pub unless_any: &'static [&'static str],
@@ -120,7 +123,7 @@ impl AppDb {
                     e.kind,
                     e.contact,
                     e.reference,
-                    now as i64,
+                    e.at.unwrap_or(now) as i64,
                     e.read_at.map(|t| t as i64),
                 ])?;
                 if inserted == 1 {
@@ -396,6 +399,7 @@ mod tests {
             contact: contact.into(),
             reference: reference.into(),
             read_at: None,
+            at: None,
             unless_any: &[],
         }
     }

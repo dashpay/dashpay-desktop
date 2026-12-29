@@ -51,7 +51,8 @@ pub(crate) const MAX_GROUP_MEMBERS: usize = 200;
 /// consistency"), before anything is signed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConnectRefusal {
-    /// A binding this wallet does not grant (a group too large to list).
+    /// A binding this wallet does not grant (a group too large to list, the
+    /// DashPay profile as the primary key).
     Unsupported,
     /// A contract or document type that does not exist, a system contract
     /// as the app's, a contract that did not opt in to encryption.
@@ -212,7 +213,8 @@ pub(crate) fn named_groups(request: &AppConnectRequest) -> BTreeSet<Identifier> 
 /// DIP §"Owner consistency": the app's contract exists and is no system
 /// contract; every group and single contract is the app owner's; a
 /// document type is the app owner's or DashPay's `profile`, and exists;
-/// every encryption binding's contract opted in (0 or 2).
+/// every encryption binding's contract opted in (0 or 2). The primary
+/// binding is one of the app's own.
 pub(crate) fn check_ownership(
     request: &AppConnectRequest,
     contracts: &BTreeMap<Identifier, Option<ContractFacts>>,
@@ -221,6 +223,11 @@ pub(crate) fn check_ownership(
     let app_id = id(&request.app_id);
     if is_system_contract(&app_id) {
         return Err(ConnectRefusal::Invalid);
+    }
+    // The primary binding is what a sign-in cannot go without; the profile is
+    // the user's to add, so it is only ever a second key.
+    if (request.auth_bindings.first()).is_some_and(|b| is_profile(&b.bounds)) {
+        return Err(ConnectRefusal::Unsupported);
     }
     let fact = |c: &Identifier| {
         contracts
@@ -483,31 +490,6 @@ pub(crate) fn groups_digest(groups: &BTreeMap<Identifier, Option<GroupFacts>>) -
     Some(h.finalize().into())
 }
 
-const MAX_TOKEN_NAME_CHARS: usize = 64;
-
-/// Rejects empty, overly long, control, or bidi-override strings from untrusted
-/// on-chain token conventions before displaying them inside a funds warning.
-fn clean_token_name(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > MAX_TOKEN_NAME_CHARS {
-        return None;
-    }
-    if trimmed.chars().any(|c| {
-        c.is_control()
-            || matches!(
-                c,
-                '\u{061C}'
-                    | '\u{200E}'
-                    | '\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
-            )
-    }) {
-        return None;
-    }
-    Some(trimmed.to_owned())
-}
-
 fn token_display_from_config(cfg: &TokenConfiguration) -> TokenDisplayFacts {
     let conventions = cfg.conventions();
     let localizations = conventions.localizations();
@@ -515,8 +497,8 @@ fn token_display_from_config(cfg: &TokenConfiguration) -> TokenDisplayFacts {
         .get("en")
         .or_else(|| localizations.values().next());
     TokenDisplayFacts {
-        singular: loc.and_then(|l| clean_token_name(l.singular_form())),
-        plural: loc.and_then(|l| clean_token_name(l.plural_form())),
+        singular: loc.and_then(|l| dw_uri::text::quotable_name(l.singular_form())),
+        plural: loc.and_then(|l| dw_uri::text::quotable_name(l.plural_form())),
         decimals: conventions.decimals(),
     }
 }

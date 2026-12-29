@@ -146,7 +146,7 @@ describe("switchOutcome", () => {
 
   it("says work that did not finish in time by its flag, and gives an unclassified busy reply generic copy without raw payloads", () => {
     expect(switchOutcome(busy([], false, false, { draining: true }), "mainnet", "testnet")).toEqual({
-      problem: "DashPay Desktop is still finishing a request on this network. Try switching again once it is done.",
+      problem: "Still finishing a request on this network. Try again in a moment.",
     });
     expect(switchOutcome(busy([], false, false), "mainnet", "testnet")).toEqual({
       problem: "DashPay Desktop could not switch networks. Try again.",
@@ -159,7 +159,7 @@ describe("switchOutcome", () => {
       problem: "A wallet is still opening. Switch networks once it is open.",
     });
     expect(switchOutcome(refused("shielded_spend_unresolved", "shieldedSpendUnresolved"), "testnet", "mainnet")).toEqual({
-      problem: "DashPay Desktop doesn't know yet whether a Shielded payment from this wallet went through, so switching networks now would lose track of it. This usually clears on its own once the payment is confirmed. You can still quit DashPay Desktop.",
+      problem: "A Shielded payment from this wallet hasn't settled yet, so you can't switch networks now. This usually clears once it's confirmed.",
     });
     expect(switchOutcome(refused("app.transfer_preparing", "transferPreparing"), "testnet", "mainnet")).toEqual({
       problem: "A transfer in one of your wallets is still being prepared. Try again when it's done.",

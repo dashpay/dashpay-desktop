@@ -1,8 +1,10 @@
+import { typedAmount } from "../format/typedAmount";
+
 const POSITIVE_DECIMAL_RE = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
 const DASH_DECIMAL_RE = /^(?:\d+(?:\.\d{0,8})?|\.\d{1,8})$/;
 
 export function normalizeDecimalInput(text: string): string | null {
-  const s = text.trim();
+  const s = typedAmount(text)?.trim() ?? "";
   if (!POSITIVE_DECIMAL_RE.test(s)) return null;
   const n = Number(s);
   if (!Number.isFinite(n) || n <= 0) return null;
@@ -19,7 +21,7 @@ export function receiveInput(estimate: string, decimals: number): string {
 }
 
 export function dashStringToDuffs(text: string): number | null {
-  const s = text.trim();
+  const s = typedAmount(text)?.trim() ?? "";
   if (!DASH_DECIMAL_RE.test(s)) return null;
   const [whole = "", frac = ""] = s.split(".");
   const padded = (frac + "00000000").slice(0, 8);
@@ -33,7 +35,8 @@ export function dexAmountProblem(text: string, decimals: number): DexAmountProbl
   const s = text.trim();
   if (!s) return null;
   const negative = s.startsWith("-");
-  const body = negative ? s.slice(1) : s;
+  const typed = negative ? s.slice(1) : s;
+  const body = typedAmount(typed) ?? typed;
   if (body.includes(",") && /^[\d.,]*\d[\d.,]*$/.test(body)) return "comma";
   if (!POSITIVE_DECIMAL_RE.test(body)) return "notNumber";
   if (negative) return "notPositive";

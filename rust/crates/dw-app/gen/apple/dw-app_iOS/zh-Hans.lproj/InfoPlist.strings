@@ -1,0 +1,5 @@
+/* Written by apps/desktop/scripts/i18n.mjs from src/i18n/catalog/native.ts. */
+"NSCameraUsageDescription" = "DashPay 扫描二维码用于付款、添加联系人和登录应用。";
+"NSFaceIDUsageDescription" = "DashPay 使用面容 ID 解锁您的钱包。";
+"NSLocationWhenInUseUsageDescription" = "用于显示您附近的商店。";
+"StoresNearby" = "用于显示您附近的商店。";

@@ -125,15 +125,13 @@ fn withdrawal_grant_binds_the_wallet_node_amount_and_payout_script() {
             )),
         }
     );
-    args["request"]["target"] =
-        json!({"key":"owner", "reviewedAddress": address, "confirmedNotP2sh": true});
+    args["request"]["target"] = json!({"key":"owner", "reviewedAddress": address});
     assert!(demo.ok("mn_review_withdrawal", args.clone())["purpose"]["destinationHash"].is_null());
     assert_eq!(
         signing_args(&args),
         (
             WithdrawalReview::Owner {
                 address: address.clone(),
-                confirmed_not_p2sh: true
             },
             None
         )
@@ -185,6 +183,7 @@ fn wif_address(wif: &str) -> String {
 #[test]
 fn reads_answer_before_the_list_is_synced() {
     let (demo, wallet) = demo_with_wallet();
+    demo.behind_lock_gate();
     let watched = watch_only(&demo, &wallet);
     assert_eq!(
         demo.ok("mn_list_state", json!({})),
@@ -311,6 +310,7 @@ fn tracking_refuses_in_the_contract_order() {
 #[test]
 fn the_keychain_lists_and_reveals_the_same_keys() {
     let (demo, wallet) = demo_with_wallet();
+    demo.behind_lock_gate();
     for (role, sub) in [("voting", 1), ("owner", 2)] {
         let listed = keys(&demo, &wallet, role, 3, 2).unwrap();
         let listed = listed.as_array().unwrap();
@@ -382,6 +382,7 @@ fn a_watch_only_wallet_has_no_keychain() {
 #[test]
 fn a_reveal_needs_its_own_unspent_grant_and_an_unlocked_vault() {
     let (demo, wallet) = demo_with_wallet();
+    demo.behind_lock_gate();
     let other = demo.ok("create_wallet", json!({ "wordCount": 12 }))["walletId"]
         .as_str()
         .unwrap()
@@ -627,7 +628,10 @@ fn an_attached_key_is_in_no_read_and_no_event() {
             "governance_voting_masternodes",
             json!({ "walletId": wallet, "proposal": hash("aa") }),
         ),
-        demo.call("governance_contested_names", json!({ "walletId": wallet })),
+        demo.call(
+            "governance_contested_names",
+            json!({ "walletId": wallet, "cursor": null }),
+        ),
     ];
     let events = events.lock().unwrap().join("\n");
     for read in reads {
@@ -869,6 +873,84 @@ fn export_standby_runs_on_mainnet() {
             r.suggested_name.as_deref(),
             Some("standby-dissolution-abababab-share2.txt")
         );
+    }
+}
+
+/// A key file is read by dw-app: the dialog's path and the file's text never
+/// reach the renderer, a cancel answers `null`, and no result repeats a key.
+/// The renderer's own file commands refuse the purpose.
+#[test]
+fn a_key_file_is_read_by_the_app_and_no_result_repeats_a_key() {
+    use crate::shell::files::{FilePurpose, FileRequest};
+    use tauri::Manager;
+    let (demo, _wallet) = demo_with_wallet();
+    let shell = Arc::clone(&demo.handle().state::<crate::state::AppState>().shell);
+    let dir = dw_testutil::private_tempdir();
+    let answer = Arc::new(Mutex::new(None::<std::path::PathBuf>));
+    let asked = Arc::new(Mutex::new(Vec::<FileRequest>::new()));
+    let (a, q) = (Arc::clone(&answer), Arc::clone(&asked));
+    shell.on_choose(Box::new(move |request| {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        q.lock().unwrap().push(request);
+        let _ = tx.send(a.lock().unwrap().clone());
+        rx
+    }));
+    assert_eq!(
+        demo.ok("mn_import_keys_file", json!({ "unlisted": false })),
+        Value::Null
+    );
+
+    let key = "01".repeat(32);
+    let text = format!("# my evonodes\n{key}\nnot a key\n");
+    let file = dir.path().join("keys.txt");
+    std::fs::write(&file, &text).unwrap();
+    *answer.lock().unwrap() = Some(file.clone());
+    let rows = demo.ok("mn_import_keys_file", json!({ "unlisted": false }));
+    let lines: Vec<_> = (rows.as_array().unwrap().iter())
+        .map(|r| (r["line"].as_u64().unwrap(), r["result"].as_str().unwrap()))
+        .collect();
+    // No masternode list and no Platform answer here: the key can't be
+    // placed, which is never "added".
+    assert_eq!(lines.len(), 2, "{rows}");
+    assert_eq!(lines[0].0, 2);
+    assert!(["unavailable", "not_found"].contains(&lines[0].1), "{rows}");
+    assert_eq!(lines[1], (3, "invalid"));
+    assert!(!rows.to_string().contains(&key), "{rows}");
+    assert!(rows.to_string().contains("\"proTxHash\":null"), "{rows}");
+    assert_eq!(
+        demo.ok("mn_import_keys", json!({ "text": text, "unlisted": false })),
+        rows
+    );
+
+    for refused in ["", "# nothing here\n\n"] {
+        demo.err(
+            "mn_import_keys",
+            json!({ "text": refused, "unlisted": false }),
+            "invalid_argument",
+        );
+    }
+    std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
+    let e = demo.err(
+        "mn_import_keys_file",
+        json!({ "unlisted": true }),
+        "invalid_argument",
+    );
+    assert!(!e.to_string().contains("keys.txt"), "{e}");
+
+    for (command, args) in [
+        (
+            "choose_file_path",
+            json!({ "purpose": "masternodeKeys", "save": false, "suggestedName": null }),
+        ),
+        ("open_file", json!({ "purpose": "masternodeKeys" })),
+    ] {
+        demo.err(command, args, "invalid_argument");
+    }
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 3, "the refused commands open no dialog");
+    for r in asked.iter() {
+        assert_eq!(r.purpose, FilePurpose::MasternodeKeys);
+        assert!(!r.save);
     }
 }
 

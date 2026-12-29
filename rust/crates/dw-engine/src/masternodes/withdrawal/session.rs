@@ -19,11 +19,12 @@ use platform_wallet::wallet::platform_wallet::PlatformWallet;
 
 use dpp::document::Document;
 use dpp::identity::Identity;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
 use dpp::version::PlatformVersion;
 
 use super::background::Job;
-use super::check::{Quote, look_until, quote};
+use super::check::{Quote, identity_of, look_until, quote};
 use super::net::{Answer, MnWithdrawNet, Proved, SdkMnWithdrawals};
 use super::recheck::{mark, recheck_all, recheck_record};
 use super::sign::{Request, WithdrawalKeyChoice, retry, withdraw};
@@ -755,7 +756,62 @@ impl MnWithdrawNet for SessionNet {
     }
 }
 
+/// The identity reads of a key import (`key_import.rs`): the owner identity
+/// of a masternode, and the identities holding a key. Proved as every read
+/// here is, with no rule-5 gate: they pick the role a key is stored for and
+/// move nothing, and every withdrawal reads the identity again (P4, P12).
+pub(crate) struct IdentityReads(SessionNet);
+
+/// The most identities one key's lookup reads (an owner who reuses one key
+/// on every node).
+const HOLDERS_AT_MOST: usize = 64;
+
+impl IdentityReads {
+    /// The owner identity of the masternode `pro_tx_hash` (wire order);
+    /// `None` when Platform has none.
+    pub(crate) async fn identity(
+        &self,
+        pro_tx_hash: &[u8; 32],
+    ) -> Result<Option<Identity>, PlatformError> {
+        Ok(self.0.identity(identity_of(pro_tx_hash)).await?.value)
+    }
+
+    /// The identities with a key whose hash160 is `key_hash`, by Platform's
+    /// non-unique key index, [`HOLDERS_AT_MOST`] at most.
+    pub(crate) async fn holding(&self, key_hash: [u8; 20]) -> Result<Vec<Identity>, PlatformError> {
+        match &self.0 {
+            SessionNet::Sdk(n) => {
+                use dash_sdk::platform::Fetch;
+                use dash_sdk::platform::types::identity::NonUniquePublicKeyHashQuery;
+                let mut found: Vec<Identity> = Vec::new();
+                let mut after = None;
+                while found.len() < HOLDERS_AT_MOST {
+                    let query = NonUniquePublicKeyHashQuery { key_hash, after };
+                    let Some(identity) = Identity::fetch(&n.0, query).await? else {
+                        break;
+                    };
+                    let id = identity.id();
+                    if found.iter().any(|i| i.id() == id) {
+                        break;
+                    }
+                    after = Some(id.to_buffer());
+                    found.push(identity);
+                }
+                Ok(found)
+            }
+            #[cfg(test)]
+            SessionNet::Scripted(n) => n.holding(key_hash),
+        }
+    }
+}
+
 impl NetworkSession {
+    /// The Platform a key import reads; `masternodes.platform_unavailable`
+    /// in a session without Platform.
+    pub(crate) fn mn_identity_reads(&self) -> Result<IdentityReads, WithdrawalError> {
+        self.mn_withdraw_net().map(IdentityReads)
+    }
+
     /// Tests: what a quote's look does to the payout-change barriers of
     /// `pro_tx_hash` when no Platform read passes, so only their
     /// operations' states clear them (MG-13 P16): it deletes those it
@@ -846,17 +902,10 @@ impl NetworkSession {
     ) -> Result<Request, WithdrawalError> {
         let network: Network = self.network.core_network();
         let (key, reviewed_payout, reviewed_key) = match &call.review {
-            WithdrawalReview::Owner {
-                address,
-                confirmed_not_p2sh,
-            } => {
+            WithdrawalReview::Owner { address } => {
                 let script = destination(network, address)
                     .map_err(|_| EngineError::InvalidArgument("invalid reviewed payout".into()))?;
-                (
-                    WithdrawalKeyChoice::Owner,
-                    Some((script, *confirmed_not_p2sh)),
-                    None,
-                )
+                (WithdrawalKeyChoice::Owner, Some(script), None)
             }
             WithdrawalReview::Payout {
                 identity_key_id,

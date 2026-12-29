@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pin the release signer's public keys in this checkout (docs/release/SIGNER-CHECKLIST-1.0.md). It reads
+# Pin the release signer's public keys in this checkout (docs/release/STABLE-SIGNING.md). It reads
 # public keys only, writes nothing secret, and changes nothing until every check has passed.
 #
 #   ci/release/pin-release-keys.sh [--pgp-fpr <40-hex primary fingerprint>] [--pgp-backup-fpr <40-hex primary fingerprint>]

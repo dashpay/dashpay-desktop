@@ -8,6 +8,7 @@
 // restarts: onboarding then shows there, restore only. The Restore screen offers it too once a restore
 // was refused for a shielded hold.
 
+import { errorMessage } from "../api/errorText";
 import { useId, useState, type ReactNode } from "react";
 import { hasCode, type Backend } from "../api/backend";
 import type { ChosenNetwork } from "../api/generated/types";
@@ -109,12 +110,12 @@ export function restoreHeldText(tr: Translate, reason: string | null, folder: st
   return [tr("storeUpgrade.restore.held.text"), ...clears, tr("storeUpgrade.restore.held.next", { folder })].join(" ");
 }
 
-/** What a failed action shows: a refused restore request in MG's words, an `Error`'s message, else the
+/** What a failed action shows: a refused restore request in MG's words, the error's own, else the
  * generic line. */
 function problemOf(e: unknown, folder: string): string {
   if (storeRestore(e)?.state === "refused") return t("storeUpgrade.restore.refused.text");
   if (hasCode(e, "shielded_spend_unresolved")) return restoreHeldText(t, e.data?.kind === "shieldedHold" ? e.data.reason : null, folder);
-  return e instanceof Error ? e.message : t("onboarding.error.generic");
+  return errorMessage(e, t("onboarding.error.generic"));
 }
 
 /** The actions of the screens instead of the wallet, through dw-app, with the latest failure. A call

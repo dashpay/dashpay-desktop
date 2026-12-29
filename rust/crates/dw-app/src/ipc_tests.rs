@@ -27,6 +27,135 @@ pub(crate) struct Demo {
     _dir: tempfile::TempDir,
 }
 
+impl Drop for Demo {
+    fn drop(&mut self) {
+        let handle = self.app.handle().clone();
+        if let Some(state) = handle.try_state::<crate::state::AppState>() {
+            tauri::async_runtime::block_on(async {
+                match tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    state.shutdown_engine().await?;
+                    state.release_for_teardown().await;
+                    Ok::<(), crate::error::AppError>(())
+                })
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => {
+                        eprintln!("dw-app test teardown: engine shutdown failed: {err}")
+                    }
+                    Err(_) => eprintln!("dw-app test teardown: timed out after 5s"),
+                }
+            });
+        }
+    }
+}
+
+/// On Linux, counts threads belonging to an engine runtime or event forwarder
+/// (`dw-engine*`, `dw-app-events`), ignoring idle threads of Tauri's shared
+/// blocking pool.
+#[cfg(target_os = "linux")]
+fn engine_threads() -> Option<usize> {
+    let entries = std::fs::read_dir("/proc/self/task").ok()?;
+    let mut count = 0usize;
+    for entry in entries.flatten() {
+        let Ok(name) = std::fs::read_to_string(entry.path().join("comm")) else {
+            continue;
+        };
+        let name = name.trim();
+        if name.starts_with("dw-engine") || name == "dw-app-events" {
+            count += 1;
+        }
+    }
+    Some(count)
+}
+
+/// The threads of this process (macOS; `None` elsewhere where `engine_threads`
+/// is used or thread counting is unavailable).
+#[cfg(not(target_os = "linux"))]
+fn live_threads() -> Option<usize> {
+    if cfg!(target_os = "macos") {
+        let out = std::process::Command::new("ps")
+            .args(["-M", "-p", &std::process::id().to_string()])
+            .output()
+            .ok()?;
+        Some(
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .count()
+                .saturating_sub(1),
+        )
+    } else {
+        None
+    }
+}
+
+const ALONE: &str = "DW_DEMO_THREADS_ALONE";
+
+/// Demos end their engines' threads: six built and dropped leave no engine or
+/// event-forwarder threads behind (on macOS, total threads return to baseline
+/// after Tauri's shared blocking pool idles out). Counted in a process of its
+/// own, where no other test runs.
+#[test]
+fn a_dropped_demo_leaves_no_threads_behind() {
+    #[cfg(target_os = "linux")]
+    let probe = engine_threads;
+    #[cfg(not(target_os = "linux"))]
+    let probe = live_threads;
+
+    if probe().is_none() {
+        return;
+    }
+    if std::env::var_os(ALONE).is_none() {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ipc_tests::a_dropped_demo_leaves_no_threads_behind",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    drop(Demo::new());
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let baseline = if cfg!(target_os = "linux") {
+        0
+    } else {
+        probe().unwrap()
+    };
+    for _ in 0..5 {
+        let demo = Demo::new();
+        demo.open();
+        drop(demo);
+    }
+    // The engines' runtimes shut down on a thread of their own, just after the drop.
+    // Wait longer than Tokio's 10 s blocking-pool idle timeout on macOS so idle
+    // shared-pool threads cannot cause a false failure.
+    let limit = if cfg!(target_os = "linux") {
+        baseline
+    } else {
+        baseline + 4
+    };
+    let deadline = Instant::now() + std::time::Duration::from_secs(15);
+    let mut now = probe().unwrap();
+    while now > limit && Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        now = probe().unwrap();
+    }
+    assert!(
+        now <= limit,
+        "expected at most {limit} threads (baseline {baseline}), found {now} after six demos"
+    );
+}
+
 /// Unreachable local endpoints: nothing leaves the machine.
 pub(crate) fn offline_settings() -> Value {
     json!({
@@ -111,9 +240,40 @@ impl Demo {
         }
     }
 
+    /// A mainnet demo on `dir`, offline: its vault takes no test KDF.
+    pub(crate) fn mainnet_in(dir: tempfile::TempDir) -> Self {
+        let edit = |launch: &mut LaunchOptions, _: &std::path::Path| {
+            launch.network = DashNetwork::Mainnet;
+            launch.sync = Some(false);
+        };
+        Self::start(dir, edit, true, KdfParams::FLOOR)
+    }
+
+    /// Quits the app and hands over its data root, for the next launch.
+    pub(crate) fn quit(mut self) -> tempfile::TempDir {
+        std::mem::replace(&mut self._dir, dw_testutil::private_tempdir())
+    }
+
     /// Invokes `cmd` with `args` (a JSON object, camelCase keys).
     pub(crate) fn call(&self, cmd: &str, args: Value) -> Result<Value, Value> {
         invoke(&self.webview, self.app.invoke_key(), cmd, args)
+    }
+
+    /// [`Self::call`] from another thread, where the app itself can't go.
+    pub(crate) fn caller(
+        &self,
+    ) -> impl Fn(&str, Value) -> Result<Value, Value> + Copy + Send + Sync + '_ {
+        let (webview, key) = (&self.webview, self.app.invoke_key());
+        move |cmd, args| invoke(webview, key, cmd, args)
+    }
+
+    /// The commands from here on reach what is behind the lock gate (`locked`), for a test of what a
+    /// command itself does on a locked wallet: no page gets there.
+    pub(crate) fn behind_lock_gate(&self) {
+        let state = self.app.state::<crate::state::AppState>();
+        state
+            .lock_gate_off
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// `call`, which must succeed.
@@ -301,6 +461,75 @@ fn launch_info_returns_the_stamped_build_version() {
     let demo = Demo::new();
     let launch = demo.ok("launch_info", json!({}));
     assert_eq!(launch["buildVersion"], dw_engine::BUILD_VERSION, "{launch}");
+}
+
+#[test]
+fn filter_retention_reaches_open_and_live_sessions_over_ipc() {
+    use dw_engine::test_support::retains_block_filters;
+
+    let demo = launched_on_mainnet();
+    let mut settings = demo.ok("ui_settings", json!({}));
+    assert_eq!(settings["retainBlockFilters"], false);
+    settings["retainBlockFilters"] = json!(true);
+    demo.ok("set_ui_settings", json!({ "settings": settings }));
+
+    demo.ok("open_network", json!({}));
+    let window = tauri::async_runtime::block_on(demo.state().session()).unwrap();
+    assert!(retains_block_filters(&window));
+    drop(window);
+    demo.ok("close_network", json!({}));
+
+    demo.ok(
+        "open_network",
+        json!({ "network": "regtest", "settings": offline_settings() }),
+    );
+    let session = tauri::async_runtime::block_on(demo.state().session()).unwrap();
+    assert!(retains_block_filters(&session));
+    settings["retainBlockFilters"] = json!(false);
+    demo.ok("set_ui_settings", json!({ "settings": settings }));
+    assert!(!retains_block_filters(&session));
+}
+
+#[test]
+fn experimental_overrides_reach_open_and_live_sessions_over_ipc() {
+    use dw_engine::ExperimentalFeature;
+
+    let demo = launched_on_mainnet();
+    let mut settings = demo.ok("ui_settings", json!({}));
+    assert_eq!(settings["experimentalOverrides"], json!({}));
+    settings["experimentalOverrides"] = json!({
+        "mainnet": {
+            "protxSending": true,
+            "sharedMasternodeSends": true,
+            "platformAddressSends": false
+        },
+        "regtest": {
+            "protxSending": false,
+            "shieldedSpends": true
+        }
+    });
+    demo.ok("set_ui_settings", json!({ "settings": settings }));
+
+    demo.ok("open_network", json!({}));
+    let main_session = tauri::async_runtime::block_on(demo.state().session()).unwrap();
+    assert!(main_session.feature_enabled(ExperimentalFeature::ProtxSending));
+    assert!(main_session.feature_enabled(ExperimentalFeature::SharedMasternodeSends));
+    assert!(!main_session.feature_enabled(ExperimentalFeature::PlatformAddressSends));
+    // Live update via set_ui_settings updates the open session immediately.
+    settings["experimentalOverrides"]["mainnet"]["protxSending"] = json!(false);
+    demo.ok("set_ui_settings", json!({ "settings": settings }));
+    assert!(!main_session.feature_enabled(ExperimentalFeature::ProtxSending));
+    drop(main_session);
+    demo.ok("close_network", json!({}));
+
+    // Opening regtest applies regtest's overrides independently of mainnet's.
+    demo.ok(
+        "open_network",
+        json!({ "network": "regtest", "settings": offline_settings() }),
+    );
+    let reg_session = tauri::async_runtime::block_on(demo.state().session()).unwrap();
+    assert!(!reg_session.feature_enabled(ExperimentalFeature::ProtxSending));
+    assert!(reg_session.feature_enabled(ExperimentalFeature::ShieldedSpends));
 }
 
 #[test]
@@ -598,6 +827,16 @@ fn a_command_of_every_facade_over_ipc() {
         demo.ok("dashpay_status", json!({ "walletId": wallet })),
         json!({ "kind": "noIdentity", "reason": "waitingForSync" })
     );
+    // A lookup that gets no answer ends what an earlier one proved.
+    let state = demo.state();
+    let names = &state.proved_names;
+    names.note_lookup("bob", Some("their identity"));
+    demo.call(
+        "resolve_user",
+        json!({ "walletId": wallet, "username": "bob" }),
+    )
+    .unwrap_err();
+    assert_eq!(names.of_identity("their identity"), None);
     // The engine's own refusal crosses with its code and typed data.
     let e = demo.err(
         "dashpay_sync_now",
@@ -1026,6 +1265,7 @@ fn prepare_for_sleep_ends_the_signing_window() {
 fn an_unlock_between_check_and_issue_does_not_bypass_ask_every_payment() {
     use tauri::Manager;
     let demo = Demo::new();
+    demo.behind_lock_gate();
     demo.open();
     demo.ok("create_vault", json!({ "passphrase": "pw" }));
     let wallet = demo.ok("create_wallet", json!({ "wordCount": 12 }))["walletId"].clone();
@@ -1688,6 +1928,7 @@ fn a_vault_replaced_during_authorize_is_judged_by_its_own_setting() {
 fn the_last_lock_report_is_kept_for_its_network() {
     use tauri::Manager;
     let demo = Demo::new();
+    demo.behind_lock_gate();
     demo.open();
     demo.ok("create_vault", json!({ "passphrase": "pw" }));
     assert_eq!(demo.ok("last_lock_report", json!({})), Value::Null);
@@ -1735,6 +1976,61 @@ fn the_last_lock_report_is_kept_for_its_network() {
     assert_eq!(demo.ok("last_lock_report", json!({})), Value::Null);
 }
 
+/// The console's approval of a payment with the fee taken out of its amount
+/// is for what the payee gets as it was asked for: coins that make that
+/// another amount before the line runs again sign nothing under it.
+#[test]
+fn a_console_payment_pays_only_what_its_approval_said() {
+    const TO: &str = "yQWsoTNJq59DqBg4Z2Qup3k3qchPaWz29n";
+    let demo = Demo::new();
+    demo.open();
+    demo.ok("create_vault", json!({ "passphrase": null }));
+    let created = demo.ok("create_wallet", json!({ "wordCount": 12 }));
+    let wallet = created["walletId"].as_str().unwrap().to_owned();
+    let credit = |seed: u8, duffs: u64| {
+        tauri::async_runtime::block_on(async {
+            let session = demo.state().session().await.unwrap();
+            let id = crate::state::parse_wallet_id(&wallet).unwrap();
+            dw_engine::test_support::credit_confirmed_coin(&session, id, seed, duffs)
+                .await
+                .unwrap()
+        })
+    };
+    credit(1, 200_000_000);
+    let run = |grant: Option<&Value>| {
+        demo.call(
+            "console_execute",
+            json!({ "walletId": wallet, "line": format!("sendtoaddress {TO} 0.5 \"\" \"\" true"), "grantId": grant }),
+        )
+    };
+    let approve = || {
+        let asked = run(None).unwrap_err();
+        assert_eq!(asked["code"], "console.authorization_required", "{asked}");
+        let purpose = asked["data"]["purpose"].clone();
+        let grant = demo.ok(
+            "authorize",
+            json!({ "purpose": purpose, "walletId": wallet, "credential": { "kind": "unencrypted" } }),
+        );
+        assert_eq!(grant["purpose"], purpose);
+        (purpose, grant["id"].clone())
+    };
+    let (purpose, grant) = approve();
+    assert_eq!(purpose["to"]["amountDuffs"], 50_000_000, "{purpose}");
+    let gets = purpose["to"]["receivedDuffs"].as_u64().unwrap();
+    assert!(gets < 50_000_000, "{purpose}");
+    assert_eq!(purpose["maxDuffs"], 50_000_000, "{purpose}");
+
+    // One coin of exactly the amount leaves no change: a smaller fee.
+    credit(2, 50_000_000);
+    let refused = run(Some(&grant)).unwrap_err();
+    assert_eq!(refused["code"], "send.grant_invalid", "{refused}");
+    // Asked again it is approved for what the payee gets now, and signed.
+    let (again, grant) = approve();
+    assert!(again["to"]["receivedDuffs"].as_u64().unwrap() > gets);
+    let unsent = run(Some(&grant)).unwrap_err();
+    assert_eq!(unsent["code"], "send.no_peers", "{unsent}");
+}
+
 /// Sol r1 F2: two prepares race for the last prepared handle (63 taken).
 /// Exactly one gets past the cap; the other fails with
 /// `app.too_many_handles` before its grant is redeemed. Reservations of
@@ -1751,11 +2047,25 @@ fn the_last_prepared_handle_goes_to_one_prepare() {
     let draft = demo.ok("new_tx_draft", json!({ "walletId": wallet.to_string() }));
     let draft_id = draft.as_u64().unwrap();
     let state = demo.app.state::<crate::state::AppState>();
+    let to = demo.ok(
+        "current_receive_address",
+        json!({ "walletId": wallet.to_string() }),
+    );
+    demo.ok(
+        "draft_set_recipients",
+        json!({ "draft": draft_id, "recipients": [{
+            "address": to["address"],
+            "amount": 100_000,
+            "subtractFeeFromAmount": false,
+            "label": null,
+            "message": null,
+        }] }),
+    );
     let grant = || {
         demo.ok(
             "authorize",
             json!({
-                "purpose": { "kind": "spend", "maxDuffs": 1000 },
+                "purpose": { "kind": "payment", "maxDuffs": 110_000, "to": { "kind": "draft", "draft": draft_id, "receivedDuffs": 100_000 } },
                 "walletId": wallet.to_string(),
                 "credential": { "kind": "unencrypted" },
             }),
@@ -1797,12 +2107,12 @@ fn the_last_prepared_handle_goes_to_one_prepare() {
         .map(|r| r.as_ref().unwrap_err()["code"] == "app.too_many_handles")
         .collect();
     assert_eq!(full.iter().filter(|f| **f).count(), 1, "{results:?}");
-    // The loser's grant was not redeemed: it is still good for a spend.
+    // The loser's grant was not redeemed: it is still good for the payment.
     let session = tauri::async_runtime::block_on(state.session()).unwrap();
     let loser = &grants[full.iter().position(|f| *f).unwrap()];
     session
         .vault()
-        .check_grant(loser, dw_vault::GrantKind::Spend, Some(&wallet.0))
+        .check_grant(loser, dw_vault::GrantKind::Payment, Some(&wallet.0))
         .expect("the loser's grant is unspent");
     // The winner's prepare failed (no coins): its reservation went back.
     let last = state.sends.reserve_prepared(draft_id).expect("the 64th");
@@ -1888,6 +2198,7 @@ fn links_opened_before_a_wallet_survive_onboarding() {
     let invite = format!("dashpay://invite?du=alice&pk={SECRET}&assetlocktx=00");
     let regtest = json!({ "network": "regtest" });
     let demo = Demo::launched(|launch, _| launch.links = vec![pay.clone(), invite.clone()]);
+    demo.behind_lock_gate();
     demo.open();
     let routes = demo.ok("take_links", regtest.clone());
     assert_eq!(routes[0]["kind"], "saved", "{routes}");
@@ -1927,6 +2238,7 @@ fn links_opened_before_a_wallet_survive_onboarding() {
     }
     let root = dir.path().to_owned();
     let demo = Demo::launched_in(dir, |_, _| {});
+    demo.behind_lock_gate();
     drop(first);
     demo.open();
     let kept = demo.ok("stashed_links", json!({}));
@@ -2339,7 +2651,7 @@ fn a_refused_close_keeps_the_active_session() {
 /// A launch on mainnet with no network flag (so not pinned) and no SPV. The
 /// windows' sessions open with unreachable local endpoints (a test seam): a
 /// test reaches no public DAPI or quorum service.
-fn launched_on_mainnet() -> Demo {
+pub(crate) fn launched_on_mainnet() -> Demo {
     launched_on_mainnet_with_sync(Some(false))
 }
 
@@ -2876,6 +3188,57 @@ fn a_switch_refuses_while_a_wallet_mixes() {
     assert_eq!(demo.active(), "testnet");
 }
 
+/// The page's commands reach the sync's owner: a start and a stop have happened
+/// when they return, and a reset lets the sync go on as it was.
+#[test]
+fn start_stop_and_reset_go_through_the_syncs_owner() {
+    let demo = launched_on_mainnet();
+    demo.ok("open_network", json!({}));
+    let running = || demo.ok("spv_running", json!({})) == json!(true);
+    assert!(!running(), "launched without a sync");
+    demo.ok("reset_chain_data", json!({}));
+    assert!(!running(), "a reset starts none that was off");
+    demo.ok("start_spv", json!({}));
+    assert!(running());
+    demo.ok("reset_chain_data", json!({}));
+    demo.ok("start_spv", json!({}));
+    assert!(running());
+    demo.ok("stop_spv", json!({}));
+    assert!(!running());
+}
+
+/// "Wait for Wi-Fi?" is a phone's question. Its answer is kept and taken back,
+/// also while the wallet is locked, and a computer syncs on whatever it says.
+#[test]
+fn an_answer_about_wifi_is_kept_and_taken_back_and_a_computer_never_waits() {
+    let demo = Demo::new();
+    demo.open();
+    demo.ok("create_vault", json!({ "passphrase": "typed" }));
+    demo.ok("create_wallet", json!({ "wordCount": 12 }));
+    demo.ok("start_spv", json!({}));
+    let kept = || {
+        let file = format!("wifi-answer-{}.json", demo.active().as_str().unwrap());
+        std::fs::read_to_string(demo.data_root().join(file)).ok()
+    };
+    let answer = |answer: &str, for_import: bool| {
+        let args = json!({ "answer": answer, "forImport": for_import });
+        demo.ok("answer_wifi", args)
+    };
+    answer("wait", false);
+    let first = kept().expect("stored before the command returns");
+    demo.ok("lock", json!({}));
+    let number = answer("downloadNow", true);
+    assert_ne!(kept().unwrap(), first);
+    demo.ok(
+        "wifi_import_ended",
+        json!({ "answer": number, "failed": true }),
+    );
+    assert_eq!(kept(), Some(first), "the one before it holds again");
+    assert_eq!(demo.ok("sync_wait", json!({}))["waits"], false);
+    demo.ok("unlock", json!({ "passphrase": "typed" }));
+    assert_eq!(demo.ok("spv_running", json!({})), true);
+}
+
 /// Row 74 r1: with sync on, the switch starts SPV on the network it opens,
 /// not only on the launch network.
 #[test]
@@ -2920,6 +3283,95 @@ fn a_first_run_syncs_nothing_before_the_network_choice() {
         "testnet"
     );
     assert_eq!(started(), [DashNetwork::Testnet]);
+}
+
+/// A first start on Wi-Fi: the chain syncs, and the new recovery phrase is on the
+/// screen of a phone someone puts down. The screen may go off. Once the wallet is
+/// there, and locks by itself, it is kept on.
+#[test]
+fn a_first_start_lets_the_screen_go_off_over_the_new_recovery_phrase() {
+    use crate::shell::awake::{Keeper, locks_itself, tests::quiet_for};
+    let demo = Demo::new();
+    demo.open();
+    let session = demo.state().session_for_lock().expect("a session");
+    let mut keeper = Keeper::new();
+    let mut syncs_on_wifi = || {
+        keeper.hear(&quiet_for(1));
+        assert!(keeper.wants(), "a long catch-up");
+        keeper.allow(locks_itself(&session, Some(60)));
+        keeper.on()
+    };
+    demo.ok(
+        "generate_mnemonic",
+        json!({ "wordCount": 12, "language": "english" }),
+    );
+    assert!(!syncs_on_wifi());
+    demo.ok("create_vault", json!({ "passphrase": "typed" }));
+    assert!(!syncs_on_wifi());
+    demo.ok("create_wallet", json!({ "wordCount": 12 }));
+    assert!(syncs_on_wifi());
+}
+
+/// A phone's screen is not kept on over a recovery phrase before there is a
+/// wallet, nor over one that no lock covers.
+#[test]
+fn only_a_wallet_that_locks_itself_keeps_a_phones_screen_on() {
+    for (passphrase, locks) in [(json!("typed"), true), (Value::Null, false)] {
+        let demo = Demo::new();
+        demo.open();
+        let session = demo.state().session_for_lock().expect("a session");
+        let locks_itself = || crate::shell::awake::locks_itself(&session, Some(60));
+        assert!(!locks_itself());
+        demo.ok("create_vault", json!({ "passphrase": passphrase }));
+        assert!(!locks_itself(), "the phrase is still on the screen");
+        demo.ok("create_wallet", json!({ "wordCount": 12 }));
+        assert_eq!(locks_itself(), locks);
+        assert!(!crate::shell::awake::locks_itself(&session, None), "Never");
+    }
+}
+
+/// #1867 on a phone's start: opening the window's network before the renderer
+/// asks opens and syncs nothing on a first run.
+#[test]
+fn a_phones_early_open_opens_nothing_on_a_first_run() {
+    let demo = launched_on_mainnet_with_sync(None);
+    tauri::async_runtime::block_on(crate::api::network::prewarm_window_network(&demo.state()));
+    assert_eq!(
+        *demo.state().spv_started.lock().unwrap(),
+        [] as [DashNetwork; 0]
+    );
+    assert!(!demo.data_root().join("mainnet").exists());
+    assert!(tauri::async_runtime::block_on(demo.state().session()).is_err());
+}
+
+/// A phone's early open of a chosen network is the session the renderer's
+/// `open_network` then finds: one open, one sync.
+#[test]
+fn a_phones_early_open_is_the_renderers_session() {
+    let demo = Demo::launched(|launch, dir| {
+        launch.network = DashNetwork::Mainnet;
+        launch.network_given = false;
+        launch.sync = None;
+        let root = dir.join("data");
+        dw_fs::create_private_dir(&root).unwrap();
+        dw_fs::create_owned_dir(&root, std::path::Path::new("mainnet")).unwrap();
+    });
+    *demo.state().test_endpoints.lock().unwrap() = Some(crate::api::network::SessionSettings {
+        dapi_addresses: vec!["https://127.0.0.1:1".into()],
+        quorum_url: Some("https://127.0.0.1:1".into()),
+        spv_peers: vec!["127.0.0.1:1".into()],
+        no_platform: true,
+        ..Default::default()
+    });
+    let started = || demo.state().spv_started.lock().unwrap().clone();
+    tauri::async_runtime::block_on(crate::api::network::prewarm_window_network(&demo.state()));
+    assert_eq!(started(), [DashNetwork::Mainnet]);
+    let early = tauri::async_runtime::block_on(demo.state().session()).expect("open");
+    let opened = demo.ok("open_network", json!({}));
+    assert_eq!(opened["network"]["dirName"], "mainnet", "{opened}");
+    assert_eq!(started(), [DashNetwork::Mainnet]);
+    let now = tauri::async_runtime::block_on(demo.state().session()).expect("open");
+    assert!(std::sync::Arc::ptr_eq(&early, &now));
 }
 
 /// A first run that picks the launch network on Welcome starts its sync.
@@ -3603,6 +4055,8 @@ fn backup_wallet_writes_only_a_new_bare_file_name_inside_backup_directory() {
     );
     let expected = backup_dir.join("manual.dwbackup");
     assert_eq!(written["path"], json!(expected.to_str().unwrap()));
+    // A computer has no share sheet: the report says nothing of one.
+    assert_eq!(written["shared"], json!(null));
     assert!(expected.is_file());
     let original = std::fs::read(&expected).unwrap();
 
@@ -3673,6 +4127,7 @@ fn export_for_core_writes_only_a_new_bare_file_name_inside_backup_directory() {
     );
     let expected = backup_dir.join("export-dumpwallet.txt");
     assert_eq!(written["path"], json!(expected.to_str().unwrap()));
+    assert_eq!(written["shared"], json!(null));
     assert!(expected.is_file());
     let original = std::fs::read(&expected).unwrap();
 
@@ -3872,8 +4327,576 @@ fn send_routes_over_ipc() {
         json!({ "walletId": wallet, "source": "platform", "recipient": "not an address", "amountDuffs": 100_000 }),
     );
     assert!(refused.is_err(), "{refused:?}");
+    // With the sync off no payment starts that would first move Dash, and none is recorded.
+    assert_eq!(
+        demo.ok("payment_sync", json!({ "walletId": wallet })),
+        "stopped"
+    );
+    for source in ["platform", "shielded"] {
+        let refused = demo.err(
+            "send_route_start",
+            json!({ "walletId": wallet, "source": source, "recipient": "any", "amountDuffs": 100_000, "step1Credits": "1", "spendGrant": "no-grant", "grant": "no-grant", "confirmUnrecorded": false }),
+            "platform.sync_not_ready",
+        );
+        assert_eq!(
+            refused["data"],
+            json!({ "kind": "reason", "reason": "stopped" })
+        );
+    }
     assert_eq!(
         demo.ok("send_routes", json!({ "walletId": wallet })),
         json!([])
     );
+}
+
+/// A refused step 1 surely left nothing while its approval was not used, or
+/// when the engine's last look before the move refused it. Once the
+/// approval was used, or is gone, nobody can tell from it. So of a vault
+/// with no passphrase, and of an approval the signing window gave without
+/// asking, the one that is charged to it.
+#[test]
+fn a_refused_first_step_left_nothing_while_its_approval_is_unused() {
+    use crate::api::identity::send_route::nothing_left;
+    use crate::error::{EngineCode, ErrorCode, PlatformCode};
+    use tauri::Manager;
+
+    for (passphrase, from_window) in [(None, false), (Some("pw"), true)] {
+        let demo = Demo::new();
+        demo.open();
+        demo.ok("create_vault", json!({ "passphrase": passphrase }));
+        let wallet = demo.ok("create_wallet", json!({ "wordCount": 12 }))["walletId"].clone();
+        let approval = demo.ok(
+            "authorize",
+            json!({
+                "purpose": { "kind": "platformOp", "maxDuffs": 1000, "maxCredits": "1000" },
+                "walletId": wallet,
+                "credential": { "kind": "unencrypted" },
+            }),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let session =
+            tauri::async_runtime::block_on(demo.app.state::<crate::state::AppState>().session())
+                .unwrap();
+        let vault = session.vault();
+        assert_eq!(vault.grant_was_asked(&approval).unwrap(), !from_window);
+        let left = |code| nothing_left(vault, &approval, code);
+        let behind = ErrorCode::Platform(PlatformCode::SyncNotReady);
+        assert!(left(EngineCode::InvalidArgument.into()));
+        assert!(left(behind));
+        let id = crate::state::parse_wallet_id(wallet.as_str().unwrap()).unwrap();
+        vault
+            .redeem_grant(&approval, dw_vault::GrantKind::PlatformOp, Some(&id.0))
+            .unwrap();
+        assert!(!left(EngineCode::InvalidArgument.into()));
+        assert!(!left(ErrorCode::Platform(PlatformCode::BroadcastUnknown)));
+        assert!(left(behind));
+    }
+}
+
+#[test]
+fn backup_and_import_commands_open_only_dialog_chosen_or_listed_paths() {
+    use std::sync::Mutex;
+
+    use crate::shell::files::FileRequest;
+
+    let outside = dw_testutil::private_tempdir();
+
+    // Build real fixture files in an isolated source Demo: a `.dwbackup` (two copies)
+    // and a Dash Core `dumpwallet` export, plus a real `wallet.dat` from testdata.
+    let (chosen_backup, unchosen_backup, dump_path, wallet_dat_path) = {
+        let src = Demo::new();
+        src.open();
+        src.ok("create_vault", json!({ "passphrase": "pw" }));
+        let w1 = src.ok("create_wallet", json!({ "wordCount": 12 }))["walletId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let w2 = src.ok("create_wallet", json!({ "wordCount": 12 }))["walletId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let backed = src.ok(
+            "backup_wallet",
+            json!({ "walletId": w1, "fileName": "src.dwbackup", "backupPassphrase": null }),
+        );
+        let grant = reveal_grant(&src, &json!(w2));
+        let exported = src.ok(
+            "export_for_core",
+            json!({
+                "walletId": w2,
+                "format": "dumpWallet",
+                "fileName": "src-dump.txt",
+                "grantId": grant,
+            }),
+        );
+        let chosen_backup = outside.path().join("chosen.dwbackup");
+        let unchosen_backup = outside.path().join("unchosen.dwbackup");
+        let dump_path = outside.path().join("dump.txt");
+        let wallet_dat_path = outside.path().join("wallet.dat");
+        std::fs::copy(backed["path"].as_str().unwrap(), &chosen_backup).unwrap();
+        std::fs::copy(backed["path"].as_str().unwrap(), &unchosen_backup).unwrap();
+        std::fs::copy(exported["path"].as_str().unwrap(), &dump_path).unwrap();
+        let fixture_dat = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../testdata/compat/walletdat/desc_plain.dat");
+        std::fs::copy(&fixture_dat, &wallet_dat_path).unwrap();
+        (chosen_backup, unchosen_backup, dump_path, wallet_dat_path)
+    };
+
+    let demo = Demo::new();
+    let answer: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::new(Mutex::new(None));
+    let shell = demo.app.state::<crate::state::AppState>().shell.clone();
+    shell.on_choose(Box::new({
+        let answer = Arc::clone(&answer);
+        move |_req: FileRequest| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _ = tx.send(answer.lock().unwrap().clone());
+            rx
+        }
+    }));
+    let set_choice = |p: &std::path::Path| *answer.lock().unwrap() = Some(p.to_path_buf());
+    let path_str = |p: &std::path::Path| p.to_str().unwrap().to_owned();
+
+    // Before open_network (no session): unchosen paths must be refused for read_backup_header
+    // and inspect_wallet_file; save dialogs and unrelated open purposes must not grant access.
+    demo.err(
+        "read_backup_header",
+        json!({ "path": path_str(&unchosen_backup) }),
+        "invalid_argument",
+    );
+    demo.err(
+        "inspect_wallet_file",
+        json!({ "path": path_str(&unchosen_backup) }),
+        "invalid_argument",
+    );
+    set_choice(&unchosen_backup);
+    demo.ok(
+        "choose_file_path",
+        json!({ "purpose": "walletFile", "save": true, "suggestedName": "unchosen.dwbackup" }),
+    );
+    demo.ok(
+        "choose_file_path",
+        json!({ "purpose": "psbt", "save": false, "suggestedName": null }),
+    );
+    demo.err(
+        "read_backup_header",
+        json!({ "path": path_str(&unchosen_backup) }),
+        "invalid_argument",
+    );
+    demo.err(
+        "inspect_wallet_file",
+        json!({ "path": path_str(&unchosen_backup) }),
+        "invalid_argument",
+    );
+
+    // Picking a backup via walletBackup open dialog authorizes read_backup_header and
+    // inspect_wallet_file before open_network.
+    set_choice(&chosen_backup);
+    assert_eq!(
+        demo.ok(
+            "choose_file_path",
+            json!({ "purpose": "walletBackup", "save": false, "suggestedName": null })
+        ),
+        json!(path_str(&chosen_backup))
+    );
+    assert_eq!(
+        demo.ok(
+            "read_backup_header",
+            json!({ "path": path_str(&chosen_backup) })
+        )["format"],
+        "dwbackup"
+    );
+    assert_eq!(
+        demo.ok(
+            "inspect_wallet_file",
+            json!({ "path": path_str(&chosen_backup) })
+        )["kind"],
+        "dwBackup"
+    );
+
+    // Open session and create an unlocked vault.
+    demo.open();
+    demo.ok("create_vault", json!({ "passphrase": "pw" }));
+    let opts = json!({ "name": null, "birthHeight": 0, "coreCompat": false, "lookahead": null });
+
+    // Unchosen paths are refused for all five commands.
+    demo.err(
+        "restore_backup",
+        json!({ "path": path_str(&unchosen_backup), "passphrase": "pw" }),
+        "invalid_argument",
+    );
+    demo.err(
+        "import_dump_wallet",
+        json!({ "path": path_str(&dump_path), "options": opts }),
+        "invalid_argument",
+    );
+    demo.err(
+        "import_wallet_dat",
+        json!({ "path": path_str(&wallet_dat_path), "walletPassphrase": null, "options": opts }),
+        "invalid_argument",
+    );
+
+    // A path picked via walletBackup works for restore_backup, not Core imports.
+    demo.err(
+        "import_dump_wallet",
+        json!({ "path": path_str(&chosen_backup), "options": opts }),
+        "invalid_argument",
+    );
+    let restored = demo.ok(
+        "restore_backup",
+        json!({ "path": path_str(&chosen_backup), "passphrase": "pw" }),
+    );
+    assert_eq!(restored.as_array().unwrap().len(), 1);
+
+    // Picking dump.txt and wallet.dat via walletFile open dialog lets inspect + import succeed.
+    set_choice(&dump_path);
+    demo.ok(
+        "choose_file_path",
+        json!({ "purpose": "walletFile", "save": false, "suggestedName": null }),
+    );
+    assert_eq!(
+        demo.ok(
+            "inspect_wallet_file",
+            json!({ "path": path_str(&dump_path) })
+        )["kind"],
+        "dumpWallet"
+    );
+    let dump_import = demo.ok(
+        "import_dump_wallet",
+        json!({ "path": path_str(&dump_path), "options": opts }),
+    );
+    assert!(dump_import["walletId"].is_string());
+
+    set_choice(&wallet_dat_path);
+    demo.ok(
+        "choose_file_path",
+        json!({ "purpose": "walletFile", "save": false, "suggestedName": null }),
+    );
+    assert_eq!(
+        demo.ok(
+            "inspect_wallet_file",
+            json!({ "path": path_str(&wallet_dat_path) })
+        )["kind"],
+        "walletDatSqlite"
+    );
+    let dat_import = demo.ok(
+        "import_wallet_dat",
+        json!({ "path": path_str(&wallet_dat_path), "walletPassphrase": null, "options": opts }),
+    );
+    assert!(dat_import["walletId"].is_string());
+
+    // Backups created or listed in the app's own backup directory work for restore/header/inspect,
+    // never for Core imports; unlisted files and Core exports in the backup directory are refused.
+    let w_restored = restored[0].as_str().unwrap().to_owned();
+    let local_backup = demo.ok(
+        "backup_wallet",
+        json!({ "walletId": w_restored, "fileName": "local.dwbackup", "backupPassphrase": null }),
+    );
+    let local_path = local_backup["path"].as_str().unwrap().to_owned();
+    assert_eq!(
+        demo.ok("read_backup_header", json!({ "path": local_path }))["format"],
+        "dwbackup"
+    );
+    assert_eq!(
+        demo.ok("inspect_wallet_file", json!({ "path": local_path }))["kind"],
+        "dwBackup"
+    );
+    demo.err(
+        "import_dump_wallet",
+        json!({ "path": local_path, "options": opts }),
+        "invalid_argument",
+    );
+    demo.err(
+        "import_wallet_dat",
+        json!({ "path": local_path, "walletPassphrase": null, "options": opts }),
+        "invalid_argument",
+    );
+    // Remove the wallet, then restore from the backup written to the app's backup directory.
+    let wipe_grant = demo.ok(
+        "authorize",
+        json!({
+            "purpose": { "kind": "wipe" },
+            "walletId": w_restored,
+            "credential": { "kind": "passphrase", "passphrase": "pw" },
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    demo.ok(
+        "remove_wallet",
+        json!({ "walletId": w_restored, "grantId": wipe_grant }),
+    );
+    let restored_again = demo.ok(
+        "restore_backup",
+        json!({ "path": local_path, "passphrase": "pw" }),
+    );
+    assert_eq!(restored_again, json!([w_restored]));
+
+    // An unlisted file copied into the backup directory and a Core export written there are refused.
+    let backup_dir =
+        std::path::PathBuf::from(demo.ok("backup_directory", json!({})).as_str().unwrap());
+    let unlisted = backup_dir.join("unlisted.dwbackup");
+    std::fs::copy(&unchosen_backup, &unlisted).unwrap();
+    demo.err(
+        "read_backup_header",
+        json!({ "path": path_str(&unlisted) }),
+        "invalid_argument",
+    );
+    demo.err(
+        "inspect_wallet_file",
+        json!({ "path": path_str(&unlisted) }),
+        "invalid_argument",
+    );
+    demo.err(
+        "restore_backup",
+        json!({ "path": path_str(&unlisted), "passphrase": "pw" }),
+        "invalid_argument",
+    );
+    // An automatic backup in the backup directory becomes accepted once listed by automatic_backups.
+    let auto_file = backup_dir.join(format!("{w_restored}.2026-01-01-00-00.dwbackup"));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let written = loop {
+        let made = std::fs::read_dir(&backup_dir).unwrap().find_map(|e| {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            (name.starts_with(&format!("{w_restored}.")) && name.ends_with(".dwbackup"))
+                .then(|| backup_dir.join(name))
+        });
+        if let Some(path) = made {
+            break path;
+        }
+        assert!(until > std::time::Instant::now(), "no automatic backup");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    std::fs::copy(written, &auto_file).unwrap();
+    demo.err(
+        "restore_backup",
+        json!({ "path": path_str(&auto_file), "passphrase": "pw" }),
+        "invalid_argument",
+    );
+    let listed = demo.ok("automatic_backups", json!({ "walletId": w_restored }));
+    let auto_listed = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["path"].as_str() == Some(auto_file.to_str().unwrap()));
+    assert!(auto_listed, "expected {auto_file:?} in {listed}");
+    assert_eq!(
+        demo.ok(
+            "read_backup_header",
+            json!({ "path": path_str(&auto_file) })
+        )["format"],
+        "dwbackup"
+    );
+    assert_eq!(
+        demo.ok(
+            "inspect_wallet_file",
+            json!({ "path": path_str(&auto_file) })
+        )["kind"],
+        "dwBackup"
+    );
+    demo.err(
+        "restore_backup",
+        json!({ "path": path_str(&auto_file), "passphrase": "pw" }),
+        "backup.already_exists",
+    );
+    demo.err(
+        "import_dump_wallet",
+        json!({ "path": path_str(&auto_file), "options": opts }),
+        "invalid_argument",
+    );
+    let grant = reveal_grant(&demo, &json!(w_restored));
+    let core_export = demo.ok(
+        "export_for_core",
+        json!({
+            "walletId": w_restored,
+            "format": "dumpWallet",
+            "fileName": "core-in-backup-dir.txt",
+            "grantId": grant,
+        }),
+    );
+    demo.err(
+        "import_dump_wallet",
+        json!({ "path": core_export["path"], "options": opts }),
+        "invalid_argument",
+    );
+
+    // Replacing a listed backup with a symlink must be refused on Unix.
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&local_path).unwrap();
+        std::os::unix::fs::symlink(&unchosen_backup, &local_path).unwrap();
+        demo.err(
+            "read_backup_header",
+            json!({ "path": local_path }),
+            "invalid_argument",
+        );
+        demo.err(
+            "restore_backup",
+            json!({ "path": local_path, "passphrase": "pw" }),
+            "invalid_argument",
+        );
+    }
+}
+
+#[test]
+fn choose_file_path_passes_open_dialog_hint_and_accepts_trailing_space_name() {
+    let demo = Demo::new();
+    let seen = Arc::new(std::sync::Mutex::new(
+        Vec::<crate::shell::files::FileRequest>::new(),
+    ));
+    let next_choice = Arc::new(std::sync::Mutex::new(None::<std::path::PathBuf>));
+    {
+        let seen = seen.clone();
+        let next_choice = next_choice.clone();
+        let shell = demo.app.state::<crate::state::AppState>().shell.clone();
+        shell.on_choose(Box::new(move |req| {
+            seen.lock().unwrap().push(req);
+            let chosen = next_choice.lock().unwrap().take();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _ = tx.send(chosen);
+            rx
+        }));
+    }
+
+    let hint = "/home/user/Documents/wallet.dat ";
+    let dir = dw_testutil::private_tempdir();
+    let chosen_target = dir.path().join("picked.dwbackup");
+    *next_choice.lock().unwrap() = Some(chosen_target.clone());
+    let picked = demo.ok(
+        "choose_file_path",
+        json!({ "purpose": "walletFile", "save": false, "suggestedName": hint }),
+    );
+    assert_eq!(picked, json!(chosen_target.to_str().unwrap()));
+
+    // Save dialogs still strip directory components from suggestedName.
+    *next_choice.lock().unwrap() = Some(chosen_target.clone());
+    demo.ok(
+        "choose_file_path",
+        json!({ "purpose": "walletBackup", "save": true, "suggestedName": hint }),
+    );
+
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].start_directory,
+        Some(std::path::PathBuf::from("/home/user/Documents"))
+    );
+    assert_eq!(requests[0].suggested_name.as_deref(), Some("wallet.dat "));
+    assert_eq!(requests[1].start_directory, None);
+    assert_eq!(requests[1].suggested_name.as_deref(), Some("wallet.dat"));
+    drop(requests);
+
+    #[cfg(unix)]
+    {
+        let spaced = dir.path().join("spaced.dwbackup ");
+        std::fs::write(&spaced, b"not a backup").unwrap();
+        *next_choice.lock().unwrap() = Some(spaced.clone());
+        let picked_spaced = demo.ok(
+            "choose_file_path",
+            json!({ "purpose": "walletFile", "save": false, "suggestedName": null }),
+        );
+        assert_eq!(picked_spaced, json!(spaced.to_str().unwrap()));
+        assert_eq!(
+            demo.ok(
+                "inspect_wallet_file",
+                json!({ "path": spaced.to_str().unwrap() })
+            )["kind"],
+            "unknown"
+        );
+    }
+}
+
+/// What a payment's form is answered while it is filled in goes unlogged;
+/// what it then sends does not.
+#[test]
+fn a_forms_refusals_are_not_logged() {
+    use crate::ipc::is_a_forms_answer;
+    for form in [
+        "draft_set_recipients",
+        "draft_estimate",
+        "max_spendable",
+        "parse_payment_uri",
+        "classify_address",
+        "send_route_quote",
+        "shielded_most",
+        "dex_preview_quote",
+        "resolve_user",
+    ] {
+        assert!(is_a_forms_answer(form, "internal"), "{form}");
+    }
+    for mistyped in [
+        "vault.wrong_passphrase",
+        "app.pin_wrong",
+        "app.device_unlock_cancelled",
+    ] {
+        assert!(is_a_forms_answer("authorize_set", mistyped), "{mistyped}");
+        assert!(!is_a_forms_answer("unlock", mistyped), "{mistyped}");
+    }
+    assert!(!is_a_forms_answer("authorize", "storage"));
+    for sent in [
+        "draft_prepare",
+        "draft_broadcast",
+        "send_route_start",
+        "shielded_send",
+        "open_network",
+        "check_for_update",
+        "create_wallet",
+        "dex_order_save",
+    ] {
+        assert!(!is_a_forms_answer(sent, "internal"), "{sent}");
+    }
+}
+
+/// A command the renderer polls while it fails is logged once, again when
+/// its code changes, and again after the interval.
+#[test]
+fn a_repeated_command_failure_is_logged_once_per_interval() {
+    use crate::ipc::{FAILURE_LOG_EVERY, failure_is_news};
+    let mut last = std::collections::HashMap::new();
+    let t0 = Instant::now();
+    let secs = std::time::Duration::from_secs;
+    assert!(failure_is_news(
+        &mut last,
+        "sync_status",
+        "spv_not_running",
+        t0
+    ));
+    assert!(!failure_is_news(
+        &mut last,
+        "sync_status",
+        "spv_not_running",
+        t0 + secs(5)
+    ));
+    assert!(failure_is_news(
+        &mut last,
+        "node_info",
+        "spv_not_running",
+        t0 + secs(5)
+    ));
+    assert!(failure_is_news(
+        &mut last,
+        "sync_status",
+        "io",
+        t0 + secs(10)
+    ));
+    assert!(failure_is_news(
+        &mut last,
+        "sync_status",
+        "spv_not_running",
+        t0 + secs(15)
+    ));
+    assert!(!failure_is_news(
+        &mut last,
+        "sync_status",
+        "spv_not_running",
+        t0 + secs(20)
+    ));
+    assert!(failure_is_news(
+        &mut last,
+        "sync_status",
+        "spv_not_running",
+        t0 + secs(15) + FAILURE_LOG_EVERY
+    ));
 }

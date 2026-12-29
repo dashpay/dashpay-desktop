@@ -4,7 +4,7 @@
 # script, minisign-sign.py and verify-minisign.py use Bash, jq and the Python 3 standard library only.
 #
 #   ci/release/sign-rc-feed.sh --version X.Y.Z-rc.N --dist-dir <dir> --mac-archive <file> --out-dir <dir> \
-#     [--repo PastaPastaPasta/dashwallet-desktop]
+#     [--repo dashpay/dashpay-desktop]
 #
 # --dist-dir holds the candidate's AppImage and NSIS installer, the very files its release publishes;
 # --mac-archive is the notarized app archive macos-sign packed from the signed app
@@ -22,7 +22,7 @@ version=
 dist_dir=
 mac_archive=
 out_dir=
-repo=PastaPastaPasta/dashwallet-desktop
+repo=dashpay/dashpay-desktop
 while (($#)); do
   case "$1" in
     --version) version=${2:?}; shift 2 ;;

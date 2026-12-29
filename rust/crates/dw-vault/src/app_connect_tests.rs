@@ -556,3 +556,51 @@ fn an_app_disconnect_grant_issues_only_identity_signer_and_requires_passphrase()
         );
     }
 }
+
+#[test]
+fn an_app_sign_grant_issues_only_identity_signer_and_requires_passphrase() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = vault(&dir);
+    v.unlock(PASS, crate::UnlockScope::Full).unwrap();
+    let request = request_hash(&app_eph_pub(9));
+    let purpose = GrantPurpose::AppSign {
+        identity: [7u8; 32],
+        transition_hash: [8u8; 32],
+        key_id: 2,
+    };
+    assert_eq!(purpose.kind(), GrantKind::AppSign);
+    assert!(purpose.requires_credential());
+    assert_eq!(purpose.quick_unlock_value(), None);
+    assert!(v.authorize(purpose, Some(&W), Credential::None).is_err());
+    assert!(matches!(
+        v.authorize(purpose, Some(&W), Credential::Passphrase(b"wrong")),
+        Err(VaultError::WrongPassphrase { .. })
+    ));
+    let grant = v
+        .authorize(purpose, Some(&W), Credential::Passphrase(PASS))
+        .unwrap();
+    assert!(
+        v.grant_purpose(&grant.id, GrantKind::AppConnect, Some(&W))
+            .is_err()
+    );
+    assert_eq!(
+        v.grant_purpose(&grant.id, GrantKind::AppSign, Some(&W))
+            .unwrap(),
+        purpose
+    );
+    assert!(signer_for(&v, purpose, SignerScope::PlatformIdentity).is_ok());
+    for scope in [
+        SignerScope::AppConnect { request },
+        SignerScope::DashPayCrypto,
+        SignerScope::PlatformAddress,
+        SignerScope::PlatformFunding { max_duffs: 1 },
+    ] {
+        assert!(
+            matches!(
+                signer_for(&v, purpose, scope),
+                Err(VaultError::GrantPurposeMismatch)
+            ),
+            "{scope:?}"
+        );
+    }
+}

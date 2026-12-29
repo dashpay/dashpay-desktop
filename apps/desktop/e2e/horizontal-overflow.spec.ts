@@ -33,7 +33,7 @@ async function open(page: Page, route: Route) {
     home: () => page.getByTestId("hero").waitFor(),
     pay: () => page.getByTestId("pay-address").waitFor(),
     activity: () => page.locator("[data-txid]").first().waitFor(),
-    coinJoin: () => expect(page.getByTestId("coinjoin-status")).toHaveAttribute("data-state", "off"),
+    coinJoin: () => expect(page.getByTestId("coinjoin-status")).toHaveAttribute("data-state", "disabled"),
     contacts: () => page.getByTestId("contact-row").first().waitFor(),
     masternodes: () => page.getByTestId("proposal-list").waitFor(),
     notifications: () => page.getByTestId("notifications-new").getByTestId("bell-event")
@@ -151,7 +151,7 @@ async function openIncomingContact(page: Page) {
   return { row, username, usernameText };
 }
 
-function usernameCentreIsVisible(text: Element): boolean {
+function usernameIsVisible(text: Element): boolean {
   const row = text.closest('[data-testid="contact-row"]');
   if (!row || !text.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
   const range = document.createRange();
@@ -162,23 +162,26 @@ function usernameCentreIsVisible(text: Element): boolean {
   if (!row.contains(document.elementFromPoint(x, y))) return false;
 
   // WebKit can hit inline text even when its inset clip hides it.
-  const pixels = (offset: string, size: number) => offset.endsWith("%")
+  const pixels = (offset: string, size: number, layoutSize: number) => offset.endsWith("%")
     ? Number.parseFloat(offset) * size / 100
-    : Number.parseFloat(offset);
+    : Number.parseFloat(offset) * size / layoutSize;
   for (let node: Element | null = text; node && row.contains(node); node = node.parentElement) {
     const inset = /^inset\(([^()]*)\)(?: border-box)?$/.exec(getComputedStyle(node).clipPath)?.[1];
     if (!inset) continue;
     const [top, right = top, bottom = top, left = right] = inset.split(" round ", 1)[0].trim().split(/\s+/);
     const box = node.getBoundingClientRect();
-    if (x <= box.left + pixels(left, box.width) || x >= box.right - pixels(right, box.width)
-      || y <= box.top + pixels(top, box.height) || y >= box.bottom - pixels(bottom, box.height)) return false;
+    if (!(node instanceof HTMLElement) || !node.offsetWidth || !node.offsetHeight) return false;
+    if (bounds.left < box.left + pixels(left, box.width, node.offsetWidth) - 0.5
+      || bounds.right > box.right - pixels(right, box.width, node.offsetWidth) + 0.5
+      || bounds.top < box.top + pixels(top, box.height, node.offsetHeight) - 0.5
+      || bounds.bottom > box.bottom - pixels(bottom, box.height, node.offsetHeight) + 0.5) return false;
   }
   return true;
 }
 
 test("the incoming request's name and username are not collapsed at the minimum width", async ({ page }) => {
   const { row, username, usernameText } = await openIncomingContact(page);
-  expect(await usernameText.evaluate(usernameCentreIsVisible), "the centre of the username text is visible").toBe(true);
+  expect(await usernameText.evaluate(usernameIsVisible), "the entire username text is visible").toBe(true);
   for (const label of [row.locator(".contact-row-name"), username]) {
     await expect(label).toBeVisible();
     const { clientWidth, scrollWidth } = await label.evaluate((el) => ({
@@ -200,7 +203,7 @@ for (const [name, target, property, value, visible] of [
     const { username, usernameText } = await openIncomingContact(page);
     const element = target === "text" ? usernameText : username;
     await element.evaluate((el, { property, value }) => el.style.setProperty(property, value), { property, value });
-    expect(await usernameText.evaluate(usernameCentreIsVisible)).toBe(visible);
+    expect(await usernameText.evaluate(usernameIsVisible)).toBe(visible);
   });
 }
 
@@ -218,4 +221,27 @@ test("Receive request controls fit onscreen at 900px with the sidebar visible", 
     const box = (await control.boundingBox())!;
     expect.soft(box.x + box.width, id).toBeLessThanOrEqual(Math.min(form.x + form.width, viewport.x + viewport.width));
   }
+});
+
+test("Receive fits a fiat request at 920px", async ({ page }) => {
+  await page.setViewportSize({ width: 920, height: minHeight });
+  await open(page, "receive");
+  await page.getByTestId("request-amount-toggle").click();
+  await page.getByTestId("request-amount").fill("25.50");
+  await expect(page.getByTestId("request-amount-other")).toContainText("DASH");
+  expect(await horizontalOverflow(page)).toEqual([]);
+});
+
+test("incoming username fits a scaled inset", async ({ page }) => {
+  const { username, usernameText } = await openIncomingContact(page);
+  await username.evaluate((el) => {
+    el.style.cssText = "width:160px; transform:scale(.75); transform-origin:left center; clip-path:inset(0 110px 0 0)";
+  });
+  expect(await usernameText.evaluate(usernameIsVisible)).toBe(true);
+});
+
+test("incoming username loses its first glyph to a parent inset", async ({ page }) => {
+  const { row, usernameText } = await openIncomingContact(page);
+  await row.locator(".contact-row-text").evaluate((el) => el.style.clipPath = "inset(0 0 0 12px)");
+  expect(await usernameText.evaluate(usernameIsVisible)).toBe(false);
 });

@@ -197,7 +197,7 @@ fn sent_payment_child() {
     });
     *d.broadcaster.lock().unwrap() = Some(park.clone());
     let p = (f.engine)
-        .block_on(d.prepare(f.spend(AMOUNT + FEE_ROOM)))
+        .block_on(d.prepare(f.approve(&d, AMOUNT + FEE_ROOM)))
         .unwrap();
     let txid = p.summary().txid.clone();
     let inputs: Vec<String> = (p.summary().inputs.iter())

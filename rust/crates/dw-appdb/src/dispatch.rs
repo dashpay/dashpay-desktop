@@ -127,7 +127,11 @@ pub const DISPATCH_DB_FILE: &str = "dispatch.sqlite";
 /// `funding_release`); every migration only adds, except that 6 → 7 clears
 /// the flags schema 6 set. Version 12 adds the tables a fork-written
 /// shielded store drains into (the `drain` module).
-pub const DISPATCH_SCHEMA: u32 = 12;
+/// Version 13 records the source Orchard account of each shielded spend.
+pub const DISPATCH_SCHEMA: u32 = 13;
+
+const ADD_SOURCE_ACCOUNT: &str = "ALTER TABLE shielded_artifact ADD COLUMN
+    source_account INTEGER NOT NULL DEFAULT 0 CHECK (source_account BETWEEN 0 AND 2147483647)";
 
 const SCHEMA_BASE: &str = "
 CREATE TABLE meta (k TEXT PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID;
@@ -498,8 +502,8 @@ pub fn consumed_creates_in(
 /// conflict is skipped: a row any CHECK refuses is an error.
 const INSERT_ARTIFACT: &str = "
 INSERT INTO shielded_artifact
-  (wallet, activity, origin, st_hash, kind, anchor, identity_id, status, at)
-  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+  (wallet, activity, origin, st_hash, kind, anchor, identity_id, status, at, source_account)
+  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
   ON CONFLICT (wallet, activity) DO NOTHING";
 
 /// How a top-up's lock was settled ([`DispatchJournal::settle_top_up`]).
@@ -683,6 +687,7 @@ impl ArtifactStatus {
 /// A new shielded artifact for [`DispatchJournal::record_shielded_artifact`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewShieldedArtifact {
+    pub source_account: u32,
     pub activity: [u8; 32],
     pub origin: ArtifactOrigin,
     /// Required but for an imported marker.
@@ -701,6 +706,7 @@ pub struct NewShieldedArtifact {
 /// One shielded artifact (schema 11).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShieldedArtifact {
+    pub source_account: u32,
     pub activity: [u8; 32],
     pub origin: ArtifactOrigin,
     pub st_hash: Option<[u8; 32]>,
@@ -1203,7 +1209,9 @@ pub fn standing(log: &[StepLogRow]) -> Vec<StepRow> {
 /// stands exactly while the marker row it was written with stands, and a
 /// `self_spend`, `signed_lock`, `funding_tombstone` or `funding_release`
 /// row while the marker it answers does. A row whose marker is gone, or
-/// names another step, does not stand.
+/// names another step, does not stand. Of a step funded again after a lock
+/// that was never sent, the signed locks are the last marker's: its `Sent`
+/// row makes the earlier marker stand, not the lock.
 pub fn standing_calls(
     log: &[StepLogRow],
     funding: &[FundingRow],
@@ -1223,6 +1231,11 @@ pub fn standing_calls(
             _ => None,
         })
         .collect();
+    let mut last: HashMap<(&[u8; 32], &[u8; 32], &str), u64> = HashMap::new();
+    for (seq, step) in &stands {
+        let latest = last.entry(*step).or_default();
+        *latest = (*latest).max(*seq);
+    }
     let of = |seq: u64, wallet: &[u8; 32], artifact: &[u8; 32], step: &str| {
         stands.get(&seq) == Some(&(wallet, artifact, step))
     };
@@ -1240,6 +1253,7 @@ pub fn standing_calls(
         signed_locks: signed_locks
             .iter()
             .filter(|s| of(s.marker, &s.wallet, &s.artifact, &s.step_id))
+            .filter(|s| last.get(&(&s.wallet, &s.artifact, s.step_id.as_str())) == Some(&s.marker))
             .cloned()
             .collect(),
         tombstones: tombstones
@@ -1371,7 +1385,7 @@ impl DispatchJournal {
             match schema {
                 // Version 12's tables are `IF NOT EXISTS`; one added to
                 // them since its first build reaches a journal made then.
-                Some(12) if schema_read == 12 => {
+                Some(12 | 13) if schema_read == 13 => {
                     tx.execute_batch(drain::SHIELDED_DRAIN)?;
                     tx.execute_batch(SHIELDED_CREATE_CONSUMED)?;
                 }
@@ -1395,6 +1409,12 @@ impl DispatchJournal {
                     )));
                 }
             }
+            if schema_read == 13 && schema.is_some_and(|v| v < 13) {
+                if !tx.column_exists(None, "shielded_artifact", "source_account")? {
+                    tx.execute_batch(ADD_SOURCE_ACCOUNT)?;
+                }
+                tx.execute("UPDATE meta SET v = 13 WHERE k = 'schema'", [])?;
+            }
         } else {
             tx.execute_batch(SCHEMA_BASE)?;
             tx.execute_batch(STEP_LOG)?;
@@ -1408,6 +1428,7 @@ impl DispatchJournal {
             tx.execute_batch(SHIELDED_REDRIVE)?;
             tx.execute_batch(SHIELDED_UNRECORDED)?;
             tx.execute_batch(SHIELDED_ARTIFACT)?;
+            tx.execute_batch(ADD_SOURCE_ACCOUNT)?;
             tx.execute_batch(drain::SHIELDED_DRAIN)?;
             tx.execute_batch(SHIELDED_CREATE_CONSUMED)?;
             tx.execute(
@@ -2075,12 +2096,13 @@ impl DispatchJournal {
                 artifact.anchor.as_ref().map(|a| &a[..]),
                 artifact.identity_id.as_ref().map(|i| &i[..]),
                 status,
-                now as i64
+                now as i64,
+                artifact.source_account
             ],
         )? == 1;
         if !added {
             let standing = tx.query_row(
-                "SELECT origin, st_hash, kind, anchor, identity_id FROM shielded_artifact \
+                "SELECT origin, st_hash, kind, anchor, identity_id, source_account FROM shielded_artifact \
                  WHERE wallet = ?1 AND activity = ?2",
                 params![&wallet[..], &artifact.activity[..]],
                 |r| {
@@ -2090,6 +2112,7 @@ impl DispatchJournal {
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, Option<Vec<u8>>>(3)?,
                         r.get::<_, Option<Vec<u8>>>(4)?,
+                        r.get::<_, u32>(5)?,
                     ))
                 },
             )?;
@@ -2099,6 +2122,7 @@ impl DispatchJournal {
                 artifact.kind.map(|k| k.as_str().to_owned()),
                 artifact.anchor.map(|a| a.to_vec()),
                 artifact.identity_id.map(|i| i.to_vec()),
+                artifact.source_account,
             );
             let selected = {
                 let mut stmt = tx.prepare(
@@ -2288,6 +2312,27 @@ impl DispatchJournal {
         self.read_shielded_artifacts(wallet, false)
     }
 
+    /// Whether an unsettled artifact or a migrated disposition of `wallet`, from
+    /// any of its accounts, holds an unspent note.
+    pub fn shielded_spend_pending(&self, wallet: &[u8; 32]) -> Result<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM shielded_artifact a
+                JOIN shielded_artifact_note n ON n.wallet = a.wallet AND n.activity = a.activity
+                WHERE a.wallet = ?1 AND n.spent = 0
+                  AND a.status IN ('unclassified', 'registered', 'unresolved')
+             ) OR EXISTS (
+                SELECT 1 FROM shielded_drained_hold h
+                WHERE h.wallet = ?1 AND h.spent = 0
+                  AND h.origin IN ('unresolved', 'unreadable')
+                  AND NOT EXISTS (SELECT 1 FROM shielded_drained_release r
+                    WHERE r.wallet = h.wallet AND r.st_hash = h.st_hash AND r.released_at IS NOT NULL)
+             )",
+            params![&wallet[..]],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Whether `wallet` has a shielded artifact that holds it
     /// ([`ArtifactStatus::holds`]).
     pub fn holds_shielded_artifacts(&self, wallet: &[u8; 32]) -> Result<bool> {
@@ -2368,17 +2413,26 @@ impl DispatchJournal {
     /// Selected notes that may have been spent by a local dispatch.
     /// Keep the evidence across scans because the note store is rebuilt
     /// after a restart and a lagging node may omit a known spend.
-    pub fn shielded_dispatch_holds(&self, wallet: &[u8; 32]) -> Result<BTreeSet<[u8; 32]>> {
+    pub fn shielded_dispatch_holds(
+        &self,
+        wallet: &[u8; 32],
+    ) -> Result<BTreeMap<u32, BTreeSet<[u8; 32]>>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT DISTINCT n.nullifier FROM shielded_artifact a
+            "SELECT DISTINCT a.source_account, n.nullifier FROM shielded_artifact a
              JOIN shielded_artifact_note n USING (wallet, activity)
              WHERE a.wallet = ?1 AND a.origin = 'dispatched' AND a.status <> 'archived'
                AND (a.status <> 'not_executed' OR n.spent = 1)",
         )?;
-        stmt.query_map(params![&wallet[..]], |r| r.get::<_, Vec<u8>>(0))?
-            .map(|row| fixed(row?, "shielded_artifact_note.nullifier"))
-            .collect()
+        let mut holds = BTreeMap::<u32, BTreeSet<[u8; 32]>>::new();
+        let mut rows = stmt.query(params![&wallet[..]])?;
+        while let Some(row) = rows.next()? {
+            holds
+                .entry(row.get(0)?)
+                .or_default()
+                .insert(fixed(row.get(1)?, "shielded_artifact_note.nullifier")?);
+        }
+        Ok(holds)
     }
 
     /// Every shielded artifact of `wallet`, archived ones included, by
@@ -2405,11 +2459,12 @@ impl DispatchJournal {
             Option<String>,
             i64,
             i64,
+            u32,
         );
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT activity, origin, st_hash, kind, anchor, identity_id, status, status_reason, \
-             disposition_kind, disposition_reason, acked, at \
+             disposition_kind, disposition_reason, acked, at, source_account \
              FROM shielded_artifact WHERE wallet = ?1 AND (?2 OR status <> 'archived')
              ORDER BY activity",
         )?;
@@ -2428,6 +2483,7 @@ impl DispatchJournal {
                     r.get(9)?,
                     r.get(10)?,
                     r.get(11)?,
+                    r.get(12)?,
                 ))
             })?
             .collect::<std::result::Result<Vec<Row>, _>>()?;
@@ -2454,6 +2510,7 @@ impl DispatchJournal {
                     d_reason,
                     acked,
                     at,
+                    source_account,
                 )| {
                     let notes = selected
                         .query_map(params![&wallet[..], &activity], |r| {
@@ -2478,6 +2535,7 @@ impl DispatchJournal {
                         }
                     };
                     Ok(ShieldedArtifact {
+                        source_account,
                         activity: fixed(activity, "shielded_artifact.activity")?,
                         origin: ArtifactOrigin::from_db(&origin)?,
                         st_hash: st_hash
@@ -3360,8 +3418,8 @@ mod tests {
             .query_row("SELECT v FROM meta WHERE k = 'schema'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(
-            schema, 12,
-            "through versions 2, 3, 4, 5, 6, 7, 8, 9, 10 and 11 to 12"
+            schema, 13,
+            "through versions 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 and 12 to 13"
         );
         let old: bool = j
             .conn()
@@ -3442,7 +3500,7 @@ mod tests {
             .conn()
             .query_row("SELECT v FROM meta WHERE k = 'schema'", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(schema, 12);
+        assert_eq!(schema, 13);
         assert_mode_b_tables(&j);
         assert_eq!(j.load_calls().unwrap(), CallRows::default());
         // The new tables take writes; a reopen keeps them.
@@ -3492,7 +3550,7 @@ mod tests {
             .conn()
             .query_row("SELECT v FROM meta WHERE k = 'schema'", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(schema, 12);
+        assert_eq!(schema, 13);
         assert_mode_b_tables(&j);
         let rows = j.load_calls().unwrap();
         assert_eq!((rows.funding.len(), rows.self_spends.len()), (1, 1));
@@ -3563,7 +3621,7 @@ mod tests {
             .conn()
             .query_row("SELECT v FROM meta WHERE k = 'schema'", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(schema, 12);
+        assert_eq!(schema, 13);
         let rows = j.load_calls().unwrap();
         assert_eq!(
             (rows.funding.len(), rows.signed_locks.len()),
@@ -3604,7 +3662,7 @@ mod tests {
             .conn()
             .query_row("SELECT v FROM meta WHERE k = 'schema'", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(schema, 12);
+        assert_eq!(schema, 13);
         assert_mode_b_tables(&j);
         let rows = j.load_calls().unwrap();
         assert_eq!(rows.funding.len(), 1);
@@ -3650,7 +3708,7 @@ mod tests {
             .conn()
             .query_row("SELECT v FROM meta WHERE k = 'schema'", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(schema, 12);
+        assert_eq!(schema, 13);
         assert_mode_b_tables(&j);
         let rows = j.load_calls().unwrap();
         assert!(
@@ -3741,7 +3799,7 @@ mod tests {
             .conn()
             .query_row("SELECT v FROM meta WHERE k = 'schema'", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(schema, 12);
+        assert_eq!(schema, 13);
         assert_eq!(j.load_calls().unwrap().funding[0].seq, marker);
         assert!(j.top_ups_settled(&W).unwrap().is_empty());
         j.settle_top_up(&W, &[7; 32], TopUpSettled::Applied, 4)
@@ -3772,7 +3830,7 @@ mod tests {
             .conn()
             .query_row("SELECT v FROM meta WHERE k = 'schema'", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(schema, 12);
+        assert_eq!(schema, 13);
         assert_eq!(j.top_ups_settled(&W).unwrap().len(), 1);
         assert!(j.shielded_redrives(&W).unwrap().is_empty());
 
@@ -3825,7 +3883,7 @@ mod tests {
             .conn()
             .query_row("SELECT v FROM meta WHERE k = 'schema'", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(schema, 12);
+        assert_eq!(schema, 13);
         assert_eq!(j.shielded_redrives(&W).unwrap().len(), 1);
         assert!(j.unrecorded_spends(&W).unwrap().is_empty());
         assert_eq!(j.pragmas().unwrap().synchronous, 2, "written FULL");
@@ -3967,6 +4025,7 @@ mod tests {
         // Nullifiers an artifact's notes have seen spent: marked spent, and a
         // hold of those alone marks nothing.
         let artifact = NewShieldedArtifact {
+            source_account: 0,
             activity: [16; 32],
             origin: ArtifactOrigin::Dispatched,
             st_hash: Some([16; 32]),
@@ -4275,6 +4334,26 @@ mod tests {
         j.resolve(&W, &T, Resolution::NotSent, 7).unwrap();
         assert_eq!(j.erase_wallet(&W, false).unwrap(), vec![T]);
         assert!(j.signed_lock_rows().unwrap().is_empty());
+    }
+
+    /// A step funded again after a lock that was never sent has the second
+    /// lock only, also once its `Sent` row makes every marker stand.
+    #[test]
+    fn a_step_funded_again_keeps_the_last_lock_only() {
+        let j = journal();
+        let step = "registration/d/funding";
+        let input = [StoredOutPoint {
+            txid: [8; 32],
+            vout: 0,
+        }];
+        for (n, end) in [(1, Resolution::NotSent), (2, Resolution::Sent)] {
+            j.insert_funding_step(&W, step, &T, &KEY, 1).unwrap();
+            j.insert_signed_lock(&W, step, &T, &[n; 32], &input, 1)
+                .unwrap();
+            j.resolve(&W, &T, end, 1).unwrap();
+        }
+        let locks = j.load_calls().unwrap().signed_locks;
+        assert_eq!(locks.iter().map(|l| l.txid).collect::<Vec<_>>(), [[2; 32]]);
     }
 
     /// A `Sent` row keeps the step's signed locks standing.
@@ -4665,6 +4744,7 @@ mod tests {
 
     fn dispatched(activity: [u8; 32], st_hash: [u8; 32]) -> NewShieldedArtifact {
         NewShieldedArtifact {
+            source_account: 0,
             activity,
             origin: ArtifactOrigin::Dispatched,
             st_hash: Some(st_hash),
@@ -4740,7 +4820,7 @@ mod tests {
             .conn()
             .query_row("SELECT v FROM meta WHERE k = 'schema'", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(schema, 12);
+        assert_eq!(schema, 13);
         assert_eq!(v10_rows(&j), before, "the 0.1 tables are unchanged");
         assert_eq!(
             j.load().unwrap().1.len(),
@@ -4765,6 +4845,7 @@ mod tests {
             }
         );
         let redrive = |activity: [u8; 32], st_hash: [u8; 32]| ShieldedArtifact {
+            source_account: 0,
             activity,
             origin: ArtifactOrigin::ImportedRedrive,
             st_hash: Some(st_hash),
@@ -4784,6 +4865,7 @@ mod tests {
                 redrive([1; 32], [10; 32]),
                 redrive([2; 32], [20; 32]),
                 ShieldedArtifact {
+                    source_account: 0,
                     activity: [3; 32],
                     origin: ArtifactOrigin::ImportedMarker,
                     st_hash: None,
@@ -4925,6 +5007,7 @@ mod tests {
     fn a_new_artifact_without_st_hash_is_refused() {
         let j = journal();
         let artifact = |origin, st_hash| NewShieldedArtifact {
+            source_account: 0,
             activity: [1; 32],
             origin,
             st_hash,
@@ -5095,7 +5178,8 @@ mod tests {
                         anchor,
                         None::<Vec<u8>>,
                         "registered",
-                        1
+                        1,
+                        0
                     ],
                 ),
                 what,
@@ -5578,6 +5662,38 @@ mod tests {
             j.consumed_creates(&W, &[[30; 32]]).unwrap(),
             BTreeSet::from([[30; 32]])
         );
+    }
+
+    #[test]
+    fn tip_account_survives_reopen_and_v12_spends_default_to_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DISPATCH_DB_FILE);
+        let old = dispatched([1; 32], [2; 32]);
+        let j = ready(&path, 1);
+        j.record_shielded_artifact(&W, &old, 2).unwrap();
+        drop(j);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE shielded_artifact DROP COLUMN source_account;
+             UPDATE meta SET v=12 WHERE k='schema';",
+            )
+            .unwrap();
+        let j = ready(&path, 3);
+        let mut tip = dispatched([3; 32], [4; 32]);
+        tip.source_account = 0x4000_0002;
+        j.record_shielded_artifact(&W, &tip, 4).unwrap();
+        drop(j);
+        assert!(matches!(
+            DispatchJournal::open_as_schema(&path, 5, 12).unwrap(),
+            JournalOpen::NewerSchema(13)
+        ));
+        let j = ready(&path, 6);
+        let rows = j.shielded_artifacts(&W).unwrap();
+        assert_eq!(rows[0].source_account, 0);
+        assert_eq!(rows[1].source_account, tip.source_account);
+        tip.source_account = 0;
+        assert!(j.record_shielded_artifact(&W, &tip, 7).is_err());
     }
 
     /// A registered artifact holds its wallet and reserves its notes.

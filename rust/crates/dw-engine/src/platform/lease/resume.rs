@@ -45,8 +45,9 @@
 //! rows again). The coordinator lives in J; J is never held across the
 //! library call or any await.
 //!
-//! **Ending.** Close's `abort_tasks` aborts every pass (its row tasks with
-//! it), and no pass starts once close froze the table. Closing a wallet
+//! **Ending.** An SPV stop ([`LeaseTable::spv_stopped`]) and close's
+//! `abort_tasks` abort every pass (its row tasks with it), and no pass starts
+//! once close froze the table. Closing a wallet
 //! ([`LeaseTable::wallet_closed`]) or removing it ends its pass and forgets
 //! which of its rows were resumed: they block its funding again until the
 //! pass that runs when it is opened again. A pass that was ended notes
@@ -125,7 +126,7 @@ impl Passes {
         }
     }
 
-    /// Ends every pass (close).
+    /// Ends every pass (an SPV stop, close).
     pub(super) fn abort_all(&mut self) {
         for (_, p) in self.running.drain() {
             if let Some(task) = p.task {
@@ -148,10 +149,15 @@ impl LeaseTable {
         self.request_resume(None);
     }
 
-    /// SPV has stopped: no pass starts until it starts again, which runs
-    /// one for every loaded wallet. A pass running now finishes.
+    /// SPV stops: running passes end, and none starts until it starts
+    /// again, which runs one for every loaded wallet. A resume that sent its
+    /// lock holds the SPV client for up to 65 s, waiting for the network to
+    /// accept it, and the library's stop waits for the client without a limit.
     pub(crate) fn spv_stopped(&self) {
-        self.with_j(|i, _| i.mode_b.passes.armed = false);
+        self.with_j(|i, _| {
+            i.mode_b.passes.armed = false;
+            i.mode_b.passes.abort_all();
+        });
     }
 
     /// Runs a pass for `wallet`, or for every loaded wallet (`None`): an
@@ -230,8 +236,8 @@ impl LeaseTable {
         };
         // Registered so close aborts it. Aborted here when close ran since
         // the J step above (its `abort_tasks` already ran), or when the
-        // pass was ended meanwhile (the wallet closed or removed: its
-        // `end` found no handle); a pass that already finished is not hurt.
+        // pass was ended meanwhile (SPV stopped, the wallet closed or
+        // removed: its end found no handle); a pass that already finished is not hurt.
         self.with_j(|i, _| match i.mode_b.passes.running.get_mut(&wallet) {
             Some(p) if p.id == id && !i.closed => p.task = Some(task),
             _ => task.abort(),
@@ -284,7 +290,7 @@ impl LeaseTable {
                 match done {
                     Ok((txid, Resumed::Ran | Resumed::Suppressed)) => {
                         if !self.note_resumed_by(wallet, txid, id) {
-                            // Ended (wallet closed or removed): nothing more.
+                            // Ended: nothing more.
                             return;
                         }
                     }

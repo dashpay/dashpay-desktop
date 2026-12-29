@@ -48,7 +48,9 @@ export const DEFAULT_DUST = 1000;
 
 /** The threshold typed in General, or why it is not one (1..=1,000,000 duffs). */
 export function dustThreshold(text: string): number | string {
-  const t = text.trim().replace(/[,\s]/g, "");
+  // Whole duffs: a comma or space groups thousands, or it is no number ("1000,5" is not 10005).
+  const typed = text.trim();
+  const t = /^[1-9]\d{0,2}(?:[,\s]\d{3})+$/.test(typed) ? typed.replace(/[,\s]/g, "") : typed;
   if (!/^\d+$/.test(t)) return OptionsText.dustThresholdInvalid;
   const n = Number(t);
   return n >= 1 && n <= MAX_DUST ? n : OptionsText.dustThresholdInvalid;

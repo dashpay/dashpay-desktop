@@ -5,7 +5,7 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as cmd from "../api/generated/commands";
-import { findContact } from "../contacts/model";
+import { findContact, shortId } from "../contacts/model";
 import { contactLetters, txTitle } from "../format/tx";
 import { IDENTITY } from "./dashpay";
 import { installFixture } from "./index";
@@ -33,7 +33,7 @@ describe("fixture history contacts", () => {
     expect(refund.counterparty?.identity).toBe(IDENTITY.bob);
     expect([txTitle(refund), contactLetters(refund.counterparty)]).toEqual(["Coffee refund", "BB"]);
     const named = rows.filter((r) => r.counterparty).map((r) => [txTitle(r), contactLetters(r.counterparty)]);
-    expect(named).toEqual(expect.arrayContaining([["Bob Builder", "BB"], ["@dave", "D"], ["Received", null], ["Judy", "J"]]));
+    expect(named).toEqual(expect.arrayContaining([["Bob Builder", "BB"], ["@dave", "D"], [shortId(IDENTITY.mateo), null], ["Judy", "J"]]));
     expect(named).toHaveLength(6);
   });
 

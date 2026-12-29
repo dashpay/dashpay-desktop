@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { artifactPath, authorize, fixtureUrl, fontsReady, selectWallet, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { artifactPath, authorize, fixtureUrl, fontsReady, selectWallet, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
 // DP2-09: the bell's popover and the Notifications page on the fixture backend, whose journal
 // holds alice's events (src/fixture/dashpay.ts `journal`). IOS-075 is the parity ID: a request
@@ -56,21 +56,21 @@ test("IOS-075 the bell lists the requests and the new events, marks them read, a
 test("IOS-075 accepts a request from the bell under a passphrase grant", async ({ page }) => {
   const errors = await open(page);
   await openBell(page);
-  await expect(request(page, "heidi").getByTestId("bell-accept")).toHaveAccessibleName("Accept heidi");
+  await expect(request(page, "heidi").getByTestId("bell-accept")).toHaveAccessibleName("Accept @heidi");
   const seeAll = page.getByTestId("bell-see-all");
   await expect(seeAll).toBeVisible();
   const before = await seeAll.boundingBox();
   await request(page, "heidi").getByTestId("bell-accept").click();
   await expect(page.getByTestId("grant-sheet")).toBeVisible();
-  await authorize(page);
-  await expect(page.locator(".toast-host")).toHaveText("You and heidi are now contacts.");
+  await authorize(page, "pending");
+  await expect(page.locator(".toast-host")).toHaveText("You and @heidi are now contacts.");
   await expect(request(page, "heidi")).toHaveCount(0);
   await expect(page.getByTestId("bell-request")).toHaveCount(1);
   expect(await seeAll.boundingBox()).toEqual(before);
   // The popover stayed open through the passphrase sheet; Contacts lists heidi as a contact.
   await page.keyboard.press("Escape");
   await page.getByTestId("sidebar-contacts").click();
-  await expect(page.getByTestId("contacts-group-contacts").locator(".contact-row-name")).toContainText(["heidi"]);
+  await expect(page.getByTestId("contacts-group-contacts").locator(".contact-row-name")).toContainText(["@heidi"]);
   expect(errors).toEqual([]);
 });
 
@@ -78,14 +78,13 @@ test("D4 an accept that ends after the popover closed says so in a toast", async
   await open(page);
   await openBell(page);
   const release = await page.evaluateHandle(() => window.__dwFixture!.hold("dashpay_accept_request"));
-  await request(page, "heidi").getByTestId("bell-accept").click();
-  await authorize(page);
+  await authorize(page, request(page, "heidi").getByTestId("bell-accept"));
   // The fixture applies the accept and holds its reply: the action still runs.
   await expect(request(page, "Grace Hopper").getByTestId("bell-accept")).toBeDisabled();
   await bell(page).click();
   await expect(popover(page)).toHaveCount(0);
   await release.evaluate((r) => r());
-  await expect(page.locator(".toast")).toHaveText("You and heidi are now contacts.");
+  await expect(page.locator(".toast")).toHaveText("You and @heidi are now contacts.");
 });
 
 test("D27 a wallet switch from the keyboard closes the bell; the other wallet's events stay unread", async ({ page }) => {
@@ -124,12 +123,11 @@ test("D27 an accept that ends after a wallet switch says so under its wallet's n
   const walletA = (await picker.locator(".toolbar-wallet-name").textContent())!;
   await openBell(page);
   const release = await page.evaluateHandle(() => window.__dwFixture!.hold("dashpay_accept_request"));
-  await request(page, "heidi").getByTestId("bell-accept").click();
-  await authorize(page);
+  await authorize(page, request(page, "heidi").getByTestId("bell-accept"));
   await selectWallet(page, { index: 1 });
   await expect(popover(page)).toHaveCount(0);
   await release.evaluate((r) => r());
-  await expect(page.locator(".toast")).toHaveText(`${walletA}: You and heidi are now contacts.`);
+  await expect(page.locator(".toast")).toHaveText(`${walletA}: You and @heidi are now contacts.`);
   // The accept was wallet A's: wallet B's request from heidi still waits.
   await openBell(page);
   await expect(request(page, "heidi")).toHaveCount(1);
@@ -139,15 +137,13 @@ test("D28 after a keyboard accept, focus goes to the next request, then to the p
   const errors = await open(page);
   await openBell(page, "keyboard");
   await request(page, "heidi").getByTestId("bell-accept").focus();
-  await page.keyboard.press("Enter");
-  await authorize(page);
-  await expect(page.locator(".toast-host")).toHaveText("You and heidi are now contacts.");
+  await authorize(page, () => page.keyboard.press("Enter"));
+  await expect(page.locator(".toast-host")).toHaveText("You and @heidi are now contacts.");
   await expect(request(page, "heidi")).toHaveCount(0);
   await expect(request(page, "Grace Hopper").locator(".bell-row-open")).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(request(page, "Grace Hopper").getByTestId("bell-accept")).toBeFocused();
-  await page.keyboard.press("Enter");
-  await authorize(page);
+  await authorize(page, () => page.keyboard.press("Enter"));
   await expect(page.getByTestId("bell-request")).toHaveCount(0);
   await expect(popover(page).getByRole("heading", { name: "Notifications" })).toBeFocused();
   expect(errors).toEqual([]);
@@ -166,8 +162,7 @@ test("D28 on the page, an ignored request hands focus to the next one, the last 
   await expect(requests.getByTestId("bell-request")).toHaveCount(1);
   await expect(requests.locator(".bell-row-open")).toBeFocused();
   await page.keyboard.press("Tab");
-  await page.keyboard.press("Enter");
-  await authorize(page);
+  await authorize(page, () => page.keyboard.press("Enter"));
   await expect(requests).toHaveCount(0);
   await expect(page.getByTestId("page-notifications").locator("h1")).toBeFocused();
 });
@@ -231,7 +226,7 @@ const STATES: Record<string, { scenario: string; go: (page: Page) => Promise<unk
   },
 };
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   for (const [name, { scenario, go }] of Object.entries(STATES)) {
     test(`notifications ${name} ${theme}: 0 serious axe issues`, async ({ page }, info) => {
       const errors = await open(page, scenario, theme);

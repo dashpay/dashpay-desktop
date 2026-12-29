@@ -175,6 +175,8 @@ export class PlatformShieldFlow extends Model {
 
   /** Confirm & move: the quote's grant, then `platform_shield` of the amount Continue asked for. */
   async confirm(): Promise<void> {
+    // What the press that starts this named, taken before anything else is awaited.
+    const named = this.grants.pressed();
     const q = this.quote;
     const amount = this.amount;
     if (this.running || !q || !amount) return;
@@ -188,7 +190,7 @@ export class PlatformShieldFlow extends Model {
         this.step = "running";
         this.changed();
         return this.api.platformShield(this.walletId, amount, g.id);
-      });
+      }, undefined, undefined, named);
       if (got) {
         this.outcome = got.value;
         this.step = "done";

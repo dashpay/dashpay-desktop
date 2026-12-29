@@ -30,7 +30,7 @@ use crate::{
 pub(crate) const PHRASE: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const COIN: u64 = 100_000_000;
-const PASS: &[u8] = b"pass phrase";
+pub(crate) const PASS: &[u8] = b"pass phrase";
 
 /// A regtest session with a plain or encrypted vault and one wallet (also
 /// the governance vote tests').
@@ -760,6 +760,50 @@ fn a_lease_does_not_compose_window_grants_past_the_spend_limit() {
     f.lease(FlowKind::AcceptAndPay, &[platform, typed]).unwrap();
 }
 
+/// A write that hands over a username or tokens takes only a grant a
+/// credential was given for: the window's is refused and kept, and so is a
+/// lease, which does not say how its grants were given. An unencrypted
+/// vault has no credential to ask for.
+#[test]
+fn a_hand_over_takes_only_a_grant_a_credential_was_given_for() {
+    let f = fixture(true);
+    let begin = |grant: &str| {
+        f.engine.block_on(f.session.begin_asked_lease(
+            f.wallet,
+            FlowKind::MarketplaceTrade,
+            grant.to_owned(),
+        ))
+    };
+    let window = f.platform_op(0, 1_000);
+    assert_eq!(
+        begin(&window).unwrap_err(),
+        LeaseError::NeedsGrant(BudgetPurpose::Credits)
+    );
+    // The same grant still does what the window is for.
+    let bought = f
+        .lease(FlowKind::MarketplaceTrade, std::slice::from_ref(&window))
+        .unwrap();
+    assert_eq!(begin(&bought.id_string()).unwrap_err(), LeaseError::Invalid);
+    let typed = f.grant(
+        GrantPurpose::PlatformOp {
+            max_duffs: 0,
+            max_credits: 1_000,
+        },
+        Credential::Passphrase(PASS),
+    );
+    begin(&typed).unwrap();
+    assert_eq!(begin(&typed).unwrap_err(), LeaseError::Invalid);
+
+    let f = fixture(false);
+    let grant = f.platform_op(0, 1_000);
+    f.engine
+        .block_on(
+            f.session
+                .begin_asked_lease(f.wallet, FlowKind::TokenTransfer, grant),
+        )
+        .unwrap();
+}
+
 /// A lease made from signing-window grants keeps the signers it issued
 /// when the window ends: they run to the lease's own caps and lifetime.
 /// Window grants not yet in a lease end with the window.
@@ -1157,6 +1201,28 @@ fn the_synchronous_lock_returns_after_its_gate_and_done_carries_the_report() {
     assert_eq!(own.state(), Some(LeaseState::Revoked(RevokeCause::Lock)));
     assert!(report.flows.iter().any(|r| r.lease == own.id_string()));
     assert_eq!(own.view().unwrap().key_expires_in_secs, None, "key dropped");
+}
+
+/// A close has sealed the session's gate and not yet locked: the admitted
+/// locks are refused, and the host's fail-closed lock still locks, revokes
+/// the leases and emits the lock.
+#[test]
+fn the_unadmitted_lock_locks_once_a_close_sealed_the_gate() {
+    let f = fixture(true);
+    let l = f
+        .lease(FlowKind::Registration, &[f.platform_op(1_000, 1_000)])
+        .unwrap();
+    let sealed = f.session.gate.pause().commit();
+    assert!(f.engine.block_on(f.session.auto_lock_vault()).is_err());
+    assert!(f.session.lock_vault_sync().is_err());
+    assert_eq!(f.session.vault().status().state, LockState::Unlocked);
+    let status = f.session.lock_vault_unadmitted();
+    assert_eq!(status.state, LockState::Locked);
+    assert_eq!(f.session.vault().status().state, LockState::Locked);
+    assert_eq!(l.state(), Some(LeaseState::Revoked(RevokeCause::Lock)));
+    assert_eq!(f.lock_events().last(), Some(&LockState::Locked));
+    drop(sealed);
+    f.eventually("LockProgress::Done", || !f.rec.done().is_empty());
 }
 
 #[test]
@@ -1656,18 +1722,23 @@ fn r1_f3_the_real_spv_dispatch_stops_at_the_permit_deadline() {
             .await
             .unwrap();
         let wallet = f.session.wallet(&f.wallet).await.unwrap();
-        let held = wallet.state_mut().await;
+        let pause = Arc::new(crate::coins::TestPause::default());
+        *f.session.hub.pause_hand_off.lock().unwrap() = Some(Arc::clone(&pause));
         let task = tokio::spawn({
             let d = Arc::clone(&d);
             async move { d.broadcast(p).await }
         });
         tokio::time::timeout(Duration::from_secs(5), async {
-            while l.view().unwrap().in_flight == 0 {
+            while !pause.reached.load(std::sync::atomic::Ordering::SeqCst) {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         })
         .await
         .unwrap();
+        assert!(l.view().unwrap().in_flight > 0);
+        let held = wallet.state_mut().await;
+        pause.release.notify_one();
+        tokio::time::sleep(Duration::from_millis(100)).await;
         f.session.lock_vault().await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         // The library call is dropped at the deadline and the attempt
@@ -1865,17 +1936,15 @@ fn mode_b_a_funding_permit_counts_its_signer_and_the_facade_reads_its_status() {
     ));
     assert!(permit.signatures().locked());
     assert_eq!(permit.signatures().released(), 1);
-    assert_eq!(permit.finish(false), FlowOutcome::MaybeSent);
-    // No lock carrying the signature was stored, so none was recorded; but
-    // the call released one (its `funding_release` row), and a lock the
-    // library sends without storing it would be recorded nowhere else
-    // (review P2b r6 R6-01): possibly sent.
+    // An input was refused, so no transaction of the call is complete: its
+    // release row counts for nothing.
     assert!(s.leases.call_step(f.wallet, STEP).released.is_some());
+    assert_eq!(permit.finish(false), FlowOutcome::Cancelled);
     assert_eq!(
         f.engine
             .block_on(dashpay.dispatch_status(STEP.into()))
             .unwrap(),
-        Some(DispatchState::MaybeSent)
+        Some(DispatchState::NotSent)
     );
     // A resumable step id reads its marker: none here.
     assert_eq!(
@@ -1889,6 +1958,43 @@ fn mode_b_a_funding_permit_counts_its_signer_and_the_facade_reads_its_status() {
             .block_on(dashpay.dispatch_status("not a step".into())),
         Err(PlatformError::InvalidArgument { .. })
     ));
+}
+
+/// A key refused once the build got its credit key says nothing about the
+/// lock: the library may have sent it without storing it (review P2b r6
+/// R6-01), so the call reads possibly sent.
+#[test]
+fn mode_b_a_refusal_after_the_credit_key_reads_possibly_sent() {
+    use key_wallet::Signer as _;
+    use std::str::FromStr;
+
+    const STEP: &str = "registration/1/funding";
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.registration_draft(0);
+    let s = &f.session;
+    let grant = f.platform_op(10_000_000, 0);
+    let l = f.lease(FlowKind::Registration, &[grant]).unwrap();
+    let key = FundingKey {
+        funding_type: platform_wallet::AssetLockFundingType::IdentityRegistration,
+        identity_index: 0,
+        account: 0,
+    };
+    let (what, step) = ("create_funded_asset_lock_proof", STEP.into());
+    let permit =
+        (f.engine).block_on(s.funding_call_permit(&l, what, 1_000_000, step, key, f.fence()));
+    let permit = permit.unwrap();
+    let signer = permit.funding_signer().unwrap();
+    let path = key_wallet::DerivationPath::from_str("m/44'/1'/0'/0/0").unwrap();
+    (f.engine.block_on(signer.sign_ecdsa(&path, [1; 32]))).unwrap();
+    f.engine.block_on(signer.public_key(&path)).unwrap();
+    s.vault().lock();
+    assert!(f.engine.block_on(signer.public_key(&path)).is_err());
+    assert_eq!(permit.finish(false), FlowOutcome::MaybeSent);
+    assert_eq!(
+        s.leases.funding_status(f.wallet, STEP),
+        Some(DispatchState::MaybeSent)
+    );
 }
 
 /// One lock per call (O-1): once a lock the call signed is recorded, the
@@ -2412,6 +2518,32 @@ fn repair_of_a_stuck_drain_is_refused_while_mixing_or_a_move_runs() {
         s.leases.funding_status(f.wallet, STEP),
         Some(DispatchState::MaybeSent)
     );
+}
+
+/// The chain settles a shield an earlier process left possibly sent, never a
+/// registration: its row names the lock and its user starts past it.
+#[test]
+fn the_chain_settles_no_registration() {
+    for (step, candidates) in [("shield/0/funding", 1), ("registration/1/funding", 0)] {
+        let mut f = fixture(false);
+        match candidates {
+            1 => {
+                let coin = f.credit_coinjoin(1, COIN);
+                f.stuck_drain(step, 70, &[coin]);
+            }
+            _ => {
+                let coin = f.credit(1, COIN);
+                f.stuck_signing(step, 70, &[coin]);
+            }
+        }
+        assert!(f.session.leases.unsent_steps(f.wallet).is_empty(), "{step}");
+        f.reopen();
+        f.refresh();
+        let status = f.session.leases.funding_status(f.wallet, step);
+        assert_eq!(status, Some(DispatchState::MaybeSent), "{step}");
+        let found = f.session.leases.unsent_steps(f.wallet);
+        assert_eq!(found.len(), candidates, "{step}");
+    }
 }
 
 /// E0-04 §6.5 (C9), commit 7, on a real session: Repair's "Resolve stuck

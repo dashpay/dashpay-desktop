@@ -14,8 +14,7 @@
 #   windows  the NSIS installer: installed silently per user (HKCU\Software\Classes), links
 #            opened with `cmd /c start` (a second launch that forwards them).
 #
-# The app must be built with the `selftest` feature (`--selftest-link-trace`), and $DWCLI (default
-# `dwcli` on PATH) saves the cold start's network choice (`dwcli network set`). It is launched
+# The app must be built with the `selftest` feature (`--selftest-link-trace`). It is launched
 # once with a link argument on regtest; the script waits for each step in the link trace:
 # `received <source> <scheme>` from the shell and `routed <route>` from the renderer
 # (dw-app shell/links.rs, apps/desktop/src/app/shellBridge.ts). The data root is the platform
@@ -159,7 +158,7 @@ case "$os" in
     for scheme in dash pay dashwallet dashpay dash-key; do
       grep -qE "^MimeType=(.*;)?x-scheme-handler/$scheme(;|$)" "$desktop" || fail "$desktop does not claim x-scheme-handler/$scheme"
     done
-    grep -q '^Exec=.* %u$' "$desktop" || fail "$desktop does not pass the link (%u): $(grep '^Exec=' "$desktop")"
+    grep -q '^Exec=.* -- %u$' "$desktop" || fail "$desktop does not end options before the link (%u): $(grep '^Exec=' "$desktop")"
     # Software centres show the AppStream metainfo's name, developer, license and icon (launchable).
     metainfo="$root/usr/share/metainfo/org.dash.wallet.desktop.metainfo.xml"
     [[ -f $metainfo ]] || fail "no AppStream metainfo in $bundle"
@@ -267,8 +266,8 @@ kill -0 "$app_pid" 2>/dev/null || fail "the app is no longer running"
 # and saved no network choice, so this one would be a first run: Welcome asks for the network and
 # the link waits in the shell's queue for that choice (#1867; dw-app's
 # a_first_run_link_waits_for_the_network_choice). A returning user has a choice saved, here
-# mainnet through `dwcli network set`, which shares the app's network.json; its network opens and
-# a request is routed on any network.
+# mainnet in network.json (the format dw_engine::network_choice::write_network_choice writes);
+# its network opens and a request is routed on any network.
 stop_app
 app_pid=
 case "$os" in
@@ -278,11 +277,8 @@ case "$os" in
 esac
 # The first launch's regtest folder: the root the OS-started launch opens too.
 [[ -d "$data_root/regtest" ]] || fail "no regtest folder in $data_root: not the app's default data root"
-dwcli_root=$data_root
-[[ "$os" != windows ]] || dwcli_root=$(cygpath -w "$data_root")
 step "saving the network choice (mainnet)"
-saved=$("${DWCLI:-dwcli}" --datadir "$dwcli_root" network set mainnet) || fail "dwcli network set failed: $saved"
-[[ "$saved" == *'"network":"mainnet"'* ]] || fail "dwcli network set answered: $saved"
+printf '{\n  "network": "mainnet"\n}\n' > "$data_root/network.json"
 case "$os" in
   macos) launchctl setenv DW_SELFTEST_LINK_TRACE "$trace" ;;
   *) export DW_SELFTEST_LINK_TRACE="$trace" ;;
@@ -305,7 +301,8 @@ esac
 
 # An AppImage (U-01 D26): nothing is registered until the app runs, which then claims each
 # scheme that has no handler, for its own file. A stand-in runs the extracted binary with
-# $APPIMAGE and $APPDIR set, as the AppImage runtime does; its path has a space and a `$`, so the
+# $APPIMAGE and $APPDIR set, as the AppImage runtime does, and with a `--` before the arguments,
+# as its AppRun does from the bundled `Exec=dashpay-desktop -- %u`; its path has a space and a `$`, so the
 # entry runs it through a plain symlink. A handler the user chose (pay:) and one an installed
 # app's entry declares (dash:, a system mimeinfo.cache) are left alone.
 if [[ "$os" == linux ]]; then
@@ -324,7 +321,7 @@ if [[ "$os" == linux ]]; then
   done
   appimage="$work/My Apps/Dash \$Wallet.AppImage"
   mkdir -p "$work/My Apps"
-  printf '#!/bin/sh\nexec "%s" "$@"\n' "$exe" > "$appimage"
+  printf '#!/bin/sh\nexec "%s" -- "$@"\n' "$exe" > "$appimage"
   chmod +x "$appimage"
   step "AppImage launch"
   # The bundle's GTK hook (linuxdeploy-plugin-gtk) puts its own share/ first, whose
@@ -339,7 +336,7 @@ if [[ "$os" == linux ]]; then
   done
   entry="$XDG_DATA_HOME/applications/dashpay-desktop-appimage.desktop"
   cp "$entry" "$out/"
-  grep -qxF "Exec=$XDG_DATA_HOME/applications/.dashpay-desktop.AppImage %u" "$entry" || fail "the entry does not run the AppImage's link: $(grep '^Exec=' "$entry")"
+  grep -qxF "Exec=$XDG_DATA_HOME/applications/.dashpay-desktop.AppImage -- %u" "$entry" || fail "the entry does not end options before the AppImage's link: $(grep '^Exec=' "$entry")"
   grep -qxF "MimeType=x-scheme-handler/dashwallet;x-scheme-handler/dashpay;x-scheme-handler/dash-key;" "$entry" || fail "the entry claims $(grep '^MimeType=' "$entry")"
   icon="$XDG_DATA_HOME/icons/hicolor/256x256/apps/dashpay-desktop-appimage.png"
   grep -qxF "Icon=$icon" "$entry" || fail "the entry shows $(grep '^Icon=' "$entry")"

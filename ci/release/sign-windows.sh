@@ -140,7 +140,7 @@ sig_pem="$sigs_dir/win/$exe_name.pem"
 signed_out="$out_dir/dist/$exe_name"
 
 app_name="DashPay Desktop"
-app_url="https://github.com/PastaPastaPasta/dashwallet-desktop"
+app_url="https://github.com/dashpay/dashpay-desktop"
 
 if [[ -n "$jsign_jar" ]]; then
   # jsign signs in place. The token or password is read by jsign from the named environment variable.

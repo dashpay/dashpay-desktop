@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# The `cargo` that `tauri android` and `tauri ios` find first on PATH (scripts/tauri.mjs,
+# scripts/ios-tauri.sh; docs/mobile.md, "Phone libraries"). The CLI's mobile build runs
+# `cargo build --package dw-app --target <phone> --lib` and takes libdw_app.so (Android) or
+# libdw_app.a (iOS) from the target directory; dw-app is an rlib so the desktop never links
+# them. That one call becomes `cargo rustc --lib --crate-type cdylib|staticlib`; every other
+# call goes to the real cargo unchanged.
+set -euo pipefail
+if [ -n "${DW_MOBILE_CARGO:-}" ]; then
+  echo "mobile-cargo: the real cargo is not on PATH" >&2
+  exit 1
+fi
+export DW_MOBILE_CARGO=1
+here=$(cd "$(dirname "$0")" && pwd)
+PATH=$(printf '%s' "$PATH" | tr ':' '\n' | { grep -vxF "$here" || true; } | paste -sd: -)
+export PATH
+if [ "${1:-}" = build ]; then
+  target='' package='' lib='' prev=''
+  for arg in "$@"; do
+    case "$prev" in
+      --target) target=$arg ;;
+      --package | -p) package=$arg ;;
+    esac
+    case "$arg" in
+      --lib) lib=yes ;;
+      --target=*) target=${arg#--target=} ;;
+      --package=*) package=${arg#--package=} ;;
+    esac
+    prev=$arg
+  done
+  type=''
+  if [ "$package" = dw-app ]; then
+    case "$target" in
+      *-apple-ios*) type=staticlib ;;
+      *-android*) type=cdylib ;;
+    esac
+  fi
+  if [ -n "$type" ]; then
+    shift
+    [ -n "$lib" ] || set -- --lib "$@"
+    # `tauri android build` builds the library, then Gradle's Rust task asks for the same build again. Build scripts
+    # rewrite the Kotlin files they watch, so cargo recompiles tauri and dw-app and links the library a second time.
+    # With DW_MOBILE_CARGO_ONCE (a file; ci/github/android-release-build.sh) a build that succeeded once in this run
+    # is not repeated with the same arguments.
+    once=${DW_MOBILE_CARGO_ONCE:-}
+    if [ -n "$once" ]; then
+      key=$(printf '%s\n' "$type" "$@" | { grep -vxE -- '-v+|--verbose' || true; })
+      if [ -f "$once" ] && [ "$(cat "$once")" = "$key" ]; then
+        echo "mobile-cargo: $package for $target is already built in this run" >&2
+        exit 0
+      fi
+      [ ! -f "$once" ] || echo "mobile-cargo: other arguments than this run's first $package build; building again" >&2
+      cargo rustc --crate-type "$type" "$@"
+      printf '%s\n' "$key" >"$once"
+      exit 0
+    fi
+    exec cargo rustc --crate-type "$type" "$@"
+  fi
+fi
+exec cargo "$@"

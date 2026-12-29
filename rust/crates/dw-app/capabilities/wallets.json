@@ -8,6 +8,7 @@
   "local": true,
   "permissions": [
     "allow-list-wallets",
+    "allow-wallet-names",
     "allow-wallet-info",
     "allow-balance",
     "allow-wallet-scan-height",
@@ -15,6 +16,9 @@
     "allow-import-wallet",
     "allow-import-watch-only",
     "allow-trezor-account",
+    "allow-trezor-prompt",
+    "allow-trezor-reply",
+    "allow-trezor-cancel",
     "allow-import-trezor-account",
     "allow-trezor-verify-address",
     "allow-trezor-message-supported",
@@ -42,6 +46,12 @@
     "allow-delete-address-book-entry",
     "allow-set-tx-label",
     "allow-tx-label",
+    "allow-tx-notes",
+    "allow-set-tx-note",
+    "allow-set-tx-tax-category",
+    "allow-import-tx-notes",
+    "allow-home-pools",
+    "allow-set-home-pools",
     "allow-tx-message"
   ]
 }

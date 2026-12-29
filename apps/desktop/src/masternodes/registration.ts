@@ -3,9 +3,12 @@
 
 import { isAppError, type Backend } from "../api/backend";
 import type { AppError } from "../api/generated/commands";
-import type { CollateralCoin, MnRegistrationPreview, MnRegistrationRequest, MasternodeTypeName, NetworkKind, ProTxKeys } from "../api/generated/types";
+import type { CollateralCoin, MnRegistrationPreview, MnRegistrationRequest, MasternodeTypeName, NetworkKind, ProTxKeys, UiSettings } from "../api/generated/types";
+import { ui } from "../app/ui";
 import { t } from "../i18n";
+import { isExperimentalEnabled } from "../settings/experimental";
 import { DUP_NODE, DUP_SERVICE, PAYEE_REUSE } from "./protxReasons";
+import { typedAmount } from "../format/typedAmount";
 
 const P = "masternodes.register";
 
@@ -14,10 +17,13 @@ export type Step = (typeof STEPS)[number] | "prove" | "done";
 
 export type Runner = "hosted" | "self";
 
-/** A registration may be prepared and sent on testnet, regtest and devnet. Mainnet stays off until
- * a registration's locked coins can always come back (D14). Still loading: off. */
-export const registrationSends = (network: { kind: string } | null | undefined): boolean =>
-  network != null && network.kind !== "mainnet";
+/** A registration may be prepared and sent on testnet, regtest and devnet by default, or wherever
+ * Settings overrides `protxSending`. Still loading: off. */
+export const registrationSends = (
+  network: { kind: string; dirName?: string } | null | undefined,
+  prefs: Pick<UiSettings, "experimentalOverrides"> = ui.get().prefs,
+): boolean =>
+  network != null && isExperimentalEnabled(prefs, { kind: network.kind as NetworkKind, dirName: network.dirName }, "protxSending");
 
 /** The calls a held wizard may make: they read, and lock no coin. */
 export const HELD_CALLS = ["mnRegistrationKeys", "mnPreviewRegistration"] as const;
@@ -118,7 +124,7 @@ const walletNode = (d: RegDraft) => d.runner === "self" && d.nodeFromWallet;
 
 /** Basis points from a percent with at most two decimals, 0–100; `null` when it isn't one. */
 export function shareBasisPoints(text: string): number | null {
-  const s = text.trim() === "" ? "0" : text.trim();
+  const s = text.trim() === "" ? "0" : (typedAmount(text)?.trim() ?? "");
   if (!/^\d{1,3}(\.\d{1,2})?$/.test(s)) return null;
   const bp = Math.round(Number(s) * 100);
   return bp <= 10_000 ? bp : null;
@@ -309,7 +315,7 @@ export function refusalOf(e: unknown, kind: MasternodeTypeName = "regular", serv
       if (reason && UNREACHABLE.includes(reason)) return { step: "operator", field: "service", text: notPublicText(service) };
       if (reason?.startsWith("bad-protx-netinfo")) return { step: "operator", field: "service", text: t(`${P}.error.serviceIpv4`) };
       if (reason?.startsWith("bad-protx-collateral")) return { step: "collateral", field: null, text: t(`${P}.refused.collateral`, { amount: collateralDash(kind) }) };
-      return { step: "review", field: null, text: t(`${P}.refused.rules`, { reason: reason ?? e.message }) };
+      return { step: "review", field: null, text: t(`${P}.refused.rules`, { reason: reason ?? e.code }) };
     case "masternodes.keys_exhausted": {
       const r = role(e);
       const operatorSide = r === "operator" || r === "platform_node";

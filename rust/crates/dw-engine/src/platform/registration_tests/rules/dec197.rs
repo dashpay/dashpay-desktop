@@ -23,10 +23,18 @@ fn start_past(f: &Fixture, lib: &Arc<Fake>, past: &[String]) -> Result<String, R
     ))
 }
 
+/// The chain's tip is block `height`, of `time`.
+fn chain_at(f: &Fixture, height: u32, time: u64) {
+    let mut tracker = f.session.hub.tracker();
+    tracker.set_tip_height(height);
+    tracker.set_tip_time(height, Some(time));
+}
+
 /// The wedge: A's released step with no recorded lock, and the lock its
 /// call signed (`original`), which may be on the wire.
 fn wedged(f: &mut Fixture) -> (i64, OutPoint, Arc<Fake>) {
     let (draft, original) = unlanded(f, Marker::Released);
+    chain_at(f, 1000, crate::events::unix_now());
     let lib = f.fake();
     assert_eq!(
         f.status(&lib, draft).waiting,
@@ -77,6 +85,7 @@ fn dec197_the_override_reads_the_passed_steps_own_release() {
             .unwrap();
         drop(conn);
         super::r8::reopen(f);
+        chain_at(f, 1000, now);
     };
     set_at(&mut f, now - 60);
     assert_eq!(step_of(&f, a).released_at, Some(now - 60));
@@ -149,6 +158,93 @@ fn dec197_the_override_waits_an_hour_after_the_release() {
     );
     assert_eq!(f.rows().len(), 1);
     assert_eq!(lib.counts(), (0, 0));
+}
+
+/// The hour is the chain's where the device clock is far ahead of it: the
+/// release is written at most a week past the tip, so such a clock must not
+/// find it an hour old at once, nor while a new block's time is still unread.
+#[test]
+fn dec197_a_clock_far_ahead_does_not_end_the_wait() {
+    let mut f = fixture(false);
+    let (a, _, lib) = wedged(&mut f);
+    let tip = crate::events::unix_now() - 30 * 24 * HOUR;
+    let past = [a.to_string()];
+    let left = |passed: u64| {
+        let refused = start_past(&f, &lib, &past);
+        match refused {
+            Err(RegistrationError::FundingUnknownRecent { wait_secs, .. }) => wait_secs,
+            other => panic!("{passed}: {other:?}"),
+        }
+    };
+    chain_at(&f, 1000, tip);
+    let views = Views::new(&f.session.leases, f.wallet);
+    views.set_released(a, f.session.leases.release_time());
+    assert_eq!(left(0), Some(HOUR));
+    chain_at(&f, 1000, tip - 30);
+    assert_eq!(left(0), Some(HOUR + 30), "a block dated before its parent");
+    chain_at(&f, 1001, tip + HOUR - 60);
+    assert_eq!(left(HOUR - 60), Some(60));
+    f.session.hub.tracker().set_tip_height(1002);
+    assert_eq!(left(HOUR - 60), Some(60), "its time is not read yet");
+    chain_at(&f, 1002, tip + HOUR);
+    start_past(&f, &lib, &past).unwrap();
+}
+
+/// A clock that was a day ahead at the release and is right now: the wait
+/// named is the one left.
+#[test]
+fn dec197_a_corrected_clock_names_the_wait_that_is_left() {
+    let mut f = fixture(false);
+    let (a, _, lib) = wedged(&mut f);
+    let now = crate::events::unix_now();
+    chain_at(&f, 1000, now);
+    let views = Views::new(&f.session.leases, f.wallet);
+    views.set_released(a, now + 24 * HOUR);
+    let refused = start_past(&f, &lib, &[a.to_string()]);
+    assert!(
+        matches!(
+            &refused,
+            Err(RegistrationError::FundingUnknownRecent { wait_secs: Some(w), .. })
+                if (25 * HOUR - 60..=25 * HOUR).contains(w)
+        ),
+        "{refused:?}"
+    );
+}
+
+/// A release an earlier version wrote by such a clock alone, later than any
+/// it writes now, is an hour old by the same clock.
+#[test]
+fn dec197_an_earlier_versions_release_by_a_clock_far_ahead_passes() {
+    let mut f = fixture(false);
+    let (a, _, lib) = wedged(&mut f);
+    let now = crate::events::unix_now();
+    chain_at(&f, 1000, now - 30 * 24 * HOUR);
+    let views = Views::new(&f.session.leases, f.wallet);
+    views.set_released(a, now - 60);
+    assert!(start_past(&f, &lib, &[a.to_string()]).is_err());
+    views.set_released(a, now - HOUR - 60);
+    start_past(&f, &lib, &[a.to_string()]).unwrap();
+}
+
+/// Before any block's time is known, nothing says how old the release is.
+#[test]
+fn dec197_the_override_waits_for_a_blocks_time() {
+    let mut f = fixture(false);
+    let (draft, _) = unlanded(&mut f, Marker::Released);
+    let lib = f.fake();
+    let views = Views::new(&f.session.leases, f.wallet);
+    views.set_released(draft, crate::events::unix_now() - 2 * HOUR);
+    let refused = start_past(&f, &lib, &[draft.to_string()]);
+    assert!(
+        matches!(
+            &refused,
+            Err(RegistrationError::FundingUnknownRecent {
+                wait_secs: None,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
 }
 
 /// The override is refused while SPV is behind, however old the release.
@@ -265,6 +361,15 @@ fn dec197_the_earlier_lock_showing_up_is_recovered_by_finish() {
     let holders = held_by(&f, original);
     assert_eq!(holders.len(), 1);
     assert!(holders != [a] && holders != [c], "{holders:?}");
+    // What the user was told before starting C: the earlier payment, found
+    // at the library's stand-in index 0, makes an identity of its own.
+    let recovered = f.row(holders[0]);
+    assert_ne!(recovered.identity_index, Some(0));
+    assert_eq!(phase(&recovered), Phase::Done, "{recovered:?}");
+    assert_eq!(
+        recovered.identity,
+        Some(flow::b58(&flow::identity_for(original)))
+    );
     assert_eq!(f.rows().len(), 3);
     f.settle(c);
     let row = f.row(c);

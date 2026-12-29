@@ -30,13 +30,17 @@ const MAX_KEY_QUERY_SCALARS: usize = 4096;
 /// byte rounded up, plus slack for leading zeros.
 const MAX_KEY_BODY_CHARS: usize = (MAX_BODY_BYTES * 1366).div_ceil(1000) + 8;
 const MAX_CALLBACK_UTF16: usize = 512;
+/// Maximum DNS host name length (RFC 1035 / RFC 1123, without a trailing dot).
+pub const MAX_DNS_HOST_LEN: usize = 253;
+/// Maximum DNS label length (RFC 1035).
+pub const MAX_DNS_LABEL_LEN: usize = 63;
 /// How much of the text after `dashpay://` the verb classifier reads.
 const MAX_AUTHORITY_SCALARS: usize = 256;
 
 const DASHPAY_PREFIX: &str = "dashpay://";
 const DASH_KEY_PREFIX: &str = "dash-key:";
 const CONNECT_HOST: &str = "connect";
-const OTHER_KNOWN_HOSTS: [&str; 2] = ["invite", "user"];
+const OTHER_KNOWN_HOSTS: [&str; 3] = ["invite", "sign", "user"];
 
 const VERSION: u8 = 0x02;
 const PUBKEY_LEN: usize = 33;
@@ -143,14 +147,14 @@ pub struct Refusal {
 }
 
 impl Refusal {
-    fn invalid(detail: impl Into<String>) -> Refusal {
+    pub(crate) fn invalid(detail: impl Into<String>) -> Refusal {
         Refusal {
             status: Status::Invalid,
             detail: detail.into(),
         }
     }
 
-    fn unsupported(detail: impl Into<String>) -> Refusal {
+    pub(crate) fn unsupported(detail: impl Into<String>) -> Refusal {
         Refusal {
             status: Status::Unsupported,
             detail: detail.into(),
@@ -187,7 +191,7 @@ pub struct Callback {
 impl Callback {
     /// Strict RFC 3986 characters only, as `URLComponents` takes them
     /// without re-encoding.
-    fn parse(text: &str) -> Result<Callback, Refusal> {
+    pub(crate) fn parse(text: &str) -> Result<Callback, Refusal> {
         let bad = || Refusal::invalid("callback is not an https URL without credentials");
         if text.encode_utf16().count() > MAX_CALLBACK_UTF16 || !is_strict_uri_text(text) {
             return Err(bad());
@@ -710,16 +714,7 @@ fn read_timestamp(bytes: &[u8], what: &str) -> Result<u64, Refusal> {
 /// C0 and C1 controls, DEL, and the bidirectional marks, embeddings,
 /// overrides and isolates.
 fn is_forbidden_in_label(c: char) -> bool {
-    matches!(
-        u32::from(c),
-        0x00..=0x1F
-            | 0x7F..=0x9F
-            | 0x061C
-            | 0x200E
-            | 0x200F
-            | 0x202A..=0x202E
-            | 0x2066..=0x2069
-    )
+    crate::text::is_control_or_bidi(c)
 }
 
 /// Parses an App Connect v2 URI on either carrier, surrounding whitespace
@@ -742,8 +737,8 @@ pub fn is_connect_link(s: &str) -> bool {
 }
 
 /// Whether `s` is a `dashpay://` link whose verb this wallet does not know
-/// (`sign`, or one a later DIP adds): the user is told it needs a newer
-/// wallet. `connect`, `invite` and `user` are known.
+/// (one a later DIP adds): the user is told it needs a newer wallet.
+/// `connect`, `sign`, `invite` and `user` are known.
 pub fn needs_newer_wallet(s: &str) -> bool {
     dashpay_host(s.trim()).is_some_and(|host| {
         !host.is_empty() && host != CONNECT_HOST && !OTHER_KNOWN_HOSTS.contains(&host.as_str())
@@ -754,7 +749,7 @@ pub fn needs_newer_wallet(s: &str) -> bool {
 /// string. A userinfo and a port are dropped, so `dashpay://connect:80` is
 /// still `connect` and refused by the parser. Only the first
 /// [`MAX_AUTHORITY_SCALARS`] scalars after the scheme are read.
-fn dashpay_host(uri: &str) -> Option<String> {
+pub(crate) fn dashpay_host(uri: &str) -> Option<String> {
     let mut chars = uri.chars();
     for expected in DASHPAY_PREFIX.chars() {
         if chars.next()?.to_ascii_lowercase() != expected {
@@ -850,12 +845,12 @@ fn parse_dash_key(uri: &str) -> Result<ConnectUri, Refusal> {
 }
 
 /// The known parameters of a query, form-decoded.
-struct Params(Vec<(String, String)>);
+pub(crate) struct Params(Vec<(String, String)>);
 
 impl Params {
     /// Split on `&`; names and values form-decoded before they are
     /// compared. A repeated known parameter is invalid; others are ignored.
-    fn read(query: &str, known: &[&str]) -> Result<Params, Refusal> {
+    pub(crate) fn read(query: &str, known: &[&str]) -> Result<Params, Refusal> {
         let mut params: Vec<(String, String)> = Vec::new();
         for item in query.split('&').filter(|item| !item.is_empty()) {
             let (name, value) = match item.split_once('=') {
@@ -876,7 +871,7 @@ impl Params {
         Ok(Params(params))
     }
 
-    fn get(&self, name: &str) -> Option<&str> {
+    pub(crate) fn get(&self, name: &str) -> Option<&str> {
         self.0
             .iter()
             .find(|(n, _)| n == name)
@@ -962,12 +957,17 @@ fn is_strict_uri_text(text: &str) -> bool {
     })
 }
 
-/// Dot-separated labels of `[a-z0-9-]`, none empty, the last starting with
-/// a letter: no IP address in any spelling, no brackets, no
-/// percent-encoding and no capitals (a browser lowercases them).
-fn is_plain_host_name(host: &str) -> bool {
+/// Dot-separated DNS labels of 1 to 63 `[a-z0-9-]` characters, at most 253
+/// characters in total, the last starting with a letter: no IP address in any
+/// spelling, no brackets, no percent-encoding, no trailing dot and no capitals
+/// (a browser lowercases them).
+pub fn is_plain_host_name(host: &str) -> bool {
+    if host.is_empty() || host.len() > MAX_DNS_HOST_LEN {
+        return false;
+    }
     host.split('.').all(|label| {
         !label.is_empty()
+            && label.len() <= MAX_DNS_LABEL_LEN
             && label
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')

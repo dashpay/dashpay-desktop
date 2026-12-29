@@ -244,7 +244,7 @@ describe("ErrorBoundary fallbacks", () => {
       }),
     );
     expect(screenHtml).toContain("Something went wrong on this screen");
-    expect(screenHtml).toContain("Any action already started continues in the background");
+    expect(screenHtml).toContain("Anything already started keeps running");
     expect(screenHtml).not.toContain("Your wallet and funds are not affected");
     expect(screenHtml).not.toContain("secret raw message");
     expect(screenHtml).not.toMatch(/\bcredits\b/i);
@@ -265,7 +265,7 @@ describe("ErrorBoundary fallbacks", () => {
       }),
     );
     expect(sheetHtml).toContain("Could not display this panel");
-    expect(sheetHtml).toContain("Try again or close this panel.");
+    expect(sheetHtml).toContain("Try again or close it.");
     expect(sheetHtml).not.toContain("Your wallet and funds are not affected");
     expect(sheetHtml).toContain("Try again");
     expect(sheetHtml).toContain("Close");
@@ -281,8 +281,8 @@ describe("ErrorBoundary fallbacks", () => {
         inert: true,
       }),
     );
-    expect(nonClosableHtml).toContain("Try again to restore it.");
-    expect(nonClosableHtml).not.toContain("or close this panel");
+    expect(nonClosableHtml).toContain("Anything already started keeps running. Try again.");
+    expect(nonClosableHtml).not.toContain("or close it");
     expect(nonClosableHtml).not.toContain('data-testid="sheet-error-close"');
     expect(nonClosableHtml).toContain('class="sheet-scrim" inert=""');
 
@@ -344,7 +344,7 @@ describe("ErrorBoundary fallbacks", () => {
     expect(rootHtml).toContain("Something went wrong");
     expect(rootHtml).toContain("Could not lock: engine busy");
     expect(rootHtml).toContain('data-testid="app-error-lock-failed"');
-    expect(rootHtml).toContain("Any action already started continues in the background");
+    expect(rootHtml).toContain("Anything already started keeps running");
     expect(rootHtml).not.toContain("Your wallet and funds are not affected");
     expect(rootHtml).not.toMatch(/\bcredits\b/i);
     expect(rootHtml).toContain("Reload window");

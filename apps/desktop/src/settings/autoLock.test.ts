@@ -2,13 +2,14 @@
 // input, and firing once.
 
 import { describe, expect, it } from "vitest";
-import { armedFor, AutoLockTimer, type AutoLockClock } from "./autoLock";
+import { armedFor, AutoLockTimer, defaultAutoLockSecs, LOCK_ON_LEAVE_SECS, type AutoLockClock } from "./autoLock";
+import { AUTO_LOCK_CHOICES, autoLockChoices } from "./security";
 
 function clock() {
   let now = 0;
   const timers = new Map<number, { at: number; fn: () => void }>();
   let next = 1;
-  const c: AutoLockClock & { advance(ms: number): void; pending(): number } = {
+  const c: AutoLockClock & { advance(ms: number): void; pending(): number; setBack(ms: number): void } = {
     now: () => now,
     setTimeout: (fn, ms) => {
       timers.set(next, { at: now + ms, fn });
@@ -27,6 +28,7 @@ function clock() {
       now = end;
     },
     pending: () => timers.size,
+    setBack: (ms) => void (now -= ms),
   };
   return c;
 }
@@ -52,6 +54,23 @@ describe("auto lock", () => {
     expect(locks).toBe(1);
     expect(t.armed).toBe(false);
     c.advance(120_000);
+    expect(locks).toBe(1);
+  });
+
+  it("a wall clock set back never holds the lock off; a small NTP step does not lock", () => {
+    const c = clock();
+    const t = new AutoLockTimer(c);
+    let locks = 0;
+    t.arm(60, () => locks++);
+    c.advance(30_000);
+    c.setBack(2_000);
+    t.activity();
+    expect(locks).toBe(0);
+    c.advance(10_000);
+    c.setBack(86_400_000);
+    // The next input, or the timer, finds the lock due.
+    expect(t.expired()).toBe(true);
+    t.activity();
     expect(locks).toBe(1);
   });
 
@@ -122,5 +141,21 @@ describe("auto lock", () => {
     t.activity();
     expect(locks).toBe(1);
     expect(t.armed).toBe(false);
+  });
+});
+
+describe("a phone's Auto-Lock", () => {
+  it("starts at a minute on a phone and never on a computer", () => {
+    expect(defaultAutoLockSecs(true)).toBe(60);
+    expect(defaultAutoLockSecs(false)).toBeNull();
+  });
+
+  it("offers Immediately first and Never last on a phone; a computer's choices are as before", () => {
+    const phone = autoLockChoices(true).map((c) => c.secs);
+    expect(phone[0]).toBe(LOCK_ON_LEAVE_SECS);
+    expect(phone.at(-1)).toBeNull();
+    expect(phone).toEqual([LOCK_ON_LEAVE_SECS, 60, 300, 3600, 86_400, null]);
+    expect(autoLockChoices(false)).toBe(AUTO_LOCK_CHOICES);
+    expect(autoLockChoices(true)[0].label).toBe("Immediately");
   });
 });

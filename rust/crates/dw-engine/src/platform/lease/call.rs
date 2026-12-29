@@ -207,6 +207,11 @@ pub struct SignatureCount {
     /// cap ([`Self::abandon`]): no transaction of its signatures can be
     /// complete, and its signers sign nothing more.
     abandoned: AtomicBool,
+    /// The vault refused a key of the call's build ([`Self::incomplete`]).
+    refused: AtomicBool,
+    /// The credit key was handed out after a signature: the build may have
+    /// ended in a complete lock, which a later refusal says nothing about.
+    built: AtomicBool,
 }
 
 /// One signature asked of the vault under a [`SignatureCount`] (counted in
@@ -321,6 +326,31 @@ impl SignatureCount {
     /// Whether [`Self::abandon`] ran.
     pub(crate) fn abandoned(&self) -> bool {
         self.abandoned.load(Ordering::SeqCst)
+    }
+
+    /// The vault refused an input's signature or the lock's credit key (it
+    /// locked partway): the call's signers sign nothing more.
+    pub(crate) fn note_refused(&self) {
+        if !self.built.load(Ordering::SeqCst) {
+            self.refused.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The vault handed out a public key, the lock's credit key when an
+    /// input is signed already.
+    pub(crate) fn note_key(&self) {
+        if self.released() > 0 {
+            self.built.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether the vault refused a key before any lock of the call was
+    /// recorded. Without an input's signature no transaction is complete, as
+    /// after [`Self::abandon`]; without the credit key the library's builder
+    /// drops the one it signed, before it tracks or sends it (key-wallet
+    /// `asset_lock_builder.rs`). So nothing of the call can be sent.
+    pub(crate) fn incomplete(&self) -> bool {
+        self.refused.load(Ordering::SeqCst) && !self.recorded.load(Ordering::SeqCst)
     }
 
     pub(crate) fn note_locked(&self) {
@@ -800,7 +830,8 @@ impl CallPermit {
     /// its signer refused a signature before the transaction was complete
     /// (the asset-lock input bound, `lock_inputs`: the builder returns the
     /// signer's error before a complete transaction exists, key-wallet
-    /// `transaction_builder.rs:939-940`). Its end then reads `Cancelled`, the
+    /// `transaction_builder.rs:939-940`), or the library refused to send its
+    /// lock and dropped it (`unsent.rs`). Its end then reads `Cancelled`, the
     /// step resolved `NotSent`, though signatures were released; unless an
     /// earlier call of the step may be out (`prior_marker`).
     pub(crate) fn abort_unsent(&self) {
@@ -863,12 +894,16 @@ impl CallPermit {
     /// the spend may be, and the permit keeps its quote. None once the
     /// permit ended.
     pub(crate) fn shielded_keys(&self) -> Result<OrchardKeySet, LeaseError> {
+        self.shielded_account_keys(dw_vault::SHIELDED_ACCOUNT)
+    }
+
+    pub(crate) fn shielded_account_keys(&self, account: u32) -> Result<OrchardKeySet, LeaseError> {
         let key = self.lease.call_shielded_spend_key()?;
         let count = self.signatures();
         let Some(signing) = count.begin() else {
             return Err(LeaseError::Locked);
         };
-        match key.keys() {
+        match key.account_keys(account) {
             Ok(keys) => {
                 signing.released();
                 Ok(keys)
@@ -954,6 +989,12 @@ impl CallPermit {
         }
     }
 
+    /// The call's lease table, wallet and funding step.
+    pub(super) fn funding_step(&self) -> Option<(&Arc<LeaseTable>, WalletId, &str)> {
+        let step = self.step.as_ref().filter(|s| s.funding().is_some())?;
+        Some((&self.table, self.lease.wallet, step.id()))
+    }
+
     /// The call's step is a funding step: its end refreshes the wallet's
     /// tracked rows (§2a.5).
     fn funding(&self) -> bool {
@@ -971,11 +1012,12 @@ impl CallPermit {
         } else if !self.started
             || ((released == 0
                 || self.unsent.load(Ordering::SeqCst)
-                || self.signatures.abandoned())
+                || self.signatures.abandoned()
+                || self.signatures.incomplete())
                 && !self.prior_marker)
         {
             // Nothing signed, or nothing that can complete a transaction
-            // (`abort_unsent`, `SignatureCount::abandon`).
+            // (`abort_unsent`, `SignatureCount::abandon`, `incomplete`).
             FlowOutcome::Cancelled
         } else {
             FlowOutcome::MaybeSent
@@ -993,8 +1035,11 @@ impl CallPermit {
             if let Some(f) = run.as_mut().and_then(|r| r.fence.take()) {
                 fx.drop_later(f);
             }
-            // Its signer's locks stay recognised (§2a.7).
+            // Its signer's locks stay recognised (§2a.7), unless none of
+            // them can be sent: the next call of the step may then sign the
+            // same transaction again.
             if released > 0
+                && outcome != FlowOutcome::Cancelled
                 && let Some(f) = run.as_mut().and_then(|r| r.funding.take())
             {
                 i.fence.ended_funding.push(f);

@@ -1,3 +1,5 @@
+import { initials } from "../contacts/model";
+
 interface WalletNameSource {
   name: string;
   customName?: string | null;
@@ -24,8 +26,7 @@ export const hasRefusedNameCharacter = (text: string) => REFUSED_IN_NAME.test(te
 /** `text` without the characters the engine refuses in a name. */
 export const withoutRefusedNameCharacters = (text: string) => text.replace(new RegExp(REFUSED_IN_NAME.source, "g"), "");
 
-/** Single-character fallback avatar label derived from a wallet's display name. */
+/** The wallet's avatar letters: a contact's from the same name (`initials`), without the `.dash` of a username. */
 export function walletAvatarLetter(displayName: string): string {
-  const clean = displayName.trim().replace(/^@+/, "");
-  return (Array.from(clean)[0] ?? "?").toUpperCase();
+  return initials(displayName.trim().replace(/\.dash$/i, ""));
 }

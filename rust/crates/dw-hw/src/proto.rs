@@ -17,8 +17,14 @@ pub struct Features {
     pub major_version: u32,
     #[prost(uint32, required, tag = "3")]
     pub minor_version: u32,
+    #[prost(uint32, required, tag = "4")]
+    pub patch_version: u32,
     #[prost(bool, optional, tag = "5")]
     pub bootloader_mode: Option<bool>,
+    #[prost(bool, optional, tag = "7")]
+    pub pin_protection: Option<bool>,
+    #[prost(bool, optional, tag = "8")]
+    pub passphrase_protection: Option<bool>,
     #[prost(bool, optional, tag = "12")]
     pub initialized: Option<bool>,
     #[prost(bool, optional, tag = "16")]
@@ -27,6 +33,8 @@ pub struct Features {
     pub backup_availability: Option<u32>,
     #[prost(string, optional, tag = "21")]
     pub model: Option<String>,
+    #[prost(string, optional, tag = "25")]
+    pub fw_vendor: Option<String>,
     #[prost(bool, optional, tag = "27")]
     pub unfinished_backup: Option<bool>,
     #[prost(bool, optional, tag = "28")]
@@ -45,10 +53,25 @@ pub struct Features {
     pub firmware_corrupted: Option<bool>,
 }
 
-#[derive(Clone, Copy, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message)]
 pub struct Failure {
     #[prost(uint32, optional, tag = "1")]
     pub code: Option<u32>,
+    #[prost(string, optional, tag = "2")]
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Message)]
+pub struct PinMatrixRequest {
+    #[prost(uint32, optional, tag = "1")]
+    pub kind: Option<u32>,
+}
+
+#[derive(Clone, PartialEq, Message, zeroize::ZeroizeOnDrop)]
+#[prost(skip_debug)]
+pub struct HostAck {
+    #[prost(string, required, tag = "1")]
+    pub value: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Message)]

@@ -1,0 +1,2880 @@
+/* The phone's design system: its tokens (type scale, shapes, surfaces, bar metrics) and the look of
+   the shared primitives (buttons, fields, segmented controls, cards, sheets, toasts, list rows,
+   icons). Imported last of the compact sheets, so these win over the areas' own looks where they
+   style the same primitive. iOS and Android differ only through the per-OS tokens below, keyed on
+   <html data-os> (app/device.ts). Everything is scoped to the compact layout, as compact.css is. */
+
+/* ------------------------------------------------------------------ tokens */
+
+[data-layout="compact"] {
+  /* Type: one scale for every phone screen, in rem so it follows the OS text size (compact-polish.css). */
+  --ph-large-title-size: calc(32rem / 16);
+  --ph-large-title-line: calc(38rem / 16);
+  --ph-title-size: calc(22rem / 16);
+  --ph-title-line: calc(28rem / 16);
+  --ph-section-size: calc(20rem / 16);
+  --ph-section-line: calc(25rem / 16);
+  --ph-headline-size: calc(17rem / 16);
+  --ph-headline-line: calc(22rem / 16);
+  --ph-body-size: calc(17rem / 16);
+  --ph-body-line: calc(22rem / 16);
+  --ph-callout-size: calc(16rem / 16);
+  --ph-callout-line: calc(21rem / 16);
+  --ph-subhead-size: calc(15rem / 16);
+  --ph-subhead-line: calc(20rem / 16);
+  --ph-footnote-size: calc(13rem / 16);
+  --ph-footnote-line: calc(18rem / 16);
+  --ph-caption-size: calc(12rem / 16);
+  --ph-caption-line: calc(16rem / 16);
+  --ph-weight-regular: 400;
+  --ph-weight-medium: 500;
+  --ph-weight-semibold: 600;
+  --ph-weight-bold: 700;
+
+  /* Shapes. */
+  --ph-radius-card: 16px;
+  --ph-radius-tile: 8px;
+  --ph-radius-field: 12px;
+  --ph-radius-button: var(--dw-radius-capsule);
+  --ph-hairline: 0.5px;
+  --ph-button-large: 50px;
+  --ph-button-medium: 44px;
+  --ph-button-small: 36px;
+
+  /* Surfaces (light; dark below). */
+  --ph-card-shadow: 0 1px 2px color-mix(in srgb, var(--dw-role-text-primary) 5%, transparent), 0 4px 14px color-mix(in srgb, var(--dw-role-text-primary) 4%, transparent);
+  --ph-card-ring: transparent;
+  --ph-bar-fill: var(--dw-role-card);
+  --ph-bar-border: var(--dw-role-separator);
+  --ph-chevron: color-mix(in srgb, var(--dw-role-text-tertiary) 70%, transparent);
+  --ph-pressed: color-mix(in srgb, var(--dw-role-text-primary) 7%, transparent);
+  --ph-tint-button: color-mix(in srgb, var(--dw-role-accent) 12%, transparent);
+  --ph-tint-button-pressed: color-mix(in srgb, var(--dw-role-accent) 20%, transparent);
+  --ph-tint-button-text: color-mix(in srgb, var(--dw-role-accent) 85%, var(--dw-role-text-primary)); /* AA on the tint, pressed too */
+  --ph-segment-track: color-mix(in srgb, var(--dw-role-text-primary) 7%, transparent);
+  --ph-segment-thumb: var(--dw-role-card);
+  --ph-segment-thumb-shadow: 0 1px 3px color-mix(in srgb, var(--dw-role-text-primary) 14%, transparent), 0 0 0 0.5px color-mix(in srgb, var(--dw-role-text-primary) 6%, transparent);
+  --ph-toast-fill: color-mix(in srgb, var(--dw-role-text-primary) 88%, transparent);
+  --ph-toast-text: var(--dw-role-card);
+  --ph-tab-idle: var(--dw-role-text-tertiary);
+  --ph-tab-active: var(--dw-role-accent);
+  --ph-choice-check: var(--dw-role-accent);
+  --ph-money-shadow: 0 2px 8px color-mix(in srgb, var(--dw-role-accent) 35%, transparent);
+
+  /* iOS by default: a 52 pt tab bar, a tinted glyph for the selected tab, a capsule label size of
+     10.5 pt, a 46 pt money button, and the home indicator taking 12 pt of the inset. */
+  --ph-inset-tuck: 12px;
+  --dw-layout-tab-bar-height: 52px;
+  --dw-layout-compact-top-bar-height: 48px;
+  --ph-tab-pad-top: 5px;
+  --ph-tab-gap: 1px;
+  --ph-tab-icon: 26px;
+  --ph-tab-indicator: transparent;
+  --ph-tab-indicator-width: 44px;
+  --ph-tab-indicator-height: 30px;
+  /* Tab labels follow the text size up to the point the bar's height holds, as the OSes cap them. */
+  --ph-tab-label-size: min(calc(10.5rem / 16), 13px);
+  --ph-tab-label-line: min(calc(13rem / 16), 16px);
+  --ph-tab-label-weight: 500;
+  --ph-tab-label-active-weight: 600;
+  --ph-tab-label-tracking: 0.1px;
+  --ph-money-size: 46px;
+  --ph-sheet-radius: 30px; /* iOS 26's sheet, close to the screen's own corner */
+  /* The touch target around small art: 44 pt on iOS, 48 dp on Android. A target larger than its
+     art grows into the space around it, never over another target. */
+  --ph-target: 44px;
+}
+
+/* Android: Material's short navigation bar (the selected glyph in a pill), 12 sp labels, a 52 dp
+   money button, and none of the inset taken (its bars hold buttons or a gesture handle). */
+[data-layout="compact"][data-os="android"] {
+  --ph-inset-tuck: 0px;
+  --dw-layout-tab-bar-height: 64px;
+  --ph-tab-pad-top: 8px;
+  --ph-tab-gap: 4px;
+  --ph-tab-icon: 24px;
+  --ph-tab-indicator: color-mix(in srgb, var(--dw-role-accent) 16%, transparent);
+  --ph-tab-indicator-width: 56px;
+  --ph-tab-label-size: min(calc(12rem / 16), 14px);
+  --ph-tab-label-line: min(calc(16rem / 16), 18px);
+  --ph-tab-label-active-weight: 700;
+  --ph-tab-label-tracking: 0.2px;
+  --ph-tab-idle: var(--dw-role-text-secondary);
+  --ph-money-size: 52px;
+  --ph-sheet-radius: 28px;
+  --ph-target: 48px;
+  --ph-large-title-size: calc(28rem / 16);
+  --ph-large-title-line: calc(34rem / 16);
+}
+
+/* Dark: stepped surfaces with a faint ring instead of shadows, softer separators, a lighter
+   selected-tab colour, and a toast that stands off the canvas. */
+[data-layout="compact"][data-theme="dark"] {
+  --ph-card-shadow: none;
+  --ph-card-ring: color-mix(in srgb, var(--dw-role-text-primary) 7%, transparent);
+  --ph-bar-border: color-mix(in srgb, var(--dw-role-text-primary) 10%, transparent);
+  --ph-pressed: color-mix(in srgb, var(--dw-role-text-primary) 10%, transparent);
+  --ph-tint-button: color-mix(in srgb, var(--dw-role-text-link) 14%, transparent);
+  --ph-tint-button-pressed: color-mix(in srgb, var(--dw-role-text-link) 22%, transparent);
+  --ph-tint-button-text: color-mix(in srgb, var(--dw-role-text-link) 65%, var(--dw-role-text-on-hero));
+  --ph-segment-track: color-mix(in srgb, var(--dw-role-text-primary) 10%, transparent);
+  /* Dark: the selected segment stands clear of its track (audit C-58), as the OS's own does. */
+  --ph-segment-thumb: color-mix(in srgb, var(--dw-role-text-primary) 36%, var(--dw-role-card));
+  --ph-segment-thumb-shadow: 0 1px 2px color-mix(in srgb, black 40%, transparent);
+  --ph-toast-fill: color-mix(in srgb, var(--dw-role-text-primary) 18%, var(--dw-role-card));
+  --ph-toast-text: var(--dw-role-text-primary);
+  --ph-tab-active: var(--dw-role-text-link);
+  --ph-choice-check: var(--dw-role-text-link);
+  --ph-money-shadow: 0 2px 10px color-mix(in srgb, var(--dw-role-accent) 45%, transparent);
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-layout="compact"]:not([data-theme="light"]) {
+    --ph-card-shadow: none;
+    --ph-card-ring: color-mix(in srgb, var(--dw-role-text-primary) 7%, transparent);
+    --ph-bar-border: color-mix(in srgb, var(--dw-role-text-primary) 10%, transparent);
+    --ph-pressed: color-mix(in srgb, var(--dw-role-text-primary) 10%, transparent);
+    --ph-tint-button: color-mix(in srgb, var(--dw-role-text-link) 14%, transparent);
+    --ph-tint-button-pressed: color-mix(in srgb, var(--dw-role-text-link) 22%, transparent);
+    --ph-tint-button-text: color-mix(in srgb, var(--dw-role-text-link) 65%, var(--dw-role-text-on-hero));
+    --ph-segment-track: color-mix(in srgb, var(--dw-role-text-primary) 10%, transparent);
+    /* Dark: the selected segment stands clear of its track (audit C-58), as the OS's own does. */
+    --ph-segment-thumb: color-mix(in srgb, var(--dw-role-text-primary) 36%, var(--dw-role-card));
+    --ph-segment-thumb-shadow: 0 1px 2px color-mix(in srgb, black 40%, transparent);
+    --ph-toast-fill: color-mix(in srgb, var(--dw-role-text-primary) 18%, var(--dw-role-card));
+    --ph-toast-text: var(--dw-role-text-primary);
+    --ph-tab-active: var(--dw-role-text-link);
+    --ph-choice-check: var(--dw-role-text-link);
+    --ph-money-shadow: 0 2px 10px color-mix(in srgb, var(--dw-role-accent) 45%, transparent);
+  }
+}
+
+/* ------------------------------------------------------------------ the vector icon set (components/icons/vector.tsx) */
+
+[data-layout="compact"] .vicon {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+[data-layout="compact"] .vicon .is-fill {
+  fill: currentColor;
+}
+
+[data-layout="compact"] .vicon .is-bold {
+  stroke-width: 2.4;
+}
+
+[data-layout="compact"] .vbadge {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--vbadge-size);
+  height: var(--vbadge-size);
+  border-radius: 50%;
+}
+
+[data-layout="compact"] .vbadge.is-disc > .vicon {
+  width: 50%;
+  height: 50%;
+}
+
+[data-layout="compact"] .vbadge.is-tint > .vicon {
+  width: 52%;
+  height: 52%;
+}
+
+[data-layout="compact"] .vbadge.is-disc {
+  background: var(--dw-role-accent);
+  color: var(--dw-role-text-on-hero);
+}
+
+[data-layout="compact"] .vbadge.is-tint.is-accent {
+  background: color-mix(in srgb, var(--dw-role-accent) 12%, transparent);
+  color: var(--dw-role-text-link);
+}
+
+[data-layout="compact"] .vbadge.is-tint.is-success {
+  background: color-mix(in srgb, var(--dw-role-success) 16%, transparent);
+  color: var(--dw-role-success-text);
+}
+
+[data-layout="compact"] .vbadge.is-tint.is-danger {
+  background: color-mix(in srgb, var(--dw-role-danger) 12%, transparent);
+  color: var(--dw-role-danger);
+}
+
+[data-layout="compact"] .vbadge.is-tint.is-neutral {
+  background: var(--dw-role-neutral-tint);
+  color: var(--dw-role-text-secondary);
+}
+
+[data-layout="compact"] .vbadge.is-tint.is-mixing {
+  background: color-mix(in srgb, var(--dw-role-hero) 14%, transparent);
+  color: var(--dw-role-text-link);
+}
+
+[data-layout="compact"] .vbadge.is-tint.is-reward {
+  background: color-mix(in srgb, var(--dw-role-caution) 22%, transparent);
+  color: var(--dw-role-warning);
+}
+
+/* The Dash glyph and wordmark draw from their SVGs on a phone (icons.ts `vectorMasks`). */
+[data-layout="compact"] .glyph {
+  -webkit-mask-image: var(--glyph-vector, var(--glyph-url));
+  mask-image: var(--glyph-vector, var(--glyph-url));
+}
+
+[data-layout="compact"] .dash-logo {
+  -webkit-mask-image: var(--logo-vector, var(--logo-url));
+  mask-image: var(--logo-vector, var(--logo-url));
+}
+
+/* ------------------------------------------------------------------ focus and pressed states */
+
+/* A ring shows for a keyboard only (app/layout.ts marks <html data-input>): a tap, or focus moved
+   by a sheet opening, draws none; fields show their own focused border. */
+[data-layout="compact"]:not([data-input="keyboard"]) :focus-visible,
+[data-layout="compact"]:not([data-input="keyboard"]) .search-field:focus-within,
+[data-layout="compact"]:not([data-input="keyboard"]) .pay-from-row:has(input:focus-visible),
+[data-layout="compact"]:not([data-input="keyboard"]) .filter-sheet-option:has(input:focus-visible),
+[data-layout="compact"]:not([data-input="keyboard"]) .sheet [data-result-action]:focus {
+  outline: none;
+}
+
+[data-layout="compact"] .dash-button[data-pressed]:not(:disabled):not([aria-disabled="true"]) {
+  filter: brightness(0.9);
+}
+
+/* ------------------------------------------------------------------ buttons */
+
+[data-layout="compact"] .dash-button-large {
+  min-height: var(--ph-button-large);
+  padding-inline: var(--dw-space-xl);
+  border-radius: var(--ph-radius-button);
+  font-size: var(--ph-headline-size);
+  font-weight: var(--ph-weight-semibold);
+  line-height: var(--ph-headline-line);
+}
+
+[data-layout="compact"] .dash-button-medium {
+  min-height: var(--ph-button-medium);
+  padding-inline: var(--dw-space-l);
+  border-radius: var(--ph-radius-button);
+  font-size: var(--ph-subhead-size);
+  font-weight: var(--ph-weight-semibold);
+}
+
+[data-layout="compact"] .dash-button-small {
+  min-height: var(--ph-button-small);
+  padding-inline: var(--dw-space-m);
+  border-radius: var(--ph-radius-button);
+  font-size: var(--ph-footnote-size);
+  font-weight: var(--ph-weight-semibold);
+}
+
+/* The secondary (tinted) style reads as a button, not a wash: a clear tint, and a deeper one while
+   pressed; the grey one the same on the neutral ink. */
+[data-layout="compact"] .dash-button-tintedBlue:not(:disabled) {
+  background-color: var(--ph-tint-button);
+  color: var(--ph-tint-button-text);
+}
+
+[data-layout="compact"] .dash-button-tintedBlue[data-pressed]:not(:disabled):not([aria-disabled="true"]) {
+  background-color: var(--ph-tint-button-pressed);
+  filter: none;
+}
+
+[data-layout="compact"] .dash-button-tintedGray:not(:disabled) {
+  background: var(--ph-segment-track);
+  color: var(--dw-role-text-primary);
+}
+
+[data-layout="compact"] .dash-button-tintedGray[data-pressed]:not(:disabled):not([aria-disabled="true"]) {
+  background: color-mix(in srgb, var(--dw-role-text-primary) 14%, transparent);
+  filter: none;
+}
+
+/* ------------------------------------------------------------------ segmented controls */
+
+[data-layout="compact"] .segmented {
+  gap: 0;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--ph-segment-track);
+}
+
+[data-layout="compact"] .segment {
+  min-height: 32px;
+  border-radius: 8px;
+  color: var(--dw-role-text-primary);
+  font-size: var(--ph-footnote-size);
+  font-weight: var(--ph-weight-medium);
+  line-height: var(--ph-footnote-line);
+}
+
+[data-layout="compact"] .segment[aria-pressed="true"],
+[data-layout="compact"] .network-picker .segment[aria-checked="true"] {
+  background: var(--ph-segment-thumb);
+  box-shadow: var(--ph-segment-thumb-shadow);
+  font-weight: var(--ph-weight-semibold);
+}
+
+/* A segment's press reaches the platform's target above and below its track (D-25). */
+[data-layout="compact"] .segmented > .segment {
+  position: relative;
+}
+
+[data-layout="compact"] .segmented > .segment::after {
+  content: "";
+  position: absolute;
+  inset: min(0px, calc((100% - var(--ph-target)) / 2)) 0;
+}
+
+/* A copy button beside a value: its glyph as drawn, its press the platform's target (D-24). The
+   box grows past the value's end into the row's own padding, not over the value. */
+[data-layout="compact"] .copy-value > .copy-button {
+  min-width: var(--ph-target);
+  min-height: var(--ph-target);
+  margin-block: calc((20px - var(--ph-target)) / 2);
+  margin-inline-end: calc((20px - var(--ph-target)) / 2);
+}
+
+/* "Advanced" under a setup step: a footnote link with the platform's target, in the flow (D-29). */
+[data-layout="compact"] .advanced-link {
+  min-height: var(--ph-target);
+}
+
+/* ------------------------------------------------------------------ cards */
+
+[data-layout="compact"] .card-l1 {
+  border: 0;
+  box-shadow: var(--ph-card-shadow), inset 0 0 0 1px var(--ph-card-ring);
+}
+
+/* ------------------------------------------------------------------ sheets */
+
+[data-layout="compact"] .sheet {
+  border-radius: var(--ph-sheet-radius) var(--ph-sheet-radius) 0 0;
+}
+
+/* 52 tall; a title of two lines grows it rather than reach up into the grabber's band. */
+[data-layout="compact"] .sheet-header {
+  height: auto;
+  min-height: 52px;
+}
+
+[data-layout="compact"] .sheet-header::before {
+  width: 36px;
+  height: 5px;
+  background: color-mix(in srgb, var(--dw-role-text-tertiary) 40%, transparent);
+}
+
+/* A title too long for one line wraps to lines of even length (Android's title-large size wraps most
+   often); the sheet keeps its last two words together (components/sheetTitle.ts), so no word is left
+   alone on the last line. */
+[data-layout="compact"] .sheet-title {
+  font-size: var(--ph-headline-size);
+  font-weight: var(--ph-weight-semibold);
+  line-height: var(--ph-headline-line);
+  text-wrap: balance;
+}
+
+[data-layout="compact"] .sheet-title-end {
+  display: inline-block;
+}
+
+/* iOS: room above and below the title, inside the × column's 44 while it is one line (so it sits where
+   it always has), keeping two lines 2 under the grabber. Android's title has the header's own padding. */
+[data-layout="compact"]:not([data-os="android"]) .sheet-title {
+  padding-block: 5px;
+}
+
+/* The close button: a small filled circle with a 44 pt press around it, as the OS sheets draw it. */
+[data-layout="compact"] .sheet-close {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin: 7px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--ph-segment-track);
+  color: var(--dw-role-text-secondary);
+}
+
+[data-layout="compact"] .sheet-close::after {
+  content: "";
+  position: absolute;
+  inset: calc((30px - var(--ph-target)) / 2);
+}
+
+[data-layout="compact"] .sheet-close svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.6;
+}
+
+/* Android: Material's sheet heading, at the start of the content's column in its title-large size,
+   as the pushed pages' bar; the handle stays centred above it and the × at the end (D-65). */
+[data-layout="compact"][data-os="android"] .sheet-header {
+  grid-template-columns: 0 minmax(0, 1fr) 44px;
+  /* The larger title grows the header from its 52, never up into the grabber's band. */
+  height: auto;
+  min-height: 52px;
+  padding-top: 12px;
+}
+
+[data-layout="compact"][data-os="android"] .sheet-title {
+  padding-inline-start: calc(var(--compact-gutter-start) - var(--dw-space-xs));
+  font-size: calc(22rem / 16);
+  font-weight: var(--ph-weight-regular);
+  line-height: calc(28rem / 16);
+  text-align: start;
+}
+
+[data-layout="compact"] .sheet-close[data-pressed] {
+  background: color-mix(in srgb, var(--dw-role-text-primary) 14%, transparent);
+}
+
+/* ------------------------------------------------------------------ toasts */
+
+/* A toast is a pill above the tab bar or the pinned action, on iOS as on Android (compact.css): at the top it
+   covered the header's logo, title and buttons, which the user is reading. While a sheet is open its actions
+   are at its foot and its title at its top, so the toast is a banner laid over the dimmed header row: as
+   tall as the row (taller with the text size) and as wide as its buttons reach, so the logo, the title and
+   every button behind it are covered whole, never in part. A sheet starts no higher than the banner's last
+   12px (compact.css), which cover its grabber and nothing else. */
+[data-layout="compact"]:has(.sheet-scrim) .toast-stack.toast-stack {
+  top: var(--safe-top);
+  bottom: auto;
+  padding-inline: max(var(--dw-space-xxs), var(--safe-left)) max(var(--dw-space-xxs), var(--safe-right));
+}
+
+[data-layout="compact"]:has(.sheet-scrim) .toast-host {
+  inline-size: 100%;
+}
+
+[data-layout="compact"]:has(.sheet-scrim) .toast.toast {
+  box-sizing: border-box;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  min-block-size: var(--dw-layout-compact-top-bar-height);
+  overflow: hidden;
+  padding: max(var(--dw-space-xs), calc((var(--dw-layout-compact-top-bar-height) - var(--ph-subhead-line)) / 2)) var(--dw-space-l);
+  /* Opaque: nothing of the header shows through it. */
+  background: linear-gradient(var(--ph-toast-fill), var(--ph-toast-fill)), var(--dw-role-canvas);
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* An alert raised while a sheet is open lies on the header row as the banner does, and a toast waits behind it
+   rather than stacking into the sheet. */
+[data-layout="compact"]:has(.sheet-scrim) .toast-alert:not(.is-under-sheet) {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-block-size: var(--dw-layout-compact-top-bar-height);
+  margin-block-end: 0;
+  background: linear-gradient(var(--ph-toast-fill), var(--ph-toast-fill)), var(--dw-role-canvas);
+}
+
+[data-layout="compact"]:has(.sheet-scrim) .toast-stack:has(.toast-alert:not(.is-under-sheet)) .toast-host {
+  display: none;
+}
+
+/* An alert waiting under the sheet takes no room there, nor keeps a line for the toast under it. */
+[data-layout="compact"]:has(.sheet-scrim) .toast-alert.is-under-sheet {
+  display: none;
+}
+
+[data-layout="compact"]:has(.sheet-scrim) .toast-stack.has-alert .toast-host {
+  min-block-size: 0;
+}
+
+[data-layout="compact"] :is(.toast, .toast-alert) {
+  border-radius: var(--dw-radius-capsule);
+  padding: var(--dw-space-sm) var(--dw-space-xl);
+  background: var(--ph-toast-fill);
+  color: var(--ph-toast-text);
+  box-shadow: 0 6px 24px color-mix(in srgb, var(--dw-role-text-primary) 16%, transparent);
+  font-size: var(--ph-subhead-size);
+  font-weight: var(--ph-weight-medium);
+  line-height: var(--ph-subhead-line);
+  animation: compact-toast-in 200ms var(--compact-ease);
+}
+
+[data-layout="compact"] .toast-alert {
+  border-radius: var(--ph-radius-card);
+  padding-inline: var(--dw-space-l) var(--dw-space-s);
+}
+
+@keyframes compact-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+/* A toast whose time ran out fades back the way it came (components/toast.tsx). */
+[data-layout="compact"] .toast[data-closing] {
+  animation: compact-toast-out 200ms ease-in forwards;
+}
+
+@keyframes compact-toast-out {
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] :is(.toast, .toast-alert) {
+    animation: none;
+  }
+}
+
+/* ------------------------------------------------------------------ fields */
+
+[data-layout="compact"] .form-field :is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea) {
+  border-radius: var(--ph-radius-field);
+  transition: border-color var(--dw-motion-hover), box-shadow var(--dw-motion-hover);
+}
+
+[data-layout="compact"] .form-field :is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea):focus {
+  border-color: var(--dw-role-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dw-role-accent) 16%, transparent);
+  outline: none;
+}
+
+/* ------------------------------------------------------------------ page titles and section headers */
+
+[data-layout="compact"] .top-intro-title {
+  font-size: var(--ph-large-title-size);
+  font-weight: var(--ph-weight-bold);
+  line-height: var(--ph-large-title-line);
+  letter-spacing: -0.4px;
+}
+
+[data-layout="compact"] .compact-topbar-title {
+  font-size: var(--ph-headline-size);
+  font-weight: var(--ph-weight-semibold);
+}
+
+[data-layout="compact"] .compact-back {
+  color: var(--ph-tab-active);
+}
+
+/* ------------------------------------------------------------------ list rows */
+
+[data-layout="compact"] :is(.more-row, .choice-row, .money-action, .wallet-menu-item)[data-pressed] {
+  background: var(--ph-pressed);
+}
+
+[data-layout="compact"] .more-row-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--ph-radius-tile);
+}
+
+[data-layout="compact"] .more-group {
+  border-radius: var(--ph-radius-card);
+  box-shadow: var(--ph-card-shadow), inset 0 0 0 1px var(--ph-card-ring);
+}
+
+/* ------------------------------------------------------------------ the money sheet */
+
+[data-layout="compact"] .money-action-title {
+  font-size: var(--ph-body-size);
+  font-weight: var(--ph-weight-semibold);
+}
+
+/* ------------------------------------------------------------------ Home */
+
+/* The band's first row holds the network capsule and, while the wallet syncs, the one line that
+   says so (with its progress): the row is there whether or not they are, so nothing under it
+   moves when syncing ends. */
+[data-layout="compact"] .hero-band > .hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto minmax(0, 1fr);
+  grid-template-rows: max(26px, var(--ph-footnote-line));
+  justify-items: center;
+}
+
+/* The heading's capsule and caption are the band's own grid items; its label and the amount's eye
+   are the desktop's (a tap on the amount hides it). */
+[data-layout="compact"] .hero-amount > .toolbar-icon {
+  display: none;
+}
+
+[data-layout="compact"] .hero-band > .hero > .hero-heading {
+  display: contents;
+}
+
+[data-layout="compact"] .hero-band > .hero > .hero-heading > .hero-label {
+  display: none;
+}
+
+/* The caption stays the hero's live region for assistive tech; the pill says it on screen. */
+[data-layout="compact"] .hero-band > .hero > .hero-heading > .hero-caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .hero-band > .hero > * {
+  grid-column: 1 / -1;
+}
+
+[data-layout="compact"] .hero-band > .hero > .hero-heading > .network-capsule-slot {
+  display: block;
+}
+
+[data-layout="compact"] .hero-band > .hero > .hero-heading > :is(.network-capsule, .network-capsule-slot) {
+  grid-row: 1;
+  grid-column: 2;
+  align-self: center;
+}
+
+/* The sync or connection pill takes the network capsule's place rather than pushing it aside: one
+   pill at the row's centre, in the network's colour off mainnet, so the network stays marked. The
+   capsule stays for assistive tech. */
+[data-layout="compact"] .hero-band > .hero > .hero-sync {
+  grid-row: 1;
+  grid-column: 2 / 4;
+}
+
+[data-layout="compact"] .hero-band > .hero:has(> .hero-sync) > .hero-heading > .network-capsule {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .hero-band > .hero:has(> .hero-heading > .network-capsule) > .hero-sync {
+  background: color-mix(in srgb, var(--dw-role-network-capsule) calc(var(--dw-opacity-network-capsule) * 100%), transparent);
+}
+
+[data-layout="compact"] .hero-band > .hero:has(> .hero-heading > .network-capsule) > .hero-sync[data-pressed] {
+  background: color-mix(in srgb, var(--dw-role-network-capsule) 70%, var(--dw-c-primary-background));
+}
+
+/* The pill names the network it stands in for, as the capsule did. */
+[data-layout="compact"] .hero-band > .hero > .hero-sync[data-network]::before {
+  content: attr(data-network);
+  font-size: var(--dw-type-caption2-size);
+  font-weight: 700;
+  letter-spacing: 1.2px;
+}
+
+[data-layout="compact"] .hero-sync {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dw-space-s);
+  min-height: 26px;
+  max-width: calc(100vw - 2 * var(--compact-gutter-start));
+  padding: 0 var(--dw-space-m);
+  border: 0;
+  border-radius: var(--dw-radius-capsule);
+  background: color-mix(in srgb, var(--dw-role-hero-card) 16%, transparent);
+  color: var(--dw-role-text-on-hero);
+  font-size: var(--ph-footnote-size);
+  font-weight: var(--ph-weight-medium);
+  line-height: var(--ph-footnote-line);
+  white-space: nowrap;
+}
+
+/* A 44 pt press around the 26 pt pill. */
+[data-layout="compact"] .hero-sync::after {
+  content: "";
+  position: absolute;
+  inset: -9px 0;
+}
+
+[data-layout="compact"] .hero-sync[data-pressed] {
+  background: color-mix(in srgb, var(--dw-role-hero-card) 26%, transparent);
+}
+
+[data-layout="compact"] .hero-sync-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Gives way to a longer language's text, so the percentage stays whole: at a small ratio the text shrinks by a part of a
+   pixel too, and that is enough for an ellipsis. */
+[data-layout="compact"] .hero-sync-track {
+  position: relative;
+  flex: 0 1000000 auto;
+  width: 44px;
+  min-width: 0;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--dw-radius-capsule);
+  background: color-mix(in srgb, var(--dw-role-hero-card) 28%, transparent);
+}
+
+[data-layout="compact"] .hero-sync-fill {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  border-radius: inherit;
+  background: var(--dw-role-text-on-hero);
+  transition: inline-size var(--dw-motion-standard) ease-out;
+}
+
+/* The hero says the wallet is syncing (its chip, once that has lasted a second); the History header
+   does not say it again, meanwhile either. */
+[data-layout="compact"] .page-overview:has(.hero[data-sync-running]) .history-syncing {
+  display: none;
+}
+
+/* The shortcut card: one row of discs, one label size, an immediate press. */
+[data-layout="compact"] .shortcut-card {
+  border: 0;
+  border-radius: var(--dw-radius-card);
+  box-shadow: var(--ph-card-shadow), inset 0 0 0 1px var(--ph-card-ring);
+}
+
+[data-layout="compact"] .shortcut-item .vbadge {
+  transition: transform var(--dw-motion-hover);
+}
+
+[data-layout="compact"] .shortcut-item[data-pressed]:not([aria-disabled="true"]) {
+  background: transparent;
+}
+
+[data-layout="compact"] .shortcut-item[data-pressed]:not([aria-disabled="true"]) .vbadge {
+  transform: scale(0.92);
+  transition: none;
+}
+
+/* Whole names: components/adaptive.tsx's useTitleFit steps a row's down together, or lets them take a second line. */
+[data-layout="compact"] .shortcut-title {
+  max-width: none;
+  overflow: visible;
+  font-size: calc(var(--title-fit, 1) * var(--ph-footnote-size));
+  font-weight: var(--ph-weight-medium);
+  line-height: var(--ph-footnote-line);
+}
+
+/* Never narrower than its longest word, so that useTitleFit sees one that is too long, its letters come late or not. */
+[data-layout="compact"] [data-wraps] .shortcut-title {
+  min-width: min-content;
+  max-width: 100%;
+  line-height: 1.3;
+  text-wrap: balance;
+  white-space: normal;
+}
+
+/* Scripts without spaces: only where the name says so (U+200B), never inside スキャン. */
+[data-layout="compact"]:is(:lang(ja), :lang(ko), :lang(zh)) [data-wraps="words"] .shortcut-title {
+  word-break: keep-all;
+}
+
+[data-layout="compact"] [data-wraps="anywhere"] .shortcut-title {
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+
+/* Room for the longest name on the narrowest phone, 4 px from the next. */
+[data-layout="compact"] .shortcut-item {
+  justify-content: flex-start;
+  padding-inline: 2px;
+}
+
+[data-layout="compact"] .shortcut-slots {
+  gap: var(--dw-space-xxs);
+}
+
+[data-layout="compact"] .shortcut-slot {
+  padding-inline: 1px;
+}
+
+/* The user's shortcut back where the Back up tile was, once the backup is made: it fades in,
+   the one thing on Home that moves. */
+[data-layout="compact"] .shortcut-item[data-returning] {
+  animation: shortcut-return var(--dw-motion-overlay) ease-out;
+}
+
+@keyframes shortcut-return {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] .shortcut-item[data-returning] {
+    animation: none;
+  }
+}
+
+/* Section headers on a tab's page: History on Home, and the like. */
+[data-layout="compact"] .history-title {
+  font-size: var(--ph-section-size);
+  font-weight: var(--ph-weight-bold);
+  line-height: var(--ph-section-line);
+}
+
+[data-layout="compact"] .history-see-all {
+  font-size: var(--ph-subhead-size);
+  font-weight: var(--ph-weight-medium);
+}
+
+/* A history still arriving shows its shape, not an illustration or words: three placeholder rows at
+   a list's height. The hero already says the wallet is syncing; the words stay for screen readers. */
+/* A list that could not be read says so with an alert in the warning colour, not the list's own
+   drawing (A-58). */
+[data-layout="compact"] .empty-state[data-art="error"] .empty-state-art {
+  color: var(--dw-role-warning);
+}
+
+/* A list being loaded is the same card as one still arriving, on Home and in Activity: one look for
+   every wait, never a blank card or a spinner with words. */
+[data-layout="compact"] :is([data-testid="history-syncing"], [data-testid="tx-syncing"], [data-testid="history-loading"], [data-testid="tx-loading"]) {
+  display: grid;
+  justify-content: stretch;
+  gap: var(--dw-space-xxs);
+  padding: var(--dw-space-l);
+  text-align: start;
+}
+
+[data-layout="compact"] :is([data-testid="tx-loading"], [data-testid="tx-error"]) {
+  box-sizing: border-box;
+  min-height: 200px;
+  border-radius: var(--ph-radius-card);
+  background: var(--dw-role-card);
+  box-shadow: var(--ph-card-shadow), inset 0 0 0 1px var(--ph-card-ring);
+}
+
+/* Activity's failed history is its loading card, the same height, as Home's is: nothing under it jumps. */
+[data-layout="compact"] [data-testid="tx-error"] {
+  justify-content: center;
+  gap: var(--dw-space-s);
+  margin: 0;
+  padding: var(--dw-space-l) var(--dw-space-m);
+}
+
+[data-layout="compact"] :is([data-testid="history-syncing"], [data-testid="tx-syncing"]) :is(.empty-state-art, .empty-state-icon),
+[data-layout="compact"] :is([data-testid="history-loading"], [data-testid="tx-loading"]) > .spinner {
+  display: none;
+}
+
+[data-layout="compact"] :is([data-testid="history-syncing"], [data-testid="tx-syncing"]) :is(.empty-state-title, .empty-state-message),
+[data-layout="compact"] :is([data-testid="history-loading"], [data-testid="tx-loading"]) > :not(.spinner) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-layout="compact"] :is([data-testid="history-syncing"], [data-testid="tx-syncing"], [data-testid="history-loading"], [data-testid="tx-loading"])::after {
+  --sk: color-mix(in srgb, var(--dw-role-text-primary) 7%, transparent);
+  content: "";
+  display: block;
+  height: 168px;
+  background:
+    radial-gradient(circle at 20px 28px, var(--sk) 19.5px, transparent 20px) 0 0 / 100% 56px repeat-y,
+    linear-gradient(to bottom, transparent 19px, var(--sk) 19px 29px, transparent 29px) 56px 0 / 45% 56px repeat-y,
+    linear-gradient(to bottom, transparent 35px, var(--sk) 35px 42px, transparent 42px) 56px 0 / 26% 56px repeat-y;
+  -webkit-mask-image: linear-gradient(to bottom, black 40%, transparent);
+  mask-image: linear-gradient(to bottom, black 40%, transparent);
+}
+
+/* ------------------------------------------------------------------ the wallet switcher */
+
+/* The trigger is the bar's title: the wallet's avatar, its name and a small chevron, no capsule at
+   rest (a tint while pressed). On Home's band the avatar turns white with the band's blue letter. */
+[data-layout="compact"] .compact-topbar .toolbar-wallet-trigger {
+  gap: var(--dw-space-s);
+  height: var(--compact-tap);
+  min-height: var(--compact-tap);
+  padding-inline: var(--dw-space-xxs) var(--dw-space-s);
+  background: transparent;
+  font-size: var(--ph-callout-size);
+  font-weight: var(--ph-weight-semibold);
+}
+
+[data-layout="compact"] .compact-topbar .toolbar-wallet-trigger[data-pressed],
+[data-layout="compact"] .compact-topbar .toolbar-wallet-trigger[aria-expanded="true"] {
+  background: var(--ph-pressed);
+}
+
+[data-layout="compact"] .compact-topbar[data-hero] .toolbar-wallet-trigger:is([data-pressed], [aria-expanded="true"]) {
+  background: color-mix(in srgb, var(--dw-role-hero-card) 16%, transparent);
+}
+
+[data-layout="compact"] .compact-topbar .toolbar-wallet-trigger .identity-chip-avatar {
+  width: 30px;
+  height: 30px;
+  margin: 0;
+  font-size: var(--ph-footnote-size);
+  font-weight: var(--ph-weight-semibold);
+  line-height: 1;
+}
+
+[data-layout="compact"] .compact-topbar[data-hero] .toolbar-wallet-trigger .identity-chip-avatar {
+  background: var(--dw-role-hero-card);
+  color: var(--dw-role-hero);
+}
+
+[data-layout="compact"] .compact-topbar .toolbar-wallet-chevron {
+  width: 12px;
+  height: 12px;
+  margin-inline-start: calc(-1 * var(--dw-space-xxs));
+  stroke-width: 2;
+  opacity: 0.75;
+}
+
+/* The menu: a sheet titled Wallets, the wallets as large rows, then its actions in the settings
+   row pattern. */
+[data-layout="compact"] .compact-topbar .wallet-menu {
+  gap: 0;
+  padding-top: 0;
+  border-radius: var(--ph-sheet-radius) var(--ph-sheet-radius) 0 0;
+}
+
+/* Its header is every sheet's (components/sheet.tsx): the grabber, the centred title, the ×. */
+[data-layout="compact"] .compact-topbar .wallet-menu::before {
+  content: none;
+}
+
+[data-layout="compact"] .compact-topbar .wallet-menu-header {
+  margin-inline: calc(-1 * max(var(--dw-space-s), var(--safe-left))) calc(-1 * max(var(--dw-space-s), var(--safe-right)));
+}
+
+[data-layout="compact"] .wallet-menu-title {
+  color: var(--dw-role-text-primary);
+}
+
+[data-layout="compact"] .compact-topbar .wallet-menu-item {
+  gap: var(--dw-space-m);
+  min-height: 60px;
+  padding-inline: var(--dw-space-m);
+  border-radius: var(--dw-radius-standard);
+  font-size: var(--ph-body-size);
+  font-weight: var(--ph-weight-regular);
+  line-height: var(--ph-body-line);
+}
+
+[data-layout="compact"] .compact-topbar .wallet-menu-item.is-current {
+  font-weight: var(--ph-weight-semibold);
+}
+
+[data-layout="compact"] .compact-topbar .wallet-menu-item .identity-chip-avatar {
+  width: 40px;
+  height: 40px;
+  font-size: var(--ph-callout-size);
+  font-weight: var(--ph-weight-semibold);
+  line-height: 1;
+}
+
+[data-layout="compact"] .compact-topbar .wallet-menu-check {
+  width: 22px;
+  height: 22px;
+  stroke-width: 2.2;
+}
+
+[data-layout="compact"] .compact-topbar .wallet-menu-sep {
+  height: var(--ph-hairline);
+  margin: var(--dw-space-s) var(--dw-space-m);
+  background: var(--dw-role-separator);
+}
+
+[data-layout="compact"] .compact-topbar .wallet-menu-action {
+  min-height: 52px;
+  color: var(--dw-role-text-primary);
+}
+
+[data-layout="compact"] .compact-topbar .wallet-menu-action > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+[data-layout="compact"] .wallet-menu-action-icon {
+  box-sizing: content-box;
+  padding: 5px;
+  border-radius: var(--ph-radius-tile);
+  background: var(--dw-role-switch-off);
+  color: var(--dw-role-text-on-hero);
+}
+
+[data-layout="compact"] .wallet-menu-action-chevron {
+  color: var(--ph-chevron);
+}
+
+/* ------------------------------------------------------------------ pinned bars */
+
+[data-layout="compact"] :is(.action-bar, .pay-panel > .pay-footer) {
+  border-top: var(--ph-hairline) solid var(--ph-bar-border);
+}
+
+/* Every row's chevron: one size, one weight, one quiet colour. */
+[data-layout="compact"] :is(.choice-row-chevron, .data-list-chevron) {
+  width: 18px;
+  height: 18px;
+  stroke: var(--ph-chevron);
+  stroke-width: 2.1;
+}
+
+/* The Sent result shows its success mark alone: the transaction's badge stays hidden there, as its
+   PNG is (compact-money.css). */
+[data-layout="compact"] .result-sent > .vbadge {
+  display: none;
+}
+
+/* Home's shortcut editor: each of the four on Home carries a check, quiet, and the slot being
+   filled carries it in the accent; the separators start at the text, as a list's do. */
+[data-layout="compact"] .shortcut-choice-on {
+  color: var(--dw-role-text-tertiary);
+  font-size: var(--ph-headline-size);
+  font-weight: var(--ph-weight-bold);
+}
+
+[data-layout="compact"] .shortcut-choice[aria-current="true"] .shortcut-choice-on {
+  color: var(--dw-role-accent);
+}
+
+[data-layout="compact"] .shortcut-choices > li + li {
+  position: relative;
+  border-top: 0;
+}
+
+[data-layout="compact"] .shortcut-choices > li + li::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  inset-inline: calc(var(--dw-space-xs) + 36px + var(--dw-space-m)) 0;
+  border-top: var(--ph-hairline) solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .shortcut-edit {
+  color: var(--dw-role-text-tertiary);
+}
+
+/* ================================================================== round 2: native feel */
+
+/* ------------------------------------------------------------------ the system font per OS */
+
+/* iOS reads in San Francisco and Android in Roboto, as their own apps do; Inter stays the
+   desktop's font and the fallback wherever the system's is missing (a browser on Linux). */
+[data-layout="compact"][data-os="ios"] {
+  --dw-font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  --ph-font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+}
+
+[data-layout="compact"][data-os="android"] {
+  --dw-font-family: "Roboto", "Inter", system-ui, sans-serif;
+  --ph-font-display: "Roboto", "Inter", system-ui, sans-serif;
+}
+
+[data-layout="compact"] :is(.hero-amount, .top-intro-title, .history-title) {
+  font-family: var(--ph-font-display, inherit);
+}
+
+/* ------------------------------------------------------------------ Home's band */
+
+/* Depth in the brand's blue: a brighter blue at the top easing into the band's own. White text
+   stays AA over every step (4.7:1 at the very top, 6:1 at the foot); the band's small text is
+   full white, not faded, to keep it so. */
+[data-layout="compact"] {
+  --ph-hero-end: var(--dw-role-hero);
+  --ph-hero-top: color-mix(in srgb, var(--dw-role-switch-on) 45%, var(--ph-hero-end));
+}
+
+/* Dark: the band a step down from light's brightness, so the brand block does not glare against
+   the near-black page. */
+[data-layout="compact"][data-theme="dark"] {
+  --ph-hero-end: color-mix(in srgb, var(--dw-role-hero) 70%, var(--dw-c-primary-background));
+  --ph-hero-top: color-mix(in srgb, var(--dw-role-switch-on) 30%, var(--ph-hero-end));
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-layout="compact"]:not([data-theme="light"]) {
+    --ph-hero-end: color-mix(in srgb, var(--dw-role-hero) 70%, var(--dw-c-primary-background));
+    --ph-hero-top: color-mix(in srgb, var(--dw-role-switch-on) 30%, var(--ph-hero-end));
+  }
+}
+
+/* As Home scrolls, the bar takes the band's colour at its own edge (`--ph-band-t`, set as the band
+   passes under it: 0 at rest, 1 once the band's gradient has ended), so the band never meets the
+   bar with a step. What is behind the page is that colour too: anything scrolled to the edge fades
+   into the bar rather than being cut. */
+[data-layout="compact"] {
+  --ph-band-edge: color-mix(in srgb, var(--ph-hero-end) calc(var(--ph-band-t, 0) * 100%), var(--ph-hero-top));
+}
+
+[data-layout="compact"] .compact-topbar[data-hero] {
+  background: var(--ph-band-edge);
+}
+
+[data-layout="compact"] .app-body:has(> .app-pages > .app-page > .page-overview) {
+  background: var(--ph-band-edge);
+}
+
+[data-layout="compact"] .page-overview {
+  background: var(--dw-role-canvas);
+}
+
+/* The band's foot, beside the action card that laps over it, fades into the page instead of ending
+   in an edge. */
+[data-layout="compact"] .page-overview .hero-band {
+  background:
+    linear-gradient(180deg, var(--ph-hero-top), var(--ph-hero-end) 72%) top / 100% calc(100% - var(--ph-card-overlap)) no-repeat,
+    linear-gradient(180deg, var(--ph-hero-end), transparent) bottom / 100% var(--ph-card-overlap) no-repeat;
+}
+
+/* Pulled down past its top, Home shows more band, never the page: the band reaches far above the
+   scroller in its top colour, which is the bar's colour at rest. */
+[data-layout="compact"] .page-overview .hero-band::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 100%;
+  height: 100vh;
+  background: var(--ph-hero-top);
+}
+
+/* WebKit's scrolled layer holds only what can be scrolled to, so a pull shows the scroller's own
+   background, not the band above it: at its top, Home's scroller paints the band's top colour where
+   the band's solid part rests (`--ph-band-solid`, measured with the band). */
+[data-layout="compact"] .page-overview:not([data-scrolled]) {
+  box-shadow: inset 0 var(--ph-band-solid, 0px) var(--ph-hero-top);
+}
+
+/* Once the balance has gone under the bar, the bar shows it, small, where the brand was. */
+[data-layout="compact"] .compact-topbar-centre:has(> .compact-topbar-total) {
+  display: grid;
+  place-items: center;
+}
+
+[data-layout="compact"] .compact-topbar-centre > * {
+  grid-area: 1 / 1;
+  transition: opacity 150ms ease-out;
+}
+
+[data-layout="compact"] .compact-topbar-total {
+  opacity: 0;
+  font-family: var(--ph-font-display, inherit);
+  font-size: var(--ph-headline-size);
+  font-weight: var(--ph-weight-semibold);
+  line-height: var(--ph-headline-line);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .compact-topbar[data-mini] .compact-topbar-total {
+  opacity: 1;
+}
+
+/* A total with its unit written out has the most characters: it keeps the bar's text size at its
+   smallest and its unit small (11 px at the least), so the bar's buttons keep their size beside it. */
+[data-layout="compact"] .compact-topbar-total:has(.amount-unit) {
+  font-size: min(var(--ph-headline-size), 17px);
+}
+
+[data-layout="compact"] .compact-topbar-total .amount-unit {
+  font-size: max(0.55em, 11px);
+}
+
+[data-layout="compact"] .compact-topbar[data-mini] .compact-topbar-logo {
+  opacity: 0;
+}
+
+/* One round button for every bar and list header: a 36 px disc on a 44 px target, faint primary ink
+   on the page and translucent white on Home's band. The pressed state deepens the disc. */
+[data-layout="compact"] :is(.compact-icon-button:not(.compact-profile, .compact-back), .overflow-button, .filter-button),
+[data-layout="compact"] :is(.compact-icon-button:not(.compact-profile, .compact-back), .overflow-button, .filter-button)[data-pressed] {
+  background: transparent;
+}
+
+[data-layout="compact"] :is(.compact-icon-button:not(.compact-profile, .compact-back), .overflow-button, .filter-button)::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--dw-role-text-primary) 7%, transparent);
+}
+
+[data-layout="compact"] :is(.compact-icon-button:not(.compact-profile, .compact-back), .overflow-button, .filter-button)[data-pressed]::before {
+  background: color-mix(in srgb, var(--dw-role-text-primary) 14%, transparent);
+}
+
+/* Filters that are on tint the filter button's disc. */
+[data-layout="compact"] .filter-button[data-active]::before {
+  background: var(--dw-role-accent-tint);
+}
+
+[data-layout="compact"] :is(.compact-icon-button, .overflow-button, .filter-button) > :is(svg, .vicon) {
+  position: relative;
+}
+
+/* The bar's buttons on the band sit in tinted circles, as the phone wallets draw them. */
+[data-layout="compact"] .compact-topbar[data-hero] .compact-icon-button:not(.compact-profile)::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--dw-role-hero-card) 16%, transparent);
+}
+
+/* The profile is one of the bar's buttons: their size, and on the band their tinted circle. */
+[data-layout="compact"] .compact-profile > .contact-avatar {
+  width: 36px;
+  height: 36px;
+}
+
+[data-layout="compact"] .compact-topbar[data-hero] .compact-profile > .contact-avatar:not(:has(img)) {
+  background: color-mix(in srgb, var(--dw-role-hero-card) 16%, transparent);
+  color: inherit;
+}
+
+[data-layout="compact"] .compact-topbar[data-hero] .compact-profile[data-pressed] > .contact-avatar:not(:has(img)) {
+  background: color-mix(in srgb, var(--dw-role-hero-card) 28%, transparent);
+}
+
+[data-layout="compact"] .compact-topbar[data-hero] .compact-icon-button > .vicon {
+  position: relative;
+  width: 20px;
+  height: 20px;
+}
+
+[data-layout="compact"] .compact-topbar[data-hero] .compact-icon-button[data-pressed] {
+  background: transparent;
+}
+
+[data-layout="compact"] .compact-topbar[data-hero] .compact-icon-button[data-pressed]::before {
+  background: color-mix(in srgb, var(--dw-role-hero-card) 28%, transparent);
+}
+
+[data-layout="compact"] .page-overview .hero-amount {
+  font-weight: var(--ph-weight-semibold);
+  letter-spacing: -0.5px;
+  transition: transform 120ms var(--compact-ease);
+}
+
+/* A total with its unit written out has the most characters: it tracks a little tighter to keep
+   within a 360 px screen. */
+[data-layout="compact"] .page-overview .hero-amount:has(.amount-unit) {
+  letter-spacing: -1px;
+}
+
+[data-layout="compact"] .page-overview .hero-amount[data-pressed] {
+  transform: scale(0.97);
+}
+
+[data-layout="compact"] .hero-sync {
+  background: color-mix(in srgb, var(--dw-role-text-primary) 14%, transparent);
+}
+
+[data-layout="compact"][data-theme="dark"] .hero-sync {
+  background: color-mix(in srgb, var(--dw-role-canvas) 24%, transparent);
+}
+
+/* ------------------------------------------------------------------ the balance rows */
+
+/* Each balance a row, as the phone wallets list them: its glyph, its name with what is pending
+   under it, the amount and its fiat at the end. A hairline between rows. */
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown {
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+  margin-top: var(--dw-space-m);
+  border-radius: var(--ph-radius-card);
+  background: none;
+}
+
+/* The strip's tint is each row's own, so a row fading under the bar takes its tint with it. */
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown > :is(.breakdown-cell, .breakdown-slot) {
+  border-radius: 0;
+  background: color-mix(in srgb, var(--dw-role-hero-card) 6%, transparent);
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown > :is(.breakdown-cell, .breakdown-slot):first-child {
+  border-start-start-radius: var(--ph-radius-card);
+  border-start-end-radius: var(--ph-radius-card);
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown > :is(.breakdown-cell, .breakdown-slot):last-child {
+  border-end-start-radius: var(--ph-radius-card);
+  border-end-end-radius: var(--ph-radius-card);
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown > :is(.breakdown-cell, .breakdown-slot) {
+  flex: none;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown > :is(.breakdown-cell, .breakdown-slot):not(:first-child)::before {
+  inset-block: 0 auto;
+  inset-inline: calc(var(--dw-space-l) + 22px + var(--dw-space-m)) 0;
+  border-inline-start: 0;
+  border-top: var(--ph-hairline) solid color-mix(in srgb, var(--dw-role-text-on-hero) 24%, transparent);
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-cell {
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  align-items: center;
+  column-gap: var(--dw-space-m);
+  row-gap: 0;
+  min-height: 48px;
+  padding: var(--dw-space-xs) var(--dw-space-l);
+  text-align: start;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-icon {
+  grid-row: 1 / span 2;
+  grid-column: 1;
+  opacity: 0.9;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-title {
+  grid-row: 1;
+  grid-column: 2;
+  font-size: var(--ph-subhead-size);
+  font-weight: var(--ph-weight-medium);
+  line-height: var(--ph-subhead-line);
+  letter-spacing: 0;
+  opacity: 1;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-subtitle {
+  grid-row: 2;
+  grid-column: 2;
+  font-size: var(--ph-caption-size);
+  line-height: var(--ph-caption-line);
+  opacity: 1;
+}
+
+/* One rule for a row whose figures take two lines: its label sits on the row's centre line, with its
+   icon. A label alone spans both lines and centres; a label with a caption keeps the two together,
+   meeting on that line. */
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-cell > .breakdown-title {
+  align-self: end;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-cell > .breakdown-subtitle {
+  align-self: start;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-cell:is(:has(> .breakdown-subtitle:empty), [data-syncing]) > .breakdown-title {
+  grid-row: 1 / span 2;
+  align-self: center;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-cell:has(> .breakdown-subtitle:empty) > .breakdown-subtitle {
+  display: none;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-amounts,
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-cell > .breakdown-amount {
+  grid-row: 1 / span 2;
+  grid-column: 3;
+  align-items: flex-end;
+  text-align: end;
+}
+
+/* With a unit written out a caption's figure and unit are wider than the label's column: the caption
+   takes the row's width on its own line, under the label and the figure. */
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-cell:not([data-syncing]):has(> .breakdown-amounts .amount-unit):has(> .breakdown-subtitle:not(:empty)) > .breakdown-amounts {
+  grid-row: 1;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-cell:not([data-syncing]):has(> .breakdown-amounts .amount-unit):has(> .breakdown-subtitle:not(:empty)) > .breakdown-title {
+  align-self: center;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-cell:not([data-syncing]):has(> .breakdown-amounts .amount-unit):has(> .breakdown-subtitle:not(:empty)) > .breakdown-subtitle {
+  grid-column: 2 / -1;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-amounts .amount {
+  font-size: var(--ph-subhead-size);
+  font-weight: var(--ph-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-fiat {
+  font-size: var(--ph-caption-size);
+  line-height: var(--ph-caption-line);
+  opacity: 1;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-cell[data-pressed] {
+  background: color-mix(in srgb, var(--dw-role-hero-card) 10%, transparent);
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown > :first-child .breakdown-cell,
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown > .breakdown-cell:first-child {
+  border-start-start-radius: var(--ph-radius-card);
+  border-start-end-radius: var(--ph-radius-card);
+}
+
+/* ------------------------------------------------------------------ the shortcut card */
+
+/* Receive's green, a step deeper so the white glyph holds 3:1. */
+[data-layout="compact"] {
+  --ph-success-solid: color-mix(in srgb, var(--dw-role-success) 60%, var(--dw-role-success-text));
+}
+
+[data-layout="compact"] .vbadge.is-disc.is-success {
+  background: var(--ph-success-solid);
+}
+
+/* Four shortcuts and nothing else on the card: a long press on a shortcut opens the editor, as the
+   phone wallets do. Edit stays a button for VoiceOver, TalkBack and Switch Control, out of sight
+   until a keyboard focuses it. */
+[data-layout="compact"] .shortcut-card.is-editable {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+[data-layout="compact"] .shortcut-card .shortcut-edit:not(:focus-visible) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .shortcut-card .shortcut-edit:focus-visible {
+  position: absolute;
+  top: calc(-1 * var(--dw-space-l));
+  inset-inline-end: calc(-1 * var(--dw-space-m));
+  width: var(--compact-tap);
+  height: var(--compact-tap);
+  border-radius: 50%;
+  background: var(--dw-role-card);
+  color: var(--dw-role-accent);
+}
+
+/* ------------------------------------------------------------------ the history rows */
+
+/* Only what is unusual shows on a row: InstantSend is the normal case on a phone's list. */
+[data-layout="compact"] .chip-quiet {
+  display: none;
+}
+
+/* A payment with a contact: the avatar carries the direction, as a small badge on its corner. */
+[data-layout="compact"] .tx-row-lead {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+
+[data-layout="compact"] .tx-row-direction {
+  position: absolute;
+  inset-block-end: -2px;
+  inset-inline-end: -2px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--dw-role-card);
+  color: var(--dw-role-text-on-hero);
+}
+
+[data-layout="compact"] .tx-row-direction.is-sent {
+  background: var(--dw-role-accent);
+}
+
+[data-layout="compact"] .tx-row-direction.is-received {
+  background: var(--ph-success-solid);
+}
+
+/* A row's title and amount are its primary line, the size of a balance row's; the time under them
+   stays a caption. */
+[data-layout="compact"] :is(.tx-row-title, .tx-row-amount) {
+  font-size: var(--ph-subhead-size);
+  line-height: var(--ph-subhead-line);
+}
+
+[data-layout="compact"] .tx-row-title {
+  font-weight: var(--ph-weight-medium);
+}
+
+/* A payment that did not go through reads quiet, its amount as its title does. */
+[data-layout="compact"] .tx-row:has(> .tx-row-text > .tx-row-title.is-problem) .tx-row-amount {
+  color: var(--dw-role-text-secondary);
+}
+
+/* At a large text size a history row grows rather than breaking: its title takes the room and wraps
+   at a word to a second line before it is cut short (inside a word only for one longer than the line,
+   an address), the time stays one line (a chip beside it moves under it), and the amount never wraps. */
+[data-layout="compact"] .tx-row-text > .tx-row-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+[data-layout="compact"] .tx-row-text > .tx-row-subtitle {
+  flex-wrap: wrap;
+  row-gap: var(--dw-space-xxxs);
+}
+
+[data-layout="compact"] .tx-row-subtitle > .tx-row-time,
+[data-layout="compact"] .tx-row-trailing > :is(.tx-row-amount, .tx-row-fiat) {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* Where a unit is written out beside a row's figure (mDASH, μDASH, duffs), one rule holds for the
+   whole list, by its own width (text size counted): a list narrower than 22.5em puts every such unit
+   under its figure, tight and right-aligned, so its titles keep their words whole and its rows one
+   height; narrower than 17em the figure steps down and the row's gaps close up too. A figure in
+   Dash, the glyph beside it, is drawn as ever. */
+[data-layout="compact"] .tx-group-rows {
+  container: tx-rows / inline-size;
+}
+
+@container tx-rows (max-width: 22.5em) {
+  [data-layout="compact"] .tx-row-trailing > .tx-row-amount:has(> .amount-unit) {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+
+  [data-layout="compact"] .tx-row-trailing > .tx-row-amount > .amount-unit {
+    line-height: 1.15;
+  }
+}
+
+@container tx-rows (max-width: 17em) {
+  [data-layout="compact"] .tx-row:has(> .tx-row-trailing > .tx-row-amount > .amount-unit) {
+    column-gap: var(--dw-space-xs);
+  }
+
+  [data-layout="compact"] .tx-row-trailing > .tx-row-amount:has(> .amount-unit) > .amount-number {
+    font-size: 0.85em;
+  }
+}
+
+[data-layout="compact"] .tx-row-amount {
+  font-weight: var(--ph-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-layout="compact"] .tx-row[data-pressed] {
+  background: var(--ph-pressed);
+}
+
+/* ------------------------------------------------------------------ dark: stepped surfaces */
+
+/* The page nearly black, cards and sheets a clear step up, as the OS dark themes are. */
+[data-layout="compact"][data-theme="dark"] {
+  --dw-role-canvas: color-mix(in srgb, var(--dw-role-card) 42%, var(--dw-c-primary-background));
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-layout="compact"]:not([data-theme="light"]) {
+    --dw-role-canvas: color-mix(in srgb, var(--dw-role-card) 42%, var(--dw-c-primary-background));
+  }
+}
+
+/* ------------------------------------------------------------------ the tab bar: iOS's glass capsule */
+
+/* iOS 26's tab bar floats: a translucent capsule over the content, which scrolls under it, the
+   money button inside it, the selected tab in a pill of its own. It sits 22 pt above the screen's
+   foot on a Face ID iPhone (the home indicator under it), 10 pt with no inset. */
+[data-layout="compact"][data-os="ios"] {
+  --ph-tab-float-bottom: max(10px, calc(var(--safe-bottom-device) - 12px));
+  --ph-tab-float-inset: max(var(--dw-space-l), calc(var(--safe-left) + var(--dw-space-s)));
+  --dw-layout-tab-bar-height: 62px;
+  --ph-tab-pad-top: 7px;
+  --ph-tab-icon: 24px;
+  --ph-tab-indicator-width: 32px;
+  --ph-tab-indicator-height: 26px;
+  --ph-glass: color-mix(in srgb, var(--dw-role-card) 97%, transparent);
+  --ph-tab-idle: var(--dw-role-text-secondary); /* AA on the glass over any page */
+  --ph-tab-active: var(--ph-tint-button-text); /* AA on the selected pill, light and dark */
+  --ph-glass-border: color-mix(in srgb, var(--dw-role-text-primary) 10%, transparent);
+  --ph-glass-shadow: 0 10px 30px color-mix(in srgb, var(--dw-role-text-primary) 14%, transparent), 0 1px 3px color-mix(in srgb, var(--dw-role-text-primary) 8%, transparent);
+  --ph-tab-selected: color-mix(in srgb, var(--dw-role-text-primary) 8%, transparent);
+  --ph-money-size: 48px;
+  --ph-scrim-fade: 16px;
+}
+
+[data-layout="compact"][data-os="ios"][data-theme="dark"] {
+  --ph-glass: color-mix(in srgb, var(--dw-role-card) 90%, transparent);
+  --ph-glass-border: color-mix(in srgb, var(--dw-role-text-primary) 14%, transparent);
+  --ph-glass-shadow: 0 10px 30px color-mix(in srgb, var(--dw-c-primary-background) 50%, transparent);
+  --ph-tab-selected: color-mix(in srgb, var(--dw-role-text-primary) 12%, transparent);
+}
+
+[data-layout="compact"][data-os="ios"]:has(.tab-bar) {
+  --compact-chrome-bottom: calc(var(--ph-tab-float-bottom) + var(--dw-layout-tab-bar-height) + var(--dw-space-s));
+}
+
+[data-layout="compact"][data-os="ios"]:is([style*="--keyboard-inset"], [data-keyboard]) {
+  --compact-chrome-bottom: 0px;
+}
+
+[data-layout="compact"][data-os="ios"] .tab-bar {
+  position: fixed;
+  z-index: var(--z-sticky);
+  inset-inline: var(--ph-tab-float-inset);
+  bottom: var(--ph-tab-float-bottom);
+  box-sizing: border-box;
+  height: var(--dw-layout-tab-bar-height);
+  padding: 0 var(--dw-space-xs);
+  border: var(--ph-hairline) solid var(--ph-glass-border);
+  border-radius: var(--dw-radius-capsule);
+  background: var(--ph-glass);
+  box-shadow: var(--ph-glass-shadow);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+}
+
+/* A pinned action bar or a pushed pane runs to the screen's foot behind the capsule, its content
+   ending clear of it, so nothing of the page under them shows round the floating bar. */
+[data-layout="compact"][data-os="ios"]:has(.tab-bar):not([style*="--keyboard-inset"], [data-keyboard]) .action-bar {
+  bottom: 0;
+  padding-bottom: calc(var(--compact-chrome-bottom) + var(--dw-space-xxs));
+}
+
+[data-layout="compact"][data-os="ios"]:has(.tab-bar):not([style*="--keyboard-inset"], [data-keyboard]) .pushed-pane {
+  bottom: 0;
+  padding-bottom: calc(var(--compact-chrome-bottom) + var(--dw-layout-section-gap));
+}
+
+[data-layout="compact"][data-os="ios"]:has(.tab-bar):not([style*="--keyboard-inset"], [data-keyboard]) .pushed-pane:has(.action-bar) {
+  padding-bottom: calc(var(--compact-chrome-bottom) + 50px + 2 * var(--dw-space-m) + var(--dw-layout-section-gap));
+}
+
+[data-layout="compact"][data-os="ios"] .app-body:has(> .tab-bar) > :where(.app-pages) > :where(.app-page) > main {
+  scroll-padding-bottom: var(--compact-chrome-bottom);
+}
+
+/* The page runs under the capsule, ending clear of it and of the scrim's fade above it. */
+[data-layout="compact"][data-os="ios"] .app-body:has(> .tab-bar) > :where(.app-pages) > :where(.app-page) > main::after {
+  content: "";
+  display: block;
+  flex: none;
+  order: 99;
+  height: calc(var(--compact-chrome-bottom) + var(--ph-scrim-fade));
+}
+
+[data-layout="compact"][data-os="ios"] .tab-bar-item {
+  justify-content: center;
+  margin: var(--dw-space-xs) 0;
+  padding-top: 0;
+  border-radius: var(--dw-radius-capsule);
+  transition: background-color 150ms var(--compact-ease), transform 120ms var(--compact-ease);
+}
+
+[data-layout="compact"][data-os="ios"] .tab-bar-item[aria-current="page"] {
+  background: var(--ph-tab-selected);
+}
+
+[data-layout="compact"][data-os="ios"] .tab-bar-item[data-pressed] {
+  transform: scale(0.94);
+}
+
+[data-layout="compact"][data-os="ios"] .tab-bar-item[data-pressed] .tab-bar-icon-wrap {
+  transform: none;
+}
+
+[data-layout="compact"][data-os="ios"] .tab-bar-money {
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--dw-role-accent) 40%, transparent);
+}
+
+/* ------------------------------------------------------------------ the tab bar: Android's Material bar */
+
+[data-layout="compact"][data-os="android"] {
+  --ph-bar-fill: color-mix(in srgb, var(--dw-role-accent) 5%, var(--dw-role-card));
+  --ph-bar-border: transparent;
+  --ph-tab-indicator: color-mix(in srgb, var(--dw-role-accent) 18%, transparent);
+}
+
+[data-layout="compact"][data-os="android"] .tab-bar-money {
+  border-radius: 16px; /* Material's FAB: a rounded square */
+}
+
+/* Dark: the tinted badges take a stronger wash, so they read on a dark card as on a white one. */
+[data-layout="compact"][data-theme="dark"] .vbadge.is-tint.is-accent {
+  background: color-mix(in srgb, var(--dw-role-text-link) 22%, transparent);
+}
+
+[data-layout="compact"][data-theme="dark"] .vbadge.is-tint.is-success {
+  background: color-mix(in srgb, var(--dw-role-success) 24%, transparent);
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-layout="compact"]:not([data-theme="light"]) .vbadge.is-tint.is-accent {
+    background: color-mix(in srgb, var(--dw-role-text-link) 22%, transparent);
+  }
+
+  [data-layout="compact"]:not([data-theme="light"]) .vbadge.is-tint.is-success {
+    background: color-mix(in srgb, var(--dw-role-success) 24%, transparent);
+  }
+}
+
+/* The editor's row of slots: a horizontal drag moves one; the slot it would land on is outlined. */
+[data-layout="compact"] .shortcut-slot {
+  position: relative;
+  touch-action: pan-y;
+  transition: transform 120ms var(--compact-ease), box-shadow 120ms var(--compact-ease);
+}
+
+[data-layout="compact"] .shortcut-slots[data-dragging] .shortcut-slot {
+  transition: none;
+}
+
+[data-layout="compact"] .shortcut-slot[data-drop] {
+  box-shadow: inset 0 0 0 2px var(--dw-role-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] :is(.tab-bar-item, .hero-amount, .shortcut-edit, .shortcut-slot),
+  [data-layout="compact"][data-os="ios"] .tab-bar-item,
+  [data-layout="compact"] .page-overview .hero-amount,
+  [data-layout="compact"] .shortcut-card .shortcut-edit {
+    transition: none;
+  }
+}
+
+/* The money sheet: its actions one grouped card on the sheet's grouped background, as the OS
+   draws an action list. */
+[data-layout="compact"] [data-testid="money-sheet"] {
+  background: var(--dw-role-canvas);
+}
+
+[data-layout="compact"] [data-testid="money-sheet"] .money-actions {
+  gap: 0;
+  overflow: hidden;
+  border-radius: var(--ph-radius-card);
+  background: var(--dw-role-card);
+  box-shadow: var(--ph-card-shadow), inset 0 0 0 1px var(--ph-card-ring);
+}
+
+[data-layout="compact"] [data-testid="money-sheet"] .money-actions > li + li {
+  position: relative;
+}
+
+/* In dark the canvas is the page's own colour: the sheet takes every sheet's fill, and its card one
+   step above it, so the sheet reads as raised over the page. */
+[data-layout="compact"][data-theme="dark"] [data-testid="money-sheet"] {
+  background: var(--dw-role-card);
+}
+
+[data-layout="compact"][data-theme="dark"] [data-testid="money-sheet"] .money-actions {
+  background: var(--ph-surface-raised);
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-layout="compact"]:not([data-theme="light"]) [data-testid="money-sheet"] {
+    background: var(--dw-role-card);
+  }
+
+  [data-layout="compact"]:not([data-theme="light"]) [data-testid="money-sheet"] .money-actions {
+    background: var(--ph-surface-raised);
+  }
+}
+
+[data-layout="compact"] [data-testid="money-sheet"] .money-actions > li + li::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  inset-inline: calc(var(--dw-space-m) + 36px + var(--dw-space-m)) 0;
+  border-top: var(--ph-hairline) solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] [data-testid="money-sheet"] .money-action {
+  min-height: 60px;
+  padding-inline: var(--dw-space-m);
+  border-radius: 0;
+}
+
+/* Home's DashPay card stays an offer, not a page: tighter, so History shows under it. */
+[data-layout="compact"] .page-overview .dashpay-card {
+  padding-block: var(--dw-space-m);
+  row-gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .page-overview .dashpay-card .dashpay-card-line {
+  margin: 0;
+}
+
+/* ------------------------------------------------------------------ the lock screen and onboarding */
+
+/* The lock screen and the welcome take Home's band: the same brand gradient, so the app opens on
+   the surface it shows next. */
+[data-layout="compact"] :is(.lock-screen, .onboarding[data-hero]) {
+  background: linear-gradient(180deg, var(--ph-hero-top), var(--ph-hero-end) 70%);
+}
+
+/* Protect your wallet: the emblem sits a settled distance under the progress, not floating in the
+   middle of the screen; the choices stay at the foot. */
+[data-layout="compact"] .onboarding-protect-art {
+  margin-top: clamp(var(--dw-space-xxl), 9vh, 88px);
+}
+
+/* ------------------------------------------------------------------ Home without the extra words */
+
+/* A price the wallet cannot read is said nowhere on the band: the fiat line is simply absent. */
+[data-layout="compact"] .page-overview .hero-fiat-note.is-quiet {
+  display: none;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-fiat .fiat-line {
+  opacity: 1;
+}
+
+[data-layout="compact"] .page-overview .hero-fiat:not(:has(> :not(.hero-fiat-note.is-quiet))) {
+  display: none;
+}
+
+/* History's header already opens Activity; the date heading needs no weekday beside it. */
+[data-layout="compact"] .page-overview .see-all,
+[data-layout="compact"] :is(.page-activity, .page-overview) .tx-group-weekday {
+  display: none;
+}
+
+/* The frequent contacts are their own label: avatars and names. The heading stays for screen readers. */
+[data-layout="compact"] .page-overview .home-frequent .contacts-group-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Joining DashPay, one row that can be put away: a badge, the offer, a chevron, and a close. */
+[data-layout="compact"] .home-join-row {
+  display: flex;
+  align-items: center;
+  border-radius: var(--ph-radius-card);
+  box-shadow: var(--ph-card-shadow), inset 0 0 0 1px var(--ph-card-ring);
+}
+
+[data-layout="compact"] .home-join-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--dw-space-m);
+  min-width: 0;
+  min-height: 48px;
+  padding-block: var(--dw-space-xxs);
+  padding-inline: var(--dw-space-l) 0;
+  border: 0;
+  border-radius: var(--ph-radius-card) 0 0 var(--ph-radius-card);
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  text-align: start;
+}
+
+[data-layout="compact"] .home-join-open[data-pressed] {
+  background: var(--ph-pressed);
+}
+
+[data-layout="compact"] .home-join-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--ph-subhead-size);
+  font-weight: var(--ph-weight-semibold);
+  line-height: var(--ph-subhead-line);
+}
+
+[data-layout="compact"] .home-join-chevron {
+  color: var(--ph-chevron);
+}
+
+[data-layout="compact"] .home-join-dismiss {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--compact-tap);
+  height: var(--compact-tap);
+  margin-inline-end: var(--dw-space-xxs);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dw-role-text-tertiary);
+}
+
+[data-layout="compact"] .home-join-dismiss[data-pressed] {
+  background: var(--ph-pressed);
+}
+
+/* Off while something runs: it keeps its place and focus, and its glyph looks off; the focus ring stays full. */
+[data-layout="compact"] .home-join-dismiss[aria-disabled="true"] > .vicon {
+  opacity: var(--dw-opacity-disabled);
+}
+
+/* A notice in the same row: its title and an optional caption, each one line; a failure to put it
+   away wraps under the row. */
+[data-layout="compact"] .home-notice {
+  flex-wrap: wrap;
+}
+
+/* Its own room above and below: with the row's, 12 from the card's edge once the title wraps, while
+   one line still fits the 48 pt row. */
+[data-layout="compact"] .home-notice-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding-block: var(--dw-space-s);
+}
+
+/* A title is one line at the usual text size; a larger one wraps it to a second rather than cut it. */
+[data-layout="compact"] .home-notice .home-join-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+[data-layout="compact"] .home-notice .home-notice-caption {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .home-notice-caption {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--ph-footnote-size);
+  line-height: var(--ph-footnote-line);
+}
+
+/* An action that may sign or send: its own button beside the title, its label on one line. Its caption
+   (where the rest goes, or why the action is off) runs on under the title and the button both, so an
+   address keeps its room. What the row holds has 12 above and below; on a row of one line the disc and
+   the button take no more height than the line, so it fits the 48 pt row. The row opens no sheet, so its title is
+   never cut. */
+[data-layout="compact"] .home-join-open:has(> .home-notice-action) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 var(--dw-space-m);
+  padding-block: var(--dw-space-m);
+}
+
+[data-layout="compact"] .home-notice > .home-join-open:has(> .home-notice-action):has(~ .home-join-dismiss) {
+  padding-inline-end: var(--dw-space-s);
+}
+
+[data-layout="compact"] .home-join-open:has(> .home-notice-action) > .home-notice-text {
+  display: contents;
+}
+
+[data-layout="compact"] .home-join-open:has(> .home-notice-action) > :first-child {
+  grid-row: 1 / span 2;
+  /* The 32 pt disc counts as 24, so one line with its 12 above and below is 48. */
+  margin-block: calc((48px - 2 * var(--dw-space-m) - 32px) / 2);
+}
+
+[data-layout="compact"] .home-join-open:has(> .home-notice-action) .home-join-title {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+/* A row that opens nothing (its action is its own button, or it has none) has no sheet to say the rest:
+   its title is never cut. */
+[data-layout="compact"] .home-notice > div.home-join-open .home-join-title {
+  display: block;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  -webkit-line-clamp: none;
+  line-clamp: none;
+}
+
+[data-layout="compact"] .home-join-open:has(> .home-notice-action) .home-notice-caption {
+  grid-column: 2 / 4;
+  grid-row: 2;
+}
+
+[data-layout="compact"] .home-notice-action {
+  grid-column: 3;
+  grid-row: 1;
+  /* As tall as the title's line, so the title row is the text's, not the button's. */
+  margin-block: calc((var(--ph-subhead-line) - var(--ph-button-small)) / 2);
+}
+
+/* With a caption under them, the title and the button share a line as tall as the button, the title
+   centred on it; the caption starts 4 under it, clear of the button's focus ring. */
+[data-layout="compact"] .home-join-open:not([data-stacked]):has(.home-notice-caption) {
+  row-gap: var(--dw-space-xxs);
+}
+
+[data-layout="compact"] .home-join-open:not([data-stacked]):has(.home-notice-caption) > .home-notice-action {
+  margin-block: 0;
+}
+
+/* A title that would take more than two lines beside its button has the row's width; the button goes
+   under it, from the title's leading edge, 8 below it. */
+[data-layout="compact"] .home-join-open[data-stacked] > :first-child {
+  grid-row: 1 / span 3;
+}
+
+[data-layout="compact"] .home-join-open[data-stacked] .home-join-title {
+  grid-column: 2 / 4;
+}
+
+[data-layout="compact"] .home-join-open[data-stacked] > .home-notice-action {
+  grid-column: 2;
+  grid-row: 2;
+  justify-self: start;
+  margin-block: var(--dw-space-s) 0;
+}
+
+/* 4 under the button, clear of its press. */
+[data-layout="compact"] .home-join-open[data-stacked] .home-notice-caption {
+  grid-row: 3;
+  margin-top: var(--dw-space-xxs);
+}
+
+/* Why an action is off: in the caption's place, wrapping rather than cut, inside the card. */
+[data-layout="compact"] .home-notice .home-notice-why {
+  white-space: normal;
+}
+
+[data-layout="compact"] .home-notice-problem {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 0 var(--dw-space-l) var(--dw-space-s);
+}
+
+/* A notice with nothing to put away ends where its card does: its own inset and rounded corners. */
+[data-layout="compact"] .home-notice > .home-join-open:not(:has(~ .home-join-dismiss)) {
+  border-radius: var(--ph-radius-card);
+  padding-inline-end: var(--dw-space-l);
+}
+
+/* ------------------------------------------------------------------ the lock screen without the extra words */
+
+/* The unlock button already says how; the prompt speaks only to screen readers, unless a scanned
+   payment has something to say. */
+[data-layout="compact"] .lock-prompt[data-generic] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Restoring is the way out, not the way in: a quiet line under the button. */
+[data-layout="compact"] .lock-links > [data-testid="lock-forgot"] {
+  font-size: var(--ph-footnote-size);
+  font-weight: var(--ph-weight-medium);
+  line-height: var(--ph-footnote-line);
+}
+
+/* ------------------------------------------------------------------ Home's first fold */
+
+/* The first history rows show above the tab bar on a 360×800 Android phone and on an iPhone SE:
+   44 pt balance rows, a compact History header (See all keeps its 44 pt press), and a day heading
+   at a list's rhythm. */
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown {
+  margin-top: var(--dw-space-s);
+}
+
+/* Every balance row is one box at every text size, its label alone or with a caption, its figure
+   alone or with its value, a skeleton too: a row that arrives in a slot moves nothing. Whole pixels,
+   so no row's content tips the box by a fraction. */
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-cell {
+  min-height: max(44px, calc(var(--ph-subhead-line) + var(--ph-caption-line) + 2 * var(--dw-space-xxxs)));
+  min-height: max(44px, round(up, var(--ph-subhead-line) + var(--ph-caption-line) + 2 * var(--dw-space-xxxs), 1px));
+  padding-block: var(--dw-space-xxxs);
+}
+
+[data-layout="compact"] .page-overview .history-header {
+  min-height: 36px;
+}
+
+[data-layout="compact"] .page-overview .history-see-all {
+  margin-block: -4px;
+}
+
+[data-layout="compact"] .page-overview .tx-group-header {
+  height: auto;
+  padding-block: var(--dw-space-xxs);
+}
+
+/* A testnet capsule or the sync pill above the balance: the amount keeps its distance from them. */
+[data-layout="compact"] .hero-band > .hero:has(> .hero-heading > .network-capsule, > .hero-sync) > .hero-amount {
+  margin-top: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .page-overview .history-header {
+  margin-bottom: 0;
+}
+
+[data-layout="compact"] .page-overview .shortcut-item {
+  padding-block: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .page-overview .page-column {
+  padding-top: var(--compact-under-card);
+}
+
+/* ------------------------------------------------------------------ pushed pages' top bars, one per OS */
+
+/* iOS: a round tinted back button and the page's title centred inline, as iOS 26 draws a pushed
+   page. Onboarding's Back takes the same circle. */
+[data-layout="compact"] .compact-back::before,
+[data-layout="compact"] .onboarding-header [data-testid="onboarding-back"]::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: var(--ph-tint-button);
+}
+
+[data-layout="compact"] .compact-back[data-pressed],
+[data-layout="compact"] .onboarding-header [data-testid="onboarding-back"],
+[data-layout="compact"] .onboarding-header [data-testid="onboarding-back"][data-pressed] {
+  background-color: transparent;
+}
+
+[data-layout="compact"] .onboarding-header [data-testid="onboarding-back"]::before {
+  z-index: var(--z-raised);
+  border-color: var(--ph-tint-button-text);
+}
+
+[data-layout="compact"] .compact-back[data-pressed]::before,
+[data-layout="compact"] .onboarding-header [data-testid="onboarding-back"][data-pressed]::after {
+  background: var(--ph-tint-button-pressed);
+}
+
+[data-layout="compact"] .compact-back > .vicon {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  color: var(--ph-tint-button-text);
+}
+
+[data-layout="compact"][dir="rtl"] .compact-back > .vicon {
+  transform: scaleX(-1);
+}
+
+/* Android: Material's small top app bar: an arrow with no plate, the title at the start in its
+   title-large size, a round ripple while pressed. */
+[data-layout="compact"][data-os="android"] .compact-topbar:has(> .compact-back) {
+  grid-template-columns: var(--compact-tap) minmax(0, 1fr) minmax(0, auto);
+  column-gap: var(--dw-space-xs);
+}
+
+[data-layout="compact"][data-os="android"] .compact-topbar > .compact-back + .compact-topbar-title {
+  text-align: start;
+  font-size: calc(22rem / 16);
+  font-weight: var(--ph-weight-regular);
+  line-height: calc(28rem / 16);
+}
+
+[data-layout="compact"][data-os="android"] .compact-back::before,
+[data-layout="compact"][data-os="android"] .onboarding-header [data-testid="onboarding-back"]::after {
+  background: transparent;
+}
+
+[data-layout="compact"][data-os="android"] .compact-back[data-pressed]::before,
+[data-layout="compact"][data-os="android"] .onboarding-header [data-testid="onboarding-back"][data-pressed]::after {
+  background: var(--ph-pressed);
+}
+
+[data-layout="compact"][data-os="android"] .compact-back > .vicon {
+  width: 24px;
+  height: 24px;
+  color: var(--dw-role-text-primary);
+}
+
+/* Onboarding's Back on Android: the same arrow, drawn as a shaft under the chevron. */
+[data-layout="compact"][data-os="android"] .onboarding-header [data-testid="onboarding-back"]::before {
+  border-color: var(--dw-role-text-primary);
+  transform: translate(-60%, -50%) rotate(45deg);
+}
+
+[data-layout="compact"][data-os="android"][dir="rtl"] .onboarding-header [data-testid="onboarding-back"]::before {
+  transform: translate(-40%, -50%) rotate(-45deg);
+}
+
+[data-layout="compact"][data-os="android"] .onboarding-header [data-testid="onboarding-back"] {
+  background-image: linear-gradient(var(--dw-role-text-primary), var(--dw-role-text-primary));
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 16px 2.2px;
+}
+
+/* ------------------------------------------------------------------ surface levels: page, sheet, card on a sheet */
+
+/* Three surfaces a screen can stack, named for every phone screen: the page, a sheet over it, and
+   a card or group on that sheet. In light the sheet and its cards share white (shadows part them);
+   in dark each is a clear step lighter, as the OS dark themes step black, a sheet and a cell. A
+   sheet's raised cards take the third step; sheets that sit on the page colour keep page cards. */
+[data-layout="compact"] {
+  --ph-surface-page: var(--dw-role-canvas);
+  --ph-surface-sheet: var(--dw-role-card);
+  --ph-surface-raised: var(--dw-role-card);
+}
+
+[data-layout="compact"][data-theme="dark"] {
+  --ph-surface-raised: color-mix(in srgb, var(--dw-role-text-primary) 8%, var(--dw-role-card));
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-layout="compact"]:not([data-theme="light"]) {
+    --ph-surface-raised: color-mix(in srgb, var(--dw-role-text-primary) 8%, var(--dw-role-card));
+  }
+}
+
+[data-layout="compact"][data-theme="dark"] .sheet {
+  --dw-role-card-raised: var(--ph-surface-raised);
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-layout="compact"]:not([data-theme="light"]) .sheet {
+    --dw-role-card-raised: var(--ph-surface-raised);
+  }
+}
+
+[data-layout="compact"] .lock-error {
+  text-align: center;
+}
+
+/* Home's frequent contacts: one scrolling row of 44 pt avatars, not a block, so History stays on
+   the first screen. */
+[data-layout="compact"] .page-overview .home-frequent {
+  margin-bottom: var(--dw-space-xs);
+  padding-block: var(--dw-space-xxs);
+  box-shadow: var(--ph-card-shadow), inset 0 0 0 1px var(--ph-card-ring);
+}
+
+[data-layout="compact"] .page-overview .home-frequent .pay-frequent-chips {
+  flex-wrap: nowrap;
+  gap: 0;
+  overflow-x: auto;
+  padding: 0 var(--dw-space-xxs);
+  scrollbar-width: none;
+}
+
+/* The frequent contacts share their card's width, each an equal column, rather than packing left. */
+[data-layout="compact"] .page-overview .home-frequent .pay-frequent-chips > li {
+  display: flex;
+  flex: 1 0 68px;
+  justify-content: center;
+}
+
+[data-layout="compact"] .page-overview .home-frequent .pay-frequent-chip {
+  width: 100%;
+  min-width: 68px;
+  max-width: 128px;
+  padding: var(--dw-space-xxs);
+  font-size: var(--ph-caption-size);
+  line-height: var(--ph-caption-line);
+}
+
+[data-layout="compact"] .page-overview .home-frequent .contact-avatar-pane {
+  width: 44px;
+  height: 44px;
+  font-size: var(--ph-callout-size);
+}
+
+/* ------------------------------------------------------------------ the money sheet's products */
+
+/* Under the four ways to move Dash, a quieter row of where to spend and buy it: tinted tiles with
+   their names, one column per product. */
+[data-layout="compact"] [data-testid="money-sheet"] .money-products {
+  display: grid;
+  grid-template-columns: repeat(var(--products), minmax(0, 1fr));
+  margin: var(--dw-space-m) 0 0;
+  padding: var(--dw-space-s) var(--dw-space-xxs);
+  border-radius: var(--ph-radius-card);
+  background: var(--dw-role-card);
+  box-shadow: var(--ph-card-shadow), inset 0 0 0 1px var(--ph-card-ring);
+  list-style: none;
+}
+
+[data-layout="compact"] .money-product {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dw-space-xs);
+  width: 100%;
+  min-height: 76px;
+  padding: var(--dw-space-xs) 0;
+  border: 0;
+  border-radius: var(--ph-radius-field);
+  background: transparent;
+  color: var(--dw-role-text-primary);
+}
+
+[data-layout="compact"] .money-product[data-pressed] {
+  background: var(--ph-pressed);
+}
+
+[data-layout="compact"] .money-product-title {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: var(--ph-caption-size);
+  font-weight: var(--ph-weight-medium);
+  line-height: var(--ph-caption-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A balance still syncing says so with a small turning glyph beside its name, not a sentence. */
+[data-layout="compact"] .page-overview .hero-breakdown .breakdown-cell[data-syncing] .breakdown-subtitle {
+  display: none;
+}
+
+/* A total and a balance that still hold a figure from an earlier session read as not final yet. */
+[data-layout="compact"] .page-overview :is(.hero-amount[data-provisional] .amount, .breakdown-cell[data-provisional] .breakdown-amounts) {
+  opacity: var(--dw-opacity-hero-secondary-text);
+}
+
+/* The marks Home measures a card between: no size of their own. */
+[data-layout="compact"] .page-overview .home-kept-mark {
+  display: block;
+  height: 0;
+}
+
+/* Room for the balance rows still to come: the band keeps their height and shows nothing there. */
+[data-layout="compact"] .page-overview .hero-band .hero-room {
+  visibility: hidden;
+}
+
+/* While the kept figures are read, the band's rows and everything under the band wait unseen: each
+   part first shows where it stays. */
+[data-layout="compact"] .page-overview[data-kept-pending] :is(.hero-breakdown, .hero-room, .hero-held, [data-testid="shortcut-card"], .page-column) {
+  visibility: hidden;
+}
+
+/* A balance still awaiting its first figure holds its own slot: the card keeps its height, and the
+   slot shows no label and no figure. */
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown > .breakdown-room > * {
+  visibility: hidden;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown > .breakdown-room:not([data-loading])::before {
+  content: none;
+}
+
+/* A held slot whose balance is still read: its divider, and two still bars where its label and figure
+   will be, in the tone a figure being read has always had. No icon, no words, no motion. */
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown > .breakdown-room[data-loading] > .breakdown-title {
+  grid-row: 1 / span 2;
+  align-self: center;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown > .breakdown-room[data-loading] > .breakdown-subtitle {
+  display: none;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown > .breakdown-room[data-loading] .breakdown-bar {
+  display: block;
+  visibility: visible;
+  inline-size: calc(4.5 * var(--ph-subhead-size));
+  block-size: calc(0.9 * var(--ph-subhead-size));
+  border-radius: var(--dw-radius-standard);
+  background: color-mix(in srgb, var(--dw-role-text-on-hero) 22%, transparent);
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown > .breakdown-room[data-loading] .breakdown-bar.breakdown-bar-centred {
+  display: none;
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-breakdown + .hero-room {
+  margin-top: 0;
+}
+
+[data-layout="compact"] .breakdown-sync {
+  margin-inline-start: var(--dw-space-xs);
+  vertical-align: -1px;
+  opacity: 0.85;
+  animation: ph-sync-turn 1.6s linear infinite;
+}
+
+@keyframes ph-sync-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] .breakdown-sync {
+    animation: none;
+  }
+}
+
+/* One notice at a time above History: something that needs the user puts the join offer away (a notice
+   that is leaving no longer does). */
+[data-layout="compact"] .page-overview:has(.home-notices > :not([data-collapsing])) .home-join-row:not(.phrase-backup, .home-notice) {
+  display: none;
+}
+
+[data-layout="compact"] .page-overview .transfer-attention {
+  margin-bottom: 0;
+  padding-block: var(--dw-space-s);
+  box-shadow: var(--ph-card-shadow), inset 0 0 0 1px var(--ph-card-ring);
+}
+
+/* ------------------------------------------------------------------ a short phone's Home */
+
+/* On a screen too short for the balance rows and History both (an iPhone SE, a 640 pt Android),
+   the breakdown folds into one line under the total: each balance its glyph and amount, side by
+   side, each still opening its sheet. The join offer, which the DashPay tab makes too, gives way.
+   History keeps the room: three rows on an iPhone SE. */
+@media (max-height: 720px) {
+  [data-layout="compact"] .page-overview .home-join-row:not(.home-notice) {
+    display: none;
+  }
+
+  [data-layout="compact"] .page-overview .shortcut-item {
+    padding-block: var(--dw-space-xxs);
+  }
+
+  [data-layout="compact"] .page-overview :is(.tx-groups, .tx-list) {
+    gap: var(--dw-space-xs);
+  }
+
+  [data-layout="compact"] .page-overview .tx-group-rows {
+    padding-block: 0;
+  }
+
+  [data-layout="compact"] .page-overview .tx-row {
+    min-height: 52px;
+    padding-block: var(--dw-space-xs);
+  }
+
+  [data-layout="compact"] .page-overview .hero-amount {
+    font-size: 36px;
+    line-height: 42px;
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown {
+    flex-direction: row;
+    margin-top: var(--dw-space-s);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  /* Each cell takes its share and gives some back when the line is full (a large text size): a long
+     caption wraps under its amount, so every balance stays on screen. None gives up room its amount
+     needs: that would draw it over the next balance's glyph. Amounts too wide for the line step down
+     together until they fit (`--strip-fit`, useStripFit), and past the smallest size that reads the
+     last balance takes a line of its own. */
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown > :is(.breakdown-cell, .breakdown-slot) {
+    flex: 1 1 auto;
+    min-width: min-content;
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown > .breakdown-room {
+    min-width: 0;
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown > :is(.breakdown-cell, .breakdown-slot):first-child {
+    border-radius: 0;
+    border-start-start-radius: var(--ph-radius-card);
+    border-end-start-radius: var(--ph-radius-card);
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown > :is(.breakdown-cell, .breakdown-slot):last-child {
+    border-radius: 0;
+    border-start-end-radius: var(--ph-radius-card);
+    border-end-end-radius: var(--ph-radius-card);
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown > :is(.breakdown-cell, .breakdown-slot):only-child {
+    border-radius: var(--ph-radius-card);
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown[data-wraps] {
+    flex-wrap: wrap;
+  }
+
+  /* Folded, the strip is one line whatever it holds: its room is that line until the strip is there. */
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown:not(.hero-room) + .hero-room {
+    display: none;
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown > :is(.breakdown-cell, .breakdown-slot):not(:first-child)::before {
+    inset-block: var(--dw-space-s);
+    inset-inline: 0 auto;
+    border-top: 0;
+    border-inline-start: var(--ph-hairline) solid color-mix(in srgb, var(--dw-role-text-on-hero) 24%, transparent);
+  }
+
+  /* A cell: the glyph, the amount, the sync glyph when it syncs, and under the amount what is
+     pending or unverified, in a caption. */
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-cell {
+    grid-template-columns: auto auto auto;
+    grid-template-rows: auto auto;
+    justify-content: center;
+    align-content: center;
+    column-gap: var(--dw-space-xs);
+    min-height: 44px;
+    padding: var(--dw-space-xxxs) var(--dw-space-s);
+    border-radius: 0;
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-icon {
+    grid-row: 1 / span 2;
+    grid-column: 1;
+    width: 18px;
+    height: 18px;
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown :is(.breakdown-amounts, .breakdown-cell > .breakdown-amount) {
+    grid-row: 1;
+    grid-column: 2;
+    align-items: flex-start;
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-cell > .breakdown-title,
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-cell:is(:has(> .breakdown-subtitle:empty), [data-syncing]) > .breakdown-title {
+    align-self: auto;
+    grid-row: 1;
+    grid-column: 3;
+    font-size: 0;
+    line-height: 0;
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-sync {
+    margin: 0;
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-subtitle {
+    grid-row: 2;
+    grid-column: 2 / span 2;
+    max-width: 14ch;
+    font-size: max(11px, var(--strip-fit, 1) * 10rem / 16);
+    line-height: calc(13rem / 16);
+    text-wrap: balance;
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown :is(.breakdown-fiat, .breakdown-action) {
+    display: none;
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown .breakdown-amounts .amount {
+    font-size: calc(var(--strip-fit, 1) * var(--ph-footnote-size));
+    white-space: nowrap;
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown > :first-child .breakdown-cell,
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown > .breakdown-cell:first-child {
+    border-start-start-radius: var(--ph-radius-card);
+    border-end-start-radius: var(--ph-radius-card);
+  }
+
+  /* A held chip keeps the box a figure's bar on its line and the caption line under it give it; the
+     bar shows on the chip's centre line, where its label and figure would meet. */
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown > .breakdown-room[data-loading] > .breakdown-title {
+    grid-row: 1;
+    align-self: auto;
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown > .breakdown-room[data-loading] > .breakdown-title .breakdown-bar {
+    display: none;
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown > .breakdown-room[data-loading] > .breakdown-subtitle {
+    display: block;
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown > .breakdown-room[data-loading] .breakdown-amount .breakdown-bar:not(.breakdown-bar-centred) {
+    display: inline-block;
+    inline-size: 4.5em;
+    block-size: 0.9em;
+    vertical-align: middle;
+    visibility: hidden;
+  }
+
+  [data-layout="compact"] .page-overview .hero-band .hero-breakdown > .breakdown-room[data-loading] .breakdown-amount .breakdown-bar.breakdown-bar-centred {
+    display: block;
+    position: absolute;
+    inset-block-start: 50%;
+    inline-size: 4.5em;
+    max-inline-size: 100%;
+    block-size: 0.9em;
+    translate: 0 -50%;
+  }
+}
+
+/* ------------------------------------------------------------------ the scrim under iOS's capsule */
+
+/* The page fades into its own colour and blurs as it reaches the floating tab bar, beside it and
+   under it down to the home indicator, so no text reads there. A pinned action bar or a pushed
+   pane already covers the foot; the keyboard hides the bar. */
+[data-layout="compact"] .tab-bar-scrim {
+  display: none;
+}
+
+[data-layout="compact"][data-os="ios"] .tab-bar-scrim {
+  position: fixed;
+  z-index: var(--z-sticky);
+  display: block;
+  inset-inline: 0;
+  bottom: 0;
+  height: calc(var(--ph-tab-float-bottom) + var(--dw-layout-tab-bar-height) + var(--ph-scrim-fade));
+  pointer-events: none;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--dw-role-canvas) 0%, transparent), color-mix(in srgb, var(--dw-role-canvas) 88%, transparent) 38%, var(--dw-role-canvas));
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, var(--dw-c-primary-background) var(--ph-scrim-fade));
+  mask-image: linear-gradient(to bottom, transparent, var(--dw-c-primary-background) var(--ph-scrim-fade));
+}
+
+[data-layout="compact"][data-os="ios"]:is([style*="--keyboard-inset"], [data-keyboard]) .tab-bar-scrim,
+[data-layout="compact"][data-os="ios"]:has(.action-bar, .pushed-pane) .tab-bar-scrim {
+  display: none;
+}
+
+/* A phone has no hover: a balance's detail is in its sheet, never a tooltip over the next row. */
+[data-layout="compact"] .hero-breakdown .breakdown-cell .breakdown-tooltip {
+  display: none;
+}
+
+/* A menu of actions has no check column: its items start at the menu's own padding. */
+[data-layout="compact"] .dropdown-menu[role="menu"] .dropdown-option {
+  padding-inline-start: var(--dw-space-m);
+}
+
+/* History's states before or instead of its rows (still arriving, loading, no payments yet, hidden,
+   failed) are one card, the rows' own, at three rows' height, so nothing under it moves from one
+   state to the next: placeholder rows while it waits, else one quiet line at its centre (a failure
+   with its way to try again). */
+[data-layout="compact"] .page-overview :is([data-testid="history-syncing"], [data-testid="history-loading"], [data-testid="history-empty"], [data-testid="history-hidden"], [data-testid="history-error"]) {
+  box-sizing: border-box;
+  min-height: 200px;
+  margin: 0;
+  border: 0;
+  border-radius: var(--ph-radius-card);
+  background: var(--dw-role-card);
+  box-shadow: var(--ph-card-shadow), inset 0 0 0 1px var(--ph-card-ring);
+}
+
+[data-layout="compact"] .page-overview :is([data-testid="history-empty"], [data-testid="history-hidden"], [data-testid="history-error"]) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--dw-space-s);
+  padding: var(--dw-space-l) var(--dw-space-m);
+  color: var(--dw-role-text-secondary);
+  font-size: var(--ph-subhead-size);
+  line-height: var(--ph-subhead-line);
+  text-align: center;
+}
+
+/* A failure over rows that did load is a line above them, not a card of rows' height. */
+[data-layout="compact"] .page-overview [data-testid="history-error"]:not(:last-child) {
+  min-height: 0;
+}
+
+[data-layout="compact"] .page-overview [data-testid="history-loading"] {
+  position: relative;
+  display: grid;
+  padding: var(--dw-space-l);
+}
+
+[data-layout="compact"] .page-overview [data-testid="history-hidden"] .empty-state-icon {
+  display: none;
+}
+
+[data-layout="compact"] .page-overview [data-testid="history-hidden"] .empty-state-title {
+  margin: 0;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--ph-subhead-size);
+  font-weight: var(--ph-weight-regular, 400);
+  line-height: var(--ph-subhead-line);
+}
+
+[data-layout="compact"] .page-overview .history-empty-line {
+  display: flex;
+}
+
+[data-layout="compact"] .page-overview .history-empty-line > p {
+  margin: 0;
+}
+
+/* One step under the action card: card to block, block to block and any card (a notice included)
+   to History's title read the same 16. The title's text sits half the box's spare height into its
+   36 px box, so the box pulls up by that much (collapsing with the block's gap above it, or out of
+   the column's top padding when a notice or nothing comes before it). */
+[data-layout="compact"] .page-overview .page-column > :has(~ .history-header):not(.home-kept-mark) {
+  margin-bottom: var(--dw-space-l);
+}
+
+[data-layout="compact"] .page-overview .page-column > .history-header {
+  margin-top: min(0px, calc((var(--ph-section-line) - 36px) / 2));
+}
+
+/* Under the balance, one line that is always there: the price and, for Dash alone, what is pending
+   beside it; the pending button keeps its 44 pt target without making the line taller. The line is
+   whole pixels, so the pending button coming or going moves nothing by a fraction. */
+[data-layout="compact"] .page-overview .hero-band .hero-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  column-gap: var(--dw-space-s);
+  min-block-size: var(--dw-type-callout-line);
+  min-block-size: round(up, var(--dw-type-callout-line), 1px);
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-sub .hero-fiat {
+  margin-top: 0;
+  line-height: var(--dw-type-callout-line);
+}
+
+[data-layout="compact"] .page-overview .hero-band .hero-sub .hero-pending {
+  margin-block: calc((var(--dw-type-callout-line) - var(--compact-tap)) / 2);
+  line-height: var(--dw-type-callout-line);
+}
+
+/* Hiding or showing the balances (HideSwap): each figure leaving fades out over the one arriving, in one
+   box as wide as the wider of the two, so nothing beside it moves. */
+[data-layout="compact"] .hide-swap {
+  display: inline-grid;
+}
+
+[data-layout="compact"] .hide-swap > .hide-layer {
+  grid-area: 1 / 1;
+}
+
+[data-layout="compact"] :is(.hero-amount, .hero-sub) > .hide-swap {
+  justify-items: center;
+}
+
+[data-layout="compact"] .breakdown-amounts > .hide-swap {
+  justify-items: end;
+}
+
+[data-layout="compact"] .breakdown-subtitle > .hide-swap {
+  display: grid;
+}
+
+[data-layout="compact"] .breakdown-amounts-layer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+[data-layout="compact"] .hero-sub-layer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  column-gap: var(--dw-space-s);
+}
+
+/* A leaving layer is invisible on its own: its fade runs from 1, and one whose fade is removed (reduced
+   motion turned on mid-way) shows nothing. */
+[data-layout="compact"] .hide-layer-out {
+  opacity: 0;
+  animation: hide-layer-out 120ms var(--compact-ease) forwards;
+}
+
+[data-layout="compact"] .hide-layer-in {
+  animation: hide-layer-in 120ms var(--compact-ease) both;
+}
+
+@keyframes hide-layer-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes hide-layer-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ------------------------------------------------------------------ a balance's sheet */
+
+/* Every balance whole: its name on the left; its figure, its value in the currency and what it holds
+   stacked on the right. The total reads in bold; the one the sheet opened from, in the accent. */
+[data-layout="compact"] .exact-balances {
+  padding: 0;
+}
+
+[data-layout="compact"] .exact-balances > .detail-row + .detail-row {
+  border-top: var(--ph-hairline) solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .exact-balances .detail-value {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--dw-space-xxxs);
+}
+
+[data-layout="compact"] .exact-balances .exact-amount {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+[data-layout="compact"] .exact-balances :is(.exact-fiat, .exact-fact) {
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+  color: var(--dw-role-text-secondary);
+}
+
+[data-layout="compact"] .exact-balances > .detail-row[data-testid="exact-total"] :is(.detail-label, .exact-amount) {
+  font-weight: var(--ph-weight-semibold);
+}
+
+[data-layout="compact"] .exact-balances > .detail-row[aria-current="true"] .detail-label {
+  color: var(--dw-role-accent);
+}
+
+/* A unit smaller than a Dash is written out beside its figure, smaller, as the glyph is drawn: so a
+   figure with its unit still fits Home's balance, a transaction's heading, the Send review, a request,
+   a row and a caption. */
+[data-layout="compact"] :is(.hero-amount, .tx-detail-amount, .confirm-amount, .request-ask) .amount-unit {
+  font-size: 0.55em;
+}
+
+/* A heading too wide even with its type at the floor (useHeadingFits) puts the unit under its figure. */
+[data-layout="compact"] .tx-detail-amount[data-unit-under] {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* Never so small that the "m" of "mDASH" is missed: 11 px at the least. */
+[data-layout="compact"] :is(.breakdown-amount, .tx-row-amount) .amount-unit {
+  font-size: max(0.55em, 11px);
+}
+
+[data-layout="compact"] .exact-amount .amount-unit {
+  font-size: max(0.7em, 11px);
+}
+
+[data-layout="compact"] :is(.breakdown-subtitle, .hero-held-text, .hero-pending, .exact-fact) .amount-unit {
+  font-size: max(0.85em, 11px);
+}

@@ -61,7 +61,8 @@ use crate::platform::{CreditsError, Locks, PlatformError, keyed_lock};
 use background::{Background, Job};
 
 pub(crate) use check::{Destination, KeyView, Quote};
-pub(crate) use session::WithdrawCall;
+pub(crate) use drive::identity_key;
+pub(crate) use session::{IdentityReads, WithdrawCall};
 
 /// A masternode withdrawal's refusal (MG-13 P2, P13). The codes are the
 /// facade's (`masternodes.withdrawal_*`), into which they map.

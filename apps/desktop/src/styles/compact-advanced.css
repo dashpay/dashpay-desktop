@@ -1,0 +1,1054 @@
+/* Phone rules for the expert screens: Masternodes and Governance, Tools, CoinJoin, Swap,
+   WalletConnect and the gift-card merchant page. Loaded after every other compact sheet, so a rule
+   here wins over the earlier phone pass for the same element. A window never matches one. */
+
+/* ------------------------------------------------------------------ sheets */
+
+/* A sheet opened from a row's details (vote on a proposal or a name, a masternode's keys) is the
+   next screen, not a card on a card: it takes the full height and covers the details below it, so
+   no second title peeks out at the top. Closing it shows the details again. A small sheet (a
+   rename, a prompt) stays a short sheet over them. */
+[data-layout="compact"] .sheet-scrim:has(.detail-pane-sheet) ~ .sheet-scrim > .sheet:not(.sheet-small) {
+  height: 100%;
+}
+
+/* ------------------------------------------------------------------ Masternodes and Governance */
+
+/* The three tabs fit one line at 360 wide (their phone names are short). */
+[data-layout="compact"] .page-masternodes .tab {
+  white-space: nowrap;
+}
+
+/* Every card runs the page's width: the list column stretches (a window's split aligns it to the
+   start, which on a phone left the cards short of the right margin). */
+[data-layout="compact"] .page-masternodes .contacts-split {
+  align-items: stretch;
+}
+
+/* A row's second line wraps instead of cutting an address or "You: …" short. */
+[data-layout="compact"] .page-masternodes .mg-row-sub {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* A proposal or name row (not Mine's or In progress's, which carry their own lines and buttons):
+   the name and its subtitle on the left, the status and margin on the right, and the vote bar
+   under both at the row's full width, so every row's bar starts and ends at the same place. */
+[data-layout="compact"] .page-masternodes .mg-list :is([data-testid^="proposal-row-"], [data-testid^="name-row-"]) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: var(--dw-space-s);
+  row-gap: var(--dw-space-xxxs);
+}
+
+[data-layout="compact"] .page-masternodes .mg-list :is([data-testid^="proposal-row-"], [data-testid^="name-row-"]) > .mg-row-text {
+  display: contents;
+}
+
+[data-layout="compact"] .page-masternodes .mg-list :is([data-testid^="proposal-row-"], [data-testid^="name-row-"]) .mg-row-title {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+[data-layout="compact"] .page-masternodes .mg-list :is([data-testid^="proposal-row-"], [data-testid^="name-row-"]) .mg-row-sub {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+[data-layout="compact"] .page-masternodes .mg-list :is([data-testid^="proposal-row-"], [data-testid^="name-row-"]) > .mg-row-trailing {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  max-width: 45vw;
+  text-align: end;
+}
+
+[data-layout="compact"] .page-masternodes .mg-list :is([data-testid^="proposal-row-"], [data-testid^="name-row-"]) .mg-row-meta {
+  white-space: normal;
+}
+
+/* A proposal's margin ("about +414 over") reads with its bar: it sits under the bar, so the status
+   alone holds the right edge and the name keeps the width. */
+[data-layout="compact"] .page-masternodes .mg-list :is([data-testid^="proposal-row-"], [data-testid^="name-row-"]):has(.mg-votebar) > .mg-row-trailing {
+  display: contents;
+}
+
+[data-layout="compact"] .page-masternodes .mg-list :is([data-testid^="proposal-row-"], [data-testid^="name-row-"]):has(.mg-votebar) > .mg-row-trailing > .chip {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+}
+
+[data-layout="compact"] .page-masternodes .mg-list :is([data-testid^="proposal-row-"], [data-testid^="name-row-"]):has(.mg-votebar) > .mg-row-trailing > .chip ~ .chip {
+  grid-row: 2;
+}
+
+[data-layout="compact"] .page-masternodes .mg-list :is([data-testid^="proposal-row-"], [data-testid^="name-row-"]):has(.mg-votebar) .mg-row-meta {
+  grid-column: 1 / -1;
+  grid-row: 4;
+}
+
+[data-layout="compact"] .page-masternodes .mg-list :is([data-testid^="proposal-row-"], [data-testid^="name-row-"]) .mg-votebar {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  margin-top: var(--dw-space-xs);
+}
+
+/* Sorting a list is a 44 pt tinted button with the sort glyph, beside the search, opening its menu
+   (compact-list.css `ph-icon-button`, as Contacts has it; audit C-35). The search keeps its width
+   whether or not a sort is offered (Mine has none); the filter takes the next line. */
+[data-layout="compact"] .page-masternodes .mg-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--compact-tap);
+  align-items: center;
+  gap: var(--dw-space-m) var(--dw-space-s);
+}
+
+[data-layout="compact"] .page-masternodes .mg-toolbar > .search-field {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+[data-layout="compact"] .page-masternodes .mg-toolbar > .mg-toolbar-controls {
+  display: contents;
+}
+
+[data-layout="compact"] .page-masternodes .mg-toolbar .segmented {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+[data-layout="compact"] .page-masternodes .mg-toolbar .filter-select {
+  position: relative;
+  grid-column: 2;
+  grid-row: 1;
+  gap: 0;
+  width: var(--compact-tap);
+  min-height: var(--compact-tap);
+}
+
+[data-layout="compact"] .page-masternodes .mg-toolbar .filter-select::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 22px;
+  height: 22px;
+  background: var(--dw-role-text-link);
+  pointer-events: none;
+  -webkit-mask: var(--rc-glyph-sort) center / contain no-repeat;
+  mask: var(--rc-glyph-sort) center / contain no-repeat;
+}
+
+[data-layout="compact"] .page-masternodes .mg-toolbar .filter-select > span:first-child {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .page-masternodes .mg-toolbar .filter-select .select-trigger {
+  justify-content: center;
+  width: var(--compact-tap);
+  min-height: var(--compact-tap);
+  padding: 0;
+  border: 0;
+  border-radius: var(--dw-radius-search-field);
+  background: var(--dw-role-accent-tint);
+  color: transparent;
+}
+
+[data-layout="compact"] .page-masternodes .mg-toolbar .filter-select .select-trigger > * {
+  visibility: hidden;
+}
+
+/* In a details sheet, each of your masternodes is a two-line row: its name, then how it voted. */
+[data-layout="compact"] .detail-pane-sheet .mg-roles-votes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .detail-pane-sheet .mg-roles-votes > .mg-roles-pair {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-xxxs);
+}
+
+/* A row of its own on a phone: a service wider than the row (text at its largest) breaks rather than run past it,
+ * and the status stays under the name, at the start. */
+[data-layout="compact"] .detail-pane-sheet .mg-roles-votes > .mg-roles-pair.mg-voter-row-service > span:first-child {
+  min-width: 0;
+}
+
+[data-layout="compact"] .detail-pane-sheet .mg-roles-votes > .mg-roles-pair.mg-voter-row-service > span:last-child {
+  margin-inline-start: 0;
+}
+
+[data-layout="compact"] .detail-pane-sheet [data-testid="name-pane-masternodes"] .mg-roles-pair {
+  align-items: stretch;
+}
+
+[data-layout="compact"] .detail-pane-sheet [data-testid="name-pane-masternodes"] .mg-roles-pair > span:first-child {
+  max-width: none;
+}
+
+[data-layout="compact"] .detail-pane-sheet [data-testid="name-pane-masternodes"] .mg-roles-pair > span:last-child {
+  text-align: start;
+}
+
+[data-layout="compact"] .detail-pane-sheet .mg-roles-votes + .mg-flush {
+  margin-top: var(--dw-space-s);
+}
+
+/* ------------------------------------------------------------------ Tools */
+
+/* What this build cannot do yet is not a card on a phone. */
+/* Repair: a choice of where to start, the block it maps to, and the action, in one column. */
+[data-layout="compact"] .page-tools .repair-choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-m);
+}
+
+[data-layout="compact"] .page-tools .repair-choices > .dash-button {
+  width: 100%;
+}
+
+[data-layout="compact"] .page-tools .repair-choices > .placeholder-note {
+  margin: 0;
+}
+
+/* A date field and a number field one height, so either can take the other's place. */
+[data-layout="compact"] .page-tools .repair-choices .form-field input {
+  box-sizing: border-box;
+  height: 48px;
+}
+
+/* The everyday repair is a full-width button; Reset chain data waits behind Advanced, in a sheet. */
+[data-layout="compact"] .page-tools [data-testid="repair-actions"] .tool-actions {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+[data-layout="compact"] .page-tools [data-testid="repair-actions"] .tool-actions > .dash-button {
+  width: 100%;
+  min-height: var(--compact-tap);
+}
+
+/* Peers: a phone does not apologise for node administration it never offers. */
+[data-layout="compact"] .page-tools [data-testid="peers-administration"] {
+  display: none;
+}
+
+/* Console: the OS sets the text size on a phone; the log and the command line are the tool. */
+[data-layout="compact"] .page-tools .console-font {
+  display: none;
+}
+
+/* PSBT: Paste and Load share the row under the field; a loaded PSBT's actions are two equal pairs. */
+[data-layout="compact"] .page-tools [data-testid="tools-psbt"] .tool-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .page-tools [data-testid="tools-psbt"] .tool-actions > .dash-button {
+  width: 100%;
+  min-height: var(--compact-tap);
+}
+
+[data-layout="compact"] .page-tools [data-testid="tools-psbt"] .tool-actions > .dash-button:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+[data-layout="compact"] .page-tools .psbt-lines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+/* Coin Selection: the two pills fit the width (the lock flip of every shown coin is dash-qt's and
+   each coin's own menu locks or unlocks it); a coin's second line wraps; an address's header is
+   its name over its address, the total at the end. */
+[data-layout="compact"] .page-tools [data-testid="coins-toggle-locks"] {
+  display: none;
+}
+
+[data-layout="compact"] .page-tools .tool-chips {
+  overflow-x: visible;
+  flex-wrap: wrap;
+}
+
+[data-layout="compact"] .page-tools .coin-table .data-list-subtitle {
+  white-space: normal;
+}
+
+[data-layout="compact"] .page-tools .coin-group-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .page-tools .coin-group-name {
+  overflow: hidden;
+  font-weight: var(--dw-type-subhead-medium-weight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .page-tools .coin-group-name > .mono {
+  display: block;
+  overflow: hidden;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-caption1-size);
+  font-weight: normal;
+  text-overflow: ellipsis;
+}
+
+/* The group's total stays whole; its count goes under it where the header has no room for both. */
+[data-layout="compact"] .page-tools .coin-group-total {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  text-align: end;
+}
+
+/* Coin control's figures are exact: every decimal and the unit, in figures that line up (C2-35). */
+[data-layout="compact"] .coin-amount-exact {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Each coin's figure ends where the table's longest one ends (its width in figures, `--coin-figure`):
+   with tabular digits and one number of decimals, their decimal points share a column. */
+[data-layout="compact"] .coin-figure .amount-number {
+  display: inline-block;
+  min-width: var(--coin-figure);
+  white-space: nowrap;
+  text-align: end;
+}
+
+/* Where a row is too narrow for a figure, its unit, its date and its chevron side by side, every row
+   of the table is drawn cramped (components/coins.tsx `useCrampedRows`): a unit written out (mDASH,
+   μDASH, duffs) goes under its figure's end, and the date takes a line of its own under the figure,
+   the chevron beside both. The figures keep one column, each amount reads as one, and the row stays
+   inside its card. */
+[data-layout="compact"] .coin-figure[data-cramped] .coin-amount-exact:has(> .amount-unit) {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+[data-layout="compact"] [data-testid="coin-table"] .data-list-main:has(.coin-figure[data-cramped]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  row-gap: 2px;
+}
+
+[data-layout="compact"] [data-testid="coin-table"] .data-list-main:has(.coin-figure[data-cramped]) > .data-list-text {
+  grid-area: 1 / 1;
+}
+
+[data-layout="compact"] [data-testid="coin-table"] .data-list-main:has(.coin-figure[data-cramped]) > .data-list-trailing {
+  grid-area: 2 / 1;
+  align-items: flex-start;
+  max-width: none;
+  min-width: 0;
+  text-align: start;
+}
+
+[data-layout="compact"] [data-testid="coin-table"] .data-list-main:has(.coin-figure[data-cramped]) > .data-list-chevron {
+  grid-area: 1 / 2 / 3 / 3;
+}
+
+/* The exact figure is never cut: a coin row's text is at least as wide as its amount, the label under
+   it takes what is left, and the date at the end wraps between its day and its time to make room,
+   never narrower than either. */
+[data-layout="compact"] [data-testid="coin-table"] .data-list-text {
+  min-width: min-content;
+}
+
+[data-layout="compact"] [data-testid="coin-table"] .data-list-text > .data-list-subtitle {
+  contain: inline-size;
+}
+
+[data-layout="compact"] [data-testid="coin-table"] .data-list-trailing {
+  flex: 0 1 auto;
+  min-width: min-content;
+}
+
+[data-layout="compact"] [data-testid="coin-table"] .data-list-trailing > .data-list-subtitle {
+  white-space: normal;
+}
+
+[data-layout="compact"] .coin-date-part {
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------ Swap */
+
+/* The coin row is a row of the card, not a card inside it. */
+[data-layout="compact"] .page-swap .dex-picker-wrap .fold-row {
+  min-height: var(--ph-row-min);
+  padding-inline: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Buy has no Max: the amount takes the row's whole width, so an asset's many decimals stay in view. */
+[data-layout="compact"] .page-swap .ph-amount-row.dex-buy-row {
+  grid-template-columns: 0 minmax(0, 1fr) 0;
+}
+
+/* What the swap is expected to give: plain lines of the card under a hairline, never a box of its own
+   (the only dashed border in the app); the room it keeps while empty stays, so a quote moves nothing. */
+[data-layout="compact"] .page-swap .dex-quote-box {
+  padding: var(--dw-space-m) 0 0;
+  border: 0;
+  border-top: 1px solid var(--dw-role-separator);
+  border-radius: 0;
+  background: transparent;
+}
+
+[data-layout="compact"] .dex-fold-asset {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dw-space-xs);
+  white-space: nowrap;
+}
+
+/* In its sheet the list is the sheet's own scroll, not a box scrolling inside the page. */
+[data-layout="compact"] .fold-sheet .dex-asset-list {
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-card-raised);
+}
+
+[data-layout="compact"] .fold-sheet .search-field {
+  flex: none;
+  height: var(--compact-tap);
+}
+
+/* The review's bar is two buttons on one line: Back, then Confirm. The way back to the amount is
+   Back twice (and the stepper names where it is). */
+[data-layout="compact"] .page-swap .action-bar.dex-actions:has(> .dex-actions-end) {
+  flex-wrap: nowrap;
+}
+
+[data-layout="compact"] .page-swap .action-bar.dex-actions > .dex-actions-end {
+  flex: 1 1 0;
+  order: 0;
+  min-width: 0;
+}
+
+[data-layout="compact"] .page-swap .action-bar.dex-actions > .dex-actions-end > .dash-button-tintedBlue {
+  display: none;
+}
+
+[data-layout="compact"] .page-swap .action-bar.dex-actions > .dex-actions-end > .dash-button {
+  min-height: 50px;
+}
+
+[data-layout="compact"] .page-swap .action-bar.dex-actions > [data-testid="dex-sell-confirm"] {
+  flex: 2 1 0;
+}
+
+/* ------------------------------------------------------------------ WalletConnect */
+
+/* ------------------------------------------------------------------ Explore: a merchant's page */
+
+/* Why a pinned button is unavailable reads above it, where the eye goes before the tap. */
+[data-layout="compact"] :is(.page-explore, .page-swap, .page-tools, .page-coinJoin, .page-walletConnect) .action-bar > .dash-button-why {
+  order: -1;
+}
+
+/* A wizard's or vote's footer: its note ("Step 2 of 5", the selection's weight) on a line of its
+   own above the buttons, so neither wraps into a column of words. */
+[data-layout="compact"] .mg-sheet-footer > .mg-sheet-footer-note {
+  flex: 1 0 100%;
+}
+
+[data-layout="compact"] .mg-sheet-footer > .mg-sheet-footer-note:empty {
+  display: none;
+}
+
+/* A sheet's actions stay under the thumb while its body scrolls (and the sheet does not open
+   scrolled down to reach its focused Done). */
+[data-layout="compact"] .sheet .mg-sheet-footer {
+  --sheet-pad-bottom: calc(var(--dw-space-l) + var(--safe-bottom));
+  position: sticky;
+  bottom: calc(-1 * var(--sheet-pad-bottom));
+  z-index: var(--z-raised);
+  margin-bottom: calc(-1 * var(--sheet-pad-bottom));
+  padding-bottom: calc(var(--dw-layout-page-padding-h) + var(--sheet-pad-bottom));
+  background: var(--dw-role-card);
+}
+
+[data-layout="compact"] .page-walletConnect .wc-panel > h2 {
+  font-size: var(--dw-type-headline-size);
+  line-height: var(--dw-type-headline-line);
+}
+
+/* A masternode's PoSe score is a full node's figure: a phone shows no row that only says so. */
+[data-layout="compact"] .detail-pane-sheet :is(dt:has(+ [data-testid="mn-fact-pose"]), [data-testid="mn-fact-pose"]) {
+  display: none;
+}
+
+/* Masternode keys: each keypair a three-line row (its number, its address, what it matches), the
+   separators between them dropped. */
+[data-layout="compact"] :is(.mg-key-row, .mg-key-row-button) > .mg-notice-row > span:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-xxxs);
+  min-width: 0;
+  font-size: 0;
+  line-height: 0;
+}
+
+[data-layout="compact"] :is(.mg-key-row, .mg-key-row-button) > .mg-notice-row > span:first-child > span {
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+[data-layout="compact"] :is(.mg-key-row, .mg-key-row-button) > .mg-notice-row > span:first-child > :is(.mono, .mg-muted) {
+  overflow: hidden;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+  text-overflow: ellipsis;
+}
+
+/* Swap: a destination, deposit or refund address, or a transaction id, takes one line (AddressLine)
+   beside its label. */
+[data-layout="compact"] .page-swap .detail-value:has(> .address-line) {
+  min-width: 0;
+}
+
+[data-layout="compact"] .page-swap .detail-value > .address-line {
+  justify-content: flex-start;
+}
+
+/* Tools ▸ Address book: each address on one line under its label. */
+[data-layout="compact"] .page-tools :has(> .address-line) {
+  min-width: 0;
+}
+
+[data-layout="compact"] .page-tools .address-line {
+  justify-content: flex-start;
+}
+
+/* A select drawn as a dropdown (components/SelectMenu.tsx): a field's height and type on a phone. */
+[data-layout="compact"] .select-trigger {
+  min-height: var(--compact-tap);
+  font-size: max(16px, var(--dw-type-callout-size));
+}
+
+/* Masternodes ▸ More: a menu floats over the page, as a dropdown's list does. */
+[data-layout="compact"] .page-masternodes .mg-menu {
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--dw-role-text-primary) 14%, transparent), 0 0 0 1px var(--dw-role-separator);
+}
+
+/* Repair ▸ Wallet start: the switch between a date and a block height is a small button, not a row. */
+[data-layout="compact"] .page-tools .repair-choices > [data-testid="repair-birth-by-height"] {
+  align-self: flex-start;
+  width: auto;
+}
+
+/* ------------------------------------------------------------------ stepped sheets (audit C-03, C-25) */
+
+/* A wizard sheet (Sheet's `stepped`) has one height from its first step to its last, the screen's:
+   its top edge and its footer stay put while each step's content scrolls between them. */
+[data-layout="compact"] .sheet.sheet-stepped {
+  height: 100%;
+}
+
+[data-layout="compact"] .sheet-stepped > .sheet-body {
+  flex: 1 1 auto;
+}
+
+[data-layout="compact"] .sheet-stepped > .sheet-body > .mg-sheet-body {
+  flex: 1 0 auto;
+}
+
+[data-layout="compact"] .sheet-stepped .mg-sheet-body > .mg-sheet-footer {
+  margin-top: auto;
+}
+
+/* The step list already says which step this is: no "Step 2 of 5" under it. */
+[data-layout="compact"] .mg-sheet-footer .mg-step-of {
+  display: none;
+}
+
+/* ------------------------------------------------------------------ Masternodes' tabs (audit C-04) */
+
+/* The tab control comes first, at one place on every tab; each tab's own actions (Set up a
+   masternode, Create proposal, More) sit under it, at the head of that tab's content, in that
+   order for the eye, the keyboard and a screen reader (MasternodesPage's `head`). */
+[data-layout="compact"] .page-masternodes .page-column {
+  display: flex;
+  flex-direction: column;
+}
+
+[data-layout="compact"] .page-masternodes .page-column > .tabs {
+  margin-top: var(--dw-space-s);
+}
+
+[data-layout="compact"] .page-masternodes .page-column > .mg-tab-head {
+  padding-top: 0;
+  margin-bottom: var(--dw-space-l);
+}
+
+/* ------------------------------------------------------------------ status chips (audit C-31) */
+
+/* A masternode's, a proposal's or a name's status is one chip spec in every tone: a dot, then the
+   label, on the tone's tint (the success chip's, MG-00 D24). A fact chip (the node's kind, "Your
+   username") has no dot. */
+[data-layout="compact"] .chip.mg-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dw-space-xxs);
+}
+
+[data-layout="compact"] .chip.mg-status::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+[data-layout="compact"] .chip.mg-status.chip-success::before {
+  background: var(--dw-role-success);
+}
+
+/* ------------------------------------------------------------------ proposal rows (audit C-34) */
+
+/* Three lines: the name and its status; the ask and your vote (which moves under the ask, whole,
+   when both do not fit); the vote bar and its margin. */
+[data-layout="compact"] .page-masternodes .mg-list [data-testid^="proposal-row-"] {
+  row-gap: 0;
+}
+
+[data-layout="compact"] .page-masternodes .mg-list [data-testid^="proposal-row-"] .mg-row-line {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: var(--dw-space-s);
+  grid-column: 1 / -1;
+  grid-row: 2;
+  min-width: 0;
+}
+
+[data-layout="compact"] .page-masternodes .mg-list [data-testid^="proposal-row-"] .mg-row-line > :is(.mg-row-sub, .mg-row-you) {
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .page-masternodes .mg-list [data-testid^="proposal-row-"] .mg-row-you {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+/* Every bar is one length: the margin has a slot of its own at the line's end. */
+[data-layout="compact"] .page-masternodes .mg-list [data-testid^="proposal-row-"]:has(.mg-votebar) .mg-votebar {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  align-self: center;
+  width: calc(100% - 7.5rem);
+  margin-top: 0;
+}
+
+[data-layout="compact"] .page-masternodes .mg-list [data-testid^="proposal-row-"]:has(.mg-votebar) .mg-row-meta {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  align-self: center;
+  justify-self: end;
+  max-width: 7rem;
+  text-align: end;
+}
+
+/* ------------------------------------------------------------------ a masternode's details (audit C-32) */
+
+/* The state leads: a banned node's notice comes straight under its name, before the actions. */
+[data-layout="compact"] .detail-pane-sheet .mg-pane > :not(:first-child) {
+  order: 2;
+}
+
+[data-layout="compact"] .detail-pane-sheet .mg-pane > .mn-banned-notice {
+  order: 1;
+}
+
+/* The actions are one row: the buttons fill it, More at its end, as on the page's header. */
+[data-layout="compact"] .detail-pane-sheet .mg-pane-actions {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+
+[data-layout="compact"] .detail-pane-sheet .mg-pane-actions > .mg-actions {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+[data-layout="compact"] .detail-pane-sheet .mg-pane-actions > .mg-menu-anchor > .dash-button {
+  min-height: var(--compact-tap);
+}
+
+/* ------------------------------------------------------------------ contenders (audit C-36) */
+
+/* A contender is shortened one way, named or not: "Alice (8ZtW…R97P)" and "4EfA…iSeF" in the same
+   face, so the two marks read as one. */
+[data-layout="compact"] .mg-identity.mono {
+  font-family: inherit;
+}
+
+/* ------------------------------------------------------------------ the vote sheet (audit C-27, C-28) */
+
+/* Yes, No and Abstain are three choices, each a card of its own: none reads as switched off before
+   one is picked; the picked one takes the accent. */
+[data-layout="compact"] .sheet .segmented.mg-outcomes {
+  gap: var(--dw-space-s);
+  padding: 0;
+  background: transparent;
+}
+
+[data-layout="compact"] .sheet .segmented.mg-outcomes > .segment {
+  border-radius: var(--dw-radius-small);
+  background: var(--dw-role-card);
+  box-shadow: inset 0 0 0 1px var(--dw-role-separator);
+  color: var(--dw-role-text-primary);
+}
+
+[data-layout="compact"] .sheet .segmented.mg-outcomes > .segment[aria-checked="true"] {
+  background: var(--dw-role-accent-tint);
+  box-shadow: inset 0 0 0 2px var(--dw-role-text-link);
+  color: var(--dw-role-text-link);
+}
+
+/* The proposal's name is the title, on one line; the line under it is its status and margin. */
+[data-layout="compact"] [data-testid="vote-sheet"] .sheet-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Contested usernames can be up to 63 unhyphenated characters: wrap the title inside its middle
+   column so it never crosses into the close button or past the sheet's edges (issue 597). */
+[data-layout="compact"] :is([data-testid="name-vote-sheet"], [data-testid="name-detail-sheet"]) .sheet-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Username voting on a phone: a contender's spelling can be up to 63 characters, so the voter's
+   current vote sits on its own line under the masternode label instead of squeezing the label out
+   (issue 597). */
+[data-layout="compact"] .mg-nodes-names .mg-node {
+  grid-template-columns: var(--compact-tap) minmax(0, 1fr);
+  row-gap: var(--dw-space-xxxs);
+  padding-block: var(--dw-space-s);
+}
+
+[data-layout="compact"] .mg-nodes-names .mg-node > input[type="checkbox"] {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+}
+
+[data-layout="compact"] .mg-nodes-names .mg-node > label {
+  grid-column: 2;
+  grid-row: 1;
+  padding-block: 0;
+}
+
+[data-layout="compact"] .mg-nodes-names .mg-node > .mg-node-result {
+  grid-column: 2;
+  grid-row: 2;
+  text-align: start;
+}
+
+[data-layout="compact"] [data-testid="name-vote-sheet"] .mg-sheet-footer > .mg-actions.ph-footer {
+  flex: 1 0 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+[data-layout="compact"] [data-testid="name-vote-sheet"] .mg-sheet-footer > .mg-actions.ph-footer > .dash-button {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+/* In a PIN wallet Cancel and Vote share one row: let flex-basis size each button instead of
+   width: 100%, so Vote wraps within its half and never covers Cancel (issue 597). */
+[data-layout="compact"] [data-testid="name-vote-sheet"] .mg-sheet-body:has(.mg-vote-credential .pin-pad) .mg-actions.ph-footer > .dash-button {
+  width: auto;
+  min-height: var(--compact-tap);
+}
+
+/* ------------------------------------------------------------------ Tools' groups (audit C-48) */
+
+/* A tool's card is a group: its title is the small header above the card (compact-list.css
+   `ph-group-title`), any action of the card at the header's end. */
+[data-layout="compact"] .page-tools .tool-section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--dw-space-s);
+  min-width: 0;
+}
+
+[data-layout="compact"] .page-tools .tool-section-head > .ph-group-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+[data-layout="compact"] .page-tools .tool-section-head > .card-actions {
+  flex: none;
+  margin-inline-start: auto;
+}
+
+/* The groups keep the list's one step between them: the stack's gap, not the section's margin too. */
+[data-layout="compact"] .page-tools .tool-stack:has(> .ph-section) {
+  gap: var(--ph-group-gap);
+}
+
+[data-layout="compact"] .page-tools .tool-stack > .ph-section + .ph-section {
+  margin-top: 0;
+}
+
+/* ------------------------------------------------------------------ Console and PSBT (audit C-52) */
+
+/* The console's log is as tall as what it holds; the page scrolls, the command line stays pinned. */
+[data-layout="compact"] .page-tools .console-log {
+  height: auto;
+  min-height: 0;
+}
+
+/* A PSBT's output address is whole, in its sentence's own type: it moves to a line of its own when it
+   fits there, and wraps in reading order only when it is longer than a line. */
+[data-layout="compact"] .page-tools .psbt-lines .address-line.is-whole {
+  font: inherit;
+  letter-spacing: inherit;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Its one step full width; Copy and Share a pair under it (compact-list.css `ph-footer`). */
+[data-layout="compact"] .page-tools [data-testid="tools-psbt"] .tool-actions.psbt-footer {
+  display: flex;
+}
+
+/* ------------------------------------------------------------------ the marketplace's view (audit C-53) */
+
+[data-layout="compact"] .marketplace-toolbar .segmented {
+  flex: 1 1 100%;
+}
+
+[data-layout="compact"] .marketplace-toolbar .segmented > .segment {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------------ masternode keys (audit C-54) */
+
+/* The roles run the width, each as wide as its label and the room left shared out; a label wraps only
+   between its words, never past its segment. */
+[data-layout="compact"] [data-testid="mn-keys-roles"] {
+  width: 100%;
+}
+
+[data-layout="compact"] [data-testid="mn-keys-roles"] > .segment {
+  flex: 1 1 auto;
+  min-width: min-content;
+  padding-inline: var(--dw-space-xs);
+  white-space: normal;
+}
+
+/* A keypair is one tappable row with a chevron, no Show pill. */
+[data-layout="compact"] .mg-key-row-button {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-s);
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+[data-layout="compact"] .mg-key-row-button > .mg-notice-row {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+[data-layout="compact"] .mg-key-row-button > .ph-item-chevron {
+  flex: none;
+}
+
+/* ------------------------------------------------------------------ Coin Selection's sort (audit C-35) */
+
+/* The list's sort is the same 44 pt tinted glyph button as Governance's and Contacts', at the list's
+   end; its words ("Sorted by Amount ↓") stay its name for a screen reader. */
+[data-layout="compact"] .page-tools .data-list-sort {
+  position: relative;
+  align-self: flex-end;
+  justify-content: center;
+  width: var(--compact-tap);
+  height: var(--compact-tap);
+  padding: 0;
+  border-radius: var(--dw-radius-search-field);
+  background: var(--dw-role-accent-tint);
+  color: transparent;
+  font-size: 0;
+}
+
+[data-layout="compact"] .page-tools .data-list-sort > :not(svg) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+[data-layout="compact"] .page-tools .data-list-sort > svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: var(--dw-role-text-link);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ------------------------------------------------------------------ masternode groups (audit C-11) */
+
+/* A group's title is the small header above its card, as in Settings: the section is no card, its
+   list is. */
+[data-layout="compact"] .page-masternodes .contacts-list > .tx-group.card-l1 {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-s);
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-layout="compact"] .page-masternodes .contacts-list > .tx-group > .contacts-group-title {
+  margin: 0;
+  padding: 0 var(--dw-space-l);
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-medium-size);
+  font-weight: var(--dw-type-footnote-medium-weight);
+  line-height: var(--dw-type-footnote-medium-line);
+}
+
+/* Not clipped: a row's More menu is drawn over the rows under it and past the card's edge. */
+[data-layout="compact"] .page-masternodes .contacts-list > .tx-group > .mg-list {
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-card);
+}
+
+/* ------------------------------------------------------------------ footers and choices (audit C-24, C-26) */
+
+/* A masternode sheet's buttons sit at the sheet's gutter, not inset again; a one-step sheet's
+   primary leads the footer (compact-list.css `ph-footer`), a wizard's pair is side by side, equal. */
+[data-layout="compact"] .sheet .mg-sheet-footer {
+  padding-inline: 0;
+}
+
+[data-layout="compact"] .mg-sheet-footer > .mg-actions.ph-footer {
+  flex: 1 0 100%;
+  justify-content: stretch;
+}
+
+[data-layout="compact"] .mg-sheet-footer > .mg-actions.ph-footer:not(.is-pair) > .dash-button-filledBlue {
+  order: -1;
+}
+
+[data-layout="compact"] .mg-sheet-footer > .mg-actions.ph-footer > .dash-button {
+  min-height: var(--ph-button-large);
+}
+
+/* With the keyboard up (iOS) or the window short (Android's keyboard), two actions share one row, as every other
+   sheet's do (compact.css), and a box for many keys gives up lines: a field and its label stay in view above them. */
+[data-layout="compact"]:is([style*="--keyboard-inset"], [data-keyboard]) .mg-sheet-body:has(input:not([type="checkbox"], [type="radio"]), textarea) > .mg-sheet-footer > .mg-actions.ph-footer:not(:has(> :nth-child(3))) {
+  flex-direction: row;
+}
+
+[data-layout="compact"]:is([style*="--keyboard-inset"], [data-keyboard]) .mg-sheet-body:has(input:not([type="checkbox"], [type="radio"]), textarea) > .mg-sheet-footer > .mg-actions.ph-footer:not(:has(> :nth-child(3))) > .dash-button {
+  order: 0;
+  width: auto;
+  white-space: normal;
+}
+
+/* Its label comes to rest below the fade under the sheet's title. */
+[data-layout="compact"] .sheet-body:has(.mg-secret-lines) {
+  scroll-padding-block-start: var(--ph-edge-fade, 16px);
+}
+
+[data-layout="compact"]:is([style*="--keyboard-inset"], [data-keyboard]) .sheet .mg-secret-lines {
+  max-height: 24vh;
+}
+
+@media (max-height: 520px) {
+  [data-layout="compact"] .mg-sheet-body:has(input:not([type="checkbox"], [type="radio"]), textarea) > .mg-sheet-footer > .mg-actions.ph-footer:not(:has(> :nth-child(3))) {
+    flex-direction: row;
+  }
+
+  [data-layout="compact"] .mg-sheet-body:has(input:not([type="checkbox"], [type="radio"]), textarea) > .mg-sheet-footer > .mg-actions.ph-footer:not(:has(> :nth-child(3))) > .dash-button {
+    order: 0;
+    width: auto;
+    white-space: normal;
+  }
+
+  [data-layout="compact"] .sheet .mg-secret-lines {
+    max-height: 24vh;
+  }
+}
+
+/* A 640 px Android phone with its keyboard up. */
+@media (max-height: 380px) {
+  [data-layout="compact"] .sheet .mg-secret-lines {
+    max-height: 18vh;
+  }
+}
+
+/* Every option of a masternode radio list is a card with a hairline; the chosen one's ring is the
+   accent, so picking one changes its colour, never its shape. */
+[data-layout="compact"] .mg-choice {
+  padding: var(--dw-space-s) var(--dw-space-m);
+  box-shadow: inset 0 0 0 1px var(--dw-role-separator);
+}
+
+[data-layout="compact"] .mg-choice:has(input:checked) {
+  box-shadow: inset 0 0 0 2px var(--dw-role-accent);
+}
+
+/* A figure (a height, a date, a sync phase's count) never breaks inside itself; only hashes and keys
+   wrap anywhere (A2-06, C2-34). */
+[data-layout="compact"] .page-tools .tool-value.tool-figure {
+  overflow-wrap: normal;
+}
+
+[data-layout="compact"] [data-testid="create-review-payments"] {
+  container-type: inline-size;
+}
+
+[data-layout="compact"] [data-testid="create-review-payments"] > .detail-label {
+  font-size: min(var(--dw-type-footnote-size), calc((100cqi - var(--dw-space-xxxs)) / 20));
+  overflow-wrap: anywhere;
+}

@@ -4,7 +4,8 @@
 // wallet, kept while the app runs (D1): a save goes on when the page is left. Plain TypeScript;
 // the sheet is screens/dashpay/EditProfileSheet.tsx.
 
-import { errorMessage, hasCode, type Backend } from "../api/backend";
+import { hasCode, type Backend } from "../api/backend";
+import { errorMessage } from "../api/errorText";
 import type { AvatarCandidateInfo, AvatarSourceArgs, DashPayProfile, DashPayProfileLimits, ProfileEditArgs } from "../api/generated/types";
 import { base64ToBytes, bytesToBase64 } from "../app/files";
 import { messageTable, t } from "../i18n";
@@ -400,8 +401,10 @@ export class EditProfileModel extends Model {
   async save(): Promise<void> {
     if (!this.canSave || this.identity === null) return;
     const identity = this.identity;
-    // A leave while uploading or sizing the grant cancels the passphrase prompt to come (D11).
+    // A leave while uploading or sizing the grant cancels the passphrase prompt to come (D11);
+    // what the press named is taken with it, before anything is awaited.
     const since = this.grants.epoch;
+    const named = this.grants.pressed();
     this.saving = this.#uploadNeeded() ? "upload" : "publish";
     this.error = null;
     this.shortfall = null;
@@ -422,6 +425,8 @@ export class EditProfileModel extends Model {
           }
         },
         since,
+        undefined,
+        named,
       );
       if (!got) return;
       this.#reset();

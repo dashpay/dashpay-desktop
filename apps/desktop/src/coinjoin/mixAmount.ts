@@ -15,14 +15,19 @@
 // before anything starts, what the mixer cannot take.
 
 import { hasCode, type Backend } from "../api/backend";
-import type { Balances, CoinJoinLimits, CoinJoinSettings, CoinJoinStatus } from "../api/generated/types";
+import type { Balances, CoinJoinLimits, CoinJoinSettings, CoinJoinStatus, DisplayUnit } from "../api/generated/types";
 import { corePools } from "../format/homeBalance";
 import { pendingShortfall } from "../format/spendable";
 import { t } from "../i18n";
 import { Model } from "../onboarding/model";
 import { actionFailureText, settingsFailureText } from "./model";
 
-export type MixAmountApi = Pick<Backend, "coinjoinSettings" | "coinjoinLimits" | "coinjoinStatus" | "setMixingTarget" | "startMixing" | "listWallets">;
+export type MixAmountApi = Pick<Backend, "coinjoinSettings" | "setCoinjoinSettings" | "coinjoinLimits" | "coinjoinStatus" | "setMixingTarget" | "startMixing" | "listWallets">;
+
+/** When a phone's Mix last turned CoinJoin on to start: the phone's guard (`usePhoneMixingGuard`) leaves a
+ * CoinJoin that is on with nothing running alone for a moment after, while that start reaches the engine. */
+let phoneStartAt = Number.NEGATIVE_INFINITY;
+export const phoneStartedAt = () => phoneStartAt;
 
 const DUFFS_PER_DASH = 100_000_000;
 
@@ -62,8 +67,10 @@ function mixingTargetCap(settings: CoinJoinSettings, limits: CoinJoinLimits, oth
   return othersMixing ? Math.min(settings.targetAmountDash, limits.maxAmountDash) : limits.maxAmountDash;
 }
 
+/** The most an amount can be: whole Dash, as the target is. */
 export function mixAmountMax(coreDuffs: number, status: CoinJoinStatus, settings: CoinJoinSettings, limits: CoinJoinLimits, othersMixing: boolean): number {
-  return Math.min(mixableCore(coreDuffs, status), targetRoom(status, mixingTargetCap(settings, limits, othersMixing)));
+  const most = Math.min(mixableCore(coreDuffs, status), targetRoom(status, mixingTargetCap(settings, limits, othersMixing)));
+  return Math.floor(most / DUFFS_PER_DASH) * DUFFS_PER_DASH;
 }
 
 /** The entered amount checked plainly before the move starts. `othersMixing`: another wallet on
@@ -82,19 +89,32 @@ export function mixAmountCheck(
   if (status.unavailable?.kind === "watchOnly") return { text: t("coinjoin.watchOnly") };
   if (status.state === "stopping") return { text: t("coinjoin.mixAmount.stopping") };
   const usable = mixableCore(coreDuffs, status);
-  if (pending > 0 && amountDuffs >= limits.minMixingBalance && amountDuffs <= targetRoom(status, mixingTargetCap(settings, limits, othersMixing))) {
+  // The target is whole Dash, at least `minAmountDash`: an amount that is not whole, or a cover under
+  // that floor, makes the engine round the target up past what was typed, so it is refused. Fully
+  // mixed and unfinished coins already in CoinJoin count toward the cover (their fraction may still
+  // round the target up by less than one Dash).
+  const wholeDown = (duffs: number) => Math.floor(duffs / DUFFS_PER_DASH) * DUFFS_PER_DASH;
+  const wholeUp = (duffs: number) => Math.ceil(duffs / DUFFS_PER_DASH) * DUFFS_PER_DASH;
+  const stock = status.balances.fullyMixed + status.balances.mixableUnfinished;
+  const earmark = plainEarmark(status);
+  const minimum = wholeUp(Math.max(limits.minMixingBalance, limits.minAmountDash * DUFFS_PER_DASH - stock - earmark));
+  if (usable <= 0 && pending <= 0) return { text: t("coinjoin.mixAmount.noCore") };
+  if (amountDuffs % DUFFS_PER_DASH !== 0) {
+    const most = wholeDown(usable);
+    const near = most >= minimum ? Math.min(Math.max(wholeUp(amountDuffs), minimum), most) : minimum;
+    return { text: t("coinjoin.mixAmount.wholeDash", { amount: fmt(near) }) };
+  }
+  if (pending > 0 && amountDuffs >= minimum && amountDuffs <= targetRoom(status, mixingTargetCap(settings, limits, othersMixing))) {
     const confirming = pendingShortfall(amountDuffs, usable, pending, fmt);
     if (confirming) return { text: confirming };
   }
   if (usable <= 0) return { text: t("coinjoin.mixAmount.noCore") };
-  if (amountDuffs > usable) return { text: t("coinjoin.mixAmount.aboveCore", { amount: fmt(usable) }) };
-  if (amountDuffs < limits.minMixingBalance) return { text: t("coinjoin.mixAmount.belowMinimum", { amount: fmt(limits.minMixingBalance) }) };
-  const stock = status.balances.fullyMixed + status.balances.mixableUnfinished;
-  const earmark = plainEarmark(status);
+  if (amountDuffs < minimum) return { text: t("coinjoin.mixAmount.belowMinimum", { amount: fmt(minimum) }) };
+  if (amountDuffs > usable) return { text: t("coinjoin.mixAmount.aboveCore", { amount: fmt(wholeDown(usable) >= minimum ? wholeDown(usable) : usable) }) };
   const coverDuffs = stock + earmark + amountDuffs;
   const coverDash = Math.ceil(coverDuffs / DUFFS_PER_DASH);
   if (coverDash > limits.maxAmountDash) {
-    return { text: t("coinjoin.mixAmount.aboveMaximum", { amount: fmt(targetRoom(status, limits.maxAmountDash)) }) };
+    return { text: t("coinjoin.mixAmount.aboveMaximum", { amount: fmt(wholeDown(targetRoom(status, limits.maxAmountDash))) }) };
   }
   const fitted = Math.max(limits.minAmountDash, coverDash);
   const targetDash = status.state === "mixing" ? Math.max(settings.targetAmountDash, fitted) : fitted;
@@ -116,9 +136,6 @@ export const MIX_AMOUNT_COPY = {
   get title() {
     return t("coinjoin.mixAmount.title");
   },
-  get intro() {
-    return t("coinjoin.mixAmount.intro");
-  },
   get introTransfer() {
     return t("coinjoin.mixAmount.introTransfer");
   },
@@ -128,9 +145,31 @@ export const MIX_AMOUNT_COPY = {
   get started() {
     return t("coinjoin.mixAmount.started");
   },
+  get mix() {
+    return t("coinjoin.mixAmount.mix");
+  },
+  mixAmount: (amount: string) => t("coinjoin.mixAmount.mixAmount", { amount }),
+  mixUpTo: (amount: string) => t("coinjoin.mixAmount.mixUpTo", { amount }),
   targetLine: (target: string) => t("coinjoin.mixAmount.targetLine", { target }),
   maxCore: (amount: string) => t("coinjoin.mixAmount.maxCore", { amount }),
+  /** Transfer ▸ To Mixing at rest on a phone: the most its form takes (Start needs an amount there). */
+  restUpTo: (amount: string) => t("coinjoin.mixAmount.restUpTo", { amount }),
+  /** A phone's line for a plan: its target (not the amount typed), then the most it may move. */
+  phoneLine: (plan: Pick<MixAmountPlan, "targetDash" | "maxCoreDuffs">, figure: (duffs: number) => string) =>
+    `${t("coinjoin.mixAmount.phoneTarget", { target: figure(plan.targetDash * DUFFS_PER_DASH) })} ${t("coinjoin.mixAmount.phoneMoves", { amount: figure(plan.maxCoreDuffs) })}`,
 };
+
+/** The widest figures a phone's Mix line is sized for before anything is read, per display unit: the
+ * most integer digits of Dash for which the line, at its widest figures (every digit an 8, the cap
+ * with eight decimals), still takes as many lines as an ordinary wallet's does, at 360 and 390 wide,
+ * text size 1 and 1.3 (measured). DASH: 2 digits (88 Dash); mDASH: 3 (888 Dash); μDASH: 1 (8 Dash);
+ * duffs: 3 (888 Dash). A wallet above its bound sees the line's cell grow by one line once, on a cold
+ * first read; once its balance is cached the real sentence is there from the first frame. */
+const WIDEST_DIGITS: Record<DisplayUnit, number> = { dash: 2, milliDash: 3, microDash: 1, duffs: 3 };
+export function mixLineWidest(unit: DisplayUnit): Pick<MixAmountPlan, "targetDash" | "maxCoreDuffs"> {
+  const targetDash = Number("8".repeat(WIDEST_DIGITS[unit]));
+  return { targetDash, maxCoreDuffs: targetDash * DUFFS_PER_DASH + 88_888_888 };
+}
 
 /** One wallet's mix-an-amount move in one place: the typed amount, and Start mixing. */
 export class MixAmountFlow extends Model {
@@ -140,6 +179,9 @@ export class MixAmountFlow extends Model {
   started = false;
   /** The text Max last filled: discreet mode masks it while the field still holds it. */
   maxText: string | null = null;
+  /** The text the form's check last accepted (it has a plan), `null` while it refuses or has not checked: Transfer's
+   * To says what arrives only for it. */
+  accepted: string | null = null;
   /** Bumped by `reset`: a start still running when the form was left says nothing there. */
   private generation = 0;
 
@@ -158,11 +200,19 @@ export class MixAmountFlow extends Model {
     this.changed();
   }
 
+  /** The form's check accepts `text` (or, `null`, no text). */
+  accept(text: string | null) {
+    if (this.accepted === text) return;
+    this.accepted = text;
+    this.changed();
+  }
+
   /** A fresh form: the amount, its line and the last start's result are gone. */
   reset() {
     this.generation += 1;
     this.text = "";
     this.maxText = null;
+    this.accepted = null;
     this.problem = null;
     this.started = false;
     this.changed();
@@ -170,8 +220,12 @@ export class MixAmountFlow extends Model {
 
   /** Sets the target to cover `amountDuffs` and starts the mixer if it is off. `true` once mixing
    * runs and the form was not reset meanwhile; the amount is cleared then, so another start needs a
-   * fresh entry. A failed start puts the target back. */
-  async start(amountDuffs: number, coreDuffs: number, fmt: (duffs: number) => string): Promise<boolean> {
+   * fresh entry. A failed start puts the target back.
+   *
+   * `turnOn` (a phone's one control, where CoinJoin is off until this press): the target is set first, then
+   * CoinJoin is turned on, then the mixer starts; if the start fails or is refused, CoinJoin goes back off
+   * (when this press turned it on) and the target back, so a failed press leaves nothing on. */
+  async start(amountDuffs: number, coreDuffs: number, fmt: (duffs: number) => string, turnOn = false): Promise<boolean> {
     if (this.busy || this.text.trim() === "") return false;
     const generation = this.generation;
     const here = () => generation === this.generation;
@@ -186,7 +240,10 @@ export class MixAmountFlow extends Model {
         this.api.coinjoinStatus(this.walletId),
         otherWalletsMixing(this.api, this.walletId),
       ]);
-      const check = mixAmountCheck(amountDuffs, coreDuffs, status, settings, limits, fmt, othersMixing);
+      // Off, a phone's press checks the amount as if on: it turns CoinJoin on itself.
+      const turnsOn = turnOn && !settings.enabled;
+      const checked = turnsOn && status.unavailable?.kind === "disabled" ? { ...status, unavailable: null } : status;
+      const check = mixAmountCheck(amountDuffs, coreDuffs, checked, settings, limits, fmt, othersMixing);
       if (!("ok" in check)) {
         if (here()) this.problem = check.text;
         return false;
@@ -200,11 +257,26 @@ export class MixAmountFlow extends Model {
           return false;
         }
       }
+      const putBack = async () => {
+        if (turnsOn) await turnOff(this.api);
+        return target === settings.targetAmountDash || (await restore(this.api, this.walletId, target, settings.targetAmountDash));
+      };
+      if (turnsOn) {
+        phoneStartAt = Date.now();
+        try {
+          // A fresh read: the target just set stays.
+          await this.api.setCoinjoinSettings({ ...(await this.api.coinjoinSettings()), enabled: true });
+        } catch (e) {
+          await putBack();
+          if (here()) this.problem = settingsFailureText(e);
+          return false;
+        }
+      }
       if (status.state === "idle") {
         try {
           await this.api.startMixing(this.walletId);
         } catch (e) {
-          const restored = target === settings.targetAmountDash || (await restore(this.api, this.walletId, target, settings.targetAmountDash));
+          const restored = await putBack();
           const text = actionFailureText(e, fmt);
           if (here()) this.problem = restored ? text : `${text} ${t("coinjoin.mixAmount.targetKept", { target: fmt(target * DUFFS_PER_DASH) })}`;
           return false;
@@ -227,6 +299,17 @@ export class MixAmountFlow extends Model {
 
 /** Where the form is: Transfer's Dash wallet → Mixing, or the CoinJoin page. Each keeps its own amount. */
 export type MixAmountPlace = "transfer" | "coinjoin";
+
+/** Turns CoinJoin off again after a phone press that turned it on and could not start, best effort: a fresh
+ * read, so the target and every other value stay as they are. */
+async function turnOff(api: MixAmountApi): Promise<void> {
+  try {
+    const now = await api.coinjoinSettings();
+    if (now.enabled) await api.setCoinjoinSettings({ ...now, enabled: false });
+  } catch {
+    // The phone's guard turns an idle CoinJoin off at its next read.
+  }
+}
 
 /** Puts the target back to `before` when a fresh read still finds `set`, under the engine's check
  * for other wallets' mixing; `true` once it is back. */

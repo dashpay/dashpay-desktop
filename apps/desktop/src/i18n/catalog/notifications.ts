@@ -12,6 +12,9 @@ export const notifications = {
   readError: "Could not read the notifications",
   readErrorDetail: "Could not read the notifications: {error}",
   enableFirst: "Enable DashPay first. Contacts offers it.",
+  /** The OS refused notifications: the Notifications page says so, with a way to its settings. */
+  off: "Notifications are off",
+  openSettings: "Open Settings",
   moreRequests: { one: "{count} more request", other: "{count} more requests" },
   moreEvents: { one: "{count} more", other: "{count} more" },
   section: {

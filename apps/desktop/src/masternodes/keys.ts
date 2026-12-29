@@ -55,19 +55,17 @@ export interface ReadState<T> {
   isError: boolean;
   isPending: boolean;
   isFetching: boolean;
-  /** Waiting to run: a refresh the query client holds while the window reports itself offline. */
-  isPaused: boolean;
 }
 
 export type MatchState = "checking" | "failed" | "done";
 
 /** The known masternodes keys match against, and whether that is settled (D8). Matches come only
- * once every read has settled with success: a refresh in flight, or one held while offline, is "checking", and a failed one,
+ * once every read has settled with success: a refresh in flight is "checking", and a failed one,
  * whose old data stays cached, is "failed". */
 export function knownMatches<L, D>(list: ReadState<L>, details: readonly ReadState<D>[]): { details: D[]; state: MatchState } {
   const reads = [list, ...details];
   // A retry after a failure reads as checking until it settles (with cached data it keeps its error).
-  if (reads.some((r) => r.isPending || r.isFetching || r.isPaused)) return { details: [], state: "checking" };
+  if (reads.some((r) => r.isPending || r.isFetching)) return { details: [], state: "checking" };
   if (reads.some((r) => r.isError)) return { details: [], state: "failed" };
   return { details: details.map((d) => d.data!), state: "done" };
 }

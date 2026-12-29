@@ -387,6 +387,45 @@ fn a_wallet_file_from_a_newer_build_is_refused_unchanged() {
     assert!(after == before, "refused open changed file contents");
 }
 
+/// The same for `app.sqlite`, whose newer migration only its own open meets.
+#[test]
+fn an_app_database_from_a_newer_build_is_refused_as_too_new() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = new_engine(dir.path(), Arc::new(Recorder::default()));
+    let s = engine
+        .block_on(engine.open_network(DashNetwork::Regtest, local_opts()))
+        .unwrap();
+    let net = s.data_dir().to_path_buf();
+    drop(s);
+    engine.block_on(engine.shutdown()).unwrap();
+    drop(engine);
+
+    let stores = ["app.sqlite", "wallet.sqlite"].map(|name| net.join(name));
+    rusqlite::Connection::open(&stores[0])
+        .unwrap()
+        .execute(
+            "INSERT INTO refinery_schema_history (version, name, applied_on, checksum)
+             VALUES (2099010101, 'from_a_newer_build', '2026-12-23T00:00:00Z', '1')",
+            [],
+        )
+        .unwrap();
+    let read = || stores.each_ref().map(|path| std::fs::read(path).unwrap());
+    let before = read();
+
+    let engine = new_engine(dir.path(), Arc::new(Recorder::default()));
+    let err = engine
+        .block_on(engine.open_network(DashNetwork::Regtest, local_opts()))
+        .err()
+        .expect("refused");
+    match &err {
+        EngineError::StorageTooNew(m) => {
+            assert!(m.contains("V2099010101__from_a_newer_build"), "{m}")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(read() == before, "refused open changed a store");
+}
+
 #[test]
 fn rejects_bad_arguments() {
     let dir = dw_testutil::private_tempdir();

@@ -1,6 +1,6 @@
-import { errorMessage, hasCode } from "../api/backend";
+import { hasCode } from "../api/backend";
+import { errorMessage } from "../api/errorText";
 import {
-  isNotPrivateCode,
   isStoreRefusedCode,
   isStoreRestoreCode,
   isStoreRetryCode,
@@ -49,15 +49,13 @@ export function openFailure(e: unknown): OpenFailure {
   if (hasCode(e, "storage_too_new")) {
     return {
       kind: "message",
-      text: t("app.openFailure.tooNew", { error: errorMessage(e) }),
+      text: t("app.openFailure.tooNew", { error: "storage_too_new" }),
       retry: false,
     };
   }
-  // A refusal, restore or upgrade stop without its data (a malformed DTO) is the engine's message alone:
+  // A refusal, restore or upgrade stop without its data (a malformed DTO) is a sentence alone:
   // retrying in this process can't help. A data folder others can change keeps the retry: it opens once
   // the user fixed it.
   const unscreened = isStoreRefusedCode(e) || isStoreRestoreCode(e) || isStoreRetryCode(e);
-  const own = (e as { message?: unknown } | null)?.message;
-  const message = (unscreened || isNotPrivateCode(e)) && typeof own === "string" ? own : errorMessage(e);
-  return { kind: "message", text: t("app.openFailure.failed", { error: message }), retry: !unscreened };
+  return { kind: "message", text: t("app.openFailure.failed", { error: errorMessage(e) }), retry: !unscreened };
 }

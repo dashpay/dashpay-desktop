@@ -90,10 +90,14 @@ commands! {
         let line = Zeroizing::new(line);
         let wallet = wallet_id.as_deref().map(parse_wallet_id).transpose()?;
         let session = state.session().await?;
+        let refuse_typed_passphrase = crate::api::vault::refuse_typed(&state, &session)
+            .await
+            .is_err();
         let mut ctx = dw_console::ConsoleContext {
             session: Arc::clone(&session),
             wallet,
             grant_id,
+            refuse_typed_passphrase,
         };
         // The console's commands spawn tasks and use tokio timers: they run
         // on the engine runtime.

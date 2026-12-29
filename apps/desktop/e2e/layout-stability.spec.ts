@@ -130,7 +130,7 @@ test.describe("Layout stability across results and loading states", () => {
     const before = await boxesOf(controls);
 
     await page.getByTestId("information-dashpay-sync-now").click();
-    await expect(page.getByTestId("information-dashpay-outcome")).toContainText("A DashPay pass was asked for.");
+    await expect(page.getByTestId("information-dashpay-outcome")).toContainText("Started in the background.");
     expect(await boxesOf(controls)).toEqual(before);
 
     expect(errors).toEqual([]);
@@ -179,7 +179,7 @@ test.describe("Layout stability across results and loading states", () => {
     await page.getByTestId("settings-tabs-about").click();
     const candidates = page.getByTestId("settings-updates-candidates");
     await expect(candidates).not.toBeChecked();
-    await expect(page.getByTestId("settings-updates-auto")).toHaveCount(0);
+    await expect(page.getByTestId("settings-updates-auto")).toBeVisible();
     await page.getByTestId("settings-updates").scrollIntoViewIfNeeded();
     await fontsReady(page);
 
@@ -199,7 +199,7 @@ test.describe("Layout stability across results and loading states", () => {
     // A second click at the same point turns release candidates off again, not automatic checks on.
     await page.mouse.click(x, y);
     await expect(candidates).not.toBeChecked();
-    await expect(page.getByTestId("settings-updates-auto")).toHaveCount(0);
+    expect(await candidates.boundingBox()).toEqual(before);
     expect(await page.evaluate(() => window.__dwFixture!.world.settings.ui.checkUpdatesAutomatically)).toBe(false);
     expect(await page.evaluate(() => window.__dwFixture!.world.updates.requests)).toBe(0);
 

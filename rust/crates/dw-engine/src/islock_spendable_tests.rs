@@ -53,7 +53,7 @@ fn paths(
         .map(|c| c.utxo.value())
         .sum();
     let core = engine
-        .block_on(crate::platform::core_max::read(session, &fence))
+        .block_on(crate::platform::core_max::read(session, &fence, false))
         .unwrap();
     drop(fence);
     Paths {
@@ -225,26 +225,31 @@ fn an_instant_locked_own_payments_output_back_is_spendable_before_it_is_mined() 
 }
 
 /// Someone else's payment without a lock is pending: listed, offered to coin
-/// control only, and in no figure or automatic selection.
+/// control, and in no confirmed figure or asset lock. A payment without coin
+/// control never spends it, with "Spend unconfirmed funds" on or off: the
+/// setting reaches the wallet's own unconfirmed coins only, as in Dash Core.
 #[test]
 fn an_unlocked_receive_from_someone_else_is_not_spendable_before_it_is_mined() {
     let (_dir, engine, session, id) = engine_wallet();
     synced(&engine, &session, id);
     let tx = payment(&receive_address(&engine, &session, id));
     mempool(&engine, &session, id, &tx);
-    assert_eq!(
-        paths(&engine, &session, id, OutPoint::new(tx.txid(), 0)),
-        Paths {
-            listed: true,
-            listed_locked: false,
-            coin_control: true,
-            asset_lock_figure: 0,
-            asset_lock_coins: 0,
-            core_max_final: 0,
-            max_any: 0,
-            confirmed: 0,
-        }
-    );
+    let pending = |max_any| Paths {
+        listed: true,
+        listed_locked: false,
+        coin_control: true,
+        asset_lock_figure: 0,
+        asset_lock_coins: 0,
+        core_max_final: 0,
+        max_any,
+        confirmed: 0,
+    };
+    let coin = OutPoint::new(tx.txid(), 0);
+    assert_eq!(paths(&engine, &session, id, coin), pending(0));
+    engine
+        .block_on(session.set_spend_unconfirmed_change(false))
+        .unwrap();
+    assert_eq!(paths(&engine, &session, id, coin), pending(0));
 }
 
 #[test]

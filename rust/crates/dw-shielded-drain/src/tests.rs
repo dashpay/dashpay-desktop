@@ -1069,3 +1069,41 @@ fn should_keep_the_fork_tree_as_the_heightless_bound_after_the_drain() {
         "the never-sent record is not rehydrated"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn open_store_refuses_symlink_and_opens_regular_file() {
+    use std::os::unix::fs::symlink;
+
+    let d = Dir::new();
+    let s = d.fork_store(Some(FORK_DISPOSITIONS));
+    disposition(&s, 1, "executed", None, &[1], false);
+    drop(s);
+
+    let regular = d.store_path();
+    let linked = d.net.join("linked.sqlite");
+    symlink(&regular, &linked).unwrap();
+
+    let err = read_fork_rows(&linked, None)
+        .err()
+        .expect("symlink must be refused by read_fork_rows");
+    assert!(matches!(err, ShieldedDrainError::Io(_)), "{err:?}");
+
+    let err = retire(&linked, &[], false).unwrap_err();
+    assert!(matches!(err, ShieldedDrainError::Io(_)), "{err:?}");
+
+    assert!(matches!(
+        read_fork_rows(&regular, None).unwrap(),
+        Some(ForkRows::Drain { .. })
+    ));
+    retire(&regular, &[], false).unwrap();
+
+    let dir_link = d.root.join("testnet-link");
+    symlink(&d.net, &dir_link).unwrap();
+    let through_dir_link = dir_link.join(SHIELDED_STORE_FILE);
+    assert!(matches!(
+        read_fork_rows(&through_dir_link, None).unwrap(),
+        Some(ForkRows::Drain { .. })
+    ));
+    retire(&through_dir_link, &[], false).unwrap();
+}

@@ -13,6 +13,48 @@ ci/github/funds-gate.py
 ci/github/funds-gate-test.py
 .github/workflows/funds-gate.yml
 
+# What builds, signs and publishes a release, and what guards the stable key (docs/release/STABLE-SIGNING.md).
+.github/workflows/release*.yml
+ci/release/**
+ci/github/release-*
+ci/github/retry.sh
+ci/github/stable-feed.sh
+ci/github/webkitgtk-*
+ci/github/webkitgtk.pin
+scripts/sign-stable-release*.sh
+
+# What builds, signs and uploads the iOS app, and what hands it to the TestFlight testers.
+.github/workflows/ios-testflight*.yml
+ci/github/ios-*
+ci/github/mobile-version.sh
+
+# The installed-app tests a release must pass to become Latest.
+.github/workflows/macos-qa.yml
+.github/workflows/rc-smoke.yml
+.github/workflows/linux-smoke.yml
+ci/macos-qa/**
+ci/rc-smoke/**
+ci/linux-smoke/**
+ci/update-test/**
+
+# What decides that a commit is tested: stable signing relies on these runs, and on the Platform fee tests.
+.github/workflows/ci.yml
+.github/workflows/nightly.yml
+ci/github/fee-bounds.sh
+ci/github/main-*.sh
+ci/github/nightly-decide*.sh
+ci/github/pr-jobs*.sh
+ci/github/rust-tests.sh
+ci/github/nextest-inventory.py
+rust/.config/nextest.toml
+ci/github/build-pool*.sh
+ci/github/pool-runner.sh
+ci/github/workflow-lint*
+.github/actions/pool-runner/**
+.github/workflows/playwright.yml
+.github/workflows/ui.yml
+.github/workflows/base-change.yml
+
 # Dependency pins: key-wallet, dash-spv, platform-wallet and the SDK sign, select coins and keep UTXOs
 # (dw-engine's own Cargo.toml is covered by the engine rule).
 rust/Cargo.toml
@@ -57,6 +99,8 @@ rust/bin/dwcli/**
 rust/crates/dw-fs/**
 rust/crates/dw-desktop/src/uri_schemes.rs
 rust/crates/dw-desktop/src/qr.rs
+rust/crates/dw-desktop/src/qr/**
+rust/vendor/rqrr/**
 
 # The console: sendtoaddress, walletpassphrase and the other RPC-style wallet commands.
 rust/crates/dw-console/**
@@ -70,6 +114,8 @@ rust/crates/dw-appdb/**
 rust/crates/dw-app/src/api/send.rs
 rust/crates/dw-app/src/api/send/**
 rust/crates/dw-app/src/api/vault.rs
+rust/crates/dw-app/src/payment_words.rs
+rust/crates/dw-app/src/device_unlock.rs
 rust/crates/dw-app/src/api/backup.rs
 rust/crates/dw-app/src/api/coinjoin.rs
 rust/crates/dw-app/src/api/wallets.rs
@@ -104,6 +150,14 @@ apps/desktop/src/screens/giftCards/OrderPane.tsx
 apps/desktop/src/screens/giftCards/PurchasePane.tsx
 apps/desktop/src/screens/giftCards/ProviderIdentity.tsx
 apps/desktop/src/screens/giftCards/model.ts
+apps/desktop/src/screens/giftCards/funding.ts
+apps/desktop/src/screens/giftCards/shieldedInvoice.ts
+
+# Payment requests (BIP70/BIP72): fetched, verified and paid in the app, with the merchant told; CTX gift cards pay through them.
+rust/crates/dw-app/src/api/bip70.rs
+rust/crates/dw-app/src/api/bip70/**
+rust/crates/dw-app/src/api/bip70_tests.rs
+rust/crates/dw-bip70/**
 
 # Renderer logic that turns what the user typed into amounts and send requests.
 apps/desktop/src/format/amount*
@@ -119,6 +173,7 @@ apps/desktop/src/transfer/**
 apps/desktop/src/recovery/**
 apps/desktop/src/dashpay/topup*
 apps/desktop/src/dashpay/withdraw*
+apps/desktop/src/dashpay/tokens.ts
 apps/desktop/src/coinjoin/move*
 apps/desktop/src/coinjoin/queries*
 apps/desktop/src/masternodes/registration*
@@ -132,7 +187,9 @@ apps/desktop/src/masternodes/withdraw*
 apps/desktop/src/masternodes/keys*
 apps/desktop/src/payments/hold*
 apps/desktop/src/components/coins.tsx
+apps/desktop/src/components/sendWords.ts
 apps/desktop/src/components/phrase.tsx
+apps/desktop/src/components/PasteButton.tsx
 apps/desktop/src/app/rescan*
 apps/desktop/src/contacts/actions*
 apps/desktop/src/dashpay/editProfile*
@@ -174,6 +231,8 @@ apps/desktop/src/screens/dashpay/Registration.tsx
 apps/desktop/src/screens/tools/Repair.tsx
 apps/desktop/src/screens/dashpay/TopUpSheet.tsx
 apps/desktop/src/screens/dashpay/WithdrawSheet.tsx
+apps/desktop/src/screens/dashpay/TokenSendSheet.tsx
+apps/desktop/src/screens/dashpay/pasteGuard.ts
 apps/desktop/src/screens/coinjoin/MoveMixedSheet.tsx
 apps/desktop/src/screens/settings/Backups.tsx
 apps/desktop/src/screens/tools/CoinSelection.tsx
@@ -202,7 +261,9 @@ rust/crates/dw-app/src/api/connect.rs
 rust/crates/dw-app/src/api/walletconnect**
 rust/crates/dw-walletconnect/**
 apps/desktop/src/dashpay/connect.ts
+apps/desktop/src/dashpay/sign.ts
 apps/desktop/src/screens/dashpay/AppConnectSheet.tsx
+apps/desktop/src/screens/dashpay/AppSignSheet.tsx
 apps/desktop/src/screens/dashpay/ConnectAppSheet.tsx
 apps/desktop/src/walletconnect/ProposalSheet.tsx
 apps/desktop/src/walletconnect/WalletConnectPage.tsx
@@ -217,6 +278,8 @@ apps/desktop/src/coinjoin/model.ts
 apps/desktop/src/screens/PlatformShieldBody.tsx
 apps/desktop/src/dashpay/marketplaceTrade.ts
 apps/desktop/src/screens/marketplace/TradeSheets.tsx
+apps/desktop/src/dashpay/oldIdentity.ts
+apps/desktop/src/screens/dashpay/OldIdentity.tsx
 apps/desktop/src/screens/RecoveryPhrase.tsx
 apps/desktop/src/screens/ForgotPassphrase.tsx
 apps/desktop/src/onboarding/forgot.ts

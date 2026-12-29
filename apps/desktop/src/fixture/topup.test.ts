@@ -67,6 +67,18 @@ describe("credits top-up (DP1-06's calls, DP1-10)", () => {
     expect(await cmd.creditsPendingTopUps(W)).toEqual([]);
   });
 
+  it("one Platform shows unused, or does not answer for, keeps pending", async () => {
+    const { world } = install("dashpay-top-up-unused");
+    const [row] = await cmd.creditsPendingTopUps(W);
+    const credits = world.dashpay!.credits!;
+    credits.proves = "nothing";
+    expect(await code(cmd.creditsResolveTopUp(W, row.txid))).toBe("platform.unavailable");
+    expect(await cmd.creditsPendingTopUps(W)).toEqual([row]);
+    credits.proves = "unused";
+    expect(await code(cmd.creditsResolveTopUp(W, row.txid))).toBe("credits.top_up_pending");
+    expect(await cmd.creditsPendingTopUps(W)).toEqual([{ ...row, consumptionUnknown: false }]);
+  });
+
   it("D16: a stuck funding refuses the identity's top-ups, before the grant, until Repair resolves its step", async () => {
     install("dashpay-top-up-stuck");
     const step = topUpStep(0, 1);
@@ -154,8 +166,8 @@ describe("credits top-up from Platform (C-routes D-C3)", () => {
     const p = fx.world.pending.platform!;
     const first = [...p.addresses].sort((a, b) => (a.address < b.address ? -1 : 1))[0];
     const quote = await cmd.creditsTopUpFromPlatformQuote(W, A, credits("1000000000"));
-    // The debit the grant covers: the claim and all input 0 keeps, which the fee can take.
-    expect(quote).toEqual({ credits: "1000000000", feeCredits: "1000000", debitCredits: first.credits, inputs: [{ address: first.address, credits: "1000000000" }], grant: { maxDuffs: 0, maxCredits: first.credits } });
+    // The debit the grant covers: the claim and the top-up's fee bound for one input (61,500,000).
+    expect(quote).toEqual({ credits: "1000000000", feeCredits: "1000000", debitCredits: "1061500000", inputs: [{ address: first.address, credits: "1000000000" }], grant: { maxDuffs: 0, maxCredits: "1061500000" } });
     expect(await code(cmd.creditsTopUpFromPlatform(W, A, credits("1000000000"), null, await fromPlatformGrant("1")))).toBe("platform.grant_exceeded");
     const out = await cmd.creditsTopUpFromPlatform(W, A, credits("1000000000"), null, await fromPlatformGrant(quote.grant.maxCredits));
     expect([out.state, out.mayLand, out.feeCredits]).toEqual(["done", false, "1000000"]);
@@ -164,31 +176,33 @@ describe("credits top-up from Platform (C-routes D-C3)", () => {
     expect(p.activity[0]).toMatchObject({ kind: "toIdentity", state: "done", to: A, credits: "1001000000" });
   });
 
-  it("a two-input Max keeps the two-input band on input 0 and quotes the two-input fee", async () => {
+  it("a two-input Max keeps the two-input fee bound on input 0 and takes no more than the addresses hold", async () => {
     const fx = install("dashpay-registered");
     const p = fx.world.pending.platform!;
     p.addresses = [
-      { address: "tdash1" + "a".repeat(56), credits: "10000000" },
-      { address: "tdash1" + "b".repeat(56), credits: "10000000" },
+      { address: "tdash1" + "a".repeat(56), credits: "100000000" },
+      { address: "tdash1" + "b".repeat(56), credits: "100000000" },
     ];
     const quote = await cmd.creditsTopUpFromPlatformQuote(W, A, { kind: "all" });
     expect(quote.feeCredits).toBe("1500000");
-    expect(quote.credits).toBe(String(20_000_000n - 3n * 1_500_000n));
+    // Input 0 keeps the two-input bound (93,000,000), above the band of three fees.
+    expect(quote.credits).toBe(String(200_000_000n - 93_000_000n));
+    expect(quote.debitCredits).toBe("200000000");
     expect(quote.inputs).toHaveLength(2);
     expect(quote.inputs[0].address).toBe(p.addresses[0].address);
   });
 
-  it("a skipped first candidate keeps the band on the address that becomes input 0", async () => {
+  it("a skipped first candidate keeps the fee bound on the address that becomes input 0", async () => {
     const fx = install("dashpay-registered");
     const p = fx.world.pending.platform!;
     p.addresses = [
       { address: "tdash1" + "a".repeat(56), credits: "1000000" },
-      { address: "tdash1" + "b".repeat(56), credits: "10000000" },
-      { address: "tdash1" + "c".repeat(56), credits: "10000000" },
+      { address: "tdash1" + "b".repeat(56), credits: "100000000" },
+      { address: "tdash1" + "c".repeat(56), credits: "100000000" },
     ];
     const quote = await cmd.creditsTopUpFromPlatformQuote(W, A, credits("8000000"));
     expect(quote.inputs[0].address).toBe(p.addresses[1].address);
-    expect(BigInt(p.addresses[1].credits) - BigInt(quote.inputs[0].credits)).toBeGreaterThanOrEqual(3n * BigInt(quote.feeCredits));
+    expect(BigInt(p.addresses[1].credits) - BigInt(quote.inputs[0].credits)).toBeGreaterThanOrEqual(BigInt(quote.debitCredits) - BigInt(quote.credits));
   });
 
   it("refuses a top-up whose fee input changed since its quote, its grant unused, and pays the new quote", async () => {
@@ -207,11 +221,12 @@ describe("credits top-up from Platform (C-routes D-C3)", () => {
     expect((await cmd.creditsTopUpFromPlatform(W, A, credits("1000000000"), again.inputs[0], g)).state).toBe("done");
   });
 
-  it("refuses below the minimum, past the band, in a build that keeps the addresses off on mainnet, and while a move holds the addresses", async () => {
+  it("refuses below the minimum, past what input 0 keeps, in a build that keeps the addresses off on mainnet, and while a move holds the addresses", async () => {
     const fx = install("dashpay-registered");
     expect(await code(cmd.creditsTopUpFromPlatformQuote(W, A, credits("199999")))).toBe("credits.send_out_of_range");
     expect(await code(cmd.creditsTopUpFromPlatformQuote(W, A, credits("39998000000")))).toBe("platform.insufficient_credits");
-    expect((await cmd.creditsTopUpFromPlatformQuote(W, A, { kind: "all" })).credits).toBe("39995500000");
+    // Max: what the two inputs hold less what input 0 keeps, the two-input fee bound (93,000,000).
+    expect((await cmd.creditsTopUpFromPlatformQuote(W, A, { kind: "all" })).credits).toBe("39907000000");
     fx.world.pending.platform!.nextTopUp = "pending";
     const g = await fromPlatformGrant("40000000000");
     expect((await cmd.creditsTopUpFromPlatform(W, A, credits("1000000000"), null, g)).state).toBe("pending");
@@ -246,7 +261,7 @@ describe("credits top-up from Platform (C-routes D-C3)", () => {
     const others = p.addresses.filter((a) => a.address !== quoteInputs[0]);
     expect(others.length).toBeGreaterThan(0);
     expect(move.credits).toBe(p.addresses.find((a) => a.address === quoteInputs[0])!.credits);
-    expect((await cmd.platformMoveToCore(W, { kind: "all" }, move.to, move.exitOf, g, null)).state).toBe("done");
+    expect((await cmd.platformMoveToCore(W, { kind: "all" }, move.to, move.exitOf, g, null, "own")).state).toBe("done");
     expect(p.activity.find((a) => a.id === out.id)).toMatchObject({ state: "failed", mayLand: false });
     // The exit took the top-up's inputs only.
     expect(p.addresses).toEqual(others);
@@ -261,7 +276,7 @@ describe("credits top-up from Platform (C-routes D-C3)", () => {
     const g = (await cmd.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits: move.credits }, W, { kind: "passphrase", passphrase: "demo" })).id;
     p.activity = p.activity.map((a) => (a.id === out.id ? { ...a, state: "done" as const, mayLand: false } : a));
     const before = [...p.addresses];
-    await expect(cmd.platformMoveToCore(W, { kind: "all" }, move.to, move.exitOf, g, null)).rejects.toMatchObject({ code: "credits.quote_changed" });
+    await expect(cmd.platformMoveToCore(W, { kind: "all" }, move.to, move.exitOf, g, null, "own")).rejects.toMatchObject({ code: "credits.quote_changed" });
     expect(p.addresses).toEqual(before);
     expect(p.activity.some((a) => a.kind === "moveToCore")).toBe(false);
   });
@@ -278,11 +293,11 @@ describe("credits top-up from Platform (C-routes D-C3)", () => {
     const before = p.addresses;
     p.addresses = p.addresses.map((a) => (inputs.includes(a.address) ? { ...a, credits: String(BigInt(a.credits) / 2n) } : a));
     const g = await grant();
-    await expect(cmd.platformMoveToCore(W, exact, move.to, move.exitOf, g, null)).rejects.toMatchObject({ code: "credits.quote_changed" });
+    await expect(cmd.platformMoveToCore(W, exact, move.to, move.exitOf, g, null, "own")).rejects.toMatchObject({ code: "credits.quote_changed" });
     expect(fx.world.grants.find((x) => x.grant.id === g)?.used).toBe(false);
     expect(p.activity.some((a) => a.kind === "moveToCore")).toBe(false);
     p.addresses = before;
-    const moved = await cmd.platformMoveToCore(W, exact, move.to, move.exitOf, g, null);
+    const moved = await cmd.platformMoveToCore(W, exact, move.to, move.exitOf, g, null, "own");
     expect(moved.state).toBe("done");
     expect([moved.credits, moved.expectedDuffs]).toEqual([move.credits, move.expectedDuffs]);
   });
@@ -298,7 +313,7 @@ describe("credits top-up from Platform (C-routes D-C3)", () => {
     const move = await cmd.platformMoveToCoreQuote(W, { kind: "all" });
     const g = (await cmd.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits: move.credits }, W, { kind: "passphrase", passphrase: "demo" })).id;
     p.nextMove = "lost";
-    expect((await cmd.platformMoveToCore(W, { kind: "all" }, move.to, move.exitOf, g, null)).state).toBe("failed");
+    expect((await cmd.platformMoveToCore(W, { kind: "all" }, move.to, move.exitOf, g, null, "own")).state).toBe("failed");
     expect(p.activity.find((a) => a.id === out.id)).toMatchObject({ state: "done", mayLand: false, credits: String(1_000_000_000n + FROM_PLATFORM_RULES.fee), feeCredits: String(FROM_PLATFORM_RULES.fee) });
     expect(BigInt((await cmd.identities(W))[0].balance!)).toBe(before + 1_000_000_000n);
     expect(p.addresses.find((a) => a.address === input0.address)?.credits).toBe(String(kept));
@@ -324,7 +339,7 @@ describe("credits top-up from Platform (C-routes D-C3)", () => {
     p.nextMove = "pending";
     const move = await cmd.platformMoveToCoreQuote(W, { kind: "all" });
     const g = (await cmd.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits: move.credits }, W, { kind: "passphrase", passphrase: "demo" })).id;
-    expect((await cmd.platformMoveToCore(W, { kind: "all" }, move.to, move.exitOf, g, null)).state).toBe("pending");
+    expect((await cmd.platformMoveToCore(W, { kind: "all" }, move.to, move.exitOf, g, null, "own")).state).toBe("pending");
     expect(p.activity.find((a) => a.id === out.id)).toMatchObject({ state: "failed", mayLand: true });
   });
 });

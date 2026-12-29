@@ -20,7 +20,7 @@ use serde::Deserialize;
 use super::super::MasternodesError;
 use super::super::protx::build::tx_size;
 use super::super::protx::ops::{overdue, tip_overdue};
-use super::super::protx::require_protx_sending;
+use super::super::protx::require_shared_sending;
 use super::super::shared_records::{
     AbandonSpend, AbandonSpendState, Blocked, BlockedReason, HandoffError, HandoffErrorOutcome,
     HandoffTx, RecoveryAction, SettledBy, Settlement, SharedKind, SharedRecovery, SharedRole,
@@ -97,6 +97,12 @@ fn spends(entry: &TxEntry, coins: &[OutPoint]) -> bool {
         .input
         .iter()
         .any(|i| coins.contains(&i.previous_output))
+}
+
+/// The latest abandon spend as `row` saved it signed.
+fn saved_spend(row: &SharedSessionRow) -> Option<dashcore::Transaction> {
+    let bytes = row.abandon_tx.as_deref()?;
+    dashcore::consensus::deserialize(bytes).ok()
 }
 
 /// The latest abandon spend's state (§4.4 rule 2), first match; `None`
@@ -179,6 +185,7 @@ pub(super) struct CoinFacts {
     pub reserved: Vec<OutPoint>,
     /// The unspent, non-excluded reserved coins, in outpoint order.
     pub held: Vec<(Utxo, Option<DerivationPath>)>,
+    /// What keeps the saved abandon spend from being sent again.
     excluded: crate::withhold::Exclusions,
     pub pending: HashSet<OutPoint>,
     /// The session's own transactions, in lookup order.
@@ -378,7 +385,7 @@ impl NetworkSession {
         let w = self.wallet(&wallet).await?;
         let (mut held, excluded) = {
             let state = crate::wallet_read::info_of(&w).await?;
-            let excluded = self.hub.recovery_exclusions(wallet, &state.core_wallet);
+            let mut excluded = self.hub.recovery_exclusions(wallet, &state.core_wallet);
             self.hub.check_fork_spend(wallet)?;
             let held: Vec<_> = read_coins(&state.core_wallet)
                 .coins
@@ -392,6 +399,13 @@ impl NetworkSession {
                     (c.utxo, path)
                 })
                 .collect();
+            if let Some(tx) = saved_spend(row) {
+                let again = crate::withhold::SentAgain {
+                    tx: &tx,
+                    origins: true,
+                };
+                excluded = (self.hub).recovery_exclusions_again(wallet, &state.core_wallet, again);
+            }
             (held, excluded)
         };
         held.sort_by_key(|(u, _)| u.outpoint);
@@ -427,9 +441,7 @@ impl NetworkSession {
         if let Some(fee) = entry.and_then(|e| e.fee) {
             return Ok(Some(fee));
         }
-        let Some(tx) = (row.abandon_tx.as_deref())
-            .and_then(|b| dashcore::consensus::deserialize::<dashcore::Transaction>(b).ok())
-        else {
+        let Some(tx) = saved_spend(row) else {
             return Ok(None);
         };
         let ([output], reserved) = (tx.output.as_slice(), reserved_of(row)) else {
@@ -520,7 +532,9 @@ impl NetworkSession {
 
     /// Marks `l` out with `tx`, its outcome unknown (MG-10 §4.4's uncertain
     /// rules): the stage reads out, no discard is accepted, and the abandon
-    /// is the exit. Its reservation and locks stay.
+    /// is the exit. Its reservation and locks stay. Bytes saved here are
+    /// imported evidence only and are never offered or accepted for Resend
+    /// (#698).
     pub(super) async fn mark_possibly_out(
         &self,
         wallet: WalletId,
@@ -529,7 +543,11 @@ impl NetworkSession {
     ) -> Result<(), MasternodesError> {
         let (w, id) = (wallet.to_string(), l.row.id.clone());
         let (bytes, txid) = (tx.to_bytes(), tx.txid().to_string());
+        let evidence = imported_evidence_key(&id);
         self.appdb_op(move |db| {
+            // Write the evidence flag before marking out so a crash cannot
+            // leave imported bytes without the flag (#698).
+            db.set_setting_durable(&w, &evidence, Some("1"))?;
             if db.mark_shared_session_out_durable(
                 &w,
                 &id,
@@ -913,7 +931,8 @@ impl NetworkSession {
         session: &SharedSession,
         chain: &ChainView,
     ) -> bool {
-        if require_protx_sending(self).is_err() || super::v24_context(self, wallet).await.is_err() {
+        if require_shared_sending(self).is_err() || super::v24_context(self, wallet).await.is_err()
+        {
             return false;
         }
         match session.kind {
@@ -926,9 +945,16 @@ impl NetworkSession {
                 }
             }
             _ => {
-                session.role == SharedRole::Coordinator
-                    && Loaded::of(row.clone(), self.network.core_network())
-                        .is_ok_and(|l| self.registration_resend_checks(wallet, &l, chain).is_ok())
+                if session.role != SharedRole::Coordinator {
+                    return false;
+                }
+                match Loaded::of(row.clone(), self.network.core_network()) {
+                    Ok(l) => self
+                        .registration_resend_checks(wallet, &l, chain)
+                        .await
+                        .is_ok(),
+                    Err(_) => false,
+                }
             }
         }
     }
@@ -941,15 +967,10 @@ impl NetworkSession {
         row: &SharedSessionRow,
         excluded: &crate::withhold::Exclusions,
     ) -> bool {
-        row.abandon_tx
-            .as_deref()
-            .and_then(|b| dashcore::consensus::deserialize::<dashcore::Transaction>(b).ok())
-            .is_some_and(|tx| {
-                tx.input
-                    .iter()
-                    .all(|i| !excluded.contains_key(&i.previous_output))
-                    && self.check_resend_inputs(wallet, &tx).is_ok()
-            })
+        saved_spend(row).is_some_and(|tx| {
+            (tx.input.iter()).all(|i| !excluded.contains_key(&i.previous_output))
+                && self.check_resend_inputs(wallet, &tx).is_ok()
+        })
     }
 
     /// What a discard of `row` makes available from its reservation.
@@ -976,6 +997,12 @@ impl NetworkSession {
     }
 }
 
+/// Wallet-scoped `app_settings` key marking a shared session whose `signed_tx`
+/// came from a refused import (evidence only, never resendable; #698).
+pub(super) fn imported_evidence_key(id: &str) -> String {
+    format!("shared.imported_evidence.{id}")
+}
+
 /// The code a hand-off of unknown outcome records.
 const UNKNOWN_CODE: &str = "send.broadcast_unknown";
 
@@ -983,13 +1010,21 @@ const UNKNOWN_CODE: &str = "send.broadcast_unknown";
 #[cfg(test)]
 pub(super) static SIGNER_RUNS: std::sync::Mutex<Vec<Txid>> = std::sync::Mutex::new(Vec::new());
 
-/// The key whose valid `SIGHASH_ALL` P2PKH signature over `tx` input
-/// `index` its scriptSig carries (a high-S one counts: it could be made
-/// standard).
-fn signer_of(tx: &SpecialTx, index: usize) -> Option<PublicKey> {
-    #[cfg(test)]
-    SIGNER_RUNS.lock().unwrap().push(tx.txid());
-    let mut pushes = tx.input.get(index)?.script_sig.instructions();
+/// Verifies a P2PKH `script_sig` on input `index` of `tx` against the public
+/// key embedded in the scriptSig, returning that public key if valid. When
+/// `strict_standard` is true, enforces Dash Core mempool policy (minimal push
+/// encodings and low-S ECDSA signatures).
+pub(super) fn verify_p2pkh_input(
+    tx: &SpecialTx,
+    index: usize,
+    strict_standard: bool,
+) -> Option<PublicKey> {
+    let script_sig = &tx.input.get(index)?.script_sig;
+    let mut pushes = if strict_standard {
+        script_sig.instructions_minimal()
+    } else {
+        script_sig.instructions()
+    };
     let (Some(Ok(Instruction::PushBytes(sig))), Some(Ok(Instruction::PushBytes(key))), None) =
         (pushes.next(), pushes.next(), pushes.next())
     else {
@@ -999,12 +1034,22 @@ fn signer_of(tx: &SpecialTx, index: usize) -> Option<PublicKey> {
     if hash_type != 0x01 {
         return None;
     }
-    let mut signature = ecdsa::Signature::from_der(der).ok()?;
+    let parsed = ecdsa::Signature::from_der(der).ok()?;
+    let mut signature = parsed;
     signature.normalize_s();
+    if strict_standard && signature != parsed {
+        return None;
+    }
     let key = PublicKey::from_slice(key.as_bytes()).ok()?;
     let hash = tx.signature_hash_all(index, &ScriptBuf::new_p2pkh(&key.pubkey_hash()))?;
     ecdsa::verify(&signature, Message::from_digest(hash), &key.inner.into()).ok()?;
     Some(key)
+}
+
+fn signer_of(tx: &SpecialTx, index: usize) -> Option<PublicKey> {
+    #[cfg(test)]
+    SIGNER_RUNS.lock().unwrap().push(tx.txid());
+    verify_p2pkh_input(tx, index, false)
 }
 
 /// §4.4 rule 3, on an out session not settled.

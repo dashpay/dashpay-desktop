@@ -1,5 +1,8 @@
 # Release checklist
 
+> A stable release is cut and signed with [`STABLE-SIGNING.md`](STABLE-SIGNING.md). Where this page has the owner tag it or
+> sign its checksums or update manifest by hand, that page wins.
+
 How a release owner cuts `vX.Y.Z` (or a release candidate `vX.Y.Z-rc.N`). Every step comes from the repository as
 it is: `.github/workflows/release.yml`, `ci/github/release-*.sh`, the test bar in
 [`RELEASE-PLAN.md`](../research/gap-2026-10-31/RELEASE-PLAN.md) and the 1.0 dates in
@@ -12,12 +15,14 @@ Work through it top to bottom and tick each box in the release's tracking issue 
 
 - [ ] The commit is on `main`. The workflow publishes nothing for a commit that isn't an ancestor of `main`
       (`ci/github/release-decide.sh`, then `release-publish.sh` again).
-- [ ] CI is green on that commit, and Release is green on it. Release no longer runs on a `main` push: run
+- [ ] A full CI run is green on that commit (`gh workflow run ci.yml --ref <tag>`, or `--ref main` for its head; the run a merge starts is
+      usually the small suite, without Rust tests, Playwright or the Tauri E2E), and Release is green on it. Release no longer runs on a `main` push: run
       `gh workflow run release.yml --ref main` when the chosen commit is main's head (it builds, never
       publishes); for an older commit, tag a release candidate, or push a temporary branch at it and run
       release.yml on that branch (`--ref` takes a branch or tag, not a SHA). Nightly's latest run on `main` is green, or each red job has an issue that says
       why it doesn't block. UI gate and Tauri selftest run only by hand (`workflow_dispatch`): run both on the
-      commit and have them green.
+      commit and have them green. A release candidate waits only for the full CI run (section 5); run the rest on its
+      tag, before the final release.
 - [ ] No open blocker or critical issue is tagged for this version.
 
 ## 2. Bump the version (one pull request)
@@ -40,11 +45,15 @@ first candidate.
 ## 3. Write the notes
 
 `release-publish.sh` uses `docs/release/X.Y.Z-notes.md` as the GitHub release body for `vX.Y.Z` and every
-`vX.Y.Z-rc.N`; without the file the release gets a one-line body. Follow
-[`0.1.0-notes.md`](0.1.0-notes.md):
+`vX.Y.Z-rc.N`; without the file the release gets a one-line body. A candidate's page starts with a collapsed, generated
+list of the features and fixes merged since the last tag, so it doesn't wait for this file (a page over GitHub's limit
+goes without the list). Follow [`1.0.1-notes.md`](1.0.1-notes.md):
 
-- [ ] Title `# DashPay Desktop X.Y.Z`, one paragraph on what the app is, and the bold warning while there is no
-      completed security review ("No security review has been done. Use small amounts only.").
+- [ ] **Easy to scan.** Open on the page: the warnings, a few **Highlights** and a **Download** table with a link per
+      system (in a "stable" block: a candidate's file names differ). Everything else is in `<details>` sections by area,
+      with a blank line after `<summary>` and before `</details>`.
+- [ ] **One line per paragraph and list item.** GitHub shows every line break in a release body, so don't wrap the text.
+- [ ] Title `# DashPay Desktop X.Y.Z`, one paragraph on what the app is.
 - [ ] **What is in X.Y**: by area, as the user sees it.
 - [ ] **Known limitations**: what does not work or behaves surprisingly, in the user's words; signing and
       notarization state (section 6).
@@ -112,14 +121,20 @@ The workflow screenshots only Linux: on the hosted macOS and Windows runners the
 
 ## 5. Tag
 
-- [ ] Before tagging (DEC-1806): a manual Linux testnet smoke on the AppImage (`dist-linux`) from a Release dispatch at
-      the exact commit to tag, or from a nightly run built from that same commit (a merge to `main` no longer
-      builds one): a fresh install and an upgrade from the previous release; create, restore, sync, receive and send, and
-      each of the release's headline features once. The evidence goes in the release pull request and the release
-      text, never key material (no phrase, no private key, no passphrase).
+- **The daily candidate.** `ci/release/cut-candidate.sh` tags one release candidate a day, with nobody's help: from
+      02:30 UTC, the newest commit of `main` whose full CI run is green, as the next `vX.Y.Z-rc.N`. It waits for no
+      Nightly, notes or manual test, and `main` stays open for merges the whole time. If a candidate's build fails, the
+      next one gets the next number. The open issue "Nightly failure: the daily candidate" says when a day has none
+      and why, unless an open issue labelled `release-hold` pauses them. Never delete a candidate's tag: the same number would be used again. How it runs: [`docs/ci.md`](../ci.md), "The daily candidate".
+- [ ] After a stable release, bump the version (section 2) at once: no candidate is tagged until `main` has a new one.
+- [ ] Linux testnet smoke (DEC-1806): on the published candidate's AppImage, and always before the final tag, on the
+      candidate whose commit gets that tag. A fresh install and an upgrade from the previous release; create, restore,
+      sync, receive and send, and each of the release's headline features once. The evidence goes in the release pull
+      request and the release text, never key material (no phrase, no private key, no passphrase).
 - [ ] Optional dry run of the whole build without publishing: `git tag v0.0.0-rel<N> <sha> && git push origin
       v0.0.0-rel<N>`. A tag that is not `vX.Y.Z[-rc.N]` builds and never starts the publish job. Delete it after.
-- [ ] Release candidate: `git tag -a vX.Y.Z-rc.N <sha> -m "DashPay Desktop X.Y.Z-rc.N"`, push it. It becomes a
+- [ ] An extra release candidate by hand: `git tag -a vX.Y.Z-rc.N <sha> -m "DashPay Desktop X.Y.Z-rc.N"`, push it. It
+      counts as that day's. It becomes a
       prerelease, never Latest. Its `.dmg` is signed, notarized and stapled in CI with no step of yours
       ([`RC-SIGNING.md`](RC-SIGNING.md), first section). To have the candidate signed by the release signer instead,
       Windows installer and `SHA256SUMS.asc` included, set the repository variable `DW_SIGN_RC=1` **before** pushing the tag and follow [`RC-SIGNING.md`](RC-SIGNING.md)
@@ -140,8 +155,8 @@ The workflow screenshots only Linux: on the hosted macOS and Windows runners the
 
 ## 6. What the workflow publishes
 
-The Release run on the tag (`.github/workflows/release.yml`; only a candidate's `macos-sign` job reaches signing
-secrets, CI's Apple credentials):
+The Release run on the tag (`.github/workflows/release.yml`; only the `macos-sign` job of a candidate or a stable tag
+reaches signing secrets, CI's Apple credentials):
 
 1. `decide` checks the commit is on `main` and outputs `stable_tag=true` for a pushed final tag `vX.Y.Z` on `main`.
    `macos`, `windows`, `linux` and `flatpak` build and launch-check the unsigned bundles (`macos` also packs
@@ -157,22 +172,30 @@ secrets, CI's Apple credentials):
      - `dashpay-desktop-X.Y.Z-rc.N-linux-x86_64.AppImage`, `dashpay-desktop-X.Y.Z-rc.N-linux-amd64.deb`, and
        `dashpay-desktop-X.Y.Z-rc.N-linux-x86_64.flatpak`;
      - `dashpay-desktop-X.Y.Z-rc.N-sbom-rust.cdx.json`, `dashpay-desktop-X.Y.Z-rc.N-sbom-npm.cdx.json` (CycloneDX JSON);
-     - `SHA256SUMS`.
+     - `SHA256SUMS`;
+     - the phone test builds ([`MOBILE-CANDIDATES.md`](MOBILE-CANDIDATES.md)):
+       `dashpay-mobile-X.Y.Z-rc.N-android-arm64.apk` (signed by `android-sign` with CI's candidate Android key) with
+       `dashpay-mobile-X.Y.Z-rc.N-android-sbom-gradle.cdx.json`, and `dashpay-mobile-X.Y.Z-rc.N-ios-arm64.ipa`
+       (unsigned). Each is published only when its job succeeded; the notes name any that is missing.
    - **On `vX.Y.Z-rc.N` with `DW_SIGN_RC=1` (signed candidate, [`RC-SIGNING.md`](RC-SIGNING.md)):** like a final
      tag below, attests the unsigned build inputs (including `dashpay-desktop-X.Y.Z-rc.N-macos-unsigned.tar.gz` and
      `unsigned.SHA256SUMS`) and publishes nothing. `release-publish-signed.yml` later publishes the prerelease with
      9 assets: the 8 above with the `.dmg` and `.exe` signed, plus `SHA256SUMS.asc`; no macOS app archive.
-   - **On final `vX.Y.Z` (fail-closed default):** attests the unsigned build inputs (so the signer and
-     `release-publish-signed.yml` can `gh attestation verify` them) and holds back publishing until detached
-     signatures are attached. An explicit `DW_ALLOW_UNSIGNED_STABLE=1` repository variable overrides this only
+   - **On final `vX.Y.Z` (fail-closed default):** `macos-sign` signs, notarizes and staples the macOS app with CI's
+     Developer ID in the detached form (`macos-signed-vX.Y.Z`: the detached signature, the signed `.dmg` and the
+     notarized `.app.tar.gz`; `DW_STABLE_MACOS_LOCAL=1` leaves macOS to the signer's Mac). `publish` attests the
+     unsigned build inputs and that file (so the signer and `release-publish-signed.yml` can `gh attestation verify`
+     them) and holds back publishing until the other detached signatures are attached. An explicit `DW_ALLOW_UNSIGNED_STABLE=1` repository variable overrides this only
      when an unsigned pre-1.0 stable tag is explicitly intended.
 3. A tag does not touch `continuous` or the per-build releases of `main`.
-4. **Signed stable release publishing ([`SIGNING.md`](SIGNING.md)):** no Apple, Windows or PGP private keys live in
-   GitHub Actions. Pinned signer identities (`docs/release/signing-identities.json`, `docs/release/release-key.asc` and
+4. **Signed stable release publishing ([`SIGNING.md`](SIGNING.md)):** no Windows or PGP private key lives in GitHub
+   Actions; CI's Apple Developer ID (`release-signing`) signs the macOS app and Azure Artifact Signing signs the Windows
+   installer through OIDC in the approved `stable-signing` job. Pinned signer identities (`docs/release/signing-identities.json`, `docs/release/release-key.asc` and
    `docs/release/release-backup-key.asc`) live in this repository at the tag and fail closed until populated. On
    stable `vX.Y.Z` tags, CI embeds only the stable update manifest URL (`DW_ENABLE_UPDATER=1`; the two OpenPGP keys
-   are pinned from `docs/release/`). The release signer signs locally on macOS (Dash Core Developer ID +
-   `notarytool`/`stapler`, YubiKey Authenticode via `osslsigncode`, and the release PGP key), stores the detached
+   are pinned from `docs/release/`). The release signer takes CI's macOS signature (`ci/release/fetch-ci-macos.sh`;
+   with `DW_STABLE_MACOS_LOCAL=1`, Dash Core Developer ID + `notarytool`/`stapler` on the Mac), signs locally on macOS
+   (the release PGP key, and the YubiKey Authenticode fallback when Azure is unavailable), stores the detached
    signatures on this repository's branch `detached-sigs/<tag>`, and runs `.github/workflows/release-publish-signed.yml` (on
    `--ref vX.Y.Z` in the secret-less `release` environment). That attaches and verifies every signature against
    the exact attested unsigned build and publishes all **12** final assets (all attested):
@@ -192,15 +215,15 @@ secrets, CI's Apple credentials):
 
 | Location | Kind | Used by | Purpose | Without it |
 |---|---|---|---|---|
-| `docs/release/signing-identities.json` | repo file (at tag) | `release-attach.sh`, `release-publish-signed.yml`, stable builds, `sign-stable-release.sh` | Pins 40-hex `pgp_fingerprint` and `pgp_backup_fingerprint`, 10-char `apple_team_id`, and `windows_leaf_sha256` (`sha256:<64-hex>`) via reviewed PR | Fails closed (placeholders rejected) |
+| `docs/release/signing-identities.json` | repo file (at tag) | `release-attach.sh`, `release-publish-signed.yml`, stable builds, `sign-stable-release.sh` | Pins 40-hex PGP fingerprints, 10-char `apple_team_id`, and either Azure `windows_signer` (organization and EKU) or the YubiKey `windows_leaf_sha256` via reviewed PR | Fails closed (placeholders rejected) |
 | `docs/release/release-backup-key.asc` | repo file (at tag) | stable builds, `sign-stable-release.sh` | The backup key, which stable apps also accept on an update manifest; never verifies `SHA256SUMS.asc` | Only the release key signs manifests |
 | `docs/release/release-key.asc` | repo file (at tag) | `release-attach.sh`, `release-publish-signed.yml` | Pinned armored PGP release public key (never loaded from `detached-sigs/<tag>`). A candidate signed in CI is checked against `ci_pgp_fingerprint` and `docs/release/ci-release-key.asc` instead, a separate key that never verifies a stable release ([`CI-SIGNING.md`](CI-SIGNING.md)) | Fails closed |
-| `environment: release` | GitHub environment (0 secrets) | `release-publish-signed.yml` | Restricts signed-publish runs to `v*` tags + required reviewers | Manual workflow protection only |
+| `environment: release` | GitHub environment (0 secrets) | `release-publish-signed.yml` | Restricts signed-publish runs to `v*` tags | Manual workflow protection only |
 | `DW_ALLOW_UNSIGNED_STABLE` | repo variable (escape hatch) | `release.yml`, `release-publish.sh` | Set to `1` only when intentionally publishing an unsigned pre-1.0 `vX.Y.Z` tag | Final `vX.Y.Z` tags fail closed and wait for signatures |
 
 Rollout steps before 1.0 (full commands in [`SIGNING.md`](SIGNING.md)):
 
-The signer's copy-paste version of the first three is [`SIGNER-CHECKLIST-1.0.md`](SIGNER-CHECKLIST-1.0.md).
+[`STABLE-SIGNING.md`](STABLE-SIGNING.md) is the current runbook.
 
 - **Old updater secrets.** `TAURI_SIGNING_*` and the retired updater secrets do not belong in the GitHub `release`
   environment. `ED322B963B527B21` is retired; there is no stable minisign key to replace it. List that environment's
@@ -209,10 +232,10 @@ The signer's copy-paste version of the first three is [`SIGNER-CHECKLIST-1.0.md`
   and `docs/release/release-backup-key.asc` with `ci/release/pin-release-keys.sh --pgp-fpr … --pgp-backup-fpr …` in a
   reviewed PR. `release-attach.sh` refuses to publish while they are placeholders. At the tag, confirm the files are
   not the placeholders.
-- **Before 2028-08-16:** extend the release key's expiry, re-pin it, and ship a release built from the refreshed
+- **Before 2028-08-16:** extend the backup key's expiry, re-pin it, and ship a release built from the refreshed
   export ([`STABLE-UPDATES.md`](STABLE-UPDATES.md#the-keys)).
-- **Required reviewers.** The secret-less `release` environment should list required reviewers. Check Settings ▸
-  Environments ▸ release. The detached signatures need no setup: they go to this repository's branch
+- **Required reviewers.** The secret-less `release` environment has none; the second account approves a stable release
+  in `stable-signing` ([`STABLE-SIGNING.md`](STABLE-SIGNING.md)). The detached signatures need no setup: they go to this repository's branch
   `detached-sigs/<tag>` (`ci/release/push-detached-sigs.sh`).
 - **Release candidates:** an ordinary `-rc.N` tag (rc.6 on) ships a Developer ID signed, notarized and stapled
       `.dmg`, an unsigned Windows installer, and no `SHA256SUMS.asc`. The Install notes say so (notarized macOS;
@@ -226,17 +249,17 @@ The signer's copy-paste version of the first three is [`SIGNER-CHECKLIST-1.0.md`
 On a machine with `gh` logged in, in an empty directory:
 
 ```sh
-sha=$(gh api repos/PastaPastaPasta/dashwallet-desktop/commits/vX.Y.Z --jq .sha)   # the tag's commit
-gh release download vX.Y.Z --repo PastaPastaPasta/dashwallet-desktop
+sha=$(gh api repos/dashpay/dashpay-desktop/commits/vX.Y.Z --jq .sha)   # the tag's commit
+gh release download vX.Y.Z --repo dashpay/dashpay-desktop
 ls | wc -l                                  # 8 (12 signed: +SHA256SUMS.asc, +.app.tar.gz, +stable-update.json(.asc))
 sha256sum -c SHA256SUMS                     # every file OK
 for f in *; do
-  gh attestation verify "$f" --repo PastaPastaPasta/dashwallet-desktop \
-    --signer-workflow PastaPastaPasta/dashwallet-desktop/.github/workflows/release-publish-signed.yml \
+  gh attestation verify "$f" --repo dashpay/dashpay-desktop \
+    --signer-workflow dashpay/dashpay-desktop/.github/workflows/release-publish-signed.yml \
     --source-ref refs/tags/vX.Y.Z --source-digest "${sha:?no commit for vX.Y.Z}"
 done
 # For keyless candidates (vX.Y.Z-rc.N) or unsigned releases, use
-# --signer-workflow PastaPastaPasta/dashwallet-desktop/.github/workflows/release.yml instead.
+# --signer-workflow dashpay/dashpay-desktop/.github/workflows/release.yml instead.
 jq -r '.metadata.component.name, (.components | length)' dashpay-desktop-X.Y.Z-sbom-*.cdx.json
 ```
 
@@ -261,9 +284,58 @@ jq -r '.metadata.component.name, (.components | length)' dashpay-desktop-X.Y.Z-s
       `gpg --verify stable-update.json.asc stable-update.json` (release key or backup key), and
       `jq '.version, .expires, .platforms[].url' stable-update.json` shows `X.Y.Z`, a future expiry, and every URL under
       `/releases/download/vX.Y.Z/`. Once the release is Latest:
-      `curl -sL https://github.com/PastaPastaPasta/dashwallet-desktop/releases/latest/download/stable-update.json | jq .version`.
+      `curl -sL https://github.com/dashpay/dashpay-desktop/releases/latest/download/stable-update.json | jq .version`.
 - [ ] The previous stable release (1.0 or later), installed as an AppImage, finds the update in Settings ▸ About ▸
       Check for updates, installs it and restarts into `X.Y.Z` (and the same on macOS and Windows, by hand).
+### Before a stable release becomes Latest
+
+The three app tests that `ci/release/ship.sh` starts cover a new install. This plan covers people who already have a
+wallet. `ci/release/promotion-gate.sh` asks for its result when a stored format of the wallet changed, and names the
+versions to start from: Latest, and versions that were taken back after it, because copies of those stay installed.
+Go through the plan once for each of them. If no format changed, or no version is out yet, the gate doesn't ask.
+
+Run it on testnet with the final files. It ends when every step has passed, not after a set time. It can start as soon
+as the tag's build is done, because the Linux and macOS files don't change afterwards, and the Windows installer only
+gets its signature. `ci/release/ship.sh` says so and prints the line for the result.
+
+- [ ] 1. In the old version, make a wallet with a payment received and one sent, a DashPay username, a contact and a
+      Shielded balance, and a second wallet with a payment. Lock a coin, label an address, make a payment request and
+      change a setting. Note all of it with the balances and the Activity rows, and make a backup. Keep a copy of the
+      data folder.
+- [ ] 2. Open the same data with the new version. It unlocks with the same passphrase, says it is up to date, and shows
+      the same balances (Dash, Platform and Shielded), Activity rows, username, contact, locked coin, label, payment
+      request and setting.
+- [ ] 3. Quit and start again during the first start after the update, while it syncs and right after it has caught up,
+      and once more after ending it with `kill -9` during the sync. Balances and Activity stay the same each time.
+- [ ] 4. Close the second wallet and open it again. Its balance and Activity stay the same.
+- [ ] 5. Send a payment and receive one. Both show in Activity and are confirmed.
+- [ ] 6. Send a payment in the old version, quit before it is in a block, and update. It shows once and is confirmed.
+- [ ] 7. Restore the backup of step 1 and the recovery phrase, each in an empty data folder: same balances.
+- [ ] 8. Copy a data folder that the new version has used, and open the copy with the old version. Write down what
+      happens. It doesn't have to work, but the release notes say so if it doesn't.
+- [ ] 9. What this version says it fixes and what its notes warn about: check each entry that a new install or CI can't
+      show.
+
+A step that fails holds the release until somebody knows why. If the version is at fault, take it back and ship the next
+one.
+
+When every step has passed, write the result, before or after the signing. Check first that the files you tested are the
+ones the line names: `ci/release/build-files.sh` downloads and checks the files of a build and prints the checksum over
+them, and the published ones are in `SHA256SUMS`. Write the result in an issue or a comment of this repository, with an account that can write to it:
+the systems, the date, what step 8 showed, and which steps did not run on which system. It is public, so leave out
+addresses and anything about your own wallets. Add one of these lines for each version you started from. `ship.sh`
+prints the first, for the files of the build, and the gate prints the second, for the published ones:
+
+```text
+Test plan passed: vOLD to vX.Y.Z, build files <checksum that build-files.sh prints>
+Test plan passed: vOLD to vX.Y.Z, SHA256SUMS <SHA-256 of SHA256SUMS>
+```
+
+Give its address to `ci/release/ship.sh` or `ci/release/promote.sh` as `--plan-result URL`. The gate checks the line, the
+checksum and the author's access, and the release page links the result.
+
+### Once it is Latest
+
 - [ ] Update the State column of `docs/PLAN-1.0.md` and the README's tagged-release mention if it names a version.
 
 ## 8. Rollback
@@ -271,15 +343,14 @@ jq -r '.metadata.component.name, (.components | length)' dashpay-desktop-X.Y.Z-s
 A published release cannot be made unpublished for people who downloaded it, and its attestations stay valid for its
 bytes. So:
 
-- [ ] A bad release: mark it at once with `gh release edit vX.Y.Z --repo PastaPastaPasta/dashwallet-desktop
-      --prerelease --latest=false` and a warning at the top of its notes (`--notes-file`). Make the previous release
-      Latest again, explicitly: `gh release edit v<previous> --repo PastaPastaPasta/dashwallet-desktop --latest`,
-      and check the Releases page. Then ship the fix as `vX.Y.(Z+1)`, with a candidate if time allows.
+- [ ] A bad release: take it back at once with `ci/release/promote.sh --take-back vX.Y.Z --reason "<what is wrong>"
+      --repo dashpay/dashpay-desktop`. It becomes a prerelease again with a warning at the top of its page, and the
+      release before it, if there is one, is Latest. Check the Releases page. Then ship the fix as `vX.Y.(Z+1)`.
 - [ ] The bad release is also what stable copies are offered while it is Latest. Marking it as a prerelease (above)
       takes it out at once: the app reads the Latest release's `stable-update.json`. Copies that already installed it
       stay on it (no downgrade is ever offered), so the fix ships as a newer version. If the release made Latest again
       has no manifest, or an expired one, Settings says that no update information is published until the fix is out.
-- [ ] Delete the release (`gh release delete vX.Y.Z --repo PastaPastaPasta/dashwallet-desktop --yes`) only when
+- [ ] Delete the release (`gh release delete vX.Y.Z --repo dashpay/dashpay-desktop --yes`) only when
       its files must not be downloaded at all (for example, they lose funds). Keep the tag: the version is used and
       is never re-cut with other bytes.
 - [ ] A publish job that failed half way: `release-publish.sh` refuses a release that exists but is incomplete
@@ -287,6 +358,6 @@ bytes. So:
       Release run; it rebuilds nothing it already has.
 - [ ] A tag pushed by mistake that has not published (the run is still building): cancel the run, then
       `git push origin :refs/tags/vX.Y.Z` and `git tag -d vX.Y.Z`.
-- [ ] The repository setting "Immutable releases" must stay **off**. Candidates replace `latest.json` on the rolling
-      `dashpay-desktop-rc-feed` prerelease, which an immutable release refuses (`.github/workflows/release.yml`,
-      [`ci.md`](../ci.md)). A published release cannot be fixed in place: ship the fix as a new version.
+- [ ] The repository setting "Immutable releases" is **on**: a published release's files cannot be replaced. The candidate
+      feed is a file on the branch `update-feed` ([`updater.md`](updater.md)), so nothing needs it off. A published release
+      cannot be fixed in place: ship the fix as a new version.

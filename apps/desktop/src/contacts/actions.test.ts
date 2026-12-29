@@ -6,7 +6,7 @@ import type { GrantAction } from "../api/generated/types";
 import { appError, WALLET_A } from "../onboarding/testWorld";
 import { GrantModel } from "../tools/grant";
 import { fakeVault } from "../tools/testApi";
-import { actionError, ContactActions, type ActionApi, type Refresh } from "./actions";
+import { actionError, ContactActions, SETTLE_HOLD_MS, type ActionApi, type Refresh } from "./actions";
 
 const ME = "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF";
 const GRACE = "GrAC3eQhZmKGwKu4R7PDuBkaxWDcXuspNwGM8RHm9ZsZ";
@@ -78,7 +78,7 @@ describe("ContactActions", () => {
       [appError("platform.context_unavailable"), "You can send this request once the wallet has synced."],
       [appError("contact.ineligible", { kind: "ineligible", reason: "alreadyContact" }), "Already in your contacts."],
       [appError("contact.ineligible", { kind: "ineligible", reason: "contactCannotReceive" }), "This user cannot receive contact requests yet."],
-      [appError("contact.ineligible", { kind: "ineligible", reason: "privateRequest" }), "They sent you a private contact request. DashPay Desktop can't reply to private requests yet, so it can't be accepted here. You can ignore it."],
+      [appError("contact.ineligible", { kind: "ineligible", reason: "privateRequest" }), "They sent you a private contact request, which this version can't accept. You can ignore it."],
       [appError("contact.ineligible", { kind: "ineligible", reason: "noDashPayKeys" }), "Enable DashPay first."],
     ];
     for (const [e, text] of cases) {
@@ -103,6 +103,39 @@ describe("ContactActions", () => {
     expect(api.dashpayAcceptRequest).toHaveBeenCalledWith(WALLET_A, ME, GRACE, "grant-1");
     expect(refreshed).toEqual([["contacts"]]);
     expect(actions.running).toBeNull();
+  });
+
+  it("an accept that went through holds the contact as accepted through its moment, then lets go", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { actions, refreshed, authorize } = setup();
+      const seen: [boolean, number][] = [];
+      const done = actions.accept(GRACE, "Grace", async () => void seen.push([actions.isSettling(GRACE), refreshed.length]));
+      expect(actions.isSettling(GRACE)).toBe(false);
+      await authorize();
+      expect((await done)?.ok).toBe(true);
+      // Settled while held, before the lists re-read; free for the next action meanwhile.
+      expect(seen).toEqual([[true, 0]]);
+      expect(refreshed).toEqual([["contacts"]]);
+      expect(actions.busy).toBe(false);
+      expect(actions.isSettling(GRACE)).toBe(true);
+      vi.advanceTimersByTime(SETTLE_HOLD_MS);
+      expect(actions.isSettling(GRACE)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a refused accept holds nothing", async () => {
+    const { actions, authorize } = setup({
+      dashpayAcceptRequest: vi.fn(async () => {
+        throw appError("platform.unavailable");
+      }),
+    });
+    const done = actions.accept(GRACE, "Grace", async () => expect.unreachable());
+    await authorize();
+    expect((await done)?.ok).toBe(false);
+    expect(actions.isSettling(GRACE)).toBe(false);
   });
 
   it("a cancelled passphrase says nothing and sends nothing", async () => {
@@ -154,7 +187,7 @@ describe("ContactActions", () => {
   it("D5, D6 ignores without a grant; unignore re-reads the network search", async () => {
     const { calls, actions, refreshed } = setup();
     expect((await actions.ignore(GRACE))?.text).toBe("Request ignored. You can find it under Hidden.");
-    expect((await actions.unignore(GRACE))?.text).toBe("The request is back in Contact Requests.");
+    expect((await actions.unignore(GRACE))?.text).toBe("The request is back in Contact requests.");
     expect(calls.authorize).toEqual([]);
     expect(refreshed).toEqual([["contacts"], ["contacts", "search"]]);
   });
@@ -186,11 +219,11 @@ describe("ContactActions", () => {
     expect(actionError(appError("contact.already_contact"))).toBe("You are already contacts.");
     expect(actionError(appError("platform.timeout"))).toBe("Could not reach Dash Platform. Try again.");
     expect(actionError(appError("contact.details_too_long", { kind: "size", bytes: 2100, max: 2031 }))).toBe("The alias and note are too long.");
-    expect(actionError(appError("identity.not_found", null, "identity not found"))).toBe("identity not found");
+    expect(actionError(appError("identity.not_found", null, "identity not found"))).toBe("This identity can't be found.");
   });
 
   it("says a write whose outcome is unknown may already be out, never the engine's bare message", () => {
-    expect(actionError(appError("platform.broadcast_unknown", null, "broadcast outcome unknown"))).toBe("Dash Platform did not confirm this change. It may already have gone through, so check before trying again.");
+    expect(actionError(appError("platform.broadcast_unknown", null, "broadcast outcome unknown"))).toBe("This may already have gone through. Check before trying again.");
     expect(actionError(appError("platform.will_be_sent", null, "will be sent"))).toBe("This change is still being sent to Dash Platform. Check again in a minute.");
   });
 });

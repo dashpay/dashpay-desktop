@@ -31,15 +31,18 @@ use std::future::Future;
 use std::sync::Arc;
 
 use dash_sdk::drive::config::DEFAULT_QUERY_LIMIT;
+use dash_sdk::platform::FetchMany;
 use dash_sdk::platform::dpns_usernames::{
     convert_to_homograph_safe_chars, is_contested_username, is_valid_username,
 };
+use dash_sdk::query_types::Contenders;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::{KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
 use dpp::system_data_contracts::SystemDataContract;
 use dpp::version::PlatformVersion;
+use dpp::voting::contender_structs::ContenderWithSerializedDocument;
 use dpp::voting::vote_info_storage::contested_document_vote_poll_winner_info::ContestedDocumentVotePollWinnerInfo;
 use dpp::voting::vote_polls::contested_document_resource_vote_poll::required_vote_resolution_fund_to_join;
 use dw_vault::{GrantKind, GrantPurpose};
@@ -47,6 +50,7 @@ use platform_wallet::{DpnsNameInfo, ManagedIdentity, PlatformWallet, WalletPersi
 use serde::{Deserialize, Serialize};
 
 use super::contacts::Relation;
+use super::contest_watch::vote_state_query;
 use super::dashpay::DashPay;
 use super::errors::{IdentityError, NameError, PlatformError};
 use super::flows::{BudgetPurpose, FlowKind, GrantRequest};
@@ -55,6 +59,7 @@ use super::identity_writes::{IdentityLocks, identity_locks};
 use super::lease::{CallQuote, Lease};
 use super::recovery::{MAIN_NAME_PREF, owned_names, row_owned};
 use super::signers::VaultIdentitySigner;
+use crate::bounded_read::{interactive, read_budget};
 use crate::session::Manager;
 use crate::{DashNetwork, EngineError, NetworkSession, WalletId};
 
@@ -96,8 +101,18 @@ const DPNS_DOMAIN: &str = "domain";
 const PREORDER_FEE_BOUND: u64 = 100_000_000;
 const DOMAIN_FEE_BOUND: u64 = 300_000_000;
 /// How long past a contest's join deadline its closing is taken as final,
-/// seconds: DAPI nodes lag, and the deadline is read against this clock.
+/// seconds: DAPI nodes lag.
 const CLOSED_MARGIN: u64 = 10 * 60;
+/// How long before a contest's join deadline the engine stops offering it
+/// and paying to join it, seconds. The payment comes first and cannot be
+/// taken back, and the name is asked for only after it: the lock's proof (5
+/// minutes for InstantSend, else a block and its ChainLock), the identity,
+/// the preorder and the domain, with a new approval if the vault locked
+/// meanwhile. An hour of mainnet's week covers that.
+const JOIN_MARGIN_MAINNET: u64 = 60 * 60;
+/// The same on a test network, whose contests take contenders for 45
+/// minutes only: the InstantSend wait and as long again.
+const JOIN_MARGIN_TEST: u64 = 10 * 60;
 /// What a name's preorder and domain may cost in fees, together.
 pub(crate) const NAME_FEE_BOUND: u64 = PREORDER_FEE_BOUND + DOMAIN_FEE_BOUND;
 
@@ -145,9 +160,14 @@ pub enum NameAvailability {
     Taken {
         owner: Option<String>,
     },
+    /// `joinable`: a new contender may still pay to join ([`contest_entry`]),
+    /// or one of the wallet's identities contends already; `false` once the
+    /// vote is closed to others or over, `None` while its end could not be
+    /// read.
     ContestOpen {
         ends_at: Option<u64>,
         contenders: u32,
+        joinable: Option<bool>,
     },
     Locked,
     Unknown,
@@ -480,6 +500,11 @@ pub(crate) struct Lookup {
     /// A running contest's contenders, as far as one page of the vote state
     /// lists them.
     pub(crate) contenders: Vec<Identifier>,
+    /// The network's own time as `contenders` was read, UNIX seconds: that
+    /// answer's block's, which the quorum signed, never this machine's clock.
+    /// So a contest closed by then lists everyone who joined it. Zero without
+    /// a contest.
+    pub(crate) read_at: u64,
 }
 
 impl Lookup {
@@ -487,6 +512,7 @@ impl Lookup {
         Self {
             availability,
             contenders: Vec::new(),
+            read_at: 0,
         }
     }
 
@@ -525,8 +551,10 @@ pub(crate) fn vote_verdict(
         availability: NameAvailability::ContestOpen {
             ends_at: None,
             contenders: u32::try_from(contenders.len()).unwrap_or(u32::MAX),
+            joinable: None,
         },
         contenders,
+        read_at: 0,
     }
 }
 
@@ -535,7 +563,10 @@ pub(crate) fn vote_verdict(
 /// makes it `Taken`; a contested label with no domain is then judged by its
 /// vote state ([`vote_verdict`]). A failed domain query is an error; a
 /// failed vote-state query only leaves the contest `Unknown`, as iOS does.
-async fn lookup(sdk: &dash_sdk::Sdk, check: &UsernameCheck) -> Result<Lookup, PlatformError> {
+pub(super) async fn lookup(
+    sdk: &dash_sdk::Sdk,
+    check: &UsernameCheck,
+) -> Result<Lookup, PlatformError> {
     let normalized = &check.normalized;
     if let Some(owner) = sdk.resolve_dpns_name(normalized).await? {
         return Ok(Lookup::verdict(NameAvailability::Taken {
@@ -549,8 +580,8 @@ async fn lookup(sdk: &dash_sdk::Sdk, check: &UsernameCheck) -> Result<Lookup, Pl
         }));
     }
     // The vote poll is keyed by the normalized label.
-    let state = match sdk.get_contested_dpns_vote_state(normalized, None).await {
-        Ok(state) => state,
+    let (state, read_at) = match vote_state(sdk, normalized).await {
+        Ok(read) => read,
         Err(e) => {
             tracing::info!(label = %normalized, "contest precheck unavailable: {e}");
             return Ok(Lookup::verdict(NameAvailability::Unknown));
@@ -559,20 +590,44 @@ async fn lookup(sdk: &dash_sdk::Sdk, check: &UsernameCheck) -> Result<Lookup, Pl
     let winner = state.winner.map(|(winner, _)| winner);
     let mut found = vote_verdict(winner, state.contenders.into_keys().collect());
     if let NameAvailability::ContestOpen { ends_at, .. } = &mut found.availability {
+        found.read_at = read_at;
         *ends_at = contest_end(sdk, normalized).await;
     }
     Ok(found)
 }
 
-/// When the running contest for `normalized` ends, UNIX seconds. The vote
-/// state carries no deadline; the list of current contests does. Best
-/// effort: `None` when that query fails or does not list the label.
+/// The vote state of the contest for `normalized`, and the time of the block
+/// it was read at, UNIX seconds. One page holds it whole, unless it has
+/// `DEFAULT_QUERY_LIMIT` contenders: the SDK then reads them all, maybe at
+/// another block, and a refusal forgets no label on their word
+/// ([`Lookup::contenders_truncated`]).
+async fn vote_state(
+    sdk: &dash_sdk::Sdk,
+    normalized: &str,
+) -> Result<(Contenders, u64), PlatformError> {
+    let query = vote_state_query(normalized, DEFAULT_QUERY_LIMIT);
+    let (page, block): (Contenders, _) =
+        ContenderWithSerializedDocument::fetch_many_with_metadata(sdk, query, None).await?;
+    let full = page.contenders.len() >= usize::from(DEFAULT_QUERY_LIMIT);
+    let state = match page.winner {
+        None if full => sdk.get_contested_dpns_vote_state(normalized, None).await?,
+        _ => page,
+    };
+    Ok((state, block.time_ms / 1000))
+}
+
+/// When the contest for `normalized` ends, UNIX seconds, best effort: the
+/// vote state carries no deadline, the list of vote polls does.
+///
+/// Read from its start, the list holds every contest until the block that
+/// records its winner, one past its end too. One whose winner's document
+/// Platform cannot read or write is left open there, under an end no block
+/// reaches ([`join_until`]). `None` proves nothing: the read failed, or the
+/// list and the vote state came from different blocks (the SDK takes an
+/// answer one block behind) and the contest has just begun or was just
+/// settled, which the next read tells apart.
 async fn contest_end(sdk: &dash_sdk::Sdk, normalized: &str) -> Option<u64> {
-    let now_ms = crate::events::unix_now().saturating_mul(1000);
-    match sdk
-        .get_current_dpns_contests(Some(now_ms), None, None)
-        .await
-    {
+    match sdk.get_current_dpns_contests(None, None, None).await {
         Ok(contests) => contests.get(normalized).map(|ms| ms / 1000),
         Err(e) => {
             tracing::info!(label = %normalized, "contest end unavailable: {e}");
@@ -596,7 +651,7 @@ pub(crate) fn vote_poll_ms(network: &DashNetwork, version: &PlatformVersion) -> 
 /// `VotingValidationVersions`, `DPPVotingVersions`; iOS
 /// `contenderJoinDeadline`). Mainnet uses the mainnet values, every other
 /// network the test-network ones.
-fn join_deadline(ends_at: u64, network: &DashNetwork, version: &PlatformVersion) -> u64 {
+pub(super) fn join_deadline(ends_at: u64, network: &DashNetwork, version: &PlatformVersion) -> u64 {
     let join = &version.dpp.validation.voting;
     let (poll_ms, join_ms) = match network {
         DashNetwork::Mainnet => (
@@ -618,17 +673,19 @@ fn join_deadline(ends_at: u64, network: &DashNetwork, version: &PlatformVersion)
 /// its window, and the preorder's fee would be spent on a domain Platform
 /// refuses, so it is `platform.unavailable` (review DP1-03 R2). A contest
 /// whose contenders fill a vote-state page cannot be priced or searched for
-/// the identity, so it is refused like a closed one.
+/// the identity, so it is refused like a closed one. No `identity`: one that
+/// is still to be created.
 pub(crate) fn registration_step(
     found: &Lookup,
-    identity: &Identifier,
+    identity: Option<&Identifier>,
     join_until: Option<u64>,
     now: u64,
 ) -> Result<Option<NameOutcome>, NameError> {
     match &found.availability {
         NameAvailability::Available { .. } => Ok(None),
         NameAvailability::Taken { owner } => {
-            if owner.as_deref() == Some(identity.to_string(Encoding::Base58).as_str()) {
+            let identity = identity.map(|id| id.to_string(Encoding::Base58));
+            if identity.is_some() && *owner == identity {
                 Ok(Some(NameOutcome::Registered))
             } else {
                 Err(NameError::Taken)
@@ -636,7 +693,7 @@ pub(crate) fn registration_step(
         }
         NameAvailability::Locked => Err(NameError::Locked),
         NameAvailability::ContestOpen { ends_at, .. } => {
-            if found.contenders.contains(identity) {
+            if identity.is_some_and(|id| found.contenders.contains(id)) {
                 return Ok(Some(NameOutcome::ContestStarted { ends_at: *ends_at }));
             }
             if found.contenders_truncated() {
@@ -653,6 +710,83 @@ pub(crate) fn registration_step(
             rules: rules.clone(),
         }),
     }
+}
+
+/// Until when `found`'s contest takes new contenders ([`join_deadline`]);
+/// `None` while its end is not known, zero for one Platform left open for good
+/// (from protocol version 15, when it cannot read or write the winner's
+/// document): that contest is over, and its end was moved to a time no block
+/// reaches.
+///
+/// No running vote ends later than its own length after the block that began
+/// it. A whole further length is let pass, 90 minutes on a test network: the
+/// contest may have begun after `read_at`, whose answer lagged, but the SDK
+/// takes no answer further than 31 minutes from this machine's clock, so no
+/// two are more than 62 minutes apart.
+pub(crate) fn join_until(
+    found: &Lookup,
+    network: &DashNetwork,
+    version: &PlatformVersion,
+) -> Option<u64> {
+    let NameAvailability::ContestOpen {
+        ends_at: Some(end), ..
+    } = found.availability
+    else {
+        return None;
+    };
+    let latest = found.read_at + 2 * vote_poll_ms(network, version) / 1000;
+    Some(match end > latest {
+        true => 0,
+        false => join_deadline(end, network, version),
+    })
+}
+
+/// Whether a contested name may be paid for at `now`, for `identity` or, with
+/// none, for one the payment is to create: [`registration_step`]'s refusals,
+/// the contest's join deadline ([`join_until`]) taken as
+/// [`JOIN_MARGIN_MAINNET`] (or the test networks' margin) earlier. `now` is
+/// this machine's clock: the later of it and the network's time counts, so a
+/// slow clock lets nothing late through and a node that lags does not either;
+/// a fast one only refuses. For a payment that has not begun only: the name of
+/// a registration already paid for has until the deadline itself, by the
+/// network's time alone ([`DashPay::register_name_for_flow`]), and a press that
+/// pays for a name from the DashPay balance until then too, by both
+/// ([`DashPay::register_name`]).
+pub(crate) fn contest_entry(
+    found: &Lookup,
+    identity: Option<&Identifier>,
+    (network, version): (&DashNetwork, &PlatformVersion),
+    now: u64,
+) -> Result<(), NameError> {
+    let margin = match network {
+        DashNetwork::Mainnet => JOIN_MARGIN_MAINNET,
+        _ => JOIN_MARGIN_TEST,
+    };
+    let pay_until = join_until(found, network, version).map(|until| until.saturating_sub(margin));
+    registration_step(found, identity, pay_until, now.max(found.read_at)).map(drop)
+}
+
+/// `found` as [`DashPay::name_availability`] answers it to a wallet holding
+/// the identities `own`: a contest one of them is in stays joinable, as
+/// registering it again only answers that it is.
+fn shown_availability(
+    found: Lookup,
+    own: &[Identifier],
+    (network, version): (&DashNetwork, &PlatformVersion),
+    now: u64,
+) -> NameAvailability {
+    let may = |identity| contest_entry(&found, identity, (network, version), now);
+    let open = match may(None) {
+        Err(_) if own.iter().any(|id| may(Some(id)).is_ok()) => Some(true),
+        Ok(()) => Some(true),
+        Err(NameError::Platform(_)) => None,
+        Err(_) => Some(false),
+    };
+    let mut availability = found.availability;
+    if let NameAvailability::ContestOpen { joinable, .. } = &mut availability {
+        *joinable = open;
+    }
+    availability
 }
 
 /// What registering a label costs in credits, at most.
@@ -792,6 +926,19 @@ pub(crate) enum NameAuthority {
     Lease(Lease),
 }
 
+/// Who asks [`DashPay::register`] for a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NameCall {
+    /// The user, whose press spends now: a contest is past its join deadline
+    /// by the later of this machine's clock and the network's time, as before
+    /// any payment ([`contest_entry`]).
+    Press,
+    /// A registration's own step, its identity already paid for: by the
+    /// network's time alone, so a clock that is ahead loses it no name. All
+    /// that a node that lags can cost here is the preorder's fee.
+    Step,
+}
+
 impl NameAuthority {
     /// The facade's `grant`: this wallet's lease when it names one (an
     /// unknown lease or another wallet's is `grant_invalid`), else a vault
@@ -924,12 +1071,14 @@ impl DashPay {
         let engine = |e: EngineError| E::from(PlatformError::from(e));
         self.session
             .rt
-            .spawn(super::shielded::move_progress::inherit(async move {
-                let _op = session.enter().await.map_err(engine)?;
-                let manager = session.manager().map_err(engine)?;
-                let wallet = platform_wallet(&manager, wallet_id).await?;
-                body(Arc::clone(&session), manager, wallet).await
-            }))
+            .spawn(super::shielded::move_progress::inherit(
+                super::trust::WaitBound::carry(async move {
+                    let _op = session.enter().await.map_err(engine)?;
+                    let manager = session.manager().map_err(engine)?;
+                    let wallet = platform_wallet(&manager, wallet_id).await?;
+                    body(Arc::clone(&session), manager, wallet).await
+                }),
+            ))
             .await
             .map_err(|e| engine(e.into()))?
     }
@@ -964,8 +1113,9 @@ impl DashPay {
     }
 
     /// The label's checklist verdict, then the network's (F4): see
-    /// [`lookup`]. Another identity's open contest is `ContestOpen`; whether
-    /// it still takes contenders is for `register_name` to say.
+    /// [`lookup`]. Another identity's open contest is `ContestOpen`, and its
+    /// `joinable` says whether a registration for it would still be started
+    /// ([`contest_entry`]).
     pub async fn name_availability(&self, label: String) -> Result<NameAvailability, NameError> {
         let check = username_check(&label);
         if !check.valid {
@@ -974,21 +1124,32 @@ impl DashPay {
             });
         }
         let network = self.session.network().clone();
-        self.on_wallet(move |_, manager, _| async move {
-            let mut a = lookup(&manager.sdk_arc(), &check).await?.availability;
+        let read = self.on_wallet(move |_, manager, wallet| async move {
+            let sdk = manager.sdk_arc();
+            let found = lookup(&sdk, &check).await?;
+            let own: Vec<Identifier> = {
+                let state = crate::wallet_read::info_of(&wallet)
+                    .await
+                    .map_err(PlatformError::from)?;
+                let id = wallet.wallet_id();
+                (state.identity_manager.wallet_managed_identities(&id))
+                    .map(|m| m.identity.id())
+                    .collect()
+            };
+            let now = crate::events::unix_now();
+            let mut a = shown_availability(found, &own, (&network, sdk.version()), now);
             if let NameAvailability::Available {
                 contested: true,
                 vote_poll_ms: ref mut ms,
             } = a
             {
-                let sdk = manager.sdk_arc();
                 *ms = super::protocol::platform_version(sdk.protocol_version_number())
                     .ok()
                     .map(|v| vote_poll_ms(&network, v));
             }
             Ok(a)
-        })
-        .await
+        });
+        interactive(read_budget(&self.session), read).await
     }
 
     /// Registers `label` for `identity`, paid from its credits: an extra
@@ -1000,8 +1161,9 @@ impl DashPay {
     /// Refused before the grant is redeemed or anything is sent: a bad label
     /// (`name.invalid`), an identity with no key that may sign a DPNS
     /// document (`identity.keys_missing`), another owner (`name.taken`), a
-    /// locked label (`name.locked`), a contest past its join deadline or too
-    /// large to price (`name.contest_open`), an unknown contest state or,
+    /// locked label (`name.locked`), a contest past its join deadline by the
+    /// later of this machine's clock and the network's time, or too large to
+    /// price (`name.contest_open`), an unknown contest state or,
     /// for a new contender, an unknown join deadline (`platform.unavailable`),
     /// a credit balance below [`name_cost`] (`platform.insufficient_credits`),
     /// and a grant that is not this wallet's `PlatformOp` or whose
@@ -1050,7 +1212,8 @@ impl DashPay {
             };
             let authority = NameAuthority::of(&session, wallet_id, grant)?;
             let label = ask.label.clone();
-            let outcome = Self::register(&net, &session, &wallet, ask, authority).await?;
+            let outcome =
+                Self::register(&net, &session, &wallet, ask, authority, NameCall::Press).await?;
             if outcome == NameOutcome::Registered {
                 record_temporary_name_registered(&session, wallet_id, &identity, &label).await?;
             }
@@ -1060,7 +1223,9 @@ impl DashPay {
     }
 
     /// `register_name` under a lease the caller holds (DP1-02's
-    /// registration flow), on the runtime the caller already runs on.
+    /// registration flow), on the runtime the caller already runs on. The
+    /// identity is paid for, so a contest's join deadline is judged by the
+    /// network's time alone.
     pub(crate) async fn register_name_for_flow(
         session: &Arc<NetworkSession>,
         wallet_id: WalletId,
@@ -1079,7 +1244,8 @@ impl DashPay {
             check,
             ours: false,
         };
-        Self::register(&net, session, &wallet, ask, NameAuthority::Lease(lease)).await
+        let authority = NameAuthority::Lease(lease);
+        Self::register(&net, session, &wallet, ask, authority, NameCall::Step).await
     }
 
     async fn register(
@@ -1088,7 +1254,10 @@ impl DashPay {
         wallet: &PlatformWallet,
         mut ask: Registration,
         authority: NameAuthority,
+        call: NameCall,
     ) -> Result<NameOutcome, NameError> {
+        #[cfg(test)]
+        session.platform.name_calls.lock().unwrap().push(call);
         // Refreshes the spent balance once the write lock is released.
         let _refresh = session.after_spend(ask.wallet_id, ask.identity);
         let locks = identity_locks(ask.wallet_id, ask.identity);
@@ -1109,12 +1278,17 @@ impl DashPay {
             .into());
         }
         let found = net.lookup(&ask.check).await?;
-        let join_until = Self::join_until(session, net, &found);
-        let now = crate::events::unix_now();
+        let join_until = join_until(&found, &session.network, net.version());
         if let Some(outcome) =
-            Self::conclude(session, wallet, &locks, &ask, kind, &found, join_until, now).await?
+            Self::conclude(session, wallet, &locks, &ask, kind, &found, join_until).await?
         {
             return Ok(outcome);
+        }
+        if call == NameCall::Press {
+            // A node that lags lets no press through late. The label stays
+            // pending if it was: this clock proves nothing about who joined.
+            let now = crate::events::unix_now();
+            registration_step(&found, Some(&ask.identity), join_until, now)?;
         }
         let cost = name_cost(&ask.check, found.contenders.len(), net.version());
         let available = net
@@ -1168,8 +1342,7 @@ impl DashPay {
                 let Ok(again) = net.lookup(&ask.check).await else {
                     return Err(e.into());
                 };
-                return match Self::conclude(session, wallet, &locks, &ask, kind, &again, None, now)
-                    .await
+                return match Self::conclude(session, wallet, &locks, &ask, kind, &again, None).await
                 {
                     Ok(Some(outcome)) => Ok(outcome),
                     Err(refused @ (NameError::Taken | NameError::Locked)) => Err(refused),
@@ -1182,16 +1355,6 @@ impl DashPay {
             }
         };
         Self::settle(session, wallet, &locks, &ask, kind, outcome).await
-    }
-
-    /// The running contest's join deadline in `found`, when its end is known.
-    fn join_until(session: &NetworkSession, net: &impl NameNet, found: &Lookup) -> Option<u64> {
-        match &found.availability {
-            NameAvailability::ContestOpen { ends_at, .. } => {
-                ends_at.map(|end| join_deadline(end, &session.network, net.version()))
-            }
-            _ => None,
-        }
     }
 
     /// Asks Platform about the identity's pending labels other than `ask`'s
@@ -1226,7 +1389,7 @@ impl DashPay {
             let (names, _) = Self::local_view(session, wallet, locks, ask).await?;
             let kind = NameKind::of(&other.check, &names.open_contests);
             let found = net.lookup(&other.check).await?;
-            let join_until = Self::join_until(session, net, &found);
+            let join_until = join_until(&found, &session.network, net.version());
             let unplaced = match &found.availability {
                 NameAvailability::Unknown => true,
                 NameAvailability::ContestOpen { .. } => {
@@ -1238,12 +1401,9 @@ impl DashPay {
             if unplaced && other.check.contested && !ask.check.contested {
                 return Err(PlatformError::Unavailable.into());
             }
-            let now = crate::events::unix_now();
             // Refusals were recorded; they say nothing about `ask`.
-            let concluded = Self::conclude(
-                session, wallet, locks, &other, kind, &found, join_until, now,
-            )
-            .await;
+            let concluded =
+                Self::conclude(session, wallet, locks, &other, kind, &found, join_until).await;
             if let Err(NameError::Platform(e)) = concluded
                 && e != PlatformError::Unavailable
             {
@@ -1259,8 +1419,10 @@ impl DashPay {
     /// returned), or neither yet (`Ok(None)` to write, or a refusal that
     /// rests on incomplete evidence, such as a vote-state page too full to
     /// show every contender or an unknown deadline, with the label kept
-    /// pending).
-    #[expect(clippy::too_many_arguments, reason = "one registration's context")]
+    /// pending). The deadline is judged by the time of the block `found`'s
+    /// contenders are from, so whoever joined before it is among them; this
+    /// machine's clock, which proves no such thing, refuses a press only after
+    /// this ([`NameCall::Press`]).
     async fn conclude(
         session: &NetworkSession,
         wallet: &PlatformWallet,
@@ -1269,9 +1431,9 @@ impl DashPay {
         kind: NameKind,
         found: &Lookup,
         join_until: Option<u64>,
-        now: u64,
     ) -> Result<Option<NameOutcome>, NameError> {
-        match registration_step(found, &ask.identity, join_until, now) {
+        let now = found.read_at;
+        match registration_step(found, Some(&ask.identity), join_until, now) {
             Ok(Some(outcome)) => Ok(Some(
                 Self::settle(session, wallet, locks, ask, kind, outcome).await?,
             )),
@@ -1279,8 +1441,8 @@ impl DashPay {
             Err(e) => {
                 let for_good = match &e {
                     NameError::Taken | NameError::Locked => true,
-                    // Closed well before now (DAPI nodes and clocks lag), and
-                    // the identity is not among every contender.
+                    // Closed well before now (DAPI nodes lag), and the
+                    // identity is not among every contender.
                     NameError::ContestOpen => {
                         !found.contenders_truncated()
                             && join_until.is_some_and(|until| now >= until + CLOSED_MARGIN)
@@ -1660,24 +1822,28 @@ impl DashPay {
         limit: u32,
     ) -> Result<Vec<UserHit>, NameError> {
         let (session, id) = (Arc::clone(&self.session), self.wallet_id);
-        let found = self
-            .session
-            .on_runtime(async move { Ok(session.search_users_of(id, prefix, limit).await) })
-            .await
-            .map_err(engine)?;
-        Ok(found?)
+        let read = async {
+            let found = (self.session)
+                .on_runtime(async move { Ok(session.search_users_of(id, prefix, limit).await) })
+                .await
+                .map_err(engine)?;
+            Ok(found?)
+        };
+        interactive(read_budget(&self.session), read).await
     }
 
     /// The user who owns `username` (`alice` or `alice.dash`, any case);
     /// `None` if no one does (DP2-03).
     pub async fn resolve_user(&self, username: String) -> Result<Option<UserHit>, NameError> {
         let (session, id) = (Arc::clone(&self.session), self.wallet_id);
-        let found = self
-            .session
-            .on_runtime(async move { Ok(session.resolve_user_of(id, username).await) })
-            .await
-            .map_err(engine)?;
-        Ok(found?)
+        let read = async {
+            let found = (self.session)
+                .on_runtime(async move { Ok(session.resolve_user_of(id, username).await) })
+                .await
+                .map_err(engine)?;
+            Ok(found?)
+        };
+        interactive(read_budget(&self.session), read).await
     }
 }
 

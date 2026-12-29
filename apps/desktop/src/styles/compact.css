@@ -1,0 +1,2260 @@
+/* The compact (phone) layout. Every rule here starts with `[data-layout="compact"]`, which
+   app/layout.ts sets on <html> below the compact width token: none of it can reach a regular
+   window, so the desktop layout is exactly app.css's (checked by compact.test.ts). Values come
+   from tokens, as in app.css. Safe areas come from env(), the keyboard from the visual viewport
+   (`interactive-widget=resizes-content` in index.html). */
+
+[data-layout="compact"] {
+  /* The phone's shortcut circles and the room under them keep their size: the window's redesign
+     shrank this token to its line icons. */
+  --dw-layout-shortcut-icon-size: 46px;
+  /* The one place safe areas are read. Android's web view may report env() as zero under its
+     edge-to-edge bars, so its shell sets --native-safe-* on <html> (tauri-plugin-dw-device);
+     iOS and browsers use env(). */
+  --safe-top: var(--native-safe-top, env(safe-area-inset-top, 0px));
+  /* The bottom inset content clears: the device's, less what may sit over a gesture area (iOS's
+     home indicator takes a few points of the tab bar, a pinned button or a sheet's foot; Android's
+     bars take none). --ph-inset-tuck is set per OS in compact-design.css. */
+  --safe-bottom-device: var(--native-safe-bottom, env(safe-area-inset-bottom, 0px));
+  --safe-bottom: max(0px, calc(var(--safe-bottom-device) - var(--ph-inset-tuck, 0px)));
+  --safe-left: var(--native-safe-left, env(safe-area-inset-left, 0px));
+  --safe-right: var(--native-safe-right, env(safe-area-inset-right, 0px));
+  /* Pages, cards and sheets take the phone's margins; every rule that reads these follows. */
+  --dw-layout-page-padding-h: var(--dw-layout-compact-page-padding-h);
+  --dw-layout-page-padding-top: var(--dw-space-s);
+  --dw-layout-section-gap: var(--dw-space-xl);
+  --dw-layout-card-padding: var(--dw-space-l);
+  --shell-content-left: 0px;
+  --compact-gutter-start: max(var(--dw-layout-page-padding-h), var(--safe-left));
+  --compact-gutter-end: max(var(--dw-layout-page-padding-h), var(--safe-right));
+  --compact-tap: var(--dw-layout-touch-target-min);
+  --compact-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* The app ends at the app's own amount keypad while it is open (app/layout.ts); the shells end the page at the system keyboard. */
+[data-layout="compact"] .app {
+  height: calc(100% - var(--keyboard-inset, 0px));
+}
+
+/* With the keyboard up the tab bar steps aside: the field and its action get the room. iOS's shell
+   ends the web view at the keyboard and says so with `data-keyboard` (DevicePlugin.swift). */
+[data-layout="compact"]:is([style*="--keyboard-inset"], [data-keyboard]) .tab-bar {
+  display: none;
+}
+
+/* No double-tap zoom anywhere, the page's root included (a phone app also fixes its viewport's
+   scale: app/device.ts). */
+[data-layout="compact"]:root {
+  touch-action: manipulation;
+}
+
+[data-layout="compact"] body {
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  /* A long press selects nothing and opens no callout, as in a native app, except in fields and
+     what app.css makes selectable (addresses, ids). */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+:where([data-layout="compact"]) :where(input, textarea, [contenteditable]) {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+/* Fields at 16 px or more: a smaller font makes iOS zoom the page on focus (a narrow window in a
+   browser has no fixed scale to stop it). The floor outranks the regular layout's own field
+   sizes (a 13 px mono field, the console's 15 px); a phone rule that styles a field larger (an
+   amount) is more specific and keeps its size. */
+[data-layout="compact"] :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea) {
+  font-size: max(16px, var(--dw-type-callout-size), 1em);
+}
+
+/* No hover on touch: a pressed state instead, quick and subtle. */
+[data-layout="compact"] :is(button, [role="button"], a)[data-pressed]:not(:disabled) {
+  transition: none;
+}
+
+[data-layout="compact"] :is(.page, .home-scroll, .sheet-body) {
+  scrollbar-gutter: auto;
+  overscroll-behavior-y: contain;
+}
+
+/* What a page or sheet scrolls to the bar above it fades into the bar over its last pixels, never cut
+   at the bar's edge (`data-scrolled`, app/press.ts). */
+[data-layout="compact"] :is(.page, .sheet-body)[data-scrolled]:not(.page-activity, :has(.pushed-pane, .sheet-search, .explore-map)) {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, var(--dw-c-primary-background) var(--ph-edge-fade, 16px));
+  mask-image: linear-gradient(to bottom, transparent, var(--dw-c-primary-background) var(--ph-edge-fade, 16px));
+}
+
+/* ------------------------------------------------------------------ shell */
+
+[data-layout="compact"] .app-body {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+/* The page is the containing block of what it positions: an absolute element with no positioned
+   ancestor (a screen reader's label in an amount) is clipped by the page's own scroll instead of
+   making the document taller than the screen, which let the top bar scroll out of sight. */
+[data-layout="compact"] .app-page > main {
+  position: relative;
+  grid-area: 1 / 1;
+}
+
+[data-layout="compact"] .compact-topbar {
+  position: relative;
+  z-index: var(--z-sticky);
+  display: grid;
+  grid-template-columns: minmax(var(--compact-tap), auto) minmax(0, 1fr) minmax(var(--compact-tap), auto);
+  align-items: center;
+  gap: var(--dw-space-xxs);
+  box-sizing: content-box;
+  height: var(--dw-layout-compact-top-bar-height);
+  padding: var(--safe-top) max(var(--dw-space-s), var(--safe-right)) 0 max(var(--dw-space-s), var(--safe-left));
+  background: var(--dw-role-canvas);
+  color: var(--dw-role-text-primary);
+}
+
+/* A tab's root: what the wallet is at the start, the brand in the middle on Home, the bar's
+   buttons at the end; the side columns share the width so the middle stays centred. */
+[data-layout="compact"] .compact-topbar:not([data-pushed]) {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+}
+
+/* Off Home the middle is empty: the wallet's name may take the width up to the bar's buttons. */
+[data-layout="compact"] .compact-topbar:not([data-pushed]):not([data-hero]) {
+  grid-template-columns: minmax(0, 1fr) 0 auto;
+}
+
+[data-layout="compact"] .compact-topbar-centre {
+  display: flex;
+  justify-content: center;
+}
+
+[data-layout="compact"] .compact-topbar-logo {
+  display: block;
+  width: 74px;
+  height: 20px;
+  background: currentColor;
+  -webkit-mask-image: var(--logo-vector);
+  mask-image: var(--logo-vector);
+}
+
+/* Home's bar is the top of its blue band: one surface from the status bar down to the balance. */
+[data-layout="compact"] .compact-topbar[data-hero] {
+  background: var(--dw-role-hero);
+  color: var(--dw-role-text-on-hero);
+}
+
+[data-layout="compact"] .compact-topbar-start {
+  display: flex;
+  min-width: 0;
+}
+
+[data-layout="compact"] .compact-topbar-end {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--dw-space-xxs);
+}
+
+/* The page's own action takes its place beside the bell; empty, it takes none. */
+[data-layout="compact"] .compact-topbar-page-actions {
+  display: contents;
+}
+
+[data-layout="compact"] .compact-topbar-title {
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--dw-type-headline-size);
+  font-weight: var(--dw-type-headline-weight);
+  line-height: var(--dw-type-headline-line);
+}
+
+/* A menu the bar opens (a contact's ⋯) lies over the pushed page under the bar. */
+[data-layout="compact"] .compact-topbar:has(.dropdown-menu) {
+  z-index: var(--z-menu);
+}
+
+[data-layout="compact"] .compact-icon-button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--compact-tap);
+  height: var(--compact-tap);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+}
+
+[data-layout="compact"] .compact-icon-button[data-pressed] {
+  background: var(--dw-role-accent-tint);
+}
+
+[data-layout="compact"] .compact-topbar[data-hero] .compact-icon-button[data-pressed] {
+  background: color-mix(in srgb, var(--dw-role-hero-card) 16%, transparent);
+}
+
+[data-layout="compact"] .toolbar-bell .toolbar-badge {
+  top: var(--dw-space-xs);
+  inset-inline-end: var(--dw-space-xxs);
+}
+
+/* The wallet switcher as the bar's leading title: avatar, name, chevron; its menu a sheet-like card. */
+[data-layout="compact"] .compact-topbar .toolbar-wallet-trigger {
+  min-height: var(--compact-tap);
+  max-width: 100%;
+  padding-inline: var(--dw-space-xxs) var(--dw-space-s);
+  font-size: var(--dw-type-headline-size);
+  font-weight: var(--dw-type-headline-weight);
+}
+
+[data-layout="compact"] .compact-topbar[data-hero] .toolbar-wallet-trigger {
+  color: var(--dw-role-text-on-hero);
+}
+
+[data-layout="compact"] .compact-topbar .toolbar-wallet-switcher {
+  min-width: 0;
+}
+
+[data-layout="compact"] .compact-topbar .wallet-menu {
+  position: fixed;
+  z-index: var(--z-menu);
+  inset-inline: max(var(--dw-space-s), var(--safe-left)) max(var(--dw-space-s), var(--safe-right));
+  top: calc(var(--safe-top) + var(--dw-layout-compact-top-bar-height));
+  width: auto;
+  max-height: calc(100dvh - var(--safe-top) - var(--dw-layout-compact-top-bar-height) - var(--compact-chrome-bottom) - var(--dw-space-xl));
+  overflow-y: auto;
+  color: var(--dw-role-text-primary);
+}
+
+[data-layout="compact"] .wallet-menu-item {
+  min-height: var(--compact-tap);
+}
+
+/* The tab bar: four destinations and the money button in the middle. Its height, glyph and label
+   sizes and the selected tab's look are per-OS tokens (compact-design.css): iOS a floating glass capsule with a
+   tinted glyph, Android a 64 dp bar with the selected glyph in a pill. Under it, only the part of
+   the inset that content must clear (--safe-bottom). */
+[data-layout="compact"] .tab-bar {
+  grid-area: 2 / 1;
+  position: relative;
+  z-index: var(--z-sticky);
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  box-sizing: content-box;
+  height: var(--dw-layout-tab-bar-height);
+  padding: 0 var(--safe-right) var(--safe-bottom) var(--safe-left);
+  border-top: var(--ph-hairline) solid var(--ph-bar-border);
+  background: var(--ph-bar-fill);
+}
+
+[data-layout="compact"] .tab-bar-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--ph-tab-gap);
+  min-width: 0;
+  padding: var(--ph-tab-pad-top) 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--ph-tab-idle);
+}
+
+[data-layout="compact"] .tab-bar-item[aria-current="page"] {
+  color: var(--ph-tab-active);
+}
+
+[data-layout="compact"] .tab-bar-icon-wrap {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--ph-tab-indicator-width);
+  height: var(--ph-tab-indicator-height);
+  border-radius: var(--dw-radius-capsule);
+  transition: background-color var(--dw-motion-hover), transform var(--dw-motion-hover);
+}
+
+[data-layout="compact"] .tab-bar-item[aria-current="page"] .tab-bar-icon-wrap {
+  background: var(--ph-tab-indicator);
+}
+
+[data-layout="compact"] .tab-bar-item[data-pressed] .tab-bar-icon-wrap {
+  transform: scale(var(--dw-motion-nav-press-scale));
+}
+
+[data-layout="compact"] .tab-bar-icon {
+  width: var(--ph-tab-icon);
+  height: var(--ph-tab-icon);
+}
+
+[data-layout="compact"] .tab-bar-badge {
+  position: absolute;
+  top: calc(-1 * var(--dw-space-xxs));
+  inset-inline-start: 58%;
+}
+
+[data-layout="compact"] .tab-bar-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--ph-tab-label-size);
+  font-weight: var(--ph-tab-label-weight);
+  line-height: var(--ph-tab-label-line);
+  letter-spacing: var(--ph-tab-label-tracking);
+}
+
+[data-layout="compact"] .tab-bar-item[aria-current="page"] .tab-bar-label {
+  font-weight: var(--ph-tab-label-active-weight);
+}
+
+/* A label that would be cut (a large text size on a narrow phone): every tab shows its glyph alone,
+   centred. The label keeps its width so the bar can tell when they fit again; the tab keeps its name. */
+[data-layout="compact"] .tab-bar[data-labels="off"] .tab-bar-item {
+  justify-content: center;
+  gap: 0;
+  padding-top: 0;
+}
+
+[data-layout="compact"] .tab-bar[data-labels="off"] .tab-bar-label {
+  height: 0;
+  visibility: hidden;
+}
+
+/* The money button sits in the bar, level with the tabs' glyphs and labels: a filled circle, no
+   ring, a short shadow in its own colour. */
+[data-layout="compact"] .tab-bar-centre {
+  display: grid;
+  place-items: center;
+}
+
+[data-layout="compact"] .tab-bar-money {
+  display: grid;
+  place-items: center;
+  width: var(--ph-money-size);
+  height: var(--ph-money-size);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--dw-role-accent);
+  color: var(--dw-role-text-on-hero);
+  box-shadow: var(--ph-money-shadow);
+  transition: transform var(--dw-motion-hover);
+}
+
+[data-layout="compact"] .tab-bar-money[data-pressed] {
+  transform: scale(var(--dw-motion-press-scale));
+}
+
+[data-layout="compact"] .tab-bar-money .vicon {
+  width: 26px;
+  height: 26px;
+}
+
+/* ------------------------------------------------------------------ the money actions */
+
+[data-layout="compact"] .money-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-xxs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-layout="compact"] .money-action {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-m);
+  width: 100%;
+  min-height: 64px; /* icon 44 + 10 above and below */
+  padding: var(--dw-space-sm) var(--dw-space-s);
+  border: 0;
+  border-radius: var(--dw-radius-standard);
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  text-align: start;
+}
+
+[data-layout="compact"] .money-action[data-pressed] {
+  background: var(--dw-role-neutral-tint);
+}
+
+[data-layout="compact"] .money-action-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+[data-layout="compact"] .money-action-title {
+  font-size: var(--dw-type-headline-size);
+  font-weight: var(--dw-type-headline-weight);
+  line-height: var(--dw-type-headline-line);
+}
+
+/* ------------------------------------------------------------------ pages */
+
+[data-layout="compact"] .page-column {
+  padding-inline: var(--compact-gutter-start) var(--compact-gutter-end);
+}
+
+/* A page stacked on a tab has no tab bar under it: its end clears the home indicator. */
+[data-layout="compact"] .app-body:not(:has(> .tab-bar)) > :where(.app-pages) > :where(.app-page) > main .page-column {
+  padding-bottom: calc(var(--dw-layout-section-gap) + var(--safe-bottom));
+}
+
+/* A tab's root shows its title large; a page stacked on it names itself in the top bar instead,
+   so its own heading stays for assistive tech and focus only. */
+[data-layout="compact"] .top-intro {
+  padding-top: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .top-intro-title {
+  font-size: var(--dw-type-title1-size);
+  font-weight: var(--dw-type-title1-weight);
+  line-height: var(--dw-type-title1-line);
+}
+
+[data-layout="compact"]:has(.compact-topbar[data-pushed]) .app-page > main .top-intro-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-layout="compact"]:has(.compact-topbar[data-pushed]) .app-page > main .top-intro:not(:has(.top-intro-actions)) {
+  padding: 0;
+}
+
+[data-layout="compact"]:has(.compact-topbar[data-pushed]) .app-page > main .top-intro:has(.top-intro-actions) {
+  padding-top: var(--dw-space-s);
+}
+
+[data-layout="compact"] .top-intro-actions {
+  justify-content: flex-start;
+}
+
+/* More lists Settings' and Tools' tabs one by one, and the top bar names the open one. */
+[data-layout="compact"] :is(.page-settings, .page-tools) .page-column > .tabs {
+  display: none;
+}
+
+/* Tabs scroll sideways inside their own strip instead of wrapping into rows. */
+[data-layout="compact"] .tabs {
+  flex-wrap: nowrap;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+[data-layout="compact"] .tab {
+  flex: none;
+  min-height: 36px;
+}
+
+/* ------------------------------------------------------------------ sheets: bottom sheets */
+
+[data-layout="compact"] .sheet-scrim {
+  /* A sheet sits on the keyboard (or the app's amount keypad), not under it. */
+  bottom: var(--keyboard-inset, 0px);
+  place-items: end stretch;
+  /* A toast over an open sheet is a banner on the header row (compact-design.css): a sheet starts where its last
+     12px are, so the banner covers the grabber at most, and follows it down as the OS text size grows. */
+  padding: calc(var(--safe-top) + max(var(--dw-layout-compact-top-bar-height), var(--ph-subhead-line) + 2 * var(--dw-space-xs)) - 12px) 0 0;
+  /* Only the dimming fades in: the sheet itself is opaque from its first frame and slides. */
+  animation: compact-scrim-in var(--dw-motion-overlay) ease-out;
+  /* A sheet dragged down shows this much of the backdrop (components/sheetDrag.ts). */
+  background: color-mix(in srgb, var(--dw-role-overlay) calc(var(--sheet-shown, 1) * 100%), transparent);
+}
+
+[data-layout="compact"] .sheet {
+  width: 100%;
+  max-height: 100%;
+  border: 0;
+  border-radius: var(--dw-layout-compact-sheet-radius) var(--dw-layout-compact-sheet-radius) 0 0;
+  box-shadow: var(--dw-shadow-menu-card);
+  animation: compact-sheet-in 240ms var(--compact-ease);
+}
+
+[data-layout="compact"] .sheet-header {
+  position: relative;
+  /* Above the body's own raised content, so the ×'s press is never under a scrolled row. */
+  z-index: var(--z-raised);
+  height: 56px; /* 44 close target + the grabber above it */
+  padding: var(--dw-space-s) var(--dw-space-xs) 0;
+}
+
+[data-layout="compact"] .sheet-header::before {
+  content: "";
+  position: absolute;
+  top: var(--dw-space-xs);
+  left: 50%;
+  width: 36px; /* the OS grabber */
+  height: 5px;
+  border-radius: var(--dw-radius-grabber);
+  background: var(--dw-role-separator);
+  transform: translateX(-50%);
+}
+
+[data-layout="compact"] .sheet-title {
+  font-size: var(--dw-type-headline-size);
+  font-weight: var(--dw-type-headline-weight);
+  line-height: var(--dw-type-headline-line);
+}
+
+[data-layout="compact"] .sheet-body {
+  padding: 0 var(--compact-gutter-start) calc(var(--dw-space-l) + var(--safe-bottom)) var(--compact-gutter-end);
+}
+
+[data-layout="compact"] :is(.sheet-body, .fold-sheet) > :is(.search-field, .ph-search):first-child {
+  margin-top: var(--dw-space-xs);
+}
+
+/* A sheet's actions stack full width, the confirming one on top, and stay above the home indicator. */
+[data-layout="compact"] .sheet-actions {
+  flex-direction: column-reverse;
+  flex-wrap: nowrap;
+  gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .sheet-actions .dash-button {
+  flex: none;
+  width: 100%;
+  min-height: 50px;
+}
+
+/* A form sheet's actions stay on screen while its fields scroll under them: above the keyboard, on a
+   short phone, at large text. Sheets that pin their own actions (Send's review) keep theirs. */
+[data-layout="compact"] .sheet {
+  --ph-sheet-surface: var(--dw-role-card);
+}
+
+[data-layout="compact"] :where(.sheet-body:has(input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="file"], [inputmode="none"], [readonly]), textarea:not([readonly])):not(:has(.confirm))) :is(.sheet-actions, form > .dash-button[type="submit"]) {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--z-raised);
+}
+
+[data-layout="compact"] :where(.sheet-body:has(input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="file"], [inputmode="none"], [readonly]), textarea:not([readonly])):not(:has(.confirm))) .sheet-actions {
+  box-shadow:
+    0 calc(-1 * var(--dw-space-s)) 0 var(--ph-sheet-surface),
+    0 calc(var(--dw-space-l) + var(--safe-bottom)) 0 var(--ph-sheet-surface);
+  background: var(--ph-sheet-surface);
+}
+
+[data-layout="compact"] :where(.sheet-body:has(input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="file"], [inputmode="none"], [readonly]), textarea:not([readonly])):not(:has(.confirm))) form > .dash-button[type="submit"] {
+  box-shadow:
+    0 0 0 var(--dw-space-s) var(--ph-sheet-surface),
+    0 calc(var(--dw-space-l) + var(--safe-bottom)) 0 var(--dw-space-s) var(--ph-sheet-surface);
+}
+
+[data-layout="compact"] :where(.sheet-body:has(input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="file"], [inputmode="none"], [readonly]), textarea:not([readonly])):not(:has(.confirm))) {
+  scroll-padding-block-end: calc(var(--compact-tap) + var(--dw-space-l));
+}
+
+/* With the keyboard up (iOS) or the window short (Android's keyboard), two actions share one row. */
+[data-layout="compact"]:is([style*="--keyboard-inset"], [data-keyboard]) :where(.sheet-body:has(input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="file"], [inputmode="none"], [readonly]), textarea:not([readonly])):not(:has(.confirm))) .sheet-actions:not(:has(> :nth-child(3))) {
+  flex-direction: row;
+}
+
+[data-layout="compact"]:is([style*="--keyboard-inset"], [data-keyboard]) :where(.sheet-body:has(input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="file"], [inputmode="none"], [readonly]), textarea:not([readonly])):not(:has(.confirm))) .sheet-actions:not(:has(> :nth-child(3))) > .dash-button {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  white-space: normal;
+}
+
+@media (max-height: 520px) {
+  [data-layout="compact"] :where(.sheet-body:has(input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="file"], [inputmode="none"], [readonly]), textarea:not([readonly])):not(:has(.confirm))) .sheet-actions:not(:has(> :nth-child(3))) {
+    flex-direction: row;
+  }
+
+  [data-layout="compact"] :where(.sheet-body:has(input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="file"], [inputmode="none"], [readonly]), textarea:not([readonly])):not(:has(.confirm))) .sheet-actions:not(:has(> :nth-child(3))) > .dash-button {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+    white-space: normal;
+  }
+}
+
+/* A footer button that only closes the sheet (Cancel, Later, Close) is the header's × again: a phone
+   shows the × alone. */
+[data-layout="compact"] .sheet-actions > [data-dismiss] {
+  display: none;
+}
+
+[data-layout="compact"] .sheet-actions:not(:has(> :not([data-dismiss]))) {
+  display: none;
+}
+
+[data-layout="compact"] .sheet-actions-fit .dash-button {
+  white-space: normal;
+}
+
+@keyframes compact-sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes compact-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes compact-scrim-in {
+  from {
+    background-color: transparent;
+  }
+}
+
+/* A sheet that opens in another's place (components/sheetMorph.ts) starts where that one was: it neither slides
+   in nor fades its dimming in. While it travels to its own height its body keeps to the foot, so its actions stay. */
+[data-layout="compact"] .sheet-scrim[data-taking-place],
+[data-layout="compact"] .sheet-scrim[data-taking-place] > .sheet {
+  animation: none;
+}
+
+/* While it is new nothing in it takes a press (components/sheetMorph.ts, `guardPresses`): a second tap aimed at the
+   closed sheet's Send or × lands on the sheet itself, which does nothing with it. */
+[data-layout="compact"] .sheet-scrim > .sheet[data-unarmed] * {
+  pointer-events: none;
+}
+
+[data-layout="compact"] .sheet-scrim > .sheet[data-morph] > .sheet-body {
+  justify-content: flex-end;
+  /* A sheet at the screen's height keeps what is below its fold there (components/sheetMorph.ts). */
+  margin: auto 0 calc(-1 * var(--morph-below, 0px));
+}
+
+/* A step travelling in place (components/sheetMorph.ts, `stepTravels`) can be shorter than what it shows: its body
+   is no scroller then, so what does not fit leaves at its top edge and its actions keep their place at its foot. */
+[data-layout="compact"] .sheet-scrim > .sheet[data-step-travel] > .sheet-body {
+  min-height: 0;
+  overflow: clip;
+}
+
+/* A sheet closing leaves an inert copy that slides back down as its dimming fades (components/sheetExit.ts).
+   What is inside it stays as it was: nothing in it starts its own animation again. */
+[data-layout="compact"] .sheet-leaving {
+  animation: compact-scrim-out 200ms ease-in forwards;
+}
+
+[data-layout="compact"] .sheet-leaving > .sheet {
+  animation: compact-sheet-out 200ms ease-in forwards;
+}
+
+[data-layout="compact"] .sheet-leaving > .sheet *,
+[data-layout="compact"] .sheet-leaving > .sheet ::before,
+[data-layout="compact"] .sheet-leaving > .sheet ::after {
+  animation: none !important;
+}
+
+[data-layout="compact"] :is(.sheet-leaving, .sheet-leaving *) {
+  pointer-events: none !important;
+}
+
+@keyframes compact-sheet-out {
+  to {
+    transform: translateY(calc(100% + var(--sheet-leave-by, 0px)));
+  }
+}
+
+@keyframes compact-scrim-out {
+  to {
+    background-color: transparent;
+  }
+}
+
+/* A sheet with another opened over it keeps its edge in view under the dimming but loses its
+   grabber: only the sheet on top offers one. (No scale-back: a sheet opened from inside another is
+   drawn inside it, and would shrink and move with it.) */
+[data-layout="compact"] .sheet[data-covered] > .sheet-header::before {
+  visibility: hidden;
+}
+
+/* A footer pinned over content that goes on under it draws its top edge, so the content does not
+   look as if it ends there; scrolled to the end it covers nothing and draws none. */
+[data-layout="compact"] :where(.sheet-body:has(input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="file"], [inputmode="none"], [readonly]), textarea:not([readonly])):not(:has(.confirm))) .sheet-actions[data-covers] {
+  box-shadow:
+    0 calc(-1 * var(--dw-space-s)) 0 var(--ph-sheet-surface),
+    0 calc(var(--dw-space-l) + var(--safe-bottom)) 0 var(--ph-sheet-surface),
+    0 calc(-1 * var(--dw-space-s) - 1px) 0 var(--dw-role-separator);
+}
+
+[data-layout="compact"] :where(.sheet-body:has(input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="file"], [inputmode="none"], [readonly]), textarea:not([readonly])):not(:has(.confirm))) form > .dash-button[type="submit"][data-covers] {
+  box-shadow:
+    0 0 0 var(--dw-space-s) var(--ph-sheet-surface),
+    0 calc(var(--dw-space-l) + var(--safe-bottom)) 0 var(--dw-space-s) var(--ph-sheet-surface),
+    0 -1px 0 var(--dw-space-s) var(--dw-role-separator);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] :is(.sheet, .sheet-scrim) {
+    animation: none;
+  }
+}
+
+/* ------------------------------------------------------------------ controls */
+
+[data-layout="compact"] .dash-button-large {
+  min-height: 50px;
+}
+
+[data-layout="compact"] .dash-button-medium {
+  min-height: var(--compact-tap);
+}
+
+[data-layout="compact"] .dash-button-small {
+  min-height: 36px;
+}
+
+/* A small button keeps its size but takes a 44 pt press. */
+[data-layout="compact"] .dash-button-small {
+  position: relative;
+}
+
+[data-layout="compact"] .dash-button-small::after {
+  content: "";
+  position: absolute;
+  inset: -4px 0;
+}
+
+/* ------------------------------------------------------------------ Home */
+
+/* One scroller: the band, the notices under it, then the cards and history. */
+[data-layout="compact"] .page-overview {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+[data-layout="compact"] .page-overview .home-scroll {
+  display: contents;
+}
+
+[data-layout="compact"] .page-overview .hero-band {
+  order: 1;
+  flex: none;
+}
+
+/* The action card laps `--ph-card-overlap` over the band's foot, which keeps that much clear under
+   the hero; after the card, one gap to the notices or the page's cards. Neither depends on the
+   card's height, which grows with the text size. */
+[data-layout="compact"] .page-overview {
+  --ph-card-overlap: 40px;
+  --compact-under-card: var(--dw-space-l);
+}
+
+[data-layout="compact"] .page-overview .home-notices {
+  order: 2;
+  flex: none;
+  max-block-size: none;
+  overflow: visible;
+  padding: 0 var(--compact-gutter-end) 0 var(--compact-gutter-start);
+  border: 0;
+  background: none;
+}
+
+/* The room above the first notice, with its own gap (compact-core.css): the card's step down to it. */
+[data-layout="compact"] .page-overview .home-notices:not(:empty) {
+  padding-top: calc(var(--compact-under-card) - var(--dw-space-m));
+}
+
+/* The last notices the user puts away take the tray's room above them along: while every notice left is
+   collapsing (components/leavingRows.tsx, which leaves the tray's room to the tray), that room goes over the
+   same 200 ms, so History never jumps as the tray empties. */
+[data-layout="compact"] .page-overview .home-notices:has(> [data-collapsing]):not(:has(> :not([data-collapsing]))) {
+  animation: compact-tray-leave 200ms cubic-bezier(0.2, 0, 0, 1) forwards;
+}
+
+/* Unless the join offer comes back in their place (compact-design.css): it brings its own room, so the tray's
+   goes at once, in the frame the offer is drawn. On a screen too short for the offer it stays away. */
+@media not all and (max-height: 720px) {
+  [data-layout="compact"] .page-overview:has(.home-join-row:not(.phrase-backup, .home-notice)) .home-notices:not(:has(> :not([data-collapsing]))) {
+    padding-top: 0;
+    animation: none;
+  }
+}
+
+@keyframes compact-tray-leave {
+  from {
+    padding-top: calc(var(--compact-under-card) - var(--dw-space-m));
+  }
+
+  to {
+    padding-top: 0;
+  }
+}
+
+[data-layout="compact"] .page-overview .page-column {
+  order: 3;
+  flex: none;
+  width: 100%;
+  box-sizing: border-box;
+  padding-top: var(--compact-under-card);
+}
+
+[data-layout="compact"] .hero-band,
+[data-layout="compact"] .hero-band:has(.hero-fiat) {
+  height: auto;
+  padding: 0 var(--compact-gutter-end) calc(var(--ph-card-overlap, 0px) + var(--dw-space-l)) var(--compact-gutter-start);
+}
+
+[data-layout="compact"] .hero-amount {
+  font-size: 40px; /* the phone's balance: between title1 and largeTitle at 360 wide */
+  line-height: 48px;
+}
+
+[data-layout="compact"] .hero-breakdown {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  flex-direction: row;
+  margin-top: var(--dw-space-l);
+}
+
+[data-layout="compact"] .hero-breakdown .breakdown-divider {
+  display: none;
+}
+
+[data-layout="compact"] .hero-breakdown .breakdown-cell {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto auto;
+  row-gap: var(--dw-space-xxxs);
+  padding: var(--dw-space-sm) var(--dw-space-m);
+}
+
+[data-layout="compact"] .hero-breakdown .breakdown-amounts {
+  align-items: flex-start;
+}
+
+[data-layout="compact"] .hero-breakdown .breakdown-title {
+  font-size: var(--dw-type-caption1-size);
+  line-height: var(--dw-type-caption1-line);
+  opacity: var(--dw-opacity-hero-secondary-text);
+}
+
+[data-layout="compact"] .hero-breakdown .breakdown-subtitle {
+  min-block-size: 0;
+}
+
+[data-layout="compact"] .hero-breakdown .breakdown-subtitle:empty {
+  display: none;
+}
+
+/* The action card follows the band in the page's flow and laps over its foot, as on the phone
+   wallets; not moved by a transform, which iOS's accessibility frames do not follow. */
+[data-layout="compact"] .page-overview .shortcut-anchor {
+  position: relative;
+  z-index: var(--z-raised);
+  order: 1;
+  flex: none;
+  display: block;
+  margin: calc(-1 * var(--ph-card-overlap)) var(--compact-gutter-end) 0 var(--compact-gutter-start);
+}
+
+[data-layout="compact"] .shortcut-card {
+  position: relative;
+  bottom: auto;
+  left: auto;
+  width: 100%;
+  margin: 0;
+  transform: none;
+}
+
+[data-layout="compact"] .shortcut-item[data-pressed]:not([aria-disabled="true"]) {
+  background: var(--dw-role-accent-tint);
+}
+
+/* ------------------------------------------------------------------ More */
+
+[data-layout="compact"] .more-search {
+  position: relative;
+  margin-bottom: var(--dw-space-xl);
+}
+
+
+
+
+[data-layout="compact"] .more-section + .more-section {
+  margin-top: var(--dw-space-xl);
+}
+
+[data-layout="compact"] .more-section-title {
+  margin: 0 0 var(--dw-space-xs) var(--dw-space-l);
+  font-size: var(--dw-type-footnote-medium-size);
+  font-weight: var(--dw-type-footnote-medium-weight);
+  line-height: var(--dw-type-footnote-medium-line);
+  color: var(--dw-role-text-secondary);
+}
+
+[data-layout="compact"] .more-group {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-card);
+  list-style: none;
+}
+
+[data-layout="compact"] .more-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-m);
+  width: 100%;
+  min-height: 52px;
+  padding: var(--dw-space-s) var(--dw-space-m) var(--dw-space-s) var(--dw-space-l);
+  border: 0;
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  text-align: start;
+}
+
+[data-layout="compact"] .more-row[data-pressed] {
+  background: var(--dw-role-neutral-tint);
+}
+
+[data-layout="compact"] .more-row-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px; /* the settings-row glyph tile */
+  height: 30px;
+  border-radius: var(--dw-radius-small);
+  color: var(--dw-role-text-on-hero);
+}
+
+[data-layout="compact"] .more-row-icon .vicon {
+  width: 20px;
+  height: 20px;
+}
+
+[data-layout="compact"] .more-row-icon.is-blue {
+  background: var(--dw-role-accent);
+}
+
+[data-layout="compact"] .more-row-icon.is-green {
+  background: var(--dw-role-success);
+}
+
+[data-layout="compact"] .more-row-icon.is-orange {
+  background: var(--dw-role-warning);
+}
+
+[data-layout="compact"] .more-row-icon.is-deep {
+  background: var(--dw-role-hero);
+}
+
+[data-layout="compact"] .more-row-icon.is-gray {
+  background: var(--dw-role-switch-off);
+}
+
+[data-layout="compact"] .more-row-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+[data-layout="compact"] .more-row-title {
+  font-size: var(--dw-type-body-size);
+  line-height: var(--dw-type-body-line);
+}
+
+[data-layout="compact"] .more-row-hint {
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+  color: var(--dw-role-text-secondary);
+}
+
+[data-layout="compact"] .more-row-value {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--dw-type-subhead-size);
+  color: var(--dw-role-text-secondary);
+}
+
+/* A value whose room is kept (Local currency): its possible values stacked, the widest sizing it. */
+[data-layout="compact"] .more-row-value-room {
+  display: inline-grid;
+  justify-items: end;
+}
+
+[data-layout="compact"] .more-row-value-room > * {
+  grid-area: 1 / 1;
+}
+
+[data-layout="compact"] .more-row-value-sizer {
+  visibility: hidden;
+}
+
+[data-layout="compact"] .more-row-badge {
+  position: static;
+  flex: none;
+}
+
+[data-layout="compact"] .more-row-chevron {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--ph-chevron);
+}
+
+[data-layout="compact"] .more-empty {
+  padding: var(--dw-space-xxl) var(--dw-space-l);
+  color: var(--dw-role-text-secondary);
+  text-align: center;
+}
+
+/* ------------------------------------------------------------------ onboarding and the lock screen */
+
+/* Onboarding fills the phone: no floating card, the brand at the top, the step's actions near the thumb. */
+[data-layout="compact"] .onboarding {
+  display: block;
+  padding: 0;
+  background: var(--dw-role-card);
+}
+
+[data-layout="compact"] .onboarding-panel {
+  width: 100%;
+  min-height: 100%;
+  padding: calc(var(--safe-top) + var(--dw-space-s)) var(--compact-gutter-end) calc(var(--dw-space-xl) + var(--safe-bottom)) var(--compact-gutter-start);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+[data-layout="compact"] .onboarding-header {
+  grid-template-columns: 88px minmax(0, 1fr) 88px;
+  min-height: var(--compact-tap);
+  margin-bottom: var(--dw-space-xl);
+}
+
+[data-layout="compact"] .onboarding-body {
+  flex: 1 1 auto;
+  gap: var(--dw-space-l);
+}
+
+[data-layout="compact"] .onboarding-title {
+  font-size: var(--dw-type-title1-size);
+  font-weight: var(--dw-type-title1-weight);
+  line-height: var(--dw-type-title1-line);
+}
+
+/* First run's titles and lines break evenly: no word left alone on a line. */
+[data-layout="compact"] :is(.onboarding-title, .onboarding-text, .onboarding-note, .onboarding-body .check-row) {
+  text-wrap: balance;
+}
+
+/* Welcome: the choices sit at the foot of the screen, under the text. */
+[data-layout="compact"] [data-testid="onboarding-welcome"] .onboarding-actions {
+  margin-top: auto;
+}
+
+[data-layout="compact"] .onboarding-actions .dash-button {
+  min-height: 50px;
+}
+
+[data-layout="compact"] .lock-screen {
+  padding: var(--safe-top) var(--compact-gutter-end) var(--safe-bottom) var(--compact-gutter-start);
+  overflow-y: auto;
+}
+
+[data-layout="compact"] .lock-column {
+  width: 100%;
+  max-width: 400px; /* the field's width on a large phone */
+}
+
+/* Toasts sit above the tab bar and the home indicator. */
+[data-layout="compact"] .toast-stack {
+  bottom: calc(var(--dw-layout-tab-bar-height) + var(--safe-bottom) + var(--dw-space-l));
+  padding-inline: var(--compact-gutter-start) var(--compact-gutter-end);
+}
+
+[data-layout="compact"]:has(.action-bar) .toast-stack {
+  bottom: calc(var(--compact-chrome-bottom) + 88px); /* above the pinned action bar */
+}
+
+[data-layout="compact"]:not(:has(.tab-bar)) .toast-stack {
+  bottom: calc(var(--safe-bottom) + 88px); /* above a pinned primary action */
+}
+
+/* ------------------------------------------------------------------ shared pieces */
+
+[data-layout="compact"] .compact-topbar .wallet-menu {
+  min-width: 0;
+  max-width: none;
+}
+
+/* Detail lists stack each label over its value: a phone has no room for a label column. */
+[data-layout="compact"] .detail-row {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dw-space-xxxs);
+}
+
+[data-layout="compact"] .detail-amount {
+  text-align: start;
+}
+
+/* Activity: the phone shows the list; the table is the desktop's Core view. Search on its own line,
+   the date and amount filters side by side under it, the type chips scrolling sideways. */
+[data-layout="compact"] [data-testid="tx-mode"] {
+  display: none;
+}
+
+[data-layout="compact"] .tx-filter-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--dw-space-s);
+  width: 100%;
+}
+
+[data-layout="compact"] .tx-filter-row .search-field {
+  grid-column: 1 / -1;
+  height: 40px;
+}
+
+[data-layout="compact"] .tx-filter-row .filter-select {
+  min-width: 0;
+}
+
+[data-layout="compact"] .filter-chips {
+  flex-wrap: nowrap;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin-inline: calc(-1 * var(--compact-gutter-start)) calc(-1 * var(--compact-gutter-end));
+  padding-inline: var(--compact-gutter-start) var(--compact-gutter-end);
+}
+
+[data-layout="compact"] .filter-chip {
+  flex: none;
+  height: 34px;
+}
+
+/* My Profile: the avatar and name, then their actions in a row under them. */
+[data-layout="compact"] .profile-header {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+[data-layout="compact"] .profile-edit {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  max-width: none;
+  text-align: start;
+}
+
+/* Welcome: the greeting centres in the room above the choices. */
+[data-layout="compact"] [data-testid="onboarding-welcome"] > :first-child {
+  margin-top: auto;
+}
+
+/* Marketplace: the search takes the line, its view switch goes under it. */
+[data-layout="compact"] .marketplace-toolbar {
+  flex-wrap: wrap;
+}
+
+[data-layout="compact"] .marketplace-toolbar .search-field {
+  flex: 1 1 100%;
+}
+
+/* A data table no card holds scrolls sideways in its own strip, never the page. */
+[data-layout="compact"] .data-table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+[data-layout="compact"] .segment {
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------ the action bar (components/ActionBar.tsx) */
+
+/* What sits under the page: the tab bar, else only the home indicator; with the keyboard up, the keyboard. */
+[data-layout="compact"] {
+  --compact-chrome-bottom: var(--safe-bottom);
+}
+
+[data-layout="compact"]:has(.tab-bar) {
+  --compact-chrome-bottom: calc(var(--dw-layout-tab-bar-height) + 1px + var(--safe-bottom));
+}
+
+[data-layout="compact"]:is([style*="--keyboard-inset"], [data-keyboard]) {
+  --compact-chrome-bottom: 0px;
+}
+
+[data-layout="compact"] .action-bar {
+  position: fixed;
+  z-index: var(--z-sticky);
+  inset-inline: 0;
+  bottom: calc(var(--compact-chrome-bottom) + var(--keyboard-inset, 0px));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dw-space-s);
+  margin: 0;
+  padding: var(--dw-space-m) var(--compact-gutter-end) var(--dw-space-m) var(--compact-gutter-start);
+  border-top: 1px solid var(--dw-role-separator);
+  background: var(--dw-role-canvas);
+}
+
+[data-layout="compact"] .action-bar > .dash-button {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 50px;
+}
+
+[data-layout="compact"] .action-bar > :not(.dash-button) {
+  flex: 1 0 100%;
+  order: 1;
+}
+
+/* With no tab bar under it the bar runs to the screen's foot and pads by the inset alone, so the
+   button sits just above the home indicator instead of a full inset and a margin above it. */
+[data-layout="compact"]:not(:has(.tab-bar)):not([style*="--keyboard-inset"], [data-keyboard]) .action-bar {
+  bottom: 0;
+  padding-bottom: max(var(--dw-space-m), var(--safe-bottom));
+}
+
+/* The page keeps its last lines clear of the pinned bar. */
+[data-layout="compact"] .app-page > main:has(.action-bar) > .page-column {
+  padding-bottom: calc(50px + 2 * var(--dw-space-m) + var(--dw-layout-section-gap)); /* one row of 50 pt buttons */
+}
+
+[data-layout="compact"] .app-body:not(:has(> .tab-bar)) > :where(.app-pages) > :where(.app-page) > main:has(.action-bar) > .page-column {
+  padding-bottom: calc(50px + var(--dw-space-m) + max(var(--dw-space-m), var(--safe-bottom)) + var(--dw-layout-section-gap));
+}
+
+/* ------------------------------------------------------------------ page transitions */
+
+/* A page pushed slides in from the end, one popped from the start, a tab fades: under 250 ms. */
+[data-layout="compact"][data-nav="push"] .app-page > main {
+  animation: compact-push 220ms var(--compact-ease);
+}
+
+[data-layout="compact"][data-nav="pop"] .app-page > main {
+  animation: compact-pop 220ms var(--compact-ease);
+}
+
+[data-layout="compact"][data-nav="tab"] .app-page > main {
+  animation: compact-fade 140ms ease-out;
+}
+
+/* A page with a pinned action bar moves by its offset, not a transform: a transform would make the page
+   the bar's containing block and lift the bar out of place for the slide. The bar slides beside it. Which
+   way is fixed once, as the page first draws (`data-nav-bar`, app/navigation.ts): one slide a page change. */
+[data-layout="compact"][data-nav="push"][data-nav-bar] .app-page > main {
+  animation-name: compact-push-offset;
+}
+
+[data-layout="compact"][data-nav="pop"][data-nav-bar] .app-page > main {
+  animation-name: compact-pop-offset;
+}
+
+[data-layout="compact"][data-nav="push"][data-nav-bar] .app-page > main .action-bar {
+  animation: compact-push-bar 220ms var(--compact-ease);
+}
+
+[data-layout="compact"][data-nav="pop"][data-nav-bar] .app-page > main .action-bar {
+  animation: compact-pop-bar 220ms var(--compact-ease);
+}
+
+/* A bar that comes after its page began to slide by a transform would be placed against the moving page:
+   it shows as soon as the slide has run (`data-nav-sliding`), as it did before such pages slid. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-layout="compact"]:is([data-nav="push"], [data-nav="pop"])[data-nav-sliding]:not([data-nav-bar], [dir="rtl"]) .app-page > main .action-bar {
+    visibility: hidden;
+  }
+}
+
+@keyframes compact-push {
+  from {
+    opacity: 0.6;
+    transform: translateX(24%);
+  }
+}
+
+@keyframes compact-pop {
+  from {
+    opacity: 0.6;
+    transform: translateX(-16%);
+  }
+}
+
+@keyframes compact-push-offset {
+  from {
+    opacity: 0.6;
+    left: 24%;
+  }
+
+  /* An end of its own: `left: auto`, the page's resting value, cannot be reached by degrees. */
+  to {
+    left: 0;
+  }
+}
+
+@keyframes compact-pop-offset {
+  from {
+    opacity: 0.6;
+    left: -16%;
+  }
+
+  to {
+    left: 0;
+  }
+}
+
+/* The bar moves by its insets, as its page moves by its offset: both on the page's own clock, so they start
+   in the same frame (a transform waits for the compositor). Both insets move, so its width holds. */
+@keyframes compact-push-bar {
+  from {
+    left: 24%;
+    right: -24%;
+  }
+
+  to {
+    left: 0;
+    right: 0;
+  }
+}
+
+@keyframes compact-pop-bar {
+  from {
+    left: -16%;
+    right: 16%;
+  }
+
+  to {
+    left: 0;
+    right: 0;
+  }
+}
+
+[data-layout="compact"][dir="rtl"][data-nav] .app-page > main {
+  animation-name: compact-fade;
+}
+
+[data-layout="compact"][dir="rtl"][data-nav] .app-page > main .action-bar {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"][data-nav] .app-page > main,
+  [data-layout="compact"][data-nav][data-nav-bar] .app-page > main,
+  [data-layout="compact"][data-nav][data-nav-bar] .app-page > main .action-bar {
+    animation: none;
+  }
+}
+
+/* ------------------------------------------------------------------ Home's cards */
+
+/* A DashPay status card: its action under the text, beside the icon's column. */
+[data-layout="compact"] .dashpay-card {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+[data-layout="compact"] .dashpay-card-actions {
+  grid-column: 2;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-self: start;
+}
+
+/* ------------------------------------------------------------------ Send */
+
+/* Send fills the screen: no card around the form; its footer (fee, total, Review) is a full-width
+   bar pinned to the bottom, above the home indicator. */
+[data-layout="compact"] .pay-form.pay-panel {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-layout="compact"] .app-page > main.page-pay > .page-column {
+  padding-bottom: 0;
+}
+
+[data-layout="compact"] .pay-panel > .pay-footer {
+  margin-inline: calc(-1 * var(--compact-gutter-start)) calc(-1 * var(--compact-gutter-end));
+  padding: var(--dw-space-m) var(--compact-gutter-end) max(var(--dw-space-m), var(--safe-bottom)) var(--compact-gutter-start);
+  border-radius: 0;
+  background: var(--dw-role-canvas);
+}
+
+[data-layout="compact"] .pay-panel > .pay-footer .pay-footer-text {
+  text-align: start;
+}
+
+[data-layout="compact"] .pay-panel > .pay-footer > .dash-button {
+  min-height: 50px;
+  padding-inline: var(--dw-space-xxl);
+}
+
+/* The scan sources: no hairline when they wrap under the named ones. */
+[data-layout="compact"] .qr-sources.is-compact {
+  margin-inline-start: 0;
+  padding-inline-start: 0;
+  border-inline-start: 0;
+}
+
+[data-layout="compact"] .qr-sources.is-compact .dash-button {
+  min-width: 40px;
+}
+
+/* A short form still ends at the screen's foot: the column fills the page and the footer takes the rest. */
+[data-layout="compact"] .page-pay > .page-column {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-height: 100%;
+}
+
+[data-layout="compact"] .page-pay > .page-column > :has(> .pay-panel) {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
+
+[data-layout="compact"] .page-pay .pay-form.pay-panel {
+  flex: 1 0 auto;
+  width: 100%;
+}
+
+[data-layout="compact"] .pay-panel > .pay-footer {
+  margin-top: auto;
+}
+
+/* ------------------------------------------------------------------ settings rows (ChoiceOnPhone, StepperOnPhone) */
+
+/* A choice: its name, the value it has now and a chevron; it opens a sheet of the values. */
+[data-layout="compact"] .choice-row {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-s);
+  width: 100%;
+  min-height: var(--compact-tap);
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  font: inherit;
+  text-align: start;
+}
+
+[data-layout="compact"] .choice-row[data-pressed]:not(:disabled) {
+  background: var(--dw-role-neutral-tint);
+}
+
+[data-layout="compact"] .choice-row:disabled {
+  color: var(--dw-role-text-tertiary);
+}
+
+[data-layout="compact"] .choice-row-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--dw-type-body-size);
+  line-height: var(--dw-type-body-line);
+}
+
+[data-layout="compact"] .choice-row-value {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 55%;
+  overflow: hidden;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-body-size);
+  line-height: var(--dw-type-body-line);
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .choice-row-chevron,
+[data-layout="compact"] .choice-option-check {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--dw-role-text-tertiary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+[data-layout="compact"][dir="rtl"] .choice-row-chevron {
+  transform: scaleX(-1);
+}
+
+/* The sheet of values: one group, a hairline between values, a check on the chosen one. */
+[data-layout="compact"] .choice-list {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  overflow: hidden;
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-card);
+}
+
+[data-layout="compact"] .choice-option {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-m);
+  width: 100%;
+  min-height: 52px;
+  padding: var(--dw-space-s) var(--dw-space-l);
+  border: 0;
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  font: inherit;
+  font-size: var(--dw-type-body-size);
+  line-height: var(--dw-type-body-line);
+  text-align: start;
+}
+
+[data-layout="compact"] .choice-option + .choice-option {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .choice-option[data-pressed] {
+  background: var(--dw-role-neutral-tint);
+}
+
+[data-layout="compact"] .choice-option-label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+[data-layout="compact"] .choice-option-check {
+  /* The selected ink: the accent in light, the lighter link blue on dark cards (C2-12). */
+  stroke: var(--ph-choice-check);
+  stroke-width: 2.4;
+  visibility: hidden;
+}
+
+[data-layout="compact"] .choice-option[aria-checked="true"] .choice-option-check {
+  visibility: visible;
+}
+
+[data-layout="compact"] .choice-note {
+  margin: var(--dw-space-m) var(--dw-space-xxs) 0;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+/* A whole number: its name and one line of what it does, − value + at the row's end. */
+[data-layout="compact"] .stepper-row {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-m);
+  width: 100%;
+}
+
+[data-layout="compact"] .stepper-row-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+[data-layout="compact"] .stepper-row-title {
+  font-size: var(--dw-type-body-size);
+  line-height: var(--dw-type-body-line);
+}
+
+[data-layout="compact"] .stepper-row-note {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+[data-layout="compact"] .stepper {
+  display: flex;
+  flex: none;
+  align-items: center;
+  overflow: hidden;
+  border-radius: var(--dw-radius-capsule);
+  background: var(--dw-role-neutral-tint);
+}
+
+[data-layout="compact"] .stepper-button {
+  display: grid;
+  place-items: center;
+  width: var(--compact-tap);
+  height: var(--compact-tap);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dw-role-accent);
+}
+
+[data-layout="compact"] .stepper-button[data-pressed]:not(:disabled) {
+  background: var(--dw-role-accent-tint);
+}
+
+[data-layout="compact"] .stepper-button:disabled {
+  color: var(--dw-role-text-tertiary);
+}
+
+[data-layout="compact"] .stepper-button svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+
+[data-layout="compact"] .stepper-value {
+  min-width: 3ch;
+  color: var(--dw-role-text-primary);
+  font-size: var(--dw-type-body-size);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* ------------------------------------------------------------------ InsetGroup and RoundIconButton */
+
+/* InsetGroup: rows on one card, a hairline between them from the text's start to the card's end. */
+[data-layout="compact"] .inset-group {
+  --inset-group-indent: var(--dw-space-l);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--dw-radius-card);
+  background: var(--dw-role-card);
+  box-shadow: var(--dw-shadow-card);
+}
+
+[data-layout="compact"] .inset-group > :is(*, .fold-row) {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+[data-layout="compact"] .inset-group > * + * {
+  background-image: linear-gradient(var(--dw-role-separator), var(--dw-role-separator));
+  background-position: right top;
+  background-repeat: no-repeat;
+  background-size: calc(100% - var(--inset-group-indent)) 1px;
+}
+
+[data-layout="compact"][dir="rtl"] .inset-group > * + *,
+[data-layout="compact"] [dir="rtl"] .inset-group > * + * {
+  background-position: left top;
+}
+
+/* RoundIconButton: a 28 pt disc, the press 44 pt. */
+[data-layout="compact"] .round-icon-button {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--compact-tap);
+  height: var(--compact-tap);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dw-role-text-secondary);
+}
+
+[data-layout="compact"] .round-icon-button-disc {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--dw-role-neutral-tint);
+  transition: background-color 90ms ease-out;
+}
+
+[data-layout="compact"] .round-icon-button[data-pressed]:not(:disabled) .round-icon-button-disc {
+  background: var(--dw-role-accent-tint-strong);
+}
+
+[data-layout="compact"] .round-icon-button svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+/* ------------------------------------------------------------------ Dropdown (components/Dropdown.tsx) */
+
+/* An iPhone's pull-down menu: a raised rounded panel, rows parted by hairlines, the check before
+   the name, the trigger marked with the up-and-down chevrons. */
+[data-layout="compact"] .dropdown-menu {
+  padding: 0;
+  border-radius: 14px;
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--dw-role-text-primary) 18%, transparent), 0 0 0 0.5px var(--dw-role-separator);
+}
+
+/* It fades in as its rows are revealed from its trigger's edge, and fades out as they are covered back to that
+   edge when it is dismissed (components/Dropdown.tsx; a pick removes it at once). The panel, its separator ring and
+   its shadow only fade: the mask is on the rows' own box, so nothing of the panel is cut off in any frame and
+   nothing pops at the end. A mask, not a scale: no box around it (a sheet that fits itself to its content) sees
+   it change size. A mask, not a clip: only the paint is revealed, and its whole box takes a tap from its first
+   frame, as a list shown at once does. */
+[data-layout="compact"] .dropdown-menu {
+  animation: compact-dropdown-in 150ms var(--compact-ease);
+}
+
+[data-layout="compact"] .dropdown-menu > .dropdown-rows {
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: 0 0;
+  mask-position: 0 0;
+  animation: compact-dropdown-rows-in 150ms var(--compact-ease);
+}
+
+[data-layout="compact"] .dropdown-menu[data-placement="above"] > .dropdown-rows {
+  -webkit-mask-position: 0 100%;
+  mask-position: 0 100%;
+}
+
+[data-layout="compact"] .dropdown-menu[data-closing] {
+  animation: compact-dropdown-out 150ms ease-in forwards;
+  pointer-events: none;
+}
+
+[data-layout="compact"] .dropdown-menu[data-closing] > .dropdown-rows {
+  animation: compact-dropdown-rows-out 150ms ease-in forwards;
+}
+
+@keyframes compact-dropdown-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes compact-dropdown-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes compact-dropdown-rows-in {
+  from {
+    -webkit-mask-image: linear-gradient(black, black);
+    mask-image: linear-gradient(black, black);
+    -webkit-mask-size: 100% 0;
+    mask-size: 100% 0;
+  }
+
+  to {
+    -webkit-mask-image: linear-gradient(black, black);
+    mask-image: linear-gradient(black, black);
+    -webkit-mask-size: 100% 100%;
+    mask-size: 100% 100%;
+  }
+}
+
+@keyframes compact-dropdown-rows-out {
+  from {
+    -webkit-mask-image: linear-gradient(black, black);
+    mask-image: linear-gradient(black, black);
+    -webkit-mask-size: 100% 100%;
+    mask-size: 100% 100%;
+  }
+
+  to {
+    -webkit-mask-image: linear-gradient(black, black);
+    mask-image: linear-gradient(black, black);
+    -webkit-mask-size: 100% 0;
+    mask-size: 100% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] :is(.dropdown-menu, .dropdown-menu > .dropdown-rows) {
+    animation: none;
+  }
+}
+
+/* A row the user removed (components/leavingRows.tsx): it fades as its height, and the spacing that goes with it,
+   go to nothing, the rows below moving up with it; inert, it takes no tap. The curve is a request's Accept's
+   (screens/contacts/RequestButtons.tsx), so the two read as one motion. Reduced motion never starts it. */
+[data-layout="compact"] [data-collapsing] {
+  box-sizing: border-box;
+  min-height: 0;
+  overflow: hidden;
+  pointer-events: none;
+  animation: compact-row-leave 200ms cubic-bezier(0.2, 0, 0, 1) forwards;
+}
+
+@keyframes compact-row-leave {
+  /* A row's own minimum height (a tap target) yields to the collapse. */
+  from {
+    height: var(--leave-height);
+    min-height: 0;
+  }
+
+  to {
+    height: 0;
+    min-height: 0;
+    padding-block: 0;
+    border-block-width: 0;
+    margin-block: 0 calc(-1 * var(--leave-gap, 0px));
+    opacity: 0;
+  }
+}
+
+[data-layout="compact"] .dropdown-option {
+  gap: var(--dw-space-s);
+  min-height: var(--compact-tap);
+  padding-block: var(--dw-space-s);
+  padding-inline: var(--dw-space-s) var(--dw-space-m);
+  border-radius: 0;
+  font-size: var(--ph-body-size);
+  line-height: var(--ph-body-line);
+}
+
+[data-layout="compact"]:not([data-os="android"]) .dropdown-option + .dropdown-option {
+  border-top: 0.5px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .dropdown-option[data-pressed]:not([aria-disabled="true"]) {
+  background: var(--ph-pressed);
+}
+
+[data-layout="compact"]:not([data-os="android"]) .dropdown-check {
+  color: var(--dw-role-text-primary);
+}
+
+[data-layout="compact"][data-os="ios"] .dropdown-chevron-down {
+  display: none;
+}
+
+[data-layout="compact"][data-os="ios"] .dropdown-chevron-pair {
+  display: inline;
+}
+
+/* Android: Material's menu, a small-cornered surface without dividers, the check at the row's end
+   in the accent. */
+[data-layout="compact"][data-os="android"] .dropdown-menu {
+  padding-block: var(--dw-space-xs);
+  border-radius: 4px;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--dw-role-text-primary) 15%, transparent), 0 1px 2px color-mix(in srgb, var(--dw-role-text-primary) 30%, transparent);
+}
+
+[data-layout="compact"][data-os="android"] .dropdown-option {
+  min-height: 48px;
+  padding-inline: var(--dw-space-m);
+}
+
+[data-layout="compact"][data-os="android"] .dropdown-check {
+  order: 1;
+}
+
+/* ------------------------------------------------------------------ a button as a grouped row (ActionOnPhone) */
+
+[data-layout="compact"] .settings-action {
+  gap: var(--dw-space-m);
+  cursor: pointer;
+}
+
+[data-layout="compact"] .settings-action:disabled .more-row-icon {
+  opacity: 0.45;
+}
+
+[data-layout="compact"] .settings-action.is-destructive .choice-row-title {
+  color: var(--dw-role-danger);
+}
+
+[data-layout="compact"] .settings-action.is-destructive:disabled .choice-row-title {
+  color: var(--dw-role-text-tertiary);
+}
+
+[data-layout="compact"] .choice-row:has(> .more-row-icon) {
+  gap: var(--dw-space-m);
+}
+
+/* Contacts' sort is a 44 pt button with the sort glyph alone (compact-dashpay.css draws the glyph). */
+[data-layout="compact"] .page-contacts .tx-filter-bar .filter-select .select-trigger {
+  justify-content: center;
+  width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dw-radius-search-field);
+  background: var(--dw-role-accent-tint);
+  color: transparent;
+}
+
+[data-layout="compact"] .page-contacts .tx-filter-bar .filter-select .select-trigger > * {
+  visibility: hidden;
+}
+
+/* ------------------------------------------------------------------ the switch */
+
+/* Every on/off setting on a phone is one switch, drawn to the platform: a .checkbox-row's box, a
+   role="switch" box, .settings-switch, and the few on/off boxes in a .check-row. A box that
+   acknowledges something (I wrote it down, I accept) stays a checkbox. It resets everything the
+   regular checkbox draws (app.css: its 1.5 px border, the tick's margin, border and rotation), so
+   nothing of that box shows through the track or shifts the knob. */
+[data-layout="compact"] {
+  --ph-switch-on: var(--dw-role-switch-on);
+  --ph-switch-off: color-mix(in srgb, var(--dw-role-text-tertiary) 18%, transparent);
+  --ph-switch-knob: var(--dw-role-text-on-hero);
+  --ph-switch-knob-shadow: 0 1.5px 2px color-mix(in srgb, var(--dw-role-overlay) 40%, transparent), 0 0.5px 0.5px color-mix(in srgb, var(--dw-role-overlay) 20%, transparent);
+  --ph-switch-outline: var(--dw-role-text-tertiary);
+  --ph-switch-off-android: color-mix(in srgb, var(--dw-role-text-tertiary) 14%, var(--dw-role-card));
+}
+
+[data-layout="compact"][data-theme="dark"] {
+  --ph-switch-off: color-mix(in srgb, var(--dw-role-text-tertiary) 26%, transparent);
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-layout="compact"]:not([data-theme="light"]) {
+    --ph-switch-off: color-mix(in srgb, var(--dw-role-text-tertiary) 26%, transparent);
+  }
+}
+
+/* The row: its words, then the switch at the end. */
+[data-layout="compact"] .checkbox-row:has(> input[type="checkbox"]),
+[data-layout="compact"] .check-row:has(> input:is([data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"])) {
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  gap: var(--dw-space-m);
+}
+
+/* iOS: a 51 × 31 track, a 27 pt knob inset 2 pt all round with a soft shadow, the brand blue on. */
+[data-layout="compact"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"])) {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  display: block;
+  flex: none;
+  box-sizing: border-box;
+  width: 51px;
+  height: 31px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ph-switch-off);
+  box-shadow: none;
+  accent-color: auto;
+  cursor: pointer;
+  transition: background-color 200ms ease;
+}
+
+[data-layout="compact"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"]))::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  inset-inline-start: 2px;
+  width: 27px;
+  height: 27px;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ph-switch-knob);
+  /* Below the knob only: a wider blur would darken the 2 pt rim beside it. */
+  box-shadow: var(--ph-switch-knob-shadow);
+  transform: none;
+  transition: transform 200ms var(--compact-ease);
+}
+
+[data-layout="compact"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"])):checked {
+  border: 0;
+  background: var(--ph-switch-on);
+}
+
+[data-layout="compact"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"])):checked::before {
+  transform: translateX(20px);
+}
+
+[data-layout="compact"][dir="rtl"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"])):checked::before {
+  transform: translateX(-20px);
+}
+
+[data-layout="compact"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"])):disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Android (Material 3): a 52 × 32 track; off, a 2 dp outline round it and a 16 dp knob in the
+   outline's colour; on, the brand blue and a 24 dp white knob. */
+[data-layout="compact"][data-os="android"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"])) {
+  width: 52px;
+  height: 32px;
+  background: var(--ph-switch-off-android);
+  box-shadow: inset 0 0 0 2px var(--ph-switch-outline);
+  transition: background-color 200ms ease, box-shadow 200ms ease;
+}
+
+[data-layout="compact"][data-os="android"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"]))::before {
+  top: 8px;
+  inset-inline-start: 8px;
+  width: 16px;
+  height: 16px;
+  background: var(--ph-switch-outline);
+  box-shadow: none;
+  transition: transform 200ms var(--compact-ease), width 200ms var(--compact-ease), height 200ms var(--compact-ease), top 200ms var(--compact-ease), inset-inline-start 200ms var(--compact-ease);
+}
+
+[data-layout="compact"][data-os="android"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"])):checked {
+  background: var(--ph-switch-on);
+  box-shadow: none;
+}
+
+[data-layout="compact"][data-os="android"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"])):checked::before {
+  top: 4px;
+  inset-inline-start: 24px;
+  width: 24px;
+  height: 24px;
+  background: var(--ph-switch-knob);
+  transform: none;
+}
+
+[data-layout="compact"][data-os="android"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"])):disabled {
+  opacity: 0.38;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"])),
+  [data-layout="compact"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"]))::before {
+    transition: none;
+  }
+}
+
+/* ------------------------------------------------------------------ a full-height sheet of choices */
+
+/* A long list (a currency, a language) takes the whole height, as the platform's own pickers do; its
+   search stays at the top while the list scrolls under it. */
+[data-layout="compact"] .sheet:has(.sheet-fill) {
+  height: 100%;
+}
+
+[data-layout="compact"] .sheet-search {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-raised);
+  flex: none;
+  margin: 0 calc(var(--dw-space-xxs) * -1);
+  padding: var(--dw-space-xs) var(--dw-space-xxs) var(--dw-space-s);
+  background: var(--dw-role-card);
+}
+
+
+
+
+[data-layout="compact"] .choice-empty {
+  margin: var(--dw-space-l) 0;
+  color: var(--dw-role-text-secondary);
+  text-align: center;
+}
+
+/* Empty, the status line takes no room: the list stays where it was. */
+[data-layout="compact"] .choice-empty:empty {
+  position: absolute;
+  margin: 0;
+}
+
+/* The list scrolls with the sheet, not inside a box of its own. */
+[data-layout="compact"] .choice-list.sheet-fill {
+  overflow: visible;
+}
+
+/* ------------------------------------------------------------------ a date (components/DateField.tsx) */
+
+[data-layout="compact"] .date-field {
+  width: 100%;
+}
+
+[data-layout="compact"] .date-field .is-placeholder {
+  color: var(--dw-role-text-tertiary);
+}
+
+[data-layout="compact"] .date-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .date-sheet-head {
+  display: grid;
+  grid-template-columns: var(--compact-tap) minmax(0, 1fr) var(--compact-tap);
+  align-items: center;
+}
+
+[data-layout="compact"] .date-sheet-step {
+  display: grid;
+  place-items: center;
+  width: var(--compact-tap);
+  height: var(--compact-tap);
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dw-role-text-link);
+}
+
+[data-layout="compact"] .date-sheet-step:disabled {
+  color: var(--dw-role-text-tertiary);
+  opacity: 0.45;
+}
+
+[data-layout="compact"] .date-sheet-step.is-next .vicon,
+[data-layout="compact"][dir="rtl"] .date-sheet-step:not(.is-next) .vicon {
+  transform: scaleX(-1);
+}
+
+[data-layout="compact"][dir="rtl"] .date-sheet-step.is-next .vicon {
+  transform: none;
+}
+
+[data-layout="compact"] .date-sheet-title {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--dw-space-xs);
+  min-height: var(--compact-tap);
+  border: 0;
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  font: inherit;
+  font-size: var(--dw-type-headline-size);
+  font-weight: var(--dw-type-headline-weight);
+}
+
+/* Seven columns, a row of weekdays and always six rows of days: nothing moves from month to month. */
+[data-layout="compact"] .date-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-auto-rows: var(--compact-tap);
+  row-gap: var(--dw-space-xxs);
+  justify-items: center;
+  align-items: center;
+}
+
+[data-layout="compact"] .date-weekday {
+  color: var(--dw-role-text-tertiary);
+  font-size: var(--dw-type-footnote-size);
+  font-weight: var(--dw-type-footnote-medium-weight);
+}
+
+[data-layout="compact"] .date-day {
+  display: grid;
+  place-items: center;
+  width: var(--compact-tap);
+  height: var(--compact-tap);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  font: inherit;
+  font-size: var(--dw-type-body-size);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-layout="compact"] .date-day[aria-current="date"] {
+  color: var(--dw-role-text-link);
+  font-weight: var(--dw-type-headline-weight);
+}
+
+[data-layout="compact"] .date-day[aria-pressed="true"] {
+  background: var(--dw-role-accent);
+  color: var(--dw-role-text-on-hero);
+  font-weight: var(--dw-type-headline-weight);
+}
+
+[data-layout="compact"] .date-day[data-pressed]:not(:disabled, [aria-pressed="true"]) {
+  background: var(--dw-role-neutral-tint);
+}
+
+[data-layout="compact"] .date-day:disabled {
+  color: var(--dw-role-text-tertiary);
+  opacity: 0.45;
+}
+
+/* Years and months: twelve choices in three columns, in the grid's own height. */
+[data-layout="compact"] .date-choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: calc((var(--compact-tap) * 7 + var(--dw-space-xxs) * 6) / 4);
+  gap: 0 var(--dw-space-s);
+  align-items: center;
+}
+
+[data-layout="compact"] .date-choice {
+  min-height: var(--compact-tap);
+  border: 0;
+  border-radius: var(--dw-radius-capsule);
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  font: inherit;
+  font-size: var(--dw-type-body-size);
+}
+
+[data-layout="compact"] .date-choice[aria-pressed="true"] {
+  background: var(--dw-role-accent);
+  color: var(--dw-role-text-on-hero);
+}
+
+[data-layout="compact"] .date-choice:disabled {
+  color: var(--dw-role-text-tertiary);
+  opacity: 0.45;
+}
+
+/* In a form a date is a field like the others beside it: one height, so either can take the other's place. */
+[data-layout="compact"] .form-field .date-field {
+  box-sizing: border-box;
+  min-height: 48px;
+  padding: var(--dw-space-sm) var(--dw-space-m);
+  border-radius: var(--ph-radius-field);
+  font-size: max(16px, var(--dw-type-callout-size), 1em);
+  line-height: var(--dw-type-body-line);
+}
+
+/* High contrast replaces the switch's fills: it draws its track and knob in the system's colours. */
+@media (forced-colors: active) {
+  [data-layout="compact"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"])) {
+    forced-color-adjust: none;
+    border: 1px solid ButtonText;
+    background: Canvas;
+    box-shadow: none;
+  }
+
+  [data-layout="compact"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"]))::before {
+    background: ButtonText;
+    box-shadow: none;
+  }
+
+  [data-layout="compact"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"])):checked {
+    background: Highlight;
+  }
+
+  [data-layout="compact"] :is(.checkbox-row > input[type="checkbox"], input[type="checkbox"]:is(.settings-switch, [role="switch"], [data-testid="onboarding-24-words"], [data-testid="restore-core-compat"], [data-testid="contact-hide"])):checked::before {
+    background: HighlightText;
+  }
+}
+
+[data-layout="compact"] .fold-row:has(> .more-row-icon) {
+  gap: var(--dw-space-m);
+}

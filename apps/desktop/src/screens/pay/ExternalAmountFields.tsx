@@ -1,30 +1,38 @@
 import { useEffect, useId, useMemo, useRef, useState, type Ref } from "react";
-import { isAppError } from "../../api/backend";
+import { errorMessage } from "../../api/errorText";
+import { AmountInput, useKeepsKeypad } from "../../components/AmountInput";
 import type { DexAsset, DexCatalog } from "../../api/generated/types";
 import { useBackend, useSellEstimate } from "../../api/queries";
 import { useDebounced } from "../../app/useDebounced";
-import { DashButton } from "../../components/basics";
+import { useCompact } from "../../app/layout";
+import { DashButton, drawsGlyph, Glyph } from "../../components/basics";
+import { Chevron, ChoiceSheet } from "../../components/adaptive";
+import type { ExternalCryptoOption } from "../../dex/address";
+import type { FiatEntry } from "../../fiat/entry";
 import { ENTRY_TEXT } from "../../fiat/entryText";
 import { useFiat } from "../../fiat/rates";
-import type { Display } from "../../format/display";
-import { minorUnits } from "../../format/fiat";
+import { fieldAmount, type Display } from "../../format/display";
+import { fiatText, formatMinor, minorUnits } from "../../format/fiat";
 import { useT } from "../../i18n";
 import { dashStringToDuffs } from "../../dex/amount";
-import { quoteSellMax, sellMaxError } from "../../dex/max";
+import { quoteSellMax, sellLimitText, sellMaxError } from "../../dex/max";
 import { pendingShortfall } from "../../format/spendable";
 import {
   buildExternalPricing,
+  duffsToAssetText,
   duffsToUnitInput,
   fiatAmountToDuffs,
   formatExternalAvailable,
   formatExternalSecondary,
+  MAX_ASSET_DECIMALS,
   parseAssetAmount,
   parseDisplayUnitAmount,
   type ExternalPricing,
   type ExternalUnit,
 } from "./externalAmount";
-import { SETTLE_MS } from "./form";
-import { availableLabel, DEFAULT_ADVANCED } from "./model";
+import { PhoneAmountRow, SETTLE_MS } from "./form";
+import type { FundsChoice } from "./payFunds";
+import { availableLabel, DEFAULT_ADVANCED, pendingLine, type AmountLine } from "./model";
 
 interface ExternalAmountEntry {
   unit: ExternalUnit;
@@ -51,7 +59,11 @@ export interface ExternalPayAmount extends ExternalAmountEntry {
   duffs: number | null;
   normalizedAssetAmount: string | null;
   max: boolean;
+  /** Max filled the amount from the balance as it is now: a phone's Max shows it is on. */
+  maxOn: boolean;
   error: string | null;
+  /** What a phone's amount row says of a refused amount; `null` for a refused quote, which the footer says. */
+  line: AmountLine | null;
   waitingForPrice: boolean;
 }
 
@@ -73,10 +85,12 @@ export function useDenominationSwitch() {
 }
 
 export function useExternalUnits({
-  unit, shown, pricing, assetReady, available, pending, discreet, catalogPending, isMainnet,
+  unit, shown, caption = shown, pricing, assetReady, available, pending, discreet, catalogPending, isMainnet,
 }: {
   unit: ExternalUnit;
   shown: Display;
+  /** How the captions under the field (what can go, what is pending) write Dash; `shown` by default. */
+  caption?: Display;
   pricing: ExternalPricing;
   assetReady: boolean;
   available: number | undefined;
@@ -114,13 +128,13 @@ export function useExternalUnits({
   const availableText = available !== undefined
     ? t("pay.external.available", {
       label: availableLabel(DEFAULT_ADVANCED.coins),
-      amount: formatExternalAvailable(available, unit, shown, pricing, locale),
+      amount: formatExternalAvailable(available, unit, caption, pricing, locale),
     })
     : null;
 
   return {
     unit, activeUnitLabel, pricing, fiatReady, assetReady, fiatDisabledReason, assetDisabledReason, placeholder, availableText,
-    pendingText: pending > 0 ? t("common.pendingAmount", { amount: shown.withUnit(pending) }) : null,
+    pendingText: pending > 0 ? t("common.pendingAmount", { amount: caption.briefWithUnit(pending) }) : null,
   };
 }
 
@@ -139,6 +153,9 @@ export function useExternalPayAmount({
   discreet,
   available,
   maxBudget,
+  choice,
+  maxFrom,
+  waits,
   address,
   pending,
 }: {
@@ -156,6 +173,11 @@ export function useExternalPayAmount({
   discreet: boolean;
   available: number | undefined;
   maxBudget: number | null;
+  /** The balance that pays, and the one whose Max it is. */
+  choice: FundsChoice;
+  maxFrom: FundsChoice;
+  /** Shielded would pay, once the wallet's first scan is done. */
+  waits: boolean;
   address: string | null;
   pending: number;
 }): ExternalPayAmount {
@@ -170,14 +192,16 @@ export function useExternalPayAmount({
   const assetKey = assetId || assetSymbol;
   const [prevKey, setPrevKey] = useState<string | null>(externalKey);
   const [prevAssetKey, setPrevAssetKey] = useState<string>(assetKey);
+  const [prevChoice, setPrevChoice] = useState(choice);
   const [prevFiatCurrency, setPrevFiatCurrency] = useState<string>(pricing.fiatCurrency);
   const [unit, setUnit] = useState<ExternalUnit>(() => (initialExternalAmount ? "asset" : "dash"));
   const [text, setText] = useState<string>(() => initialExternalAmount ?? carryDashText);
   const [pinned, setPinned] = useState<Spend | null>(null);
+  const [maxedFrom, setMaxedFrom] = useState<number | undefined>(undefined);
   const switcher = useDenominationSwitch();
-  const [maxError, setMaxError] = useState<string | null>(null);
+  const [maxRefusal, setMaxRefusal] = useState<{ text: string; line: AmountLine } | null>(null);
 
-  const maxScope = useMemo(() => ({ walletId, externalKey, assetKey, isMainnet, maxBudget }), [walletId, externalKey, assetKey, isMainnet, maxBudget]);
+  const maxScope = useMemo(() => ({ walletId, externalKey, assetKey, isMainnet, maxBudget, choice }), [walletId, externalKey, assetKey, isMainnet, maxBudget, choice]);
   const activeMaxScope = useRef(maxScope);
   activeMaxScope.current = maxScope;
   const maxSeqRef = useRef(0);
@@ -192,22 +216,22 @@ export function useExternalPayAmount({
       setUnit("dash");
       setText("");
       setPinned(null);
-      setMaxError(null);
+      setMaxRefusal(null);
     } else if (initialExternalAmount) {
       setUnit("asset");
       setText(initialExternalAmount);
       setPinned(null);
-      setMaxError(null);
+      setMaxRefusal(null);
     } else {
       setUnit("dash");
       setText(carryDashText);
       setPinned(null);
-      setMaxError(null);
+      setMaxRefusal(null);
     }
   } else if (prevAssetKey !== assetKey) {
     switcher.reset();
     setPrevAssetKey(assetKey);
-    setMaxError(null);
+    setMaxRefusal(null);
     if (pinned?.mode === "floor" || (unit === "asset" && pinned === null)) {
       setPinned(null);
       setText("");
@@ -216,8 +240,14 @@ export function useExternalPayAmount({
     setPrevFiatCurrency(pricing.fiatCurrency);
     if (unit === "fiat" && pinned === null) {
       setText("");
-      setMaxError(null);
+      setMaxRefusal(null);
     }
+  } else if (prevChoice !== choice) {
+    // Max, or its refusal, was the last balance's: the amount stays, as one typed.
+    setPrevChoice(choice);
+    switcher.reset();
+    setMaxRefusal(null);
+    if (pinned?.mode === "floor") setPinned({ ...pinned, mode: "round" });
   }
 
   useEffect(() => {
@@ -229,6 +259,7 @@ export function useExternalPayAmount({
 
   let duffs: number | null = null;
   let error: string | null = null;
+  let line: string | null = null;
   let typingPrefix = false;
   let waitingForPrice = false;
   let normalizedAssetAmount: string | null = null;
@@ -241,10 +272,12 @@ export function useExternalPayAmount({
     if (parsed.kind === "ok") duffs = parsed.duffs;
     else if (parsed.kind === "zero") {
       error = t("pay.error.invalidAmount");
+      line = t("pay.amountLine.enterMoreThanZero");
       typingPrefix = true;
     } else if (parsed.kind === "invalid") {
       error = shown.invalidAmount;
-      typingPrefix = text.trim() === ".";
+      line = t("pay.amountLine.enterInUnit", { unit: shown.name });
+      typingPrefix = /^[.,]$/.test(text.trim());
     }
   } else if (unit === "fiat") {
     if (!pricing.fiatPrice) {
@@ -254,21 +287,31 @@ export function useExternalPayAmount({
       if (parsed.kind === "ok") duffs = parsed.duffs;
       else if (parsed.kind === "zero") {
         error = t("pay.error.invalidAmount");
+        line = t("pay.amountLine.enterMoreThanZero");
         typingPrefix = true;
-      } else if (parsed.kind === "tooSmall") error = t("pay.external.amountTooSmall");
-      else if (parsed.kind === "invalid") {
+      } else if (parsed.kind === "tooSmall") {
+        error = t("pay.external.amountTooSmall");
+        line = t("pay.amountLine.tooSmall");
+      } else if (parsed.kind === "invalid") {
         error = ENTRY_TEXT.invalid(pricing.fiatCurrency);
-        typingPrefix = text.trim() === ".";
-      } else if (parsed.kind === "tooLarge") error = ENTRY_TEXT.tooLarge;
+        line = t("pay.amountLine.enterInCurrency", { currency: pricing.fiatCurrency });
+        typingPrefix = /^[.,]$/.test(text.trim());
+      } else if (parsed.kind === "tooLarge") {
+        error = ENTRY_TEXT.tooLarge;
+        line = t("pay.amountLine.tooLargeToConvert");
+      }
     }
   } else {
-    const parsed = parseAssetAmount(value, pricing.assetDecimals);
+    // A link's exact amount is not refused before the coin's own decimals are read.
+    const parsed = parseAssetAmount(value, asset ? pricing.assetDecimals : MAX_ASSET_DECIMALS);
     if (parsed.kind === "zero") {
       error = t("pay.error.invalidAmount");
+      line = t("pay.amountLine.enterMoreThanZero");
       typingPrefix = true;
     } else if (parsed.kind === "invalid") {
       error = t("pay.external.invalidAssetAmount", { symbol: pricing.assetSymbol });
-      typingPrefix = text.trim() === ".";
+      line = t("pay.amountLine.enterInUnit", { unit: pricing.assetSymbol });
+      typingPrefix = /^[.,]$/.test(text.trim());
     } else if (parsed.kind === "ok") {
       normalizedAssetAmount = parsed.normalized;
     }
@@ -281,7 +324,7 @@ export function useExternalPayAmount({
   if (normalizedAssetAmount !== null) {
     if (target && quote.isSuccess && !quote.isFetching) duffs = dashStringToDuffs(quote.data.fromAmount);
     if (!assetReady && !catalogPending) error = t("dex.sell.inputOnly");
-    else if (quote.isError) error = isAppError(quote.error) ? quote.error.message : t("dex.sell.quoteError");
+    else if (quote.isError) error = sellLimitText(quote.error, shown.withUnit) ?? errorMessage(quote.error, t("dex.sell.quoteError"));
     else if (target && quote.isSuccess && !quote.isFetching && duffs === null) error = t("dex.sell.quoteError");
     else if (duffs === null) waitingForPrice = true;
   }
@@ -297,7 +340,7 @@ export function useExternalPayAmount({
       setUnit("dash");
       if (pinned === null) {
         const preserved = lastValidDuffsRef.current;
-        setText(preserved !== null && preserved > 0 ? shown.full(preserved) : "");
+        setText(preserved !== null && preserved > 0 ? fieldAmount(shown, preserved) : "");
       }
     } else if (pinned !== null && value === "" && unit !== "dash") {
       setUnit("dash");
@@ -312,7 +355,7 @@ export function useExternalPayAmount({
     if (next === "fiat" && !fiatReady) return;
     if (next === "asset" && !assetReady) return;
     maxSeqRef.current += 1;
-    setMaxError(null);
+    setMaxRefusal(null);
     const spend: Spend | null = duffs === null ? null : { duffs, mode: pinned?.mode ?? "round" };
     if (next === "asset") {
       const estimate = spend ? duffsToUnitInput(spend.duffs, next, shown, pricing, spend.mode) : "";
@@ -330,17 +373,17 @@ export function useExternalPayAmount({
   const onChange = (next: string) => {
     maxSeqRef.current += 1;
     switcher.reset();
-    setMaxError(null);
+    setMaxRefusal(null);
     setPinned(null);
     setText(next);
   };
 
   const onMax = async () => {
-    setMaxError(null);
+    setMaxRefusal(null);
     if (!asset || !address || !isMainnet) return;
     const seq = ++maxSeqRef.current;
     try {
-      const quote = await quoteSellMax(b, walletId, asset, address, null, maxBudget);
+      const quote = await quoteSellMax(b, walletId, asset, address, null, maxBudget, maxFrom);
       if (activeMaxScope.current !== maxScope || maxSeqRef.current !== seq) return;
       const usable = quote ? dashStringToDuffs(quote.fromAmount) : null;
       if (usable !== null) {
@@ -348,12 +391,19 @@ export function useExternalPayAmount({
         const formatted = duffsToUnitInput(usable, unit, shown, pricing, "floor");
         if (unit === "asset" || formatted === "") setUnit("dash");
         setPinned({ duffs: usable, mode: "floor" });
+        setMaxedFrom(available);
       } else {
-        setMaxError(pendingShortfall(1, 0, pending, shown.withUnit) ?? t("common.noSpendable"));
+        const shortfall = waits ? null : pendingShortfall(1, 0, pending, shown.withUnit);
+        const none = t(waits ? "errors.stillSyncing" : "common.noSpendable");
+        setMaxRefusal({
+          text: shortfall ?? none,
+          line: waits ? { line: t("pay.amountLine.maxRefused"), hint: none } : shortfall ? pendingLine(pending, shown.withUnit) : { line: t("pay.amountLine.noDash") },
+        });
       }
     } catch (e) {
       if (activeMaxScope.current !== maxScope || maxSeqRef.current !== seq) return;
-      setMaxError(sellMaxError(e, shown.withUnit));
+      const text = sellMaxError(e, shown.withUnit);
+      setMaxRefusal({ text, line: { line: t("pay.amountLine.maxRefused"), hint: text } });
     }
   };
 
@@ -365,11 +415,13 @@ export function useExternalPayAmount({
     duffs,
     normalizedAssetAmount,
     max: pinned?.mode === "floor",
+    maxOn: pinned?.mode === "floor" && maxedFrom === available,
     error,
     shownError,
+    line: maxRefusal?.line ?? (shownError !== null && line !== null ? { line } : null),
     waitingForPrice,
     secondary,
-    maxError,
+    maxError: maxRefusal?.text ?? null,
     maxDisabled: !asset || asset.halted || !address || !isMainnet,
     selectUnit,
     onChange,
@@ -383,94 +435,149 @@ export function ExternalAmountFields({
   inputRef,
   prefix = "pay",
   maxPending,
+  amountRow = false,
 }: {
   shown: Display;
   amount: ExternalAmountEntry;
   inputRef?: Ref<HTMLInputElement>;
   prefix?: "pay" | "dex-sell";
   maxPending?: boolean;
+  /** On a phone, the app's one amount row (styles/compact-amount.css): the amount alone in the
+   * middle track with its unit, Max at the row's end, the other figure on the line under it. */
+  amountRow?: boolean;
 }) {
   const t = useT();
   const id = useId();
+  const row = useCompact() && amountRow;
+  // Send has its units and Max inside the field, as its own amount has them.
+  const inField = prefix === "pay";
+  // Max fills the amount without closing the keypad under it.
+  const keepsKeypad = useKeepsKeypad();
   const fieldError = amount.maxError ?? amount.shownError;
   const described = fieldError ? `${id}-error` : amount.availableText ? `${id}-hint` : undefined;
 
+  const units = (
+    <div
+      className="segmented pay-unit-segmented"
+      role="group"
+      aria-label={t("pay.external.denomination")}
+      data-testid={`${prefix}-external-unit`}
+    >
+      <button
+        type="button"
+        className="segment"
+        aria-pressed={amount.unit === "dash"}
+        data-testid={`${prefix}-unit-dash`}
+        onClick={() => amount.selectUnit("dash")}
+      >
+        {shown.name}
+      </button>
+      <button
+        type="button"
+        className="segment"
+        aria-pressed={amount.unit === "fiat"}
+        disabled={!amount.fiatReady}
+        title={amount.fiatDisabledReason ?? undefined}
+        data-testid={`${prefix}-unit-fiat`}
+        onClick={() => amount.selectUnit("fiat")}
+      >
+        {amount.pricing.fiatCurrency}
+      </button>
+      <button
+        type="button"
+        className="segment"
+        aria-pressed={amount.unit === "asset"}
+        disabled={!amount.assetReady}
+        title={amount.assetDisabledReason ?? undefined}
+        data-testid={`${prefix}-unit-asset`}
+        onClick={() => amount.selectUnit("asset")}
+      >
+        {amount.pricing.assetSymbol}
+      </button>
+    </div>
+  );
+
   return (
     <div className="form-field">
-      <div className="pay-external-amount-head">
+      {inField ? (
         <label htmlFor={id}>{t("pay.form.amount", { unit: amount.activeUnitLabel })}</label>
-        <div
-          className="segmented pay-unit-segmented"
-          role="group"
-          aria-label={t("pay.external.denomination")}
-          data-testid={`${prefix}-external-unit`}
-        >
-          <button
-            type="button"
-            className="segment"
-            aria-pressed={amount.unit === "dash"}
-            data-testid={`${prefix}-unit-dash`}
-            onClick={() => amount.selectUnit("dash")}
-          >
-            {shown.name}
-          </button>
-          <button
-            type="button"
-            className="segment"
-            aria-pressed={amount.unit === "fiat"}
-            disabled={!amount.fiatReady}
-            title={amount.fiatDisabledReason ?? undefined}
-            data-testid={`${prefix}-unit-fiat`}
-            onClick={() => amount.selectUnit("fiat")}
-          >
-            {amount.pricing.fiatCurrency}
-          </button>
-          <button
-            type="button"
-            className="segment"
-            aria-pressed={amount.unit === "asset"}
-            disabled={!amount.assetReady}
-            title={amount.assetDisabledReason ?? undefined}
-            data-testid={`${prefix}-unit-asset`}
-            onClick={() => amount.selectUnit("asset")}
-          >
-            {amount.pricing.assetSymbol}
-          </button>
+      ) : (
+        <div className="pay-external-amount-head">
+          <label htmlFor={id}>{t("pay.form.amount", { unit: amount.activeUnitLabel })}</label>
+          {units}
         </div>
-      </div>
-      <span className="amount-entry">
-        <input
-          id={id}
-          ref={inputRef}
-          data-testid={`${prefix}-amount`}
-          value={amount.value}
-          inputMode="decimal"
-          autoComplete="off"
-          placeholder={amount.placeholder}
-          aria-invalid={!!amount.shownError}
-          aria-describedby={described}
-          onChange={(e) => amount.onChange(e.target.value)}
-        />
-        <DashButton
-          variant="tintedBlue"
-          size="small"
-          data-testid={`${prefix}-max`}
-          aria-busy={maxPending}
-          onClick={() => void amount.onMax()}
-          disabled={amount.maxDisabled}
-        >
-          {t("pay.form.max")}
-        </DashButton>
-      </span>
+      )}
+      {row ? (
+        <div className="amount-entry ph-amount-row">
+          <span className="ph-amount-track">
+            <AmountInput
+              id={id}
+              inputRef={inputRef}
+              data-testid={`${prefix}-amount`}
+              unit={amount.unit === "dash" ? (drawsGlyph(shown.name) ? <Glyph factor={0.78} /> : shown.name) : undefined}
+              value={amount.value}
+              autoComplete="off"
+              placeholder={amount.placeholder}
+              aria-invalid={!!amount.shownError}
+              aria-describedby={described}
+              onValue={(next) => amount.onChange(next)}
+            />
+          </span>
+          <DashButton
+            {...keepsKeypad}
+            variant="tintedBlue"
+            size="small"
+            className="ph-amount-max"
+            data-testid={`${prefix}-max`}
+            aria-busy={maxPending}
+            onClick={() => void amount.onMax()}
+            disabled={amount.maxDisabled}
+          >
+            {t("pay.form.max")}
+          </DashButton>
+          <span className="ph-amount-sub amount-secondary" data-testid={`${prefix}-amount-other`}>
+            {fieldError ? "" : (amount.secondary ?? "")}
+          </span>
+        </div>
+      ) : (
+        <span className="amount-entry">
+          {/* A phone's own keypad; a computer's plain field. */}
+          <AmountInput
+            id={id}
+            inputRef={inputRef}
+            data-testid={`${prefix}-amount`}
+            value={amount.value}
+            autoComplete="off"
+            placeholder={amount.placeholder}
+            aria-invalid={!!amount.shownError}
+            aria-describedby={described}
+            onValue={(next) => amount.onChange(next)}
+          />
+          {inField && units}
+          <DashButton
+            {...keepsKeypad}
+            variant="tintedBlue"
+            size="small"
+            data-testid={`${prefix}-max`}
+            aria-busy={maxPending}
+            onClick={() => void amount.onMax()}
+            disabled={amount.maxDisabled}
+          >
+            {t("pay.form.max")}
+          </DashButton>
+        </span>
+      )}
       <div className="pay-external-feedback">
         {fieldError ? (
           <span id={`${id}-error`} className="field-error" role="alert">
             {fieldError}
           </span>
         ) : (
-          <span className="amount-secondary" data-testid={`${prefix}-amount-other`}>
-            {amount.secondary ?? ""}
-          </span>
+          !row && (
+            <span className="amount-secondary" data-testid={`${prefix}-amount-other`}>
+              {amount.secondary ?? ""}
+            </span>
+          )
         )}
       </div>
       {amount.availableText && (
@@ -478,6 +585,125 @@ export function ExternalAmountFields({
           {amount.availableText}
           {amount.pendingText && <> · {amount.pendingText}</>}
         </span>
+      )}
+    </div>
+  );
+}
+
+/** Send's own amount row on a phone (`PhoneAmountRow`), typing DASH, the local currency or the coin the
+ * swap delivers. Its line switches DASH and the local currency; `ExternalPayRows` switches to the coin. */
+export function ExternalPhoneAmount({ shown, amount, discreet, line, inputRef }: {
+  shown: Display;
+  amount: ExternalPayAmount;
+  discreet: boolean;
+  line: AmountLine | null;
+  inputRef?: Ref<HTMLInputElement>;
+}) {
+  const { locale } = useBackend();
+  const fiat = useFiat();
+  const id = useId();
+  const { unit, pricing, duffs } = amount;
+  const active = unit !== "dash";
+  const priced = pricing.fiatPrice !== null;
+  const entry: FiatEntry = {
+    active,
+    currency: unit === "asset" ? pricing.assetSymbol : pricing.fiatCurrency,
+    value: amount.value,
+    onChange: amount.onChange,
+    unitName: amount.activeUnitLabel,
+    placeholder: amount.placeholder,
+    error: null,
+    note: null,
+    toggle: {
+      shown: active || !discreet,
+      disabled: !active && !amount.fiatReady,
+      why: active ? null : amount.fiatDisabledReason,
+      whyId: `${id}-fiat-why`,
+      flip: () => amount.selectUnit(active ? "dash" : "fiat"),
+    },
+    dash: active && duffs !== null && duffs > 0 ? `${unit === "asset" ? "≈ " : ""}${shown.briefWithUnit(duffs)}` : null,
+    dashWhole: active && duffs !== null && duffs > 0 ? shown.withUnit(duffs) : null,
+    // The price the amount converts at, which may be the swap catalog's when the app has none.
+    fiat: {
+      ...fiat,
+      shown: priced,
+      stale: false,
+      staleTitle: undefined,
+      text: (d) => (pricing.fiatPrice && typeof d === "number" ? fiatText(d, pricing.fiatPrice, pricing.fiatCurrency, locale) : null),
+      zero: priced ? formatMinor(0n, pricing.fiatCurrency, locale) : undefined,
+    },
+    discreet,
+  };
+  return (
+    <PhoneAmountRow
+      shown={shown}
+      amount={{ fiat: entry, duffs }}
+      inputRef={inputRef}
+      said={line?.line ?? null}
+      describedBy={line?.hint ? "pay-amount-notice" : undefined}
+      max={{ run: () => void amount.onMax(), disabled: amount.maxDisabled, why: amount.assetDisabledReason, on: amount.maxOn }}
+    />
+  );
+}
+
+/** Under From on a phone, in its card: the network and coin of an EVM address, and what arrives,
+ * which a press types in instead. */
+export function ExternalPayRows({ amount, choices, assetId, assetLabel, onAsset }: {
+  amount: ExternalPayAmount;
+  choices: readonly ExternalCryptoOption[];
+  assetId: string;
+  /** The coin's name, one a link chose outside `choices` included. */
+  assetLabel: string | undefined;
+  onAsset: (assetId: string) => void;
+}) {
+  const t = useT();
+  const keepsKeypad = useKeepsKeypad();
+  const [choosing, setChoosing] = useState(false);
+  const { unit, pricing, duffs } = amount;
+  const typed = unit === "asset";
+  const estimate = typed
+    ? amount.normalizedAssetAmount
+    : duffs !== null && duffs > 0 && pricing.dashPriceUsd !== null && pricing.assetPriceUsd !== null
+      ? duffsToAssetText(duffs, pricing.dashPriceUsd, pricing.assetPriceUsd, pricing.assetDecimals, "round", true)
+      : null;
+  return (
+    <div className="pay-options pay-external-rows">
+      {choices.length > 0 && (
+        <button type="button" className="fold-row ph-item ph-row" data-testid="pay-external-evm-select" aria-haspopup="dialog" onClick={() => setChoosing(true)}>
+          <span className="fold-row-text ph-item-title">
+            <span className="fold-row-title">{t("pay.external.networkAsset")}</span>
+          </span>
+          <span className="fold-row-value ph-item-value">{assetLabel}</span>
+          <Chevron className="fold-row-chevron ph-item-chevron" />
+        </button>
+      )}
+      <button
+        {...keepsKeypad}
+        type="button"
+        className="fold-row ph-item ph-row pay-external-receive"
+        data-testid="pay-external-receive"
+        aria-pressed={typed}
+        disabled={!amount.assetReady}
+        title={amount.assetDisabledReason ?? undefined}
+        onClick={() => amount.selectUnit(typed ? "dash" : "asset")}
+      >
+        <span className="fold-row-text ph-item-title">
+          <span className="fold-row-title">{t("dex.sell.youReceive")}</span>
+        </span>
+        <span className="fold-row-value ph-item-value">
+          <span className="sr-only">{t("app.fiat.toggle", { unit: pricing.assetSymbol })}</span>
+          <bdi dir="ltr">{estimate ? `${typed ? "" : "≈ "}${estimate} ${pricing.assetSymbol}` : pricing.assetSymbol}</bdi>
+        </span>
+      </button>
+      {choosing && (
+        <ChoiceSheet
+          title={t("pay.external.networkAsset")}
+          choices={choices.map((c) => ({ value: c.assetId, label: c.label, testId: `pay-external-evm-select-${c.assetId}` }))}
+          current={assetId}
+          onPick={onAsset}
+          testId="pay-external-evm-select-sheet"
+          onClose={() => setChoosing(false)}
+        />
       )}
     </div>
   );

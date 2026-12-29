@@ -72,6 +72,17 @@ describe("dashpay_send_request (fixture, as requests.rs)", () => {
     });
   });
 
+  it("takes a username DPNS can hold (up to 63 characters), though a name registered here stops at 23", async () => {
+    install();
+    const name = (n: number) => Array.from({ length: n }, (_, i) => "abcdefghjk"[i % 10]).join("");
+    for (const bad of [name(64), "ab", "-abc", "abc-", "ab_cd"])
+      await expect(cmd.dashpaySendRequest(W, ME, IDENTITY.mallory, null, bad, await grant())).rejects.toMatchObject({ code: "invalid_argument" });
+    expect((await cmd.checkUsername(name(24))).valid).toBe(false);
+    expect((await cmd.checkUsername("ab--cd")).valid).toBe(false);
+    expect((await cmd.dashpaySendRequest(W, ME, IDENTITY.mallory, null, `${name(63)}.dash`, await grant())).kind).toBe("pending");
+    expect((await cmd.dashpaySendRequest(W, ME, IDENTITY.maxine, null, "ab--cd", await grant())).kind).toBe("pending");
+  });
+
   it("refuses in the engine's order: ids, scan, eligibility, credits, grant", async () => {
     const f = install();
     await expect(cmd.dashpaySendRequest(W, ME, "nope", null, null, "g")).rejects.toMatchObject({ code: "invalid_argument" });

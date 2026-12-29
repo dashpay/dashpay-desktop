@@ -33,7 +33,13 @@
     "windowMinHeight": 600,
     "statusBarHeight": 28,
     "statusProgressWidth": 120,
-    "detailLabelWidth": 160
+    "detailLabelWidth": 160,
+    "compactMaxWidth": 700,
+    "compactPagePaddingH": 16,
+    "compactTopBarHeight": 52,
+    "tabBarHeight": 56,
+    "touchTargetMin": 44,
+    "compactSheetRadius": 20
   },
   "DashMotion": {
     "standard": 0.35,

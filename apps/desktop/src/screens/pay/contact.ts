@@ -5,23 +5,21 @@
 
 import { createElement, type ReactNode } from "react";
 import { hasCode, type Backend } from "../../api/backend";
-import type { AppError, AuthGrant, ContactDetailInfo, ContactList, ContactSummaryInfo, CredentialSpec, EligibilityName, LockResolutionName, LockStateName, PaymentSourceName, UserHit, UserRelation } from "../../api/generated/types";
+import type { AppError, AuthGrant, ContactDetailInfo, ContactList, ContactSummaryInfo, CredentialSpec, EligibilityName, LockResolutionName, LockStateName, PaymentSourceName, PaymentTarget, UserHit, UserRelation } from "../../api/generated/types";
 import { actionError } from "../../contacts/actions";
 import { cardLine } from "../../contacts/add";
-import { avatarLetters, networkHits, shownName, subtitle, type ContactsOwner } from "../../contacts/model";
+import { avatarLetters, networkHits, shownName, subtitle, type ContactsOwner, type Named } from "../../contacts/model";
 import { payNote } from "../../contacts/pane";
 import { messageTable, t } from "../../i18n";
 import { en } from "../../i18n/en";
-import type { PayNotice } from "./model";
+import { isContact, type PayNotice, type PayRecipient } from "./model";
 import { platformOffText } from "../../api/platformHold";
-
-type Named = Pick<ContactSummaryInfo, "contact" | "alias" | "displayName" | "username">;
 
 /** How a payee shows on the strip, in the picker, on the payee card and the confirm sheet (D5). */
 export interface Payee {
   contact: string;
   name: string;
-  /** `@username`, when the name is not it. */
+  /** `@username`, or the shortened identity id without one; `null` when it is the name. */
   sub: string | null;
   letters: string;
 }
@@ -50,10 +48,16 @@ export function noOwner(owner: Exclude<ContactsOwner, { kind: "identity" | "star
   }
 }
 
+export function usernameProblem(owner: ContactsOwner) {
+  if (owner.kind === "identity") return null;
+  if (owner.kind !== "join") return { text: t("pay.error.noIdentity"), join: false };
+  const note = noOwner(owner);
+  return { text: note.message ?? note.title, join: note.next === "join" };
+}
+
 // ---------------------------------------------------------------- the picker (D4)
 
 export interface PickerRow extends Payee {
-  unverified: boolean;
   /** Why it cannot be paid now (selecting it shows the banner), else `null`. */
   reason: string | null;
 }
@@ -71,7 +75,7 @@ const GROUP_TITLES = messageTable("pay.contact.groups", ["contacts", "requests"]
 export function pickerGroups(list: ContactList | undefined): PickerGroup[] {
   const groups: PickerGroup[] = [];
   for (const id of ["contacts", "requests"] as const) {
-    const rows = (list?.sections.find((s) => s.section === id)?.contacts ?? []).map((c) => ({ ...payeeOf(c), unverified: c.unverified, reason: rowReason(c) }));
+    const rows = (list?.sections.find((s) => s.section === id)?.contacts ?? []).map((c) => ({ ...payeeOf(c), reason: rowReason(c) }));
     if (rows.length > 0) groups.push({ id, title: GROUP_TITLES[id], rows });
   }
   return groups;
@@ -282,6 +286,8 @@ export async function acceptUnderLease(
     identity: string;
     from: string;
     spendCap: number;
+    /** The payment that follows, the only one the lease then signs. */
+    pays: PaymentTarget;
     credential: CredentialSpec;
     /** The grants come from an encrypted vault's signing window (no passphrase typed): a window
      * that ends before the lease drops them, and the passphrase is what asks again. */
@@ -294,7 +300,7 @@ export async function acceptUnderLease(
     grants = await api.authorizeSet(
       [
         { kind: "platformOp", maxDuffs, maxCredits },
-        { kind: "spend", maxDuffs: a.spendCap },
+        { kind: "payment", maxDuffs: a.spendCap, to: a.pays },
       ],
       a.walletId,
       a.credential,
@@ -335,3 +341,7 @@ export const acceptedText = (name: string) => t("pay.contact.accepted", { name }
 
 /** An accept's refusal: DP2-09's wording, or Dash Platform off this session (C7); nothing was paid. */
 export const acceptFailedText = (e: unknown) => platformOffText(e) ?? `${actionError(e)} ${t("pay.contact.nothingPaid")}`;
+
+/** Whether the review names the payee `recipient` pays: the same two identities, whatever the name line says. */
+export const reviewNames = (recipient: PayRecipient, shown: { identity: string; payee: Payee } | undefined): boolean =>
+  isContact(recipient) ? shown?.identity === recipient.identity && shown.payee.contact === recipient.contact : shown === undefined;

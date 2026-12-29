@@ -9,7 +9,8 @@
 
 import type { AppError } from "../api/generated/commands";
 import { BANNED_REJECTION, COLLATERAL_UNRESOLVED, inProgress } from "../governance/model";
-import type { GovernanceInfo, GovernanceSyncState, MyProposal, MyProposalState, ProposalDetail, ProposalDraft, ProposalFieldName, ProposalRow, ProposalStatusName, SuperblockDate, ThemeName, VoteCast, VoteOutcomeName, VoteTally, VotingMasternode, WeightRange } from "../api/generated/types";
+import { rememberTurnedOff } from "../governance/turnedOff";
+import type { GovernanceInfo, GovernanceSyncState, MyProposal, MyProposalState, ProposalDetail, ProposalDraft, ProposalFieldName, ProposalRow, ProposalStatusName, SuperblockDate, ThemeName, UnsentVote, VoteCast, VoteOutcomeName, VoteTally, VotingMasternode, WeightRange } from "../api/generated/types";
 import type { Ctx, Handlers } from "./handlers";
 import type { ListFacts } from "../api/generated/types";
 import type { MasternodesWorld } from "./masternodes";
@@ -33,7 +34,7 @@ const TIP = 2_372_666;
 const NEXT = 2_375_048;
 /** `proposal_fee` (MG-06 D16) and the fee transaction's network fee. */
 export const PROPOSAL_FEE = COIN;
-export const FEE_NETWORK = 227;
+export const FEE_NETWORK = 22_700;
 const BUDGET = 6_018 * COIN;
 const THRESHOLD = 357;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -56,9 +57,11 @@ export interface GovernanceWorld {
   /** The tip list's masternodes whose voting key the main wallet derives (a watch-only wallet's
    * xpub-derived keys are the same). Tracked masternodes with a matching added voting key follow
    * them (`voters`). */
-  masternodes: Omit<VotingMasternode, "currentVote" | "voteTime" | "keyLastVote" | "keyLastVoteTime">[];
+  masternodes: Omit<VotingMasternode, "currentVote" | "voteTime" | "changeAfter" | "unsentVote" | "keyLastVote" | "keyLastVoteTime">[];
   /** Votes seen, by proposal then ProTx hash. */
   votes: Record<string, Record<string, FixtureVote>>;
+  /** The votes cast here that no peer took, by proposal and proTxHash. */
+  unsent: Record<string, Record<string, UnsentVote>>;
   /** Tracked masternodes whose collateral outpoint isn't resolved yet (MG-02 D80): listed, refused at vote. */
   collateralUnresolved: string[];
   /** `vote` refuses these masternodes with the reason (a store refusal, mg-engine §2.4). */
@@ -171,6 +174,7 @@ export const newGovernanceWorld = (): GovernanceWorld => ({
   phaseOnStart: "synced",
   proposals: structuredClone(FIXTURE_PROPOSALS),
   masternodes: structuredClone(FIXTURE_MASTERNODES),
+  unsent: {},
   votes: { [h("1")]: { [MN_A]: { outcome: "yes", time: NOW - 40 * 60 } }, [h("2")]: { [MN_A]: { outcome: "yes", time: NOW - 3 * 86_400 }, [MN_B]: { outcome: "yes", time: NOW - 3 * 86_400 } } },
   refuse: {},
   collateralUnresolved: [],
@@ -274,10 +278,13 @@ function voters(world: World, added: AddedVoters): GovernanceWorld["masternodes"
 
 function votingFor(world: World, proposal: string, added: AddedVoters): VotingMasternode[] {
   const seen = world.governance.votes[proposal] ?? {};
+  const unsent = world.governance.unsent[proposal] ?? {};
   return voters(world, added).map((m) => ({
     ...m,
     currentVote: seen[m.proTxHash]?.outcome ?? null,
     voteTime: seen[m.proTxHash]?.time ?? null,
+    changeAfter: seen[m.proTxHash] ? seen[m.proTxHash].time + 3600 : null,
+    unsentVote: unsent[m.proTxHash] ?? null,
     keyLastVote: null,
     keyLastVoteTime: null,
   }));
@@ -405,6 +412,9 @@ export function governanceHandlers({
         const before = seen[proTxHash];
         if (before && NOW - before.time < 3600) return refused("too_often");
         seen[proTxHash] = { outcome, time: NOW };
+        const unsent = (g.unsent[proposal] ??= {});
+        if (g.sync.peers === 0) unsent[proTxHash] = { outcome, missed: false };
+        else delete unsent[proTxHash];
         // The tally follows (estimates only; the ranges stay as they were).
         const t = p.row.tally;
         if (before) t[before.outcome] = range(t[before.outcome].estimate - m.weight);
@@ -574,6 +584,17 @@ export function governanceScenarios(base: Base) {
       w.governance.mine[id(w)] = [EVERY_STATE[1]];
       return w;
     },
+    /** The status bar at its fullest: the voting item beside Shielded's first scan, or its failed pass. */
+    "governance-shielded-syncing": (t: ThemeName | null) => {
+      const w = governanceBase(base, t);
+      Object.assign(w.pending.shielded!, { ready: false, balance: "0", scan: { checked: 42_000, total: 100_000 } });
+      return w;
+    },
+    "governance-shielded-failed": (t: ThemeName | null) => {
+      const w = governanceBase(base, t);
+      w.pending.shielded!.lastPassFailed = true;
+      return w;
+    },
     /** The `gov-mine` mock: an own proposal in every MG-06 state. */
     "governance-mine": (t: ThemeName | null) => {
       const w = governanceBase(base, t);
@@ -587,7 +608,13 @@ export function governanceScenarios(base: Base) {
       return w;
     },
     /** Sync off (D6): the Disabled state with Turn on. */
-    "governance-disabled": (t: ThemeName | null) => governanceBase(base, t, { enabled: false, sync: disabled() }),
+    /** Turned off by its user (Settings ▸ Advanced): opening Masternodes leaves it off. */
+    "governance-disabled": (t: ThemeName | null) => {
+      for (const network of ["mainnet", "testnet"]) rememberTurnedOff(network, true);
+      return governanceBase(base, t, { enabled: false, sync: disabled() });
+    },
+    /** Off because it was never turned on: opening Masternodes turns it on. */
+    "governance-never-on": (t: ThemeName | null) => governanceBase(base, t, { enabled: false, sync: disabled() }),
     /** No peer serves governance data. */
     "governance-failed": (t: ThemeName | null) => {
       const w = governanceBase(base, t, {

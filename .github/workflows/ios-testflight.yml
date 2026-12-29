@@ -1,0 +1,443 @@
+name: iOS TestFlight
+
+# TestFlight builds of the phone app (docs/release/MOBILE-CANDIDATES.md, "TestFlight"). Every release tag is uploaded and
+# goes to the internal group and to the testers behind the public link; a manual run is a dry run unless it says otherwise.
+# This workflow always runs from main. It starts beside release.yml's run of the tag and doesn't wait for its result.
+#   check  main's scripts decide whether that run is a release tag's, and which commit is built (ios-testflight-tag.sh).
+#   build  no environment and no secret: the unsigned archive of that commit, built with its own scripts, as release.yml's
+#          ios job builds it.
+#   sign   builds nothing: the only job that sees the signing secrets, through the `testflight` environment. With main's
+#          scripts it signs that archive, exports the .ipa, runs every gate and, unless it is a dry run, uploads it. A
+#          repeated run skips an upload that App Store Connect already has and does the rest.
+#   again  starts ios-testflight-again.yml when GitHub had no free machine for a job; never after a job that ran.
+#   report opens the issue "Nightly failure: TestFlight upload of a release tag" when a tag's run fails, and closes it.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [requested]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build, vX.Y.Z or vX.Y.Z-rc.N (empty = main, as a dry run)
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: Build, sign and validate without uploading to App Store Connect
+        type: boolean
+        required: true
+        default: true
+      what_to_test:
+        description: What testers read under "What to Test" (empty = the highlights of the version's release notes)
+        type: string
+        required: false
+        default: ''
+      mac:
+        description: Mac that signs and uploads. GitHub can be short of arm64 ones; the build always needs one
+        type: choice
+        options: [arm64, intel]
+        required: true
+        default: arm64
+
+run-name: iOS TestFlight ${{ github.event.workflow_run.head_branch || inputs.tag || 'main' }}${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && ' (dry run)' || '' }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Is this a release tag?
+    # Saves a runner for the many other Release runs; the script decides.
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch'
+      || (github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      go: ${{ steps.tag.outputs.go }}
+      upload: ${{ steps.tag.outputs.upload }}
+      tag: ${{ steps.tag.outputs.tag }}
+      sha: ${{ steps.tag.outputs.sha }}
+      version: ${{ steps.tag.outputs.version }}
+      short: ${{ steps.tag.outputs.short }}
+      code: ${{ steps.tag.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          TAG: ${{ github.event.workflow_run.head_branch || inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: ci/github/ios-testflight-tag.sh
+
+  build:
+    name: Build the unsigned archive
+    needs: check
+    if: ${{ needs.check.outputs.go == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      PROTOC_VERSION: "29.3"
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          persist-credentials: false
+      - name: Check Xcode
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          [[ -d "$DEVELOPER_DIR" ]] || { echo "::error::pinned Xcode not found at $DEVELOPER_DIR"; exit 1; }
+      - name: The app's version is the tag's
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ -z "$TAG" ]] || export GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$TAG"
+          ci/github/release-version.sh
+      - name: Rust toolchain and iOS target
+        working-directory: rust
+        run: |
+          ../ci/github/retry.sh 3 rustup toolchain install
+          ../ci/github/retry.sh 3 rustup target add aarch64-apple-ios
+          rustc --version
+      - uses: ./.github/actions/pinned-sources
+        with:
+          cache: 'false'
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install renderer dependencies
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile
+      - name: xcodebuild archive (code signing off)
+        env:
+          DW_WALLETCONNECT_DEFAULT_PROJECT_ID: ${{ vars.DW_WALLETCONNECT_PROJECT_ID }}
+          IOS_ARCHIVE_OUT: ${{ runner.temp }}/DashPay.xcarchive.tar
+        run: ci/github/ios-release-build.sh "$RUNNER_TEMP/dist" "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-testflight-archive
+          path: ${{ runner.temp }}/DashPay.xcarchive.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  sign:
+    name: Sign, check and upload
+    needs: [check, build]
+    # Two runs of one tag: the second waits, finds the build in App Store Connect and uploads nothing.
+    concurrency:
+      group: ios-testflight-${{ needs.check.outputs.tag || 'main' }}-${{ needs.check.outputs.upload }}
+      cancel-in-progress: false
+    # Both have the same Xcode. The job compiles nothing, so the Mac's own architecture doesn't matter.
+    runs-on: ${{ inputs.mac == 'intel' && 'macos-26-intel' || 'macos-26' }}
+    timeout-minutes: 90
+    environment: testflight
+    defaults:
+      run:
+        shell: bash
+    env:
+      APPLE_TEAM_ID: 44RJ69WHFF
+      APPLE_EXPECTED_ORG_NAME: The Dash Foundation, Inc.
+      BUNDLE_ID: org.dash.wallet.mobile
+      BETA_GROUP: DashPay Desktop Internal
+      PUBLIC_LINK: https://testflight.apple.com/join/paJDbEfq
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+      SHORT_VERSION: ${{ needs.check.outputs.short }}
+      BUILD_NUMBER: ${{ needs.check.outputs.code }}
+    steps:
+      - name: Check configuration
+        env:
+          HAS_APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID != '' }}
+          HAS_APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID != '' }}
+          HAS_APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 != '' }}
+          HAS_APPLE_DISTRIBUTION_CERTIFICATE_BASE64: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE_BASE64 != '' }}
+          HAS_APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD != '' }}
+          HAS_IOS_APPSTORE_PROFILE_BASE64: ${{ secrets.IOS_APPSTORE_PROFILE_BASE64 != '' }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in APP_STORE_CONNECT_API_KEY_ID APP_STORE_CONNECT_API_ISSUER_ID \
+            APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 APPLE_DISTRIBUTION_CERTIFICATE_BASE64 \
+            APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD IOS_APPSTORE_PROFILE_BASE64; do
+            has="HAS_$name"
+            if [[ "${!has}" != true ]]; then
+              echo "::error::Missing secret $name in the testflight environment"
+              missing=1
+            fi
+          done
+          [[ "$APPLE_TEAM_ID" == 44RJ69WHFF ]] || { echo '::error::Apple team id is not the pinned team'; missing=1; }
+          [[ "$BUNDLE_ID" == org.dash.wallet.mobile ]] || { echo '::error::bundle id changed unexpectedly'; missing=1; }
+          exit "$missing"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }} # main's, never the tag's
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ios-testflight-archive
+          path: ${{ runner.temp }}/unsigned
+
+      - name: Install signing certificate and profile
+        id: signing
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.IOS_APPSTORE_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          signing="$RUNNER_TEMP/signing"
+          mkdir -m 700 "$signing"
+          echo "SIGNING_DIR=$signing" >> "$GITHUB_ENV"
+          keychain="$signing/app-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 32)"
+          echo '::add-mask::'"$keychain_password"
+          printf '%s' "$CERTIFICATE_BASE64" | base64 --decode > "$signing/distribution.p12"
+          printf '%s' "$PROFILE_BASE64" | base64 --decode > "$signing/profile.mobileprovision"
+          security cms -D -i "$signing/profile.mobileprovision" -o "$signing/profile.plist"
+          security list-keychains -d user > "$signing/original-keychains.txt"
+          original_default="$(security default-keychain -d user | sed -e 's/^[[:space:]]*"//' -e 's/"$//')"
+          {
+            echo "SIGNING_KEYCHAIN_PATH=$keychain"
+            echo "ORIGINAL_DEFAULT_KEYCHAIN=$original_default"
+          } >> "$GITHUB_ENV"
+          existing=()
+          while IFS= read -r line; do
+            line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*"//' -e 's/"$//')"
+            [[ -n "$line" ]] && existing+=("$line")
+          done < "$signing/original-keychains.txt"
+          [[ ${#existing[@]} -gt 0 ]] || existing=("$HOME/Library/Keychains/login.keychain-db")
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$signing/distribution.p12" -P "$CERTIFICATE_PASSWORD" -f pkcs12 -t cert \
+            -T /usr/bin/codesign -T /usr/bin/security -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          security default-keychain -d user -s "$keychain"
+          security list-keychains -d user -s "$keychain" "${existing[@]}"
+          rm -f "$signing/distribution.p12"
+          identities="$(security find-identity -v -p codesigning "$keychain" | grep -E '^ +[0-9]+\) [0-9A-F]{40} "Apple Distribution: ' || true)"
+          [[ "$(printf '%s' "$identities" | grep -c . || true)" == 1 ]] || {
+            echo '::error::Expected exactly one Apple Distribution identity in the certificate'; exit 1;
+          }
+          sha1="$(printf '%s' "$identities" | awk '{print $2}')"
+          security find-certificate -a -Z -p "$keychain" | awk -v want="$sha1" '
+            /^SHA-1 hash:/ { keep = ($3 == want) }
+            keep && /-----BEGIN CERTIFICATE-----/ { printing = 1 }
+            printing { print }
+            /-----END CERTIFICATE-----/ { printing = 0 }' > "$signing/distribution.pem"
+          openssl x509 -in "$signing/distribution.pem" -noout >/dev/null
+          uuid="$(plutil -extract UUID raw -o - "$signing/profile.plist")"
+          echo "IOS_PROFILE_UUID=$uuid" >> "$GITHUB_ENV"
+          for dir in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            mkdir -p "$dir"
+            cp "$signing/profile.mobileprovision" "$dir/$uuid.mobileprovision"
+          done
+          cert_serial="$(openssl x509 -in "$signing/distribution.pem" -noout -serial | sed 's/^serial=//')"
+          echo "SIGNING_IDENTITY=$sha1" >> "$GITHUB_ENV"
+          echo "profile_uuid=$uuid" >> "$GITHUB_OUTPUT"
+          echo "cert_serial=$cert_serial" >> "$GITHUB_OUTPUT"
+
+      - name: Signing gate for certificate and profile
+        env:
+          SIGNING_NAME_DENYLIST: ${{ secrets.SIGNING_NAME_DENYLIST }}
+        run: |
+          set -euo pipefail
+          rc=0
+          ci/github/ios-signing-gate.sh cert "$SIGNING_DIR/distribution.pem" | tee -a "$GITHUB_STEP_SUMMARY" || rc=1
+          ci/github/ios-signing-gate.sh profile "$SIGNING_DIR/profile.plist" "$BUNDLE_ID" | tee -a "$GITHUB_STEP_SUMMARY" || rc=1
+          exit "$rc"
+
+      - name: Sign the archive
+        run: |
+          set -euo pipefail
+          tar -C "$SIGNING_DIR" -xf "$RUNNER_TEMP/unsigned/DashPay.xcarchive.tar" DashPay.xcarchive # and nothing beside it
+          ci/github/ios-sign-archive.sh "$SIGNING_DIR/DashPay.xcarchive" "$SIGNING_DIR/profile.mobileprovision" "$SIGNING_IDENTITY"
+          ci/github/ios-signing-gate.sh app "$SIGNING_DIR/DashPay.xcarchive/Products/Applications/DashPay.app/Info.plist" \
+            "$BUNDLE_ID" "$SHORT_VERSION" "$BUILD_NUMBER" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Export signed IPA
+        id: export
+        run: |
+          set -euo pipefail
+          options="$RUNNER_TEMP/ExportOptions.plist"
+          plutil -create xml1 "$options"
+          plutil -insert method -string app-store-connect "$options"
+          plutil -insert destination -string export "$options"
+          plutil -insert teamID -string "$APPLE_TEAM_ID" "$options"
+          plutil -insert signingStyle -string manual "$options"
+          plutil -insert signingCertificate -string 'Apple Distribution' "$options"
+          plutil -insert manageAppVersionAndBuildNumber -bool NO "$options"
+          plutil -insert uploadSymbols -bool YES "$options"
+          plutil -insert provisioningProfiles -dictionary "$options"
+          /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:$BUNDLE_ID string $IOS_PROFILE_UUID" "$options"
+          export_dir="$RUNNER_TEMP/export"
+          xcodebuild -exportArchive -archivePath "$SIGNING_DIR/DashPay.xcarchive" -exportPath "$export_dir" \
+            -exportOptionsPlist "$options" > "$RUNNER_TEMP/export.log" 2>&1 || { tail -n 60 "$RUNNER_TEMP/export.log"; exit 1; }
+          ipa="$(find "$export_dir" -maxdepth 1 -name '*.ipa' -print -quit)"
+          [[ -n "$ipa" ]] || { echo '::error::xcodebuild exported no .ipa'; exit 1; }
+          echo "ipa=$ipa" >> "$GITHUB_OUTPUT"
+
+      - name: Signing gate for exported IPA
+        env:
+          IPA: ${{ steps.export.outputs.ipa }}
+          SIGNING_NAME_DENYLIST: ${{ secrets.SIGNING_NAME_DENYLIST }}
+        run: |
+          set -euo pipefail
+          ci/github/ios-signing-gate.sh ipa "$IPA" "$BUNDLE_ID" "$SHORT_VERSION" "$BUILD_NUMBER" "$IOS_PROFILE_UUID" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Install App Store Connect API key
+        env:
+          API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
+          API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$API_KEY_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo '::error::App Store Connect key id must be 10 characters'; exit 1; }
+          keys="$RUNNER_TEMP/private_keys"
+          mkdir -m 700 "$keys"
+          printf '%s' "$API_PRIVATE_KEY_BASE64" | base64 --decode > "$keys/AuthKey_$API_KEY_ID.p8"
+          chmod 600 "$keys/AuthKey_$API_KEY_ID.p8"
+          openssl pkey -in "$keys/AuthKey_$API_KEY_ID.p8" -noout >/dev/null
+          echo "ASC_KEYS_DIR=$keys" >> "$GITHUB_ENV"
+
+      - name: App Store Connect preflight (read-only)
+        env:
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/private_keys/AuthKey_${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}.p8
+          CERT_SERIAL: ${{ steps.signing.outputs.cert_serial }}
+          SIGNING_NAME_DENYLIST: ${{ secrets.SIGNING_NAME_DENYLIST }}
+        run: |
+          set -euo pipefail
+          node ci/github/ios-testflight-asc.mjs preflight | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload to TestFlight
+        if: ${{ needs.check.outputs.upload == 'true' }}
+        env:
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/private_keys/AuthKey_${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}.p8
+          SIGNING_NAME_DENYLIST: ${{ secrets.SIGNING_NAME_DENYLIST }}
+          IPA: ${{ steps.export.outputs.ipa }}
+        run: |
+          set -euo pipefail
+          export APP_VERSION="$SHORT_VERSION"
+          known="$(node ci/github/ios-testflight-asc.mjs uploaded)"
+          if [[ "$known" == true ]]; then
+            echo '- App Store Connect already has this build; nothing was uploaded.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # A build that Apple refused earlier under this number is not the result of this upload.
+          echo "REFUSED_BUILD_ID=${known#false}" >> "$GITHUB_ENV"
+          if ! API_PRIVATE_KEYS_DIR="$ASC_KEYS_DIR" xcrun altool --upload-app --type ios --file "$IPA" \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" --output-format normal; then
+            # A build shows up minutes after its upload, so an earlier attempt's can be there by now.
+            echo '::warning::the upload failed; checking whether App Store Connect has the build anyway'
+            known="$(WAIT_MINUTES=10 node ci/github/ios-testflight-asc.mjs uploaded)"
+            [[ "$known" == true ]] || { echo '::error::the upload failed and App Store Connect does not have the build'; exit 1; }
+          fi
+          echo '- App Store Connect has the signed IPA.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Internal and public testers
+        if: ${{ needs.check.outputs.upload == 'true' }}
+        env:
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/private_keys/AuthKey_${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}.p8
+          WHAT_TO_TEST: ${{ inputs.what_to_test }}
+          SIGNING_NAME_DENYLIST: ${{ secrets.SIGNING_NAME_DENYLIST }}
+        run: |
+          set -euo pipefail
+          APP_VERSION="$SHORT_VERSION" node ci/github/ios-testflight-asc.mjs post | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove signing material
+        if: always()
+        run: |
+          set -uo pipefail
+          if [[ -n "${ORIGINAL_DEFAULT_KEYCHAIN:-}" ]]; then
+            security default-keychain -d user -s "$ORIGINAL_DEFAULT_KEYCHAIN" || true
+          fi
+          if [[ -f "${SIGNING_DIR:-}/original-keychains.txt" ]]; then
+            original=()
+            while IFS= read -r line; do
+              line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*"//' -e 's/"$//')"
+              [[ -n "$line" ]] && original+=("$line")
+            done < "$SIGNING_DIR/original-keychains.txt"
+            (( ${#original[@]} > 0 )) && security list-keychains -d user -s "${original[@]}" || true
+          fi
+          if [[ -n "${SIGNING_KEYCHAIN_PATH:-}" && -f "$SIGNING_KEYCHAIN_PATH" ]]; then
+            security delete-keychain "$SIGNING_KEYCHAIN_PATH" || true
+          fi
+          if [[ -n "${IOS_PROFILE_UUID:-}" ]]; then
+            rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/$IOS_PROFILE_UUID.mobileprovision"
+            rm -f "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$IOS_PROFILE_UUID.mobileprovision"
+          fi
+          rm -rf "${SIGNING_DIR:-}" "$RUNNER_TEMP/private_keys" "$RUNNER_TEMP/export" "$RUNNER_TEMP/ExportOptions.plist"
+
+  again:
+    name: Did GitHub drop a job?
+    needs: [check, build, sign]
+    # GitHub calls a dropped job "abandoned" here, also when it is `check`, which then says nothing about the tag.
+    # Only main's script gets the write permission: a manual run on another branch ends in `check`.
+    if: >-
+      ${{ always() && github.ref == 'refs/heads/main' && needs.sign.result != 'success' && (needs.check.outputs.go == 'true'
+      || (needs.check.result != 'success' && needs.check.result != 'skipped')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    outputs:
+      dropped: ${{ steps.look.outputs.dropped }}
+      again: ${{ steps.look.outputs.again }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start it again if so
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUBJECT: ${{ github.event.workflow_run.head_branch || inputs.tag || 'main' }}
+        run: ci/github/ios-testflight-again.sh check
+
+  report:
+    name: Report a tag's result
+    needs: [check, build, sign, again]
+    if: >-
+      ${{ always() && github.event_name == 'workflow_run' && needs.again.outputs.again != 'true'
+      && (needs.check.outputs.go == 'true' || (needs.check.result != 'success' && needs.check.result != 'skipped')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.again.outputs.dropped == 'true' && 'dropped' || needs.sign.result }}
+          TAG: ${{ github.event.workflow_run.head_branch }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: ci/github/ios-testflight-issue.sh "$RESULT" "TestFlight upload of a release tag" "$TAG" "$RUN"

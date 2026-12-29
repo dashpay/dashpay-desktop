@@ -3,11 +3,15 @@
 // `LockModel.attempt` (U-02 D12), as each counts a failure in the vault. Passphrases stay in the
 // call that uses them; a model keeps none past its step.
 
+import { LOCK_ON_LEAVE_SECS } from "./autoLock";
 import { hasCode, type Backend } from "../api/backend";
+import { lockUnanswered } from "../api/lockGate";
 import { forgetWalletLocalState } from "../app/walletLocalState";
-import type { CredentialSpec, LockStatus } from "../api/generated/types";
+import type { CredentialSpec, LockStatus, WalletLoadStatus } from "../api/generated/types";
+import { isolated, unitName, type Chain } from "../format/amount";
 import { walletDisplayName } from "../format/walletName";
 import { LockModel } from "../onboarding/lock";
+import { accountOf } from "../onboarding/trezorPath";
 import { withTable } from "../dashpay/status";
 import { formatLocale, messageTable, t } from "../i18n";
 import { settings } from "../i18n/catalog/settings";
@@ -21,16 +25,14 @@ export const SecurityText = withTable(
     "encrypted",
     "notEncrypted",
     "encryptHint",
+    "encryptUnclear",
     "encryptedLocked",
     "oldKeyNotRemoved",
     "passphraseChanged",
     "sameAsOld",
     "quickUnlockUnavailable",
     "requireAuthentication",
-    "requireAuthenticationHint",
-    "signingWindowHint",
     "spendLimit",
-    "spendLimitHint",
     "encryptFirst",
     "autohideBalance",
     "lockedAutomatically",
@@ -45,6 +47,8 @@ export const SecurityText = withTable(
     autoLockSeconds: (secs: number) =>
       secs % 60 === 0 ? duration("minutes", secs / 60) : duration("seconds", secs),
     wipeKeeps: (dir: string) => t("settings.security.wipeKeeps", { dir }),
+    /** Copies of earlier vaults a recovery left: deleting the vault keeps them (D47). */
+    wipeKeepsCopies: (count: number) => t("settings.security.wipeKeepsCopies", { count }),
     wipeNoList: (why: string) => t("settings.security.wipeNoList", { reason: why }),
     /** The wallets are gone but not all of the vault: dw-vault deletes the vault file before its
      * older copies, so what is left on disk is not known (D33, D45). */
@@ -55,32 +59,29 @@ export const SecurityText = withTable(
 );
 
 
-/** The label Settings shows for a spend-limit value, in duffs. */
-export function spendLimitLabel(duffs: number): string {
-  return SPEND_LIMITS.find((c) => c.duffs === duffs)?.label ?? t("settings.security.duffs", { amount: String(duffs) });
+const SPEND_LIMIT_DUFFS = [0, 10_000_000, 50_000_000, 100_000_000, 500_000_000];
+
+/** The label Settings shows for a spend-limit value, in duffs, on `chain`. */
+export function spendLimitLabel(duffs: number, chain: Chain): string {
+  const unit = SPEND_LIMIT_DUFFS.includes(duffs) ? "DASH" : "duffs";
+  const amount = unit === "DASH"
+    ? new Intl.NumberFormat(formatLocale(undefined), { maximumFractionDigits: 8 }).format(duffs / 1e8)
+    : String(duffs);
+  const label = t("settings.security.amountWithUnit", { amount, unit: unitName(unit, chain) });
+  return t.language.dir === "rtl" ? isolated(label) : label;
 }
 
-const dash = (duffs: number) => ({
-  duffs,
-  get label() {
-    return t("settings.security.dash", { amount: new Intl.NumberFormat(formatLocale(undefined), { maximumFractionDigits: 8 }).format(duffs / 1e8) });
-  },
-});
+/** The iOS spending-limit options, in duffs, labelled for `chain`. */
+export function spendLimits(chain: Chain): { duffs: number; label: string }[] {
+  return SPEND_LIMIT_DUFFS.map((duffs) => ({ duffs, label: spendLimitLabel(duffs, chain) }));
+}
 
-/** The iOS spending-limit options, in duffs. The signing window and quick unlock share them. */
 /** The engine's default limit (dw-vault `DEFAULT_QUICK_UNLOCK_SPEND_LIMIT`, 0.5 DASH): what "Set limit
  * again…" offers for a limit that can't be read; the picker offers the others. */
 export const DEFAULT_SPEND_LIMIT = 50_000_000;
 
-export const SPEND_LIMITS: { duffs: number; label: string }[] = [
-  dash(0),
-  dash(10_000_000),
-  dash(50_000_000),
-  dash(100_000_000),
-  dash(500_000_000),
-];
-
-/** The auto-lock choices (IOS-015 without "Immediately", D12): seconds, `null` = Never. */
+/** The auto-lock choices (IOS-015 without "Immediately", D12): seconds, `null` = Never. A phone
+ * also offers "Immediately" (`LOCK_ON_LEAVE_SECS`), first: `autoLockChoices`. */
 export const AUTO_LOCK_CHOICES: { secs: number | null; label: string }[] = [
   {
     secs: null,
@@ -102,6 +103,17 @@ export const AUTO_LOCK_CHOICES: { secs: number | null; label: string }[] = [
   })),
 ];
 
+const IMMEDIATELY = {
+  secs: LOCK_ON_LEAVE_SECS,
+  get label() {
+    return t("settings.security.immediately");
+  },
+};
+
+/** The choices the device offers: a phone's start with "Immediately" and end with "Never". */
+export const autoLockChoices = (mobile: boolean): { secs: number | null; label: string }[] =>
+  mobile ? [IMMEDIATELY, ...AUTO_LOCK_CHOICES.slice(1), AUTO_LOCK_CHOICES[0]] : AUTO_LOCK_CHOICES;
+
 /** The ends of a typed sentence are trimmed and it is NFC-normalized; case and inner spacing must
  * match. The sentence in the app's language is read at check time, and English always works. */
 const accepted = (s: string) => s.normalize("NFC").trim();
@@ -117,8 +129,13 @@ export const vaultCredential = (encrypted: boolean, pass: string): CredentialSpe
 /** Encrypt wallet (QT-111, D9): the new passphrase twice, a `changeCredential` grant with the
  * unencrypted vault's own credential, then `encryptVault`. The vault ends locked. */
 export class EncryptModel extends Model {
-  step: "form" | "working" | "done" = "form";
+  /** `unclear`: it failed, and the new passphrase may be in force all the same. */
+  step: "form" | "working" | "done" | "unclear" = "form";
   error: string | null = null;
+  /** The person closed the sheet with what it says now. */
+  read = false;
+  /** The engine was asked: what the sheet says is its answer, not a slip in the form. */
+  asked = false;
 
   constructor(private readonly api: Pick<Backend, "authorize" | "encryptVault" | "revokeGrant">) {
     super();
@@ -131,9 +148,12 @@ export class EncryptModel extends Model {
 
   async encrypt(text: string, confirmation: string) {
     if (this.step !== "form") return;
+    this.asked = false;
     const problem = passphraseProblem(text, confirmation);
     if (problem) return this.#fail(problem);
     this.error = null;
+    this.read = false;
+    this.asked = true;
     this.step = "working";
     this.changed();
     let grant: string | null = null;
@@ -144,8 +164,9 @@ export class EncryptModel extends Model {
       this.changed();
     } catch (e) {
       if (grant) this.api.revokeGrant(grant).catch(() => {});
-      this.step = "form";
-      this.#fail(failureText(e));
+      this.step = hasCode(e, "vault.change_unclear") || lockUnanswered(e) ? "unclear" : "form";
+      // There is no old passphrase to keep.
+      this.#fail(this.step === "unclear" ? SecurityText.encryptUnclear : failureText(e));
     }
   }
 
@@ -174,6 +195,11 @@ export class ChangePassphraseModel extends Model {
 
   get message(): string | null {
     return this.error ?? this.lock.message;
+  }
+
+  /** It failed, and either passphrase may be in force: `message` says to keep both. */
+  get unclear(): boolean {
+    return this.lock.code === "vault.change_unclear";
   }
 
   edited() {
@@ -372,9 +398,18 @@ export class WipeModel extends Model {
   step: "sentence" | "passphrase" | "working" | "done" | "stopped" = "sentence";
   error: string | null = null;
   encrypted = true;
+  /** A closed wallet goes too, and whether a phrase brings it back is not known; nor is it for a list that can't be read. */
+  anyClosed = false;
+  /** Where each Trezor keeps an account past the first (`path` null: it can't be read): the wipe forgets it. */
+  trezors: { walletId: string; name: string; path: string | null; account: number | null }[] = [];
+  /** The first step showed `trezors`. */
+  #listed = false;
   readonly lock: LockModel;
 
-  constructor(private readonly api: WipeApi) {
+  constructor(
+    private readonly api: WipeApi,
+    private readonly network: string,
+  ) {
     super();
     this.lock = new LockModel(api);
   }
@@ -385,8 +420,19 @@ export class WipeModel extends Model {
     } catch (e) {
       this.error = failureText(e);
     }
+    const states = await this.api.walletLoadStates().catch(() => null);
+    this.anyClosed = states === null || states.some((w) => !w.loaded);
+    if (states && this.step === "sentence") this.#list(states);
     if (this.encrypted) await this.lock.load();
     this.changed();
+  }
+
+  #list(states: WalletLoadStatus[]) {
+    this.trezors = states
+      .filter((w) => w.trezor)
+      .map((w) => ({ walletId: w.walletId, name: walletDisplayName(w), path: w.trezorPath, account: w.trezorPath === null ? null : accountOf(this.network, w.trezorPath) }))
+      .filter((w) => w.account !== 1);
+    this.#listed = true;
   }
 
   /** The sentence must be typed exactly (whitespace at the ends aside). */
@@ -423,7 +469,15 @@ export class WipeModel extends Model {
     try {
       // Every registered wallet, closed ones too. `listWallets` holds only the open ones, so a
       // wipe built on it would delete some wallets and keep the rest (D32).
-      wallets = (await this.api.walletLoadStates()).map((s) => ({ walletId: s.walletId, name: walletDisplayName(s), loaded: s.loaded }));
+      const states = await this.api.walletLoadStates();
+      if (!this.#listed) {
+        this.#list(states);
+        if (this.trezors.length > 0) {
+          this.step = "sentence";
+          return this.changed();
+        }
+      }
+      wallets = states.map((s) => ({ walletId: s.walletId, name: walletDisplayName(s), loaded: s.loaded }));
     } catch (e) {
       return this.#stop(SecurityText.wipeNoList(failureText(e)));
     }

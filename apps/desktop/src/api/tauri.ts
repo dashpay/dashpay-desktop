@@ -2,10 +2,33 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Backend } from "./backend";
 import { absentAsUnavailable, orAbsent, orUnavailable } from "./pending";
-import { formatLocale, systemRegionLocale } from "../i18n";
+import { runTrezorOperation, type TrezorPromptApi } from "./trezorPrompt";
+import { formatLocale, regionLocale } from "../i18n";
 import * as cmd from "./generated/commands";
 import type { AppEvent, ShellEvent } from "./generated/commands";
-import type { AddressPurposeName, ChosenNetwork, DisplayUnit, FeeMode, OutPoint, JsonValue } from "./generated/types";
+import type { AddressPurposeName, AppError, ChosenNetwork, CredentialSpec, DisplayUnit, LockStatus, FeeMode, GiftInvoice, GrantPurposeSpec, OutPoint, JsonValue, SummaryRecipient } from "./generated/types";
+import { device } from "../app/device";
+import { asks } from "../services/agreed";
+import { devicePrompt, engineCredential, isBiometricCredential, isDeviceCredential, isPinCredential, pinOf } from "../app/deviceUnlock";
+import { typedAmount } from "../format/typedAmount";
+
+/** A vault is about to be sealed under `passphrase` by dw-app, which refuses one of the app's own
+ * credential markers (`\0dw:…`): a routing slip fails here, before any call is made. */
+function sealing<T>(passphrase: string, call: () => Promise<T>): Promise<T> {
+  if (passphrase.startsWith("\u0000dw:")) return Promise.reject({ code: "invalid_argument", message: "a credential marker is not a passphrase", data: null } satisfies AppError);
+  return call();
+}
+
+/** Old or new is a PIN marker: change PIN, PIN to passphrase, or passphrase or device lock to PIN.
+ * A change that went through stays done when the status cannot be read after it: `null` then. */
+function changePin(oldPassphrase: string, newPassphrase: string): Promise<LockStatus | null> {
+  if (!isPinCredential(newPassphrase)) return sealing(newPassphrase, () => cmd.pinToPassphrase(pinOf(oldPassphrase), newPassphrase));
+  const pin = pinOf(newPassphrase);
+  const statusAfter = () => cmd.lockStatus().catch(() => null);
+  if (isPinCredential(oldPassphrase)) return cmd.changePin(pinOf(oldPassphrase), pin).then(statusAfter);
+  if (isDeviceCredential(oldPassphrase)) return cmd.deviceToPin(pin, devicePrompt("confirm")).then(statusAfter);
+  return cmd.passphraseToPin(oldPassphrase, pin);
+}
 
 // Read once, when the module loads: the fixture backend's mock IPC installs its own
 // `__TAURI_INTERNALS__` later, and must not make Tauri-only tools look reachable.
@@ -41,6 +64,12 @@ export async function releaseListeners(): Promise<void> {
 /** The page's live event subscriptions (tests). */
 export const liveListenerCount = () => liveListeners.size;
 
+const TREZOR_PROMPTS: TrezorPromptApi = {
+  trezorCancel: (operationId) => cmd.trezorCancel(operationId),
+  trezorPrompt: (operationId) => cmd.trezorPrompt(operationId),
+  trezorReply: (operationId, promptId, answer, confirmation) => cmd.trezorReply(operationId, promptId, answer, confirmation),
+};
+
 /** The one `Backend`: dw-app's commands over IPC. In a fixture build outside Tauri the IPC is
  * the fixture backend's mock (src/fixture), so both modes run this same code. */
 export class IpcBackend implements Backend {
@@ -50,7 +79,21 @@ export class IpcBackend implements Backend {
     private readonly clock: () => Date = () => new Date(),
     /** The fixture's fixed locale; the system's (`undefined`) otherwise. */
     private readonly baseLocale: string | undefined = undefined,
+    /** The fixture build's choice of whether it makes PIN wallets. */
+    private readonly fixturePin: boolean = true,
   ) {}
+
+  /** PIN wallets: the fixture's choice; in the app, a phone (docs/design/MOBILE-UNLOCK.md, "App PIN"). */
+  get pinSupported(): boolean {
+    return this.kind === "fixture" ? this.fixturePin : device.info.mobile;
+  }
+
+  /** A PIN flow: the app's PIN commands; the fixture build's phone takes the PIN marker in its
+   * passphrase commands (src/fixture/phone.ts). */
+  #pin<T>(fixture: () => Promise<T>, app: () => Promise<T>): Promise<T> {
+    if (!this.pinSupported) return Promise.reject({ code: "app.pin_unavailable", message: "no app PIN here", data: null } satisfies AppError);
+    return this.kind === "fixture" ? fixture() : app();
+  }
 
   /** The base locale, or the language chosen in Settings when it is not the system's (MP-14). */
   get locale(): string | undefined {
@@ -58,33 +101,104 @@ export class IpcBackend implements Backend {
   }
 
   get regionLocale(): string | undefined {
-    return this.baseLocale ?? systemRegionLocale();
+    return this.baseLocale ?? regionLocale();
   }
 
   launchInfo = () => cmd.launchInfo();
   openNetwork = () => cmd.openNetwork(null, null);
   activeNetwork = () => cmd.activeNetwork();
   listWallets = () => cmd.listWallets();
+  walletNames = () => cmd.walletNames();
   lockStatus = () => cmd.lockStatus();
   recentNotices = () => cmd.recentNotices();
-  unlock = (passphrase: string) => cmd.unlock(passphrase);
-  unlockMixingOnly = (passphrase: string) => cmd.unlockMixingOnly(passphrase);
+  takeHeldTransactions = (network: string) => cmd.takeHeldTransactions(network);
+  // The device marker (app/deviceUnlock.ts) becomes the device commands: the engine shows the
+  // system prompt. It is never sent as a passphrase.
+  unlock = (passphrase: string) =>
+    isPinCredential(passphrase)
+      ? this.#pin(() => cmd.unlock(passphrase), () => cmd.unlockWithPin(pinOf(passphrase), false))
+      : isDeviceCredential(passphrase)
+      ? cmd.unlockWithDevice(false, devicePrompt("unlock"))
+      : isBiometricCredential(passphrase)
+        ? cmd.unlockWithBiometrics(false, devicePrompt(this.#pinWallet ? "pinUnlock" : "biometricUnlock"))
+        : cmd.unlock(passphrase);
+  unlockMixingOnly = (passphrase: string) =>
+    isPinCredential(passphrase)
+      ? this.#pin(() => cmd.unlockMixingOnly(passphrase), () => cmd.unlockWithPin(pinOf(passphrase), true))
+      : isDeviceCredential(passphrase)
+      ? cmd.unlockWithDevice(true, devicePrompt("unlock"))
+      : isBiometricCredential(passphrase)
+        ? cmd.unlockWithBiometrics(true, devicePrompt(this.#pinWallet ? "pinUnlock" : "biometricUnlock"))
+        : cmd.unlockMixingOnly(passphrase);
   lock = () => cmd.lock();
   autoLock = () => cmd.autoLock();
   lastLockReport = () => cmd.lastLockReport();
   leases = () => cmd.leases();
-  createVault = cmd.createVault;
+  createVault = (passphrase: string | null) =>
+    isPinCredential(passphrase)
+      ? this.#pin(() => cmd.createVault(passphrase), () => cmd.createVaultWithPin(pinOf(passphrase)))
+      : isDeviceCredential(passphrase)
+        ? cmd.createVaultWithDevice(devicePrompt("create"))
+        : passphrase === null
+          ? cmd.createVault(null)
+          : sealing(passphrase, () => cmd.createVault(passphrase));
+  /** The last status read named a PIN wallet: its biometric prompts go back to the pad, not to a passphrase. */
+  #pinWallet = false;
+  deviceUnlockStatus = () =>
+    orAbsent(cmd.deviceUnlockStatus()).then((status) => {
+      this.#pinWallet = status?.pin === true;
+      return status;
+    });
+  deviceUnlockPinProbe = () => orAbsent(cmd.deviceUnlockPinProbe());
+  enrollBiometricUnlock = (grantId: string) => cmd.enrollBiometricUnlock(grantId, devicePrompt("biometricEnroll"));
+  removeBiometricUnlock = () => cmd.removeBiometricUnlock();
+  setPinBiometric = (pin: string, on: boolean) =>
+    this.#pin(
+      async () => {
+        // The fixture: both ways take the PIN itself, under its counter.
+        const grant = await cmd.authorize({ kind: "changeCredential" }, null, engineCredential({ kind: "passphrase", passphrase: pin }));
+        if (on)
+          return cmd.enrollBiometricUnlock(grant.id, devicePrompt("pinEnroll")).catch(async (e: unknown) => {
+            await cmd.revokeGrant(grant.id).catch(() => null);
+            throw e;
+          });
+        await cmd.revokeGrant(grant.id).catch(() => null);
+        return cmd.removeBiometricUnlock();
+      },
+      () => cmd.setPinBiometric(pinOf(pin), on, devicePrompt("pinEnroll")),
+    );
+  dropPhraseCheck = cmd.dropPhraseCheck;
+  resetPinWithBiometric = (newPin: string) =>
+    this.#pin(
+      () => cmd.resetPinWithBiometric(newPin, devicePrompt("pinEnroll")),
+      () => cmd.resetPinWithBiometric(newPin, devicePrompt("pinEnroll")),
+    );
+  replaceLostPin = (newPin: string) => cmd.replaceLostPin(newPin, devicePrompt("confirm"));
+  startOver = (pin: string) => cmd.startOverWithPin(pin, devicePrompt("confirm"));
   generateMnemonic = (wordCount: number) => cmd.generateMnemonic(wordCount, "english");
   checkMnemonic = cmd.checkMnemonic;
   importWallet = cmd.importWallet;
-  authorize = cmd.authorize;
-  authorizeSet = cmd.authorizeSet;
-  authorizePlatformSend = (...a: Parameters<typeof cmd.authorizePlatformSend>) => orUnavailable(cmd.authorizePlatformSend(...a));
+  authorize = (purpose: GrantPurposeSpec, walletId: string | null, credential: CredentialSpec) => cmd.authorize(purpose, walletId, engineCredential(credential));
+  authorizeSet = (purposes: GrantPurposeSpec[], walletId: string | null, credential: CredentialSpec) => cmd.authorizeSet(purposes, walletId, engineCredential(credential));
+  authorizePlatformSend = (walletId: string, operation: string, credential: CredentialSpec) => orUnavailable(cmd.authorizePlatformSend(walletId, operation, engineCredential(credential)));
   beginFlow = cmd.beginFlow;
   endFlow = cmd.endFlow;
   revokeGrant = cmd.revokeGrant;
   revealMnemonic = cmd.revealMnemonic;
-  recoverWithMnemonic = cmd.recoverWithMnemonic;
+  revealLostPhrase = (walletId: string) => cmd.revealLostPhrase(walletId, devicePrompt("confirm"));
+  phraseBackups = cmd.phraseBackups;
+  checkNewPhrase = cmd.checkNewPhrase;
+  confirmPhraseBackup = cmd.confirmPhraseBackup;
+  adoptPhraseBackups = cmd.adoptPhraseBackups;
+  recoverWithMnemonic = (walletId: string, mnemonic: string, bip39Passphrase: string, newPassphrase: string) =>
+    isPinCredential(newPassphrase)
+      ? this.#pin(
+          () => cmd.recoverWithMnemonic(walletId, mnemonic, bip39Passphrase, newPassphrase),
+          () => cmd.recoverWithPin(walletId, mnemonic, bip39Passphrase, pinOf(newPassphrase)),
+        )
+      : isDeviceCredential(newPassphrase)
+        ? cmd.recoverWithDevice(walletId, mnemonic, bip39Passphrase, devicePrompt("create"))
+        : sealing(newPassphrase, () => cmd.recoverWithMnemonic(walletId, mnemonic, bip39Passphrase, newPassphrase));
   dispatchStatus = cmd.dispatchStatus;
   balance = (walletId: string) => cmd.balance(walletId);
   syncStatus = () => cmd.syncStatus();
@@ -104,9 +218,13 @@ export class IpcBackend implements Backend {
   shieldedReceiveAddress = (...a: Parameters<typeof cmd.shieldedReceiveAddress>) => orUnavailable(cmd.shieldedReceiveAddress(...a));
   shieldedFundraising = (...a: Parameters<typeof cmd.shieldedFundraising>) => orUnavailable(cmd.shieldedFundraising(...a));
   revealShieldedViewingKey = (...a: Parameters<typeof cmd.revealShieldedViewingKey>) => orUnavailable(cmd.revealShieldedViewingKey(...a));
+  shieldedNewAddress = (...a: Parameters<typeof cmd.shieldedNewAddress>) => orUnavailable(cmd.shieldedNewAddress(...a));
   shieldQuote = (...a: Parameters<typeof cmd.shieldQuote>) => orUnavailable(cmd.shieldQuote(...a));
   shieldPaymentQuote = cmd.shieldPaymentQuote;
-  shieldPayment = cmd.shieldPayment;
+  shieldPayment: Backend["shieldPayment"] = (walletId, to, duffs, grant, coins, payee, accept = []) => cmd.shieldPayment(walletId, to, duffs, grant, coins, payee, accept);
+  earlierPayments = (...a: Parameters<typeof cmd.earlierPayments>) => orUnavailable(cmd.earlierPayments(...a));
+  earlierWarned = (...a: Parameters<typeof cmd.earlierWarned>) => orUnavailable(cmd.earlierWarned(...a));
+  answerEarlierPayment = (...a: Parameters<typeof cmd.answerEarlierPayment>) => orUnavailable(cmd.answerEarlierPayment(...a));
   shieldFromCore: Backend["shieldFromCore"] = (walletId, amount, grant, progressId) => orUnavailable(cmd.shieldFromCore(walletId, amount, grant, progressId ?? null));
   resumeShield = (...a: Parameters<typeof cmd.resumeShield>) => orUnavailable(cmd.resumeShield(...a));
   unfinishedTransfers = (walletId: string) => orAbsent(cmd.unfinishedTransfers(walletId));
@@ -114,22 +232,28 @@ export class IpcBackend implements Backend {
   recoverTransferQuote = (...a: Parameters<typeof cmd.recoverTransferQuote>) => orUnavailable(cmd.recoverTransferQuote(...a));
   recoverTransfer = (...a: Parameters<typeof cmd.recoverTransfer>) => orUnavailable(cmd.recoverTransfer(...a));
   shieldedSendQuote = (...a: Parameters<typeof cmd.shieldedSendQuote>) => orUnavailable(cmd.shieldedSendQuote(...a));
-  shieldedSend = (...a: Parameters<typeof cmd.shieldedSend>) => orUnavailable(cmd.shieldedSend(...a));
+  shieldedSend: Backend["shieldedSend"] = (wallet, to, credits, memo, grant, confirm, tip = null, accept = []) => orUnavailable(cmd.shieldedSend(wallet, to, credits, memo, grant, confirm, tip, accept));
   unshieldQuote = (...a: Parameters<typeof cmd.unshieldQuote>) => orUnavailable(cmd.unshieldQuote(...a));
-  unshieldToCore: Backend["unshieldToCore"] = (walletId, credits, to, grant, confirmed, progressId) => orUnavailable(cmd.unshieldToCore(walletId, credits, to, grant, confirmed, progressId ?? null));
+  unshieldToCore: Backend["unshieldToCore"] = (walletId, credits, to, grant, confirmed, progressId, purpose) => orUnavailable(cmd.unshieldToCore(walletId, credits, to, grant, confirmed, progressId ?? null, purpose ?? null));
   unshieldToPlatformQuote = (...a: Parameters<typeof cmd.unshieldToPlatformQuote>) => orUnavailable(cmd.unshieldToPlatformQuote(...a));
-  unshieldToPlatform: Backend["unshieldToPlatform"] = (walletId, credits, to, grant, confirmed, progressId) => orUnavailable(cmd.unshieldToPlatform(walletId, credits, to, grant, confirmed, progressId ?? null));
+  unshieldToPlatform: Backend["unshieldToPlatform"] = (walletId, credits, to, grant, confirmed, progressId, topUp) => orUnavailable(cmd.unshieldToPlatform(walletId, credits, to, grant, confirmed, progressId ?? null, topUp ?? null));
+  shieldedMoveQuote = (...a: Parameters<typeof cmd.shieldedMoveQuote>) => orUnavailable(cmd.shieldedMoveQuote(...a));
+  shieldedMost = (...a: Parameters<typeof cmd.shieldedMost>) => orUnavailable(cmd.shieldedMost(...a));
+  shieldedMove: Backend["shieldedMove"] = (walletId, to, credits, grant, confirmed, progressId, purchase, purpose) => orUnavailable(cmd.shieldedMove(walletId, to, credits, grant, confirmed, progressId ?? null, purchase ?? null, purpose ?? null));
+  shieldedMoveFinish: Backend["shieldedMoveFinish"] = (walletId, id, grant, progressId) => orUnavailable(cmd.shieldedMoveFinish(walletId, id, grant, progressId ?? null));
+  shieldedMoveDismiss = (...a: Parameters<typeof cmd.shieldedMoveDismiss>) => orUnavailable(cmd.shieldedMoveDismiss(...a));
+  shieldedMoves = (walletId: string) => orAbsent(cmd.shieldedMoves(walletId));
   shieldedHistory = (walletId: string, offset: number, limit: number) => orAbsent(cmd.shieldedHistory(walletId, offset, limit));
   platformAddresses = (walletId: string) => orAbsent(cmd.platformAddresses(walletId));
   platformActivity = (walletId: string) => orAbsent(cmd.platformActivity(walletId));
   platformMoveToCoreQuote = (...a: Parameters<typeof cmd.platformMoveToCoreQuote>) => orUnavailable(cmd.platformMoveToCoreQuote(...a));
-  platformMoveToCore: Backend["platformMoveToCore"] = (walletId, amount, to, exitOf, grant, progressId) => orUnavailable(cmd.platformMoveToCore(walletId, amount, to, exitOf, grant, progressId ?? null));
+  platformMoveToCore: Backend["platformMoveToCore"] = (walletId, amount, to, exitOf, grant, progressId, purpose) => orUnavailable(cmd.platformMoveToCore(walletId, amount, to, exitOf, grant, progressId ?? null, purpose ?? null));
   platformShieldQuote = (...a: Parameters<typeof cmd.platformShieldQuote>) => orUnavailable(cmd.platformShieldQuote(...a));
   platformShield = (...a: Parameters<typeof cmd.platformShield>) => orUnavailable(cmd.platformShield(...a));
   platformAddressesSync = (...a: Parameters<typeof cmd.platformAddressesSync>) => orUnavailable(cmd.platformAddressesSync(...a));
   platformReceiveAddress = (...a: Parameters<typeof cmd.platformReceiveAddress>) => orUnavailable(cmd.platformReceiveAddress(...a));
   platformSendQuote = (...a: Parameters<typeof cmd.platformSendQuote>) => orUnavailable(cmd.platformSendQuote(...a));
-  platformSend = (...a: Parameters<typeof cmd.platformSend>) => orUnavailable(cmd.platformSend(...a));
+  platformSend: Backend["platformSend"] = (wallet, op, grant, tip = null) => orUnavailable(cmd.platformSend(wallet, op, grant, tip));
   platformCancelQuote = (...a: Parameters<typeof cmd.platformCancelQuote>) => orUnavailable(cmd.platformCancelQuote(...a));
   platformCancel = (...a: Parameters<typeof cmd.platformCancel>) => orUnavailable(cmd.platformCancel(...a));
   platformFundQuote = (...a: Parameters<typeof cmd.platformFundQuote>) => orUnavailable(cmd.platformFundQuote(...a));
@@ -141,15 +265,25 @@ export class IpcBackend implements Backend {
   sendRouteDismiss = cmd.sendRouteDismiss;
   platformFund: Backend["platformFund"] = (walletId, amount, grant, progressId) => orUnavailable(cmd.platformFund(walletId, amount, grant, progressId ?? null));
   pendingPlatformFunds = (walletId: string) => orAbsent(cmd.pendingPlatformFunds(walletId));
+  incomingTransfers = (walletId: string) => cmd.incomingTransfers(walletId);
+  purchaseMoves = cmd.purchaseMoves;
+  stopPurchaseMoves = cmd.stopPurchaseMoves;
   resumePlatformFund: Backend["resumePlatformFund"] = (walletId, txid, grant, progressId) => orUnavailable(cmd.resumePlatformFund(walletId, txid, grant, progressId ?? null));
   txDetail = cmd.txDetail;
   txDetailExtras = cmd.txDetailExtras;
   setTxLabel = cmd.setTxLabel;
+  homePools = cmd.homePools;
+  setHomePools = cmd.setHomePools;
+  txNotes = cmd.txNotes;
+  setTxNote = cmd.setTxNote;
+  setTxTaxCategory = cmd.setTxTaxCategory;
+  importTxNotes = cmd.importTxNotes;
   abandonTransaction = cmd.abandonTransaction;
   resendTransaction = cmd.resendTransaction;
   openTxInExplorer = cmd.openTxInExplorer;
   openReleasesPage = () => cmd.openReleasesPage();
   openProjectLink = cmd.openProjectLink;
+  openLogsDirectory = () => cmd.openLogsDirectory();
   protocolCompatibility = () => cmd.protocolCompatibility();
   currentReceiveAddress = cmd.currentReceiveAddress;
   nextReceiveAddress = cmd.nextReceiveAddress;
@@ -162,7 +296,10 @@ export class IpcBackend implements Backend {
   buildPaymentUri = cmd.buildPaymentUri;
   qrMatrix = cmd.qrMatrix;
   classifyAddress = cmd.classifyAddress;
-  parseAmount = (text: string, unit: DisplayUnit) => cmd.parseAmount(text, unit);
+  parseAmount = async (text: string, unit: DisplayUnit) => {
+    const typed = typedAmount(text);
+    return typed === null ? null : cmd.parseAmount(typed, unit);
+  };
   newTxDraft = cmd.newTxDraft;
   closeDraft = cmd.closeDraft;
   draftSetRecipients = cmd.draftSetRecipients;
@@ -173,95 +310,104 @@ export class IpcBackend implements Backend {
   draftEstimate = cmd.draftEstimate;
   draftPrepare = cmd.draftPrepare;
   draftBroadcast = cmd.draftBroadcast;
-  giftCardAccount = cmd.giftCardAccount;
-  giftCardAccounts = cmd.giftCardAccounts;
-  giftCardSignup = cmd.giftCardSignup;
-  giftCardOpenTerms = cmd.giftCardOpenTerms;
-  giftCardVerifyEmail = cmd.giftCardVerifyEmail;
-  giftCardSignIn = cmd.giftCardSignIn;
-  giftCardSignOut = cmd.giftCardSignOut;
-  giftCardBrands = cmd.giftCardBrands;
-  giftCardCatalog = cmd.giftCardCatalog;
-  giftCardLogo = cmd.giftCardLogo;
-  giftCardProducts = cmd.giftCardProducts;
-  giftCardOrders = cmd.giftCardOrders;
-  giftCardCreateOrder = cmd.giftCardCreateOrder;
-  giftCardDeleteOrder = cmd.giftCardDeleteOrder;
-  giftCardDetails = cmd.giftCardDetails;
-  giftCardResend = cmd.giftCardResend;
-  giftCardOpenClaim = cmd.giftCardOpenClaim;
-  giftCardDraft = cmd.giftCardDraft;
-  giftCardBroadcast = cmd.giftCardBroadcast;
-  ctxGiftCardLogin = cmd.ctxGiftCardLogin;
-  ctxGiftCardVerify = cmd.ctxGiftCardVerify;
-  ctxGiftCardAccount = cmd.ctxGiftCardAccount;
-  ctxGiftCardSignIn = cmd.ctxGiftCardSignIn;
-  ctxGiftCardSignOut = cmd.ctxGiftCardSignOut;
-  ctxGiftCardMerchants = cmd.ctxGiftCardMerchants;
-  ctxGiftCardLogo = cmd.ctxGiftCardLogo;
-  ctxGiftCardMerchant = cmd.ctxGiftCardMerchant;
-  ctxGiftCardOpenClaim = cmd.ctxGiftCardOpenClaim;
-  ctxGiftCardPurchase = cmd.ctxGiftCardPurchase;
-  ctxGiftCardDeleteOrder = cmd.ctxGiftCardDeleteOrder;
-  ctxGiftCardDetails = cmd.ctxGiftCardDetails;
-  ctxGiftCardOrders = cmd.ctxGiftCardOrders;
-  ctxGiftCardDraft = cmd.ctxGiftCardDraft;
-  ctxGiftCardBroadcast = cmd.ctxGiftCardBroadcast;
-  bitrefillGiftCardAccount = cmd.bitrefillGiftCardAccount;
-  bitrefillGiftCardResume = cmd.bitrefillGiftCardResume;
-  bitrefillGiftCardSignIn = cmd.bitrefillGiftCardSignIn;
-  bitrefillGiftCardCancelSignIn = cmd.bitrefillGiftCardCancelSignIn;
-  bitrefillGiftCardSignOut = cmd.bitrefillGiftCardSignOut;
-  bitrefillGiftCardMerchants = cmd.bitrefillGiftCardMerchants;
-  bitrefillGiftCardLogo = cmd.bitrefillGiftCardLogo;
-  bitrefillGiftCardMerchant = cmd.bitrefillGiftCardMerchant;
-  bitrefillGiftCardPurchase = cmd.bitrefillGiftCardPurchase;
-  bitrefillGiftCardOrders = cmd.bitrefillGiftCardOrders;
-  bitrefillGiftCardDetails = cmd.bitrefillGiftCardDetails;
-  bitrefillGiftCardDeleteOrder = cmd.bitrefillGiftCardDeleteOrder;
-  bitrefillGiftCardOpenClaim = cmd.bitrefillGiftCardOpenClaim;
-  bitrefillGiftCardDraft = cmd.bitrefillGiftCardDraft;
-  bitrefillGiftCardBroadcast = cmd.bitrefillGiftCardBroadcast;
-  cardsrelayGiftCardLogin = cmd.cardsrelayGiftCardLogin;
-  cardsrelayGiftCardVerify = cmd.cardsrelayGiftCardVerify;
-  cardsrelayGiftCardAccount = cmd.cardsrelayGiftCardAccount;
-  cardsrelayGiftCardSignIn = cmd.cardsrelayGiftCardSignIn;
-  cardsrelayGiftCardSignOut = cmd.cardsrelayGiftCardSignOut;
-  cardsrelayGiftCardMerchants = cmd.cardsrelayGiftCardMerchants;
-  cardsrelayGiftCardLogo = cmd.cardsrelayGiftCardLogo;
-  cardsrelayGiftCardMerchant = cmd.cardsrelayGiftCardMerchant;
-  cardsrelayGiftCardPurchase = cmd.cardsrelayGiftCardPurchase;
-  cardsrelayGiftCardOrders = cmd.cardsrelayGiftCardOrders;
-  cardsrelayGiftCardDetails = cmd.cardsrelayGiftCardDetails;
-  cardsrelayGiftCardOpenClaim = cmd.cardsrelayGiftCardOpenClaim;
-  cardsrelayGiftCardDeleteOrder = cmd.cardsrelayGiftCardDeleteOrder;
-  cardsrelayGiftCardDraft = cmd.cardsrelayGiftCardDraft;
-  cardsrelayGiftCardBroadcast = cmd.cardsrelayGiftCardBroadcast;
-  dexAssets = cmd.dexAssets;
-  dexSellMax = cmd.dexSellMax;
-  dexQuote = cmd.dexQuote;
+  // Every call that reaches a gift card seller or a swap service waits for the user's agreement
+  // (services/agreed.ts; services/agreed.test.ts lists the ones that do not).
+  giftCardAccount = asks("piggy", cmd.giftCardAccount);
+  giftCardAccounts = asks("piggy", cmd.giftCardAccounts);
+  giftCardSignup = asks("piggy", cmd.giftCardSignup);
+  giftCardOpenTerms = asks("piggy", cmd.giftCardOpenTerms);
+  giftCardOpenLink = cmd.giftCardOpenLink;
+  giftCardVerifyEmail = asks("piggy", cmd.giftCardVerifyEmail);
+  giftCardSignIn = asks("piggy", cmd.giftCardSignIn);
+  giftCardSignOut = asks("piggy", cmd.giftCardSignOut);
+  giftCardBrands = asks("piggy", cmd.giftCardBrands);
+  giftCardCatalog = asks("piggy", cmd.giftCardCatalog);
+  giftCardLogo = asks("piggy", cmd.giftCardLogo);
+  giftCardProducts = asks("piggy", cmd.giftCardProducts);
+  giftCardOrders = asks("piggy", cmd.giftCardOrders);
+  giftCardCreateOrder = asks("piggy", cmd.giftCardCreateOrder);
+  giftCardDeleteOrder = asks("piggy", cmd.giftCardDeleteOrder);
+  giftCardDetails = asks("piggy", cmd.giftCardDetails);
+  giftCardResend = asks("piggy", cmd.giftCardResend);
+  giftCardOpenClaim = asks("piggy", cmd.giftCardOpenClaim);
+  giftCardDraft = asks("piggy", cmd.giftCardDraft);
+  giftCardBroadcast = asks("piggy", cmd.giftCardBroadcast);
+  ctxGiftCardLogin = asks("ctx", cmd.ctxGiftCardLogin);
+  ctxGiftCardVerify = asks("ctx", cmd.ctxGiftCardVerify);
+  ctxGiftCardAccount = asks("ctx", cmd.ctxGiftCardAccount);
+  ctxGiftCardSignIn = asks("ctx", cmd.ctxGiftCardSignIn);
+  ctxGiftCardSignOut = asks("ctx", cmd.ctxGiftCardSignOut);
+  ctxGiftCardMerchants = asks("ctx", cmd.ctxGiftCardMerchants);
+  ctxGiftCardLogo = asks("ctx", cmd.ctxGiftCardLogo);
+  ctxGiftCardMerchant = asks("ctx", cmd.ctxGiftCardMerchant);
+  ctxGiftCardOpenClaim = asks("ctx", cmd.ctxGiftCardOpenClaim);
+  ctxGiftCardPurchase = asks("ctx", cmd.ctxGiftCardPurchase);
+  ctxGiftCardDeleteOrder = asks("ctx", cmd.ctxGiftCardDeleteOrder);
+  ctxGiftCardDetails = asks("ctx", cmd.ctxGiftCardDetails);
+  ctxGiftCardOrders = asks("ctx", cmd.ctxGiftCardOrders);
+  ctxGiftCardDraft = asks("ctx", cmd.ctxGiftCardDraft);
+  ctxGiftCardOpenRequest = asks("ctx", cmd.ctxGiftCardOpenRequest);
+  ctxGiftCardRequestBroadcast = asks("ctx", cmd.ctxGiftCardRequestBroadcast);
+  ctxGiftCardPostDue = cmd.ctxGiftCardPostDue;
+  ctxGiftCardBroadcast = asks("ctx", cmd.ctxGiftCardBroadcast);
+  bitrefillGiftCardAccount = asks("bitrefill", cmd.bitrefillGiftCardAccount);
+  bitrefillGiftCardResume = asks("bitrefill", cmd.bitrefillGiftCardResume);
+  bitrefillGiftCardSignIn = asks("bitrefill", cmd.bitrefillGiftCardSignIn);
+  bitrefillGiftCardCancelSignIn = asks("bitrefill", cmd.bitrefillGiftCardCancelSignIn);
+  bitrefillGiftCardSignOut = asks("bitrefill", cmd.bitrefillGiftCardSignOut);
+  bitrefillGiftCardMerchants = asks("bitrefill", cmd.bitrefillGiftCardMerchants);
+  bitrefillGiftCardLogo = asks("bitrefill", cmd.bitrefillGiftCardLogo);
+  bitrefillGiftCardMerchant = asks("bitrefill", cmd.bitrefillGiftCardMerchant);
+  bitrefillGiftCardPurchase = asks("bitrefill", cmd.bitrefillGiftCardPurchase);
+  bitrefillGiftCardOrders = asks("bitrefill", cmd.bitrefillGiftCardOrders);
+  bitrefillGiftCardDetails = asks("bitrefill", cmd.bitrefillGiftCardDetails);
+  bitrefillGiftCardDeleteOrder = asks("bitrefill", cmd.bitrefillGiftCardDeleteOrder);
+  bitrefillGiftCardOpenClaim = asks("bitrefill", cmd.bitrefillGiftCardOpenClaim);
+  bitrefillGiftCardDraft = asks("bitrefill", cmd.bitrefillGiftCardDraft);
+  bitrefillGiftCardBroadcast = asks("bitrefill", cmd.bitrefillGiftCardBroadcast);
+  cardsrelayGiftCardLogin = asks("cardsrelay", cmd.cardsrelayGiftCardLogin);
+  cardsrelayGiftCardVerify = asks("cardsrelay", cmd.cardsrelayGiftCardVerify);
+  cardsrelayGiftCardAccount = asks("cardsrelay", cmd.cardsrelayGiftCardAccount);
+  cardsrelayGiftCardSignIn = asks("cardsrelay", cmd.cardsrelayGiftCardSignIn);
+  cardsrelayGiftCardSignOut = asks("cardsrelay", cmd.cardsrelayGiftCardSignOut);
+  cardsrelayGiftCardMerchants = asks("cardsrelay", cmd.cardsrelayGiftCardMerchants);
+  cardsrelayGiftCardLogo = asks("cardsrelay", cmd.cardsrelayGiftCardLogo);
+  cardsrelayGiftCardMerchant = asks("cardsrelay", cmd.cardsrelayGiftCardMerchant);
+  cardsrelayGiftCardPurchase = asks("cardsrelay", cmd.cardsrelayGiftCardPurchase);
+  cardsrelayGiftCardOrders = asks("cardsrelay", cmd.cardsrelayGiftCardOrders);
+  cardsrelayGiftCardDetails = asks("cardsrelay", cmd.cardsrelayGiftCardDetails);
+  cardsrelayGiftCardOpenClaim = asks("cardsrelay", cmd.cardsrelayGiftCardOpenClaim);
+  cardsrelayGiftCardDeleteOrder = asks("cardsrelay", cmd.cardsrelayGiftCardDeleteOrder);
+  cardsrelayGiftCardDraft = asks("cardsrelay", cmd.cardsrelayGiftCardDraft);
+  cardsrelayGiftCardBroadcast = asks("cardsrelay", cmd.cardsrelayGiftCardBroadcast);
+  cardsrelayGiftCardPayShielded = asks("cardsrelay", (walletId: string, orderId: string, invoice: GiftInvoice, grant: string, progressId?: number) => cmd.cardsrelayGiftCardPayShielded(walletId, orderId, invoice, grant, progressId ?? null));
+  dexAssets = asks("swap", cmd.dexAssets);
+  dexSellMax = asks("swap", cmd.dexSellMax);
+  dexQuote = asks("swap", cmd.dexQuote);
+  dexPreviewAssets = asks("swap", cmd.dexPreviewAssets);
+  dexPreviewQuote = asks("swap", cmd.dexPreviewQuote);
   dexOrders = cmd.dexOrders;
-  dexRefreshOrder = cmd.dexRefreshOrder;
-  dexPrepareSellDraft = cmd.dexPrepareSellDraft;
-  dexSellBroadcast = cmd.dexSellBroadcast;
-  dexRecordSellOrder = cmd.dexRecordSellOrder;
+  dexRefreshOrder = asks("swap", cmd.dexRefreshOrder);
+  dexPrepareSellDraft = asks("swap", cmd.dexPrepareSellDraft);
+  dexSellBroadcast = asks("swap", cmd.dexSellBroadcast);
   dexOpenExplorer = cmd.dexOpenExplorer;
   bip70Open = cmd.bip70Open;
   bip70Draft = cmd.bip70Draft;
   bip70Broadcast = cmd.bip70Broadcast;
   draftAbandon = cmd.draftAbandon;
+  draftWaits = cmd.draftWaits;
   maxSpendable = cmd.maxSpendable;
   feePolicy = () => cmd.feePolicy();
   utxos = cmd.utxos;
-  coinSelectionSummary = (walletId: string, outpoints: OutPoint[], payAmounts: number[], fee: FeeMode) =>
-    cmd.coinSelectionSummary(walletId, outpoints, payAmounts, fee, false);
+  coinSelectionSummary = (walletId: string, outpoints: OutPoint[], payment: boolean, recipients: SummaryRecipient[], changeAddress: string | null, fee: FeeMode) =>
+    cmd.coinSelectionSummary(walletId, outpoints, payment, recipients, changeAddress, fee, false);
   paymentAuthentication = () => cmd.paymentAuthentication();
   quickUnlockPolicy = () => cmd.quickUnlockPolicy();
   quickUnlockProvider = cmd.quickUnlockProvider;
   deviceApprovalEligible = cmd.deviceApprovalEligible;
   enrollQuickUnlock = cmd.enrollQuickUnlock;
   removeQuickUnlock = cmd.removeQuickUnlock;
-  unlockWithDevice = cmd.unlockWithDevice;
+  quickUnlock = cmd.quickUnlock;
   setQuickUnlockSpendLimit = cmd.setQuickUnlockSpendLimit;
   uiSettings = () => cmd.uiSettings();
   setUiSettings = cmd.setUiSettings;
@@ -284,10 +430,20 @@ export class IpcBackend implements Backend {
   ratesCurrencies = () => cmd.ratesCurrencies();
   setRatesSettings = cmd.setRatesSettings;
   refreshRates = () => cmd.refreshRates();
-  encryptVault = cmd.encryptVault;
-  changePassphrase = cmd.changePassphrase;
+  encryptVault = (newPassphrase: string, grantId: string) => sealing(newPassphrase, () => cmd.encryptVault(newPassphrase, grantId));
+  // Old and new may each be a PIN marker: change PIN, PIN to passphrase, passphrase or device lock to
+  // PIN (docs/design/MOBILE-UNLOCK.md, "App PIN").
+  changePassphrase = (oldPassphrase: string, newPassphrase: string) =>
+    isPinCredential(oldPassphrase) || isPinCredential(newPassphrase)
+      ? this.#pin(
+          () => (isDeviceCredential(oldPassphrase) ? cmd.addPassphrase(newPassphrase, devicePrompt("addPassphrase")) : cmd.changePassphrase(oldPassphrase, newPassphrase)),
+          () => changePin(oldPassphrase, newPassphrase),
+        )
+      : sealing(newPassphrase, () =>
+          isDeviceCredential(oldPassphrase) ? cmd.addPassphrase(newPassphrase, devicePrompt("addPassphrase")) : cmd.changePassphrase(oldPassphrase, newPassphrase),
+        );
   setPaymentAuthentication = cmd.setPaymentAuthentication;
-  destroyVault = cmd.destroyVault;
+  destroyVault = (credential: CredentialSpec) => cmd.destroyVault(engineCredential(credential));
   walletLoadStates = () => cmd.walletLoadStates();
   loadWallet = cmd.loadWallet;
   unloadWallet = cmd.unloadWallet;
@@ -295,16 +451,21 @@ export class IpcBackend implements Backend {
   renameWallet = cmd.renameWallet;
   removeWallet = cmd.removeWallet;
   importWatchOnly = cmd.importWatchOnly;
-  trezorAccount = cmd.trezorAccount;
+  trezorAccount = (path: string | null) => runTrezorOperation(TREZOR_PROMPTS, (operationId) => cmd.trezorAccount(operationId, path));
   importTrezorAccount = cmd.importTrezorAccount;
   trezorMessageSupported = cmd.trezorMessageSupported;
-  trezorVerifyAddress = cmd.trezorVerifyAddress;
-  trezorSignMessage = cmd.trezorSignMessage;
-  trezorSignPsbt = cmd.trezorSignPsbt;
+  trezorVerifyAddress = (walletId: string, address: string) =>
+    runTrezorOperation(TREZOR_PROMPTS, (operationId) => cmd.trezorVerifyAddress(walletId, address, operationId));
+  trezorSignMessage = (walletId: string, address: string, message: string, grantId: string) =>
+    runTrezorOperation(TREZOR_PROMPTS, (operationId) => cmd.trezorSignMessage(walletId, address, message, grantId, operationId));
+  trezorSignPsbt = (walletId: string, psbt: string, grantId: string, signal?: AbortSignal) =>
+    runTrezorOperation(TREZOR_PROMPTS, (operationId) => cmd.trezorSignPsbt(walletId, psbt, grantId, operationId), signal);
   accountXpub = cmd.accountXpub;
   backupWallet = cmd.backupWallet;
   restoreBackup = cmd.restoreBackup;
   automaticBackups = cmd.automaticBackups;
+  backups = () => cmd.backups();
+  shareBackup = cmd.shareBackup;
   automaticBackupFailures = () => cmd.automaticBackupFailures();
   backupDirectory = () => cmd.backupDirectory();
   openBackupDirectory = () => cmd.openBackupDirectory();
@@ -349,6 +510,7 @@ export class IpcBackend implements Backend {
   quorumSource = () => cmd.quorumSource();
   trustedQuorumsOnly = () => cmd.trustedQuorumsOnly();
   searchUsers = cmd.searchUsers;
+  resolveUser = cmd.resolveUser;
   refreshUsernames = cmd.refreshUsernames;
   searchMarketplaceNames = cmd.searchMarketplaceNames;
   marketplaceNameState = cmd.marketplaceNameState;
@@ -357,10 +519,15 @@ export class IpcBackend implements Backend {
   marketplaceDelist = cmd.marketplaceDelist;
   marketplacePurchase = cmd.marketplacePurchase;
   marketplaceTransfer = cmd.marketplaceTransfer;
+  oldIdentityCheck = cmd.oldIdentityCheck;
+  oldIdentityTransfer = cmd.oldIdentityTransfer;
   tokenBalances = cmd.tokenBalances;
   tokenHistory = cmd.tokenHistory;
   tokenAdd = cmd.tokenAdd;
+  tokenAddCancel = cmd.tokenAddCancel;
   tokenRemove = cmd.tokenRemove;
+  shieldedTokenQuote = cmd.shieldedTokenQuote;
+  tokenTransfer = cmd.tokenTransfer;
   dashpayContact = cmd.dashpayContact;
   contactActivity = cmd.contactActivity;
   frequentContacts = cmd.frequentContacts;
@@ -402,6 +569,12 @@ export class IpcBackend implements Backend {
   appConnectList = cmd.appConnectList;
   appConnectDisconnectQuote = cmd.appConnectDisconnectQuote;
   appConnectDisconnect = cmd.appConnectDisconnect;
+  appSignSheet = cmd.appSignSheet;
+  appSignApprove = cmd.appSignApprove;
+  appSignRetryBroadcast = cmd.appSignRetryBroadcast;
+  appSignDeny = cmd.appSignDeny;
+  appSignReturn = cmd.appSignReturn;
+  appSignDismiss = cmd.appSignDismiss;
   shellSync = cmd.shellSync;
   warnings = () => cmd.warnings();
   consoleCommands = () => cmd.consoleCommands();
@@ -413,8 +586,12 @@ export class IpcBackend implements Backend {
   rescanProgress = () => cmd.rescanProgress();
   cancelRescan = () => cmd.cancelRescan();
   stopSpv = () => cmd.stopSpv();
+  paymentSync = (walletId: string) => cmd.paymentSync(walletId);
   startSpv = () => cmd.startSpv();
-  resetChainData = () => cmd.resetChainData();
+  syncWait = () => cmd.syncWait();
+  answerWifi = cmd.answerWifi;
+  wifiImportEnded = cmd.wifiImportEnded;
+  resetChainData = cmd.resetChainData;
   historyGap = () => cmd.historyGap();
   setBirthHeight = cmd.setBirthHeight;
   dropUnconfirmed = cmd.dropUnconfirmed;
@@ -440,6 +617,11 @@ export class IpcBackend implements Backend {
   discoverIdentities = cmd.discoverIdentities;
   contestStatus = cmd.contestStatus;
   dashpayAvatar = cmd.dashpayAvatar;
+  dashpayTipAddresses = cmd.dashpayTipAddresses;
+  dashpayUpdateTipAddress = cmd.dashpayUpdateTipAddress;
+  dashpayPreviewTipAddress = cmd.dashpayPreviewTipAddress;
+  dashpayUnownedTipAddresses = cmd.dashpayUnownedTipAddresses;
+  dashpayReplaceTipAddresses = cmd.dashpayReplaceTipAddresses;
   dashpayProfileLimits = cmd.dashpayProfileLimits;
   dashpayUpdateProfile = cmd.dashpayUpdateProfile;
   dashpayPrepareAvatar = cmd.dashpayPrepareAvatar;
@@ -468,13 +650,14 @@ export class IpcBackend implements Backend {
   verifyMessage = cmd.verifyMessage;
   analyzePsbt = cmd.analyzePsbt;
   signPsbt = cmd.signPsbt;
-  broadcastPsbt = cmd.broadcastPsbt;
+  broadcastPsbt = (psbt: string, draft?: number) => cmd.broadcastPsbt(psbt, draft ?? null);
   draftCreateUnsigned = cmd.draftCreateUnsigned;
   lockOutpoints = cmd.lockOutpoints;
   unlockOutpoints = cmd.unlockOutpoints;
   openFile = cmd.openFile;
   saveFileAs = cmd.saveFileAs;
   chooseFilePath = cmd.chooseFilePath;
+  forgetPickedFile = cmd.forgetPickedFile;
   governanceSyncEnabled = cmd.governanceSyncEnabled;
   governanceSetSyncEnabled = cmd.governanceSetSyncEnabled;
   governanceSyncState = cmd.governanceSyncState;
@@ -509,6 +692,8 @@ export class IpcBackend implements Backend {
   mnSetLabel = cmd.mnSetLabel;
   mnAttachKey = cmd.mnAttachKey;
   mnDetachKey = cmd.mnDetachKey;
+  mnImportKeys = cmd.mnImportKeys;
+  mnImportKeysFile = cmd.mnImportKeysFile;
   mnKeys = cmd.mnKeys;
   mnRevealKey = cmd.mnRevealKey;
   mnRegistrationKeys = cmd.mnRegistrationKeys;

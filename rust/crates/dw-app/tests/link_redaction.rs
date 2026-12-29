@@ -1,16 +1,19 @@
 //! DP5-01 D14 (DASHPAY §3.8): no log sink carries a link or a part of one.
 //!
 //! The test runs itself again as a child process, which installs the app's
-//! logger (`dw_app::install_logging`, every target at `trace`) and the link
+//! logger (`dw_app::install_logging`, both sinks, every target at `trace`) and the link
 //! trace, then takes planted links in the way the app does: queued as launch
 //! arguments, routed and stashed before a vault exists, resealed when the
 //! vault is created, listed, taken and forgotten. It also logs one link on
 //! purpose, as a careless log line would, as a field, in a panic message,
 //! and with a line break inside it, also as a bad launch option (D30). The
 //! parent then greps everything
-//! the child wrote (stderr, stdout and the trace) for each planted secret:
+//! the child wrote (stderr, stdout, the trace and the log file) for each
+//! planted secret:
 //! the invitation's key and inviter, the payee address, the amount and
-//! label, and the contact's username.
+//! label, and the contact's username. It also makes a wallet from a known
+//! recovery phrase with a vault passphrase and a BIP39 passphrase, and none
+//! of the three may be in a sink either.
 
 use std::path::Path;
 use std::process::Command;
@@ -27,6 +30,8 @@ const TEST: &str = "no_log_sink_carries_a_link";
 const DONE: &str = "link-redaction child done";
 
 const ADDRESS: &str = "yMsgnH1xKGa85n4bq2imrZbG2KgrmGttAV";
+/// An amount long enough that no logged timing or figure repeats it.
+const AMOUNT: &str = "0.42429871";
 const IDENTITY: &str = "US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx";
 /// The rest of a link past a line break (D30).
 const SUFFIX: &str = "PlantedSuffix8K";
@@ -35,17 +40,31 @@ const SECRETS: [&str; 8] = [
     "cPlantedInvitationKey7Q", // an invitation's private key (`pk=`)
     "plantedinviter",          // the inviter (`du=`)
     ADDRESS,                   // a payee
-    "0.4242",                  // an amount
+    AMOUNT,                    // an amount
     "PlantedLabel",            // a label
     "plantedcontact",          // a contact's username
     IDENTITY,                  // a contact's identity
     SUFFIX,                    // a link's rest past a line break
 ];
 
+/// DashPay keeps no recovery phrase, passphrase or key in a log: a wallet
+/// is made from this phrase and these passphrases with every target at
+/// `trace`, and no sink may carry them.
+const PHRASE: &str = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+const VAULT_PASSPHRASE: &str = "PlantedVaultPass9Z";
+const BIP39_PASSPHRASE: &str = "PlantedSeedPass4Q";
+/// Two words of [`PHRASE`] in a row: no log line has them by chance.
+const PHRASE_PAIRS: [&str; 4] = [
+    "legal winner",
+    "winner thank",
+    "sausage worth",
+    "thank yellow",
+];
+
 fn planted_links() -> Vec<String> {
     let [key, inviter, ..] = SECRETS;
     vec![
-        format!("dash:{ADDRESS}?amount=0.4242&label=PlantedLabel"),
+        format!("dash:{ADDRESS}?amount={AMOUNT}&label=PlantedLabel"),
         format!("dashpay://user?id={IDENTITY}&username=plantedcontact"),
         format!("dashpay://invite?du={inviter}&pk={key}&assetlocktx=00&islock=00"),
         format!(
@@ -54,7 +73,7 @@ fn planted_links() -> Vec<String> {
         format!(
             "https://dashpay.onelink.me/abc?af_dp=dashpay%3A%2F%2Finvite%3Fdu%3D{inviter}%26pk%3D{key}"
         ),
-        format!("dashwallet://pay={ADDRESS}&amount=0.4242&sender=plantedcontact"),
+        format!("dashwallet://pay={ADDRESS}&amount={AMOUNT}&sender=plantedcontact"),
     ]
 }
 
@@ -81,12 +100,19 @@ fn no_log_sink_carries_a_link() {
         dw_uri::redact::redact_links(&stderr)
     );
     let trace = std::fs::read_to_string(dir.path().join("trace")).unwrap();
+    let log_file = dw_app::logfile::dir(&dir.path().join("logroot")).join("app.log");
+    let log = std::fs::read_to_string(log_file).unwrap();
     for (sink, text) in [
         ("stderr", &*stderr),
         ("stdout", &*stdout),
         ("trace", &*trace),
+        ("log file", &*log),
     ] {
-        for secret in SECRETS {
+        let planted = SECRETS
+            .iter()
+            .chain(&PHRASE_PAIRS)
+            .chain(&[VAULT_PASSPHRASE, BIP39_PASSPHRASE]);
+        for secret in planted {
             assert!(
                 !text.contains(secret),
                 "{sink} carries the planted {secret:?}"
@@ -115,11 +141,25 @@ fn no_log_sink_carries_a_link() {
         "{stderr}"
     );
     assert!(!stderr.contains('\x1b'), "{stderr}");
+    // The log file is a sink like stderr: the same events, redacted the
+    // same way, the ones from before it was named included.
+    for line in [
+        "careless early line: <link>",
+        "careless link line: <link>",
+        "careless field link=…",
+        "careless multiline: <link>",
+        "DashPay started",
+    ] {
+        assert!(log.contains(line), "no {line:?} in the log file: {log}");
+    }
+    assert!(log.contains("TRACE") || log.contains("DEBUG"), "{log}");
+    assert!(!log.contains('\x1b'), "{log}");
     let queued = planted_links()
         .iter()
         .filter(|l| !l.starts_with("https"))
         .count();
     assert!(stdout.contains(&format!("queued {queued}")), "{stdout}");
+    assert!(stdout.contains("imported "), "no wallet was made: {stdout}");
     assert_eq!(
         trace
             .lines()
@@ -130,6 +170,50 @@ fn no_log_sink_carries_a_link() {
     );
 }
 
+const PHONE_CHILD: &str = "DW_PHONE_LOG_CHILD";
+const PHONE_TEST: &str = "a_phones_log_file_holds_no_id_and_keeps_a_panic";
+
+/// The logger as `shell::mobile::run` installs it: the file only, and a panic
+/// kept for the report after the next start.
+#[test]
+fn a_phones_log_file_holds_no_id_and_keeps_a_panic() {
+    let txid = "0123456789abcdef".repeat(4);
+    if let Some(dir) = std::env::var_os(PHONE_CHILD) {
+        dw_app::install_logging(None, Some(dw_app::FILE_LOG_FILTER)).unwrap();
+        dw_uri::redact::redact_panics();
+        dw_app::log_panics();
+        dw_app::open_log_file(Path::new(&dir));
+        tracing::info!(target: "dw_app", %txid, address = ADDRESS, "careless ids");
+        tracing::info!(target: "dw_app", "careless link: dash:{ADDRESS}?amount={AMOUNT}");
+        tracing::info!("a source nobody named");
+        std::panic::catch_unwind(|| panic!("careless panic at {ADDRESS}")).unwrap_err();
+        return;
+    }
+    let dir = dw_testutil::private_tempdir();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", PHONE_TEST, "--test-threads=1"])
+        .env(PHONE_CHILD, dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let file = dw_app::logfile::dir(dir.path()).join("app.log");
+    let log = std::fs::read_to_string(file).unwrap();
+    let unnamed = "a source nobody named";
+    for whole in [ADDRESS, &txid, AMOUNT, &ADDRESS[..4], &txid[..8], unnamed] {
+        assert!(!log.contains(whole), "{log}");
+    }
+    for line in [
+        "DashPay started",
+        "careless ids txid=#",
+        " address=…",
+        "careless link: <link>",
+        "panicked: careless panic at #",
+        "tests/link_redaction.rs line=",
+    ] {
+        assert!(log.contains(line), "no {line:?} in {log}");
+    }
+}
+
 struct NullSink;
 
 impl EventSink for NullSink {
@@ -137,8 +221,11 @@ impl EventSink for NullSink {
 }
 
 fn child(dir: &Path) {
-    dw_app::install_logging("trace").unwrap();
-    // As `dw_app::run` does.
+    // As `dw_app::run` does: both sinks, and the file named once the data
+    // root is known. The first events wait for it.
+    dw_app::install_logging(Some("trace"), Some("trace")).unwrap();
+    tracing::info!("careless early line: dash:{ADDRESS}?amount={AMOUNT}");
+    dw_app::open_log_file(&dir.join("logroot"));
     dw_uri::redact::redact_panics();
     let shell = Shell::new(Some(dir.join("trace")));
     let engine = Engine::new(
@@ -195,9 +282,19 @@ fn child(dir: &Path) {
         let stashed = session.stashed_links().await.unwrap();
         assert!(stashed.len() >= 3, "{stashed:?}");
         session
-            .vault_op(|v| v.create(Some(b"pw".as_slice())))
+            .vault_op(|v| v.create(Some(VAULT_PASSPHRASE.as_bytes())))
             .await
             .unwrap();
+        // A wallet from a known phrase: nothing of it may be logged.
+        let wallet = session
+            .import_wallet(
+                PHRASE.as_bytes().to_vec().into(),
+                BIP39_PASSPHRASE.as_bytes().to_vec().into(),
+                dw_engine::ImportOptions::default(),
+            )
+            .await
+            .unwrap();
+        println!("imported {}", wallet.to_string().len());
         for link in session.stashed_links().await.unwrap() {
             if let Some(dw_engine::platform::TakenLink::Invitation) =
                 session.take_stashed_link(link.id.clone()).await.unwrap()

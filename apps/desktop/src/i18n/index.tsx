@@ -1,12 +1,14 @@
 // The renderer's languages (MP-14): the shipped catalogs, the language in use (Settings ▸ General's
-// choice, else the system's when a complete catalog exists for it, else English), `t` and
+// choice, else the system's when it is wholly translated, else English), `t` and
 // `useT`, and the `<html lang dir>` and formatting locale that follow it.
 
-import { Fragment, useLayoutEffect, useMemo, type ReactNode } from "react";
+import { device } from "../app/device";
+import { Fragment, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { ui, useUi } from "../app/ui";
 import { acrossParagraphs, build, fill, flatten, own, pluralForm, pseudoCatalog, renderTag, type At, type KeyOf, type Message, type Params, type ParamNames, type TagNames } from "./core";
 import { en } from "./en";
-import { messagesFor, SHIPPED_LOCALES, translatedKeysFor } from "./locales";
+import { SHIPPED_LOCALES, type ShippedLocale } from "./locales";
+import { productName, variantKeys } from "./deviceCopy";
 
 export type { Catalog } from "./core";
 export type Key = KeyOf<typeof en>;
@@ -17,9 +19,10 @@ export interface Language {
   /** Its name in its own language: the picker shows it untranslated. */
   name: string;
   dir: "ltr" | "rtl";
+  /** Its own translations: English stands in for any other key. Empty until `loadLanguage`. */
   messages: Map<string, Message>;
-  /** Keys actually translated by this language when `messages` also carries English fallback entries. */
-  translated?: ReadonlySet<string>;
+  /** What a shipped translation's file is and says of itself (locales.ts); English has none. */
+  file?: Pick<ShippedLocale, "complete" | "load">;
   /** Made from English for tests and the fixture build only; never a system match. */
   pseudo?: boolean;
 }
@@ -33,8 +36,8 @@ export const LANGUAGES: Language[] = [
     tag: l.tag,
     name: l.name,
     dir: l.dir,
-    messages: messagesFor(l.overrides),
-    translated: translatedKeysFor(l.overrides),
+    messages: new Map<string, Message>(),
+    file: { complete: l.complete, load: l.load },
   })),
   // `typeof`: e2e specs load this module in Node, where Vite's define does not run.
   ...(typeof __DW_FIXTURES__ !== "undefined" && __DW_FIXTURES__
@@ -75,15 +78,60 @@ function sameLanguage(catalog: string, wanted: string): boolean {
 
 export const isLanguage = (tag: string) => byTag(tag) !== undefined;
 
-const completeness = new WeakMap<Map<string, Message>, boolean>();
+const loading = new Map<Language, Promise<void>>();
+const readers = new Set<() => void>();
+let loaded = 0;
 
-/** A catalog with every English key. A catalog does not change once built, so each is checked once:
- * `t` asks on every call. */
-export function isComplete(l: Language): boolean {
-  let complete = completeness.get(l.messages);
-  if (complete === undefined) completeness.set(l.messages, (complete = [...english.keys()].every((k) => l.messages.has(k))));
-  return complete;
+/** Reads a shipped language's translations; at once for English and the pseudo-locales. Until then,
+ * and if its file cannot be read, its texts are English's. */
+export function loadLanguage(l: Language = currentLanguage()): Promise<void> {
+  if (!l.file || l.messages.size > 0) return Promise.resolve();
+  let reading = loading.get(l);
+  if (!reading) {
+    reading = l.file
+      .load()
+      .then((messages) => {
+        l.messages = new Map(Object.entries(messages));
+        loaded++;
+        readers.forEach((read) => read());
+      })
+      .catch((e: unknown) => console.error(`The ${l.tag} translations could not be read`, e))
+      .finally(() => loading.delete(l));
+    loading.set(l, reading);
+  }
+  return reading;
 }
+
+/** The longest anything waits for a language's file: past it the app goes on in English, and changes when it comes. */
+const LANGUAGE_WAIT_MS = 3_000;
+
+/** Settles once `l` can be read in its own words, or has kept its reader waiting long enough. */
+export const languageReady = (l: Language): Promise<void> =>
+  Promise.race([loadLanguage(l), new Promise<void>((done) => setTimeout(done, LANGUAGE_WAIT_MS))]);
+
+/** Whether `l`'s own words are here: false while its file is read and after it could not be. */
+export const isLoaded = (l: Language): boolean => !l.file || l.messages.size > 0;
+
+/** Calls `read` each time a language's file has been read. */
+export function onLanguageRead(read: () => void): () => void {
+  readers.add(read);
+  return () => void readers.delete(read);
+}
+
+/** Reads the language in use before the first render, and any other once it is chosen. */
+export function installLanguage(): Promise<void> {
+  let used = currentLanguage();
+  ui.subscribe(() => {
+    const now = currentLanguage();
+    if (now === used) return;
+    used = now;
+    void loadLanguage(now);
+  });
+  return languageReady(used);
+}
+
+/** Whether a language says everything in its own words. */
+export const isComplete = (l: Language): boolean => l.messages === english || (l.file?.complete ?? [...english.keys()].every((k) => l.messages.has(k)));
 
 /** The system's languages, most preferred first. */
 export function systemLanguages(): readonly string[] {
@@ -91,7 +139,7 @@ export function systemLanguages(): readonly string[] {
   return navigator.languages?.length ? navigator.languages : navigator.language ? [navigator.language] : [];
 }
 
-/** The system's locale for its region: its first language that names a region, else the runtime's
+/** The web view's locale for the system's region: its first language that names a region, else the runtime's
  * default locale. Independent of the language chosen in Settings. */
 export function systemRegionLocale(system: readonly string[] = systemLanguages()): string | undefined {
   const withRegion = system.find((s) => {
@@ -104,7 +152,10 @@ export function systemRegionLocale(system: readonly string[] = systemLanguages()
   return withRegion ?? new Intl.DateTimeFormat().resolvedOptions().locale;
 }
 
-/** The system's first language that a complete, real catalog exists for, by tag and then by
+/** The system's locale for its region: the region the shell read (macOS, iOS), else the web view's. */
+export const regionLocale = (): string | undefined => (device.info.region ? `und-${device.info.region}` : systemRegionLocale());
+
+/** The system's first language that is wholly translated, by tag and then by
  * language alone in a script that does not conflict ("pt-PT" takes "pt", "zh-Hant-TW" never takes
  * "zh-Hans"); English otherwise. */
 export function systemLanguage(system: readonly string[], languages: Language[] = LANGUAGES): Language {
@@ -152,9 +203,16 @@ function runtimeDefaultLocale(): string | undefined {
 export function formatLocale(base: string | undefined, choice: string | null = ui.get().prefs.language, system: readonly string[] = systemLanguages()): string | undefined {
   const chosen = choice === null ? undefined : byTag(choice);
   const own = base ?? runtimeDefaultLocale();
-  if (!chosen) return own;
+  if (!chosen) return westernDigits(own);
   const ownLanguage = base ?? system[0];
-  return ownLanguage !== undefined && sameLanguage(chosen.tag, ownLanguage) ? own : chosen.tag;
+  return westernDigits(ownLanguage !== undefined && sameLanguage(chosen.tag, ownLanguage) ? own : chosen.tag);
+}
+
+/** Amounts are written in Western digits in every language (format/amount.ts), so an Arabic screen's dates and counts
+ * are too: one screen, one set of digits. */
+function westernDigits(locale: string | undefined): string | undefined {
+  const named = locale ?? new Intl.NumberFormat().resolvedOptions().locale;
+  return primary(named) === "ar" && !named.includes("-u-") && named !== "ar-XB" ? `${named}-u-nu-latn` : locale;
 }
 
 type Args<K extends Key> = [ParamNames<At<typeof en, K>>] extends [never] ? [] : [values: Params<At<typeof en, K>, string | number>];
@@ -162,11 +220,14 @@ type RichArgs<K extends Key> = [values: Params<At<typeof en, K>, ReactNode> & Re
 
 /** The message for `key`, in its plural form chosen by the rules of the catalog that supplied it:
  * English's forms by English's rules when the language lacks the key. `fallback` says English
- * stood in for a right-to-left language, so the whole message is drawn left to right. */
+ * stood in for a right-to-left language, so the whole message is drawn left to right. The device's
+ * own wording (deviceCopy.ts) stands in for the message where the catalog has one. */
 function lookup(language: Language, key: string, values: Record<string, unknown>): { text: string; fallback: boolean } {
-  const translated = !language.translated || language.translated.has(key) ? language.messages.get(key) : undefined;
-  if (translated !== undefined) return { text: pluralForm(translated, own(values, "count"), language.tag), fallback: false };
-  return { text: pluralForm(english.get(key) ?? key, own(values, "count"), "en"), fallback: language.dir === "rtl" };
+  const info = device.info;
+  const shown = variantKeys(key, info).find((k) => english.has(k)) ?? key;
+  const translated = language.messages.get(shown);
+  if (translated !== undefined) return { text: productName(pluralForm(translated, own(values, "count"), language.tag), language.tag, info.mobile), fallback: false };
+  return { text: productName(pluralForm(english.get(shown) ?? key, own(values, "count"), "en"), "en", info.mobile), fallback: language.dir === "rtl" };
 }
 
 /** Left-to-right isolate (U+2066 … U+2069). */
@@ -183,7 +244,7 @@ function translateRich(language: Language, locale: string | undefined, key: stri
   const { text, fallback } = lookup(language, key, values);
   const built = build<ReactNode>(text, values, { locale, isolate: language.dir === "rtl" }, (tag, children) => renderTag<ReactNode>(values, tag, children) as ReactNode, (node) => <bdi>{node}</bdi>);
   const parts = fallback
-    ? [LRI, <bdi dir="ltr" key="fallback">{built.map((p) => (typeof p === "string" ? acrossParagraphs(p, LRI, PDI) : p))}</bdi>, PDI]
+    ? [LRI, <bdi dir="ltr" key="fallback">{built.map((p, i) => <Fragment key={i}>{typeof p === "string" ? acrossParagraphs(p, LRI, PDI) : p}</Fragment>)}</bdi>, PDI]
     : built;
   return parts.map((p, i) => <Fragment key={i}>{p}</Fragment>);
 }
@@ -210,19 +271,25 @@ export const t = ((key: string, values?: Record<string, unknown>) => translate(c
 t.rich = ((key: string, values: Record<string, unknown>) => translateRich(currentLanguage(), formatLocale(undefined), key, values)) as Translate["rich"];
 Object.defineProperty(t, "language", { get: currentLanguage });
 
+const loadedCount = () => loaded;
+
 /** `t` for the language in use; the component renders again when it changes. */
 export function useT(): Translate {
   const choice = useUi((s) => s.prefs.language);
-  return useMemo(() => translator(resolveLanguage(choice)), [choice]);
+  const read = useSyncExternalStore(onLanguageRead, loadedCount, loadedCount);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a language read since says more
+  return useMemo(() => translator(resolveLanguage(choice)), [choice, read]);
 }
 
 /** Mirrors the language into `<html lang dir>`. Call once. */
 export function useLanguageAttributes() {
   const { language } = useT();
+  // English until the language's own words are here: a screen reader's voice follows the words.
+  const shown = isLoaded(language) ? language : LANGUAGES[0];
   useLayoutEffect(() => {
-    document.documentElement.lang = language.tag;
-    document.documentElement.dir = language.dir;
-  }, [language]);
+    document.documentElement.lang = shown.tag;
+    document.documentElement.dir = shown.dir;
+  }, [shown]);
 }
 
 /** A table whose values are catalog messages under `prefix`, read in the language in use. */

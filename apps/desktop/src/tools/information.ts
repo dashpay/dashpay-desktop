@@ -4,8 +4,10 @@
 
 import type { Backend } from "../api/backend";
 import type { LaunchInfo, MasternodeCounts, NodeSummary, NetworkInfo, NodeWarning, WarningCodeName } from "../api/generated/types";
-import { messageTable, t } from "../i18n";
+import { formatLocale, messageTable, t } from "../i18n";
+import { numberFormat } from "../i18n/core";
 import { failureText, Model } from "../onboarding/model";
+import { detailDate } from "../format/tx";
 
 export const NONE = "—";
 
@@ -15,6 +17,16 @@ export interface InfoRow {
   note?: string;
   /** A version, path or user agent: shown left to right in every language. */
   ltr?: true;
+  /** A file system path: shown only where the device shows paths (`capabilities.fileManager`). */
+  path?: true;
+  /** Nothing to show here, only why (a full node's figure, no local address): a phone leaves it out. */
+  missing?: true;
+  /** A computer's detail a phone leaves out (the build's network user agent). */
+  computerOnly?: true;
+  /** The value as a phone words it, where dash-qt's own differs ("Testnet" for "test", "1,352,000"). */
+  phoneValue?: string;
+  /** A hash: a phone shows it on one line, its middle elided, with a copy button. */
+  copy?: true;
 }
 
 export interface InfoSection {
@@ -75,7 +87,8 @@ export function informationSections(launch: LaunchInfo, info: NodeSummary, timeZ
   const fullNode = (value: number | null, show: (v: number) => string): string | [string, string] =>
     value === null ? [NONE, t("tools.information.requiresFullNode")] : show(value);
   const row = (title: string, value: string | [string, string]): InfoRow =>
-    typeof value === "string" ? { title, value } : { title, value: value[0], note: value[1] };
+    typeof value === "string" ? { title, value } : { title, value: value[0], note: value[1], missing: true };
+  const kind = info.network.kind;
   const lock = info.bestChainlock;
   return [
     {
@@ -84,16 +97,19 @@ export function informationSections(launch: LaunchInfo, info: NodeSummary, timeZ
       rows: [
         { ...row(t("tools.information.rows.clientVersion"), launch.buildVersion), ltr: true },
         { ...row(t("tools.information.rows.engineVersion"), launch.engineVersion), ltr: true },
-        { ...row(t("tools.information.rows.userAgent"), info.userAgent), ltr: true },
-        { ...row(t("tools.information.rows.dataDir"), info.dataDir), ltr: true },
-        row(t("tools.information.rows.startupTime"), dateText(info.startupTime, timeZone)),
+        { ...row(t("tools.information.rows.userAgent"), info.userAgent), ltr: true, computerOnly: true },
+        { ...row(t("tools.information.rows.dataDir"), info.dataDir), ltr: true, path: true },
+        { ...row(t("tools.information.rows.startupTime"), dateText(info.startupTime, timeZone)), phoneValue: detailDate(new Date(info.startupTime * 1000), formatLocale(undefined)) },
       ],
     },
     {
       id: "network",
       title: t("tools.information.sections.network"),
       rows: [
-        row(t("tools.information.rows.networkName"), networkName(info.network)),
+        {
+          ...row(t("tools.information.rows.networkName"), networkName(info.network)),
+          ...(kind === "mainnet" || kind === "testnet" ? { phoneValue: t(`network.${kind}`) } : {}),
+        },
         row(
           t("tools.information.rows.connections"),
           t("tools.information.connectionsValue", {
@@ -102,16 +118,22 @@ export function informationSections(launch: LaunchInfo, info: NodeSummary, timeZ
             outCount: String(info.connectionsOut),
           }),
         ),
-        row(t("tools.information.rows.localAddresses"), info.localAddresses.length ? info.localAddresses.join(", ") : NONE),
+        info.localAddresses.length ? row(t("tools.information.rows.localAddresses"), info.localAddresses.join(", ")) : { ...row(t("tools.information.rows.localAddresses"), NONE), missing: true },
       ],
     },
     {
       id: "block-chain",
       title: t("tools.information.sections.blockChain"),
       rows: [
-        row(t("tools.information.rows.blockHeight"), info.tipHeight === null ? NONE : String(info.tipHeight)),
-        row(t("tools.information.rows.lastBlockTime"), info.tipTime === null ? NONE : dateText(info.tipTime, timeZone)),
-        row(t("tools.information.rows.lastBlockHash"), info.tipHash ?? NONE),
+        {
+          ...row(t("tools.information.rows.blockHeight"), info.tipHeight === null ? NONE : String(info.tipHeight)),
+          ...(info.tipHeight === null ? {} : { phoneValue: numberFormat(formatLocale(undefined)).format(info.tipHeight) }),
+        },
+        {
+          ...row(t("tools.information.rows.lastBlockTime"), info.tipTime === null ? NONE : dateText(info.tipTime, timeZone)),
+          ...(info.tipTime === null ? {} : { phoneValue: detailDate(new Date(info.tipTime * 1000), formatLocale(undefined)) }),
+        },
+        { ...row(t("tools.information.rows.lastBlockHash"), info.tipHash ?? NONE), ...(info.tipHash ? { copy: true as const } : {}) },
       ],
     },
     {

@@ -17,11 +17,50 @@ const ENDING_SOON_SECS = 86_400;
 export const NameText = withTable(
   messageTable(P, [
     "tab", "intro", "search", "browsingOnly", "browsingOnlyText", "watchOnly", "watchOnlyText",
-    "voteWatchOnly", "noVoters", "empty", "emptyHelp", "loading", "failed", "stale", "ended", "endedSentence",
-    "tryAgain", "privacy", "partial", "normalized", "counts",
+    "voteWatchOnly", "noVoters", "empty", "emptyHelp", "loading", "loadingMore", "loadMoreFailed",
+    "failed", "stale", "ended", "endedSentence", "tryAgain", "privacy", "partial", "normalized", "counts",
   ]),
-  { limitNote: (allowed: number) => t(`${P}.limitNote`, { count: allowed, changes: allowed - 1 }) },
+  { limitNote: (allowed: number) => t(`${P}.limitNote`, { count: allowed }) },
 );
+
+/** Merges paginated `governance_contested_names` pages into one view: preserves first-seen contest
+ * order while updating duplicates in place, and merges each voter's `current` states across pages. */
+export function mergeContestedNamesPages(pages: readonly ContestedNames[]): ContestedNames {
+  const contests: ContestedName[] = [];
+  const contestIndex = new Map<string, number>();
+  const voters = new Map<string, NameVoter>();
+  const voterCurrent = new Map<string, Map<string, NameVoterState>>();
+  for (const page of pages) {
+    for (const contest of page.contests) {
+      const idx = contestIndex.get(contest.label);
+      if (idx === undefined) {
+        contestIndex.set(contest.label, contests.length);
+        contests.push(contest);
+      } else {
+        contests[idx] = contest;
+      }
+    }
+    for (const voter of page.voters) {
+      voters.set(voter.proTxHash, voter);
+      let cur = voterCurrent.get(voter.proTxHash);
+      if (!cur) {
+        cur = new Map();
+        voterCurrent.set(voter.proTxHash, cur);
+      }
+      for (const state of voter.current) cur.set(state.label, state);
+    }
+  }
+  const last = pages[pages.length - 1];
+  return {
+    contests,
+    voters: [...voters.values()].map((v) => ({
+      ...v,
+      current: [...(voterCurrent.get(v.proTxHash)?.values() ?? [])],
+    })),
+    votesAllowed: last?.votesAllowed ?? 0,
+    nextCursor: last?.nextCursor ?? null,
+  };
+}
 
 // ---------------------------------------------------------------- names and choices
 
@@ -31,10 +70,20 @@ export const shortIdentity = (id: string) => (id.length > 12 ? `${id.slice(0, 4)
 /** A contest as far as naming its contenders goes. */
 export type NameContest = Pick<ContestedName, "label" | "contenders">;
 
+const MAX_SUMMARY_NAME = 18;
+
 /** "Alice (8ZtW…R97P)" for a contender whose own spelling of the name Platform sent, else
  * "8ZtW…R97P" (D5, F1). */
 export const contenderText = (identity: string, name?: string | null): string =>
   name ? t(`${P}.contender`, { name, identity: shortIdentity(identity) }) : shortIdentity(identity);
+
+/** Like `contenderText`, but truncates long spellings (up to 63-char DPNS labels) so the shortened
+ * identity stays visible in single-line list summaries (issue 597). */
+export const compactContenderText = (identity: string, name?: string | null): string => {
+  if (!name) return shortIdentity(identity);
+  const shown = name.length > MAX_SUMMARY_NAME ? `${name.slice(0, MAX_SUMMARY_NAME - 1)}…` : name;
+  return t(`${P}.contender`, { name: shown, identity: shortIdentity(identity) });
+};
 
 /** The spelling `contest` lists for `identity`, if any. */
 const nameIn = (identity: string, contest?: Pick<ContestedName, "contenders">) => contest?.contenders.find((x) => x.identity === identity)?.name;
@@ -65,6 +114,14 @@ export function choiceText(c: NameChoice, contest?: Pick<ContestedName, "contend
 export function voteButtonText(c: NameChoice | null, contest?: Pick<ContestedName, "contenders">): string {
   if (c === null) return t(`${P}.vote`);
   if (c.kind === "towardsIdentity") return t(`${P}.voteFor`, { choice: choiceText(c, contest) });
+  return c.kind === "lock" ? t(`${P}.voteLock`) : t(`${P}.voteAbstain`);
+}
+
+/** Like `voteButtonText`, but truncates long contender spellings (>18 chars) so the button stays
+ * compact and keeps the shortened identity visible (issue 597). */
+export function compactVoteButtonText(c: NameChoice | null, contest?: Pick<ContestedName, "contenders">): string {
+  if (c === null) return t(`${P}.vote`);
+  if (c.kind === "towardsIdentity") return t(`${P}.voteFor`, { choice: compactContenderText(c.identity, nameIn(c.identity, contest)) });
   return c.kind === "lock" ? t(`${P}.voteLock`) : t(`${P}.voteAbstain`);
 }
 
@@ -196,7 +253,12 @@ export function youText(voters: NameVoter[], contest: NameContest): string | nul
   const choices = voters.map((v) => voterState(v, contest.label).choice);
   const voted = choices.filter((c) => c !== null);
   if (voted.length === 0) return t(`${P}.you.none`);
-  if (voted.length === voters.length && voted.every((c) => sameChoice(c, voted[0]))) return t(`${P}.you.choice`, { choice: choiceText(voted[0], contest) });
+  if (voted.length === voters.length && voted.every((c) => sameChoice(c, voted[0]))) {
+    const choice = voted[0].kind === "towardsIdentity"
+      ? compactContenderText(voted[0].identity, nameIn(voted[0].identity, contest))
+      : choiceText(voted[0], contest);
+    return t(`${P}.you.choice`, { choice });
+  }
   return t(`${P}.you.some`, { voted: voted.length, count: voters.length });
 }
 

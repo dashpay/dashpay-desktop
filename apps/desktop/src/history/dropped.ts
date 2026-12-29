@@ -3,7 +3,7 @@
 // was to.
 
 import type { TxCounterparty, TxDropInfo } from "../api/generated/types";
-import { contactName } from "../format/tx";
+import { contactLine } from "../format/tx";
 import { t } from "../i18n";
 
 /** The details' line for a dropped transaction: where the engine says the coins it used are. */
@@ -32,7 +32,7 @@ export function invalidSourceDetail(d: TxDropInfo): boolean {
   return d.cause === "invalidSource" && d.state.kind === "released";
 }
 
-/** Who a dropped payment was to: the contact's name, else the address's label, else the address. */
+/** Who a dropped payment was to: the contact, named with who they are, else the address's label, else the address. */
 export function recipientOf(row: { counterparty?: TxCounterparty | null; label: string | null; address: string | null }): string | null {
-  return contactName(row.counterparty ?? undefined) ?? row.label ?? row.address;
+  return contactLine(row.counterparty ?? undefined) ?? row.label ?? row.address;
 }

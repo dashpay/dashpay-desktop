@@ -28,7 +28,7 @@ test("a dash: link dropped on the window opens Pay with it; one Dash can't read 
   const errors = await open(page);
   await dropLink(page, '[data-testid="hero"]', `dash:${PAYEE}?amount=0.25&label=Coffee`);
   await expect(page.getByTestId("pay-address")).toHaveValue(PAYEE);
-  await expect(page.getByTestId("pay-amount")).toHaveValue("0.25000000");
+  await expect(page.getByTestId("pay-amount")).toHaveValue("0.25");
   await expect(page.getByTestId("pay-label")).toHaveValue("Coffee");
 
   await page.getByTestId("sidebar-home").click();

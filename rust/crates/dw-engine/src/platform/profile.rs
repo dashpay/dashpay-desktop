@@ -221,11 +221,12 @@ impl DashPay {
         .await
     }
 
-    /// The thumbnail of any identity's avatar, verified against its
-    /// profile's hash, or its fingerprint for a re-encoded copy (DP4-02 D32,
-    /// D42): `None` without an avatar,
-    /// or for another user's while "Load contact pictures" is off; a
-    /// picture that does not match is `avatar.hash_mismatch`.
+    /// The thumbnail of a contact's or an own identity's avatar, verified
+    /// against its profile's hash, or its fingerprint for a re-encoded copy
+    /// (DP4-02 D32, D42): `None` without an avatar, for a user who is no
+    /// accepted contact or a hidden one (D44), or for another user's while
+    /// "Load contact pictures" is off; a picture that does not match is
+    /// `avatar.hash_mismatch`.
     pub async fn avatar(
         &self,
         identity: String,

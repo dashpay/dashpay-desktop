@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { APP_ID, CONNECT_HOST, CONNECT_LINKS, deliverConnect, openConnect, quoted } from "./connect";
-import { authorize, fontsReady, trackPageErrors } from "./helpers";
+import { armed, authorize, fontsReady, trackPageErrors } from "./helpers";
 import { toAdvanced } from "./identities";
 
 // "Sign in to an app" (DashPay App Connect) on the fixture backend: the sheet says who asks (the
@@ -19,22 +19,31 @@ test("the sheet shows the App ID, the app's unverified name and where it returns
   await expect(sheet.getByRole("heading", { name: "Sign in to an app" })).toBeVisible();
   await expect(page.getByTestId("connect-claim")).toHaveText("“Yappr” (name given by the app, not verified)");
   await expect(page.getByTestId("connect-unverified")).toHaveText(
-    "DashPay Desktop can't check which app sent this request. Approve it only if you just started signing in on that app's own website.",
+    "DashPay Desktop can't tell which app sent this. Approve only if you just started signing in on that app's own website.",
   );
   await expect(page.getByTestId("connect-app-id")).toHaveText(APP_ID);
   await expect(page.getByTestId("connect-returns-to")).toHaveText("Returns you to yappr.example");
-  await expect(page.getByTestId("connect-identity")).toHaveValue(/.+/);
-  await expect(page.getByTestId("connect-identity").locator("option")).toHaveText(["alice"]);
+  await expect(page.getByTestId("connect-identity")).toHaveAttribute("data-value", /.+/);
+  await expect(page.getByTestId("connect-identity")).toHaveText("alice");
   const rows = page.getByTestId("connect-binding");
   await expect(rows).toHaveCount(3);
   await expect(rows.nth(0)).toContainText("A key for “post” documents");
   await expect(rows.nth(1)).toContainText("A key that can edit your DashPay profile");
-  await expect(rows.nth(2)).toContainText("The app's owner and admins can add contracts to this group later");
+  await expect(rows.nth(2)).toContainText("It also works for contracts the app or its admins add later");
   await expect(rows.nth(2).getByTestId("connect-group-owner")).toBeVisible();
-  await expect(rows.nth(2).getByTestId("connect-group-tokens")).toContainText("None");
+  // A kind with no ids has no row.
+  await expect(rows.nth(2).getByTestId("connect-group-tokens")).toHaveCount(0);
   await expect(rows.nth(0).getByTestId("connect-critical")).toHaveCount(0);
   await expect(rows.nth(1).getByTestId("connect-critical")).toHaveText("This key has critical access: within what it covers, it can do anything your identity can.");
   await expect(rows.nth(2).getByTestId("connect-critical")).toContainText("The funding limit doesn't cap tokens.");
+  // The profile key is the user's to add, and its row says what it lets the app change.
+  await expect(rows.nth(1).getByTestId("connect-profile-note")).toHaveText("With this key, the app can change the addresses people pay you at.");
+  await expect(rows.nth(1).getByTestId("connect-binding-check")).not.toBeChecked();
+  await expect(rows.nth(2).getByTestId("connect-binding-check")).toBeChecked();
+  await expect(page.getByTestId("connect-profile-note")).toHaveCount(1);
+  await expect(page.getByTestId("connect-cannot")).toHaveText(
+    "It can't spend Dash that's already in this wallet or change your other keys. It can spend your DashPay balance up to the funding limit.",
+  );
   await expect(rows.nth(0).getByTestId("connect-token-cost")).toHaveCount(0);
   await expect(rows.nth(1).getByTestId("connect-token-cost")).toHaveCount(0);
   await expect(rows.nth(2).getByTestId("connect-token-cost")).toHaveCount(0);
@@ -52,14 +61,16 @@ test("the sheet shows the App ID, the app's unverified name and where it returns
   await primary.click({ force: true });
   await expect(primary).toBeChecked();
 
-  await rows.nth(1).getByTestId("connect-binding-check").uncheck();
+  await rows.nth(1).getByTestId("connect-binding-check").check();
   await expect(page.getByTestId("connect-fee")).not.toHaveText(fee!);
   await quoted(page);
   await page.getByTestId("connect-limit").fill("0");
   await expect(page.getByTestId("connect-limit-problem")).toHaveText("Enter an amount of Dash more than 0 and at most 5, like 0.5.");
+  await armed(page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-approve")).toBeDisabled();
   await page.getByTestId("connect-limit").fill("0.123456789");
   await expect(page.getByTestId("connect-limit-problem")).not.toBeEmpty();
+  await armed(page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-approve")).toBeDisabled();
   await page.getByTestId("connect-limit").fill("0.01");
   await quoted(page);
@@ -74,7 +85,7 @@ test("the sheet shows the App ID, the app's unverified name and where it returns
 test("Deny answers the request; Return goes back to the app and closes the sheet", async ({ page }) => {
   await openConnect(page, "ok");
   await page.getByTestId("connect-deny").click();
-  await expect(page.getByTestId("connect-denied")).toHaveText("You declined this sign-in request. Nothing was added to your identity.");
+  await expect(page.getByTestId("connect-denied")).toHaveText("You declined. Nothing was added.");
   expect((await link(page, "ok"))?.answer).toBe("declined");
   await page.getByTestId("connect-return").click();
   await expect(page.getByTestId("connect-sheet")).toHaveCount(0);
@@ -87,7 +98,7 @@ test("Approve takes the passphrase, adds the keys and offers the way back", asyn
   await quoted(page);
   await page.getByTestId("connect-approve").click();
   await expect(page.getByTestId("grant-sheet")).toBeVisible();
-  await authorize(page);
+  await authorize(page, "pending");
   await expect(page.getByTestId("connect-done")).toHaveText("You're signed in to “Yappr”.");
   await expect(page.getByTestId("connect-return")).toHaveText("Return to yappr.example");
   expect((await link(page, "ok"))?.answer).toBe("ok");
@@ -123,8 +134,7 @@ test("Approve advances each progress step from pending to active to done in orde
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-state", "data-step"] });
   });
 
-  await page.getByTestId("connect-approve").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("connect-approve"));
 
   await expect(page.getByTestId("connect-steps")).toBeVisible();
   await expect(page.getByTestId("connect-done")).toHaveText("You're signed in to “Yappr”.");
@@ -173,7 +183,7 @@ test("on mainnet the sheet signs in like on a test network, with the same warnin
   const sheet = await openConnect(page, "ok", "light", CONNECT_HOST, "&network=mainnet");
   await expect(page.getByTestId("connect-claim")).toHaveText("“Yappr” (name given by the app, not verified)");
   await expect(page.getByTestId("connect-unverified")).toHaveText(
-    "DashPay Desktop can't check which app sent this request. Approve it only if you just started signing in on that app's own website.",
+    "DashPay Desktop can't tell which app sent this. Approve only if you just started signing in on that app's own website.",
   );
   await expect(page.getByTestId("connect-app-id")).toHaveText(APP_ID);
   const rows = sheet.getByTestId("connect-binding");
@@ -181,8 +191,7 @@ test("on mainnet the sheet signs in like on a test network, with the same warnin
   await expect(rows.nth(2).getByTestId("connect-critical")).toContainText("The funding limit doesn't cap tokens.");
   await expect(rows.nth(0).getByTestId("connect-token-cost")).toHaveCount(0);
   await quoted(page);
-  await page.getByTestId("connect-approve").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("connect-approve"));
   await page.getByTestId("connect-done").waitFor();
   expect((await link(page, "ok"))?.answer).toBe("ok");
 });
@@ -190,10 +199,9 @@ test("on mainnet the sheet signs in like on a test network, with the same warnin
 test("a send that failed says so; Retry sending signs in", async ({ page }) => {
   await openConnect(page, "sendFailed");
   await quoted(page);
-  await page.getByTestId("connect-approve").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-send-failed")).toHaveText(
-    "The keys were added to your identity, but the app may not have received them yet. Retry sending, or return to the app and start again.",
+    "The app may not have received the keys yet. Retry, or go back to the app and start again.",
   );
   await expect(page.getByTestId("connect-return")).toHaveCount(0);
   await page.getByTestId("connect-retry").click();
@@ -213,13 +221,11 @@ test("a request that changed on Platform is read again and the user is told", as
   await openConnect(page, "planChanged");
   await quoted(page);
   await expect(page.getByTestId("connect-binding")).toHaveCount(3);
-  await page.getByTestId("connect-approve").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-plan-changed")).toBeVisible();
   await expect(page.getByTestId("connect-binding")).toHaveCount(2);
   await quoted(page);
-  await page.getByTestId("connect-approve").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-done")).toBeVisible();
 });
 
@@ -228,8 +234,7 @@ test("a group that changed between the sheet's read and the quote's is read agai
   await quoted(page);
   await expect(page.getByTestId("connect-plan-changed")).toBeVisible();
   await expect(page.getByTestId("connect-binding").nth(2).getByTestId("connect-group-admins").locator("dd")).toHaveCount(2);
-  await page.getByTestId("connect-approve").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-done")).toBeVisible();
 });
 
@@ -238,13 +243,15 @@ test("a temporary Platform error when refreshing after a group mismatch keeps Tr
   await expect(page.getByTestId("connect-plan-changed")).toBeVisible();
   await expect(page.getByTestId("connect-quote-error")).toHaveText("Couldn't check this request with Platform. Try again.");
   await expect(page.getByTestId("connect-quote-retry")).toBeVisible();
+  await armed(page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-approve")).toBeDisabled();
 
   await page.getByTestId("connect-quote-retry").click();
   await expect(page.getByTestId("connect-body")).toHaveAttribute("data-phase", "sheet");
   await expect(page.getByTestId("connect-refusal")).toHaveCount(0);
-  await expect(page.getByTestId("connect-quote-error")).toHaveText("Dash Platform is unavailable for this request. Make sure Dash Platform is on and connected, then try again.");
+  await expect(page.getByTestId("connect-quote-error")).toHaveText("Dash Platform isn't available right now. Try again.");
   await expect(page.getByTestId("connect-quote-retry")).toBeVisible();
+  await armed(page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-approve")).toBeDisabled();
   await expect(page.getByTestId("connect-limit")).toBeDisabled();
   await expect(page.getByTestId("connect-binding").nth(1).getByTestId("connect-binding-check")).toBeDisabled();
@@ -254,72 +261,69 @@ test("a temporary Platform error when refreshing after a group mismatch keeps Tr
   await expect(page.getByTestId("connect-quote-error")).toHaveCount(0);
   await expect(page.getByTestId("connect-quote-retry")).toHaveCount(0);
   await expect(page.getByTestId("connect-approve")).toBeEnabled();
-  await page.getByTestId("connect-approve").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-done")).toBeVisible();
 });
 
 test("keys not confirmed in time leave the sheet open, and approving again finishes", async ({ page }) => {
   await openConnect(page, "notConfirmed");
   await quoted(page);
-  await page.getByTestId("connect-approve").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-quote-error")).toHaveText(
-    "Sign-in didn't finish: Dash Platform didn't confirm the new keys in time. They may still be added; if you try again, DashPay Desktop checks your identity first.",
+    "Sign-in didn't finish: The new keys weren't confirmed in time. If you try again, DashPay Desktop checks first.",
   );
   await expect(page.getByTestId("connect-approve")).toBeEnabled();
   await expect(page.getByTestId("connect-limit")).toBeDisabled();
-  await page.getByTestId("connect-approve").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-done")).toBeVisible();
 });
 
 test("a reopened sheet whose quote failed offers Try again, which quotes the same choice and turns Approve on", async ({ page }) => {
   await openConnect(page, "quoteOffline");
-  await expect(page.getByTestId("connect-quote-error")).toHaveText("Dash Platform is unavailable for this request. Make sure Dash Platform is on and connected, then try again.");
+  await expect(page.getByTestId("connect-quote-error")).toHaveText("Dash Platform isn't available right now. Try again.");
   await expect(page.getByTestId("connect-limit")).toBeDisabled();
+  await armed(page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-approve")).toBeDisabled();
   await page.getByTestId("connect-quote-retry").click();
   await quoted(page);
   await expect(page.getByTestId("connect-quote-error")).toHaveCount(0);
   await expect(page.getByTestId("connect-quote-retry")).toHaveCount(0);
   await expect(page.getByTestId("connect-approve")).toBeEnabled();
-  await page.getByTestId("connect-approve").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-done")).toBeVisible();
 });
 
 test("a credit shortfall opens the top-up sheet and cancel keeps approval disabled", async ({ page }) => {
   await openConnect(page, "credits");
   await expect(page.getByTestId("topup-body")).toHaveAttribute("data-step", "confirm");
+  await armed(page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-approve")).toBeDisabled();
   await page.getByTestId("topup-back").click();
   await page.getByTestId("connect-quote-retry").click();
   await expect(page.getByTestId("topup-sheet")).toBeVisible();
+  await armed(page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-approve")).toBeDisabled();
 });
 
 test("a Deny after keys not confirmed doesn't say nothing was added", async ({ page }) => {
   await openConnect(page, "notConfirmed");
   await quoted(page);
-  await page.getByTestId("connect-approve").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-quote-error")).toBeVisible();
   await page.getByTestId("connect-deny").click();
   await expect(page.getByTestId("connect-denied")).toHaveText(
-    "You declined this sign-in request. Keys from your earlier approval may already be on your identity, and the app may already have them.",
+    "You declined. Keys from your earlier approval may already be with the app.",
   );
 });
 
 test("a Deny after keys not confirmed on a typed request shows the denied state instead of closing", async ({ page }) => {
   await openConnect(page, "notConfirmed", "light", null);
   await quoted(page);
-  await page.getByTestId("connect-approve").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-quote-error")).toBeVisible();
   await page.getByTestId("connect-deny").click();
   await expect(page.getByTestId("connect-denied")).toHaveText(
-    "You declined this sign-in request. Keys from your earlier approval may already be on your identity, and the app may already have them.",
+    "You declined. Keys from your earlier approval may already be with the app.",
   );
   await expect(page.getByTestId("connect-return")).toHaveCount(0);
   await page.getByTestId("connect-close").click();
@@ -341,7 +345,7 @@ test("a request that arrives while locked opens once the wallet is unlocked", as
 test("a request refused because every kept request is open or being approved says so, and the open sheet stays", async ({ page }) => {
   await openConnect(page, "ok");
   await page.evaluate(() => window.__dwFixture!.deliverLinks([{ kind: "rejected", reason: { kind: "connect", reason: "busy" } }]));
-  await expect(page.getByText("DashPay Desktop already has too many sign-in requests in progress. Finish or close one, then start signing in again from the app.")).toBeVisible();
+  await expect(page.getByText("Too many sign-ins in progress. Finish or close one, then start again from the app.")).toBeVisible();
   await expect(page.getByTestId("connect-claim")).toBeVisible();
 });
 
@@ -357,8 +361,7 @@ test("picking 7 days grants that expiry and Connected Apps shows the chosen end 
   await expect(page.getByTestId("connect-expiry")).toHaveText("Oct 13, 2026");
   await quoted(page);
 
-  await page.getByTestId("connect-approve").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-done")).toBeVisible();
   await page.getByTestId("connect-close").click();
   await expect(page.getByTestId("connect-sheet")).toHaveCount(0);
@@ -387,21 +390,25 @@ test("custom end date validates past dates and the 1-year maximum with an inline
   // Past date
   await dateInput.fill("2026-10-05");
   await expect(page.getByTestId("connect-expiry-problem")).toHaveText("Choose a date after today.");
+  await armed(page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-approve")).toBeDisabled();
 
   // Today (not after today)
   await dateInput.fill("2026-10-06");
   await expect(page.getByTestId("connect-expiry-problem")).toHaveText("Choose a date after today.");
+  await armed(page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-approve")).toBeDisabled();
 
   // Over 1-year maximum
   await dateInput.fill("2027-10-07");
   await expect(page.getByTestId("connect-expiry-problem")).toHaveText("Access can last at most 1 year (on or before Oct 6, 2027).");
+  await armed(page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-approve")).toBeDisabled();
 
   // Cleared / empty date
   await dateInput.fill("");
   await expect(page.getByTestId("connect-expiry-problem")).toHaveText("Enter a valid end date.");
+  await armed(page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-approve")).toBeDisabled();
 
   // Valid custom date
@@ -414,8 +421,7 @@ test("custom end date validates past dates and the 1-year maximum with an inline
   await fontsReady(page);
   expect(await seriousAxeViolations(page)).toEqual([]);
 
-  await page.getByTestId("connect-approve").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("connect-approve"));
   await expect(page.getByTestId("connect-done")).toBeVisible();
   await page.getByTestId("connect-close").click();
 

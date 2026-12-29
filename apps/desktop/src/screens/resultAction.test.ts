@@ -12,7 +12,7 @@ import { keys } from "../api/queries";
 import { AUTOFOCUS, FOCUSABLE, focusTarget, RESULT_ACTION } from "../components/sheet";
 import { MoveMixedFlow, ReturnToCoreFlow, type MoveMixedApi, type ReturnToCoreApi } from "../coinjoin/move";
 import { profileKeys } from "../dashpay/profileQueries";
-import { platformAmount, TopUpFlow, unshieldCreditsFor, type TopUpApi } from "../dashpay/topup";
+import { platformAmount, TopUpFlow, type TopUpApi } from "../dashpay/topup";
 import { WithdrawFlow, type WithdrawApi } from "../dashpay/withdraw";
 import { withdrawKeys } from "../dashpay/withdrawQueries";
 import { PlatformCancelFlow, type PlatformCancelApi } from "../platform/cancel";
@@ -109,12 +109,12 @@ describe("Enter on a top-up", () => {
   });
 
   it("does not press Confirm & pay on the confirm step of a top-up from Shielded", () => {
-    const quote: ShieldedSpendQuote = { credits: "500000000000", feeCredits: "10000000", totalCredits: "500010000000", expectedDuffs: null, grant };
+    const quote: ShieldedSpendQuote = { credits: "500000000000", feeCredits: "10000000", totalCredits: "500010000000", expectedDuffs: null, grant, transitions: 1 };
     const html = topUp((f) => {
       f.source = "shielded";
       f.step = "confirm";
       f.duffs = 5_000_000;
-    }, { seed: current(["dashpay", "unshieldToPlatformQuote", WALLET, unshieldCreditsFor(5_000_000)], quote) });
+    }, { seed: current(["dashpay", "unshieldToPlatformQuote", WALLET, 5_000_000], quote) });
     expect(button(html, "topup-shielded-message")).toBeDefined();
     confirmStep(html, "topup-pay");
     expect(startsOn(html)).toBe("close");
@@ -249,7 +249,7 @@ describe("Dash wallet to Platform", () => {
   });
 
   it("Close is marked alone and reads the outcome, not beside Finish once the approval ended", () => {
-    soleResult(fund({ kind: "applied", credits: "50000000000" }), "platform-fund-done", "Added to Platform");
+    soleResult(fund({ kind: "applied", credits: "50000000000" }), "platform-fund-done", "Topped Up");
     const ended = fund({ kind: "notApplied", error: "platform.cancelled" });
     expect(button(ended, "platform-fund-outcome-finish")).toBeDefined();
     expect(marked(ended)).toEqual([]);
@@ -336,7 +336,7 @@ describe("Shielded moves", () => {
       f.step = "done";
       f.result = { kind: "shield", outcome: { txid: TXID, state: { kind: "applied", balance: "29900000000" } } };
     });
-    soleResult(html, "shielded-done", "Added to Shielded");
+    soleResult(html, "shielded-done", "Shielded");
     expect(html).not.toContain("New balance");
   });
 });
@@ -419,7 +419,7 @@ describe("Move mixed coins", () => {
   });
 });
 
-describe("Return to Core", () => {
+describe("Return to wallet", () => {
   const back = (state: (flow: ReturnToCoreFlow) => void) => {
     const flow = new ReturnToCoreFlow(backend as unknown as ReturnToCoreApi, WALLET);
     flow.open = true;

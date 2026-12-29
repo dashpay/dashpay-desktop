@@ -1,0 +1,173 @@
+/* The frame a page draws while its code loads (components/PageSkeleton.tsx), in the page's shape. */
+
+.page-skeleton {
+  --skeleton: color-mix(in srgb, var(--dw-role-text-primary) 7%, transparent);
+  --skeleton-on-hero: color-mix(in srgb, var(--dw-role-text-on-hero) 20%, transparent);
+  pointer-events: none;
+}
+
+.page-skeleton .page-column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-l);
+  padding-top: var(--dw-space-l);
+}
+
+.page-skeleton-title {
+  width: 40%;
+  height: 28px;
+  border-radius: var(--dw-radius-standard);
+  background: var(--skeleton);
+}
+
+.page-skeleton-title.is-small {
+  width: 28%;
+  height: 20px;
+}
+
+.page-skeleton-search {
+  height: 40px;
+  border-radius: var(--dw-radius-capsule);
+  background: var(--skeleton);
+}
+
+.page-skeleton-chips {
+  display: flex;
+  gap: var(--dw-space-xs);
+}
+
+.page-skeleton-chips > span {
+  width: 72px;
+  height: 32px;
+  border-radius: var(--dw-radius-capsule);
+  background: var(--skeleton);
+}
+
+.page-skeleton-card {
+  display: flex;
+  flex-direction: column;
+  padding: var(--dw-space-s) var(--dw-space-l);
+  border-radius: var(--dw-radius-card);
+}
+
+.page-skeleton-profile {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--dw-space-m);
+  padding-block: var(--dw-space-l);
+}
+
+.page-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-m);
+  min-height: 56px;
+}
+
+.page-skeleton-dot {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--dw-radius-standard);
+  background: var(--skeleton);
+}
+
+.page-skeleton-dot.is-round {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+}
+
+.page-skeleton-dot.is-large {
+  width: 56px;
+  height: 56px;
+}
+
+.page-skeleton-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--dw-space-xs);
+}
+
+.page-skeleton-line {
+  width: 55%;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--skeleton);
+}
+
+.page-skeleton-row:nth-child(even) .page-skeleton-line {
+  width: 68%;
+}
+
+.page-skeleton-line.is-short,
+.page-skeleton-row:nth-child(even) .page-skeleton-line.is-short {
+  width: 26%;
+}
+
+/* Home: the balance band with its figure and balances, the shortcut card on its edge, the history. */
+.page-skeleton-hero {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dw-space-l);
+  padding: var(--dw-space-xxl) var(--dw-layout-page-padding-h) calc(48px + var(--dw-space-l));
+  background: var(--dw-role-hero);
+}
+
+.page-skeleton-figure {
+  width: 160px;
+  height: 40px;
+  border-radius: var(--dw-radius-standard);
+  background: var(--skeleton-on-hero);
+}
+
+.page-skeleton-pools {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-s);
+  width: 100%;
+  padding: var(--dw-space-m);
+  border-radius: var(--dw-radius-card);
+  background: color-mix(in srgb, var(--dw-role-text-on-hero) 8%, transparent);
+  box-sizing: border-box;
+}
+
+.page-skeleton-pool {
+  height: 28px;
+  border-radius: var(--dw-radius-standard);
+  background: var(--skeleton-on-hero);
+}
+
+.page-skeleton-shortcuts {
+  position: absolute;
+  bottom: -48px;
+  inset-inline: var(--dw-layout-page-padding-h);
+  display: flex;
+  justify-content: space-around;
+  height: 96px;
+  align-items: center;
+  border-radius: var(--dw-radius-card);
+}
+
+.page-skeleton-shortcut {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: var(--skeleton);
+}
+
+.page-skeleton .page-skeleton-under-hero {
+  padding-top: calc(48px + var(--dw-space-l));
+}
+
+[data-layout="compact"] .page-skeleton-hero {
+  padding-inline: var(--compact-gutter-start) var(--compact-gutter-end);
+  background: linear-gradient(180deg, var(--ph-hero-top), var(--ph-hero-end) 72%);
+}
+
+[data-layout="compact"] .page-skeleton-shortcuts {
+  inset-inline: var(--compact-gutter-start) var(--compact-gutter-end);
+}

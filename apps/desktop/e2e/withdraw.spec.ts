@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { authorize, fixtureUrl, fontsReady, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { armed, authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 import { reconciles } from "./transfer";
 
 // DP6-02: withdraw credits from My Profile on the fixture backend, by parity ID IOS-070 (withdraw
@@ -37,7 +37,7 @@ async function toQuote(page: Page, amount: string | null = null) {
   await expect(page.getByTestId("withdraw-quote")).toBeVisible();
 }
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`IOS-070 withdraw sheet ${theme}: form, quote, grant, outcome; 0 serious axe issues`, async ({ page }) => {
     const errors = await openProfile(page, "dashpay-registered", theme);
     await page.getByTestId("profile-withdraw").click();
@@ -50,7 +50,7 @@ for (const theme of THEMES) {
     await page.getByTestId("withdraw-go").click();
     await expect(page.getByTestId("grant-sheet")).toBeVisible();
     expect(await seriousAxeViolations(page)).toEqual([]);
-    await authorize(page);
+    await authorize(page, "pending");
     await expect(sheet(page)).toHaveAttribute("data-step", "done");
     expect(await seriousAxeViolations(page)).toEqual([]);
     expect(errors).toEqual([]);
@@ -67,8 +67,7 @@ for (const theme of THEMES) {
     expect(await seriousAxeViolations(page)).toEqual([]);
     await page.getByTestId("withdraw-cancel").click();
     await toQuote(page);
-    await page.getByTestId("withdraw-go").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("withdraw-go"));
     await expect(sheet(page)).toHaveAttribute("data-step", "refused");
     expect(await seriousAxeViolations(page)).toEqual([]);
     expect(errors).toEqual([]);
@@ -86,15 +85,14 @@ test("IOS-070 D1: Max withdraws everything but the fee to the receive address; t
   await expect(page.getByTestId("withdraw-quote-core-fee")).toHaveText("0.0000019 tDASH");
   await expect(page.getByTestId("withdraw-quote-duffs")).toHaveText("1.8409981 tDASH");
   await expect(page.getByTestId("withdraw-quote-to")).toHaveText(RECEIVE);
-  await page.getByTestId("withdraw-go").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("withdraw-go"));
   await expect(page.getByTestId("withdraw-outcome-title")).toHaveText("Withdrawal queued");
   await expect(page.getByTestId("withdraw-outcome-text")).toContainText("1.8409981 tDASH is on its way to y");
   const details = page.getByTestId("withdraw-details");
   await expect(page.getByTestId("withdraw-outcome-text")).not.toContainText("Dash Platform");
-  await expect(page.getByTestId("withdraw-outcome-text")).not.toContainText("Your identity balance");
+  await expect(page.getByTestId("withdraw-outcome-text")).not.toContainText("Your DashPay balance");
   await details.getByText("Details", { exact: true }).click();
-  await expect(details).toContainText("Your identity balance is 0.00 tDASH.");
+  await expect(details).toContainText("Your DashPay balance is 0.00 tDASH.");
   await expect(details).toContainText("daily withdrawal limit");
   await page.getByTestId("withdraw-done").click();
   await expect(page.getByTestId("withdraw-sheet")).toHaveCount(0);
@@ -117,12 +115,11 @@ test("IOS-070: a partial withdrawal to a pasted address quotes the amount as ent
   await expect(page.getByTestId("withdraw-quote-duffs")).toHaveText("0.4999981 tDASH");
   await reconciles(page.getByTestId("withdraw-quote"));
   await expect(page.getByTestId("withdraw-quote-to")).toHaveText("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
-  await page.getByTestId("withdraw-go").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("withdraw-go"));
   await expect(page.getByTestId("withdraw-outcome-text")).toContainText("0.4999981 tDASH is on its way to yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
   // The balance less the amount and the fee.
   await page.getByTestId("withdraw-details").getByText("Details", { exact: true }).click();
-  await expect(page.getByTestId("withdraw-details")).toContainText("Your identity balance is 1.341 tDASH.");
+  await expect(page.getByTestId("withdraw-details")).toContainText("Your DashPay balance is 1.341 tDASH.");
 });
 
 test("IOS-070: the form checks the amount and the address before Continue", async ({ page }) => {
@@ -151,6 +148,7 @@ test("IOS-070: the quote refuses an amount outside Platform's range or past the 
   await page.getByTestId("withdraw-amount").fill("0.000001");
   await page.getByTestId("withdraw-next").click();
   await expect(page.getByTestId("withdraw-quote-error")).toHaveText("Withdraw between 0.0000119 tDASH and 500.00 tDASH.");
+  await armed(page.getByTestId("withdraw-go"));
   await expect(page.getByTestId("withdraw-go")).toBeDisabled();
   await page.getByTestId("withdraw-back").click();
   await page.getByTestId("withdraw-amount").fill("1.845");
@@ -158,12 +156,11 @@ test("IOS-070: the quote refuses an amount outside Platform's range or past the 
   await expect(page.getByTestId("withdraw-quote-error")).toContainText("Not enough Dash: 1.849 tDASH needed with the fee");
 });
 
-test("IOS-070 D7, D23: an unanswered withdrawal is not retried from the sheet and stays unconfirmed on My Profile", async ({ page }) => {
+test("IOS-070 D7, D23: an unanswered withdrawal is not retried from the sheet and stays unconfirmed on My profile", async ({ page }) => {
   const errors = await openProfile(page, "dashpay-withdraw-lost");
   await toQuote(page);
-  await page.getByTestId("withdraw-go").click();
-  await authorize(page);
-  await expect(page.getByTestId("withdraw-refusal")).toHaveText("It may have been sent. Check your withdrawals in My Profile before trying again.");
+  await authorize(page, page.getByTestId("withdraw-go"));
+  await expect(page.getByTestId("withdraw-refusal")).toHaveText("It may have been sent. Check your withdrawals in My profile before trying again.");
   await expect(page.getByTestId("withdraw-document")).toHaveText(`Withdrawal document: ${DOCUMENT}`);
   await expect(page.getByTestId("withdraw-refused-back")).toHaveCount(0);
   await page.getByTestId("withdraw-close").click();
@@ -176,7 +173,7 @@ test("IOS-070 D7, D23: an unanswered withdrawal is not retried from the sheet an
   expect(await seriousAxeViolations(page)).toEqual([]);
   await page.getByTestId("profile-withdraw").click();
   await expect(page.getByTestId("withdraw-unconfirmed")).toHaveText(
-    "Your last withdrawal is not on Dash Platform yet and may still go through. If you withdraw again, at most one of the two goes through.",
+    "Your last withdrawal may still go through. If you withdraw again, at most one of the two goes through.",
   );
   expect(await seriousAxeViolations(page)).toEqual([]);
   expect(errors).toEqual([]);
@@ -185,8 +182,7 @@ test("IOS-070 D7, D23: an unanswered withdrawal is not retried from the sheet an
 test("IOS-070 D24: a withdrawal after an unconfirmed one that went through is refused, naming it", async ({ page }) => {
   const errors = await openProfile(page, "dashpay-withdraw-lost-landed");
   await toQuote(page);
-  await page.getByTestId("withdraw-go").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("withdraw-go"));
   await expect(page.getByTestId("withdraw-document")).toHaveText(`Withdrawal document: ${DOCUMENT}`);
   await page.getByTestId("withdraw-close").click();
   await expect(page.getByTestId("profile-withdraw-unconfirmed")).toContainText(DOCUMENT);
@@ -195,10 +191,9 @@ test("IOS-070 D24: a withdrawal after an unconfirmed one that went through is re
   await expect(page.getByTestId("withdraw-unconfirmed")).toBeVisible();
   await page.getByTestId("withdraw-next").click();
   await expect(page.getByTestId("withdraw-go")).toBeEnabled();
-  await page.getByTestId("withdraw-go").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("withdraw-go"));
   await expect(page.getByTestId("withdraw-refusal")).toHaveText(
-    "Your last withdrawal went through after all, so this one does not. Withdraw again only if you want a second one.",
+    "Your last withdrawal went through after all, so this one didn't. Withdraw again only if you want a second one.",
   );
   await expect(page.getByTestId("withdraw-document")).toHaveText(`Withdrawal document: ${DOCUMENT}`);
   await fontsReady(page);
@@ -212,18 +207,16 @@ test("IOS-070 D24: a withdrawal after an unconfirmed one that went through is re
 test("IOS-070: a withdrawal read back after an unanswered broadcast says the balance updates", async ({ page }) => {
   await openProfile(page, "dashpay-withdraw-landed");
   await toQuote(page);
-  await page.getByTestId("withdraw-go").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("withdraw-go"));
   await page.getByTestId("withdraw-details").getByText("Details", { exact: true }).click();
-  await expect(page.getByTestId("withdraw-details")).toContainText("Your identity balance updates shortly.");
+  await expect(page.getByTestId("withdraw-details")).toContainText("Your DashPay balance updates shortly.");
 });
 
 test("IOS-070: no transfer key refuses with its reason", async ({ page }) => {
   await openProfile(page, "dashpay-registered", "light", "&fail=credits_withdraw:keysMissing");
   await toQuote(page);
-  await page.getByTestId("withdraw-go").click();
-  await authorize(page);
-  await expect(page.getByTestId("withdraw-refusal")).toHaveText("This identity has no transfer key in this wallet, so it cannot withdraw.");
+  await authorize(page, page.getByTestId("withdraw-go"));
+  await expect(page.getByTestId("withdraw-refusal")).toHaveText("This wallet can't withdraw from this account.");
 });
 
 test("IOS-070 D11: recent withdrawals show their state; Withdraw needs a known balance", async ({ page }) => {
@@ -243,8 +236,7 @@ test("IOS-070: a withdrawal that ends while the sheet is closed is offered on th
   await openProfile(page, "dashpay-registered");
   const release = await page.evaluateHandle(() => window.__dwFixture!.hold("credits_withdraw"));
   await toQuote(page);
-  await page.getByTestId("withdraw-go").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("withdraw-go"));
   await expect(sheet(page)).toHaveAttribute("data-step", "running");
   await page.getByTestId("withdraw-sheet").getByRole("button", { name: "Close" }).click();
   await expect(page.getByTestId("profile-withdraw")).toHaveText("Withdrawing…");

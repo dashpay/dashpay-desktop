@@ -9,7 +9,7 @@
 # pgp_backup_fingerprint).
 #
 #   scripts/sign-stable-release.sh --version X.Y.Z --dir DIR [--dir DIR ...] --out DIR [--backup] [--expires-days N]
-#     [--repo PastaPastaPasta/dashwallet-desktop]
+#     [--passphrase-fd N] [--repo dashpay/dashpay-desktop]
 #
 # --dir           where the final AppImage, NSIS installer, macOS app archive, SHA256SUMS and SHA256SUMS.asc are
 #                 (each file is taken from the first --dir that has it): $OUT/dist and $OUT/feed of the signing runbook
@@ -18,6 +18,9 @@
 #                 the app accepts either
 # --expires-days  days until the manifest expires, 1 to 366 (default 366, the most the app takes): a published
 #                 release cannot change, so a new manifest needs a new (point) release
+#
+# --passphrase-fd for release-sign-stable.yml, where nobody can type: gpg reads the key's passphrase from that file
+#                 descriptor and never opens a pinentry
 #
 # Steps: check the pinned keys; verify SHA256SUMS.asc with gpgv against the release key alone (as release-attach.sh
 # does) and each payload against SHA256SUMS; write the manifest; sign it from the local GnuPG keyring; verify it
@@ -28,11 +31,12 @@ set -euo pipefail
 umask 022
 
 version=
-repo=PastaPastaPasta/dashwallet-desktop
+repo=dashpay/dashpay-desktop
 dirs=()
 expires_days=366
 out=
 backup=0
+passphrase_fd=
 while (($#)); do
   case "$1" in
     --version) version=${2:?}; shift 2 ;;
@@ -40,6 +44,7 @@ while (($#)); do
     --dir) dirs+=("${2:?}"); shift 2 ;;
     --expires-days) expires_days=${2:?}; shift 2 ;;
     --backup) backup=1; shift ;;
+    --passphrase-fd) passphrase_fd=${2:?}; shift 2 ;;
     --out) out=${2:?}; shift 2 ;;
     *) echo "sign-stable-release: unknown option: $1" >&2; exit 1 ;;
   esac
@@ -55,6 +60,7 @@ ids=${DW_SIGNING_IDENTITIES:-$root/docs/release/signing-identities.json}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--version must be a stable X.Y.Z: ${version:-<unset>}"
 [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "--repo must be owner/name"
 if [[ ! "$expires_days" =~ ^[1-9][0-9]{0,2}$ ]] || ((expires_days > 366)); then die "--expires-days must be 1 to 366"; fi
+[[ -z "$passphrase_fd" || "$passphrase_fd" =~ ^[0-9]+$ ]] || die "--passphrase-fd must be a file descriptor number"
 ((${#dirs[@]})) || die "--dir is required: the final files of the release, before it is published"
 for d in "${dirs[@]}"; do [[ -d "$d" && ! -L "$d" ]] || die "--dir is not a directory: $d"; done
 [[ -n "$out" ]] || die "--out is required: the detached signatures' stable/ directory"
@@ -147,8 +153,8 @@ windows=dashpay-desktop-$version-windows-x64-setup.exe
 macos=dashpay-desktop-$version-macos-universal.app.tar.gz
 payloads=("$linux" "$windows" "$macos")
 names=("${payloads[@]}" SHA256SUMS SHA256SUMS.asc)
-[[ "$repo" == PastaPastaPasta/dashwallet-desktop ]] ||
-  echo "sign-stable-release: WARNING: --repo $repo: the app accepts only URLs on PastaPastaPasta/dashwallet-desktop" >&2
+[[ "$repo" == dashpay/dashpay-desktop ]] ||
+  echo "sign-stable-release: WARNING: --repo $repo: the app accepts only URLs on dashpay/dashpay-desktop" >&2
 # src_of NAME: the file in the first --dir that has it.
 src_of() {
   local d
@@ -169,7 +175,7 @@ verify_pinned "$(src_of SHA256SUMS.asc)" "$sums" "$work/pgp_fingerprint.gpg" 0 "
 # Bash 3.2 (macOS) has no associative arrays: shas[i] and sizes[i] belong to payloads[i].
 shas=()
 sizes=()
-max_size=1073741824
+max_size=536870912
 for n in "${payloads[@]}"; do
   f=$(src_of "$n")
   want=$(awk -v f="$n" '$2 == f || $2 == "*" f { print $1 }' "$sums")
@@ -177,7 +183,7 @@ for n in "${payloads[@]}"; do
   got=$(sha256_of "$f")
   [[ "$got" == "$want" ]] || die "$n has SHA-256 $got, but SHA256SUMS says $want"
   s=$(wc -c < "$f" | tr -d ' ')
-  ((s > 0 && s <= max_size)) || die "$n is $s bytes; the app takes 1 byte to 1 GiB"
+  ((s > 0 && s <= max_size)) || die "$n is $s bytes; the app takes 1 byte to 512 MiB"
   shas+=("$got")
   sizes+=("$s")
 done
@@ -205,7 +211,9 @@ jq -n --arg v "$version" --argjson now "$now" --argjson days "$expires_days" --a
 
 # 5. Sign with the chosen pinned key (its primary or signing subkey) from the owner's own GnuPG home.
 echo "sign-stable-release: signing $manifest with $signer"
-gpg --local-user "$signer" --digest-algo SHA256 --no-textmode --armor --detach-sign --output "$asc" "$manifest" ||
+gpg_sign=(gpg --local-user "$signer" --digest-algo SHA256 --no-textmode --armor --detach-sign)
+[[ -z "$passphrase_fd" ]] || gpg_sign+=(--batch --pinentry-mode loopback --passphrase-fd "$passphrase_fd")
+"${gpg_sign[@]}" --output "$asc" "$manifest" ||
   die "gpg could not sign with $signer (is its secret key, or its card, here?)"
 
 # 6. Verify what was written: the signature, then every field the app checks.

@@ -17,7 +17,7 @@ use self::contacts::{
     ContactDetailInfo, ContactList, ContactQueryArgs, ContactRequestOutcome, ContactSummaryInfo,
     PrivateContactDetails, PublishStateName, ScannedContactInfo,
 };
-pub(crate) use self::events::DashPayEventInfo;
+pub(crate) use self::events::{DashPayEventInfo, EventKindName};
 use self::events::DashPayEventPage;
 pub(crate) use self::payments::PaymentSourceName;
 use self::payments::{
@@ -26,12 +26,29 @@ use self::payments::{
 };
 use self::profile::{
     AvatarCandidateInfo, AvatarSizeName, AvatarSourceArgs, AvatarThumbnail, DashPayProfile,
-    DashPayProfileLimits, ProfileEditArgs,
+    DashPayProfileLimits, ProfileEditArgs, TipAddresses, TipChange, TipKindName,
 };
 use crate::dto::platform::EligibilityName;
 use crate::ipc::commands;
 
 pub(crate) const EXCLUDED: &[(&str, &str)] = &[];
+
+/// The public names `contact` goes by for `identity` (an OS notification,
+/// `shell::notices`, which the lock screen may show): the display name and
+/// the username, never the user's own alias, which stays inside the app.
+/// `None` for an unknown contact. From local data only; the read asks for a
+/// username not known yet.
+pub(crate) fn contact_names(
+    dashpay: &dw_engine::platform::DashPay,
+    identity: &str,
+    contact: &str,
+) -> Option<(Option<String>, Option<String>)> {
+    let summary = dashpay
+        .contact(identity.to_owned(), contact.to_owned())
+        .ok()??
+        .summary;
+    Some((summary.display_name, summary.username))
+}
 
 commands! {
     /// The contacts of `identity` in the sections `query` selects.
@@ -326,6 +343,43 @@ commands! {
     ) -> Option<DashPayProfile> {
         let dashpay = state.dashpay(&wallet_id).await?;
         Ok(dashpay.profile(identity)?.map(Into::into))
+    }
+
+    /// Read the live profile, checking the name against the expected owner.
+    #[facade("DashPay::tip_addresses")]
+    fn dashpay_tip_addresses(state, wallet_id: String, identity: String, username: Option<String>) -> TipAddresses {
+        let dashpay = state.dashpay(&wallet_id).await?;
+        let tips: TipAddresses = dashpay.tip_addresses(identity, username.clone()).await?.into();
+        if let (Some(address), Some(username)) = (&tips.core, username) {
+            state.proved_names.note_address(address, &username);
+        }
+        Ok(tips)
+    }
+
+    /// Preview a dedicated tip address without reserving it.
+    #[facade("DashPay::preview_tip_address")]
+    fn dashpay_preview_tip_address(state, wallet_id: String, identity: String, kind: TipKindName) -> String {
+        Ok(state.dashpay(&wallet_id).await?.preview_tip_address(identity, kind.into()).await?)
+    }
+
+    /// Set or remove one address at the revision the user confirmed.
+    #[facade("DashPay::update_tip_address")]
+    fn dashpay_update_tip_address(state, wallet_id: String, identity: String, change: TipChange, grant: String) -> () {
+        Ok(state.dashpay(&wallet_id).await?.update_tip_address(identity, change.into(), grant).await?)
+    }
+
+    /// The payment addresses the wallet's own `identity` publishes that are
+    /// not this wallet's; all `null` when every one is.
+    #[facade("DashPay::unowned_tip_addresses")]
+    fn dashpay_unowned_tip_addresses(state, wallet_id: String, identity: String) -> TipAddresses {
+        Ok(state.dashpay(&wallet_id).await?.unowned_tip_addresses(identity).await?.into())
+    }
+
+    /// Publish several of the wallet's own addresses in one profile update.
+    #[facade("DashPay::replace_tip_addresses")]
+    fn dashpay_replace_tip_addresses(state, wallet_id: String, identity: String, changes: Vec<TipChange>, grant: String) -> () {
+        let changes = changes.into_iter().map(Into::into).collect();
+        Ok(state.dashpay(&wallet_id).await?.replace_tip_addresses(identity, changes, grant).await?)
     }
 
     /// The contract's character limits for a profile.

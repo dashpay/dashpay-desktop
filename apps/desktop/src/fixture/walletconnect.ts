@@ -1,11 +1,14 @@
 // dw-fixture-module: never in a production build (vite.config.ts, noFixtureModules).
 import type { AppError, WalletConnectProposal, WalletConnectSession, WalletConnectVerifyStatus } from "../api/generated/types";
 import {
+  BIP122_MAINNET_CHAIN,
   BIP122_TESTNET_CHAIN,
+  DASHEVO_MAINNET_CHAIN,
   DASHEVO_TESTNET_CHAIN,
   METHOD_APP_CONNECT,
   METHOD_GET_IDENTITIES,
   isPlausiblePairingUri,
+  walletConnectNetworkSupported,
 } from "../walletconnect/model";
 import type { Handlers } from "./handlers";
 import type { World } from "./scenarios";
@@ -53,10 +56,10 @@ function configured(world: World): boolean {
 }
 
 function active(world: World): InternalState {
-  if (world.launch.network.kind !== "testnet") {
-    throw fail("Fixture WalletConnect requires testnet.");
+  if (!walletConnectNetworkSupported(world.launch.network.kind)) {
+    throw fail("Fixture WalletConnect requires mainnet or testnet.");
   }
-  if (!world.settings.ui.walletConnectNetworks.includes("testnet")) {
+  if (!world.settings.ui.walletConnectNetworks.includes(world.launch.network.dirName)) {
     throw fail("Fixture WalletConnect requires experimental toggle enabled.");
   }
   if (world.lock.state !== "unlocked" && world.lock.state !== "unencrypted") {
@@ -91,8 +94,8 @@ export function replaceWalletConnectProposals(world: World): void {
 export function walletConnectHandlers(): Handlers {
   return {
     walletconnect_status: (_, { world }) => {
-      const networkSupported = world.launch.network.kind === "testnet";
-      const enabled = networkSupported && world.settings.ui.walletConnectNetworks.includes("testnet");
+      const networkSupported = walletConnectNetworkSupported(world.launch.network.kind);
+      const enabled = networkSupported && world.settings.ui.walletConnectNetworks.includes(world.launch.network.dirName);
       const isConfigured = configured(world);
       const unlocked = world.lock.state === "unlocked" || world.lock.state === "unencrypted";
       const isActive = enabled && isConfigured && unlocked;
@@ -112,16 +115,19 @@ export function walletConnectHandlers(): Handlers {
       }
       const topic = uri.trim().slice(3, 67).toLowerCase();
       const id = String(st.nextId++);
+      const mainnet = world.launch.network.kind === "mainnet";
       st.proposals.push({
         handle: String(st.nextHandle++),
         id,
         pairingTopic: topic,
-        name: "Fixture Dash Testnet Dapp",
-        description: "Testnet dapp requesting DashPay identity access over WalletConnect v2.",
-        url: "https://testnet-dapp.fixture.invalid",
-        icon: "https://testnet-dapp.fixture.invalid/icon.png",
+        name: mainnet ? "Fixture Dash Mainnet Dapp" : "Fixture Dash Testnet Dapp",
+        description: mainnet
+          ? "Mainnet dapp requesting DashPay identity access over WalletConnect v2."
+          : "Testnet dapp requesting DashPay identity access over WalletConnect v2.",
+        url: mainnet ? "https://mainnet-dapp.fixture.invalid" : "https://testnet-dapp.fixture.invalid",
+        icon: mainnet ? "https://mainnet-dapp.fixture.invalid/icon.png" : "https://testnet-dapp.fixture.invalid/icon.png",
         verifyStatus: world.walletConnect?.verifyStatus ?? "unverified",
-        chains: [DASHEVO_TESTNET_CHAIN, BIP122_TESTNET_CHAIN],
+        chains: mainnet ? [DASHEVO_MAINNET_CHAIN, BIP122_MAINNET_CHAIN] : [DASHEVO_TESTNET_CHAIN, BIP122_TESTNET_CHAIN],
         methods: [METHOD_GET_IDENTITIES, METHOD_APP_CONNECT],
         expiresAt: Math.floor(Date.now() / 1000) + 300,
       });

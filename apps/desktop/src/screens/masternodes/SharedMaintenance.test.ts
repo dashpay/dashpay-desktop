@@ -15,7 +15,7 @@ import { MaintenanceSheets, type MaintenanceCtx } from "./SharedMaintenance";
 
 vi.mock("../../app/ui", async (original) => ({
   ...(await original<typeof import("../../app/ui")>()),
-  useUi: (select: (state: unknown) => unknown) => select({ discreet: false, prefs: { unit: "dash", decimalDigits: 8, language: null } }),
+  useUi: (select: (state: unknown) => unknown) => select({ discreet: false, prefs: { unit: "dash", decimalDigits: 2, language: null } }),
 }));
 
 const TESTNET: NetworkInfo = { kind: "testnet", dirName: "testnet", unitName: "tDASH" };
@@ -79,7 +79,7 @@ describe("Dissolve Alone (#1002)", () => {
     expect(html).not.toContain('type="radio"');
     // Must render share 1's preview figures, not "Working out the figures…".
     expect(html).toContain('data-testid="sh-dissolve-figures"');
-    expect(html).toContain("279.99999000");
+    expect(html).toContain("279.99999");
     // Must label the other held share (Alice, share 0) as yours, not lump it under plain "The others".
     expect(html).toContain("You get back (Bob)");
     expect(html).toContain("Remaining shares");
@@ -100,7 +100,7 @@ describe("Standby export and Create sheets (#998)", () => {
     const html = render(createElement(MaintenanceSheets, { c: baseCtx([s]), sheet: { kind: "export", standby: s }, onSheet: () => {} }));
     expect(html).toContain('data-testid="sh-export-facts"');
     expect(html).toContain("Alice");
-    expect(html).toContain("0.00002500 tDASH");
+    expect(html).toContain("0.000025 tDASH");
     expect(html).toContain("1,319,400");
   });
 
@@ -135,7 +135,7 @@ describe("Standby export and Create sheets (#998)", () => {
     expect(credPos).toBeGreaterThan(sharesPos);
     expect(html).toContain("Alice");
     expect(html).toContain("Bob");
-    expect(html).toContain("20.00000000 tDASH");
-    expect(html).toContain("0.00001000 tDASH");
+    expect(html).toContain("20.00 tDASH");
+    expect(html).toContain("0.00001 tDASH");
   });
 });

@@ -37,6 +37,7 @@ impl StartupStatus {
         match self {
             Self::NotRun => "not_run",
             Self::Starting => "starting",
+            Self::WaitingForNetwork => "waiting_for_network",
             Self::Ready => "ready",
             Self::NoIdentity => "no_identity",
             Self::PartialNoIdentity => "partial_no_identity",
@@ -63,9 +64,9 @@ impl StartupStatus {
     }
 
     /// An outcome that left the seed's identity indexes unanswered and that
-    /// nothing in the session runs again by itself (an unlock settles
-    /// `IdentityUnsettled`): a flow held on it asks for the bring-up again
-    /// (`PlatformRuntime::retry_startup`). `NotRun` is one too: a bring-up
+    /// no unlock runs again (as it does `IdentityUnsettled`): the session does
+    /// later (`bringup.rs` `Looks`), and a flow held on it asks for the
+    /// bring-up now (`PlatformRuntime::retry_startup`). `NotRun` is one too: a bring-up
     /// skipped on Platform's earlier proof of no identity answers nothing
     /// for a funding (§3.4 Restore rule 1).
     pub(crate) fn awaits_rerun(self) -> bool {
@@ -119,15 +120,16 @@ pub struct PlatformCadence {
     pub window_visible: bool,
     /// The host follows a DPNS contest's last hour: the marketplace loop
     /// (`dpns_sync`) runs every minute instead of every 10. The wallet's own
-    /// contests do not need it (DP1-04's watch paces itself).
-    pub contest_ending_soon: bool,
+    /// contests do not need it (DP1-04's watch paces itself). `None`, from a
+    /// phone app that only comes and goes, leaves it as it is.
+    pub contest_ending_soon: Option<bool>,
 }
 
 impl Default for PlatformCadence {
     fn default() -> Self {
         Self {
             window_visible: true,
-            contest_ending_soon: false,
+            contest_ending_soon: None,
         }
     }
 }

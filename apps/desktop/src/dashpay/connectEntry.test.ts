@@ -20,6 +20,7 @@ vi.mock("../contacts/queries", async (original) => ({
   useMyUserLink: () => ({ data: "dashpay://user?username=alice", error: null, isError: false, isFetching: false, refetch: () => undefined }),
   useScreenScanMode: () => ({ data: "picker" as const, isPending: false, isError: false }),
 }));
+vi.mock("../api/queries", async (original) => ({ ...(await original<typeof import("../api/queries")>()), useKeyless: () => false }));
 vi.mock("../dashpay/profileQueries", async (original) => ({
   ...(await original<typeof import("../dashpay/profileQueries")>()),
   useAvatar: () => null,
@@ -99,7 +100,7 @@ describe("openLinkText with only: appConnect", () => {
       [{ kind: "rejected", reason: { kind: "connect", reason: "invalid" } }, "sign-in request can't be read"],
       [{ kind: "rejected", reason: { kind: "connect", reason: "unsupported" } }, "doesn't support"],
       [{ kind: "rejected", reason: { kind: "connect", reason: "needsNewerWallet" } }, "newer version"],
-      [{ kind: "rejected", reason: { kind: "connect", reason: "busy" } }, "too many sign-in requests"],
+      [{ kind: "rejected", reason: { kind: "connect", reason: "busy" } }, "Too many sign-ins in progress"],
       [{ kind: "rejected", reason: { kind: "tooLong" } }, "too long"],
     ];
     for (const [route, expected] of cases) {
@@ -110,10 +111,10 @@ describe("openLinkText with only: appConnect", () => {
     }
   });
 
-  it("returns the backend error message if routeLink rejects", async () => {
+  it("says a refused link is not accepted, not the engine's words", async () => {
     const api = makeApi({ routeLink: vi.fn(async () => Promise.reject(appError("invalid_argument", null, "bad network"))) });
     const why = await openLinkText(api, "testnet", FIXTURE_CONNECT_URI, { only: "appConnect" });
-    expect(why).toBe("bad network");
+    expect(why).toBe("This isn't accepted. Check it and try again.");
   });
 });
 
@@ -249,7 +250,7 @@ describe("Connect an app entry points and sheet rendering", () => {
   } as IdentitySummary;
   const network: NetworkInfo = { kind: "testnet", dirName: "testnet", unitName: "tDASH" };
 
-  it("renders a visible Connect an app entry on DashPay (My Profile)", () => {
+  it("renders a visible Connect an app entry on DashPay (My profile)", () => {
     const html = renderToStaticMarkup(
       createElement(BackendContext.Provider, { value: {} as Backend }, createElement(ProfileHeader, { main: identity, contest: null, walletId: "w", network: "testnet", onEdit: () => undefined })),
     );
@@ -289,12 +290,12 @@ describe("Connect an app entry points and sheet rendering", () => {
     );
     expect(html).toContain('data-testid="connect-app-sheet"');
     expect(html).toContain('data-testid="connect-app-input"');
-    expect(html).toMatch(/data-testid="connect-app-paste"[^>]*>Paste</);
+    expect(html).toMatch(/data-testid="connect-app-paste"[^>]*aria-label="Paste"[^>]*><svg class="paste-glyph"/);
     // Node's navigator has no mediaDevices: no camera button (components/qrSources.test.ts has it).
     expect(html).not.toContain('data-testid="connect-app-scan-camera"');
     expect(html).toMatch(/data-testid="connect-app-scan-screen"[^>]*>.*?Screen</);
     expect(html).toMatch(/data-testid="connect-app-scan-image"[^>]*>.*?Image</);
     expect(html).toContain('data-testid="connect-app-no-return"');
-    expect(html).toContain("return link is dropped on purpose");
+    expect(html).toContain("switch back to the app yourself");
   });
 });

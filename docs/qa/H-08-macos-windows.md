@@ -46,7 +46,7 @@ and the DashPay flows that only the browser suite's fixture tests cover, run in 
 | PC, x64 | Windows 10 22H2 | the same installer | VM is enough |
 | PC, Arm (optional) | Windows 11 on Arm | the same x64 installer, under emulation | VM is enough (for example on an Apple silicon Mac) |
 
-Releases, from <https://github.com/PastaPastaPasta/dashwallet-desktop/releases>: `v0.1.0`, `v0.2.0`, `v0.3.0`, and
+Releases, from <https://github.com/dashpay/dashpay-desktop/releases>: `v0.1.0`, `v0.2.0`, `v0.3.0`, and
 the candidate under test, written `RC` below (`vX.Y.Z-rc.N`). `<v>` is a release's version without the `v`. Until
 `v0.3.0` and the candidate are published, their rows in the results are **pending**, not skipped.
 
@@ -109,7 +109,7 @@ For each release you install:
 - [ ] macOS: `shasum -a 256 -c SHA256SUMS --ignore-missing`. Expected: `dash-wallet-<v>-macos-universal.dmg: OK`.
 - [ ] Windows (PowerShell): `(Get-FileHash dash-wallet-<v>-windows-x64-setup.exe).Hash` equals that file's line
       in `SHA256SUMS` (case does not matter).
-- [ ] If the GitHub CLI is installed: `gh attestation verify <file> --repo PastaPastaPasta/dashwallet-desktop`
+- [ ] If the GitHub CLI is installed: `gh attestation verify <file> --repo <the repository the file was built in>` (see `docs/release/verifying.md`)
       passes ([`verifying.md`](../release/verifying.md)).
 
 **Fail if:** a checksum does not match, or an attestation does not verify. Stop: do not install that file.
@@ -173,11 +173,10 @@ Desktop. The 0.x installers in later sections are still named Dash Wallet, and t
 
 ### Both
 
-- [ ] Expected on the first launch: the notice "DashPay Desktop is an early release". Choose **I understand**.
-      Expected: Welcome. Quit the app fully.
+- [ ] Expected on the first launch: Welcome opens. Quit the app fully.
 - [ ] Second launch, timed: start the app from Applications (macOS) or the Start menu (Windows) and time, with a
       stopwatch, from the click to the first window. Note it. The 1.0 target is two seconds (P5 in PLAN-1.0).
-- [ ] Choose **Testnet** in the network picker on Welcome. If the app says the choice applies after a restart,
+- [ ] Open **Advanced options** on Welcome and choose **Testnet** in the network picker. If the app says the choice applies after a restart,
       quit and open it again. Expected: Testnet is active.
 - [ ] Create a wallet with a passphrase. Write the recovery phrase on paper only. Expected: Home with a zero
       balance, syncing.
@@ -190,8 +189,8 @@ Desktop. The 0.x installers in later sections are still named Dash Wallet, and t
 - [ ] Screenshots in light and dark: Home, Activity, Settings, Settings ▸ About, Tools ▸ Information.
 
 **Fail if:** the OS blocked the app and the documented way to open it does not work; Windows asks for administrator
-rights; the app runs under Rosetta on Apple silicon; the timed second launch takes more than 5 seconds; the notice
-or Welcome does not appear on the first launch; Testnet is not active after the restart; the wallet cannot be
+rights; the app runs under Rosetta on Apple silicon; the timed second launch takes more than 5 seconds; Welcome
+does not appear on the first launch; Testnet is not active after the restart; the wallet cannot be
 created or funded; About shows another version.
 **Finding** (note, not a failure): a second launch between 2 and 5 seconds (a P5 miss); on Windows, an unsigned
 installer (a default candidate) that ran without a SmartScreen block. A `DW_SIGN_RC=1` installer is Authenticode-signed
@@ -330,7 +329,7 @@ On each machine, after its last run of section 3, with the candidate installed a
       `~/Library/WebKit/org.dash.wallet.desktop` if present. In Keychain Access, delete the exact item written in
       the worksheet at step 3, and nothing else (macOS has no uninstaller, so removing the item by hand is part of
       this step). Install again.
-      Expected: the early-release notice, then Welcome with no wallet.
+      Expected: Welcome with no wallet.
 
 ### Windows
 
@@ -344,12 +343,11 @@ On each machine, after its last run of section 3, with the candidate installed a
       `$env:APPDATA\org.dash.wallet.desktop` and `$env:LOCALAPPDATA\org.dash.wallet.desktop` are both gone.
 - [ ] Credential Manager ▸ Windows Credentials ▸ Generic Credentials: look for the exact entry written in the
       worksheet at step 3. Expected: gone. If it is still listed, record the failure (section 10) **before** you
-      touch it; then remove that entry and nothing else. Install again. Expected: the early-release notice, then
-      Welcome with no wallet.
+      touch it; then remove that entry and nothing else. Install again. Expected: Welcome with no wallet.
 
 **Fail if:** removing the app without the checkbox removes the wallet or its secret-store entry; the checkbox is
 missing; with it ticked, either folder or the secret-store entry stays; the uninstaller asks for administrator rights; after full removal the app does not start at
-the notice and Welcome. Deleting a folder or an entry by hand after the uninstaller left it does not turn a failure into a pass.
+Welcome. Deleting a folder or an entry by hand after the uninstaller left it does not turn a failure into a pass.
 
 ## 5. Emptying the data root between runs
 
@@ -396,7 +394,7 @@ than 20 characters goes to a vote of about two weeks: do not use one.
 
 ### Before you start
 
-- [ ] In each of the four accounts: open the candidate, choose **I understand**, choose **Testnet** on Welcome, then
+- [ ] In each of the four accounts: open the candidate, choose **Testnet** on Welcome, then
       **Create a new wallet** with a passphrase. These wallets are made for this run and never restored, so **do
       not write the recovery phrase down at all**: tick **I have written down my recovery phrase**, choose
       **Continue**, and pick the four words of "Verify your recovery phrase" from what you saw on screen (**Back**
@@ -479,8 +477,8 @@ enabled; the receiver is not under Pending Requests after the confirmation.
        no display name; **Change** goes back to the list.
 2. [ ] Enter 0.01 tDASH in the amount field (its label names the unit: `0.01` in tDASH, `10` in mtDASH) and the
        **Note** `h08 A to B`. Choose **Review**.
-3. [ ] Expected: the sheet "Confirm payment", "Do you want to send this payment?", with "Pay to" B, the "Amount",
-       the "Network fee" and the "Total". Choose **Send** (after the **Passphrase** if the sheet asks for it).
+3. [ ] Expected: the sheet "Confirm payment" with the amount, "Send to" B, the "Network fee" and the "Total", and
+       **Details** closed. Choose **Send** (after the **Passphrase** if the sheet asks for it).
 4. [ ] Expected: "Payment sent" with its "Transaction ID". Write the txid into the worksheet. Choose **Show in
        Activity**. Expected: "Transaction details" names B.
 5. [ ] On B, within a few minutes: the bell shows "<A> sent you a payment" (or "Received <amount>" under
@@ -518,23 +516,23 @@ regtest wallet that `dwcli` creates on the runner and a local regtest `dashd` fu
 the wallets above.
 
 - [ ] Note the time (UTC), then dispatch:
-      `gh workflow run tauri-selftest.yml --repo PastaPastaPasta/dashwallet-desktop --ref vX.Y.Z-rc.N -f os=both`.
+      `gh workflow run tauri-selftest.yml --repo dashpay/dashpay-desktop --ref vX.Y.Z-rc.N -f os=both`.
       The GitHub CLI prints the new run's URL when GitHub returns it
-      (`https://github.com/PastaPastaPasta/dashwallet-desktop/actions/runs/<id>`): the number at its end is the run
+      (`https://github.com/dashpay/dashpay-desktop/actions/runs/<id>`): the number at its end is the run
       ID. Write it into the worksheet.
 - [ ] If no URL was printed, list the candidates:
-      `gh run list --repo PastaPastaPasta/dashwallet-desktop --workflow tauri-selftest.yml --event workflow_dispatch --branch vX.Y.Z-rc.N --json databaseId,headSha,createdAt`.
+      `gh run list --repo dashpay/dashpay-desktop --workflow tauri-selftest.yml --event workflow_dispatch --branch vX.Y.Z-rc.N --json databaseId,headSha,createdAt`.
       The run is the one created after the time you noted. If none matches, wait a minute and list again; if more
       than one matches, stop and ask whoever else dispatched one which is yours rather than guess.
-- [ ] Check the run's commit: `gh run view <id> --repo PastaPastaPasta/dashwallet-desktop --json headSha --jq .headSha`
-      prints the same SHA as `gh api repos/PastaPastaPasta/dashwallet-desktop/commits/vX.Y.Z-rc.N --jq .sha`. If it
+- [ ] Check the run's commit: `gh run view <id> --repo dashpay/dashpay-desktop --json headSha --jq .headSha`
+      prints the same SHA as `gh api repos/dashpay/dashpay-desktop/commits/vX.Y.Z-rc.N --jq .sha`. If it
       differs, stop: that run is not evidence for the candidate.
-- [ ] Wait until both jobs have finished: `gh run watch <id> --repo PastaPastaPasta/dashwallet-desktop`, or
-      `gh run view <id> --repo PastaPastaPasta/dashwallet-desktop --json status,conclusion` until `status` is
+- [ ] Wait until both jobs have finished: `gh run watch <id> --repo dashpay/dashpay-desktop`, or
+      `gh run view <id> --repo dashpay/dashpay-desktop --json status,conclusion` until `status` is
       `completed`. Expected: `conclusion` `success`, with both jobs, "Tauri on macos" and "Tauri on windows",
       succeeded. The job's `--selftest` step fails when the report fails `ci/github/selftest-judge.jq` (all four
       screens recorded in light and dark, every check passed) and prints the problems.
-- [ ] Only then `gh run download <id> --repo PastaPastaPasta/dashwallet-desktop`: the artifacts `tauri-macos` and
+- [ ] Only then `gh run download <id> --repo dashpay/dashpay-desktop`: the artifacts `tauri-macos` and
       `tauri-windows` hold `selftest-<os>.json`, `selftest.log` and a screenshot of a second launch. Open each
       screenshot. Write the run's URL into the results.
 
@@ -606,10 +604,9 @@ Headphones on, no one else in the room, no recording or screenshot; on macOS the
 after section 5 emptied it. This wallet is thrown away: do not write its phrase down or fund it, and empty the data
 root again when you finish (section 5).
 
-- [ ] The notice "Dash Wallet is an early release": announced as a dialog with its title; **I understand** closes
-      it and the focus moves to Welcome.
-- [ ] Welcome: "Welcome to Dash Wallet" as a heading; the "Network" group with **Mainnet** and **Testnet**, the
-      chosen one announced as pressed or selected; **Create a new wallet** and **Restore from recovery phrase**.
+- [ ] Welcome opens with focus on its heading, "Welcome to DashPay Desktop". **Create a new wallet** and
+      **Restore from recovery phrase** are available;
+      expand **Advanced options** for the "Network" group with **Mainnet** (selected by default) and **Testnet**.
       Choose **Testnet**, then **Create a new wallet**.
 - [ ] "Choose a passphrase": **New passphrase** and **Repeat the passphrase** (secure fields), "Strength: <Weak,
       Fair, Good or Strong>" announced as you type, and **Continue**. Expand **Advanced options** (announced as
@@ -654,8 +651,8 @@ passphrase. Turn it off again at the end if you prefer.
       one. Expected: the error is announced and tied to the field. Correct it: the sink address.
 - [ ] Type an amount larger than the balance. Expected: "The amount exceeds your balance." (or the fee variant)
       announced, and **Review** announced as unavailable with the reason. Correct it to 0.001 tDASH.
-- [ ] Choose **Review**. Expected: "Confirm payment" announced as a dialog; "Do you want to send this payment?",
-      then "Pay to", "Amount", "Network fee" and "Total", each with its value; the **Passphrase** field; **Send**.
+- [ ] Choose **Review**. Expected: "Confirm payment" announced as a dialog; the amount, then "Send to",
+      "Network fee" and "Total", each with its value; the **Details** button; the **Passphrase** field; **Send**.
       Press Escape. Expected: the sheet closes and the focus is back on **Review**. Choose **Review** again, enter
       the passphrase and choose **Send**.
 - [ ] Expected: "Payment sent" announced (the result sheet's title), with "Transaction ID", **Copy transaction

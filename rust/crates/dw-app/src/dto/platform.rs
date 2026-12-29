@@ -28,7 +28,7 @@ pub enum FlowKindName {
     AcceptAndPay,
     PrivateDetails,
     EnableDashPayKeys,
-    /// One payment to a contact, under a `Spend` grant only (DP3-01).
+    /// One payment to a contact, under a `Payment` grant only (DP3-01).
     ContactPayment,
     /// A batch of governance votes under one `governance` grant (MG-05).
     Voting,
@@ -68,10 +68,14 @@ pub enum FlowKindName {
     /// A DPNS marketplace trade (buy, list, delist, transfer) under a
     /// `platformOp` grant's credits.
     MarketplaceTrade,
+    TokenTransfer,
     /// One App Connect login under an `appConnect` grant.
     AppConnect,
     /// Disconnecting one App Connect login under an `appDisconnect` grant.
     AppDisconnect,
+    /// Signing one external Platform state transition (`dashpay://sign`) under
+    /// an `appSign` grant.
+    AppSign,
 }
 
 mirror_enum!(FlowKind => FlowKindName {
@@ -79,14 +83,14 @@ mirror_enum!(FlowKind => FlowKindName {
     AcceptAndPay, PrivateDetails, EnableDashPayKeys, ContactPayment, Voting,
     MasternodeRegistration, KeyChange, SharedMasternode, Dissolution, Proposal,
     PlatformAddressMove, PlatformAddressSend, Shield, PlatformAddressFund, ShieldedSpend, ShieldDrain,
-    MasternodeWithdraw, ContactPayFromBalance, MarketplaceTrade, AppConnect, AppDisconnect
+    MasternodeWithdraw, ContactPayFromBalance, MarketplaceTrade, TokenTransfer, AppConnect, AppDisconnect, AppSign
 });
 mirror_enum!(FlowKindName => FlowKind {
     Registration, TopUp, Withdraw, NameRegistration, ProfileEdit, ContactRequest, Accept,
     AcceptAndPay, PrivateDetails, EnableDashPayKeys, ContactPayment, Voting,
     MasternodeRegistration, KeyChange, SharedMasternode, Dissolution, Proposal,
     PlatformAddressMove, PlatformAddressSend, Shield, PlatformAddressFund, ShieldedSpend, ShieldDrain,
-    MasternodeWithdraw, ContactPayFromBalance, MarketplaceTrade, AppConnect, AppDisconnect
+    MasternodeWithdraw, ContactPayFromBalance, MarketplaceTrade, TokenTransfer, AppConnect, AppDisconnect, AppSign
 });
 
 /// A lease budget: `funding`, `spend` and `masternode` are duffs, `credits`
@@ -559,6 +563,9 @@ impl From<DispatchResolved> for DispatchSettled {
 pub enum StartupStatus {
     NotRun,
     Starting,
+    /// It ended unanswered before the masternode list came; the engine runs
+    /// it again then.
+    WaitingForNetwork,
     Ready,
     NoIdentity,
     PartialNoIdentity,
@@ -571,7 +578,7 @@ pub enum StartupStatus {
 }
 
 mirror_enum!(engine::StartupStatus => StartupStatus {
-    NotRun, Starting, Ready, NoIdentity, PartialNoIdentity, DiscoveryFailed,
+    NotRun, Starting, WaitingForNetwork, Ready, NoIdentity, PartialNoIdentity, DiscoveryFailed,
     PartialAccountsPending, SeedBindingUnverified, IdentityScanIncomplete, IdentityUnsettled
 });
 

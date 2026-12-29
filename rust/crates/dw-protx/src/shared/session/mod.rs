@@ -13,8 +13,8 @@ use std::collections::BTreeSet;
 
 use dashcore::Network;
 
-use super::envelope::{EnvelopeError, append_fingerprint, fingerprint, network_id};
-use super::json::Json;
+use super::envelope::{EnvelopeError, append_fingerprint_object, fingerprint, network_id};
+use super::json::{Json, JsonObject};
 use crate::params::MAX_SHARES;
 
 pub mod consent;
@@ -275,9 +275,9 @@ impl Session {
     }
 
     /// `toJsonBody`: every key but the code.
-    fn to_json_body(&self) -> Json {
+    fn to_json_body_object(&self) -> JsonObject {
         let s = |v: &str| Json::str(v);
-        let mut ret = Json::obj();
+        let mut ret = JsonObject::new();
         ret.push_kv("type", s(SESSION_TYPE));
         ret.push_kv("version", Json::int(SESSION_VERSION.into()));
         ret.push_kv("network", s(network_id(self.network)));
@@ -286,74 +286,78 @@ impl Session {
         ret.push_kv("stage", s(self.stage.key()));
         ret.push_kv("fundingTx", s(&self.funding_tx));
 
-        let mut shares = Json::Arr(Vec::new());
+        let mut shares = Vec::with_capacity(self.shares.len());
         for share in &self.shares {
-            let mut entry = Json::obj();
+            let mut entry = JsonObject::new();
             entry.push_kv("label", s(&share.label));
             entry.push_kv("amount", Json::int(share.amount));
             entry.push_kv("ownerAddress", s(&share.owner_address));
             entry.push_kv("refundAddress", s(&share.refund_address));
             entry.push_kv("rewardAddress", s(&share.reward_address));
-            shares.push(entry);
+            shares.push(entry.into_json());
         }
-        ret.push_kv("shares", shares);
+        ret.push_kv("shares", Json::Arr(shares));
 
         let t = &self.terms;
-        let mut terms = Json::obj();
+        let mut terms = JsonObject::new();
         terms.push_kv("coreP2PAddrs", s(&t.core_p2p_addrs));
         terms.push_kv("operatorPubKey", s(&t.operator_pub_key));
         terms.push_kv("votingAddress", s(&t.voting_address));
         terms.push_kv("operatorReward", Json::int(t.operator_reward.into()));
         terms.push_kv("earlyPeriodBlocks", Json::int(t.early_period_blocks.into()));
         terms.push_kv("earlyPenalty", Json::int(t.early_penalty));
-        ret.push_kv("terms", terms);
+        ret.push_kv("terms", terms.into_json());
 
-        let mut contributions = Json::Arr(Vec::new());
+        let mut contributions = Vec::with_capacity(self.contributions.len());
         for c in &self.contributions {
-            let mut entry = Json::obj();
+            let mut entry = JsonObject::new();
             entry.push_kv("label", s(&c.label));
-            let mut inputs = Json::Arr(Vec::new());
+            let mut inputs = Vec::with_capacity(c.inputs.len());
             for input in &c.inputs {
-                let mut i = Json::obj();
+                let mut i = JsonObject::new();
                 i.push_kv("txid", s(&input.txid));
                 i.push_kv("vout", Json::int(input.vout.into()));
                 i.push_kv("sequence", Json::int(input.sequence.into()));
-                inputs.push(i);
+                inputs.push(i.into_json());
             }
-            entry.push_kv("inputs", inputs);
+            entry.push_kv("inputs", Json::Arr(inputs));
             if let Some(change) = &c.change {
-                let mut ch = Json::obj();
+                let mut ch = JsonObject::new();
                 ch.push_kv("address", s(&change.address));
                 ch.push_kv("amount", Json::int(change.amount));
-                entry.push_kv("change", ch);
+                entry.push_kv("change", ch.into_json());
             }
             entry.push_kv("changeIndex", Json::int(c.change_index.into()));
-            contributions.push(entry);
+            contributions.push(entry.into_json());
         }
-        ret.push_kv("contributions", contributions);
+        ret.push_kv("contributions", Json::Arr(contributions));
 
         ret.push_kv("protx", s(&self.protx));
         ret.push_kv("consentHash", s(&self.consent_hash));
         ret.push_kv("collateralIndex", Json::int(self.collateral_index.into()));
-        let mut sigs = Json::Arr(Vec::new());
+        let mut sigs = Vec::with_capacity(self.sigs.len());
         for sig in &self.sigs {
-            let mut entry = Json::obj();
+            let mut entry = JsonObject::new();
             entry.push_kv("shareIndex", Json::int(sig.share_index.into()));
             entry.push_kv("signature", s(&sig.signature));
-            sigs.push(entry);
+            sigs.push(entry.into_json());
         }
-        ret.push_kv("sigs", sigs);
+        ret.push_kv("sigs", Json::Arr(sigs));
         ret.push_kv("prepareWallet", s(&self.prepare_wallet));
         ret.push_kv("operatorSecretHolder", s(&self.operator_secret_holder));
         ret.push_kv("coordinatorLabel", s(&self.coordinator_label));
         ret
     }
 
+    fn to_json_body(&self) -> Json {
+        self.to_json_body_object().into_json()
+    }
+
     /// `toJson`: the body with its code appended last.
     pub fn to_json(&self) -> Json {
-        let mut json = self.to_json_body();
-        append_fingerprint(&mut json);
-        json
+        let mut json = self.to_json_body_object();
+        append_fingerprint_object(&mut json);
+        json.into_json()
     }
 
     /// `toJsonString`: `write(2)`.

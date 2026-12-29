@@ -4,7 +4,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -164,7 +164,9 @@ pub struct SessionOptions {
     pub ca_cert_path: Option<PathBuf>,
     /// Protocol version the SDK starts at, used as given (a seed below the
     /// network's floor is not clamped). Auto-detect stays on and ratchets it
-    /// up from what the network reports. `None` = the per-network floor.
+    /// up from what the network reports. `None` = what the public networks
+    /// run (`platform::protocol::public_network_version`), and the library's
+    /// floor on a devnet or regtest.
     pub initial_protocol_version: Option<u32>,
     /// The chain has no Platform (a plain dashd regtest): `start_spv` runs
     /// no DashPay bring-up and no Platform sync loops, and every wallet's
@@ -246,15 +248,31 @@ fn kept_key(data_dir: &Path) -> PathBuf {
         .unwrap_or_else(|_| data_dir.to_path_buf())
 }
 
+/// [`kept_key`] on the blocking pool: it resolves the path on disk.
+async fn kept_key_off_runtime(data_dir: &Path) -> PathBuf {
+    let dir = data_dir.to_path_buf();
+    blocking_io(&Handle::current(), data_dir, "kept key", move || {
+        kept_key(&dir)
+    })
+    .await
+    .unwrap_or_else(|_| data_dir.to_path_buf())
+}
+
 /// Whether a failed open still holds `data_dir`'s wallet database; an entry
 /// whose database was released since is dropped.
+#[cfg(test)]
 pub(crate) fn held_after_failed_open(data_dir: &Path) -> bool {
-    let key = kept_key(data_dir);
+    held_at(&kept_key(data_dir))
+}
+
+/// Whether a failed open still holds the wallet database of the directory
+/// whose [`kept_key`] is `key`; an entry released since is dropped.
+fn held_at(key: &Path) -> bool {
     let mut kept = KEPT_AFTER_FAILED_OPEN
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     kept.retain(|(_, persister)| persister.strong_count() > 0);
-    kept.iter().any(|(dir, _)| *dir == key)
+    kept.iter().any(|(dir, _)| dir == key)
 }
 
 /// The end of an open that failed once its wallet database was open, after
@@ -276,10 +294,11 @@ pub(crate) async fn release_after_failed_open(
         return;
     }
     tracing::warn!("the wallet database stays held after a failed open until the app restarts");
+    let key = kept_key_off_runtime(data_dir).await;
     (KEPT_AFTER_FAILED_OPEN
         .lock()
         .unwrap_or_else(|e| e.into_inner()))
-    .push((kept_key(data_dir), persister));
+    .push((key, persister));
 }
 
 /// Flushes the wallets a failed open leaves loaded, as a close does for
@@ -326,6 +345,7 @@ async fn end_failed_open(
         );
     }
     if shielded {
+        let key = kept_key_off_runtime(data_dir).await;
         let loaded = manager.list_wallet_ids_blocking();
         tracing::error!(
             wallets = loaded.len(),
@@ -337,7 +357,7 @@ async fn end_failed_open(
         (KEPT_AFTER_FAILED_OPEN
             .lock()
             .unwrap_or_else(|e| e.into_inner()))
-        .push((kept_key(data_dir), Arc::downgrade(&persister)));
+        .push((key, Arc::downgrade(&persister)));
         (KEPT_WHOLE_AFTER_FAILED_OPEN
             .lock()
             .unwrap_or_else(|e| e.into_inner()))
@@ -428,6 +448,63 @@ async fn released<T>(held: &Weak<T>) -> bool {
     true
 }
 
+/// Runs `f`, blocking disk work in the network directory `dir` (`site`
+/// names it), on `rt`'s blocking pool: never on a thread that runs async
+/// tasks. The caller awaits it where the work used to run, so what came
+/// before and after it still does.
+pub(crate) async fn blocking_io<T, F>(
+    rt: &Handle,
+    #[cfg_attr(not(test), allow(unused_variables))] dir: &Path,
+    #[cfg_attr(not(test), allow(unused_variables))] site: &'static str,
+    f: F,
+) -> Result<T, tokio::task::JoinError>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    #[cfg(test)]
+    let dir = dir.to_path_buf();
+    rt.spawn_blocking(move || {
+        #[cfg(test)]
+        disk_probe::note(&dir, site);
+        f()
+    })
+    .await
+}
+
+/// Tests: whether [`blocking_io`] ran its work on a thread that ran async
+/// tasks just then, by network directory. A thread of the blocking pool can
+/// become the async worker later (`block_in_place` hands the worker's job to
+/// one), so its id would not tell.
+#[cfg(test)]
+pub(crate) mod disk_probe {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    static SEEN: Mutex<Vec<(PathBuf, &'static str, bool)>> = Mutex::new(Vec::new());
+
+    /// tokio lets a thread that runs async tasks block on nothing.
+    pub(crate) fn runs_async_tasks() -> bool {
+        let handle = tokio::runtime::Handle::current();
+        std::panic::catch_unwind(|| handle.block_on(std::future::ready(()))).is_err()
+    }
+
+    pub(crate) fn note(dir: &Path, site: &'static str) {
+        (SEEN.lock().unwrap_or_else(|p| p.into_inner())).push((
+            dir.to_path_buf(),
+            site,
+            runs_async_tasks(),
+        ));
+    }
+
+    pub(crate) fn seen(dir: &Path) -> Vec<(&'static str, bool)> {
+        (SEEN.lock().unwrap_or_else(|p| p.into_inner()).iter())
+            .filter(|(d, ..)| d == dir)
+            .map(|(_, site, on_async)| (*site, *on_async))
+            .collect()
+    }
+}
+
 /// What a session holds while it is open. Taken out on close so the
 /// persister (and its process-wide open-path claim) is released even while
 /// hosts still hold `Arc<NetworkSession>`.
@@ -475,6 +552,8 @@ pub struct NetworkSession {
     /// registers wallets external-signable, so this is the only key material.
     pub(crate) vault: Vault,
     pub(crate) spv_peers: Vec<SocketAddr>,
+    retain_filters: Arc<AtomicBool>,
+    experimental_overrides: RwLock<crate::ExperimentalOverrides>,
     pub(crate) hub: Arc<SessionHub>,
     /// Admission of operations vs close (review M1).
     pub(crate) gate: OpGate,
@@ -497,8 +576,8 @@ pub struct NetworkSession {
     >,
     /// Wallet registrations and removals, one at a time (DEC-210 (3b)).
     pub(crate) wallet_lifecycle: WalletLifecycle,
-    pub(crate) pending_trezor:
-        Mutex<Option<(key_wallet::bip32::ExtendedPubKey, std::time::Instant)>>,
+    pub(crate) pending_trezor: Mutex<Option<(dw_hw::Account, std::time::Instant)>>,
+    pub(crate) trezor_prompts: crate::trezor::Prompts,
     live: RwLock<Option<Live>>,
     pump: Mutex<Option<PumpTask>>,
     /// Inputs of prepared, not yet settled transactions (E2 send).
@@ -512,6 +591,7 @@ pub struct NetworkSession {
     /// exercised directly.
     #[cfg(test)]
     pub(crate) psbt_broadcaster: Mutex<Option<Arc<dyn crate::send::psbt::PsbtBroadcaster>>>,
+    pub(crate) address_issue: tokio::sync::Mutex<()>,
     /// "Include my username in payment requests" vs the URIs that read it
     /// (`receive.rs`, DP3-03b D20).
     pub(crate) username_gate: crate::receive::UsernameGate,
@@ -552,6 +632,21 @@ pub struct NetworkSession {
     /// timeout (60 s), and SPV's stop waits for the write lock
     /// (rs-platform-wallet spv/runtime.rs:321-330, :446).
     pub(crate) resends: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// SPV was started and not stopped since (`spv_watch`).
+    pub(crate) spv_wanted: std::sync::atomic::AtomicBool,
+    /// Test seam: the sync loop counts as ended.
+    #[cfg(test)]
+    pub(crate) spv_ended: std::sync::atomic::AtomicBool,
+    /// Held while what is known of the wallets' blocks is read and stored
+    /// (`crate::scanned_block`, `crate::off_chain`): the loop, a close and an
+    /// open would undo each other's.
+    pub(crate) scanned_blocks: tokio::sync::Mutex<()>,
+    /// Tests: how often SPV was started again by itself.
+    #[cfg(test)]
+    pub(crate) spv_revived: AtomicU64,
+    /// Tests: the watch waits here before it starts SPV again.
+    #[cfg(test)]
+    pub(crate) pause_revive: Mutex<Option<Arc<crate::coins::TestPause>>>,
     /// The replacement client's run that needs pending-send replay, or zero.
     pub(crate) rebroadcast_replay: AtomicU64,
     pub(crate) rebroadcast_replay_gate: tokio::sync::Mutex<()>,
@@ -615,7 +710,8 @@ impl NetworkSession {
         vault_config: VaultConfig,
     ) -> Result<Arc<Self>, EngineError> {
         let opened = Instant::now();
-        if held_after_failed_open(&data_dir) {
+        let rt = Handle::current();
+        if held_at(&kept_key_off_runtime(&data_dir).await) {
             return Err(EngineError::StorageInUse {
                 detail: KEPT_AFTER_FAILED_OPEN_REFUSAL.into(),
                 retryable: false,
@@ -632,7 +728,13 @@ impl NetworkSession {
             .collect::<Result<Vec<_>, _>>()?;
         // Everything the caller can get wrong, before any directory, vault or
         // network I/O exists to clean up.
-        let sdk_options = SdkOptions::validate(&opts)?;
+        let sdk_options = {
+            let (ca, version) = (opts.ca_cert_path.clone(), opts.initial_protocol_version);
+            blocking_io(&rt, &data_dir, "CA certificate", move || {
+                SdkOptions::validate(ca.as_deref(), version)
+            })
+            .await??
+        };
         let collateral_rpc = match &opts.collateral_rpc {
             Some(_) if network != DashNetwork::Regtest => {
                 return Err(EngineError::InvalidArgument(
@@ -658,10 +760,19 @@ impl NetworkSession {
             })
             .await??
         };
-        create_owned_dir(&data_dir, Path::new(""))?;
-        crate::store_upgrade::stores_opening(&data_dir);
-        let marker = data_dir.join(crate::tools::SESSION_MARKER);
-        let unclean_previous = marker.exists();
+        let unclean_previous = {
+            let dir = data_dir.clone();
+            blocking_io(&rt, &data_dir, "network directory", move || {
+                create_owned_dir(&dir, Path::new(""))?;
+                if let Err(e) = crate::chain_files::recover(&dir) {
+                    // The start of dash-spv tries again, and fails with it.
+                    tracing::warn!(error = %e, "a reset of the chain data that was cut short could not be ended");
+                }
+                crate::store_upgrade::stores_opening(&dir);
+                Ok::<_, EngineError>(dir.join(crate::tools::SESSION_MARKER).exists())
+            })
+            .await??
+        };
 
         let (dir, core_network, tag) =
             (data_dir.clone(), network.core_network(), network.dir_name());
@@ -712,7 +823,14 @@ impl NetworkSession {
         // turns avatars off for this session instead of failing the open. A
         // dangling symlink whose target can be created is followed and the
         // target created (mode 0700); avatars stay on.
-        let avatars_ready = match create_owned_dir(&data_dir, Path::new(AVATARS_DIR)) {
+        let avatars = {
+            let dir = data_dir.clone();
+            blocking_io(&rt, &data_dir, "avatars directory", move || {
+                create_owned_dir(&dir, Path::new(AVATARS_DIR))
+            })
+            .await?
+        };
+        let avatars_ready = match avatars {
             Ok(()) => true,
             Err(e) => {
                 tracing::warn!(error = %e, dir = %data_dir.join(AVATARS_DIR).display(),
@@ -788,7 +906,13 @@ impl NetworkSession {
                     persister_config.auto_backup_dir
                 ))
             })?;
-        create_owned_dir(&data_dir, auto_backups)?;
+        {
+            let (dir, auto_backups) = (data_dir.clone(), auto_backups.to_path_buf());
+            blocking_io(&rt, &data_dir, "backups directory", move || {
+                create_owned_dir(&dir, &auto_backups)
+            })
+            .await??;
+        }
         let dir = data_dir.clone();
         let (persister, persister_opened) = tokio::task::spawn_blocking(move || {
             crate::store_upgrade::open_persister(&dir, persister_config)
@@ -845,7 +969,14 @@ impl NetworkSession {
                         let every: std::collections::BTreeSet<WalletId> =
                             registered.iter().copied().map(WalletId).collect();
                         let (appdb, stored) = (Arc::clone(&appdb), every.clone());
+                        // An empty list names no wallet that was closed: the removal
+                        // of the only one leaves it.
+                        let closed = !list.is_empty();
+                        let wallet_db = data_dir.join(WALLET_DB_FILE);
                         if let Err(e) = tokio::task::spawn_blocking(move || {
+                            for wallet in stored.iter().filter(|_| closed) {
+                                crate::off_chain::mark_closed(&appdb, &wallet_db, *wallet)?;
+                            }
                             crate::multiwallet::write_startup_list(&appdb, &stored)
                         })
                         .await?
@@ -864,6 +995,7 @@ impl NetworkSession {
         // is swept when it is opened.
         let dropped_holds = {
             let (persister, appdb) = (Arc::clone(&persister), Arc::clone(&appdb));
+            let dir = data_dir.to_path_buf();
             let db_path = data_dir.join(WALLET_DB_FILE);
             let closed = unloaded.clone();
             tokio::task::spawn_blocking(move || {
@@ -873,6 +1005,9 @@ impl NetworkSession {
                     .filter(|id| !closed.contains(id))
                     .map(WalletId)
                     .collect();
+                for wallet in &wallets {
+                    crate::mined_records::put_back(&persister, &appdb, &dir, *wallet)?;
+                }
                 crate::tx_actions::finish_marked_abandons(&persister, &appdb, &db_path, &wallets)
             })
             .await??
@@ -922,16 +1057,33 @@ impl NetworkSession {
                 Arc::downgrade(&hub),
             ),
         ));
-        let replay = crate::replay_record::ReplayRecords::new(Arc::clone(&appdb));
+        let replay = crate::replay_record::ReplayRecords::new(
+            Arc::clone(&appdb),
+            data_dir.join(WALLET_DB_FILE),
+        );
         store.install_replay(&replay);
         hub.attach_replay(&replay);
         let listed: Vec<[u8; 32]> = (names.iter())
             .filter_map(|(id, _, _)| id.parse::<WalletId>().ok().map(|id| id.0))
             .collect();
-        for (order, (id, name, created_at)) in (0u64..).zip(names) {
-            match id.parse::<WalletId>() {
-                Ok(id) => {
-                    let custom_name = crate::wallets::infer_custom_name(&appdb, &id, &name);
+        let names = {
+            let appdb = Arc::clone(&appdb);
+            blocking_io(&rt, &data_dir, "wallet names", move || {
+                (names.into_iter())
+                    .map(|(id, name, created_at)| {
+                        let parsed = id.parse::<WalletId>().map(|parsed| {
+                            let custom = crate::wallets::infer_custom_name(&appdb, &parsed, &name);
+                            (parsed, custom)
+                        });
+                        (id, parsed, name, created_at)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await?
+        };
+        for (order, (id, parsed, name, created_at)) in (0u64..).zip(names) {
+            match parsed {
+                Ok((id, custom_name)) => {
                     hub.set_name(
                         id,
                         WalletName {
@@ -958,6 +1110,43 @@ impl NetworkSession {
         );
         if hub.trust.set(Arc::clone(&trust)).is_err() {
             tracing::warn!("the session hub already had a quorum provider");
+        }
+        let closed = crate::off_chain::Closed {
+            appdb: &appdb,
+            persister: &persister,
+            replay: &replay,
+            forks: &store.forks,
+            data_dir: &data_dir,
+            synced: None,
+        };
+        let db_path = data_dir.join(WALLET_DB_FILE);
+        let registered =
+            tokio::task::spawn_blocking(move || crate::store::registered_wallet_ids(&db_path))
+                .await?;
+        let registered = match registered {
+            Ok(registered) => {
+                let open: Vec<WalletId> = (registered.iter())
+                    .filter(|id| !store.is_unloaded(id))
+                    .map(|id| WalletId(*id))
+                    .collect();
+                let (db, path) = (Arc::clone(&appdb), data_dir.join(WALLET_DB_FILE));
+                let note = move || crate::scanned_before::note(&db, &path, &open);
+                let noted = tokio::task::spawn_blocking(note).await;
+                if let Err(error) = noted.map_err(EngineError::from).and_then(|noted| noted) {
+                    tracing::warn!(%error, "how far the wallets were scanned before is not noted");
+                }
+                registered
+            }
+            Err(error) => {
+                tracing::error!(%error, "the stored wallets do not read: none is checked before it opens");
+                Vec::new()
+            }
+        };
+        for id in registered {
+            let wallet = WalletId(id);
+            if !store.is_unloaded(&id) {
+                closed.take_back_or_log(wallet).await;
+            }
         }
         let loaded = manager
             .load_from_persistor()
@@ -1092,6 +1281,8 @@ impl NetworkSession {
             trust,
             vault,
             spv_peers,
+            retain_filters: Arc::default(),
+            experimental_overrides: RwLock::default(),
             hub: Arc::clone(&hub),
             gate: OpGate::default(),
             #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -1102,6 +1293,7 @@ impl NetworkSession {
             hold_platform_send: Default::default(),
             wallet_lifecycle: WalletLifecycle::default(),
             pending_trezor: Mutex::default(),
+            trezor_prompts: Default::default(),
             live: RwLock::new(Some(Live {
                 manager: Arc::clone(&manager),
                 persister,
@@ -1119,6 +1311,7 @@ impl NetworkSession {
             route_auto: Default::default(),
             #[cfg(test)]
             psbt_broadcaster: Mutex::new(None),
+            address_issue: Default::default(),
             username_gate: Default::default(),
             withdrawal_nonces: Default::default(),
             opened_at: crate::events::unix_now(),
@@ -1133,6 +1326,14 @@ impl NetworkSession {
             #[cfg(all(debug_assertions, feature = "test-support"))]
             payment_auth_fault: Default::default(),
             resends: Mutex::new(Vec::new()),
+            spv_wanted: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            spv_ended: std::sync::atomic::AtomicBool::new(false),
+            scanned_blocks: tokio::sync::Mutex::default(),
+            #[cfg(test)]
+            spv_revived: AtomicU64::new(0),
+            #[cfg(test)]
+            pause_revive: Mutex::default(),
             rebroadcast_replay: AtomicU64::new(0),
             rebroadcast_replay_gate: tokio::sync::Mutex::new(()),
             coinjoin: crate::coinjoin::CoinJoinRuntime::new(coinjoin_settings),
@@ -1165,6 +1366,7 @@ impl NetworkSession {
                     .load_journal_with(None, Vec::new(), Vec::new(), Default::default())
             }
         }
+        crate::platform::shielded_metadata::migrate_best_effort(&session).await;
         crate::platform::shielded_pool::import_fork_holds(&session).await;
         session.leases.start_reaper();
         session.masternodes.follow(&session);
@@ -1179,6 +1381,15 @@ impl NetworkSession {
             session: Arc::downgrade(&session),
         });
         session.leases.install_tracked(tracked.clone());
+        let weak = Arc::downgrade(&session);
+        let _ = session.leases.tip_time.set(Box::new(move || {
+            let session = weak.upgrade()?;
+            let tracker = session.hub.tracker();
+            Some((
+                tracker.last_tip_time()?,
+                tracker.current_tip_time().is_some(),
+            ))
+        }));
         // The persister's tap clears the shielded spend markers (DEC-1057).
         if let Ok(live) = session.live() {
             live.store.install_leases(&session.leases);
@@ -1190,10 +1401,14 @@ impl NetworkSession {
         session.attach_dead_claims();
         session.attach_sweep_resend();
         session.attach_rebroadcast_rebuild(rebuild_requests);
+        session.attach_spv_watch();
+        session.attach_scanned_blocks();
         session.attach_balance_reread();
+        session.attach_replaced_claims();
         session.attach_defeat_resweep();
         session.attach_held_refresh();
         session.attach_lock_rerun();
+        session.watch_unsent_fundings();
         let mut unstored_locks = Vec::new();
         if let Ok(live) = session.live() {
             for wallet in live.store.unloaded().into_iter().map(WalletId) {
@@ -1253,9 +1468,15 @@ impl NetworkSession {
                 .registrations
                 .set(Arc::clone(&session.platform.registrations));
         }
-        if let Err(e) =
-            create_owned_file(&session.data_dir, Path::new(crate::tools::SESSION_MARKER))
-        {
+        let marker = {
+            let dir = session.data_dir.clone();
+            blocking_io(&rt, &session.data_dir, "session marker", move || {
+                create_owned_file(&dir, Path::new(crate::tools::SESSION_MARKER))
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+        };
+        if let Err(e) = marker {
             tracing::warn!(error = %e, "could not write the open-session marker");
         }
         // Avatars (DP4-02): the toggle, the cache directory's descriptor.
@@ -1509,25 +1730,101 @@ impl NetworkSession {
     }
 
     /// Runs `fut` on the engine runtime; a panic becomes `EngineError::Internal`.
-    pub(crate) async fn on_runtime<T, F>(&self, fut: F) -> Result<T, EngineError>
+    /// Boxed as it is called, so a caller's future holds a pointer, not `fut`.
+    pub(crate) fn on_runtime<T, F>(
+        &self,
+        fut: F,
+    ) -> impl Future<Output = Result<T, EngineError>> + Send + '_
     where
         F: Future<Output = Result<T, EngineError>> + Send + 'static,
         T: Send + 'static,
     {
-        // Tests: a held app.sqlite job and the gate's holds stay with the
-        // spawned task.
-        #[cfg(test)]
-        let fut = {
-            let mut fut: TestRun<T> = Box::pin(fut);
-            if let Ok(pause) = crate::coins::HOLD_APPDB_JOB.try_with(Arc::clone) {
-                fut = Box::pin(crate::coins::HOLD_APPDB_JOB.scope(pause, fut));
+        let fut = Box::pin(fut);
+        async move {
+            // Tests: a held app.sqlite job and the gate's holds stay with the
+            // spawned task.
+            #[cfg(test)]
+            let fut = {
+                let mut fut: TestRun<T> = fut;
+                if let Ok(pause) = crate::coins::HOLD_APPDB_JOB.try_with(Arc::clone) {
+                    fut = Box::pin(crate::coins::HOLD_APPDB_JOB.scope(pause, fut));
+                }
+                if let Ok(holds) = crate::coins::GATE_HOLDS.try_with(Arc::clone) {
+                    fut = Box::pin(crate::coins::GATE_HOLDS.scope(holds, fut));
+                }
+                fut
+            };
+            // The caller's read bound, read as the call is first polled.
+            let task = match crate::platform::trust::WaitBound::current() {
+                Some(bound) => {
+                    (self.rt).spawn(crate::platform::trust::WaitBound::scope(bound, fut))
+                }
+                None => self.rt.spawn(fut),
+            };
+            task.await?
+        }
+    }
+
+    /// Sets whether subsequent scans keep the cached filters above an older wallet's birth.
+    pub fn set_retain_block_filters(&self, enabled: bool) {
+        self.retain_filters.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Replaces this session's active experimental feature overrides.
+    /// While the vault is locked for mixing (`vault.mixing_continues()`), the
+    /// active `CoinJoinConversions` policy is preserved so mixing behavior
+    /// cannot change without unlocking.
+    pub fn set_experimental_overrides(&self, mut overrides: crate::ExperimentalOverrides) {
+        let mut guard = self
+            .experimental_overrides
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.vault.mixing_continues() {
+            let current = guard.is_enabled(
+                crate::ExperimentalFeature::CoinJoinConversions,
+                &self.network,
+            );
+            if overrides.is_enabled(
+                crate::ExperimentalFeature::CoinJoinConversions,
+                &self.network,
+            ) != current
+            {
+                overrides.set(crate::ExperimentalFeature::CoinJoinConversions, current);
             }
-            if let Ok(holds) = crate::coins::GATE_HOLDS.try_with(Arc::clone) {
-                fut = Box::pin(crate::coins::GATE_HOLDS.scope(holds, fut));
-            }
-            fut
-        };
-        self.rt.spawn(fut).await?
+        }
+        *guard = overrides;
+    }
+
+    /// Returns any explicit override for `feature` on this session.
+    pub(crate) fn experimental_override(
+        &self,
+        feature: crate::ExperimentalFeature,
+    ) -> Option<bool> {
+        self.experimental_overrides
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(feature)
+    }
+
+    /// Whether `feature` is enabled for this session, applying any explicit
+    /// override over the network's default.
+    pub fn feature_enabled(&self, feature: crate::ExperimentalFeature) -> bool {
+        self.experimental_overrides
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_enabled(feature, &self.network)
+    }
+
+    /// Whether `feature` is enabled for this session against core `network`.
+    pub(crate) fn feature_enabled_core(
+        &self,
+        feature: crate::ExperimentalFeature,
+        network: key_wallet::Network,
+    ) -> bool {
+        self.experimental_overrides
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_enabled_core(feature, network)
     }
 
     /// The configuration dash-spv is started with: storage under
@@ -1540,6 +1837,7 @@ impl NetworkSession {
         let mut config = ClientConfig::new(self.network.core_network())
             .with_storage_path(self.data_dir.join(SPV_DIR))
             .with_user_agent(crate::tools::USER_AGENT);
+        config.retain_filters = Arc::clone(&self.retain_filters);
         configure_spv_masternodes(&mut config, || std::env::var_os("DWD_REGTEST_MASTERNODES"));
         // A payment and its InstantSend lock reach the wallet while the
         // filters still sync, not only once they are done.
@@ -1559,11 +1857,79 @@ impl NetworkSession {
 
     /// Starts dash-spv and spawns its run loop. The caller announces the
     /// start ([`Self::emit_spv_running`]) once `spv_state` reads `Running`.
-    pub(crate) async fn start_spv_inner(&self, manager: &Manager) -> Result<(), EngineError> {
-        let config = self.spv_config()?;
+    /// `cancel`: a stop or close of it has come. Nothing ends dash-spv's own
+    /// start once that has begun. The caller does not hold `wallet_lifecycle`,
+    /// which the check of the chain data can take: a restart of a running
+    /// client goes as in [`Self::rotate_peers`], and one that holds the
+    /// wallets too as in [`Self::rebuild_spv`].
+    pub(crate) async fn start_spv_inner(
+        &self,
+        manager: &Manager,
+        cancel: Option<&watch::Receiver<bool>>,
+    ) -> Result<(), EngineError> {
+        // dash-spv reads all of the chain data too when it opens it.
+        let _checking = self.hub.checking_data(&self.rt);
+        self.check_chain_data(manager, cancel).await?;
+        self.open_spv(manager).await
+    }
+
+    /// Makes sure of the stored chain data, before each start of dash-spv.
+    async fn check_chain_data(
+        &self,
+        manager: &Manager,
+        cancel: Option<&watch::Receiver<bool>>,
+    ) -> Result<(), EngineError> {
+        // A client whose stop took too long can still save, also what the look
+        // would then not know of.
+        manager.spv().stop().await?;
+        self.hub.end_rebroadcast_holds();
         // Owner-only before dash-spv creates it with the umask's mode.
-        create_owned_dir(&self.data_dir, Path::new(SPV_DIR))?;
+        let dir = self.data_dir.clone();
+        blocking_io(&self.rt, &self.data_dir, "SPV directory", move || {
+            crate::chain_files::recover(&dir)
+        })
+        .await??;
+        self.repair_chain_gaps(manager, cancel).await?;
+        if cancel.is_some_and(|cancel| *cancel.borrow()) {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+        }
+        Ok(())
+    }
+
+    /// Each open wallet follows the chain from its scan's place, or from where
+    /// a replay stands, also when recent blocks are replaced. The hub reads it
+    /// at that height under the same lock, which is how it finds a fork
+    /// ([`SessionHub::detect_truncation`]).
+    pub(crate) async fn follow_forks(&self, manager: &Manager) {
+        use platform_wallet::key_wallet_manager::WalletInterface;
+        let wm = manager.wallet_manager_arc();
+        let mut wm = wm.write().await;
+        let behind: Vec<_> = (wm.get_all_wallet_infos().iter())
+            .map(|(id, info)| (*id, &info.core_wallet))
+            .filter(|(_, core)| core.last_processed_height() < core.synced_height())
+            .map(|(id, core)| (id, core.synced_height()))
+            .collect();
+        for (id, scanned) in behind {
+            wm.update_wallet_last_processed_height(&id, scanned);
+            if let Some(info) = wm.get_wallet_info(&id) {
+                self.hub.apply_balance_read(WalletId(id), &info.core_wallet);
+            }
+        }
+    }
+
+    /// Starts dash-spv on chain data just checked ([`Self::check_chain_data`]).
+    async fn open_spv(&self, manager: &Manager) -> Result<(), EngineError> {
+        let config = self.spv_config()?;
+        let dir = self.data_dir.clone();
+        let opening = blocking_io(&self.rt, &self.data_dir, "SPV directory", move || {
+            create_owned_dir(&dir, Path::new(SPV_DIR))?;
+            std::io::Result::Ok(crate::chain_files::opening(&dir))
+        })
+        .await??;
         let spv = manager.spv_arc();
+        self.live()?.replay.scan_starts(manager).await;
+        self.follow_forks(manager).await;
+        self.hub.tracker().check_opens(opening);
         if let Some(checkpoint) = CheckpointManager::for_network(config.network)
             .checkpoints()
             .last()
@@ -1598,9 +1964,19 @@ impl NetworkSession {
         });
     }
 
+    /// Announces a start nothing has stopped meanwhile, and the missed blocks
+    /// it fetches.
+    pub(crate) async fn spv_runs(&self) {
+        self.emit_spv_running();
+        if let Err(e) = self.tell_of_missed_blocks().await {
+            tracing::warn!(error = %e, "could not note that the user knows of missed blocks");
+        }
+    }
+
     pub(crate) async fn stop_spv_inner(&self, manager: &Manager) -> Result<(), EngineError> {
         self.leases.spv_stopped();
         self.abort_resends();
+        self.write_scanned_blocks().await;
         let stopped = manager.spv().stop().await;
         if stopped.is_ok() {
             self.hub.end_rebroadcast_holds();
@@ -1686,9 +2062,12 @@ impl NetworkSession {
         // Coalesce more durable drops after the old timer has stopped.
         // Repair holds the wallet lifecycle through its batch and rewind.
         tokio::time::sleep(Duration::from_millis(200)).await;
+        let _checking = self.hub.checking_data(&self.rt);
+        // Before the lock, which it can take itself.
+        self.check_chain_data(manager, None).await?;
         let _wallets = self.wallet_lifecycle.hold().await;
-        self.start_spv_inner(manager).await?;
-        self.emit_spv_running();
+        self.open_spv(manager).await?;
+        self.spv_runs().await;
         Ok(())
     }
 
@@ -1724,6 +2103,9 @@ impl NetworkSession {
         // a quit is not refused by a signing call in flight; it revokes the
         // leases and drains the passes before its gate waits for that call.
         self.platform.hook_fence.close();
+        // Nothing starts SPV again by itself while the rest is waited for.
+        self.spv_wanted
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         // A running bring-up ends first (DASHPAY §3.2). It holds no
         // operation guard, so it is cancelled before waiting for the guards,
         // and again after, for a start admitted meanwhile; then its blocking
@@ -1802,7 +2184,12 @@ impl NetworkSession {
         }
         if report.all_clean() && keys_idle {
             let marker = self.data_dir.join(crate::tools::SESSION_MARKER);
-            if let Err(e) = std::fs::remove_file(&marker)
+            let removed = blocking_io(&self.rt, &self.data_dir, "session marker", move || {
+                std::fs::remove_file(&marker)
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            if let Err(e) = removed
                 && e.kind() != std::io::ErrorKind::NotFound
             {
                 tracing::warn!(error = %e, "could not remove the open-session marker");
@@ -1858,6 +2245,7 @@ impl NetworkSession {
             let loaded = manager.list_wallet_ids_blocking();
             flush_left_loaded(&live.persister, &loaded).await;
             if manager.shielded_coordinator().await.is_some() {
+                let key = kept_key_off_runtime(&self.data_dir).await;
                 tracing::error!(
                     wallets = loaded.len(),
                     "Q86 F1: a shielded store was configured before a failed open; it and every wallet stay as they are until the app restarts"
@@ -1867,7 +2255,7 @@ impl NetworkSession {
                 (KEPT_AFTER_FAILED_OPEN
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()))
-                .push((kept_key(&self.data_dir), Arc::downgrade(&live.persister)));
+                .push((key, Arc::downgrade(&live.persister)));
                 let kept = (manager, live.store, live.persister, live.appdb, live.tap);
                 (KEPT_WHOLE_AFTER_FAILED_OPEN
                     .lock()
@@ -1977,10 +2365,13 @@ struct SdkOptions {
 }
 
 impl SdkOptions {
-    fn validate(opts: &SessionOptions) -> Result<Self, EngineError> {
-        let ca = opts.ca_cert_path.as_deref().map(load_ca).transpose()?;
-        let initial_version = opts
-            .initial_protocol_version
+    /// Reads the CA certificate file: run it on the blocking pool.
+    fn validate(
+        ca_cert_path: Option<&Path>,
+        initial_protocol_version: Option<u32>,
+    ) -> Result<Self, EngineError> {
+        let ca = ca_cert_path.map(load_ca).transpose()?;
+        let initial_version = initial_protocol_version
             .map(|version| {
                 PlatformVersion::get(version).map_err(|e| {
                     EngineError::InvalidConfig(format!("initial protocol version {version}: {e}"))
@@ -2016,10 +2407,9 @@ fn open_app_db(data_dir: &Path) -> Result<(AppDb, NamedWallets), EngineError> {
     record(data_dir, Step::AppDb);
     create_owned_file(data_dir, Path::new(APP_DB_FILE))?;
     create_owned_file(data_dir, Path::new(APP_DB_LOCK_FILE))?;
-    let app_error = |e| EngineError::Storage(format!("app database: {e}"));
-    let db = AppDb::open(&data_dir.join(APP_DB_FILE)).map_err(app_error)?;
+    let db = AppDb::open(&data_dir.join(APP_DB_FILE))?;
     crate::platform::shielded_pool::check_store_presence(data_dir, &db)?;
-    let names = db.wallets().map_err(app_error)?;
+    let names = db.wallets()?;
     Ok((db, names))
 }
 
@@ -2111,7 +2501,9 @@ fn build_sdk(
     if let Some(ca) = sdk_options.ca {
         builder = builder.with_ca_certificate(ca);
     }
-    if let Some(version) = sdk_options.initial_version {
+    let initial_version = (sdk_options.initial_version)
+        .or_else(|| crate::platform::protocol::public_network_version(network));
+    if let Some(version) = initial_version {
         builder = builder.with_initial_version(version);
     }
     if let Some(observer) = observer {
@@ -2225,7 +2617,8 @@ mod tests {
             dapi_addresses: vec!["http://127.0.0.1:1".into()],
             ..opts
         };
-        let sdk_options = SdkOptions::validate(&opts)?;
+        let sdk_options =
+            SdkOptions::validate(opts.ca_cert_path.as_deref(), opts.initial_protocol_version)?;
         build_sdk(&DashNetwork::Regtest, &opts, sdk_options, context, None)
     }
 

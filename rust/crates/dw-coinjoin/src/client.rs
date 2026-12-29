@@ -49,6 +49,10 @@ use crate::status::{PoolMessage, PoolState, StatusCode};
 /// A session's message stream holds at most this many frames, and bytes.
 const SUBSCRIPTION_FRAMES: usize = 64;
 const SUBSCRIPTION_BYTES: usize = 4 << 20;
+/// Queues requested per `inv`: as many as Dash Core has requested from one
+/// peer at a time (`MAX_PEER_OBJECT_REQUEST_IN_FLIGHT`). A masternode
+/// announces each queue as it comes, so an `inv` names a few.
+const MAX_REQUESTS_PER_INV: usize = 100;
 
 /// Extra seconds the client waits beyond the masternode's timeout
 /// (`nLagTime`, client.cpp:317).
@@ -729,6 +733,11 @@ pub async fn run_session<W: MixingWallet>(
                 let Ok(hashes) = decode_dsq_inv(&msg.payload) else {
                     continue;
                 };
+                let mut seen = HashSet::new();
+                let hashes: Vec<[u8; 32]> = (hashes.into_iter())
+                    .filter(|hash| seen.insert(*hash))
+                    .take(MAX_REQUESTS_PER_INV)
+                    .collect();
                 // Never waits for room: a stop or the deadline must still
                 // be heard. A full send queue closes the session.
                 if !hashes.is_empty()

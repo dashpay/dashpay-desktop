@@ -1,6 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
+import { FIXTURE_MERCHANT_TEXT } from "../src/fixture/explore";
+import { collapseRepeat } from "../src/format/addressLines";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
-import { EXPLORE_NETWORK, fixtureUrl, openExplore, openTransfer, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { EXPLORE_NETWORK, fixtureUrl, openExplore, openTransfer, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 import { checkArea, PSEUDO } from "./pseudo";
 
 // Localization (MP-14): the copy that lives outside the screen files, under the two pseudo-locales
@@ -10,7 +12,22 @@ import { checkArea, PSEUDO } from "./pseudo";
 
 /** Amounts and counts. */
 // Amounts, and the Shielded address Receive shows while the first scan runs.
-const DATA = [/^[+−-]?[\p{Nd}.,٫٬\s]+( (t?DASH|mDASH|μDASH|duffs))?$/u, /^t?dash1[a-z0-9]{15,}$/];
+const DATA = [/^\u2066?[+−-]?[\p{Nd}.,٫٬\s<\u2060\u2069]+( (t?DASH|mDASH|μDASH|duffs))?$/u, /^t?dash1[a-z0-9]{15,}$/];
+
+const either = (texts: string[]) => [...new Set(texts)].map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+const PLACE = either(FIXTURE_MERCHANT_TEXT.flatMap((m) => m.places.map(collapseRepeat)));
+const monogram = (name: string) => {
+  const words = name.replace(/[^\p{L}\p{N} ]/gu, " ").trim().split(/\s+/);
+  return (words.length > 1 ? words[0][0] + words[1][0] : words[0].slice(0, 2)).toUpperCase();
+};
+
+/** Explore's directory: the fixture's merchant names, their monograms, and their places' streets and
+ * cities, alone or joined by a comma. */
+const MERCHANTS = [
+  new RegExp(`^(?:${either(FIXTURE_MERCHANT_TEXT.map((m) => m.name))})$`),
+  new RegExp(`^(?:${either(FIXTURE_MERCHANT_TEXT.map((m) => monogram(m.name)))})$`),
+  new RegExp(`^(?:${PLACE})(?:, (?:${PLACE}))*$`),
+];
 
 const command = (page: Page, c: object) => page.evaluate((c) => window.__dwFixture!.shellCommand(c as never), c);
 
@@ -25,6 +42,8 @@ interface State {
   /** More of the fixture URL, after the scenario, theme and language. */
   extra?: string;
   roots: string[];
+  /** Text in the roots that is data, on top of `DATA`. */
+  data?: RegExp[];
   go: (page: Page) => Promise<void>;
 }
 
@@ -33,9 +52,17 @@ export const STATES: Record<string, State> = {
     scenario: "funded",
     extra: EXPLORE_NETWORK,
     roots: ["page-explore"],
+    data: MERCHANTS,
     go: openExplore,
   },
-  "home-syncing": { scenario: "shielded-syncing-pending", roots: ["unfinished-card"], go: (p) => expect(p.getByTestId("shielded-finish")).toBeDisabled() },
+  "home-syncing": {
+    scenario: "shielded-syncing-pending",
+    roots: ["balance-info-sheet"],
+    go: async (p) => {
+      await p.getByTestId("breakdown-shielded").click();
+      await expect(p.getByTestId("pending-row")).toHaveAttribute("data-state", "pending");
+    },
+  },
   "receive-syncing": {
     scenario: "shielded-syncing-pending",
     roots: ["page-receive"],
@@ -66,7 +93,7 @@ export const STATES: Record<string, State> = {
   },
 };
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   for (const pseudo of PSEUDO)
     for (const [name, s] of Object.entries(STATES))
       test(`${name} shows only catalog text under ${pseudo[0]}, fits, and passes axe, ${theme}`, async ({ page }, info) => {
@@ -75,7 +102,7 @@ for (const theme of THEMES)
         await checkArea(page, info, theme, pseudo, {
           name: `stragglers-${name}`,
           roots: s.roots,
-          data: DATA,
+          data: [...DATA, ...(s.data ?? [])],
           open: async (lang) => {
             await open(page, s.scenario, theme, lang, s.extra);
             await s.go(page);
@@ -96,7 +123,7 @@ const TOASTS: Record<string, { english: RegExp; go: (page: Page) => Promise<void
     },
   },
   "links that could not be read": {
-    english: /^Could not open the link: fixture: .+$/,
+    english: /^Could not open the link: This isn't available in this version\.$/,
     go: async (p) => {
       await p.evaluate(() => window.__dwFixture!.fail("take_links", "call"));
       await p.evaluate(() => window.__dwFixture!.deliverLinks([{ kind: "scanQr" }]));

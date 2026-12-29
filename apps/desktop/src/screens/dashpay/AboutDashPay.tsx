@@ -25,7 +25,7 @@ export function VotingInfoSheet({ onClose }: { onClose: () => void }) {
 export function DashPayFaqSheet({ onClose }: { onClose: () => void }) {
   useT();
   return (
-    <Sheet title={FAQ.title} width="medium" testId="dashpay-faq" onClose={onClose}>
+    <Sheet title={FAQ.title} width="medium" testId="dashpay-faq" slideOut onClose={onClose}>
       <h3 className="about-dashpay-headline">{FAQ.headline}</h3>
       <p className="about-dashpay-intro">{FAQ.pitch}</p>
       <div className="about-dashpay-faq">

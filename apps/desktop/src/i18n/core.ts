@@ -143,7 +143,7 @@ export const acrossParagraphs = (text: string, open: string, close: string) =>
 
 /** `text` with each of its paragraphs isolated on its own, so no control in a later paragraph can
  * reach the text after it. */
-function isolated(text: string): string {
+export function isolated(text: string): string {
   return text
     .split(PARAGRAPH)
     .map((part, i) => (i % 2 ? part : `\u2068${balanced(part)}\u2069`))

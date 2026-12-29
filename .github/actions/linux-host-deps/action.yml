@@ -7,7 +7,8 @@
 # pull request: pull requests read main's entry and never write one, so they cannot crowd the Rust
 # caches out of the repository's cache budget.
 #
-# cache: 'false' (Release's Linux job): no Actions cache at all, the live download only.
+# cache: 'false' (Release's Linux job, and ci.yml's Rust jobs on the build pool, whose image is not
+# the one the entries are for): no Actions cache at all, the live download only.
 #
 # live-first: a hit is tried live first, once and under a short deadline, so
 # a security update published since the entry was saved reaches the release; only when that fails
@@ -25,6 +26,7 @@ runs:
   using: composite
   steps:
     - id: image
+      if: inputs.cache == 'true'
       shell: bash
       run: echo "image=${ImageOS:?}-${ImageVersion:?}" >> "$GITHUB_OUTPUT"
     - id: restore

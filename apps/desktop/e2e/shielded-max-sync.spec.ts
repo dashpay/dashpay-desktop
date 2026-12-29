@@ -1,8 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
 import { seriousAxeViolations } from "./axe";
-import { authorize, fixtureUrl, fontsReady, openTransfer, THEMES, trackPageErrors, type Theme } from "./helpers";
-import { callsOf, lastGrant } from "./transfer";
+import { authorize, fixtureUrl, fontsReady, openTransfer, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
+import { callsOf, hold, lastGrant, release } from "./transfer";
 
 // Pay ▸ From Shielded: Max to another Shielded address in Pay's own form, and the status reads while a
 // pass runs. The fixture's last pass ended 20 s before FIXTURE_NOW, so the clock is pinned to it.
@@ -43,6 +43,18 @@ async function amountProblem(page: Page) {
   return error && (await error.count()) ? (await error.textContent())!.trim() : "";
 }
 
+/** Records every footer text the form commits from now until it is read, painted or not. */
+async function recordFooter(page: Page) {
+  await page.evaluate(() => {
+    const read = () => document.querySelector('[data-testid="pay-footer"] #pay-reason')?.textContent ?? "";
+    const seen = [read()];
+    (window as unknown as { __footer: string[] }).__footer = seen;
+    new MutationObserver(() => seen.push(read())).observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+}
+
+const footerTexts = (page: Page) => page.evaluate(() => (window as unknown as { __footer: string[] }).__footer);
+
 test.describe("Pay from Shielded: Max", () => {
   /** Max's quotes of a send to `TO`, then the form's own quote of the amount it filled. */
   async function max(page: Page, filled: string, maxQuotes: number) {
@@ -54,7 +66,7 @@ test.describe("Pay from Shielded: Max", () => {
     await expect(page.getByTestId("pay-amount")).toHaveAttribute("aria-invalid", "false");
   }
 
-  for (const theme of THEMES) {
+  for (const theme of FUNCTIONAL_THEMES) {
     test(`fills the balance less the fee once an address is typed (${theme})`, async ({ page }) => {
       const errors = await openPay(page, "funded", theme);
       await expect(page.getByTestId("pay-max")).toBeDisabled();
@@ -73,11 +85,12 @@ test.describe("Pay from Shielded: Max", () => {
       const errors = await payTo(page, "funded", theme);
       await max(page, "1.24837148", 2);
       await page.getByTestId("pay-continue").click();
-      await expect(page.getByTestId("shielded-quote-total")).toContainText("1.24999999");
+      // Max takes all it can (124,999,999,200 of 1.25 tDASH: the last 800 credits are under a duff): the
+      // Total rounds up to what the grant binds, and reads as the balance shown, never above it.
+      await expect(page.getByTestId("shielded-quote-total")).toContainText("1.25");
       await shot(page, `${theme}-send-max-confirm`);
       if (theme === "dark") return;
-      await page.getByTestId("shielded-go").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("shielded-go"));
       await expect(page.getByTestId("shielded-outcome-title")).toHaveText("Sent");
       expect(await lastGrant(page)).toEqual({ kind: "platformOp", maxDuffs: 0, maxCredits: "124999999200" });
       await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.balance)).toBe("800");
@@ -85,7 +98,24 @@ test.describe("Pay from Shielded: Max", () => {
     });
   }
 
-  for (const theme of THEMES) {
+  test("a slow quote shows Max working and the form checking, then fills", async ({ page }) => {
+    const errors = await payTo(page, "funded");
+    await hold(page, "shielded_send_quote");
+    await page.getByTestId("pay-max").click();
+    const maxButton = page.getByTestId("pay-max");
+    await expect(maxButton).toHaveAttribute("aria-busy", "true");
+    await expect(maxButton.locator(".spinner")).toBeVisible();
+    await expect(page.getByTestId("pay-incomplete")).toHaveText("Checking the payment…");
+    await recordFooter(page);
+    await release(page);
+    await expect(page.getByTestId("pay-amount")).toHaveValue("1.24837148");
+    await expect(maxButton.locator(".spinner")).toHaveCount(0);
+    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+    expect(await footerTexts(page)).not.toContain("Enter an address and an amount first.");
+    expect(errors).toEqual([]);
+  });
+
+  for (const theme of FUNCTIONAL_THEMES) {
     test(`over three notes takes the fee of all three: one more quote, and the send spends the balance exactly (${theme})`, async ({ page }) => {
       const errors = await payTo(page, "shielded-three-notes", theme);
       // 1.25 less the v13 three-action fee of 194,276,800 credits (0.001942768 tDASH), floored to whole duffs.
@@ -93,10 +123,11 @@ test.describe("Pay from Shielded: Max", () => {
       await shot(page, `${theme}-send-max-three-notes`);
       if (theme === "dark") return;
       await page.getByTestId("pay-continue").click();
-      await expect(page.getByTestId("shielded-quote-fee")).toContainText("0.00194276");
-      await expect(page.getByTestId("shielded-quote-total")).toContainText("1.24999999");
-      await page.getByTestId("shielded-go").click();
-      await authorize(page);
+      // The Total rounds up to what the grant binds and reads as the balance shown (1.25); the fee takes the
+      // part-duff.
+      await expect(page.getByTestId("shielded-quote-fee")).toContainText("0.00194277");
+      await expect(page.getByTestId("shielded-quote-total")).toContainText("1.25");
+      await authorize(page, page.getByTestId("shielded-go"));
       await expect(page.getByTestId("shielded-outcome-title")).toHaveText("Sent");
       expect(await lastGrant(page)).toEqual({ kind: "platformOp", maxDuffs: 0, maxCredits: "124999999800" });
       await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.balance)).toBe("200");
@@ -110,7 +141,8 @@ test.describe("Pay from Shielded: Max", () => {
     await page.getByTestId("transfer-max").click();
     // 1.25 less v13 three-action withdrawal fee (194,276,800 + 112,340,000 = 306,616,800 credits), floored to whole duffs.
     await expect(page.getByTestId("transfer-amount")).toHaveValue("1.24693383");
-    expect(await callsOf(page, "unshield_quote")).toBe(3);
+    // The move's refusal names the most it moves: Max takes it at the second quote.
+    expect(await callsOf(page, "unshield_quote")).toBe(2);
     await expect(page.getByTestId("transfer-continue")).toBeEnabled();
   });
 
@@ -118,13 +150,30 @@ test.describe("Pay from Shielded: Max", () => {
     await openPay(page, "funded");
     await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
     await page.getByTestId("pay-max").click();
-    await expect(page.getByTestId("pay-amount")).toHaveValue("1.24723808");
+    await expect(page.getByTestId("pay-amount")).toHaveValue("1.24684808");
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
     expect(await callsOf(page, "shielded_send_quote")).toBe(0);
     expect(await callsOf(page, "unshield_quote")).toBe(0);
     expect(await callsOf(page, "send_route_quote")).toBeGreaterThanOrEqual(2);
     await page.getByTestId("pay-continue").click();
-    await expect(page.getByTestId("pay-route-total")).toContainText("1.25000000");
+    await expect(page.getByTestId("pay-route-total")).toContainText("1.25");
+  });
+
+  test("a slow quote of Max to a Dash address shows the form checking, then fills", async ({ page }) => {
+    const errors = await openPay(page, "funded");
+    await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+    await expect(page.getByTestId("pay-max")).toBeEnabled();
+    await hold(page, "send_route_quote");
+    await page.getByTestId("pay-max").click();
+    await expect(page.getByTestId("pay-max").locator(".spinner")).toBeVisible();
+    await expect(page.getByTestId("pay-incomplete")).toHaveText("Checking the payment…");
+    await recordFooter(page);
+    await release(page);
+    await expect(page.getByTestId("pay-amount")).toHaveValue("1.24684808");
+    await expect(page.getByTestId("pay-max").locator(".spinner")).toHaveCount(0);
+    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+    expect(await footerTexts(page)).not.toContain("Enter an address and an amount first.");
+    expect(errors).toEqual([]);
   });
 
   test("Max fits a fragmented withdrawal and the final Dash fee", async ({ page }) => {
@@ -133,7 +182,7 @@ test.describe("Pay from Shielded: Max", () => {
     await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
     await page.getByTestId("pay-max").click();
     await page.getByTestId("pay-continue").click();
-    await expect(page.getByTestId("pay-route-total")).toContainText("0.75000000");
+    await expect(page.getByTestId("pay-route-total")).toContainText("0.75");
   });
 
   test("a routed payment requires an explicit Send anyway for an unrecorded spend", async ({ page }) => {
@@ -145,9 +194,8 @@ test.describe("Pay from Shielded: Max", () => {
     await page.getByTestId("pay-route-back").click();
     expect(await callsOf(page, "send_route_start")).toBe(0);
     await page.getByTestId("pay-continue").click();
-    await page.getByRole("button", { name: "Send anyway" }).click();
-    await authorize(page);
-    await expect(page.getByTestId("pay-route-sheet")).toHaveCount(0);
+    await authorize(page, page.getByRole("button", { name: "Send anyway" }));
+    await expect(page.getByTestId("pay-route-progress")).toHaveAttribute("data-state", "sent");
     expect(await callsOf(page, "send_route_start")).toBe(1);
   });
 
@@ -165,7 +213,7 @@ test.describe("Pay from Shielded: Max", () => {
 });
 
 test.describe("Pay from Shielded: status reads", () => {
-  for (const theme of THEMES)
+  for (const theme of FUNCTIONAL_THEMES)
     test(`a pass that runs holds nothing back, and the form passes axe (${theme})`, async ({ page }) => {
       const errors = await payTo(page, "shielded-scanning", theme);
       await page.getByTestId("pay-amount").fill("0.2");
@@ -177,14 +225,19 @@ test.describe("Pay from Shielded: status reads", () => {
 
   test("re-reads the status while a pass runs, and stops once it has ended", async ({ page }) => {
     await payTo(page, "shielded-scanning");
+    // The reads are 5 s apart: each call moves the page's timers on by a second, beside the real time that passes.
+    const later = async () => {
+      await page.clock.runFor(1_000);
+      return callsOf(page, "shielded_status");
+    };
     const atStart = await callsOf(page, "shielded_status");
-    await expect.poll(() => callsOf(page, "shielded_status"), { timeout: 15_000 }).toBeGreaterThan(atStart);
+    await expect.poll(later, { timeout: 15_000 }).toBeGreaterThan(atStart);
     await page.evaluate(() => (window.__dwFixture!.world.pending.shielded!.scanning = false));
     const flipped = await callsOf(page, "shielded_status");
     // One read sees the pass ended; then the reads stop.
-    await expect.poll(() => callsOf(page, "shielded_status"), { timeout: 15_000 }).toBeGreaterThan(flipped);
+    await expect.poll(later, { timeout: 15_000 }).toBeGreaterThan(flipped);
     const reads = await callsOf(page, "shielded_status");
-    await page.waitForTimeout(6_000);
+    await page.clock.runFor(6_000);
     expect(await callsOf(page, "shielded_status")).toBe(reads);
   });
 });

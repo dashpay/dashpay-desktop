@@ -4,11 +4,15 @@
 // `installFixture({ scenario })` (vitest).
 
 import { PORTRAIT_AVATARS } from "./avatarFixtures";
+import type { PhoneWorld } from "./phone";
 import type { MarketplaceWorld } from "./marketplace";
 import { heldTokens, TOKEN, type TokenWorld } from "./tokens";
-import type { AppError, AuthGrant, CardsRelayRefund, ChosenNetwork, ContestStatus, DashPayStatus, DexProvider, IdentitySummary, InvitationStatus, PendingTopUp, ProtocolCompatibility, QuorumSource, DispatchStateName, FlowKindName, FlowLockReport, FlowOutcomeName, LaunchInfo, StoreLine, LinkRoute, ConnectedApp, Lease, LockOutcome, LockStatus, RecentNotice, ShellSync, SyncPassReport, SyncStatus, ThemeName, TxDropInfo, TxRow, WalletSummary, Utxo, RestoreStatus, Withdrawal, SendRouteSource, SendRouteView } from "../api/generated/types";
+import type { Bip70Failure, CtxInvoiceProblem } from "../api/generated/types";
+import type { AppError, AuthGrant, PaymentSyncName, CardsRelayRefund, ChosenNetwork, ContestStatus, DashPayStatus, DexOrder, DexProvider, IdentitySummary, InvitationStatus, PendingTopUp, ProtocolCompatibility, QuorumSource, DispatchStateName, FlowKindName, FlowLockReport, FlowOutcomeName, LaunchInfo, StoreLine, LinkRoute, ConnectedApp, Lease, LockOutcome, LockStatus, RecentNotice, ShellSync, SyncPassReport, SyncStatus, ThemeName, TxDropInfo, TxNote, TxRow, TxTypeName, WalletSummary, Utxo, RestoreStatus, Withdrawal, SendRouteSource, SendRouteView } from "../api/generated/types";
 import type { NotPrivateData, StoreRefusedData, StoreRestoreData } from "../api/storeOpen";
 import type { DisconnectFixtureOutcome, FixtureConnect } from "./connect";
+import type { EngineSignSheet, FixtureSign } from "./sign";
+import type { CtxSaved } from "./giftCards";
 import { sampleConnectedApps } from "./connect";
 import { stashRoute, type FixtureStashedLink } from "./links";
 import { contestedRow, coreActivity, IDENTITY, noIdentity, registered, registering, type DashPayWorld } from "./dashpay";
@@ -17,19 +21,19 @@ import { newCreditsWorld, topUpStep, withdrawalId, withdrawPayout, type CreditsW
 import { buildCoins, newReceiveWorld, newSendWorld, receiveAddress, type ReceiveWorld, type SendWorld } from "./send";
 import { seededRoute } from "./sendRoute";
 import { newToolsWorld, type ToolsWorld } from "./tools";
-import { newSettingsWorld, withAutomaticBackups, withRestoreBackup, type SettingsWorld } from "./settings";
+import { fixtureTrezorXpub, newSettingsWorld, withAutomaticBackups, withRestoreBackup, type SettingsWorld } from "./settings";
 import { partlyUsedLock, restoredFundLock, restoredLock, restoredMany } from "./recovery";
 import { newPendingWorld, PLATFORM_PAYEE, sendTerms, type PendingWorld } from "./pending";
 import { scanWorld, type ScanWorld } from "./scan";
 import { holdShielded } from "./shielded";
-import { coinjoinScenarios, newCoinJoinWorld, type CoinJoinWorld } from "./coinjoin";
-import { newRatesWorld, onMainnet, ratesScenarios, withPrices, type RatesWorld } from "./rates";
+import { coinjoinScenarios, newCoinJoinWorld, withCoinJoin, type CoinJoinWorld } from "./coinjoin";
+import { newRatesWorld, onMainnet, ratesScenarios, withPrices, withTestnetPrices, type RatesWorld } from "./rates";
 import { newUpdatesWorld, type UpdatesWorld } from "./updates";
 import { governanceScenarios, newGovernanceWorld, type GovernanceWorld } from "./governance";
 import { masternodesScenarios, noMasternodesWorld, type MasternodesWorld } from "./masternodes";
 import { newSharedWorld, sharedScenarios, type SharedWorld } from "./shared";
 import { transferScenarios } from "./transfer";
-import { MAIN_PHRASE, SECOND_PHRASE, throttleWaitSecs } from "./vault";
+import { MAIN_PHRASE, SECOND_PHRASE, throttleWaitSecs, walletIdOf } from "./vault";
 import { COIN } from "../format/amount";
 import { buildRows, caughtUp, FIXTURE_NOW, FUNDED_BALANCES, makeIds, prng, secs, XSS_PAYLOADS, ZERO_BALANCES, type HistoryVariant } from "./wallet";
 import type { WalletConnectWorld } from "./walletconnect";
@@ -48,6 +52,14 @@ export interface FixtureWallet {
   scanHeight?: number | null;
   /** Dropped payments whose notice was dismissed. */
   droppedSeen?: string[];
+  /** Private notes and chosen tax categories by txid (`tx_notes` in the wallet's store). */
+  notes?: Record<string, TxNote>;
+}
+
+/** A lock proved on the chain has spent its coins: the Dash wallet's balance no longer holds them. */
+function lockedFromCore(world: World, duffs: number) {
+  const b = world.wallets[0]?.summary.balances;
+  if (b) world.wallets[0].summary = { ...world.wallets[0].summary, balances: { ...b, confirmed: b.confirmed - duffs, total: b.total - duffs } };
 }
 
 /** A 4 x 4 PNG in the DashPay blue: the fixture's avatar thumbnail (DP4-02). */
@@ -55,7 +67,19 @@ export const AVATAR_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQ
 
 /** What the fixture's engine knows. Handlers mutate it, like the engine's own state. */
 export interface World {
+  /** A change of what opens the wallet fails, and may be in force all the same (`vault.change_unclear`). */
+  changeUnclear?: boolean;
+  /** Moves between the wallet's own balances whose arrival a test holds back (fixture/incoming.ts). */
+  incoming?: import("./incoming").IncomingWorld;
+  /** Whether a payment that waits for Dash on its way can start (`paymentSync=`); ready when unset, `unread`: it can't be asked. */
+  paymentSync?: PaymentSyncName | "unread";
+  /** The draft whose payment waits for Dash on its way (`draft_waits`), the last one it was said of. */
+  paymentWaits?: number | null;
   dexSellProvider?: DexProvider;
+  /** The share of the value sent that a swap pays out (0.994 when unset). */
+  dexPayoutShare?: number;
+  /** Buy Dash: less than the quoted amount arrives, and is refunded. */
+  dexShortDeposit?: boolean;
   /** The username marketplace; seeded on first read when a scenario leaves it unset. */
   marketplace?: MarketplaceWorld;
   /** Platform tokens and the wallet's token list; seeded empty on first read when unset. */
@@ -82,6 +106,8 @@ export interface World {
   /** `open_network` refuses a data folder others can change, before anything else: every open, a
    * restart's included, until a test clears it (the user changed the folder's permissions). */
   openNotPrivate?: NotPrivateData;
+  /** The shell answers `shell_sync` with `app.screen_capture_unavailable` while a secret is shown. */
+  captureUnavailable?: boolean;
   /** `open_network` fails with StorageInUse: `retryable`, once (Try again opens it); otherwise
    * every open until `restart_app`. */
   storageHeld?: { retryable: boolean };
@@ -115,8 +141,22 @@ export interface World {
   launch: LaunchInfo;
   passphrase: string;
   lock: LockStatus;
+  /** The fixture phone (`?device=ios|android`, fixture/phone.ts); unset on the desktop. */
+  phone?: PhoneWorld;
   /** The recovery phrase of each wallet whose secrets the vault holds (U-02). */
   phrases: Record<string, string>;
+  /** Those of wallets left without keys by a start over: typed again, each gives its own wallet its keys back. */
+  sealedPhrases?: Record<string, string>;
+  /** Each wallet's recovery-phrase backup (dw-app's phrase-backup.json); a wallet not here has none yet. */
+  phraseBackups?: Record<string, "verified" | "pending">;
+  /** The backups as they are on the disk, while it did not take all of them (`phone.recordFull`): what a restart reads. */
+  phraseBackupsSaved?: Record<string, "verified" | "pending">;
+  /** Each wallet's extra word (BIP39 passphrase), by wallet id; none when missing. */
+  bip39Passphrases?: Record<string, string>;
+  /** dw-app took the renderer's earlier "Later" list (`adopt_phrase_backups`). */
+  phraseBackupsMigrated?: boolean;
+  /** Phrases `generate_mnemonic` gave (true once their check was answered), and the checks handed out. */
+  phraseChecks?: { generated: Record<string, boolean>; tickets: Record<string, { phrase: string; positions: number[]; walletId: string | null }>; next: number };
   wallets: FixtureWallet[];
   sync: SyncStatus;
   /** The first wallet's DashPay state. */
@@ -131,6 +171,8 @@ export interface World {
   grants: FixtureGrant[];
   /** `begin_flow`'s lease ids (`lease-` and 32 hex digits) to their `Lease.id` in `leases`. */
   flowLeases: Record<string, string>;
+  /** The payment each lease made from a `payment` grant signs, by lease id. */
+  leasePays: Record<string, string>;
   /** Grant and lease ids issued so far: they are drawn from it, so runs repeat. */
   issued: number;
   /** `dispatch_status` by artifact. */
@@ -145,6 +187,10 @@ export interface World {
   stash: FixtureStashedLink[];
   /** dw-app's App Connect requests by inbox id (fixture/connect.ts). */
   connect?: Record<string, FixtureConnect>;
+  /** dw-app's `dashpay://sign` requests by inbox id (fixture/sign.ts). */
+  sign?: Record<string, FixtureSign>;
+  /** The sheet the `engine` signing request shows (fixture/sign.ts), captured from the engine. */
+  signSheet?: EngineSignSheet;
   /** Approved App Connect sessions still enabled on Platform, for Connected apps (connect.ts). */
   connectedApps?: ConnectedApp[];
   /** When true, `app_connect_list` fails with `platform.unavailable`. */
@@ -155,8 +201,6 @@ export interface World {
   invitations?: Record<string, InvitationStatus>;
   /** The last `shell_sync`: what the native menus would show. */
   shellSync: ShellSync | null;
-  /** Linux: the window cannot be kept out of screen captures, so a `shell_sync` with a secret on screen fails `app.screen_capture_unavailable`. */
-  captureUnavailable?: boolean;
   /** Txids `open_tx_in_explorer` accepted, in call order. The command takes no network. */
   explorerOpened?: string[];
   giftClaimOpened?: string;
@@ -166,6 +210,10 @@ export interface World {
   linksOpened?: string[];
   /** `open_project_link` fails as when no browser opens. */
   linkOpenFails?: boolean;
+  /** `open_logs_directory` calls the fixture took (it opens nothing). */
+  logsOpened?: number;
+  /** `open_logs_directory` finds no file manager, or cannot make the folder at all. */
+  logsFolderFails?: "noFileManager" | "noFolder";
   /** `protocol_compatibility`'s answer; absent: equal (`15` / `15`). */
   protocolCompatibility?: ProtocolCompatibility;
   /** "Ask for my passphrase for every payment". The funded scenario leaves it on, so the
@@ -214,10 +262,73 @@ export interface World {
   pending: PendingWorld;
   /** Two-step payments by wallet (sendRoute.ts); unset: none. */
   sendRoutes?: Record<string, SendRouteView[]>;
+  /** How long a two-step payment Start armed stays on its way before the engine's automatic
+   * step 2 pays it (sendRoute.ts); unset: a moment, `null`: until `FixtureHandle.payRoute`. */
+  sendRoutePaysAfterMs?: number | null;
+  /** What Start of a two-step payment fails with once its record is written and its step 1 is out (the engine failing while it settles its own records); unset: it answers the payment. */
+  sendRouteStartFailure?: AppError;
   /** What the next Finish of a two-step payment is refused with (its step 2 failing at the Dash wallet); unset: it pays. */
   sendRouteFinishRefusal?: AppError;
   /** Gift card order reads (PiggyCards, CTX, Bitrefill) don't confirm the stored quote (giftCards.ts); unset: they do. */
   giftCardQuoteUnconfirmed?: boolean;
+  /** CTX's stored account and orders (giftCards.ts), kept across a relaunch. */
+  ctxGiftCards?: CtxSaved;
+  /** The saved swap orders by wallet (dex.ts), kept across a relaunch. */
+  swapOrders?: Record<string, DexOrder[]>;
+  /** CardsRelay's order read asks more than the card may cost (giftCards.ts); unset: it doesn't. */
+  cardsrelayPriceChanged?: boolean;
+  /** The listing CardsRelay orders were made from is no longer sold. */
+  cardsrelayListingGone?: boolean;
+  /** A CardsRelay order asks for another amount from this read on: the page's, or the engine's at Send. */
+  cardsrelayRepriceAt?: "details" | "pay";
+  /** CardsRelay's listings now save this much less, in basis points, than when Stores read them (giftCards.ts). */
+  cardsrelayDearerBps?: number;
+  /** CardsRelay orders can't ask to be paid from Shielded, as in a build that turns that off. */
+  cardsrelayCoreOnly?: boolean;
+  /** Why CTX's order read gives no payable invoice (giftCards.ts); unset: it gives one. */
+  ctxInvoiceProblem?: CtxInvoiceProblem;
+  /** CTX's new orders ask to be paid through a payment request (BIP70, not signed), as live CTX
+   * does; with `"notYetAcknowledged"` CTX has not acknowledged the payment yet and still shows the order
+   * unpaid (posts left), with `"notAcknowledged"` it never does (no post left) (giftCards.ts).
+   * Unset: a plain invoice. */
+  ctxPaymentRequest?: "acknowledged" | "notYetAcknowledged" | "notAcknowledged";
+  /** The wallet's next CTX `Payment` retry is acknowledged: a sent order CTX was not told of yet
+   * reads paid after it (giftCards.ts). */
+  ctxRetryAcknowledges?: boolean;
+  /** dw-app's refusal of a CTX request draft's prepare, read from CTX before signing (giftCards.ts):
+   * the message it refuses with. */
+  ctxPrepareRefusal?: string;
+  /** How a gift card order, of any company, refuses its payment: as it is read once more before it is signed, while it is
+   * signed, or as it is handed over (giftCards.ts). */
+  giftOrderRefusal?: { at: "check" | "prepare" | "broadcast"; code: AppError["code"]; message: string };
+  /** Calls of the CTX `Payment` retry so far (giftCards.ts). */
+  ctxRetryCalls?: number;
+  /** Why CTX's payment request does not open (giftCards.ts); unset: it opens. */
+  ctxRequestFailure?: Bip70Failure;
+  /** Seconds CTX's payment request stays valid once opened (giftCards.ts); unset: 15 minutes. */
+  ctxRequestValidSecs?: number;
+  /** A delivered Bitrefill card comes with its number and PIN only, no barcode (giftCards.ts). */
+  bitrefillNoBarcode?: boolean;
+  /** Bitrefill refuses an order and reading one, with these words of its own (empty: none). */
+  bitrefillRefusal?: string;
+  /** The currency Bitrefill orders were made in, when the product has another one by now (giftCards.ts). */
+  bitrefillOrderCurrency?: string;
+  /** PiggyCards refuses the stored password (giftCards.ts), so signing in emails a new code. */
+  giftCardPasswordRefused?: boolean;
+  /** A paid PiggyCards card carries a code and PIN as long as some issuers' (a window shows them whole). */
+  giftCardLongCode?: boolean;
+  /** A paid PiggyCards card's own extra fields (giftCards.ts), as a provider names them. */
+  giftCardExtras?: { label: string; value: string }[];
+  /** CTX merchants listed under another name, by CTX's id (giftCards.ts): long names on a phone. */
+  ctxMerchantNames?: Record<string, string>;
+  /** Directory merchants read with no physical place, by id (explore.ts): a refresh that drops a
+   * merchant's last place. */
+  explorePlaceless?: string[];
+  /** The most merchants a page of the directory holds (explore.ts), to put one on a later page. */
+  explorePageSize?: number;
+  /** The directory as an earlier run downloaded it, published at this time (ms): Stores opens on it
+   * while this run's check installs the newer one (explore.ts). */
+  exploreDownloadedAt?: number;
   /** CardsRelay's read of every unpaid order: refunded with this refund (giftCards.ts); unset: as bought. */
   cardsrelayRefund?: CardsRelayRefund;
 }
@@ -228,6 +339,10 @@ export interface FixtureGrant {
   grant: AuthGrant;
   used: boolean;
   ownKey: boolean;
+  /** A `payment` grant's payment (`paymentTerms`): it signs no other. */
+  pays?: string;
+  /** Issued by the post-unlock window, no credential given. */
+  unasked?: boolean;
 }
 
 /** dw-app's `MAX_REPORT_WALLETS`: a lock report lists this many wallets and counts the rest. */
@@ -261,7 +376,7 @@ function wallet(variant: HistoryVariant, plainWords: boolean): FixtureWallet {
       name,
       customName: name,
       dpnsUsername: null,
-      watchOnly: false,
+      watchOnly: false, trezor: false,
       hasMnemonic: true,
       legacyIssued: false,
       raisedLookahead: false,
@@ -412,6 +527,7 @@ function base(theme: ThemeName | null, variant: HistoryVariant = "default", plai
     leases: [],
     grants: [],
     flowLeases: {},
+    leasePays: {},
     issued: 0,
     dispatch: {},
     lastLockReport: null,
@@ -589,8 +705,8 @@ function withAvatar(t: ThemeName | null): World {
 /** Generated 256 x 256 portrait PNGs: the other users' thumbnails (DP4-03). */
 const PICTURES = PORTRAIT_AVATARS;
 
-/** `dashpay-avatar` with the history's counterparties (DP3-07) and everyone's picture but
- * Carol's; Erin's bytes do not decode. `on`: "Load contact pictures". */
+/** `dashpay-avatar` with the history's counterparties (DP3-07) and everyone publishing a picture but
+ * Carol; Erin's bytes do not decode. `on`: "Load contact pictures". */
 function withPictures(t: ThemeName | null, on: boolean): World {
   const w = withAvatar(t);
   attributeMore(w);
@@ -716,10 +832,17 @@ function contestPending(w: World, endsAt: number | null): World {
   const world = registered();
   w.dashpay = {
     ...world,
-    status: { kind: "contestPending", identity: IDENTITY.alice, label: "alice", endsAt, votePollMs: w.launch.network.kind === "mainnet" ? 1_209_600_000 : 5_400_000 },
+    status: { kind: "contestPending", identity: IDENTITY.alice, label: "alice", endsAt, votePollMs: w.launch.network.kind === "mainnet" ? 1_209_600_000 : 5_400_000, others: [] },
     identities: world.identities.map((i) => ({ ...i, names: ["alice007"], mainName: "alice007" })),
   };
   return w;
+}
+
+/** The vote on "alice" with two more beside it. */
+function severalContests(w: World): World {
+  const c = contestPending(w, 1_900_000_000);
+  if (c.dashpay.status.kind === "contestPending") c.dashpay.status.others = [{ label: "wonder", endsAt: 1_900_600_000 }, { label: "hatter", endsAt: null }];
+  return c;
 }
 
 /** The main identity's tokens (tokens.ts `heldTokens`). */
@@ -816,6 +939,14 @@ function withSyncInfo(t: ThemeName | null, trust: World["trust"], lastPass: Sync
   return w;
 }
 
+/** 56 contacts' accounts still to be built; `paused`: 2, and the last try got nowhere. */
+function withPendingContacts(t: ThemeName | null, paused: boolean): World {
+  const w = withSyncInfo(t, { source: "spv", trustedOnly: false });
+  w.dashpay.startup = { ...w.dashpay.startup, startup: "partialAccountsPending", contactAccountsPending: paused ? 2 : 56 };
+  w.dashpay.contactsPaused = paused;
+  return w;
+}
+
 /** A pass that ended 5 s before FIXTURE_NOW after 3 s. */
 const pass = (found: Partial<SyncPassReport>): SyncPassReport => ({
   startedAt: secs(FIXTURE_NOW) - 8,
@@ -839,6 +970,35 @@ function syncing(): SyncStatus {
     }),
     activePhase: "filters",
     caughtUp: false,
+  };
+}
+
+/** A wallet with many transactions 100,000 blocks into a look through its past ones. */
+function scanning(wentBack = false): SyncStatus {
+  const s = caughtUp();
+  const target = s.tipHeight!;
+  const scan = { fromHeight: target - 400_000, height: target - 300_000, targetHeight: target, blocksRead: 12_840, wentBack, runningSecs: 1_800 };
+  return {
+    ...s,
+    phases: s.phases.map((p) => (p.phase === "filters" ? { ...p, currentHeight: scan.height, done: false } : p)),
+    scan,
+    activePhase: "filters",
+    caughtUp: false,
+    secondsSinceProgress: 0,
+  };
+}
+
+/** Connected and with every header, a few blocks short, and no further for minutes. */
+function stuck(): SyncStatus {
+  const s = caughtUp();
+  const at = s.tipHeight! - 5;
+  return {
+    ...s,
+    phases: s.phases.map((p) => (p.phase === "filterHeaders" || p.phase === "filters" ? { ...p, currentHeight: at, done: false } : p)),
+    activePhase: "filterHeaders",
+    caughtUp: false,
+    secondsSinceProgress: 640,
+    stuck: true,
   };
 }
 
@@ -916,28 +1076,128 @@ function withRoute(w: World, source: SendRouteSource, state: SendRouteView["stat
   return w;
 }
 
+function trezorWallet(theme: ThemeName | null, paired: boolean): World {
+  const w = withStatus(base(theme), { kind: "noIdentity", reason: "watchOnly" });
+  w.phrases = {};
+  w.lock = { ...w.lock, walletsWithSecrets: [] };
+  const walletId = paired ? FIXTURE_WALLET_ID : walletIdOf(`xpub ${fixtureTrezorXpub()}`);
+  w.wallets[0].summary = { ...w.wallets[0].summary, walletId, watchOnly: true, trezor: paired, hasMnemonic: false };
+  return w;
+}
+
+/** `w` with Shielded's 10.5 in account 0 (three notes of 1) and an identity's tip account (six of 1, three
+ * of 0.5). */
+function tipMixed(w: World): World {
+  const s = w.pending.shielded!;
+  s.notes = Array(3).fill("100000000000");
+  s.tipNotes = [...Array(6).fill("100000000000"), ...Array(3).fill("50000000000")];
+  s.balance = "1050000000000";
+  return w;
+}
+
+/** `w` with a move out of Shielded of two transitions, done, whose destination rows have landed: to the Dash
+ * wallet, each transition's payout in Core history (its `coreTxid`); to a Platform address, each one's
+ * receipt (`from-shielded-<its activity id>`). Activity shows the move once. */
+function landedMove(w: World, to: "core" | "platform"): World {
+  const now = Math.floor(FIXTURE_NOW.getTime() / 1000);
+  const s = w.pending.shielded!;
+  const address = to === "core" ? "yLandedMoveOwn00001" : w.pending.platform!.receive.address;
+  const legs = [
+    { id: "sh-landed-1", credits: "599625240000", fee: "374760000", at: now - 1_800 },
+    { id: "sh-landed-2", credits: "149699380000", fee: "300620000", at: now - 1_780 },
+  ];
+  s.activity = [
+    ...legs.reverse().map((l, i) => ({
+      id: l.id, kind: to === "core" ? ("withdrawal" as const) : ("unshield" as const), direction: "selfTransfer" as const, credits: l.credits, feeCredits: l.fee,
+      counterparty: address, memo: null, blockHeight: 1_200_100 + i, status: "confirmed" as const, createdAt: l.at,
+      ...(to === "core" ? { coreTxid: `${i + 1}d`.repeat(32) } : {}),
+    })),
+    ...s.activity,
+  ];
+  legs.reverse();
+  s.moves = [{ id: "move-landed", to, address, createdAt: now - 1_810, dismissed: false, steps: legs.map((l) => ({ credits: l.credits, fee: l.fee, taken: [], done: true, activity: l.id })) }];
+  if (to === "core") {
+    const confirmed = { kind: "confirmed" as const, confirmations: 6, instantLocked: false, chainLocked: true, maturesIn: null };
+    w.wallets[0].rows = [
+      ...legs.map((l, i) => ({
+        txid: `${2 - i}d`.repeat(32), recordIndex: 0, txType: "platformTransfer" as const, category: "platform" as const, status: confirmed, timestamp: l.at + 300, blockHeight: 910_100 + i,
+        amount: Number(BigInt(l.credits) / 1000n) - 190, fee: null, address, label: null, countsTowardBalance: true, involvesWatchOnly: false,
+      })),
+      ...w.wallets[0].rows,
+    ];
+  } else {
+    w.pending.platform!.activity = [
+      ...legs.map((l) => ({ id: `from-shielded-${l.id}`, kind: "fromShielded" as const, state: "done" as const, credits: l.credits, address, to: null, expectedDuffs: null, feeCredits: null, at: l.at + 60, mayLand: false, estimated: false })),
+      ...w.pending.platform!.activity,
+    ];
+  }
+  return w;
+}
+
+/** `w` with a move of 7.49 to the Dash wallet whose first transition (six notes of 1) went and whose
+ * second (three of 0.5) waits as `why` says. */
+function waitingMove(w: World, why: { resolving?: boolean; pickTaken?: boolean }): World {
+  const s = w.pending.shielded!;
+  s.notes = Array(3).fill("50000000000");
+  s.balance = "150000000000";
+  s.moves = [
+    {
+      id: "move1",
+      to: "core",
+      address: "yWaitMoveFixtureAddress00000000000",
+      createdAt: secs(FIXTURE_NOW) - 600,
+      steps: [
+        { credits: "599599106400", fee: "400893600", taken: Array(6).fill("100000000000"), done: true },
+        { credits: "149685178400", fee: "314821600", taken: Array(3).fill("50000000000"), done: false },
+      ],
+      dismissed: false,
+      ...why,
+    },
+  ];
+  return w;
+}
+
+/** One Core row for each of the wallet's own moves: Shield, Top Up (Platform and an identity), Unshield, Withdraw,
+ * an asset unlock the engine names no move for (a DashPay or reward withdrawal, a restore, or someone else's payment
+ * from Platform) and one a restore names from Shielded's scan (its withdrawal's `coreTxid`), beside a send to the
+ * wallet's own address. */
+function moveNames(t: ThemeName | null): World {
+  const w = base(t);
+  const now = Math.floor(FIXTURE_NOW.getTime() / 1000);
+  const confirmed = { kind: "confirmed" as const, confirmations: 120, instantLocked: false, chainLocked: true, maturesIn: null };
+  const row = (n: number, txType: TxTypeName, amount: number, extra: Partial<TxRow> = {}): TxRow => ({
+    txid: n.toString(16).padStart(2, "0").repeat(32), recordIndex: 0, txType, category: txType === "sendToSelf" ? "internalTransfer" : "platform", status: confirmed,
+    timestamp: now - n * 3_600, blockHeight: 910_000 - n, amount, fee: amount < 0 ? 226 : null, address: null, label: null, countsTowardBalance: true, involvesWatchOnly: false, ...extra,
+  });
+  w.wallets[0].rows = [
+    row(0x11, "assetLock", -500_000_226, { purpose: { kind: "shield" } }),
+    row(0x12, "platformTransfer", 99_999_981, { address: "yMoveNamesUnshield1", purpose: { kind: "fromShielded" } }),
+    row(0x13, "assetLock", -100_000_226, { purpose: { kind: "platformTopUp" } }),
+    row(0x14, "assetLock", -20_000_226, { purpose: { kind: "identityTopUp", identityIndex: 0 } }),
+    row(0x15, "platformTransfer", 29_998_000, { address: "yMoveNamesWithdraw1", purpose: { kind: "fromPlatform" } }),
+    row(0x16, "platformTransfer", 99_999_981, { address: "yMoveNamesUnnamed01" }),
+    row(0x17, "platformTransfer", 49_999_981, { address: "yMoveNamesRestored1" }),
+    row(0x18, "sendToSelf", -226, { address: "yMoveNamesSelf00001" }),
+    row(0x19, "platformTransfer", 19_998_000, { address: "yMoveNamesPayout001" }),
+  ];
+  // The Platform move 0x19 pays out: the engine names no move for that payout, Platform's activity does.
+  w.pending.platform!.activity = [
+    { id: "pm-move-names", kind: "moveToCore", state: "done", credits: "20000000000", address: null, to: "yMoveNamesPayout001", expectedDuffs: 19_998_000, feeCredits: "2000000", at: now - 0x19 * 3_600, mayLand: false, estimated: false },
+  ];
+  const s = w.pending.shielded!;
+  s.activity = [
+    { id: "sh-move-names-restored", kind: "withdrawal", direction: "selfTransfer", credits: "49999981000", feeCredits: "226670000", counterparty: "yMoveNamesRestored1", memo: null, blockHeight: 909_983, status: "confirmed", createdAt: now - 0x17 * 3_600, coreTxid: "17".repeat(32) },
+  ];
+  return w;
+}
+
 const SCENARIOS = {
   /** The reference wallet: balance, a month of history, caught up, unlocked. */
   funded: (t) => base(t, "default", true),
-  /** The first run: the pre-release notice is up (the other scenarios start past it). */
-  "pre-release-notice": (t) => {
-    const w = base(t);
-    w.settings.ui = { ...w.settings.ui, preReleaseNoticeDismissed: false };
-    return w;
-  },
-  /** The first run on a new install: no wallet, and the notice is up. */
-  "no-wallet-first-run": (t) => {
-    const w = base(t);
-    w.wallets = [];
-    w.phrases = {};
-    w.lock = { ...unlocked([]), state: "noVault", encrypted: false };
-    w.settings.ui = { ...w.settings.ui, preReleaseNoticeDismissed: false };
-    return w;
-  },
-  /** The first run after the vault exists but settings.json does not: locked, the notice is up. */
-  "locked-first-run": (t) => {
-    const w = buildWorld("locked", t);
-    w.settings.ui = { ...w.settings.ui, preReleaseNoticeDismissed: false };
+  /** `funded` with no CoinJoin in its history: a wallet that never asked for CoinJoin. */
+  "funded-no-coinjoin": (t) => {
+    const w = base(t, "default", true);
+    for (const wallet of w.wallets) wallet.rows = wallet.rows.filter((r) => r.category !== "coinJoin");
     return w;
   },
   /** A window started with `--network regtest` and a wallet: the choice only saves for the next start (row 74). */
@@ -947,7 +1207,7 @@ const SCENARIOS = {
     w.pending.networkChoice = { chosen: "mainnet", saved: true };
     return w;
   },
-  /** The first run on a new install, past the notice: no choice saved, so the window is on mainnet (row 74). */
+  /** The first run on a new install: no choice saved, so the window is on mainnet (row 74). */
   "no-wallet-mainnet": (t) => {
     const w = base(t);
     w.wallets = [];
@@ -1228,6 +1488,8 @@ const SCENARIOS = {
   "funded-signing-window": (t) => ({ ...base(t, "default", true), paymentAuth: false }),
   /** Started in this run: step 2 sends on its own once the funds arrive. */
   "two-step-moving-auto": (t) => withRoute({ ...base(t), paymentAuth: false }, "platform", { kind: "moving" }, { auto: { kind: "armed" } }),
+  /** Step 1 landed and the engine's own step 2 is armed: it sends at the next unlock, and nothing offers Finish. */
+  "two-step-ready-armed": (t) => withRoute({ ...base(t), paymentAuth: false }, "platform", { kind: "ready" }, { auto: { kind: "armed" } }),
   "two-step-ready-auto": (t) => withRoute({ ...base(t), paymentAuth: false }, "platform", { kind: "ready" }, { auto: { kind: "awaitingPassphrase" } }),
   /** The automatic step 2 was refused (the network rejected it): Finish and Cancel are offered with the reason. */
   "two-step-auto-refused": (t) =>
@@ -1254,6 +1516,13 @@ const SCENARIOS = {
   "platform-partly-dust": (t) => {
     const w = base(t);
     w.pending.platform!.dust = "1500000";
+    return w;
+  },
+  /** Platform's figure is what a withdrawal can take, which keeps back 74,800 duffs more than a Shield does: Platform
+   * to Shielded's Max comes to more than the figure From shows, as on the engine's protocol 12/13 fee tables. */
+  "platform-withdrawal-keeps-more": (t) => {
+    const w = base(t);
+    w.pending.platform!.movableKeep = String(74_800n * 1000n);
     return w;
   },
   /** A testnet wallet's Platform addresses: 0.004005 tDASH (400500 duffs), none of it movable, and
@@ -1391,7 +1660,7 @@ const SCENARIOS = {
     p.activity = [{ id: `fund-${txid}`, kind: "fromCore", state: "pending", credits: String(50_000_000n * 1000n - 56_000_000n), address: p.receive.address, to: null, expectedDuffs: null, feeCredits: null, at: Math.floor(FIXTURE_NOW.getTime() / 1000) - 600, mayLand: false, estimated: true }, ...p.activity];
     return w;
   },
-  /** The next "Add from Dash wallet" locks, then its approval ends before the apply: "Locked, not applied" offers Finish. */
+  /** The next "Add from Dash wallet" locks, then its approval ends before the apply: "Not added yet" offers Finish. */
   "paddr-fund-approval-ended": (t) => {
     const w = base(t);
     w.pending.platform!.nextFund = "approvalEnded";
@@ -1402,6 +1671,7 @@ const SCENARIOS = {
     const w = base(t);
     const p = w.pending.platform!;
     p.funds = [{ txid: "f0dd".padEnd(64, "d"), duffs: 50_000_000, proved: true, consumptionUnknown: false, state: "ready" }];
+    lockedFromCore(w, 50_000_000);
     p.nextResume = "needsGrant";
     return w;
   },
@@ -1411,6 +1681,7 @@ const SCENARIOS = {
     const p = w.pending.platform!;
     const txid = "f0bb".padEnd(64, "d");
     p.funds = [{ txid, duffs: 50_000_000, proved: true, consumptionUnknown: true, state: "checking" }];
+    lockedFromCore(w, 50_000_000);
     p.activity = [{ id: `fund-${txid}`, kind: "fromCore", state: "pending", credits: String(50_000_000n * 1000n - 56_000_000n), address: p.receive.address, to: null, expectedDuffs: null, feeCredits: null, at: Math.floor(FIXTURE_NOW.getTime() / 1000) - 600, mayLand: false, estimated: true }, ...p.activity];
     return w;
   },
@@ -1420,6 +1691,7 @@ const SCENARIOS = {
     const p = w.pending.platform!;
     const txid = "f0cc".padEnd(64, "d");
     p.funds = [{ txid, duffs: 5_000, proved: true, consumptionUnknown: false, state: "tooSmall" }];
+    lockedFromCore(w, 5_000);
     return w;
   },
   /** A send Platform has not confirmed: Pay from Platform and Move wait for it. */
@@ -1523,6 +1795,9 @@ const SCENARIOS = {
     w.dashpay.addresses = "failed";
     return w;
   },
+  /** Platform's start ended unanswered before the Dash network's masternode list: the engine runs it
+   * again once that is in, and says so (`dashpay_startup`). */
+  "platform-waits-for-network": (t) => ({ ...withStatus(base(t), { kind: "startupIncomplete", startup: "waitingForNetwork" }), sync: syncing() }),
   /** Shielded's sync status cannot be read: the bar says so, never Synced. */
   "shielded-sync-unread": (t) => {
     const w = base(t);
@@ -1540,13 +1815,33 @@ const SCENARIOS = {
     const w = base(t);
     w.pending.shielded!.ready = false;
     w.pending.shielded!.balance = "0";
-    w.pending.shielded!.pendingShields = [{ txid: "c0ffee00".repeat(8), duffs: 50_000_000, proved: false, consumptionUnknown: false }];
+    w.pending.shielded!.pendingShields = [{ txid: "c0ffee00".repeat(8), duffs: 50_000_000, proved: true, consumptionUnknown: false }];
+    lockedFromCore(w, 50_000_000);
     return w;
   },
   /** A shield lock that may already be applied (`consumption_unknown`): "Checking", and Check again. */
   "shielded-checking": (t) => {
     const w = base(t);
     w.pending.shielded!.pendingShields = [{ txid: "c0ffee01".repeat(8), duffs: 50_000_000, proved: true, consumptionUnknown: true }];
+    lockedFromCore(w, 50_000_000);
+    return w;
+  },
+  /** Two payments whose Dash was used, with no sign that it arrived: one to a username, one to an address. */
+  "shielded-payment-unconfirmed": (t) => {
+    const w = base(t);
+    const paid = { proved: true, consumptionUnknown: true, used: true, recipient: "tdash1z" + "p".repeat(76) };
+    w.pending.shielded!.pendingShields = [
+      { txid: "c0ffee05".repeat(8), duffs: 50_010_000, recipientUser: { identity: IDENTITY.bob, username: "bob", displayName: null, avatarUrl: null }, ...paid },
+      { txid: "c0ffee06".repeat(8), duffs: 25_010_000, ...paid },
+    ];
+    const at = Math.floor(FIXTURE_NOW.getTime() / 1000) - 600;
+    w.wallets[0].rows = [
+      ...w.pending.shielded!.pendingShields.map((p): TxRow => ({
+        txid: p.txid, recordIndex: 0, txType: "assetLock", category: "sent", status: { kind: "confirmed", confirmations: 4, instantLocked: true, chainLocked: true, maturesIn: null }, timestamp: at, blockHeight: 1_200_400, amount: -(p.duffs + 226), fee: 226, address: null, label: null, purpose: { kind: "shieldPayment", activityId: null }, ...(p.recipientUser ? { counterparty: p.recipientUser } : {}), countsTowardBalance: true, involvesWatchOnly: false,
+      })),
+      ...w.wallets[0].rows,
+    ];
+    lockedFromCore(w, 75_020_000);
     return w;
   },
   /** A spend of unknown result whose record was lost (DEC-1057): sends and moves need a confirmation. */
@@ -1581,8 +1876,8 @@ const SCENARIOS = {
     ];
     return w;
   },
-  /** A restored Shielded Max send with no timestamp of its own, matched to the Oct 4 shield it spent:
-   * placed above October 4 under "On or after October 4, 2026". */
+  /** A restored Shielded Max send with no timestamp of its own, matched to the Oct 4 shield it spent (on or after
+   * October 4), and a restored spend that moved only change (its fee not known, Oct 5–7): both under "Date unknown". */
   "shielded-bounded": (t) => {
     const w = base(t);
     const oct4 = Math.floor(new Date(2026, 9, 4, 16, 0).getTime() / 1000);
@@ -1590,7 +1885,7 @@ const SCENARIOS = {
     const confirmed = { kind: "confirmed" as const, confirmations: 120, instantLocked: false, chainLocked: true, maturesIn: null };
     w.wallets[0].rows = [
       { txid: "aa".repeat(32), recordIndex: 0, txType: "assetLock", category: "sent", status: confirmed, timestamp: oct4, blockHeight: 910_000, amount: -1_498_594, fee: 226, address: null, label: null, purpose: { kind: "shield" }, countsTowardBalance: true, involvesWatchOnly: false },
-      { txid: "bb".repeat(32), recordIndex: 0, txType: "platformTransfer", category: "received", status: confirmed, timestamp: sep26 + 60, blockHeight: 905_010, amount: 500_000, fee: null, address: "yUnshieldAddr1", label: "Unshield", countsTowardBalance: true, involvesWatchOnly: false },
+      { txid: "bb".repeat(32), recordIndex: 0, txType: "platformTransfer", category: "received", status: confirmed, timestamp: sep26 + 60, blockHeight: 905_010, amount: 500_000, fee: null, address: "yUnshieldAddr1", label: null, purpose: { kind: "fromShielded" }, countsTowardBalance: true, involvesWatchOnly: false },
       { txid: "cc".repeat(32), recordIndex: 0, txType: "assetLock", category: "sent", status: confirmed, timestamp: sep26, blockHeight: 905_000, amount: -1_000_411, fee: 226, address: null, label: null, purpose: { kind: "shield" }, countsTowardBalance: true, involvesWatchOnly: false },
     ];
     w.pending.platform!.activity = [];
@@ -1598,7 +1893,69 @@ const SCENARIOS = {
     s.balance = "0";
     s.activity = [
       { id: "sh-bounded-sent", kind: "sent", direction: "out", credits: "1231860000", feeCredits: "211000000", counterparty: "tdash1zxyz9m8n7p6q5r4s3t2u1v0wxyz", memo: null, blockHeight: null, status: "confirmed", createdAt: null, notBefore: oct4 },
+      { id: "sh-change-spend", kind: "spend", direction: "out", credits: "0", feeCredits: null, counterparty: null, memo: null, blockHeight: null, status: "confirmed", createdAt: null, notBefore: oct4 + 86_400, notAfter: oct4 + 3 * 86_400 },
     ];
+    return w;
+  },
+  /** Two payments the Dash wallet made to someone else's Shielded address whose link this install did not keep
+   * (issue 2551): one whose link failed when it was made (0.1 to the address the Shielded balance also paid 0.1),
+   * and one made before a restore, its lock named a Shield by its funding account alone and its Shielded row the
+   * scan's. Shielded's history ties each row to the lock that paid it, from the chain. */
+  "shielded-paid-from-core": (t) => {
+    const w = base(t);
+    const now = Math.floor(FIXTURE_NOW.getTime() / 1000);
+    const confirmed = { kind: "confirmed" as const, confirmations: 12, instantLocked: true, chainLocked: true, maturesIn: null };
+    const lock = (txid: string, at: number, duffs: number, purpose: TxRow["purpose"]): TxRow => ({
+      txid, recordIndex: 0, txType: "assetLock", category: "sent", status: confirmed, timestamp: at, blockHeight: 1_200_400, amount: -(duffs + 226), fee: 226, address: null, label: null, purpose, countsTowardBalance: true, involvesWatchOnly: false,
+    });
+    const [linkFailed, restored] = ["d1".repeat(32), "d2".repeat(32)];
+    w.wallets[0].rows = [lock(linkFailed, now - 600, 10_010_000, { kind: "shieldPayment", activityId: null }), lock(restored, now - 1_200, 20_010_000, { kind: "shield" }), ...w.wallets[0].rows.slice(0, 2)];
+    const s = w.pending.shielded!;
+    const paid = { kind: "sent", direction: "out", feeCredits: "10000000", memo: null, blockHeight: null, status: "confirmed", paidFromCore: true } as const;
+    s.activity = [
+      { ...paid, id: "sh-paid-link-failed", credits: "10000000000", counterparty: "tdash1zxyz", createdAt: now - 600, coreTxid: linkFailed },
+      { ...paid, id: "sh-paid-restored", credits: "20000000000", counterparty: "tdash1zpaid7c3k9m2x5v8n4q6w1e0r", createdAt: null, coreTxid: restored },
+      ...s.activity.filter((a) => a.id === "sh-2"),
+    ];
+    return w;
+  },
+  /** One Core row for each of the wallet's own moves: Shield, Top Up (Platform and an identity), Unshield, Withdraw,
+   * an asset unlock the engine names no move for (a DashPay or reward withdrawal, a restore, or someone else's payment
+   * from Platform) and one a restore names from Shielded's scan (its withdrawal's `coreTxid`), beside a send to the
+   * wallet's own address. */
+  "move-names": moveNames,
+  /** Two Platform moves to the Dash wallet, both recent. The first one's payout is listed (Withdraw). The second's
+   * is not mined yet, and someone else's payment from Shielded, 95% of that move's payout, lands at its receive
+   * address an hour later: it stays "Received". */
+  "move-names-stranger-payout": (t) => {
+    const w = moveNames(t);
+    const now = Math.floor(FIXTURE_NOW.getTime() / 1000);
+    const rows = w.wallets[0].rows;
+    const own = rows.find((r) => r.txid === "19".repeat(32))!;
+    w.wallets[0].rows = [
+      { ...own, txid: "1a".repeat(32), address: "yMoveNamesPayout002", amount: 28_498_100, timestamp: now - 3_600, blockHeight: 909_999 },
+      { ...own, timestamp: now - 3 * 3_600, blockHeight: 909_998 },
+      ...rows.filter((r) => r !== own),
+    ];
+    const [move] = w.pending.platform!.activity;
+    w.pending.platform!.activity = [
+      { ...move, id: "pm-move-names-unmined", credits: "30000000000", to: "yMoveNamesPayout002", expectedDuffs: 29_998_000, at: now - 2 * 3_600 },
+      { ...move, at: now - 4 * 3_600 },
+    ];
+    return w;
+  },
+  /** Two Shields mined in one block, and two adds Shielded recorded 5 s later that name no lock: either add could
+   * be either lock's, so History pairs them as one set (the add's txid, then the lock's, break the tie in time). */
+  "shield-pair-tie": (t) => {
+    const w = moveNames(t);
+    const at = Math.floor(FIXTURE_NOW.getTime() / 1000) - 3_600;
+    const [shield] = w.wallets[0].rows;
+    w.wallets[0].rows = [
+      { ...shield, txid: "b2".repeat(32), timestamp: at, blockHeight: 909_990, amount: -200_100_263, fee: 263 },
+      { ...shield, txid: "b1".repeat(32), timestamp: at, blockHeight: 909_990, amount: -200_000_263, fee: 263 },
+    ];
+    const add = (id: string, credits: string) => ({ id, kind: "shieldFromCore" as const, direction: "selfTransfer" as const, credits, feeCredits: null, counterparty: null, memo: null, blockHeight: 909_991, status: "confirmed" as const, createdAt: at + 5 });
+    w.pending.shielded!.activity = [add("sh-tie-a1", "199835860000"), add("sh-tie-a2", "199935860000")];
     return w;
   },
   /** Shielded is ready and holds nothing: Send and Move wait for a balance. */
@@ -1625,6 +1982,119 @@ const SCENARIOS = {
     w.pending.shielded!.notes = ["100000000000", "20000000000", "5000000000"];
     return w;
   },
+  /** Shielded's 7.5 is nine notes (six of 1 and three of 0.5): one transition moves the six, so a move
+   * of all of it takes two. */
+  "shielded-nine-notes": (t) => {
+    const w = base(t);
+    const s = w.pending.shielded!;
+    s.notes = [...Array(6).fill("100000000000"), ...Array(3).fill("50000000000")];
+    s.balance = "750000000000";
+    return w;
+  },
+  /** As `shielded-nine-notes`, and the next move of several transitions stops before its second, as a
+   * lapsed grant leaves it: unfinished, the rest in Shielded. */
+  "shielded-nine-notes-stops": (t) => {
+    const w = base(t);
+    const s = w.pending.shielded!;
+    s.notes = [...Array(6).fill("100000000000"), ...Array(3).fill("50000000000")];
+    s.balance = "750000000000";
+    s.moveStopsAt = 1;
+    return w;
+  },
+  /** A move out of Shielded of two transitions to the Dash wallet, done, both payouts in Core history. */
+  "shielded-move-landed-core": (t) => landedMove(base(t), "core"),
+  /** The same to the wallet's Platform address, both receipts listed there. */
+  "shielded-move-landed-platform": (t) => landedMove(base(t), "platform"),
+  /** As `shielded-nine-notes`, and the next move of several transitions finds its second transition's notes
+   * spent elsewhere: it stops for good, the rest in Shielded. */
+  "shielded-nine-notes-blocks": (t) => {
+    const w = base(t);
+    const s = w.pending.shielded!;
+    s.notes = [...Array(6).fill("100000000000"), ...Array(3).fill("50000000000")];
+    s.balance = "750000000000";
+    s.moveBlocksAt = 1;
+    return w;
+  },
+  /** A move another version of the app recorded: Home names it and never runs it. */
+  "shielded-move-unreadable": (t) => {
+    const w = base(t);
+    const s = w.pending.shielded!;
+    s.moves = [{ id: "move-other", to: "core", address: "yOtherVersionMove01", createdAt: Math.floor(FIXTURE_NOW.getTime() / 1000) - 3_600, dismissed: false, unreadable: true, steps: [{ credits: "599625240000", fee: "374760000", taken: [], done: true }, { credits: "149699380000", fee: "300620000", taken: ["50000000000"], done: false }] }];
+    return w;
+  },
+  /** As `shielded-nine-notes-stops`, to the wallet's Platform address, one of 64 characters. */
+  "shielded-nine-notes-stops-platform": (t) => {
+    const w = base(t);
+    const s = w.pending.shielded!;
+    s.notes = [...Array(6).fill("100000000000"), ...Array(3).fill("50000000000")];
+    s.balance = "750000000000";
+    s.moveStopsAt = 1;
+    w.pending.platform!.receive.address = "tdash1kxk5g3wz9mqhz0pnr8x0a2nxzv3xwq7kp6yvr9h5q9u8fz4d7lqsr8a2cd";
+    return w;
+  },
+  /** Shielded's 6.6 is sixty-six notes of 0.1: Max takes all of it, less eleven transitions' fees, and
+   * the review says the eleven. */
+  "shielded-many-notes": (t) => {
+    const w = base(t);
+    const s = w.pending.shielded!;
+    s.notes = Array(66).fill("10000000000");
+    s.balance = "660000000000";
+    return w;
+  },
+  /** As `shielded-many-notes`, and a payment authorised now signs with a lease's own key (the vault opened
+   * for that payment alone): a move takes at most five transitions. The line under the amount says the most
+   * one move takes, and with it filled, what later moves take. */
+  "shielded-many-notes-own-key": (t) => {
+    const w = base(t);
+    const s = w.pending.shielded!;
+    s.notes = Array(66).fill("10000000000");
+    s.balance = "660000000000";
+    s.ownKey = true;
+    return w;
+  },
+  /** Shielded's 10.5 is three notes of 1 in account 0 and an identity's tip account's nine (six of 1, three
+   * of 0.5): a move of all of it takes account 0's transition, then the tip account's two. */
+  "shielded-tip-mixed": (t) => tipMixed(base(t)),
+  /** Shielded's 7.5 is all an identity's tip account's: nine notes (six of 1, three of 0.5). */
+  "shielded-tip-only": (t) => {
+    const w = base(t);
+    const s = w.pending.shielded!;
+    s.notes = [];
+    s.tipNotes = [...Array(6).fill("100000000000"), ...Array(3).fill("50000000000")];
+    s.balance = "750000000000";
+    return w;
+  },
+  /** As `shielded-tip-mixed`, and the move stops before its second transition, the tip account's first. */
+  "shielded-tip-mixed-stops": (t) => {
+    const w = tipMixed(base(t));
+    w.pending.shielded!.moveStopsAt = 1;
+    return w;
+  },
+  /** Shielded's 18 is three notes of 1 in account 0 and sixty of 0.25 in the tip account: on a lease's own
+   * key Max takes the most five transitions move across both, and the line under the amount says so. */
+  "shielded-tip-mixed-many": (t) => {
+    const w = base(t);
+    const s = w.pending.shielded!;
+    s.notes = Array(3).fill("100000000000");
+    s.tipNotes = Array(60).fill("25000000000");
+    s.balance = "1800000000000";
+    s.ownKey = true;
+    return w;
+  },
+  /** As `shielded-many-notes-own-key` at the longest figures a wallet holds: sixty-six notes of 18,181.81…,
+   * so the line under the amount and From say figures of eight digits and more. */
+  "shielded-many-large-notes": (t) => {
+    const w = base(t);
+    const s = w.pending.shielded!;
+    s.notes = Array(66).fill("1818181818181818");
+    s.balance = "119999999999999988";
+    s.ownKey = true;
+    return w;
+  },
+  /** A move whose first transition went and whose second waits: for its address to be the wallet's again (a
+   * sync resolves it), or for a note received since to be spent. */
+  "shielded-move-waits-resolving": (t) => waitingMove(base(t), { resolving: true }),
+  "shielded-move-waits-note": (t) => waitingMove(base(t), { pickTaken: true }),
   /** Shielded holds less than a send's fee: Max has nothing to send and says why. */
   "shielded-below-fee": (t) => {
     const w = base(t);
@@ -1641,7 +2111,8 @@ const SCENARIOS = {
   "shielded-spends-off-pending": (t) => {
     const w = base(t);
     w.pending.shielded!.spendsAvailable = false;
-    w.pending.shielded!.pendingShields = [{ txid: "c0ffee00".repeat(8), duffs: 50_000_000, proved: false, consumptionUnknown: false }];
+    w.pending.shielded!.pendingShields = [{ txid: "c0ffee00".repeat(8), duffs: 50_000_000, proved: true, consumptionUnknown: false }];
+    lockedFromCore(w, 50_000_000);
     return w;
   },
   /** Shielded has too few notes to withdraw from. */
@@ -1832,6 +2303,13 @@ const SCENARIOS = {
     w.sync = syncing();
     return w;
   },
+  /** A long look through past blocks, and one that began again further back (sync.rs `ScanProgress`). */
+  "sync-long-scan": (t) => ({ ...base(t), sync: scanning() }),
+  "sync-checking-blocks": (t) => ({ ...base(t), sync: { ...caughtUp(), running: false, caughtUp: false, checking: { percent: 43 }, phases: caughtUp().phases.map((p) => ({ ...p, currentHeight: null, targetHeight: null, done: false })), tipHeight: null, tipTime: null, chainlockHeight: null, connectedPeers: 0 } }),
+  "sync-scan-went-back": (t) => ({ ...base(t), sync: scanning(true) }),
+  /** Contact accounts the session goes on building after the bring-up, and a try that got nowhere. */
+  "platform-contacts-building": (t) => withPendingContacts(t, false),
+  "platform-contacts-paused": (t) => withPendingContacts(t, true),
   /** No wallet on the network yet, and no vault. */
   "no-wallet": (t) => {
     const w = base(t);
@@ -1935,7 +2413,7 @@ const SCENARIOS = {
   /** Hostile labels and names (U6): they must render as text. */
   xss: (t) => base(t, "xss"),
   "dashpay-no-identity": (t) => base(t),
-  /** The same on mainnet: a username paid from the Shielded balance is off there (flag `shielded_registration`). */
+  /** The same on mainnet, where the Platform balance cannot pay for a username (flag `platform_registration`). */
   "dashpay-no-identity-mainnet": (t) => {
     const w = base(t);
     w.launch = { ...w.launch, network: { kind: "mainnet", dirName: "mainnet", unitName: "DASH" } };
@@ -1989,10 +2467,26 @@ const SCENARIOS = {
     w.dashpayOf = { [SECOND_WALLET_ID]: noIdentity() };
     return w;
   },
-  /** DP4-03: `dashpay-avatar` with a picture for nearly everyone the lists show (contacts,
-   * requests, history counterparties, the frequent strip, the bell, the search): Carol has
-   * none (her initials), and Erin's thumbnail is not a PNG (the initials after it fails). */
+  /** DP4-03: `dashpay-avatar` with nearly everyone the lists name publishing a picture, of which the
+   * contacts' show: Carol has none (her initials), and Erin's thumbnail is not a PNG (the
+   * initials after it fails). */
   "dashpay-avatars": (t) => withPictures(t, true),
+  /** `dashpay-avatars` with names that do not tell people apart: a request from another "bob" and a
+   * contact who is another "Bob Builder", neither with a username, and Carol's name in Hebrew. */
+  "dashpay-same-names": (t) => {
+    const w = withPictures(t, true);
+    const rename = (id: string, displayName: string, username: string | null) => {
+      const c = w.dashpay.contacts.find((x) => x.summary.contact === id)!;
+      c.summary = { ...c.summary, displayName, username };
+      c.usernames = username ? [username] : [];
+    };
+    rename(IDENTITY.grace, "bob", null);
+    rename(IDENTITY.erin, "Bob Builder", null);
+    rename(IDENTITY.carol, "כרמל לוי", "carol");
+    const paid = w.wallets[0].rows.find((r) => r.counterparty?.identity === IDENTITY.dave)!;
+    paid.counterparty = { identity: IDENTITY.erin, username: null, displayName: "Bob Builder", avatarUrl: null };
+    return w;
+  },
   /** DP4-03 D13: `dashpay-avatars` with "Load contact pictures" off: only Alice's own picture. */
   "dashpay-pictures-off": (t) => withPictures(t, false),
   /** DP4-03 D5: `dashpay-registered` with an upload host, so a picture from a file can be set. */
@@ -2022,6 +2516,16 @@ const SCENARIOS = {
     attributeMore(w);
     return w;
   },
+  /** `dashpay-history-contacts` with three more contacts paid lately: Home's frequent strip is full. */
+  "dashpay-frequent-many": (t) => {
+    const w = base(t);
+    w.dashpay = registered();
+    attributeMore(w);
+    const row = w.wallets[0].rows.find((r) => r.status.kind === "confirmed")!;
+    const others = w.dashpay.contacts.filter((c) => c.summary.relation === "contact" && !c.summary.hidden && !w.dashpay.activity[c.summary.contact]?.length);
+    others.slice(0, 3).forEach((c, i) => (w.dashpay.activity[c.summary.contact] ??= []).push(coreActivity({ txid: `f${i}`.repeat(32), direction: "sent", amount: 1_000_000, height: row.blockHeight, timestamp: row.timestamp })));
+    return w;
+  },
   /** "alice" contested: her identity holds the temporary "alice007" while masternodes vote. The
    * chip says "@alice · Pending"; Contacts, the bell and the badge stay (BL-153 D11). */
   "dashpay-contest-pending": (t) => contestPending(base(t), 1_900_000_000),
@@ -2048,6 +2552,10 @@ const SCENARIOS = {
     w.tools.rescanStep = 0;
     return w;
   },
+  /** A sync that has not moved for minutes: Home and the sync sheet say so and offer the reset. */
+  "sync-stuck": (t) => ({ ...base(t), sync: stuck() }),
+  /** Both reasons for the reset: one notice, the sync's. */
+  "sync-stuck-history-gap": (t) => ({ ...withHistoryGap(base(t)), sync: stuck() }),
   /** The wallet's history starts before the block data this install keeps: Home says its older
    * payments aren't shown and offers Repair's reset, which clears it. */
   "history-gap": (t) => withHistoryGap(base(t)),
@@ -2097,6 +2605,7 @@ const SCENARIOS = {
   },
   /** The bring-up could not finish its discovery. */
   "dashpay-look-failed": (t) => withStatus(base(t), { kind: "startupIncomplete", startup: "discoveryFailed" }),
+  "dashpay-seed-unverified": (t) => withStatus(base(t), { kind: "startupIncomplete", startup: "seedBindingUnverified" }),
   // DP6-03: Tools ▸ Information's DashPay card. `dashpay-registered` has the default quorum source
   // (SPV, strict mode); the states without an identity are the scenarios above.
   /** Quorum keys from SPV, a pass that found two requests and a contact, two contact accounts
@@ -2336,6 +2845,8 @@ const SCENARIOS = {
     ];
     return w;
   },
+  "trezor": (t) => trezorWallet(t, true),
+  "trezor-unpaired": (t) => trezorWallet(t, false),
   /** The funded wallet watch-only: Pay opens Advanced ▸ Unsigned transaction (PSBT), Review makes a
    * PSBT, and the confirm sheet offers Create Unsigned only (P15, U-05 D18). */
   "watch-only": (t) => {
@@ -2402,7 +2913,7 @@ const SCENARIOS = {
     w.dashpay = { ...registered("erin"), unverifiedPrepare: "trustMismatch" };
     return w;
   },
-  /** H-09: Grace's request comes from a profile not yet verified: Accept warns and stays on. */
+  /** H-09: Grace's request comes from a profile not yet verified: Accept stays on, unlabelled. */
   "dashpay-unverified-request": (t) => {
     const w = base(t);
     w.dashpay = registered();
@@ -2451,6 +2962,24 @@ const SCENARIOS = {
     w.tokens!.unverified = [TOKEN.forged];
     return w;
   },
+  /** Platform never answers an add's check: it ends at the engine's bound. */
+  "dashpay-tokens-no-answer": (t) => {
+    const w = withTokens(withAlice(base(t), {}));
+    w.tokens!.checkMs = null;
+    return w;
+  },
+  /** Platform answers an add's check after 10 s. */
+  "dashpay-tokens-slow": (t) => {
+    const w = withTokens(withAlice(base(t), {}));
+    w.tokens!.checkMs = 10_000;
+    return w;
+  },
+  /** A Shielded token transfer whose result the engine can't tell: it may still go through. */
+  "dashpay-tokens-send-unknown": (t) => {
+    const w = withTokens(withAlice(base(t), {}));
+    w.tokens!.sendUnknown = true;
+    return w;
+  },
   /** Platform does not answer the balance read. */
   "dashpay-tokens-error": (t) => {
     const w = withTokens(withAlice(base(t), {}));
@@ -2470,6 +2999,8 @@ const SCENARIOS = {
   "dashpay-top-up-pending": (t) => withCredits(base(t), { pending: [topUpLock({ proved: false })] }),
   /** A top-up lock Platform answered "already consumed" for, proved (C6). */
   "dashpay-top-up-unknown": (t) => withCredits(base(t), { pending: [topUpLock({ proved: true, consumptionUnknown: true })] }),
+  /** The same, which Platform's proved state shows unused. */
+  "dashpay-top-up-unused": (t) => withCredits(base(t), { pending: [topUpLock({ proved: true, consumptionUnknown: true })], proves: "unused" }),
   /** A top-up funding whose outcome is unknown: Repair resolves it (C7, D16). */
   "dashpay-top-up-stuck": (t) =>
     withCredits(base(t), { stuck: [{ step: topUpStep(0, 1), identityIndex: 0, identity: IDENTITY.alice, state: "maybeSent" }] }),
@@ -2493,6 +3024,19 @@ const SCENARIOS = {
   /** The next withdrawal goes unanswered and unlisted, then executes before the one after it,
    * which is refused naming it (D24). */
   "dashpay-withdraw-lost-landed": (t) => withCredits(base(t), { nextWithdraw: "lostLanded" }),
+  /** Votes on "alice", "wonder" and "hatter" (its end not read), the primary username picked over an earlier vote's temporary one. */
+  "dashpay-contests": (t) => {
+    const w = severalContests(base(t));
+    w.dashpay.identities = w.dashpay.identities.map((i) => ({ ...i, names: ["alice007", "looking-glass"], mainName: "looking-glass" }));
+    w.dashpay.temporaryName = "alice007";
+    return w;
+  },
+  /** The same votes, and no username yet. */
+  "dashpay-contests-no-temporary": (t) => {
+    const w = severalContests(base(t));
+    w.dashpay.identities = w.dashpay.identities.map((i) => ({ ...i, names: [], mainName: null }));
+    return w;
+  },
   /** "alice" contested with no temporary name: Create instant username (R1, D13). */
   "dashpay-contest-no-temporary": (t) => {
     const w = contestPending(base(t), 1_900_000_000);
@@ -2510,8 +3054,18 @@ const SCENARIOS = {
   "dashpay-instant-ok": (t) => withInstant(base(t), true),
   "dashpay-instant-transferred": (t) => withInstant(base(t), true, IDENTITY.mallory),
   "dashpay-instant-failed": (t) => withInstant(base(t), false),
-  /** The vote on "alice" won (the main name switches, "alice2" kept) or lost ("alice2" stays main). */
-  "dashpay-instant-won": (t) => withContest(withInstant(base(t), true), { kind: "won" }, "alice2"),
+  /** The vote on "alice" won (the main name switches, "alice2" kept; or the user picked "alice2",
+   * which stays main) or lost ("alice2" stays main). */
+  "dashpay-instant-won": (t) => {
+    const w = withContest(withInstant(base(t), true), { kind: "won" }, "alice2");
+    w.dashpay.identities = w.dashpay.identities.map((i) => ({ ...i, names: ["alice", "alice2"], mainName: "alice" }));
+    return w;
+  },
+  "dashpay-instant-won-picked": (t) => {
+    const w = withContest(withInstant(base(t), true), { kind: "won" }, "alice2");
+    w.dashpay.identities = w.dashpay.identities.map((i) => ({ ...i, names: ["alice", "alice2"], mainName: "alice2" }));
+    return w;
+  },
   "dashpay-instant-lost": (t) => withContest(withInstant(base(t), true), { kind: "lost", winner: IDENTITY.mallory }, "alice2"),
   /** The contest read before the status moved on: won (R3), lost to another user (R4), blocked (R5). */
   "dashpay-contest-won": (t) => withContest(contestPending(base(t), 1_900_000_000), { kind: "won" }),
@@ -2556,7 +3110,15 @@ const SCENARIOS = {
   /** A cut call reported under its label (no id to check): unresolved for good. */
   "lock-report-call": (t) => unnamedCall(base(t)),
   // CoinJoin (U-06): coinjoin.ts.
+  "coinjoin-enabled": (t) => withCoinJoin(base(t, "default", true)),
+  "coinjoin-empty": (t) => withCoinJoin(base(t, "empty")),
   ...coinjoinScenarios(base),
+  /** "alice" with her contacts, and coins held on the CoinJoin account after a round. */
+  "coinjoin-held-dashpay": (t) => {
+    const w = coinjoinScenarios(base)["coinjoin-held"](t);
+    w.dashpay = registered();
+    return w;
+  },
   // Governance (MG-09): governance.ts.
   ...governanceScenarios(base),
   // My masternodes (MG-10): masternodes.ts.
@@ -2571,6 +3133,55 @@ const SCENARIOS = {
   "fiat-first-run": (t): World => onMainnet(buildWorld("no-wallet", t)),
   /** `dashpay-registered` with prices: paying a contact with the fiat toggle. */
   "fiat-contacts": (t): World => withPrices(buildWorld("dashpay-registered", t)),
+  /** `dashpay-registered` on Testnet with Mainnet's price: the phone's money flows with fiat. */
+  "fiat-testnet-dashpay": (t): World => withTestnetPrices(buildWorld("dashpay-registered", t)),
+  /** `dashpay-no-identity` on Testnet with Mainnet's price: joining's cost with its value. */
+  "fiat-testnet-joining": (t): World => withTestnetPrices(buildWorld("dashpay-no-identity", t)),
+  /** A funded wallet whose Shielded and Platform hold nothing and were never used, with prices: a
+   * phone's Home shows one balance. */
+  "fiat-testnet-dash-only": (t): World => withTestnetPrices(withEmptyPools(base(t))),
+  /** Every coin in Shielded (17.04), Dash and Platform empty, with prices: one balance under the total. */
+  "fiat-testnet-shielded-only": (t): World => {
+    const w = withTestnetPrices(withEmptyPools(base(t)));
+    const main = w.wallets[0];
+    main.summary = { ...main.summary, balances: { ...ZERO_BALANCES } };
+    if (w.pending.shielded) w.pending.shielded.balance = String(1_704_000_000 * 1000);
+    return w;
+  },
+  /** `funded` with Shielded at zero (used before, so it is no new pool): a held Shielded read answers 0
+   * between Dash and Platform. */
+  "funded-shielded-zero": (t): World => {
+    const w = base(t);
+    if (w.pending.shielded) {
+      w.pending.shielded.balance = "0";
+      w.pending.shielded.notes = [];
+    }
+    return w;
+  },
+  /** Dash alone with nothing pending (Shielded and Platform at zero, used before): no row under the
+   * total, and a held Shielded or Platform read leaves Dash's slot showing its own figure. */
+  "fiat-testnet-dash-settled": (t): World => {
+    const w = withTestnetPrices(withEmptyPools(base(t)));
+    const main = w.wallets[0];
+    main.summary = { ...main.summary, balances: { ...FUNDED_BALANCES, unconfirmed: 0, total: FUNDED_BALANCES.confirmed } };
+    return w;
+  },
+  /** `fiat-testnet-shielded-only` with a DashPay name and today's rows: Dash added to Shielded, and three
+   * Platform receipts (0.00006843, a fraction of a duff, 0.0009). */
+  "fiat-testnet-home-rows": (t): World => {
+    const w = buildWorld("fiat-testnet-shielded-only", t);
+    w.dashpay = registered();
+    const at = secs(FIXTURE_NOW);
+    const { platform, shielded } = w.pending;
+    if (shielded)
+      shielded.activity = [{ id: "sh-today", kind: "shieldFromCore", direction: "selfTransfer", credits: "565000000000", feeCredits: "10000000", counterparty: null, memo: null, blockHeight: 1_200_200, status: "confirmed", createdAt: at - 1_800 }];
+    if (platform) {
+      const address = platform.addresses[0].address;
+      const receipt = (id: string, credits: string, ago: number) => ({ id, kind: "incoming" as const, state: "done" as const, credits, address, to: null, expectedDuffs: null, feeCredits: null, at: at - ago, mayLand: false, estimated: false });
+      platform.activity = [receipt("pa-dust-1", "6843000", 3_000), receipt("pa-dust-2", "420", 3_010), receipt("pa-dust-3", "90000000", 3_020)];
+    }
+    return w;
+  },
   /** Platform protocol version not learned yet (`null`). */
   "protocol-unknown": (t): World => ({ ...base(t, "default", true), protocolCompatibility: { networkVersion: null, supportedVersion: 15 } }),
   /** Platform protocol version equal to this build's supported version (`15`). */
@@ -2588,5 +3199,8 @@ export function isScenario(s: string): s is ScenarioName {
 }
 
 export function buildWorld(name: ScenarioName, theme: ThemeName | null = null): World {
-  return SCENARIOS[name](theme);
+  const world = SCENARIOS[name](theme);
+  // Nothing was ever backed up where there never was a wallet.
+  if (world.wallets.length === 0) world.settings.backups = [];
+  return world;
 }

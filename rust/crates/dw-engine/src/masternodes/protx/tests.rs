@@ -32,6 +32,7 @@ use crate::{DashNetwork, Engine, EngineConfig, ImportOptions, NetworkSession, Wa
 
 mod abandon;
 mod barriers;
+mod psbt;
 
 const PHRASE: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -172,6 +173,7 @@ fn seam_for(session: &NetworkSession, lib: &Arc<FakeLibrary>) -> Arc<Seam> {
         shared_mined: Mutex::default(),
         shared_locked: Mutex::default(),
         spv: Mutex::default(),
+        prevouts: Mutex::default(),
     });
     session.masternodes.set_protx_seam(Some(seam.clone()));
     seam
@@ -245,6 +247,8 @@ impl Fx {
     fn restart(&mut self, coins: &[(u8, u64)]) {
         *self.session.close_load_wait.lock().unwrap() = Some(std::time::Duration::from_secs(180));
         let chainlock = self.session.hub.best_chainlock();
+        // The close waits, seconds, for the app database's last reference.
+        *self.lib.db.lock().unwrap() = None;
         assert!(
             self.engine
                 .block_on(self.engine.close_network(DashNetwork::Regtest))
@@ -794,7 +798,9 @@ impl Fx {
 
     /// Starts SPV and waits until it runs.
     fn run_spv(&self) {
-        self.engine.block_on(self.session.start_spv()).unwrap();
+        self.engine
+            .block_on(self.session.start_spv_unreachable())
+            .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
         while self.session.spv_state().unwrap() != crate::SpvState::Running {
             assert!(std::time::Instant::now() < deadline, "SPV never ran");
@@ -2170,18 +2176,22 @@ fn mg04_evonode_external_signs_over_its_platform_fields() {
         .unwrap()
     );
     let sig = dw_protx::payloads::sign_message_compact(&EXTERNAL_KEY, &ask.message).unwrap();
-    let done = f
-        .engine
-        .block_on(f.mn().submit_external_registration(
-            f.wallet,
-            op.id,
-            {
-                use base64::Engine as _;
-                base64::engine::general_purpose::STANDARD.encode(sig)
-            },
-            f.grant(COIN),
-        ))
-        .unwrap();
+    let submit = || {
+        use base64::Engine as _;
+        let sig = base64::engine::general_purpose::STANDARD.encode(sig);
+        let id = op.id.clone();
+        (f.engine).block_on((f.mn()).submit_external_registration(f.wallet, id, sig, f.grant(COIN)))
+    };
+    // Not while blocks the network replaced could not be taken out of the wallet.
+    let live = f.session.live().unwrap();
+    (live.store.forks.followed).set_not_taken_back(f.wallet, true);
+    let refused = submit().unwrap_err();
+    assert!(matches!(
+        refused.engine(),
+        Some(crate::EngineError::Storage(_))
+    ));
+    (live.store.forks.followed).set_not_taken_back(f.wallet, false);
+    let done = submit().unwrap();
     assert_eq!(done.state, ProTxOperationState::Sent);
     let tx = f.lib.sent().pop().unwrap();
     assert_eq!(payload(&tx).masternode_type as u16, 1);
@@ -3557,8 +3567,8 @@ fn mg04_a_replay_holds_protx_fee_inputs() {
 }
 
 /// Rows 59 and 65: a ProRegTx mined in a block a fork replaced, with no
-/// event announcing it, is no confirmed operation and makes no masternode
-/// of the wallet's once the truncation is found.
+/// event announcing it, is no confirmed operation once the truncation is
+/// found, but one that is out of a block, as after a restart.
 #[test]
 fn a_registration_in_a_replaced_block_is_not_confirmed_after_a_silent_truncation() {
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
@@ -3605,7 +3615,7 @@ fn a_registration_in_a_replaced_block_is_not_confirmed_after_a_silent_truncation
         !matches!(state, ProTxOperationState::Confirmed { .. }),
         "{state:?}"
     );
-    assert_eq!(owned, Some(0));
+    assert_eq!(owned, Some(1), "it is still the wallet's");
 }
 
 /// A key-wallet record of `tx` in the BIP44 account.
@@ -5509,4 +5519,34 @@ fn mainnet_refuses_masternode_registration_and_update_sends_first() {
     let registered = results[0].1.as_ref().expect("testnet registers");
     assert_eq!(registered.state, ProTxOperationState::Sent);
     assert_eq!(f.lib.sent().len(), 1, "the registration was handed off");
+}
+
+/// Register's re-read of the figures (`preview_registration`) against a
+/// read that never comes back (the session slot it waits for is held): it
+/// ends `platform.timeout` at the read budget, not when the read would.
+#[test]
+fn the_registration_preview_ends_at_the_read_budget_against_a_stuck_read() {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    let f = fx(Library::Accept);
+    *f.session.platform.read_budget.lock().unwrap() = Some(Duration::from_millis(300));
+    let holds = Arc::new(crate::coins::GateHolds::default());
+    let stuck = Arc::new(crate::coins::TestPause::default());
+    *holds.entering.lock().unwrap() = Some(Arc::clone(&stuck));
+    let started = Instant::now();
+    let mn = f.mn();
+    let preview = crate::coins::GATE_HOLDS.scope(
+        holds,
+        mn.preview_registration(f.wallet, request(CollateralChoice::FundNew)),
+    );
+    let ended = f
+        .engine
+        .block_on(async { tokio::time::timeout(Duration::from_secs(20), preview).await });
+    let took = started.elapsed();
+    let reached = stuck.reached.load(Ordering::SeqCst);
+    stuck.release.notify_one();
+    let ended = ended.expect("the preview waited for the stuck read");
+    assert_eq!(ended.unwrap_err().code(), "platform.timeout");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(reached, "the read was stuck");
 }

@@ -134,7 +134,8 @@ export function identitiesHandlers(d: IdentitiesDeps): Handlers {
     identity_find: ({ walletId, query }, { world }): FoundIdentity | null => {
       const dp = d.dashpay(world, walletId);
       if (dp.searchOffline) throw fail("platform.unavailable", "DAPI did not answer");
-      const byId = BASE58_ID.test(query);
+      // A directory entry is found by its exact id first, whatever the id's form (a test's stand-in ids included).
+      const byId = dp.directory.some((u) => u.identity === query) || BASE58_ID.test(query);
       const label = query.replace(/\.dash$/i, "").toLowerCase();
       if (!byId && !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(label)) throw fail("invalid_argument", "not an identity id or a username");
       const own = dp.identities.find((i) => (byId ? i.identity === query : i.names.includes(label)));
@@ -178,6 +179,7 @@ export function identitiesHandlers(d: IdentitiesDeps): Handlers {
       const found = s.discoverable;
       s.discoverable = [];
       dp.identities = [...dp.identities, ...found];
+      if (dp.status.kind === "noIdentity" && found[0]) dp.status = { kind: "ready", main: found[0].identity };
       if (found.length > 0) changed(ctx, walletId);
       return found.length;
     },

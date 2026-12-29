@@ -138,18 +138,23 @@ commands! {
         Ok(cast.into_iter().map(Into::into).collect())
     }
 
-    /// The open DPNS contests with their tallies, the wallet's masternodes
-    /// that can vote on names, each with its present choice and the votes
-    /// this app saw it use per contest, and `votesAllowed` (MG-07 §1). Needs
-    /// the SPV masternode list (`governance.list_unavailable`) and Platform
-    /// (`platform.unavailable`), not governance sync.
+    /// One page of open DPNS contests with their tallies, the wallet's
+    /// masternodes that can vote on names, each with its present choice and
+    /// the votes this app saw it use per contest, `votesAllowed`, and
+    /// `nextCursor` (MG-07 §1). `cursor` is the previous page's `nextCursor`.
+    /// Needs the SPV masternode list (`governance.list_unavailable`) and
+    /// Platform (`platform.unavailable`), not governance sync.
     #[facade("Governance::contested_names")]
-    fn governance_contested_names(state, wallet_id: String) -> ContestedNames {
+    fn governance_contested_names(
+        state,
+        wallet_id: String,
+        cursor: Option<String>,
+    ) -> ContestedNames {
         let wallet = parse_wallet_id(&wallet_id)?;
         let names = state
             .governance()
             .await?
-            .contested_names(wallet)
+            .contested_names(wallet, cursor)
             .await?;
         Ok(names.into())
     }

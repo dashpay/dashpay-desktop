@@ -3,10 +3,12 @@
 // signs or spends takes a `masternodeOp` grant capped at the engine's own figure (§3.4). An action
 // whose amount is unknown, or a send this network refuses (MG's mainnet ruling), is absent (D14).
 
+import { summaryMark } from "../../components/stepSummary";
 import { useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { NetworkInfo, KeyChangeRequest, SharedSession, SharedShares, Standby, WalletSummary } from "../../api/generated/types";
 import { useBackend } from "../../api/queries";
+import { useUi } from "../../app/ui";
 import { DashButton } from "../../components/basics";
 import { Sheet } from "../../components/sheet";
 import { showToast } from "../../components/toast";
@@ -34,8 +36,9 @@ import {
   type LegendEntry,
   type StandbySend,
 } from "../../masternodes/shared";
+import { fieldAmount } from "../../format/display";
 import { useAmountField } from "../pay/form";
-import { CredentialField, useCredential } from "./credential";
+import { CredentialField, CredentialFoot, useCredential } from "./credential";
 import { Notice } from "./common";
 import { useSharedText, type OpenSession } from "./Shared";
 
@@ -73,7 +76,8 @@ export function Standbys({ c, actions, onSheet }: { c: MaintenanceCtx; actions: 
   const { dash } = useSharedText(c.network);
   const own = new Set(c.legend.filter((l) => l.mine).map((l) => l.index));
   const labelled = c.standbys.some((s) => !own.has(s.shareIndex));
-  const sends = sharedSendsOn(c.network);
+  const prefs = useUi((s) => s.prefs);
+  const sends = sharedSendsOn(c.network, prefs);
   const missing = standbyMissing(mineOf(c), c.standbys, c.shares.fullValidNow);
   if (c.standbys.length === 0 && !(actions && missing)) return null;
   return (
@@ -203,6 +207,7 @@ function DoneFooter({ onClose, testId }: { onClose: () => void; testId: string }
 /** `sh-dissolve` (§2.7): Alone, now · Together · Standby. */
 function DissolveSheet({ c, segment: first, onSheet, onClose }: { c: MaintenanceCtx; segment: Segment; onSheet: (s: MaintenanceSheet) => void; onClose: () => void }) {
   const t = useT();
+  const prefs = useUi((s) => s.prefs);
   const [segment, setSegment] = useState<Segment>(first);
   const segments: Segment[] = ["alone", "together", "standby"];
   return (
@@ -221,7 +226,7 @@ function DissolveSheet({ c, segment: first, onSheet, onClose }: { c: Maintenance
           <>
             {c.standbys.length === 0 && !mineOf(c).length && <p className="mg-muted">{t(`${P}.dissolve.noStandby`)}</p>}
             <Standbys c={c} actions onSheet={onSheet} />
-            {!sharedSendsOn(c.network) && <MainnetDissolveNote />}
+            {!sharedSendsOn(c.network, prefs) && <MainnetDissolveNote network={c.network} />}
           </>
         )}
       </div>
@@ -229,11 +234,11 @@ function DissolveSheet({ c, segment: first, onSheet, onClose }: { c: Maintenance
   );
 }
 
-export function MainnetDissolveNote() {
+export function MainnetDissolveNote({ network }: { network?: NetworkInfo }) {
   const t = useT();
   return (
     <Notice tone="info" testId="sh-mainnet-dissolve-note">
-      {t(`${P}.mainnetDissolveNote`)}
+      {network && network.kind !== "mainnet" ? t("settings.experimental.disabledInSettings") : t(`${P}.mainnetDissolveNote`)}
     </Notice>
   );
 }
@@ -246,7 +251,8 @@ function Alone({ c, onClose }: { c: MaintenanceCtx; onClose: () => void }) {
   const share = aloneActorShare(c.session);
   const [accepted, setAccepted] = useState(false);
   const [sent, setSent] = useState<{ refused: string | null } | null>(null);
-  const sends = sharedSendsOn(c.network);
+  const prefs = useUi((s) => s.prefs);
+  const sends = sharedSendsOn(c.network, prefs);
   const g = useGranted(c, t(`${P}.dissolve.ask`));
   const preview = useQuery({
     queryKey: [...mnKeys.detail(c.wallet.walletId, c.hash), "previewDissolve", share, DISSOLVE_FEE],
@@ -262,7 +268,7 @@ function Alone({ c, onClose }: { c: MaintenanceCtx; onClose: () => void }) {
       </p>
     );
   }
-  if (!sends) return <MainnetDissolveNote />;
+  if (!sends) return <MainnetDissolveNote network={c.network} />;
   if (sent)
     return (
       <div data-testid={sent.refused ? "sh-dissolve-not-sent" : "sh-dissolve-sent"}>
@@ -276,7 +282,8 @@ function Alone({ c, onClose }: { c: MaintenanceCtx; onClose: () => void }) {
         <DoneFooter onClose={onClose} testId="sh-dissolve-done" />
       </div>
     );
-  const p = preview.data;
+  // Figures that could not be read again are not shown, so nothing is confirmed on them.
+  const p = preview.isError ? undefined : preview.data;
   const dust = p?.warnings.some((w) => w.kind === "actor_output_dust") ?? false;
   const back = p?.returns.find((r) => r.shareIndex === share)?.amount ?? 0;
   const held = new Set(mineOf(c).map((f) => f.index));
@@ -336,7 +343,7 @@ function Alone({ c, onClose }: { c: MaintenanceCtx; onClose: () => void }) {
             </Notice>
           ) : (
             <>
-              <p className="sh-row-copy" data-testid="sh-dissolve-leaves">
+              <p className="sh-row-copy" data-testid="sh-dissolve-leaves" {...summaryMark(t("components.pinStep.shared.dissolve", { amount: dash(dissolveCap(p)) }))}>
                 {p.penalty > 0
                   ? t(`${P}.dissolve.leavesPenalty`, { total: dash(dissolveCap(p)), penalty: dash(p.penalty), fee: dash(p.fee) })
                   : t(`${P}.dissolve.leavesFee`, { total: dash(dissolveCap(p)) })}
@@ -347,20 +354,22 @@ function Alone({ c, onClose }: { c: MaintenanceCtx; onClose: () => void }) {
                   <span className="mg-choice-text">{t(`${P}.dissolve.accept`, { penalty: dash(p.penalty) })}</span>
                 </label>
               )}
-              <CredentialField c={g.credential} busy={g.busy} testId="sh-dissolve-credential" />
             </>
           )}
         </>
       )}
-      <Problem text={g.error} testId="sh-dissolve-error" />
-      {p && !dust && (
-        <footer className="mg-sheet-footer">
-          <span />
-          <DashButton type="submit" variant="plainRed" size="medium" data-testid="sh-dissolve-now" disabled={!ready}>
-            {t(`${P}.dissolve.button`)}
-          </DashButton>
-        </footer>
-      )}
+      <CredentialFoot c={g.credential} asks={!!p && !dust}>
+        {p && !dust && <CredentialField c={g.credential} busy={g.busy} testId="sh-dissolve-credential" />}
+        <Problem text={g.error} testId="sh-dissolve-error" />
+        {p && !dust && (
+          <footer className="mg-sheet-footer">
+            <span />
+            <DashButton type="submit" variant="plainRed" size="medium" data-testid="sh-dissolve-now" disabled={!ready}>
+              {t(`${P}.dissolve.button`)}
+            </DashButton>
+          </footer>
+        )}
+      </CredentialFoot>
     </form>
   );
 }
@@ -372,7 +381,7 @@ function Together({ c, onClose }: { c: MaintenanceCtx; onClose: () => void }) {
   const { shown, dash } = useSharedText(c.network);
   const n = c.shares.shares.length;
   const suggested = togetherFee(n);
-  const amount = useAmountField(shown, shown.full(suggested));
+  const amount = useAmountField(shown, fieldAmount(shown, suggested));
   const id = useId();
   const g = useGranted(c, t(`${P}.dissolve.togetherAsk`));
   const fee = amount.settled && typeof amount.duffs === "number" ? amount.duffs : null;
@@ -388,6 +397,7 @@ function Together({ c, onClose }: { c: MaintenanceCtx; onClose: () => void }) {
   };
   return (
     <form
+      {...summaryMark(fee === null ? "" : t("components.pinStep.shared.dissolveTogether", { amount: dash(fee) }))}
       className="mg-step"
       data-testid="sh-dissolve-together-form"
       onSubmit={(e) => {
@@ -420,14 +430,16 @@ function Together({ c, onClose }: { c: MaintenanceCtx; onClose: () => void }) {
           </span>
         )}
       </div>
-      <CredentialField c={g.credential} busy={g.busy} testId="sh-together-credential" />
-      <Problem text={g.error} testId="sh-together-error" />
-      <footer className="mg-sheet-footer">
-        <span />
-        <DashButton type="submit" variant="filledBlue" size="medium" data-testid="sh-together-start" disabled={!ready}>
-          {t(`${P}.dissolve.togetherStart`)}
-        </DashButton>
-      </footer>
+      <CredentialFoot c={g.credential}>
+        <CredentialField c={g.credential} busy={g.busy} testId="sh-together-credential" />
+        <Problem text={g.error} testId="sh-together-error" />
+        <footer className="mg-sheet-footer">
+          <span />
+          <DashButton type="submit" variant="filledBlue" size="medium" data-testid="sh-together-start" disabled={!ready}>
+            {t(`${P}.dissolve.togetherStart`)}
+          </DashButton>
+        </footer>
+      </CredentialFoot>
     </form>
   );
 }
@@ -446,6 +458,7 @@ function CreateStandbySheet({ c, onClose }: { c: MaintenanceCtx; onClose: () => 
   return (
     <Sheet title={t(`${D}.createTitle`)} width="small" testId="sh-standby-create-sheet" closable={!g.busy} onClose={onClose}>
       <form
+        {...summaryMark(t("components.pinStep.shared.createStandby", { amount: dash(standbyCreateCap(c.shares, STANDBY_FEE)) }))}
         className="mg-sheet-body form-stack mg-step"
         onSubmit={(e) => {
           e.preventDefault();
@@ -464,14 +477,16 @@ function CreateStandbySheet({ c, onClose }: { c: MaintenanceCtx; onClose: () => 
             ))}
           </ul>
         )}
-        <CredentialField c={g.credential} busy={g.busy} testId="sh-standby-create-credential" />
-        <Problem text={g.error} testId="sh-standby-create-error" />
-        <footer className="mg-sheet-footer">
-          <span />
-          <DashButton type="submit" variant="filledBlue" size="medium" data-testid="sh-standby-create-confirm" disabled={g.busy || !g.credential.ready || c.wallet.watchOnly}>
-            {t(`${D}.createIt`)}
-          </DashButton>
-        </footer>
+        <CredentialFoot c={g.credential}>
+          <CredentialField c={g.credential} busy={g.busy} testId="sh-standby-create-credential" />
+          <Problem text={g.error} testId="sh-standby-create-error" />
+          <footer className="mg-sheet-footer">
+            <span />
+            <DashButton type="submit" variant="filledBlue" size="medium" data-testid="sh-standby-create-confirm" disabled={g.busy || !g.credential.ready || c.wallet.watchOnly}>
+              {t(`${D}.createIt`)}
+            </DashButton>
+          </footer>
+        </CredentialFoot>
       </form>
     </Sheet>
   );
@@ -498,6 +513,7 @@ function ExportStandbySheet({ c, standby, onClose }: { c: MaintenanceCtx; standb
   return (
     <Sheet title={t(`${D}.exportTitle`)} width="small" testId="sh-standby-export" closable={!g.busy} onClose={onClose}>
       <form
+        {...summaryMark(t("components.pinStep.shared.exportStandby"))}
         className="mg-sheet-body form-stack mg-step"
         onSubmit={(e) => {
           e.preventDefault();
@@ -530,14 +546,16 @@ function ExportStandbySheet({ c, standby, onClose }: { c: MaintenanceCtx; standb
           </>
         ) : (
           <>
-            <CredentialField c={g.credential} busy={g.busy} testId="sh-export-credential" />
-            <Problem text={g.error} testId="sh-export-error" />
-            <footer className="mg-sheet-footer">
-              <span />
-              <DashButton type="submit" variant="filledBlue" size="medium" data-testid="sh-export-save" disabled={g.busy || !g.credential.ready}>
-                {t(`${D}.saveCopy`)}
-              </DashButton>
-            </footer>
+            <CredentialFoot c={g.credential}>
+              <CredentialField c={g.credential} busy={g.busy} testId="sh-export-credential" />
+              <Problem text={g.error} testId="sh-export-error" />
+              <footer className="mg-sheet-footer">
+                <span />
+                <DashButton type="submit" variant="filledBlue" size="medium" data-testid="sh-export-save" disabled={g.busy || !g.credential.ready}>
+                  {t(`${D}.saveCopy`)}
+                </DashButton>
+              </footer>
+            </CredentialFoot>
           </>
         )}
       </form>
@@ -595,17 +613,19 @@ function SendStandbySheet({ c, standby, send, onClose }: { c: MaintenanceCtx; st
               </Notice>
             )
           )}
-          <p className="sh-row-copy" data-testid="sh-standby-send-leaves">
+          <p className="sh-row-copy" data-testid="sh-standby-send-leaves" {...summaryMark(send.cap > 0 ? t("components.pinStep.shared.sendStandby", { amount: dash(send.cap) }) : t("components.pinStep.shared.sendStandbyOther"))}>
             {leaves}
           </p>
-          <CredentialField c={g.credential} busy={g.busy} testId="sh-standby-send-credential" />
-          <Problem text={g.error} testId="sh-standby-send-error" />
-          <footer className="mg-sheet-footer">
-            <span />
-            <DashButton type="submit" variant="plainRed" size="medium" data-testid="sh-standby-send-confirm" disabled={g.busy || !g.credential.ready || c.wallet.watchOnly}>
-              {t(`${D}.${send.label}`)}
-            </DashButton>
-          </footer>
+          <CredentialFoot c={g.credential}>
+            <CredentialField c={g.credential} busy={g.busy} testId="sh-standby-send-credential" />
+            <Problem text={g.error} testId="sh-standby-send-error" />
+            <footer className="mg-sheet-footer">
+              <span />
+              <DashButton type="submit" variant="plainRed" size="medium" data-testid="sh-standby-send-confirm" disabled={g.busy || !g.credential.ready || c.wallet.watchOnly}>
+                {t(`${D}.${send.label}`)}
+              </DashButton>
+            </footer>
+          </CredentialFoot>
         </form>
       )}
     </Sheet>
@@ -655,6 +675,7 @@ function KeyChangeSheet({ c, onClose }: { c: MaintenanceCtx; onClose: () => void
   return (
     <Sheet title={t(`${P}.keyChange.title`)} width="medium" testId="sh-keychange" closable={!g.busy} onClose={onClose}>
       <form
+        {...summaryMark(t("components.pinStep.shared.keyChange"))}
         className="mg-sheet-body form-stack mg-step"
         onSubmit={(e) => {
           e.preventDefault();
@@ -693,14 +714,16 @@ function KeyChangeSheet({ c, onClose }: { c: MaintenanceCtx; onClose: () => void
           </p>
         )}
         {nothing && <p className="mg-muted mg-small">{t(`${P}.keyChange.nothing`)}</p>}
-        <CredentialField c={g.credential} busy={g.busy} testId="sh-keychange-credential" />
-        <Problem text={g.error} testId="sh-keychange-error" />
-        <footer className="mg-sheet-footer">
-          <span />
-          <DashButton type="submit" variant="filledBlue" size="medium" data-testid="sh-keychange-start" disabled={!ready}>
-            {t(`${P}.keyChange.start`)}
-          </DashButton>
-        </footer>
+        <CredentialFoot c={g.credential}>
+          <CredentialField c={g.credential} busy={g.busy} testId="sh-keychange-credential" />
+          <Problem text={g.error} testId="sh-keychange-error" />
+          <footer className="mg-sheet-footer">
+            <span />
+            <DashButton type="submit" variant="filledBlue" size="medium" data-testid="sh-keychange-start" disabled={!ready}>
+              {t(`${P}.keyChange.start`)}
+            </DashButton>
+          </footer>
+        </CredentialFoot>
       </form>
     </Sheet>
   );

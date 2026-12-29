@@ -491,6 +491,16 @@ pub enum MasternodeTypeName {
 
 mirror_enum!(engine::MasternodeType => MasternodeTypeName { Regular, Evonode });
 
+/// A vote cast in this wallet that no peer took (MG-05 §5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsentVote {
+    pub outcome: VoteOutcomeName,
+    /// The voting deadline passed first, or its key changed: it is not sent
+    /// any more. Else it waits for a peer, and is the current vote.
+    pub missed: bool,
+}
+
 /// A masternode of the tip list the wallet votes for, with its keychain
 /// voting key or its attached one. Show a shared key's vote neutrally
 /// ("Last vote seen with this shared key"), never as each masternode's own
@@ -511,6 +521,11 @@ pub struct VotingMasternode {
     /// This masternode's own current vote on the proposal (MG-02 D49).
     pub current_vote: Option<VoteOutcomeName>,
     pub vote_time: Option<i64>,
+    /// When the network takes its next vote on the proposal: an hour after it
+    /// took the current one, as far as the wallet knows.
+    pub change_after: Option<i64>,
+    /// Its latest vote cast here, when no peer took it.
+    pub unsent_vote: Option<UnsentVote>,
     /// Masternodes of the tip list holding the voting key, this one included.
     pub key_holders: u32,
     /// A shared key's latest vote seen on the proposal, by whichever of its
@@ -530,6 +545,8 @@ impl From<engine::VotingMasternode> for VotingMasternode {
             collateral_resolved,
             current_vote,
             vote_time,
+            change_after,
+            unsent_vote,
             key_holders,
             key_last_vote,
             key_last_vote_time,
@@ -543,6 +560,11 @@ impl From<engine::VotingMasternode> for VotingMasternode {
             collateral_resolved,
             current_vote: current_vote.map(Into::into),
             vote_time,
+            change_after,
+            unsent_vote: unsent_vote.map(|v| UnsentVote {
+                outcome: v.outcome.into(),
+                missed: v.missed,
+            }),
             key_holders,
             key_last_vote: key_last_vote.map(Into::into),
             key_last_vote_time,
@@ -778,6 +800,7 @@ pub struct ContestedNames {
     pub contests: Vec<ContestedName>,
     pub voters: Vec<NameVoter>,
     pub votes_allowed: u32,
+    pub next_cursor: Option<String>,
 }
 
 impl From<engine::ContestedNames> for ContestedNames {
@@ -786,11 +809,13 @@ impl From<engine::ContestedNames> for ContestedNames {
             contests,
             voters,
             votes_allowed,
+            next_cursor,
         } = n;
         ContestedNames {
             contests: contests.into_iter().map(Into::into).collect(),
             voters: voters.into_iter().map(Into::into).collect(),
             votes_allowed,
+            next_cursor,
         }
     }
 }

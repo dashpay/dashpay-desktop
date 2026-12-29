@@ -4,7 +4,7 @@
 
 import { useEffect, useEffectEvent, useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useBackend, useDashPayShell, useWallets } from "../../api/queries";
+import { useBackend, useDashPayShell, useSyncStatus, useWallets } from "../../api/queries";
 import { useUi } from "../../app/ui";
 import { DashButton } from "../../components/basics";
 import { DetailRow } from "../../components/detail";
@@ -12,6 +12,7 @@ import { dashpayKeys } from "../../dashpay/queries";
 import { useT } from "../../i18n";
 import { failureText } from "../../onboarding/model";
 import { dashpayInfo, INFO_COPY } from "../../tools/dashpayInfo";
+import { NONE } from "../../tools/information";
 import { Outcome, ToolCard, useReloadOnSync } from "./common";
 
 /** The session's trust reads: no signal changes them (the toggle is set in a developer build only). */
@@ -23,7 +24,9 @@ const trustKeys = {
 /** D3: Sync now's pass reports through no call, so the card reads again this long after asking. */
 const SYNC_NOW_REREAD_MS = 5_000;
 
-export function DashPayInfoCard() {
+/** `phone`: only the quorum row, and only while Platform data is not read on SPV-verified keys
+ * (what contact payments rely on); a phone needs no manual sync or the loops' diagnostics. */
+export function DashPayInfoCard({ phone = false }: { phone?: boolean }) {
   const t = useT();
   const b = useBackend();
   const noteId = useId();
@@ -33,6 +36,7 @@ export function DashPayInfoCard() {
   const id = wallet?.walletId;
   const noWallet = wallets.data?.length === 0;
   const { status } = useDashPayShell(id);
+  const network = useSyncStatus();
   // Loops start and run without a signal (D6), so each showing reads afresh: a memory read.
   const sync = useQuery({ queryKey: dashpayKeys.syncInfo(id ?? ""), queryFn: () => b.dashpaySyncStatus(id!), enabled: !!id, refetchOnMount: "always" });
   const trustedOnly = useQuery({ queryKey: trustKeys.trustedOnly, queryFn: () => b.trustedQuorumsOnly() });
@@ -64,6 +68,7 @@ export function DashPayInfoCard() {
     watchOnly: wallet?.watchOnly ?? false,
     status,
     sync: sync.data,
+    networkStopped: !network.data?.running,
     // A failed refetch keeps the last data: the error shows only when nothing was read.
     syncError: wallets.isError && !wallets.data ? failureText(wallets.error) : sync.isError && !sync.data ? failureText(sync.error) : null,
     quorumSource: source.data,
@@ -85,6 +90,21 @@ export function DashPayInfoCard() {
       setAsking(false);
     }
   };
+
+  if (phone) {
+    const quorum = info.rows.find((r) => r.title === t("tools.dashpayInfo.quorumKeys"));
+    if (!quorum || quorum.value === NONE || quorum.value === t("tools.dashpayInfo.quorum.spv")) return null;
+    return (
+      <ToolCard title={t("tools.dashpayInfo.title")} testId="information-dashpay">
+        <dl className="detail-list" data-testid="information-dashpay-rows">
+          <DetailRow label={quorum.title}>
+            <span className="tool-value">{quorum.value}</span>
+            {quorum.note && <span className="field-hint tool-note">{quorum.note}</span>}
+          </DetailRow>
+        </dl>
+      </ToolCard>
+    );
+  }
 
   const button = info.syncNow && (
     <DashButton

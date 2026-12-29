@@ -4,8 +4,8 @@
 import type { Backend } from "../api/backend";
 import type { MnemonicCheck } from "../api/generated/types";
 import { t } from "../i18n";
-import { failureText, listed } from "./model";
-import { normalizePhrase, partialWord, RESTORE_COUNTS, suggestions } from "./words";
+import { failureText } from "./model";
+import { normalizePhrase, RESTORE_COUNTS, suggestionsForPhrase, wordsOf } from "./words";
 
 export const PhraseText = {
   get invalid() {
@@ -20,15 +20,16 @@ export const PhraseText = {
   get coreConfirm() {
     return t("onboarding.phrase.coreConfirm");
   },
-  unknownWords(positions: number[]): string {
-    const words = listed(positions.map((p) => p + 1));
-    return t("onboarding.phrase.unknownWords", { words, count: positions.length });
+  /** The words not in the word list (by position in `words`): the word itself when one, else how many. */
+  unknownWords(positions: number[], words: readonly string[]): string {
+    const word = positions.length === 1 ? words[positions[0]] : undefined;
+    return word !== undefined ? t("onboarding.phrase.unknownWord", { word }) : t("onboarding.phrase.unknownCount", { count: positions.length });
   },
 };
 
 /** What is wrong with a checked phrase, or `null` when it can be restored. */
-export function phraseProblem(check: MnemonicCheck): string | null {
-  if (check.unknownWordIndices.length > 0) return PhraseText.unknownWords(check.unknownWordIndices);
+export function phraseProblem(check: MnemonicCheck, words: readonly string[]): string | null {
+  if (check.unknownWordIndices.length > 0) return PhraseText.unknownWords(check.unknownWordIndices, words);
   if (!RESTORE_COUNTS.has(check.wordCount)) return PhraseText.wordCount;
   if (check.checksum === "invalid") return PhraseText.invalid;
   return null;
@@ -39,6 +40,8 @@ export class PhraseEntry {
   problem: string | null = null;
   suggestions: string[] = [];
   #phrase: string | null = null;
+  /** The checked phrase's words, for naming one not in the word list. */
+  #words: string[] = [];
   #generation = 0;
   /** The edit whose answer `check` holds. */
   #answered = 0;
@@ -70,13 +73,13 @@ export class PhraseEntry {
     const check = this.check;
     if (!typing || !check || !this.problem) return this.problem;
     const earlier = check.unknownWordIndices.filter((i) => i < check.wordCount - 1);
-    return earlier.length > 0 ? PhraseText.unknownWords(earlier) : null;
+    return earlier.length > 0 ? PhraseText.unknownWords(earlier, this.#words) : null;
   }
 
   /** Checks `text`; `changed` runs once the answer for this edit is in. A later edit's answer
    * wins: earlier ones are dropped when they arrive. */
   async update(text: string, changed: () => void): Promise<void> {
-    this.suggestions = suggestions(partialWord(text));
+    this.suggestions = suggestionsForPhrase(text, this.check?.language ?? null);
     const generation = ++this.#generation;
     const normalized = normalizePhrase(text);
     if (!normalized) {
@@ -90,12 +93,15 @@ export class PhraseEntry {
       if (generation !== this.#generation) return;
       this.#answered = generation;
       this.#phrase = normalized;
+      this.#words = wordsOf(normalized);
       this.check = check;
-      this.problem = phraseProblem(check);
+      this.problem = phraseProblem(check, this.#words);
+      this.suggestions = suggestionsForPhrase(text, check.language);
     } catch (e) {
       if (generation !== this.#generation) return;
       this.#answered = generation;
       this.#phrase = null;
+      this.#words = [];
       this.check = null;
       this.problem = failureText(e);
     }
@@ -105,6 +111,7 @@ export class PhraseEntry {
   clear() {
     this.#answered = ++this.#generation;
     this.#phrase = null;
+    this.#words = [];
     this.check = null;
     this.problem = null;
     this.suggestions = [];

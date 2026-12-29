@@ -24,7 +24,7 @@ const PANICKING: [&str; 9] = [
 /// Files whose inherent `self.state()` / `self.0.state()` / `this.state()` is
 /// not a wallet read. Other receivers (like `wallet.state()`) in these files
 /// are still caught.
-const OWN_STATE_FILES: [(&str, &[&str]); 6] = [
+const OWN_STATE_FILES: [(&str, &[&str]); 7] = [
     ("governance/collateral.rs", &["self.state()"]),
     (
         "masternodes/withdrawal/background.rs",
@@ -34,8 +34,9 @@ const OWN_STATE_FILES: [(&str, &[&str]); 6] = [
         "platform/lease/background.rs",
         &["self.0.state()", "self.state()"],
     ),
+    ("send/approval.rs", &["self.state()"]),
     ("send/contact.rs", &["self.state()"]),
-    ("send/mod.rs", &["self.state()"]),
+    ("send/mod.rs", &["self.state()", "this.state()"]),
     ("send/psbt.rs", &["this.state()"]),
 ];
 

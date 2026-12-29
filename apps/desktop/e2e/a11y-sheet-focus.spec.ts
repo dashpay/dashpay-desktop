@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { FIXTURE_PASSPHRASE, type World } from "../src/fixture/scenarios";
-import { fixtureUrl, fontsReady, trackPageErrors } from "./helpers";
+import { armed, fixtureUrl, fontsReady, trackPageErrors } from "./helpers";
 import { PAYEE } from "./wallet";
 
 // H-05: focus never leaves an open modal sheet, with the keyboard alone, whatever in it has focus:
@@ -39,6 +39,8 @@ const focusIn = (dialog: Locator) =>
 /** Presses Tab (Shift+Tab with `back`) until `target` has focus. */
 async function tabTo(page: Page, target: Locator, { back = false, max = 60 } = {}) {
   await target.waitFor();
+  // A review's confirming action takes no key until it has armed (QT-059).
+  await armed(target);
   for (let i = 0; i <= max; i++) {
     if (await target.evaluate((el) => el === document.activeElement)) return;
     await page.keyboard.press(back ? "Shift+Tab" : "Tab");
@@ -57,7 +59,7 @@ async function unlock(page: Page) {
 /** A pay link fills Pay ▸ To an address with 0.5 to PAYEE; Review is reached with Tab and pressed. */
 async function review(page: Page) {
   await page.evaluate((address) => window.__dwFixture!.deliverLinks([{ kind: "pay", uri: { address, amount: 50_000_000, label: null, message: null, memo: null }, username: null }]), PAYEE);
-  await expect(page.getByTestId("pay-amount")).toHaveValue("0.50000000");
+  await expect(page.getByTestId("pay-amount")).toHaveValue("0.50");
   const next = page.getByTestId("pay-continue");
   await expect(next).toBeEnabled();
   await tabTo(page, next);
@@ -99,26 +101,41 @@ test("keyboard only: Tab and Shift+Tab stay on Close while a payment is sending"
 });
 
 for (const [scenario, wallet] of [["watch-only", "a watch-only wallet"], ["funded", "a wallet that asks for its passphrase"]])
-  test(`keyboard only: a failed Create Unsigned gives the focus back to Create Unsigned (${wallet})`, async ({ page }) => {
+  test(`keyboard only: a failed Create Unsigned gives the focus back to what opened it (${wallet})`, async ({ page }) => {
     const errors = await open(page, scenario);
     await review(page);
     const sheet = page.getByTestId("pay-confirm");
     await expect(page.getByTestId("pay-confirm-send")).toHaveCount(scenario === "watch-only" ? 0 : 1);
+    const watchOnly = scenario === "watch-only";
     const create = page.getByTestId("pay-confirm-unsigned");
-    await tabTo(page, create);
+    const from = watchOnly ? create : page.getByTestId("pay-confirm-details");
+    const toCreate = async () => {
+      if (!watchOnly) {
+        await tabTo(page, from);
+        await page.keyboard.press("Enter");
+      }
+      await tabTo(page, create);
+    };
+    await toCreate();
     const release = await page.evaluateHandle(() => {
       window.__dwFixture!.fail("draft_create_unsigned", "rpc");
       return window.__dwFixture!.hold("draft_create_unsigned");
     });
     await page.keyboard.press("Enter");
-    await expect(create).toBeDisabled();
-    await expect.poll(() => focusIn(sheet)).toBe("dialog");
+    if (watchOnly) {
+      await expect(create).toBeDisabled();
+      await expect.poll(() => focusIn(sheet)).toBe("dialog");
+    } else {
+      await expect(page.getByTestId("pay-confirm-details-sheet")).toHaveCount(0);
+      await expect(from).toBeFocused();
+    }
     await release.evaluate((r) => r());
     await expect(page.getByTestId("pay-confirm-error")).not.toBeEmpty();
-    await expect(create).toBeEnabled();
-    await expect(create).toBeFocused();
-    // Enter tries again from there.
+    await expect(from).toBeEnabled();
+    await expect(from).toBeFocused();
+    // The keyboard tries again from there.
     await page.evaluate(() => window.__dwFixture!.fail("draft_create_unsigned", null));
+    await toCreate();
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("tools-tabs-psbt")).toHaveAttribute("aria-selected", "true");
     expect(errors).toEqual([]);
@@ -145,6 +162,31 @@ async function retryHeld(page: Page, result: Locator, answer: "noPeers" | "ok") 
     }
   };
 }
+
+test("keyboard only: an Enter held from the review's passphrase sends once and presses nothing on an unknown result", async ({ page }) => {
+  const errors = await open(page, "funded");
+  await world(page, (w) => (w.send.broadcast = "unknown"));
+  await review(page);
+  await expect(page.getByTestId("pay-confirm-passphrase")).toBeFocused();
+  await page.keyboard.type(FIXTURE_PASSPHRASE);
+  await expect(page.getByTestId("pay-confirm-send")).toBeEnabled();
+  await page.keyboard.down("Enter");
+  const result = page.getByTestId("pay-result");
+  await result.waitFor();
+  const retry = page.getByTestId("pay-result-retry");
+  await expect(retry).toBeFocused();
+  for (const until = Date.now() + 1500; Date.now() < until; ) {
+    await page.keyboard.down("Enter");
+    await page.waitForTimeout(30);
+  }
+  await page.keyboard.up("Enter");
+  await page.waitForTimeout(300);
+  expect(await broadcasts(page), "broadcasts: the send, none from the held key").toBe(1);
+  await expect(retry).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => broadcasts(page)).toBe(2);
+  expect(errors).toEqual([]);
+});
 
 test("keyboard only: Try again after an unknown outcome keeps focus in the sheet, gives it back to Try again, and leaves it where the user moved it", async ({ page }) => {
   const errors = await open(page, "funded");
@@ -183,9 +225,13 @@ async function openTxDetail(page: Page) {
   await page.keyboard.press("Enter");
   await tabTo(page, page.locator("[data-txid]").first());
   await page.keyboard.press("Enter");
-  const details = page.getByTestId("tx-detail-technical");
-  await expect(details).not.toHaveAttribute("open");
-  return { sheet: page.getByTestId("tx-detail"), summary: details.locator("summary") };
+  await expect(page.getByTestId("tx-detail-technical-sheet")).toHaveCount(0);
+  // Details open as their own sheet now: a closed <details> with a control inside is put at the end
+  // of the sheet, so its hidden control still has to be skipped by the sheet's Tab trap.
+  await page.getByTestId("tx-detail").locator(".sheet-body").evaluate((body) => {
+    body.insertAdjacentHTML("beforeend", '<details data-testid="closed-disclosure"><summary>More</summary><button type="button">Hidden</button></details>');
+  });
+  return { sheet: page.getByTestId("tx-detail"), summary: page.getByTestId("closed-disclosure").locator("summary") };
 }
 
 test("keyboard only: Tab past a closed disclosure at the end of a sheet wraps to its first control", async ({ page }) => {
@@ -336,5 +382,26 @@ test("keyboard: Close that becomes a result's only action takes the focus its pr
   // Enter closes it.
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("return-to-core-sheet")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("keyboard: a focused control that goes disabled leaves focus on the sheet: Escape closes it, Tab stays in it", async ({ page }) => {
+  const errors = await open(page, "funded");
+  await page.getByTestId("sidebar-activity").click();
+  await page.locator("[data-txid]").first().click();
+  const sheet = page.getByTestId("tx-detail");
+  await expect(sheet).toBeVisible();
+  const button = sheet.getByTestId("tx-detail-explorer");
+  await button.focus();
+  await expect(button).toBeFocused();
+  // As a primary does while its action runs ("Checking…"): the browser drops focus to <body>.
+  await button.evaluate((el) => ((el as HTMLButtonElement).disabled = true));
+  await expect.poll(() => focusIn(sheet)).toBe("dialog");
+  await page.keyboard.press("Tab");
+  expect(await focusIn(sheet)).not.toMatch(/^outside/);
+  await page.keyboard.press("Shift+Tab");
+  expect(await focusIn(sheet)).not.toMatch(/^outside/);
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
   expect(errors).toEqual([]);
 });

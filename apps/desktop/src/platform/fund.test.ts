@@ -131,15 +131,15 @@ describe("the Add from Dash wallet flow", () => {
       appError("credits.below_minimum", { kind: "maxMinimum", min: 56_001, duffs: 0, leftDuffs: 0, arrivingDuffs, arrivingClears: false, arrivingBlock, otherArrivingDuffs });
     const text = (e: unknown) => fundErrorText(e, credits, duffs, { request: { kind: "add", duffs: 0, all: true } });
     expect(text(refusal(200_000, "held"))).toBe("Max can't run: some coins in your Dash wallet are locked. Enter an amount instead.");
-    expect(text(refusal(200_000, "inputCap"))).toBe("Your Dash wallet's coins are still arriving (0.002 tDASH), but Max can't move them as they are, even once they've confirmed.");
-    expect(text(refusal(0, null, 200_000))).toBe("Your Dash wallet's coins are still arriving (0.002 tDASH), but Max can't move them as they are, even once they've confirmed.");
+    expect(text(refusal(200_000, "inputCap"))).toBe("Your Dash is still arriving (0.002 tDASH), and Max can't move it as it is.");
+    expect(text(refusal(0, null, 200_000))).toBe("Your Dash is still arriving (0.002 tDASH), and Max can't move it as it is.");
   });
 
   it("a Core Max of nothing says the coins are arriving (and whether Max can move them once they've confirmed), that CoinJoin funds are kept apart, or that the wallet has nothing to move, never 0.00000000 or the minimum", () => {
     const max = { request: { kind: "add" as const, duffs: 1, all: true } };
     const zero = (leftDuffs: number, arrivingDuffs: number, arrivingClears = arrivingDuffs > 0) => appError("credits.below_minimum", { kind: "maxMinimum", min: 56_001, duffs: 0, leftDuffs, arrivingDuffs, arrivingClears, arrivingBlock: null, otherArrivingDuffs: 0 });
-    expect(fundErrorText(zero(7_000, 200_000), credits, duffs, max)).toBe("Your Dash wallet's coins are still arriving (0.002 tDASH). Max can move them once they've confirmed.");
-    expect(fundErrorText(zero(7_000, 5_000, false), credits, duffs, max)).toBe("Your Dash wallet's coins are still arriving (0.00005 tDASH), but even once they've confirmed, that's less than the smallest amount this transfer can move.");
+    expect(fundErrorText(zero(7_000, 200_000), credits, duffs, max)).toBe("Your Dash is still arriving (0.002 tDASH). Max can move it once it's confirmed.");
+    expect(fundErrorText(zero(7_000, 5_000, false), credits, duffs, max)).toBe("Your Dash is still arriving (0.00005 tDASH), and it's less than the smallest amount you can move.");
     expect(fundErrorText(zero(200_000, 0), credits, duffs, max)).toBe("Max has nothing to move: your CoinJoin funds are kept apart from this transfer.");
     expect(fundErrorText(zero(0, 0), credits, duffs, max)).toBe("There's nothing in your Dash wallet to move.");
     for (const e of [zero(7_000, 200_000), zero(7_000, 5_000, false), zero(200_000, 0), zero(0, 0)]) expect(fundErrorText(e, credits, duffs, max)).not.toMatch(/0\.00000000|Too small/);
@@ -203,7 +203,7 @@ describe("the Add from Dash wallet flow", () => {
     const ctx = { request: flow.request, pending: [pendingFund({ txid: "lockB" }), pendingFund({ txid: "lockA", duffs: 50_000_000 })] };
     expect(finishAfter(flow.error, ctx)).toEqual({ txid: "lockA", duffs: 50_000_000, action: "finish" });
     expect(fundErrorText(flow.error, credits, duffs, ctx)).toBe(
-      "Your 0.5 tDASH is locked, but adding it to Platform stopped before it was applied. Choose Finish: it adds the same locked Dash, not more.",
+      "0.5 tDASH isn't added yet. Choose Finish: it adds the same Dash, not more.",
     );
     await flow.resume(finishAfter(flow.error, ctx)!.txid);
     expect(api.resumePlatformFund.mock.calls.map((c) => c[1])).toEqual(["lockA", "lockA"]);
@@ -223,7 +223,7 @@ describe("the Add from Dash wallet flow", () => {
     ]) {
       const ctx = { request: flow.request, pending };
       expect(finishAfter(flow.error, ctx)).toEqual({ txid: "lockA", duffs: 5_000, action: "checkAgain" });
-      expect(fundErrorText(flow.error, credits, duffs, ctx)).toBe("Checking that add stopped before Platform answered. Choose Check again: it checks the same lock and adds no more Dash.");
+      expect(fundErrorText(flow.error, credits, duffs, ctx)).toBe("Choose Check again: it adds no more Dash.");
     }
   });
 
@@ -236,7 +236,7 @@ describe("the Add from Dash wallet flow", () => {
     const ctx = { request: flow.request, pending: [pendingFund({ txid: "other", duffs: 70_000_000 })] };
     expect(finishAfter(flow.error, ctx)).toBeNull();
     expect(fundErrorText(flow.error, credits, duffs, ctx)).toBe(
-      "Adding to Platform stopped before it finished. If Unfinished transfers on Home shows an add waiting, choose Finish there: it adds the same locked Dash, not more. Otherwise, try again.",
+      "This didn't finish. If Home shows it pending, finish it there. Otherwise, try again.",
     );
   });
 
@@ -256,15 +256,15 @@ describe("the Add from Dash wallet error texts", () => {
   });
 
   it("has words for the too-many-coins and unfinished-add refusals", () => {
-    expect(text(appError("credits.too_many_inputs", { kind: "number", value: 700 }))).toBe("That takes too many separate coins at once. Consolidate your coins first, then try again.");
-    expect(text(appError("credits.fund_pending", { kind: "txid", txid: "ab" }))).toBe("An earlier add to Platform is not finished. Finish it from Unfinished transfers on Home first.");
+    expect(text(appError("credits.too_many_inputs", { kind: "number", value: 700 }))).toBe("That uses too many coins at once. Try a smaller amount.");
+    expect(text(appError("credits.fund_pending", { kind: "txid", txid: "ab" }))).toBe("An earlier move to Platform is still pending.");
     expect(text(appError("platform.feature_off", { kind: "feature", feature: "platform" }))).toBe("Nothing was sent: Dash Platform is off until you next start DashPay Desktop, and this needs it.");
   });
 
   it("a refused Finish names its own lock only while it can still be finished", () => {
     const ended = ["platform.needs_grant", "platform.lease_revoked", "platform.lease_expired"] as const;
     const resume = { kind: "resume", txid: "lock1" } as const;
-    const unknown = "Adding to Platform stopped before it finished. If Unfinished transfers on Home shows an add waiting, choose Finish there: it adds the same locked Dash, not more. Otherwise, try again.";
+    const unknown = "This didn't finish. If Home shows it pending, finish it there. Otherwise, try again.";
     for (const code of ended) {
       const e = appError(code);
       expect(finishAfter(e, { request: resume, pending: [pendingFund({ txid: "lock1" })] })?.action).toBe("finish");
@@ -284,7 +284,7 @@ describe("the Add from Dash wallet error texts", () => {
     expect(text(e)).toBe("The approval was not accepted, so nothing was locked. Try again.");
     expect(fundErrorText(e, credits, duffs, { request: { kind: "add", duffs: 50_000_000 } })).toBe("The approval was not accepted, so nothing was locked. Try again.");
     const resume = { request: { kind: "resume", txid: "lock1" } as const, pending: [pendingFund({ txid: "lock1" })] };
-    expect(fundErrorText(e, credits, duffs, resume)).toBe("The approval was not accepted. Your locked Dash is still waiting: choose Finish again.");
+    expect(fundErrorText(e, credits, duffs, resume)).toBe("Not approved. Your Dash is still waiting: choose Finish again.");
     expect(finishAfter(e, resume)?.txid).toBe("lock1");
     for (const code of ["platform.needs_grant", "platform.lease_revoked", "platform.lease_expired", "platform.grant_invalid"] as const) expect(text(appError(code))).not.toContain(code);
   });
@@ -292,9 +292,9 @@ describe("the Add from Dash wallet error texts", () => {
   it("a lock whose approval ended before its apply says it waits for Finish; other reasons keep their words", () => {
     for (const code of ["platform.needs_grant", "platform.lease_revoked", "platform.lease_expired", "platform.cancelled"]) {
       expect(endedBeforeApply(code, "0.5 tDASH")).toBe(
-        "Your 0.5 tDASH is locked, but adding it to Platform stopped before it was applied. Choose Finish: it adds the same locked Dash, not more.",
+        "0.5 tDASH isn't added yet. Choose Finish: it adds the same Dash, not more.",
       );
-      expect(endedBeforeApply(code, null)).toContain("Your Dash is locked");
+      expect(endedBeforeApply(code, null)).toContain("isn't added yet");
     }
     expect(endedBeforeApply("platform.unavailable", "0.5 tDASH")).toBeNull();
   });
@@ -305,11 +305,11 @@ describe("the Add from Dash wallet error texts", () => {
   });
 });
 
-describe("Home's Unfinished transfers rows for adds that are not applied", () => {
+describe("the actions of adds that are not applied", () => {
   const row = (state: PendingPlatformFund["state"], consumptionUnknown = false) => fundRowView({ duffs: 5_000, state, consumptionUnknown }, duffs);
 
   it("a lock that can be finished has Finish", () => {
-    for (const state of ["ready", "confirming"] as const) expect(row(state)).toEqual({ kind: "unfinished", text: "0.00005 tDASH was locked to add to Platform and is not applied yet.", action: "finish" });
+    for (const state of ["ready", "confirming"] as const) expect(row(state)).toEqual({ kind: "pending", text: "", action: "finish" });
   });
 
   it("a lock that may already be applied has Check again", () => {
@@ -317,7 +317,7 @@ describe("Home's Unfinished transfers rows for adds that are not applied", () =>
   });
 
   it("a lock below the Platform fee, or one this version can't finish, says why and has no button", () => {
-    expect(row("tooSmall")).toEqual({ kind: "stuck", text: "0.00005 tDASH was locked to add to Platform, but it's worth less than the Platform fee, so it can't be added.", action: null });
+    expect(row("tooSmall")).toEqual({ kind: "stuck", text: "0.00005 tDASH is worth less than the Platform fee, so it can't be added.", action: null });
     expect(row("unsupported")).toEqual({ kind: "stuck", text: "0.00005 tDASH was locked to add to Platform, and this version can't finish it.", action: null });
   });
 });
@@ -329,5 +329,26 @@ describe("Add from Dash wallet refused by a network flag", () => {
   it("says Platform addresses are turned off for the addresses' own flag, and not active below their protocol version", () => {
     expect(fundErrorText(off("platform_address_sends"), n, n)).toBe("Platform addresses are turned off.");
     expect(fundErrorText(off("platform_addresses"), n, n)).toBe("Platform addresses are not active on this network yet.");
+  });
+});
+describe("the wallet's own finish of an add (finishQuietly)", () => {
+  it("applies the lock with no sheet, no prompt and no unseen result", async () => {
+    const { flow, calls } = setup();
+    expect(await flow.finishQuietly("lock1")).toEqual({ kind: "ran", outcome: APPLIED });
+    expect(calls).toEqual(["resume lock1 grant-1"]);
+    expect([flow.open, flow.step, flow.unseen, flow.grants.pending, flow.running]).toEqual([false, "form", false, null, false]);
+  });
+
+  it("calls nothing where the vault would ask for a credential", async () => {
+    const { flow, api } = setup({ encrypted: true });
+    expect(await flow.finishQuietly("lock1")).toEqual({ kind: "needsUser" });
+    expect([api.resumePlatformFund.mock.calls.length, flow.grants.pending]).toEqual([0, null]);
+  });
+
+  it("revokes the grant of a refused call", async () => {
+    const { flow, api, vault } = setup();
+    api.resumePlatformFund.mockRejectedValueOnce(appError("platform.broadcast_unknown"));
+    expect((await flow.finishQuietly("lock1")).kind).toBe("refused");
+    expect(vault.calls.revoked).toEqual(["grant-1"]);
   });
 });

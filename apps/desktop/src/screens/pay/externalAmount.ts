@@ -1,8 +1,9 @@
 import type { DexAsset, DexCatalog, DisplayUnit } from "../../api/generated/types";
 import type { Fiat } from "../../fiat/rates";
 import { unitDecimals } from "../../format/amount";
-import { UNIT_OF, type Display } from "../../format/display";
+import { fieldAmount, UNIT_OF, type Display } from "../../format/display";
 import { duffsToMinor, fiatText, formatMinor, minorToDuffs, minorToPlain, minorUnits, parseFiat, parsePrice } from "../../format/fiat";
+import { typedAmount } from "../../format/typedAmount";
 
 export type ExternalUnit = "dash" | "fiat" | "asset";
 
@@ -13,7 +14,9 @@ export type ParsedDuffs =
   | { kind: "ok"; duffs: number };
 
 export function parseDisplayUnitAmount(text: string, unit: DisplayUnit): ParsedDuffs {
-  const clean = text.replace(/[\s\u2009]/g, "");
+  const typed = typedAmount(text);
+  if (typed === null) return { kind: "invalid" };
+  const clean = typed.replace(/[\s\u2009]/g, "");
   if (clean === "") return { kind: "empty" };
   const maxFrac = unitDecimals(UNIT_OF[unit]);
   const m = maxFrac === 0 ? /^([0-9]+)$/.exec(clean) : /^([0-9]*)(?:\.([0-9]*))?$/.exec(clean);
@@ -39,7 +42,7 @@ export interface ExternalPricing {
 }
 
 const DUFFS_PER_DASH = 100_000_000n;
-const MAX_ASSET_DECIMALS = 18;
+export const MAX_ASSET_DECIMALS = 18;
 
 export function numberToPriceString(n: number): string | null {
   if (!Number.isFinite(n) || n <= 0) return null;
@@ -103,7 +106,9 @@ export type ParsedAsset =
   | { kind: "invalid" };
 
 export function parseAssetAmount(text: string, assetDecimals: number): ParsedAsset {
-  const clean = text.replace(/[\s\u2009]/g, "");
+  const typed = typedAmount(text);
+  if (typed === null) return { kind: "invalid" };
+  const clean = typed.replace(/[\s\u2009]/g, "");
   if (clean === "") return { kind: "empty" };
   const m = /^([0-9]*)(?:\.([0-9]*))?$/.exec(clean);
   if (!m || clean === "." || m[1].length > 15) return { kind: "invalid" };
@@ -176,7 +181,7 @@ export function duffsToUnitInput(
   mode: "round" | "floor" = "round",
 ): string {
   if (!Number.isSafeInteger(duffs) || duffs <= 0) return "";
-  if (unit === "dash") return shown.full(duffs);
+  if (unit === "dash") return fieldAmount(shown, duffs);
   if (unit === "fiat") {
     if (!pricing.fiatPrice) return "";
     const minor = mode === "floor"
@@ -195,10 +200,13 @@ export function formatExternalAvailable(
   pricing: ExternalPricing,
   locale?: string,
 ): string {
-  const dashPart = `${shown.full(availableDuffs)} ${shown.name}`;
+  // A caption beside the field: the short form, as the pending amount beside it is.
+  const dashPart = shown.briefWithUnit(availableDuffs);
   if (unit === "dash" || availableDuffs <= 0) return dashPart;
+  // On a phone the other figure is of the amount the short form shows, not of the whole balance.
+  const shownDuffs = shown.shownDuffs(availableDuffs);
   if (unit === "fiat" && pricing.fiatPrice) {
-    const minor = duffsToFiatFloorMinor(availableDuffs, pricing.fiatPrice, pricing.fiatCurrency);
+    const minor = duffsToFiatFloorMinor(shownDuffs, pricing.fiatPrice, pricing.fiatCurrency);
     if (minor !== null) {
       const fiatStr = minor === 0n
         ? `< ${formatMinor(1n, pricing.fiatCurrency, locale)}`
@@ -208,7 +216,7 @@ export function formatExternalAvailable(
   }
   if (unit === "asset" && pricing.dashPriceUsd !== null && pricing.assetPriceUsd !== null) {
     const assetStr = duffsToAssetText(
-      availableDuffs,
+      shownDuffs,
       pricing.dashPriceUsd,
       pricing.assetPriceUsd,
       pricing.assetDecimals,
@@ -230,7 +238,7 @@ export function formatExternalSecondary(
   if (typeof duffs !== "number" || !Number.isSafeInteger(duffs) || duffs <= 0) return null;
   const parts: string[] = [];
   if (unit !== "dash") {
-    parts.push(`≈ ${shown.full(duffs)} ${shown.name}`);
+    parts.push(`≈ ${shown.briefWithUnit(duffs)}`);
   }
   if (unit !== "fiat" && pricing.fiatPrice) {
     const ft = fiatText(duffs, pricing.fiatPrice, pricing.fiatCurrency, locale);

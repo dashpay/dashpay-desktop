@@ -1426,10 +1426,17 @@ fn a_removal_waits_for_a_key_checked_redemption() {
 /// One way a wallet's seed leaves the vault.
 type Removal = Box<dyn FnOnce(&Vault) -> Result<(), VaultError> + Send>;
 
+const RECOVERY_PHRASE: &[u8] = b"abandon abandon abandon abandon abandon abandon \
+    abandon abandon abandon abandon abandon about";
+
 /// The seed deletions (`wipe_wallet_secret`, `delete_wallet_secret`, and
-/// the recovery that replaces the vault, losing the test wallet).
+/// the recovery that replaces the vault, losing the test wallet). The
+/// vault also holds the recovered wallet's seed, which recovery needs.
 fn removals(v: &Vault) -> Vec<(&'static str, Removal)> {
     let wipe = token(v, GrantPurpose::Wipe, Credential::Passphrase(PASS));
+    let secret = crate::mnemonic::derive_secret(RECOVERY_PHRASE, b"", false).unwrap();
+    let id = crate::mnemonic::wallet_id_for_seed(&secret.seed, Network::Regtest).unwrap();
+    v.store_wallet_secret(&id, &secret).unwrap();
     vec![
         (
             "wipe",
@@ -1441,13 +1448,8 @@ fn removals(v: &Vault) -> Vec<(&'static str, Removal)> {
         ),
         (
             "recover",
-            Box::new(|v: &Vault| {
-                let phrase: &[u8] = b"abandon abandon abandon abandon abandon abandon \
-                    abandon abandon abandon abandon abandon about";
-                let secret = crate::mnemonic::derive_secret(phrase, b"", false).unwrap();
-                let id =
-                    crate::mnemonic::wallet_id_for_seed(&secret.seed, Network::Regtest).unwrap();
-                v.recover_with_mnemonic(&id, phrase, b"", b"another passphrase")
+            Box::new(move |v: &Vault| {
+                v.recover_with_mnemonic(&id, RECOVERY_PHRASE, b"", b"another passphrase")
                     .map(drop)
             }),
         ),

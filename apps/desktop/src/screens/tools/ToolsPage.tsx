@@ -62,7 +62,7 @@ export function ToolsPage({ wallet, wallets, network, noWallet = null }: { walle
   else if (coins) content = <CoinSelectionTab key={key} model={coins} walletId={wallet.walletId} network={network} />;
   return (
     <Page route="tools">
-      <Tabs label={t("routes.tools")} tabs={tabs} current={tab} onSelect={(toolsTab) => navigate("tools", { toolsTab })} testId="tools-tabs">
+      <Tabs label={t("routes.tools")} tabs={tabs} current={tab} onSelect={(toolsTab) => navigate("tools", { toolsTab })} testId="tools-tabs" pushedOnPhone>
         {content}
       </Tabs>
       <GrantSheet grants={grants} />

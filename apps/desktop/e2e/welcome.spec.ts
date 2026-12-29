@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { payFromDashWallet } from "./dashpay";
-import { authorize, fixtureUrl, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { authorize, fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
 // PRODUCT #4, the DashPay welcome moment: a registration's success (R9) congratulates the new
 // @username and offers three next steps, each leading to its place, and a quiet Go to wallet.
@@ -20,8 +20,7 @@ async function toWelcome(page: Page, theme: Theme = "light", whileRunning?: () =
   await page.getByTestId("registration-name-field").fill(LABEL);
   await expect(page.getByTestId("registration-next")).toBeEnabled();
   await page.getByTestId("registration-next").click();
-  await page.getByTestId("registration-pay").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("registration-pay"));
   await expect(screen(page)).toHaveAttribute("data-kind", "progress");
   await whileRunning?.();
   await page.evaluate(() => {
@@ -38,7 +37,7 @@ async function expectJoined(page: Page) {
   await expect(page.getByTestId("join-joined")).toContainText(`@${LABEL}`);
 }
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   test(`the welcome names the new username and offers three next steps (${theme})`, async ({ page }) => {
     const errors = await toWelcome(page, theme);
     await expect(screen(page).locator("h2")).toHaveText(`Welcome to DashPay, @${LABEL}`);
@@ -58,11 +57,11 @@ for (const theme of THEMES)
 test("with focus elsewhere when the run ends, the welcome is announced and focus stays", async ({ page }) => {
   const errors = await toWelcome(page, "light", () => page.getByTestId("sidebar-home").focus());
   await expect(page.getByTestId("sidebar-home")).toBeFocused();
-  await expect(page.getByTestId("registration-announced")).toHaveText(`Welcome to DashPay, @${LABEL}. Your username is ready. Friends can now find you and pay you by name.`);
+  await expect(page.getByTestId("registration-announced")).toHaveText(`Welcome to DashPay, @${LABEL}`);
   expect(errors).toEqual([]);
 });
 
-test("Add a photo and name opens Edit Profile on My Profile", async ({ page }) => {
+test("Add a photo and name opens Edit profile on My profile", async ({ page }) => {
   const errors = await toWelcome(page);
   await page.getByTestId("welcome-editProfile").click();
   await expect(page.getByTestId("page-profile")).toBeVisible();

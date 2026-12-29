@@ -1,11 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import type { GiftInvoice, NetworkInfo } from "../../api/generated/types";
+import type { CardsRelayNetwork, GiftInvoice, NetworkInfo } from "../../api/generated/types";
 import { useLockStatus } from "../../api/queries";
-import { AmountText, DashButton } from "../../components/basics";
-import { useRateCurrencies, useRates } from "../../fiat/rates";
+import { AmountText, DashButton, drawsGlyph } from "../../components/basics";
 import { useDisplay } from "../../format/display";
-import { duffsToMinor, formatMinor } from "../../format/fiat";
 import { useT } from "../../i18n";
 import { ConfirmSheet } from "../pay/ConfirmSheet";
 import { draftSpec, useEstimate, usePaySheets } from "../pay/form";
@@ -13,8 +11,12 @@ import { confirmedOf, DEFAULT_ADVANCED, failureText } from "../pay/model";
 import { ResultSheet, SendingSheet } from "../pay/ResultSheet";
 import { useDraft } from "../pay/useDraft";
 import { confirmSheetVisible, invoiceRecipient, paymentSent, QUERY_ROOT, showExpiredNotice } from "./model";
+import { CardMarketPrice } from "./CardMarketPrice";
 import { ProviderIdentity, useProviderName } from "./ProviderIdentity";
 import { NotKept } from "../../app/KeptPage";
+import { EstimateNote } from "./EstimateNote";
+import { useShieldedFunding } from "./funding";
+import { useShieldedInvoice } from "./shieldedInvoice";
 
 function formatRemaining(ms: number): string {
   const secs = Math.max(0, Math.ceil(ms / 1000));
@@ -24,7 +26,7 @@ function formatRemaining(ms: number): string {
 }
 
 /** The order fields a checkout reads, shared by CTX and CardsRelay orders. */
-type CheckoutOrder = { id: string; expiresAt: number; status: string; txid: string | null; cents: number | null };
+type CheckoutOrder = { id: string; expiresAt: number; status: string; txid: string | null; cents: number | null; currency?: string; network?: CardsRelayNetwork };
 
 /** Pays a CTX or CardsRelay order's invoice through the ordinary Pay sheets. */
 export function CtxCheckout({
@@ -50,7 +52,10 @@ export function CtxCheckout({
   const client = useQueryClient();
   const shown = useDisplay(network);
   const locked = useLockStatus().data?.state === "locked";
-  const draft = useDraft(walletId, locked, order.id, provider);
+  const funded = useShieldedFunding(walletId, useDraft(walletId, locked, order.id, provider), network, order.expiresAt, { purchase: { provider, order: order.id, duffs: invoice.duffs } });
+  const shielded = order.network === "shielded";
+  const direct = useShieldedInvoice(walletId, order.id, invoice, network, shielded);
+  const draft = shielded ? direct : funded;
   const root = QUERY_ROOT[provider];
   const [paidHere, setPaidHere] = useState(false);
   const [now, setNow] = useState(Date.now);
@@ -96,15 +101,8 @@ export function CtxCheckout({
     if (phase.kind === "confirm" && !payable && !inFlight) cancel();
   }, [phase.kind, payable, inFlight, cancel]);
   const spec = payable ? draftSpec(invoiceRecipient(invoice, providerName(provider), t(`giftCards.${provider}.orderNote`, { id: order.id })), DEFAULT_ADVANCED) : null;
-  const { estimate, general, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held, shown, order.id);
+  const { estimate, general, cleared, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held, shown, order.id);
   const issue = general ?? (estimate.isError ? failureText(estimate.error, shown.chain, shown.amountUnit) : null);
-  const ratesOn = useRates().data?.settings.enabled === true;
-  const usd = useRateCurrencies(payable && ratesOn).data?.find((rate) => rate.code === "USD");
-  const age = usd ? Date.now() - usd.rateAt * 1000 : Infinity;
-  const marketCents = ratesOn && usd && age >= 0 && age <= 30 * 60_000
-    ? duffsToMinor(invoice.duffs, usd.price, "USD") : null;
-  const overFaceValue =
-    marketCents !== null && order.cents !== null && marketCents * 100n > BigInt(order.cents) * 105n;
 
   return (
     <>
@@ -113,14 +111,11 @@ export function CtxCheckout({
         <div className="gift-checkout">
           <div className="gift-quote">
             <p className="gift-quote-provider"><ProviderIdentity provider={provider} context="paymentGoesTo" /></p>
-            <AmountText text={shown.full(invoice.duffs)} unitName={shown.name} />
+            <AmountText text={shown.exact(invoice.duffs)} unitName={shown.name} glyph={drawsGlyph(shown.name)} />
             <p className="gift-quote-timer">{t("giftCards.quoteValidFor", { time: formatRemaining(remainingMs) })}</p>
             <p className="field-hint">{t(`giftCards.${provider}.beforeFee`)}</p>
-            {marketCents !== null && <p className={overFaceValue ? "fee-warning" : "field-hint"} role={overFaceValue ? "alert" : undefined}>
-              {t(overFaceValue ? "giftCards.overFaceValue" : "giftCards.marketPrice", { market: formatMinor(marketCents, "USD") })}
-            </p>}
-            {issue && <p className="form-problem" role="alert">{issue}</p>}
-            {!ready && !issue && !sheets.held && <p className="field-hint" role="status">{t(`giftCards.${provider}.preparing`)}</p>}
+            <CardMarketPrice duffs={invoice.duffs} worth={order.cents === null ? null : BigInt(order.cents)} currency={order.currency} />
+            <EstimateNote issue={issue} cleared={cleared} preparing={!ready && !sheets.held ? t(`giftCards.${provider}.preparing`) : null} />
           </div>
           <DashButton ref={review} className="gift-cta-full" variant="filledBlue" size="large" disabled={!ready} onClick={() => {
             if (spec && estimate.data && ready) sheets.review(confirmedOf(spec.recipient, estimate.data, spec.change), spec);

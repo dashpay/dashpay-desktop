@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FakeWorld, PHRASE, seeded, status, WALLET_A } from "../onboarding/testWorld";
+import { OnboardingModel } from "../onboarding/onboarding";
 import { backupReminder, dismissBackupReminder, forgetBackupReminder, noteFunded, snoozeBackupReminder } from "./backupReminder";
 
 let values: Map<string, string>;
@@ -32,5 +34,38 @@ describe("backup reminder", () => {
       values.set("dashwallet.backup-reminders", raw);
       expect(() => forgetBackupReminder("wallet")).not.toThrow();
     }
+  });
+});
+
+describe("backup reminder after onboarding", () => {
+  const make = (world: FakeWorld) => new OnboardingModel(world, "testnet", { random: seeded(42n), now: () => new Date(world.clock) });
+  const unlocked = () => {
+    const world = new FakeWorld();
+    world.status = status({ walletsWithSecrets: [WALLET_A] });
+    return world;
+  };
+  const later = (world: FakeWorld) => Math.floor(world.clock / 1000) + 3 * 86_400;
+
+  it("never shows for a wallet restored from its phrase: the user typed it in", async () => {
+    const world = unlocked();
+    const model = make(world);
+    await model.startRestore();
+    await model.updateRestoreText(PHRASE);
+    await model.finishRestore();
+    expect(model.step).toBe("done");
+    noteFunded(model.walletId!, Math.floor(world.clock / 1000));
+    expect(backupReminder(model.walletId!, later(world), true)).toBeNull();
+  });
+
+  it("still shows for a wallet made here", async () => {
+    const world = unlocked();
+    const model = make(world);
+    await model.startCreate();
+    model.confirmWrittenDown();
+    const words = PHRASE.split(" ");
+    for (const position of model.verifyChallenge) await model.select(model.verifyChips.find((c) => c.word === words[position] && !c.used)!.id);
+    expect(model.step).toBe("done");
+    noteFunded(model.walletId!, Math.floor(world.clock / 1000));
+    expect(backupReminder(model.walletId!, later(world), true)).not.toBeNull();
   });
 });

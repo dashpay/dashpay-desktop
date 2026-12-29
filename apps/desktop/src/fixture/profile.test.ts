@@ -159,11 +159,13 @@ describe("dashpay_prepare_avatar and the upload (DP4-02's calls, DP4-03 D19)", (
 });
 
 describe("the avatar scenarios (DP4-03 D13)", () => {
-  it("dashpay-avatars shows others' pictures; dashpay-pictures-off only the own", async () => {
+  it("dashpay-avatars shows contacts' pictures, no one else's; dashpay-pictures-off only the own", async () => {
     install("dashpay-avatars");
     expect(await cmd.loadContactPictures()).toBe(true);
     expect(await cmd.dashpayAvatar(W, IDENTITY.bob, "small")).not.toBeNull();
     expect(await cmd.dashpayAvatar(W, IDENTITY.carol, "small")).toBeNull();
+    // A request received, a request sent, a stranger.
+    for (const id of [IDENTITY.grace, IDENTITY.frank, IDENTITY.mallory]) expect(await cmd.dashpayAvatar(W, id, "small")).toBeNull();
     install("dashpay-pictures-off");
     expect(await cmd.loadContactPictures()).toBe(false);
     expect(await cmd.dashpayAvatar(W, IDENTITY.bob, "small")).toBeNull();

@@ -6,7 +6,7 @@
 // The fee is the whole reserve here; Platform charges what it meters.
 
 import type { AppError } from "../api/generated/commands";
-import type { FlowKindName, MarketplaceHistoryEvent, MarketplaceName } from "../api/generated/types";
+import type { FlowKindName, MarketplaceHistoryEvent, MarketplaceName, OldIdentityCheck } from "../api/generated/types";
 import { IDENTITY } from "./dashpay";
 import type { Ctx, Handlers } from "./handlers";
 import type { World } from "./scenarios";
@@ -28,10 +28,24 @@ interface Deps {
   wallet: (w: World, walletId: string) => unknown;
   identityOf: (w: World, walletId: string, identity: string) => World["dashpay"]["identities"][number];
   writeLease: (ctx: Ctx, walletId: string, grant: string, flows: FlowKindName[], quote: bigint) => () => void;
+  requireAsked: (w: World, grant: string) => void;
   isIdentityId: (s: string) => boolean;
+  /** `identity` when it is one of this wallet's, else `null`. */
+  ownIdentity: (w: World, walletId: string, identity: string) => World["dashpay"]["identities"][number] | null;
   /** The owner of a DPNS name outside the marketplace world (the DashPay directory's), if any. */
   domainOwner: (w: World, walletId: string, label: string) => string | null;
 }
+
+/** Private keys of other identities, by what the engine answers for them: never a real key. */
+const OLD_KEYS: Record<string, OldIdentityCheck> = {
+  "fixture-key-carol": { kind: "ready", identity: IDENTITY.carol, names: [] },
+  "fixture-key-dave": { kind: "ready", identity: IDENTITY.dave, names: [] },
+  "fixture-key-empty": { kind: "noUsernames", identity: IDENTITY.carol },
+  "fixture-key-master": { kind: "masterKey", identity: IDENTITY.carol },
+  "fixture-key-transfer": { kind: "keyCannotSign", identity: IDENTITY.carol },
+  "fixture-key-mainnet": { kind: "wrongNetwork" },
+  "fixture-key-address": { kind: "noIdentity" },
+};
 
 const event = (kind: MarketplaceHistoryEvent["kind"], daysAgo: number, extra: Partial<MarketplaceHistoryEvent> = {}): MarketplaceHistoryEvent => ({
   kind,
@@ -101,6 +115,26 @@ export function marketplaceHandlers(d: Deps): Handlers {
     if (!n) throw d.fail("invalid_argument", `no such name: ${name}`);
     return n;
   };
+  /** A name of the wallet's own identity is a DPNS name like any other, listed here or not. */
+  const ownName = (w: World, walletId: string, identity: string, name: string) => {
+    const label = d.identityOf(w, walletId, identity).names.find((n) => n.toLowerCase() === name.trim().toLowerCase());
+    if (label !== undefined && !market(w).names.some((x) => x.normalizedLabel === label.toLowerCase())) {
+      market(w).names = [...market(w).names, entry(label, identity, null, 90)].sort((a, b) => a.normalizedLabel.localeCompare(b.normalizedLabel));
+    }
+    return find(w, name);
+  };
+  /** platform-wallet's bookkeeping after a transfer: the sender loses the label, and with it a main
+   * name; a recipient that is the wallet's own gains it. */
+  const moveLabel = (w: World, walletId: string, from: string, to: string, label: string) => {
+    const sender = d.identityOf(w, walletId, from);
+    sender.names = sender.names.filter((n) => n.toLowerCase() !== label.toLowerCase());
+    if (sender.mainName?.toLowerCase() === label.toLowerCase()) sender.mainName = sender.names[0] ?? null;
+    const recipient = d.ownIdentity(w, walletId, to);
+    if (recipient && !recipient.names.some((n) => n.toLowerCase() === label.toLowerCase())) {
+      recipient.names = [...recipient.names, label];
+      recipient.mainName ??= label;
+    }
+  };
   const record = (w: World, n: MarketplaceName, e: MarketplaceHistoryEvent) => {
     (market(w).history[n.normalizedLabel] ??= []).unshift(e);
   };
@@ -162,9 +196,10 @@ export function marketplaceHandlers(d: Deps): Handlers {
     },
     marketplace_set_price: ({ walletId, identity, name, price, grant }, ctx) => {
       identityArg(identity);
-      const n = find(ctx.world, name);
+      const n = ownName(ctx.world, walletId, identity, name);
       owned(n, identity);
       if (BigInt(price) <= 0n) throw d.fail("invalid_argument", "price must be above zero");
+      d.requireAsked(ctx.world, grant);
       charge(ctx, walletId, identity, grant, DOCUMENT_10K_CREDITS)();
       record(ctx.world, n, event("priceSet", 0, { price }));
       return update(ctx.world, n, { price });
@@ -190,12 +225,36 @@ export function marketplaceHandlers(d: Deps): Handlers {
     marketplace_transfer: ({ walletId, identity, name, recipient, grant }, ctx) => {
       identityArg(identity);
       identityArg(recipient);
-      const n = find(ctx.world, name);
+      const n = ownName(ctx.world, walletId, identity, name);
       owned(n, identity);
       if (recipient === identity) throw d.fail("invalid_argument", "the recipient already owns this name");
-      charge(ctx, walletId, identity, grant, DOCUMENT_10K_CREDITS)();
+      d.requireAsked(ctx.world, grant);
+      const spend = charge(ctx, walletId, identity, grant, DOCUMENT_10K_CREDITS);
+      moveLabel(ctx.world, walletId, identity, recipient, n.label);
+      spend();
       record(ctx.world, n, event("transferred", 0, { from: identity, to: recipient }));
       return update(ctx.world, n, { ownerId: recipient, price: null, transferredAtMs: NOW_MS });
+    },
+    old_identity_check: ({ walletId, identity, key }, { world }) => {
+      d.identityOf(world, walletId, identity);
+      const known = OLD_KEYS[key.trim()];
+      if (known === undefined) return { kind: "notAKey" };
+      if (known.kind !== "ready") return known;
+      if (known.identity === identity) return { kind: "sameIdentity" };
+      const names = market(world).names.filter((n) => n.ownerId === known.identity).map((n) => n.label);
+      return names.length === 0 ? { kind: "noUsernames", identity: known.identity } : { kind: "ready", identity: known.identity, names };
+    },
+    old_identity_transfer: ({ walletId, identity, from, name, key }, { world }) => {
+      d.identityOf(world, walletId, identity);
+      const known = OLD_KEYS[key.trim()];
+      const n = find(world, name);
+      if (n.ownerId === identity) return null;
+      if (known?.kind !== "ready") throw d.fail("invalid_argument", "the key cannot sign for a username");
+      if (known.identity !== from) throw d.fail("invalid_argument", "the key is not of the identity shown");
+      owned(n, from);
+      record(world, n, event("transferred", 0, { from, to: identity }));
+      update(world, n, { ownerId: identity, price: null, transferredAtMs: NOW_MS });
+      return null;
     },
   };
 }

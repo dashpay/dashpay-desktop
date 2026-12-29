@@ -4,7 +4,7 @@
 //! platform-wallet derives them with ZIP-32 from the seed
 //! (`OrchardKeySet::from_seed`, `m_orchard/32'/coin'/account'`, coin 5 on
 //! mainnet and 1 elsewhere), as iOS and Android do through the FFI; the
-//! wallet spends from account 0. Two scopes reach them, and nothing else of
+//! wallet spends from account 0 and collects tips from identity accounts. Two scopes reach them, and nothing else of
 //! the wallet ([`SignerScope::allows`] refuses them every BIP32 key):
 //!
 //! - [`SignerScope::ShieldedView`], grant-less like the DashPay crypto
@@ -17,7 +17,12 @@
 //!   and no signer. The key set leaves the vault for that one spend; the
 //!   engine charges the spend to the grant before it asks.
 
+use hkdf::Hkdf;
+use hkdf::hmac::{Hmac, Mac};
 use platform_wallet::wallet::shielded::{OrchardKeySet, is_shielded_identity_account};
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
 use crate::SignerError;
 use crate::signer::{SignerScope, VaultSigner, WalletSigner};
@@ -27,7 +32,11 @@ use crate::vault::Vault;
 /// The Orchard account the wallet uses.
 pub const SHIELDED_ACCOUNT: u32 = 0;
 
-/// The spend authority of a wallet's Orchard account 0, issued under a
+/// The HKDF salt of the key that tags a shielded move's record
+/// ([`ShieldedSpendKey::move_record_tag`]): no other value is keyed by it.
+const MOVE_RECORD_SALT: &[u8] = b"dashwallet-desktop:shielded-move-record:v1";
+
+/// The spend authority of a wallet's Orchard account, issued under a
 /// `PlatformOp` grant. Holds no secret: the key set is derived when
 /// [`Self::keys`] is called, which stops working once the vault locks,
 /// changes unlock scope or changes its passphrase (or the grant's hold
@@ -52,9 +61,41 @@ impl ShieldedSpendKey {
 
     /// The account's key set, spend authority included.
     pub fn keys(&self) -> Result<OrchardKeySet, SignerError> {
+        self.account_keys(SHIELDED_ACCOUNT)
+    }
+
+    /// The tag of a shielded move's record: HMAC-SHA256 of `message` under
+    /// a key HKDF-SHA256 derives from the wallet's seed for move records
+    /// alone, bound to the wallet. A lease's own key and the vault's give
+    /// the same tag; neither the seed nor the derived key leaves the vault.
+    pub fn move_record_tag(&self, message: &[u8]) -> Result<[u8; 32], SignerError> {
+        let wallet = self.wallet_id();
+        self.signer.with_seed(|seed| {
+            let mut key = Zeroizing::new([0u8; 32]);
+            Hkdf::<Sha256>::new(Some(MOVE_RECORD_SALT), seed)
+                .expand(&wallet, &mut key[..])
+                .map_err(|_| SignerError::Derivation("hkdf".into()))?;
+            let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&key[..])
+                .map_err(|_| SignerError::Derivation("hmac".into()))?;
+            mac.update(message);
+            Ok(mac.finalize().into_bytes().into())
+        })
+    }
+
+    /// Whether `tag` is [`Self::move_record_tag`] of `message`, compared in
+    /// constant time.
+    pub fn verify_move_record_tag(&self, message: &[u8], tag: &[u8]) -> Result<bool, SignerError> {
+        let want = self.move_record_tag(message)?;
+        Ok(bool::from(want[..].ct_eq(tag)))
+    }
+
+    pub fn account_keys(&self, account: u32) -> Result<OrchardKeySet, SignerError> {
+        if account != SHIELDED_ACCOUNT && !is_shielded_identity_account(account) {
+            return Err(SignerError::PathNotAllowed("Orchard account".into()));
+        }
         let network = self.signer.network();
         self.signer
-            .with_seed(|seed| orchard_keys(seed, network, SHIELDED_ACCOUNT))
+            .with_seed(|seed| orchard_keys(seed, network, account))
     }
 }
 
@@ -68,6 +109,44 @@ fn orchard_keys(
 }
 
 impl Vault {
+    /// The identity's DIP-13 master key hash and dedicated external Orchard
+    /// address, derived together so a restored slot can be checked before use.
+    pub fn shielded_tip_address(
+        &self,
+        wallet: &WalletId,
+        index: u32,
+    ) -> Result<([u8; 20], [u8; 43]), crate::VaultError> {
+        use platform_wallet::wallet::identity::network::{
+            MASTER_KEY_INDEX, derive_identity_auth_key_hash_from_master,
+        };
+        let account = platform_wallet::shielded_identity_account_index(index)
+            .map_err(|e| crate::VaultError::Internal(e.to_string()))?;
+        let signer = self.prompt_free_signer(wallet, SignerScope::ShieldedView)?;
+        let network = signer.network();
+        signer
+            .with_seed(|seed| {
+                let master = key_wallet::bip32::ExtendedPrivKey::new_master(network, seed)
+                    .map_err(|e| SignerError::Derivation(e.to_string()))?;
+                let hash = derive_identity_auth_key_hash_from_master(
+                    &master,
+                    network,
+                    index,
+                    MASTER_KEY_INDEX,
+                )
+                .map_err(|e| SignerError::Derivation(e.to_string()))?;
+                Ok((
+                    hash,
+                    orchard_keys(seed, network, account)?
+                        .default_address
+                        .to_raw_address_bytes(),
+                ))
+            })
+            .map_err(|e| match e {
+                SignerError::Locked => crate::VaultError::Locked,
+                e => crate::VaultError::Internal(e.to_string()),
+            })
+    }
+
     /// The [`ShieldedSpendKey`] of `wallet`, authorized by a redeemed
     /// `PlatformOp` grant for that wallet whose `max_credits` is not 0 (a
     /// spend's quote is in credits); any other grant is

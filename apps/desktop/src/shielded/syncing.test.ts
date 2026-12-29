@@ -94,8 +94,8 @@ describe("Shielded syncing adapter (DEC-1058)", () => {
   // account; a real catch-up keeps "still syncing".
   it("names the cause of the wait: the lock, a mixing-only unlock, a watch-only wallet, or the sync", () => {
     const cases: [ShieldedStatus["account"], string][] = [
-      ["locked", "Shielded starts syncing when you unlock the wallet. Unlock it, then try again once the sync finishes."],
-      ["mixingOnly", "The wallet is unlocked for mixing only, so Shielded can't sync. Unlock it fully, then try again once the sync finishes."],
+      ["locked", "Unlock the wallet to sync Shielded, then try again."],
+      ["mixingOnly", "Unlock the wallet fully to sync Shielded, then try again."],
       ["watchOnly", "Shielded isn't available in a watch-only wallet."],
       ["bound", "Shielded is still syncing. Try again when it finishes."],
       ["binding", "Shielded is still syncing. Try again when it finishes."],

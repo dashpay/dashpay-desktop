@@ -4,14 +4,17 @@
 import { useId, useRef, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
 import type { ContactSummaryInfo, UserHit } from "../../api/generated/types";
 import { Chip, DashButton, VisuallyHidden } from "../../components/basics";
-import { avatarLetters, initials, moveFocus, NETWORK_SHOWN, relationTitle, rowChips, rowNote, shownName, subtitle, type Group, type RowChip } from "../../contacts/model";
+import { avatarLetters, moveFocus, NETWORK_SHOWN, publicly, relationTitle, rowChips, rowNote, shownName, subtitle, type Group, type RowChip } from "../../contacts/model";
 import { useT } from "../../i18n";
+import { Leaving, useLeavingRows, type LeavingProps } from "../../components/leavingRows";
 import { Avatar } from "./Avatar";
+import { staying } from "./afterAction";
+import { isArriving, REMOVED_CONTACTS, useWithPinned } from "./RequestButtons";
 
 /** A row's chips, each with what it means as its tooltip. */
 export function RowChips({ chips, testIds = false }: { chips: RowChip[]; testIds?: boolean }) {
   return chips.map((chip) => (
-    <span key={chip.id} title={chip.detail} data-testid={testIds ? `contact-chip-${chip.id}` : undefined}>
+    <span key={chip.id} title={chip.detail} data-chip={chip.id} data-testid={testIds ? `contact-chip-${chip.id}` : undefined}>
       <Chip tone={chip.tone}>{chip.text}</Chip>
     </span>
   ));
@@ -29,22 +32,27 @@ export function Row({
   sub,
   trailing,
   after,
+  item,
   ...button
-}: { letters: string; identity: string; name: string; sub: string | null; trailing: ReactNode; after?: ReactNode } & ButtonHTMLAttributes<HTMLButtonElement> &
+}: { letters: string; identity: string; name: string; sub: string | null; trailing: ReactNode; after?: ReactNode; item?: LeavingProps } & ButtonHTMLAttributes<HTMLButtonElement> &
   Record<`data-${string}`, string | undefined>) {
   return (
-    <li className={after ? "contact-row-item has-actions" : undefined}>
-      <button type="button" className="contact-row tx-row" {...button}>
+    <li className={after ? "contact-row-item has-actions" : undefined} {...item}>
+      <button type="button" className="contact-row tx-row ph-row" {...button}>
         <Avatar letters={letters} identity={identity} />
-        <span className="contact-row-text tx-row-text">
-          <span className="contact-row-name tx-row-title">{name}</span>
-          {sub && (
-            <span className="contact-row-username">
-              <bdi>{sub}</bdi>
+        <span className="contact-row-body ph-stack">
+          <span className="contact-row-text tx-row-text">
+            <span className="contact-row-name tx-row-title">
+              <bdi>{name}</bdi>
             </span>
-          )}
+            {sub && (
+              <span className="contact-row-username">
+                <bdi>{sub}</bdi>
+              </span>
+            )}
+          </span>
+          <span className="contact-row-trailing">{trailing}</span>
         </span>
-        <span className="contact-row-trailing">{trailing}</span>
       </button>
       {after}
     </li>
@@ -52,19 +60,25 @@ export function Row({
 }
 
 export function ContactGroups({
-  groups,
+  groups: listed,
   selected,
   onSelect,
   onToggleHidden,
   rowActions,
+  requestsNote,
 }: {
   groups: Group[];
   selected: string | null;
   onSelect: (id: string) => void;
   onToggleHidden: () => void;
   rowActions?: RowActions;
+  /** Said once under the requests. */
+  requestsNote?: ReactNode;
 }) {
   const list = useRef<HTMLDivElement>(null);
+  const groups = useWithPinned(listed);
+  // A group whose every row the user removed collapses as one, its title with it.
+  const leaving = useLeavingRows("contact-groups", groups, (g) => g.section, { marks: (g) => g.contacts.map((c) => [REMOVED_CONTACTS, c.contact] as const) });
   // Arrows, Home and End move between the rows of the open groups, across groups (D13).
   const onKeyDown = (e: KeyboardEvent) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>("[data-contact]");
@@ -73,12 +87,14 @@ export function ContactGroups({
     const next = moveFocus(ids, row.dataset.contact ?? null, e.key);
     if (next === null) return;
     e.preventDefault();
-    list.current?.querySelector<HTMLElement>(`[data-contact="${CSS.escape(next)}"]`)?.focus();
+    staying(list.current?.querySelectorAll<HTMLElement>(`[data-contact="${CSS.escape(next)}"]`) ?? [])[0]?.focus();
   };
   return (
     <div className="tx-groups" ref={list} onKeyDown={onKeyDown} data-testid="contacts-groups">
-      {groups.map((g) => (
-        <ContactGroup key={g.section} group={g} selected={selected} onSelect={onSelect} onToggle={onToggleHidden} rowActions={rowActions} />
+      {leaving.shown.map(({ row: g, key, leaving: going }) => (
+        <Leaving key={key} leaving={going} onGone={() => leaving.done(key)}>
+          {(leave) => <ContactGroup group={g} selected={selected} onSelect={onSelect} onToggle={onToggleHidden} rowActions={rowActions} note={g.section === "requests" && requestsNote} leave={leave} />}
+        </Leaving>
       ))}
     </div>
   );
@@ -90,18 +106,23 @@ function ContactGroup({
   onSelect,
   onToggle,
   rowActions,
+  note: groupNote,
+  leave,
 }: {
+  leave: LeavingProps;
   group: Group;
   selected: string | null;
   onSelect: (id: string) => void;
   onToggle: () => void;
   rowActions?: RowActions;
+  note?: ReactNode;
 }) {
   const titleId = useId();
   const rowsId = useId();
+  const rows = useLeavingRows(REMOVED_CONTACTS, group.contacts, (c) => c.contact);
   return (
-    <section className="tx-group card-l1" aria-labelledby={titleId} data-testid={`contacts-group-${group.section}`}>
-      <h2 className="contacts-group-title" id={titleId}>
+    <section className={`tx-group card-l1 ph-section contacts-group-${group.section}`} aria-labelledby={titleId} data-testid={`contacts-group-${group.section}`} {...leave}>
+      <h2 className="contacts-group-title ph-group-title" id={titleId}>
         {group.collapsible ? (
           <button type="button" className="contacts-disclosure" aria-expanded={group.open} aria-controls={rowsId} onClick={onToggle}>
             {group.title}
@@ -111,12 +132,14 @@ function ContactGroup({
         )}
       </h2>
       {group.open && (
-        <ul className="tx-group-rows" id={rowsId}>
-          {group.contacts.map((c) => {
+        <ul className="tx-group-rows ph-group" id={rowsId}>
+          {rows.shown.map(({ row: c, key, leaving }) => {
             const note = rowNote(c);
             return (
+              <Leaving key={key} leaving={leaving} onGone={() => rows.done(key)}>
+                {(leave) => (
               <Row
-                key={c.contact}
+                item={leave}
                 letters={avatarLetters(c)}
                 identity={c.contact}
                 name={shownName(c)}
@@ -129,14 +152,18 @@ function ContactGroup({
                 }
                 data-testid="contact-row"
                 data-contact={c.contact}
+                data-arriving={(group.section === "contacts" && isArriving(c.contact)) || undefined}
                 aria-current={selected === c.contact ? "true" : undefined}
                 onClick={() => onSelect(c.contact)}
                 after={rowActions?.(c)}
               />
+                )}
+              </Leaving>
             );
           })}
         </ul>
       )}
+      {groupNote}
     </section>
   );
 }
@@ -147,6 +174,7 @@ function ContactGroup({
  * included), so nothing moves when it arrives. */
 export function NetworkResults({
   state,
+  slow,
   shown,
   more,
   onRetry,
@@ -154,6 +182,8 @@ export function NetworkResults({
   onMore,
 }: {
   state: "loading" | "error" | "done";
+  /** The error is the engine's deadline (`platform.timeout`). */
+  slow: boolean;
   shown: UserHit[];
   more: boolean;
   onRetry: () => void;
@@ -202,32 +232,27 @@ export function NetworkResults({
       )}
       {state === "error" && (
         <p className="contacts-network-note" role="alert" data-testid="contacts-network-error">
-          {t("contacts.searchFailed")}{" "}
+          {t(slow ? "common.tookTooLong" : "contacts.searchFailed")}{" "}
           <DashButton variant="tintedBlue" size="small" onClick={onRetry}>
             {t("contacts.tryAgain")}
           </DashButton>
         </p>
       )}
-      {state === "done" && shown.length === 0 && (
-        <p className="contacts-network-note" data-testid="contacts-network-none">
-          {t("contacts.noUsernames")}
-        </p>
-      )}
       {state === "done" && shown.length > 0 && (
         <ul className="tx-group-rows" ref={rows} onKeyDown={onKeyDown}>
           {shown.map((h) => {
-            const name = h.displayName?.trim() || h.username;
+            const user = publicly(h);
+            const name = shownName(user);
             return (
               <Row
                 key={h.identity}
-                letters={initials(name)}
+                letters={avatarLetters(user)}
                 identity={h.identity}
                 name={name}
-                sub={name === h.username ? null : `@${h.username}`}
+                sub={subtitle(user)}
                 trailing={
                   <>
                     {h.relation !== "stranger" && <span className="contact-row-note">{relationTitle(h.relation)}</span>}
-                    {h.unverified && <Chip tone="warning">{t("contacts.unverified")}</Chip>}
                   </>
                 }
                 data-testid="network-row"

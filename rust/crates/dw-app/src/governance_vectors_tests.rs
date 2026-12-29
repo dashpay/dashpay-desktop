@@ -18,7 +18,7 @@ use dw_engine::governance::{
     GovernanceSyncPhase, GovernanceSyncState, MasternodeType, MyProposal, MyProposalState,
     NameVoteCast, NameVotingKey, ProposalCounts, ProposalDetail, ProposalField, ProposalPreview,
     ProposalRow, ProposalStatus, SignalTallies, SubmitRefusal, SubmitWait, SuperblockDate,
-    VoteCast, VoteOutcome, VoteSignal, VoteTally, VotingMasternode, WeightRange,
+    UnsentVote, VoteCast, VoteOutcome, VoteSignal, VoteTally, VotingMasternode, WeightRange,
 };
 use serde_json::{Value, json};
 
@@ -168,6 +168,11 @@ fn build() -> Value {
             collateral_resolved: true,
             current_vote: Some(VoteOutcome::Yes),
             vote_time: Some(1_789_000_000),
+            change_after: Some(1_789_003_600),
+            unsent_vote: Some(UnsentVote {
+                outcome: VoteOutcome::Yes,
+                missed: false,
+            }),
             key_holders: 1,
             key_last_vote: None,
             key_last_vote_time: None,
@@ -181,6 +186,8 @@ fn build() -> Value {
             collateral_resolved: false,
             current_vote: None,
             vote_time: None,
+            change_after: None,
+            unsent_vote: None,
             key_holders: 2,
             key_last_vote: Some(VoteOutcome::Abstain),
             key_last_vote_time: Some(1_789_200_000),

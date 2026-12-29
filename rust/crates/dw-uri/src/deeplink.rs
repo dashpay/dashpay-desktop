@@ -24,6 +24,7 @@ use zeroize::Zeroizing;
 
 use crate::connect;
 use crate::ext::{self, PaymentRequest};
+use crate::sign;
 
 /// Where a link should go.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,8 +38,11 @@ pub enum DeepLink {
     /// `dashpay://connect` App Connect request (whole URI); see
     /// [`crate::connect::parse`].
     DashConnect(String),
-    /// A `dashpay://` link whose verb this wallet does not know, such as
-    /// `sign`: it needs a newer wallet.
+    /// `dashpay://sign` App Connect transition signing request (whole URI); see
+    /// [`crate::sign::parse`].
+    DashSign(String),
+    /// A `dashpay://` link whose verb this wallet does not know: it needs a
+    /// newer wallet.
     NeedsNewerWallet,
     /// A link for the Uphold integration (contains `uphold`).
     Integration(String),
@@ -144,6 +148,9 @@ pub fn classify_link(input: &str) -> DeepLink {
     }
     if connect::is_connect_link(trimmed) {
         return DeepLink::DashConnect(trimmed.to_owned());
+    }
+    if sign::is_sign_link(trimmed) {
+        return DeepLink::DashSign(trimmed.to_owned());
     }
     if trimmed.contains("uphold") {
         return DeepLink::Integration(trimmed.to_owned());

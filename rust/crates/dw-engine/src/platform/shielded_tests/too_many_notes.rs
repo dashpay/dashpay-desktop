@@ -10,6 +10,23 @@ use dpp::shielded::{
 use super::super::shielded_bound::max_notes;
 use super::*;
 
+#[test]
+fn the_library_note_limit_has_the_same_refusal_as_the_quote() {
+    let error = pool::spend_error(PlatformWalletError::ShieldedTooManyNotes {
+        required_notes: 9,
+        max_notes: 7,
+    });
+    assert_eq!(error.code(), "shielded.too_many_notes");
+    assert_eq!(
+        error,
+        ShieldedError::TooManyNotes {
+            notes: 9,
+            max: 7,
+            most: 0,
+        }
+    );
+}
+
 /// One note's value: the fee of seven actions is under a third of it.
 const VALUE: u64 = 10 * NOTE;
 
@@ -77,12 +94,28 @@ async fn spend(
     grant: &str,
 ) -> Result<ShieldedSpendState, ShieldedError> {
     match kind {
-        Kind::Send => (pool::send(s, wallet, lib, (&payee_text(), credits), None, grant, false))
-            .await
-            .map(|o| o.state),
-        Kind::ToCore => (pool::unshield(s, wallet, lib, credits, None, grant, false))
-            .await
-            .map(|o| o.state),
+        Kind::Send => (pool::send(
+            s,
+            wallet,
+            lib,
+            (&payee_text(), credits),
+            None,
+            grant,
+            Default::default(),
+        ))
+        .await
+        .map(|o| o.state),
+        Kind::ToCore => (pool::unshield(
+            s,
+            wallet,
+            lib,
+            credits,
+            None,
+            grant,
+            (false, crate::platform::MovePurpose::Own),
+        ))
+        .await
+        .map(|o| o.state),
         Kind::ToPlatform => {
             (pool::unshield_to_platform(s, wallet, lib, credits, None, grant, false))
                 .await

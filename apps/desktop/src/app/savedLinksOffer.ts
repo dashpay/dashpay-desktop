@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Backend } from "../api/backend";
+import { layoutClass } from "./layout";
 import { liveLinkCount, offerReady, offerTarget } from "./savedLinks";
 import { navigate, ui } from "./ui";
 
@@ -39,7 +40,7 @@ export function useSavedLinksOffer(backend: Backend, s: { hasWallet: boolean; lo
     welcome.current = false;
     backend.stashedLinks().then(
       (links) => {
-        const target = offerTarget(links, afterOnboarding);
+        const target = offerTarget(links, afterOnboarding, layoutClass() === "compact");
         if (target === null || !offerReady({ pending: true, ...now.current })) return;
         // A live link applied since the offer was armed has opened its page (the claim screen, Pay,
         // a contact): while the wallets loaded, or while this read was out and `now` (refreshed

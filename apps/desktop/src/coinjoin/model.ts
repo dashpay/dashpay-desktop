@@ -5,7 +5,7 @@
 // mobile parts, dash-qt and Core verbatim for the rest (research 02 §9, the Swift app's
 // `L10n+CoinJoin.swift`).
 
-import { armedFor } from "../settings/autoLock";
+import { errorMessage } from "../api/errorText";
 import { hasCode } from "../api/backend";
 import type { CoinJoinBalances, CoinJoinLimits, CoinJoinPoolMessage, CoinJoinPoolState, CoinJoinSettings, CoinJoinStatus, CoinJoinStatusCode, LockStateName } from "../api/generated/types";
 import { messageTable, t } from "../i18n";
@@ -13,9 +13,6 @@ import { en } from "../i18n/en";
 import { failureText } from "../onboarding/model";
 
 export const CoinJoinText = {
-  get subtitle() {
-    return t("coinjoin.subtitle");
-  },
   get start() {
     return t("coinjoin.start");
   },
@@ -83,12 +80,6 @@ export const CoinJoinText = {
   get levelTitle() {
     return t("coinjoin.levelTitle");
   },
-  get levelSubtitle() {
-    return t("coinjoin.levelSubtitle");
-  },
-  get levelLive() {
-    return t("coinjoin.levelLive");
-  },
   custom: (rounds: number) => t("coinjoin.custom", { rounds }),
   get customHint() {
     return t("coinjoin.customHint");
@@ -105,13 +96,6 @@ export const CoinJoinText = {
   get mixingOnly() {
     return t("coinjoin.mixingOnly");
   },
-  get mixingOnlyHow() {
-    return t("coinjoin.mixingOnlyHow");
-  },
-  autoLock: (after: string) => t("coinjoin.autoLock", { after }),
-  get persists() {
-    return t("coinjoin.persists");
-  },
   get vaultLocked() {
     return t("coinjoin.vaultLocked");
   },
@@ -125,9 +109,6 @@ export const CoinJoinText = {
   get enableFeatures() {
     return t("coinjoin.enableFeatures");
   },
-  get enableFeaturesTip() {
-    return t("coinjoin.enableFeaturesTip");
-  },
   get mixingRounds() {
     return t("coinjoin.mixingRounds");
   },
@@ -137,26 +118,14 @@ export const CoinJoinText = {
   get targetBalance() {
     return t("coinjoin.targetBalance");
   },
-  get targetBalanceTip() {
-    return t("coinjoin.targetBalanceTip");
-  },
   get multiSession() {
     return t("coinjoin.multiSession");
-  },
-  get multiSessionTip() {
-    return t("coinjoin.multiSessionTip");
   },
   get parallelSessions() {
     return t("coinjoin.parallelSessions");
   },
-  get parallelSessionsTip() {
-    return t("coinjoin.parallelSessionsTip");
-  },
   get inputsPerDenomination() {
     return t("coinjoin.inputsPerDenomination");
-  },
-  get inputsPerDenominationTip() {
-    return t("coinjoin.inputsPerDenominationTip");
   },
   get denomsTarget() {
     return t("coinjoin.denomsTarget");
@@ -371,6 +340,8 @@ export interface ViewInputs {
   readError?: unknown;
   /** An amount with its unit ("1.2345 tDASH"). */
   amount: (duffs: number) => string;
+  /** How a minimum is written: to the duff, so what it names is enough. `amount` by default. */
+  exact?: (duffs: number) => string;
   /** Discreet mode: amounts show as this instead. */
   masked: string | null;
   /** The wallet's total balance; undefined until read. */
@@ -424,7 +395,7 @@ const actionLabel = (kind: ViewActionKind): string => {
 const action = (kind: ViewActionKind, disabled = false): ViewAction => ({ kind, disabled, label: actionLabel(kind) });
 
 /** S1–S14: the first row that matches wins. */
-export function coinjoinView({ status, readFailed, readError, amount, masked, total, start, now }: ViewInputs): CoinJoinView {
+export function coinjoinView({ status, readFailed, readError, amount, exact = amount, masked, total, start, now }: ViewInputs): CoinJoinView {
   const base = { line: null, percent: null, progressed: false, mixed: null, onHome: false, dismissable: false, busy: false };
   if (readFailed) return { ...base, state: "readFailed", title: CoinJoinText.readFailed, line: failureText(readError), action: action("retry") };
   if (!status) return { ...base, state: "loading", title: "", action: null };
@@ -481,7 +452,7 @@ export function coinjoinView({ status, readFailed, readError, amount, masked, to
   if (status.stopReason === "sessionClosed") return stoppedBy("error", CoinJoinText.stoppedSession);
   if (status.stopReason === "walletUnloaded") return stoppedBy("error", CoinJoinText.stoppedWallet);
   if (u?.kind === "insufficientFunds")
-    return { ...facts, state: "tooLittle", title: CoinJoinText.notStarted, line: CoinJoinText.minimumBalance(amount(u.minDuffs)), action: action("start", true) };
+    return { ...facts, state: "tooLittle", title: CoinJoinText.notStarted, line: CoinJoinText.minimumBalance(exact(u.minDuffs)), action: action("start", true) };
   if (full) return { ...facts, state: "done", title: CoinJoinText.fullyMixed, action: action("start") };
   // After the user's own Stop, or once the wallet has mixing progress (a restart or a Settings
   // turn-off mid-mix), it says Mixing stopped as Home does (0.1.x row 25, issue 1683); before any run it
@@ -509,21 +480,21 @@ export function announcement(view: CoinJoinView): string {
   return running || !view.line ? view.title : t("coinjoin.announcement", { title: view.title, line: view.line });
 }
 
-/** What a refused settings write says (D11): the engine's `invalid_argument` names the field. */
+/** What a refused settings write says (D11): why, where the app has words for it. */
 export function settingsFailureText(e: unknown): string {
-  if (hasCode(e, "invalid_argument")) return CoinJoinText.notSaved(e.message);
+  if (hasCode(e, "invalid_argument")) return CoinJoinText.notSaved(errorMessage(e));
   return failureText(e);
 }
 
 /** What a failed Start or Stop says (D9). */
-export function actionFailureText(e: unknown, amount: (duffs: number) => string): string {
+export function actionFailureText(e: unknown, exact: (duffs: number) => string): string {
   if (hasCode(e, "coinjoin.vault_locked")) return CoinJoinText.vaultLocked;
   if (hasCode(e, "coinjoin.disabled")) return CoinJoinText.disabled;
   if (hasCode(e, "coinjoin.watch_only")) return CoinJoinText.watchOnly;
   if (hasCode(e, "coinjoin.move_running")) return CoinJoinText.moveRunning;
   if (hasCode(e, "coinjoin.insufficient_funds")) {
     const min = e.data?.kind === "limit" ? e.data.duffs : null;
-    return min === null ? t("coinjoin.minimumBalanceUnknown") : CoinJoinText.minimumBalance(amount(min));
+    return min === null ? t("coinjoin.minimumBalanceUnknown") : CoinJoinText.minimumBalance(exact(min));
   }
   return failureText(e);
 }
@@ -546,6 +517,8 @@ export interface ResumeInputs {
   syncing: boolean;
   /** An amount with its unit. */
   amount: (duffs: number) => string;
+  /** How a minimum is written: to the duff, so what it names is enough. `amount` by default. */
+  exact?: (duffs: number) => string;
   /** Discreet mode: the wallet's own amounts show as this instead. */
   masked: string | null;
 }
@@ -554,38 +527,21 @@ export interface ResumeInputs {
  * an earlier round still holds: with no plain coins to mix, and no unfinished denominations beyond
  * what may be held (the engine counts held ones as unfinished too), Return to Core comes first. Too
  * little in the wallet comes before that: returning coins to Core does not add to it. */
-export function resumeView(status: CoinJoinStatus | undefined, { lock, syncing, amount, masked }: ResumeInputs): ResumeView | null {
+export function resumeView(status: CoinJoinStatus | undefined, { lock, syncing, amount, exact = amount, masked }: ResumeInputs): ResumeView | null {
   if (!status || status.state !== "idle") return null;
   const u = status.unavailable;
   const b = status.balances;
   if (u?.kind === "watchOnly") return { kind: "watchOnly", short: CoinJoinText.watchOnly, reason: CoinJoinText.watchOnly };
   if (u?.kind === "disabled") return { kind: "settings", short: CoinJoinText.disabledTitle, reason: CoinJoinText.disabled };
-  if (u?.kind === "insufficientFunds") return { kind: "tooLittle", short: t("coinjoin.resume.tooLittleShort"), reason: CoinJoinText.minimumBalance(amount(u.minDuffs)) };
+  if (u?.kind === "insufficientFunds") return { kind: "tooLittle", short: t("coinjoin.resume.tooLittleShort"), reason: CoinJoinText.minimumBalance(exact(u.minDuffs)) };
   const heldOnly = b.heldFromMixing > 0 && b.plainMixable === 0 && b.mixableUnfinished <= b.heldFromMixing;
   if (heldOnly) return { kind: "held", short: t("coinjoin.resume.heldShort"), reason: t("coinjoin.resume.held", { amount: masked ?? amount(b.heldFromMixing) }) };
   if (lock === "locked") return { kind: "unlock", short: null, reason: t("coinjoin.resume.locked") };
   return { kind: "resume", short: null, reason: syncing ? t("coinjoin.resume.syncing") : null };
 }
 
-/** What the lock does to mixing, said under the CoinJoin page's button (the design's "Lock and
- * passphrase"), each on its own line: the lock state's line, and whether auto lock is on and
- * armed, which it is only while an encrypted vault is unlocked, fully or for mixing only
- * (settings/autoLock.ts): exactly when it would lock the wallet, with mixing going on. */
-export function coinjoinCaveats(lock: LockStateName | undefined, encrypted: boolean | undefined, autoLockSecs: number | null): { lock: string | null; autoLock: boolean } {
-  return { lock: lockLine(lock), autoLock: autoLockSecs !== null && armedFor(lock, encrypted) };
-}
-
-/** The lock state's line on the page (the design's "Lock and passphrase"). */
-export function lockLine(lock: LockStateName | undefined): string | null {
-  switch (lock) {
-    case "unlockedMixingOnly":
-      return CoinJoinText.mixingOnly;
-    case "unlocked":
-      return CoinJoinText.mixingOnlyHow;
-    default:
-      return null;
-  }
-}
+/** The lock state's line under the CoinJoin page's button (the design's "Lock and passphrase"). */
+export const lockLine = (lock: LockStateName | undefined): string | null => (lock === "unlockedMixingOnly" ? CoinJoinText.mixingOnly : null);
 
 // Mixing levels (D2): Android's `CoinJoinMode`, as engine rounds.
 
@@ -595,7 +551,6 @@ export interface Level {
   id: LevelId;
   title: string;
   rounds: number;
-  description: string;
   time: string;
 }
 
@@ -606,9 +561,6 @@ export const LEVELS: Level[] = [
       return t("coinjoin.level.intermediate.title");
     },
     rounds: 4,
-    get description() {
-      return t("coinjoin.level.intermediate.description");
-    },
     get time() {
       return t("coinjoin.level.intermediate.time", { minutes: 30 });
     },
@@ -619,9 +571,6 @@ export const LEVELS: Level[] = [
       return t("coinjoin.level.advanced.title");
     },
     rounds: 8,
-    get description() {
-      return t("coinjoin.level.advanced.description");
-    },
     get time() {
       return t("coinjoin.level.advanced.time");
     },

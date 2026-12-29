@@ -41,21 +41,22 @@ export function useExplainerSeen(walletId: string): boolean {
   return useSyncExternalStore(subscribe, () => seen(walletId));
 }
 
-export function CoinJoinExplainer({ onClose, onStart, returnFocus }: { onClose: () => void; onStart?: () => void; returnFocus: () => HTMLElement | null }) {
+/** `arm`: its Start mixing gives a phone's consent, so the tap that opened it cannot also press it. */
+export function CoinJoinExplainer({ onClose, onStart, returnFocus, arm = false }: { onClose: () => void; onStart?: () => void; returnFocus: () => HTMLElement | null; arm?: boolean }) {
   const t = useT();
   return (
-    <Sheet title={t("coinjoin.explainer.title")} width="small" testId="coinjoin-explainer" onClose={onClose} returnFocus={returnFocus}>
+    <Sheet title={t("coinjoin.explainer.title")} width="small" testId="coinjoin-explainer" slideOut onClose={onClose} returnFocus={returnFocus}>
       <div className="coinjoin-explainer">
-        {(["what", "rounds", "control", "cost", "pay"] as const).map((k) => (
+        {(["what", "rounds", "pay"] as const).map((k) => (
           <p key={k}>{t(`coinjoin.explainer.${k}`)}</p>
         ))}
       </div>
       <div className="sheet-actions">
-        <DashButton variant={onStart ? "tintedGray" : "filledBlue"} size="large" data-testid="coinjoin-explainer-close" onClick={onClose}>
+        <DashButton variant={onStart ? "tintedGray" : "filledBlue"} size="large" data-testid="coinjoin-explainer-close" data-dismiss onClick={onClose}>
           {t("coinjoin.explainer.close")}
         </DashButton>
         {onStart && (
-          <DashButton variant="filledBlue" size="large" data-testid="coinjoin-explainer-start" onClick={onStart}>
+          <DashButton variant="filledBlue" size="large" data-testid="coinjoin-explainer-start" arm={arm} onClick={onStart}>
             {CoinJoinText.start}
           </DashButton>
         )}

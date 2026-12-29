@@ -16,8 +16,8 @@ const VECTORS = JSON.parse(readFileSync(new URL("./vectors/governance.json", imp
 const install = (scenario: ScenarioName) => installFixture({ scenario });
 const grant = async () => (await cmd.authorize({ kind: "governance" }, W, PASS)).id;
 const towards = (identity: string) => ({ kind: "towardsIdentity", identity }) as const;
-const a11ce = async () => (await cmd.governanceContestedNames(W)).contests.find((c) => c.label === "a11ce")!;
-const stateOf = async (voter: string, label: string) => (await cmd.governanceContestedNames(W)).voters.find((v) => v.proTxHash === voter)!.current.find((s) => s.label === label);
+const a11ce = async () => (await cmd.governanceContestedNames(W, null)).contests.find((c) => c.label === "a11ce")!;
+const stateOf = async (voter: string, label: string) => (await cmd.governanceContestedNames(W, null)).voters.find((v) => v.proTxHash === voter)!.current.find((s) => s.label === label);
 
 beforeEach(() => {
   vi.stubGlobal("window", globalThis);
@@ -31,20 +31,20 @@ afterEach(() => {
 describe("fixture contested names", () => {
   it("reads MG-07's fixture as dw-app converts it", async () => {
     expect(FIXTURE_NAMES).toEqual(VECTORS.results.governance_contested_names);
-    expect(await cmd.governanceContestedNames(W)).toEqual(FIXTURE_NAMES);
+    expect(await cmd.governanceContestedNames(W, null)).toEqual(FIXTURE_NAMES);
     // Name votes need no governance sync (MG-07 D2).
     install("governance-disabled");
-    expect((await cmd.governanceContestedNames(W)).contests).toHaveLength(2);
+    expect((await cmd.governanceContestedNames(W, null)).contests).toHaveLength(2);
   });
 
   it("fails as a whole without the list or Platform", async () => {
     install("names-list-unavailable");
-    await expect(cmd.governanceContestedNames(W)).rejects.toMatchObject({
+    await expect(cmd.governanceContestedNames(W, null)).rejects.toMatchObject({
       code: "governance.list_unavailable",
     });
     await expect(cmd.governanceVoteName(W, "a11ce", { kind: "lock" }, [VOTER_A], await grant())).rejects.toMatchObject({ code: "governance.list_unavailable" });
     install("names-platform-unavailable");
-    await expect(cmd.governanceContestedNames(W)).rejects.toMatchObject({
+    await expect(cmd.governanceContestedNames(W, null)).rejects.toMatchObject({
       code: "platform.unavailable",
     });
   });
@@ -119,22 +119,47 @@ describe("fixture contested names", () => {
 
   it("reads in the facade's order, and goes down after a vote in names-check-fails", async () => {
     install("names-list-unavailable");
-    await expect(cmd.governanceContestedNames("no-such-wallet")).rejects.toMatchObject({ code: "governance.list_unavailable" });
+    await expect(cmd.governanceContestedNames("no-such-wallet", null)).rejects.toMatchObject({ code: "governance.list_unavailable" });
     install("names-platform-unavailable");
-    await expect(cmd.governanceContestedNames("no-such-wallet")).rejects.toMatchObject({ code: "wallet_not_found" });
+    await expect(cmd.governanceContestedNames("no-such-wallet", null)).rejects.toMatchObject({ code: "wallet_not_found" });
+    await expect(cmd.governanceContestedNames(W, "bad")).rejects.toMatchObject({ code: "invalid_argument" });
     install("names-check-fails");
     const casts = await cmd.governanceVoteName(W, "a11ce", { kind: "abstain" }, [VOTER_A], await grant());
     expect(casts.map((c) => c.rejected)).toEqual(["unconfirmed"]);
-    await expect(cmd.governanceContestedNames(W)).rejects.toMatchObject({ code: "platform.unavailable" });
+    await expect(cmd.governanceContestedNames(W, null)).rejects.toMatchObject({ code: "platform.unavailable" });
+  });
+
+  it("paginates names-paginated and fails once on names-page-fails", async () => {
+    install("names-paginated");
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      const page = await cmd.governanceContestedNames(W, cursor);
+      seen.push(...page.contests.map((c) => c.label));
+      cursor = page.nextCursor;
+      pages += 1;
+    } while (cursor !== null);
+    expect(pages).toBe(3);
+    expect(seen).toHaveLength(36);
+    expect(new Set(seen).size).toBe(36);
+    expect(seen).toContain("br1an");
+
+    install("names-page-fails");
+    const first = await cmd.governanceContestedNames(W, null);
+    expect(first.nextCursor).not.toBeNull();
+    await expect(cmd.governanceContestedNames(W, first.nextCursor)).rejects.toMatchObject({ code: "platform.unavailable" });
+    const retry = await cmd.governanceContestedNames(W, first.nextCursor);
+    expect(retry.contests).toHaveLength(16);
   });
 
   it("builds every names scenario", async () => {
-    for (const s of ["names-empty", "names-no-voters", "names-ending", "names-ended", "names-partial", "names-watch-only", "names-check-fails", "names-still-unconfirmed", "names-ending-odd", "names-labelled"] as ScenarioName[]) {
+    for (const s of ["names-empty", "names-no-voters", "names-ending", "names-ended", "names-partial", "names-watch-only", "names-check-fails", "names-still-unconfirmed", "names-ending-odd", "names-labelled", "names-long-contender", "names-paginated", "names-page-fails"] as ScenarioName[]) {
       install(s);
-      await cmd.governanceContestedNames(W);
+      await cmd.governanceContestedNames(W, null);
     }
     install("names-empty");
-    expect((await cmd.governanceContestedNames(W)).contests).toEqual([]);
+    expect((await cmd.governanceContestedNames(W, null)).contests).toEqual([]);
     install("names-partial");
     expect((await a11ce()).contendersComplete).toBe(false);
     install("names-watch-only");

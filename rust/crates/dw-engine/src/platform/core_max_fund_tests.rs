@@ -356,3 +356,96 @@ fn kill_after_drain_lock_signed_resumes_same_outpoint() {
     assert!(lib.core_drained.lock().unwrap().is_empty(), "no new lock");
     assert_eq!(lib.funds.load(Ordering::SeqCst), 0);
 }
+
+/// A CoinJoin account 0 coin, as a mixed Max reads it.
+fn mixed(i: u32, value: u64) -> DrainCoin {
+    DrainCoin {
+        outpoint: OutPoint::new(Txid::from_byte_array([0x9d; 32]), i),
+        path: DerivationPath::from_str(&format!("m/9'/1'/4'/0'/0/{i}")).unwrap(),
+        fully_mixed: true,
+        ..bip44(i, value)
+    }
+}
+
+/// Mixed coins count only when the user includes them: `All` leaves them
+/// behind, `AllWithMixed` quotes them as their own leg, each leg's fee
+/// bounded apart. Nothing mixed is ever funded: the fund reads without
+/// them, so a mixed quote's set and a mixed amount are `coins_changed`,
+/// nothing stored, the grant unused.
+#[test]
+fn core_max_fund_takes_mixed_coins_only_when_included_and_never_funds_them() {
+    let fx = Fixture::new(0);
+    let mut read = account();
+    read.coins.push(mixed(0, 40_000_000));
+    let lib = maxer(&fx, read);
+    let wallet = fx.wallet;
+
+    let core = max_quote(&fx, &lib).unwrap();
+    let core_max = core.max.unwrap();
+    assert_eq!(
+        (core.total_duffs, core_max.inputs, core_max.mixed_duffs),
+        (TOTAL, 2, 0)
+    );
+    assert_eq!(core_max.left_duffs, 3_000 + 40_000_000);
+
+    let both = run(&fx, &lib, move |s, lib| async move {
+        fund::quote(&s, wallet, &*lib, FundAmount::AllWithMixed).await
+    })
+    .unwrap();
+    let both_max = both.max.unwrap();
+    assert_eq!(
+        (both.total_duffs, both_max.inputs, both_max.mixed_duffs),
+        (TOTAL + 40_000_000, 3, 40_000_000)
+    );
+    assert_eq!(both_max.left_duffs, 3_000);
+    let bound = crate::fees::asset_lock_fee_bound;
+    assert_eq!(both.fee_duffs, bound(1) + bound(2));
+    assert_ne!(both_max.coin_set, core_max.coin_set);
+
+    let (out, g) = fund_quoted(&fx, &lib, both.grant.max_duffs, both_max.coin_set);
+    assert_eq!(out.unwrap_err(), CreditsError::CoinsChanged);
+    unused(&fx, &g);
+    nothing_stored(&fx, &lib);
+
+    let g = grant(&fx, both.grant.max_duffs, 0);
+    let g2 = g.clone();
+    let out = run(&fx, &lib, move |s, lib| async move {
+        fund::fund(&s, wallet, &*lib, FundAmount::AllWithMixed, &g2).await
+    });
+    assert_eq!(out.unwrap_err(), CreditsError::CoinsChanged);
+    unused(&fx, &g);
+    nothing_stored(&fx, &lib);
+}
+
+/// A mixed Max to Platform sends the mixed coins to the Dash wallet first,
+/// and the next Max spends what that sweep returns beside the core coins:
+/// the returned output counts against the lock's input cap now, so the
+/// quote never promises a next Max the cap would refuse.
+#[test]
+fn mixed_platform_max_counts_the_swept_output_against_the_cap() {
+    let cap = super::super::shielded_pool::MAX_LOCK_INPUTS;
+    let fx = Fixture::new(0);
+    let wallet = fx.wallet;
+    let quote = |lib: &Arc<FakeFund>| {
+        run(&fx, lib, move |s, lib| async move {
+            fund::quote(&s, wallet, &*lib, FundAmount::AllWithMixed).await
+        })
+    };
+    let read = |core: usize| CoreCoins {
+        coins: (0..core as u32)
+            .map(|i| bip44(i, 2_000_000))
+            .chain([mixed(0, 40_000_000)])
+            .collect(),
+        ..CoreCoins::default()
+    };
+    let fits = maxer(&fx, read(cap - 1));
+    assert_eq!(quote(&fits).unwrap().max.unwrap().inputs as usize, cap);
+    let full = maxer(&fx, read(cap));
+    assert_eq!(
+        quote(&full).unwrap_err(),
+        CreditsError::TooManyInputs {
+            inputs: cap as u64 + 1,
+            max: cap as u64,
+        }
+    );
+}

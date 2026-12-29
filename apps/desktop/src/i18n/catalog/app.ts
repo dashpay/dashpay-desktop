@@ -7,15 +7,15 @@ export const app = {
   walletsFailed: "Could not load the wallets",
   /** The splash when the network cannot be opened. `error` is the engine's message. */
   openFailure: {
-    tooNew: "This wallet file was written by a newer version of DashPay Desktop. Open it with that version; nothing was changed. ({error})",
+    tooNew: "A newer version of DashPay Desktop wrote this wallet. Open it with that version; nothing was changed. ({error})",
     failed: "DashPay Desktop could not open the wallet: {error}",
   },
   /** Instead of the wallet when the session before (a close, a network switch) still holds its data. */
   storageInUse: {
     title: "DashPay Desktop is still closing your wallet data",
-    text: "DashPay Desktop hasn't finished closing the wallet data it had open before, so it can't open it again yet. Your wallets and funds aren't affected. Try again in a moment, or restart DashPay Desktop to finish.",
+    text: "DashPay Desktop is still closing your wallet data. Your funds are safe. Try again in a moment, or restart DashPay Desktop to finish.",
     /** When trying again can't help until a restart. */
-    textRestartOnly: "DashPay Desktop hasn't finished closing the wallet data it had open before, so it can't open it again yet. Your wallets and funds aren't affected. Restart DashPay Desktop to finish.",
+    textRestartOnly: "DashPay Desktop is still closing your wallet data. Your funds are safe. Restart DashPay Desktop to finish.",
     tryAgain: "Try again",
     restart: "Restart DashPay Desktop",
   },
@@ -37,7 +37,7 @@ export const app = {
   unavailableInBuild: "This is not available in this build.",
   /** The placeholder text of a route that is not built yet. */
   notYet: {
-    explore: "Explore is not available yet.",
+    explore: "Spend & buy is not available yet.",
   },
   /** Why a link was not opened. */
   link: {
@@ -49,7 +49,7 @@ export const app = {
     integration: "Exchange links are not supported",
     notALink: "This is not a link DashPay Desktop can open",
     tooLong: "This link is too long to open",
-    notSaved: "This invitation could not be saved. Open the link again once DashPay Desktop has started",
+    notSaved: "This invitation couldn't be saved. Open the link again once DashPay Desktop has started.",
     payment: {
       doubleSlash: "This payment link starts with dash:// — Dash links start with dash: alone",
       notDashUri: "This is not a Dash payment link",
@@ -61,7 +61,6 @@ export const app = {
   /** The links a window kept for later ("Links you opened"). */
   savedLinks: {
     title: "Links you opened",
-    intro: "You opened these links before your wallet was ready. Open one now, or remove it.",
     open: "Open",
     remove: "Remove",
     later: "Later",
@@ -92,18 +91,20 @@ export const app = {
   },
   /** A spend refused while the wallet's filter scan is replayed. */
   rescan: {
-    running: "The wallet is catching up with the network. You can send once it has finished.",
-    interrupted: "The last rescan was interrupted. Finish it in Repair ▸ Rescan before sending.",
+    running: "The wallet is catching up. You can send once it's done.",
+    interrupted: "The last check was interrupted. Finish it in Repair ▸ Rescan before sending.",
+    /** Toast at a start that found block data missing: the wallets are scanned again from there. */
+    blocksMissed: "Some blocks were missed. The wallet is checking them again now. You can send once it's done.",
   },
   /** Every coin of the Dash wallet is held until a rescan checks what a chain reorganization gave back. */
   rescanHold: {
-    text: "Your Dash is held until a rescan finishes. Run Rescan from the wallet's birth to check the coins a chain reorganization gave back.",
+    text: "Your Dash is held until a check finishes. Run Rescan from the wallet's birth in Repair.",
     action: "Rescan",
   },
   /** Home and Pay, while the first start after an update replays this wallet from its birth. */
   upgradeReplay: {
     label: "Checking history after the update",
-    text: "Checking this wallet's history after the update. This version rescans it once from its birth to find CoinJoin payments that earlier versions may have missed. You can send when it finishes, usually within a few minutes. A long history takes longer.",
+    text: "Checking this wallet's history after the update. You can send when it's done, usually in a few minutes.",
   },
   /** The confirm sheets when the fees are a tenth of the amount or more. */
   feeWarning: {
@@ -116,7 +117,7 @@ export const app = {
     notFresh: "Prices are over 30 minutes old: enter the amount in DASH.",
     unavailable: "Prices unavailable: enter the amount in DASH.",
     backToDash: "Prices are no longer current, so the amount is in DASH again.",
-    notKept: "The amount in {currency} could not be converted, so no amount is set. Enter it in DASH.",
+    notKept: "The {currency} amount couldn't be converted. Enter it in DASH.",
     tooLarge: "That amount is too large to convert to DASH.",
     /** `example` is a number as typed: "12.50", or "1250" for a currency with no minor unit. */
     invalid: "Enter an amount in {currency}, for example {example}.",
@@ -124,12 +125,13 @@ export const app = {
   /** Shown by React error boundaries instead of a blank window when a screen, sheet or the app throws during render. */
   errorBoundary: {
     screenTitle: "Something went wrong on this screen",
-    screenMessage: "This screen could not be displayed. Any action already started continues in the background; check Activity to confirm its status. Try loading this screen again, or open another screen from the sidebar.",
+    screenMessage: "This screen couldn't be shown. Anything already started keeps running; check Activity to see its status. Reload the screen, or go to another one.",
     sheetTitle: "Could not display this panel",
-    sheetMessage: "This panel could not be displayed. Any action already started continues in the background. Try again or close this panel.",
-    sheetMessageNoClose: "This panel could not be displayed. Any action already started continues in the background. Try again to restore it.",
+    sheetMessage: "This couldn't be shown. Anything already started keeps running. Try again or close it.",
+    sheetMessageNoClose: "This couldn't be shown. Anything already started keeps running. Try again.",
     rootTitle: "Something went wrong",
-    rootMessage: "DashPay Desktop ran into an unexpected display error. Any action already started continues in the background. Reload the window, or copy the details to report it.",
+    rootMessage: "Something went wrong showing this screen. Anything already started keeps running. Reload the window, or copy the details to report it.",
+    "rootMessage@mobile": "Something went wrong showing this screen. Anything already started keeps running. Reload the app, or copy the details to report it.",
     reloadScreen: "Reload screen",
     goHome: "Go to Home",
     tryAgain: "Try again",
@@ -138,6 +140,7 @@ export const app = {
     transferMessage: "Something went wrong showing this transfer. Check Activity to see whether it was sent.",
     lockFailed: "Could not lock the wallet. Try locking again before continuing.",
     reloadWindow: "Reload window",
+    "reloadWindow@mobile": "Reload app",
     copyDetails: "Copy details",
     details: "Technical details",
   },

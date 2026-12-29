@@ -12,19 +12,35 @@ use dw_engine::backup::BackupHeader;
 use dw_engine::{
     BackupFailure, BackupInfo, BackupPolicy, CompatFailure, CoreExportFormat,
     CoreMnemonicCompatibility, ExportReport, ExportWarning, ImportReport, KeyMaterial,
-    WalletFileKind,
+    OpensWith, P2pkOmission, WalletFileKind,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use zeroize::Zeroizing;
 
 use super::wallets::ImportOptions;
+use crate::api::vault::adding_wallet;
 use crate::dto::{NetworkInfo, mirror_enum};
 use crate::error::{AppCode, AppError};
 use crate::ipc::commands;
+#[cfg(any(mobile, test))]
+use crate::shell::device::ShareOutcome;
 use crate::state::parse_wallet_id;
 
-pub(crate) const EXCLUDED: &[(&str, &str)] = &[];
+pub(crate) const EXCLUDED: &[(&str, &str)] = &[
+    (
+        "NetworkSession::has_earlier_backup",
+        "internal: `device_unlock_status` says it while a wallet's key is lost",
+    ),
+    (
+        "NetworkSession::back_up_after_credential_change",
+        "internal: the credential commands call it once the old slots are gone",
+    ),
+    (
+        "NetworkSession::set_device_bound",
+        "internal: `open_network` tells the engine which vaults only this device opens",
+    ),
+];
 
 /// A `.dwbackup` file: the wallet it holds and when it was written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -37,7 +53,35 @@ pub struct BackupSummary {
     pub size_bytes: u64,
     /// Written by the automatic rotation rather than on request.
     pub automatic: bool,
+    /// On a phone, whether the share sheet saved the file outside the app, when it can tell:
+    /// `true` for iOS's Save to Files, `false` when iOS's sheet was closed or could not be shown;
+    /// the file stays in the app's backups. `null` for every other way out, on Android, on a
+    /// computer and in lists.
+    pub shared: Option<bool>,
 }
+
+/// What became of a copy of a listed backup (`shareBackup`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedBackup {
+    /// As [`BackupSummary::shared`].
+    pub shared: Option<bool>,
+    pub opens_with: OpensWithName,
+}
+
+/// Which passphrase a backup takes on another device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum OpensWithName {
+    /// The wallet's of today.
+    Today,
+    /// One of its own, which a restore from it has just taken.
+    Own,
+    /// An earlier one, though today's may restore it on this device.
+    Earlier,
+}
+
+mirror_enum!(OpensWith => OpensWithName { Today, Own, Earlier });
 
 impl From<BackupInfo> for BackupSummary {
     fn from(b: BackupInfo) -> Self {
@@ -54,6 +98,7 @@ impl From<BackupInfo> for BackupSummary {
             created_at,
             size_bytes,
             automatic,
+            shared: None,
         }
     }
 }
@@ -259,6 +304,16 @@ impl KeyMaterialInput {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CoreP2pkOmission {
+    Amount {
+        #[ts(type = "number")]
+        duffs: u64,
+    },
+    UnknownAmount,
+}
+
 /// The wallet an import registered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -268,6 +323,7 @@ pub struct CoreImportReport {
     pub labels_not_imported: u32,
     pub keys_not_imported: u32,
     pub scripts_not_imported: u32,
+    pub p2pk_omission: Option<CoreP2pkOmission>,
     /// The seed was derived with Dash Core's BIP39 rules.
     pub core_compat_seed: bool,
 }
@@ -280,6 +336,7 @@ impl From<ImportReport> for CoreImportReport {
             labels_not_imported,
             keys_not_imported,
             scripts_not_imported,
+            p2pk_omission,
             core_compat_seed,
         } = r;
         CoreImportReport {
@@ -288,6 +345,10 @@ impl From<ImportReport> for CoreImportReport {
             labels_not_imported,
             keys_not_imported,
             scripts_not_imported,
+            p2pk_omission: p2pk_omission.map(|omission| match omission {
+                P2pkOmission::Duffs(duffs) => CoreP2pkOmission::Amount { duffs },
+                P2pkOmission::UnknownAmount => CoreP2pkOmission::UnknownAmount,
+            }),
             core_compat_seed,
         }
     }
@@ -327,6 +388,11 @@ pub struct CoreExportReport {
     pub format: CoreExportFormatName,
     pub key_count: u32,
     pub warnings: Vec<CoreExportWarningName>,
+    /// On a phone, whether the share sheet saved the file outside the app, when it can tell:
+    /// `true` for iOS's Save to Files, `false` when iOS's sheet was closed or could not be shown;
+    /// the app keeps no copy past the sheet either way. `null` for every other way out, on Android
+    /// and on a computer.
+    pub shared: Option<bool>,
 }
 
 impl From<ExportReport> for CoreExportReport {
@@ -342,6 +408,7 @@ impl From<ExportReport> for CoreExportReport {
             format: format.into(),
             key_count,
             warnings: warnings.into_iter().map(Into::into).collect(),
+            shared: None,
         }
     }
 }
@@ -440,6 +507,99 @@ async fn prepare_backup_directory(
     prepared.map_err(|e| unwritable(e).into())
 }
 
+fn unchosen_path_error() -> AppError {
+    AppError::invalid_argument("path must be chosen through the file dialog")
+}
+
+/// Accepts a path only if the user picked it in an OS open dialog for a wallet
+/// file (`FilePurpose::WalletFile`).
+fn authorize_wallet_import_path(
+    state: &crate::state::AppState,
+    path: &str,
+) -> Result<PathBuf, AppError> {
+    if path.is_empty() {
+        return Err(unchosen_path_error());
+    }
+    let path = PathBuf::from(path);
+    if state
+        .chosen_files
+        .is_chosen(&path, &[crate::shell::files::FilePurpose::WalletFile])
+    {
+        Ok(path)
+    } else {
+        Err(unchosen_path_error())
+    }
+}
+
+/// Accepts a path if the user picked it in an OS open dialog (`WalletFile` or
+/// `WalletBackup`), or if it is a backup listed or written in the active
+/// session's own backup directory (a direct non-symlink regular file).
+async fn authorize_backup_path(
+    state: &crate::state::AppState,
+    session: Option<&dw_engine::NetworkSession>,
+    path: &str,
+) -> Result<PathBuf, AppError> {
+    if path.is_empty() {
+        return Err(unchosen_path_error());
+    }
+    let path = PathBuf::from(path);
+    if state.chosen_files.is_chosen(
+        &path,
+        &[
+            crate::shell::files::FilePurpose::WalletFile,
+            crate::shell::files::FilePurpose::WalletBackup,
+        ],
+    ) {
+        return Ok(path);
+    }
+    if !state.chosen_files.is_listed_backup(&path) {
+        return Err(unchosen_path_error());
+    }
+    let active;
+    let session = match session {
+        Some(s) => s,
+        None => {
+            active = state.session_for_event().await;
+            let Some(s) = active.as_deref() else {
+                return Err(unchosen_path_error());
+            };
+            s
+        }
+    };
+    let backup_dir = session.backup_directory();
+    let Ok(rel) = path.strip_prefix(&backup_dir) else {
+        return Err(unchosen_path_error());
+    };
+    let Some(name) = rel.to_str() else {
+        return Err(unchosen_path_error());
+    };
+    let resolved = backup_destination(&backup_dir, name).map_err(|_| unchosen_path_error())?;
+    if resolved != path {
+        return Err(unchosen_path_error());
+    }
+    let check_dir = backup_dir;
+    let check_file = resolved.clone();
+    let ok = tokio::task::spawn_blocking(move || -> bool {
+        let Ok(dir_meta) = std::fs::symlink_metadata(&check_dir) else {
+            return false;
+        };
+        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+            return false;
+        }
+        let Ok(file_meta) = std::fs::symlink_metadata(&check_file) else {
+            return false;
+        };
+        !file_meta.file_type().is_symlink() && file_meta.is_file()
+    })
+    .await
+    .unwrap_or(false);
+    if ok {
+        Ok(resolved)
+    } else {
+        Err(unchosen_path_error())
+    }
+}
+
 commands! {
     /// dash-qt "Backup Wallet" (QT-110): writes a `.dwbackup` of the wallet
     /// to `fileName` inside the session's backup directory (bare file name
@@ -459,12 +619,29 @@ commands! {
         let passphrase = secret_bytes(backup_passphrase);
         let id = parse_wallet_id(&wallet_id)?;
         let session = state.session().await?;
+        // Until the file is written: a PIN set meanwhile would seal it to a
+        // secret only this phone keeps.
+        let changes = state.device.changes().await;
+        if crate::api::vault::device_protected(&state, &session).await {
+            return Err(AppError::app(
+                AppCode::DeviceProtectedBackup,
+                "a device-protected wallet's backup would open only on this device",
+            ));
+        }
         let dest = backup_destination(&session.backup_directory(), &file_name)?;
         prepare_backup_directory(&session, |e| BackupFailure::DestinationUnwritable(e).into()).await?;
-        Ok(session
-            .backup_wallet(id, dest, passphrase)
+        #[cfg_attr(not(mobile), allow(unused_mut))]
+        let mut summary: BackupSummary = session
+            .backup_wallet(id, dest.clone(), passphrase)
             .await?
-            .into())
+            .into();
+        drop(changes);
+        state.chosen_files.record_listed_backup(dest);
+        #[cfg(mobile)]
+        {
+            summary.shared = share_written(&state, Path::new(&summary.path), false).await;
+        }
+        Ok(summary)
     }
 
     /// Restores the wallets of a `.dwbackup`: verifies it, stores each
@@ -475,7 +652,9 @@ commands! {
     fn restore_backup(state, path: String, passphrase: Option<String>) -> Vec<String> {
         let passphrase = secret_bytes(passphrase);
         let session = state.session().await?;
-        let ids = session.restore_backup(PathBuf::from(path), passphrase).await?;
+        let path = authorize_backup_path(&state, Some(&session), &path).await?;
+        let _limit = adding_wallet(&state, &session).await?;
+        let ids = session.restore_backup(path, passphrase).await?;
         Ok(ids.into_iter().map(|id| id.to_string()).collect())
     }
 
@@ -485,7 +664,51 @@ commands! {
     fn automatic_backups(state, wallet_id: Option<String>) -> Vec<BackupSummary> {
         let id = wallet_id.as_deref().map(parse_wallet_id).transpose()?;
         let backups = state.session().await?.automatic_backups(id).await?;
+        let paths = backups.iter().map(|backup| backup.path.clone());
+        if id.is_none() {
+            state.chosen_files.list_automatic_backups(paths);
+        } else {
+            paths.rev().for_each(|path| state.chosen_files.record_listed_backup(path));
+        }
         Ok(backups.into_iter().map(Into::into).collect())
+    }
+
+    /// Every backup in the app's own folder, newest first: the automatic
+    /// ones and those of `backup_wallet`, told apart by `automatic`.
+    #[facade("NetworkSession::backups")]
+    fn backups(state) -> Vec<BackupSummary> {
+        let backups = state.session().await?.backups().await?;
+        (state.chosen_files).list_backups(backups.iter().map(|backup| backup.path.clone()));
+        Ok(backups.into_iter().map(Into::into).collect())
+    }
+
+    /// "Save a copy": hands a backup that `backups` listed to a
+    /// phone's share sheet. Needs the vault unlocked (`vault.locked`).
+    /// `app.device_unsupported` on a computer, which shows the folder instead.
+    #[facade("NetworkSession::backup_to_share")]
+    fn share_backup(state, path: String) -> SharedBackup {
+        let session = state.session().await?;
+        use dw_vault::LockState;
+        if !matches!(session.vault().lock_state(), LockState::Unlocked | LockState::Unencrypted) {
+            return Err(dw_vault::VaultError::Locked.into());
+        }
+        if !state.chosen_files.is_listed_backup(Path::new(&path)) {
+            return Err(unchosen_path_error());
+        }
+        let path = authorize_backup_path(&state, Some(&session), &path).await?;
+        let Some((data, opens_with)) = session.backup_to_share(path.clone()).await? else {
+            return Err(unchosen_path_error());
+        };
+        #[cfg(mobile)]
+        return Ok(SharedBackup {
+            opens_with: opens_with.into(),
+            shared: share_data(&state, &path, &data, false).await,
+        });
+        #[cfg(not(mobile))]
+        {
+            let _ = (path, data, opens_with);
+            Err(crate::shell::device::DeviceError::Unsupported.into())
+        }
     }
 
     /// Wallets whose latest automatic backup failed, and when. A wallet's
@@ -525,7 +748,7 @@ commands! {
             Err(e) => Err(AppError::app(AppCode::FolderOpen, e.to_string())),
             Ok(m) if !m.is_dir() => Err(AppError::app(AppCode::FolderOpen, "the backup path is not a folder".to_string())),
             // Detached: the file manager can outlive this command.
-            Ok(_) => open::that_detached(&dir).map_err(|e| AppError::app(AppCode::FolderOpen, e.to_string())),
+            Ok(_) => crate::shell::open_detached(&dir).map_err(|e| AppError::app(AppCode::FolderOpen, e.to_string())),
         })
         .await
         .map_err(|e| AppError::app(AppCode::FolderOpen, e.to_string()))?
@@ -543,8 +766,8 @@ commands! {
         Ok(policy.into())
     }
 
-    /// Sets how many automatic backups to keep per wallet (0..=10) and
-    /// deletes the oldest beyond it.
+    /// Sets how many automatic backups to keep per wallet (0..=10). Deletes
+    /// nothing: each wallet's next automatic backup prunes to the new count.
     #[facade("NetworkSession::set_backup_policy")]
     fn set_backup_policy(state, keep: u32) -> BackupPolicyInfo {
         Ok(state.session().await?.set_backup_policy(keep).await?.into())
@@ -554,10 +777,7 @@ commands! {
     /// Decrypts nothing and opens no session.
     #[facade("dw_engine::backup::read_header")]
     fn read_backup_header(state, path: String) -> BackupFileHeader {
-        if path.is_empty() {
-            return Err(AppError::invalid_argument("empty path"));
-        }
-        let path = PathBuf::from(path);
+        let path = authorize_backup_path(&state, None, &path).await?;
         let header = tokio::task::spawn_blocking(move || dw_engine::backup::read_header(&path))
             .await
             .map_err(dw_engine::EngineError::from)??;
@@ -569,14 +789,12 @@ commands! {
     /// session.
     #[facade("Engine::inspect_wallet_file")]
     fn inspect_wallet_file(state, path: String) -> WalletFileInfo {
-        if path.is_empty() {
-            return Err(AppError::invalid_argument("empty path"));
-        }
+        let path = authorize_backup_path(&state, None, &path).await?;
         let engines = state.engine.clone();
         let kind = engines
             .wait()
             .await?
-            .inspect_wallet_file(PathBuf::from(path))
+            .inspect_wallet_file(path)
             .await?;
         Ok(kind.into())
     }
@@ -590,9 +808,11 @@ commands! {
         path: String,
         options: ImportOptions,
     ) -> CoreImportReport {
+        let path = authorize_wallet_import_path(&state, &path)?;
         let session = state.session().await?;
+        let _limit = adding_wallet(&state, &session).await?;
         Ok(session
-            .import_dump_wallet(PathBuf::from(path), options.into())
+            .import_dump_wallet(path, options.into())
             .await?
             .into())
     }
@@ -607,9 +827,11 @@ commands! {
         options: ImportOptions,
     ) -> CoreImportReport {
         let passphrase = secret_bytes(wallet_passphrase);
+        let path = authorize_wallet_import_path(&state, &path)?;
         let session = state.session().await?;
+        let _limit = adding_wallet(&state, &session).await?;
         Ok(session
-            .import_wallet_dat(PathBuf::from(path), passphrase, options.into())
+            .import_wallet_dat(path, passphrase, options.into())
             .await?
             .into())
     }
@@ -624,6 +846,7 @@ commands! {
     ) -> CoreImportReport {
         let material = material.into_engine()?;
         let session = state.session().await?;
+        let _limit = adding_wallet(&state, &session).await?;
         Ok(session.import_key_material(material, options.into()).await?.into())
     }
 
@@ -638,7 +861,9 @@ commands! {
     /// Writes the wallet for dash-qt to `fileName` inside the session's backup
     /// directory (bare file name only, mode 0600, never over an existing
     /// file). The file holds private keys: needs a `revealSecret` grant for
-    /// the wallet (`grantId`), redeemed after the checks.
+    /// the wallet (`grantId`), redeemed after the checks. A phone writes it
+    /// in the share sheet's own directory instead, hands it to the sheet and
+    /// keeps no copy (`shared`).
     #[facade("NetworkSession::export_for_core")]
     fn export_for_core(
         state,
@@ -649,18 +874,121 @@ commands! {
     ) -> CoreExportReport {
         let id = parse_wallet_id(&wallet_id)?;
         let session = state.session().await?;
-        let dest = backup_destination(&session.backup_directory(), &file_name)?;
-        prepare_backup_directory(&session, |e| CompatFailure::DestinationUnwritable(e).into()).await?;
-        Ok(session
-            .export_for_core(id, format.into(), dest, grant_id)
+        #[cfg(not(mobile))]
+        let dest = {
+            let dest = backup_destination(&session.backup_directory(), &file_name)?;
+            prepare_backup_directory(&session, |e| CompatFailure::DestinationUnwritable(e).into()).await?;
+            dest
+        };
+        // The file holds private keys and a phone's user cannot see or delete it inside the app:
+        // it is written where only the share sheet's copies live (`cache/share/`, emptied once
+        // the sheet closed and at every launch), never in the backups.
+        #[cfg(mobile)]
+        let dest = share_destination(&file_name).await?;
+        #[cfg_attr(not(mobile), allow(unused_mut))]
+        let mut report: CoreExportReport = session
+            .export_for_core(id, format.into(), dest.clone(), grant_id)
             .await?
-            .into())
+            .into();
+        #[cfg(mobile)]
+        {
+            report.shared = share_written(&state, &dest, true).await;
+        }
+        Ok(report)
+    }
+}
+
+/// A phone's Core export: `fileName` in the share sheet's directory (`cache/share/`), made
+/// owner-only when missing.
+#[cfg(mobile)]
+async fn share_destination(file_name: &str) -> Result<PathBuf, AppError> {
+    let unwritable =
+        |why: String| AppError::from(dw_engine::EngineError::from(CompatFailure::DestinationUnwritable(why)));
+    let dir = crate::shell::mobile::share_dir().ok_or_else(|| unwritable("no cache directory".into()))?;
+    let dest = backup_destination(&dir, file_name)?;
+    tokio::task::spawn_blocking(move || dw_fs::create_private_dir(&dir))
+        .await
+        .map_err(dw_engine::EngineError::from)?
+        .map_err(|e| unwritable(e.to_string()))?;
+    Ok(dest)
+}
+
+/// On a phone the backup directory is inside the app, out of the user's
+/// reach: a file written there is also handed to the share sheet, so the
+/// user keeps a copy where they choose. Whether it went out ([`shared_of`]). `keys`: a Core
+/// export, plaintext private keys: the file goes as soon as it is read, before the sheet shows
+/// (only the sheet's own copy in `cache/share/` is left, which goes once the sheet closed and at
+/// every launch), and the sheet offers no copy, print or contact.
+#[cfg(mobile)]
+async fn share_written(state: &crate::state::AppState, path: &Path, keys: bool) -> Option<bool> {
+    let read = path.to_owned();
+    let data = tauri::async_runtime::spawn_blocking(move || {
+        let data = std::fs::read(&read).map(Zeroizing::new);
+        if keys
+            && let Err(e) = std::fs::remove_file(&read)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("dw-app: the written export was not removed: {e}");
+        }
+        data
+    })
+    .await;
+    let Ok(Ok(data)) = data else {
+        eprintln!("dw-app: the written file could not be read to share");
+        return Some(false);
+    };
+    share_data(state, path, &data, keys).await
+}
+
+/// `data`, read from the file at `path`, handed to the share sheet under its name.
+#[cfg(mobile)]
+async fn share_data(state: &crate::state::AppState, path: &Path, data: &[u8], keys: bool) -> Option<bool> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    shared_of(
+        crate::api::device::share_file(state, &name, data, keys).await,
+        !cfg!(target_os = "android"),
+    )
+}
+
+/// What a share sheet's answer says of the file: `true` only where it was saved. What went to
+/// something the user picked may be kept there or not (a copy, a print, a message), and what ended
+/// with an error may have gone out: `None`.
+/// `certain`: the platform's "cancelled" is the file's (iOS); Android's chooser may hear of a
+/// target too late. A sheet that could not be shown sent nothing anywhere.
+#[cfg(any(mobile, test))]
+fn shared_of(outcome: Result<ShareOutcome, AppError>, certain: bool) -> Option<bool> {
+    match outcome {
+        Ok(ShareOutcome::Saved) => Some(true),
+        Ok(ShareOutcome::Shared | ShareOutcome::Failed) => None,
+        Ok(ShareOutcome::Cancelled) => certain.then_some(false),
+        Err(e) => {
+            eprintln!("dw-app: share of the written file: {}", e.code_str());
+            Some(false)
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A share sheet's answer as the file's: saved only where the platform names that, not sent
+    /// where it was closed (iOS) or never showed, unknown for everything else.
+    #[test]
+    fn a_share_counts_only_as_far_as_the_platform_can_tell() {
+        let no_sheet = || Err(AppError::app(AppCode::Device, "no sheet"));
+        assert_eq!(shared_of(Ok(ShareOutcome::Saved), true), Some(true));
+        assert_eq!(shared_of(Ok(ShareOutcome::Shared), true), None);
+        assert_eq!(shared_of(Ok(ShareOutcome::Failed), true), None);
+        assert_eq!(shared_of(Ok(ShareOutcome::Cancelled), true), Some(false));
+        assert_eq!(shared_of(no_sheet(), true), Some(false));
+        assert_eq!(shared_of(Ok(ShareOutcome::Shared), false), None);
+        assert_eq!(shared_of(Ok(ShareOutcome::Cancelled), false), None);
+        assert_eq!(shared_of(no_sheet(), false), Some(false));
+    }
 
     #[test]
     fn key_material_decodes_by_kind_and_never_prints() {

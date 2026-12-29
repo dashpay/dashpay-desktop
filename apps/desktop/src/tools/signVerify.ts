@@ -8,7 +8,7 @@ import { isAppError, type Backend } from "../api/backend";
 import type { VerifyMessageResult } from "../api/generated/types";
 import { messageTable } from "../i18n";
 import { failureText, Model } from "../onboarding/model";
-import type { GrantModel } from "./grant";
+import { nothingReviewed, type GrantModel } from "./grant";
 
 export const SignVerifyText = messageTable("tools.signVerify", [
   "deviceFormat",
@@ -86,7 +86,7 @@ export class SignVerifyModel extends Model {
       try {
         if (device && !(await this.api.trezorMessageSupported(message))) return this.#signed(inputs, { ok: false, text: SignVerifyText.deviceFormat });
         if (inputs !== this.#signInputs) return;
-        grant = await this.grants.obtain({ kind: "signMessage" }, this.walletId, since);
+        grant = await this.grants.obtain({ kind: "signMessage" }, this.walletId, since, undefined, nothingReviewed("sign-message"));
       } catch (e) {
         return this.#signed(inputs, { ok: false, text: failureText(e) });
       }

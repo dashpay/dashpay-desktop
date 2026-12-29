@@ -130,13 +130,15 @@ fn assert_abandoned(run: &Run, step: &str) {
 /// [`lines`] of a `--spv` run. With SPV running, `dashpay status` can find
 /// the wallet manager held by a writer; it then answers from its snapshot,
 /// which cannot prove that the new wallet has no identity, and reports the
-/// bring-up's own outcome. That answer reads as [`status_line`]'s here:
+/// bring-up's own outcome, or that it waits for the network. That answer reads as [`status_line`]'s here:
 /// these tests are about the teardown, not about which of the two a run
 /// reached.
 fn spv_lines(run: &Run) -> Vec<Value> {
     let mut lines = lines(run);
     for line in &mut lines {
-        if line["result"] == json!({"kind": "startup_incomplete", "startup": "partial_no_identity"})
+        if ["partial_no_identity", "waiting_for_network"]
+            .iter()
+            .any(|s| line["result"] == json!({"kind": "startup_incomplete", "startup": s}))
         {
             line["result"] = json!({"kind": "no_identity", "reason": "waiting_for_sync"});
         }

@@ -21,9 +21,15 @@
 #![recursion_limit = "256"]
 
 pub mod backup;
+#[cfg(test)]
+mod blocking_io_tests;
+mod bounded_read;
+mod chain_files;
+mod chain_gaps;
 pub mod coinjoin;
 mod coins;
 pub mod compat;
+mod contact_coverage;
 mod context;
 pub mod csv_export;
 #[cfg(test)]
@@ -33,6 +39,7 @@ mod dex_rows;
 mod engine;
 mod error;
 mod events;
+mod experimental;
 #[cfg(test)]
 mod failed_open_tests;
 mod fees;
@@ -45,6 +52,7 @@ pub mod governance;
 mod held_writes;
 pub mod history;
 mod history_ops;
+mod home_pools;
 mod input_authorization;
 mod keys;
 #[cfg(test)]
@@ -54,12 +62,16 @@ pub mod masternode_keys;
 pub mod masternodes;
 #[cfg(test)]
 mod mempool_sync_tests;
+mod mined_records;
 mod multiwallet;
 mod network;
 pub mod network_choice;
 mod network_folders;
+mod off_chain;
 pub mod platform;
 mod pump;
+#[cfg(test)]
+mod quit_lock_tests;
 pub mod rates;
 mod receive;
 mod replay_record;
@@ -69,8 +81,12 @@ mod restore;
 mod restore_order_tests;
 #[cfg(test)]
 mod restore_tests;
+mod scanned_before;
+mod scanned_block;
 pub(crate) mod send;
 mod session;
+mod spv_watch;
+mod standstill;
 #[cfg(test)]
 mod startup_list_tests;
 mod status_recheck;
@@ -78,6 +94,7 @@ mod store;
 mod store_repair;
 pub mod store_upgrade;
 pub mod sync;
+mod trezor;
 // Present only with the `test-support` feature, which the dev-dependencies
 // of dwcli and dw-app and dwcli's `invitation-create-test` feature alone
 // enable, in a debug build: never in a release or dist build (MG-03 D40,
@@ -107,40 +124,44 @@ mod wallet_read;
 mod wallets;
 mod withhold;
 
-pub use backup::{BackupFailure, BackupInfo, BackupPolicy};
+pub use backup::{BackupFailure, BackupInfo, BackupPolicy, OpensWith};
 pub use coinjoin::CoinJoinFailure;
 pub use coins::{CoinFence, CoinFilter, CoinInfo, DUST_PROTECTION_MAX};
 pub use compat::{
     CompatFailure, CoreExportFormat, CoreMnemonicCompatibility, ExportReport, ExportWarning,
-    ImportReport, KeyMaterial, WalletFileKind, inspect_wallet_file,
+    ImportReport, KeyMaterial, P2pkOmission, WalletFileKind, inspect_wallet_file,
 };
-pub use dw_appdb::BookPurpose;
-pub use dw_hw::{Error as HardwareError, validate_message as validate_trezor_message};
+pub use dw_appdb::{BookPurpose, NoteImport, TaxCategory, TxNoteRow};
+pub use dw_hw::{
+    Error as HardwareError, Prompt as TrezorPromptKind, validate_message as validate_trezor_message,
+};
 pub use engine::{CloseRefused, Engine, EngineConfig};
 pub use error::{EngineError, ShieldedHold, TASK_PANICKED, engine_poisoned};
 pub use events::{
     ConnectStep, ConnectStepStatus, EngineEvent, EventSink, MoveProgressStatus, MoveStage,
     NoticeCode, PlatformChange,
 };
+pub use experimental::{ExperimentalFeature, ExperimentalOverrides};
 pub use fees::{
     CoinSelectionSummary, FEE_TARGETS, FeePolicy, FeeSource, FeeTarget, MAX_BROADCAST_RATE_PER_KB,
-    fee_policy,
+    SummaryRecipient, SummaryRefusal, fee_policy,
 };
 pub use history::{
     AddressChain, DropCause, DropState, HistoryFilter, HistoryPage, HistoryQuery, HistorySort,
     TxCategory, TxDetail, TxDrop, TxInputDetail, TxOutputDetail, TxRecord, TxStatus, TxStatusKind,
     TxType, WatchOnlyFilter,
 };
+pub use home_pools::HomePools;
 pub use keys::{CORE_COMPAT_LOOKAHEAD, ImportOptions, MAX_LOOKAHEAD, PaymentAuthentication};
-pub use labels::{BookEntryInfo, LabelsFailure};
+pub use labels::{BookEntryInfo, LabelsFailure, MAX_TX_NOTE_CHARS};
 pub use masternode_keys::{
     MasternodeFailure, MasternodeKeyInfo, MasternodeKeyRole, RevealedMasternodeKey,
 };
 pub use multiwallet::{AccountXpub, NetworkDataInfo, WalletLoadState, WatchOnlyOptions};
 pub use network::DashNetwork;
 pub use platform::{
-    CREATED_HERE_BUDGET, DashPayStartup, PlatformCadence, PlatformStatus, ProtocolCompatibility,
-    SpvState, StartupStatus, SyncLoop, SyncLoopStatus,
+    CREATED_HERE_BUDGET, DashPayStartup, PaymentSync, PlatformCadence, PlatformStatus,
+    ProtocolCompatibility, SpvState, StartupStatus, SyncLoop, SyncLoopStatus,
 };
 pub use receive::{AddressFilter, AddressInfo, ReceivePool, ReceiveRequest};
 pub use restore_gate::{RestoreStatus, RestoreWait};
@@ -151,11 +172,13 @@ pub use send::route::{
 };
 pub use send::{
     BroadcastOutcome, ChangePolicy, CoinSource, ContactRecipient, FeeMode, MAX_TX_FEE,
-    PreparedInput, PreparedOutput, PreparedSummary, PreparedTx, Recipient, SendFailure, TxDraft,
-    TxEstimate,
+    PaymentPayee, PaymentTerms, PreparedInput, PreparedOutput, PreparedSummary, PreparedTx,
+    RECOMMENDED_FEE_PER_KB, Recipient, SMALL_CHANGE, SendFailure, TxDraft, TxEstimate,
 };
 pub use session::{CreatedWallet, NetworkSession, SessionOptions, WalletBalances, WalletId};
-pub use sync::{PeerInfo, RescanFrom, SyncPhase, SyncPhaseProgress, SyncSnapshot};
+pub use sync::{
+    DataCheck, PeerInfo, RescanFrom, ScanProgress, SyncPhase, SyncPhaseProgress, SyncSnapshot,
+};
 pub use tools::{
     BUILD_VERSION, ChainLockInfo, ENGINE_VERSION, EngineWarning, HistoryGap, MasternodeCount,
     NodeInfo, RescanProgress, USER_AGENT, WarningCode,

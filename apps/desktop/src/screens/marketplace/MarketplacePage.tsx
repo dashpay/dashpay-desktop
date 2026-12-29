@@ -6,13 +6,18 @@ import { keys, mainIdentityOf, useBackend } from "../../api/queries";
 import { DashButton, Icon } from "../../components/basics";
 import { EmptyState, LoadingState } from "../../components/history";
 import { initials } from "../../contacts/model";
+import { useIdentityList } from "../../dashpay/identityQueries";
 import { useMarketplaceSearch, useMarketplaceTrade } from "../../dashpay/marketplace";
 import { budgetOf, CHECK_STEP, checkMore, checkState, isSearch, marketplaceList, readsOn, type CheckState, type CheckTarget, type MarketplaceView } from "../../dashpay/marketplaceList";
 import { useDisplay } from "../../format/display";
+import { useCompact } from "../../app/layout";
+import { useSubPage } from "../../app/navigation";
+import { useKeysFirst } from "../../app/useKeysFirst";
 import { useT } from "../../i18n";
 import { Avatar } from "../contacts/Avatar";
 import { Page } from "../Routes";
 import { MarketplaceDetail } from "./MarketplaceDetail";
+import { SellUsername } from "./SellUsername";
 
 function NameCard({ name, network, selected, yours, onSelect }: { name: MarketplaceName; network: NetworkInfo; selected: boolean; yours: boolean; onSelect: () => void }) {
   const t = useT();
@@ -34,7 +39,7 @@ function NameCard({ name, network, selected, yours, onSelect }: { name: Marketpl
         </span>
         {priced ? (
           <span className="marketplace-card-price">
-            {fmt.compact(creditsToDuffs(name.price!))} {fmt.name}
+            {fmt.brief(creditsToDuffs(name.price!))} {fmt.name}
           </span>
         ) : (
           <span className="marketplace-card-note">{t("marketplace.notForSale")}</span>
@@ -50,15 +55,18 @@ function CheckLine({ state, checked, reached, quiet, onMore }: { state: CheckSta
   const t = useT();
   return (
     <div className="marketplace-check" data-testid="marketplace-check">
+      {/* Seen: a spinner while it reads, and More where it stopped. The count is for a screen reader. */}
       <p role="status" aria-busy={state === "checking"} data-state={state}>
         {state === "checking" && <span className="spinner" aria-hidden="true" />}
-        {quiet
-          ? null
-          : state === "checking"
-            ? t("marketplace.check.checking", { count: checked })
-            : state === "paused"
-              ? t("marketplace.check.paused", { count: checked, reached: reached ?? "" })
-              : t("marketplace.check.done", { count: checked })}
+        <span className="sr-only">
+          {quiet
+            ? null
+            : state === "checking"
+              ? t("marketplace.check.checking", { count: checked })
+              : state === "paused"
+                ? t("marketplace.check.paused", { count: checked, reached: reached ?? "" })
+                : t("marketplace.check.done", { count: checked })}
+        </span>
       </p>
       {state === "paused" && (
         <DashButton variant="tintedBlue" size="small" onClick={onMore} data-testid="marketplace-check-more">
@@ -75,6 +83,7 @@ export function MarketplacePage({ walletId, network }: { walletId: string; netwo
   const [prefix, setPrefix] = useState("");
   const [view, setView] = useState<MarketplaceView>("forSale");
   const [target, setTarget] = useState<CheckTarget>({ query: "", names: CHECK_STEP });
+  const [selling, setSelling] = useState(false);
   const [selected, setSelected] = useState<MarketplaceName | null>(null);
   const { read, query } = useMarketplaceSearch(walletId, prefix);
   const pages = read.data?.pages ?? [];
@@ -83,10 +92,16 @@ export function MarketplacePage({ walletId, network }: { walletId: string; netwo
   const hasMore = read.hasNextPage;
   const state = checkState(list.checked, budget, hasMore);
   const status = useQuery({ queryKey: keys.dashpayStatus(walletId), queryFn: () => b.dashpayStatus(walletId) });
-  const identity = mainIdentityOf(status.data);
-  const trade = useMarketplaceTrade(walletId, identity, (name) => setSelected((s) => (s?.documentId === name.documentId ? name : s)));
+  const main = mainIdentityOf(status.data);
+  const identities = useIdentityList(walletId);
+  const keysFirst = useKeysFirst(walletId);
+  const owners = new Set(identities.data?.map((i) => i.identity));
+  if (main) owners.add(main);
+  const owns = (name: MarketplaceName) => owners.has(name.ownerId);
   // The detail follows the list's latest read of the name: a write patches it, a refusal re-reads it.
   const shown = (selected && pages.flat().find((n) => n.documentId === selected.documentId)) ?? selected;
+  const identity = shown && owns(shown) ? shown.ownerId : identities.isPending ? null : main;
+  const trade = useMarketplaceTrade(walletId, identity, (name) => setSelected((s) => (s?.documentId === name.documentId ? name : s)));
   const searching = isSearch(prefix);
   const withUnpriced = isSearch(query) || view === "all";
   const nextFailed = read.isFetchNextPageError;
@@ -97,6 +112,7 @@ export function MarketplacePage({ walletId, network }: { walletId: string; netwo
   const refocus = useRef<string | null>(null);
   // In a small window the pane takes the names' place.
   const listHidden = () => listRef.current?.getClientRects().length === 0;
+  const compact = useCompact();
 
   useEffect(() => {
     if (!nextFailed && readsOn(list.checked, budget, hasMore, read.isFetching)) void read.fetchNextPage();
@@ -105,7 +121,8 @@ export function MarketplacePage({ walletId, network }: { walletId: string; netwo
   // Focus follows the pane when it covers the names, and goes back to the name's card when it closes.
   useEffect(() => {
     if (shownId !== null) {
-      if (listHidden()) document.querySelector<HTMLElement>('[data-testid="marketplace-back"]')?.focus();
+      // A phone hides the pane's own Back: focus goes to the top bar's.
+      if (listHidden()) document.querySelector<HTMLElement>(compact ? '[data-testid="compact-back"]' : '[data-testid="marketplace-back"]')?.focus();
       return;
     }
     const label = refocus.current;
@@ -117,6 +134,8 @@ export function MarketplacePage({ walletId, network }: { walletId: string; netwo
     refocus.current = shown?.normalizedLabel ?? null;
     setSelected(null);
   };
+  // On a phone a name opens as a page of its own: the top bar's back closes it (no second Back in the card).
+  useSubPage(compact && shown !== null, shown?.label ?? "", close);
   // A search or a view the pane would hide closes it.
   const closeIfCovering = () => {
     if (listHidden()) setSelected(null);
@@ -128,7 +147,7 @@ export function MarketplacePage({ walletId, network }: { walletId: string; netwo
       name={name}
       network={network}
       selected={shown?.documentId === name.documentId}
-      yours={identity !== null && name.ownerId === identity}
+      yours={owns(name)}
       onSelect={() => setSelected(name)}
     />
   );
@@ -204,12 +223,29 @@ export function MarketplacePage({ walletId, network }: { walletId: string; netwo
         ) : (
           <CheckLine state={state} checked={list.checked} reached={list.reached} quiet={state === "done" && withUnpriced} onMore={readMore} />
         )}
-        {!withUnpriced && <p className="marketplace-why">{t("marketplace.check.why")}</p>}
       </>
     );
 
+  const sell = owners.size > 0 && !(compact && shown) && (
+    <DashButton
+      variant="filledBlue"
+      fill={compact}
+      data-testid="marketplace-sell"
+      disabled={keysFirst !== null}
+      why={keysFirst}
+      onClick={() => {
+        trade?.clear();
+        setSelling(true);
+      }}
+    >
+      {t("marketplace.sell.title")}
+    </DashButton>
+  );
   return (
-    <Page route="marketplace">
+    <Page route="marketplace" actions={sell}>
+      {selling && (
+        <SellUsername walletId={walletId} network={network} identities={identities} ownedResults={pages.flat().filter(owns)} onClose={() => setSelling(false)} />
+      )}
       <div className="marketplace-layout" data-testid="marketplace">
         <div className="marketplace-toolbar">
           <label className="search-field">
@@ -265,7 +301,7 @@ export function MarketplacePage({ walletId, network }: { walletId: string; netwo
               network={network}
               name={shown}
               identity={identity}
-              identityPending={status.isPending}
+              identityPending={status.isPending || identities.isPending}
               trade={trade}
               onClose={close}
             />

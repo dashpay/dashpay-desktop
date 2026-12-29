@@ -198,6 +198,40 @@ fn a_link_while_locked_is_sealed_with_the_public_key() {
     );
 }
 
+#[test]
+fn shielded_metadata_requires_a_full_unlock_and_survives_a_passphrase_change() {
+    let f = Fixture::new();
+    let v = f.open();
+    v.create(Some(b"pass")).unwrap();
+    v.lock();
+    let value = v
+        .seal_shielded_metadata("wallet", "row", b"fixture memo")
+        .unwrap();
+    assert!(matches!(
+        v.open_shielded_metadata("wallet", "row", &value),
+        Err(VaultError::Locked)
+    ));
+    v.unlock(b"pass", UnlockScope::MixingOnly).unwrap();
+    assert!(matches!(
+        v.open_shielded_metadata("wallet", "row", &value),
+        Err(VaultError::MixingOnly)
+    ));
+    v.change_passphrase(b"pass", b"new pass").unwrap();
+    v.unlock(b"new pass", UnlockScope::Full).unwrap();
+    assert_eq!(
+        &v.open_shielded_metadata("wallet", "row", &value).unwrap()[..],
+        b"fixture memo"
+    );
+    assert!(
+        v.open_shielded_metadata("wallet", "different row", &value)
+            .is_err()
+    );
+    assert!(
+        v.open_shielded_metadata("different wallet", "row", &value)
+            .is_err()
+    );
+}
+
 /// An unencrypted vault seals with the key from the OS store.
 #[test]
 fn an_unencrypted_vault_seals_at_once() {

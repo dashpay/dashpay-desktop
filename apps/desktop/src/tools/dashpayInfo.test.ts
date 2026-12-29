@@ -24,6 +24,7 @@ const sync = (over: Partial<DashPaySyncStatus> = {}): DashPaySyncStatus => ({
   startup: "ready",
   lastPass: null,
   pendingContactCrypto: 0,
+  contactsPaused: false,
   loops: LOOPS,
   quorumSource: "spv",
   platformEnabled: true,
@@ -38,6 +39,7 @@ const inputs = (over: Partial<DashPayInfoInputs> = {}): DashPayInfoInputs => ({
   watchOnly: false,
   status: READY,
   sync: sync(),
+  networkStopped: false,
   syncError: null,
   quorumSource: undefined,
   trustedOnly: false,
@@ -73,7 +75,7 @@ describe("the card's state (D2)", () => {
     // The toggle unread reads as the degraded mode, the default (DEC-168).
     expect(dashpayInfo(inputs({ sync: sync({ quorumSource: "trusted" }), trustedOnly: undefined })).headline).toBe(INFO_COPY.degraded.trusted);
     // Every kind of registered identity.
-    for (const status of [READY, { kind: "registering", draft: "d1" }, { kind: "contestPending", identity: "A", label: "alice", endsAt: null, votePollMs: null }] as DashPayStatus[])
+    for (const status of [READY, { kind: "registering", draft: "d1" }, { kind: "contestPending", identity: "A", label: "alice", endsAt: null, votePollMs: null, others: [] }] as DashPayStatus[])
       expect(stateOf({ status, sync: sync({ quorumSource: "trusted" }) })).toBe("degraded");
   });
 
@@ -111,10 +113,18 @@ describe("the card's state (D2)", () => {
         state: "failed",
         tone: "danger",
         headline: COPY.lookFailed.title,
-        line: COPY.lookFailed.message,
+        line: startup === "partialAccountsPending" ? COPY.lookFailed.message : "DashPay Desktop looks again shortly.",
         // n7: a pass does not look for the identity again.
         syncNow: { disabled: true, note: INFO_COPY.heldNoIdentityYet },
       });
+      // DashPay looks again only while the network runs, so it waits for that.
+      const waits = dashpayInfo(inputs({ sync: sync({ startup }), status: { kind: "startupIncomplete", startup }, networkStopped: true }));
+      if (startup === "partialAccountsPending") expect(waits.state).toBe("failed");
+      else {
+        expect(waits, startup).toMatchObject({ state: "starting", tone: "neutral", headline: COPY.looking.title, line: "Waiting for the Dash network", syncNow: { disabled: true } });
+        expect(waits.rows[0]).toEqual({ title: "Identity scan", value: "Waiting for the Dash network" });
+        expect(c.rows[0]!.note).toBe("It looks again shortly.");
+      }
       // The status unread: the bring-up's outcome decides (D7).
       expect(stateOf({ sync: sync({ startup }), status: undefined }), startup).toBe("failed");
     }
@@ -147,6 +157,10 @@ describe("the card's state (D2)", () => {
       headline: COPY.unlockToLook.title,
       busy: false,
     });
+    // The engine's own word that it waits for the masternode list, whatever is read of the network.
+    const waiting = dashpayInfo(inputs({ sync: sync({ startup: "waitingForNetwork" }), status: { kind: "startupIncomplete", startup: "waitingForNetwork" } }));
+    expect(waiting).toMatchObject({ state: "starting", tone: "neutral", headline: COPY.looking.title, line: "Waiting for the Dash network", busy: false, syncNow: { disabled: true } });
+    expect(waiting.rows[0]).toEqual({ title: "Identity scan", value: "Waiting for the Dash network" });
     // BL-153 D16: an outcome read from a snapshot, no identity known yet.
     expect(stateOf({ sync: sync({ startup: "noIdentity" }), status: { kind: "startupIncomplete", startup: "noIdentity" } })).toBe("starting");
   });
@@ -168,6 +182,14 @@ describe("the card's state (D2)", () => {
       tone: "neutral",
       headline: INFO_COPY.startingUp,
       busy: true,
+      syncNow: { disabled: true, note: INFO_COPY.heldStartingUp },
+    });
+    expect(dashpayInfo(inputs({ sync: sync({ startup: "waitingForNetwork", loops: stopped }) }))).toMatchObject({
+      state: "starting",
+      tone: "neutral",
+      headline: INFO_COPY.startingUp,
+      line: "Waiting for the Dash network",
+      busy: false,
       syncNow: { disabled: true, note: INFO_COPY.heldStartingUp },
     });
     // Once its loops run, the card says what they verify.
@@ -222,7 +244,7 @@ describe("the rows (D4, D5)", () => {
 
   it("#1705: a scan that found no identity reads as found once the status names one", () => {
     const row = (startup: StartupStatus, status: DashPayInfoInputs["status"]) => dashpayInfo(inputs({ status, sync: sync({ startup }) })).rows[0];
-    const contest = { kind: "contestPending", identity: "A", label: "alice", endsAt: null, votePollMs: null } as const;
+    const contest: DashPayStatus = { kind: "contestPending", identity: "A", label: "alice", endsAt: null, votePollMs: null, others: [] };
     for (const startup of ["noIdentity", "partialNoIdentity"] as const) {
       expect(row(startup, READY).value).toBe("Complete: identity found");
       expect(row(startup, contest).value).toBe("Complete: identity found");
@@ -266,7 +288,7 @@ describe("the rows (D4, D5)", () => {
     expect(quorumRow("trusted", true)).toEqual({
       title: "Quorum keys",
       value: "Trusted service only (developer setting)",
-      note: "DashPay Desktop's own checks are off. Payments to contacts rely on the Platform service's data without them.",
+      note: "Own checks are off: contact payments rely on the Platform service's data.",
     });
     // The toggle unread is the default degraded mode, not the developer setting.
     expect(quorumRow("trusted", undefined).value).toBe("Trusted service (degraded mode)");

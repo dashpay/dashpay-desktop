@@ -1,8 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { errorMessage } from "../api/errorText";
 import { useEffect, useState, type FormEvent } from "react";
 import type { NetworkInfo, WalletConnectProposal, WalletSummary } from "../api/generated/types";
 import { useBackend } from "../api/queries";
+import { device } from "../app/device";
+import { useKeysFirst } from "../app/useKeysFirst";
 import { DashButton } from "../components/basics";
+import { CameraScanSheet } from "../components/CameraScanSheet";
+import { ScanScreen } from "../components/ScanScreen";
 import { LoadingState } from "../components/history";
 import { useT } from "../i18n";
 import { Page } from "../screens/Routes";
@@ -15,13 +20,15 @@ import {
   methodDisplayName,
   peerInitial,
   verifyStatusText,
-  walletConnectError,
+  walletConnectNetworkSupported,
 } from "./model";
 import "./walletconnect.css";
+import { useEmptied } from "../app/emptiedField";
 
-/** Experimental testnet-only WalletConnect v2 page. */
+/** Experimental WalletConnect v2 page (mainnet and testnet). */
 export function WalletConnectPage({ wallet, network }: { wallet: WalletSummary; network: NetworkInfo }) {
   const t = useT();
+  const keysFirst = useKeysFirst(wallet.walletId);
   const backend = useBackend();
   const queryClient = useQueryClient();
 
@@ -70,7 +77,9 @@ export function WalletConnectPage({ wallet, network }: { wallet: WalletSummary; 
   }, [backend, network.dirName, queryClient]);
 
   const [uri, setUri] = useState("");
+  const uriField = useEmptied<HTMLInputElement>(uri);
   const [pairing, setPairing] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [pairError, setPairError] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
@@ -107,7 +116,27 @@ export function WalletConnectPage({ wallet, network }: { wallet: WalletSummary; 
 
   async function handlePair(event: FormEvent) {
     event.preventDefault();
-    const trimmed = uri.trim();
+    await pair(uri.trim());
+  }
+
+  /** A scanned code pairs at once when it is a WalletConnect link. */
+  function pairScanned(codes: string[]): string | null {
+    const link = codes.map((c) => c.trim()).find(isPlausiblePairingUri);
+    if (!link) {
+      const why = t("walletconnect.scanNoLink");
+      setPairError(why);
+      return why;
+    }
+    setUri(link);
+    void pair(link);
+    return null;
+  }
+
+  function scan() {
+    setScanning(true);
+  }
+
+  async function pair(trimmed: string) {
     if (!isPlausiblePairingUri(trimmed)) {
       setPairError(t("walletconnect.uriInvalid"));
       return;
@@ -120,7 +149,7 @@ export function WalletConnectPage({ wallet, network }: { wallet: WalletSummary; 
       setUri("");
       await queryClient.invalidateQueries({ queryKey: ["walletconnect", network.dirName] });
     } catch (cause) {
-      setPairError(walletConnectError(cause, t("walletconnect.pairFailed")));
+      setPairError(errorMessage(cause, t("walletconnect.pairFailed")));
     } finally {
       setPairing(false);
     }
@@ -135,7 +164,7 @@ export function WalletConnectPage({ wallet, network }: { wallet: WalletSummary; 
       setOpenProposalHandle(null);
       await queryClient.invalidateQueries({ queryKey: ["walletconnect", network.dirName] });
     } catch (cause) {
-      setProposalError(walletConnectError(cause, t("walletconnect.proposal.actionFailed")));
+      setProposalError(errorMessage(cause, t("walletconnect.proposal.actionFailed")));
     } finally {
       setProposalBusy(null);
     }
@@ -150,7 +179,7 @@ export function WalletConnectPage({ wallet, network }: { wallet: WalletSummary; 
       setOpenProposalHandle(null);
       await queryClient.invalidateQueries({ queryKey: ["walletconnect", network.dirName] });
     } catch (cause) {
-      setProposalError(walletConnectError(cause, t("walletconnect.proposal.actionFailed")));
+      setProposalError(errorMessage(cause, t("walletconnect.proposal.actionFailed")));
     } finally {
       setProposalBusy(null);
     }
@@ -163,7 +192,7 @@ export function WalletConnectPage({ wallet, network }: { wallet: WalletSummary; 
       await backend.walletconnectDisconnect(topic);
       await queryClient.invalidateQueries({ queryKey: ["walletconnect", network.dirName] });
     } catch (cause) {
-      setSessionError(walletConnectError(cause, t("walletconnect.disconnectFailed")));
+      setSessionError(errorMessage(cause, t("walletconnect.disconnectFailed")));
     } finally {
       setDisconnecting(null);
     }
@@ -176,7 +205,7 @@ export function WalletConnectPage({ wallet, network }: { wallet: WalletSummary; 
       await backend.walletconnectRetrySave();
       await queryClient.invalidateQueries({ queryKey: ["walletconnect", network.dirName] });
     } catch (cause) {
-      setSaveAgainError(walletConnectError(cause, t("walletconnect.retrySaveFailed")));
+      setSaveAgainError(errorMessage(cause, t("walletconnect.retrySaveFailed")));
     } finally {
       setSavingAgain(false);
     }
@@ -190,13 +219,13 @@ export function WalletConnectPage({ wallet, network }: { wallet: WalletSummary; 
       setConfirmingReset(false);
       await queryClient.invalidateQueries({ queryKey: ["walletconnect", network.dirName] });
     } catch (cause) {
-      setResetError(walletConnectError(cause, t("walletconnect.resetFailed")));
+      setResetError(errorMessage(cause, t("walletconnect.resetFailed")));
     } finally {
       setResetting(false);
     }
   }
 
-  if (network.kind !== "testnet") {
+  if (!walletConnectNetworkSupported(network.kind)) {
     return (
       <Page route="walletConnect">
         <p className="placeholder card-l1" data-testid="walletconnect-unavailable">
@@ -330,13 +359,33 @@ export function WalletConnectPage({ wallet, network }: { wallet: WalletSummary; 
       )}
 
       <section className="card-l1 wc-panel" data-testid="walletconnect-pair-card">
-        <p className="field-hint">{t("walletconnect.intro")}</p>
+        {/* A phone pairs by its camera first; pasting the link stays below. */}
+        {device.info.mobile && (
+          <>
+            <DashButton variant="filledBlue" size="large" fill data-testid="walletconnect-scan" disabled={pairing} onClick={scan}>
+              {t("walletconnect.scan")}
+            </DashButton>
+            {scanning &&
+              (device.info.capabilities.nativeScan ? (
+                <ScanScreen testId="walletconnect-scan-screen" onClose={() => setScanning(false)} onCodes={pairScanned} />
+              ) : (
+                <CameraScanSheet
+                  testId="walletconnect-scan-sheet"
+                  onClose={() => setScanning(false)}
+                  onCodes={(codes) => {
+                    if (pairScanned(codes) !== null) device.haptic("error");
+                  }}
+                />
+              ))}
+          </>
+        )}
         <form className="wc-pair-form" onSubmit={(e) => void handlePair(e)}>
           <div className="wc-pair-row">
             <FormField label={t("walletconnect.uriLabel")}>
               {(props) => (
                 <input
                   {...props}
+                  ref={uriField}
                   data-testid="walletconnect-uri"
                   value={uri}
                   placeholder={t("walletconnect.uriPlaceholder")}
@@ -443,7 +492,7 @@ export function WalletConnectPage({ wallet, network }: { wallet: WalletSummary; 
           <LoadingState testId="walletconnect-sessions-loading" text={t("walletconnect.loading")} />
         ) : sessions.length === 0 ? (
           <p className="field-hint" data-testid="walletconnect-no-sessions">
-            {t("walletconnect.noSessions")}
+            {keysFirst ?? t("walletconnect.noSessions")}
           </p>
         ) : (
           <ul className="wc-list">

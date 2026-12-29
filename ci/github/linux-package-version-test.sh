@@ -8,7 +8,12 @@ trap 'rm -rf "$work"' EXIT
 scripts="$work/repo/ci/github"
 bundles="$work/repo/rust/target/release/bundle"
 mkdir -p "$scripts" "$bundles"/{deb,appimage} "$work/bin" "$work/pkg"/{DEBIAN,usr/share}
-cp "$here"/{release-stage,linux-package-version}.sh "$scripts/"
+cp "$here"/{release-stage,linux-package-version,release-version}.sh "$scripts/"
+# The version these cases tag, whatever the app's is now.
+mkdir -p "$work/repo/rust/crates/dw-app"
+printf '{\n  "version": "1.0.0",\n}\n' > "$work/repo/rust/crates/dw-app/tauri.conf.json"
+# These stand-in bundles hold only a version; third-party-licenses-test.py tests the notice check.
+printf 'import sys\nassert sys.argv[1] in sys.argv[2] and len(sys.argv) == 3\n' > "$scripts/third-party-licenses.py"
 cat > "$work/bin/pnpm" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$TAURI_TEST_ARGS"
@@ -22,7 +27,7 @@ versions=(1.0.0-rc.3 1.0.0-rc.4 1.0.0)
 for expected in "${versions[@]}"; do
   envfile="$work/version-env"
   : > "$envfile"
-  GITHUB_ENV="$envfile" GITHUB_REF_TYPE=tag GITHUB_REF_NAME="v$expected" "$here/release-version.sh"
+  GITHUB_ENV="$envfile" GITHUB_REF_TYPE=tag GITHUB_REF_NAME="v$expected" "$scripts/release-version.sh"
   version=$(sed -n 's/^VERSION=//p' "$envfile")
   [[ "$version" == "$expected" ]]
 

@@ -1,4 +1,6 @@
+import type { TipRecipient } from "../../dashpay/tips";
 import { useEffect, useRef, useState } from "react";
+import { useKeysFirst } from "../../app/useKeysFirst";
 import type { NetworkInfo } from "../../api/generated/types";
 import { CREDITS_PER_DUFF, creditsToDuffs } from "../../api/pending";
 import { platformHoldText } from "../../api/platformHold";
@@ -11,8 +13,9 @@ import { shieldedSpendsOff } from "../../shielded/spends";
 import { shieldedWait } from "../../shielded/syncing";
 import { shieldedPayWhy, useFormats } from "../ShieldedSheet";
 import { FormField } from "./form";
+import { fieldAmount } from "../../format/display";
 
-const MEMO_BYTES = 36;
+const MEMO_BYTES = 32;
 
 export const memoTooLong = (memo: string): boolean => new TextEncoder().encode(memo.trim()).length > MEMO_BYTES;
 
@@ -27,8 +30,9 @@ export function shieldedPayRequest(to: ShieldedPayTo, credits: string, memo: str
 /** A send from Shielded in Pay's address form: its quote while the fields are settled, what holds
  * Review back, Max, and Review. `active`: From is Shielded; `blocked`: why that row cannot pay. */
 export function useShieldedPay({
-  walletId, network, active, to, coreRecipient, text, duffs, settled, memo, blocked, setAmount,
+  walletId, network, tip, active, to, coreRecipient, text, duffs, settled, memo, blocked, setAmount,
 }: {
+  tip?: TipRecipient;
   walletId: string;
   network: NetworkInfo;
   active: boolean;
@@ -51,7 +55,8 @@ export function useShieldedPay({
   const fmt = useFormats(network);
   const spendsOff = shieldedSpendsOff(status);
   // As the old link said it: spends off, then the sync, a move running or unseen, an empty balance; the row's reason last.
-  const why = !active ? null : spendsOff ? blocked : ((status ? shieldedPayWhy(flow, status, estimating) : null) ?? blocked);
+  const keysFirst = useKeysFirst(walletId);
+  const why = !active ? null : keysFirst ? keysFirst : spendsOff ? blocked : ((status ? shieldedPayWhy(flow, status, estimating) : null) ?? blocked);
   const memoText = to?.route === "shielded" ? memo.trim() : "";
   const longMemo = memoTooLong(memoText);
   const credits = active && to !== null && settled && typeof duffs === "number" && duffs > 0 ? String(BigInt(duffs) * CREDITS_PER_DUFF) : null;
@@ -63,12 +68,15 @@ export function useShieldedPay({
 
   const target = useRef({ to, coreRecipient });
   target.current = { to, coreRecipient };
+  // The text Max filled, for whom and from what balance: Max reads as on only while all three are unchanged.
+  const [filled, setFilled] = useState<{ text: string; payee: string | null; available: number | undefined } | null>(null);
+  const payee = to?.address ?? coreRecipient;
   const [line] = useState(() =>
     sendMaxLine(async (credits) => {
       const dest = target.current;
       if (dest.to) return b.shieldedSendQuote(walletId, dest.to.address, credits);
       const route = await b.sendRouteQuote(walletId, "shielded", dest.coreRecipient!, creditsToDuffs(credits));
-      return { credits, totalCredits: route.step1Credits, feeCredits: String(BigInt(route.step1Credits) - BigInt(credits)), grant: route.grant, expectedDuffs: route.amountDuffs };
+      return { credits, totalCredits: route.step1Credits, feeCredits: String(BigInt(route.step1Credits) - BigInt(credits)), grant: route.grant, expectedDuffs: route.amountDuffs, transitions: 1 };
     }),
   );
   useModel(line);
@@ -76,12 +84,20 @@ export function useShieldedPay({
   useEffect(() => line.set(null), [line, to?.address, coreRecipient, text]);
   const available = shieldedDuffs(status);
   const hold = shieldedHold(status);
+  const maxOn = filled !== null && filled.text === text && filled.payee === payee && filled.available === available;
+  // The Max clicked for this text and payee, until its answer is in the field: the line stops maxing a render
+  // before the fill lands.
+  const [started, setStarted] = useState<{ text: string; payee: string | null } | null>(null);
+  const maxing = line.maxing || (started !== null && started.text === text && started.payee === payee);
+  // Max's quote is out, or its fill is still settling in the field: the form is being checked.
+  const maxPending = maxing || maxOn;
 
   return {
     flow,
     status,
     problem,
-    incomplete: active && credits === null && why === null,
+    incomplete: active && credits === null && why === null && !maxPending,
+    maxPending,
     ready: active && q !== null && !quote.isFetching && problem === null,
     // What leaves Shielded on top of the amount, so the amount and fee add up to the total.
     fee: q ? creditsToDuffs(q.feeCredits) : null,
@@ -90,14 +106,24 @@ export function useShieldedPay({
     maxError: line.state.kind === "refused" ? errorText(line.state.error) : null,
     max: {
       run: () => {
-        if (available) void sendMax(line, available).then((d) => d !== null && setAmount(fmt.shown.full(d)));
+        if (!available) return;
+        const run = { text, payee };
+        setStarted(run);
+        void sendMax(line, available).then((d) => {
+          setStarted((s) => (s === run ? null : s));
+          if (d === null) return;
+          const most = fieldAmount(fmt.shown, d);
+          setFilled({ text: most, payee, available });
+          setAmount(most);
+        });
       },
-      disabled: why !== null || (!to && !coreRecipient) || !available || line.maxing || flow.running,
-      busy: line.maxing,
+      disabled: why !== null || (!to && !coreRecipient) || !available || maxing || flow.running,
+      busy: maxing,
       why,
+      on: maxOn,
     },
-    review: () => {
-      if (to !== null && credits !== null && q !== null && problem === null) flow.pay(shieldedPayRequest(to, credits, memoText || null));
+    review: (acceptEarlier: string[]) => {
+      if (to !== null && credits !== null && q !== null && problem === null) flow.pay({ ...shieldedPayRequest(to, credits, memoText || null), tip, acceptEarlier });
     },
   };
 }

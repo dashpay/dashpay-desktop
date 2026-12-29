@@ -10,3 +10,7 @@ apps/desktop/src/fixture/vectors/** text eol=lf
 # Upgrade-path fixtures (dw-app upgrade_path_tests): the bytes a release wrote, never converted.
 testdata/upgrade/*/data/** -text
 rust/crates/dw-engine/tests/fixtures/c3-legacy/** -text
+# The third-party license notice and its index: compared byte for byte with what every bundle ships.
+apps/desktop/licenses/** text eol=lf
+apps/desktop/licenses/THIRD-PARTY-LICENSES.txt linguist-generated
+apps/desktop/licenses/index.json linguist-generated

@@ -9,6 +9,7 @@
   "permissions": [
     "allow-open-file",
     "allow-save-file-as",
-    "allow-choose-file-path"
+    "allow-choose-file-path",
+    "allow-forget-picked-file"
   ]
 }

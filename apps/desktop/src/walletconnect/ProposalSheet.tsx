@@ -72,10 +72,6 @@ export function ProposalSheet({ proposal, busy, error, onApprove, onReject, onCl
           </span>
         </div>
 
-        <p className="sheet-text">
-          {proposal.description || t("walletconnect.proposal.descriptionFallback")}
-        </p>
-
         {proposal.verifyStatus === "unverified" && (
           <p className="sheet-warning wc-unverified-note" role="note" data-testid="wc-proposal-unverified-note">
             {t("walletconnect.proposal.unverifiedNote")}
@@ -93,22 +89,12 @@ export function ProposalSheet({ proposal, busy, error, onApprove, onReject, onCl
           </p>
         )}
 
-        {proposal.icon && (
-          <div className="wc-proposal-section">
-            <h3>{t("walletconnect.proposal.iconLabel")}</h3>
-            <span className="wc-peer-url mono" data-testid="wc-proposal-icon">
-              {proposal.icon}
-            </span>
-          </div>
-        )}
-
         <div className="wc-proposal-section">
           <h3>{t("walletconnect.proposal.chains")}</h3>
           <ul className="wc-proposal-list" data-testid="wc-proposal-chains">
             {proposal.chains.map((chain) => (
               <li key={chain}>
-                <span>{chainDisplayName(chain)}</span>{" "}
-                <span className="field-hint mono">({chain})</span>
+                <span title={chain}>{chainDisplayName(chain)}</span>
               </li>
             ))}
           </ul>
@@ -124,15 +110,12 @@ export function ProposalSheet({ proposal, busy, error, onApprove, onReject, onCl
             <ul className="wc-proposal-list" data-testid="wc-proposal-methods">
               {proposal.methods.map((method) => (
                 <li key={method}>
-                  <span>{methodDisplayName(method)}</span>{" "}
-                  <span className="field-hint mono">({method})</span>
+                  <span title={method}>{methodDisplayName(method)}</span>
                 </li>
               ))}
             </ul>
           )}
         </div>
-
-        <p className="field-hint">{t("walletconnect.proposal.signingNote")}</p>
 
         {error && (
           <p className="form-problem" role="alert" data-testid="wc-proposal-error">

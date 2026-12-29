@@ -1,5 +1,6 @@
 import type { DexAsset, DexOrder } from "../api/generated/types";
 import { t } from "../i18n";
+import { ACTIVE_STATUSES } from "./expiry";
 import { asciiUpper } from "./picker";
 
 export function resolveCatalogAsset(
@@ -42,6 +43,17 @@ export function dexOrdersByTxid(orders: readonly DexOrder[] | null | undefined):
   return map;
 }
 
+/** `order` as it is shown: with balances hidden, `mask` in place of each amount, and of a sale's memo,
+ * which names the least to be received. */
+export const orderShown = (order: DexOrder, mask: string | null): DexOrder =>
+  mask === null ? order : {
+    ...order,
+    fromAmount: mask,
+    expectedToAmount: mask,
+    actualToAmount: mask,
+    depositMemo: order.direction === "sell" && order.depositMemo !== null ? mask : order.depositMemo,
+  };
+
 export function dexOrderRowTitle(order: DexOrder): string {
   if (order.direction === "buy") {
     return t("dex.history.buyTitle", { amount: order.fromAmount, symbol: order.symbol });
@@ -50,15 +62,16 @@ export function dexOrderRowTitle(order: DexOrder): string {
   if (order.status === "completed") {
     return t("dex.history.sellTitle", { amount, symbol: order.symbol });
   }
-  if (order.status === "awaitingDeposit" || order.status === "pending" || order.status === "swapping") {
+  if (ACTIVE_STATUSES.has(order.status) && order.status !== "awaitingDeposit") {
     return t("dex.history.sellPendingTitle", { amount, symbol: order.symbol });
   }
   return t("dex.history.sellOtherTitle", { amount, symbol: order.symbol });
 }
 
-export function dexOrderSummary(order: DexOrder): string {
+/** What a swap gives and what it gets. */
+export function dexOrderSides(order: DexOrder): [string, string] {
   const toAmount = order.actualToAmount ?? order.expectedToAmount;
   return order.direction === "buy"
-    ? `${order.fromAmount} ${order.symbol} → ${toAmount} DASH`
-    : `${order.fromAmount} DASH → ${toAmount} ${order.symbol}`;
+    ? [`${order.fromAmount} ${order.symbol}`, `${toAmount} DASH`]
+    : [`${order.fromAmount} DASH`, `${toAmount} ${order.symbol}`];
 }

@@ -8,6 +8,7 @@ use ts_rs::TS;
 use zeroize::Zeroizing;
 
 use super::flows::GrantRequest;
+use super::platform_addresses::PurchaseIntent;
 use crate::dto::mirror_enum;
 use crate::dto::platform::{DispatchStateName, PendingDispatch};
 use crate::error::{AppError, EngineCode};
@@ -303,6 +304,7 @@ impl From<engine::ShieldedViewingKey> for ShieldedViewingKey {
 pub enum FundAmount {
     Duffs { duffs: u64 },
     All,
+    AllWithMixed,
     QuotedAll { coin_set: String },
 }
 
@@ -311,6 +313,7 @@ impl From<FundAmount> for engine::FundAmount {
         match a {
             FundAmount::Duffs { duffs } => Self::Duffs { duffs },
             FundAmount::All => Self::All,
+            FundAmount::AllWithMixed => Self::AllWithMixed,
             FundAmount::QuotedAll { coin_set } => {
                 let mut decoded = [0; 32];
                 match hex::decode_to_slice(coin_set, &mut decoded) {
@@ -331,6 +334,7 @@ pub struct CoreMax {
     pub left_duffs: u64,
     pub arriving_duffs: u64,
     pub coin_set: String,
+    pub mixed_duffs: u64,
 }
 
 impl From<engine::CoreMax> for CoreMax {
@@ -340,12 +344,14 @@ impl From<engine::CoreMax> for CoreMax {
             left_duffs,
             arriving_duffs,
             coin_set,
+            mixed_duffs,
         } = m;
         CoreMax {
             inputs,
             left_duffs,
             arriving_duffs,
             coin_set: hex::encode(coin_set),
+            mixed_duffs,
         }
     }
 }
@@ -464,7 +470,7 @@ pub enum ShieldState {
     NotApplied { error: String },
     /// The apply may have executed, unproved (Platform said the lock is
     /// already consumed, or the apply failed after signing): it stays
-    /// pending (`consumptionUnknown`, "Checking") until a proved apply
+    /// pending (`consumptionUnknown`, "Checking") until Platform's proof
     /// (`resumeShield`, "Check again"); it blocks no new shield.
     ConsumptionUnknown,
 }
@@ -491,6 +497,11 @@ pub struct ShieldOutcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pending_dispatch: Option<PendingDispatch>,
+    /// Nothing was sent, and the approval was not used: its Dash had been used
+    /// before (`state` says what that showed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub used_before: Option<bool>,
 }
 
 impl From<engine::ShieldOutcome> for ShieldOutcome {
@@ -499,22 +510,25 @@ impl From<engine::ShieldOutcome> for ShieldOutcome {
             txid,
             state,
             pending_dispatch,
+            used_before,
         } = o;
         ShieldOutcome {
             txid,
             state: state.into(),
             pending_dispatch: pending_dispatch.map(Into::into),
+            used_before: used_before.then_some(true),
         }
     }
 }
 
-/// A move into Shielded (a shield or a move of mixed coins) whose payment
-/// may have been sent: it refuses every later one until it settles or
-/// Tools ▸ Repair resolves it (`resolveStuckFunding` with `step`).
+/// A move into Shielded (a shield or a move of mixed coins) or an "Add
+/// from Dash wallet" whose payment may have been sent: it refuses every
+/// later one of its kind until it settles or Tools ▸ Repair resolves it
+/// (`resolveStuckFunding` with `step`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct StuckShieldFunding {
-    /// `shield/<k>/funding`.
+    /// `shield/<k>/funding` or `paddr/<k>/funding`.
     pub step: String,
     /// `maybeSent` or `willBeSent`.
     pub state: DispatchStateName,
@@ -543,8 +557,17 @@ pub enum ShieldRepairBlockedReason {
     /// A spend of the wallet's coins is not ChainLocked yet.
     SpendUnsettled,
     OwnLockUnfinalized,
+    /// The move's own payment is recorded and in no block yet: Repair's
+    /// resolve stops it, with nothing paid, and its coins come back.
+    OwnLockUnconfirmed,
+    /// Its payment was stopped: Repair waits until its coins are found
+    /// unspent by the rescan.
+    CoinsChecked,
     /// The coins the move's payment spends are already spent.
     LockInputsSpent,
+    /// Nothing shows that they are spent, and the wallet does not count them
+    /// yet: it does after a restart.
+    CoinsUncounted,
     /// A payment of the wallet may be the move's and is not matched yet.
     UnattributedLock,
     /// No payment the move signed is known, so nothing shows which coins
@@ -566,12 +589,13 @@ impl From<&dw_engine::EngineError> for ShieldRepairBlocked {
         use dw_engine::{CoinJoinFailure, EngineError as E, SendFailure};
         let reason = match e {
             E::StuckFunding(r) => match r {
-                R::RowsUnknown | R::CallRunning | R::JournalUnavailable | R::LockAbandoned(_) => {
-                    B::NotReady
-                }
+                R::RowsUnknown | R::CallRunning | R::JournalUnavailable => B::NotReady,
+                R::LockAbandoned(_) => B::CoinsChecked,
                 R::SpendUnsettled(_) => B::SpendUnsettled,
                 R::OwnLockUnfinalized(_) => B::OwnLockUnfinalized,
+                R::OwnLockUnconfirmed(_) => B::OwnLockUnconfirmed,
                 R::LockInputsSpent(_) | R::MissesSignedLock(_) => B::LockInputsSpent,
+                R::LockCoinsUncounted(_) => B::CoinsUncounted,
                 R::UnattributedLock(_) => B::UnattributedLock,
                 R::NoKnownLock | R::NoMarker => B::NoKnownLock,
                 R::NotStuck(_) => B::Other,
@@ -583,6 +607,9 @@ impl From<&dw_engine::EngineError> for ShieldRepairBlocked {
             _ => B::Other,
         };
         let retry_later = match e {
+            // The engine passes such a step itself: an hour after it, once
+            // the app started again.
+            E::StuckFunding(R::NoKnownLock) => true,
             E::StuckFunding(r) => r.retry_later(),
             E::CoinJoin(CoinJoinFailure::MoveRunning) => true,
             _ => false,
@@ -640,6 +667,99 @@ impl From<engine::StuckShieldFunding> for StuckShieldFunding {
     }
 }
 
+/// Who a payment to a Shielded address pays, as Send
+/// names them: the identity whose published address it is, and its
+/// username. Display only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ShieldPayee {
+    /// Base58 identity id.
+    pub identity: String,
+    pub username: Option<String>,
+}
+
+impl From<ShieldPayee> for engine::ShieldPayee {
+    fn from(p: ShieldPayee) -> Self {
+        let ShieldPayee { identity, username } = p;
+        engine::ShieldPayee { identity, username }
+    }
+}
+
+/// An earlier payment of the Dash wallet to the person a new one is to, which
+/// stands between them (`earlierPayments`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EarlierPayment {
+    pub txid: String,
+    /// What its recipient gets, `null` where that is not known.
+    pub duffs: Option<u64>,
+    pub state: EarlierState,
+}
+
+/// What an earlier payment asks before a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum EarlierState {
+    /// It may still go through, and the user can finish it (`resumeShield`):
+    /// the new one waits until then.
+    Finish,
+    /// It may still go through, and the wallet is still syncing: the new one
+    /// waits until then.
+    Syncing,
+    /// It may still go through: the new one goes once the user was warned
+    /// (`acceptEarlier`).
+    Warn,
+    /// Its Dash was used and nothing shows that it arrived: the user says
+    /// whether it did (`answerEarlierPayment`).
+    Unconfirmed,
+    /// No proved answer in time: try again.
+    Unchecked,
+}
+
+impl From<engine::EarlierPayment> for EarlierPayment {
+    fn from(p: engine::EarlierPayment) -> Self {
+        use engine::EarlierState as State;
+        let engine::EarlierPayment { txid, duffs, state } = p;
+        EarlierPayment {
+            txid,
+            duffs,
+            state: match state {
+                State::Finish => EarlierState::Finish,
+                State::Syncing => EarlierState::Syncing,
+                State::Warn => EarlierState::Warn,
+                State::Unconfirmed => EarlierState::Unconfirmed,
+                State::Unchecked => EarlierState::Unchecked,
+            },
+        }
+    }
+}
+
+/// What the user said of a payment, and when (UNIX seconds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentAnswer {
+    pub arrived: bool,
+    pub at: u64,
+}
+
+/// What `answerEarlierPayment` came to: `shown`, the payment is shown to have
+/// arrived, whatever was answered; `said`, the answer was kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum PaymentArrival {
+    Shown,
+    Said,
+}
+
+impl From<engine::PaymentArrival> for PaymentArrival {
+    fn from(a: engine::PaymentArrival) -> Self {
+        match a {
+            engine::PaymentArrival::Shown => Self::Shown,
+            engine::PaymentArrival::Said => Self::Said,
+        }
+    }
+}
+
 /// A Core → Shielded lock not applied yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -654,7 +774,18 @@ pub struct PendingShield {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub recipient: Option<String>,
+    /// The username `recipient` was paid as, when Send paid a username's
+    /// published address: the payment names them, never the address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub recipient_user: Option<crate::dto::history::TxCounterparty>,
+    /// The lock's value.
     pub duffs: u64,
+    /// What it delivers, so what a payment's recipient gets: `duffs` less the
+    /// pool's fee. Unset where the fee is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delivers: Option<u64>,
     pub proved: bool,
     /// Broadcast evidence for this asset lock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -663,9 +794,93 @@ pub struct PendingShield {
     /// The lock may already be applied ("Checking": Platform said so
     /// unproved, an apply failed after signing, or a restore read it back);
     /// its amount may already be in the shielded balance. `resumeShield`
-    /// checks again; only a proved apply clears it. It blocks no new
+    /// checks again; only Platform's proof clears it. It blocks no new
     /// shield.
     pub consumption_unknown: bool,
+    /// A payment to `recipient` whose Dash was used on Platform, with nothing
+    /// that shows the recipient was paid: only they can say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub used: Option<bool>,
+    /// What the user last said of a `used` one: its recipient can be paid
+    /// again. It settles nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub said: Option<PaymentAnswer>,
+    /// `recipient` was paid again after it, or may have been: its Finish shows
+    /// that first and always needs an approval, which `paymentPlan` ties to
+    /// those payments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub paid_since: Option<PaidSince>,
+}
+
+/// What this device paid a payment's recipient after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PaidSince {
+    /// When the first payment was made (UNIX seconds).
+    pub made_at: u64,
+    pub count: u64,
+    /// The last of them; `null` where none is known.
+    pub last: Option<LaterPayment>,
+    /// The details of another payment are missing. It may have gone to them
+    /// too.
+    pub unnamed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LaterPayment {
+    /// `null` where the wallet has no record of its amount.
+    pub duffs: Option<u64>,
+    /// UNIX seconds.
+    pub at: u64,
+}
+
+/// What the user is to approve before a payment is finished, as the refused
+/// Finish read it: its status may not have come to it in time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishReviewData {
+    pub txid: String,
+    /// [`PendingShield::delivers`].
+    pub delivers: Option<u64>,
+    /// `null`: `recipient` was not paid again, as far as the wallet knows now.
+    pub paid_since: Option<PaidSince>,
+    /// What the next approval has to be of.
+    pub payment_plan: String,
+}
+
+impl From<engine::FinishReview> for FinishReviewData {
+    fn from(r: engine::FinishReview) -> Self {
+        FinishReviewData {
+            txid: r.txid,
+            delivers: r.delivers,
+            paid_since: r.paid_since.map(Into::into),
+            payment_plan: hex::encode(r.payment_plan),
+        }
+    }
+}
+
+impl From<engine::PaidSince> for PaidSince {
+    fn from(p: engine::PaidSince) -> Self {
+        let engine::PaidSince {
+            made_at,
+            count,
+            last,
+            unnamed,
+        } = p;
+        PaidSince {
+            made_at,
+            count,
+            last: last.map(|l| LaterPayment {
+                duffs: l.duffs,
+                at: l.at,
+            }),
+            unnamed,
+        }
+    }
 }
 
 impl From<engine::PendingShield> for PendingShield {
@@ -675,20 +890,33 @@ impl From<engine::PendingShield> for PendingShield {
             recipient_unavailable,
             txid,
             recipient,
+            recipient_user,
             duffs,
+            delivers,
             proved,
             pending_dispatch,
             consumption_unknown,
+            used,
+            said,
+            paid_since,
         } = p;
         PendingShield {
             payment_plan: payment_plan.map(hex::encode),
             recipient_unavailable: recipient_unavailable.then_some(true),
             txid,
             recipient,
+            recipient_user: recipient_user.map(Into::into),
             duffs,
+            delivers,
             proved,
             pending_dispatch: Some(pending_dispatch.into()),
             consumption_unknown,
+            used: used.then_some(true),
+            said: said.map(|s| PaymentAnswer {
+                arrived: s.arrived,
+                at: s.at,
+            }),
+            paid_since: paid_since.map(Into::into),
         }
     }
 }
@@ -709,6 +937,9 @@ pub struct ShieldedSpendQuote {
     /// For an unshield, what reaches the Core address.
     pub expected_duffs: Option<u64>,
     pub grant: GrantRequest,
+    /// How many transitions it takes, one after another: 1, or a move's
+    /// plan (`shieldedMoveQuote`).
+    pub transitions: u32,
 }
 
 impl From<engine::ShieldedSpendQuote> for ShieldedSpendQuote {
@@ -719,6 +950,7 @@ impl From<engine::ShieldedSpendQuote> for ShieldedSpendQuote {
             total_credits,
             expected_duffs,
             grant,
+            transitions,
         } = q;
         ShieldedSpendQuote {
             credits,
@@ -726,6 +958,7 @@ impl From<engine::ShieldedSpendQuote> for ShieldedSpendQuote {
             total_credits,
             expected_duffs,
             grant: grant.into(),
+            transitions,
         }
     }
 }
@@ -1014,7 +1247,7 @@ pub struct ShieldedActivity {
     pub pending_dispatch: Option<PendingDispatch>,
     pub created_at: Option<u64>,
     /// The DashPay contact a withdrawal paid, when it was a contact
-    /// payment.
+    /// payment; for a send, the username it paid.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact: Option<crate::dto::history::TxCounterparty>,
@@ -1035,6 +1268,11 @@ pub struct ShieldedActivity {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_after: Option<u64>,
+    /// A payment the Dash wallet made to someone else's shielded address:
+    /// its Core asset lock paid it, not the pool.
+    #[ts(optional, as = "Option<bool>")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paid_from_core: bool,
 }
 
 impl From<engine::ShieldedActivity> for ShieldedActivity {
@@ -1055,6 +1293,7 @@ impl From<engine::ShieldedActivity> for ShieldedActivity {
             core_txid,
             not_before,
             not_after,
+            paid_from_core,
         } = a;
         ShieldedActivity {
             id,
@@ -1074,6 +1313,7 @@ impl From<engine::ShieldedActivity> for ShieldedActivity {
             core_txid,
             not_before,
             not_after,
+            paid_from_core,
         }
     }
 }
@@ -1088,6 +1328,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_purchase_or_nothing_said_is_a_payment() {
+        let order = || PurchaseIntent {
+            provider: "piggy".into(),
+            order: "7".into(),
+            duffs: 1,
+        };
+        for said in [None, Some(MovePurposeName::Payment), Some(MovePurposeName::Own)] {
+            let what = MovePurposeName::what(said, Some(order()));
+            assert_eq!(what, engine::MoveFor::Purchase(order().into()));
+        }
+        let own = MovePurposeName::what(Some(MovePurposeName::Own), None);
+        assert_eq!(own, engine::MoveFor::Own);
+        assert_eq!(MovePurposeName::what(None, None), engine::MoveFor::Payment);
+    }
 
     #[test]
     fn unconfirmed_shielded_spends_cross_as_queued() {
@@ -1124,10 +1380,14 @@ mod tests {
             left_duffs: 0,
             arriving_duffs: 0,
             coin_set,
+            mixed_duffs: 0,
         });
         let wire = json!({ "kind": "quotedAll", "coinSet": quote.coin_set });
         let amount: FundAmount = serde_json::from_value(wire).unwrap();
-        assert_eq!(engine::FundAmount::from(amount), engine::FundAmount::QuotedAll { coin_set });
+        assert_eq!(
+            engine::FundAmount::from(amount),
+            engine::FundAmount::QuotedAll { coin_set }
+        );
     }
 
     /// Repair's listing says why it refuses a move without naming a
@@ -1149,9 +1409,24 @@ mod tests {
                 true,
             ),
             (
+                EngineError::StuckFunding(R::OwnLockUnconfirmed(txid)),
+                "ownLockUnconfirmed",
+                true,
+            ),
+            (
+                EngineError::StuckFunding(R::LockAbandoned(txid)),
+                "coinsChecked",
+                true,
+            ),
+            (
                 EngineError::StuckFunding(R::LockInputsSpent(txid)),
                 "lockInputsSpent",
                 false,
+            ),
+            (
+                EngineError::StuckFunding(R::LockCoinsUncounted(txid)),
+                "coinsUncounted",
+                true,
             ),
             (
                 EngineError::StuckFunding(R::MissesSignedLock(txid)),
@@ -1182,6 +1457,275 @@ mod tests {
             let text = value.to_string();
             assert!(!text.contains("5a5a"), "{text}");
             assert!(!text.contains(&outpoint.to_string()), "{text}");
+        }
+    }
+}
+
+/// Where a move out of Shielded goes: the wallet's own Dash wallet or its
+/// own Platform address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ShieldedMoveTo {
+    Core,
+    Platform,
+}
+
+impl From<ShieldedMoveTo> for engine::ShieldedMoveTo {
+    fn from(to: ShieldedMoveTo) -> Self {
+        match to {
+            ShieldedMoveTo::Core => Self::Core,
+            ShieldedMoveTo::Platform => Self::Platform,
+        }
+    }
+}
+mirror_enum!(engine::ShieldedMoveTo => ShieldedMoveTo { Core, Platform });
+
+/// What a move to the wallet's own Dash wallet is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum MovePurposeName {
+    /// A payment waits for this Dash.
+    Payment,
+    /// The user's own move, or a payment that is done with it.
+    Own,
+}
+
+impl MovePurposeName {
+    /// `said`, or a payment: the purpose that is checked.
+    pub(super) fn of(said: Option<Self>) -> engine::MovePurpose {
+        match said {
+            Some(Self::Own) => engine::MovePurpose::Own,
+            Some(Self::Payment) | None => engine::MovePurpose::Payment,
+        }
+    }
+
+    /// As [`Self::of`]; a purchase wins over what was said.
+    pub(super) fn what(said: Option<Self>, purchase: Option<PurchaseIntent>) -> engine::MoveFor {
+        match (purchase, Self::of(said)) {
+            (Some(order), _) => engine::MoveFor::Purchase(order.into()),
+            (None, engine::MovePurpose::Payment) => engine::MoveFor::Payment,
+            (None, engine::MovePurpose::Own) => engine::MoveFor::Own,
+        }
+    }
+}
+
+/// Which spend `shieldedMost` reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ShieldedSpendKind {
+    Send,
+    Core,
+    Platform,
+}
+
+impl From<ShieldedSpendKind> for engine::ShieldedSpendKind {
+    fn from(kind: ShieldedSpendKind) -> Self {
+        match kind {
+            ShieldedSpendKind::Send => Self::Send,
+            ShieldedSpendKind::Core => Self::Core,
+            ShieldedSpendKind::Platform => Self::Platform,
+        }
+    }
+}
+
+/// The most a spend moves out of the Shielded balance now, fee out:
+/// `one` in one transition, `whole` in a move of several (to the wallet's
+/// own Dash wallet or Platform address); each `…Every` says it takes every
+/// spendable note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ShieldedMost {
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub one: u64,
+    pub one_every: bool,
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub whole: u64,
+    pub whole_every: bool,
+    /// What later moves would move after `whole`: 0 when `whole` takes
+    /// every note that moves.
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub rest: u64,
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub spendable: u64,
+}
+
+impl From<engine::ShieldedMost> for ShieldedMost {
+    fn from(m: engine::ShieldedMost) -> Self {
+        let engine::ShieldedMost {
+            one,
+            one_every,
+            whole,
+            whole_every,
+            rest,
+            spendable,
+        } = m;
+        ShieldedMost {
+            one,
+            one_every,
+            whole,
+            whole_every,
+            rest,
+            spendable,
+        }
+    }
+}
+
+/// Where a move out of Shielded stands. `pending`: a transition's result
+/// is not known yet and the wallet finishes it; `unfinished`: transitions
+/// are left that the wallet runs (`shieldedMoveFinish`); `stopped`: no more
+/// will run, and what did not move stays in Shielded; `unreadable`: a
+/// record another version of the app wrote, which this one never runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ShieldedMoveState {
+    Done,
+    Pending,
+    Unfinished,
+    Stopped,
+    Unreadable,
+}
+
+mirror_enum!(engine::ShieldedMoveState => ShieldedMoveState { Done, Pending, Unfinished, Stopped, Unreadable });
+
+/// A move out of Shielded, as one transfer however many transitions it
+/// takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ShieldedMoveView {
+    /// `null` for a move of one transition.
+    pub id: Option<String>,
+    pub to: ShieldedMoveTo,
+    /// The address every transition pays.
+    pub address: String,
+    /// What arrives once every transition is done.
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub credits: u64,
+    /// The sum of every transition's fee.
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub fee_credits: u64,
+    /// What the done transitions moved.
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub moved_credits: u64,
+    /// What of the notes of the transitions not done is still in Shielded
+    /// now, read from the notes.
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub left_credits: u64,
+    /// What is left to sign (amounts and fees) while `unfinished`; else 0.
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub remaining_credits: u64,
+    /// For a move to the Dash wallet, what reaches it in all.
+    pub expected_duffs: Option<u64>,
+    pub transitions: u32,
+    pub done_transitions: u32,
+    pub state: ShieldedMoveState,
+    pub created_at: u64,
+    /// Each transition's amount, in order.
+    #[ts(type = "string[]")]
+    pub steps: Vec<String>,
+    /// The ids of the activity rows of the transitions handed off: the rows
+    /// that are this move's.
+    pub activities: Vec<String>,
+    /// An unfinished move's next transition would sign now as reviewed; while
+    /// it would not (a note received since takes its notes' place), Finish
+    /// would only refuse.
+    pub can_finish: bool,
+    /// An unfinished move waits for its address to be the wallet's again: a
+    /// sync resolves it.
+    pub resolving: bool,
+}
+
+impl From<engine::ShieldedMoveView> for ShieldedMoveView {
+    fn from(v: engine::ShieldedMoveView) -> Self {
+        let engine::ShieldedMoveView {
+            id,
+            to,
+            address,
+            credits,
+            fee_credits,
+            moved_credits,
+            left_credits,
+            remaining_credits,
+            expected_duffs,
+            transitions,
+            done_transitions,
+            state,
+            created_at,
+            steps,
+            activities,
+            can_finish,
+            resolving,
+        } = v;
+        ShieldedMoveView {
+            id,
+            to: to.into(),
+            address,
+            credits,
+            fee_credits,
+            moved_credits,
+            left_credits,
+            remaining_credits,
+            expected_duffs,
+            transitions,
+            done_transitions,
+            state: state.into(),
+            created_at,
+            steps: steps.iter().map(u64::to_string).collect(),
+            activities,
+            can_finish,
+            resolving,
+        }
+    }
+}
+
+/// What a move call did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ShieldedMoveOutcome {
+    pub view: ShieldedMoveView,
+    /// The shielded balance after.
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub balance: u64,
+    /// The code of the refusal that stopped the move, when one did.
+    pub stopped: Option<String>,
+    /// Broadcast evidence while a transition is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pending_dispatch: Option<PendingDispatch>,
+    pub unresolved: Option<UnresolvedSpend>,
+    pub pending_reason: Option<ShieldedPendingReason>,
+    /// A move of one transition to Platform: its `fromShielded` row.
+    pub record: Option<String>,
+}
+
+impl From<engine::ShieldedMoveOutcome> for ShieldedMoveOutcome {
+    fn from(o: engine::ShieldedMoveOutcome) -> Self {
+        let engine::ShieldedMoveOutcome {
+            view,
+            balance,
+            stopped,
+            unresolved,
+            pending_reason,
+            record,
+        } = o;
+        ShieldedMoveOutcome {
+            pending_dispatch: (view.state == engine::ShieldedMoveState::Pending)
+                .then_some(PendingDispatch::Queued),
+            view: view.into(),
+            balance,
+            stopped,
+            unresolved: unresolved.map(Into::into),
+            pending_reason: pending_reason.map(Into::into),
+            record,
         }
     }
 }

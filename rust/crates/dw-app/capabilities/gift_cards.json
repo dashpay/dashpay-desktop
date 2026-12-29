@@ -9,6 +9,7 @@
     "allow-gift-card-accounts",
     "allow-gift-card-signup",
     "allow-gift-card-open-terms",
+    "allow-gift-card-open-link",
     "allow-gift-card-verify-email",
     "allow-gift-card-sign-in",
     "allow-gift-card-sign-out",
@@ -39,6 +40,9 @@
     "allow-ctx-gift-card-orders",
     "allow-ctx-gift-card-draft",
     "allow-ctx-gift-card-broadcast",
+    "allow-ctx-gift-card-open-request",
+    "allow-ctx-gift-card-request-broadcast",
+    "allow-ctx-gift-card-post-due",
     "allow-bitrefill-gift-card-account",
     "allow-bitrefill-gift-card-resume",
     "allow-bitrefill-gift-card-sign-in",
@@ -68,6 +72,7 @@
     "allow-cardsrelay-gift-card-open-claim",
     "allow-cardsrelay-gift-card-delete-order",
     "allow-cardsrelay-gift-card-draft",
-    "allow-cardsrelay-gift-card-broadcast"
+    "allow-cardsrelay-gift-card-broadcast",
+    "allow-cardsrelay-gift-card-pay-shielded"
   ]
 }

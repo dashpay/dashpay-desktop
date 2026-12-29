@@ -19,9 +19,17 @@ afterEach(() => {
 });
 
 describe("fixture prices", () => {
-  it("are off on testnet and before the disclosure, with no attempt", async () => {
+  it("are off before the disclosure, with no attempt; Testnet then takes Mainnet's price", async () => {
     install("funded");
     expect((await cmd.ratesStatus()).state).toEqual({ kind: "off", reason: "notDisclosed" });
+    await expect(cmd.refreshRates()).rejects.toMatchObject({ code: "rates.off" });
+    expect(fixture.world.rates.requests).toBe(0);
+    await cmd.setRatesSettings({ enabled: true, currency: "USD", disclosed: true });
+    expect((await cmd.ratesStatus()).state).toEqual({ kind: "unavailable", reason: "neverFetched" });
+  });
+
+  it("are off on a local test network", async () => {
+    install("network-pinned");
     await cmd.setRatesSettings({ enabled: true, currency: "USD", disclosed: true });
     const v = await cmd.ratesStatus();
     expect(v.state).toEqual({ kind: "off", reason: "notMainnet" });
@@ -29,6 +37,14 @@ describe("fixture prices", () => {
     expect(await cmd.ratesCurrencies()).toEqual([]);
     await expect(cmd.refreshRates()).rejects.toMatchObject({ code: "rates.off" });
     expect(fixture.world.rates.requests).toBe(0);
+  });
+
+  it("Testnet shows Mainnet's price, and no row is stamped", async () => {
+    install("fiat-testnet");
+    const v = await cmd.ratesStatus();
+    expect(v.state.kind).toBe("fresh");
+    expect(v.rate?.price).toBe("49.0967");
+    expect(fixture.world.wallets[0].rows.every((r) => !r.fiatThen)).toBe(true);
   });
 
   it("show each state of the scenarios, a number only when fresh or stale", async () => {

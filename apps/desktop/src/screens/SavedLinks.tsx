@@ -5,14 +5,18 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { errorMessage } from "../api/backend";
+import { errorMessage } from "../api/errorText";
 import { useBackend } from "../api/queries";
 import { removeErrorText, savedLinkRows, SavedLinksText } from "../app/savedLinks";
 import { applyLink } from "../app/shellBridge";
 import { DashButton } from "../components/basics";
+import { Leaving, markRemoved, unmarkRemoved, useLeavingRows } from "../components/leavingRows";
 import { Sheet } from "../components/sheet";
 import { showToast } from "../components/toast";
-import { useT } from "../i18n";
+import { t, useT } from "../i18n";
+
+/** The list a saved link the user removed is marked in, for its row to collapse (components/leavingRows.tsx). */
+const REMOVED_LINKS = "saved-links";
 
 export const SAVED_LINKS_KEY = ["stashedLinks"] as const;
 
@@ -45,23 +49,32 @@ export function SavedLinksSheet({ onClose }: { onClose: () => void }) {
       if (route) applyLink(route);
       else showToast(SavedLinksText.gone);
     });
-  const remove = (id: string) =>
-    act(id, async () => {
-      await backend.dismissStashedLink(id);
+  const remove = (id: string) => {
+    markRemoved(REMOVED_LINKS, id);
+    return act(id, async () => {
+      try {
+        await backend.dismissStashedLink(id);
+      } catch (e) {
+        unmarkRemoved(REMOVED_LINKS, id);
+        throw e;
+      }
       if (rows.length <= 1) onClose();
     }, removeErrorText);
+  };
+  const leaving = useLeavingRows(REMOVED_LINKS, rows, (row) => row.id);
 
   return (
     <Sheet title={SavedLinksText.title} width="small" testId="saved-links" onClose={onClose}>
-      <p className="sheet-text">{SavedLinksText.intro}</p>
       {links.isError ? (
         <p className="form-problem" role="alert" data-testid="saved-links-error">
           {SavedLinksText.loadFailed} {errorMessage(links.error)}
         </p>
       ) : (
         <ul className="saved-links" aria-label={SavedLinksText.title} data-testid="saved-links-list">
-          {rows.map((row) => (
-            <li key={row.id} className="saved-link" data-testid="saved-link" data-kind={row.invitation ? "invitation" : "link"}>
+          {leaving.shown.map(({ row, key, leaving: going }) => (
+            <Leaving key={key} leaving={going} onGone={() => leaving.done(key)}>
+              {(leave) => (
+            <li className="saved-link" data-testid="saved-link" data-kind={row.invitation ? "invitation" : "link"} {...leave}>
               <div className="saved-link-text">
                 <span className="saved-link-title">{row.title}</span>
                 <span className="saved-link-when">{row.when}</span>
@@ -71,7 +84,7 @@ export function SavedLinksSheet({ onClose }: { onClose: () => void }) {
                   variant="tintedGray"
                   size="small"
                   data-testid="saved-link-remove"
-                  aria-label={`${SavedLinksText.remove}: ${row.title}`}
+                  aria-label={t("common.labelled", { label: SavedLinksText.remove, value: row.title })}
                   disabled={busy !== null}
                   onClick={() => void remove(row.id)}
                 >
@@ -89,6 +102,8 @@ export function SavedLinksSheet({ onClose }: { onClose: () => void }) {
                 </DashButton>
               </div>
             </li>
+              )}
+            </Leaving>
           ))}
         </ul>
       )}
@@ -98,7 +113,7 @@ export function SavedLinksSheet({ onClose }: { onClose: () => void }) {
         </p>
       )}
       <div className="sheet-actions">
-        <DashButton variant="tintedGray" size="large" data-testid="saved-links-later" onClick={onClose}>
+        <DashButton variant="tintedGray" size="large" data-testid="saved-links-later" data-dismiss onClick={onClose}>
           {SavedLinksText.later}
         </DashButton>
       </div>

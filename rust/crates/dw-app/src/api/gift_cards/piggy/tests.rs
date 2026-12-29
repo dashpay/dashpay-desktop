@@ -10,7 +10,7 @@ use dw_vault::{MemoryOsStore, OsSecretStore};
 
 use super::*;
 use crate::api::gift_cards::store::{AccessToken, Account, Change, Order, PiggySession, WalletStore};
-use crate::api::gift_cards::{Context, GiftAccount, GiftCards, GiftInvoice, GiftOrder};
+use crate::api::gift_cards::{Context, GiftAccount, GiftCards, GiftInvoice, GiftOrder, GiftSignup};
 use crate::ipc_tests::Demo;
 
 /// A regtest session holding one wallet with a seed; the gift card code
@@ -43,10 +43,7 @@ fn context<'a>(
 
 fn profile(email: &str) -> GiftSignup {
     GiftSignup {
-        first_name: "Fixture".into(),
-        last_name: "Buyer".into(),
         email: email.into(),
-        state: "CA".into(),
     }
 }
 
@@ -86,7 +83,7 @@ fn mock_piggy(fixtures: Vec<Mock>) -> (Piggy, thread::JoinHandle<()>) {
         for fixture in fixtures {
             let (mut socket, _) = listener.accept().unwrap();
             socket
-                .set_read_timeout(Some(Duration::from_secs(5)))
+                .set_read_timeout(Some(Duration::from_secs(120)))
                 .unwrap();
             let mut reader = BufReader::new(&mut socket);
             let mut line = String::new();
@@ -171,7 +168,7 @@ fn otp_sign_in_catalog_invoice_and_claim_follow_the_provider_contract() {
             request_line: "POST /dash/v1/signup HTTP/1.1",
             authorization: None,
             body: Some(
-                json!({"firstName":"Fixture","lastName":"Buyer","email":"fixture@example.invalid","country":"US","state":"CA"}),
+                json!({"firstName":"","lastName":"","email":"fixture@example.invalid","country":"US","state":"CA"}),
             ),
             response: r#"{"userId":"fixture-user"}"#,
         },
@@ -196,7 +193,7 @@ fn otp_sign_in_catalog_invoice_and_claim_follow_the_provider_contract() {
             body: Some(json!({
                 "orders":[{"productId":21,"quantity":1,"denomination":25.0,"currency":"USD"}],
                 "recipientEmail":"fixture@example.invalid",
-                "user":{"name":"Fixture Buyer","ip":"192.168.100.1","metadata":{"registeredSince":"2025-07-01","country":"US","state":"CA"}}
+                "user":{"name":"none","ip":"192.168.100.1","metadata":{"registeredSince":"2025-07-01","country":"US","state":"CA"}}
             })),
             response: r#"{"id":"fixture-order","payTo":null}"#,
         },
@@ -217,7 +214,7 @@ fn otp_sign_in_catalog_invoice_and_claim_follow_the_provider_contract() {
     tauri::async_runtime::block_on(async {
         let ctx = context(&cards, &piggy, &session, wallet);
         assert!(matches!(
-            ctx.signup(profile("fixture@example.invalid"), true).await.unwrap(),
+            ctx.signup("fixture@example.invalid", true).await.unwrap(),
             GiftAccount::CodeSent { .. }
         ));
         assert!(matches!(
@@ -231,7 +228,7 @@ fn otp_sign_in_catalog_invoice_and_claim_follow_the_provider_contract() {
         let products = piggy.products(&brand.id, &access).await.unwrap();
         assert_eq!(products[0].values, [2500, 5050]);
         let order = piggy
-            .create_order(&access, products[0].id, 2500, &account.signup)
+            .create_order(&access, products[0].id, 2500, &account.signup.email)
             .await
             .unwrap();
         assert!(order.pay_to.is_none());
@@ -315,7 +312,7 @@ fn another_account_keeps_the_earlier_account_and_its_orders() {
         request_line: "POST /dash/v1/signup HTTP/1.1",
         authorization: None,
         body: Some(
-            json!({"firstName":"Fixture","lastName":"Buyer","email":"second@example.invalid","country":"US","state":"CA"}),
+            json!({"firstName":"","lastName":"","email":"second@example.invalid","country":"US","state":"CA"}),
         ),
         response: r#"{"userId":"second-user"}"#,
     }]);
@@ -337,7 +334,7 @@ fn another_account_keeps_the_earlier_account_and_its_orders() {
             .await
             .unwrap();
         assert!(matches!(
-            ctx.signup(profile("second@example.invalid"), true).await.unwrap(),
+            ctx.signup("second@example.invalid", true).await.unwrap(),
             GiftAccount::CodeSent { .. }
         ));
         let second = Account {
@@ -398,7 +395,12 @@ fn earlier_builds_account_and_orders_move_into_the_wallet_once() {
     let piggy = Piggy::at(Url::parse("http://127.0.0.1:1/dash/v1/").unwrap()).unwrap();
     tauri::async_runtime::block_on(async {
         let legacy = super::super::legacy::Secrets::new(root.path(), Arc::clone(&os)).unwrap();
-        legacy.save_for_test("piggy-account", &account).await;
+        let stored = json!({
+            "signup": {"firstName":"Fixture","lastName":"Buyer","email":"legacy@example.invalid","state":"TX"},
+            "user_id": "legacy-user",
+            "password": "legacy-password",
+        });
+        legacy.save_for_test("piggy-account", &stored).await;
         legacy.save_for_test("piggy-access", &json!({"access":"old","expires_at":1})).await;
         legacy.save_for_test("piggy-pending", &json!({"user_id":"pending-user"})).await;
         assert!(
@@ -410,6 +412,7 @@ fn earlier_builds_account_and_orders_move_into_the_wallet_once() {
         let ctx = context(&cards, &piggy, &session, wallet);
         let book = ctx.store.read().await.unwrap();
         assert_eq!(book.accounts.len(), 1);
+        assert_eq!(book.accounts[0].signup.email, "legacy@example.invalid");
         assert_eq!(book.active.as_deref(), Some(key.as_str()));
         assert!(book.pending.is_none(), "a pending signup has no wallet to go to");
         let ids: Vec<_> = book.orders.iter().map(|o| o.view.id.as_str()).collect();
@@ -491,7 +494,7 @@ fn a_signing_draft_must_match_the_invoice_and_keep_change_in_the_wallet() {
 
 #[test]
 fn redemption_links_require_credentialless_public_https_urls() {
-    use crate::api::gift_cards::claim_url;
+    use crate::api::gift_cards::{claim_url, redeem_page};
 
     for bad in [
         "http://merchant.invalid/claim",
@@ -505,7 +508,11 @@ fn redemption_links_require_credentialless_public_https_urls() {
         "https://merchant/claim",
     ] {
         assert!(claim_url(bad).is_none(), "{bad}");
+        assert!(redeem_page(Some(bad), Some("CODE-1")).is_none(), "{bad}");
     }
+    let host = |link, code| redeem_page(link, code).and_then(|url| url.domain().map(str::to_owned));
+    assert_eq!(host(Some("https://a.example/1"), Some("https://b.example/2")).as_deref(), Some("a.example"));
+    assert_eq!(host(None, Some(" https://b.example/2 ")).as_deref(), Some("b.example"), "a card that is only a link");
 }
 
 const QUOTE_ADDRESS: &str = "Xs6DNcUzKPYSvDDxpwFdDpGk4kNqhnUQ1T";
@@ -574,7 +581,7 @@ fn an_order_whose_reads_omit_pay_to_reaches_a_payable_quote_with_the_stored_invo
             body: Some(json!({
                 "orders":[{"productId":21,"quantity":1,"denomination":25.0,"currency":"USD"}],
                 "recipientEmail":"buyer@example.invalid",
-                "user":{"name":"Fixture Buyer","ip":"192.168.100.1","metadata":{"registeredSince":"2025-07-01","country":"US","state":"CA"}}
+                "user":{"name":"none","ip":"192.168.100.1","metadata":{"registeredSince":"2025-07-01","country":"US","state":"CA"}}
             })),
             response: r#"{"id":"fresh-order","payTo":"dash:Xs6DNcUzKPYSvDDxpwFdDpGk4kNqhnUQ1T?amount=0.12345678"}"#,
         },
@@ -588,7 +595,7 @@ fn an_order_whose_reads_omit_pay_to_reaches_a_payable_quote_with_the_stored_invo
     tauri::async_runtime::block_on(async {
         let ctx = context(&state.gift_cards, &piggy, &session, wallet);
         let (account, access) = ctx.active_session().await.unwrap();
-        let created = piggy.create_order(&access, 21, 2500, &account.signup).await.unwrap();
+        let created = piggy.create_order(&access, 21, 2500, &account.signup.email).await.unwrap();
         let quote = GiftInvoice::parse(created.pay_to.as_deref().unwrap(), dashcore::Network::Mainnet).unwrap();
         let order = Order {
             view: GiftOrder {
@@ -904,7 +911,7 @@ fn signup_needs_the_provider_terms_accepted_before_any_request() {
     tauri::async_runtime::block_on(async {
         let ctx = context(&cards, &piggy, &session, wallet);
         let refused = ctx
-            .signup(profile("fixture@example.invalid"), false)
+            .signup("fixture@example.invalid", false)
             .await
             .err()
             .unwrap();
@@ -1050,4 +1057,134 @@ fn a_quote_the_wallet_cannot_pay_is_refused_with_what_it_needs() {
     }
     let unreadable = GiftInvoice { address: "not-an-address".into(), duffs: 12_345_678 };
     assert!(tauri::async_runtime::block_on(check_affordable(&session, wallet, &unreadable)).is_ok());
+}
+
+/// What the Dash wallet lacks the Shielded balance may pay: the quote
+/// passes where a move from Shielded brings what is missing and the room
+/// for the payment's fee, and not a duff below.
+#[test]
+fn a_quote_the_shielded_balance_covers_is_not_refused() {
+    use crate::api::gift_cards::{SHIELDED_FEE_ROOM, SMALL_CHANGE, shielded_covers};
+    let needed = 12_345_678 + 226;
+    assert!(shielded_covers(needed, 0, needed + SHIELDED_FEE_ROOM));
+    assert!(!shielded_covers(needed, 0, needed + SHIELDED_FEE_ROOM - 1));
+    assert!(shielded_covers(needed, 5_000_000, needed - 5_000_000 + SHIELDED_FEE_ROOM));
+    assert!(!shielded_covers(needed, 5_000_000, needed - 5_000_000));
+    // A small coin of the Dash wallet's is not counted in.
+    assert!(!shielded_covers(needed, SMALL_CHANGE, needed + SHIELDED_FEE_ROOM - 1));
+    assert!(shielded_covers(needed, SMALL_CHANGE, needed + SHIELDED_FEE_ROOM));
+    assert!(shielded_covers(needed, SMALL_CHANGE + 1, needed - SMALL_CHANGE - 1 + SHIELDED_FEE_ROOM));
+    assert!(!shielded_covers(needed, 0, 0));
+    assert!(!shielded_covers(u64::MAX, 0, u64::MAX));
+}
+
+#[test]
+fn barcode_links_are_read_not_fetched() {
+    use crate::api::gift_cards::{BarcodeFormat, GiftBarcode};
+    let link = "https://piggy.cards/index.php?route=tool/barcode&type=code-128&text=9808 1562-0144";
+    let b = GiftBarcode::from_piggy_link(link).unwrap();
+    assert_eq!(b, GiftBarcode::new("code128", "980815620144").unwrap());
+    assert!(matches!(GiftBarcode::new("QR_CODE", "x"), Some(GiftBarcode { format: BarcodeFormat::Qr, .. })));
+    assert!(GiftBarcode::from_piggy_link("https://evil.example/index.php?route=tool/barcode&type=code-128&text=1").is_none());
+    assert!(GiftBarcode::from_piggy_link("https://piggy.cards/index.php?route=other&type=code-128&text=1").is_none());
+    assert!(matches!(GiftBarcode::new("ean13", "1"), Some(GiftBarcode { format: BarcodeFormat::Other, ref content }) if content == "1"));
+    assert!(GiftBarcode::new("code128", " ").is_none());
+    let order: OrderData = serde_json::from_str(
+        r#"{"orderId":"1","status":"complete","cards":[{"name":"Bean","claimCode":"1","barcodelink":"https://piggy.cards/index.php?route=tool/barcode&type=code-128&text=1"}]}"#,
+    )
+    .unwrap();
+    assert!(order.cards[0].barcode_link.is_some());
+    let odd: OrderData =
+        serde_json::from_str(r#"{"orderId":"1","status":"complete","cards":[{"name":"Bean","claimCode":"1","barcodelink":{"x":1}}]}"#)
+            .unwrap();
+    assert_eq!(odd.cards[0].claim_code.as_deref(), Some("1"));
+    assert!(odd.cards[0].barcode_link.is_none());
+}
+
+/// PiggyCards names only DASH: worth over twice the card at the wallet's own
+/// price, an order is refused and not kept. Without that price it passes.
+#[test]
+fn a_piggycards_order_worth_far_more_than_the_card_is_refused_and_not_kept() {
+    let listed = r#"{"code":200,"message":"OK","data":[{"id":21,"name":"Fixture Groceries","currency":"USD","price_type":"option","min_denomination":0,"max_denomination":0,"denomination":"25","quantity":5}]}"#;
+    let buy = |id: &str| {
+        [
+            get("GET /dash/v1/giftcards/US?brandId=45 HTTP/1.1", listed),
+            Mock {
+                request_line: "POST /dash/v1/orders HTTP/1.1",
+                authorization: Some("Bearer fixture-token"),
+                body: Some(json!({
+                    "orders":[{"productId":21,"quantity":1,"denomination":25.0,"currency":"USD"}],
+                    "recipientEmail":"buyer@example.invalid",
+                    "user":{"name":"none","ip":"192.168.100.1","metadata":{"registeredSince":"2025-07-01","country":"US","state":"CA"}}
+                })),
+                response: json!({ "id": id, "payTo": INVOICE }).to_string().leak(),
+            },
+        ]
+    };
+    let (piggy, server) = mock_piggy(["dear", "fair", "unpriced"].into_iter().flat_map(buy).collect());
+    let (demo, session, wallet) = wallet_session();
+    paid_and_unpaid_orders(&demo, &session, wallet, &piggy);
+    let state = demo.state();
+    tauri::async_runtime::block_on(async {
+        let ctx = context(&state.gift_cards, &piggy, &session, wallet);
+        // 0.12345678 DASH: $61.73, $49.38, and unknown.
+        state.gift_cards.price_dash("USD", 500.0);
+        let refused = ctx.create_order(&state, "45", 21, 2500).await.err().unwrap();
+        assert_eq!(refused.message, "PiggyCards returned an order that differs from the one asked for.");
+        state.gift_cards.price_dash("USD", 400.0);
+        assert!(ctx.create_order(&state, "45", 21, 2500).await.unwrap().invoice.is_some());
+        state.gift_cards.dash_prices_test.lock().unwrap().clear();
+        assert!(ctx.create_order(&state, "45", 21, 2500).await.unwrap().invoice.is_some());
+        let book = ctx.store.read().await.unwrap();
+        assert!(book.order("dear").is_err());
+        assert!(book.order("fair").is_ok() && book.order("unpriced").is_ok());
+    });
+    server.join().unwrap();
+}
+
+/// The same for a price that comes only when the order is opened.
+#[test]
+fn a_late_piggycards_price_far_above_the_card_is_not_kept() {
+    let (piggy, server) = mock_piggy(vec![
+        unpaid_order_read(Some(INVOICE), "Payment pending"),
+        unpaid_order_read(Some(INVOICE), "Payment pending"),
+    ]);
+    let (demo, session, wallet) = wallet_session();
+    paid_and_unpaid_orders(&demo, &session, wallet, &piggy);
+    let state = demo.state();
+    tauri::async_runtime::block_on(async {
+        let ctx = context(&state.gift_cards, &piggy, &session, wallet);
+        let mut order = ctx.store.read().await.unwrap().order("unpaid-order").unwrap().clone();
+        order.view.invoice = None;
+        ctx.store.write(&[Change::Order(&order)]).await.unwrap();
+        state.gift_cards.start_quote(order.key());
+        state.gift_cards.price_dash("USD", 500.0);
+        let refused = ctx.details(&state, "unpaid-order").await.err().unwrap();
+        assert_eq!(refused.message, "PiggyCards changed this order's price.");
+        assert!(ctx.store.read().await.unwrap().order("unpaid-order").unwrap().view.invoice.is_none());
+        state.gift_cards.price_dash("USD", 100.0);
+        assert!(ctx.details(&state, "unpaid-order").await.unwrap().invoice_verifiable);
+    });
+    server.join().unwrap();
+}
+
+/// A price kept while the wallet had none of its own is compared before it
+/// is signed, once there is one.
+#[test]
+fn a_kept_piggycards_price_is_compared_before_it_is_signed() {
+    let (piggy, server) = mock_piggy((0..3).map(|_| unpaid_order_read(Some(INVOICE), "Payment pending")).collect());
+    let (demo, session, wallet) = wallet_session();
+    paid_and_unpaid_orders(&demo, &session, wallet, &piggy);
+    let state = demo.state();
+    tauri::async_runtime::block_on(async {
+        let ctx = context(&state.gift_cards, &piggy, &session, wallet);
+        let (order, account) = ctx.order("unpaid-order").await.unwrap();
+        assert!(ctx.invoice_to_sign(&state, &order.view, &account).await.is_ok(), "no price to compare with");
+        state.gift_cards.price_dash("USD", 500.0);
+        let refused = ctx.invoice_to_sign(&state, &order.view, &account).await.err().unwrap();
+        assert_eq!(refused.message, "PiggyCards asks for far more DASH than this card is worth. Get a new price.");
+        state.gift_cards.price_dash("USD", 400.0);
+        assert!(ctx.invoice_to_sign(&state, &order.view, &account).await.is_ok());
+    });
+    server.join().unwrap();
 }

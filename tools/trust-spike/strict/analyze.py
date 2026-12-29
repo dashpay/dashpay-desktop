@@ -7,16 +7,27 @@ def load(p):
         try: rows.append(json.loads(line))
         except Exception: pass
     return rows
-def summarize(p):
-    rows=load(p)
+def runs(rows):
+    """The probe appends to `--out`, and each process counts `since_start`
+    from its own start: one list of rows per `start` record."""
+    out=[]
+    for r in rows:
+        if r["kind"]=="start" or not out: out.append([])
+        out[-1].append(r)
+    return out
+def asked(r):
+    """When SPV answered a lookup; rows before `asked_at` have only the
+    write time, after the trusted lookup."""
+    return r.get("asked_at",r["since_start"])
+def summarize(p,rows):
     if not rows: return {"file":p,"empty":True}
     start=next((r for r in rows if r["kind"]=="start"),None)
     synced=next((r["since_start"] for r in rows if r["kind"]=="masternodes_synced"),None)
-    first_served=next((r["since_start"] for r in rows if r["kind"]=="lookup" and r.get("served")),None)
+    first_served=next((asked(r) for r in rows if r["kind"]=="lookup" and r.get("served")),None)
     first_ok=next((r["since_start"] for r in rows if r["kind"]=="read" and r.get("ok")),None)
     end=rows[-1]["since_start"]
     lookups=[r for r in rows if r["kind"]=="lookup"]
-    after=[r for r in lookups if synced is not None and r["since_start"]>=synced]
+    after=[r for r in lookups if synced is not None and asked(r)>=synced]
     first_ask={}
     for r in after:
         k=(r["type"],r["hash"],r["height"])
@@ -28,7 +39,7 @@ def summarize(p):
     nonver=[r for r in after if r["spv"]!="Verified"]
     byq=collections.defaultdict(list)
     for r in nonver: byq[r["hash"]].append(r)
-    gaps={h:{"n":len(v),"from":round(v[0]["since_start"]),"to":round(v[-1]["since_start"]),"statuses":sorted(set(x["spv"] for x in v)),"heights":sorted(set(x["height"] for x in v))[:3]} for h,v in byq.items()}
+    gaps={h:{"n":len(v),"from":round(asked(v[0])),"to":round(asked(v[-1])),"statuses":sorted(set(x["spv"] for x in v)),"heights":sorted(set(x["height"] for x in v))[:3]} for h,v in byq.items()}
     reads=[r for r in rows if r["kind"]=="read"]
     reads_after=[r for r in reads if synced is not None and r["since_start"]>=synced]
     fail=collections.Counter()
@@ -48,4 +59,7 @@ def summarize(p):
         "reads_after_sync":len(reads_after),"reads_ok_after_sync":sum(1 for r in reads_after if r["ok"]),
         "read_failures_after_sync":dict(fail),"non_verified_quorums_after_sync":gaps}
 for p in sys.argv[1:]:
-    print(json.dumps(summarize(p)))
+    for i,run in enumerate(runs(load(p))):
+        out=summarize(p,run)
+        out["run"]=i
+        print(json.dumps(out))

@@ -9,7 +9,9 @@ use platform_wallet::wallet::shielded::{
     ShieldedDirection as Direction, ShieldedNote, compute_activity_id,
 };
 
-use super::shielded_restored::{CoreLeg, CoreLegs, Fees, Restored, TimeBound, restore};
+use super::shielded_restored::{
+    CoreLeg, CoreLegs, Fees, Restored, TimeBound, paid_from_core, paying_locks, restore,
+};
 
 const LOCK: u64 = 20_000_000_000;
 const POOL_FEE: u64 = 164_140_000;
@@ -1088,4 +1090,229 @@ fn a_four_note_max_send_matches_the_full_unexplained_pool() {
             not_after: None,
         })
     );
+}
+
+/// Issue 2551: a payment the Dash wallet made to someone else's shielded
+/// address, as a scan or a kept row shows it: a send of `ADDED` in note
+/// `n` that spent none of the wallet's notes.
+fn payment(n: u8) -> ShieldedActivityEntry {
+    ShieldedActivityEntry {
+        counterparty: Some(vec![9; 43]),
+        ..scanned(Kind::Sent, Direction::Out, ADDED, &[n], &[])
+    }
+}
+
+fn tied(rows: &[ShieldedActivityEntry], locks: &[CoreLeg]) -> Vec<([u8; 32], Txid)> {
+    let mut paid: Vec<_> = paid_from_core(rows, locks, &Default::default(), &[], POOL_FEE)
+        .into_iter()
+        .collect();
+    paid.sort();
+    paid
+}
+
+#[test]
+fn a_payment_from_core_is_tied_to_the_one_lock_that_paid_it() {
+    let paid = payment(20);
+    let locks = [
+        shield_leg(1, LOCK, LOCKED_AT),
+        shield_leg(2, LOCK + 1_000, LOCKED_AT),
+    ];
+    assert_eq!(
+        tied(std::slice::from_ref(&paid), &locks),
+        [(paid.id, txid(1))]
+    );
+    // A row the device recorded reads the same as the scan's.
+    let recorded = ShieldedActivityEntry {
+        created_at_ms: LOCKED_AT * 1000,
+        ..paid.clone()
+    };
+    assert_eq!(tied(&[recorded], &locks), [(paid.id, txid(1))]);
+    // No lock of its amount, or one only pending: nothing.
+    assert!(tied(std::slice::from_ref(&paid), &locks[1..]).is_empty());
+    let pending = ShieldedActivityEntry {
+        status: Status::Pending,
+        ..paid
+    };
+    assert!(tied(&[pending], &locks).is_empty());
+}
+
+#[test]
+fn a_lock_a_shield_already_took_pays_no_payment() {
+    let paid = payment(20);
+    let matched = [([5; 32], txid(1))].into_iter().collect();
+    let found = paid_from_core(
+        &[paid],
+        &[shield_leg(1, LOCK, LOCKED_AT)],
+        &matched,
+        &[],
+        POOL_FEE,
+    );
+    assert!(found.is_empty());
+}
+
+/// Recovery ties a row to exactly one payment: with two locks that may
+/// have paid it, two rows one lock may have paid, or a row of the wallet's
+/// own notes of that amount (an own shield of it), nothing is tied and
+/// every row stays as it is.
+#[test]
+fn an_ambiguous_payment_from_core_is_left_as_it_is() {
+    let paid = payment(20);
+    let lock = shield_leg(1, LOCK, LOCKED_AT);
+    let two_locks = [lock.clone(), shield_leg(2, LOCK, LOCKED_AT + 60)];
+    assert!(tied(std::slice::from_ref(&paid), &two_locks).is_empty());
+    let two_payments = [paid.clone(), payment(21)];
+    assert!(tied(&two_payments, std::slice::from_ref(&lock)).is_empty());
+    let own_shield = scanned(Kind::Received, Direction::In, ADDED, &[22], &[]);
+    assert!(tied(&[paid.clone(), own_shield], std::slice::from_ref(&lock)).is_empty());
+    let recorded_shield = ShieldedActivityEntry {
+        created_at_ms: LOCKED_AT * 1000,
+        ..scanned(Kind::ShieldFromAssetLock, Direction::In, ADDED, &[23], &[])
+    };
+    assert!(tied(&[paid, recorded_shield], &[lock]).is_empty());
+}
+
+/// A send from the pool to the same address, of the same amount, is never
+/// taken for the payment: one that spent the wallet's notes is never a
+/// payment from Core, and one that shows no spend makes the match
+/// ambiguous.
+#[test]
+fn a_shielded_send_to_the_same_address_and_amount_is_never_tied() {
+    let paid = payment(20);
+    let lock = shield_leg(1, LOCK, LOCKED_AT);
+    let send = ShieldedActivityEntry {
+        counterparty: Some(vec![9; 43]),
+        ..scanned(Kind::Sent, Direction::Out, ADDED, &[30], &[31])
+    };
+    assert!(tied(std::slice::from_ref(&send), std::slice::from_ref(&lock)).is_empty());
+    assert_eq!(
+        tied(&[send.clone(), paid.clone()], std::slice::from_ref(&lock)),
+        [(paid.id, txid(1))]
+    );
+    let with_change = ShieldedActivityEntry {
+        counterparty: Some(vec![9; 43]),
+        ..scanned(Kind::Sent, Direction::Out, ADDED, &[32, 33], &[])
+    };
+    assert!(
+        tied(
+            std::slice::from_ref(&with_change),
+            std::slice::from_ref(&lock)
+        )
+        .is_empty()
+    );
+    let unlinked = payment(34);
+    assert!(tied(&[unlinked, paid], &[lock]).is_empty());
+}
+
+/// The locks a payment from Core may be tied to: the wallet's settled
+/// asset locks whose credit output pays its shielded funding account, less
+/// those the journal or its marks name an own shield. A lock only in the
+/// mempool, or one paying another funding account (an identity's, the
+/// Platform addresses'), pays no payment.
+#[test]
+fn only_a_settled_lock_to_the_shielded_funding_account_may_pay_someone_else() {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+
+    use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
+    use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
+    use dashcore::{Address, BlockHash, Network, PubkeyHash, ScriptBuf, Transaction, TxOut};
+    use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
+
+    use crate::history::{LockFamily, TxEntry};
+
+    let address = |n: u8| {
+        Address::new(
+            Network::Regtest,
+            dashcore::address::Payload::PubkeyHash(PubkeyHash::from_byte_array([n; 20])),
+        )
+        .script_pubkey()
+    };
+    let mined = TransactionContext::InBlock(BlockInfo::new(6, BlockHash::all_zeros(), 1_000));
+    let lock =
+        |n: u8, credits: Vec<ScriptBuf>, context: TransactionContext, instant_locked: bool| {
+            let tx = Transaction {
+                version: 3,
+                lock_time: u32::from(n),
+                input: Vec::new(),
+                output: Vec::new(),
+                special_transaction_payload: Some(TransactionPayload::AssetLockPayloadType(
+                    AssetLockPayload {
+                        version: 1,
+                        credit_outputs: (credits.into_iter())
+                            .map(|script_pubkey| TxOut {
+                                value: 20_000_000,
+                                script_pubkey,
+                            })
+                            .collect(),
+                    },
+                )),
+            };
+            let entry = TxEntry {
+                tx,
+                context,
+                instant_locked,
+                first_seen: Some(900),
+                own_inputs: BTreeMap::new(),
+                abandoned: false,
+            };
+            (entry.tx.txid(), entry)
+        };
+    let funding = BTreeMap::from([
+        (address(1), LockFamily::Shield),
+        (address(2), LockFamily::Registration),
+        (address(3), LockFamily::PlatformTopUp),
+    ]);
+    let txs: HashMap<Txid, TxEntry> = [
+        lock(1, vec![address(1)], mined.clone(), false),
+        lock(2, vec![address(1)], TransactionContext::Mempool, true),
+        lock(3, vec![address(1)], TransactionContext::Mempool, false),
+        lock(4, vec![address(2)], mined.clone(), false),
+        lock(5, vec![address(3)], mined.clone(), false),
+        lock(6, vec![address(9)], mined.clone(), false),
+        lock(7, vec![address(1)], mined.clone(), false),
+        // One output to the shielded account beside one to an identity's:
+        // the lock's leg is that output's credits alone.
+        lock(8, vec![address(2), address(1)], mined, false),
+    ]
+    .into_iter()
+    .collect();
+    let txid_of = |n: u32| *txs.iter().find(|(_, e)| e.tx.lock_time == n).unwrap().0;
+    let own = HashSet::from([txid_of(7)]);
+    let found: HashSet<Txid> = paying_locks(&txs, &funding, &own)
+        .into_iter()
+        .map(|l| {
+            assert_eq!(l.credits, LOCK);
+            l.txid
+        })
+        .collect();
+    assert_eq!(found, HashSet::from([txid_of(1), txid_of(2), txid_of(8)]));
+}
+
+/// A scanned send that names none of the wallet's notes spent may still
+/// have spent some: the scan links a send's spends only when it can. While
+/// the spent notes no row names are worth its amount, it may be a send from
+/// the pool, and is never tied; once they are not, it is.
+#[test]
+fn a_scanned_send_whose_spends_may_be_unknown_is_never_tied() {
+    let paid = payment(20);
+    let lock = [shield_leg(1, LOCK, LOCKED_AT)];
+    let unnamed = note(40, ADDED + TRANSFER_FEE, true, None);
+    let tie = |rows: &[ShieldedActivityEntry], notes: &[ShieldedNote]| {
+        paid_from_core(rows, &lock, &Default::default(), notes, POOL_FEE)
+    };
+    assert!(tie(std::slice::from_ref(&paid), std::slice::from_ref(&unnamed)).is_empty());
+    // A row names that spend: nothing is left that could have paid it.
+    let withdrawal = scanned(Kind::ShieldedSpend, Direction::Out, ADDED, &[], &[40]);
+    assert_eq!(
+        tie(&[paid.clone(), withdrawal], std::slice::from_ref(&unnamed)).len(),
+        1
+    );
+    // Too little is left unnamed to have paid it.
+    let small = note(41, ADDED / 2, true, None);
+    assert_eq!(tie(std::slice::from_ref(&paid), &[small]).len(), 1);
+    // A row the device recorded names every note it spent.
+    let recorded = ShieldedActivityEntry {
+        created_at_ms: LOCKED_AT * 1000,
+        ..paid
+    };
+    assert_eq!(tie(&[recorded], &[unnamed]).len(), 1);
 }

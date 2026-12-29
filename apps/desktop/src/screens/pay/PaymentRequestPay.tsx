@@ -1,23 +1,29 @@
 // Pay ▸ Payment request (BIP70/BIP72, IOS-049): a `dash:` or `pay:` link with `r=`. The request
 // is fetched and verified by dw-app (`bip70Open`) when this shows, which is when the user opened
 // the link or chose to pay it; never in the background. Its payment goes through the normal
-// confirm sheet (spend grant, signing window, limits), with the request's own draft: dw-app
+// confirm sheet (payment grant, signing window, limits), with the request's own draft: dw-app
 // writes exactly the request's outputs into it before it signs, sends it at most once per order
 // (`bip70Broadcast`), then tells the merchant and reads the answer.
 
+import { leaveFinishedFlow, useBackHandler } from "../../app/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { errorMessage } from "../../api/backend";
-import type { Bip70Ack, Bip70Open, Bip70Request, NetworkInfo, PaymentRequestLink } from "../../api/generated/types";
-import { useBackend, useLockStatus, useWallets } from "../../api/queries";
+import { errorMessage } from "../../api/errorText";
+import type { Bip70Ack, Bip70Open, Bip70Payment, Bip70Request, NetworkInfo, OutPoint, PaymentRequestLink } from "../../api/generated/types";
+import { useBackend, useLockStatus, usePlainSpendable, useShieldedStatus, useWallets } from "../../api/queries";
+import { WAITS_FOR_NETWORK } from "../../api/queryDefaults";
 import { closeSendDraft } from "../../api/send";
-import { openPayForm } from "../../app/ui";
+import { openPayForm, useUi } from "../../app/ui";
 import { AmountText, Chip, DashButton } from "../../components/basics";
 import { CopyValue, DetailRow } from "../../components/detail";
 import { LoadingState } from "../../components/history";
 import { showToast } from "../../components/toast";
 import { useDisplay } from "../../format/display";
+import { useCompact } from "../../app/layout";
 import { useT } from "../../i18n";
+import { FromStep } from "./PayFromBalance";
+import { sourceLabel, type FromRow } from "./fromBalance";
+import { fundsRows, tileSays, useChosenFunds, usePayFunds, type FundsChoice } from "./payFunds";
 import { ConfirmSheet } from "./ConfirmSheet";
 import { draftSpec, useEstimate, usePaySheets } from "./form";
 import { confirmedOf, DEFAULT_ADVANCED, failureText as sendFailureText } from "./model";
@@ -45,10 +51,24 @@ function useNow(expiresAt: number | null | undefined, ticking: boolean): number 
   return now;
 }
 
-const factsOf = (r: Bip70Request): RequestFacts => ({ merchant: r.merchant, requestHost: r.requestHost, memo: r.memo, expiresAt: r.expiresAt });
+const factsOf = (r: Bip70Request, provider: string | undefined): RequestFacts => ({
+  merchant: r.merchant,
+  requestHost: r.requestHost,
+  memo: r.memo,
+  expiresAt: r.expiresAt,
+  provider,
+});
 
-/** The request's draft (`bip70Draft`): estimated, signed and sent as the confirm sheet asks. */
-function useRequestDraft(walletId: string, locked: boolean, request: Bip70Request | null): DraftApi {
+/** The request's draft (`bip70Draft`): estimated, signed and sent as the confirm sheet asks; sent with
+ * `bip70Broadcast`. `giftOrder`: the request is a gift card order's, `provider`'s, and `send` sends it. */
+export function useRequestDraft(
+  walletId: string,
+  locked: boolean,
+  request: Bip70Request | null,
+  giftOrder?: { provider: string; send: (requestId: string, draft: number, prepared: number) => Promise<Bip70Payment> },
+): DraftApi {
+  const { provider, send } = giftOrder ?? {};
+  const forOrder = giftOrder !== undefined;
   const b = useBackend();
   const draftRef = useRef<Promise<number> | null>(null);
   const chainRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -107,14 +127,21 @@ function useRequestDraft(walletId: string, locked: boolean, request: Bip70Reques
     [b, ensureDraft, serial, expiresAt],
   );
 
-  const createUnsigned = useCallback(async (): Promise<string> => {
+  const open = useCallback((_spec: DraftSpec) => serial(ensureDraft), [ensureDraft, serial]);
+
+  const createUnsigned = useCallback(async () => {
     throw { code: "invalid_argument", message: "A payment request is paid from this wallet only.", data: null };
   }, []);
+
+  const spendOnly = useCallback(
+    (coins: OutPoint[] | null) => serial(async () => void (await b.draftSetSource(await ensureDraft(), coins ? { kind: "outpoints", outpoints: coins } : { kind: "any" }))),
+    [b, ensureDraft, serial],
+  );
 
   const broadcast = useCallback(
     (d: number, prepared: number) => {
       if (id === null) return Promise.reject(closed("The payment request is not open."));
-      const run = b.bip70Broadcast(id, d, prepared).then(({ outcome, ack }) => {
+      const run = (send ?? b.bip70Broadcast)(id, d, prepared).then(({ outcome, ack }) => {
         acks.current.set(prepared, ack);
         return outcome;
       });
@@ -122,7 +149,7 @@ function useRequestDraft(walletId: string, locked: boolean, request: Bip70Reques
       void run.finally(() => broadcastsRef.current.delete(run)).catch(() => undefined);
       return run;
     },
-    [b, id],
+    [b, id, send],
   );
 
   const abandon = useCallback(async (d: number, prepared: number) => void (await b.draftAbandon(d, prepared).catch(() => null)), [b]);
@@ -132,10 +159,10 @@ function useRequestDraft(walletId: string, locked: boolean, request: Bip70Reques
     return ack ? ackNote(ack) : undefined;
   }, []);
 
-  const facts = useMemo(() => (request ? factsOf(request) : undefined), [request]);
+  const facts = useMemo(() => (request ? factsOf(request, provider) : undefined), [request, provider]);
   return useMemo(
-    () => ({ paymentRequest: facts, sentNote, estimate, prepare, createUnsigned, broadcast, abandon, close }),
-    [facts, sentNote, estimate, prepare, createUnsigned, broadcast, abandon, close],
+    () => ({ giftOrder: forOrder, paymentRequest: facts, sentNote, estimate, open, prepare, createUnsigned, broadcast, abandon, close, spendOnly }),
+    [forOrder, facts, sentNote, estimate, open, prepare, createUnsigned, broadcast, abandon, close, spendOnly],
   );
 }
 
@@ -164,6 +191,7 @@ export function RequestPanel({
   onFallback,
   onBack,
   reviewRef,
+  from = null,
   sentBefore = false,
 }: {
   view: RequestView;
@@ -178,10 +206,14 @@ export function RequestPanel({
   onFallback: () => void;
   onBack: () => void;
   reviewRef?: React.Ref<HTMLButtonElement>;
+  /** The balances it can be paid from, where there is a choice. */
+  from?: { rows: readonly FromRow<FundsChoice>[]; choice: FundsChoice; onChange: (choice: FundsChoice) => void; disabled: boolean } | null;
   /** Whether this wallet already sent to the link's own address; `null` while that is being read. */
   sentBefore?: boolean | null;
 }) {
   const t = useT();
+  // A phone says who is paid and the amount once, on one edge (B2-10); a window keeps its dialog.
+  const compact = useCompact();
   const unit = shown.name;
   if (view.kind === "loading") {
     return (
@@ -232,10 +264,18 @@ export function RequestPanel({
     <section className="card-l1 request-panel" data-testid="pay-request">
       <h2>{t("pay.request.title")}</h2>
       <div className="confirm-summary">
-        <AmountText className="confirm-amount" text={shown.full(r.total)} unitName={unit} glyphFactor={0.8} />
-        <p className="placeholder-note">{t("pay.request.feeNote")}</p>
+        <AmountText className="confirm-amount" text={shown.exact(r.total)} unitName={unit} glyphFactor={0.8} />
+        {!compact && <p className="placeholder-note">{t("pay.request.feeNote")}</p>}
       </div>
       <dl className="detail-list" data-testid="pay-request-facts">
+        {compact ? (
+          // Who is paid: the name the merchant's certificate proved, else where the request came from.
+          <DetailRow label={t("pay.request.payTo")} testId="pay-request-merchant">
+            <span className="confirm-label verbatim" data-testid={r.merchant.kind === "verified" ? "pay-request-name" : undefined}>
+              {r.merchant.kind === "verified" ? r.merchant.name : r.requestHost}
+            </span>
+          </DetailRow>
+        ) : (
         <DetailRow label={t("pay.request.merchant")} testId="pay-request-merchant">
           {r.merchant.kind === "verified" ? (
             <span className="request-merchant">
@@ -249,7 +289,8 @@ export function RequestPanel({
             </span>
           )}
         </DetailRow>
-        {r.merchant.kind === "verified" && (
+        )}
+        {!compact && r.merchant.kind === "verified" && (
           <DetailRow label={t("pay.request.requestedFrom")} testId="pay-request-host">
             <span className="verbatim">{r.requestHost}</span>
           </DetailRow>
@@ -259,17 +300,19 @@ export function RequestPanel({
             <span className="verbatim">{r.memo}</span>
           </DetailRow>
         )}
-        {r.outputs.map((o, i) => (
+        {!compact && r.outputs.map((o, i) => (
           <DetailRow key={o.address} label={i === 0 ? (many ? t("pay.request.payToMany", { count: r.outputs.length }) : t("pay.request.payTo")) : ""} testId={`pay-request-output-${i}`}>
             <span className="request-output">
               <span className="address-full">{o.address}</span>
-              <AmountText className="detail-amount" text={shown.full(o.amount)} unitName={unit} glyph={false} />
+              <AmountText className="detail-amount" text={shown.exact(o.amount)} unitName={unit} glyph={false} />
             </span>
           </DetailRow>
         ))}
-        <DetailRow label={t("pay.request.total")} testId="pay-request-total">
-          <AmountText text={shown.full(r.total)} unitName={unit} glyph={false} />
-        </DetailRow>
+        {!compact && (
+          <DetailRow label={t("pay.request.total")} testId="pay-request-total">
+            <AmountText text={shown.exact(r.total)} unitName={unit} glyph={false} />
+          </DetailRow>
+        )}
         <DetailRow label={t("pay.request.expires")} testId="pay-request-expiry">
           {expiryText(r.expiresAt, nowMs)}
         </DetailRow>
@@ -280,14 +323,17 @@ export function RequestPanel({
         )}
       </dl>
       {r.merchant.kind === "verified" ? (
-        <p className="placeholder-note" data-testid="pay-request-verified-note">
-          {t("pay.request.verifiedNote")}
-        </p>
+        !compact && (
+          <p className="placeholder-note" data-testid="pay-request-verified-note">
+            {t("pay.request.verifiedNote")}
+          </p>
+        )
       ) : (
         <p className="fee-warning" data-testid="pay-request-unverified-note">
           {t("pay.request.unverifiedNote", { host: r.requestHost })}
         </p>
       )}
+      {from && !r.paidTxid && live && !watchOnly && <FromStep rows={from.rows} source={from.choice} onChange={from.onChange} disabled={from.disabled} />}
       {r.paidTxid ? (
         <p className="placeholder-note" role="status" data-testid="pay-request-paid">
           {t("pay.request.paid")}
@@ -308,9 +354,12 @@ export function RequestPanel({
         )
       )}
       <div className="sheet-actions sheet-actions-fit">
-        <DashButton variant="tintedGray" size="large" data-testid="pay-request-back" onClick={onBack}>
-          {t("pay.request.back")}
-        </DashButton>
+        {/* A phone goes back from its header while Review is offered; the other states keep their Back. */}
+        {!(compact && !r.paidTxid && live && !watchOnly) && (
+          <DashButton variant="tintedGray" size="large" data-testid="pay-request-back" onClick={onBack}>
+            {t("pay.request.back")}
+          </DashButton>
+        )}
         {!r.paidTxid && live && !watchOnly && (
           <DashButton ref={reviewRef} variant="filledBlue" size="large" data-testid="pay-request-review" disabled={!canReview} onClick={onReview}>
             {t("pay.request.review")}
@@ -336,6 +385,7 @@ export function PaymentRequestPay({ link, opened: openedAs, walletId, network }:
     queryKey,
     queryFn: () => b.bip70Open(link.uri),
     retry: false,
+    ...WAITS_FOR_NETWORK,
     staleTime: Infinity,
     gcTime: 5 * 60_000,
   });
@@ -350,8 +400,13 @@ export function PaymentRequestPay({ link, opened: openedAs, walletId, network }:
   });
   // A history read that failed warns too: it cannot rule a payment out.
   const sentBefore = sentQuery.isPending ? null : sentQuery.isError || sentQuery.data.rows.length > 0;
-  const draft = useRequestDraft(walletId, locked, request);
-  const sheets = usePaySheets(`request:${walletId}:${request?.id ?? "none"}`, walletId, draft, () => undefined);
+  const [choice, setChoice] = useState<FundsChoice>("auto");
+  const own = usePlainSpendable(walletId).data;
+  const funds = usePayFunds(walletId, choice, own, request !== null && !watchOnly);
+  const discreet = useUi((s) => s.discreet);
+  const held = (duffs: number) => (discreet ? null : shown.briefWithUnit(duffs));
+  const draft = useChosenFunds(walletId, useRequestDraft(walletId, locked, request), network, request?.expiresAt ?? 0, t("pay.request.fundedMoved"), funds.choice);
+  const sheets = usePaySheets(`request:${walletId}:${request?.id ?? "none"}`, walletId, draft, () => undefined, null, "opened");
   const { phase } = sheets;
   // The order has its payment now: the page says so, and offers no second one.
   const recordPaid = (txid: string) =>
@@ -366,9 +421,22 @@ export function PaymentRequestPay({ link, opened: openedAs, walletId, network }:
   const live = request !== null && requestLive(request.expiresAt, nowMs);
   const spec = useMemo(() => (request ? requestSpec(request) : null), [request]);
   const settled = request !== null && request.paidTxid !== null;
-  const { estimate, general, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held || settled || !live || watchOnly, shown, `bip70:${request?.id ?? ""}`);
+  const { estimate, general, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held || settled || !live || watchOnly, shown, `bip70:${request?.id ?? ""}:${funds.choice}`);
+  // A link can open the app: a request refused before Shielded was read is estimated again once it is, once for each
+  // reading (an estimate that runs again is no error meanwhile, so the refusal alone would ask forever).
+  const { data: shielded } = useShieldedStatus(walletId, true, estimate.isError);
+  const shieldedNow = shielded ? `${shielded.ready} ${shielded.balance}` : null;
+  const { isError: short, refetch: estimateAgain } = estimate;
+  const askedAt = useRef<string | null>(null);
+  useEffect(() => {
+    if (!short || shieldedNow === null || askedAt.current === shieldedNow) return;
+    askedAt.current = shieldedNow;
+    void estimateAgain();
+  }, [short, shieldedNow, estimateAgain]);
   const problem = general ?? (estimate.isError ? sendFailureText(estimate.error, shown.chain, shown.amountUnit) : null);
   const reviewButton = useRef<HTMLButtonElement>(null);
+  // A phone's Back is its header (and the system's back): it does what the request's Back does, back to Send's form.
+  useBackHandler(useCompact(), () => openPayForm(), { page: true });
 
   const view: RequestView = opened.isPending
     ? { kind: "loading", host: link.host }
@@ -385,9 +453,10 @@ export function PaymentRequestPay({ link, opened: openedAs, walletId, network }:
         view={view}
         shown={shown}
         nowMs={nowMs}
-        problem={problem}
+        problem={tileSays(funds, problem) ? null : problem}
         canReview={ready && !!estimate.data && !!spec}
         watchOnly={watchOnly}
+        from={funds.offered && request ? { rows: fundsRows(funds, { label: sourceLabel("core"), balance: own === undefined ? null : held(own), reason: null }, held, request.total), choice: funds.choice, onChange: setChoice, disabled: phase.kind !== "editing" } : null}
         reviewRef={reviewButton}
         sentBefore={sentBefore}
         onReview={() => {
@@ -433,6 +502,7 @@ export function PaymentRequestPay({ link, opened: openedAs, walletId, network }:
             const { outcome } = phase;
             if (outcome.kind !== "failed") recordPaid(outcome.txid);
             sheets.done(show);
+            if (outcome.kind === "sent" && !show) leaveFinishedFlow();
           }}
         />
       )}

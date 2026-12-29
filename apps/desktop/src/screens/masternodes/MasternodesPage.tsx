@@ -5,15 +5,18 @@
 // (vote, create, numbers) live here, so a list that changes under an open sheet (a filter, a
 // re-sort, a resync) keeps it (D31).
 
-import { useMemo, useState } from "react";
-import { errorMessage } from "../../api/backend";
+import { useId, useMemo, useState } from "react";
+import { errorMessage } from "../../api/errorText";
 import type { GovernanceInfo, MasternodesTab, NetworkInfo, ProposalRow, VotingMasternode, WalletSummary } from "../../api/generated/types";
 import { useBackend } from "../../api/queries";
 import { useLaunch } from "../../app/App";
+import { useCompact } from "../../app/layout";
 import { ui, useUi } from "../../app/ui";
 import { useDebounced } from "../../app/useDebounced";
-import { AmountText, DashButton, Icon } from "../../components/basics";
+import { AmountText, DashButton, drawsGlyph, Icon } from "../../components/basics";
+import { DetailPane } from "../../components/DetailPane";
 import { EmptyState, LoadingState } from "../../components/history";
+import { SelectMenu } from "../../components/SelectMenu";
 import { showToast } from "../../components/toast";
 import { useDisplay, type Display } from "../../format/display";
 import {
@@ -34,16 +37,14 @@ import {
   type ListFilter,
   type SortOrder,
 } from "../../governance/model";
-import { useGovernanceInfo, useGovernanceRefresh, useGovernanceSyncState, useMyProposals, useProposals, useTurnOnGovernance, useVotingByProposal } from "../../governance/queries";
+import { useGovernanceByDefault, useGovernanceInfo, useGovernanceRefresh, useGovernanceSyncState, useMyProposals, useProposals, useTurnOnGovernance, useVotingByProposal } from "../../governance/queries";
 import { useT } from "../../i18n";
-import { MnText } from "../../masternodes/model";
-import { useMasternodeListState } from "../../masternodes/queries";
 import { savePrefs } from "../../settings/prefs";
 import { Page, Tabs, type Tab } from "../Routes";
 import { MoreMenu, Notice, StatusChip, useNowSecs, VoteBar } from "./common";
 import { CreateProposalSheet } from "./CreateProposalSheet";
 import { MineList } from "./Mine";
-import { MyMasternodes, WATCH_ONLY_NOTICE_ID } from "./MyMasternodes";
+import { MyMasternodes, type MasternodesFlow, WATCH_ONLY_NOTICE_ID } from "./MyMasternodes";
 import { RegisterSheet } from "./RegisterSheet";
 import type { ProTxOperation } from "../../api/generated/types";
 import { NamesTab } from "./NamesTab";
@@ -57,6 +58,8 @@ const SEARCH_DEBOUNCE_MS = 200;
 
 export function MasternodesPage({ wallet, network }: { wallet: WalletSummary; network: NetworkInfo }) {
   const t = useT();
+  const compact = useCompact();
+  useGovernanceByDefault(network.dirName);
   const backend = useBackend();
   const launch = useLaunch();
   const tabs: Tab<MasternodesTab>[] = [
@@ -71,11 +74,11 @@ export function MasternodesPage({ wallet, network }: { wallet: WalletSummary; ne
     setShownTab(t);
     void savePrefs(backend, launch, { masternodesTab: t }).catch(() => undefined);
   };
-  const mnList = useMasternodeListState();
   const [showEnded, setShowEnded] = useState(false);
   const [filter, setFilter] = useState<ListFilter>("all");
   const [sheet, setSheet] = useState<"create" | "numbers" | null>(null);
   const [tracking, setTracking] = useState(false);
+  const [flow, setFlow] = useState<MasternodesFlow | null>(null);
   /** The registration wizard: new, or reopened at Prove on a saved External registration. */
   const [register, setRegister] = useState<{ resume?: ProTxOperation } | null>(null);
   /** The proposal the vote sheet is open on, as it was when Vote was pressed. */
@@ -85,7 +88,7 @@ export function MasternodesPage({ wallet, network }: { wallet: WalletSummary; ne
   const sync = useGovernanceSyncState();
   const info = useGovernanceInfo();
   const mine = useMyProposals(walletId);
-  const { turnOn, busy: turningOn } = useTurnOnGovernance();
+  const { turnOn, busy: turningOn } = useTurnOnGovernance(network.dirName);
   const refresh = useGovernanceRefresh();
   const shown = useDisplay(network);
   const state = sync.data ? listState(sync.data) : null;
@@ -112,7 +115,7 @@ export function MasternodesPage({ wallet, network }: { wallet: WalletSummary; ne
             </DashButton>
           }
         >
-          <strong>{GovText.disabled}</strong> {GovText.disabledHelp}
+          <strong>{GovText.disabled}</strong>
         </Notice>
         {mineBelow}
       </>
@@ -165,7 +168,10 @@ export function MasternodesPage({ wallet, network }: { wallet: WalletSummary; ne
           testId="mn-page-more"
           items={[
             { id: "track", title: t("masternodes.myMasternodes.track.menu"), onSelect: () => setTracking(true) },
+            { id: "import", title: t("masternodes.myMasternodes.importKeys.menu"), onSelect: () => setFlow("import") },
+            ...(wallet.watchOnly ? [] : [{ id: "withdrawAll", title: t("masternodes.withdrawAll.menu"), onSelect: () => setFlow("withdrawAll") }]),
             { id: "keys", title: t("masternodes.keys.open"), onSelect: () => ui.set({ dialog: "mnKeys", mnKeysRole: null }) },
+            ...(wallet.watchOnly ? [] : [{ id: "shared", title: t("masternodes.shared.headerButton"), onSelect: () => setShared("start"), compactOnly: true }]),
           ]}
         />
         <DashButton
@@ -210,18 +216,36 @@ export function MasternodesPage({ wallet, network }: { wallet: WalletSummary; ne
     );
   }
 
+  const actionsTestId = tab === "governance" ? "governance-actions" : "mn-actions";
   return (
-    <Page route="masternodes" title={GovText.title} actions={actions} actionsTestId={tab === "governance" ? "governance-actions" : "mn-actions"}>
-      <Tabs label={GovText.title} tabs={tabs} current={tab} onSelect={setTab} testId="masternodes-tabs">
-        <p className="mg-muted mg-small mg-list-height" data-testid="mn-list-slot">
-          {!mnList.isError && mnList.data?.synced && mnList.data.height !== null && <span data-testid="mn-list-height">{MnText.listHeight(mnList.data.height)}</span>}
-        </p>
+    <Page route="masternodes" title={GovText.title} actions={compact ? undefined : actions} actionsTestId={actionsTestId}>
+      <Tabs
+        label={GovText.title}
+        tabs={tabs}
+        current={tab}
+        onSelect={setTab}
+        testId="masternodes-tabs"
+        head={
+          // A phone reads the tabs first, then the open tab's own actions (audit C-04).
+          compact &&
+          actions && (
+            <div className="top-intro mg-tab-head">
+              <div className="top-intro-actions" data-testid={actionsTestId}>
+                {actions}
+              </div>
+            </div>
+          )
+        }
+      >
         {tab === "myMasternodes" ? (
           <MyMasternodes
             wallet={wallet}
             network={network}
             tracking={tracking}
             onTrackClose={() => setTracking(false)}
+            onTrack={() => setTracking(true)}
+            flow={flow}
+            onFlow={setFlow}
             onVote={() => {
               setFilter("needsVote");
               setTab("governance");
@@ -268,14 +292,14 @@ function ClockCard({ info, shown, synced }: { info: GovernanceInfo; shown: Displ
   const rows = useProposals("current", "", synced).data;
   const clock = clockView(info, now);
   const budget = budgetView(info, synced ? rows : undefined);
-  const amount = (duffs: number) => <AmountText text={shown.compact(duffs)} unitName={shown.name} />;
+  const amount = (duffs: number) => <AmountText text={shown.brief(duffs)} unitName={shown.name} />;
   return (
     <section className="mg-clock card-l1" data-testid="governance-clock">
       <div>
         <h2 className="mg-clock-title" data-testid="governance-clock-title">
           {clock.title}
         </h2>
-        <p className="mg-clock-sub">{clock.sub}</p>
+        {clock.sub && <p className="mg-clock-sub">{clock.sub}</p>}
         <div className="mg-cycle" aria-hidden="true">
           <div className="mg-cycle-done" style={{ width: `${clock.done}%` }} />
           <span className="mg-cycle-mark" style={{ left: `${clock.cutoff}%` }} />
@@ -289,7 +313,6 @@ function ClockCard({ info, shown, synced }: { info: GovernanceInfo; shown: Displ
       <div data-testid="governance-budget">
         <div className="mg-spread mg-small">
           <strong>{budget.title}</strong>
-          {budget.synced && <span className="mg-muted">{t("masternodes.governance.budget.estimate")}</span>}
         </div>
         <div className="mg-budget-bar" aria-hidden="true">
           {budget.synced && (
@@ -346,6 +369,7 @@ function ProposalsView({
   onVote: (row: ProposalRow) => void;
 }) {
   const t = useT();
+  const sortLabel = useId();
   const walletId = wallet.walletId;
   const shown = useDisplay(network);
   const [search, setSearch] = useState("");
@@ -396,17 +420,19 @@ function ProposalsView({
           </section>
         </div>
         {current && (
-          <ProposalPane
-            row={current}
-            nodes={voting.get(current.hash)}
-            info={info}
-            wallet={wallet}
-            network={network}
-            onVote={() => {
-              setSelected(current.hash);
-              onVote(current);
-            }}
-          />
+          <DetailPane chosen={selected === current.hash} title={current.name} testId="proposal-detail-sheet" onClose={() => setSelected(null)}>
+            <ProposalPane
+              row={current}
+              nodes={voting.get(current.hash)}
+              info={info}
+              wallet={wallet}
+              network={network}
+              onVote={() => {
+                setSelected(current.hash);
+                onVote(current);
+              }}
+            />
+          </DetailPane>
         )}
       </div>
     );
@@ -444,16 +470,10 @@ function ProposalsView({
             ))}
           </div>
           {filter !== "mine" && (
-            <label className="filter-select">
-              <span>{GovText.sortBy}</span>
-              <select data-testid="governance-sort" value={sort} onChange={(e) => setSort(e.target.value as SortOrder)}>
-                {SORTS.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.title}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="filter-select">
+              <span id={sortLabel}>{GovText.sortBy}</span>
+              <SelectMenu testId="governance-sort" label={GovText.sortBy} labelledBy={sortLabel} align="end" value={sort} options={SORTS.map((s) => ({ value: s.id, label: s.title }))} onChange={setSort} />
+            </div>
           )}
         </div>
       </div>
@@ -478,16 +498,24 @@ function ProposalRowButton({
   onSelect: () => void;
 }) {
   const t = useT();
+  const compact = useCompact();
   const you = youSummary(nodes);
-  const ask = { amount: <AmountText text={shown.compact(row.paymentAmount)} unitName={shown.name} />, payments: paymentsSuffix(row.paymentsRequested) };
+  const ask = { amount: <AmountText text={shown.brief(row.paymentAmount)} unitName={shown.name} glyph={drawsGlyph(shown.name)} />, payments: paymentsSuffix(row.paymentsRequested) };
   const margin = marginText(row, info.passingThreshold);
   return (
     <button type="button" className="mg-row mg-row-wide" aria-current={current ? "true" : undefined} data-testid={`proposal-row-${row.name}`} onClick={onSelect}>
       <span className="mg-row-text">
         <span className="mg-row-title">{row.name}</span>
-        <span className="mg-row-sub">
-          {you ? t.rich("masternodes.governance.withYou", { ...ask, you }) : t.rich("masternodes.governance.ask", ask)}
-        </span>
+        {compact ? (
+          // A phone sets your vote opposite the ask; when both do not fit, it moves under it whole,
+          // never leaving a word behind (audit C-34).
+          <span className="mg-row-line">
+            <span className="mg-row-sub">{t.rich("masternodes.governance.ask", ask)}</span>
+            {you && <span className="mg-row-you">{you}</span>}
+          </span>
+        ) : (
+          <span className="mg-row-sub">{you ? t.rich("masternodes.governance.withYou", { ...ask, you }) : t.rich("masternodes.governance.ask", ask)}</span>
+        )}
         {!isEnded(row) && <VoteBar tally={row.tally} threshold={info.passingThreshold} weight={info.validWeight} />}
       </span>
       <span className="mg-row-trailing">

@@ -1,0 +1,333 @@
+/* Spend & buy on a phone (the compact layout): touch-sized controls, full-width cards, and the merchant
+   sheet's action pinned to the sheet's foot. Every rule is scoped to the compact layout. */
+
+/* A phone opens Stores, ATMs and Buy Dash one by one, each titled by its name: no tab strip. */
+[data-layout="compact"] .page-explore .page-column > .tabs {
+  display: none;
+}
+
+[data-layout="compact"] .search-field.explore-search,
+[data-layout="compact"] .explore-filter-button {
+  height: var(--dw-layout-touch-target-min);
+}
+
+[data-layout="compact"] .explore-filter-button > span:not(.explore-filter-count) {
+  display: none;
+}
+
+[data-layout="compact"] .explore-filter-button {
+  justify-content: center;
+  min-width: var(--dw-layout-touch-target-min);
+  padding: 0 var(--dw-space-sm);
+}
+
+[data-layout="compact"] .explore-scope .segment,
+[data-layout="compact"] .explore-segmented-fill .segment {
+  min-height: 36px;
+}
+
+[data-layout="compact"] .explore-location {
+  min-height: var(--dw-layout-touch-target-min);
+}
+
+/* With little room (large text, a narrow phone) the count gives way before the place does: the
+   count takes only the room the whole place leaves, then ends in an ellipsis. */
+[data-layout="compact"] .explore-location-count {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-layout="compact"] :is(.explore-row-item, .explore-row) {
+  --explore-row-pad-inline: var(--dw-space-m);
+}
+
+[data-layout="compact"] .explore-list {
+  --explore-divider-inset: 68px;
+}
+
+[data-layout="compact"] .explore-setup,
+[data-layout="compact"] .explore-empty {
+  padding: var(--dw-space-xxl) var(--dw-space-l);
+}
+
+/* Buy Dash's groups follow the list rhythm: their titles above them, one step between groups. */
+[data-layout="compact"] .explore-buy {
+  gap: 0;
+}
+
+[data-layout="compact"] .explore-buy-group > .explore-section-title {
+  margin: 0;
+}
+
+[data-layout="compact"] .explore-footer {
+  justify-content: flex-start;
+  padding-inline: 0;
+}
+
+/* The merchant sheet: the primary action stays at the sheet's foot, not the page's. A sticky box
+   stops at its scroller's padding, so the sheet body gives up its bottom padding to the action (which
+   carries the home indicator's inset itself): nothing scrolls past under it. It wears the sheet's
+   own surface and gutters (no second layer, nothing wider than the sheet). */
+[data-layout="compact"] .sheet-body:has(> .explore-detail > .explore-detail-cta) {
+  padding-bottom: 0;
+}
+
+[data-layout="compact"] .sheet .explore-detail-cta {
+  position: sticky;
+  inset-inline: auto;
+  bottom: 0;
+  margin: 0 calc(-1 * var(--compact-gutter-end)) 0 calc(-1 * var(--compact-gutter-start));
+  padding: var(--dw-space-m) var(--compact-gutter-end) max(var(--dw-space-m), var(--safe-bottom)) var(--compact-gutter-start);
+  background: var(--dw-role-card);
+}
+
+/* A place's actions keep one slot width and sit together in the middle, however many there are. */
+[data-layout="compact"] .explore-row-actions {
+  display: grid;
+  grid-auto-columns: 88px;
+  grid-auto-flow: column;
+  justify-content: center;
+  gap: 0;
+}
+
+/* A place's icon actions sit a tap apart, centre to centre, so each keeps a whole tap. */
+[data-layout="compact"] .explore-location-row .explore-row-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: max(var(--dw-space-xs), calc(var(--ph-tap) - 36px));
+}
+
+[data-layout="compact"] .gift-cashier-line code {
+  font-size: var(--dw-type-title3-size);
+}
+
+/* The cashier's code runs edge to edge of the sheet: the paper is the code's own quiet zone, so the
+   bars and the QR take every whole pixel per module the screen's width allows. */
+[data-layout="compact"] .gift-cashier > .gift-barcode-paper.is-large {
+  margin-right: calc(-1 * var(--compact-gutter-start));
+  margin-left: calc(-1 * var(--compact-gutter-end));
+  padding-inline: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+/* A sheet that holds cards is the canvas they stand on, as every such sheet on a phone (a
+   transaction's details, a review, Transfer, sync): here the code's white paper and the card of the
+   number and PIN. The paper stays white in dark too (barcode.css), the sheet's surface is not why. */
+[data-layout="compact"] .sheet[data-testid="gift-cashier-sheet"] {
+  background: var(--dw-role-canvas);
+  --ph-sheet-surface: var(--dw-role-canvas);
+}
+
+[data-layout="compact"] .gift-cashier-rows {
+  border-radius: var(--ph-radius-card);
+  background: var(--dw-role-card);
+  box-shadow: var(--ph-card-shadow), inset 0 0 0 1px var(--ph-card-ring);
+}
+
+/* The header's back closes the card; the card draws no second close. */
+[data-layout="compact"] .page-explore .gift-voucher-hero .gift-icon-close {
+  display: none;
+}
+
+/* Stores and ATMs: the map on top, about 40% of the screen; the list rides over it like a sheet as
+   the page scrolls (native scrolling, no drag code). */
+[data-layout="compact"] .explore-list-pane > .explore-map {
+  position: sticky;
+  top: 0;
+  height: clamp(200px, 40svh, 360px);
+  margin: 0 calc(-1 * var(--compact-gutter-end)) calc(-1 * var(--dw-space-xl)) calc(-1 * var(--compact-gutter-start));
+  border-radius: 0;
+}
+
+[data-layout="compact"] .explore-sheet {
+  position: relative;
+  margin-inline: calc(-1 * var(--compact-gutter-start)) calc(-1 * var(--compact-gutter-end));
+  padding: var(--dw-space-xl) var(--compact-gutter-end) 0 var(--compact-gutter-start);
+  border-radius: var(--dw-radius-card) var(--dw-radius-card) 0 0;
+  background: var(--dw-role-canvas);
+  box-shadow: 0 -1px 0 var(--dw-role-separator);
+}
+
+[data-layout="compact"] .explore-sheet::before {
+  content: "";
+  position: absolute;
+  top: var(--dw-space-s);
+  left: 50%;
+  width: 36px;
+  height: 5px;
+  border-radius: var(--dw-radius-grabber);
+  background: var(--dw-role-separator);
+  transform: translateX(-50%);
+}
+
+/* Buying a gift card covers Stores like a page of its own: the top bar's back returns to it. */
+[data-layout="compact"] .page-explore:has(.explore-buying) .page-column > .tabs,
+[data-layout="compact"] .page-explore:has(.explore-buying) .explore-footer,
+[data-layout="compact"] .page-explore .explore-buying .gift-close,
+[data-layout="compact"] .page-explore .explore-my-cards-back {
+  display: none;
+}
+
+/* ------------------------------------------------------------------ gift cards: the purchase and the card */
+
+/* Bought from Stores, the top bar names the merchant; the card under it does not again, unless the
+   top bar cuts the name. (From My gift cards the top bar says that, and the card keeps the name.) */
+[data-layout="compact"] .page-explore .explore-buying:not(.is-name-cut) .gift-detail-pane .gift-detail-title-group > h2 {
+  display: none;
+}
+
+/* A merchant's places and their kind, titled as every list's group is. */
+[data-layout="compact"] :is(.gift-merchant-places > .explore-muted, .explore-detail-section > h3) {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-medium-size);
+  font-weight: var(--dw-type-footnote-medium-weight);
+  line-height: var(--dw-type-footnote-medium-line);
+}
+
+/* A card's values are pills; the chosen one is filled with the tint, no ring. */
+[data-layout="compact"] .gift-chip-btn {
+  border-color: transparent;
+  border-radius: var(--dw-radius-capsule);
+  background: var(--dw-role-neutral-tint);
+}
+
+[data-layout="compact"] .gift-chip-btn.is-selected {
+  border-color: transparent;
+  background: var(--dw-role-accent-tint);
+  box-shadow: none;
+}
+
+/* What the purchase comes to: rows of the card itself, a hairline over the total. */
+[data-layout="compact"] .gift-summary {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+/* A second way to pay is a button of the page's width. */
+[data-layout="compact"] .gift-inline-signin-btn {
+  align-self: stretch;
+}
+
+/* The order's details: its first copy icon's tap clear of the header's ×; Delete starts where the
+   row above does; one hairline between them. */
+[data-layout="compact"] .gift-order-details-body {
+  padding-top: var(--dw-space-s);
+}
+
+[data-layout="compact"] .gift-order-details-body > .gift-detail-footer {
+  padding-top: 0;
+  border-top: 0;
+}
+
+[data-layout="compact"] .gift-order-details-body .gift-actions-spread > .dash-button-plainRed {
+  justify-content: flex-start;
+  min-height: var(--ph-tap);
+  padding-inline: 0;
+}
+
+/* My gift cards: Accounts is a row of its own under the cards. */
+[data-layout="compact"] .gift-accounts-group {
+  margin-top: var(--ph-group-gap);
+}
+
+/* Where are you?: one search sheet. The field first; "Use my location" the list's first row, the
+   places found under it in the room the list keeps, so the sheet is the height of what it holds and
+   nothing moves as places arrive. Order and look only: the controls are the window's. */
+[data-layout="compact"] .explore-place {
+  gap: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .explore-place > .search-field {
+  order: -2;
+  margin-bottom: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .explore-place > .dash-button[data-testid="explore-locate"] {
+  order: -1;
+  justify-content: flex-start;
+  gap: var(--dw-space-sm);
+  min-height: var(--ph-tap);
+  padding: var(--dw-space-s);
+  border-radius: var(--dw-radius-group);
+  background: none;
+  color: var(--dw-role-text-link);
+  font-weight: var(--dw-type-body-weight);
+}
+
+/* The field's placeholder says what to type; its label stays for screen readers. */
+[data-layout="compact"] .explore-place > .explore-field-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .explore-place-problem {
+  margin: 0;
+  padding-inline: var(--dw-space-s);
+}
+
+/* A merchant's purchase and a bought card sit on the app's one card. */
+[data-layout="compact"] .page-explore .gift-detail-pane {
+  border: 0;
+  border-radius: var(--ph-radius-card);
+  box-shadow: var(--ph-card-shadow), inset 0 0 0 1px var(--ph-card-ring);
+}
+
+/* Stores' and ATMs' search is the app's one search field (SearchField), the width the row leaves. */
+[data-layout="compact"] .explore-search-row > .ph-search {
+  flex: 1 1 0;
+}
+
+/* The place sheet's field is tapped anywhere in its 44 pt. */
+[data-layout="compact"] .explore-place .search-field.explore-search input {
+  align-self: stretch;
+}
+
+/* ------------------------------------------------------------------ taps of a phone's size */
+
+/* Controls drawn smaller than a tap take a tap's room around them (`--ph-tap`: 44 pt on iOS, 48 dp
+   on Android): the scope and kind segments, the map credit, a place's icon actions, and the copy
+   icons beside a card's numbers. (The map's pins are the map library's markers, placed by it.) */
+[data-layout="compact"] :is(.explore-scope, .page-swap .segmented) > .segment,
+[data-layout="compact"] .explore-location-row .explore-round-action,
+[data-layout="compact"] :is(.gift-redeem-row, .gift-order-details-body) .copy-button {
+  position: relative;
+}
+
+[data-layout="compact"] :is(.explore-scope, .page-swap .segmented) > .segment::after,
+[data-layout="compact"] .explore-location-row .explore-round-action::after,
+[data-layout="compact"] :is(.gift-redeem-row, .gift-order-details-body) .copy-button::after {
+  content: "";
+  position: absolute;
+  inset: min(0px, calc((100% - var(--ph-tap)) / 2));
+}
+
+/* The credit stands off the map's corner by its ⓘ's tap overflow, so the whole tap is on the map and
+   under no bar; open, its words end clear of that tap. */
+[data-layout="compact"] .explore-map .maplibregl-ctrl-top-right > .maplibregl-ctrl-attrib {
+  margin: calc((var(--ph-tap) - 24px) / 2) calc((var(--ph-tap) - 24px) / 2) 0 0;
+}
+
+[data-layout="compact"] .explore-map .maplibregl-ctrl-attrib.maplibregl-compact-show {
+  padding-inline-end: calc(12px + var(--ph-tap) / 2 + 2px);
+}
+
+[data-layout="compact"] .explore-map .maplibregl-ctrl-attrib > summary.maplibregl-ctrl-attrib-button::before {
+  content: "";
+  position: absolute;
+  inset: min(0px, calc((100% - var(--ph-tap)) / 2));
+  width: auto;
+  height: auto;
+  margin: 0;
+  background: none;
+  mask: none;
+  transform: none;
+}

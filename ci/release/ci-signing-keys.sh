@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Key material for release-sign.yml, on its macOS runner only (docs/release/CI-SIGNING.md). Every value
-# comes from the `release-signing` environment through the step's env; none is echoed, and `set -x` is
+# Key material for the signing jobs, on their macOS runners only (docs/release/CI-SIGNING.md, STABLE-SIGNING.md).
+# Every value comes from the job's environment (`release-signing`; `stable-signing` for stable-pgp) through the
+# step's env; none is echoed, and `set -x` is
 # never enabled.
 #
 #   ci/release/ci-signing-keys.sh apple <identities.json>   # APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_API_KEY_P8
 #   ci/release/ci-signing-keys.sh pgp <identities.json>     # RELEASE_PGP_PRIVATE_KEY, RELEASE_PGP_PASSPHRASE
+#   ci/release/ci-signing-keys.sh stable-pgp <identities.json>   # STABLE_PGP_PRIVATE_KEY, STABLE_PGP_PASSPHRASE
 #   ci/release/ci-signing-keys.sh cleanup
 #
 # apple: imports the Developer ID .p12 into a throwaway keychain and writes the App Store Connect API key
@@ -12,12 +14,13 @@
 #        pinned apple_team_id. Exports APPLE_SIGNING_IDENTITY and APPLE_API_KEY_PATH.
 # pgp:   imports CI's signing key into a throwaway GNUPGHOME; refuses a key whose primary fingerprint is not
 #        the pinned ci_pgp_fingerprint, and one that is the release key (pgp_fingerprint). Exports GNUPGHOME.
+# stable-pgp: the same for the stable release key: only pgp_fingerprint, never ci_pgp_fingerprint.
 set -euo pipefail
 umask 077
 
 die() { echo "::error::ci-signing-keys: $*" >&2; exit 1; }
 
-cmd=${1:?usage: ci-signing-keys.sh apple|pgp|cleanup [identities.json]}
+cmd=${1:?usage: ci-signing-keys.sh apple|pgp|stable-pgp|cleanup [identities.json]}
 : "${RUNNER_TEMP:?RUNNER_TEMP must be set}"
 dir="$RUNNER_TEMP/dw-signing"
 keychain="$dir/signing.keychain-db"
@@ -82,12 +85,28 @@ case "$cmd" in
     } >> "$GITHUB_ENV"
     echo "ci-signing-keys: imported $identities"
     ;;
-  pgp)
-    : "${RELEASE_PGP_PRIVATE_KEY:?}" "${RELEASE_PGP_PASSPHRASE:?}" "${GITHUB_ENV:?}"
-    want=$(pinned "${2:?identities.json}" ci_pgp_fingerprint | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')
-    release=$(jq -r '.pgp_fingerprint // empty' "$2" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')
-    [[ "$want" != "$release" ]] || die "ci_pgp_fingerprint is the release key's fingerprint: CI holds a key of its own"
-    mask_lines <<<"$RELEASE_PGP_PRIVATE_KEY"
+  pgp | stable-pgp)
+    : "${GITHUB_ENV:?}"
+    ids=${2:?identities.json}
+    # Each key is refused in the other's place: a candidate's key never signs a stable release, nor the reverse.
+    if [[ "$cmd" == pgp ]]; then
+      field=ci_pgp_fingerprint
+      other_field=pgp_fingerprint
+      name=RELEASE_PGP_PRIVATE_KEY
+      private=${RELEASE_PGP_PRIVATE_KEY:?}
+      passphrase=${RELEASE_PGP_PASSPHRASE:?}
+    else
+      field=pgp_fingerprint
+      other_field=ci_pgp_fingerprint
+      name=STABLE_PGP_PRIVATE_KEY
+      private=${STABLE_PGP_PRIVATE_KEY:?}
+      passphrase=${STABLE_PGP_PASSPHRASE:?}
+    fi
+    want=$(pinned "$ids" "$field" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')
+    other=$(jq -r --arg k "$other_field" '.[$k] // empty' "$ids" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')
+    [[ "$want" != "$other" ]] ||
+      die "ci_pgp_fingerprint is the release key's fingerprint: candidates and stable releases have a key each"
+    mask_lines <<<"$private"
     mkdir -p "$dir"
     chmod 700 "$dir"
     # A short path: gpg-agent's socket must fit macOS's 104-byte limit.
@@ -95,11 +114,11 @@ case "$cmd" in
     chmod 700 "$home"
     printf '%s\n' "$home" > "$gpg_link"
     GNUPGHOME=$home gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 3 --import \
-      3<<<"$RELEASE_PGP_PASSPHRASE" <<<"$RELEASE_PGP_PRIVATE_KEY" || die "the PGP key did not import"
+      3<<<"$passphrase" <<<"$private" || die "the PGP key did not import"
     primaries=$(GNUPGHOME=$home gpg --batch --with-colons --list-secret-keys |
       awk -F: '$1 == "sec" { want = 1; next } want && $1 == "fpr" { print toupper($10); want = 0 }')
     [[ "$primaries" == "$want" ]] ||
-      die "RELEASE_PGP_PRIVATE_KEY must hold exactly the pinned key $want (got: ${primaries//$'\n'/ })"
+      die "$name must hold exactly the pinned key $want (got: ${primaries//$'\n'/ })"
     echo "GNUPGHOME=$home" >> "$GITHUB_ENV"
     echo "ci-signing-keys: imported PGP key $want"
     ;;

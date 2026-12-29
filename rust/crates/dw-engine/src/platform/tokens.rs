@@ -1,4 +1,4 @@
-//! Platform tokens of the wallet's identities (#1608), read-only.
+//! Platform tokens of the wallet's identities.
 //!
 //! - **The watch list.** No Platform query lists the tokens an identity
 //!   holds: balances and history are asked for by token id (the
@@ -13,20 +13,46 @@
 //!   is `None`, never a guess; a proved absence is 0.
 //! - **History.** A token keeps transfer documents only when its
 //!   configuration says so; without them the history is `kept: false`.
+//! - **Bounded.** Every read ends within [`READ_BUDGET`](crate::bounded_read::READ_BUDGET) for each
+//!   round of reads it makes: past it the read is aborted and the call is
+//!   `platform.timeout`. An add that ends so, or that is cancelled while it
+//!   checks ([`DashPay::cancel_add_token`]), adds nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::sync::{Arc, Mutex};
 
+use dash_sdk::platform::Fetch;
+use dash_sdk::platform::tokens::transitions::TransferResult;
+use dash_sdk::query_types::IdentityBalance;
 use dpp::dashcore::Network;
+use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::MAX_DISTRIBUTION_PARAM;
+use dpp::document::DocumentV0Getters;
+use dpp::identity::Identity;
+use dpp::platform_value::btreemap_extensions::BTreeValueMapHelper;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
 use dpp::tokens::calculate_token_id;
 use futures_util::stream::{self, StreamExt};
+use platform_wallet::PlatformWallet;
 
 use super::dashpay::DashPay;
-use super::errors::{IdentityError, PlatformError};
+use super::errors::{IdentityError, PlatformError, ShieldedError};
+use super::flows::{DOCUMENT_10K_CREDITS, FlowKind};
+use super::identity_writes::identity_locks;
+use super::lease::FlowOutcome;
+use super::names::{NameAuthority, check_credit_cap};
 use super::registration_flow::{b58, parse_identity};
-use super::tokens_net::{RawTransfer, SdkTokens, TokenConfig, TokenNet};
+use super::requests::{leased, write_permit};
+use super::runtime::guard;
+use super::shielded_pool as pool;
+use super::tokens_net::{RawTransfer, SdkTokens, TokenConfig, TokenNet, transfer_of};
+use crate::bounded_read::{
+    ReadCancel, ReadStart, abortable, bounded, bounded_unaborted, read_budget, read_handles,
+    read_handles_for,
+};
 use crate::events::unix_now;
+use crate::session::Manager;
 use crate::{NetworkSession, WalletId};
 
 /// Every user-added token's app.sqlite key starts with this; the rest is
@@ -59,6 +85,8 @@ pub struct TokenInfo {
     pub plural_name: String,
     pub decimals: u8,
     pub keeps_transfer_history: bool,
+    pub has_shielded_pool: bool,
+    pub transferable: bool,
     pub source: TokenSource,
 }
 
@@ -87,6 +115,8 @@ pub struct TokenBalance {
     /// In the token's smallest unit: `None` when the token is unreadable
     /// or Platform gave no proved answer for it.
     pub balance: Option<u64>,
+    pub shielded_balance: Option<u64>,
+    pub shielded_reserved: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +152,151 @@ pub struct TokenHistory {
 /// The most token configurations read at once.
 const RESOLVE_AT_ONCE: usize = 8;
 
+// Each round of token reads has `bounded_read::READ_BUDGET`: an add is one
+// round, a history two (the check, then the transfers), a list's balances
+// one to read the list, then one per `RESOLVE_AT_ONCE` tokens and one for
+// the balances.
+
+/// The token adds checking now, so [`DashPay::cancel_add_token`] drops an
+/// add before it writes.
+#[derive(Default)]
+pub(crate) struct TokenAdds {
+    checking: Mutex<Checking>,
+    /// Tests: holds the next add's write once it is claimed.
+    #[cfg(test)]
+    pub(crate) hold_write: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// Tests: holds the next token removal under the wallet's Shielded lock.
+    #[cfg(test)]
+    pub(crate) hold_remove: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// Tests: holds the next add once its write is noted, the wallet
+    /// lifecycle still held.
+    #[cfg(test)]
+    pub(crate) hold_wrote: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// Tests: the reads' Platform, the network's while `None`.
+    #[cfg(test)]
+    pub(crate) net: Mutex<Option<Arc<super::tokens_tests::FakeNet>>>,
+}
+
+#[derive(Default)]
+struct Checking {
+    last_ticket: u64,
+    adds: HashMap<u64, Checked>,
+    /// The add that last wrote each wallet's token row, and whether that
+    /// write created the row.
+    last_write: HashMap<(WalletId, Identifier), (u64, bool)>,
+}
+
+struct Checked {
+    wallet: WalletId,
+    token: Identifier,
+    /// The add's own id, the host's: a cancel names it.
+    add: String,
+    cancel: ReadCancel,
+    /// Its check passed and it holds the wallet lifecycle to write.
+    writing: bool,
+}
+
+impl TokenAdds {
+    pub(super) fn begin(
+        &self,
+        wallet: WalletId,
+        token: Identifier,
+        add: String,
+        cancel: ReadCancel,
+    ) -> Adding<'_> {
+        let mut checking = guard(&self.checking);
+        checking.last_ticket += 1;
+        let ticket = checking.last_ticket;
+        checking.adds.insert(
+            ticket,
+            Checked {
+                wallet,
+                token,
+                add,
+                cancel,
+                writing: false,
+            },
+        );
+        Adding { adds: self, ticket }
+    }
+
+    /// Whether the add may write: it was not cancelled. From here a cancel
+    /// deletes the row if this add's write creates it.
+    pub(super) fn claim_write(&self, ticket: u64) -> bool {
+        (guard(&self.checking).adds.get_mut(&ticket))
+            .map(|add| add.writing = true)
+            .is_some()
+    }
+
+    /// The add `ticket` wrote `token`'s row of `wallet`; `created` when the
+    /// row was not there before. A row another add wrote since is no longer
+    /// that add's to delete.
+    pub(super) fn wrote(&self, ticket: u64, wallet: WalletId, token: Identifier, created: bool) {
+        (guard(&self.checking).last_write).insert((wallet, token), (ticket, created));
+    }
+
+    /// Whether the add is still wanted: not cancelled.
+    pub(super) fn live(&self, ticket: u64) -> bool {
+        guard(&self.checking).adds.contains_key(&ticket)
+    }
+
+    /// Tests: the adds in flight.
+    #[cfg(test)]
+    pub(super) fn in_flight(&self) -> usize {
+        guard(&self.checking).adds.len()
+    }
+
+    /// Drops the add `add` of `token` to `wallet` if still in flight, and no
+    /// other add; the add's ticket if it was writing.
+    pub(super) fn cancel(&self, wallet: WalletId, token: Identifier, add: &str) -> Option<u64> {
+        let mut writing = None;
+        guard(&self.checking).adds.retain(|ticket, a| {
+            let keep = (a.wallet, a.token, a.add.as_str()) != (wallet, token, add);
+            if !keep {
+                a.cancel.cancel();
+                writing = writing.or(a.writing.then_some(*ticket));
+            }
+            keep
+        });
+        writing
+    }
+
+    /// Whether a cancelled add `ticket` that was writing is the one whose
+    /// write created `token`'s row of `wallet`, with no write since; that
+    /// row is then the cancel's to delete. Asked under the wallet
+    /// lifecycle, after the add's write.
+    pub(super) fn created_last(&self, ticket: u64, wallet: WalletId, token: Identifier) -> bool {
+        let mut checking = guard(&self.checking);
+        let ours = checking.last_write.get(&(wallet, token)) == Some(&(ticket, true));
+        if ours {
+            checking.last_write.remove(&(wallet, token));
+        }
+        ours
+    }
+}
+
+/// One add on [`TokenAdds`], until it ends.
+pub(super) struct Adding<'a> {
+    adds: &'a TokenAdds,
+    pub(super) ticket: u64,
+}
+
+impl Drop for Adding<'_> {
+    fn drop(&mut self) {
+        guard(&self.adds.checking).adds.remove(&self.ticket);
+    }
+}
+
+/// What [`DashPay::write_added`] did.
+#[derive(Debug, PartialEq, Eq)]
+enum Write {
+    Done,
+    /// A new row past [`MAX_ADDED_TOKENS`].
+    Full,
+    /// The add it writes for was cancelled.
+    Dropped,
+}
+
 /// This build's shortlist of tokens for `network`, as base58 token ids.
 /// Token ids differ per network: each has its own list, and devnets and
 /// regtest have none.
@@ -131,6 +306,16 @@ pub(crate) fn default_tokens(network: Network) -> &'static [&'static str] {
         Network::Testnet => &[],
         _ => &[],
     }
+}
+
+/// An add's id, the host's own: at most 64 characters, not blank.
+fn parse_add(add: String) -> Result<String, PlatformError> {
+    if add.trim().is_empty() || add.len() > 64 {
+        return Err(PlatformError::InvalidArgument {
+            detail: "an add needs its id, at most 64 characters".into(),
+        });
+    }
+    Ok(add)
 }
 
 fn parse_token(token: &str) -> Result<Identifier, PlatformError> {
@@ -203,6 +388,8 @@ pub(crate) async fn resolve(
         plural,
         decimals,
         keeps_transfer_history,
+        has_shielded_pool,
+        transferable,
     } = net
         .token_config(contract, position)
         .await?
@@ -215,6 +402,8 @@ pub(crate) async fn resolve(
         plural_name: plural,
         decimals,
         keeps_transfer_history,
+        has_shielded_pool,
+        transferable,
         source,
     })
 }
@@ -239,7 +428,7 @@ fn readable(
 /// balances are asked for the readable tokens only.
 pub(crate) async fn balances(
     net: &impl TokenNet,
-    identity: Identifier,
+    identity: Option<Identifier>,
     list: &[(Identifier, TokenSource)],
 ) -> Result<Vec<TokenBalance>, PlatformError> {
     if list.is_empty() {
@@ -256,10 +445,9 @@ pub(crate) async fn balances(
         .filter(|(_, info)| info.is_ok())
         .map(|((token, _), _)| *token)
         .collect();
-    let found = if ids.is_empty() {
-        BTreeMap::new()
-    } else {
-        net.balances(identity, ids).await?
+    let found = match identity {
+        Some(id) if !ids.is_empty() => net.balances(id, ids).await?,
+        _ => BTreeMap::new(),
     };
     Ok(list
         .iter()
@@ -272,6 +460,8 @@ pub(crate) async fn balances(
                 .ok()
                 .and_then(|_| found.get(token))
                 .map(|b| b.unwrap_or(0)),
+            shielded_balance: None,
+            shielded_reserved: 0,
             unreadable: info.as_ref().err().copied(),
             token: info.ok(),
         })
@@ -329,22 +519,150 @@ pub(crate) async fn history(
     })
 }
 
+fn listed_source(
+    list: &[(Identifier, TokenSource)],
+    token: Identifier,
+) -> Result<TokenSource, PlatformError> {
+    list.iter()
+        .find(|(t, _)| *t == token)
+        .map(|(_, source)| *source)
+        .ok_or_else(|| PlatformError::InvalidArgument {
+            detail: "the token is not on this wallet's list".into(),
+        })
+}
+
+pub(super) async fn transfer_plan(
+    net: &impl TokenNet,
+    list: &[(Identifier, TokenSource)],
+    token: Identifier,
+    sender: Identifier,
+    amount: u64,
+) -> Result<TokenInfo, PlatformError> {
+    let info = resolve(net, token, listed_source(list, token)?).await?;
+    let balances = net.balances(sender, vec![token]).await?;
+    let available = balances
+        .get(&token)
+        .ok_or(PlatformError::ProofInvalid)?
+        .unwrap_or(0);
+    if amount == 0 || amount > available {
+        return Err(PlatformError::InvalidArgument {
+            detail: "amount must be positive and within the token balance".into(),
+        });
+    }
+    Ok(info)
+}
+
+pub(super) fn transfer_receipt(
+    result: &TransferResult,
+    token: Identifier,
+    sender: Identifier,
+    recipient: Identifier,
+    amount: u64,
+) -> Option<String> {
+    // A balance snapshot alone cannot prove this payment executed.
+    let TransferResult::HistoricalDocument(document) = result else {
+        return None;
+    };
+    let transfer = transfer_of(document)?;
+    (transfer.sender == sender
+        && transfer.recipient == recipient
+        && transfer.amount == amount
+        && document.properties().get_identifier("tokenId").ok()? == token)
+        .then(|| b58(&transfer.document))
+}
+
+pub(super) fn scanned(pool: &platform_wallet::wallet::shielded::ShieldedTokenPoolBalance) -> bool {
+    pool.last_error.is_none()
+        && pool.scanned_note_count.is_some()
+        && pool.scanned_note_count == pool.pool_note_count
+}
+
+pub(super) fn with_pools(
+    mut rows: Vec<TokenBalance>,
+    pools: Vec<platform_wallet::wallet::shielded::ShieldedTokenPoolBalance>,
+) -> Vec<TokenBalance> {
+    for pool in pools {
+        if pool.account_index != dw_vault::SHIELDED_ACCOUNT {
+            continue;
+        }
+        let id = b58(&pool.watch.token_id);
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|r| r.token_id == id && r.token.as_ref().is_some_and(|t| t.has_shielded_pool))
+        {
+            row.shielded_reserved = pool.reserved_balance;
+            if scanned(&pool) {
+                row.shielded_balance = Some(pool.balance);
+            }
+        }
+    }
+    rows
+}
+
 impl DashPay {
-    /// Each token on the watch list with `identity`'s proved balance, in
-    /// the list's order. `identity` must be one of the wallet's
-    /// (`identity.not_found`).
+    /// The wallet's watched tokens, including its Shielded account without an identity.
+    /// `identity`, when given, must be one of the wallet's (`identity.not_found`).
+    /// The list is read first, within [`READ_BUDGET`](crate::bounded_read::READ_BUDGET);
+    /// the tokens and balances then within that for each `RESOLVE_AT_ONCE` tokens and
+    /// once more, else `platform.timeout`. Each read's quorum waits share one
+    /// deadline, [`INTERACTIVE_QUORUM_WAIT`](super::trust::INTERACTIVE_QUORUM_WAIT)
+    /// per round counted from that read's start.
     pub async fn token_balances(
         &self,
-        identity: String,
+        identity: Option<String>,
     ) -> Result<Vec<TokenBalance>, PlatformError> {
-        let id = parse_identity(&identity)?;
+        let id = identity.as_deref().map(parse_identity).transpose()?;
         let wallet_id = self.wallet_id;
-        self.on_wallet(move |session, manager, wallet| async move {
-            wallet_identity(&wallet, id).await?;
-            let list = token_list(&session, wallet_id).await?;
-            balances(&SdkTokens(manager.sdk_arc()), id, &list).await
-        })
-        .await
+        let list = self
+            .token_read(1, move |session, _, _| async move {
+                token_list(&session, wallet_id).await
+            })
+            .await?;
+        let rounds = list.len().div_ceil(RESOLVE_AT_ONCE) + 1;
+        let rows = self
+            .token_read(rounds, move |_session, manager, wallet| async move {
+                if let Some(id) = id {
+                    wallet_identity(&wallet, id).await?;
+                }
+                #[cfg(test)]
+                if let Some(net) = test_net(&_session) {
+                    return balances(&*net, id, &list).await;
+                }
+                balances(&SdkTokens(manager.sdk_arc()), id, &list).await
+            })
+            .await?;
+        let watches = rows
+            .iter()
+            .filter_map(|r| r.token.as_ref())
+            .filter(|t| t.has_shielded_pool)
+            .map(|t| {
+                Ok((
+                    parse_token(&t.token_id)?,
+                    parse_token(&t.contract_id)?,
+                    t.position,
+                ))
+            })
+            .collect::<Result<Vec<_>, PlatformError>>()?;
+        if watches.is_empty() {
+            return Ok(rows);
+        }
+        // Not aborted: the pool's first call may bind the Shielded accounts,
+        // which must run to its end. Past the budget the rows come without
+        // their Shielded balances.
+        let read = pool::on_pool(&self.session, wallet_id, move |session, lib| async move {
+            let lock = pool::wallet_lock(&session, wallet_id);
+            let _locked = lock.lock().await;
+            let listed = token_list(&session, wallet_id).await?;
+            lib.token_pools(
+                watches
+                    .into_iter()
+                    .filter(|(id, _, _)| listed.iter().any(|(t, _)| t == id)),
+            )
+            .await
+        });
+        let pools =
+            bounded_unaborted::<_, ShieldedError, _>(read_budget(&self.session), read).await;
+        Ok(with_pools(rows, pools.unwrap_or_default()))
     }
 
     /// `identity`'s transfers of `token`, newest first. The token must be
@@ -357,14 +675,14 @@ impl DashPay {
         let id = parse_identity(&identity)?;
         let token = parse_token(&token)?;
         let wallet_id = self.wallet_id;
-        self.on_wallet(move |session, manager, wallet| async move {
+        self.token_read(2, move |session, manager, wallet| async move {
             wallet_identity(&wallet, id).await?;
             let list = token_list(&session, wallet_id).await?;
-            let (_, source) = *list.iter().find(|(t, _)| *t == token).ok_or_else(|| {
-                PlatformError::InvalidArgument {
-                    detail: "the token is not on this wallet's list".into(),
-                }
-            })?;
+            let source = listed_source(&list, token)?;
+            #[cfg(test)]
+            if let Some(net) = test_net(&session) {
+                return history(&*net, id, token, source).await;
+            }
             history(&SdkTokens(manager.sdk_arc()), id, token, source).await
         })
         .await
@@ -373,32 +691,54 @@ impl DashPay {
     /// Adds `token` to the wallet's list once Platform proves it exists;
     /// the token as its contract configures it. A token already on the list
     /// is returned as it is; past [`MAX_ADDED_TOKENS`] `invalid_argument`.
-    pub async fn add_token(&self, token: String) -> Result<TokenInfo, PlatformError> {
+    /// Platform's answer is waited for up to [`READ_BUDGET`](crate::bounded_read::READ_BUDGET)
+    /// (`platform.timeout`); a [`Self::cancel_add_token`] meanwhile drops
+    /// the add (`platform.cancelled`). Either way it adds nothing.
+    pub async fn add_token(&self, token: String, add: String) -> Result<TokenInfo, PlatformError> {
         let token = parse_token(&token)?;
+        let add = parse_add(add)?;
         let wallet_id = self.wallet_id;
+        let (cancel, start) = read_handles();
+        let adds = &self.session.platform.token_adds;
+        let adding = adds.begin(wallet_id, token, add, cancel.clone());
         let (info, listed) = self
-            .on_wallet(move |session, manager, _| async move {
-                let list = token_list(&session, wallet_id).await?;
-                let listed = list.iter().find(|(t, _)| *t == token).map(|(_, s)| *s);
-                let added = (list.iter())
-                    .filter(|(_, s)| *s == TokenSource::Added)
-                    .count();
-                if listed.is_none() && added >= MAX_ADDED_TOKENS {
-                    return Err(cap_refused());
+            .abortable_read(1, (cancel, start), move |session, manager, _| async move {
+                #[cfg(test)]
+                if let Some(net) = test_net(&session) {
+                    return check_add(&session, wallet_id, &*net, token).await;
                 }
-                let source = listed.unwrap_or(TokenSource::Added);
-                let info = resolve(&SdkTokens(manager.sdk_arc()), token, source).await?;
-                Ok((info, listed))
+                check_add(&session, wallet_id, &SdkTokens(manager.sdk_arc()), token).await
             })
             .await?;
-        if listed.is_none()
-            && !self
-                .write_added(token, Some(unix_now().to_string()))
+        if listed != Some(TokenSource::Default) {
+            match (self.write_added(token, Some(unix_now().to_string()), Some(adding.ticket)))
                 .await?
-        {
-            return Err(cap_refused());
+            {
+                Write::Done => {}
+                Write::Full => return Err(cap_refused()),
+                Write::Dropped => return Err(PlatformError::Cancelled),
+            }
+        }
+        // An add the user left is never answered as a success.
+        if !adds.live(adding.ticket) {
+            return Err(PlatformError::Cancelled);
         }
         Ok(info)
+    }
+
+    /// Drops the [`Self::add_token`] `add` of `token` if still in flight:
+    /// the user left it. It adds nothing (`platform.cancelled`); a row its
+    /// write created as this came is deleted once written, unless another
+    /// add wrote it or found it listed since. Other adds, of this token too, go on. Without
+    /// such an add, a no-op.
+    pub async fn cancel_add_token(&self, token: String, add: String) -> Result<(), PlatformError> {
+        let token = parse_token(&token)?;
+        let add = parse_add(add)?;
+        if let Some(ticket) = (self.session.platform.token_adds).cancel(self.wallet_id, token, &add)
+        {
+            self.delete_created(token, ticket).await?;
+        }
+        Ok(())
     }
 
     /// Removes a token the user added; a shortlisted token cannot be
@@ -414,19 +754,258 @@ impl DashPay {
                 detail: "a default token cannot be removed".into(),
             });
         }
-        self.write_added(token, None).await.map(drop)
+        let wallet = self.wallet_id;
+        let key = format!("{ADDED_PREFIX}{}", b58(&token));
+        // The wallet lifecycle, then the wallet's Shielded lock: the order
+        // Remove Wallet and Close Wallet take them in. Under both the pool
+        // forgets the token and its row goes, so no balance read watches the
+        // pool again in between. A Shielded call of the wallet (a send
+        // proving) is waited for without the lifecycle, which every wallet's
+        // imports, removals and backups need.
+        let removed = pool::on_pool(&self.session, wallet, move |session, lib| async move {
+            let lock = pool::wallet_lock(&session, wallet);
+            let (_lifecycle, _locked) = loop {
+                let lifecycle = session.wallet_lifecycle.hold().await;
+                if let Ok(locked) = lock.try_lock() {
+                    break (lifecycle, locked);
+                }
+                drop(lifecycle);
+                drop(lock.lock().await);
+            };
+            #[cfg(test)]
+            crate::coins::pause_at(&session.platform.token_adds.hold_remove).await;
+            session
+                .require_wallet(&wallet)
+                .map_err(PlatformError::from)?;
+            if let Err(e) = lib.forget_token_pool(token).await {
+                return Ok(Err(e));
+            }
+            let scope = wallet.to_string();
+            session
+                .appdb_op(move |db| db.set_setting_durable(&scope, &key, None))
+                .await
+                .map_err(PlatformError::from)?;
+            Ok(Ok(()))
+        })
+        .await;
+        match removed {
+            Ok(Ok(())) => Ok(()),
+            // Only the pool's own refusal (a spend still holds the token's
+            // notes) stops the removal.
+            Ok(Err(e)) => Err(match e {
+                ShieldedError::Platform(p) => p,
+                _ => PlatformError::Unavailable,
+            }),
+            // A Shielded store that cannot open keeps the token's watch and
+            // notes as they are, so nothing is forgotten.
+            Err(_) => self.write_added(token, None, None).await.map(drop),
+        }
+    }
+
+    /// [`Self::abortable_read`] for a read nothing else aborts.
+    pub(super) async fn token_read<T, F, Fut>(
+        &self,
+        rounds: usize,
+        body: F,
+    ) -> Result<T, PlatformError>
+    where
+        T: Send + 'static,
+        F: FnOnce(Arc<NetworkSession>, Arc<Manager>, Arc<PlatformWallet>) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, PlatformError>> + Send + 'static,
+    {
+        self.abortable_read(rounds, read_handles_for(rounds as u32), body)
+            .await
+    }
+
+    /// [`Self::on_wallet`] within [`READ_BUDGET`](crate::bounded_read::READ_BUDGET) for each of `rounds`
+    /// ([`bounded`]).
+    async fn abortable_read<T, F, Fut>(
+        &self,
+        rounds: usize,
+        (cancel, start): (ReadCancel, ReadStart),
+        body: F,
+    ) -> Result<T, PlatformError>
+    where
+        T: Send + 'static,
+        F: FnOnce(Arc<NetworkSession>, Arc<Manager>, Arc<PlatformWallet>) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, PlatformError>> + Send + 'static,
+    {
+        let read = self.on_wallet(move |session, manager, wallet| {
+            abortable(start, body(session, manager, wallet))
+        });
+        bounded(read_budget(&self.session) * rounds as u32, &cancel, read).await
+    }
+
+    async fn token_payment(
+        &self,
+        token: &str,
+        amount: u64,
+    ) -> Result<pool::TokenPayment, PlatformError> {
+        let token = parse_token(token)?;
+        let wallet = self.wallet_id;
+        self.token_read(1, move |session, manager, _| async move {
+            let list = token_list(&session, wallet).await?;
+            let source = listed_source(&list, token)?;
+            let info = resolve(&SdkTokens(manager.sdk_arc()), token, source).await?;
+            if amount == 0 || !info.has_shielded_pool || !info.transferable {
+                return Err(PlatformError::InvalidArgument {
+                    detail: "expected a positive amount of a transferable shielded token".into(),
+                });
+            }
+            Ok(pool::TokenPayment {
+                token,
+                contract: parse_token(&info.contract_id)?,
+                position: info.position,
+                amount,
+            })
+        })
+        .await
+    }
+
+    pub async fn shielded_token_quote(
+        &self,
+        token: String,
+        amount: u64,
+        recipient: String,
+    ) -> Result<super::ShieldedSpendQuote, ShieldedError> {
+        let payment = self.token_payment(&token, amount).await?;
+        // Not aborted: the pool call may bind the Shielded accounts first.
+        let wallet = self.wallet_id;
+        let quote = pool::on_pool_notes(&self.session, wallet, move |session, lib| async move {
+            pool::token_quote(&session, wallet, &lib, &payment, &recipient).await
+        });
+        bounded_unaborted(read_budget(&self.session), quote).await
+    }
+
+    pub async fn shielded_token_transfer(
+        &self,
+        token: String,
+        amount: u64,
+        recipient: String,
+        grant: String,
+    ) -> Result<(), ShieldedError> {
+        let wallet = self.wallet_id;
+        self.session.refuse_platform_funds(wallet)?;
+        let payment = self.token_payment(&token, amount).await?;
+        pool::on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
+            pool::send_token(&session, wallet, &lib, payment, &recipient, &grant).await
+        })
+        .await
+    }
+
+    /// The proved transfer document id, or `None` when execution is uncertain.
+    pub async fn token_transfer(
+        &self,
+        identity: String,
+        token: String,
+        amount: u64,
+        recipient: String,
+        note: Option<String>,
+        grant: String,
+    ) -> Result<Option<String>, PlatformError> {
+        let sender = parse_identity(&identity)?;
+        let recipient = parse_identity(recipient.trim())?;
+        let token = parse_token(&token)?;
+        if sender == recipient || !(1..=MAX_DISTRIBUTION_PARAM).contains(&amount) {
+            return Err(PlatformError::InvalidArgument {
+                detail: "a token transfer needs a different recipient and an amount within Platform's limits".into(),
+            });
+        }
+        if note
+            .as_ref()
+            .is_some_and(|n| n.len() > dpp::tokens::MAX_TOKEN_NOTE_LEN)
+        {
+            return Err(PlatformError::InvalidArgument {
+                detail: "public token note too long".into(),
+            });
+        }
+        let wallet_id = self.wallet_id;
+        self.session.refuse_platform_funds(wallet_id)?;
+        self.on_wallet(move |session, manager, wallet| async move {
+            let _refresh = session.after_spend(wallet_id, sender);
+            let locks = identity_locks(wallet_id, sender);
+            let _write = locks.write.lock().await;
+            let (index, _) = super::withdrawal::own(&wallet, sender).await?;
+            // The lease asks again; here, before Platform is read.
+            session.require_asked(&grant)?;
+            check_credit_cap(
+                &session,
+                wallet_id,
+                &NameAuthority::Grant(grant.clone()),
+                DOCUMENT_10K_CREDITS,
+            )
+            .await?;
+            let net = SdkTokens(manager.sdk_arc());
+            let list = token_list(&session, wallet_id).await?;
+            let info = transfer_plan(&net, &list, token, sender, amount).await?;
+            if !info.transferable {
+                return Err(PlatformError::InvalidArgument {
+                    detail: "this token is not transferable".into(),
+                });
+            }
+            if note.is_some() && !info.keeps_transfer_history {
+                return Err(PlatformError::InvalidArgument {
+                    detail: "this token does not keep transfer notes".into(),
+                });
+            }
+            let contract = parse_token(&info.contract_id)?;
+            Identity::fetch(&net.0, recipient)
+                .await?
+                .ok_or(IdentityError::NotFound)?;
+            let available = IdentityBalance::fetch(&net.0, sender)
+                .await?
+                .ok_or(IdentityError::NotFound)?;
+            if available < DOCUMENT_10K_CREDITS {
+                return Err(PlatformError::InsufficientCredits {
+                    needed: DOCUMENT_10K_CREDITS,
+                    available,
+                });
+            }
+            let lease = session
+                .begin_asked_lease(wallet_id, FlowKind::TokenTransfer, grant)
+                .await?;
+            let permit = write_permit(&lease, "token_transfer", DOCUMENT_10K_CREDITS)?;
+            let signer = permit.identity_signer(&[index])?;
+            let result = leased(
+                &lease,
+                wallet.identity().token_transfer_with_external_signer(
+                    sender,
+                    contract,
+                    info.position,
+                    recipient,
+                    amount,
+                    note,
+                    &signer,
+                ),
+            )
+            .await;
+            drop(signer);
+            let outcome = permit.finish(result.is_ok());
+            match result {
+                Ok(result) => Ok(transfer_receipt(&result, token, sender, recipient, amount)),
+                Err(_) if outcome == FlowOutcome::MaybeSent => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        })
+        .await
     }
 
     /// Writes (`Some`) or deletes one user-added row of this wallet on
     /// the engine runtime, under the session and the wallet lifecycle, so
     /// a dropped call cannot land a write after the wallet is removed. A
-    /// new row past [`MAX_ADDED_TOKENS`] is not written: `false`.
+    /// new row past [`MAX_ADDED_TOKENS`] is not written, nor one for an add
+    /// (`ticket`) cancelled meanwhile. An add's write is noted with whether
+    /// it created the row, before the lifecycle is let go: a cancel after
+    /// the claim takes the lifecycle after it ([`Self::delete_created`]).
+    /// An add keeps a row already there, noted as its own but not created,
+    /// so another add's cancel leaves the row this add answers with.
     async fn write_added(
         &self,
         token: Identifier,
         value: Option<String>,
-    ) -> Result<bool, PlatformError> {
-        let session = std::sync::Arc::clone(&self.session);
+        ticket: Option<u64>,
+    ) -> Result<Write, PlatformError> {
+        let session = Arc::clone(&self.session);
         let wallet = self.wallet_id;
         let key = format!("{ADDED_PREFIX}{}", b58(&token));
         let written = self
@@ -435,25 +1014,101 @@ impl DashPay {
                 let _op = session.enter().await?;
                 let _lifecycle = session.wallet_lifecycle.hold().await;
                 session.require_wallet(&wallet)?;
+                let adds = &session.platform.token_adds;
+                if ticket.is_some_and(|t| !adds.claim_write(t)) {
+                    return Ok(Write::Dropped);
+                }
+                #[cfg(test)]
+                {
+                    let held = guard(&adds.hold_write).take();
+                    if let Some(pause) = held {
+                        pause.mark_reached();
+                        pause.release.notified().await;
+                    }
+                }
                 let scope = wallet.to_string();
-                session
+                let (written, created) = session
                     .appdb_op(move |db| {
-                        if value.is_some() {
-                            let rows = db.settings_with_prefix(&scope, ADDED_PREFIX)?;
-                            if !rows.iter().any(|(k, _)| *k == key)
-                                && rows.len() >= MAX_ADDED_TOKENS
-                            {
-                                return Ok(false);
-                            }
+                        let rows = db.settings_with_prefix(&scope, ADDED_PREFIX)?;
+                        let there = rows.iter().any(|(k, _)| *k == key);
+                        if ticket.is_some() && there {
+                            return Ok((Write::Done, false));
+                        }
+                        if value.is_some() && !there && rows.len() >= MAX_ADDED_TOKENS {
+                            return Ok((Write::Full, false));
                         }
                         db.set_setting_durable(&scope, &key, value.as_deref())?;
-                        Ok(true)
+                        Ok((Write::Done, !there))
                     })
-                    .await
+                    .await?;
+                if let Some(ticket) = ticket
+                    && written == Write::Done
+                {
+                    adds.wrote(ticket, wallet, token, created);
+                    #[cfg(test)]
+                    {
+                        let held = guard(&adds.hold_wrote).take();
+                        if let Some(pause) = held {
+                            pause.mark_reached();
+                            pause.release.notified().await;
+                        }
+                    }
+                }
+                Ok(written)
             })
             .await?;
         Ok(written)
     }
+
+    /// Deletes `token`'s row for the cancelled add `ticket` if that add's
+    /// write created it and no add wrote it since; under the wallet
+    /// lifecycle, so after the add's own write.
+    async fn delete_created(&self, token: Identifier, ticket: u64) -> Result<(), PlatformError> {
+        let session = Arc::clone(&self.session);
+        let wallet = self.wallet_id;
+        let key = format!("{ADDED_PREFIX}{}", b58(&token));
+        self.session
+            .on_runtime(async move {
+                let _op = session.enter().await?;
+                let _lifecycle = session.wallet_lifecycle.hold().await;
+                session.require_wallet(&wallet)?;
+                if !(session.platform.token_adds).created_last(ticket, wallet, token) {
+                    return Ok(());
+                }
+                let scope = wallet.to_string();
+                session
+                    .appdb_op(move |db| db.set_setting_durable(&scope, &key, None))
+                    .await
+            })
+            .await?;
+        Ok(())
+    }
+}
+
+/// [`DashPay::add_token`]'s check: whether the token is listed already,
+/// the cap, and the token as Platform proves it.
+async fn check_add(
+    session: &NetworkSession,
+    wallet_id: WalletId,
+    net: &impl TokenNet,
+    token: Identifier,
+) -> Result<(TokenInfo, Option<TokenSource>), PlatformError> {
+    let list = token_list(session, wallet_id).await?;
+    let listed = list.iter().find(|(t, _)| *t == token).map(|(_, s)| *s);
+    let added = (list.iter())
+        .filter(|(_, s)| *s == TokenSource::Added)
+        .count();
+    if listed.is_none() && added >= MAX_ADDED_TOKENS {
+        return Err(cap_refused());
+    }
+    let source = listed.unwrap_or(TokenSource::Added);
+    let info = resolve(net, token, source).await?;
+    Ok((info, listed))
+}
+
+#[cfg(test)]
+fn test_net(session: &NetworkSession) -> Option<Arc<super::tokens_tests::FakeNet>> {
+    guard(&session.platform.token_adds.net).clone()
 }
 
 /// The wallet's watch list as stored: the network's shortlist, then the

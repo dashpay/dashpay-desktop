@@ -9,11 +9,12 @@ import { hasCode } from "../api/backend";
 import type { AppError } from "../api/generated/commands";
 import type { AuthGrant, FinishReport, GrantRequest, InvitationInviter, NameOutcome, PlatformRegistrationQuote, RegistrationQuote, RegistrationRequest, RegistrationStatus } from "../api/generated/types";
 import { Model } from "../onboarding/model";
-import { GrantModel } from "../tools/grant";
+import { GrantModel, namedElsewhere, type NamedRequest } from "../tools/grant";
+import type { StepSummary } from "../components/stepSummary";
 import { CLAIM_KEPT, claimFoundIdentity } from "./claim";
 import { LIVE_SOURCES, type PaySource } from "./payWith";
-import { isExistingNamePair, onlyLocalCompletionRemains } from "./registration";
-import { checksAgain, QUOTE_REQUEST } from "./status";
+import { continuesUnsigned, isExistingNamePair, mayHavePaid } from "./registration";
+import { QUOTE_REQUEST } from "./status";
 import { outsideShieldedSpend, shieldedRegistrationStarted } from "../shielded/flow";
 
 export type WizardApi = Pick<
@@ -119,6 +120,9 @@ export async function finishGrant(api: Pick<Backend, "registrationQuote">, walle
 const platformOp = (g: GrantRequest) => ({ kind: "platformOp" as const, maxDuffs: g.maxDuffs, maxCredits: g.maxCredits });
 
 export class RegistrationWizard extends Model {
+  /** What a request asked from a row, with no review of its own, approves: in the screen's words
+   * and amounts, with the cap read for it (set by the screen that offers the row). */
+  describe: { finish?: (cap: GrantRequest) => StepSummary; resume?: (row: RegistrationStatus, cap: GrantRequest) => StepSummary } = {};
   /** `null` while the wizard is not open: the Join page shows its intro or a row's screen. */
   step: WizardStep | null = null;
   mode: WizardMode = { kind: "core" };
@@ -142,9 +146,14 @@ export class RegistrationWizard extends Model {
   draft: string | null = null;
   /** A name registered from credits this session (D6): its result shows until Done. */
   named: { label: string; result: NameOutcome } | null = null;
+  /** A start found that the phrase already has an identity: it shows until the user goes on. */
+  found = false;
   running: RunningCall | null = null;
   /** The last call's refusal, as the screen says it (`startErrorText`); cleared by the next call. */
   error: unknown = null;
+  /** The last error before `error` that may mean a payment. A press cancelled at the passphrase, or refused before it paid,
+   * says nothing of the one before it, so this stays until Confirm is left or a call ends well (`sent`). */
+  #before: unknown = null;
   /** `registration.in_progress` past wedged fundings (m4 §2.2): the blockers the user is asked
    * to start past, each one the engine named so far. */
   wedge: string[] | null = null;
@@ -179,7 +188,9 @@ export class RegistrationWizard extends Model {
     this.requestInviter = true;
     this.draft = null;
     this.named = null;
+    this.found = false;
     this.error = null;
+    this.#before = null;
     this.wedge = null;
     this.requoteAt = null;
     this.changed();
@@ -315,9 +326,16 @@ export class RegistrationWizard extends Model {
       this.step = "name";
       this.source = null;
     } else this.step = null;
-    this.error = null;
-    this.wedge = null;
-    this.grants.cancel();
+    this.#left();
+    this.changed();
+  }
+
+  /** From Confirm or the payment step back to the name, its instant username dropped: the vote on it closed meanwhile. */
+  chooseAnother() {
+    this.step = "name";
+    if (this.sourceDeferred) this.source = null;
+    this.temporaryLabel = null;
+    this.#left();
     this.changed();
   }
 
@@ -335,20 +353,22 @@ export class RegistrationWizard extends Model {
     this.sourceDeferred = false;
     this.draft = null;
     this.named = null;
-    this.error = null;
-    this.wedge = null;
+    this.found = false;
     this.finished = null;
-    this.grants.cancel();
+    this.#left();
     this.changed();
   }
 
   /** Confirm & pay (D8: one start per Confirm). The quote's grant, then `start_registration`. A
    * refusal naming another registration shows that one; one past a wedged funding asks first. */
   async confirm(quote: ConfirmQuote, past: string[] = []): Promise<void> {
+    // What the press that starts this named, taken before anything is awaited.
+    const named = this.grants.pressed();
     if (this.mode.kind === "core" && this.source === null) return;
     // A Platform start takes its numbers from a Platform quote; a quote without them authorizes
     // nothing (F4).
     if ((this.fromPlatform && quote.platform === null) || (this.fromShielded && (quote.readiness?.denomination ?? null) === null)) {
+      this.#before = this.sent;
       this.error = { code: "registration.quote_changed", message: "not a quote of the chosen source", data: null } satisfies AppError;
       this.requoteAt = Date.now();
       this.changed();
@@ -363,7 +383,7 @@ export class RegistrationWizard extends Model {
               ? this.api.startRegistration(this.walletId, request, g.id)
               : this.api.startRegistrationPastUnknownFunding(this.walletId, request, g.id, past);
           return this.fromShielded ? outsideShieldedSpend(this.walletId, () => start().then((d) => (shieldedRegistrationStarted(this.walletId, d), d))) : start();
-        });
+        }, named);
         if (draft !== null) this.#started(draft);
       } catch (e) {
         // The refused quote is never paid again: Pay waits for one read since.
@@ -391,7 +411,7 @@ export class RegistrationWizard extends Model {
       // Its funding spends in the run the resume starts, after the call returns.
       const spend = <T,>(fn: () => Promise<T>) =>
         row.fromShielded ? outsideShieldedSpend(this.walletId, () => fn().then((v) => (shieldedRegistrationStarted(this.walletId, row.draft), v))) : fn();
-      if (checksAgain(row) || onlyLocalCompletionRemains(row)) {
+      if (continuesUnsigned(row)) {
         await spend(() => this.api.resumeRegistration(this.walletId, row.draft, null));
         this.draft = row.draft;
         return;
@@ -402,7 +422,8 @@ export class RegistrationWizard extends Model {
       const grant = row.invitation || row.fromPlatform || row.fromShielded || isExistingNamePair(row)
         ? await this.api.registrationResumeGrant(this.walletId, row.draft)
         : (await this.api.registrationQuote(this.walletId, row.identityOnly ? identityRequest("core") : coreRequest(row.label, row.temporaryLabel))).grant;
-      const done = await this.#withGrant(grant, (g) => spend(() => this.api.resumeRegistration(this.walletId, row.draft, g.id)).then(() => true));
+      const said = this.describe.resume?.(row, grant);
+      const done = await this.#withGrant(grant, (g) => spend(() => this.api.resumeRegistration(this.walletId, row.draft, g.id)).then(() => true), said && namedElsewhere(said));
       if (done) this.draft = row.draft;
     });
   }
@@ -460,7 +481,9 @@ export class RegistrationWizard extends Model {
   /** Finish transfers (R5, D10). */
   async finish(): Promise<void> {
     await this.#call("finish", async () => {
-      const report = await this.#withGrant(await finishGrant(this.api, this.walletId), (g) => this.api.finishAssetLocks(this.walletId, g.id));
+      const caps = await finishGrant(this.api, this.walletId);
+      const said = this.describe.finish?.(caps);
+      const report = await this.#withGrant(caps, (g) => this.api.finishAssetLocks(this.walletId, g.id), said && namedElsewhere(said));
       if (report) this.finished = report;
     });
   }
@@ -468,12 +491,14 @@ export class RegistrationWizard extends Model {
   /** The credits path's Confirm (D6): `register_name` under the grant `grant_request` sizes. */
   async registerName(identity: string, confirmed: GrantRequest): Promise<void> {
     const label = this.label;
+    // What the press that starts this named, taken before anything is awaited.
+    const named = this.grants.pressed();
     await this.#call("name", async () => {
       const grant = await this.api.grantRequest(this.walletId, identity, { kind: "registerName", label });
       if (grant.maxDuffs > confirmed.maxDuffs || BigInt(grant.maxCredits) > BigInt(confirmed.maxCredits)) {
         throw { code: "platform.grant_exceeded", message: "The username quote increased", data: null } satisfies AppError;
       }
-      const outcome = await this.#withGrant(grant, (g) => this.api.registerName(this.walletId, identity, label, g.id));
+      const outcome = await this.#withGrant(grant, (g) => this.api.registerName(this.walletId, identity, label, g.id), named);
       if (outcome) {
         this.named = { label, result: outcome };
         this.step = null;
@@ -481,20 +506,39 @@ export class RegistrationWizard extends Model {
     });
   }
 
+  /** The error shown goes, and one it stood in front of that may mean a payment is shown again. */
   clearError() {
-    this.error = null;
+    const { sent } = this;
+    this.error = this.error === null || this.error === sent ? null : sent;
+    this.#before = sent;
     this.changed();
+  }
+
+  /** The newest error that may mean that something pressed on Confirm has paid, `null` for none: what is said there of money
+   * whatever becomes of the vote. */
+  get sent(): unknown {
+    return mayHavePaid(this.error, this.mode.kind === "credits" && this.temporaryLabel === null) ? this.error : this.#before;
+  }
+
+  /** The step was left, and what was said on it goes. */
+  #left() {
+    this.error = null;
+    this.#before = null;
+    this.wedge = null;
+    this.grants.cancel();
   }
 
   #started(draft: string) {
     this.draft = draft;
     this.step = null;
+    this.#before = null;
     this.wedge = null;
   }
 
   /** `run` under a `platformOp` grant of `caps`; `null` when the user cancelled the passphrase. */
-  async #withGrant<T>(caps: GrantRequest, run: (g: AuthGrant) => Promise<T>): Promise<T | null> {
-    const got = await this.grants.withGrant(platformOp(caps), this.walletId, run);
+  async #withGrant<T>(caps: GrantRequest, run: (g: AuthGrant) => Promise<T>, named?: NamedRequest): Promise<T | null> {
+    const got = await this.grants.withGrant(platformOp(caps), this.walletId, run, undefined, undefined, named);
+    if (!got) this.error = this.#before;
     return got ? got.value : null;
   }
 
@@ -502,14 +546,21 @@ export class RegistrationWizard extends Model {
   async #call(kind: RunningCall, run: () => Promise<void>) {
     if (this.running) return;
     this.running = kind;
+    this.#before = this.sent;
     this.error = null;
     this.changed();
     try {
       await run();
+      if (this.error === null) this.#before = null;
     } catch (e) {
       const draft = hasCode(e, "registration.in_progress") && e.data?.kind === "draft" ? e.data.draft : null;
       if (draft !== null && kind === "start") await this.#inProgress(draft, e);
-      else this.error = e;
+      else if (hasCode(e, "registration.identity_found")) {
+        // The page shows the identity; no step is left to pay for another.
+        this.found = true;
+        this.step = null;
+        this.#before = null;
+      } else this.error = e;
     } finally {
       this.running = null;
       this.changed();

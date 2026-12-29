@@ -5,8 +5,9 @@
 // Plain TypeScript over the generated types.
 
 import { isAppError } from "../api/backend";
-import type { PlatformAddressBalance } from "../api/generated/types";
+import type { NetworkInfo, PlatformAddressBalance, UiSettings } from "../api/generated/types";
 import { t } from "../i18n";
+import { experimentalOverride } from "../settings/experimental";
 
 /** The engine's feature name for the flag (`platform.feature_off{feature}`, `sendsOff`). */
 export const PLATFORM_ADDRESS_SENDS = "platform_address_sends";
@@ -14,6 +15,11 @@ export const PLATFORM_ADDRESS_SENDS = "platform_address_sends";
 /** Whether the flag holds the paths off: the balance's `sendsOff`, once it is read. */
 export function addressSendsOff(balance: PlatformAddressBalance | null | undefined): boolean {
   return balance?.sendsOff === PLATFORM_ADDRESS_SENDS;
+}
+
+/** Whether Platform address sends were disabled via Settings (rather than a build-time mainnet default). */
+export function platformAddressSendsDisabledInSettings(prefs: UiSettings, network: Pick<NetworkInfo, "dirName" | "kind">): boolean {
+  return experimentalOverride(prefs, network.dirName, "platformAddressSends") === false || network.kind !== "mainnet";
 }
 
 /** The engine refused a call by the flag. */

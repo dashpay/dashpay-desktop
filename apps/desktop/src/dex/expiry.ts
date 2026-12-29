@@ -1,4 +1,4 @@
-import type { DexOrderStatus } from "../api/generated/types";
+import type { DexOrder, DexOrderStatus } from "../api/generated/types";
 
 /** A swap quote is live only while its provider-stated expiry (seconds) is still ahead. */
 export function quoteLive(expiresAt: number | null | undefined, nowMs: number): boolean {
@@ -16,8 +16,16 @@ export function buyDepositStatus(status: DexOrderStatus, expiresAt: number | nul
   return status === "awaitingDeposit" && expiresAt !== null && expiresAt <= nowSec ? "expired" : status;
 }
 
+/** A Sell swap whose deposit may have gone out and was not seen since: it never reads as awaiting one,
+ * which on a Buy asks for a payment. */
+export const sellUnconfirmed = (order: Pick<DexOrder, "direction" | "status">): boolean =>
+  order.direction === "sell" && (order.status === "awaitingDeposit" || order.status === "expired");
+
+/** Orders whose status can still change. An incomplete one waits for its refund. */
+export const ACTIVE_STATUSES: ReadonlySet<DexOrderStatus> = new Set(["awaitingDeposit", "incomplete", "pending", "swapping"]);
+
 /** Whether the Buy deposit screen offers Refresh status: while the stored order is active, and for
  * an expired one (shown or stored), so a deposit sent late can still be found. */
 export function buyRefreshOffered(orderStatus: DexOrderStatus, shown: DexOrderStatus): boolean {
-  return orderStatus === "awaitingDeposit" || orderStatus === "pending" || orderStatus === "swapping" || shown === "expired";
+  return ACTIVE_STATUSES.has(orderStatus) || shown === "expired";
 }

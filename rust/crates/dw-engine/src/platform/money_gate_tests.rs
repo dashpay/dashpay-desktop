@@ -21,7 +21,7 @@ use super::provenance::Provenance;
 use super::reverify::{self, Held, Refetcher, ShownProfile};
 use super::runtime::{LockView, guard};
 use super::trust::{self, BoxFuture, Rule5, TrustMode};
-use crate::NetworkSession;
+use crate::{NetworkSession, WalletId};
 
 /// What the fake Platform's proofs are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,6 +182,23 @@ pub(crate) fn show_username(session: &NetworkSession, contact: Identifier, name:
     provenance.show_label(contact, Some(name));
 }
 
+/// The DPNS name `contact` shows to `wallet` now.
+pub(crate) fn shown_username(
+    session: &NetworkSession,
+    wallet: WalletId,
+    contact: Identifier,
+) -> Option<String> {
+    (session.platform.contacts.names).shown(&wallet, &contact)
+}
+
+/// Records `name` as verified for `contact`, as an earlier payment's gate
+/// does.
+pub(crate) fn verify_username(session: &NetworkSession, contact: Identifier, name: &str) {
+    let provenance = session.live().unwrap().provenance;
+    let label = Held::label(name, contact);
+    provenance.record_verified(&label.entity()).unwrap();
+}
+
 /// Shows no DPNS name for `contact`, as a fetch that found none does.
 pub(crate) fn hide_username(session: &NetworkSession, contact: Identifier) {
     session.platform.contacts.names.hide(contact);
@@ -315,7 +332,6 @@ fn payee() -> Vec<Held> {
 fn lock_reports() -> watch::Sender<LockView> {
     watch::Sender::new(LockView {
         prompt_free: true,
-        scan_ready: true,
         locks: 0,
     })
 }
@@ -644,7 +660,6 @@ async fn a_vault_lock_ends_the_wait() {
         tokio::time::sleep(Duration::from_secs(5)).await;
         locker.send_modify(|v| {
             v.prompt_free = false;
-            v.scan_ready = false;
             v.locks += 1;
         });
     });

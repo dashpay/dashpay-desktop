@@ -4,12 +4,13 @@
 // here second). A test makes one "absent" by setting its field to `null`: the
 // handler then rejects as an unknown command does.
 
-import type { AppError, AuthGrant, CredentialSpec, FundAmount, PaymentSourceName, WithdrawAmount, MoveToCoreOutcome, MoveToCoreQuote, ChosenNetwork, NetworkChoiceView, NetworkInfo, NetworkSwitch, PlatformActivity, PlatformAddressBalance, PlatformAddressRow, PlatformCancelQuote, PendingPlatformFund, PlatformFundOutcome, PlatformFundQuote, PlatformSendOutcome, PlatformSendQuote, PlatformShieldOutcome, PlatformShieldQuote, ContactPayQuoteInfo, PayoutStateName, TxCounterparty, RestoreStatus } from "../api/generated/types";
+import type { MovePurposeName, TipBinding, AppError, AuthGrant, CredentialSpec, FundAmount, PaymentSourceName, WithdrawAmount, MoveToCoreOutcome, MoveToCoreQuote, ChosenNetwork, NetworkChoiceView, NetworkInfo, NetworkSwitch, PlatformActivity, PlatformAddressBalance, PlatformAddressRow, PlatformCancelQuote, PendingPlatformFund, PlatformFundOutcome, PlatformFundQuote, PlatformSendOutcome, PlatformSendQuote, PlatformShieldOutcome, PlatformShieldQuote, ContactPayQuoteInfo, PayoutStateName, TxCounterparty, RestoreStatus } from "../api/generated/types";
 import type { CommandArgs } from "../api/generated/commands";
 import { PLATFORM_ADDRESS_SENDS } from "../platform/mainnetOff";
+import { EXP, experimentalOverride, isExperimentalEnabled } from "../settings/experimental";
 import { heldExitOp, isHeldCancel, isHeldOp, isHeldSend } from "../platform/move";
-import { classifyAddress, isAssetLockSpendable } from "./send";
-import { authorizeSet, checkGrant, HANDLERS, landHeldTopUp, openedNetwork, payeeOfPayout, payoutOnContact, restoredNetwork, useGrant, wallet, type Ctx } from "./handlers";
+import { classifyAddress, isAssetLockSpendable, moveCoreBalance } from "./send";
+import { authorizeSet, checkGrant, HANDLERS, landHeldTopUp, openedNetwork, payeeOfPayout, payoutOnContact, refuseUnsynced, restoredNetwork, useGrant, wallet, type Ctx } from "./handlers";
 import { applyFund, CREDITS_PER_DUFF, FUND_FEE_CREDITS, FUND_MIN_DUFFS, fundCredits, newRecoveryWorld, RECOVERY_HANDLERS, REMAINDER_HANDLERS, type RecoveryWorld } from "./recovery";
 import { SHIELD_LOCK_INPUTS } from "./coinjoin";
 import { coreMaxPlan, lockInputs, newShieldedWorld, SHIELDED_HANDLERS, shieldedPayout, shieldedPayoutQuote, type ShieldedWorld } from "./shielded";
@@ -19,6 +20,7 @@ import { buildWorld, startOverInNewFolder, type World } from "./scenarios";
 import { FIXTURE_NOW } from "./wallet";
 import { restoreFailure, STORE_SCREENS, storeRefusedError, storeRestoreError } from "./errors";
 import { FIXTURE_DATA_DIR } from "./settings";
+import { arriveLater, incomingOf } from "./incoming";
 
 /** What a move costs the fixture's wallet, in credits. */
 const MOVE_FEE_CREDITS = 2_000_000n;
@@ -26,6 +28,9 @@ const MULTI_INPUT_MOVE_RESERVE = 10_000_000n;
 /** A send's fee estimate (dpp's: 500,000 per input, 6,000,000 for the output, one input); the least
  * a send pays (dpp's minimum output). The fee is taken from its source address, whatever it holds then. */
 const SEND_FEE_CREDITS = 6_500_000n;
+/** The engine's bound on the fee Platform meters for a transfer of `inputs` to one output
+ * (`credit_costs::transfer_metered_bound` at the fixture's fee version, rounded up). */
+const sendFeeBound = (inputs: number) => 40_000_000n + 31_500_000n * BigInt(inputs);
 const SEND_MIN_CREDITS = 500_000n;
 /** The least a held move or contact payment has a cancel at: the cancel's output, less three times its
  * fee estimate, must reach a send's least (the engine's `cancel_plan`). */
@@ -43,7 +48,7 @@ const UNLOCK_FEE_DUFFS = 226;
  * held top-up, send, move or payment that executed in its place (`lost`: the move is `failed` and moves
  * nothing). Beside a held cancel, `lost` is the cancelled move or payment going through, `lostToCancel`
  * the cancel. */
-export type MoveResult = "done" | "pending" | "broadcast" | "refused" | "unproved" | "tooManyCoins" | "lost" | "lostToCancel";
+export type MoveResult = "done" | "pending" | "broadcast" | "refused" | "unproved" | "notAccepted" | "lost" | "lostToCancel";
 
 /** What the next `platform_fund` comes to: applied, locked with its proof still missing, locked and
  * possibly already applied (`checking`), locked and refused by Platform (`notApplied`), or locked
@@ -53,6 +58,9 @@ export type FundResult = "done" | "proofWaiting" | "checking" | "notApplied" | "
 /** What the next `resume_platform_fund` comes to: applied, or refused `platform.needs_grant` before
  * its apply, the lock still waiting (`needsGrant`). */
 export type ResumeResult = "done" | "needsGrant";
+
+/** The step of the add `fundUnknown` leaves possibly sent. */
+export const FUND_STEP = "paddr/0/funding";
 
 /** The Core fee bound of the lock, in duffs. */
 const FUND_LOCK_FEE_DUFFS = 1_000;
@@ -64,6 +72,7 @@ export type SendResult = "done" | "pending" | "failed" | "refused";
 /** What a send was signed on (the engine's stored record): its recipient, what was asked and the
  * quote's figures, so its exact retry replays them whatever the balances are now. */
 export interface SendTerms {
+  tip?: TipBinding | null;
   to: string;
   amount: WithdrawAmount;
   quote: Omit<PlatformSendQuote, "operation" | "retryOf">;
@@ -81,34 +90,50 @@ export interface SendOperation {
   source: SendSource | null;
 }
 
-/** A send's fee source: the address and what it gives to the inputs. */
+/** A send's fee source: the address and what it gives to the inputs; `inputs`, how many addresses
+ * the send takes. */
 export interface SendSource {
   address: string;
   gives: bigint;
   keeps: bigint;
+  inputs: number;
 }
 
 /** How a send of `credits` is planned on the balances now: inputs largest first; the fee comes from
  * the first address that keeps enough for it after giving (`null`: the balances cannot carry it). */
 function sendPlan(p: PlatformWorld, credits: bigint): SendSource | null {
   let left = credits;
+  let inputs = 0;
   let source: SendSource | null = null;
   for (const a of [...p.addresses].sort((x, y) => Number(BigInt(y.credits) - BigInt(x.credits)))) {
     const gives = left < BigInt(a.credits) ? left : BigInt(a.credits);
     left -= gives;
+    if (gives > 0n) inputs += 1;
     const keeps = BigInt(a.credits) - gives;
-    if (source === null && keeps >= SEND_FEE_CREDITS) source = { address: a.address, gives, keeps };
+    if (source === null && keeps >= SEND_FEE_CREDITS) source = { address: a.address, gives, keeps, inputs: 0 };
   }
-  return left > 0n ? null : source;
+  return left > 0n || source === null ? null : { ...source, inputs: Math.max(inputs, 1) };
 }
 
+/** The time of `p`'s next activity row: rows made in one session keep their order, as the engine's do. */
+export const nextRowAt = (p: PlatformWorld) => p.activity.reduce((at, a) => Math.max(at, a.at + 1), Math.floor(FIXTURE_NOW.getTime() / 1000));
+
 export interface PlatformWorld {
+  /** Platform does not answer what a registration paid from these addresses takes. */
+  quoteFails?: boolean;
   addresses: { address: string; credits: string }[];
   activity: PlatformActivity[];
   nextMove: MoveResult;
   nextSend: SendResult;
   /** What the next "Add from Dash wallet" comes to. */
   nextFund: FundResult;
+  /** An add's payment may have been sent: the next ones are refused `platform.broadcast_unknown` until
+   * Repair settles it. */
+  fundUnknown?: boolean | "recorded" | "stopped" | "uncounted";
+  /** An add left waiting for its proof gets it this long after (ms): it turns ready. */
+  fundProofAfterMs?: number;
+  /** When each waiting add gets its proof (ms since the epoch). */
+  fundProofDue?: Record<string, number>;
   /** What the next top-up of an identity from these addresses comes to: done, unanswered
    * (`pending`), failed by height and able to land still (`held`), or never executing (`failed`). */
   nextTopUp: "done" | "pending" | "held" | "failed";
@@ -136,6 +161,9 @@ export interface PlatformWorld {
   syncedAt: number | null;
   /** Credits on addresses too small to move: in `credits`, not in `movableCredits`. */
   dust: string;
+  /** Credits a withdrawal keeps back that a Shield does not (the engine's withdrawal planner keeps its fee bound,
+   * a Shield its own smaller reserve): out of `movableCredits`, so Shield's Max can come to more than it. Unset: none. */
+  movableKeep?: string;
   /** `false`: the network's protocol version has no address funds transitions yet (below 11). */
   sendsActive?: boolean;
   /** What the next payment to a contact from this balance comes to (C-funding D-C5). */
@@ -331,11 +359,18 @@ function moveSources(p: PlatformWorld) {
 }
 
 /** What a move of everything would take: nothing when it would be refused (it does not clear the fee). */
-const movable = (p: PlatformWorld) => (total(p) > MOVE_FEE_CREDITS ? total(p) : 0n);
+const movable = (p: PlatformWorld) => {
+  const keep = BigInt(p.movableKeep ?? "0");
+  return total(p) > MOVE_FEE_CREDITS + keep ? total(p) - keep : 0n;
+};
 
 /** As the engine's `address_sends_open`: on everywhere, unless the world is a build that keeps the
  * addresses' funds paths off on mainnet (`addressSendsOff`). */
-const sendsOff = (world: Ctx["world"]) => world.launch.network.kind === "mainnet" && world.addressSendsOff === true;
+const sendsOff = (world: Ctx["world"]) => {
+  const override = experimentalOverride(world.settings.ui, world.launch.network.dirName, EXP.platformAddressSends);
+  if (override !== undefined) return !override;
+  return world.launch.network.kind === "mainnet" && world.addressSendsOff === true;
+};
 
 function refuseSendsOff(world: Ctx["world"]) {
   if (sendsOff(world)) throw fail("platform.feature_off", PLATFORM_ADDRESS_SENDS, { kind: "feature", feature: PLATFORM_ADDRESS_SENDS });
@@ -373,7 +408,7 @@ export function contactPayoutQuote(world: Ctx["world"], walletId: string, credit
   if (held.length > 0) throw moveHeld(held[0].id);
   const c = BigInt(credits);
   if (c < PAYOUT_MIN_CREDITS || c > PAYOUT_MAX_CREDITS)
-    throw fail("credits.withdrawal_out_of_range", "out of range", { kind: "creditRange", min: String(PAYOUT_MIN_CREDITS), max: String(PAYOUT_MAX_CREDITS) });
+    throw fail("credits.withdrawal_out_of_range", "credits outside the payout range", { kind: "creditRange", min: String(PAYOUT_MIN_CREDITS), max: String(PAYOUT_MAX_CREDITS) });
   const most = c + 3n * PAYOUT_FEE_CREDITS;
   if (most > total(p)) throw fail("platform.insufficient_credits", "insufficient credits", { kind: "credits", needed: String(most), available: String(total(p)) });
   const expectedDuffs = Math.max(0, Number(c / CREDITS_PER_DUFF) - UNLOCK_FEE_DUFFS);
@@ -521,7 +556,7 @@ function platformShield(ctx: Ctx, walletId: string, amount: WithdrawAmount, gran
     // Each input gives its claim: its share, and on input 0 the fee Platform meters (here the pool fee).
     const shares = new Map(q.inputs.map((x) => [x.address, BigInt(x.credits)]));
     p.addresses = p.addresses.map((a) => (shares.has(a.address) ? { ...a, credits: String(BigInt(a.credits) - shares.get(a.address)!) } : a)).filter((a) => BigInt(a.credits) > 0n);
-    if (s) s.balance = String(BigInt(s.balance) + credits);
+    if (s && !arriveLater(world, walletId, id, "platform", "shielded", credits)) s.balance = String(BigInt(s.balance) + credits);
   }
   p.activity = [
     { id, kind: "toShielded", state, credits: String(state === "done" ? credits + fee : credits), address: null, to: s?.address ?? null, expectedDuffs: null, feeCredits: state === "done" ? String(fee) : null, at: Math.floor(FIXTURE_NOW.getTime() / 1000), mayLand: state === "pending", estimated: false },
@@ -566,14 +601,14 @@ function recipient(world: Ctx["world"], p: PlatformWorld, to: string): string {
 }
 
 /** The terms of a nominal send of `credits` to `to` as the fixture's quote plans one: one input (the
- * largest address), which pays the fee, so the fee can take all it keeps after the send. */
-export function sendTerms(to: string, credits: bigint, inputs = "in-1", source = BigInt(ADDRESSES[0].credits), feeSource = ADDRESSES[0].address): SendTerms {
-  const kept = source - credits;
+ * largest address), which pays the fee; the grant covers the transfer's fee bound. */
+export function sendTerms(to: string, credits: bigint, inputs = "in-1", _source = BigInt(ADDRESSES[0].credits), feeSource = ADDRESSES[0].address): SendTerms {
+  const cover = sendFeeBound(1);
   return {
     to,
     amount: { kind: "credits", credits: String(credits) },
     inputs,
-    quote: { credits: String(credits + kept), amountCredits: String(credits), feeCredits: String(SEND_FEE_CREDITS), feeSourceCredits: String(kept), feeSource, feeFromAmount: false, to, grant: { maxDuffs: 0, maxCredits: String(credits + kept) } },
+    quote: { credits: String(credits + cover), amountCredits: String(credits), feeCredits: String(SEND_FEE_CREDITS), feeSourceCredits: String(cover), feeSource, feeFromAmount: false, to, grant: { maxDuffs: 0, maxCredits: String(credits + cover) } },
   };
 }
 
@@ -646,8 +681,9 @@ function sendQuote(ctx: Ctx, walletId: string, to: string, amount: WithdrawAmoun
   if (credits < SEND_MIN_CREDITS) throw fail("credits.send_out_of_range", "below the minimum", { kind: "creditMinimum", min: String(SEND_MIN_CREDITS) });
   const source = sendPlan(p, credits);
   if (source === null) throw short(credits + SEND_FEE_CREDITS);
-  const debit = credits + source.keeps;
-  return keep({ credits: String(debit), amountCredits: String(credits), feeCredits: String(SEND_FEE_CREDITS), feeSourceCredits: String(source.keeps), feeSource: source.address, feeFromAmount: false, to: address, grant: grant(debit) }, null, source);
+  const cover = sendFeeBound(source.inputs);
+  const debit = credits + cover;
+  return keep({ credits: String(debit), amountCredits: String(credits), feeCredits: String(SEND_FEE_CREDITS), feeSourceCredits: String(cover), feeSource: source.address, feeFromAmount: false, to: address, grant: grant(debit) }, null, source);
 }
 
 /** A send's outcome, from its activity row and terms. */
@@ -716,17 +752,18 @@ function fundQuoteOf(ctx: Ctx, walletId: string, amount: FundAmount, call: strin
   refuseSendsOff(ctx.world);
   const blocking = p.funds.find((f) => !NOT_BLOCKING.includes(f.state));
   if (blocking) throw fail("credits.fund_pending", "an earlier add is pending", { kind: "txid", txid: blocking.txid });
-  const plan = coreMaxPlan(ctx.world, walletId, "credits", FUND_MIN_DUFFS);
+  const plan = coreMaxPlan(ctx.world, walletId, "credits", FUND_MIN_DUFFS, amount.kind === "allWithMixed");
   return { duffs: plan.duffs, feeDuffs: plan.feeDuffs, totalDuffs: plan.totalDuffs, feeCredits: String(FUND_FEE_CREDITS), credits: String(fundCredits(plan.duffs)), to: p.receive.address, grant: { maxDuffs: plan.totalDuffs, maxCredits: "0" }, max: plan.max };
 }
 
 function refusePayoutOnMainnet(world: Ctx["world"], source: PaymentSourceName) {
-  if (source !== "platform" || world.launch.network.kind !== "mainnet") return;
+  if (source !== "platform" || isExperimentalEnabled(world.settings.ui, world.launch.network, EXP.platformContactPayment)) return;
   const feature = "platform_contact_payment";
   throw fail("platform.feature_off", feature, { kind: "feature", feature });
 }
 
-export const PENDING_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown> = {
+type PendingHandler = (args: never, ctx: Ctx) => unknown;
+const buildPendingHandlers = (): Record<string, PendingHandler> => ({
   recover_in_fresh_folder: ({ network }: CommandArgs["recover_in_fresh_folder"], { world }: Ctx) => {
     const refused = network == null ? world.openRefusal !== undefined : world.networkSwitch?.damaged === network;
     if (!refused) throw fail("invalid_argument", "the last open of the network was not refused", { kind: "reason", reason: "not refused" });
@@ -900,7 +937,7 @@ export const PENDING_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown
       return { opened: openedNetwork(world, world.launch.network), choice: networkView(world) };
     }
     // A first run's choice of the window's own network (issue 1867): saved, and kept through the boot that follows.
-    world.pending.networkChoice = { chosen: network, saved: true };
+    if (!world.networkSwitch?.saveFails) world.pending.networkChoice = { chosen: network, saved: true };
     keepWorlds(world);
     return { opened: openedNetwork(world, world.launch.network), choice: networkView(world) };
   },
@@ -915,6 +952,12 @@ export const PENDING_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown
   platform_activity: ({ walletId }: { walletId: string }, { world }: Ctx) => {
     wallet(world, walletId);
     return platformOf(world, "platform_activity").activity;
+  },
+  // What a test held back of a move between two balances (fixture/incoming.ts); else nothing is on its way.
+  incoming_transfers: ({ walletId }: { walletId: string }, { world }: Ctx) => {
+    wallet(world, walletId);
+    platformOf(world, "incoming_transfers");
+    return incomingOf(world, walletId);
   },
   platform_addresses_sync: ({ walletId }: { walletId: string }, { world }: Ctx) => {
     wallet(world, walletId);
@@ -941,7 +984,7 @@ export const PENDING_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown
     op.grant = grant.id;
     return grant;
   },
-  platform_send: ({ walletId, operation, grant }: { walletId: string; operation: string; grant: string }, ctx: Ctx): PlatformSendOutcome => {
+  platform_send: ({ walletId, operation, grant, tip }: { tip: TipBinding | null; walletId: string; operation: string; grant: string }, ctx: Ctx): PlatformSendOutcome => {
     const { world } = ctx;
     wallet(world, walletId);
     const p = platformOf(world, "platform_send");
@@ -973,6 +1016,10 @@ export const PENDING_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown
       const landed = target.state === "replaced" ? p.activity.find((a) => a.state === "done" && p.terms[a.id] === p.terms[target.id]) : undefined;
       return sendOutcome(p, landed ?? target);
     }
+    const binding = (target && p.terms[target.id].tip) ?? tip;
+    if (binding && (world.dashpay.tips?.[binding.identity]?.platform !== q.to ||
+      (binding.username && !world.dashpay.directory.some(u => u.username === binding.username && u.identity === binding.identity))))
+      throw fail("credits.tip_changed", "could not verify the tip recipient");
     preCheck(p);
     useGrant(world, grant);
     if (p.nextSend === "refused") throw fail("platform.unavailable", "the fixture refuses the send");
@@ -1002,6 +1049,7 @@ export const PENDING_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown
     };
     p.activity = [row, ...p.activity];
     p.terms[id] = target ? p.terms[target.id] : { to: q.to, amount: q.feeFromAmount ? { kind: "all" } : { kind: "credits", credits: q.amountCredits }, inputs: `in-${id}`, quote: (({ operation: _o, retryOf: _r, ...rest }) => rest)(q) };
+    if (binding) p.terms[id].tip = binding;
     // Of a group at most one executes: a retry replaces the sends it re-signed only once it is done.
     // Until a member settles, every member may still land as itself.
     if (state === "done") {
@@ -1022,6 +1070,7 @@ export const PENDING_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown
     if (g.grant.purpose.maxDuffs < q.totalDuffs)
       throw fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "funding", needed: String(q.totalDuffs), remaining: String(g.grant.purpose.maxDuffs) });
     if (q.max && g.grant.purpose.maxDuffs !== q.totalDuffs) throw fail("credits.coins_changed", "the coins changed since the quote");
+    if (p.fundUnknown) throw fail("platform.broadcast_unknown", "funding outcome unknown", { kind: "artifact", artifact: FUND_STEP });
     useGrant(world, grant);
     ctx.moveStage?.("coreAssetLock");
     const txid = `f0${(p.activity.length + 1).toString(16).padStart(2, "0")}`.padEnd(64, "d");
@@ -1029,6 +1078,8 @@ export const PENDING_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown
     const credits = BigInt(q.credits);
     p.activity = [{ id: `fund-${txid}`, kind: "fromCore", state: pending ? "pending" : "done", credits: q.credits, address: q.to, to: null, expectedDuffs: null, feeCredits: null, at: Math.floor(FIXTURE_NOW.getTime() / 1000), mayLand: false, estimated: false }, ...p.activity];
     if (p.nextFund !== "proofWaiting") ctx.moveStage?.("platformSubmission");
+    // A broadcast lock has spent its Dash coins, proved or not, as the engine debits them.
+    moveCoreBalance(ctx, walletId, -q.totalDuffs);
     switch (p.nextFund) {
       case "done":
         ctx.moveStage?.("creditPlatform");
@@ -1036,6 +1087,7 @@ export const PENDING_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown
         return { txid, state: { kind: "applied", credits: q.credits } };
       case "proofWaiting":
         p.funds = [...p.funds, { txid, duffs, proved: false, consumptionUnknown: false, state: "confirming" }];
+        if (p.fundProofAfterMs !== undefined) p.fundProofDue = { ...p.fundProofDue, [txid]: Date.now() + p.fundProofAfterMs };
         return { txid, state: { kind: "proofWaiting" } };
       case "checking":
         p.funds = [...p.funds, { txid, duffs, proved: true, consumptionUnknown: true, state: "checking" }];
@@ -1050,7 +1102,11 @@ export const PENDING_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown
   },
   pending_platform_funds: ({ walletId }: { walletId: string }, { world }: Ctx): PendingPlatformFund[] => {
     wallet(world, walletId);
-    return platformOf(world, "pending_platform_funds").funds;
+    const p = platformOf(world, "pending_platform_funds");
+    const due = p.fundProofDue ?? {};
+    const landed = (f: PendingPlatformFund) => f.state === "confirming" && due[f.txid] !== undefined && Date.now() >= due[f.txid];
+    if (p.funds.some(landed)) p.funds = p.funds.map((f) => (landed(f) ? { ...f, proved: true, state: "ready" } : f));
+    return p.funds;
   },
   resume_platform_fund: ({ walletId, txid, grant }: { walletId: string; txid: string; grant: string }, { world, moveStage }: Ctx): PlatformFundOutcome => {
     wallet(world, walletId);
@@ -1076,8 +1132,9 @@ export const PENDING_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown
   platform_move_to_core_quote: ({ walletId, amount }: { walletId: string; amount: WithdrawAmount }, ctx: Ctx) => quote(ctx, walletId, amount),
   platform_shield_quote: ({ walletId, amount }: { walletId: string; amount: WithdrawAmount }, ctx: Ctx) => shieldQuote(ctx, walletId, amount, "platform_shield_quote"),
   platform_shield: ({ walletId, amount, grant }: { walletId: string; amount: WithdrawAmount; grant: string }, ctx: Ctx) => platformShield(ctx, walletId, amount, grant),
-  platform_move_to_core: ({ walletId, amount, to, exitOf, grant }: { walletId: string; amount: WithdrawAmount; to: string; exitOf: string | null; grant: string }, ctx: Ctx): MoveToCoreOutcome => {
+  platform_move_to_core: ({ walletId, amount, to, exitOf, grant, purpose }: { walletId: string; amount: WithdrawAmount; to: string; exitOf: string | null; grant: string; purpose?: MovePurposeName | null }, ctx: Ctx): MoveToCoreOutcome => {
     const { world } = ctx;
+    refuseUnsynced(world, purpose);
     // As the engine, first: the exit of a top-up, send, cancel or too small move or payment that no longer
     // holds is not the move Confirm showed.
     const exited = namedExitOf(platformOf(world, "platform_move_to_core"));
@@ -1115,7 +1172,7 @@ export const PENDING_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown
     if (BigInt(g.grant.purpose.maxCredits) < BigInt(q.credits))
       throw fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "credits", needed: q.credits, remaining: g.grant.purpose.maxCredits });
     useGrant(world, grant);
-    if (p.nextMove === "tooManyCoins") throw fail("invalid_argument", "more than 50 separate balances", { kind: "reason", reason: "Your Platform addresses hold too many separate balances to move at once. Consolidate coins first" });
+    if (p.nextMove === "notAccepted") throw fail("invalid_argument", "a refused argument");
     ctx.moveStage?.("platformSubmission");
     if (p.nextMove === "refused") throw fail("platform.unavailable", "the fixture refuses the move");
     ctx.moveStage?.("confirmPlatformWithdrawal");
@@ -1162,6 +1219,8 @@ export const PENDING_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown
     if (state === "done") {
       p.addresses = exit ? p.addresses.filter((a) => !exit.includes(a.address)) : [];
       if (feeSource) p.addresses.push({ ...feeSource, credits: String(unspent) });
+      // It arrives in the Dash wallet, pending until it confirms.
+      if (expectedDuffs !== null && !arriveLater(ctx.world, walletId, id, "platform", "core", BigInt(expectedDuffs) * CREDITS_PER_DUFF)) moveCoreBalance(ctx, walletId, expectedDuffs, "unconfirmed");
     }
     if (lost) landHeldTopUp(ctx, lost);
     // A lost exit of a send: the send went through, its recipient paid. Of a cancel: the cancel went
@@ -1221,4 +1280,9 @@ export const PENDING_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknown
     }
     return { id, credits: q.credits, amountCredits: q.credits, feeFromAmount: true, to: q.to, state, mayLand: state === "pending", feeCredits: row.feeCredits, estimated: false };
   },
-};
+});
+
+let handlerTable: Record<string, PendingHandler> | undefined;
+export function pendingHandlers(): Record<string, PendingHandler> {
+  return handlerTable ??= buildPendingHandlers();
+}

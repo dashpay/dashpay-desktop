@@ -87,8 +87,8 @@ impl InstanceLock {
 
 /// The dialog a launch shows when the instance lock refuses it (issue
 /// 399): mostly the previous instance still shutting down, its windows
-/// already gone. English only: the app has no translation path for native
-/// strings.
+/// already gone. In English here; shown in the last run's language
+/// (`shell::texts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefusalDialog {
     pub title: &'static str,

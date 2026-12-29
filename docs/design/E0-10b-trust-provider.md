@@ -74,11 +74,13 @@ verified.
    the same quorum) do not each wait another 2 minutes. Each waiting lookup polls on its own; a poll is a local
    storage read. A wait ends early when SPV stops, or when SPV's run loop has ended on its own
    (`SpvRuntime::is_running` false at two polls in a row; one reading can fall on a start or stop holding the
-   client).
+   client), or, as unavailable, when SPV's synced list has reached the proof's height and still lacks the quorum
+   (what a lookup made then is told at once, below).
 3. Anything else while SPV does not run: fail at once. The DashPay bring-up runs before SPV starts (DASHPAY §3.2), so
    its reads fail there; the supervisor runs it again at masternode sync for each wallet it left unanswered
-   (`bringup.rs` `supervise`), and until then `dashpay_startup` reports an unanswered outcome as `Starting`, so the
-   banner and Tools ▸ Information show DashPay starting rather than a failed look.
+   (`bringup.rs` `supervise`), and until then `dashpay_startup` reports an unanswered outcome as
+   `WaitingForNetwork`, so the banner, Sync progress and Tools ▸ Information say what DashPay waits for rather than
+   that the look failed.
 
 Since nothing is compared in this mode, rule 4 (mismatch) cannot fire in it: a compromised trusted service can no
 longer be detected by the app, which no longer depends on it for keys. `QuorumSource::TrustedFallback` is no longer
@@ -241,8 +243,8 @@ the same value without a wallet.
 | 2 | after sync the trusted service is never called |
 | default | a release-profile provider in the default mode serves no trusted key before SPV runs, while it syncs, after sync or once it stopped, with the toggle stored on; a new install's session is never latched, after a reopen too |
 | §5 | a latched install converges: the re-fetch records nothing while SPV holds the quorum unverified, then records it once SPV verifies |
-| §3.2 | the bring-up left unanswered before SPV runs reads `Starting`, and masternode sync runs it again, once |
-| §3.2 per run | a stop and start of SPV in the session (Repair's reset) reopens the window: the second run's bring-up reads `Starting`, and the second run's sync runs it again and finds the identity; a rerun that left the identity scan incomplete behind `PartialAccountsPending` runs again |
+| §3.2 | the bring-up left unanswered before SPV runs reads `WaitingForNetwork`, and masternode sync runs it again, once |
+| §3.2 per run | a stop and start of SPV in the session (Repair's reset) reopens the window: the second run's bring-up reads `WaitingForNetwork`, and the second run's sync runs it again and finds the identity; a rerun that left the identity scan incomplete behind `PartialAccountsPending` runs again |
 | rule 6 | a default session makes no request to the quorum service (a counting fixture: at open, with SPV running, after it stopped) and reports no `platformContextUnavailable`; the developer toggle does reach it |
 | 3 run loop | a wait ends once SPV's run loop has ended (two readings), not on one reading |
 | sync per run | masternode sync counts for one SPV run; `wait_synced` (`platform_status`) fails at once without SPV, waits for the run's sync, ends at its bound or when SPV stops |

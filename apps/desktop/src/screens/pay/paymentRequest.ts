@@ -14,7 +14,13 @@ export interface RequestFacts {
   memo: string | null;
   /** UNIX seconds; `null`: it does not expire. */
   expiresAt: number | null;
+  /** The provider whose order named the request (CTX): shown as who asks when the request is not
+   * signed, with no warning; dw-app fetched it only from that provider's own domains. */
+  provider?: string;
 }
+
+/** Whether the request's sender goes unconfirmed: not signed, and no provider's order named it. */
+export const requestUnconfirmed = (request: RequestFacts) => request.merchant.kind !== "verified" && request.provider === undefined;
 
 export function failureText(reason: Bip70Failure): string {
   switch (reason.kind) {
@@ -55,13 +61,13 @@ export const paymentRequestRefused = (draft: { paymentRequest?: RequestFacts }, 
   draft.paymentRequest !== undefined && !requestLive(draft.paymentRequest.expiresAt, nowMs);
 
 /** What the result says about the merchant, beside the sent payment; `undefined` when there is
- * no one to tell. */
-export function ackNote(ack: Bip70Ack): string | undefined {
+ * no one to tell. `memo`: the merchant's own words. */
+export function ackNote(ack: Bip70Ack): { note: string; memo?: string } | undefined {
   switch (ack.kind) {
     case "acknowledged":
-      return ack.memo ? t("pay.request.ack.acknowledgedMemo", { memo: ack.memo }) : t("pay.request.ack.acknowledged");
+      return { note: t("pay.request.ack.acknowledged"), ...(ack.memo && { memo: ack.memo }) };
     case "notAcknowledged":
-      return t("pay.request.ack.notAcknowledged");
+      return { note: t("pay.request.ack.notAcknowledged") };
     case "noPaymentUrl":
       return undefined;
   }

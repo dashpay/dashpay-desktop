@@ -16,6 +16,12 @@
     "allow-app-connect-dismiss",
     "allow-app-connect-list",
     "allow-app-connect-disconnect-quote",
-    "allow-app-connect-disconnect"
+    "allow-app-connect-disconnect",
+    "allow-app-sign-sheet",
+    "allow-app-sign-approve",
+    "allow-app-sign-retry-broadcast",
+    "allow-app-sign-deny",
+    "allow-app-sign-return",
+    "allow-app-sign-dismiss"
   ]
 }

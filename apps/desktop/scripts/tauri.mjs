@@ -3,12 +3,15 @@
 // this directory as the frontend. The crate lives in the workspace so it shares Cargo.lock
 // and the pinned platform graph with dw-engine; the CLI would otherwise look for src-tauri/.
 import { spawnSync } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { delimiter, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const mobile = ["android", "ios"].includes(process.argv[2]);
 const env = {
   ...process.env,
+  // Phone builds take their cdylib/staticlib from scripts/mobile-cargo/cargo.
+  ...(mobile && { PATH: [resolve(appDir, "scripts/mobile-cargo"), process.env.PATH].filter(Boolean).join(delimiter) }),
   TAURI_APP_PATH: resolve(appDir, "../../rust/crates/dw-app"),
   TAURI_FRONTEND_PATH: appDir,
 };

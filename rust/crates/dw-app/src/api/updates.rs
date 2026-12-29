@@ -15,7 +15,7 @@ pub(crate) async fn refuse_while_busy(state: &AppState) -> Result<(), AppError> 
     let reason = if matches!(state.engine.build_view(), EngineBuildView::Pending) {
         Some(UpdateBusyReason::Startup)
     } else {
-        let session = state.session_slot().await.clone();
+        let session = state.judged_session_slot().await?.clone();
         match session {
             Some(session) => crate::api::network::running(&session, &state.broadcasts())?,
             None => None,
@@ -41,17 +41,17 @@ commands! {
         Ok(state.updates.status(preferred(&state)))
     }
 
-    /// Asks the feed of the user's track for a newer release, for at most
+    /// Asks the feeds of the user's track for a newer release, for at most
     /// 30 s: the user's "Check for updates", or the automatic check they
     /// turned on. The stable track reads the stable feed with the stable
-    /// key; the candidate track, which the user opted in to, the candidate
-    /// feed with the candidate key. The request carries no wallet data and
-    /// no identifier.
+    /// keys; the candidate track, which the user opted in to, also the
+    /// candidate feed with the candidate key, and offers the newer release.
+    /// The requests carry no wallet data and no identifier.
     /// `app.updates_unavailable` when this copy cannot update itself from
     /// that track,
     /// `app.update_not_published` when the Latest release has no feed,
-    /// `app.update_check` when the feed cannot be reached or read (the
-    /// status stays as it was). While an install is under way it fetches
+    /// `app.update_check` when a feed cannot be reached or read and none
+    /// offers a release (the status stays as it was). While an install is under way it fetches
     /// nothing.
     #[facade()]
     fn check_for_update(state) -> UpdateStatus {

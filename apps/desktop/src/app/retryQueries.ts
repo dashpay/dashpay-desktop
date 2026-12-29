@@ -166,7 +166,7 @@ export function screenRetryPrefixes(route: Route, walletId: string | null | unde
     case "masternodes":
       return w ? [keys.masternodesAll, keys.governanceAll, ["mnPlatform"], keys.balance(w), keys.coinsAll(w), keys.ratesAll] : [keys.masternodesAll, keys.governanceAll, ["mnPlatform"], keys.ratesAll];
     case "explore":
-      return w ? [["giftCards"], ["ctxGiftCards"], ["bitrefillGiftCards"], ["cardsrelayGiftCards"], keys.balance(w), keys.ratesAll] : [["giftCards"], ["ctxGiftCards"], ["bitrefillGiftCards"], ["cardsrelayGiftCards"], keys.ratesAll];
+      return w ? [["explore"], ["giftCards"], ["ctxGiftCards"], ["bitrefillGiftCards"], ["cardsrelayGiftCards"], keys.balance(w), keys.ratesAll] : [["explore"], ["giftCards"], ["ctxGiftCards"], ["bitrefillGiftCards"], ["cardsrelayGiftCards"], keys.ratesAll];
     case "marketplace":
       return w ? [["marketplace"], keys.identities(w), keys.balance(w), keys.ratesAll] : [["marketplace"], keys.ratesAll];
     case "walletConnect":

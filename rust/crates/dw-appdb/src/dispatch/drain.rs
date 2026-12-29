@@ -554,7 +554,7 @@ mod tests {
             .conn()
             .query_row("SELECT v FROM meta WHERE k = 'schema'", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(schema, 12);
+        assert_eq!(schema, 13);
         assert_eq!(status(&j, 1).0, "registered");
         assert_eq!(j.shielded_drain_state("s").unwrap(), None);
         j.record_shielded_drain("s", &ShieldedDrainPlan::default())
@@ -785,6 +785,33 @@ mod tests {
             "a transition a drained executed disposition holds is never released"
         );
         assert_eq!(j.shielded_drained_holds(&W).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn pending_spends_include_unreleased_drained_notes_without_an_artifact() {
+        let dir = tempfile::tempdir().unwrap();
+        let j = ready(&dir.path().join(DISPATCH_DB_FILE));
+        let mut unreadable = disposition(4, DrainedOutcome::Unreadable, &[12]);
+        unreadable.account = 7;
+        drained(
+            &j,
+            vec![
+                disposition(2, DrainedOutcome::Unresolved("purged".into()), &[10]),
+                disposition(3, DrainedOutcome::Executed, &[11]),
+                unreadable,
+            ],
+        );
+        j.finish_shielded_drain("s").unwrap();
+        assert!(j.shielded_artifacts(&W).unwrap().is_empty());
+        assert!(j.shielded_spend_pending(&W).unwrap());
+        assert!(!j.shielded_spend_pending(&[99; 32]).unwrap());
+        assert!(j.release_drained_spend(&W, &[2; 32], 5, 100).unwrap());
+        assert!(
+            j.shielded_spend_pending(&W).unwrap(),
+            "account 7's still holds"
+        );
+        j.note_spent_nullifiers(&W, &[[12; 32]]).unwrap();
+        assert!(!j.shielded_spend_pending(&W).unwrap());
     }
 
     /// The first recorded height stands; a release frees the spend's notes,

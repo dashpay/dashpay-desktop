@@ -52,14 +52,15 @@ pub struct WalletInfo {
     pub dpns_username: Option<String>,
     /// No signing keys are available (the vault holds no seed for it).
     pub watch_only: bool,
+    pub trezor: bool,
     /// The vault holds the wallet's recovery phrase.
     pub has_mnemonic: bool,
-    /// The wallet was imported from a Dash Core wallet.dat with legacy
-    /// issued address ranges, which a recovery phrase doesn't restore. A
-    /// failed read counts as `true`.
+    /// The wallet was imported from a Dash Core wallet that had gone further
+    /// than a restore of the recovery phrase scans. A failed read counts as
+    /// `true`.
     pub legacy_issued: bool,
-    /// A recovery phrase alone cannot reproduce the stored address lookahead.
-    /// An unreadable setting counts as raised.
+    /// The stored address lookahead cannot be read. Any other is one a
+    /// restore of the recovery phrase scans with.
     pub raised_lookahead: bool,
     /// Every platform-wallet wallet is an HD wallet.
     pub hd: bool,
@@ -156,6 +157,27 @@ impl NetworkSession {
         })
     }
 
+    pub(crate) fn paired_trezor(&self, id: WalletId) -> bool {
+        self.live().is_ok_and(|live| {
+            live.appdb
+                .setting(&id.to_string(), crate::multiwallet::TREZOR_SETTING)
+                .is_ok_and(|v| v.as_deref() == Some("1"))
+        })
+    }
+
+    /// Where the paired Trezor of `id` keeps its account; `None` when that
+    /// cannot be read.
+    pub(crate) fn paired_trezor_path(&self, id: WalletId) -> Option<String> {
+        let live = self.live().ok()?;
+        let stored = (live.appdb)
+            .setting(&id.to_string(), crate::multiwallet::TREZOR_PATH_SETTING)
+            .ok()?;
+        stored.or_else(|| {
+            let first = dw_hw::AccountPath::first(self.network.core_network());
+            first.ok().map(|path| path.to_string())
+        })
+    }
+
     fn info_of(&self, id: WalletId) -> WalletInfo {
         let name = self.hub.name_of(&id);
         let state = self.hub.wallet_state(&id);
@@ -171,21 +193,21 @@ impl NetworkSession {
             custom_name: name.as_ref().and_then(|n| n.custom_name.clone()),
             dpns_username: self.verified_dpns_username(&id),
             watch_only: !has_secret,
+            trezor: !has_secret && self.paired_trezor(id),
             // A wallet imported from a raw seed has keys but no phrase.
             has_mnemonic: self.vault.has_wallet_mnemonic(&id.0),
             legacy_issued: live.as_ref().map_or(true, |live| {
                 live.appdb
                     .setting(&scope, crate::compat::ISSUED_SETTING)
-                    .map_or(true, |v| v.is_some())
+                    .map_or(true, |v| {
+                        v.is_some_and(|v| crate::compat::issued_past_lookahead(&v))
+                    })
             }),
             raised_lookahead: live.as_ref().map_or(true, |live| {
                 live.appdb
                     .setting(&scope, crate::keys::LOOKAHEAD_SETTING)
-                    .map_or(true, |value| {
-                        value.is_some_and(|gap| {
-                            crate::keys::parse_lookahead(&gap)
-                                .is_none_or(|gap| gap > crate::keys::DEFAULT_LOOKAHEAD)
-                        })
+                    .map_or(true, |gap| {
+                        gap.is_some_and(|gap| crate::keys::parse_lookahead(&gap).is_none())
                     })
             }),
             hd: true,
@@ -473,6 +495,7 @@ impl NetworkSession {
                 .remove_from_manager(&this.leases, &live.manager, &live.appdb, id)
                 .await?;
             this.hub.forget_wallet(&id);
+            this.clear_coinjoin_rounds_history(id);
             this.coin_fences.forget(&id);
             this.platform.forget(&id);
             let (persister, appdb) = (Arc::clone(&live.persister), Arc::clone(&live.appdb));
@@ -481,6 +504,13 @@ impl NetworkSession {
                 .as_ref()
                 .is_none_or(|list| list.contains(&id));
             let startup = this.startup_list_after_removal(&live, id);
+            for next in startup.iter().flatten() {
+                if live.store.is_unloaded(&next.0)
+                    && let Err(error) = this.mark_closed(*next).await
+                {
+                    tracing::warn!(wallet_id = %next, %error, "the next start opens it without a look back over its last blocks");
+                }
+            }
             let stored = startup.clone();
             #[cfg(test)]
             let pause = crate::coins::held_appdb_job();
@@ -509,6 +539,9 @@ impl NetworkSession {
                     .map_err(|e| EngineError::Storage(e.to_string()))
             })
             .await;
+            if matches!(deleted, Ok(Ok(()))) {
+                crate::platform::forget_earlier_payments(&this, id);
+            }
             if let Some(mut list) = startup {
                 // A listed wallet still in the store stays listed, beside
                 // the next one: the next start loads it and the removal can
@@ -527,6 +560,7 @@ impl NetworkSession {
             // delete left, or is refused (`AppDb::readmit_wallet`).
             live.tap.forget(&id);
             live.replay.forget(id).await;
+            (live.store.forks.followed).set_not_taken_back(id, false);
             deleted??;
             this.sink.emit(EngineEvent::WalletRemoved {
                 network: this.network.clone(),
@@ -537,6 +571,12 @@ impl NetworkSession {
                 return Ok(());
             }
             this.erase_dispatch_rows(id).await;
+            let appdb = Arc::clone(&live.appdb);
+            match tokio::task::spawn_blocking(move || appdb.clear_deleted_rows()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => tracing::warn!(error = %e, "a removed wallet's rows are deleted, but not yet cleared from the app database's files"),
+                Err(e) => tracing::warn!(error = %e, "the app database was not cleared after a wallet's removal"),
+            }
             Ok(())
         })
         .await

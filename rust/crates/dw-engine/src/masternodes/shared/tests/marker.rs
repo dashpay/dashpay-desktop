@@ -5,9 +5,9 @@
 //! reaches the wallet as dash-spv relays it, through the production wallet
 //! manager, and the funding blocks are scanned after the restart.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
-use dashcore::{Address, Block, BlockHash, ScriptBuf, TxIn};
+use dashcore::{Address, Block, BlockHash, TxIn};
 use dw_vault::{Credential, GrantPurpose};
 use platform_wallet::PlatformWalletInfo;
 use platform_wallet::key_wallet_manager::{WalletEvent, WalletInterface, WalletManager};
@@ -173,9 +173,10 @@ struct Shared {
 }
 
 /// Wallet 0 coordinates a registration with a dash-qt participant Q whose
-/// contribution spends `x`, under a scriptSig that is no signature (the
-/// other parties' scriptSigs aren't verified). The hand-off's outcome is
-/// unknown; the network relays the registration back to the wallet.
+/// contribution spends `x` with a valid P2PKH signature (verified against
+/// `paid_x` via the prevout seam since wallet 0 hasn't seen `paid_x` yet).
+/// The hand-off's outcome is unknown; the network relays the registration
+/// back to the wallet.
 fn shared_with_a_coin_paying_us(f: &Fx) -> Shared {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../../../testdata/shared_registration.json"
@@ -188,11 +189,21 @@ fn shared_with_a_coin_paying_us(f: &Fx) -> Shared {
         .to_bytes();
     let paid_a = paying(41, &receive(f), 701 * COIN);
     mined(f, 10, vec![paid_a.clone()]);
-    let paid_x = paying(42, &receive(f), 300 * COIN);
+    let x_info = f
+        .run(f.session.next_receive_address(f.wallets[0], None))
+        .unwrap();
+    let x_addr = x_info
+        .address
+        .parse::<Address<dashcore::address::NetworkUnchecked>>()
+        .unwrap()
+        .assume_checked();
+    let x_path: key_wallet::bip32::DerivationPath = x_info.derivation_path.parse().unwrap();
+    let paid_x = paying(42, &x_addr, 300 * COIN);
     let (a, x) = (
         OutPoint::new(paid_a.txid(), 0),
         OutPoint::new(paid_x.txid(), 0),
     );
+    *f.seam.prevouts.lock().unwrap() = Some(HashMap::from([(paid_x.txid(), paid_x.clone())]));
 
     let inv = start(f, 0, request(&[("A", 700), ("Q", 300)], FEE)).unwrap();
     let id = inv.session.id.clone();
@@ -220,10 +231,36 @@ fn shared_with_a_coin_paying_us(f: &Fx) -> Shared {
     assert_eq!(f.imported(0, &q.to_text()).0.stage, SharedStage::Combined);
 
     let mut q = parse(&f.message(0, &id));
-    let mut tx = decode_frozen(&q).unwrap().tx;
-    for input in tx.input.iter_mut().filter(|i| i.previous_output == x) {
-        input.script_sig = ScriptBuf::from_bytes(vec![0x51]);
-    }
+    let tx = decode_frozen(&q).unwrap().tx;
+    let x_script = paid_x.output[0].script_pubkey.clone();
+    let tx = {
+        let grant = f
+            .session
+            .vault()
+            .authorize(
+                GrantPurpose::Spend {
+                    max_duffs: 300 * COIN,
+                },
+                Some(&f.wallets[0].0),
+                Credential::None,
+            )
+            .unwrap();
+        let token = f
+            .session
+            .vault()
+            .redeem_grant(&grant.id, dw_vault::GrantKind::Spend, Some(&f.wallets[0].0))
+            .unwrap();
+        let signer = f.session.vault().signer(&f.wallets[0].0, &token).unwrap();
+        f.run(async move {
+            crate::masternodes::shared::build::sign_own_inputs(
+                &tx,
+                &[(x, x_script, x_path)],
+                &signer,
+            )
+            .await
+        })
+        .unwrap()
+    };
     q.protx = hex::encode(tx.to_bytes());
     assert_eq!(f.imported(0, &q.to_text()).0.next, SharedNext::Send);
 

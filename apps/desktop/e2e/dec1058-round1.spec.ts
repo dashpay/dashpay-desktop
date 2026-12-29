@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { authorize, fixtureUrl, openTransfer } from "./helpers";
+import { authorize, fixtureUrl, openTransfer, transferSourceNotOffered } from "./helpers";
 import { PAYEE } from "./wallet";
 
 // DEC-1058 fix round 1 (Sol's review): the cases the first batch's tests did not reach. Each test
@@ -24,13 +24,13 @@ test.describe("payment toast privacy", () => {
     await open(page);
     await page.clock.pauseAt(new Date(start.getTime() + 60_000));
     await pay(page, 999_819);
-    await expect(page.locator(".toast")).toHaveText("Received 0.00999819 tDASH");
+    await expect(page.locator(".toast")).toHaveText("Received 0.0099 tDASH");
     await page.getByTestId("toolbar-discreet").click();
     await expect(page.locator(".toast")).toHaveText("Received a payment");
     expect(await toastText(page)).not.toContain("0.00999819");
     // And back: the toast is the same one, not a new announcement.
     await page.getByTestId("toolbar-discreet").click();
-    await expect(page.locator(".toast")).toHaveText("Received 0.00999819 tDASH");
+    await expect(page.locator(".toast")).toHaveText("Received 0.0099 tDASH");
     // It goes when its time is up, and not before.
     await page.clock.runFor(4000);
     await expect(page.locator(".toast")).toHaveCount(0);
@@ -39,7 +39,7 @@ test.describe("payment toast privacy", () => {
   test("a toast on screen is dismissed when the wallet locks", async ({ page }) => {
     await open(page);
     await pay(page, 999_819);
-    await expect(page.locator(".toast")).toHaveText("Received 0.00999819 tDASH");
+    await expect(page.locator(".toast")).toHaveText("Received 0.0099 tDASH");
     await page.getByTestId("toolbar-lock").click();
     await expect(page.getByTestId("lock-screen")).toBeVisible();
     // Read now, not retried: a retrying assertion would pass once the toast timed out by itself.
@@ -90,8 +90,9 @@ test.describe("catch-up is not news", () => {
   /** An incoming row of the fixture's history, not yet announced. */
   const unseen = (page: Page) =>
     page.evaluate(`(() => { const w = window.__dwFixture.world.wallets[0]; const r = w.rows.find((x) => x.txType === "recvWithAddress" && x.amount > 0); return r.txid; })()`) as Promise<string>;
+  // A catch-up batch is a block's: its payment is confirmed (an unconfirmed one is not announced until it locks).
   const catchUp = (page: Page, txid: string) =>
-    page.evaluate(`(() => { const f = window.__dwFixture; f.emit({ kind: "newTransactions", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, txids: [${JSON.stringify(txid)}], live: [false], count: 1, catchUp: true }); })()`);
+    page.evaluate(`(() => { const f = window.__dwFixture; const w = f.world.wallets[0]; w.rows = w.rows.map((r) => r.txid === ${JSON.stringify(txid)} ? { ...r, status: { ...r.status, kind: "confirmed", confirmations: 1 } } : r); f.emit({ kind: "newTransactions", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, txids: [${JSON.stringify(txid)}], live: [false], count: 1, catchUp: true }); })()`);
   const noticeCalls = (page: Page) => page.evaluate(`window.__dwFixture.calls.filter((c) => c === "tx_notices").length`) as Promise<number>;
 
   test("a far-behind sync event, its read still pending, and a catch-up batch announce nothing", async ({ page }) => {
@@ -273,7 +274,7 @@ test.describe("Receive waits for the notice lookup", () => {
     await page.waitForTimeout(2500);
     await expect(address).toHaveText(first);
     await release.evaluate((f) => (f as unknown as () => void)());
-    await expect(page.getByTestId("receive-received")).toHaveText("✓ Received 0.00999819 tDASH");
+    await expect(page.getByTestId("receive-received")).toHaveText("✓ Received 0.0099 tDASH");
     await expect(address).toHaveText(first);
     await expect(address).not.toHaveText(first, { timeout: 8000 });
   });
@@ -299,12 +300,11 @@ test.describe("Pay's confirm sheet warns about fees", () => {
     await expect(page.getByTestId("pay-confirm").getByRole("status").filter({ hasText: "Sending…" })).toBeVisible();
     await expect(page.getByTestId("pay-confirm-send")).toBeHidden();
     await expect(page.getByTestId("pay-confirm-cancel")).toBeHidden();
-    await expect(page.getByTestId("pay-confirm-unsigned")).toBeHidden();
   });
 
   test("22% of a small payment says so", async ({ page }) => {
-    await review(page, "0.00001");
-    await expect(page.getByTestId("pay-confirm-fee")).toContainText("0.00000226");
+    await review(page, "0.001");
+    await expect(page.getByTestId("pay-confirm-fee")).toContainText("0.000226");
     await expect(page.getByTestId("pay-confirm-fee-warning")).toHaveText("Fees are 22% of this amount.");
   });
 
@@ -315,9 +315,9 @@ test.describe("Pay's confirm sheet warns about fees", () => {
   });
 
   test("with the fee subtracted it counts against what the payee receives", async ({ page }) => {
-    await review(page, "0.00001", true);
-    // The payee gets 1000 - 226 duffs: the fee is 29% of that.
-    await expect(page.getByTestId("pay-confirm-amount")).toContainText("0.00000774");
+    await review(page, "0.001", true);
+    // The payee gets 100,000 - 22,600 duffs: the fee is 29% of that.
+    await expect(page.getByTestId("pay-confirm-amount")).toContainText("0.000774");
     await expect(page.getByTestId("pay-confirm-fee-warning")).toHaveText("Fees are 29% of this amount.");
   });
 });
@@ -334,11 +334,15 @@ test.describe("disabled reasons are visible and described", () => {
     return (await text.textContent())!.trim();
   }
 
-  test("Shielded's actions, Finish included, are described by the syncing text", async ({ page }) => {
+  test("Shielded's actions are described by the syncing text, and a proved lock waits for it", async ({ page }) => {
     const syncing = "Shielded is still syncing. Try again when it finishes.";
     await page.goto(fixtureUrl("shielded-syncing-pending", "light"));
     await page.getByTestId("hero-amount").waitFor();
-    expect(await reasonOf(page, "shielded-finish")).toContain(syncing);
+    // A proved lock waits for the sync by itself: pending, with no Finish to describe.
+    await page.getByTestId("breakdown-shielded").click();
+    await expect(page.getByTestId("pending-row")).toHaveAttribute("data-state", "pending");
+    await expect(page.getByTestId("pending-finish")).toHaveCount(0);
+    await page.getByTestId("balance-info-sheet").locator(".sheet-close").click();
     for (const route of ["coreToShielded", "shieldedToCore"] as const) {
       await openTransfer(page, route);
       for (const id of ["transfer-max", "transfer-continue"]) expect(await reasonOf(page, id)).toContain(syncing);
@@ -359,8 +363,7 @@ test.describe("disabled reasons are visible and described", () => {
   test("Send and Move from Shielded say why they wait with nothing in Shielded", async ({ page }) => {
     await page.goto(fixtureUrl("shielded-empty", "light"));
     await page.getByTestId("hero-amount").waitFor();
-    await openTransfer(page, "shieldedToCore");
-    expect(await reasonOf(page, "transfer-continue")).toContain("Nothing in Shielded to send yet.");
+    await transferSourceNotOffered(page, "shielded");
     await page.getByTestId("transfer-cancel").click();
     await openTransfer(page, "coreToShielded");
     await expect(page.getByTestId("transfer-unavailable")).toHaveCount(0);
@@ -436,12 +439,12 @@ test("the PSBT's copy button answers like every other copy button", async ({ pag
   await page.getByTestId("psbt-paste").fill(Buffer.from("psbt\xffunsigned", "latin1").toString("base64"));
   await page.getByTestId("psbt-load-text").click();
   const button = page.getByTestId("psbt-copy");
-  await expect(button).toHaveText("Copy to Clipboard");
+  await expect(button).toHaveText("Copy");
   await button.click();
   await expect(button).toHaveText("✓ Copied");
   await expect(page.locator(".toast")).toHaveText("Copied");
   await expect(page.getByTestId("psbt-message")).toHaveText("PSBT copied to clipboard.");
-  await expect(button).toHaveText("Copy to Clipboard", { timeout: 8000 });
+  await expect(button).toHaveText("Copy", { timeout: 8000 });
 });
 
 async function authorizeUnlock(page: Page, back = "hero") {

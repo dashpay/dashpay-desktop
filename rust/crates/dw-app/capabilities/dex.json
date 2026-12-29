@@ -6,13 +6,14 @@
   "local": true,
   "permissions": [
     "allow-dex-assets",
+    "allow-dex-preview-assets",
+    "allow-dex-preview-quote",
     "allow-dex-quote",
     "allow-dex-sell-max",
     "allow-dex-orders",
     "allow-dex-refresh-order",
     "allow-dex-prepare-sell-draft",
     "allow-dex-sell-broadcast",
-    "allow-dex-record-sell-order",
     "allow-dex-open-explorer"
   ]
 }

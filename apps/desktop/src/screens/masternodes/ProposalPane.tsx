@@ -13,7 +13,6 @@ import {
   isEnded,
   lastVoteLine,
   linkText,
-  nodeName,
   paneNote,
   shortAddress,
   statusChip,
@@ -21,7 +20,7 @@ import {
 } from "../../governance/model";
 import { useT, type Translate } from "../../i18n";
 import { useNodeNames } from "../../masternodes/queries";
-import { MoreMenu, StatusChip, useNowSecs, VoteBar } from "./common";
+import { MoreMenu, NodeName, StatusChip, useNowSecs, VoteBar, voterRowClass } from "./common";
 
 /** Why Vote is disabled, or `null` (D18, §4.25.4). */
 function voteBlocked(t: Translate, row: ProposalRow, nodes: VotingMasternode[] | undefined, watchOnly: boolean): string | null {
@@ -67,7 +66,7 @@ export function ProposalPane({
         <dl className="mg-facts">
           <dt>{t("masternodes.governance.pane.asksFor")}</dt>
           <dd>
-            {t.rich("masternodes.governance.ask", { amount: <AmountText text={shown.compact(row.paymentAmount)} unitName={shown.name} />, payments: askSpan(row) })}
+            {t.rich("masternodes.governance.ask", { amount: <AmountText text={shown.brief(row.paymentAmount)} unitName={shown.name} />, payments: askSpan(row) })}
           </dd>
           <dt>{t("masternodes.governance.pane.paidTo")}</dt>
           <dd className="copy-value">
@@ -78,7 +77,7 @@ export function ProposalPane({
           </dd>
           <dt>{t("masternodes.governance.pane.link")}</dt>
           <dd className="copy-value">
-            <span className="mg-pane-link" title={GovText.linkNote} data-testid="proposal-pane-link">
+            <span className="mg-pane-link" data-testid="proposal-pane-link">
               {linkText(row.url)}
             </span>
             <CopyIconButton text={row.url} label={t("masternodes.governance.pane.copyLink")} />
@@ -96,16 +95,15 @@ export function ProposalPane({
             <span className="l-abstain">{votes.legend.abstain}</span>
             <span className="l-threshold">{t("masternodes.governance.numbersSheet.fundingLine")}</span>
           </div>
-          <p className="mg-muted mg-small mg-flush">{votes.range}</p>
         </div>
         {nodes && nodes.length > 0 && (
           <div>
             <h3 className="mg-section-title">{t("masternodes.governance.pane.yourMasternodes")}</h3>
             <ul className="mg-roles mg-roles-votes" data-testid="proposal-pane-masternodes">
               {nodes.map((n) => (
-                <li key={n.proTxHash} className="mg-roles-pair">
+                <li key={n.proTxHash} className={voterRowClass(n, names)}>
                   <span>
-                    {nodeName(n, names)}
+                    <NodeName node={n} names={names} />
                     {n.weight > 1 && <span className="mg-muted"> {t("masternodes.governance.pane.weight", { weight: String(n.weight) })}</span>}
                   </span>
                   <span className="mg-muted">{n.valid ? lastVoteLine(n, now) : t("masternodes.governance.pane.banned")}</span>

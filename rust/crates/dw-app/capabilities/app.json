@@ -11,11 +11,13 @@
     "core:event:allow-unlisten",
     "allow-launch-info",
     "allow-recent-notices",
+    "allow-take-held-transactions",
     "allow-startup-mark",
     "allow-ui-settings",
     "allow-set-ui-settings",
     "allow-open-releases-page",
     "allow-open-project-link",
+    "allow-open-logs-directory",
     "allow-quit-app",
     "allow-restart-app"
   ]

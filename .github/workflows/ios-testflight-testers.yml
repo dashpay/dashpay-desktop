@@ -1,0 +1,63 @@
+name: iOS TestFlight testers
+
+# Brings a build that App Store Connect already has to the TestFlight testers (docs/release/MOBILE-CANDIDATES.md,
+# "TestFlight"). By hand only: ios-testflight.yml does this for every release. It builds and uploads nothing.
+# It uses the App Store Connect key and none of the signing secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, X.Y.Z (a candidate's too, without -rc.N)
+        type: string
+        required: true
+      build_number:
+        description: Build number that App Store Connect already has, for example 10002003
+        type: string
+        required: true
+
+run-name: iOS TestFlight testers ${{ inputs.version }} (${{ inputs.build_number }})
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ios-testflight-testers-${{ inputs.build_number }}
+  cancel-in-progress: false
+
+jobs:
+  testers:
+    name: Bring a build to the testers
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: testflight
+    env:
+      BUNDLE_ID: org.dash.wallet.mobile
+      BETA_GROUP: DashPay Desktop Internal
+      PUBLIC_LINK: https://testflight.apple.com/join/paJDbEfq
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Internal and public testers
+        env:
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          ASC_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
+          SIGNING_NAME_DENYLIST: ${{ secrets.SIGNING_NAME_DENYLIST }}
+          APP_VERSION: ${{ inputs.version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          KEEP_NOTES: 'true'
+          PROCESSING_TIMEOUT_MINUTES: '10'
+        run: |
+          set -euo pipefail
+          umask 077
+          export ASC_KEY_PATH="$RUNNER_TEMP/asc.p8"
+          trap 'rm -f "$ASC_KEY_PATH"' EXIT
+          printf '%s' "$ASC_PRIVATE_KEY_BASE64" | base64 --decode > "$ASC_KEY_PATH"
+          unset ASC_PRIVATE_KEY_BASE64
+          node ci/github/ios-testflight-asc.mjs post | tee -a "$GITHUB_STEP_SUMMARY"

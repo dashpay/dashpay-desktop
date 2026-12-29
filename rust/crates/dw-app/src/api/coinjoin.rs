@@ -33,7 +33,7 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CoinJoinSettings {
-    /// `enablecoinjoin`, default on.
+    /// `enablecoinjoin`, default off.
     pub enabled: bool,
     /// `coinjoinmultisession`, default off.
     pub multi_session: bool,
@@ -113,7 +113,7 @@ pub struct CoinJoinLimits {
     pub max_amount_dash: u32,
     pub min_denoms: u32,
     pub max_denoms: u32,
-    /// The defaults dash-qt starts with.
+    /// The network defaults used until saved or when restoring settings.
     pub defaults: CoinJoinSettings,
 }
 

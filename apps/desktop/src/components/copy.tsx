@@ -2,6 +2,7 @@
 // about 1.5 s after the copy worked. The toast stays (copyWithToast).
 
 import { useCallback, useEffect, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
+import { device } from "../app/device";
 import { useT } from "../i18n";
 import { DashButton } from "./basics";
 import { iconFiles } from "./icons";
@@ -11,19 +12,22 @@ import { copyWithToast } from "./toast";
 export const COPIED_MS = 1500;
 
 /** `copied` is true for `COPIED_MS` after `copy(text)` worked; a second copy restarts it. */
-export function useCopy(ms: number = COPIED_MS): { copied: boolean; copy: (text: string) => Promise<boolean> } {
+/** `saidInPlace`: the control shows "copied" itself (and says it to a screen reader), so no toast
+ * covers what is under it; a failure still toasts. */
+export function useCopy(ms: number = COPIED_MS, secret = false, saidInPlace = false): { copied: boolean; copy: (text: string) => Promise<boolean> } {
   const [copied, setCopied] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const copy = useCallback(
     async (text: string) => {
-      const ok = await copyWithToast(text);
+      const ok = await copyWithToast(text, secret, saidInPlace);
+      device.haptic(ok ? "success" : "error");
       window.clearTimeout(timer.current);
       setCopied(ok);
       if (ok) timer.current = window.setTimeout(() => setCopied(false), ms);
       return ok;
     },
-    [ms],
+    [ms, secret, saidInPlace],
   );
   return { copied, copy };
 }
@@ -49,11 +53,11 @@ export function CopyDashButton({ text, children, ...rest }: { text: string | nul
 }
 
 /** The small icon button beside a value. Copy confirmation also uses the shared toast. */
-export function CopyIconButton({ text, label, title, size = 20 }: { text: string; label: string; title?: string; size?: number }) {
-  const { copied, copy } = useCopy();
+export function CopyIconButton({ text, label, title, size = 20, testId, secret = false, describedBy }: { text: string; label: string; title?: string; size?: number; testId?: string; secret?: boolean; describedBy?: string }) {
+  const { copied, copy } = useCopy(COPIED_MS, secret);
   const style = { width: size, height: size, "--copy-icon-url": `url("${iconFiles.copy.light}")` } as CSSProperties;
   return (
-    <button type="button" className="copy-button" aria-label={label} title={title ?? label} data-copied={copied || undefined} onClick={() => void copy(text)}>
+    <button type="button" className="copy-button" aria-label={label} aria-describedby={describedBy} title={title ?? label} data-copied={copied || undefined} data-testid={testId} onClick={() => void copy(text)}>
       <span className={copied ? "copy-icon-check" : "copy-icon"} style={style} aria-hidden="true">
         {copied ? "✓" : null}
       </span>

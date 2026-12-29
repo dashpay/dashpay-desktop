@@ -3,11 +3,13 @@
 //! `manifest.txt` that lists what is in it and what could not be read.
 //!
 //! Collected from the data root: `<root>/logs/*` and
-//! `<root>/<network>/logs/*` (regular files only, no recursion). The engine
-//! does not write log files yet, so today the zip usually holds the host's
-//! files and the manifest; the manifest says so rather than the zip being
-//! padded with anything else. Logs never contain secrets (the engine's
-//! secret-in-log test guards what it writes).
+//! `<root>/<network>/logs/*` (regular files only, no recursion). The
+//! desktop app writes `<root>/logs/app.log` and the files it set aside
+//! (dw-app `logfile.rs`); the engine itself writes none. With no log file
+//! the manifest says so rather than the zip being padded with anything
+//! else. The logs name addresses, transactions, usernames and folders; no
+//! recovery phrase, passphrase or key is logged (dw-app
+//! `tests/link_redaction.rs` plants them and reads every sink).
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};

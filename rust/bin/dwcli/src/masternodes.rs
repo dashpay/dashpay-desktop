@@ -766,12 +766,6 @@ struct WithdrawArgs {
     to: Option<String>,
     #[arg(long)]
     wallet: Option<String>,
-    /// For an owner key when the quote's `owner_payout_unknown` is true:
-    /// you checked that the evonode's payout isn't a P2SH address, which
-    /// an owner-key withdrawal would pay to an address nobody can spend
-    /// (dashpay/platform#5840).
-    #[arg(long)]
-    payout_not_p2sh: bool,
 }
 
 impl MnArgs {
@@ -999,12 +993,10 @@ fn withdraw(
         WithdrawalKeyChoice::Payout => &quote.payout_destination,
     };
     let quoted = fixed_withdrawal_address(shown.as_ref())?;
-    unknown_payout_acknowledged(how.key, quote.owner_payout_unknown, how.payout_not_p2sh)?;
     let (review, to, destination) = match how.key {
         WithdrawalKeyChoice::Owner => (
             WithdrawalReview::Owner {
                 address: quoted.to_owned(),
-                confirmed_not_p2sh: how.payout_not_p2sh,
             },
             None,
             None,
@@ -1064,25 +1056,6 @@ fn fixed_withdrawal_address(shown: Option<&WithdrawalDestinationCheck>) -> Resul
         }
         _ => Err(MasternodesError::WithdrawalKeyMissing.into()),
     }
-}
-
-/// An owner-key withdrawal to a payout the wallet can't see goes only
-/// with `--payout-not-p2sh`.
-fn unknown_payout_acknowledged(
-    key: WithdrawalKeyChoice,
-    owner_payout_unknown: bool,
-    acknowledged: bool,
-) -> Result<(), Failure> {
-    if key == WithdrawalKeyChoice::Owner && owner_payout_unknown && !acknowledged {
-        return Err(EngineError::InvalidArgument(
-            "the wallet can't tell whether this evonode's payout is a P2SH address, which an \
-             owner-key withdrawal would pay to an address nobody can spend \
-             (dashpay/platform#5840); check the payout, then pass --payout-not-p2sh"
-                .into(),
-        )
-        .into());
-    }
-    Ok(())
 }
 
 /// The output script of `to`, an address of `network`; the refusal
@@ -1385,7 +1358,43 @@ fn command(
         }
         MnCommand::Names { wallet: w } => {
             let w = wallet(session, w)?;
-            value(engine.block_on(session.governance().contested_names(w))?)
+            let gov = session.governance();
+            let all = engine.block_on(async {
+                let mut merged = gov.contested_names(w, None).await?;
+                let mut seen: std::collections::HashSet<String> =
+                    merged.contests.iter().map(|c| c.label.clone()).collect();
+                let mut prev_cursor: Option<String> = None;
+                while let Some(cursor) = merged.next_cursor.take() {
+                    if prev_cursor.as_deref() == Some(cursor.as_str()) {
+                        break;
+                    }
+                    prev_cursor = Some(cursor.clone());
+                    let next = gov.contested_names(w, Some(cursor)).await?;
+                    for c in next.contests {
+                        if seen.insert(c.label.clone()) {
+                            merged.contests.push(c);
+                        }
+                    }
+                    for nv in next.voters {
+                        if let Some(existing) = merged
+                            .voters
+                            .iter_mut()
+                            .find(|v| v.pro_tx_hash == nv.pro_tx_hash)
+                        {
+                            for s in nv.current {
+                                if !existing.current.iter().any(|e| e.label == s.label) {
+                                    existing.current.push(s);
+                                }
+                            }
+                        } else {
+                            merged.voters.push(nv);
+                        }
+                    }
+                    merged.next_cursor = next.next_cursor;
+                }
+                Ok::<_, dw_engine::governance::GovernanceError>(merged)
+            })?;
+            value(all)
         }
         MnCommand::VoteName {
             label,
@@ -2125,23 +2134,6 @@ mod tests {
             &["withdraw", HASH, "--key", "payout", "--credits", "5000"],
             &["withdraw", HASH, "--key", "payout", "--all", "--to", "a"],
             &["withdraw-retry", HASH, ID, "--key", "owner", "--all"],
-            &[
-                "withdraw",
-                HASH,
-                "--key",
-                "owner",
-                "--all",
-                "--payout-not-p2sh",
-            ],
-            &[
-                "withdraw-retry",
-                HASH,
-                ID,
-                "--key",
-                "owner",
-                "--all",
-                "--payout-not-p2sh",
-            ],
             &["withdrawals", HASH],
             &["recheck-withdrawal", ID],
             &["mark-withdrawal", ID, "--mark", "received"],
@@ -2197,42 +2189,13 @@ mod tests {
             fixed_withdrawal_address(Some(&checking)).unwrap_err().code,
             "masternodes.withdrawal_destination_checking"
         );
-    }
-
-    #[test]
-    fn an_owner_key_withdrawal_to_an_unknown_payout_needs_payout_not_p2sh() {
-        let Err(f) = unknown_payout_acknowledged(WithdrawalKeyChoice::Owner, true, false) else {
-            panic!("an unknown payout went without --payout-not-p2sh");
+        let p2sh = WithdrawalDestinationCheck::Checking {
+            reason: dw_engine::masternodes::WithdrawalCheckingReason::OwnerPayoutP2sh,
         };
-        assert_eq!(f.code, "invalid_argument");
-        assert!(f.message.contains("--payout-not-p2sh"), "{}", f.message);
-        for (key, unknown, acknowledged) in [
-            (WithdrawalKeyChoice::Owner, true, true),
-            (WithdrawalKeyChoice::Owner, false, false),
-            (WithdrawalKeyChoice::Payout, true, false),
-        ] {
-            assert!(
-                unknown_payout_acknowledged(key, unknown, acknowledged).is_ok(),
-                "{key:?} {unknown} {acknowledged}"
-            );
-        }
-        let Ok(MnCommand::Withdraw { how, .. }) = mn(&[
-            "withdraw",
-            HASH,
-            "--key",
-            "owner",
-            "--all",
-            "--payout-not-p2sh",
-        ]) else {
-            panic!("not withdraw");
-        };
-        assert!(how.payout_not_p2sh);
-        let Ok(MnCommand::Withdraw { how, .. }) =
-            mn(&["withdraw", HASH, "--key", "owner", "--all"])
-        else {
-            panic!("not withdraw");
-        };
-        assert!(!how.payout_not_p2sh);
+        assert_eq!(
+            fixed_withdrawal_address(Some(&p2sh)).unwrap_err().code,
+            "masternodes.withdrawal_destination_checking"
+        );
     }
 
     #[test]

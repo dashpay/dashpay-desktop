@@ -17,7 +17,7 @@ use super::banner::{MainIdentity, StatusInputs, derive_status};
 use super::bringup::NO_IDENTITY_KEY;
 use super::recovery_tests::engine;
 use super::registration_rows::Funding;
-use super::startup::{DashPayStatus, NoIdentityReason, StartupStatus};
+use super::startup::{DashPayStatus, NoIdentityReason, OpenContest, StartupStatus};
 use super::startup_status::DashPayStartup;
 use crate::{
     DashNetwork, Engine, ImportOptions, NetworkSession, PlatformChange, SessionOptions, WalletId,
@@ -107,7 +107,21 @@ fn contest(label: &str, ends_at: Option<u64>) -> DashPayStatus {
         label: label.into(),
         ends_at,
         vote_poll_ms: None,
+        others: Vec::new(),
     }
+}
+
+fn contests(label: &str, ends_at: Option<u64>, rest: &[(&str, Option<u64>)]) -> DashPayStatus {
+    let mut status = contest(label, ends_at);
+    if let DashPayStatus::ContestPending { others, .. } = &mut status {
+        *others = (rest.iter())
+            .map(|&(label, ends_at)| OpenContest {
+                label: label.into(),
+                ends_at,
+            })
+            .collect();
+    }
+    status
 }
 
 // ---- the rules ----
@@ -124,6 +138,7 @@ fn rules_without_an_identity_need_an_established_absence() {
     for startup in [
         StartupStatus::NotRun,
         StartupStatus::Starting,
+        StartupStatus::WaitingForNetwork,
         StartupStatus::PartialNoIdentity,
         StartupStatus::DiscoveryFailed,
         StartupStatus::IdentityUnsettled,
@@ -476,7 +491,11 @@ fn rules_a_contest_is_pending_until_the_identity_shows_its_name() {
     ];
     assert_eq!(
         with(main_identity(ALICE, &[]), watches.clone(), vec![]),
-        contest("dave", Some(2_000))
+        contests(
+            "dave",
+            Some(2_000),
+            &[("alice", Some(3_000)), ("carol", None)]
+        )
     );
     assert_eq!(
         with(
@@ -484,7 +503,28 @@ fn rules_a_contest_is_pending_until_the_identity_shows_its_name() {
             watches,
             vec![row(6, "contested", Some(ALICE))]
         ),
-        contest("alice", Some(3_000))
+        contests(
+            "alice",
+            Some(3_000),
+            &[("dave", Some(2_000)), ("carol", None)]
+        )
+    );
+    // Two registrations' votes: the newest first, each once.
+    let mut both = main_identity(ALICE, &[]);
+    both.as_mut().unwrap().open_contests.push("bob".into());
+    let mut second = row(7, "contested", Some(ALICE));
+    second.label = "bob".into();
+    assert_eq!(
+        with(
+            both.clone(),
+            vec![watch(ALICE, "Alice", 1_700, None)],
+            vec![row(6, "contested", Some(ALICE)), second.clone()]
+        ),
+        contests("bob", None, &[("Alice", Some(1_700))])
+    );
+    assert_eq!(
+        with(both, vec![], vec![row(6, "contested", Some(ALICE)), second]),
+        contests("bob", None, &[("alice", None)])
     );
     // A contested registration before its watch row exists.
     assert_eq!(
@@ -646,7 +686,8 @@ fn a_session_reads_the_status_from_what_is_on_file() {
                 ref label,
                 ends_at: Some(1_900_000_000),
                 vote_poll_ms: Some(_),
-            } if identity == &alice && label == "alice"
+                ref others,
+            } if identity == &alice && label == "alice" && others.is_empty()
         ),
         "expected ContestPending for alice"
     );
@@ -665,6 +706,18 @@ fn a_session_reads_the_status_from_what_is_on_file() {
         status(&s, watch_only),
         no_identity(Some(NoIdentityReason::WatchOnly))
     );
+    // No username moves to a wallet that could not manage it.
+    let seedless = s.dashpay(watch_only);
+    let key = || super::dashpay::BearerSecret::new("07".repeat(32));
+    let checked = engine.block_on(seedless.old_identity_check(alice.clone(), key()));
+    assert_eq!(checked.unwrap_err().code(), "platform.signer_unavailable");
+    let moved = engine.block_on(seedless.old_identity_transfer(
+        alice.clone(),
+        alice.clone(),
+        "bob".into(),
+        key(),
+    ));
+    assert_eq!(moved.unwrap_err().code(), "platform.signer_unavailable");
 
     // An unknown wallet.
     assert_eq!(

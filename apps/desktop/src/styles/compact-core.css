@@ -1,0 +1,1772 @@
+/* The compact (phone) layout of the daily screens and first run: Activity, transaction details,
+   Home, the lock screen and onboarding. Like compact.css, every rule starts with
+   `[data-layout="compact"]` (compact.test.ts checks each compact-*.css), so a regular window never
+   matches one. Values come from tokens. */
+
+/* ------------------------------------------------------------------ shared: More menu, filters */
+
+[data-layout="compact"] .overflow-button,
+[data-layout="compact"] .filter-button {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--compact-tap);
+  height: var(--compact-tap);
+  padding: 0;
+  border: 0;
+  border-radius: var(--dw-radius-capsule);
+  background: var(--dw-role-neutral-tint);
+  color: var(--dw-role-text-primary);
+}
+
+[data-layout="compact"] .overflow-button[data-pressed],
+[data-layout="compact"] .filter-button[data-pressed] {
+  background: var(--dw-role-accent-tint);
+}
+
+[data-layout="compact"] .overflow-button[aria-disabled="true"] {
+  color: var(--dw-role-text-tertiary);
+}
+
+[data-layout="compact"] .filter-button-icon {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+[data-layout="compact"] .filter-button[data-active] {
+  background: var(--dw-role-accent-tint);
+  color: var(--dw-role-text-link);
+}
+
+[data-layout="compact"] .filter-button-count {
+  position: absolute;
+  top: 2px;
+  inset-inline-end: 2px;
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 var(--dw-space-xxs);
+  border-radius: var(--dw-radius-capsule);
+  background: var(--dw-role-accent);
+  color: var(--dw-role-text-on-hero);
+  font-size: var(--dw-type-caption2-size);
+  font-weight: var(--dw-type-headline-weight);
+  line-height: 18px;
+}
+
+[data-layout="compact"] .overflow-list {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-card-raised);
+  list-style: none;
+}
+
+[data-layout="compact"] :is(.overflow-list, .tx-detail-links) > li + li {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .overflow-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: var(--dw-space-xxxs);
+  width: 100%;
+  min-height: 52px;
+  padding: var(--dw-space-s) var(--dw-space-l);
+  border: 0;
+  background: transparent;
+  color: var(--dw-role-text-link);
+  font-size: var(--dw-type-body-size);
+  line-height: var(--dw-type-body-line);
+  text-align: start;
+}
+
+[data-layout="compact"] .overflow-row[data-pressed]:not(:disabled) {
+  background: var(--dw-role-neutral-tint);
+}
+
+[data-layout="compact"] .overflow-row:disabled .overflow-row-label {
+  color: var(--dw-role-text-tertiary);
+}
+
+/* ------------------------------------------------------------------ Activity */
+
+/* The header keeps the title and one Export button: the List/Table switch stays off a phone. */
+[data-layout="compact"] .page-activity [data-testid="tx-export-csv"],
+[data-layout="compact"] .page-activity [data-testid="tx-export-csv"] + .why-line,
+[data-layout="compact"] .page-activity .tx-filter-notes {
+  display: none;
+}
+
+[data-layout="compact"] .page-activity .tx-filter-bar {
+  gap: var(--dw-space-s);
+  margin-bottom: var(--dw-space-l);
+}
+
+/* One line: the search, then the Filters button. */
+[data-layout="compact"] .page-activity .tx-filter-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .page-activity .tx-filter-row :is(.search-field, .ph-search) {
+  flex: 1 1 0;
+  min-width: 0;
+  height: var(--compact-tap);
+}
+
+[data-layout="compact"] .page-activity .tx-filter-row .filter-select,
+[data-layout="compact"] .page-activity [data-testid="tx-categories"] {
+  display: none;
+}
+
+[data-layout="compact"] :is(.active-filters, .page-overview .hero-breakdown, .phrase-suggestions)::-webkit-scrollbar {
+  display: none;
+}
+
+/* The filters that are on, as chips that remove themselves; they scroll sideways on one line. */
+[data-layout="compact"] .active-filters {
+  display: flex;
+  gap: var(--dw-space-xs);
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin-inline: calc(-1 * var(--compact-gutter-start)) calc(-1 * var(--compact-gutter-end));
+  padding-inline: var(--compact-gutter-start) var(--compact-gutter-end);
+  /* Room above and below for the chips' 44 pt press, which the strip's scroll would clip. */
+  margin-block: -5px;
+  padding-block: 5px; /* (44 - 34) / 2 */
+}
+
+[data-layout="compact"] .active-filter,
+[data-layout="compact"] .active-filter-clear {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--dw-space-xxs);
+  height: 34px;
+  padding: 0 var(--dw-space-sm) 0 var(--dw-space-m);
+  border: 0;
+  border-radius: var(--dw-radius-capsule);
+  font-size: var(--dw-type-subhead-medium-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .active-filter {
+  position: relative;
+  background: var(--dw-role-accent);
+  color: var(--dw-role-text-on-hero);
+}
+
+/* A 44 pt press around a 34 pt chip. */
+[data-layout="compact"] .active-filter::after {
+  content: "";
+  position: absolute;
+  inset: -5px 0;
+}
+
+[data-layout="compact"] .active-filter-x {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+[data-layout="compact"] .active-filter-clear {
+  height: var(--compact-tap);
+  margin-block: calc((34px - var(--compact-tap)) / 2);
+  padding-inline: var(--dw-space-m);
+  background: transparent;
+  color: var(--dw-role-text-link);
+}
+
+/* The filter sheet: each group a card of radio rows, the amount a full-width field. */
+[data-layout="compact"] .filter-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-xl);
+}
+
+[data-layout="compact"] .filter-sheet-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-xs);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+[data-layout="compact"] .filter-sheet-legend {
+  margin-bottom: var(--dw-space-xs);
+  padding: 0;
+  font-size: var(--dw-type-footnote-medium-size);
+  font-weight: var(--dw-type-footnote-medium-weight);
+  line-height: var(--dw-type-footnote-medium-line);
+  color: var(--dw-role-text-secondary);
+}
+
+/* The choices as wrapping pills: a glance shows every one, a tap picks one. */
+[data-layout="compact"] .filter-sheet-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .filter-sheet-option {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--compact-tap);
+  padding: 0 var(--dw-space-l);
+  border-radius: var(--dw-radius-capsule);
+  background: var(--dw-role-neutral-tint);
+  color: var(--dw-role-text-primary);
+  font-size: var(--dw-type-subhead-medium-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+}
+
+[data-layout="compact"] .filter-sheet-option input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+}
+
+[data-layout="compact"] .filter-sheet-option:has(input:checked) {
+  background: var(--dw-role-accent);
+  color: var(--dw-role-text-on-hero);
+}
+
+[data-layout="compact"] .filter-sheet-option:has(input:focus-visible) {
+  outline: 2px solid var(--dw-role-accent);
+  outline-offset: 2px;
+}
+
+[data-layout="compact"] .filter-sheet-amount-field {
+  position: relative;
+  display: block;
+}
+
+[data-layout="compact"] .filter-sheet-amount {
+  width: 100%;
+  height: var(--compact-tap);
+  box-sizing: border-box;
+  padding-inline-end: calc(var(--dw-space-l) + 5ch);
+}
+
+/* The unit inside the field's end, as the amount's own suffix. */
+[data-layout="compact"] .filter-sheet-unit {
+  position: absolute;
+  top: 50%;
+  inset-inline-end: var(--dw-space-m);
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-subhead-size);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+/* The error's line is kept, empty, so a mistake moves nothing. */
+[data-layout="compact"] .filter-sheet-note {
+  min-height: var(--dw-type-footnote-line);
+}
+
+[data-layout="compact"] .filter-sheet-actions {
+  margin-top: var(--dw-space-xl);
+}
+
+/* "More filters": the tax category and the minimum open above the row, so the row stays put. The
+   groups take the sheet's gap inside their own height, so opening adds nothing in its first frame. */
+[data-layout="compact"] .filter-sheet-more-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-xl);
+  margin-top: calc(-1 * var(--dw-space-xl));
+}
+
+[data-layout="compact"] .filter-sheet-more-groups > :first-child {
+  margin-top: var(--dw-space-xl);
+}
+
+[data-layout="compact"] .filter-sheet-more-groups[hidden] {
+  display: none;
+}
+
+[data-layout="compact"] .filter-sheet-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dw-space-s);
+  width: 100%;
+  min-height: var(--compact-tap);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dw-role-text-primary);
+  font-size: var(--dw-type-body-size);
+  font-weight: var(--dw-type-headline-weight);
+  line-height: var(--dw-type-body-line);
+  text-align: start;
+  cursor: pointer;
+}
+
+[data-layout="compact"] .filter-sheet-more-count {
+  color: var(--dw-role-text-secondary);
+}
+
+[data-layout="compact"] .filter-sheet-more-chevron {
+  flex: none;
+  color: var(--dw-role-text-secondary);
+  transition: transform 200ms var(--compact-ease);
+}
+
+[data-layout="compact"] .filter-sheet-more[aria-expanded="true"] .filter-sheet-more-chevron {
+  transform: rotate(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] .filter-sheet-more-chevron {
+    transition: none;
+  }
+}
+
+/* Day sections: the day sticks under the top bar while its rows scroll; the rows sit on one card. */
+[data-layout="compact"] :is(.page-activity, .page-overview) .tx-groups {
+  gap: var(--dw-space-l);
+}
+
+[data-layout="compact"] :is(.page-activity, .page-overview) .tx-group {
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+/* One day heading for Home and Activity: it starts where its card and the page's title do. */
+[data-layout="compact"] :is(.page-activity, .page-overview) .tx-group-header {
+  min-height: 0;
+  padding-block: var(--dw-space-xs);
+  padding-inline: 0;
+}
+
+/* Activity's heading sticks, its band reaching the screen's edges while its text keeps the inset. */
+[data-layout="compact"] .page-activity .tx-group-header {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  margin: 0 calc(-1 * var(--compact-gutter-end)) 0 calc(-1 * var(--compact-gutter-start));
+  padding: var(--dw-space-xs) var(--compact-gutter-end) var(--dw-space-xs) var(--compact-gutter-start);
+  background: var(--dw-role-canvas);
+}
+
+[data-layout="compact"] :is(.page-activity, .page-overview) .tx-group-day {
+  font-size: var(--dw-type-subhead-medium-size);
+  font-weight: var(--dw-type-headline-weight);
+  line-height: var(--dw-type-subhead-medium-line);
+}
+
+[data-layout="compact"] :is(.page-activity, .page-overview) .tx-group-weekday {
+  font-size: var(--dw-type-footnote-size);
+}
+
+/* One History card for Home and Activity, drawn as every card on Home is, with as much room under
+   its last row as over its first. */
+[data-layout="compact"] :is(.page-activity, .page-overview) .tx-group-rows {
+  overflow: hidden;
+  padding: var(--dw-space-xs);
+  border-radius: var(--ph-radius-card);
+  background: var(--dw-role-card);
+  box-shadow: var(--ph-card-shadow), inset 0 0 0 1px var(--ph-card-ring);
+}
+
+/* ------------------------------------------------------------------ transaction details */
+
+/* The hero: the icon, what it was, the amount large, then the date beside a status pill. */
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-summary {
+  gap: var(--dw-space-xs);
+  padding: var(--dw-space-xs) 0 var(--dw-space-s);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-summary > .icon,
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-summary > svg:first-child {
+  width: 44px;
+  height: 44px;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-title {
+  font-size: var(--dw-type-headline-size);
+  font-weight: var(--dw-type-headline-weight);
+  line-height: var(--dw-type-headline-line);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-amount {
+  font-size: var(--dw-type-large-title-size);
+  font-weight: var(--dw-type-large-title-weight);
+  line-height: var(--dw-type-large-title-line);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-status {
+  row-gap: var(--dw-space-xs);
+  margin-top: var(--dw-space-xxs);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-status > .tx-detail-state::before {
+  content: none;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-state {
+  order: -1;
+  padding: var(--dw-space-xxxs) var(--dw-space-s);
+  border-radius: var(--dw-radius-capsule);
+  background: var(--dw-role-accent-tint);
+  color: var(--dw-role-text-link);
+  font-size: var(--dw-type-caption1-medium-size);
+  font-weight: var(--dw-type-caption1-medium-weight);
+  line-height: var(--dw-type-caption1-medium-line);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-state:is([data-state="confirmed"], [data-state="confirming"], [data-tone="final"]):not([data-tone="progress"]) {
+  background: var(--dw-role-success-tint);
+  color: var(--dw-role-success-text);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-state.is-problem {
+  background: var(--dw-role-danger-tint);
+  color: var(--dw-role-danger);
+}
+
+/* The pill leads the line, so the dot goes before what follows it. */
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-status > .tx-detail-state + *::before {
+  content: none;
+}
+
+/* The explorer moves from under the amount to the links card. */
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-summary > .tx-detail-explorer,
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-summary > [data-testid="tx-detail-explorer-error"] {
+  display: none;
+}
+
+/* Facts read as a phone's key-value list: the label at the start, the value at the end, wrapping
+   under its own column when long. */
+[data-layout="compact"] [data-testid="tx-detail"] .detail-list {
+  padding-block: 0;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .detail-row {
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--dw-space-m);
+  min-height: var(--compact-tap);
+  padding: var(--dw-space-s) 0;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .detail-label {
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .detail-value {
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--dw-space-xxs);
+  min-width: 0;
+  text-align: end;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .detail-value .copy-value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--dw-space-xxs);
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* At a large text size a label and its value no longer share a line: the label goes over its
+   value, each on one line, the value whole or cut in its middle (A-57). The threshold is in the
+   card's own text size, so it follows the OS setting, not the phone's width alone. */
+[data-layout="compact"] [data-testid="tx-detail"] :is(.detail-list, .tx-notes) {
+  container-type: inline-size;
+}
+
+@container (max-width: 18em) {
+  [data-layout="compact"] [data-testid="tx-detail"] .detail-row:not(:is([data-testid="tx-detail-contact"], [data-testid="tx-detail-swap"])) {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--dw-space-xxxs);
+  }
+
+  [data-layout="compact"] [data-testid="tx-detail"] .detail-row:not(:is([data-testid="tx-detail-contact"], [data-testid="tx-detail-swap"])) > .detail-value {
+    justify-content: flex-start;
+    text-align: start;
+  }
+
+  [data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0;
+  }
+
+  [data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field > :is(input, textarea, .tx-note-readonly),
+  [data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field .tx-tax-menu {
+    grid-column: 1;
+    grid-row: 2;
+    text-align: start;
+  }
+
+  [data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field.tx-tax-field .tx-tax-menu {
+    grid-column: 1;
+    grid-row: 2;
+    justify-self: start;
+  }
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .detail-note {
+  flex-basis: 100%;
+  font-size: var(--dw-type-footnote-size);
+}
+
+/* The contact, or the swap, takes the row's width under its label: beside it, its icon and button
+   leave the name or the amounts a few letters. */
+[data-layout="compact"] [data-testid="tx-detail"] :is([data-testid="tx-detail-contact"], [data-testid="tx-detail-swap"]) {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dw-space-xs);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] :is([data-testid="tx-detail-contact"], [data-testid="tx-detail-swap"]) .detail-value {
+  justify-content: flex-start;
+  text-align: start;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-contact {
+  flex: 1;
+  min-width: 0;
+}
+
+/* View swap goes under the amounts where it would part one from its unit. */
+[data-layout="compact"] [data-testid="tx-detail"] [data-testid="tx-detail-swap"] .tx-detail-contact {
+  flex-wrap: wrap;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] [data-testid="tx-detail-swap"] .tx-detail-contact-names {
+  flex-basis: 10.5em;
+}
+
+/* A swap's name holds its amount: at a large text size it takes a second line, never an ellipsis. */
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-heading > .tx-detail-title {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+/* A shortened value is a button that shows the whole of it; on the narrowest screens even the
+   shortened form gives way at its end rather than push past the edge. */
+[data-layout="compact"] .identifier-reveal {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+  min-height: var(--compact-tap);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  overflow-wrap: anywhere;
+}
+
+[data-layout="compact"] .identifier-reveal[aria-expanded="true"],
+[data-layout="compact"] .identifier-reveal[aria-expanded="true"] bdi {
+  flex: 1 1 auto;
+  overflow: visible;
+  white-space: normal;
+  word-break: break-all;
+}
+
+[data-layout="compact"] .identifier-reveal[aria-expanded="true"] {
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+/* Label and note edit in place: a row each, the field borderless at the row's end, no Save button. */
+[data-layout="compact"] [data-testid="tx-detail"] .tx-notes {
+  display: block;
+  padding-block: 0;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--dw-space-m);
+  min-height: var(--compact-tap);
+  padding: var(--dw-space-xxs) 0;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field > label,
+[data-layout="compact"] [data-testid="tx-detail"] .tx-notes-head {
+  grid-column: 1;
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-notes-head {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-notes-head label {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-notes-head .placeholder-note {
+  font-size: var(--dw-type-caption1-size);
+  line-height: var(--dw-type-caption1-line);
+  color: var(--dw-role-success-text);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field input,
+[data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field textarea {
+  grid-column: 2;
+  grid-row: 1;
+  min-height: var(--compact-tap);
+  padding: var(--dw-space-s) 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  text-align: end;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field textarea {
+  field-sizing: content;
+  max-height: 160px;
+  resize: none;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field :is(input, textarea):focus {
+  outline: none;
+  text-align: start;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field:has(:is(input, textarea):focus) {
+  box-shadow: inset 0 -2px 0 var(--dw-role-accent);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field > .dash-button {
+  display: none;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .tx-notes-field > .field-error {
+  grid-column: 1 / -1;
+}
+
+/* Explorer and Share: rows with a chevron, as a phone's settings links. */
+[data-layout="compact"] .tx-detail-links {
+  margin: 0;
+  padding: 0 var(--dw-layout-card-padding);
+  border-radius: var(--dw-radius-card);
+  list-style: none;
+}
+
+[data-layout="compact"] .tx-detail-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 50px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dw-role-text-link);
+  font-size: var(--dw-type-body-size);
+  line-height: var(--dw-type-body-line);
+  text-align: start;
+}
+
+/* Details is a row like the links above it (A-23): the same height, type and colour. */
+[data-layout="compact"] .tx-detail-links .details-sheet-row.tx-detail-link {
+  gap: var(--dw-space-s);
+  padding: 0;
+  border-radius: 0;
+  color: var(--dw-role-text-primary);
+  font-size: var(--dw-type-body-size);
+  font-weight: var(--dw-type-body-weight);
+  line-height: var(--dw-type-body-line);
+}
+
+[data-layout="compact"] .tx-detail-link:disabled {
+  color: var(--dw-role-plain-content-disabled);
+}
+
+[data-layout="compact"] .tx-detail-link-chevron {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--dw-role-text-tertiary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* It points the way the row goes on: mirrored right to left, as every disclosure chevron (A-67). */
+[data-layout="compact"][dir="rtl"] .tx-detail-link-chevron {
+  transform: scaleX(-1);
+}
+
+/* A grouped list: the sheet is the canvas, its cards stand on it, in dark as in light. */
+[data-layout="compact"] .sheet[data-testid="tx-detail"] {
+  background: var(--dw-role-canvas);
+  --ph-sheet-surface: var(--dw-role-canvas);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .card-l1 {
+  background: var(--dw-role-card);
+}
+
+/* The address under the title repeats the facts' first row on a phone: the row keeps it. */
+[data-layout="compact"] [data-testid="tx-detail"] .tx-detail-who[data-address] {
+  display: none;
+}
+
+/* ------------------------------------------------------------------ lock screen */
+
+/* The phone's lock screen: the brand at the top; over a wallet the phone's prompt opens, one
+   Unlock button low in the column; over a passphrase, the field with Unlock right under it, above
+   the keyboard; Quick Receive and Scan to Pay in the thumb zone at the foot. "For mixing only" is
+   a window's (a phone keeps mixing under CoinJoin's own setting). */
+[data-layout="compact"] .lock-screen {
+  bottom: var(--keyboard-inset, 0px);
+  display: block;
+  padding: 0;
+  overflow-y: auto;
+}
+
+[data-layout="compact"] .lock-column {
+  box-sizing: border-box;
+  align-items: stretch;
+  gap: var(--dw-space-s);
+  width: 100%;
+  max-width: 440px;
+  min-height: 100%;
+  margin-inline: auto;
+  padding: calc(var(--safe-top) + var(--dw-space-xxl)) var(--compact-gutter-end) max(var(--dw-space-l), calc(var(--safe-bottom) + var(--dw-space-xs))) var(--compact-gutter-start);
+}
+
+[data-layout="compact"] .lock-column > :is(.lock-logo, .network-capsule) {
+  align-self: center;
+}
+
+[data-layout="compact"] .lock-logo {
+  width: 148px;
+  height: 40px;
+  margin-bottom: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .lock-title {
+  margin-top: var(--dw-space-xxl);
+}
+
+/* Over a wallet the phone's prompt opens: its emblem and the greeting in the middle of the screen. */
+[data-layout="compact"] .lock-hero {
+  display: grid;
+  place-items: center;
+  align-self: center;
+  width: 104px;
+  height: 104px;
+  margin-top: var(--dw-space-xxl);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--dw-role-text-on-hero) 12%, transparent);
+}
+
+[data-layout="compact"] .lock-hero + .lock-title {
+  margin-top: var(--dw-space-l);
+}
+
+[data-layout="compact"] .lock-hero-glyph {
+  width: 56px;
+  height: 56px;
+  fill: none;
+  stroke: var(--dw-role-text-on-hero);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+[data-layout="compact"] .lock-prompt {
+  margin-bottom: var(--dw-space-s);
+}
+
+[data-layout="compact"] .lock-form {
+  position: relative;
+  flex: 0 0 auto;
+  gap: var(--dw-space-s);
+  margin-top: var(--dw-space-s);
+}
+
+/* No field: the button sits low, near the thumb. */
+[data-layout="compact"] .lock-form:not([data-typing]) {
+  margin-top: auto;
+}
+
+[data-layout="compact"] .lock-field {
+  height: 52px;
+  padding-inline-end: calc(var(--compact-tap) + var(--dw-space-xs));
+  font-size: var(--dw-type-body-size);
+}
+
+/* Show or hide the passphrase, inside the field's end. */
+[data-layout="compact"] .lock-reveal {
+  position: absolute;
+  top: 4px;
+  inset-inline-end: 4px;
+  display: grid;
+  place-items: center;
+  width: var(--compact-tap);
+  height: var(--compact-tap);
+  padding: 0;
+  border: 0;
+  border-radius: var(--dw-radius-text-field);
+  background: transparent;
+  color: var(--dw-c-gray400);
+}
+
+[data-layout="compact"] .lock-reveal .toolbar-icon {
+  width: 22px;
+  height: 22px;
+}
+
+[data-layout="compact"] .lock-check {
+  display: none;
+}
+
+[data-layout="compact"] .lock-error:empty {
+  min-height: 0;
+}
+
+[data-layout="compact"] .lock-form .dash-button-large {
+  min-height: 52px;
+}
+
+[data-layout="compact"] :is([data-testid="lock-biometric"], [data-testid="lock-device"]) {
+  gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .lock-biometric-glyph {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Forgot passphrase (and "Use passphrase instead"): quiet text buttons. */
+[data-layout="compact"] .lock-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--dw-space-xs) var(--dw-space-l);
+}
+
+[data-layout="compact"] :is(.lock-links, .lock-form) > .dash-button-tintedWhite:not(.dash-button-large) {
+  min-height: var(--compact-tap);
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-layout="compact"] :is(.lock-title, .lock-prompt) {
+  text-align: center;
+}
+
+/* Quick Receive and Scan to Pay: two tiles in the thumb zone, as the official wallets have them. */
+[data-layout="compact"] .lock-quick {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  gap: var(--dw-space-s);
+  margin-top: var(--dw-space-l);
+}
+
+[data-layout="compact"] .lock-column:has(.lock-form[data-typing]) .lock-quick {
+  margin-top: auto;
+}
+
+[data-layout="compact"] .lock-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--dw-space-xs);
+  min-height: 76px;
+  padding: var(--dw-space-s);
+  border: 0;
+  border-radius: var(--dw-radius-card);
+  background: color-mix(in srgb, var(--dw-role-text-on-hero) 12%, transparent);
+  color: var(--dw-role-text-on-hero);
+  font: inherit;
+  font-size: var(--dw-type-subhead-size);
+  font-weight: 500;
+  line-height: var(--dw-type-subhead-line);
+}
+
+[data-layout="compact"] .lock-tile[data-pressed] {
+  background: color-mix(in srgb, var(--dw-role-text-on-hero) 20%, transparent);
+}
+
+[data-layout="compact"] .lock-tile:disabled {
+  opacity: 0.5;
+}
+
+/* While the keyboard is up the brand and the tiles step aside, so the field and Unlock keep the room. */
+[data-layout="compact"]:is([style*="--keyboard-inset"], [data-keyboard]) :is(.lock-column > .lock-logo, .lock-column > .network-capsule, .lock-quick) {
+  display: none;
+}
+
+[data-layout="compact"]:is([style*="--keyboard-inset"], [data-keyboard]) .lock-column {
+  padding-top: calc(var(--safe-top) + var(--dw-space-l));
+}
+
+[data-layout="compact"] .lock-form .dash-button[data-testid="lock-submit"]:disabled {
+  background: color-mix(in srgb, var(--dw-role-text-on-hero) 16%, transparent);
+  color: color-mix(in srgb, var(--dw-role-text-on-hero) 60%, transparent);
+}
+
+/* ------------------------------------------------------------------ Home */
+
+/* What only a window draws (Home's Filter button: a phone links See all instead). */
+[data-layout="compact"] .regular-only {
+  display: none;
+}
+
+/* The balance: the whole amount and its first two decimals carry the weight; the rest of the
+   precision the unit settings ask for stays, quieter. */
+[data-layout="compact"] .page-overview .hero-amount .amount-minor {
+  font-size: 0.5em;
+  font-weight: var(--dw-type-title3-medium-weight);
+  opacity: var(--dw-opacity-hero-secondary-text);
+}
+
+[data-layout="compact"] .page-overview .hero-fiat {
+  margin-top: calc(-1 * var(--dw-space-xxs));
+  font-size: var(--dw-type-callout-medium-size);
+  font-weight: var(--dw-type-callout-medium-weight);
+}
+
+/* Dash alone (W4): no breakdown; what is pending is one quiet line under the fiat that opens its sheet. */
+[data-layout="compact"] .page-overview .hero-pending {
+  min-height: var(--compact-tap);
+  padding: 0 var(--dw-space-s);
+  border-radius: var(--dw-radius-capsule);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+  opacity: 0.85;
+}
+
+/* The breakdown: one strip, each pool a column split by hairlines, its amount first in weight. */
+[data-layout="compact"] .page-overview .hero-breakdown {
+  display: flex;
+  gap: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-radius: var(--dw-radius-standard);
+}
+
+/* Each pool takes the width its amount needs, and they share what is left; past the screen's
+   width the strip scrolls sideways rather than cutting an amount. */
+[data-layout="compact"] .page-overview .hero-breakdown > :is(.breakdown-cell, .breakdown-slot) {
+  position: relative;
+  flex: 1 0 auto;
+}
+
+[data-layout="compact"] .page-overview .hero-breakdown .breakdown-cell {
+  padding: var(--dw-space-s) var(--dw-space-sm);
+}
+
+[data-layout="compact"] .page-overview .hero-breakdown > :is(.breakdown-cell, .breakdown-slot):not(:first-child)::before {
+  content: "";
+  position: absolute;
+  inset-block: var(--dw-space-s);
+  inset-inline-start: 0;
+  border-inline-start: 1px solid color-mix(in srgb, var(--dw-role-text-on-hero) 22%, transparent);
+}
+
+[data-layout="compact"] .page-overview .hero-breakdown .breakdown-title {
+  font-size: var(--dw-type-caption1-medium-size);
+  font-weight: var(--dw-type-caption1-medium-weight);
+  letter-spacing: 0.01em;
+}
+
+[data-layout="compact"] .page-overview .hero-breakdown .breakdown-amounts .amount {
+  font-size: var(--dw-type-subhead-medium-size);
+  font-weight: var(--dw-type-headline-weight);
+}
+
+[data-layout="compact"] .page-overview .hero-breakdown .breakdown-subtitle {
+  font-size: var(--dw-type-caption2-size);
+  line-height: var(--dw-type-caption2-line);
+}
+
+/* History's header: the title, and See all at its end. */
+[data-layout="compact"] .page-overview .history-header {
+  align-items: center;
+  min-height: var(--compact-tap);
+}
+
+[data-layout="compact"] .page-overview .history-title {
+  font-size: var(--dw-type-title3-size);
+  font-weight: var(--dw-type-title3-weight);
+  line-height: var(--dw-type-title3-line);
+  color: var(--dw-role-text-primary);
+}
+
+[data-layout="compact"] .history-see-all {
+  min-height: var(--compact-tap);
+  padding: 0 var(--dw-space-xxs);
+  border: 0;
+  background: none;
+  color: var(--dw-role-text-link);
+  font-size: var(--dw-type-subhead-medium-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+}
+
+/* ------------------------------------------------------------------ the wallet switcher */
+
+/* On a phone the switcher's menu is a bottom sheet over a scrim, its rows under the thumb. The top
+   bar lifts above the tab bar while it is open. */
+[data-layout="compact"] .compact-topbar:has(.wallet-menu) {
+  z-index: var(--z-overlay);
+}
+
+[data-layout="compact"] .wallet-menu-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-menu);
+  background: var(--dw-role-overlay);
+  animation: compact-fade 200ms ease-out;
+}
+
+[data-layout="compact"] .compact-topbar .wallet-menu {
+  inset: auto 0 0;
+  max-height: min(75dvh, calc(100dvh - var(--safe-top) - var(--dw-layout-compact-top-bar-height)));
+  padding: calc(var(--dw-space-xl) + var(--dw-space-xs)) max(var(--dw-space-s), var(--safe-right)) calc(var(--dw-space-l) + var(--safe-bottom)) max(var(--dw-space-s), var(--safe-left));
+  border: 0;
+  border-radius: var(--dw-layout-compact-sheet-radius) var(--dw-layout-compact-sheet-radius) 0 0;
+  background: var(--dw-role-card);
+  animation: compact-sheet-in 240ms var(--compact-ease);
+}
+
+[data-layout="compact"] .compact-topbar .wallet-menu::before {
+  content: "";
+  position: absolute;
+  top: var(--dw-space-xs);
+  left: 50%;
+  width: 36px; /* the OS grabber */
+  height: 5px;
+  border-radius: var(--dw-radius-grabber);
+  background: var(--dw-role-separator);
+  transform: translateX(-50%);
+}
+
+[data-layout="compact"] .compact-topbar .wallet-menu-item {
+  min-height: 52px;
+  padding-inline: var(--dw-space-m);
+  border-radius: var(--dw-radius-standard);
+  font-size: var(--dw-type-body-size);
+}
+
+[data-layout="compact"] .compact-topbar .wallet-menu-action {
+  color: var(--dw-role-text-link);
+}
+
+/* Closing, it slides back down as its dimming fades, as a sheet does (components/sheetExit.ts, `useClosing`);
+   nothing in it takes a tap meanwhile. */
+[data-layout="compact"] .wallet-menu-scrim[data-closing] {
+  animation: compact-scrim-out 200ms ease-in forwards;
+  pointer-events: none;
+}
+
+[data-layout="compact"] .compact-topbar .wallet-menu[data-closing] {
+  animation: compact-sheet-out 200ms ease-in forwards;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] :is(.wallet-menu-scrim, .compact-topbar .wallet-menu) {
+    animation: none;
+  }
+}
+
+/* ------------------------------------------------------------------ onboarding */
+
+/* The flow ends at the keyboard's top edge, so a step's action stays reachable while typing. */
+[data-layout="compact"] .onboarding {
+  bottom: var(--keyboard-inset, 0px);
+}
+
+[data-layout="compact"] .onboarding-panel {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+
+/* The header of a step with Back: Back on the wordmark's centre line (not the wordmark-and-chip
+   block's), and the network chip a full step above the step bars. Welcome's and the notice's
+   headers, with no Back, stay as they are. */
+[data-layout="compact"] .onboarding-header {
+  row-gap: var(--dw-space-m);
+  margin-bottom: var(--dw-space-l);
+}
+
+[data-layout="compact"] .onboarding-header:has([data-testid="onboarding-back"]) {
+  align-items: start;
+}
+
+[data-layout="compact"] .onboarding-header:has([data-testid="onboarding-back"]) > .onboarding-header-side {
+  display: flex;
+  height: var(--onboarding-logo-height, 30px);
+  align-items: center;
+  overflow: visible;
+}
+
+/* The step indicator: one bar per step under the brand, the ones done in the accent. */
+[data-layout="compact"] .onboarding-progress {
+  display: flex;
+  grid-column: 1 / -1;
+  gap: var(--dw-space-xxs);
+  width: 100%;
+}
+
+[data-layout="compact"] .onboarding-progress-step {
+  flex: 1 1 0;
+  height: 4px;
+  border-radius: var(--dw-radius-capsule);
+  background: var(--dw-role-progress-track);
+  transition: background-color 200ms ease-out;
+}
+
+[data-layout="compact"] .onboarding-progress-step[data-done] {
+  background: var(--dw-role-accent);
+}
+
+[data-layout="compact"] .onboarding-body {
+  display: flex;
+  flex-direction: column;
+}
+
+/* The step's own action sits at the foot of the screen, under the thumb, whatever the step's height. */
+[data-layout="compact"] .onboarding-body > .dash-button-large:last-child,
+[data-layout="compact"] .onboarding-body > .dash-button-large:has(+ .onboarding-note:last-child),
+[data-layout="compact"] .onboarding-body form:last-child > .dash-button-large[type="submit"]:last-child {
+  margin-top: auto;
+}
+
+[data-layout="compact"] .onboarding-body form:last-child {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+
+[data-layout="compact"] .onboarding-body .dash-button-large {
+  min-height: 52px;
+}
+
+/* Welcome: the mark, the name and one line of what it is for, centred; the choices at the foot. */
+[data-layout="compact"] .welcome-art {
+  display: grid;
+  place-items: center;
+  align-self: center;
+  width: 96px;
+  height: 96px;
+  margin-top: auto;
+  border-radius: 28px; /* the app-icon squircle at this size */
+  background: var(--dw-role-accent);
+  box-shadow: var(--dw-shadow-floating);
+  color: var(--dw-role-text-on-hero);
+  font-size: 22px;
+}
+
+[data-layout="compact"] .welcome-mark {
+  width: 58%;
+  fill: currentColor;
+}
+
+[data-layout="compact"] [data-testid="onboarding-welcome"] > .welcome-art + .onboarding-title {
+  margin-top: var(--dw-space-l);
+}
+
+[data-layout="compact"] [data-testid="onboarding-welcome"] .onboarding-title {
+  font-size: var(--dw-type-large-title-size);
+  font-weight: var(--dw-type-large-title-weight);
+  line-height: var(--dw-type-large-title-line);
+  text-align: center;
+}
+
+/* The narrowest phones keep the greeting on one line. */
+@media (max-width: 379px) {
+  [data-layout="compact"] [data-testid="onboarding-welcome"] .onboarding-title {
+    font-size: var(--dw-type-title1-size);
+    line-height: var(--dw-type-title1-line);
+  }
+}
+
+[data-layout="compact"] [data-testid="onboarding-welcome"] .onboarding-actions {
+  gap: var(--dw-space-s);
+}
+
+/* A file restore is the rarer way in on a phone: a quiet third choice under the two buttons. */
+[data-layout="compact"] [data-testid="onboarding-restore-file"] {
+  min-height: var(--compact-tap);
+  background: transparent;
+}
+
+[data-layout="compact"] .onboarding-advanced > summary {
+  min-height: var(--compact-tap);
+  align-content: center;
+}
+
+/* A phone's first welcome is a brand screen: hero blue edge to edge, the Dash mark on a white coin,
+   the title, Create in white and "I already have a wallet" beside it. The network
+   and the rarer ways in wait under Advanced options. */
+[data-layout="compact"] .onboarding[data-hero] {
+  background: var(--dw-role-hero);
+  color: var(--dw-role-text-on-hero);
+}
+
+[data-layout="compact"] .onboarding[data-hero] .onboarding-panel {
+  background: transparent;
+}
+
+[data-layout="compact"] .onboarding[data-hero] .onboarding-logo {
+  background-color: var(--dw-role-text-on-hero);
+}
+
+[data-layout="compact"] .onboarding[data-hero] .welcome-art {
+  width: 132px;
+  height: 132px;
+  border-radius: 50%;
+  background: var(--dw-role-text-on-hero);
+  box-shadow: 0 0 0 14px color-mix(in srgb, var(--dw-role-text-on-hero) 12%, transparent), 0 0 0 30px color-mix(in srgb, var(--dw-role-text-on-hero) 6%, transparent);
+  color: var(--dw-role-hero);
+  font-size: 30px;
+}
+
+[data-layout="compact"] .onboarding[data-hero] .welcome-art + .onboarding-title {
+  margin-top: var(--dw-space-xxl);
+}
+
+[data-layout="compact"] .onboarding[data-hero] :is(.onboarding-title, .onboarding-advanced, .onboarding-advanced .check-row, .network-picker, .form-problem):not(.sheet *) {
+  color: var(--dw-role-text-on-hero);
+}
+
+[data-layout="compact"] .onboarding[data-hero] .onboarding-advanced > summary,
+[data-layout="compact"] .onboarding[data-hero] .onboarding-advanced :is(.form-hint, .settings-hint, p) {
+  color: color-mix(in srgb, var(--dw-role-text-on-hero) calc(var(--dw-opacity-hero-secondary-text) * 100%), transparent);
+}
+
+/* White buttons on the hero blue carry the hero's own blue: the token's lighter blue is 3.3:1 on white. */
+[data-layout="compact"] .onboarding[data-hero] [data-testid="onboarding-create"]:not(:disabled),
+[data-layout="compact"] .lock-screen .dash-button-filledWhiteBlue:not(:disabled) {
+  background: var(--dw-c-button-filled-white-background);
+  color: var(--dw-role-hero);
+}
+
+[data-layout="compact"] .onboarding[data-hero] :is([data-testid="onboarding-restore"], [data-testid="onboarding-restore-file"]):not(:disabled, .sheet *) {
+  background: var(--dw-c-white-alpha10);
+  box-shadow: inset 0 0 0 1px var(--dw-c-white-alpha20);
+  color: var(--dw-c-button-plain-white-content);
+}
+
+/* Why a phone without a screen lock gets a passphrase: one plain sentence, not a coloured box. */
+[data-layout="compact"] [data-testid="onboarding-device-no-lock"] {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dw-role-text-secondary);
+}
+
+/* Wallet ready (shown on a phone only when it has more to say): a check on a green disc. */
+[data-layout="compact"] .onboarding-success-art {
+  display: grid;
+  place-items: center;
+  align-self: center;
+  width: 96px;
+  height: 96px;
+  margin-top: auto;
+  border-radius: 50%;
+  background: var(--dw-role-success-tint);
+}
+
+[data-layout="compact"] .onboarding-success-glyph {
+  width: 52px;
+  height: 52px;
+  fill: none;
+  stroke: var(--dw-role-success);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+[data-layout="compact"] .onboarding-success-art ~ :is(.onboarding-title, .onboarding-text) {
+  text-align: center;
+}
+
+/* The foot: a pinned action sits a short step above the home indicator, not a band of empty space
+   (compact.css adds the inset on top of a 20 px margin); the lock screen's column does the same. */
+[data-layout="compact"] .onboarding-panel {
+  padding-bottom: max(var(--dw-space-l), calc(var(--safe-bottom) + var(--dw-space-xs)));
+}
+
+/* Protect your wallet: the phone's unlock method as the step's emblem, the two choices at the foot. */
+[data-layout="compact"] .onboarding-protect-art {
+  display: grid;
+  place-items: center;
+  align-self: center;
+  width: 104px;
+  height: 104px;
+  margin-top: auto;
+  border-radius: 50%;
+  background: var(--dw-role-accent-tint);
+}
+
+/* One emblem size and colour on every first-run step (Face ID, a fingerprint, the backup's key). */
+[data-layout="compact"] .onboarding-protect-art {
+  color: var(--dw-role-accent);
+}
+
+[data-layout="compact"] .onboarding-protect-art :is(.lock-hero-glyph, .vicon) {
+  width: 48px;
+  height: 48px;
+  stroke: currentColor;
+}
+
+/* The key is long and flat: on the diagonal it fills the square as the face does. */
+[data-layout="compact"] .onboarding-protect-art .onboarding-protect-key {
+  transform: rotate(-45deg);
+}
+
+[data-layout="compact"] .onboarding-protect-art ~ :is(.onboarding-title, .onboarding-text, .onboarding-note, .form-problem) {
+  text-align: center;
+}
+
+/* First run's quiet links (Advanced options, Use a passphrase instead) take a whole target: 44 pt on
+   iOS, 48 dp on Android. */
+[data-layout="compact"][data-os="android"] :is(.pin-step-foot, .advanced-link) {
+  min-height: 48px;
+}
+
+/* Choices whose label can wrap: the radio sits on the first line, as Export's do; a one-line choice
+   is a full tap tall with its line centred, and a longer one grows downwards. */
+[data-layout="compact"] .check-row:has(> input[type="radio"]) {
+  align-items: flex-start;
+  padding-block: calc((var(--compact-tap) - var(--dw-type-subhead-line)) / 2);
+}
+
+[data-layout="compact"] .scan-start {
+  gap: 0;
+}
+
+/* The legend on the labels' edge, as every other label. */
+[data-layout="compact"] .scan-start-title {
+  padding-inline: 0;
+}
+
+[data-layout="compact"] .scan-start > :not(.check-row) {
+  margin-block: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .check-row > input[type="radio"] {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: calc((var(--dw-type-subhead-line) - 20px) / 2) 0 0;
+}
+
+[data-layout="compact"] .onboarding-protect-art ~ .onboarding-actions {
+  gap: var(--dw-space-s);
+  margin-top: auto;
+}
+
+/* The phrase: two columns of numbered words on cards that never move, large enough to copy by hand. */
+[data-layout="compact"] .phrase-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--dw-space-xs);
+  padding: 0;
+  background: none;
+}
+
+[data-layout="compact"] .phrase-cell {
+  min-height: 40px;
+  padding: 0 var(--dw-space-s);
+  align-items: center;
+  border-radius: var(--dw-radius-small);
+  background: var(--dw-role-neutral-tint);
+  font-size: var(--dw-type-body-size);
+}
+
+/* Verify: the slots in two columns, the word chips large enough to tap without a miss. */
+[data-layout="compact"] .verify-slot {
+  min-height: var(--compact-tap);
+}
+
+[data-layout="compact"] .verify-chips {
+  gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .verify-chip {
+  min-height: var(--compact-tap);
+  padding: 0 var(--dw-space-l);
+  font-size: var(--dw-type-body-size);
+}
+
+/* The message under the chips, centred as the step is; its line is kept. */
+[data-layout="compact"] [data-testid="verify-mistake"] {
+  min-height: var(--dw-type-footnote-line);
+  text-align: center;
+}
+
+/* Restore: the phrase field with Paste beside its label; the suggestions keep one reserved row under
+   it, and dock above the keyboard while it is up. */
+/* The verdict line sits right under the field, in the suggestions' row while they are not in the
+   flow (none, or over the keyboard); the last row always keeps a line, so a verdict moves nothing. */
+[data-layout="compact"] .phrase-input {
+  display: grid;
+  grid-template-rows: auto calc(var(--compact-tap) + var(--dw-space-xs)) minmax(var(--dw-type-footnote-line), auto);
+  gap: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .phrase-input-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .phrase-paste {
+  min-height: var(--compact-tap);
+  padding: 0 var(--dw-space-xs);
+  border: 0;
+  background: none;
+  color: var(--dw-role-text-link);
+  font-size: var(--dw-type-subhead-medium-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+}
+
+[data-layout="compact"] .phrase-textarea {
+  min-height: 132px;
+  resize: none;
+}
+
+[data-layout="compact"] .phrase-suggestions {
+  grid-row: 2;
+  flex-wrap: nowrap;
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+/* In the page (not docked over the keyboard), the chips scroll to the screen's edge, not the
+   gutter's, and rest at the gutter. */
+[data-layout="compact"]:not([style*="--keyboard-inset"], [data-keyboard]) .phrase-suggestions {
+  margin-inline: calc(-1 * var(--compact-gutter-start)) calc(-1 * var(--compact-gutter-end));
+  padding-inline: var(--compact-gutter-start) var(--compact-gutter-end);
+  scroll-padding-inline: var(--compact-gutter-start) var(--compact-gutter-end);
+}
+
+/* First run's restore keeps no empty row for the chips: the verdict line sits right under the field
+   and the next line (the extra-word hint) right under it; the chips, while a word is typed without
+   the keyboard (over the keyboard they dock, below), float over what follows, never moving it. */
+[data-layout="compact"] .onboarding-body .phrase-input {
+  position: relative;
+  grid-template-rows: auto minmax(var(--dw-type-footnote-line), auto);
+}
+
+[data-layout="compact"] .onboarding-body .phrase-input > [aria-live] {
+  grid-row: 2;
+  align-self: start;
+}
+
+[data-layout="compact"]:not([style*="--keyboard-inset"], [data-keyboard]) .onboarding-body .phrase-suggestions {
+  position: absolute;
+  top: 100%;
+  inset-inline: 0;
+  z-index: var(--z-raised);
+  min-height: calc(var(--compact-tap) + var(--dw-space-xs));
+  background: var(--dw-role-card);
+}
+
+/* While the chips float there over an unfinished phrase, the line and the link under them step aside
+   (their room kept), so no half-covered text shows below them. A phrase Continue can take never hides
+   them: its chips are gone (phrase.tsx), and this rule does not match it either. */
+[data-layout="compact"]:not([style*="--keyboard-inset"], [data-keyboard]) .onboarding-body .phrase-input:not([data-valid]):has(> .phrase-suggestions) + .onboarding-note,
+[data-layout="compact"]:not([style*="--keyboard-inset"], [data-keyboard]) .onboarding-body .phrase-input:not([data-valid]):has(> .phrase-suggestions) + .onboarding-note + [data-testid="restore-advanced"] {
+  visibility: hidden;
+}
+
+[data-layout="compact"] .phrase-input > [aria-live] {
+  grid-row: 3;
+}
+
+[data-layout="compact"] .phrase-input:not(:has(> .phrase-suggestions)) > [aria-live],
+[data-layout="compact"]:is([style*="--keyboard-inset"], [data-keyboard]) .phrase-input > [aria-live] {
+  grid-row: 2;
+  align-self: start;
+}
+
+[data-layout="compact"] .phrase-input > [aria-live] > .form-problem {
+  margin: 0;
+}
+
+[data-layout="compact"] .phrase-suggestion {
+  flex: none;
+  min-height: var(--compact-tap);
+  padding: 0 var(--dw-space-l);
+  font-size: var(--dw-type-body-size);
+}
+
+[data-layout="compact"]:is([style*="--keyboard-inset"], [data-keyboard]) .phrase-suggestions {
+  position: fixed;
+  inset-inline: 0;
+  bottom: var(--keyboard-inset, 0px);
+  z-index: var(--z-popover);
+  padding: var(--dw-space-xxs) var(--compact-gutter-end) var(--dw-space-xxs) var(--compact-gutter-start);
+  border-top: 1px solid var(--dw-role-separator);
+  background: var(--dw-role-card-raised);
+}
+
+/* Inputs and outputs: the reference on its own line, then the address and the amount. */
+[data-layout="compact"] [data-testid="tx-detail"] .io-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: var(--dw-space-xxxs);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .io-row > .io-ref {
+  grid-column: 1 / -1;
+  color: var(--dw-role-text-secondary);
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .io-row .copy-value {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Every line of an input or output is one line, its copy button at the row's end, and an output's
+   "Yours" a chip after its address, never words that wrap (A-26, A-27). */
+[data-layout="compact"] .io-row > .io-ref.mono {
+  font-family: inherit;
+}
+
+[data-layout="compact"] .io-row .copy-value {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+}
+
+/* The reference and the amount share the first line; the address has the second to itself. */
+[data-layout="compact"] [data-testid="tx-detail"] .io-row > .io-ref {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+/* An input with no amount: its reference has the line to itself, its copy at the row's end. */
+[data-layout="compact"] [data-testid="tx-detail"] .io-row:not(:has(> :nth-child(3))) > .io-ref {
+  grid-column: 1 / -1;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .io-row > :nth-child(3) {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .io-row > :nth-child(2) {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+[data-layout="compact"] .io-row > .io-address {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-xs);
+  min-width: 0;
+}
+
+[data-layout="compact"] .io-row > .io-address > .copy-value {
+  display: contents;
+}
+
+[data-layout="compact"] .io-row > .io-address .address-line {
+  flex: 0 1 auto;
+}
+
+[data-layout="compact"] .io-row > .io-address .copy-button {
+  order: 2;
+  margin-inline-start: auto;
+}
+
+[data-layout="compact"] .io-own {
+  order: 1;
+  flex: none;
+  padding: 1px var(--dw-space-xs);
+  border-radius: var(--dw-radius-capsule);
+  background: var(--dw-role-neutral-tint);
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-caption1-medium-size);
+  font-weight: var(--dw-type-caption1-medium-weight);
+  line-height: var(--dw-type-caption1-medium-line);
+}
+
+/* Home's attention cards: one stack of rounded cards with the page's gap; a card's actions go under
+   its text rather than squeezing it into a column beside them. */
+[data-layout="compact"] .page-overview .home-notices > * {
+  border-radius: var(--dw-radius-card);
+}
+
+/* The gap above each card is its own, the tray's room above the first making up the rest (compact.css): a card
+   keeps its gap whichever goes before it, so one collapsing out of the stack moves no other by a jump. */
+[data-layout="compact"] .page-overview .home-notices > * {
+  margin-block-start: var(--dw-space-m);
+}
+
+[data-layout="compact"] .protocol-advisory-banner {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  column-gap: var(--dw-space-s);
+  row-gap: var(--dw-space-s);
+  margin-bottom: 0;
+}
+
+[data-layout="compact"] .protocol-advisory-banner > .protocol-advisory-actions {
+  grid-column: 2;
+  justify-content: flex-start;
+}
+
+/* A pending payment's address reads in its row's own type, on the title's one line. */
+[data-layout="compact"] .route-to > .address-line {
+  justify-content: flex-start;
+  font: inherit;
+  letter-spacing: inherit;
+}
+
+/* A one-line notice keeps its action beside its line. */
+[data-layout="compact"] .protocol-advisory-banner.is-line {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+[data-layout="compact"] .protocol-advisory-banner.is-line > .protocol-advisory-actions {
+  grid-column: 3;
+  gap: var(--dw-space-xxs);
+}
+
+[data-layout="compact"] .protocol-advisory-banner.is-line .notice-dismiss {
+  width: var(--compact-tap);
+  height: var(--compact-tap);
+}
+
+[data-layout="compact"] .protocol-advisory-banner .dash-button {
+  min-height: 36px;
+}
+
+/* ------------------------------------------------------------------ sync and balance sheets */
+
+/* Sync progress (A-51) and a balance's sheet (A-50): the sheet is the canvas and its lists stand on it
+   as cards, each fact a label at the start and its value at the end, rows parted by a hairline from
+   the text's start to the card's edge. */
+[data-layout="compact"] .sheet:is([data-testid="sync-sheet"], [data-testid="balance-info-sheet"]) {
+  background: var(--dw-role-canvas);
+  --ph-sheet-surface: var(--dw-role-canvas);
+}
+
+[data-layout="compact"] [data-testid="sync-sheet"] .detail-list,
+[data-layout="compact"] [data-testid="balance-info-sheet"] .exact-balances {
+  margin: 0;
+  padding: 0 0 0 var(--ph-row-inset);
+  border: 0;
+  border-radius: var(--ph-radius-card);
+  background: var(--dw-role-card);
+  box-shadow: none;
+}
+
+[data-layout="compact"] [data-testid="sync-sheet"] .detail-row,
+[data-layout="compact"] [data-testid="balance-info-sheet"] .exact-balances > .detail-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--dw-space-m);
+  min-height: var(--ph-row-min);
+  margin: 0;
+  padding: var(--ph-row-pad-block) var(--ph-row-inset) var(--ph-row-pad-block) 0;
+  border: 0;
+}
+
+[data-layout="compact"] [data-testid="sync-sheet"] .detail-row + .detail-row,
+[data-layout="compact"] [data-testid="balance-info-sheet"] .exact-balances > .detail-row + .detail-row {
+  border-top: var(--ph-hairline) solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] [data-testid="sync-sheet"] .detail-label {
+  color: var(--dw-role-text-primary);
+  font-size: var(--ph-body-size);
+  line-height: var(--ph-body-line);
+}
+
+[data-layout="compact"] [data-testid="sync-sheet"] .detail-value {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--ph-body-size);
+  font-weight: var(--dw-type-body-weight);
+  line-height: var(--ph-body-line);
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+/* A figure never breaks inside itself (A2-06): the value keeps its line beside the label, whose words
+   wrap to make room; only when even the label's longest word leaves too little does the value go under
+   it, whole, wrapping only between words. */
+[data-layout="compact"] [data-testid="sync-sheet"] .detail-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+[data-layout="compact"] [data-testid="sync-sheet"] .detail-row > .detail-label {
+  flex: 1 1 0%;
+}
+
+[data-layout="compact"] [data-testid="sync-sheet"] .detail-row > .detail-value {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-inline-start: auto;
+  overflow-wrap: normal;
+}
+
+[data-layout="compact"] [data-testid="sync-sheet"] .sheet-body > :is(section, dl) + :is(section, dl) {
+  margin-top: var(--dw-space-s);
+}

@@ -71,7 +71,7 @@ const SURFACES: Record<string, { scenario: string; show: (page: Page) => Promise
     show: async (page) => {
       await page.getByTestId("sidebar-receive").click();
       await page.getByTestId("shielded-receive-open").click();
-      return [page.getByTestId("shielded-receive-qr"), page.getByTestId("shielded-receive-address").getByRole("button")];
+      return [page.getByTestId("shielded-receive-qr"), page.getByTestId("shielded-receive-copy")];
     },
   },
   "payment request": {

@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { CLUB, FRIEND, KEY_OTHER, KEY_VOTING } from "../src/fixture/masternodes";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, fontsReady, THEMES, trackPageErrors } from "./helpers";
+import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors } from "./helpers";
 
 // MG-10 S1 tracking on the fixture: Track a masternode, Add keys (a voting key too: MG-00 D13
 // amended for 1.0), Keys you added with Remove, Stop tracking, and a tracked masternode voting on
@@ -32,14 +32,14 @@ async function addKey(page: Page, key: string) {
   await sheet.getByTestId("mn-add-key-submit").click();
 }
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`add a voting key to a tracked masternode ${theme}: checked, listed, then it can vote; 0 serious axe issues`, async ({ page }) => {
     const errors = await open(page, "mn-track", theme);
     await expect(page.getByTestId(`mn-row-${CLUB}`)).toHaveAttribute("aria-current", "true");
     await expect(page.getByTestId("mn-vote")).toBeDisabled();
     await expect(pane(page)).toContainText("Its voting key is not in this wallet");
     await page.getByTestId("mn-more").click();
-    await expect(page.getByRole("menuitem")).toHaveText(["Rename…", "Copy ProTx hash", "Service update or revoke…", "Add keys…", "Stop tracking"]);
+    await expect(page.getByRole("menuitem")).toHaveText(["Rename", "Copy ProTx hash", "Service update or revoke", "Add keys", "Stop tracking"]);
     await page.getByTestId("mn-more-add-keys").click();
     const sheet = page.getByTestId("mn-add-key-sheet");
     await expect(sheet.getByTestId("mn-add-key-role")).toContainText("Voting key");
@@ -87,7 +87,7 @@ for (const theme of THEMES) {
     await page.getByTestId("proposal-vote").click();
     const sheet = page.getByTestId("vote-sheet");
     await expect(sheet.getByTestId("vote-node-c1c1c1c1")).toContainText("key you added");
-    await expect(sheet.getByTestId("vote-node-b2b2b2b2")).toContainText("key in this wallet · voting key 2");
+    await expect(sheet.getByTestId("vote-node-b2b2b2b2")).toContainText("voting key 2");
     await fontsReady(page);
     expect(await seriousAxeViolations(page)).toEqual([]);
     await page.getByTestId("vote-outcome-yes").click();
@@ -107,7 +107,7 @@ test("remove an added voting key: it asks first, then it leaves Keys you added a
   await page.getByTestId("mn-key-remove-voting").click();
   const confirm = page.getByTestId("mn-remove-key-sheet");
   await expect(confirm).toContainText("Remove the voting key?");
-  await expect(confirm).toContainText("This deletes it from DashPay Desktop on this computer, for every wallet. It isn't in your backups, so keep your own copy if you'll need it again.");
+  await expect(confirm).toContainText("This deletes it from this computer, for every wallet. Backups don't include it: keep your own copy.");
   // Nothing is deleted before Confirm, and Cancel keeps the key.
   expect(await detaches()).toBe(0);
   await confirm.getByRole("button", { name: "Cancel" }).click();
@@ -132,7 +132,7 @@ test("an attach onto a role that got a key meanwhile is refused, and the key the
     m.attached[club] = [{ role: "voting", keyId: m.expected[club].voting!, check: "matched" }];
   }, CLUB);
   await addKey(page, KEY_OTHER);
-  await expect(page.getByTestId("mn-add-key-error")).toHaveText("A voting key is already added for this masternode on this computer. Remove it first.");
+  await expect(page.getByTestId("mn-add-key-error")).toHaveText("A voting key is already added for this masternode. Remove it first.");
   await page.getByTestId("mn-add-key-sheet").getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByTestId("mn-key-added-voting")).toContainText("Voting key · matches");
   expect(errors).toEqual([]);
@@ -143,7 +143,7 @@ test("Stop tracking warns that any added keys go while they can't be read", asyn
   await page.getByTestId("mn-more").click();
   await page.getByTestId("mn-more-untrack").click();
   await expect(page.getByTestId("mn-untrack-keys")).toHaveText(
-    "Any keys you added for it are deleted from DashPay Desktop on this computer, for every wallet. They aren't in your backups, so keep your own copy if you'll need them again.",
+    "Any keys you added for it are deleted from this computer. Keep your own copy if you'll need them.",
   );
   expect(errors).toEqual([]);
 });

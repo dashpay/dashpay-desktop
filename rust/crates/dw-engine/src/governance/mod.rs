@@ -9,6 +9,7 @@
 pub(crate) mod collateral;
 mod contested;
 mod errors;
+mod kept_votes;
 mod proposals;
 mod reads;
 mod records;
@@ -26,8 +27,8 @@ pub use records::{
     CurrentVoteRow, GovernanceClock, GovernanceInfo, GovernanceSyncPhase, GovernanceSyncState,
     MasternodeType, MyProposal, MyProposalState, ProposalCounts, ProposalDetail, ProposalDraft,
     ProposalField, ProposalPreview, ProposalQuery, ProposalRow, ProposalScope, ProposalStatus,
-    RawVote, SignalTallies, SubmitRefusal, SubmitWait, SuperblockDate, VoteCast, VoteOutcome,
-    VoteRelayed, VoteSignal, VoteTally, VotingMasternode, WeightRange,
+    RawVote, SignalTallies, SubmitRefusal, SubmitWait, SuperblockDate, UnsentVote, VoteCast,
+    VoteOutcome, VoteRelayed, VoteSignal, VoteTally, VotingMasternode, WeightRange,
 };
 
 use crate::{DashNetwork, EngineError, NetworkSession};

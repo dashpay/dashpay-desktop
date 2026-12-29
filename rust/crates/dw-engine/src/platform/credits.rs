@@ -37,6 +37,10 @@ pub struct CostTable {
     /// `duffs × credits_per_duff` less this (m4 §7 item 46).
     pub top_up_fee: u64,
     pub top_up_min_duffs: u64,
+    /// What a Platform address must hold besides the amount to pay a
+    /// top-up of it by itself, in credits: what the fee source keeps for
+    /// the fee Platform takes. A top-up from Shielded moves it along.
+    pub platform_top_up_reserve: u64,
     /// At or below this balance the credits are low.
     pub low_credits: u64,
     /// Below this balance the credits are depleted: no DashPay action fits.
@@ -79,9 +83,8 @@ pub struct TopUpOutcome {
 
 /// Where a top-up's asset lock stands once the call returns. Past the
 /// funding, nothing is lost: the lock stays tracked until Platform's
-/// proved apply takes it (or the user resolves an unknown one),
-/// `pending_top_ups` lists it and `resume_top_up` (or Tools ▸ Repair
-/// "Finish transfers") applies it.
+/// proof shows it used, `pending_top_ups` lists it and `resume_top_up`
+/// (or Tools ▸ Repair "Finish transfers") applies it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TopUpState {
@@ -92,12 +95,13 @@ pub enum TopUpState {
         balance: Option<u64>,
     },
     /// The lock was applied before (the library holds Platform's proved
-    /// apply): nothing was added now. `balance` is read afresh.
+    /// apply, or Platform's proved state shows the lock used): nothing was
+    /// added now. `balance` is read afresh.
     AlreadyApplied { balance: Option<u64> },
     /// Platform answered that the lock is taken, an answer nothing
     /// proves: nothing was added now, and the lock stays pending
-    /// (`consumption_unknown` once the library holds it final) until a
-    /// proved apply or `resolve_top_up`. `balance` is read afresh.
+    /// (`consumption_unknown` once the library holds it final) until
+    /// Platform's proof settles it. `balance` is read afresh.
     ConsumptionUnknown { balance: Option<u64> },
     /// The lock is out with no proof yet (InstantSend did not lock it in
     /// its window; a ChainLock will).
@@ -123,8 +127,12 @@ pub struct PendingTopUp {
     /// consumption by Platform is not known (a restart lost its apply, or
     /// Platform answered "already consumed" without proof). It blocks the
     /// identity's top-ups until `resume_top_up` applies it with proof or
-    /// the user resolves it (`resolve_top_up`).
+    /// Platform's proved state shows it used.
     pub consumption_unknown: bool,
+    /// Platform proved the lock unused in this session, whatever a call was
+    /// answered before without a proof: nothing was added yet.
+    #[serde(default)]
+    pub proved_unused: bool,
 }
 
 /// A top-up funding of the wallet whose outcome is unknown: its step reads
@@ -164,6 +172,11 @@ pub enum FundAmount {
     /// Every final coin of the funding accounts (BIP44, BIP32, DashPay
     /// receiving), the fee out of the lock.
     All,
+    /// As `All`, and the CoinJoin account 0 coins a move of mixed coins
+    /// takes, as their own leg (`CoreMax::mixed_duffs`): the user asked to
+    /// include mixed coins. Quote only, as `All` is: no one lock pools the
+    /// two, so the mixed leg goes as a move of mixed coins, first.
+    AllWithMixed,
     /// Execute a Core Max quote for this exact set of inputs.
     QuotedAll { coin_set: [u8; 32] },
 }
@@ -180,6 +193,9 @@ pub struct CoreMax {
     pub arriving_duffs: u64,
     /// Identifier of the final outpoints used by this quote.
     pub coin_set: [u8; 32],
+    /// The CoinJoin account's coins in the plan (`AllWithMixed` only;
+    /// 0 otherwise): the mixed leg, moved as a move of mixed coins.
+    pub mixed_duffs: u64,
 }
 
 /// Why Max would still refuse the combined plan if the arriving coins confirmed.
@@ -264,13 +280,15 @@ pub struct WithdrawToPlatformQuote {
 pub struct TopUpFromPlatformQuote {
     /// What the identity gains: the claims of the inputs.
     pub credits: u64,
-    /// dpp's minimum fee for the plan's inputs, an estimate ("about"):
-    /// Platform meters the fee at execution and takes it from input 0's
-    /// remainder, with no cap.
+    /// dpp's minimum fee for the plan's inputs, an estimate: Platform
+    /// meters the fee at execution and takes it from input 0's remainder.
     pub fee_credits: u64,
-    /// `credits` plus all that input 0 keeps (at least three times the
-    /// estimate), which the fee can take: the most it debits, the grant's
-    /// cap; not what the copy shows.
+    /// `credits` plus the most the fee can take (#2276): a bound on the fee
+    /// Platform meters for the plan's inputs
+    /// (`credit_costs::top_up_metered_bound`). Platform takes only the fee
+    /// it meters, from what input 0 keeps when the top-up executes, so while
+    /// the bound holds this is the most the top-up takes. The grant's cap,
+    /// shown as "Total, up to".
     pub debit_credits: u64,
     /// Each address (bech32m) with its claim, input 0 (the fee source)
     /// first, in `PlatformAddress` order.
@@ -384,11 +402,17 @@ impl DashPay {
         .await
     }
 
-    /// The wallet's top-up locks Platform has not taken, oldest first.
+    /// The wallet's top-up locks Platform has not taken, oldest first. One
+    /// an earlier install of the seed sent is listed once Platform's proved
+    /// state shows it unused: this starts that check when one is due
+    /// (`restored_locks.rs`), which ends in a Platform change when it learnt
+    /// something.
     pub async fn pending_top_ups(&self) -> Result<Vec<PendingTopUp>, CreditsError> {
         let wallet = self.wallet_id;
         topup::on_lib(&self.session, wallet, move |session, lib| async move {
-            Ok(topup::pending(&session, wallet, &*lib).await?)
+            let pending = topup::pending(&session, wallet, &*lib).await?;
+            super::restored_locks::start(&session, wallet);
+            Ok(pending)
         })
         .await
     }
@@ -419,10 +443,10 @@ impl DashPay {
         .await
     }
 
-    /// The user's resolution of the `consumption_unknown` top-up lock
-    /// `txid` (they saw its credits arrive): it no longer pends or blocks
-    /// the identity's top-ups. `resume_top_up` and "Finish transfers" still
-    /// apply it, so a lock Platform had not taken is not lost.
+    /// Settles the `consumption_unknown` top-up lock `txid`, whose credits
+    /// the user saw arrive, once Platform's proved state shows it used: it
+    /// no longer pends or blocks the identity's top-ups. One shown unused
+    /// keeps pending, as does one with no proved answer.
     pub async fn resolve_top_up(&self, txid: String) -> Result<(), CreditsError> {
         let wallet = self.wallet_id;
         topup::on_lib(&self.session, wallet, move |session, lib| async move {

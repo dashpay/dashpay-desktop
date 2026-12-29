@@ -8,6 +8,7 @@ import {
   channelTitle,
   contactsOwner,
   findContact,
+  fullName,
   groups,
   initials,
   moveFocus,
@@ -16,7 +17,6 @@ import {
   networkSearchState,
   relationTitle,
   rowChips,
-  unverifiedWarning,
   rowNote,
   setupHint,
   shortId,
@@ -58,7 +58,7 @@ const hit = (n: number, relation: UserHit["relation"] = "stranger"): UserHit => 
 describe("Contacts view model", () => {
   it("IOS-072 shows the main identity's contacts, a contested identity's, and the Join prompt without one", () => {
     expect(contactsOwner({ kind: "ready", main: "M" })).toEqual({ kind: "identity", identity: "M" });
-    expect(contactsOwner({ kind: "contestPending", identity: "C", label: "al", endsAt: null, votePollMs: null })).toEqual({ kind: "identity", identity: "C" });
+    expect(contactsOwner({ kind: "contestPending", identity: "C", label: "al", endsAt: null, votePollMs: null, others: [] })).toEqual({ kind: "identity", identity: "C" });
     expect(contactsOwner({ kind: "noIdentity", reason: "watchOnly" })).toEqual({ kind: "join", reason: "watchOnly" });
     expect(contactsOwner({ kind: "registering", draft: "1" })).toEqual({ kind: "registering" });
     expect(contactsOwner(undefined)).toEqual({ kind: "starting" });
@@ -70,7 +70,7 @@ describe("Contacts view model", () => {
   it("IOS-072 groups requests, contacts, pending and hidden in that order, with iOS's titles, empty ones dropped", () => {
     const l = list({ requests: [summary(1), summary(2)], contacts: [summary(3)], hidden: [summary(4)] });
     const g = groups(l, { hiddenOpen: false, searching: false });
-    expect(g.map((x) => x.title)).toEqual(["Contact Requests (2)", "My Contacts", "Hidden (1)"]);
+    expect(g.map((x) => x.title)).toEqual(["Contact requests (2)", "My contacts", "Hidden (1)"]);
     expect(g.map((x) => x.open)).toEqual([true, true, false]);
     expect(g.map((x) => x.collapsible)).toEqual([false, false, true]);
     expect(groups(l, { hiddenOpen: true, searching: false }).at(-1)!.open).toBe(true);
@@ -82,12 +82,30 @@ describe("Contacts view model", () => {
   it("IOS-072 names a row by alias, display name, username, else the short id, with @username under it", () => {
     expect(shownName(summary(1, { alias: " Judy (work) ", displayName: "Judy", username: "judy" }))).toBe("Judy (work)");
     expect(shownName(summary(1, { alias: " ", displayName: "Bob Builder", username: "bob" }))).toBe("Bob Builder");
-    expect(shownName(summary(1, { username: "dave" }))).toBe("dave");
+    expect(shownName(summary(1, { username: "dave" }))).toBe("@dave");
     expect(shownName(summary(7))).toBe(shortId(ID(7)));
     expect(shortId("4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF")).toBe("4EfA9J…iSeF");
     expect(subtitle(summary(1, { displayName: "Bob Builder", username: "bob" }))).toBe("@bob");
     expect(subtitle(summary(1, { username: "dave" }))).toBeNull();
-    expect(subtitle(summary(1, { displayName: "X" }))).toBeNull();
+    expect(subtitle(summary(7))).toBeNull();
+  });
+
+  it("tells a display name from the username it copies, and says who is behind it", () => {
+    const named = { displayName: "dave", username: null };
+    expect([shownName(summary(7, named)), subtitle(summary(7, named))]).toEqual(["dave", shortId(ID(7))]);
+    // The username itself is written with its @, which no display name starts with.
+    expect([shownName(summary(1, { username: "dave" })), subtitle(summary(1, { username: "dave" }))]).toEqual(["@dave", null]);
+    expect(subtitle(summary(1, { displayName: "dave", username: "dave" }))).toBe("@dave");
+    // The user's own alias is first, and the person is still beside it.
+    expect([shownName(summary(7, { alias: "Mum" })), subtitle(summary(7, { alias: "Mum" }))]).toEqual(["Mum", shortId(ID(7))]);
+  });
+
+  it("puts the name and who it is in one line, each in its own direction", () => {
+    expect(fullName(summary(1, { displayName: "Bob Builder", username: "bob" }))).toBe("Bob Builder (@bob)");
+    expect(fullName(summary(7, { displayName: "bob" }))).toBe(`bob (${shortId(ID(7))})`);
+    expect(fullName(summary(1, { username: "bob" }))).toBe("@bob");
+    expect(fullName(summary(7))).toBe(shortId(ID(7)));
+    expect(fullName(summary(1, { displayName: "דנה", username: "dana" }))).toBe("\u2068דנה\u2069 (\u2066@dana\u2069)");
   });
 
   it("IOS-072 avatar initials: first and last word, letters only, ? without any", () => {
@@ -123,22 +141,16 @@ describe("Contacts view model", () => {
     expect(networkSearchState({ ...idle, typed: "zqx", asked: "zqx", failed: true, noneFor: "zq" })).toBe("error");
   });
 
-  it("IOS-072 marks the channel and trust on rows; requests and pending say which way they go", () => {
-    expect(rowChips(summary(1, { channel: "setupPending" })).map((c) => c.text)).toEqual(["Setting up"]);
-    expect(rowChips(summary(1, { channel: "broken", unverified: true })).map((c) => c.text)).toEqual(["Payments unavailable", "Unverified"]);
+  it("IOS-072 marks the channel on rows, never the data's trust; requests and pending say which way they go", () => {
+    expect(rowChips(summary(1, { channel: "setupPending" }))).toEqual([]);
+    expect(rowChips(summary(1, { channel: "broken", unverified: true })).map((c) => c.text)).toEqual(["Payments unavailable"]);
+    expect(rowChips(summary(1, { unverified: true }))).toEqual([]);
     // A request has no channel yet.
     expect(rowChips(summary(1, { relation: "pendingIncoming", channel: "notEstablished" }))).toEqual([]);
     expect(rowNote({ relation: "pendingIncoming" })).toBe("Request received");
     expect(rowNote({ relation: "pendingOutgoing" })).toBe("Request sent");
     expect(rowNote({ relation: "ignored" })).toBe("Ignored");
     expect(rowNote({ relation: "contact" })).toBeNull();
-  });
-
-  it("warns beside Accept and Send Contact Request for a profile not yet verified, and only then (H-09)", () => {
-    expect(unverifiedWarning("accept", true)).toBe("DashPay Desktop can't check this profile yet. You can still accept. Payments to this contact wait until their details are checked.");
-    expect(unverifiedWarning("send", true)).toBe("DashPay Desktop can't check this profile yet. You can still send the request. Payments to this contact wait until their details are checked.");
-    expect(unverifiedWarning("accept", false)).toBeNull();
-    expect(unverifiedWarning("send", false)).toBeNull();
   });
 
   it("AND-090 offers Android's four orders, by name first", () => {
@@ -150,6 +162,8 @@ describe("Contacts view model", () => {
     expect(networkPrefix("")).toBeNull();
     expect(networkPrefix(" a ")).toBeNull();
     expect(networkPrefix(" al ")).toBe("al");
+    expect(networkPrefix("@al")).toBe("al");
+    expect(networkPrefix("@a")).toBeNull();
     // Two characters, not two UTF-16 units.
     expect(networkPrefix("𝒜")).toBeNull();
   });
@@ -192,8 +206,8 @@ describe("Contacts view model", () => {
 
   it("IOS-072 says why contacts still set up: unlock when unlocked for mixing only, finishing when unlocked", () => {
     expect(setupHint(1, "unlockedMixingOnly")).toEqual({ kind: "unlock", text: "Unlock to finish setting up 1 contact" });
-    expect(setupHint(3, "unlocked")).toEqual({ kind: "finishing", text: "Finishing the setup of 3 contacts…" });
-    expect(setupHint(2, "unencrypted")?.kind).toBe("finishing");
+    expect(setupHint(3, "unlocked")).toBeNull();
+    expect(setupHint(2, "unencrypted")).toBeNull();
     expect(setupHint(0, "unlockedMixingOnly")).toBeNull();
     expect(setupHint(undefined, "unlocked")).toBeNull();
     expect(setupHint(2, undefined)).toBeNull();

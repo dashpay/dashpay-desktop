@@ -1,5 +1,5 @@
 // Scan with Camera: a live preview of the computer's camera whose frames go to the same decoder as a
-// dropped or pasted image (`scan_qr_image`, dw-desktop's rqrr). The camera runs only while the sheet
+// dropped or pasted image (`scan_qr_image`, dw-desktop's rqrr + rxing fallback). The camera runs only while the sheet
 // is open: closing it, an error and the first frame with a QR code all stop every track. The codes go
 // back to the screen that opened the sheet, which checks them as it checks an image's: nothing is sent.
 
@@ -7,7 +7,7 @@ import { bytesToBase64 } from "../app/files";
 import { Model } from "../onboarding/model";
 
 /** The decoder gets a frame scaled to at most this many pixels on its longer side. */
-export const FRAME_MAX_SIDE = 1024;
+export const FRAME_MAX_SIDE = 1600;
 /** The pause between one frame's decode and the next frame. */
 export const FRAME_INTERVAL_MS = 150;
 
@@ -37,6 +37,8 @@ export interface CameraEnv {
   media: CameraMedia | undefined;
   /** A frame (a PNG or JPEG, base64) to its QR codes' texts; throws when there are none. */
   decode: (image: string) => Promise<string[]>;
+  /** Start on the camera facing away from the user (a phone's). */
+  rear?: boolean;
   wait?: (ms: number) => Promise<void>;
 }
 
@@ -101,8 +103,10 @@ export class CameraScanModel extends Model {
     this.#go({ kind: "starting" });
     let stream: MediaStream;
     try {
-      const video: MediaTrackConstraints = { width: { ideal: 1280 }, height: { ideal: 720 } };
+      const video: MediaTrackConstraints = { width: { ideal: 1920 }, height: { ideal: 1080 } };
       if (deviceId) video.deviceId = { exact: deviceId };
+      // A phone points its back camera at a code, not its selfie camera.
+      else if (this.env.rear) video.facingMode = { ideal: "environment" };
       stream = await media.getUserMedia({ video, audio: false });
     } catch (e) {
       if (seq !== this.#seq) return;
@@ -186,6 +190,13 @@ export class CameraScanModel extends Model {
     return this.#start(this.#device, true);
   }
 
+  /** The live preview never showed a frame (showStream): the camera stops and counts as not starting. */
+  stalled() {
+    if (this.state.kind !== "live") return;
+    this.#release();
+    this.#go({ kind: "unavailable" });
+  }
+
   /** The sheet closed: the camera stops now and nothing more is decoded. */
   close() {
     this.#release();
@@ -237,6 +248,66 @@ const listCameras = (devices: MediaDeviceInfo[]): CameraOption[] =>
 
 function stopTracks(stream: MediaStream) {
   for (const track of stream.getTracks()) track.stop();
+}
+
+/** `HTMLMediaElement.HAVE_CURRENT_DATA`: the video has a frame to show. */
+const HAVE_CURRENT_DATA = 2;
+/** How long a preview may show no frame before it is given its stream again. */
+export const PREVIEW_STALL_MS = 1500;
+/** How many times a preview with no frame is given its stream again. */
+export const PREVIEW_REATTACHES = 3;
+/** How long a preview may show no frame, the window in view, before the camera counts as not
+ * starting: long enough for a slow real camera's first frame. */
+export const PREVIEW_GIVE_UP_MS = 15_000;
+
+export interface PreviewEnv {
+  /** Whether the window is out of view, where a preview shows no frame and nothing is counted. */
+  hidden?: () => boolean;
+  setTimer?: (run: () => void, ms: number) => unknown;
+  clearTimer?: (timer: unknown) => void;
+}
+
+const windowHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+
+/** Shows `stream` in `video`. WebKit sometimes never starts a stream it was given (no frame, and
+ * `play()` never settles) until it is given the stream again: a preview with no frame after
+ * `PREVIEW_STALL_MS` gets it again, up to `PREVIEW_REATTACHES` times, and `onStalled` runs once it
+ * has shown none for `PREVIEW_GIVE_UP_MS`. The watch ends at the first frame, when the camera's track ends or is muted, or
+ * with the returned stop. */
+export function showStream(video: HTMLVideoElement, stream: MediaStream | null, onStalled: () => void, env: PreviewEnv = {}): () => void {
+  video.srcObject = stream;
+  if (!stream) return () => undefined;
+  void video.play().catch(() => undefined);
+  const hidden = env.hidden ?? windowHidden;
+  const setTimer = env.setTimer ?? ((run, ms) => setTimeout(run, ms));
+  const clearTimer = env.clearTimer ?? ((timer) => clearTimeout(timer as ReturnType<typeof setTimeout>));
+  let reattached = 0;
+  let waited = 0;
+  let timer: unknown = null;
+  const check = () => {
+    timer = null;
+    if (video.readyState >= HAVE_CURRENT_DATA) return;
+    const track = stream.getVideoTracks()[0];
+    if (!track || track.readyState !== "live" || track.muted) return;
+    if (hidden()) {
+      timer = setTimer(check, PREVIEW_STALL_MS);
+      return;
+    }
+    waited += PREVIEW_STALL_MS;
+    if (waited >= PREVIEW_GIVE_UP_MS) return onStalled();
+    if (reattached < PREVIEW_REATTACHES) {
+      reattached += 1;
+      video.srcObject = null;
+      video.srcObject = stream;
+      void video.play().catch(() => undefined);
+    }
+    timer = setTimer(check, PREVIEW_STALL_MS);
+  };
+  timer = setTimer(check, PREVIEW_STALL_MS);
+  return () => {
+    if (timer !== null) clearTimer(timer);
+    timer = null;
+  };
 }
 
 /** The frame `video` shows, scaled to `FRAME_MAX_SIDE`, as a base64 JPEG; `null` before it has one. */

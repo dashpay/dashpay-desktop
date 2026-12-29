@@ -15,8 +15,14 @@ function declarations(selector: string): string[] {
 }
 
 describe("a Transfer review's layout", () => {
-  it("ends with its rows: no fee note or paragraph under them", () => {
-    expect(SUMMARY).toMatch(/<\/dl>\s+<\/section>/);
+  it("ends with its rows: no fee note or paragraph under them, only a phone's Details row", () => {
+    const end = SUMMARY.lastIndexOf("</dl>");
+    const tail = SUMMARY.slice(end, SUMMARY.indexOf("</section>", end)).replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
+    expect(tail).not.toMatch(/<p\b/);
+    // Exactly the phone's Details row: every fee (`FeeParts`) and the caller's own rows (`more`), nothing else.
+    expect(tail).toMatch(
+      /^<\/dl>\s*\{phone && \(line\.parts\.length > 1 \|\| more\) && \(\s*<DetailsSheet label=\{t\("transfer\.outcome\.details"\)\} testId=\{`\$\{testId\}-details`\}>\s*\{line\.parts\.length > 1 && <FeeParts line=\{line\} duffs=\{\(v\) => phone\(v\)\.whole\} testId=\{`\$\{testId\}-fees-parts`\} \/>\}\s*\{more\}\s*<\/DetailsSheet>\s*\)\}\s*$/,
+    );
     expect(SUMMARY).not.toMatch(/<p className="[^"]*review-summary-note/);
   });
 

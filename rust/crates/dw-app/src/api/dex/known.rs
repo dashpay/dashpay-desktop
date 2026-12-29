@@ -14,6 +14,8 @@ const KNOWN_CONTRACTS: &[(&str, &str, &str)] = &[
     ("SOL", "USDC", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"),
     ("SOL", "USDT", "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"),
     ("TRON", "USDT", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"),
+    ("TON", "USDT", "EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs"),
+    ("SUI", "USDC", "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC"),
     ("BSC", "USDT", "0x55d398326f99059fF775485246999027B3197955"),
 ];
 
@@ -23,9 +25,12 @@ pub(super) fn symbol_has_id_separator(symbol: &str) -> bool {
 
 fn native_symbol(chain: &str) -> &str {
     match chain {
-        "ARB" | "BASE" | "OP" => "ETH",
+        "ARB" | "BASE" | "OP" | "SCROLL" | "HOOD" => "ETH",
+        "PLASMA" => "XPL",
         "BSC" => "BNB",
         "TRON" => "TRX",
+        "TON" => "GRAM",
+        "STELLAR" => "XLM",
         "THOR" => "RUNE",
         "MAYA" => "CACAO",
         "GNO" => "XDAI",

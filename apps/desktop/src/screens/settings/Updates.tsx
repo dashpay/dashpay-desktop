@@ -1,18 +1,17 @@
-import { useEffect, useId } from "react";
+import { useEffect } from "react";
 import { useBackend } from "../../api/queries";
 import { DashButton, DashLogo } from "../../components/basics";
+import { SwitchRow } from "../../components/adaptive";
 import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
-import { channelLocked, channelText, installClosesApp, unavailableText, updatesModel, type UpdatesModel, type UpdatesView } from "../../settings/updates";
-import { useSavePrefs } from "./General";
+import { channelLocked, installClosesApp, unavailableText, updatesModel, type UpdatesModel, type UpdatesView } from "../../settings/updates";
+import { useSavePrefs } from "./savePrefs";
 import { Hint, Problem, SettingsCard } from "./parts";
 
 export function UpdatesCard() {
   const t = useT();
   const model = useModel(updatesModel(useBackend()));
   const { prefs, save, problem: notSaved } = useSavePrefs();
-  const hint = useId();
-  const candidatesHint = useId();
   useEffect(() => void model.load(), [model]);
   const view = model.view;
   const status = model.status;
@@ -27,18 +26,14 @@ export function UpdatesCard() {
 
   const candidatesRow = status?.candidates && (
     <>
-      <label className="checkbox-row">
-        <input
-          type="checkbox"
-          data-testid="settings-updates-candidates"
-          checked={prefs.updateChannel === "candidate"}
-          disabled={channelLocked(view, model.busy)}
-          aria-describedby={candidatesHint}
-          onChange={(e) => void choose(e.target.checked)}
-        />
+      <SwitchRow
+        data-testid="settings-updates-candidates"
+        checked={prefs.updateChannel === "candidate"}
+        disabled={channelLocked(view, model.busy)}
+        onChange={(e) => void choose(e.target.checked)}
+      >
         {t("settings.updates.candidates")}
-      </label>
-      <Hint id={candidatesHint}>{t("settings.updates.candidatesHint")}</Hint>
+      </SwitchRow>
     </>
   );
 
@@ -60,22 +55,14 @@ export function UpdatesCard() {
         <>
           {/* First, as without a stable feed: ticking it adds rows below it, never above. */}
           {candidatesRow}
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              data-testid="settings-updates-auto"
-              checked={prefs.checkUpdatesAutomatically}
-              aria-describedby={hint}
-              onChange={(e) => void turn(e.target.checked)}
-            />
+          <SwitchRow
+            data-testid="settings-updates-auto"
+            checked={prefs.checkUpdatesAutomatically}
+            onChange={(e) => void turn(e.target.checked)}
+          >
             {t("settings.updates.auto")}
-          </label>
-          <Hint id={hint}>{t("settings.updates.autoHint")}</Hint>
-          {status && (
-            <p className="field-hint" data-testid={`settings-updates-channel-${status.channel}`}>
-              {channelText(status.channel)}
-            </p>
-          )}
+          </SwitchRow>
+          <Hint>{t(status?.channel === "candidate" ? "settings.updates.autoHintCandidates" : "settings.updates.autoHint")}</Hint>
           {(view.kind === "idle" || view.kind === "checking" || view.kind === "upToDate" || view.kind === "found") && (
             <div className="settings-row">
               <DashButton variant="tintedBlue" size="small" data-testid="settings-updates-check" disabled={model.busy} onClick={() => void model.check()}>
@@ -120,7 +107,6 @@ function UpdateState({ view, model }: { view: UpdatesView; model: UpdatesModel }
       return (
         <>
           {line(t(view.kind === "found" ? "settings.updates.found" : "settings.updates.downloaded", { version: view.version }))}
-          {closes && <Hint>{t("settings.updates.installClosesApp")}</Hint>}
           <div className="settings-row">
             <DashButton variant="plainBlue" size="small" data-testid="settings-updates-notes" onClick={() => void model.openNotes()}>
               {t("settings.updates.notes")}
@@ -143,7 +129,6 @@ function UpdateState({ view, model }: { view: UpdatesView; model: UpdatesModel }
       return (
         <>
           {line(t("settings.updates.installed", { version: view.version }))}
-          <Hint>{t("settings.updates.restartHint")}</Hint>
           {restart}
         </>
       );

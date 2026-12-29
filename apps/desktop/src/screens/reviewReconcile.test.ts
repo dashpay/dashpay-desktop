@@ -5,7 +5,7 @@ import type { Backend } from "../api/backend";
 import type { MixedCoinsSweepPlan, MixedShieldQuote, MoveToCoreQuote, PlatformFundQuote, PlatformShieldQuote, ShieldedSpendQuote, ShieldQuote, WithdrawQuote } from "../api/generated/types";
 import { creditsToDuffs } from "../api/pending";
 import { MoveMixedFlow, ReturnToCoreFlow, type MoveMixedApi, type ReturnToCoreApi } from "../coinjoin/move";
-import { compact, full } from "../format/amount";
+import { exact, full } from "../format/amount";
 import { MoveMixedSheet } from "./coinjoin/MoveMixedSheet";
 import { ReturnToCoreSheet } from "./coinjoin/ReturnToCoreSheet";
 import { WithdrawReview } from "./dashpay/WithdrawSheet";
@@ -17,13 +17,13 @@ import { renderWith } from "./testMarkup";
 
 const to = "yS9g2k4M6n8P1q3R5t7V9w2X4y6Z8a1B3c";
 const grant = { maxDuffs: 0, maxCredits: "0" };
-const max = { inputs: 3, leftDuffs: 0, arrivingDuffs: 0, coinSet: "set" };
+const max = { inputs: 3, leftDuffs: 0, arrivingDuffs: 0, coinSet: "set", mixedDuffs: 0 };
 const never = () => new Promise<never>(() => undefined);
 const b = new Proxy({}, { get: () => never }) as Backend;
 const network = { kind: "testnet", dirName: "testnet", unitName: "tDASH" } as const;
 const duffs = (d: number) => `${full(d, false)} tDASH`;
 const fmt = { duffs, credits: (c: string) => duffs(creditsToDuffs(c)) };
-const short = (d: number) => `${compact(d, false)} tDASH`;
+const short = (d: number) => `${exact(d, false)} tDASH`;
 /** A shown amount back in duffs, from its digits alone. */
 const parse = (shown: string) => Math.round(Number(shown.replace(/<[^>]+>/g, "").replace(/[^\d.]/g, "")) * 1e8);
 
@@ -43,11 +43,11 @@ const flat = (html: string) => html.replace(/<div[^>]*class="review-fee-popover"
 
 /** The review as shown: its headline, fees line, breakdown, Total, and what follows its rows. */
 function read(html: string, id: string): Shown {
-  const section = flat(html).match(new RegExp(`<section class="review-summary" data-testid="${id}">(.*?)</section>`))?.[1];
+  const section = flat(html).match(new RegExp(`<section class="review-summary" data-testid="${id}"[^>]*>(.*?)</section>`))?.[1];
   expect(section, id).toBeDefined();
   const row = (cls: string) => section!.match(new RegExp(`class="detail-row ${cls}"[^>]*><dt class="detail-label">(.*?)</dt><dd class="detail-value">(.*?)</dd>`));
   const fees = row("review-summary-fees");
-  const total = row("review-summary-total");
+  const total = row("review-summary-total") ?? row("review-summary-sum");
   expect(fees, id).not.toBeNull();
   expect(total, id).not.toBeNull();
   return {

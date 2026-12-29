@@ -40,6 +40,7 @@ build() {
 }
 # One retry: a Flathub hiccup while pulling the runtime and SDK would otherwise hold up every release.
 build || { echo "flatpak-bundle: build failed; retrying once" >&2; build; }
+python3 -I "$here/third-party-licenses.py" "$version" "$work/build/files/share/licenses"
 flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
   "$work/repo" "$out" "$app_id"
 echo "flatpak-bundle: $out ($(wc -c <"$out") bytes)" >&2

@@ -6,7 +6,7 @@ use std::path::Path;
 use refinery::Target;
 use rusqlite::{Connection, OpenFlags, params};
 
-use crate::{AppDb, embedded};
+use crate::{AppDb, AppDbError, embedded};
 
 const INITIAL: i64 = 2026100501;
 const DASHPAY: i64 = 2026100801;
@@ -29,6 +29,7 @@ const MG_WITHDRAWALS: i64 = 2026111002;
 const SHARED_ABANDON: i64 = 2026111901;
 const CONTACT_PAYOUT: i64 = 2026111902;
 const REGISTRATION_TEMPORARY_NAME: i64 = 2026112701;
+const TX_NOTES: i64 = 2026121101;
 
 const DP_TABLES: [&str; 11] = [
     "dp_avatar",
@@ -91,7 +92,7 @@ fn fresh_database_gets_every_migration_and_the_dp_tables() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(crate::APP_DB_FILE);
     let db = AppDb::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), REGISTRATION_TEMPORARY_NAME);
+    assert_eq!(db.schema_version().unwrap(), TX_NOTES);
     drop(db);
 
     let conn = Connection::open_with_flags(&path, OpenFlags::default()).unwrap();
@@ -119,6 +120,7 @@ fn fresh_database_gets_every_migration_and_the_dp_tables() {
             SHARED_ABANDON,
             CONTACT_PAYOUT,
             REGISTRATION_TEMPORARY_NAME,
+            TX_NOTES,
         ]
     );
     assert_eq!(tables(&conn), DP_TABLES);
@@ -160,7 +162,7 @@ fn upgrade_from_the_previous_schema_keeps_its_rows() {
     }
 
     let db = AppDb::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), REGISTRATION_TEMPORARY_NAME);
+    assert_eq!(db.schema_version().unwrap(), TX_NOTES);
     assert_eq!(db.wallet_names().unwrap(), vec![(W.into(), "Main".into())]);
     assert_eq!(
         db.label(W, crate::LabelKind::Tx, "t").unwrap().as_deref(),
@@ -197,6 +199,7 @@ fn upgrade_from_the_previous_schema_keeps_its_rows() {
             SHARED_ABANDON,
             CONTACT_PAYOUT,
             REGISTRATION_TEMPORARY_NAME,
+            TX_NOTES,
         ]
     );
     assert_eq!(tables(&conn), DP_TABLES);
@@ -214,7 +217,7 @@ fn reopening_and_rerunning_change_nothing() {
     }
     for _ in 0..3 {
         let db = AppDb::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), REGISTRATION_TEMPORARY_NAME);
+        assert_eq!(db.schema_version().unwrap(), TX_NOTES);
         db.conn()
             .execute(
                 "INSERT OR IGNORE INTO dp_main_identity (wallet_id, identity) VALUES (?1, 'id1')",
@@ -255,6 +258,7 @@ fn reopening_and_rerunning_change_nothing() {
             SHARED_ABANDON,
             CONTACT_PAYOUT,
             REGISTRATION_TEMPORARY_NAME,
+            TX_NOTES,
         ]
     );
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM dp_main_identity"), 1);
@@ -287,7 +291,7 @@ fn an_upgrade_stopped_partway_changes_nothing_and_the_next_open_finishes_it() {
         conn.execute_batch("DROP TRIGGER stop").unwrap();
     }
     let db = AppDb::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), REGISTRATION_TEMPORARY_NAME);
+    assert_eq!(db.schema_version().unwrap(), TX_NOTES);
     assert!(db.conn().prepare("SELECT 1 FROM tx_fiat").is_ok());
 }
 
@@ -314,7 +318,7 @@ fn temporary_name_outcome_upgrade_preserves_existing_registrations() {
     }
 
     let db = AppDb::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), REGISTRATION_TEMPORARY_NAME);
+    assert_eq!(db.schema_version().unwrap(), TX_NOTES);
     let rows = db.registration_rows(W).unwrap();
     let [alice, bob] = rows.as_slice() else {
         panic!("expected both registrations after upgrading: {rows:?}");
@@ -360,7 +364,7 @@ fn upgrade_from_request_username_adds_the_withdrawal_tables() {
         );
     }
     let db = AppDb::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), REGISTRATION_TEMPORARY_NAME);
+    assert_eq!(db.schema_version().unwrap(), TX_NOTES);
     assert_eq!(db.masternode_ops(W).unwrap().len(), 1);
     assert!(db.payout_barriers().unwrap().is_empty());
     assert!(!db.payout_barriers_backfilled().unwrap());
@@ -431,7 +435,7 @@ fn upgrade_backfills_shared_abandons_and_rewrites_inherited_refusals() {
         .unwrap()
         .as_secs();
     let db = AppDb::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), REGISTRATION_TEMPORARY_NAME);
+    assert_eq!(db.schema_version().unwrap(), TX_NOTES);
     let row = |n: usize| db.shared_session(W, &id(n)).unwrap().unwrap();
 
     let legacy = row(0);
@@ -602,6 +606,7 @@ fn shipped_migrations_are_unchanged() {
                 "registration_temporary_name".to_string(),
                 CHECKSUM_REGISTRATION_TEMPORARY_NAME
             ),
+            (TX_NOTES, "tx_notes".to_string(), CHECKSUM_TX_NOTES),
         ]
     );
 }
@@ -627,6 +632,7 @@ const CHECKSUM_MG_WITHDRAWALS: u64 = 8235275556707324401;
 const CHECKSUM_SHARED_ABANDON: u64 = 6131843723659947961;
 const CHECKSUM_CONTACT_PAYOUT: u64 = 16737723588251346381;
 const CHECKSUM_REGISTRATION_TEMPORARY_NAME: u64 = 16768115524980108697;
+const CHECKSUM_TX_NOTES: u64 = 2781161925251200758;
 
 #[test]
 fn journal_writes_are_idempotent_per_kind_contact_and_ref() {
@@ -1097,7 +1103,7 @@ fn verification_records_without_a_digest_verify_nothing() {
         .unwrap();
     }
     let db = AppDb::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), REGISTRATION_TEMPORARY_NAME);
+    assert_eq!(db.schema_version().unwrap(), TX_NOTES);
     assert!(db.verified_entities().unwrap().is_empty(), "the old row");
     assert_eq!(
         count(
@@ -1204,7 +1210,7 @@ fn insert_any_row(conn: &Connection, table: &str, wallet: &str) -> usize {
             ("pro_tx_hash", _) if table == "shared_mn_standby" => {
                 "'0000000000000000000000000000000000000000000000000000000000000000'"
             }
-            ("txid", _) if table == "tx_fiat" => {
+            ("txid", _) if table == "tx_fiat" || table == "tx_notes" => {
                 "'0000000000000000000000000000000000000000000000000000000000000000'"
             }
             ("currency", _) if table == "tx_fiat" => "'USD'",
@@ -1909,4 +1915,56 @@ fn request_username_upgrade_keeps_legacy_requests_and_checks_overrides() {
             value
         );
     }
+}
+
+fn record_migration(conn: &Connection, version: i64, name: &str) {
+    conn.execute(
+        "INSERT INTO refinery_schema_history (version, name, applied_on, checksum)
+         VALUES (?1, ?2, '2026-12-23T00:00:00Z', '1')",
+        params![version, name],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_database_from_a_newer_build_is_refused_as_too_new_and_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::APP_DB_FILE);
+    drop(AppDb::open(&path).unwrap());
+    record_migration(
+        &Connection::open(&path).unwrap(),
+        TX_NOTES + 1,
+        "from_a_newer_build",
+    );
+    let before = std::fs::read(&path).unwrap();
+
+    match AppDb::open(&path).err() {
+        Some(AppDbError::SchemaTooNew {
+            migration,
+            supported,
+        }) => {
+            assert_eq!(migration, format!("V{}__from_a_newer_build", TX_NOTES + 1));
+            assert_eq!(supported, TX_NOTES);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(std::fs::read(&path).unwrap() == before);
+}
+
+#[test]
+fn a_skipped_migration_of_this_build_is_not_a_newer_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::APP_DB_FILE);
+    drop(AppDb::open(&path).unwrap());
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "DELETE FROM refinery_schema_history WHERE version = ?1",
+            [REGISTRATION_TEMPORARY_NAME],
+        )
+        .unwrap();
+    assert!(matches!(
+        AppDb::open(&path).err(),
+        Some(AppDbError::Migration(_))
+    ));
 }

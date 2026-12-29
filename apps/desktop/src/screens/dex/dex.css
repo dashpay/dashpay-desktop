@@ -40,13 +40,6 @@
   color: var(--dw-role-text-primary);
 }
 
-.dex-portal-copy p {
-  margin: 0;
-  color: var(--dw-role-text-secondary);
-  font-size: var(--dw-type-footnote-size);
-  line-height: var(--dw-type-footnote-line);
-}
-
 .dex-panel {
   display: grid;
   gap: var(--dw-space-l);
@@ -56,6 +49,11 @@
 
 .dex-panel p {
   margin: 0;
+}
+
+/* Off mainnet, the way to the network setting: a button of its own size in a window. */
+.dex-panel > [data-testid="dex-network-settings"] {
+  justify-self: start;
 }
 
 .dex-panel-head {
@@ -160,28 +158,126 @@
   gap: var(--dw-space-m);
 }
 
-.dex-selected-pill {
-  display: inline-flex;
+/* The coin row and the search field it turns into are one box: opening the list moves nothing. */
+.dex-picker-entry {
+  position: relative;
+}
+
+.dex-asset-select,
+.dex-asset-search {
+  display: flex;
   align-items: center;
-  gap: var(--dw-space-xs);
-  padding: var(--dw-space-xxs) var(--dw-space-sm);
-  border-radius: var(--dw-radius-capsule);
+  gap: var(--dw-space-s);
+  box-sizing: border-box;
+  width: 100%;
+  height: 44px;
+  padding-inline: var(--dw-space-m);
+  border: 1px solid var(--dw-role-field-stroke);
+  border-radius: var(--dw-radius-text-field);
+  background: var(--dw-role-field-fill);
+  color: var(--dw-role-text-primary);
+}
+
+.dex-asset-select {
+  justify-content: space-between;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.dex-asset-select.is-picked {
+  border-color: var(--dw-role-accent-tint-strong);
   background: var(--dw-role-accent-tint);
-  color: var(--dw-role-text-link);
-  font-size: var(--dw-type-footnote-medium-size);
-  font-weight: var(--dw-type-footnote-medium-weight);
+}
+
+.dex-asset-select:hover:not(:disabled) {
+  border-color: var(--dw-role-accent);
+}
+
+.dex-asset-select:focus-visible,
+.dex-asset-search:focus-within {
+  outline: 2px solid var(--dw-role-accent);
+  outline-offset: 2px;
+}
+
+.dex-asset-select:disabled {
+  opacity: var(--dw-opacity-disabled);
+  cursor: not-allowed;
+}
+
+.dex-asset-select > svg {
+  flex-shrink: 0;
+  fill: none;
+  stroke: var(--dw-role-text-secondary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.dex-asset-select-value {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-s);
+  min-width: 0;
+}
+
+.dex-asset-select-value.is-placeholder {
+  color: var(--dw-role-text-secondary);
+}
+
+.dex-asset-search > input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--dw-type-callout-size);
+}
+
+.dex-asset-popover {
+  position: absolute;
+  inset-block-start: calc(100% + var(--dw-space-xs));
+  inset-inline: 0;
+  z-index: var(--z-popover);
+  max-height: min(20rem, 50vh); /* 5.5 rows: the half row shows the list scrolls */
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--dw-space-xs);
+  border: 1px solid var(--dw-role-field-stroke);
+  border-radius: var(--dw-radius-card);
+  background: var(--dw-role-card);
+  box-shadow: var(--dw-shadow-card);
+}
+
+.dex-asset-popover .dex-asset-btn {
+  border-radius: var(--dw-radius-text-field);
+}
+
+.dex-asset-popover .dex-asset-btn.is-selected {
+  box-shadow: none;
+}
+
+.dex-asset-popover .dex-asset-btn.is-active {
+  box-shadow: inset 0 0 0 2px var(--dw-role-accent);
+}
+
+.dex-asset-popover .dex-asset-list li + li {
+  border-top: 0;
+}
+
+.dex-asset-popover > :is(.dex-asset-none, .dex-picker-foot) {
+  margin: 0;
+  padding: var(--dw-space-s);
 }
 
 .dex-asset-list {
   display: grid;
-  max-height: 196px; /* 3.5 rows: the half row shows the list scrolls, and the estimate stays above the fold at 1280x820 */
-  overflow-y: auto;
   margin: 0;
   padding: 0;
   list-style: none;
-  border: 1px solid var(--dw-role-card-border);
-  border-radius: var(--dw-radius-standard);
-  background: var(--dw-role-card-raised);
 }
 
 .dex-asset-list li + li {
@@ -203,7 +299,8 @@
   cursor: pointer;
 }
 
-.dex-asset-btn:hover:not(:disabled) {
+.dex-asset-btn:hover:not(:disabled),
+.dex-asset-btn.is-active {
   background: var(--dw-role-field-fill);
 }
 
@@ -341,6 +438,11 @@
   transition: opacity 0.15s ease;
 }
 
+/* The line under the figure keeps its height while empty, so the quote arriving moves nothing. */
+.dex-quote-box > .field-hint {
+  min-block-size: 1lh;
+}
+
 .dex-quote-box.is-loading {
   opacity: 0.7;
 }
@@ -405,6 +507,14 @@
   .dex-qr-layout {
     grid-template-columns: 1fr;
   }
+}
+
+/* The QR code with the copy icon for its payment link under it. */
+.dex-qr-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dw-space-xs);
 }
 
 .dex-qr-frame {
@@ -704,6 +814,7 @@
   color: var(--dw-role-success-text);
 }
 
+.dex-status-incomplete,
 .dex-status-refunded,
 .dex-status-expired {
   background: var(--dw-role-caution-tint);
@@ -717,4 +828,12 @@
 
 .dex-detail-rows {
   display: grid;
+}
+
+/* A deposit address and its copy icon on one line. */
+.dex-copyable {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-s);
+  min-width: 0;
 }

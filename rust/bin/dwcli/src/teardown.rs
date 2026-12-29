@@ -197,6 +197,9 @@ fn within<T: Send + 'static>(
 fn refused_spawn() -> Option<std::io::Error> {
     #[cfg(debug_assertions)]
     if std::env::var("DWCLI_FAULT_INJECT").is_ok_and(|v| v.ends_with("-spawn-fail")) {
+        // Start Rayon's lazy global pool before the limit can block its workers.
+        #[cfg(target_os = "linux")]
+        rayon_core::current_num_threads();
         #[cfg(target_os = "linux")]
         // SAFETY: setrlimit reads a valid, initialised rlimit.
         unsafe {

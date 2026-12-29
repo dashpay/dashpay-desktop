@@ -112,6 +112,7 @@ fn links() {
             DeepLink::DashConnectKey(_) => "dashconnect_key",
             DeepLink::DashConnectSt(_) => "dashconnect_st",
             DeepLink::DashConnect(_) => "dashconnect",
+            DeepLink::DashSign(_) => "dashsign",
             DeepLink::NeedsNewerWallet => "needs_newer_wallet",
             DeepLink::Integration(_) => "integration",
             DeepLink::ScanQr => "scan_qr",

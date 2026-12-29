@@ -6,6 +6,9 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+notice=$here/../../apps/desktop/licenses/THIRD-PARTY-LICENSES.txt
+cp "$notice" "$work/"
+
 fake() {
   printf '#!/usr/bin/env bash\n[ "$1" = --build-facts ] || exit 9\nprintf %%s %q\n' "$1" > "$work/app"
   chmod +x "$work/app"
@@ -39,5 +42,11 @@ if "$here/release-build-facts.sh" "$work/app" 1.0.0-rc.16 > /dev/null 2>&1; then
   echo "expected a failure: a binary that does not answer" >&2
   exit 1
 fi
+
+good="{\"buildVersion\":\"1.0.0-rc.16\",$on}"
+rm "$work/THIRD-PARTY-LICENSES.txt"
+fail "$good"
+echo "another notice" > "$work/THIRD-PARTY-LICENSES.txt"
+fail "$good"
 
 echo "release-build-facts: ok"

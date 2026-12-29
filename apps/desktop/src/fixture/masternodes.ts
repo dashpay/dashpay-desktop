@@ -7,9 +7,11 @@
 // `dash/src/crypto/key.rs` tests (inherited from rust-bitcoin), which dw-app's masternodes_tests.rs also uses.
 
 import type { AppError } from "../api/generated/commands";
-import type { MnWithdrawal, MnWithdrawalQuote, MnWithdrawalRequest } from "../api/generated/types";
+import type { KeyImportLine, MnWithdrawal, MnWithdrawalQuote, MnWithdrawalRequest } from "../api/generated/types";
 import type { AttachedKey, AttachedKeyRoleName, CollateralCoin, KeyCheckName, ListFacts, MasternodeDetail, MasternodeKeyInfo, MasternodeKeyRoleName, MasternodeListState, KeyPick, MasternodePayout, MnRegistrationPreview, MnRegistrationRequest, MasternodeTypeName, ProTxKeys, ProTxOperation, ProTxTerms, MasternodeRow, NetworkKind, RegistrarCapabilityName, ThemeName, TxRow, UpdateRegistrarPreview, UpdateRegistrarRequest } from "../api/generated/types";
+import { MAX_KEYS } from "../masternodes/keyImport";
 import { DUP_KEY, DUP_NODE, DUP_SERVICE as DUP_SERVICE_REASON, PAYEE_REUSE } from "../masternodes/protxReasons";
+import { EXP, isExperimentalEnabled } from "../settings/experimental";
 import type { Ctx, Handlers } from "./handlers";
 import { FIXTURE_WALLET_ID, type FixtureWallet, type World } from "./scenarios";
 import { FIXTURE_NOW, secs } from "./wallet";
@@ -36,12 +38,24 @@ export const CLUB = h("c1");
 export const OLD = h("0d");
 export const FRIEND = h("f2");
 export const SPARE = h("5a");
+/** Two more evonodes of the `mn-evonodes` boards: Depot (owner and payout keys known) and Guild (its owner key only). */
+export const DEPOT = h("d7");
+export const GUILD = h("6e");
+/** An evonode that left the list (`mn-evonode-exited`): Platform still keeps its owner identity and rewards. */
+export const EXITED = h("e8");
 
 /** Fake secrets the fixture recognises (repeated-byte hex and the public WIF test vector above). */
-export const KEY_OWNER = "11".repeat(32);
-export const KEY_PAYOUT = "22".repeat(32);
-export const KEY_VOTING = "33".repeat(32);
-export const KEY_OTHER = "44".repeat(32);
+// Bytes no fixture hash repeats (governance's are runs of one digit, "1111…"): a test looking for a typed key in
+// the caches finds only the key.
+export const KEY_OWNER = "1b".repeat(32);
+export const KEY_PAYOUT = "2b".repeat(32);
+export const KEY_VOTING = "3c".repeat(32);
+export const KEY_OTHER = "4d".repeat(32);
+export const KEY_DEPOT_OWNER = "5d".repeat(32);
+export const KEY_DEPOT_PAYOUT = "6d".repeat(32);
+export const KEY_GUILD_OWNER = "7e".repeat(32);
+/** A WIF: the hash beside one is looked up for a masternode that left the list (the WIF of 8a…8a). */
+export const KEY_EXITED_OWNER = "cSE1PmKzRDJkHkorR4FmRtg4HYwyckHMgxFkXnhSgBtvCMYyXafE";
 export const TEST_VECTOR_WIF = "cVt4o7BGAig1UXywgGSmARhxMdzP5qvQsxKkSsc1XEkw3tDTQFpy";
 
 /** The pool `mn_keys` lists per role: 25 operator keys page past 20; platform-wallet pre-derives 20 node keys. */
@@ -79,6 +93,10 @@ export interface MasternodesWorld {
   rows: MasternodeRow[];
   /** Masternodes whose ProRegTx a loaded wallet holds, so an owner key can be checked. */
   registrations: string[];
+  /** Evonodes whose latest registered payout address is known to be P2SH. */
+  p2shPayouts?: string[];
+  /** Platform runs a protocol version newer than the app's. */
+  newerPlatform?: boolean;
   /** Labels of listed masternodes that are no row. */
   labels: Record<string, string>;
   /** Payouts to the main wallet, by ProTx hash, newest first. */
@@ -94,6 +112,11 @@ export interface MasternodesWorld {
   credits: Record<string, string>;
   withdrawals: MnWithdrawal[];
   rewardAddress: string;
+  /** What `mn_import_keys_file` reads; absent or `null`: the user cancelled the dialog. */
+  keyFile?: string | null;
+  /** Masternodes whose owner or payout key Platform's key index holds (a payout changed after registration);
+   * absent: none, as for a key given at registration. */
+  indexed?: string[];
   platformDown: boolean;
   trackedAt: Record<string, number>;
   /** The keychain owner key index of each own masternode with the owner role; other held registrations get their own fake owner address. */
@@ -835,7 +858,7 @@ function protxHandlers(wallet: (w: World, walletId: string) => FixtureWallet, us
       wallet(world, walletId);
       const m = world.masternodes;
       const o = opOf(world, walletId, operation);
-      if ((o.kind === "dissolve" || o.kind === "update_share") && world.launch.network.kind === "mainnet") {
+      if ((o.kind === "dissolve" || o.kind === "update_share") && !isExperimentalEnabled(world.settings.ui, world.launch.network, EXP.sharedMasternodeSends)) {
         throw fail("app.shared_send_off", "this version sends shared-masternode transactions on test networks only", {
           kind: "sharedSendNetwork",
           network: world.launch.network.dirName,
@@ -887,21 +910,23 @@ function setReleased(ctx: Ctx, wallet: (w: World, walletId: string) => FixtureWa
   return null;
 }
 
+/** An evonode's registered payout address: Club's is the world's `rewardAddress`, as before the other evonodes. */
+export const rewardAddressOf = (m: MasternodesWorld, hash: string) => (hash === CLUB ? m.rewardAddress : addr(`p${hash.slice(0, 2)}`));
+
 function rewardQuote(world: World, hash: string): MnWithdrawalQuote {
   const nodes = world.masternodes;
   if (world.noPlatform || nodes.platformDown) throw fail("masternodes.platform_unavailable", "Platform unavailable");
   const claimableCredits = nodes.credits[hash];
   if (claimableCredits === undefined) throw fail("masternodes.no_identity", "No Platform identity");
   const held = (role: "owner" | "payout") => !locked(world) && nodes.attached[hash]?.some((key) => key.role === role && key.keyId === nodes.expected[hash]?.[role]);
-  const fixed = { kind: "fixed" as const, address: nodes.rewardAddress };
+  const fixed = { kind: "fixed" as const, address: rewardAddressOf(nodes, hash) };
   return {
     proTxHash: hash, claimableCredits, minCredits: "1000000", feeCredits: "200000",
     expectedDuffs: claimableCredits === "0" ? null : Number(BigInt(claimableCredits) / 1000n) - 1000,
     ownerKey: held("owner") ? { source: { kind: "attached_owner" }, identityKeyId: 0 } : null,
     payoutKey: held("payout") ? { source: { kind: "attached_payout" }, identityKeyId: 1 } : null,
-    ownerDestination: held("owner") ? fixed : null,
+    ownerDestination: held("owner") ? (nodes.newerPlatform ? { kind: "checking", reason: "unknown_protocol" } : nodes.p2shPayouts?.includes(hash) ? { kind: "checking", reason: "owner_payout_p2sh" } : fixed) : null,
     payoutDestination: held("payout") ? fixed : null,
-    ownerPayoutUnknown: !!held("owner") && !nodes.registrations.includes(hash),
     open: nodes.withdrawals.find((record) => record.proTxHash === hash && ["signed", "sent", "refused", "couldnt_confirm"].includes(record.state)) ?? null,
   };
 }
@@ -916,6 +941,115 @@ function rewardRecord(world: World, id: string) {
   const record = world.masternodes.withdrawals.find((item) => item.id === id);
   if (!record) throw fail("masternodes.withdrawal_not_found", "Unknown withdrawal");
   return record;
+}
+
+const IMPORT_ROLES: AttachedKeyRoleName[] = ["owner", "voting", "payout"];
+const isKey = (text: string) => HEX64.test(text) || TEST_WIF.test(text);
+
+type ImportReading = { key: string; hash: string | null };
+
+/** A line of an import as key_import.rs reads it: `key` or `key:proTxHash`, the two also parted by a comma, a
+ * semicolon or blanks, a hash also first. Two 64-hex values read as the key, then the hash, with the other order
+ * beside it (`swapped`). */
+function importLine(raw: string): (ImportReading & { swapped: ImportReading | null }) | null {
+  const [first, second, more] = raw.split(/[:,;\s]+/).filter(Boolean);
+  if (!first || more !== undefined) return null;
+  if (second === undefined) return isKey(first) ? { key: first, hash: null, swapped: null } : null;
+  if (HEX64.test(first) && HEX64.test(second)) {
+    const [a, b] = [first.toLowerCase(), second.toLowerCase()];
+    return { key: a, hash: b, swapped: { key: b, hash: a } };
+  }
+  if (isKey(first) && HEX64.test(second)) return { key: first, hash: second.toLowerCase(), swapped: null };
+  if (HEX64.test(first) && isKey(second)) return { key: second, hash: first.toLowerCase(), swapped: null };
+  return null;
+}
+
+/** `Masternodes::import_keys`: each key goes to the masternode its line names, or to every one that holds it, for
+ * the roles it has there; the masternode is tracked first. Owner and payout keys are read from Platform. A hash
+ * the session doesn't know as a masternode is read by id only when `unlisted`; otherwise only the key index may
+ * confirm it, and no row names it. */
+function importKeys(ctx: Ctx, text: string, unlisted: boolean): KeyImportLine[] {
+  const { world } = ctx;
+  const m = world.masternodes;
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/).map((raw, i) => ({ line: i + 1, raw: raw.trim() })).filter(({ raw }) => raw !== "" && !raw.startsWith("#"));
+  if (lines.length === 0) throw fail("invalid_argument", "no key to import");
+  if (lines.length > MAX_KEYS) throw fail("invalid_argument", `one import takes at most ${MAX_KEYS} keys`);
+  if (locked(world)) throw fail("vault.locked", "vault locked");
+  const platform = !(world.noPlatform || m.platformDown);
+  const out: KeyImportLine[] = [];
+  let any = false;
+  const rowFor = (line: number, proTxHash: string | null, result: KeyImportLine["result"], roles: AttachedKeyRoleName[] = [], trackedNow = false) => out.push({ line, proTxHash, result, roles, tracked: trackedNow });
+  const idOf = (key: string) => keyId(HEX64.test(key) ? key.toLowerCase() : key);
+  /** A masternode the session holds: listed, the wallet's or tracked. */
+  const local = (hash: string | null) => hash !== null && (!!listedOf(m, hash) || m.rows.some((r) => r.proTxHash === hash));
+  /** Whether the evonode identity of `hash` carries the key `id` as its owner or payout key. */
+  const onIdentity = (id: string) => (hash: string) => m.credits[hash] !== undefined && (["owner", "payout"] as const).some((role) => m.expected[hash]?.[role] === id);
+  /** The masternodes Platform's key index names for the key `id`: only keys added after an identity's creation. */
+  const holders = (id: string) => (m.indexed ?? []).filter(onIdentity(id));
+  // Settle each line's hash as the engine does, before any read.
+  const settled = lines.map(({ line, raw }) => {
+    const parsed = importLine(raw);
+    if (!parsed) return { line, reading: null, unsettled: false, swapped: null };
+    const { swapped, ...reading } = parsed;
+    if (reading.hash === null || local(reading.hash)) return { line, reading, unsettled: false, swapped: null };
+    if (swapped && local(swapped.hash)) return { line, reading: swapped, unsettled: false, swapped: null };
+    // On the user's word the hash beside a WIF is read by id; of two 64-hex values neither is.
+    const byId = unlisted && !swapped;
+    return { line, reading, unsettled: !byId, swapped };
+  });
+  /** The identities read by id for this import: the settled lines' hashes and the masternodes the session holds. */
+  const read = new Set([...settled.flatMap((l) => (l.reading?.hash && !l.unsettled ? [l.reading.hash] : [])), ...m.rows.map((r) => r.proTxHash)]);
+  for (const { line, reading: given, unsettled, swapped } of settled) {
+    if (!given) {
+      rowFor(line, null, "invalid");
+      continue;
+    }
+    let reading = given;
+    let hashes: string[];
+    if (reading.hash === null) {
+      const id = idOf(reading.key);
+      const byList = Object.keys(m.expected).filter((hash) => !!listedOf(m, hash) && m.expected[hash]?.voting === id);
+      const byIdentity = platform ? [...read].filter(onIdentity(id)) : [];
+      hashes = [...new Set([...byList, ...byIdentity, ...(platform ? holders(id) : [])])].sort();
+      if (hashes.length === 0) rowFor(line, null, platform && m.listState.synced ? "not_found" : "unavailable");
+    } else if (unsettled) {
+      const named = [reading, ...(swapped ? [swapped] : [])].find((r) => platform && holders(idOf(r.key)).includes(r.hash!));
+      if (named) reading = named;
+      hashes = named ? [named.hash!] : [];
+      if (!named) rowFor(line, null, platform && m.listState.synced ? "unknown_masternode" : "unavailable");
+    } else hashes = [reading.hash];
+    const id = idOf(reading.key);
+    for (const hash of hashes) {
+      const listed = listedOf(m, hash);
+      const identity = platform && m.credits[hash] !== undefined;
+      const roles = IMPORT_ROLES.filter((role) => m.expected[hash]?.[role] === id && (role === "voting" ? !!listed : identity || m.registrations.includes(hash)));
+      const known = !!listed || identity || m.rows.some((r) => r.proTxHash === hash);
+      if (roles.length === 0) {
+        const result = !platform || !m.listState.synced ? "unavailable" : known ? "no_role" : reading.hash === null ? "not_found" : "unknown_masternode";
+        rowFor(line, known ? hash : null, result);
+        continue;
+      }
+      let existing = m.rows.find((r) => r.proTxHash === hash);
+      const trackedNow = !existing?.tracked;
+      if (existing) existing.tracked = true;
+      else {
+        existing = row(hash, null, { kind: listed?.facts.kind ?? null, typeIndex: 0, service: listed?.facts.service ?? null, mine: false, tracked: true, status: listed ? (listed.facts.valid ? "enabled" : "pose_banned") : "unknown", collateral: { kind: "unresolved" } });
+        m.rows.push(existing);
+      }
+      if (trackedNow) m.trackedAt[hash] = NOW;
+      const keys = m.attached[hash] ?? [];
+      const added = roles.filter((role) => !keys.some((k) => k.role === role));
+      const already = roles.filter((role) => keys.some((k) => k.role === role && k.keyId === id));
+      const exists = roles.filter((role) => keys.some((k) => k.role === role && k.keyId !== id));
+      m.attached[hash] = [...keys, ...added.map((role) => ({ role, keyId: id, check: (role === "voting" || m.registrations.includes(hash) ? "matched" : "unchecked") as KeyCheckName }))];
+      any ||= trackedNow || added.length > 0;
+      if (added.length > 0) rowFor(line, hash, "added", added, trackedNow);
+      else if (exists.length > 0) rowFor(line, hash, "key_exists", exists, trackedNow);
+      else rowFor(line, hash, "already_added", already, trackedNow);
+    }
+  }
+  if (any) changed(ctx);
+  return out.sort((a, b) => a.line - b.line || (a.proTxHash ?? "").localeCompare(b.proTxHash ?? ""));
 }
 
 export function masternodesHandlers({ wallet, useGrant }: { wallet: (w: World, walletId: string) => FixtureWallet; useGrant: (w: World, id: string) => void }): Handlers {
@@ -944,7 +1078,9 @@ export function masternodesHandlers({ wallet, useGrant }: { wallet: (w: World, w
       if (target.key === "payout" && (target.reviewedKey.identityKeyId !== held.identityKeyId || target.reviewedKey.source.kind !== held.source.kind))
         throw fail("masternodes.withdraw_destination_changed", "Payout key changed");
       if (retryId !== (quote.open?.id ?? null) || (quote.open && quote.open.state !== "refused")) throw fail("masternodes.withdrawal_pending", "Withdrawal pending");
-      if (target.key === "owner" && (target.reviewedAddress !== world.masternodes.rewardAddress || (quote.ownerPayoutUnknown && !target.confirmedNotP2sh)))
+      if (target.key === "owner" && quote.ownerDestination?.kind !== "fixed")
+        throw fail("masternodes.withdrawal_destination_checking", "Owner payout is not known");
+      if (target.key === "owner" && target.reviewedAddress !== rewardAddressOf(world.masternodes, proTxHash))
         throw fail("masternodes.withdraw_destination_changed", "Payout changed");
       if (BigInt(credits) < BigInt(quote.minCredits) || BigInt(credits) > BigInt(quote.claimableCredits)) throw fail("masternodes.withdrawal_amount_out_of_range", "Invalid amount");
       const purpose = world.grants.find((item) => !item.used && item.grant.walletId === walletId && item.grant.id === grant)?.grant.purpose;
@@ -1120,6 +1256,11 @@ export function masternodesHandlers({ wallet, useGrant }: { wallet: (w: World, w
       world.masternodes.attached[r.proTxHash] = [...keys, { role, keyId: keyId(key), check }];
       changed(ctx);
       return check;
+    },
+    mn_import_keys: ({ text, unlisted }, ctx) => importKeys(ctx, text, unlisted),
+    mn_import_keys_file: ({ unlisted }, ctx) => {
+      const text = ctx.world.masternodes.keyFile;
+      return text == null ? null : importKeys(ctx, text, unlisted);
     },
     mn_detach_key: ({ proTxHash, role }, ctx) => {
       const { world } = ctx;
@@ -1360,6 +1501,22 @@ function ops(m: MasternodesWorld) {
   ];
 }
 
+/** The key file of the `mn-evonodes` boards: Club's payout key found by the key alone, Depot's two keys by its
+ * ProTx hash, Guild's owner key, a comment, and a line that is no key. */
+/** A key file's comment mark, kept out of the line's literal: a literal that starts with it reads as a number to the bundle check. */
+const COMMENT = "#";
+export const EVONODE_KEY_FILE = [`${COMMENT} my evonodes`, KEY_PAYOUT, `${KEY_DEPOT_OWNER}:${DEPOT}`, `${KEY_DEPOT_PAYOUT}:${DEPOT}`, `${KEY_GUILD_OWNER}:${GUILD}`, "not-a-key"].join("\n");
+
+function evonodes(m: MasternodesWorld) {
+  trackOnly(m);
+  m.listed.push({ proTxHash: DEPOT, facts: facts("evonode", "77", true, "198.51.100.77") }, { proTxHash: GUILD, facts: facts("evonode", "88", true, "198.51.100.88") });
+  m.credits[DEPOT] = "118000000000";
+  m.credits[GUILD] = "67500000000";
+  m.expected[DEPOT] = { owner: keyId(KEY_DEPOT_OWNER), payout: keyId(KEY_DEPOT_PAYOUT) };
+  m.expected[GUILD] = { owner: keyId(KEY_GUILD_OWNER) };
+  m.keyFile = EVONODE_KEY_FILE;
+}
+
 export function masternodesScenarios(base: Base) {
   return {
     /** MG-00's `mn-list`: Home (all roles), Office (banned), Club (tracked evonode, owner key attached), Old (retired). */
@@ -1404,6 +1561,34 @@ export function masternodesScenarios(base: Base) {
     "mn-banned": (t: ThemeName | null) => mnBase(base, t, (m) => (m.rows = m.rows.filter((r) => r.proTxHash === HOME || r.proTxHash === OFFICE))),
     /** Track: Club tracked with no key, Friend's evonode and Spare node findable; no registration held for either. */
     "mn-track": (t: ThemeName | null) => mnBase(base, t, trackOnly),
+    /** Import keys and Withdraw all rewards: Club tracked with no key; Depot and Guild, two more evonodes with rewards,
+     * are listed but not tracked, and the key file names all three. */
+    "mn-evonodes": (t: ThemeName | null) => mnBase(base, t, evonodes),
+    /** Club tracked with no key, and an evonode the list no longer names whose rewards stayed on Platform. */
+    "mn-evonode-exited": (t: ThemeName | null) =>
+      mnBase(base, t, (m) => {
+        trackOnly(m);
+        m.credits[EXITED] = "9300000000";
+        m.expected[EXITED] = { owner: keyId(KEY_EXITED_OWNER) };
+      }),
+    /** `mn-evonodes` after the import: all three tracked with their keys, Guild by its owner key alone. */
+    "mn-evonodes-keys": (t: ThemeName | null) =>
+      mnBase(base, t, (m) => {
+        evonodes(m);
+        for (const hash of [DEPOT, GUILD]) {
+          const l = m.listed.find((x) => x.proTxHash === hash)!;
+          m.rows.push(row(hash, null, { kind: "evonode", typeIndex: 0, service: l.facts.service, mine: false, tracked: true, collateral: { kind: "unresolved" } }));
+          m.trackedAt[hash] = NOW - DAY;
+        }
+        m.attached = {
+          [CLUB]: [{ role: "payout", keyId: keyId(KEY_PAYOUT), check: "unchecked" }],
+          [DEPOT]: [
+            { role: "owner", keyId: keyId(KEY_DEPOT_OWNER), check: "unchecked" },
+            { role: "payout", keyId: keyId(KEY_DEPOT_PAYOUT), check: "unchecked" },
+          ],
+          [GUILD]: [{ role: "owner", keyId: keyId(KEY_GUILD_OWNER), check: "unchecked" }],
+        };
+      }),
     /** Track where a loaded wallet holds Club's registration: an owner key matches (`available{attached}`). */
     "mn-track-registration": (t: ThemeName | null) => mnBase(base, t, (m) => (trackOnly(m), m.registrations.push(CLUB))),
     /** `mn-track-registration`, locked: `vault_locked`, and attaching asks for the unlock. */

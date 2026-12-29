@@ -13,7 +13,7 @@
 #     --tag v1.0.0 \
 #     --tag-sha <40-hex-commit-from-local-signed-tag> \
 #     --run-id <actions-run-id> \
-#     --repo PastaPastaPasta/dashwallet-desktop \
+#     --repo dashpay/dashpay-desktop \
 #     --unsigned-dir <dir> \
 #     --sigs-dir <dir>
 set -euo pipefail
@@ -22,7 +22,7 @@ umask 077
 tag=
 tag_sha=
 run_id=
-repo=PastaPastaPasta/dashwallet-desktop
+repo=dashpay/dashpay-desktop
 unsigned_dir=
 sigs_dir=
 

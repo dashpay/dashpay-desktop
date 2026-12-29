@@ -3,7 +3,7 @@
 // files as they are (type stripping); no other dependency.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { assertCaptureAllowed } from "./flow-secrets.ts";
 
@@ -38,17 +38,6 @@ export const tid = (id: string) => `[data-testid="${id}"]`;
 // The W3C web element identifier.
 const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
 
-/** The first-run pre-release notice covers the app until it is dismissed, so a run starts past it:
- * the data root (`--datadir`) gets a settings file that has it dismissed, unless it has one. */
-function startPastNotice(capabilities: unknown) {
-  const args = (capabilities as { alwaysMatch?: { "tauri:options"?: { args?: string[] } } }).alwaysMatch?.["tauri:options"]?.args;
-  const i = args?.indexOf("--datadir") ?? -1;
-  const root = i >= 0 ? args?.[i + 1] : undefined;
-  if (!root || existsSync(join(root, "settings.json"))) return;
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  writeFileSync(join(root, "settings.json"), '{"preReleaseNoticeDismissed":true}\n');
-}
-
 export class WebDriver {
   base: string;
   out: string;
@@ -72,7 +61,6 @@ export class WebDriver {
   }
 
   async start(capabilities: unknown) {
-    startPastNotice(capabilities);
     const v = await this.call<{ sessionId: string }>("POST", "/session", { capabilities });
     this.session = v.sessionId;
   }
@@ -107,7 +95,13 @@ export class WebDriver {
   click = (el: string) => this.call<null>("POST", this.s(`/element/${el}/click`), {});
   type = (el: string, text: string) => this.call<null>("POST", this.s(`/element/${el}/value`), { text });
   clear = (el: string) => this.call<null>("POST", this.s(`/element/${el}/clear`), {});
-  press = async (css: string) => void (await this.click(await this.waitFor(css)));
+  /** Clicks the first match of `css` once it shows and has armed: a confirming action
+   * (`DashButton`'s `arm`, QT-059) ignores a click for its first moments (`data-arming`). */
+  press = async (css: string) => {
+    const el = await this.waitFor(css);
+    await poll(TIMEOUT_MS, `${css} to arm`, async () => ((await this.call<string | null>("GET", this.s(`/element/${el}/attribute/data-arming`))) === null ? true : undefined));
+    await this.click(el);
+  };
   fill = async (css: string, text: string) => void (await this.type(await this.waitFor(css), text));
   script = <T>(script: string, args: unknown[] = []) => this.call<T>("POST", this.s("/execute/sync"), { script, args });
   /** `script` gets a callback as its last argument and answers through it. */

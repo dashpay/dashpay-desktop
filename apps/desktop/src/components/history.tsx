@@ -2,17 +2,23 @@
 // and Activity's table mode (dash-qt's columns). With a price shown (MP-01), each amount has its value now
 // under it, and the table a value column; discreet mode leaves them out.
 
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
+import { errorMessage } from "../api/errorText";
 import type { NetworkInfo, TxRow } from "../api/generated/types";
+import { rowFigure } from "../history/sourceRows";
 import { useBackend } from "../api/queries";
 import type { HistorySortName } from "../api/generated/types";
 import { FiatLine, useFiat, type Fiat } from "../fiat/rates";
 import { useDisplay, type Display } from "../format/display";
 import { useUi } from "../app/ui";
+import { useCompact } from "../app/layout";
 import { Avatar } from "../screens/contacts/Avatar";
 import {
-  contactAside,
+  contactAsideNode,
+  TxTitle,
+  contactHandle,
   contactLetters,
+  contactName,
   detailDate,
   groupAmount,
   groupChip,
@@ -20,16 +26,21 @@ import {
   groupHistoryRows,
   historyBucketKey,
   historyBucketTitle,
+  relativeDay,
   isProblem,
   rowDate,
   rowParty,
+  figureType,
   shownAmount,
   tableTypeTitle,
   timeOfDay,
   trailingStatus,
+  phoneChip,
   txChip,
   txIcon,
+  txNoteLine,
   txTitle,
+  txTitleNode,
   weekday,
   type HistoryBucket,
   type TimeBounded,
@@ -38,6 +49,7 @@ import {
 } from "../format/tx";
 import { t as tNow, useT } from "../i18n";
 import { AmountText, Chip, Icon, VisuallyHidden } from "./basics";
+import { VectorIcon } from "./icons/vector";
 import { EmptyArt, type EmptyArtId } from "./emptyArt";
 import type { UsedIcon } from "./icons";
 
@@ -74,8 +86,9 @@ export const rowTestId = (row: TxRow) => `tx-row-${row.txid.slice(0, 10)}-${row.
 /** What a row shows beyond its record (U-03 D14). Counterparty attribution (DP3-02) names the
  * contact through `txTitle`, and a named contact's avatar leads the row (DP3-07 D1). */
 export interface RowDecor {
-  internalTransfer?: boolean;
   title?: string;
+  /** Drawn in place of `title`. */
+  titleNode?: ReactNode;
   leading?: ReactNode;
   /** The row's source, as a tag beside the time (Platform rows among the Core ones). */
   tag?: string;
@@ -83,47 +96,86 @@ export interface RowDecor {
   note?: string;
   /** The row shows no amount (it has none to show). */
   hideAmount?: boolean;
-  /** Who the row is with, shown under its title (a contact paid from a balance). */
+  /** Who the row is with, shown under its title (a contact paid from a balance), and what is
+   * beside that name (`contactHandle`). */
   party?: string;
+  handle?: string | null;
 }
 
+const Dot = () => (
+  <span className="tx-row-sep" aria-hidden="true">
+    ·
+  </span>
+);
+
 function TxRowView({ row, ctx, onOpen, decorate }: { row: TxRow; ctx: RowContext; onOpen: (row: TxRow) => void; decorate?: (row: TxRow) => RowDecor }) {
+  useT();
   const decor = decorate?.(row);
-  const title = decor?.title ?? txTitle(row);
-  const chip = decor?.note ?? txChip(row.status);
-  const trailing = trailingStatus(row.status);
+  const compact = useCompact();
+  const title = decor?.title ?? txTitle(row, compact);
+  const titleNode = decor?.titleNode ?? (decor?.title ?? txTitleNode(row, compact));
+  const noteLine = compact && !decor?.title ? txNoteLine(row) : null;
+  const party = decor?.party ?? null;
+  const name = contactName(row.counterparty);
+  // A label takes the title: who it was with is still said under it.
+  const handle = decor?.title ? (decor.handle ?? null) : (contactHandle(row.counterparty) ?? (title === name ? null : name));
+  const chip = decor?.note ?? (compact ? phoneChip(txChip(row.status)) : txChip(row.status));
+  const status = trailingStatus(row.status);
+  const trailing = compact ? null : status;
   const date = rowDate(row);
-  const type = decor?.internalTransfer ? "platformTransfer" : row.txType;
-  const shown = shownAmount(row.amount, type);
-  const amount = ctx.display.compact(shown.duffs, shown.signed);
+  const type = figureType(row);
+  const figure = rowFigure(row, ctx.display.brief);
   const letters = contactLetters(row.counterparty);
-  const aside = decor?.party ? null : contactAside(row, title);
+  const icon = txIcon(type, row.status, row.amount, row.purpose);
+  const sent = row.amount < 0;
+  const aside = party ? null : contactAsideNode(row, title);
   const leading =
     decor?.leading ??
-    (letters !== null ? <Avatar letters={letters} identity={row.counterparty?.identity} /> : <Icon id={TX_ICON[txIcon(type, row.status, row.amount, row.purpose)]} size={30} className="tx-row-icon" />);
+    (letters !== null ? <Avatar letters={letters} identity={row.counterparty?.identity} /> : <Icon id={TX_ICON[icon]} size={30} className="tx-row-icon" />);
   const body = (
     <>
-      {leading}
+      <span className="tx-row-lead">
+        {leading}
+        {letters !== null && !decor?.leading && (
+          <span className={`compact-only tx-row-direction is-${sent ? "sent" : "received"}`} aria-hidden="true">
+            <VectorIcon name={sent ? "send" : "receive"} size={10} stroke={3.4} />
+          </span>
+        )}
+      </span>
       <span className="tx-row-text">
-        <span className={`tx-row-title ${isProblem(row.status) ? "is-problem" : ""}`}>{title}</span>
+        <span className={`tx-row-title ${isProblem(row.status) ? "is-problem" : ""}`}>{titleNode}</span>
         {aside && <VisuallyHidden>{aside}</VisuallyHidden>}
         <span className="tx-row-subtitle">
-          {decor?.party && <span className="tx-row-party">{decor.party}</span>}
+          {/* Isolated, so a @username keeps its @ in front in a right-to-left window. */}
+          {party && <bdi className="tx-row-party">{party}</bdi>}
+          {handle && (
+            <bdi className="tx-row-party tx-row-handle" aria-hidden={(aside !== null && handle === name) || undefined}>
+              {handle}
+            </bdi>
+          )}
+          {handle && noteLine && <Dot />}
+          {noteLine && <span className="tx-row-note">{noteLine}</span>}
+          {(party || handle || noteLine) && date && <Dot />}
           {date && <span className="tx-row-time">{timeOfDay(date, ctx.locale)}</span>}
           {decor?.tag && <Chip tone="info">{decor.tag}</Chip>}
-          {chip && <Chip tone={isProblem(row.status) ? "danger" : "info"}>{chip}</Chip>}
+          {chip && (
+            <Chip tone={isProblem(row.status) ? "danger" : "info"} quiet={chip === TxTitle.chipInstantSend}>
+              {chip}
+            </Chip>
+          )}
+          {compact && status && <Chip tone="warning">{status}</Chip>}
         </span>
       </span>
       <span className="tx-row-trailing">
         {trailing && <span className="tx-row-status">{trailing}</span>}
-        {!decor?.hideAmount && <AmountText className="tx-row-amount" text={amount} unitName={ctx.display.name} />}
-        {!decor?.hideAmount && <FiatLine fiat={ctx.fiat} duffs={shown.duffs} hidden={ctx.discreet} className="tx-row-fiat" testId={`${rowTestId(row)}-fiat`} />}
+        {!decor?.hideAmount && <AmountText className="tx-row-amount" text={ctx.discreet ? ctx.display.masked() : figure.text} unitName={ctx.display.name} title={ctx.discreet ? undefined : `${rowFigure(row, ctx.display.exact).text} ${ctx.display.name}`} />}
+        {!decor?.hideAmount && <FiatLine fiat={ctx.fiat} duffs={figure.below ? 1 : ctx.display.shownDuffs(figure.duffs)} hidden={ctx.discreet} className="tx-row-fiat" testId={`${rowTestId(row)}-fiat`} orZero />}
       </span>
     </>
   );
   return (
     <li className="tx-row-item">
-      <button type="button" className="tx-row" data-testid={rowTestId(row)} data-txid={row.txid} onClick={() => onOpen(row)}>
+      <button type="button" className="tx-row" data-testid={rowTestId(row)} data-txid={row.txid} data-icon={decor?.leading || letters !== null ? undefined : icon} onClick={() => onOpen(row)}>
         {body}
       </button>
     </li>
@@ -135,7 +187,8 @@ function MixingGroupView({ group, ctx, onOpen, decorate }: { group: MixingGroup;
   const [expanded, setExpanded] = useState(false);
   const membersId = useId();
   const first = group.rows[0];
-  const chip = groupChip(group.rows);
+  const compact = useCompact();
+  const chip = compact ? phoneChip(groupChip(group.rows)) : groupChip(group.rows);
   const amount = groupAmount(group.rows);
   const shown = amount === null ? null : shownAmount(amount, "coinJoinMixing");
   const testId = `tx-mixing-group-${first.txid.slice(0, 10)}-${first.recordIndex}`;
@@ -161,8 +214,8 @@ function MixingGroupView({ group, ctx, onOpen, decorate }: { group: MixingGroup;
           </span>
           {shown && (
             <span className="tx-row-trailing">
-              <AmountText className="tx-row-amount" text={ctx.display.compact(shown.duffs, shown.signed)} unitName={ctx.display.name} />
-              <FiatLine fiat={ctx.fiat} duffs={shown.duffs} hidden={ctx.discreet} className="tx-row-fiat" testId={`${testId}-fiat`} />
+              <AmountText className="tx-row-amount" text={ctx.discreet ? ctx.display.masked() : ctx.display.brief(shown.duffs, shown.signed)} unitName={ctx.display.name} title={ctx.discreet ? undefined : `${ctx.display.exact(shown.duffs, shown.signed)} ${ctx.display.name}`} />
+              <FiatLine fiat={ctx.fiat} duffs={ctx.display.shownDuffs(shown.duffs)} hidden={ctx.discreet} className="tx-row-fiat" testId={`${testId}-fiat`} orZero />
             </span>
           )}
         </button>
@@ -234,7 +287,7 @@ function TxGroup({
         <h3 className="tx-group-day" id={titleId}>
           {title}
         </h3>
-        {bucket.kind === "day" && <span className="tx-group-weekday">{weekday(bucket.day, ctx.locale)}</span>}
+        {bucket.kind === "day" && !relativeDay(bucket.day, ctx.now) && <span className="tx-group-weekday">{weekday(bucket.day, ctx.locale)}</span>}
       </header>
       <ul className="tx-group-rows" role="list">
         {grouped.map((item) =>
@@ -317,7 +370,7 @@ export function TxTable({
         <tbody>
           {rows.map((row) => {
             const date = rowDate(row);
-            const shown = shownAmount(row.amount, row.txType);
+            const figure = rowFigure(row, ctx.display.brief);
             return (
               <tr key={`${row.txid}:${row.recordIndex}`} className={isProblem(row.status) ? "is-problem" : undefined} onClick={() => onOpen(row)}>
                 <td className="tx-table-status">{tableStatus(row.status)}</td>
@@ -333,12 +386,12 @@ export function TxTable({
                 <td className="tx-table-party" title={row.address ?? undefined}>
                   {rowParty(row)}
                 </td>
-                <td className="num">
-                  <bdi dir="ltr">{ctx.display.full(shown.duffs, shown.signed)}</bdi>
+                <td className="num" title={ctx.discreet ? undefined : rowFigure(row, ctx.display.exact).text}>
+                  <bdi dir="ltr">{ctx.discreet ? ctx.display.masked() : figure.text}</bdi>
                 </td>
                 {value && (
                   <td className={`num${ctx.fiat.stale ? " is-stale" : ""}`} title={ctx.fiat.staleTitle} data-testid={`table-${rowTestId(row)}-fiat`}>
-                    {ctx.fiat.text(shown.duffs)}
+                    {ctx.fiat.text(figure.duffs) ?? (figure.duffs === 0 ? (ctx.fiat.zero ?? null) : null)}
                   </td>
                 )}
               </tr>
@@ -386,6 +439,16 @@ export function EmptyState({
       {action}
     </div>
   );
+}
+
+/** A history read that failed: the screen says so in one sentence; what the read answered goes to the log, never the screen. */
+/** Logs a failed History read with the message the error state once showed; with the balance hidden, nothing. */
+export function useLogHistoryFailure(error: unknown) {
+  const discreet = useUi((s) => s.discreet);
+  const message = discreet || error === undefined || error === null ? null : errorMessage(error);
+  useEffect(() => {
+    if (message !== null) console.warn("history read failed:", message);
+  }, [message]);
 }
 
 export function LoadingState({ text, testId }: { text: string; testId: string }) {

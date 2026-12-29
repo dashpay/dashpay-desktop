@@ -1,23 +1,28 @@
 // Tools ▸ Repair (QT-117, QT-148, IOS-034, IOS-113, E0-04 C9): rescans with progress and Cancel
 // (D10), the wallet's birth height, removing unconfirmed transactions and resetting chain data
-// (each asks first, D11), resolving a registration's, a top-up's or a move into Shielded's stuck
+// (each asks first, D11), resolving a registration's, a top-up's or a move's stuck
 // funding (D12, DP1-10 D16), and finishing stranded asset locks (DP1-09 D10). Unrecorded asset
 // locks wait on DP1-02's facade call.
 
 import { useEffect, useId, useRef, useState } from "react";
-import type { NetworkInfo, WalletSummary } from "../../api/generated/types";
+import type { NetworkInfo, StuckShieldFunding, WalletSummary } from "../../api/generated/types";
 import { useQueryClient } from "@tanstack/react-query";
-import { keys, useBackend, useShieldedSyncInfo, useUnfinishedTransfers } from "../../api/queries";
+import { keys, useBackend, useKeyless, useShieldedSyncInfo, useSyncStatus, useUnfinishedTransfers } from "../../api/queries";
+import { device } from "../../app/device";
+import { useCompact } from "../../app/layout";
 import { shieldedSpendsKnownOn } from "../../shielded/spends";
 import { unreadText } from "../../dashpay/registration";
+import { ChoiceOnPhone } from "../../components/adaptive";
 import { DashButton } from "../../components/basics";
+import { DateField } from "../../components/DateField";
 import { Sheet } from "../../components/sheet";
 import { useDisplay } from "../../format/display";
-import { useT } from "../../i18n";
+import { formatLocale, useT } from "../../i18n";
+import { numberFormat } from "../../i18n/core";
 import { useModel } from "../../onboarding/model";
 import type { GrantModel } from "../../tools/grant";
-import { isShield, isTopUp, RepairModel, RepairText, shieldBlockedText, type Confirmation } from "../../tools/repair";
-import { NotYet, Outcome, ToolCard, useReloadOnSync } from "./common";
+import { dateForHeight, heightForDate, isFund, isPayment, isShield, isStoppable, isTopUp, parseHeight, RepairModel, RepairText, shieldBlockedText, type Confirmation, type TipClock } from "../../tools/repair";
+import { Outcome, ToolCard, useReloadOnSync } from "./common";
 
 /** The rescan's progress is read this often while one runs (D10). */
 const POLL_MS = 1000;
@@ -26,7 +31,9 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
   const t = useT();
   const b = useBackend();
   const shown = useDisplay(network);
-  const amount = (duffs: number) => `${shown.compact(duffs)} ${shown.name}`;
+  const amount = (duffs: number) => shown.briefWithUnit(duffs);
+  // A question the user confirms states its figures exactly.
+  const exactAmount = shown.withUnit;
   const client = useQueryClient();
   const spendsOff = !shieldedSpendsKnownOn(useShieldedSyncInfo(wallet.walletId).data);
   const spendsOffNow = useRef(spendsOff);
@@ -35,7 +42,13 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
   }, [spendsOff]);
   const [model] = useState(() => new RepairModel(b, grants, wallet.walletId, () => spendsOffNow.current));
   const unfinished = useUnfinishedTransfers(wallet.walletId);
+  const keyless = useKeyless(wallet.walletId);
   useModel(model);
+  // A phone picks a rescan start and the wallet's start by date (RescanChoices, BirthChoice); a
+  // window keeps its block-height fields.
+  const compact = useCompact();
+  const sync = useSyncStatus().data;
+  const tip: TipClock = { height: sync?.tipHeight ?? null, time: sync?.tipTime ?? null };
   const [from, setFrom] = useState("");
   const [birth, setBirth] = useState("");
   const id = useId();
@@ -57,21 +70,50 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
   const question =
     state.kind !== "confirming"
       ? null
+      : target && isShield(target) && isStoppable(target)
+        ? { title: t("tools.repair.stopPaymentTitle"), text: t("tools.repair.stopPaymentQuestion"), action: t("tools.repair.stopPaymentAction") }
       : target && isShield(target) && target.repair
         ? {
             title: RepairText.resolveStuck,
-            text: RepairText.resolveStuckShieldQuestion(target.repair.mixed, target.repair.inputs, amount(target.repair.totalDuffs), amount(target.repair.feeDuffs)),
-            action: t("tools.repair.sendBackAndPay", { fee: amount(target.repair.feeDuffs) }),
+            text: RepairText.resolveStuckShieldQuestion(target.repair.mixed, target.repair.inputs, exactAmount(target.repair.totalDuffs), exactAmount(target.repair.feeDuffs)),
+            action: t("tools.repair.sendBackAndPay", { fee: exactAmount(target.repair.feeDuffs) }),
           }
         : target && isTopUp(target)
           ? { ...questions.resolveStuck, text: RepairText.resolveStuckTopUpQuestion }
           : questions[state.what];
   const fraction = model.progressFraction;
+  const stuckFunds = model.stuckShields.filter(isFund);
+  const stuckShields = model.stuckShields.filter((f) => !isFund(f));
+  const stuckMove = (f: StuckShieldFunding) => {
+    const plain = isFund(f) || spendsOff;
+    const stops = isStoppable(f);
+    const detail = f.repair
+      ? RepairText.shieldRepair(f.repair.mixed, f.repair.inputs, amount(f.repair.totalDuffs), amount(f.repair.feeDuffs), plain)
+      : stops
+        ? t("tools.repair.ownUnconfirmed")
+      : f.blocked
+        ? shieldBlockedText(f.blocked, plain)
+        : "";
+    return (
+      <li key={f.step} data-testid={`repair-stuck-${f.step}`}>
+        <span>{t("tools.repair.shieldLine", { what: isFund(f) ? RepairText.fund : isPayment(f) ? RepairText.shieldPayment : RepairText.shield(f.repair?.mixed ?? false), detail })}</span>
+        <DashButton
+          variant="tintedBlue"
+          size="small"
+          data-testid={`repair-resolve-${f.step}`}
+          disabled={model.busy || keyless || (!f.repair && !stops)}
+          why={keyless ? t("home.keysFirst") : null}
+          onClick={() => model.ask("resolveStuck", f)}
+        >
+          {t(stops ? "tools.repair.stopPayment" : "tools.repair.sendCoinsBack")}
+        </DashButton>
+      </li>
+    );
+  };
   return (
     <div className="tool-stack" data-testid="tools-repair">
       <Outcome ok={outcome?.ok ?? true} text={outcome?.text ?? null} testId="repair-outcome" polite reserved />
       <ToolCard title={t("tools.repair.rescanTitle")} testId="repair-rescan">
-        <p className="placeholder-note">{t("tools.repair.rescanHint")}</p>
         {model.rescanning ? (
           <div className="tool-progress" data-testid="repair-progress">
             <progress max={1} value={fraction ?? undefined} aria-label={t("tools.repair.rescanProgress")} />
@@ -80,6 +122,8 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
               {t("common.cancel")}
             </DashButton>
           </div>
+        ) : compact ? (
+          <RescanChoices model={model} network={network} tip={tip} birth={wallet.birthHeight} />
         ) : (
           <div className="tool-actions">
             <DashButton variant="tintedBlue" size="small" data-testid="repair-rescan-birth" disabled={model.busy} onClick={() => void model.rescan({ kind: "walletBirth" })}>
@@ -105,32 +149,42 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
         )}
       </ToolCard>
       <ToolCard title={t("tools.repair.birthTitle")} testId="repair-birth">
-        <p className="placeholder-note">
-          {wallet.birthHeight !== null ? t("tools.repair.birthHintCurrent", { height: String(wallet.birthHeight) }) : t("tools.repair.birthHint")}
-        </p>
-        <form
-          className="tool-inline-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            // The summary's birth height shows the saved one.
-            void model.setBirthHeight(birth).then(() => client.invalidateQueries({ queryKey: keys.wallets }));
-          }}
-        >
-          <label htmlFor={`${id}-birth`}>{t("tools.repair.birthHeight")}</label>
-          <input id={`${id}-birth`} data-testid="repair-birth-height" inputMode="numeric" value={birth} onChange={(e) => setBirth(e.target.value)} />
-          <DashButton type="submit" variant="tintedBlue" size="small" data-testid="repair-birth-save" disabled={model.busy || birth.trim() === ""}>
-            {t("common.save")}
-          </DashButton>
-        </form>
+        {compact ? (
+          <BirthChoice
+            model={model}
+            wallet={wallet}
+            network={network}
+            tip={tip}
+            onSaved={() => void client.invalidateQueries({ queryKey: keys.wallets })}
+          />
+        ) : (
+          <>
+            <p className="placeholder-note">
+              {wallet.birthHeight !== null ? t("tools.repair.birthHintCurrent", { height: String(wallet.birthHeight) }) : t("tools.repair.birthHint")}
+            </p>
+            <form
+              className="tool-inline-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                // The summary's birth height shows the saved one.
+                void model.setBirthHeight(birth).then(() => client.invalidateQueries({ queryKey: keys.wallets }));
+              }}
+            >
+              <label htmlFor={`${id}-birth`}>{t("tools.repair.birthHeight")}</label>
+              <input id={`${id}-birth`} data-testid="repair-birth-height" inputMode="numeric" value={birth} onChange={(e) => setBirth(e.target.value)} />
+              <DashButton type="submit" variant="tintedBlue" size="small" data-testid="repair-birth-save" disabled={model.busy || birth.trim() === ""}>
+                {t("common.save")}
+              </DashButton>
+            </form>
+          </>
+        )}
       </ToolCard>
       <ToolCard title={t("tools.repair.walletTitle")} testId="repair-actions">
         <div className="tool-actions">
           <DashButton variant="tintedBlue" size="small" data-testid="repair-drop-unconfirmed" disabled={model.busy} onClick={() => model.ask("dropUnconfirmed")}>
             {t("tools.repair.dropUnconfirmedButton")}
           </DashButton>
-          <DashButton variant="plainRed" size="small" data-testid="repair-reset-chain" disabled={model.busy} onClick={() => model.ask("resetChainData")}>
-            {RepairText.resetChainDataButton}
-          </DashButton>
+          <ResetChainButton busy={model.busy} onReset={() => model.ask("resetChainData")} />
         </div>
       </ToolCard>
       {model.stuck.length > 0 && (
@@ -140,7 +194,7 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
             {model.stuck.map((r) => (
               <li key={r.draft} data-testid={`repair-stuck-${r.draft}`}>
                 <span>{r.label ? <bdi className="verbatim">{r.label}</bdi> : RepairText.unnamedRegistration}</span>
-                <DashButton variant="tintedBlue" size="small" data-testid={`repair-resolve-${r.draft}`} disabled={model.busy} onClick={() => model.ask("resolveStuck", r)}>
+                <DashButton variant="tintedBlue" size="small" data-testid={`repair-resolve-${r.draft}`} disabled={model.busy || keyless} why={keyless ? t("home.keysFirst") : null} onClick={() => model.ask("resolveStuck", r)}>
                   {t("tools.repair.resolveButton")}
                 </DashButton>
               </li>
@@ -159,7 +213,8 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
                   variant="tintedBlue"
                   size="small"
                   data-testid={`repair-resolve-${funding.step}`}
-                  disabled={model.busy}
+                  disabled={model.busy || keyless}
+                  why={keyless ? t("home.keysFirst") : null}
                   onClick={() => model.ask("resolveStuck", funding)}
                 >
                   {t("tools.repair.resolveButton")}
@@ -169,34 +224,16 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
           </ul>
         </ToolCard>
       )}
-      {model.stuckShields.length > 0 && (
+      {stuckFunds.length > 0 && (
+        <ToolCard title={t("tools.repair.stuckFundsTitle")} testId="repair-stuck-funds">
+          <p className="placeholder-note">{t("tools.repair.stuckFundsHint")}</p>
+          <ul className="tool-list">{stuckFunds.map(stuckMove)}</ul>
+        </ToolCard>
+      )}
+      {stuckShields.length > 0 && (
         <ToolCard title={t("tools.repair.stuckShieldsTitle")} testId="repair-stuck-shields">
           <p className="placeholder-note">{RepairText.stuckShieldsHint(spendsOff)}</p>
-          <ul className="tool-list">
-            {model.stuckShields.map((f) => (
-              <li key={f.step} data-testid={`repair-stuck-${f.step}`}>
-                <span>
-                  {t("tools.repair.shieldLine", {
-                    what: RepairText.shield(f.repair?.mixed ?? false),
-                    detail: f.repair
-                      ? RepairText.shieldRepair(f.repair.mixed, f.repair.inputs, amount(f.repair.totalDuffs), amount(f.repair.feeDuffs), spendsOff)
-                      : f.blocked
-                        ? shieldBlockedText(f.blocked, spendsOff)
-                        : "",
-                  })}
-                </span>
-                <DashButton
-                  variant="tintedBlue"
-                  size="small"
-                  data-testid={`repair-resolve-${f.step}`}
-                  disabled={model.busy || !f.repair}
-                  onClick={() => model.ask("resolveStuck", f)}
-                >
-                  {t("tools.repair.sendCoinsBack")}
-                </DashButton>
-              </li>
-            ))}
-          </ul>
+          <ul className="tool-list">{stuckShields.map(stuckMove)}</ul>
         </ToolCard>
       )}
       {model.stuckUnreadable && (
@@ -222,14 +259,11 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
           </p>
         )}
         <div className="tool-actions">
-          <DashButton variant="tintedBlue" size="small" data-testid="repair-finish-transfers" disabled={model.busy} onClick={() => void model.finishTransfers()}>
+          <DashButton variant="tintedBlue" size="small" data-testid="repair-finish-transfers" disabled={model.busy || keyless} why={keyless ? t("home.keysFirst") : null} onClick={() => void model.finishTransfers()}>
             {t("tools.repair.finishButton")}
           </DashButton>
         </div>
       </ToolCard>
-      <NotYet title={t("tools.repair.assetLocksTitle")} testId="repair-asset-locks-not-yet">
-        {t("tools.repair.assetLocksSoon")}
-      </NotYet>
       {question && (
         <Sheet title={question.title} width="small" testId="repair-confirm" onClose={() => model.dismiss()}>
           <p className="sheet-text">{question.text}</p>
@@ -249,6 +283,189 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
           </div>
         </Sheet>
       )}
+    </div>
+  );
+}
+
+type RescanFrom = "birth" | "month" | "year" | "date" | "genesis" | "height";
+const RESCAN_FROM: RescanFrom[] = ["birth", "month", "year", "date", "genesis", "height"];
+const DAY_MS = 24 * 3600 * 1000;
+
+/** A `YYYY-MM-DD` field's day, read as a local date; `null` for an empty or impossible one. */
+function localDate(text: string): Date | null {
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!ymd) return null;
+  const date = new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
+  return date.getMonth() === Number(ymd[2]) - 1 && date.getDate() === Number(ymd[3]) ? date : null;
+}
+
+function rescanDate(from: RescanFrom, day: string): Date | null {
+  if (from === "month") return new Date(Date.now() - 30 * DAY_MS);
+  if (from === "year") return new Date(Date.now() - 365 * DAY_MS);
+  return from === "date" ? localDate(day) : null;
+}
+
+const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const today = () => ymd(new Date());
+
+/** "block 1,197,600, around Sep 2026": a height as the phone names it. */
+function useBlockLine(network: NetworkInfo, tip: TipClock) {
+  const t = useT();
+  const locale = formatLocale(undefined);
+  const month = new Intl.DateTimeFormat(locale, { month: "short", year: "numeric" });
+  return (height: number) => {
+    const at = dateForHeight(height, network.kind, tip);
+    const block = numberFormat(locale).format(height);
+    return at ? t("tools.repair.phone.blockAround", { height: block, date: month.format(at) }) : t("tools.repair.phone.block", { height: block });
+  };
+}
+
+/** Phone: where a rescan starts, as plain choices (the wallet's start, a month, a year, a day), and
+ * the first block or a typed height for the expert; the block it starts at under them. */
+function RescanChoices({ model, network, tip, birth }: { model: RepairModel; network: NetworkInfo; tip: TipClock; birth: number | null }) {
+  const t = useT();
+  const [from, setFrom] = useState<RescanFrom>("birth");
+  const [day, setDay] = useState("");
+  const dateId = useId();
+  const [height, setHeight] = useState("");
+  const blockLine = useBlockLine(network, tip);
+  const date = rescanDate(from, day);
+  const start = from === "height" ? parseHeight(height) : date ? heightForDate(date, network.kind, tip) : null;
+  const startBlock = from === "birth" ? birth : start;
+  const fromGenesis = from === "genesis" || (from === "birth" && birth === null);
+  const ready = from === "birth" || from === "genesis" || start !== null;
+  const run = () => {
+    device.haptic("light");
+    if (from === "birth") void model.rescan({ kind: "walletBirth" });
+    else if (from === "genesis") void model.rescan({ kind: "genesis" });
+    else if (start !== null) void model.rescan({ kind: "height", height: start });
+  };
+  return (
+    <div className="repair-choices" data-testid="repair-rescan-choices">
+      {/* "Start from" is a setting-like choice: one row with its value, opening the choice sheet (audit C-51). */}
+      <div className="ph-group">
+        <ChoiceOnPhone
+          title={t("tools.repair.phone.startFrom")}
+          choices={RESCAN_FROM.map((id) => ({ value: id, label: t(`tools.repair.phone.from.${id}`), testId: `repair-from-${id}` }))}
+          current={from}
+          onPick={setFrom}
+          testId="repair-from"
+        >
+          {null}
+        </ChoiceOnPhone>
+      </div>
+      {from === "date" && (
+        <div className="form-field">
+          <span className="form-label" id={`${dateId}-rescan`}>{t("tools.repair.phone.day")}</span>
+          <DateField label={t("tools.repair.phone.day")} labelledBy={`${dateId}-rescan`} testId="repair-rescan-day" max={today()} value={day} onChange={setDay} />
+        </div>
+      )}
+      {from === "height" && (
+        <label className="form-field">
+          <span className="form-label">{t("tools.repair.phone.height")}</span>
+          <input data-testid="repair-rescan-height" inputMode="numeric" enterKeyHint="go" autoComplete="off" value={height} onChange={(e) => setHeight(e.target.value)} />
+        </label>
+      )}
+      <p className="placeholder-note" data-testid="repair-rescan-start">
+        {fromGenesis
+          ? t("tools.repair.phone.startsAtGenesis")
+          : startBlock !== null
+            ? t("tools.repair.phone.startsAt", { block: blockLine(startBlock) })
+            : "\u00a0"}
+      </p>
+      <DashButton variant="filledBlue" size="large" data-testid="repair-rescan-start-button" disabled={model.busy || !ready} onClick={run}>
+        {t("tools.repair.rescanButton")}
+      </DashButton>
+    </div>
+  );
+}
+
+/** Reset chain data: beside the everyday repair in a window; on a phone behind Advanced, in a sheet. */
+function ResetChainButton({ busy, onReset }: { busy: boolean; onReset: () => void }) {
+  const t = useT();
+  const compact = useCompact();
+  const [open, setOpen] = useState(false);
+  const reset = (
+    <DashButton
+      variant="plainRed"
+      size={compact ? "large" : "small"}
+      data-testid="repair-reset-chain"
+      disabled={busy}
+      onClick={() => {
+        setOpen(false);
+        onReset();
+      }}
+    >
+      {RepairText.resetChainDataButton}
+    </DashButton>
+  );
+  if (!compact) return reset;
+  return (
+    <>
+      <DashButton variant="tintedGray" size="large" data-testid="repair-advanced" onClick={() => setOpen(true)}>
+        {t("tools.repair.advanced")}
+      </DashButton>
+      {open && (
+        <Sheet title={t("tools.repair.advanced")} width="small" testId="repair-advanced-sheet" onClose={() => setOpen(false)}>
+          <div className="sheet-actions">{reset}</div>
+        </Sheet>
+      )}
+    </>
+  );
+}
+
+/** Phone: the wallet's start as the day it was made, the block that day maps to shown before
+ * saving; or, in the same place, a block height for the expert. */
+function BirthChoice({ model, wallet, network, tip, onSaved }: { model: RepairModel; wallet: WalletSummary; network: NetworkInfo; tip: TipClock; onSaved: () => void }) {
+  const t = useT();
+  const [day, setDay] = useState("");
+  const dateId = useId();
+  const [height, setHeight] = useState("");
+  const [byHeight, setByHeight] = useState(false);
+  const blockLine = useBlockLine(network, tip);
+  // The field shows the day the wallet looks from now, not an empty field the system fills with today.
+  const birthDate = wallet.birthHeight !== null ? dateForHeight(wallet.birthHeight, network.kind, tip) : null;
+  const shownBirth = birthDate ? ymd(birthDate) : "";
+  const date = localDate(day);
+  const fromDay = date ? heightForDate(date, network.kind, tip) : null;
+  const typed = parseHeight(height);
+  const chosen = fromDay ?? typed;
+  const save = () => {
+    if (chosen === null) return;
+    device.haptic("light");
+    void model.setBirthHeight(String(chosen)).then(onSaved);
+  };
+  return (
+    <div className="repair-choices" data-testid="repair-birth-choice">
+      {byHeight ? (
+        <label className="form-field">
+          <span className="form-label">{t("tools.repair.phone.height")}</span>
+          <input data-testid="repair-birth-height" inputMode="numeric" enterKeyHint="done" autoComplete="off" value={height} onChange={(e) => setHeight(e.target.value)} />
+        </label>
+      ) : (
+        <div className="form-field">
+          <span className="form-label" id={`${dateId}-birth`}>{t("tools.repair.phone.madeOn")}</span>
+          <DateField label={t("tools.repair.phone.madeOn")} labelledBy={`${dateId}-birth`} testId="repair-birth-day" max={today()} value={day || shownBirth} onChange={setDay} />
+        </div>
+      )}
+      <DashButton
+        variant="tintedGray"
+        size="small"
+        data-testid="repair-birth-by-height"
+        onClick={() => {
+          setByHeight(!byHeight);
+          setDay("");
+          setHeight("");
+        }}
+      >
+        {byHeight ? t("tools.repair.phone.byDay") : t("tools.repair.phone.byHeight")}
+      </DashButton>
+      <p className="placeholder-note" data-testid="repair-birth-start">
+        {chosen !== null ? t("tools.repair.phone.startsAt", { block: blockLine(chosen) }) : "\u00a0"}
+      </p>
+      <DashButton variant="filledBlue" size="large" data-testid="repair-birth-save" disabled={model.busy || chosen === null} onClick={save}>
+        {t("common.save")}
+      </DashButton>
     </div>
   );
 }

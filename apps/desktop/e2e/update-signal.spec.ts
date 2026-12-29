@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, THEMES } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES } from "./helpers";
 
 test("an automatic update offer outlasts its toast without interrupting Home", async ({ page }) => {
   await page.clock.install();
@@ -12,7 +12,7 @@ test("an automatic update offer outlasts its toast without interrupting Home", a
   await page.getByTestId("sidebar-home").click();
   await expect(page.getByTestId("sidebar-update")).toHaveCount(0);
   await page.evaluate(() => { window.__dwFixture!.world.updates.serves = "1.2.3"; });
-  await page.clock.fastForward(61_000);
+  await page.clock.fastForward("24:01:00");
   await expect(page.getByTestId("toast")).toContainText("1.2.3");
   await page.clock.fastForward(9_000);
   await expect(page.getByTestId("toast")).toHaveCount(0);
@@ -20,7 +20,7 @@ test("an automatic update offer outlasts its toast without interrupting Home", a
   await expect(page.getByTestId("sidebar-update")).toHaveText("Update available");
 });
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`a found update stays reachable from the sidebar until restart (${theme})`, async ({ page }) => {
     await page.setViewportSize({ width: 1000, height: 620 });
     await page.goto(fixtureUrl("funded", theme, "&updates=available&update=1.2.3"));
@@ -63,7 +63,9 @@ test("a downloaded update is signalled only on its own track", async ({ page }) 
   expect(await page.evaluate(() => window.__dwFixture!.world.updates.requests)).toBe(0);
   await page.getByTestId("sidebar-update").click();
   await expect(page.getByTestId("settings-updates-downloaded")).toBeVisible();
+  await expect(page.getByTestId("settings-updates")).toContainText("Checks GitHub every 6 hours.");
   await page.getByTestId("settings-updates-candidates").uncheck();
+  await expect(page.getByTestId("settings-updates")).toContainText("Checks GitHub daily.");
   await expect(page.getByTestId("sidebar-update")).toHaveCount(0);
 });
 

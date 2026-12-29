@@ -282,7 +282,7 @@ fn other_wallet(engine: &Engine, session: &Arc<NetworkSession>) -> WalletId {
 }
 
 /// `wallet`'s Shielded spend of `duffs` to `to`, as the engine keeps it.
-fn kept_withdrawal(
+pub(super) fn kept_withdrawal(
     session: &NetworkSession,
     wallet: WalletId,
     id: u8,
@@ -309,7 +309,7 @@ fn kept_withdrawal(
         spent_nullifiers: vec![[id; 32]],
     };
     let appdb = &session.live().unwrap().appdb;
-    crate::platform::shielded_kept::write(appdb, wallet, &[row]).unwrap();
+    crate::platform::shielded_kept::write(appdb, session.vault(), wallet, &[row]).unwrap();
 }
 
 /// The type and category of the wallet's one history row, its amount
@@ -342,6 +342,7 @@ fn let_go(engine: &Engine, session: &Arc<NetworkSession>, wallet: WalletId, id: 
         .block_on(session.leases.record_shielded_artifact(
             wallet,
             NewShieldedArtifact {
+                source_account: 0,
                 activity: [id; 32],
                 origin: ArtifactOrigin::Dispatched,
                 st_hash: Some([id; 32]),

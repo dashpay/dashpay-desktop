@@ -11,7 +11,7 @@ import { IpcBackend } from "../../api/tauri";
 import { installFixture } from "../../fixture";
 import { FIXTURE_WALLET_ID as walletId } from "../../fixture/scenarios";
 import { t } from "../../i18n";
-import { BuyFlow, SellFlow } from "./DexPage";
+import { AssetList, BuyFlow, SellFlow, sellSpec } from "./DexPage";
 
 vi.mock("react", async (original) => {
   const react = await original<typeof import("react")>();
@@ -25,6 +25,13 @@ afterEach(() => {
 });
 
 const noop = () => {};
+
+it("a swap's payment names its memo, which costs a fee, and one without a memo names none", () => {
+  vi.stubGlobal("window", globalThis);
+  const deposit = { depositAddress: "XmaVault", amountDuffs: 50_000_000 };
+  expect(sellSpec({ ...deposit, memo: "=:BTC.BTC:bc1qdest" })).toMatchObject({ recipient: { address: "XmaVault", amount: 50_000_000 }, memo: "=:BTC.BTC:bc1qdest" });
+  expect(sellSpec({ ...deposit, memo: null })).not.toHaveProperty("memo");
+});
 
 async function setup() {
   vi.stubGlobal("window", globalThis);
@@ -55,9 +62,9 @@ describe("Swap step 1", () => {
     const html = render(
       createElement(BuyFlow, {
         walletId,
+        amountMask: null,
         assets,
         catalogPending: false,
-        nearError: null,
         onRetryCatalog: noop,
         step: "amount",
         setStep: noop,
@@ -74,15 +81,15 @@ describe("Swap step 1", () => {
         onBackToPortal: noop,
       }),
     );
-    const [picker, search, amount, estimate, next] = positions(html, [
+    const [picker, coin, amount, estimate, next] = positions(html, [
       'data-testid="dex-buy-step1"',
-      `placeholder="${t("dex.sell.searchAssets")}"`,
+      'data-testid="dex-selected-asset"',
       t("dex.buy.youPay", { symbol: "USDC" }),
       'data-testid="dex-buy-quote-slot"',
       'data-testid="dex-buy-next-refund"',
     ]);
-    expect(picker).toBeLessThan(search);
-    expect(search).toBeLessThan(amount);
+    expect(picker).toBeLessThan(coin);
+    expect(coin).toBeLessThan(amount);
     expect(amount).toBeLessThan(estimate);
     expect(estimate).toBeLessThan(next);
     expect(html).not.toContain(t("pay.form.max"));
@@ -112,35 +119,37 @@ describe("Swap step 1", () => {
         onLeave: noop,
       }),
     );
-    const [picker, search, amount, max, estimate, next] = positions(html, [
+    const [picker, coin, amount, max, estimate, next] = positions(html, [
       'data-testid="dex-sell-step1"',
-      `placeholder="${t("dex.sell.searchAssets")}"`,
+      'data-testid="dex-selected-asset"',
       'data-testid="dex-sell-unit-asset"',
       `>${t("pay.form.max")}<`,
       'data-testid="dex-sell-quote-slot"',
       'data-testid="dex-sell-next-dest"',
     ]);
-    expect(picker).toBeLessThan(search);
-    expect(search).toBeLessThan(amount);
+    expect(picker).toBeLessThan(coin);
+    expect(coin).toBeLessThan(amount);
     expect(amount).toBeLessThan(max);
     expect(max).toBeLessThan(estimate);
     expect(estimate).toBeLessThan(next);
   });
 
-  it("lists Sell assets without a route badge and still identifies halted markets", async () => {
+  it.each([
+    ["a halted coin", "BTC.BTC", (a: DexAsset) => ({ ...a, halted: true }), () => `>${t("dex.route.halted")}<`],
+    ["a coin no fixed amount can be asked of", "MAYA.CACAO", (a: DexAsset) => a, () => t("dex.sell.inputOnly")],
+  ] as const)("Sell's first step says so for %s", async (_, assetId, change, said) => {
     const { world, assets, render } = await setup();
-    const asset = usdc(assets);
     const html = render(
       createElement(SellFlow, {
         wallet: { walletId, watchOnly: false } as WalletSummary,
         network: world.launch.network,
-        assets: assets.map((a) => a.id === "BTC.BTC" ? { ...a, halted: true } : a),
+        assets: assets.map((a) => (a.id === assetId ? change(a) : a)),
         catalogPending: false,
         nearError: null,
         onRetryCatalog: noop,
         step: "amount",
         setStep: noop,
-        assetId: asset.id,
+        assetId,
         setAssetId: noop,
         amountText: "",
         setAmountText: noop,
@@ -149,6 +158,19 @@ describe("Swap step 1", () => {
         prefillBanner: null,
         onBackToPortal: noop,
         onLeave: noop,
+      }),
+    );
+    expect(html).toContain(said());
+  });
+
+  it("lists Sell assets without a route badge and still identifies halted markets", async () => {
+    const { assets, render } = await setup();
+    const html = render(
+      createElement(AssetList, {
+        label: t("dex.sell.selectAsset"),
+        assets: assets.map((a) => a.id === "BTC.BTC" ? { ...a, halted: true } : a),
+        selectedId: usdc(assets).id,
+        onPick: noop,
       }),
     );
     expect(html).toContain(`>${t("dex.route.halted")}<`);
@@ -160,25 +182,12 @@ describe("Swap step 1", () => {
   it("marks only the non-canonical rows Unverified and hides the unpriced one behind Show all", async () => {
     const { assets, render } = await setup();
     const html = render(
-      createElement(BuyFlow, {
-        walletId,
-        assets,
-        catalogPending: false,
-        nearError: null,
-        onRetryCatalog: noop,
-        step: "amount",
-        setStep: noop,
-        assetId: "BTC.BTC",
-        setAssetId: noop,
-        amountText: "",
-        setAmountText: noop,
-        refundAddress: "",
-        setRefundAddress: noop,
-        activeOrder: null,
-        onOrderCreated: noop,
-        onRefreshOrder: async () => {},
-        refreshOk: 0,
-        onBackToPortal: noop,
+      createElement(AssetList, {
+        label: t("dex.buy.selectAsset"),
+        assets: assets.filter((a) => a.supportsBuy),
+        selectedId: "BTC.BTC",
+        onPick: noop,
+        buyOnly: true,
       }),
     );
     const rows = [...html.matchAll(/data-testid="dex-asset-([^"]+)" data-canonical="(true|false)"[^>]*>(.*?)<\/button>/g)].map(([, id, canonical, body]) => ({

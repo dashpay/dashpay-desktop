@@ -3,6 +3,7 @@
 // way back to the app. The flow is dashpay/connect.ts. The app's name is its own claim, so it is
 // never styled as trusted.
 
+import { summaryMark } from "../../components/stepSummary";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ConnectBinding, ConnectGroup, NetworkInfo } from "../../api/generated/types";
@@ -10,15 +11,23 @@ import { hasCode } from "../../api/backend";
 import { useBackend } from "../../api/queries";
 import { resetAppConnectQueries } from "../../app/retryQueries";
 import { useVaultLockGuard } from "../../app/vaultLockGuard";
+import { useKeysFirst } from "../../app/useKeysFirst";
 import { DashButton } from "../../components/basics";
 import { CopyIconButton } from "../../components/copy";
+import { CopyValue } from "../../components/detail";
 import { SheetErrorBoundary } from "../../components/ErrorBoundary";
+import { SelectMenu } from "../../components/SelectMenu";
+import { useCompact } from "../../app/layout";
+import { DateField } from "../../components/DateField";
 import { Sheet } from "../../components/sheet";
 import { bootAgain } from "../../network/switch";
 import {
   bindingText,
+  cannotText,
   CONNECT_STEPS,
   ConnectFlow,
+  appClaim,
+  appName,
   connectErrorText,
   criticalText,
   EXPIRY_PRESET_DAYS,
@@ -55,7 +64,7 @@ function AppHeader({ flow, walletConnect }: { flow: ConnectFlow; walletConnect?:
       {sheet && (
         <>
           <p className="connect-claim" data-testid="connect-claim">
-            {t("dashpay.connect.app.claim", { label: sheet.label })}
+            {appClaim(sheet.label)}
           </p>
           {flow.phase === "sheet" && (
             <p className="sheet-text" data-testid="connect-unverified">
@@ -100,34 +109,49 @@ function AppHeader({ flow, walletConnect }: { flow: ConnectFlow; walletConnect?:
 
 export function GroupDetails({ group }: { group: ConnectGroup }) {
   const t = useT();
-  const rows: [string, string, string[]][] = [
-    ["owner", t("dashpay.connect.group.owner"), [group.owner]],
-    ["admins", t("dashpay.connect.group.admins"), group.admins],
-    ["contracts", t("dashpay.connect.group.contracts"), group.contracts],
-    ["documentTypes", t("dashpay.connect.group.documentTypes"), group.documentTypes.map((d) => `${d.documentType} · ${d.contract}`)],
-    ["tokens", t("dashpay.connect.group.tokens"), group.tokens.map((k) => `${k.contract} · ${k.position}`)],
+  // Ids, each on one line (a phone elides its middle) with its copy, so every one can be read and copied whole;
+  // a document type or a token names itself over its contract's id. A kind with none has no row.
+  const copyContract = t("dashpay.connect.group.copyContract");
+  const rows: [string, string, string, { id: string; name?: string }[]][] = [
+    ["owner", t("dashpay.connect.group.owner"), t("dashpay.connect.group.copyOwner"), [{ id: group.owner }]],
+    ["admins", t("dashpay.connect.group.admins"), t("dashpay.connect.group.copyAdmin"), group.admins.map((id) => ({ id }))],
+    ["contracts", t("dashpay.connect.group.contracts"), copyContract, group.contracts.map((id) => ({ id }))],
+    ["documentTypes", t("dashpay.connect.group.documentTypes"), copyContract, group.documentTypes.map((d) => ({ id: d.contract, name: d.documentType }))],
+    ["tokens", t("dashpay.connect.group.tokens"), copyContract, group.tokens.map((k) => ({ id: k.contract, name: t("dashpay.connect.group.position", { position: String(k.position) }) }))],
   ];
   return (
     <dl className="connect-group" data-testid="connect-group">
-      {rows.map(([key, label, ids]) => (
-        <div key={key} className="connect-group-row" data-testid={`connect-group-${key}`}>
-          <dt className="field-hint">{label}</dt>
-          {ids.length === 0 ? (
-            <dd data-testid="connect-group-none">{t("dashpay.connect.group.none")}</dd>
-          ) : (
-            ids.map((id) => (
-              <dd key={id} className="mono">
-                <bdi dir="ltr">{id}</bdi>
-              </dd>
-            ))
-          )}
-        </div>
-      ))}
+      {rows
+        .filter(([, , , items]) => items.length > 0)
+        .map(([key, label, copy, items]) => (
+          <div key={key} className="connect-group-row" data-testid={`connect-group-${key}`}>
+            <dt className="field-hint">{label}</dt>
+            {items.map(({ id, name }) => (
+              <GroupId key={`${name ?? ""}${id}`} id={id} name={name} copy={copy} />
+            ))}
+          </div>
+        ))}
     </dl>
   );
 }
 
+/** One id of a group with its copy, described by what it copies: several alike copies share a row. */
+function GroupId({ id, name, copy }: { id: string; name?: string; copy: string }) {
+  const nameId = useId();
+  return (
+    <dd className="connect-group-id">
+      {name !== undefined && (
+        <span className="connect-group-name" id={nameId}>
+          {name}
+        </span>
+      )}
+      <CopyValue value={id} action={copy} mono line ltr describe describedBy={name !== undefined ? nameId : undefined} />
+    </dd>
+  );
+}
+
 function BindingRow({ flow, binding }: { flow: ConnectFlow; binding: ConnectBinding }) {
+  const t = useT();
   const { scope } = binding;
   const critical = criticalText(binding);
   const tokenCost = tokenCostText(binding);
@@ -145,20 +169,34 @@ function BindingRow({ flow, binding }: { flow: ConnectFlow; binding: ConnectBind
         <span>{bindingText(binding)}</span>
       </label>
       {contract !== null && (
-        <span className="connect-binding-detail mono">
-          <bdi dir="ltr">{contract}</bdi>
+        <span className="connect-binding-detail">
+          <CopyValue value={contract} action={t("dashpay.connect.group.copyContract")} mono line ltr describe />
         </span>
       )}
       {scope.kind === "group" && <GroupDetails group={scope.group} />}
+      {scope.kind === "profile" && (
+        <p className="sheet-warning connect-key-note" role="note" data-testid="connect-profile-note">
+          {t("dashpay.connect.profileNote")}
+        </p>
+      )}
       {critical !== null && (
         <p className="sheet-warning connect-critical" role="note" data-testid="connect-critical">
           {critical}
         </p>
       )}
       {tokenCost !== null && (
-        <p className="sheet-warning connect-key-note" role="note" data-testid="connect-token-cost">
-          {tokenCost}
-        </p>
+        <div className="sheet-warning connect-key-note" role="note" data-testid="connect-token-cost">
+          <p>{tokenCost.text}</p>
+          {tokenCost.charges.length > 0 && (
+            <ul className="connect-token-lines" role="list">
+              {tokenCost.charges.map((line, i) => (
+                <li key={i} data-testid="connect-token-line">
+                  {line}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
     </li>
   );
@@ -168,8 +206,9 @@ function SheetStep({ flow, network }: { flow: ConnectFlow; network: NetworkInfo 
   const t = useT();
   const backend = useBackend();
   const shown = useDisplay(network);
-  const amount = (duffs: number) => `${shown.compact(duffs)} ${shown.name}`;
+  const amount = (duffs: number) => `${shown.exact(duffs)} ${shown.name}`;
   const id = useId();
+  const keysFirst = useKeysFirst(flow.walletId);
   const sheet = flow.sheet!;
   const limitProblem = flow.limitValid() ? null : t("dashpay.connect.limitInvalid", { max: limitText(sheet.maxFundingLimit) });
   const expiryProblem = flow.expiryProblem(backend.locale);
@@ -177,6 +216,7 @@ function SheetStep({ flow, network }: { flow: ConnectFlow; network: NetworkInfo 
   return (
     <form
       className="connect-form"
+      {...summaryMark(flow.quote ? t("components.pinStep.signIn", { amount: platformAmount(flow.quote.budgets.reduce((sum, b) => sum + BigInt(b), 0n), amount) }) : t("components.pinStep.signInNoLimit"), t("components.pinStep.tail.signIn", { who: appName(sheet) }))}
       noValidate
       onSubmit={(e) => {
         e.preventDefault();
@@ -188,16 +228,19 @@ function SheetStep({ flow, network }: { flow: ConnectFlow; network: NetworkInfo 
           {t("dashpay.connect.planChanged")}
         </p>
       )}
-      <label className="form-field">
-        {t("dashpay.connect.signInAs")}
-        <select className="verbatim" data-testid="connect-identity" value={flow.identity ?? ""} disabled={!flow.editable} onChange={(e) => flow.setIdentity(e.target.value)}>
-          {sheet.identities.map((i) => (
-            <option key={i.identity} value={i.identity}>
-              {i.username}
-            </option>
-          ))}
-        </select>
-      </label>
+      <div className="form-field">
+        <span id={`${id}-sign-in-as`}>{t("dashpay.connect.signInAs")}</span>
+        <SelectMenu
+          className="verbatim"
+          testId="connect-identity"
+          label={t("dashpay.connect.signInAs")}
+          labelledBy={`${id}-sign-in-as`}
+          value={flow.identity ?? ""}
+          options={sheet.identities.map((i) => ({ value: i.identity, label: i.username }))}
+          disabled={!flow.editable}
+          onChange={flow.setIdentity}
+        />
+      </div>
       <div className="connect-asks">
         <p className="connect-asks-title" id={`${id}-asks`}>
           {t("dashpay.connect.asks")}
@@ -217,7 +260,7 @@ function SheetStep({ flow, network }: { flow: ConnectFlow; network: NetworkInfo 
         </ul>
       </div>
       <p className="sheet-text" data-testid="connect-cannot">
-        {t("dashpay.connect.cannot")}
+        {cannotText(sheet)}
       </p>
       <label className="form-field">
         {t("dashpay.connect.limit")}
@@ -272,20 +315,23 @@ function SheetStep({ flow, network }: { flow: ConnectFlow; network: NetworkInfo 
           </button>
         </div>
         {flow.expiryMode === "custom" && (
-          <label className="form-field connect-expiry-custom">
-            {t("dashpay.connect.expiryCustomLabel")}
-            <input
-              type="date"
-              data-testid="connect-expiry-date"
+          // A window's label focuses its date input; a phone's field opens a sheet, which a label
+          // must not hold.
+          <ExpiryField className="form-field connect-expiry-custom">
+            <span id={`${id}-expiry-label`}>{t("dashpay.connect.expiryCustomLabel")}</span>
+            <DateField
+              label={t("dashpay.connect.expiryCustomLabel")}
+              labelledBy={`${id}-expiry-label`}
+              testId="connect-expiry-date"
               min={minCustomExpiryDate(sheet.blockTimeMs)}
               max={maxCustomExpiryDate(sheet.maxExpiresAtMs)}
               value={flow.customExpiryDate}
               disabled={!flow.editable}
-              aria-invalid={expiryProblem !== null}
-              aria-describedby={`${id}-expiry-problem`}
-              onChange={(e) => flow.setCustomExpiryDate(e.target.value)}
+              invalid={expiryProblem !== null}
+              describedBy={`${id}-expiry-problem`}
+              onChange={(v) => flow.setCustomExpiryDate(v)}
             />
-          </label>
+          </ExpiryField>
         )}
       </div>
       <p className="form-problem" id={`${id}-expiry-problem`} role="alert" data-testid="connect-expiry-problem">
@@ -327,7 +373,7 @@ function SheetStep({ flow, network }: { flow: ConnectFlow; network: NetworkInfo 
         <DashButton variant="tintedGray" size="large" type="button" data-testid="connect-deny" disabled={flow.busy} onClick={() => void flow.deny()}>
           {t("dashpay.connect.deny")}
         </DashButton>
-        <DashButton variant="filledBlue" size="large" type="submit" data-testid="connect-approve" disabled={flow.busy || flow.quoting || flow.quote === null || limitProblem !== null || expiryProblem !== null}>
+        <DashButton variant="filledBlue" size="large" type="submit" data-testid="connect-approve" arm disabled={flow.busy || flow.quoting || flow.quote === null || limitProblem !== null || expiryProblem !== null || keysFirst !== null} why={keysFirst}>
           {t("dashpay.connect.approve")}
         </DashButton>
       </div>
@@ -368,7 +414,7 @@ function EndActions({ flow, primary, noReturn, walletConnect }: { flow: ConnectF
       {primary}
       {flow.returnsTo !== null && !noReturn && !walletConnect && (
         <DashButton variant="filledBlue" size="large" data-testid="connect-return" disabled={flow.busy} onClick={() => void flow.returnToApp()}>
-          {t("dashpay.connect.return", { host: flow.returnsTo })}
+          <span className="dash-button-label-cut">{t("dashpay.connect.return", { host: flow.returnsTo })}</span>
         </DashButton>
       )}
     </div>
@@ -378,7 +424,7 @@ function EndActions({ flow, primary, noReturn, walletConnect }: { flow: ConnectF
 function Body({ flow, network, walletConnect }: { flow: ConnectFlow; network: NetworkInfo; walletConnect?: { host: string; verified: boolean } }) {
   const t = useT();
   const shown = useDisplay(network);
-  const amount = (duffs: number) => `${shown.compact(duffs)} ${shown.name}`;
+  const amount = (duffs: number) => `${shown.exact(duffs)} ${shown.name}`;
   const returnFailed = flow.returnFailed && flow.returnsTo !== null && (
     <p className="form-problem" role="alert" data-testid="connect-return-failed">
       {t("dashpay.connect.err.returnFailed", { host: flow.returnsTo })}
@@ -429,7 +475,7 @@ function Body({ flow, network, walletConnect }: { flow: ConnectFlow; network: Ne
       return (
         <>
           <p className="topup-title" role="status" data-testid="connect-done">
-            {t("dashpay.connect.done", { label: flow.sheet?.label ?? "" })}
+            {t("dashpay.connect.done", { label: flow.sheet ? appName(flow.sheet) : "" })}
           </p>
           {!walletConnect && returnFailed}
           <EndActions flow={flow} walletConnect={walletConnect} />
@@ -464,7 +510,7 @@ function AppConnectSheetContent({
   const shortfall = flow.phase === "sheet" && flow.quoteError !== dismissed ? identityShortfall(flow.quoteError) : null;
   return (
     <>
-      <Sheet title={t("dashpay.connect.title")} width="medium" testId="connect-sheet" closable={flow.closable} onClose={() => flow.close()}>
+      <Sheet title={t("dashpay.connect.title")} width="medium" testId="connect-sheet" grants={flow.grants} closable={flow.closable} onClose={() => flow.close()}>
         <div className="connect-body" data-testid="connect-body" data-phase={flow.phase}>
           <AppHeader flow={flow} walletConnect={walletConnect} />
           <Body flow={flow} network={network} walletConnect={walletConnect} />
@@ -546,4 +592,8 @@ export function AppConnectSheet({
       <AppConnectSheetContent flow={flow} walletId={walletId} network={network} walletConnect={walletConnect} />
     </SheetErrorBoundary>
   );
+}
+
+function ExpiryField({ className, children }: { className: string; children: ReactNode }) {
+  return useCompact() ? <div className={className}>{children}</div> : <label className={className}>{children}</label>;
 }

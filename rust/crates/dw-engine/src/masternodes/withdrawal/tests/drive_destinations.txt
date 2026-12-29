@@ -1,0 +1,225 @@
+# Where Drive pays an owner-key withdrawal: TRANSFER keys | at protocol 15 | at protocol 16
+#
+# Recorded from Drive's own `IdentityCreditWithdrawalTransitionActionV0::
+# try_from_identity_credit_withdrawal_v1` at dashpay/platform v5.2-dev
+# 19f2fbc0b290c16db3538010b61ebaa9e850c937, each identity stored with
+# `add_new_identity` first. The pinned Drive gives the same answers for
+# protocol 15 (`drive_answers.rs`, the `fee-meter` feature).
+#
+# Keys: `4`, `0-6`; then `s` BIP13_SCRIPT_HASH, `k` ECDSA_SECP256K1, else
+# ECDSA_HASH160; then `!` disabled. Answers: the script's kind and the key
+# its hash comes from, or `missing` (MissingTransferKeyError), `disabled`
+# (IdentityPublicKeyIsDisabledError), `unavailable`
+# (NoTransferKeyForCoreWithdrawalAvailableError).
+none | missing | missing
+0 | p2pkh:0 | p2pkh:0
+0 1 | p2pkh:1 | p2pkh:1
+0-6! 1 | p2pkh:1 | p2pkh:1
+0-7! 1 | disabled | p2pkh:1
+0-5! | disabled | disabled
+0-6! 0 | disabled | p2pkh:0
+0-7! 0 | disabled | p2pkh:0
+0-7! 2 | p2pkh:2 | p2pkh:2
+0-7! 2 3 | p2pkh:3 | p2pkh:3
+249-256! 256 | disabled | p2pkh:256
+250-256! 256 | disabled | p2pkh:256
+251-256! 256 | p2pkh:256 | p2pkh:256
+255 256 | p2pkh:255 | p2pkh:256
+255! 256 | p2pkh:256 | p2pkh:256
+255 256! | p2pkh:255 | p2pkh:255
+255! 256! | disabled | disabled
+127 128 | p2pkh:128 | p2pkh:128
+128 256 | p2pkh:256 | p2pkh:256
+129 256 | p2pkh:129 | p2pkh:256
+129! 256 | p2pkh:256 | p2pkh:256
+255 256 257 | p2pkh:255 | p2pkh:257
+383 384 | p2pkh:383 | p2pkh:384
+511 512 | p2pkh:511 | p2pkh:512
+255 383 511 | p2pkh:511 | p2pkh:511
+16383 16384 | p2pkh:16383 | p2pkh:16384
+255 16384 | p2pkh:255 | p2pkh:16384
+16384 32768 | p2pkh:32768 | p2pkh:32768
+0-255! 255 | p2pkh:255 | p2pkh:255
+0-255! 0 | disabled | p2pkh:0
+0-255 | p2pkh:255 | p2pkh:255
+0-256! 256 | disabled | unavailable
+0-256! 255 | p2pkh:255 | unavailable
+0-256 | p2pkh:255 | unavailable
+1-256! 256 | disabled | p2pkh:256
+1-256! 1 | disabled | p2pkh:1
+100-400! 255 | p2pkh:255 | unavailable
+0s | p2sh:0 | p2sh:0
+0 5s | p2sh:5 | p2sh:5
+0s 5 | p2pkh:5 | p2pkh:5
+5s! 0 | p2pkh:0 | p2pkh:0
+255s 256 | p2sh:255 | p2pkh:256
+255 256s | p2pkh:255 | p2sh:256
+255! 256s | p2sh:256 | p2sh:256
+0 3k | unavailable | unavailable
+0k 3 | p2pkh:3 | p2pkh:3
+3k! 0 | p2pkh:0 | p2pkh:0
+255k 256 | unavailable | p2pkh:256
+255 256k | p2pkh:255 | unavailable
+0-7! 1s | disabled | p2sh:1
+0-7! 1k | disabled | unavailable
+0-3k | unavailable | unavailable
+2 129! 386! | p2pkh:2 | p2pkh:2
+10! 378! 379! 386s! | disabled | disabled
+9s! 10! 128! 129! 248s! 261! 262! 383! 387s! | disabled | disabled
+2 6 8s! 131s! 133s! 135s 256 383 384 386 | p2pkh:383 | p2pkh:386
+1! 8! 9! 250! 257! 378s 383! 385s! 388s! | p2sh:378 | p2sh:378
+4s! 9 122 131! 248 252! 260s 380! 382k! 389! 511! | p2pkh:248 | p2sh:260
+5! 125! 126! 130! 134! 251! 252! 256! 260! 389! | disabled | disabled
+8! 252 254! 377k 512s | p2sh:512 | p2sh:512
+2 6! 120! 128! 129! 249! 261! 378! 379! 380! 16385 | p2pkh:16385 | p2pkh:16385
+10! 121s 122 255! 256! 258! 376 377! 382 390s! | p2pkh:382 | p2pkh:382
+128! 258! 260! 378! 380! 384s! | disabled | disabled
+5s! 9! 127 248! 255! 256s! 387s! 389! | p2pkh:127 | p2pkh:127
+258! | disabled | disabled
+2! 3 11! 122! 124 126s! 127s 249 250 262! 376s! 16384 | p2pkh:250 | p2pkh:16384
+8! 122s! 127k! 262s! | disabled | disabled
+1 8s 259 376s! 380 381 389k! 16384! | p2pkh:381 | p2pkh:381
+248k! 16385k | unavailable | unavailable
+1 5 11! 120s! 126! 128! 131 261k 262! 263k 377s 389 390 16383s | p2sh:16383 | p2sh:16383
+2k! 130! 250s 380! 382! 16385! | p2sh:250 | p2sh:250
+1! 5! 249 262! 263! 378! 386 | p2pkh:386 | p2pkh:386
+0! 1s 8s! 120s! 127s! 129! 379! 383s! 391k! 512s! 16384! 16385! | disabled | p2sh:1
+4k 9! 132! 250 259! 263! | p2pkh:250 | p2pkh:250
+2s! 10 11! 124s 132! 248 253 256! 263! 379s! 381! 384s! 387 | p2pkh:253 | p2pkh:387
+0! 1 248 253 255! 377 388s 391! | p2sh:388 | p2sh:388
+0s 5k 7! 10 124! 128 254 256 259 379 389k 16385s | p2pkh:254 | p2sh:16385
+120! 131! 135s! | disabled | disabled
+2 3k 6! 8 11! 124k 128 131! 248k 257 378 387 390s | p2pkh:378 | p2sh:390
+121! 132! 135! 248s! 262! 376s! | disabled | disabled
+0! 3 8 11 120! 127 133 254s 256 379 382 385k 390! | p2pkh:382 | unavailable
+256k! 379k! | disabled | disabled
+132 134s! 376 387! 390 16384! | p2pkh:376 | p2pkh:390
+1k! 4s! 11! 122s! 124s! 129 256! 258! 262! 263! 376! 513s! | p2pkh:129 | p2pkh:129
+9! 249s 263 512s | p2sh:249 | p2sh:512
+6! 130k! 249! 16384! 16385! | disabled | disabled
+120k 126 250! 252! 261! 263! 377! 383! 387! 16384 16385k! | disabled | p2pkh:16384
+1! 11! 124! 254! 261! 391 512! | p2pkh:391 | p2pkh:391
+3k! 121! 125! 132! 250s! 256 258! 261 262! 377! 381s! 384! 386s! 390! | p2pkh:261 | p2pkh:261
+0 120k 125 126! 134! 250! 262! 382 390 | p2pkh:382 | p2pkh:390
+2 131 132! 133! 256! 386 | p2pkh:386 | p2pkh:386
+389! | disabled | disabled
+11! 125! 128! 250! 381! 384s! 390 | p2pkh:390 | p2pkh:390
+0! 2 259! 377s! 385 | p2pkh:385 | p2pkh:385
+381 | p2pkh:381 | p2pkh:381
+11! 260! 262! | disabled | disabled
+125! 130! 252! 256s! 383! | disabled | disabled
+5 263s! 380 390k! 16385 | p2pkh:380 | p2pkh:16385
+1k! 8! 135k! 389 | p2pkh:389 | p2pkh:389
+250 | p2pkh:250 | p2pkh:250
+4 8! 121k 127k! 133 134 376 378 386 390! 16385s | p2pkh:378 | p2sh:16385
+135 | p2pkh:135 | p2pkh:135
+6! 7! 122s 128 249! 253! 261! 378s | p2sh:378 | p2sh:378
+378 | p2pkh:378 | p2pkh:378
+6! 134 377 389k 390 16384 | p2pkh:377 | p2pkh:16384
+6! 10! 128s! 132k! 249s! 254s! 378s 381 382s! 385! 388! 16385 | p2pkh:381 | p2pkh:16385
+133k! | disabled | disabled
+248 254s | p2sh:254 | p2sh:254
+0! 11! 120! 121! 127s! 255! 257s! 512 | p2pkh:512 | p2pkh:512
+2s! 129s! 131 248! 251! 256 257 376 377! 380k! 382! 16384 | p2pkh:376 | p2pkh:16384
+1! 11! 130s! 131! 259! 380s! 387! 390! | disabled | disabled
+126 132 383 16384! | p2pkh:383 | p2pkh:383
+4! 5s! 125s! 135! 16385! | disabled | disabled
+121 384 | p2pkh:384 | p2pkh:384
+10 130 248! 258 262 386 388! | p2pkh:386 | p2pkh:386
+4! 130 262 263 381! 385 511 | p2pkh:511 | p2pkh:511
+6 9! 127 128 129 381s 384 | p2sh:381 | p2pkh:384
+7! 8s! 10! 128s! 251 263 383! 16385! | p2pkh:263 | p2pkh:263
+128 129 132s 391 | p2pkh:391 | p2pkh:391
+10! 260! 16383 | p2pkh:16383 | p2pkh:16383
+2k! 132! 135s! 380s! | disabled | disabled
+4s! 5! 6! 11k! 122s! 133! 258! 381! 382! 385! | disabled | disabled
+3! 4! 6! 7! 11s! 126k! 128! 251! 254s 263! 385! 16384! 16385! | p2sh:254 | p2sh:254
+8! 125! 126! 248! 249! 251! 253k 255s! 257! 262s! 376 381k! 383! 385k! | unavailable | p2pkh:376
+126s 250s 376! 380s 389 | p2sh:380 | p2pkh:389
+9! 122s! 252! | disabled | disabled
+6 126 261 511! | p2pkh:261 | p2pkh:261
+120! 122! 130 132k 133! 135! 248! 249! 250k! 263 384 386! 388! 391! | p2pkh:263 | p2pkh:384
+125! 263 385! | p2pkh:263 | p2pkh:263
+123k 124k! 133 134k! 258 263! 383 385 | p2pkh:383 | p2pkh:385
+1! 9! 131! 135s! 251 257! 376! 379! 384! 385s! | p2pkh:251 | p2pkh:251
+123! 128! 129k! 132! 134! 251! 252! 255! 259! 380s! 384! 387s! 16384! | disabled | disabled
+0k! 10s! 122k! 124k 125 132s 133s 255 259s 260k 263 379 384! 512 | p2pkh:255 | p2pkh:512
+248! 262! 389k 16385 | p2pkh:16385 | p2pkh:16385
+1 2s 124s 126 132 134! 251! 254! 377! 380 16384s | p2pkh:380 | p2sh:16384
+10k 129 132! 248! 379! 383! 384! 386! 391! 512! 16385! | disabled | p2pkh:129
+1! 120! 122k! 126s! 127! 249! 259! 382! 383! 387! | disabled | disabled
+2 127 134k! 248k 250 260s 262 381 | p2pkh:381 | p2pkh:381
+1! 4s 121k! 126s! 252! 253! 255 | p2pkh:255 | p2pkh:255
+120! 253! 262! 384! 390! 16385! | disabled | disabled
+6s 248! 252! 391! | p2sh:6 | p2sh:6
+9 257 382 511s 16383 | p2pkh:16383 | p2pkh:16383
+2s! 122 248s 258! 376! 391! 16385 | p2pkh:16385 | p2pkh:16385
+250k 259 380k! 385k! 391! | p2pkh:259 | p2pkh:259
+2 3s! 252! 254! 259s 262! 378! 382! 383s! 384! 390 391! 511! 16384s! | disabled | p2pkh:390
+2s! 10! 121 133! 248! 253! 257! 263! 390 16384 | p2pkh:390 | p2pkh:16384
+2 132k 377! | unavailable | unavailable
+2! 4s 10! 121! 122! 125! 248! 252k 386 513s! | unavailable | p2pkh:386
+130! 133s 254s! 256s! 260! 261! | p2sh:133 | p2sh:133
+7s 123! 125! 126 132! 134! 248 256! 257s! 383! 387! 389 512! | p2pkh:389 | p2pkh:389
+1! 121 122 251! 259! 381! 390! 513 | p2pkh:513 | p2pkh:513
+5k! 122! 127! 128! 250! 259! 377! 378! 383! 390! 391k! 16385! | disabled | disabled
+128! 133! 134! 254! 257 260 384 387k! 391! 512 | p2pkh:260 | p2pkh:512
+0 135 | p2pkh:135 | p2pkh:135
+0! 133 248 257 381 388 | p2pkh:381 | p2pkh:388
+4s 7! 10! 122 126s! 127 253 255 262 379s 386! | p2pkh:255 | p2sh:379
+3! 6! 9! 132s! 248! 379! 512s! | disabled | disabled
+5! 129! 130! 131! 135! 252! 253! 386! 388s! 391! 511! | disabled | disabled
+6 9 123! 128 129 254 16385s | p2pkh:254 | p2sh:16385
+8 121! 124k! 252! 258! 259k! 378s! 381! 385! 388! 389! | disabled | p2pkh:8
+4 8s! 9! 132 258s! | p2pkh:132 | p2pkh:132
+9s 126! 131 133! 252 263s 386s! 389! 391! | p2pkh:252 | p2sh:263
+0s! 122! 130! 132! 249 260! 379! 384! | p2pkh:249 | p2pkh:249
+11 258s! | p2pkh:11 | p2pkh:11
+2s! 134! 135! 251s! 253! 255 382! 385! 386! | p2pkh:255 | p2pkh:255
+5! 122k! 123! 125! 127! 135! 263! 378! 386! 389! 391k! | disabled | disabled
+259s! | disabled | disabled
+3! 252s! 256! 379s! 381! 16384 | p2pkh:16384 | p2pkh:16384
+122! 133 382k 383s! 391! 511! 16385 | p2pkh:16385 | p2pkh:16385
+7s 252k! | p2sh:7 | p2sh:7
+249 380 389 512 | p2pkh:380 | p2pkh:512
+1! 5k! 10! 122! 124! 130! 255! 263k! 376! 380! | disabled | disabled
+120 127 132 260 385s | p2pkh:260 | p2sh:385
+1! 6k! 121k! 133! 377s! 382! 388! 391! 513! | disabled | disabled
+0! 1s! 129! 251! 254! 382! 386! 390 | p2pkh:390 | p2pkh:390
+3 125s | p2sh:125 | p2sh:125
+129s 130 248! 381! | p2pkh:130 | p2pkh:130
+3 6s 7s 125 132s 133 261 262 377s! 381s 513 | p2sh:381 | p2pkh:513
+1! 7! 124k! 132! 133! 254! 259! 379s 380 381k! 382! 385! 390 512! | p2pkh:390 | p2pkh:390
+128! 130 256! 376 377! 384! 387! 388! 390 511s! | p2pkh:390 | p2pkh:390
+121! 124! 129! 130! 132! 249! 261k! 376! 386! 390! | disabled | disabled
+8! 250 258s! 376k! 387 | p2pkh:250 | p2pkh:387
+2 6 127! 263k! 379 | p2pkh:379 | p2pkh:379
+125! 251! 255! 258! | disabled | disabled
+121! 123s 125! 128 248s! 383 16384! | p2pkh:383 | p2pkh:383
+8 11! 258s! 376s 389s 390s | p2sh:376 | p2sh:390
+4 5 9! 125! 126s 257! 382! 389 391 | p2pkh:391 | p2pkh:391
+1! 123 124 130 251! 259s! 260! 261! 262! 384s! 389s | p2sh:389 | p2sh:389
+0s 8! 9! 123 132 135 252 257 260s 381 389! | p2pkh:381 | p2pkh:381
+0 11 131 256 260 377! 379 385k 16384! | p2pkh:379 | unavailable
+255 16383 | p2pkh:16383 | p2pkh:16383
+2! 3! 122! 123! 387s! 513! | disabled | disabled
+2 8s! 125 127 129 130 132 134s 249 252s 260s 261 380 389 | p2pkh:380 | p2pkh:389
+1 4! 130! 131s! 248 251s! 259k 260k! 262k 376k 384k 16383 | p2pkh:16383 | p2pkh:16383
+4 122 134 253 379 511 | p2pkh:511 | p2pkh:511
+252s | p2sh:252 | p2sh:252
+0 10 124s 384s! 385 511! 512 | p2pkh:512 | p2pkh:512
+5 377 16385! | p2pkh:377 | p2pkh:377
+3! 7! 126s! 130! 134s! 258 259s! 378 381s! 383! 513! 16383! 16384s! | p2pkh:378 | p2pkh:378
+9s 121 129 248 254 262! 386 512! 16383k! | p2pkh:386 | p2pkh:386
+128s! 255 384! 385s! 16383! | p2pkh:255 | p2pkh:255
+4! 6! 10s! 127s 133! 259! 260k! 379! 386 512s 513s | p2sh:513 | p2sh:513
+130! | disabled | disabled
+1! 122! 126 128k 252 379k! 385! 386s 391 511 512! | p2pkh:511 | p2pkh:511
+1k 3 122 16385! | p2pkh:122 | p2pkh:122
+7! 261! 378s! 380! 384! 385! 388! | disabled | disabled
+11! 120 126s 133! 257! 259 260k 379 391! 511 16383s 16385! | p2sh:16383 | p2sh:16383
+0s! 5! 122s! 128! 131! 256! 376s! 378k 380! 16384s | p2sh:16384 | p2sh:16384
+6s! 7! 255k! 16384 | p2pkh:16384 | p2pkh:16384
+5 121 124s 126 127 130! 257 384 388 | p2pkh:388 | p2pkh:388
+258s 513! | p2sh:258 | p2sh:258
+6 10 126k 133 249s 254 257! 260s 261k 262 380s! 389 | p2pkh:254 | p2pkh:389

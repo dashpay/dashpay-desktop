@@ -206,6 +206,12 @@ impl WalletLifecycle {
     pub(crate) fn waiting(&self) -> usize {
         self.waiting.load(Ordering::SeqCst)
     }
+
+    /// Tests: whether an operation holds it.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> bool {
+        self.lock.try_lock().is_err()
+    }
 }
 
 impl OpGate {
@@ -327,6 +333,11 @@ impl OpGate {
         let mut hold = self.hold(true);
         hold.pause();
         hold
+    }
+
+    /// A switch's close pauses the gate now.
+    pub(crate) fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
     }
 
     /// Tests: no pause in force.

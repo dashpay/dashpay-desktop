@@ -201,21 +201,48 @@ pub struct TxRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub fiat_then: Option<crate::api::rates::TxFiat>,
-    /// What an asset lock was for, when the wallet's registration records
-    /// say; absent for every other transaction.
+    /// What an own asset lock (`assetLock`) or asset unlock
+    /// (`platformTransfer`) was for: the same before and after a restart.
+    /// A lock's is read from the funding account its credit output pays,
+    /// so it survives a rescan and a restore from the recovery phrase; a
+    /// payout's from this install's own records, so after a restore it is
+    /// absent. Absent for every other transaction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub purpose: Option<TxPurpose>,
+    /// With a `purpose`: whether the money stayed the wallet's own (between
+    /// its balances, or into its own identity's credits), a transfer that
+    /// is neither income nor spending (`true`), or went to someone else (an
+    /// invitation, `false`). Absent with no purpose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub own_move: Option<bool>,
 }
 
-/// What a Dash Platform funding transaction paid for.
+/// What a Dash Platform funding (asset lock) or payout (asset unlock) of
+/// the wallet's was for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TxPurpose {
-    UsernameRegistration {
-        username: String,
-    },
+    /// A lock that registered this username.
+    UsernameRegistration { username: String },
+    /// A lock into the wallet's shielded balance.
     Shield,
+    /// A lock into the wallet's own Platform addresses.
+    PlatformTopUp,
+    /// A lock that registered one of the wallet's identities (no username
+    /// on this device's records).
+    IdentityRegistration,
+    /// A lock that topped up one of the wallet's identities: its
+    /// registration index when known.
+    #[serde(rename_all = "camelCase")]
+    IdentityTopUp { identity_index: Option<u32> },
+    /// A lock that funded an invitation (someone else's identity).
+    Invitation,
+    /// An unlock paying out a "Move to Dash wallet" from Platform.
+    FromPlatform,
+    /// An unlock paying out a withdrawal from Shielded.
+    FromShielded,
     ShieldPayment {
         #[serde(rename = "activityId")]
         activity_id: Option<String>,
@@ -229,6 +256,14 @@ impl From<dw_engine::history::TxPurpose> for TxPurpose {
                 TxPurpose::UsernameRegistration { username }
             }
             dw_engine::history::TxPurpose::Shield => TxPurpose::Shield,
+            dw_engine::history::TxPurpose::PlatformTopUp => TxPurpose::PlatformTopUp,
+            dw_engine::history::TxPurpose::IdentityRegistration => TxPurpose::IdentityRegistration,
+            dw_engine::history::TxPurpose::IdentityTopUp { identity_index } => {
+                TxPurpose::IdentityTopUp { identity_index }
+            }
+            dw_engine::history::TxPurpose::Invitation => TxPurpose::Invitation,
+            dw_engine::history::TxPurpose::FromPlatform => TxPurpose::FromPlatform,
+            dw_engine::history::TxPurpose::FromShielded => TxPurpose::FromShielded,
             dw_engine::history::TxPurpose::ShieldPayment { activity_id } => {
                 TxPurpose::ShieldPayment { activity_id }
             }
@@ -301,6 +336,7 @@ impl From<TxRecord> for TxRow {
             involves_watch_only,
             counterparty: counterparty.map(Into::into),
             fiat_then: fiat_then.map(Into::into),
+            own_move: purpose.as_ref().map(|p| p.own_move()),
             purpose: purpose.map(Into::into),
         }
     }

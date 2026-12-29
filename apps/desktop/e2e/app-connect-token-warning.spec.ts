@@ -28,7 +28,7 @@ test("shows the token-cost warning naming the token and maximum amount when the 
   await quoted(page);
   const rows = sheet.getByTestId("connect-binding");
   await expect(rows.nth(0).getByTestId("connect-token-cost")).toHaveText(
-    "Saving documents with this key can spend up to 50 Yappr Points per action. The funding limit doesn't apply to tokens.",
+    "This key can spend tokens. The funding limit doesn't apply to them. At most, per action:50 “Yappr Points”",
   );
   await expect(rows.nth(1).getByTestId("connect-token-cost")).toHaveCount(0);
   await expect(rows.nth(2).getByTestId("connect-token-cost")).toHaveCount(0);
@@ -43,7 +43,7 @@ test("keeps the fail-safe token-cost warning when contract token costs could not
   await quoted(page);
   const rows = sheet.getByTestId("connect-binding");
   await expect(rows.nth(0).getByTestId("connect-token-cost")).toHaveText(
-    "Saving documents with this key can also spend tokens your identity holds, if the contract charges tokens for them. The funding limit doesn't apply to tokens.",
+    "This key can also spend tokens you hold. The funding limit doesn't apply to tokens.",
   );
   await fontsReady(page);
   expect(await seriousAxeViolations(page)).toEqual([]);

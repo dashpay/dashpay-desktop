@@ -3,12 +3,13 @@
 //! their voting keys under a `Governance` grant. They need the SPV list and
 //! Platform, not governance sync (MG-07 D2).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use dash_sdk::RequestSettings;
+use dash_sdk::drive::query::VotePollsByEndDateDriveQuery;
 use dash_sdk::drive::query::contested_resource_votes_given_by_identity_query::ContestedResourceVotesGivenByIdentityQuery;
 use dash_sdk::platform::FetchMany;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
@@ -16,7 +17,9 @@ use dash_sdk::platform::transition::masternode_vote_keys::{
     VotingKeyProblem, diagnose_voting_key_failure,
 };
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::query_types::{ResourceVoteWithCount, ResourceVotesByIdentity};
+use dash_sdk::query_types::{
+    ResourceVoteWithCount, ResourceVotesByIdentity, VotePollsGroupedByTimestamp,
+};
 use dpp::consensus::ConsensusError;
 use dpp::consensus::signature::SignatureError;
 use dpp::consensus::state::state_error::StateError;
@@ -64,15 +67,37 @@ use crate::{EngineError, NetworkSession, WalletId};
 const VOTES_USED: &str = "governance.name_votes:";
 /// Polls read at once for `contested_names`.
 const POLLS_AT_ONCE: usize = 8;
+/// Open contests returned per page of `contested_names`.
+const CONTEST_PAGE_SIZE: usize = 50;
+/// Upper bound on Drive pages walked in one `contested_names` or `votes_of` call.
+const MAX_DRIVE_PAGES: usize = 200;
 /// How long a vote's wait for Platform's proof may take before it is
 /// `unconfirmed` (D7).
 const WAIT_FOR_PROOF: Duration = Duration::from_secs(60);
+
+/// One Drive page of vote polls grouped by exact end timestamp (ms).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct EndDatePage {
+    /// DPNS `domain` labels in this page, grouped by end timestamp (ms).
+    pub(crate) dpns: BTreeMap<u64, Vec<String>>,
+    /// Highest end timestamp Drive returned across all poll types, or `None` when empty.
+    pub(crate) last_ms: Option<u64>,
+    /// True when Drive returned one timestamp and total polls hit `limit`.
+    pub(crate) single_ts_saturated: bool,
+}
 
 /// What a name vote asks of Platform beyond DP1-04's contest reads, behind
 /// a seam: [`SdkNames`] asks the SDK; the tests script it.
 pub(crate) trait NameVoteNet: ContestNet {
     /// Platform's `votes_allowed_per_masternode` (5 at the pin).
     fn votes_allowed(&self) -> u32;
+    /// One Drive end-date page from `(start_ms, inclusive)`, up to `limit` polls.
+    fn end_date_page(
+        &self,
+        start_ms: u64,
+        inclusive: bool,
+        limit: u16,
+    ) -> impl Future<Output = Result<EndDatePage, PlatformError>> + Send;
     /// The proved present choices of masternode `pro_tx_hash` (Platform
     /// order) on DPNS polls, by normalized label (D4).
     fn votes_of(
@@ -247,25 +272,81 @@ impl NameVoteNet for SdkNames {
         u32::from(voting.votes_allowed_per_masternode)
     }
 
+    async fn end_date_page(
+        &self,
+        start_ms: u64,
+        inclusive: bool,
+        limit: u16,
+    ) -> Result<EndDatePage, PlatformError> {
+        let query = VotePollsByEndDateDriveQuery {
+            start_time: Some((start_ms, inclusive)),
+            end_time: None,
+            limit: Some(limit),
+            offset: None,
+            order_ascending: true,
+        };
+        let groups: VotePollsGroupedByTimestamp = VotePoll::fetch_many(&self.0, query).await?;
+        let last_ms = groups.0.last().map(|(ms, _)| *ms);
+        let polls_in_page: usize = groups.0.iter().map(|(_, polls)| polls.len()).sum();
+        let single_ts_saturated = groups.0.len() == 1 && polls_in_page >= usize::from(limit);
+        let dpns_id = SystemDataContract::DPNS.id();
+        let mut dpns: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        for (ms, polls) in groups.0 {
+            for poll in polls {
+                if let VotePoll::ContestedDocumentResourceVotePoll(poll) = poll
+                    && poll.contract_id == dpns_id
+                    && poll.document_type_name == "domain"
+                    && let Some(Value::Text(label)) = poll.index_values.get(1)
+                {
+                    dpns.entry(ms).or_default().push(label.clone());
+                }
+            }
+        }
+        Ok(EndDatePage {
+            dpns,
+            last_ms,
+            single_ts_saturated,
+        })
+    }
+
     async fn votes_of(
         &self,
         pro_tx_hash: [u8; 32],
     ) -> Result<BTreeMap<String, NameChoice>, PlatformError> {
         // Drive keys the votes a masternode gave by its proTxHash.
-        let query = ContestedResourceVotesGivenByIdentityQuery {
-            identity_id: Identifier::from(pro_tx_hash),
-            offset: None,
-            limit: Some(POLL_PAGE),
-            start_at: None,
-            order_ascending: true,
-        };
-        let votes: ResourceVotesByIdentity =
-            ResourceVoteWithCount::fetch_many(&self.0, query).await?;
-        Ok(votes
-            .into_values()
-            .flatten()
-            .filter_map(|v| dpns_choice(v.resource_vote))
-            .collect())
+        let mut all = BTreeMap::new();
+        let mut start_at = None;
+        for _ in 0..MAX_DRIVE_PAGES {
+            let query = ContestedResourceVotesGivenByIdentityQuery {
+                identity_id: Identifier::from(pro_tx_hash),
+                offset: None,
+                limit: Some(POLL_PAGE),
+                start_at,
+                order_ascending: true,
+            };
+            let votes: ResourceVotesByIdentity =
+                ResourceVoteWithCount::fetch_many(&self.0, query).await?;
+            let read = votes.len();
+            let last = votes.keys().next_back().copied();
+            for v in votes.into_values().flatten() {
+                if let Some((label, choice)) = dpns_choice(v.resource_vote) {
+                    all.insert(label, choice);
+                }
+            }
+            match last {
+                Some(last) if read >= usize::from(POLL_PAGE) => {
+                    let next = Some((last.to_buffer(), false));
+                    if next == start_at {
+                        tracing::warn!("votes_of pagination did not advance");
+                        return Err(PlatformError::Unavailable);
+                    }
+                    start_at = next;
+                }
+                _ => return Ok(all),
+            }
+        }
+        tracing::warn!("votes_of exceeded {MAX_DRIVE_PAGES} pages");
+        Err(PlatformError::Unavailable)
     }
 
     async fn nonce(&self, voter: [u8; 32]) -> Result<u64, PlatformError> {
@@ -437,50 +518,158 @@ fn name_voters<'a>(
         .collect()
 }
 
-/// The DPNS contests still open, soonest ending first, with their first
-/// page of contenders.
+fn parse_cursor(cursor: &str) -> Result<(u64, String), GovernanceError> {
+    let invalid = || {
+        GovernanceError::from(EngineError::InvalidArgument(
+            "malformed contested names cursor".into(),
+        ))
+    };
+    let Some((ms, label)) = cursor.split_once(':') else {
+        return Err(invalid());
+    };
+    let ms = ms.parse::<u64>().map_err(|_| invalid())?;
+    if label.is_empty()
+        || label.len() > 63
+        || !label.bytes().all(|b| b.is_ascii_graphic() && b != b':')
+    {
+        return Err(invalid());
+    }
+    Ok((ms, label.to_owned()))
+}
+
+fn format_cursor(ms: u64, label: &str) -> String {
+    format!("{ms}:{label}")
+}
+
+/// One page of open DPNS contests, soonest ending first, with their first
+/// page of contenders and the cursor for the next page (if any).
 async fn open_contests(
     net: &impl NameVoteNet,
     ownership: &ContestOwnership,
-) -> Result<Vec<ContestedName>, GovernanceError> {
+    after: Option<(u64, String)>,
+) -> Result<(Vec<ContestedName>, Option<String>), GovernanceError> {
     let now = unix_now();
-    let ends = net.end_page(now, ENDS_PAGE).await?;
-    let mut open: Vec<(String, u64)> = ends.into_iter().filter(|(_, end)| *end > now).collect();
-    open.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-    // Owned labels, collected before the stream: a closure over
-    // `&(String, u64)` held across the await makes the call's future fail
-    // the `Send` check of a host command (higher-ranked lifetimes; MG-11,
-    // `the_name_calls_are_send`).
-    let labels: Vec<String> = open.iter().map(|(label, _)| label.clone()).collect();
-    let polls: Vec<Result<Poll, PlatformError>> = futures_util::stream::iter(labels)
-        .map(|label| async move { net.page(&label, POLL_PAGE).await })
-        .buffered(POLLS_AT_ONCE)
-        .collect()
-        .await;
-    let mut contests = Vec::with_capacity(open.len());
-    for ((label, ends_at), poll) in open.into_iter().zip(polls) {
-        let poll = poll?;
-        // Resolved after the end-date page was read.
-        if poll.winner.is_some() {
-            continue;
+    let min_open_ms = now.saturating_add(1).saturating_mul(1000);
+    let mut after = after;
+    let mut query_start = match &after {
+        Some((ms, _)) => ((*ms).max(min_open_ms), true),
+        None => (min_open_ms, true),
+    };
+    let mut candidates: BTreeSet<(u64, String)> = BTreeSet::new();
+    let mut exhausted = false;
+    let mut last_drive_ms: Option<u64> = None;
+    let mut last_drive_complete = false;
+    let mut drive_pages = 0usize;
+
+    loop {
+        while !exhausted {
+            if candidates.len() > CONTEST_PAGE_SIZE
+                && let Some((nth_ms, _)) = candidates.iter().nth(CONTEST_PAGE_SIZE - 1)
+                && last_drive_ms
+                    .is_some_and(|lm| *nth_ms < lm || (*nth_ms == lm && last_drive_complete))
+            {
+                break;
+            }
+            if drive_pages >= MAX_DRIVE_PAGES {
+                tracing::warn!("contested_names exceeded {MAX_DRIVE_PAGES} Drive end-date pages");
+                return Err(PlatformError::Unavailable.into());
+            }
+            drive_pages += 1;
+            let (start_ms, inclusive) = query_start;
+            let page = net.end_date_page(start_ms, inclusive, ENDS_PAGE).await?;
+            let Some(last_ms) = page.last_ms else {
+                exhausted = true;
+                break;
+            };
+            if last_ms < start_ms || (!inclusive && last_ms == start_ms) {
+                tracing::warn!(
+                    start_ms,
+                    inclusive,
+                    last_ms,
+                    "end-date query did not advance"
+                );
+                return Err(PlatformError::Unavailable.into());
+            }
+            if page.single_ts_saturated {
+                tracing::warn!(
+                    last_ms,
+                    limit = ENDS_PAGE,
+                    "single end-date timestamp reached Drive query limit"
+                );
+                return Err(PlatformError::Unavailable.into());
+            }
+            for (ms, labels) in page.dpns {
+                if ms / 1000 <= now {
+                    continue;
+                }
+                for label in labels {
+                    if let Some((after_ms, after_label)) = &after
+                        && (ms < *after_ms
+                            || (ms == *after_ms && label.as_str() <= after_label.as_str()))
+                    {
+                        continue;
+                    }
+                    candidates.insert((ms, label));
+                }
+            }
+            last_drive_ms = Some(last_ms);
+            if query_start == (last_ms, true) {
+                last_drive_complete = true;
+                query_start = (last_ms, false);
+            } else {
+                last_drive_complete = false;
+                query_start = (last_ms, true);
+            }
         }
-        contests.push(ContestedName {
-            own: ownership.owns(&label, &poll),
-            contenders_complete: poll.contenders.len() < usize::from(POLL_PAGE),
-            contenders: (poll.contenders.iter())
-                .map(|(id, votes)| NameContender {
-                    identity: id.to_string(Encoding::Base58),
-                    votes: *votes,
-                    name: poll.labels.get(id).cloned(),
-                })
-                .collect(),
-            label,
-            ends_at,
-            lock_votes: poll.lock_votes,
-            abstain_votes: poll.abstain_votes,
-        });
+
+        let batch: Vec<(u64, String)> = (0..CONTEST_PAGE_SIZE)
+            .filter_map(|_| candidates.pop_first())
+            .collect();
+        if batch.is_empty() {
+            return Ok((Vec::new(), None));
+        }
+        let has_more = !candidates.is_empty() || !exhausted;
+        let last_examined = batch.last().expect("non-empty batch").clone();
+        let next_cursor = has_more.then(|| format_cursor(last_examined.0, &last_examined.1));
+
+        // Owned labels, collected before the stream: a closure over
+        // `&(u64, String)` held across the await makes the call's future fail
+        // the `Send` check of a host command (higher-ranked lifetimes; MG-11,
+        // `the_name_calls_are_send`).
+        let labels: Vec<String> = batch.iter().map(|(_, label)| label.clone()).collect();
+        let polls: Vec<Result<Poll, PlatformError>> = futures_util::stream::iter(labels)
+            .map(|label| async move { net.page(&label, POLL_PAGE).await })
+            .buffered(POLLS_AT_ONCE)
+            .collect()
+            .await;
+        let mut contests = Vec::with_capacity(batch.len());
+        for ((ends_ms, label), poll) in batch.into_iter().zip(polls) {
+            let poll = poll?;
+            // Resolved after the end-date page was read.
+            if poll.winner.is_some() {
+                continue;
+            }
+            contests.push(ContestedName {
+                own: ownership.owns(&label, &poll),
+                contenders_complete: poll.contenders.len() < usize::from(POLL_PAGE),
+                contenders: (poll.contenders.iter())
+                    .map(|(id, votes)| NameContender {
+                        identity: id.to_string(Encoding::Base58),
+                        votes: *votes,
+                        name: poll.labels.get(id).cloned(),
+                    })
+                    .collect(),
+                label,
+                ends_at: ends_ms / 1000,
+                lock_votes: poll.lock_votes,
+                abstain_votes: poll.abstain_votes,
+            });
+        }
+        if !contests.is_empty() || !has_more {
+            return Ok((contests, next_cursor));
+        }
+        after = Some(last_examined);
     }
-    Ok(contests)
 }
 
 /// `e`'s standing in the listed contests: its present choices, proved, and
@@ -567,27 +756,31 @@ async fn check_open_poll(
 }
 
 impl Governance {
-    /// The open DPNS contests, soonest ending first, and the wallet's
+    /// One page of open DPNS contests, soonest ending first, and the wallet's
     /// masternodes that can vote on them, with their present choices and
-    /// the votes this app saw them use (MG-07 §1).
+    /// the votes this app saw them use (MG-07 §1). `cursor` is the previous
+    /// page's `next_cursor`, or `None` for the first page.
     pub async fn contested_names(
         &self,
         wallet: WalletId,
+        cursor: Option<String>,
     ) -> Result<ContestedNames, GovernanceError> {
         #[cfg(test)]
         if let Some(fake) = self.fake_names() {
-            return self.contested_names_on(wallet, Ok(&*fake)).await;
+            return self.contested_names_on(wallet, cursor, Ok(&*fake)).await;
         }
         let net = sdk_names(&self.session);
-        self.contested_names_on(wallet, net.as_ref().map_err(Clone::clone))
+        self.contested_names_on(wallet, cursor, net.as_ref().map_err(Clone::clone))
             .await
     }
 
     async fn contested_names_on(
         &self,
         wallet: WalletId,
+        cursor: Option<String>,
         net: Result<&impl NameVoteNet, PlatformError>,
     ) -> Result<ContestedNames, GovernanceError> {
+        let after = cursor.as_deref().map(parse_cursor).transpose()?;
         let list = self.name_list().await?;
         self.session.require_wallet(&wallet)?;
         let keys = self
@@ -606,7 +799,7 @@ impl Governance {
 
         let net = net?;
         let ownership = self.session.contest_ownership(wallet).await?;
-        let contests = open_contests(net, &ownership).await?;
+        let (contests, next_cursor) = open_contests(net, &ownership, after).await?;
         let labels: Vec<String> = contests.iter().map(|c| c.label.clone()).collect();
         let mut out = Vec::with_capacity(voters.len());
         for (e, key) in voters {
@@ -616,6 +809,7 @@ impl Governance {
             contests,
             voters: out,
             votes_allowed: net.votes_allowed(),
+            next_cursor,
         })
     }
 

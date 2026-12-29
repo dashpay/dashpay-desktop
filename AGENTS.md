@@ -24,6 +24,37 @@ Every pull request that changes anything a user sees (the renderer, styles, icon
 
 A local screenshot run, committed visual baselines, or "N states shot" in the description does not count.
 
+## Every string in every language
+
+The app ships in English and 13 translations, all complete, and the required renderer check fails when one is not.
+A pull request that adds or changes a string in `apps/desktop/src/i18n/catalog/` carries its translations, from
+`apps/desktop`, once the English is final and `main` is merged in:
+
+1. `node scripts/i18n.mjs export` writes the missing and changed texts, with their context, to `.i18n/`.
+2. A Claude Sonnet 5.6 subagent translates each file it names ("Translate <file>. It says how.") and imports its answer.
+3. A second Sonnet, which did not translate them, reads texts about money, keys, backups, deletion or unknown outcomes.
+4. Commit `src/i18n/locales/` with the string.
+
+Never copy English into a translation, and never edit `sources.json` by hand. `node scripts/i18n.mjs keep <key>` is for
+an English typo whose meaning did not change. Longer languages (German, Russian, French) need the same room as English:
+wrap or grow, never cut. `docs/design/LOCALIZATION.md`,
+"In your pull request", has the steps and what a reviewer checks.
+
+## Decide and land
+
+Agents run this project from the idea to the merge. The repository owner does not answer questions from work threads.
+This section says who decides; it lowers no check, review or release rule.
+
+- Decide it yourself. Take the option you would recommend and say so in the pull request or your report.
+- A pull request lands by default. When its checks are green and its reviews are in, hand it to the product owner
+  thread, which runs the merge gate and merges. Never ask whether you may merge, and never post the gate's status
+  yourself.
+- When you cannot decide, ask the product owner thread. What it cannot decide goes to the product manager. Only the
+  product manager may take a question to the owner, and only when every agent before it agrees that it needs them.
+- Do not end with a question or a list of open points for the owner. Send them to the product owner thread, and go on
+  with the work that does not depend on the answer.
+- Agents never approve the signing of a stable release and never spend money. Those requests go up the same way.
+
 ## Product scope
 
 This app is the DashPay wallet on the desktop: the iOS and Android wallets, adapted to macOS, Windows and Linux. It is not a full replacement for Dash Core. Dash Core (dash-qt) stays the power-user tool. The authoritative scope is `docs/design/DASHPAY.md` (DEC-01, §5a); the task plan is `docs/design/ROADMAP.md`.

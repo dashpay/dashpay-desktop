@@ -745,7 +745,7 @@ pub(crate) fn encode_outpoint(outpoint: &OutPoint) -> Vec<u8> {
     bincode::serde::encode_to_vec(outpoint, config).expect("an outpoint encodes")
 }
 
-fn decode_outpoint(bytes: &[u8]) -> Option<OutPoint> {
+pub(crate) fn decode_outpoint(bytes: &[u8]) -> Option<OutPoint> {
     crate::history_ops::decode_stored(bytes)
 }
 

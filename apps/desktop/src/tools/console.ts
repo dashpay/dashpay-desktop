@@ -8,7 +8,7 @@ import type { ConsoleCommand, WalletSummary } from "../api/generated/types";
 import { walletDisplayName } from "../format/walletName";
 import { t } from "../i18n";
 import { failureText, Model } from "../onboarding/model";
-import type { GrantModel } from "./grant";
+import { nothingReviewed, type GrantModel } from "./grant";
 
 export const HISTORY_LIMIT = 50;
 export const FONT_SIZES = { min: 4, max: 40, default: 12 };
@@ -65,6 +65,14 @@ type Api = Pick<Backend, "consoleCommands" | "consoleRedact" | "consoleExecute">
 
 /** Ctrl+L's name in the welcome text. */
 export const IS_MAC = typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
+
+/** The commands dash-qt keeps out of its history, whose arguments are a passphrase or a key: every name in
+ * dw-console's `SENSITIVE` (app/captureGuard.test.ts reads that list). By their shape, not spelled out:
+ * the bundle check takes the fixture's own copy of the names for test data. */
+const SENSITIVE_CALL = /(^|[^a-z])(import(privkey|multi)|sethdseed|sign[a-z]+with(priv)?key|upgradetohd|walletpassphrase(change)?|encryptwallet)[^a-z]/i;
+
+/** Whether `line` has reached a sensitive command's arguments, nested calls too. */
+export const holdsSecret = (line: string) => SENSITIVE_CALL.test(line);
 
 export class ConsoleModel extends Model {
   entries: ConsoleEntry[] = [];
@@ -162,7 +170,7 @@ export class ConsoleModel extends Model {
         out = await this.api.consoleExecute(this.walletId, line, null);
       } catch (e) {
         if (!hasCode(e, "console.authorization_required") || e.data?.kind !== "authorize") throw e;
-        const again = await this.grants.withGrant(e.data.purpose, e.data.walletId, (grant) => this.api.consoleExecute(this.walletId, line, grant.id), since);
+        const again = await this.grants.withGrant(e.data.purpose, e.data.walletId, (grant) => this.api.consoleExecute(this.walletId, line, grant.id), since, undefined, nothingReviewed("console"));
         if (again === null) return this.#append("error", ConsoleText.authorizationCancelled);
         out = again.value;
       }

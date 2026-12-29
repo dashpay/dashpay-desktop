@@ -8,6 +8,7 @@ import type { Backend } from "../api/backend";
 import { hasCode, isAppError } from "../api/backend";
 import type { AppEvent } from "../api/generated/commands";
 import type { ConnectBinding, ConnectChoice, ConnectDone, ConnectFailureName, ConnectQuote, ConnectSheet, ConnectStep, ErrorCode } from "../api/generated/types";
+import { shortId } from "../contacts/model";
 import { messageTable, t } from "../i18n";
 import { networkName } from "../network/choice";
 import { Model } from "../onboarding/model";
@@ -121,6 +122,7 @@ const BY_CODE: Partial<Record<ErrorCode, string>> = {
 /** What a refusal says, for the window's network `network` (a directory name). */
 export function connectErrorText(e: unknown, network: string, amount: (duffs: number) => string = (duffs) => String(duffs)): string {
   if (!isAppError(e)) return t("dashpay.connect.err.check");
+  if (e.code === "signer.no_secret") return t("home.keysFirst");
   if (e.code === "platform.restored") return t("dashpay.connect.err.platformRestored");
   if (e.code === "platform.unavailable") return t("dashpay.connect.err.platformUnavailable");
   if (e.code === "connect.network" && e.data?.kind === "connectNetwork")
@@ -157,6 +159,11 @@ export function bindingText(b: Pick<ConnectBinding, "scope">): string {
     }
   }
 }
+
+/** What the keys can't do, and can: with a DashPay profile key among them, "this wallet's Dash" is only
+ * what is in it now, as that key can change where later payments go. */
+export const cannotText = (sheet: Pick<ConnectSheet, "bindings">): string =>
+  t(sheet.bindings.some((b) => b.scope.kind === "profile") ? "dashpay.connect.cannotProfile" : "dashpay.connect.cannot");
 
 /** Whole days from the sheet's block time to the terms' end, at least 1. */
 export function expiryDays(sheet: Pick<ConnectSheet, "blockTimeMs" | "terms">): number {
@@ -311,22 +318,28 @@ export function tokenAmountText(amount: string, decimals: number): string {
  * document writes pay. Shows only when the contract's document types in scope can charge tokens
  * (or couldn't be verified), and the critical warning already names tokens where the key can sign
  * token transitions. */
-export function tokenCostText(b: ConnectBinding): string | null {
+export function tokenCostText(b: ConnectBinding): { text: string; charges: string[] } | null {
   if (b.scope.kind === "profile" || signsTokens(b)) return null;
   switch (b.tokenCost.kind) {
     case "none":
       return null;
     case "known": {
-      if (b.tokenCost.charges.length === 0) return t("dashpay.connect.tokenCost");
-      const charges = b.tokenCost.charges.map((c) => `${tokenAmountText(c.maxAmount, c.decimals)} ${c.tokenName}`).join(", ");
-      return b.tokenCost.mutable
-        ? t("dashpay.connect.tokenCostKnownMutable", { charges })
-        : t("dashpay.connect.tokenCostKnown", { charges });
+      if (b.tokenCost.charges.length === 0) return { text: t("dashpay.connect.tokenCost"), charges: [] };
+      return {
+        text: t(b.tokenCost.mutable ? "dashpay.connect.tokenCostKnownMutable" : "dashpay.connect.tokenCostKnown"),
+        charges: b.tokenCost.charges.map((c) => t("dashpay.connect.tokenCostLine", { amount: tokenAmountText(c.maxAmount, c.decimals), token: c.tokenName })),
+      };
     }
     case "unknown":
-      return t("dashpay.connect.tokenCost");
+      return { text: t("dashpay.connect.tokenCost"), charges: [] };
   }
 }
+
+/** An app inside a sentence: the name it gives itself, or its ID where that can't be shown (the engine's `label` is empty). */
+export const appName = (app: { label: string; appId: string }) => app.label || t("dashpay.connect.app.byId", { id: shortId(app.appId) });
+
+/** The app's name as its own claim. */
+export const appClaim = (label: string) => (label ? t("dashpay.connect.app.claim", { label }) : t("dashpay.connect.app.nameless"));
 
 export type ConnectPhase = "loading" | "sheet" | "approving" | "sendFailed" | "sending" | "done" | "denied" | "refused";
 
@@ -415,7 +428,8 @@ export class ConnectFlow extends Model {
       if (n !== this.#loads || this.#closed) return;
       this.sheet = sheet;
       if (!sheet.identities.some((i) => i.identity === this.identity)) this.identity = sheet.identities[0]?.identity ?? null;
-      this.#off = new Set(sheet.bindings.filter((b) => !b.primary && this.#off.has(b.index)).map((b) => b.index));
+      // The DashPay profile key is the user's to add: it can change the addresses people pay them at.
+      this.#off = new Set(sheet.bindings.filter((b) => !b.primary && (again ? this.#off.has(b.index) : b.scope.kind === "profile")).map((b) => b.index));
       if (!again || !this.limitValid()) this.limit = limitText(sheet.terms.fundingLimit);
       if (!again || !this.expiryValid()) this.#syncExpiryFrom(sheet, sheet.terms.expiresAtMs);
       const earlier = this.attempted ?? sheet.earlierApproval;
@@ -619,6 +633,8 @@ export class ConnectFlow extends Model {
    * read anything other than what the sheet showed (its plan, or the group facts the sheet lists)
    * reads the request again instead. */
   async approve(): Promise<void> {
+    // What the press that starts this named, taken before anything else is awaited.
+    const named = this.grants.pressed();
     const choice = this.choice();
     const shown = this.quote;
     if (this.phase !== "sheet" || this.busy || !choice) return;
@@ -640,7 +656,7 @@ export class ConnectFlow extends Model {
         this.changed();
         approving = true;
         return this.api.appConnectApprove(this.walletId, this.linkId, choice, g.id);
-      });
+      }, undefined, undefined, named);
       if (this.#closed) return;
       if (got) {
         this.done = got.value;

@@ -5,17 +5,20 @@
 // wallet, kept while the app runs, so the sheet can close while the call runs and reopen to its
 // result (as withdraw does).
 
+import { detailText } from "../api/errorText";
 import type { Backend } from "../api/backend";
 import { hasCode, isAppError } from "../api/backend";
 import type { AuthGrant, MoveToCoreOutcome, MoveToCoreQuote, PlatformActivity, WithdrawAmount } from "../api/generated/types";
 import { platformOp } from "../dashpay/topup";
-import { contactName, shortAddress } from "../format/tx";
+import { contactLine, shortAddress } from "../format/tx";
 import { t } from "../i18n";
 import { failureText, Model } from "../onboarding/model";
 import { GrantModel, PAYMENT_PROMPT } from "../tools/grant";
 import { toastPendingTransfer } from "../transfer/dispatch";
+import { ui } from "../app/ui";
 import { isAddressSendsOff, MAINNET_OFF_COPY } from "./mainnetOff";
 import { platformHoldText } from "../api/platformHold";
+import { syncRefusalText } from "../screens/pay/paymentSync";
 import { MoveProgress, PLATFORM_TO_CORE_STAGES, type MoveProgressEvent } from "../transfer/progress";
 import { reviewFigures } from "../transfer/review";
 import { CREDITS_PER_DUFF } from "../api/pending";
@@ -192,8 +195,8 @@ export const MOVE_COPY = {
   },
 };
 
-/** Who a held payment from Platform pays, as its row shows it: the contact, else the shortened address. */
-export const recipientOf = (a: PlatformActivity): string => contactName(a.contact) ?? (a.to ? shortAddress(a.to) : "");
+/** Who a held payment from Platform pays, the contact, named with who they are, else the shortened address. */
+export const recipientOf = (a: PlatformActivity): string => contactLine(a.contact) ?? (a.to ? shortAddress(a.to) : "");
 
 /** What a move is the exit of (`MoveToCoreQuote.exitOf`), from Activity's rows: a held send, a held cancel
  * beside the move or contact payment it cancels (`held`), or a held move or contact payment too small to
@@ -280,10 +283,9 @@ export function moveBlock(waiting: boolean, read: { isPending: boolean; isError:
 export type MoveStep = "confirm" | "running" | "done" | "refused";
 
 /** An `invalid_argument` refusal says what is wrong in words a person can act on (for example
- * "consolidate coins first"): show that detail, not the code. */
-export function invalidArgumentText(e: { message: string; data: { kind: string; reason?: string } | null }): string {
-  const detail = e.data?.kind === "reason" && e.data.reason ? e.data.reason : e.message;
-  return detail.trim() === "" ? t("transfer.move.notAccepted") : /[.!?]$/.test(detail) ? detail : `${detail}.`;
+ * "combine coins first"): show that, not the code. */
+export function invalidArgumentText(e: { message: string }): string {
+  return detailText(e.message) ?? t("transfer.move.notAccepted");
 }
 
 /** Platform's structure pre-check refused a move, a send or a top-up before signing. Its consensus
@@ -320,6 +322,8 @@ export function moveErrorText(e: unknown, credits: (c: string) => string, activi
     }
     case "platform.broadcast_unknown":
       return t("transfer.move.error.broadcastUnknown");
+    case "platform.sync_not_ready":
+      return syncRefusalText(e)!;
     case "platform.context_unavailable":
       return t("transfer.move.error.contextUnavailable");
     case "platform.trust_mismatch":
@@ -334,7 +338,11 @@ export function moveErrorText(e: unknown, credits: (c: string) => string, activi
     case "credits.quote_changed":
       return t("transfer.move.error.quoteChanged");
     case "platform.feature_off":
-      return isAddressSendsOff(e) ? MAINNET_OFF_COPY.refused : t("transfer.move.error.featureOff");
+      return isAddressSendsOff(e)
+        ? Object.values(ui.get().prefs.experimentalOverrides).some((m) => m.platformAddressSends === false)
+          ? t("settings.experimental.disabledInSettings")
+          : MAINNET_OFF_COPY.refused
+        : t("transfer.move.error.featureOff");
     case "credits.rules_unsupported":
     case "credits.preflight_refused":
       return preflightText(e.code, stillHeld(activity, exitOf) ? earlierKind(moveExit(activity, exitOf)) : null);
@@ -514,6 +522,8 @@ export class PlatformMoveFlow extends Model {
    * wallet's own receiving addresses (one call at a time). Everything, or as the exit of the quote's
    * `exitOf` exactly its planned withdrawal, so the engine moves what Confirm showed or refuses. */
   async move({ grant, to, exitOf, withdrawalCredits }: Pick<MoveToCoreQuote, "grant" | "to" | "exitOf" | "withdrawalCredits">): Promise<void> {
+    // What the press that starts this named, taken before anything else is awaited.
+    const named = this.grants.pressed();
     const amount: WithdrawAmount = exitOf === null ? { kind: "all" } : { kind: "credits", credits: withdrawalCredits };
     if (this.running) return;
     let ran = false;
@@ -528,8 +538,8 @@ export class PlatformMoveFlow extends Model {
         this.step = "running";
         const progressId = this.progress.start(PLATFORM_TO_CORE_STAGES);
         this.changed();
-        return this.api.platformMoveToCore(this.walletId, amount, to, exitOf, g.id, progressId);
-      });
+        return this.api.platformMoveToCore(this.walletId, amount, to, exitOf, g.id, progressId, "own");
+      }, undefined, undefined, named);
       if (got) {
         this.outcome = got.value;
         this.step = "done";

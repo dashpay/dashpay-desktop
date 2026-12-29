@@ -78,7 +78,7 @@ test("the registration field and the irreversible confirm show the username's ow
   await page.getByTestId("registration-next").click();
   const confirm = page.getByTestId("registration-confirm");
   await expect(confirm).toContainText(`@${USERNAME}`);
-  await keepsOwnCharacters(page, confirm.locator(".registration-line").first());
+  await keepsOwnCharacters(page, confirm.getByTestId("registration-chosen"));
 });
 
 test("the wallet menu, My profile and the marketplace search show the username's own characters", async ({ page }) => {
@@ -134,7 +134,7 @@ test("the Pay confirm To row shows a username used as the contact's name", async
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").click();
   const to = page.getByTestId("pay-confirm-contact").locator(".confirm-label");
-  await expect(to).toHaveText(CONTACT_NAME);
+  await expect(to).toHaveText(`@${CONTACT_NAME}`);
   await keepsOwnCharacters(page, to);
 });
 
@@ -160,9 +160,9 @@ test("Accept and pay names a username used as the contact's name in its own char
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").click();
   const question = page.getByTestId("pay-confirm").locator(".confirm-question");
-  await expect(question).toContainText(`Accept ${CONTACT_NAME}'s contact request and send this payment?`);
+  await expect(question).toContainText(`Accept @${CONTACT_NAME}'s contact request and send this payment?`);
   const name = question.locator(".verbatim");
-  await expect(name).toHaveText(CONTACT_NAME);
+  await expect(name).toHaveText(`@${CONTACT_NAME}`);
   await keepsOwnCharacters(page, name);
 });
 
@@ -189,7 +189,7 @@ test("the balance pay sheet keeps a username in the title, the confirm, and the 
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").click();
   const sheet = page.getByTestId("pay-balance-sheet");
-  await expect(sheet.locator(".sheet-title")).toContainText(`Send to ${CONTACT_NAME}`);
+  await expect(sheet.locator(".sheet-title")).toContainText(`Send to @${CONTACT_NAME}`);
   await keepsOwnCharacters(page, sheet.locator(".sheet-title .verbatim"));
   const confirm = sheet.getByTestId("pay-balance-confirm");
   await expect(confirm).toContainText(CONTACT_NAME);
@@ -261,6 +261,8 @@ test("Pay username suggestions and FoundUser send-request line keep the username
       const dp = f.world.dashpay;
       const stranger = dp.directory.find((u) => u.relation === "stranger");
       if (!stranger) throw new Error("fixture stranger is missing");
+      // One who publishes no payment address: their card, not the form that pays them by username.
+      delete dp.tips?.[stranger.identity];
       dp.directory = [
         ...dp.directory.map((u) => (u.identity === stranger.identity ? { ...u, username: other, displayName: null } : u)),
         { identity: dp.identities[0].identity, username: self, displayName: null, avatarUrl: null, relation: "isSelf", unverified: false },
@@ -284,8 +286,25 @@ test("Pay username suggestions and FoundUser send-request line keep the username
   // Selecting the stranger opens FoundUser with "You can pay <username> once they accept your contact request."
   await otherRow.click();
   const line = page.getByTestId("pay-found-line");
-  await expect(line).toContainText(`You can pay ${USERNAME} once they accept your contact request.`);
+  await expect(line).toContainText(`You can pay @${USERNAME} once they accept your contact request.`);
   const lineName = line.locator(".verbatim");
-  await expect(lineName).toHaveText(USERNAME);
+  await expect(lineName).toHaveText(`@${USERNAME}`);
   await keepsOwnCharacters(page, lineName);
+});
+
+test("Rename keeps an x between digits while typing and after saving", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-dpns-two-wallets", "light"));
+  await page.getByTestId("sidebar-settings").click();
+  await page.getByTestId("settings-tabs-wallets").click();
+  const row = page.getByTestId("settings-wallet-list").getByRole("listitem").first();
+  const rename = row.getByRole("button", { name: /Rename/ });
+  const field = page.getByTestId("settings-rename-field");
+  await rename.click();
+  await field.fill("Wallet 1x2");
+  await keepsOwnCharacters(page, field);
+  await page.getByTestId("settings-rename-save").click();
+  await expect(row.locator(".settings-wallet-name")).toHaveText("Wallet 1x2");
+  await rename.click();
+  await expect(field).toHaveValue("Wallet 1x2");
+  await keepsOwnCharacters(page, field);
 });

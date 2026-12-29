@@ -393,7 +393,7 @@ fn test_QT_126_reader_takes_what_dash_qt_takes() {
     // an edited code are read.
     let mut frozen = at(Stage::Frozen);
     frozen.consent_hash = frozen.consent_hash.to_ascii_uppercase();
-    let read = edit(&frozen, |j| j.push_kv("extra", Json::Bool(true))).unwrap();
+    let read = edit(&frozen, |j| j.push_kv("extra", Json::Bool(true)).unwrap()).unwrap();
     assert_eq!(read, at(Stage::Frozen));
 }
 

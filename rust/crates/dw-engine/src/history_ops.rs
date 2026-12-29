@@ -103,6 +103,53 @@ pub(crate) fn owned_scripts(info: &PlatformWalletInfo) -> HashMap<ScriptBuf, Own
     map
 }
 
+/// Every address of the wallet's asset-lock funding accounts, by what a
+/// lock crediting it is for (platform-wallet's `funding_family`): the
+/// seed derives them, so a restore classifies its locks as the device that
+/// made them did.
+pub(crate) fn funding_scripts(
+    info: &PlatformWalletInfo,
+) -> BTreeMap<ScriptBuf, crate::history::LockFamily> {
+    use crate::history::LockFamily;
+    use key_wallet::managed_account::managed_core_keys_account::ManagedCoreKeysAccount;
+    let accounts = &info.core_wallet.accounts;
+    let mut map = BTreeMap::new();
+    let mut add = |account: Option<&ManagedCoreKeysAccount>, family: LockFamily| {
+        for pool in account
+            .into_iter()
+            .flat_map(|a| a.managed_account_type().address_pools())
+        {
+            for info in pool.addresses().values() {
+                map.insert(info.address.script_pubkey(), family);
+            }
+        }
+    };
+    add(
+        accounts.asset_lock_shielded_address_topup.as_ref(),
+        LockFamily::Shield,
+    );
+    add(
+        accounts.asset_lock_address_topup.as_ref(),
+        LockFamily::PlatformTopUp,
+    );
+    add(
+        accounts.identity_registration.as_ref(),
+        LockFamily::Registration,
+    );
+    add(
+        accounts.identity_topup_not_bound.as_ref(),
+        LockFamily::TopUp(None),
+    );
+    add(
+        accounts.identity_invitation.as_ref(),
+        LockFamily::Invitation,
+    );
+    for (index, account) in &accounts.identity_topup {
+        add(Some(account), LockFamily::TopUp(Some(*index)));
+    }
+    map
+}
+
 /// Tests: how the next history load's first stored record read goes wrong
 /// (`SessionHub::record_read_fault`).
 #[cfg(test)]
@@ -540,6 +587,7 @@ pub(crate) fn txids_with_outputs_and_locks(
 /// The parts of a [`ChainView`] read from the library's state.
 pub(crate) struct ViewParts {
     pub owned: HashMap<ScriptBuf, Owned>,
+    pub funding: BTreeMap<ScriptBuf, crate::history::LockFamily>,
     pub payees: Payees,
     pub tip: u32,
     pub chainlock_height: Option<u32>,
@@ -554,6 +602,7 @@ impl ViewParts {
     ) -> ChainView<'a> {
         ChainView {
             owned: &self.owned,
+            funding: &self.funding,
             history: &history.txs,
             lock_unverified: &history.fork_unverified,
             tip: self.tip,
@@ -565,16 +614,55 @@ impl ViewParts {
     }
 }
 
+/// `sent`, and every payment of `h` a fork took out of its block, whoever made it,
+/// with the coins of the wallet it spends.
+fn with_replaced(
+    h: &crate::history::WalletHistory,
+    sent: &crate::tx_actions::Sent,
+) -> crate::tx_actions::Sent {
+    let mut all = sent.clone();
+    for (txid, e) in (h.fork_replaced.keys()).filter_map(|t| Some((*t, h.txs.get(t)?))) {
+        let coins: BTreeSet<OutPoint> = (e.own_inputs.keys())
+            .filter_map(|n| Some(e.tx.input.get(*n as usize)?.previous_output))
+            .collect();
+        if !coins.is_empty() {
+            (all.entry(txid).or_default().coins).extend(coins);
+        }
+    }
+    all
+}
+
+/// The claims of the payments of `h` a fork took out of their block, and which of
+/// those payments are locked. One key-wallet holds a record of (`recorded`), or
+/// swept, is left to it. So is a coin it holds (`held`): the history keeps that one
+/// back (`crate::withhold`).
+fn replaced_claims(
+    h: &crate::history::WalletHistory,
+    recorded: impl Fn(&Txid) -> bool,
+    held: impl Fn(&OutPoint) -> bool,
+    proves_final: impl Fn(&TxEntry) -> bool,
+) -> (Vec<(OutPoint, Txid)>, HashSet<Txid>) {
+    let replaced = with_replaced(h, &Default::default());
+    let mut claims = crate::history::unmined_own_spends(&h.txs, &replaced, proves_final);
+    claims.retain(|(o, t)| !h.swept.contains(t) && !recorded(t) && !held(o));
+    let locked = crate::history::locked_claimants(&h.txs, &claims);
+    (claims, locked)
+}
+
 /// The spend claims a load chooses for `h` from the payments this app sent
-/// (`sent`), under the guard that installs them, and the claimants the
-/// history holds locked. Spends key-wallet holds a record of this session,
-/// or swept, are left to it.
+/// (`sent`) and those of [`with_replaced`], under the guard that installs them, and
+/// the claimants the history holds locked. Spends key-wallet holds a record of this
+/// session, or swept, are left to it.
+///
+/// `recorded` is [`crate::history::WalletHistory::as_recorded`] of `h`.
 fn claim_choice(
     h: &crate::history::WalletHistory,
+    recorded: &HashMap<Txid, TxEntry>,
     sent: &crate::tx_actions::Sent,
     proves_final: impl Fn(&TxEntry) -> bool,
 ) -> (Vec<(OutPoint, Txid)>, HashSet<Txid>) {
-    let mut claims = crate::history::unmined_own_spends(&h.txs, sent, proves_final);
+    let all = with_replaced(h, sent);
+    let mut claims = crate::history::unmined_own_spends(recorded, &all, proves_final);
     // An incomplete load still claims an unlocked payment (#1221). A locked
     // one keeps the hold the history already applies without a claim.
     if h.load_incomplete {
@@ -720,6 +808,9 @@ async fn store_lock(
 /// the wallet is loaded.
 pub(crate) type StoredSpends = (crate::history::WalletHistory, crate::tx_actions::Sent);
 
+/// A transaction, and the height and hash of a block.
+type InBlock = (Txid, u32, dashcore::BlockHash);
+
 /// Persisted records, first-seen times and abandoned transactions of one
 /// wallet.
 struct LoadedHistory {
@@ -743,6 +834,10 @@ struct LoadedHistory {
     fork_locked: StoredLocks,
     /// The marks and their locks read.
     forks_read: bool,
+    /// The wallet's coins processed blocks spent, and the saved headers at those of the
+    /// payments no record has in that block.
+    block_spends: Vec<platform_wallet::changeset::BlockSpend>,
+    spend_headers: crate::chain_gaps::SavedHeaders,
     /// The payments this app sent (#88).
     sent: crate::tx_actions::Sent,
     /// Every stored record was listed and read, and so were the abandoned
@@ -833,6 +928,7 @@ impl NetworkSession {
         let unreadable = self.hub.unreadable_record.lock().unwrap().0.take();
         let live = self.live()?;
         let db_path = self.data_dir().join(WALLET_DB_FILE);
+        let data_dir = self.data_dir().to_path_buf();
         let (persister, appdb) = (Arc::clone(&live.persister), Arc::clone(&live.appdb));
         let wallet_ids = ids.clone();
         let network = self.network.core_network();
@@ -927,6 +1023,13 @@ impl NetworkSession {
                             }
                         }
                     };
+                    let block_spends: Vec<_> = match persister.block_spent_outpoints(&wallet.0) {
+                        Ok(spends) => spends.into_values().collect(),
+                        Err(e) => {
+                            tracing::warn!(%wallet, error = %e, "could not read the coins blocks spent: a payment one of them holds can show as unconfirmed");
+                            Vec::new()
+                        }
+                    };
                     let (mut sent, sent_read) = crate::tx_actions::read_sent(&appdb, wallet);
                     #[cfg(test)]
                     let sent_read = if take_mark_fault(&db_path) {
@@ -980,6 +1083,21 @@ impl NetworkSession {
                         .collect();
                     let listing_gap = persisted.listing_incomplete;
                     let marks_unread = sent_read == crate::tx_actions::SentRead::Failed;
+                    // Those of the payments whose record names another block, or none.
+                    let recorded: HashSet<_> = (records.iter())
+                        .filter_map(|r| Some((r.txid, r.context.block_info()?.block_hash())))
+                        .collect();
+                    let heights: BTreeSet<u32> = (block_spends.iter())
+                        .filter(|s| !recorded.contains(&(s.spender_txid, s.block_hash)))
+                        .map(|s| s.height)
+                        .collect();
+                    let spend_headers = match heights.is_empty() {
+                        true => Default::default(),
+                        false => crate::chain_gaps::saved_headers(&data_dir, &heights).unwrap_or_else(|e| {
+                            tracing::warn!(%wallet, error = %e, "could not read the headers of the blocks that spent the wallet's coins");
+                            Default::default()
+                        }),
+                    };
                     LoadedHistory {
                         wallet,
                         records,
@@ -993,6 +1111,8 @@ impl NetworkSession {
                         fork_marks,
                         fork_locked,
                         forks_read,
+                        block_spends,
+                        spend_headers,
                         sent,
                         complete: clean
                             && holds_read
@@ -1068,6 +1188,8 @@ impl NetworkSession {
             mut fork_marks,
             fork_locked,
             forks_read,
+            block_spends,
+            spend_headers,
             sent,
             complete,
             claims,
@@ -1190,7 +1312,9 @@ impl NetworkSession {
                     .map(|c| c.block_height);
                     fork_marks.extend(crate::fork_marks::unread_marks(&h.txs, chainlock));
                 }
-                h.replaced_by_forks(fork_marks, &fork_locked)
+                let stale = h.replaced_by_forks(fork_marks, &fork_locked);
+                h.load_block_spends(&block_spends);
+                stale
             });
             if !stale_forks.is_empty() {
                 let appdb = Arc::clone(&live.appdb);
@@ -1206,13 +1330,24 @@ impl NetworkSession {
                 settled,
                 (stored, orphan_exempt),
                 dropped,
+                spend_headers,
             ));
             if let (true, Some((_, pending))) = (complete, &restore_holds) {
                 buildable.push((wallet, *pending));
             }
         }
         drop(wm);
-        for (wallet, sent, complete, claims, settled, (stored, orphan_exempt), dropped) in sends {
+        for (
+            wallet,
+            sent,
+            complete,
+            claims,
+            settled,
+            (stored, orphan_exempt),
+            dropped,
+            spend_headers,
+        ) in sends
+        {
             self.restore_unmined_spends(
                 &live.manager,
                 wallet,
@@ -1261,6 +1396,15 @@ impl NetworkSession {
             for txid in held {
                 self.resweep_chainlock_defeat(wallet, txid).await;
             }
+            // Not before the claims, which are of payments out of a block.
+            (self.hub.history).with_wallet(wallet, |h| {
+                for (txid, height, hash) in h.spent_in_blocks() {
+                    if spend_headers.hashes.get(&height) == Some(&hash) {
+                        let time = spend_headers.times.get(&height).copied();
+                        h.mined_by_spends(&txid, height, hash, time.unwrap_or(0));
+                    }
+                }
+            });
             // The excluded coins (`crate::withhold`) read the history: the
             // balance read before it loaded counts them.
             self.reread_balances(wallet).await;
@@ -1330,11 +1474,12 @@ impl NetworkSession {
                 for t in core.instant_send_locks() {
                     h.set_instant_locked(t);
                 }
-                let choice = claim_choice(h, sent, proves_final);
+                let recorded = h.as_recorded();
+                let choice = claim_choice(h, &recorded, sent, proves_final);
                 own = (core.metadata.last_applied_chain_lock.as_ref())
                     .map(|c| (c.block_height, c.block_hash));
                 candidates =
-                    crate::history::settled_candidates(&h.txs, sent, stored, own.map(|c| c.0));
+                    crate::history::settled_candidates(&recorded, sent, stored, own.map(|c| c.0));
                 candidates.retain(|(t, _)| !h.awaiting_after_fork(t));
                 h.claim_marks = Some(sent.clone());
                 choice
@@ -1697,7 +1842,8 @@ impl NetworkSession {
             .apply_spend_claims(&live.manager, wallet, heights, |_, proves_final| {
                 history.with_wallet(wallet, |h| match revived_marks(h, txid, current) {
                     Some((sent, revived)) => {
-                        let (mut claims, locked) = claim_choice(h, &sent, proves_final);
+                        let (mut claims, locked) =
+                            claim_choice(h, &h.as_recorded(), &sent, proves_final);
                         claims.retain(|(_, spender)| revived.contains(spender));
                         (claims, locked)
                     }
@@ -1710,6 +1856,26 @@ impl NetworkSession {
             store_lock(&live, wallet, txid, lock, true).await?;
         }
         Ok(())
+    }
+
+    /// Claims the coins of the payments a fork took out of their block in this
+    /// session, as a load does ([`Self::restore_unmined_spends`]): key-wallet gave
+    /// them back.
+    pub(crate) async fn claim_replaced(&self, wallet: WalletId) {
+        let Ok(live) = self.live() else { return };
+        let history = &self.hub.history;
+        let heights = history.read(&wallet, crate::history::rival_heights);
+        self.apply_spend_claims(&live.manager, wallet, heights, |core, proves_final| {
+            let accounts = core.accounts.all_accounts();
+            let recorded = |t: &Txid| accounts.iter().any(|a| a.has_transaction(t));
+            let funding = core.accounts.all_funding_accounts();
+            let held = |o: &OutPoint| funding.iter().any(|a| a.utxos.contains_key(o));
+            history.read_wallet(&wallet, |h| {
+                replaced_claims(h, recorded, held, proves_final)
+            })
+        })
+        .await;
+        self.reread_balances(wallet).await;
     }
 
     /// [`crate::history::proven_settled`] against the SPV header chain,
@@ -1731,26 +1897,90 @@ impl NetworkSession {
     }
 
     /// The records of `wallet` a load took out of their block for a fork's
+    /// mark (`crate::fork_marks`), and the payments whose coins one block spent,
+    /// whose block the stored header chain holds.
+    pub(crate) async fn in_a_stored_block(&self, wallet: WalletId) -> Vec<Txid> {
+        let (demoted, spent) = (self.hub.history)
+            .read_wallet(&wallet, |h| (h.fork_demoted_blocks(), h.spent_in_blocks()));
+        let mut held = self.on_the_stored_chain(demoted).await;
+        held.extend(self.on_the_stored_chain(spent).await);
+        held.into_iter().map(|b| b.0).collect()
+    }
+
+    async fn on_the_stored_chain(&self, blocks: Vec<InBlock>) -> Vec<InBlock> {
+        let mut held = Vec::new();
+        for block in blocks {
+            if self.hub.header_hash(block.1).await == Some(block.2) {
+                held.push(block);
+            }
+        }
+        held
+    }
+
+    /// The records of `wallet` a load took out of their block for a fork's
     /// mark (`crate::fork_marks`) whose block the SPV header chain holds
     /// at its height are on the active chain: each goes back into its
-    /// block, is no longer withheld, and its mark goes. Returns whether
-    /// any did.
+    /// block, is no longer withheld, and its mark goes. A payment whose coins one
+    /// block spent goes into that block, and keeps its mark: its stored record can
+    /// still name another. It is out of the block again once the chain holds another
+    /// there. Returns whether any changed.
     pub(crate) async fn settle_fork_marks(&self, wallet: WalletId) -> bool {
-        let demoted = (self.hub.history).read_wallet(&wallet, |h| h.fork_demoted_blocks());
-        let mut held = Vec::new();
-        for (txid, height, hash) in demoted {
-            if self.hub.header_hash(height).await == Some(hash) {
-                held.push(txid);
+        let mut changed: Vec<Txid> = Vec::new();
+        let held = loop {
+            let (replacements, in_blocks, demoted, spent) =
+                (self.hub.history).read_wallet(&wallet, |h| {
+                    let candidates = (h.fork_demoted_blocks(), h.spent_in_blocks());
+                    (
+                        h.replacements,
+                        h.in_spent_blocks(),
+                        candidates.0,
+                        candidates.1,
+                    )
+                });
+            if in_blocks.is_empty() && demoted.is_empty() && spent.is_empty() {
+                break Vec::new();
             }
-        }
-        if held.is_empty() {
+            let mut replaced = Vec::new();
+            for block in in_blocks {
+                if (self.hub.header_hash(block.1).await).is_some_and(|hash| hash != block.2) {
+                    replaced.push(block);
+                }
+            }
+            let demoted = self.on_the_stored_chain(demoted).await;
+            let spent = self.on_the_stored_chain(spent).await;
+            let settled = (self.hub.history).with_wallet(wallet, |h| {
+                // The headers read may be of blocks replaced since.
+                if h.replacements != replacements {
+                    return false;
+                }
+                let still = h.in_spent_blocks();
+                for block in replaced.iter().filter(|b| still.contains(b)) {
+                    h.out_of_its_spent_block(&block.0);
+                }
+                changed.extend(replaced.iter().map(|b| b.0));
+                // Another block can have it: looked at again.
+                if !replaced.is_empty() {
+                    return false;
+                }
+                for (txid, ..) in &demoted {
+                    h.back_in_its_block(txid);
+                }
+                let still = h.spent_in_blocks();
+                for block in spent.iter().filter(|b| still.contains(b)) {
+                    // The next start reads the time of its header.
+                    h.mined_by_spends(&block.0, block.1, block.2, 0);
+                }
+                changed.extend(demoted.iter().chain(&spent).map(|b| b.0));
+                true
+            });
+            if settled {
+                break demoted.iter().map(|b| b.0).collect::<Vec<Txid>>();
+            }
+        };
+        if changed.is_empty() {
             return false;
         }
-        (self.hub.history).with_wallet(wallet, |h| {
-            for txid in &held {
-                h.back_in_its_block(txid);
-            }
-        });
+        self.hub.pump.mark_history(wallet, Some(&changed));
         if let Ok(live) = self.live() {
             let appdb = Arc::clone(&live.appdb);
             tokio::task::spawn_blocking(move || crate::fork_marks::clear(&appdb, wallet, &held));
@@ -2043,6 +2273,9 @@ impl NetworkSession {
         let appdb = Arc::clone(appdb);
         let shield_locks = self.leases.shield_lock_txids(wallet);
         let payments = self.leases.shield_payment_txids(wallet).unwrap_or_default();
+        let payment_steps: HashMap<_, _> = (payments.iter())
+            .filter_map(|txid| Some((*txid, self.leases.shield_payment_step(wallet, *txid).ok()??)))
+            .collect();
         let settled_shields = match &shield_locks {
             Some(locks) if !locks.is_empty() => match self.leases.top_ups_settled(wallet).await {
                 Ok(settled) => settled,
@@ -2056,9 +2289,11 @@ impl NetworkSession {
             _ => HashSet::new(),
         };
         let withdrawals = crate::platform::shielded_kept::kept_withdrawals(self, wallet).await;
+        let own_payouts = crate::platform::shielded_kept::own_payouts(self, wallet).await;
         tokio::task::spawn_blocking(move || {
             let w = wallet.to_string();
             let mut purpose = username_purposes(&appdb.registration_rows(&w)?);
+            let mut payees = HashMap::new();
             if let Some(locks) = shield_locks
                 && !locks.is_empty()
             {
@@ -2092,6 +2327,14 @@ impl NetworkSession {
                                 {
                                     let activity_id =
                                         appdb.setting(&dispatch, &format!("activity:{txid}"))?;
+                                    if let Some(step) = payment_steps.get(&txid)
+                                        && let Some(payee) =
+                                            crate::platform::shielded_pool::kept_payee(
+                                                &appdb, wallet, step,
+                                            )?
+                                    {
+                                        payees.insert(txid.to_string(), payee);
+                                    }
                                     crate::history::TxPurpose::ShieldPayment { activity_id }
                                 } else {
                                     crate::history::TxPurpose::Shield
@@ -2134,6 +2377,7 @@ impl NetworkSession {
                     })
                     .collect(),
                 purpose,
+                payees,
                 coinjoin_sends: appdb
                     .settings_with_prefix(&w, crate::send::COINJOIN_SEND_PREFIX)?
                     .into_iter()
@@ -2143,6 +2387,8 @@ impl NetworkSession {
                     })
                     .collect(),
                 withdrawals,
+                own_payouts,
+                unlock_purposes: Default::default(),
             })
         })
         .await?
@@ -2159,6 +2405,7 @@ impl NetworkSession {
         let tracker_tip = self.hub.tracker().tip_height().unwrap_or(0);
         ViewParts {
             owned,
+            funding: funding_scripts(info),
             payees: self.payees(info, wallet),
             tip: meta
                 .last_processed_height
@@ -2726,5 +2973,109 @@ mod claim_restore_tests {
             "comments and strings are ignored: {hits:?}"
         );
         assert_eq!(exempt, 1);
+    }
+}
+
+#[cfg(test)]
+mod replaced_claims_tests {
+    use key_wallet::transaction_checking::TransactionContext;
+
+    use super::*;
+
+    fn coin(n: u8) -> OutPoint {
+        OutPoint::new(Txid::from_byte_array([n; 32]), 0)
+    }
+
+    /// A payment of the wallet's `coins`.
+    fn payment(coins: &[OutPoint]) -> TxEntry {
+        let address = dashcore::Address::p2pkh(
+            &dashcore::PublicKey::from_slice(&[2; 33]).unwrap(),
+            dashcore::Network::Regtest,
+        );
+        let tx = dashcore::Transaction {
+            version: 2,
+            lock_time: 0,
+            input: (coins.iter())
+                .map(|coin| dashcore::TxIn {
+                    previous_output: *coin,
+                    ..Default::default()
+                })
+                .collect(),
+            output: Vec::new(),
+            special_transaction_payload: None,
+        };
+        TxEntry {
+            tx,
+            context: TransactionContext::Mempool,
+            instant_locked: false,
+            first_seen: None,
+            own_inputs: (0..coins.len() as u32)
+                .map(|n| (n, (5, address.clone())))
+                .collect(),
+            abandoned: false,
+        }
+    }
+
+    const MARK: crate::fork_marks::ForkMark = crate::fork_marks::ForkMark {
+        block: None,
+        locked: false,
+    };
+
+    #[test]
+    fn a_payment_a_fork_took_out_claims_only_what_key_wallet_does_not_know() {
+        let coin = coin(1);
+        let entry = payment(&[coin]);
+        let txid = entry.tx.txid();
+        let mut h = crate::history::WalletHistory::default();
+        h.txs.insert(txid, entry);
+        let claims = |h: &_, known| replaced_claims(h, |_| known, |_| false, |_| false).0;
+        assert!(claims(&h, false).is_empty(), "no fork took it out");
+        h.fork_replaced.insert(txid, MARK);
+        assert_eq!(claims(&h, false), [(coin, txid)]);
+        assert!(claims(&h, true).is_empty(), "key-wallet has its record");
+        h.swept.insert(txid);
+        assert!(claims(&h, false).is_empty(), "key-wallet swept it");
+    }
+
+    /// Each of several such payments claims its own coins, whatever the others are: the
+    /// first two overlap, the last two are alike.
+    #[test]
+    fn payments_out_of_their_block_claim_their_coins_beside_each_other() {
+        let coins = [[1, 2], [2, 3], [4, 5], [6, 7]].map(|c| c.map(coin));
+        let payments = coins.map(|c| payment(&c));
+        let txids = payments.each_ref().map(|e| e.tx.txid());
+        let mut h = crate::history::WalletHistory::default();
+        h.txs = txids.into_iter().zip(payments).collect();
+        let claims = |h: &_| -> BTreeSet<_> {
+            let claims = replaced_claims(h, |_| false, |_| false, |_| false).0;
+            claims.into_iter().collect()
+        };
+        let of = |which: &[usize]| -> BTreeSet<_> {
+            (which.iter())
+                .flat_map(|n| coins[*n].map(|c| (c, txids[*n])))
+                .collect()
+        };
+        for (one, txid) in txids.into_iter().enumerate() {
+            h.fork_replaced = [(txid, MARK)].into();
+            assert_eq!(claims(&h), of(&[one]), "{one} alone");
+        }
+        h.fork_replaced = txids.map(|t| (t, MARK)).into();
+        assert_eq!(claims(&h), of(&[0, 1, 2, 3]));
+        let block = key_wallet::transaction_checking::BlockInfo::new(
+            9,
+            dashcore::BlockHash::from_byte_array([9; 32]),
+            0,
+        );
+        for (mined, left) in [(0, [2, 3]), (1, [2, 3])] {
+            h.txs.get_mut(&txids[mined]).unwrap().context = TransactionContext::InBlock(block);
+            assert_eq!(claims(&h), of(&left), "a block has {mined}");
+            h.txs.get_mut(&txids[mined]).unwrap().context = TransactionContext::Mempool;
+        }
+        h.txs.get_mut(&txids[2]).unwrap().abandoned = true;
+        assert_eq!(
+            claims(&h),
+            of(&[0, 1, 3]),
+            "one of the like ones is abandoned"
+        );
     }
 }

@@ -21,7 +21,8 @@ impl World {
             credits: q.credits - q.fee_credits,
         };
         self.call(move |net, s, w, id| async move {
-            let ask = (amount, to.as_str(), exit_of.as_deref());
+            let to = (to.as_str(), crate::platform::MovePurpose::Own);
+            let ask = (amount, to, exit_of.as_deref());
             move_to_core(&*net, &s, &w, id, ask, &grant).await
         })
     }

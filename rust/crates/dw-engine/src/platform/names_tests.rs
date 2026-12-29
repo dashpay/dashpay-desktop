@@ -10,9 +10,18 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use dash_sdk::drive::query::vote_poll_vote_state_query::ContestedDocumentVotePollDriveQuery;
+use dash_sdk::drive::query::{VotePollsByEndDateDriveQuery, WhereClause, WhereOperator};
+use dash_sdk::platform::DocumentQuery;
+use dash_sdk::query_types::{Documents, VotePollsGroupedByTimestamp};
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::document::Document;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey};
+use dpp::platform_value::Value;
+use dpp::voting::contender_structs::ContenderWithSerializedDocumentV0;
+use dpp::voting::vote_polls::VotePoll;
 use dw_vault::Credential;
 use dw_vault::{KdfParams, KdfPolicy, MemoryOsStore, VaultConfig};
 use platform_wallet::DpnsFetch;
@@ -199,7 +208,8 @@ fn the_vote_state_verdicts() {
         open.availability,
         NameAvailability::ContestOpen {
             ends_at: None,
-            contenders: 2
+            contenders: 2,
+            joinable: None,
         }
     );
     assert_eq!(open.contenders, vec![id(2), id(3)]);
@@ -208,7 +218,8 @@ fn the_vote_state_verdicts() {
 #[test]
 fn the_registration_steps() {
     let me = id(1);
-    let step = |found: &Lookup, until: Option<u64>| registration_step(found, &me, until, 1_000);
+    let step =
+        |found: &Lookup, until: Option<u64>| registration_step(found, Some(&me), until, 1_000);
     let code = |r: Result<Option<NameOutcome>, NameError>| r.unwrap_err().code();
     let verdict = Lookup::verdict;
 
@@ -246,8 +257,10 @@ fn the_registration_steps() {
         availability: NameAvailability::ContestOpen {
             ends_at: Some(5_000),
             contenders: u32::try_from(contenders.len()).unwrap(),
+            joinable: None,
         },
         contenders,
+        read_at: 0,
     };
     // Already contending: no second join, whatever the deadline.
     assert_eq!(
@@ -332,6 +345,130 @@ fn the_join_deadline_is_the_poll_less_the_join_window_before_the_end() {
     ] {
         assert_eq!(join_deadline(end, &network, version), end - 45 * 60);
     }
+}
+
+/// Paying for a contested name stops an hour before mainnet's join deadline
+/// and 10 minutes before a test network's; a name already paid for has until
+/// the deadline itself.
+#[test]
+fn a_contested_name_is_paid_for_only_well_before_its_deadline() {
+    let version = PlatformVersion::latest();
+    let end = 1_800_000_000;
+    for (network, left, margin) in [
+        (DashNetwork::Mainnet, 7 * 24 * 3600, 3600),
+        (DashNetwork::Testnet, 45 * 60, 600),
+        (DashNetwork::Regtest, 45 * 60, 600),
+    ] {
+        let on = (&network, version);
+        let deadline = end - left;
+        let found = contest_read_at(deadline - margin - 1, vec![id(2)], Some(end));
+        let pay = |now| contest_entry(&found, None, on, now).map_err(|e| e.code());
+        let shown = |now| match shown_availability(found.clone(), &[id(7)], on, now) {
+            NameAvailability::ContestOpen {
+                ends_at: Some(at),
+                contenders: 1,
+                joinable,
+            } if at == end => joinable.unwrap(),
+            other => panic!("{other:?}"),
+        };
+        for (now, open) in [
+            (deadline - margin - 1, true),
+            (deadline - margin, false),
+            (deadline - 1, false),
+            (deadline, false),
+            (end, false),
+            (end + 1, false),
+        ] {
+            let want = if open {
+                Ok(())
+            } else {
+                Err("name.contest_open")
+            };
+            assert_eq!(pay(now), want, "{network:?} at {now}");
+            assert_eq!(shown(now), open, "{network:?} at {now}");
+        }
+        let until = Some(join_deadline(end, &network, version));
+        assert_eq!(
+            registration_step(&found, None, until, deadline - 1),
+            Ok(None),
+            "{network:?}: a paid name's last second"
+        );
+    }
+}
+
+/// The deadline is the network's: a machine clock that is slow lets nobody in
+/// late, one that is fast only refuses, and a node that lags is caught by a
+/// clock that is right.
+#[test]
+fn a_wrong_clock_never_lets_a_late_payment_through() {
+    let version = PlatformVersion::latest();
+    let end = 1_800_000_000;
+    for (network, left, margin) in [
+        (DashNetwork::Mainnet, 7 * 24 * 3600, 3600),
+        (DashNetwork::Testnet, 45 * 60, 600),
+    ] {
+        let on = (&network, version);
+        let last = end - left - margin - 1;
+        for (block, clock, open) in [
+            (last, last, true),
+            (last, 0, true),
+            (last + 1, last - 30 * 60, false),
+            (last + 1, 0, false),
+            (last, last + 1, false),
+            (last - 600, last + 1, false),
+        ] {
+            let found = contest_read_at(block, vec![id(2)], Some(end));
+            let what = format!("{network:?}, block {block}, clock {clock}");
+            assert_eq!(
+                contest_entry(&found, None, on, clock).is_ok(),
+                open,
+                "{what}"
+            );
+            let shown = shown_availability(found, &[], on, clock);
+            let NameAvailability::ContestOpen { joinable, .. } = shown else {
+                panic!("{what}: {shown:?}");
+            };
+            assert_eq!(joinable, Some(open), "{what}");
+        }
+    }
+}
+
+/// What nobody can be shown to join: no known end, a vote-state page too full
+/// to price. The wallet's own contest stays joinable throughout: asked for
+/// again, it costs nothing.
+#[test]
+fn a_contest_of_unknown_end_is_joinable_only_for_its_contender() {
+    let on = (&DashNetwork::Mainnet, PlatformVersion::latest());
+    let now = 1_800_000_000;
+    let crowded: Vec<Identifier> = (2..=101).map(id).collect();
+    let joinable = |found: &Lookup, own: &[Identifier]| match shown_availability(
+        found.clone(),
+        own,
+        on,
+        now,
+    ) {
+        NameAvailability::ContestOpen { joinable, .. } => joinable,
+        other => panic!("{other:?}"),
+    };
+    let closed = ("name.contest_open", Some(false));
+    let read = |contenders, ends_at| contest_read_at(now, contenders, ends_at);
+    for (found, (code, shown)) in [
+        (read(vec![id(2)], None), ("platform.unavailable", None)),
+        (read(crowded, Some(now + 13 * 24 * 3600)), closed),
+        (read(vec![id(2)], Some(1)), closed),
+    ] {
+        let refused = contest_entry(&found, None, on, now).unwrap_err();
+        assert_eq!(refused.code(), code);
+        assert_eq!(joinable(&found, &[]), shown);
+        assert_eq!(joinable(&found, &[id(150)]), shown);
+        assert_eq!(joinable(&found, &[id(150), id(2)]), Some(true));
+    }
+    // Every other answer is passed on as it is.
+    let taken = Lookup::verdict(NameAvailability::Taken { owner: b58(3) });
+    assert_eq!(
+        shown_availability(taken.clone(), &[id(3)], on, now),
+        taken.availability
+    );
 }
 
 struct NullSink;
@@ -864,12 +1001,19 @@ fn me() -> Option<String> {
 }
 
 fn contest_with(contenders: Vec<Identifier>, ends_at: Option<u64>) -> Lookup {
+    contest_read_at(crate::events::unix_now(), contenders, ends_at)
+}
+
+/// A contest as a node whose block's time is `read_at` answers it.
+fn contest_read_at(read_at: u64, contenders: Vec<Identifier>, ends_at: Option<u64>) -> Lookup {
     Lookup {
         availability: NameAvailability::ContestOpen {
             ends_at,
             contenders: u32::try_from(contenders.len()).unwrap(),
+            joinable: None,
         },
         contenders,
+        read_at,
     }
 }
 
@@ -926,6 +1070,16 @@ impl Fixture {
         label: &str,
         grant: &str,
     ) -> Result<NameOutcome, NameError> {
+        self.register_as(NameCall::Press, net, label, grant)
+    }
+
+    fn register_as(
+        &self,
+        call: NameCall,
+        net: &Arc<FakeNet>,
+        label: &str,
+        grant: &str,
+    ) -> Result<NameOutcome, NameError> {
         let ask = Registration {
             wallet_id: self.wallet,
             identity: IDENTITY.into(),
@@ -937,7 +1091,7 @@ impl Fixture {
         self.engine
             .block_on(self.dp().on_wallet(move |session, _, wallet| async move {
                 let authority = NameAuthority::of(&session, ask.wallet_id, grant)?;
-                DashPay::register(&*net, &session, &wallet, ask, authority).await
+                DashPay::register(&*net, &session, &wallet, ask, authority, call).await
             }))
     }
 
@@ -1252,14 +1406,401 @@ fn an_unknown_join_deadline_spends_nothing() {
     assert!(f.grant_unused(&grant));
     assert!(f.prefs().pending.is_empty());
 
-    // An open window, far off: the join goes out.
-    let later = crate::events::unix_now() + 365 * 24 * 3600;
+    // An open window: the join goes out.
+    let later = crate::events::unix_now() + 80 * 60;
     let open = Arc::new(FakeNet::new(vec![contest_with(vec![id(2)], Some(later))]));
     assert!(matches!(
         f.register(&open, "alice", &grant),
         Ok(NameOutcome::ContestStarted { .. })
     ));
     assert_eq!(open.submits(), 1);
+}
+
+/// Platform as [`lookup`] asks it about "a11ce": no domain, `contenders` in its
+/// vote state, in as many pages as they fill, and `polls`, by end date (ms) and normalized label, in the
+/// list of vote polls (`None`: it does not answer). Every answer is a block
+/// of `time_ms`'s.
+async fn network(
+    contenders: &[Identifier],
+    polls: Option<&[(u64, &str)]>,
+    time_ms: u64,
+) -> dash_sdk::Sdk {
+    // Pinned, so that no answer raises it and changes the requests after it.
+    let version = PlatformVersion::latest();
+    // The mock's own provider reads contracts from files; this one has none.
+    let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_version(version)
+        .with_context_provider(crate::platform::app_sign_net::tests::Recording::default())
+        .build()
+        .unwrap();
+    let dpns =
+        dpp::system_data_contracts::load_system_data_contract(SystemDataContract::DPNS, version)
+            .unwrap();
+    let is = |field: &str, value: &str| WhereClause {
+        field: field.into(),
+        operator: WhereOperator::Equal,
+        value: Value::Text(value.into()),
+    };
+    let mut domain = DocumentQuery::new(dpns.clone(), DPNS_DOMAIN)
+        .unwrap()
+        .with_where(is("normalizedParentDomainName", "dash"))
+        .with_where(is("normalizedLabel", "a11ce"));
+    domain.limit = 1;
+    let state = |page: &[Identifier]| Contenders {
+        winner: None,
+        contenders: page
+            .iter()
+            .map(|id| {
+                let contender = ContenderWithSerializedDocumentV0 {
+                    identity_id: *id,
+                    serialized_document: None,
+                    vote_tally: Some(0),
+                };
+                (*id, ContenderWithSerializedDocument::V0(contender))
+            })
+            .collect(),
+        abstain_vote_tally: Some(0),
+        lock_vote_tally: Some(0),
+    };
+    let page = |from: Option<(u64, bool)>| {
+        let ends = polls
+            .unwrap_or_default()
+            .iter()
+            .filter(|(end, _)| match from {
+                None => true,
+                Some((at, true)) => *end >= at,
+                Some((at, false)) => *end > at,
+            });
+        VotePollsGroupedByTimestamp(
+            ends.map(|(end, label)| {
+                let poll = super::super::contest_watch::dpns_poll(label);
+                (
+                    *end,
+                    vec![VotePoll::ContestedDocumentResourceVotePoll(poll)],
+                )
+            })
+            .collect(),
+        )
+    };
+    let mut pages = vec![];
+    if let Some(polls) = polls {
+        pages.push(None);
+        if let Some((last, _)) = polls.last() {
+            pages.extend([Some((*last, true)), Some((*last, false))]);
+        }
+    }
+    let mut mock = sdk.mock();
+    mock.set_response_time_ms(time_ms);
+    mock.expect_fetch(dpns.id(), Some(dpns)).await.unwrap();
+    mock.expect_fetch_many::<_, Document, _, Documents>(domain, Some(Documents::default()))
+        .await
+        .unwrap();
+    let mut after = None;
+    for page in contenders.chunks(usize::from(DEFAULT_QUERY_LIMIT)) {
+        let query = ContestedDocumentVotePollDriveQuery {
+            start_at: after,
+            ..vote_state_query("a11ce", DEFAULT_QUERY_LIMIT)
+        };
+        mock.expect_fetch_many::<_, ContenderWithSerializedDocument, _, Contenders>(
+            query,
+            Some(state(page)),
+        )
+        .await
+        .unwrap();
+        after = page.last().map(|id| (id.to_buffer(), false));
+    }
+    for from in pages {
+        let query = VotePollsByEndDateDriveQuery {
+            start_time: from,
+            end_time: None,
+            limit: Some(DEFAULT_QUERY_LIMIT),
+            offset: None,
+            order_ascending: true,
+        };
+        mock.expect_fetch_many::<_, VotePoll, _, VotePollsGroupedByTimestamp>(
+            query,
+            Some(page(from)),
+        )
+        .await
+        .unwrap();
+    }
+    drop(mock);
+    sdk
+}
+
+/// What Platform lists a contest under that it left open for good, ms.
+const LEFT_OPEN: u64 = i64::MAX as u64;
+
+/// A running contest carries the time of the block its contenders are from,
+/// also when the list of ends does not answer, and its end where the list has
+/// it: one past its end is still there until it is settled. One the list
+/// lacks, as when it began in the block after the list's, has no known end
+/// and is never taken as closed.
+#[tokio::test]
+async fn a_running_contest_is_looked_up_with_its_blocks_time() {
+    let on = (&DashNetwork::Mainnet, PlatformVersion::latest());
+    let time = 1_800_000_000;
+    let soon = (time + 500) * 1000;
+    let later = (time + 13 * 24 * 3600) * 1000;
+    let read = "platform.unavailable";
+    let closed = "name.contest_open";
+    for (polls, end, says) in [
+        (None, None, Err(read)),
+        (Some(vec![]), None, Err(read)),
+        (Some(vec![(soon, "b0b")]), None, Err(read)),
+        (
+            Some(vec![(soon, "a11ce"), (later, "b0b")]),
+            Some(soon),
+            Err(closed),
+        ),
+        (
+            Some(vec![(soon - 1_000_000, "a11ce")]),
+            Some(soon - 1_000_000),
+            Err(closed),
+        ),
+        (Some(vec![(later, "a11ce")]), Some(later), Ok(())),
+        (
+            Some(vec![(later, "b0b"), (LEFT_OPEN, "a11ce")]),
+            Some(LEFT_OPEN),
+            Err(closed),
+        ),
+    ] {
+        let sdk = network(&[id(2), id(3)], polls.as_deref(), time * 1000 + 7).await;
+        let found = lookup(&sdk, &username_check("alice")).await.unwrap();
+        let want = contest_read_at(time, vec![id(2), id(3)], end.map(|ms| ms / 1000));
+        assert_eq!(found, want);
+        let entry = contest_entry(&found, None, on, 0).map_err(|e| e.code());
+        assert_eq!(entry, says, "{end:?}");
+    }
+}
+
+/// A contest whose contenders fill more than a page is read whole, at the
+/// block time its answers carry: an identity on the second page is in the vote
+/// already and may ask again after the deadline, as nobody else may.
+#[tokio::test]
+async fn a_contest_of_more_than_a_page_of_contenders_is_read_whole() {
+    let on = (&DashNetwork::Mainnet, PlatformVersion::latest());
+    let time = 1_800_000_000;
+    let end = time + 24 * 3600;
+    let all: Vec<_> = (1..=103).map(id).collect();
+    let sdk = network(&all, Some(&[(end * 1000, "a11ce")]), time * 1000 + 7).await;
+    let found = lookup(&sdk, &username_check("alice")).await.unwrap();
+    assert_eq!(found, contest_read_at(time, all, Some(end)));
+    for (who, says) in [
+        (Some(id(1)), Ok(())),
+        (Some(id(103)), Ok(())),
+        (Some(id(104)), Err("name.contest_open")),
+        (None, Err("name.contest_open")),
+    ] {
+        let entry = contest_entry(&found, who.as_ref(), on, 0).map_err(|e| e.code());
+        assert_eq!(entry, says, "{who:?}");
+    }
+}
+
+/// A contest Platform left open for good takes nobody in, though its end is
+/// ages away: it is not offered, not paid for and not asked for again. One
+/// that began after the block its contenders were read at, as far as two
+/// answers can lie apart, stays open.
+#[test]
+fn a_contest_left_open_for_good_is_closed() {
+    let version = PlatformVersion::latest();
+    let time = 1_800_000_000;
+    for (network, length) in [
+        (DashNetwork::Mainnet, 14 * 24 * 3600),
+        (DashNetwork::Testnet, 90 * 60),
+        (DashNetwork::Regtest, 90 * 60),
+    ] {
+        let on = (&network, version);
+        for (end, open) in [
+            (time + length, true),
+            (time + length + 62 * 60, true),
+            (LEFT_OPEN / 1000, false),
+        ] {
+            let what = format!("{network:?}, {end}");
+            let found = contest_read_at(time, vec![id(2)], Some(end));
+            let entry = contest_entry(&found, None, on, time).map_err(|e| e.code());
+            let want = if open {
+                Ok(())
+            } else {
+                Err("name.contest_open")
+            };
+            assert_eq!(entry, want, "{what}");
+            let joinable = |own| match shown_availability(found.clone(), own, on, time) {
+                NameAvailability::ContestOpen { joinable, .. } => joinable,
+                other => panic!("{what}: {other:?}"),
+            };
+            assert_eq!(joinable(&[]), Some(open), "{what}");
+            assert_eq!(joinable(&[id(2)]), Some(true), "{what}: its contender");
+        }
+    }
+
+    let dir = dw_testutil::private_tempdir();
+    let f = Fixture::signing(dir.path(), &["carol"]);
+    f.cut_short(&["alice"], &["alice"]);
+    let end = Some(LEFT_OPEN / 1000);
+    let net = Arc::new(FakeNet::new(vec![contest_with(vec![id(2)], end)]));
+    let grant = f.grant(u64::MAX);
+    assert_eq!(
+        f.register(&net, "alice", &grant).unwrap_err().code(),
+        "name.contest_open"
+    );
+    assert_eq!(net.submits(), 0);
+    assert!(f.grant_unused(&grant));
+    assert!(f.prefs().pending.is_empty());
+}
+
+/// A join whose reply was lost is never settled as closed on contenders read
+/// before the deadline, however late it is by now: a registration's step asks
+/// again, and a press, which spends nothing on a node that lags, keeps the
+/// label for the next one.
+#[test]
+fn a_join_older_contenders_lack_is_not_dropped() {
+    for call in [NameCall::Step, NameCall::Press] {
+        let dir = dw_testutil::private_tempdir();
+        let f = Fixture::signing(dir.path(), &["carol"]);
+        f.cut_short(&["alice"], &["alice"]);
+        let past = -20 * 60;
+        let me = Identifier::from(IDENTITY);
+        let net = Arc::new(
+            FakeNet::new(vec![
+                closing(&f, vec![id(2)], past, past - 60),
+                closing(&f, vec![id(2), me], past, 0),
+            ])
+            .failing(),
+        );
+        let lease = f.lease(u64::MAX);
+        let ask = || f.register_as(call, &net, "alice", &lease);
+        if call == NameCall::Press {
+            assert_eq!(ask(), Err(NameError::ContestOpen));
+            assert_eq!(f.prefs().pending, ["alice"]);
+            assert_eq!(net.submits(), 0);
+        }
+        assert!(matches!(ask(), Ok(NameOutcome::ContestStarted { .. })));
+        assert_eq!(net.submits(), u32::from(call == NameCall::Step));
+        assert!(f.prefs().pending.is_empty());
+        assert_eq!(f.prefs().contested.as_deref(), Some("alice"));
+    }
+}
+
+/// `contenders`' contest that stops taking new ones in `left` seconds by this
+/// machine's clock, as a node reads it whose block is `ahead` of that clock.
+fn closing(f: &Fixture, contenders: Vec<Identifier>, left: i64, ahead: i64) -> Lookup {
+    let now = crate::events::unix_now();
+    let rest = now - join_deadline(now, &f.session.network, PlatformVersion::latest());
+    contest_read_at(
+        now.checked_add_signed(ahead).unwrap(),
+        contenders,
+        now.checked_add_signed(left).map(|until| until + rest),
+    )
+}
+
+/// What a name paid for with `spend` comes to: whether it was asked for. A
+/// refusal is for the closed vote, spends nothing and leaves nothing pending.
+fn joins(f: &Fixture, call: NameCall, found: Lookup, spend: &str) -> bool {
+    let net = Arc::new(FakeNet::new(vec![found]));
+    let done = f.register_as(call, &net, "alice", spend);
+    let joined = match done {
+        Ok(NameOutcome::ContestStarted { .. }) => true,
+        Err(NameError::ContestOpen) => false,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(net.submits(), u32::from(joined));
+    assert!(f.prefs().pending.is_empty());
+    joined
+}
+
+/// The name step of a registration whose identity is paid for goes by the
+/// network's time alone, whatever this machine's clock says: nothing is spent
+/// after the deadline, and a name paid for is not refused before it.
+#[test]
+fn a_name_step_goes_by_the_networks_time() {
+    // The join deadline is half an hour away for a slow clock, or was as long
+    // ago for a fast one.
+    for (left, ahead, open) in [(1800, 3600, false), (-1800, -3600, true)] {
+        let dir = dw_testutil::private_tempdir();
+        let f = Fixture::signing(dir.path(), &["carol"]);
+        let lease = f.lease(u64::MAX);
+        let found = closing(&f, vec![id(2)], left, ahead);
+        assert_eq!(joins(&f, NameCall::Step, found, &lease), open);
+    }
+}
+
+/// A press that pays for a name from the identity's credits spends now: it is
+/// refused past the deadline by the later of the two times, so a node that lags
+/// lets none through late. Under a lease too.
+#[test]
+fn a_press_goes_by_the_later_of_the_two_times() {
+    for (left, ahead, open) in [
+        (900, 0, true),
+        (900, -1800, true),
+        (-900, -1800, false),
+        (900, 1800, false),
+    ] {
+        let dir = dw_testutil::private_tempdir();
+        let f = Fixture::signing(dir.path(), &["carol"]);
+        let found = || closing(&f, vec![id(2)], left, ahead);
+        if !open {
+            let lease = f.lease(u64::MAX);
+            assert!(!joins(&f, NameCall::Press, found(), &lease));
+        }
+        let grant = f.grant(u64::MAX);
+        assert_eq!(joins(&f, NameCall::Press, found(), &grant), open);
+        assert_eq!(f.grant_unused(&grant), !open);
+    }
+}
+
+/// Which of the two an entry point is. The name is the identity's already, so
+/// neither asks the network.
+#[test]
+fn a_users_call_is_a_press_and_a_registrations_a_step() {
+    let dir = dw_testutil::private_tempdir();
+    let f = Fixture::signing(dir.path(), &["carol"]);
+    let calls = || std::mem::take(&mut *f.session.platform.name_calls.lock().unwrap());
+    let press = |spend| {
+        let dp = f.dp();
+        let done = dp.register_name(identity_id(), "carol".into(), spend);
+        assert_eq!(f.engine.block_on(done), Ok(NameOutcome::Registered));
+        assert_eq!(calls(), [NameCall::Press]);
+    };
+    press(f.grant(u64::MAX));
+    press(f.lease(u64::MAX));
+    let lease = (f.session.lease_for(&f.wallet, &f.lease(u64::MAX)))
+        .unwrap()
+        .unwrap();
+    let step =
+        DashPay::register_name_for_flow(&f.session, f.wallet, IDENTITY.into(), "carol", lease);
+    assert_eq!(f.engine.block_on(step), Ok(NameOutcome::Registered));
+    assert_eq!(calls(), [NameCall::Step]);
+}
+
+/// This machine's clock refuses a press but proves nothing: a label whose write
+/// may be out stays pending until the network's time is past the deadline, and
+/// an identity that is in the vote is still told so.
+#[test]
+fn a_press_refused_by_this_machines_clock_forgets_no_label() {
+    let dir = dw_testutil::private_tempdir();
+    let f = Fixture::signing(dir.path(), &["carol"]);
+    let margin = i64::try_from(CLOSED_MARGIN).unwrap();
+    let past = -2 * margin;
+    f.cut_short(&["alice"], &["alice"]);
+    let ask = |contenders, ahead| {
+        let net = Arc::new(FakeNet::new(vec![closing(&f, contenders, past, ahead)]));
+        let done = f.register(&net, "alice", "no grant");
+        assert_eq!(net.submits(), 0);
+        done
+    };
+    assert_eq!(ask(vec![id(2)], past - 60), Err(NameError::ContestOpen));
+    assert_eq!(f.prefs().pending, ["alice"]);
+    // By the network's time alone it is final.
+    assert_eq!(ask(vec![id(2)], 0), Err(NameError::ContestOpen));
+    assert!(f.prefs().pending.is_empty());
+
+    f.cut_short(&["alice"], &["alice"]);
+    assert!(matches!(
+        ask(vec![id(2), IDENTITY.into()], past - 60),
+        Ok(NameOutcome::ContestStarted { .. })
+    ));
+    assert_eq!(f.prefs().contested.as_deref(), Some("alice"));
 }
 
 /// An identity that owns `carol2` and contends for `alice`.
@@ -1505,7 +2046,7 @@ fn an_unplaced_contest_holds_back_the_next_plain_name() {
     for found in [
         Lookup::verdict(NameAvailability::Unknown),
         contest_with(vec![id(2)], None),
-        contest_with(crowded, Some(u64::MAX / 2)),
+        contest_with(crowded, Some(crate::events::unix_now() + 80 * 60)),
     ] {
         let net = Arc::new(FakeNet::available(false).script("alice", vec![found]));
         let grant = f.grant(NAME_FEE_BOUND);
@@ -1519,8 +2060,32 @@ fn an_unplaced_contest_holds_back_the_next_plain_name() {
     }
 }
 
+/// A write cut short in a vote that is over never joined it, so it does not
+/// hold back another name for the same identity.
+#[test]
+fn a_vote_that_is_over_does_not_hold_back_another_name() {
+    let dir = dw_testutil::private_tempdir();
+    let f = Fixture::signing(dir.path(), &[]);
+    f.cut_short(&["alice"], &["alice"]);
+    let net = Arc::new(
+        FakeNet::available(false).script("alice", vec![contest_with(vec![id(2)], Some(1))]),
+    );
+    let grant = f.grant(u64::MAX);
+    assert_eq!(
+        f.register(&net, "alice", &grant).unwrap_err().code(),
+        "name.contest_open"
+    );
+    assert_eq!(net.submits(), 0);
+    assert!(f.prefs().pending.is_empty());
+    assert_eq!(
+        f.register(&net, "alice2", &grant),
+        Ok(NameOutcome::Registered)
+    );
+    assert_eq!(f.main_name().as_deref(), Some("alice2"));
+}
+
 /// A contest Platform shows closed is forgotten only well past its join
-/// deadline (DAPI nodes and clocks lag); just after it, the intent stays.
+/// deadline (DAPI nodes lag); just after it, the intent stays.
 #[test]
 fn a_contest_just_closed_keeps_the_intent() {
     let dir = dw_testutil::private_tempdir();
@@ -1621,6 +2186,7 @@ fn registrations_of_one_identity_are_serial() {
                 &wallet,
                 ask,
                 NameAuthority::Grant("no grant".into()),
+                NameCall::Press,
             )
             .await
         })
@@ -2136,7 +2702,7 @@ fn second_name_concurrent_writes_serialize_identity_nonces() {
                     ours: false,
                 };
                 let auth = NameAuthority::of(&session, wallet_id, grant)?;
-                DashPay::register(&*net, &session, &wallet, ask, auth).await
+                DashPay::register(&*net, &session, &wallet, ask, auth, NameCall::Press).await
             })
             .await
         })

@@ -22,7 +22,7 @@ const wd = <K extends string>(prefix: string, keys: readonly K[]) => messageTabl
 
 export const WITHDRAW_COPY = withTable(wd("", ["title", "action", "unseen", "show", "close"]), {
   form: withTable(
-    wd("form", ["intro", "amount", "max", "maxLine", "to", "toHint", "invalidAmount", "first", "noCosts", "invalidTo", "platformTo", "unconfirmed", "next", "cancel"]),
+    wd("form", ["amount", "max", "to", "toHint", "invalidAmount", "first", "noCosts", "invalidTo", "platformTo", "unconfirmed", "next", "cancel"]),
     { amountUnit: (unit: string) => t("dashpay.withdraw.form.amountUnit", { unit }) },
   ),
   confirm: wd("confirm", ["message", "quoting", "back", "go"]),
@@ -285,6 +285,8 @@ export class WithdrawFlow extends Model {
 
   /** Confirm & withdraw: the quote's grant, then `withdraw` (one call at a time). */
   async withdraw(grant: GrantRequest): Promise<void> {
+    // What the press that starts this named, taken before anything else is awaited.
+    const named = this.grants.pressed();
     const { identity, amount, destination } = this;
     if (this.running || identity === null || amount === null || destination === null) return;
     let ran = false;
@@ -297,7 +299,7 @@ export class WithdrawFlow extends Model {
         this.step = "running";
         this.changed();
         return this.api.creditsWithdraw(this.walletId, identity, destination, amount, g.id);
-      });
+      }, undefined, undefined, named);
       if (got) {
         this.outcome = got.value;
         this.step = "done";

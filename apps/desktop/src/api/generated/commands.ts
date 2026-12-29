@@ -12,6 +12,8 @@ import type {
   AmountStyle,
   AppError,
   AppEvent,
+  AtmPage,
+  AtmQuery,
   AttachedKeyRoleName,
   AuthGrant,
   AutomaticBackupFailure,
@@ -23,6 +25,7 @@ import type {
   BackupPolicyInfo,
   BackupSummary,
   Balances,
+  BarStyle,
   Bip70Open,
   Bip70Payment,
   BitrefillAccount,
@@ -32,8 +35,10 @@ import type {
   BitrefillOrderDetails,
   BitrefillPurchase,
   BroadcastOutcome,
+  BuyProvider,
   CardsRelayAccount,
   CardsRelayMerchant,
+  CardsRelayNetwork,
   CardsRelayOrder,
   CardsRelayOrderDetails,
   ChangePolicy,
@@ -63,6 +68,7 @@ import type {
   ContactSummaryInfo,
   ContestStatus,
   ContestedNames,
+  Coord,
   CoreExportFormatName,
   CoreExportReport,
   CoreImportReport,
@@ -75,6 +81,7 @@ import type {
   CtxMerchant,
   CtxOrder,
   CtxOrderDetails,
+  CtxPaymentRetry,
   CurrencyRate,
   CurrentVoteRow,
   DashPayEventPage,
@@ -83,11 +90,13 @@ import type {
   DashPayStartupInfo,
   DashPayStatus,
   DashPaySyncStatus,
+  DeviceInfo,
+  DevicePrompt,
+  DeviceUnlockStatus,
   DexCatalog,
   DexOrder,
   DexQuote,
   DexQuoteRequest,
-  DexRecordSellInput,
   DisconnectDone,
   DisconnectQuote,
   DispatchStateName,
@@ -95,9 +104,12 @@ import type {
   DissolvePreview,
   DissolveRequest,
   DroppedNoticeRow,
+  EarlierPayment,
   EligibilityName,
   ErrorCode,
   EvonodeCredits,
+  ExploreAction,
+  ExploreStatus,
   FaucetLockKey,
   FeeMode,
   FeePolicy,
@@ -110,9 +122,9 @@ import type {
   GiftBrand,
   GiftBrandSummary,
   GiftCardProduct,
+  GiftInvoice,
   GiftOrder,
   GiftOrderDetails,
-  GiftSignup,
   GiftStoredAccount,
   GovernanceClock,
   GovernanceInfo,
@@ -120,29 +132,36 @@ import type {
   GrantAction,
   GrantPurposeSpec,
   GrantRequest,
+  HapticKind,
+  HeldTransaction,
   HistoryFilterRequest,
   HistoryRequest,
   HistoryRows,
   HistorySortName,
+  HomePools,
   IdentityDetail,
   IdentityRefresh,
   IdentitySummary,
   ImportOptions,
+  IncomingTransfer,
   InvitationStatus,
   JoinSharedRequest,
   JsonValue,
   KeyChangeRequest,
   KeyCheckName,
+  KeyImportLine,
   KeyMaterialInput,
   LaunchInfo,
   Lease,
   LinkRoute,
   ListedMasternode,
+  Located,
   LockFinish,
   LockKind,
   LockOutcome,
   LockResolutionName,
   LockStatus,
+  LogsFolder,
   MaintenanceSent,
   MarketplaceHistoryEvent,
   MarketplaceName,
@@ -153,6 +172,9 @@ import type {
   MasternodeOverview,
   MasternodePayout,
   MasternodeTypeName,
+  MerchantDetail,
+  MerchantPage,
+  MerchantQuery,
   MixedCoinsConsolidationPlan,
   MixedCoinsDestination,
   MixedCoinsResend,
@@ -168,6 +190,7 @@ import type {
   MnWithdrawalReview,
   MnemonicCheck,
   MnemonicLanguageName,
+  MovePurposeName,
   MoveToCoreOutcome,
   MoveToCoreQuote,
   MyProposal,
@@ -181,14 +204,24 @@ import type {
   NetworkSwitch,
   NodeSummary,
   NodeWarning,
+  NotificationPermission,
+  OldIdentityCheck,
   OpenedFile,
   OpenedNetwork,
   OutPoint,
+  PasteHint,
+  PastePlace,
+  PaymentArrival,
   PaymentLockInfo,
   PaymentSourceName,
+  PaymentSyncName,
   PeerSummary,
   PendingPlatformFund,
   PendingTopUp,
+  PhraseBackupEntry,
+  PhraseCheck,
+  PinProbeStatus,
+  Place,
   PlatformActivity,
   PlatformAddressBalance,
   PlatformAddressRow,
@@ -217,6 +250,8 @@ import type {
   ProtocolCompatibility,
   PsbtAnalysis,
   PublishStateName,
+  PurchaseIntent,
+  PurchaseMove,
   QrMatrix,
   QuickUnlockPolicy,
   QuorumSource,
@@ -235,12 +270,17 @@ import type {
   RestoreStatus,
   RevealedMasternodeKey,
   RevealedMnemonic,
+  RowKind,
   ScannedContactInfo,
+  ScannerStart,
   ScreenScanMode,
   SendRouteQuote,
   SendRouteSource,
   SendRouteView,
   SessionSettings,
+  ShareContent,
+  ShareOutcome,
+  SharedBackup,
   SharedCapability,
   SharedImport,
   SharedMessage,
@@ -249,16 +289,25 @@ import type {
   SharedShares,
   ShellEvent,
   ShellSync,
+  ShellTexts,
   ShieldOutcome,
+  ShieldPayee,
   ShieldQuote,
   ShieldedActivity,
   ShieldedAddress,
   ShieldedFundraising,
+  ShieldedMost,
+  ShieldedMoveOutcome,
+  ShieldedMoveTo,
+  ShieldedMoveView,
+  ShieldedSpendKind,
   ShieldedSpendOutcome,
   ShieldedSpendQuote,
   ShieldedStatus,
   ShieldedSyncInfo,
   ShieldedViewingKey,
+  SignDone,
+  SignSheet,
   SpvStateName,
   Standby,
   StandbyVariantName,
@@ -266,22 +315,36 @@ import type {
   StashedLinkInfo,
   StuckShieldFunding,
   StuckTopUpFunding,
+  SummaryRecipient,
   SuperblockDate,
   SyncLoopStatus,
   SyncPassReport,
   SyncStatus,
+  SyncWait,
+  TaxCategoryName,
   TimedHistoryRows,
+  TipAddresses,
+  TipBinding,
+  TipChange,
+  TipKindName,
   TokenBalance,
   TokenHistory,
   TokenInfo,
+  TokenTransferOutcome,
+  TokenTransferSource,
   TopUpFromPlatformOutcome,
   TopUpFromPlatformQuote,
+  TopUpIntent,
   TopUpOutcome,
   TopUpQuote,
   TrezorAccount,
+  TrezorPrompt,
   TxDetailExtrasInfo,
   TxDetails,
   TxEstimate,
+  TxNote,
+  TxNoteImport,
+  TxNoteImportOutcome,
   TxNoticeRow,
   TxTypeName,
   UiSettings,
@@ -309,8 +372,10 @@ import type {
   WalletFileInfo,
   WalletHistoryGap,
   WalletLoadStatus,
+  WalletName,
   WalletSummary,
   WatchOnlyOptions,
+  WifiAnswer,
   WithdrawAmount,
   WithdrawOutcome,
   WithdrawQuote,
@@ -329,6 +394,12 @@ export const SHELL_EVENT = "shell://event";
 
 /** Txids per `historyChanged` or `newTransactions` event. */
 export const MAX_TXIDS = 256;
+
+/** Seconds without progress before the engine reports a sync stall. */
+export const ENGINE_STALL_SECS = 45;
+
+/** Seconds without progress before the check of the stored blocks counts as hanging. */
+export const CHECK_STUCK_SECS = 300;
 
 /**
  * How the app was launched: the self-test, the forced theme, and the
@@ -350,9 +421,19 @@ export function recentNotices(): Promise<Array<RecentNotice>> {
 }
 
 /**
+ * Payments the native bridge withheld during lock, oldest first. Each
+ * read drains the active network's pending list after unlock.
+ */
+export function takeHeldTransactions(network: string): Promise<Array<HeldTransaction>> {
+  return invoke<Array<HeldTransaction>>("take_held_transactions", { network });
+}
+
+/**
  * A start-up milestone of the renderer (`shell`: the window's first
- * frame; `first-paint`: the first Overview frame with data). Returns
- * milliseconds since the top of `main` and logs them (U5 cold start).
+ * frame; `lock`: the lock screen's; `ready`: the first frame worth
+ * showing, when a phone's launch screen comes down; `first-paint`: the
+ * first Overview frame with data). Returns milliseconds since the top of
+ * `main` and logs them (U5 cold start).
  */
 export function startupMark(mark: string): Promise<number> {
   return invoke<number>("startup_mark", { mark });
@@ -391,6 +472,17 @@ export function openReleasesPage(): Promise<null> {
  */
 export function openProjectLink(link: ProjectLinkName): Promise<null> {
   return invoke<null>("open_project_link", { link });
+}
+
+/**
+ * Shows the folder of the app's log files in the system file manager
+ * (Settings ▸ About ▸ Open logs folder), for a person to attach them
+ * to a report. The folder is the data root's own, never an argument;
+ * it is made when missing. A phone has no file manager and keeps no
+ * log file: `app.folder_open`.
+ */
+export function openLogsDirectory(): Promise<LogsFolder> {
+  return invoke<LogsFolder>("open_logs_directory");
 }
 
 /**
@@ -687,7 +779,9 @@ export function changePassphrase(oldPassphrase: string, newPassphrase: string): 
 }
 
 /**
- * Checks `credential` and issues a single-use grant for `purpose`.
+ * Checks `credential` and issues a single-use grant for `purpose`. A
+ * `payment` is bound to whom its target pays and how much, read here,
+ * and a phone's own prompt says that, not the words `credential` brings.
  *
  * `walletId` binds the grant to its wallet: required for every purpose
  * except `changeCredential`, which must pass `null`. A passphrase
@@ -718,7 +812,7 @@ export function authorizePlatformSend(walletId: string, operation: string, crede
 /**
  * One credential check for several grants (E0-04 §3.3), one Argon2id
  * run and one throttle count: "Accept and pay" asks for a `platformOp`
- * and a `spend` together. Grants come back in the order of `purposes`;
+ * and a `payment` together. Grants come back in the order of `purposes`;
  * every purpose must be allowed or none is issued; `authorize`'s
  * payment rule applies to the set.
  */
@@ -741,6 +835,66 @@ export function revealMnemonic(walletId: string, grantId: string): Promise<Revea
   return invoke<RevealedMnemonic>("reveal_mnemonic", { walletId, grantId });
 }
 
+/**
+ * Each wallet's recovery-phrase backup as recorded here
+ * (src/phrase_backup.rs); a wallet not listed has no record yet and
+ * counts as not backed up. Works while locked.
+ */
+export function phraseBackups(): Promise<Array<PhraseBackupEntry>> {
+  return invoke<Array<PhraseBackupEntry>>("phrase_backups");
+}
+
+/**
+ * The written-down check for a phrase `generateMnemonic` handed out in
+ * this run of the app; any other phrase is refused.
+ */
+export function checkNewPhrase(phrase: string): Promise<PhraseCheck> {
+  return invoke<PhraseCheck>("check_new_phrase", { phrase });
+}
+
+/**
+ * The phrase of a wallet that is open now and that nothing on the phone
+ * opens again (`newPinDue` in the status), as `revealMnemonic` without
+ * the PIN the phone lost: the phone's own lock is asked each time, right
+ * before, where it has one. Only while that wallet's phrase is not backed
+ * up; otherwise it takes the PIN (`app.pin_required`), or
+ * `app.restore_needed` as for `replaceLostPin`.
+ */
+export function revealLostPhrase(walletId: string, prompt: DevicePrompt): Promise<RevealedMnemonic> {
+  return invoke<RevealedMnemonic>("reveal_lost_phrase", { walletId, prompt });
+}
+
+/**
+ * The words at the check's positions. Right: a revealed wallet's phrase
+ * is recorded as backed up, a generated one as checked for
+ * `importWallet`. A check is used once, right or wrong. `false`: the
+ * phrase counts as backed up until the app closes, but the phone could
+ * not save that.
+ */
+export function confirmPhraseBackup(ticket: string, words: Array<string>): Promise<boolean> {
+  return invoke<boolean>("confirm_phrase_backup", { ticket, words });
+}
+
+/**
+ * The check `ticket` is no longer asked (its sheet closed): it goes
+ * from memory. Unknown tickets change nothing.
+ */
+export function dropPhraseCheck(ticket: string): Promise<null> {
+  return invoke<null>("drop_phrase_check", { ticket });
+}
+
+/**
+ * The renderer's earlier "Later" list (`later`, wallet ids), taken once
+ * for the vault's wallets made before dw-app kept the fact: pending when
+ * named, backed up otherwise; on a phone pending either way, as no
+ * published phone build is older than the fact. Taken once only:
+ * afterwards it changes nothing, and a wallet with no fact reads as
+ * pending. The facts in force come back, as `phraseBackups`.
+ */
+export function adoptPhraseBackups(later: Array<string>): Promise<Array<PhraseBackupEntry>> {
+  return invoke<Array<PhraseBackupEntry>>("adopt_phrase_backups", { later });
+}
+
 export function quickUnlockProvider(): Promise<string | null> {
   return invoke<string | null>("quick_unlock_provider");
 }
@@ -753,8 +907,13 @@ export function enrollQuickUnlock(grantId: string): Promise<LockStatus> {
   return invoke<LockStatus>("enroll_quick_unlock", { grantId });
 }
 
-export function unlockWithDevice(): Promise<LockStatus> {
-  return invoke<LockStatus>("unlock_with_device");
+/**
+ * Unlocks with Touch ID or Windows Hello (the desktop's device key in
+ * slot B). A phone's device-protected wallet unlocks with
+ * `unlock_with_device` instead.
+ */
+export function quickUnlock(): Promise<LockStatus> {
+  return invoke<LockStatus>("quick_unlock");
 }
 
 /**
@@ -816,9 +975,231 @@ export function recoverWithMnemonic(walletId: string, mnemonic: string, bip39Pas
  * Deletes the vault once it holds no secrets (`vault.not_empty`): the
  * last step of "Delete All" after every wallet was removed. The
  * credential must be the passphrase on an encrypted vault. Idempotent.
+ * On a phone the kept copies of earlier vaults go too: the app has no way
+ * to open one there.
  */
 export function destroyVault(credential: CredentialSpec): Promise<LockStatus> {
   return invoke<LockStatus>("destroy_vault", { credential });
+}
+
+/**
+ * Whether this phone can protect a wallet with its lock, and whether
+ * the network's vault is so protected (docs/design/MOBILE-UNLOCK.md).
+ * No prompt. On the desktop: unavailable, `notSupported`.
+ */
+export function deviceUnlockStatus(): Promise<DeviceUnlockStatus> {
+  return invoke<DeviceUnlockStatus>("device_unlock_status");
+}
+
+/**
+ * Whether this phone can keep a new app PIN, asked only by a screen about to offer one
+ * (docs/design/MOBILE-UNLOCK.md). It answers at once: the probe, a throwaway device-bound
+ * item written and deleted on the store's own worker, runs in the background, and until it
+ * answers this says `pinUnknown`. No prompt; on the desktop, `pinReason: notSupported`.
+ */
+export function deviceUnlockPinProbe(): Promise<PinProbeStatus> {
+  return invoke<PinProbeStatus>("device_unlock_pin_probe");
+}
+
+/**
+ * Creates a device-protected vault and leaves it unlocked: a random
+ * 256-bit secret, kept by the OS secure store behind the device's
+ * biometrics or screen lock (one system prompt), is the vault's
+ * passphrase. `app.device_unlock_unavailable` without a secure lock
+ * screen; nothing is created then.
+ */
+export function createVaultWithDevice(prompt: DevicePrompt): Promise<LockStatus> {
+  return invoke<LockStatus>("create_vault_with_device", { prompt });
+}
+
+/**
+ * Unlocks a device-protected vault after the system prompt: `unlock`
+ * (or `unlockMixingOnly`) with the secret the device releases. A
+ * cancelled prompt, a lockout or a lost key leaves it locked.
+ */
+export function unlockWithDevice(mixingOnly: boolean, prompt: DevicePrompt): Promise<LockStatus> {
+  return invoke<LockStatus>("unlock_with_device", { mixingOnly, prompt });
+}
+
+/**
+ * "Add a passphrase" on a device-protected vault: after the system
+ * prompt, re-wraps the data key under `newPassphrase` (as
+ * `changePassphrase` does, revoking every lease) and deletes the device
+ * secret. From then on the vault asks for the passphrase.
+ */
+export function addPassphrase(newPassphrase: string, prompt: DevicePrompt): Promise<LockStatus> {
+  return invoke<LockStatus>("add_passphrase", { newPassphrase, prompt });
+}
+
+/**
+ * Forgot passphrase / lost device key, onto a device-protected vault:
+ * `recoverWithMnemonic` whose new vault's passphrase is a new device
+ * secret (one system prompt). The replaced vault's secret is deleted
+ * once the new vault exists.
+ */
+export function recoverWithDevice(walletId: string, mnemonic: string, bip39Passphrase: string, prompt: DevicePrompt): Promise<VaultRecovery> {
+  return invoke<VaultRecovery>("recover_with_device", { walletId, mnemonic, bip39Passphrase, prompt });
+}
+
+/**
+ * Turns on biometric unlock of a passphrase vault on a phone
+ * (docs/design/MOBILE-UNLOCK.md): enrols slot B with a
+ * `changeCredential` grant (the passphrase issues it) and keeps the
+ * slot B key in the secure store, released only by a strong biometric
+ * and invalidated by a new enrollment (one system prompt). The key never
+ * reaches the renderer. Re-enrolling replaces it; a refused prompt
+ * leaves biometric unlock off.
+ */
+export function enrollBiometricUnlock(grantId: string, prompt: DevicePrompt): Promise<DeviceUnlockStatus> {
+  return invoke<DeviceUnlockStatus>("enroll_biometric_unlock", { grantId, prompt });
+}
+
+/**
+ * Unlocks a passphrase vault with a strong biometric: the system
+ * prompt releases the slot B key, which unlocks under slot B's rules
+ * (`vault.passphrase_stale` once the passphrase is a week old;
+ * `vault.throttled` while a typed attempt would be). A key the OS
+ * invalidated (a new fingerprint or face) or one that no longer opens
+ * slot B turns biometric unlock off.
+ */
+export function unlockWithBiometrics(mixingOnly: boolean, prompt: DevicePrompt): Promise<LockStatus> {
+  return invoke<LockStatus>("unlock_with_biometrics", { mixingOnly, prompt });
+}
+
+/**
+ * Turns biometric unlock off: slot B goes from the vault and its key
+ * from the store. No prompt: it only removes a way in.
+ */
+export function removeBiometricUnlock(): Promise<DeviceUnlockStatus> {
+  return invoke<DeviceUnlockStatus>("remove_biometric_unlock");
+}
+
+/**
+ * Creates a PIN wallet's vault and leaves it unlocked
+ * (docs/design/MOBILE-UNLOCK.md, "App PIN"): a random 256-bit secret is
+ * the vault's passphrase, sealed under `pin` in a device-bound store
+ * entry. No prompt. `app.pin_rejected` for a PIN that is not six or four
+ * digits.
+ */
+export function createVaultWithPin(pin: string): Promise<LockStatus> {
+  return invoke<LockStatus>("create_vault_with_pin", { pin });
+}
+
+/**
+ * Unlocks a PIN wallet: one counted attempt (`app.pin_wrong`,
+ * `app.pin_wait`, `app.pin_destroyed`), then `unlock` (or
+ * `unlockMixingOnly`) with the secret the PIN released.
+ */
+export function unlockWithPin(pin: string, mixingOnly: boolean): Promise<LockStatus> {
+  return invoke<LockStatus>("unlock_with_pin", { pin, mixingOnly });
+}
+
+/**
+ * Change PIN: the current PIN (counted as any attempt), then the same
+ * secret sealed under `newPin`. The vault does not change. `null`: the
+ * new PIN is in force, but the status could not be read after it.
+ */
+export function changePin(oldPin: string, newPin: string): Promise<DeviceUnlockStatus | null> {
+  return invoke<DeviceUnlockStatus | null>("change_pin", { oldPin, newPin });
+}
+
+/**
+ * A new PIN for a wallet whose PIN can no longer open it (the store
+ * invalidated the seal's key, or, on a wallet whose phrase was never
+ * backed up, lost the seal), confirmed with the PIN's biometric item,
+ * which already releases the secret the new PIN seals. The new PIN then
+ * carries every PIN-only grant (the phrase, Wipe, credential changes):
+ * that is sound only because no one holding the biometric alone can
+ * make the seal dead while its biometric item lives (the store keeps the
+ * two keys so; a store change that splits them must be reviewed against
+ * this). Any other PIN wallet is refused (`app.pin_required`: Change PIN
+ * takes the current PIN). The secret goes into a new PIN slot that
+ * replaces the dead one; the vault does not change.
+ */
+export function resetPinWithBiometric(newPin: string, prompt: DevicePrompt): Promise<DeviceUnlockStatus> {
+  return invoke<DeviceUnlockStatus>("reset_pin_with_biometric", { newPin, prompt });
+}
+
+/**
+ * A new PIN for an open wallet whose key the phone lost, PIN or device
+ * lock, with no biometric left that opens it: after the next lock nothing
+ * would. Only while a phrase in the vault was never backed up and wrong
+ * PINs did not destroy the PIN (`newPinDue` in the status); otherwise
+ * `app.restore_needed`, or `app.pin_required` while the wallet still
+ * opens. The phone's own lock is asked first where it has one (one system
+ * prompt). The vault's passphrase becomes a new secret sealed under
+ * `newPin`, as `passphraseToPin` does, revoking every lease.
+ */
+export function replaceLostPin(newPin: string, prompt: DevicePrompt): Promise<DeviceUnlockStatus | null> {
+  return invoke<DeviceUnlockStatus | null>("replace_lost_pin", { newPin, prompt });
+}
+
+/**
+ * "Use a passphrase" on a PIN wallet: the PIN (counted), then the
+ * vault's passphrase changes from the secret to `newPassphrase` (as
+ * `changePassphrase` does, revoking every lease), and the PIN and
+ * biometric items go.
+ */
+export function pinToPassphrase(pin: string, newPassphrase: string): Promise<LockStatus> {
+  return invoke<LockStatus>("pin_to_passphrase", { pin, newPassphrase });
+}
+
+/**
+ * "Set a PIN" on a passphrase wallet: the typed passphrase changes to a
+ * new secret sealed under `newPin` (revoking every lease). The PIN slot
+ * is written first, marked, so an interrupted change leaves the wallet
+ * a passphrase wallet; biometric unlock (slot B) goes with the
+ * passphrase.
+ */
+export function passphraseToPin(passphrase: string, newPin: string): Promise<LockStatus> {
+  return invoke<LockStatus>("passphrase_to_pin", { passphrase, newPin });
+}
+
+/**
+ * "Set a PIN" on a device-protected wallet: the system prompt releases
+ * its secret, which is then sealed under `newPin`; the device slot
+ * goes. The vault does not change. The PIN slot is written marked, so
+ * one stopped before its seal leaves a device-protected wallet; a commit
+ * that fails keeps the device slot until an unlock with the PIN's secret
+ * clears the mark. Once the seal is written the PIN is in force: `null`
+ * when the status could not be read after it, as `changePin`.
+ */
+export function deviceToPin(newPin: string, prompt: DevicePrompt): Promise<DeviceUnlockStatus | null> {
+  return invoke<DeviceUnlockStatus | null>("device_to_pin", { newPin, prompt });
+}
+
+/**
+ * Forgot PIN / lost PIN, onto a new PIN wallet: `recoverWithMnemonic`
+ * whose new vault's passphrase is a new secret sealed under `pin`. The
+ * replaced vault's slots go once the new vault exists.
+ */
+export function recoverWithPin(walletId: string, mnemonic: string, bip39Passphrase: string, pin: string): Promise<VaultRecovery> {
+  return invoke<VaultRecovery>("recover_with_pin", { walletId, mnemonic, bip39Passphrase, pin });
+}
+
+/**
+ * Start over: the phone lost a PIN wallet's key and no phrase in the
+ * vault is backed up (`startOverDue` in the status). The vault gives way
+ * to an empty one under a new secret sealed under `pin`, and the old file
+ * is kept aside; every wallet is listed in the result and watch-only
+ * until its file, keys or phrase is imported. `app.pin_required` while
+ * the wallet still opens, `app.restore_needed` wherever it can't be told
+ * that the phone lost the key. The phone's own lock is asked first (one
+ * system prompt); without one it is `app.device_unlock_unavailable`. The
+ * vault file changes only when the new one is in place.
+ */
+export function startOverWithPin(pin: string, prompt: DevicePrompt): Promise<VaultRecovery> {
+  return invoke<VaultRecovery>("start_over_with_pin", { pin, prompt });
+}
+
+/**
+ * A PIN wallet's biometric item on or off. Both take the PIN (counted);
+ * on then shows the system biometric prompt and keeps the wallet's
+ * secret behind a strong biometric only, invalidated by a new
+ * enrollment.
+ */
+export function setPinBiometric(pin: string, on: boolean, prompt: DevicePrompt): Promise<DeviceUnlockStatus> {
+  return invoke<DeviceUnlockStatus>("set_pin_biometric", { pin, on, prompt });
 }
 
 /**
@@ -841,6 +1222,14 @@ export function checkMnemonic(phrase: string): Promise<MnemonicCheck> {
 
 export function listWallets(): Promise<Array<WalletSummary>> {
   return invoke<Array<WalletSummary>>("list_wallets");
+}
+
+/**
+ * The wallets' ids and names, also while the wallet is locked: for Forgot passphrase, and for a
+ * notification that names one.
+ */
+export function walletNames(): Promise<Array<WalletName>> {
+  return invoke<Array<WalletName>>("wallet_names");
 }
 
 /**
@@ -884,24 +1273,39 @@ export function importWallet(mnemonic: string, bip39Passphrase: string | null, o
   return invoke<string>("import_wallet", { mnemonic, bip39Passphrase, options });
 }
 
-export function trezorAccount(): Promise<TrezorAccount> {
-  return invoke<TrezorAccount>("trezor_account");
+/**
+ * `path` is the account's on the device, such as `m/44'/5'/1'`; `null` the first Dash account's.
+ */
+export function trezorAccount(operationId: string, path: string | null): Promise<TrezorAccount> {
+  return invoke<TrezorAccount>("trezor_account", { operationId, path });
+}
+
+export function trezorPrompt(operationId: string): Promise<TrezorPrompt | null> {
+  return invoke<TrezorPrompt | null>("trezor_prompt", { operationId });
+}
+
+export function trezorCancel(operationId: string): Promise<boolean> {
+  return invoke<boolean>("trezor_cancel", { operationId });
+}
+
+export function trezorReply(operationId: string, promptId: string, answer: string | null, confirmation: string | null): Promise<boolean> {
+  return invoke<boolean>("trezor_reply", { operationId, promptId, answer, confirmation });
 }
 
 export function importTrezorAccount(xpub: string): Promise<string> {
   return invoke<string>("import_trezor_account", { xpub });
 }
 
-export function trezorVerifyAddress(walletId: string, address: string): Promise<null> {
-  return invoke<null>("trezor_verify_address", { walletId, address });
+export function trezorVerifyAddress(walletId: string, address: string, operationId: string): Promise<null> {
+  return invoke<null>("trezor_verify_address", { walletId, address, operationId });
 }
 
 export function trezorMessageSupported(message: string): Promise<boolean> {
   return invoke<boolean>("trezor_message_supported", { message });
 }
 
-export function trezorSignMessage(walletId: string, address: string, message: string, grantId: string): Promise<string> {
-  return invoke<string>("trezor_sign_message", { walletId, address, message, grantId });
+export function trezorSignMessage(walletId: string, address: string, message: string, grantId: string, operationId: string): Promise<string> {
+  return invoke<string>("trezor_sign_message", { walletId, address, message, grantId, operationId });
 }
 
 /**
@@ -1086,6 +1490,53 @@ export function txLabel(walletId: string, txid: string): Promise<string | null> 
 }
 
 /**
+ * Every private note and tax category of the wallet.
+ */
+export function txNotes(walletId: string): Promise<Array<TxNote>> {
+  return invoke<Array<TxNote>>("tx_notes", { walletId });
+}
+
+/**
+ * Home's last Shielded and Platform figures for the wallet (none where
+ * there are none). The renderer's lock gate refuses it while locked.
+ */
+export function homePools(walletId: string): Promise<HomePools> {
+  return invoke<HomePools>("home_pools", { walletId });
+}
+
+/**
+ * Keeps Home's last Shielded and Platform figures for the wallet; none
+ * at all forgets them.
+ */
+export function setHomePools(walletId: string, pools: HomePools): Promise<null> {
+  return invoke<null>("set_home_pools", { walletId, pools });
+}
+
+/**
+ * Sets, or clears (`null` or blank), a transaction's private note; at
+ * most 10,000 characters.
+ */
+export function setTxNote(walletId: string, txid: string, note: string | null): Promise<null> {
+  return invoke<null>("set_tx_note", { walletId, txid, note });
+}
+
+/**
+ * Sets a transaction's tax category; `null` goes back to its default.
+ */
+export function setTxTaxCategory(walletId: string, txid: string, category: TaxCategoryName | null): Promise<null> {
+  return invoke<null>("set_tx_tax_category", { walletId, txid, category });
+}
+
+/**
+ * Moves notes kept outside the wallet into it, all or none: a note goes
+ * in only where the transaction has none, so a stored note is never
+ * replaced. What happened to each, in order.
+ */
+export function importTxNotes(walletId: string, notes: Array<TxNoteImport>): Promise<Array<TxNoteImportOutcome>> {
+  return invoke<Array<TxNoteImportOutcome>>("import_tx_notes", { walletId, notes });
+}
+
+/**
  * The message stored with a sent transaction (QT-054).
  */
 export function txMessage(walletId: string, txid: string): Promise<string | null> {
@@ -1116,11 +1567,12 @@ export function rotatePeers(): Promise<null> {
 
 /**
  * Schedules a compact-filter rescan of every wallet of the network.
- * Returns once scheduled; progress arrives as `sync` events. The rewind
- * is not persisted: after a restart, call it again.
+ * Returns once scheduled; progress arrives as `sync` events. It goes on
+ * after a restart, and the wallets' Dash is held until it is through.
+ * `answer`: to "Wait for Wi-Fi?", where it has blocks downloaded.
  */
-export function rescan(from: RescanStart): Promise<null> {
-  return invoke<null>("rescan", { from });
+export function rescan(from: RescanStart, answer: WifiAnswer | null): Promise<null> {
+  return invoke<null>("rescan", { from, answer });
 }
 
 /**
@@ -1161,33 +1613,63 @@ export function historyGap(): Promise<WalletHistoryGap | null> {
 }
 
 /**
- * "Rebuild index": deletes the SPV chain data and keeps wallets, vault
- * and app data. SPV must be stopped; the next `startSpv` syncs headers
- * again and rescans each wallet from its birth height. Refused with
+ * "Rebuild index": stops SPV, deletes its chain data, keeps wallets,
+ * vault and app data, and has SPV sync headers again and rescan each
+ * wallet from its birth height. SPV goes on as before whether the reset succeeds
+ * or not; a download that waits for Wi-Fi goes on waiting. Refused with
  * `app.network_busy` while mixing, as a network switch is, and with
  * `coinjoin.inputs_held` while a signed round's inputs are held.
  */
-export function resetChainData(): Promise<null> {
-  return invoke<null>("reset_chain_data");
+export function resetChainData(answer: WifiAnswer | null): Promise<null> {
+  return invoke<null>("reset_chain_data", { answer });
 }
 
 /**
  * Edits a wallet's birth height. Lower than its filter checkpoint: a
  * rescan of the wallet from `height` is scheduled. Above the known
- * tip: `height_out_of_range`.
+ * tip: `height_out_of_range`. `answer`: to "Wait for Wi-Fi?", if a phone
+ * asked, as in `resetChainData`.
  */
-export function setBirthHeight(walletId: string, height: number): Promise<null> {
-  return invoke<null>("set_birth_height", { walletId, height });
+export function setBirthHeight(walletId: string, height: number, answer: WifiAnswer | null): Promise<null> {
+  return invoke<null>("set_birth_height", { walletId, height, answer });
 }
 
 /**
  * Starts SPV. Returns once the start is scheduled: the wallets'
  * DashPay bring-up runs first, `spvState` is `starting` meanwhile and
  * `spvStateChanged` reports the start. Idempotent while starting or
- * running.
+ * running. A download that waits for Wi-Fi goes on waiting.
  */
 export function startSpv(): Promise<null> {
   return invoke<null>("start_spv");
+}
+
+/**
+ * Whether the sync waits for Wi-Fi. Read again on `ShellEvent::SyncWait`.
+ * A computer's never does.
+ */
+export function syncWait(): Promise<SyncWait> {
+  return invoke<SyncWait>("sync_wait");
+}
+
+/**
+ * The answer to "Wait for Wi-Fi?", kept until the download it is given for
+ * is through, after a restart too. `for_import`: given before an import,
+ * which must begin only once this has returned; `wifi_import_ended` takes
+ * the number that is returned. An answer that can't be kept is an error
+ * and changes nothing.
+ */
+export function answerWifi(answer: WifiAnswer, forImport: boolean): Promise<number> {
+  return invoke<number>("answer_wifi", { answer, forImport });
+}
+
+/**
+ * The import that `answer_wifi` was told of has ended. `failed`: it added
+ * no wallet, so the answer goes and the one before it holds again. An
+ * answer given meanwhile stays.
+ */
+export function wifiImportEnded(answer: number, failed: boolean): Promise<null> {
+  return invoke<null>("wifi_import_ended", { answer, failed });
 }
 
 /**
@@ -1196,6 +1678,14 @@ export function startSpv(): Promise<null> {
  */
 export function stopSpv(): Promise<null> {
   return invoke<null>("stop_spv");
+}
+
+/**
+ * Whether a payment of the wallet that waits for Dash on its way to the
+ * Dash wallet can start now.
+ */
+export function paymentSync(walletId: string): Promise<PaymentSyncName> {
+  return invoke<PaymentSyncName>("payment_sync", { walletId });
 }
 
 /**
@@ -1411,6 +1901,23 @@ export function automaticBackups(walletId: string | null): Promise<Array<BackupS
 }
 
 /**
+ * Every backup in the app's own folder, newest first: the automatic
+ * ones and those of `backup_wallet`, told apart by `automatic`.
+ */
+export function backups(): Promise<Array<BackupSummary>> {
+  return invoke<Array<BackupSummary>>("backups");
+}
+
+/**
+ * "Save a copy": hands a backup that `backups` listed to a
+ * phone's share sheet. Needs the vault unlocked (`vault.locked`).
+ * `app.device_unsupported` on a computer, which shows the folder instead.
+ */
+export function shareBackup(path: string): Promise<SharedBackup> {
+  return invoke<SharedBackup>("share_backup", { path });
+}
+
+/**
  * Wallets whose latest automatic backup failed, and when. A wallet's
  * entry goes when one succeeds, when automatic backups are turned off
  * and with the wallet.
@@ -1443,8 +1950,8 @@ export function backupPolicy(): Promise<BackupPolicyInfo> {
 }
 
 /**
- * Sets how many automatic backups to keep per wallet (0..=10) and
- * deletes the oldest beyond it.
+ * Sets how many automatic backups to keep per wallet (0..=10). Deletes
+ * nothing: each wallet's next automatic backup prunes to the new count.
  */
 export function setBackupPolicy(keep: number): Promise<BackupPolicyInfo> {
   return invoke<BackupPolicyInfo>("set_backup_policy", { keep });
@@ -1504,7 +2011,9 @@ export function coreMnemonicCompatibility(walletId: string): Promise<CoreMnemoni
  * Writes the wallet for dash-qt to `fileName` inside the session's backup
  * directory (bare file name only, mode 0600, never over an existing
  * file). The file holds private keys: needs a `revealSecret` grant for
- * the wallet (`grantId`), redeemed after the checks.
+ * the wallet (`grantId`), redeemed after the checks. A phone writes it
+ * in the share sheet's own directory instead, hands it to the sheet and
+ * keeps no copy (`shared`).
  */
 export function exportForCore(walletId: string, format: CoreExportFormatName, fileName: string, grantId: string): Promise<CoreExportReport> {
   return invoke<CoreExportReport>("export_for_core", { walletId, format, fileName, grantId });
@@ -1593,9 +2102,10 @@ export function draftEstimate(draft: number): Promise<TxEstimate> {
 }
 
 /**
- * Selects coins, builds, signs through the vault with a `Spend` grant
- * (or a lease) that caps what leaves the wallet, and reserves the
- * inputs. Never broadcasts. Returns the prepared transaction's handle
+ * Selects coins, builds, signs through the vault with a `payment` grant
+ * for this draft (or a lease made from one) that caps what leaves the
+ * wallet, and reserves the inputs. A grant for another payment, or for
+ * none, is `send.grant_invalid` and stays unused. Never broadcasts. Returns the prepared transaction's handle
  * and its summary. When the draft was closed (or the network switched)
  * meanwhile, the transaction is dropped, its inputs are released, and
  * the call fails with `app.unknown_handle`. The handle is reserved
@@ -1619,6 +2129,17 @@ export function draftPrepare(draft: number, grantId: string): Promise<PreparedTx
  */
 export function draftBroadcast(draft: number, prepared: number): Promise<BroadcastOutcome> {
   return invoke<BroadcastOutcome>("draft_broadcast", { draft, prepared });
+}
+
+/**
+ * The draft's payment waits for Dash on its way to the Dash wallet, from
+ * before that Dash is moved: no wait for Wi-Fi stops the sync until the
+ * payment is sent, can't be prepared, or the draft is closed, for eleven
+ * minutes at most once that Dash was moved. `platform.sync_not_ready` where its Dash could not be
+ * moved now. `waits` false: it is not going to be sent.
+ */
+export function draftWaits(draft: number, waits: boolean): Promise<null> {
+  return invoke<null>("draft_waits", { draft, waits });
 }
 
 /**
@@ -1657,22 +2178,23 @@ export function analyzePsbt(walletId: string | null, psbt: string): Promise<Psbt
 
 /**
  * "Sign Tx": signs every input the wallet owns and returns the new
- * base64 PSBT. Needs a `Spend` grant covering the analysis' `total`.
+ * base64 PSBT. Needs a `payment` grant for this PSBT covering the
+ * analysis' `total`.
  */
 export function signPsbt(walletId: string, psbt: string, grantId: string): Promise<string> {
   return invoke<string>("sign_psbt", { walletId, psbt, grantId });
 }
 
-export function trezorSignPsbt(walletId: string, psbt: string, grantId: string): Promise<string> {
-  return invoke<string>("trezor_sign_psbt", { walletId, psbt, grantId });
+export function trezorSignPsbt(walletId: string, psbt: string, grantId: string, operationId: string): Promise<string> {
+  return invoke<string>("trezor_sign_psbt", { walletId, psbt, grantId, operationId });
 }
 
 /**
  * "Broadcast Tx": finalizes a complete base64 PSBT, checks the fee rate
  * cap and broadcasts it. Returns the txid.
  */
-export function broadcastPsbt(psbt: string): Promise<string> {
-  return invoke<string>("broadcast_psbt", { psbt });
+export function broadcastPsbt(psbt: string, draft: number | null): Promise<string> {
+  return invoke<string>("broadcast_psbt", { psbt, draft });
 }
 
 /**
@@ -1740,11 +2262,13 @@ export function feePolicy(): Promise<FeePolicy> {
 
 /**
  * dash-qt's coin-control panel values for `outpoints` paying
- * `payAmounts` at `fee` (QT-072/074). `allChangeToFee` is the CoinJoin
- * page rule. Signs and reserves nothing.
+ * `recipients` at `fee`, with change to `changeAddress` or the wallet's
+ * own (QT-072/074). `payment`: the coins are to pay, so one a payment
+ * refuses is unavailable. `allChangeToFee` is the CoinJoin page rule. Signs
+ * and reserves nothing.
  */
-export function coinSelectionSummary(walletId: string, outpoints: Array<OutPoint>, payAmounts: Array<number>, fee: FeeMode, allChangeToFee: boolean): Promise<CoinSelectionSummary> {
-  return invoke<CoinSelectionSummary>("coin_selection_summary", { walletId, outpoints, payAmounts, fee, allChangeToFee });
+export function coinSelectionSummary(walletId: string, outpoints: Array<OutPoint>, payment: boolean, recipients: Array<SummaryRecipient>, changeAddress: string | null, fee: FeeMode, allChangeToFee: boolean): Promise<CoinSelectionSummary> {
+  return invoke<CoinSelectionSummary>("coin_selection_summary", { walletId, outpoints, payment, recipients, changeAddress, fee, allChangeToFee });
 }
 
 /**
@@ -2152,7 +2676,7 @@ export function marketplaceNameHistory(walletId: string, name: string): Promise<
  * Each token on the wallet's list (this build's shortlist for the
  * network, then the user's) with `identity`'s proved balance.
  */
-export function tokenBalances(walletId: string, identity: string): Promise<Array<TokenBalance>> {
+export function tokenBalances(walletId: string, identity: string | null): Promise<Array<TokenBalance>> {
   return invoke<Array<TokenBalance>>("token_balances", { walletId, identity });
 }
 
@@ -2165,9 +2689,18 @@ export function tokenHistory(walletId: string, identity: string, token: string):
 
 /**
  * Adds a token to the wallet's list once Platform proves it exists.
+ * `add_id` is this add's own id, which a cancel names.
  */
-export function tokenAdd(walletId: string, token: string): Promise<TokenInfo> {
-  return invoke<TokenInfo>("token_add", { walletId, token });
+export function tokenAdd(walletId: string, token: string, addId: string): Promise<TokenInfo> {
+  return invoke<TokenInfo>("token_add", { walletId, token, addId });
+}
+
+/**
+ * Drops the add `add_id` of a token still checking: its add sheet was
+ * left or its ID edited. Other adds go on.
+ */
+export function tokenAddCancel(walletId: string, token: string, addId: string): Promise<null> {
+  return invoke<null>("token_add_cancel", { walletId, token, addId });
 }
 
 /**
@@ -2175,6 +2708,20 @@ export function tokenAdd(walletId: string, token: string): Promise<TokenInfo> {
  */
 export function tokenRemove(walletId: string, token: string): Promise<null> {
   return invoke<null>("token_remove", { walletId, token });
+}
+
+/**
+ * The credit pool fee for a transfer within a shielded token pool.
+ */
+export function shieldedTokenQuote(walletId: string, token: string, amount: string, recipient: string): Promise<ShieldedSpendQuote> {
+  return invoke<ShieldedSpendQuote>("shielded_token_quote", { walletId, token, amount, recipient });
+}
+
+/**
+ * Sends a listed token. A pending payment must not be retried automatically.
+ */
+export function tokenTransfer(walletId: string, identity: string | null, token: string, amount: string, recipient: string, source: TokenTransferSource, note: string | null, grant: string): Promise<TokenTransferOutcome> {
+  return invoke<TokenTransferOutcome>("token_transfer", { walletId, identity, token, amount, recipient, source, note, grant });
 }
 
 /**
@@ -2203,6 +2750,22 @@ export function marketplacePurchase(walletId: string, identity: string, name: st
  */
 export function marketplaceTransfer(walletId: string, identity: string, name: string, recipient: string, grant: string): Promise<MarketplaceName> {
   return invoke<MarketplaceName>("marketplace_transfer", { walletId, identity, name, recipient, grant });
+}
+
+/**
+ * What a private key of another identity can do for that identity's
+ * usernames. The key is a secret: used for this call, never stored.
+ */
+export function oldIdentityCheck(walletId: string, identity: string, key: string): Promise<OldIdentityCheck> {
+  return invoke<OldIdentityCheck>("old_identity_check", { walletId, identity, key });
+}
+
+/**
+ * Moves a username to this wallet's `identity` from `from`, the identity
+ * the check named, signed with a private key of it.
+ */
+export function oldIdentityTransfer(walletId: string, identity: string, from: string, name: string, key: string): Promise<null> {
+  return invoke<null>("old_identity_transfer", { walletId, identity, from, name, key });
 }
 
 /**
@@ -2250,8 +2813,8 @@ export function creditsResumeTopUp(walletId: string, txid: string, grant: string
 }
 
 /**
- * Resolves the pending top-up `txid` whose consumption is unknown (the
- * user saw its credits arrive): it no longer blocks the identity's
+ * Settles the pending top-up `txid`, whose credits the user saw arrive,
+ * once Platform proves it used: it no longer blocks the identity's
  * top-ups.
  */
 export function creditsResolveTopUp(walletId: string, txid: string): Promise<null> {
@@ -2327,6 +2890,23 @@ export function platformActivity(walletId: string): Promise<Array<PlatformActivi
 }
 
 /**
+ * Money on its way between the wallet's own balances, the oldest first:
+ * what Home's total adds to the balances it reads.
+ */
+export function incomingTransfers(walletId: string): Promise<Array<IncomingTransfer>> {
+  return invoke<Array<IncomingTransfer>>("incoming_transfers", { walletId });
+}
+
+/**
+ * The moves from Shielded made for the payment `order` of
+ * `provider`, the oldest first: a restart in the middle of one goes on
+ * with it.
+ */
+export function purchaseMoves(walletId: string, provider: string, order: string): Promise<Array<PurchaseMove>> {
+  return invoke<Array<PurchaseMove>>("purchase_moves", { walletId, provider, order });
+}
+
+/**
  * Runs a Platform-address sync pass now and returns the balance after.
  */
 export function platformAddressesSync(walletId: string): Promise<PlatformAddressBalance> {
@@ -2360,9 +2940,11 @@ export function platformShield(walletId: string, amount: WithdrawAmount, grant: 
  * Moves `amount` of the Platform addresses' credits to `to` (the
  * quote's: one of the wallet's Core receiving addresses) under `grant`.
  * `exit_of`: the quote's, the held record this move is the exit of.
+ * `purpose`: what is not said is a payment, refused while the sync is not
+ * running (`platform.sync_not_ready`) before `grant` is used.
  */
-export function platformMoveToCore(walletId: string, amount: WithdrawAmount, to: string, exitOf: string | null, grant: string, progressId: number | null): Promise<MoveToCoreOutcome> {
-  return invoke<MoveToCoreOutcome>("platform_move_to_core", { walletId, amount, to, exitOf, grant, progressId });
+export function platformMoveToCore(walletId: string, amount: WithdrawAmount, to: string, exitOf: string | null, grant: string, progressId: number | null, purpose: MovePurposeName | null): Promise<MoveToCoreOutcome> {
+  return invoke<MoveToCoreOutcome>("platform_move_to_core", { walletId, amount, to, exitOf, grant, progressId, purpose });
 }
 
 /**
@@ -2393,8 +2975,8 @@ export function sendRoutes(walletId: string): Promise<Array<SendRouteView>> {
 
 /**
  * Step 2 of a ready two-step payment: pays the recipient the route's
- * amount from the Dash wallet under `grant` (a `spend` grant), at most
- * once.
+ * amount from the Dash wallet under `grant` (a `payment` grant for
+ * the route's payment), at most once.
  */
 export function sendRouteFinish(walletId: string, id: string, grant: string): Promise<SendRouteView> {
   return invoke<SendRouteView>("send_route_finish", { walletId, id, grant });
@@ -2450,8 +3032,8 @@ export function platformSendQuote(walletId: string, to: string, amount: Withdraw
  * Sends the quoted `operation` (its recipient and amount, once) under
  * `grant`, a fresh `platformOp` grant.
  */
-export function platformSend(walletId: string, operation: string, grant: string): Promise<PlatformSendOutcome> {
-  return invoke<PlatformSendOutcome>("platform_send", { walletId, operation, grant });
+export function platformSend(walletId: string, operation: string, grant: string, tip: TipBinding | null): Promise<PlatformSendOutcome> {
+  return invoke<PlatformSendOutcome>("platform_send", { walletId, operation, grant, tip });
 }
 
 /**
@@ -2502,11 +3084,11 @@ export function dispatchStatus(walletId: string, artifact: string): Promise<Disp
 }
 
 /**
- * Repair's "Resolve stuck funding: send all coins to yourself" for the
- * funding step `step` of the wallet (`registration/<draft>/funding` or
+ * Repair's self-payment for a wallet's funding step `step`
+ * (`registration/<draft>/funding` or
  * `topup/<id>/funding`, as `dispatchStatus` names it; E0-04 §6.5).
- * `grant` is a `spend` grant or a lease with a Spend budget, as for
- * `draftPrepare`: the self-spend's outflow is its fee. Refused
+ * `grant` is a `spend` grant or a lease with a Spend budget: the
+ * self-spend's outflow is its fee. Refused
  * `stuck_funding` with the refusal and whether the same Repair may
  * succeed later (`retryLater`); on success the step keeps reading
  * `maybeSent` (or `willBeSent`) until the wallet sees the self-spend
@@ -2670,6 +3252,13 @@ export function revealShieldedViewingKey(walletId: string, grant: string): Promi
 }
 
 /**
+ * Another address of the same Shielded balance, for Receive's New address.
+ */
+export function shieldedNewAddress(walletId: string): Promise<ShieldedAddress> {
+  return invoke<ShieldedAddress>("shielded_new_address", { walletId });
+}
+
+/**
  * What moving `amount` of the Core balance into the pool costs and
  * buys.
  */
@@ -2677,12 +3266,53 @@ export function shieldQuote(walletId: string, amount: FundAmount): Promise<Shiel
   return invoke<ShieldQuote>("shield_quote", { walletId, amount });
 }
 
-export function shieldPaymentQuote(walletId: string, to: string, amountDuffs: number): Promise<ShieldQuote> {
-  return invoke<ShieldQuote>("shield_payment_quote", { walletId, to, amountDuffs });
+/**
+ * What paying `amountDuffs` to the Shielded address `to` from the Dash
+ * wallet costs. With `coins` (coin control), from those coins alone.
+ */
+export function shieldPaymentQuote(walletId: string, to: string, amountDuffs: number, coins: Array<OutPoint> | null): Promise<ShieldQuote> {
+  return invoke<ShieldQuote>("shield_payment_quote", { walletId, to, amountDuffs, coins });
 }
 
-export function shieldPayment(walletId: string, to: string, amountDuffs: number, grant: string): Promise<ShieldOutcome> {
-  return invoke<ShieldOutcome>("shield_payment", { walletId, to, amountDuffs, grant });
+/**
+ * Pays the Shielded address `to` from the Dash wallet under `grant`,
+ * with `coins` from those coins alone, as quoted. `payee`: the username
+ * whose published address `to` is; the pending payment and its history
+ * name them. `acceptEarlier`: the `warn` payments of `earlierPayments`
+ * the user was warned of.
+ */
+export function shieldPayment(walletId: string, to: string, amountDuffs: number, grant: string, coins: Array<OutPoint> | null, payee: ShieldPayee | null, acceptEarlier: Array<string>): Promise<ShieldOutcome> {
+  return invoke<ShieldOutcome>("shield_payment", { walletId, to, amountDuffs, grant, coins, payee, acceptEarlier });
+}
+
+/**
+ * The earlier payments of the Dash wallet to the person at the Shielded
+ * address `to` (`payee`: the username it belongs to) that stand between
+ * them and a new payment, oldest first; empty where none does. For one
+ * whose result is not known it asks Platform and scans. That takes 30
+ * seconds at most, once another Shielded payment of the wallet that
+ * runs has ended.
+ */
+export function earlierPayments(walletId: string, to: string, payee: ShieldPayee | null): Promise<Array<EarlierPayment>> {
+  return invoke<Array<EarlierPayment>>("earlier_payments", { walletId, to, payee });
+}
+
+/**
+ * Notes that the user was warned that the payments by locks `txids` to
+ * that person may still go through (`EarlierState` `warn`), whatever they
+ * choose then. Not of one refused or answered; it asks no network.
+ */
+export function earlierWarned(walletId: string, to: string, payee: ShieldPayee | null, txids: Array<string>): Promise<null> {
+  return invoke<null>("earlier_warned", { walletId, to, payee, txids });
+}
+
+/**
+ * Keeps whether the user says that the payment by lock `txid` arrived,
+ * once it is proved used with no sign of its arrival. Sends and settles
+ * nothing; a later answer corrects it.
+ */
+export function answerEarlierPayment(walletId: string, txid: string, arrived: boolean): Promise<PaymentArrival> {
+  return invoke<PaymentArrival>("answer_earlier_payment", { walletId, txid, arrived });
 }
 
 /**
@@ -2702,8 +3332,9 @@ export function shieldMixedQuote(walletId: string): Promise<MixedShieldQuote> {
 }
 
 /**
- * The wallet's moves into Shielded whose payment may have been sent,
- * each with what Tools ▸ Repair would spend to settle it.
+ * The wallet's moves into Shielded and to its Platform address whose
+ * payment may have been sent, each with what Tools ▸ Repair would spend
+ * to settle it.
  */
 export function stuckShieldFundings(walletId: string): Promise<Array<StuckShieldFunding>> {
   return invoke<Array<StuckShieldFunding>>("stuck_shield_fundings", { walletId });
@@ -2734,10 +3365,12 @@ export function shieldedSendQuote(walletId: string, to: string, credits: string)
 }
 
 /**
- * Shielded → Shielded: sends `credits` to `to` under `grant`.
+ * Shielded → Shielded: sends `credits` to `to` under `grant`. `tip`: the
+ * username whose published address `to` is. `acceptEarlier` as for
+ * `shieldPayment`.
  */
-export function shieldedSend(walletId: string, to: string, credits: string, memo: string | null, grant: string, confirmUnrecorded: boolean): Promise<ShieldedSpendOutcome> {
-  return invoke<ShieldedSpendOutcome>("shielded_send", { walletId, to, credits, memo, grant, confirmUnrecorded });
+export function shieldedSend(walletId: string, to: string, credits: string, memo: string | null, grant: string, confirmUnrecorded: boolean, tip: ShieldPayee | null, acceptEarlier: Array<string>): Promise<ShieldedSpendOutcome> {
+  return invoke<ShieldedSpendOutcome>("shielded_send", { walletId, to, credits, memo, grant, confirmUnrecorded, tip, acceptEarlier });
 }
 
 /**
@@ -2750,9 +3383,11 @@ export function unshieldQuote(walletId: string, credits: string, to: string | nu
 
 /**
  * Shielded → Core: withdraws `credits` to `to` under `grant`.
+ * `purpose`: what is not said is a payment, refused while the sync is not
+ * running (`platform.sync_not_ready`) before `grant` is used.
  */
-export function unshieldToCore(walletId: string, credits: string, to: string | null, grant: string, confirmUnrecorded: boolean, progressId: number | null): Promise<ShieldedSpendOutcome> {
-  return invoke<ShieldedSpendOutcome>("unshield_to_core", { walletId, credits, to, grant, confirmUnrecorded, progressId });
+export function unshieldToCore(walletId: string, credits: string, to: string | null, grant: string, confirmUnrecorded: boolean, progressId: number | null, purpose: MovePurposeName | null): Promise<ShieldedSpendOutcome> {
+  return invoke<ShieldedSpendOutcome>("unshield_to_core", { walletId, credits, to, grant, confirmUnrecorded, progressId, purpose });
 }
 
 /**
@@ -2765,10 +3400,68 @@ export function unshieldToPlatformQuote(walletId: string, credits: string, to: s
 
 /**
  * Shielded → Platform: unshields `credits` to the wallet's own Platform
- * address `to` under `grant`.
+ * address `to` under `grant`; `top_up` when it is the first step of an
+ * identity top-up, which its `fromShielded` activity row then names.
  */
-export function unshieldToPlatform(walletId: string, credits: string, to: string | null, grant: string, confirmUnrecorded: boolean, progressId: number | null): Promise<UnshieldToPlatformOutcome> {
-  return invoke<UnshieldToPlatformOutcome>("unshield_to_platform", { walletId, credits, to, grant, confirmUnrecorded, progressId });
+export function unshieldToPlatform(walletId: string, credits: string, to: string | null, grant: string, confirmUnrecorded: boolean, progressId: number | null, topUp: TopUpIntent | null): Promise<UnshieldToPlatformOutcome> {
+  return invoke<UnshieldToPlatformOutcome>("unshield_to_platform", { walletId, credits, to, grant, confirmUnrecorded, progressId, topUp });
+}
+
+/**
+ * What moving `credits` from Shielded to the wallet's own Dash wallet
+ * or Platform address costs, in as many transitions as it takes: the
+ * amount, every transition's fee summed, what reaches Core.
+ */
+export function shieldedMoveQuote(walletId: string, to: ShieldedMoveTo, credits: string): Promise<ShieldedSpendQuote> {
+  return invoke<ShieldedSpendQuote>("shielded_move_quote", { walletId, to, credits });
+}
+
+/**
+ * The most a spend of `kind` moves out of Shielded now.
+ */
+export function shieldedMost(walletId: string, kind: ShieldedSpendKind): Promise<ShieldedMost> {
+  return invoke<ShieldedMost>("shielded_most", { walletId, kind });
+}
+
+/**
+ * Shielded → the wallet's own Dash wallet or Platform address: moves
+ * `credits` as quoted, in one or more transitions, under `grant`.
+ * `purchase`: the payment a move to the Dash wallet is for.
+ * `purpose` of any other: what is not said is a payment, refused while
+ * the sync is not running (`platform.sync_not_ready`) before `grant` is
+ * used, as a gift card's is.
+ */
+export function shieldedMove(walletId: string, to: ShieldedMoveTo, credits: string, grant: string, confirmUnrecorded: boolean, progressId: number | null, purchase: PurchaseIntent | null, purpose: MovePurposeName | null): Promise<ShieldedMoveOutcome> {
+  return invoke<ShieldedMoveOutcome>("shielded_move", { walletId, to, credits, grant, confirmUnrecorded, progressId, purchase, purpose });
+}
+
+/**
+ * Runs the rest of the unfinished move `id` under `grant`.
+ */
+export function shieldedMoveFinish(walletId: string, id: string, grant: string, progressId: number | null): Promise<ShieldedMoveOutcome> {
+  return invoke<ShieldedMoveOutcome>("shielded_move_finish", { walletId, id, grant, progressId });
+}
+
+/**
+ * Gives up the rest of the move `id`.
+ */
+export function shieldedMoveDismiss(walletId: string, id: string): Promise<ShieldedMoveView> {
+  return invoke<ShieldedMoveView>("shielded_move_dismiss", { walletId, id });
+}
+
+/**
+ * Gives up the rest of the moves made for a payment that were
+ * cut off part way, before a payment of the order moves it itself.
+ */
+export function stopPurchaseMoves(walletId: string, provider: string, order: string): Promise<null> {
+  return invoke<null>("stop_purchase_moves", { walletId, provider, order });
+}
+
+/**
+ * The wallet's moves out of Shielded of several transitions.
+ */
+export function shieldedMoves(walletId: string): Promise<Array<ShieldedMoveView>> {
+  return invoke<Array<ShieldedMoveView>>("shielded_moves", { walletId });
 }
 
 /**
@@ -2986,6 +3679,42 @@ export function dashpayProfile(walletId: string, identity: string): Promise<Dash
 }
 
 /**
+ * Read the live profile, checking the name against the expected owner.
+ */
+export function dashpayTipAddresses(walletId: string, identity: string, username: string | null): Promise<TipAddresses> {
+  return invoke<TipAddresses>("dashpay_tip_addresses", { walletId, identity, username });
+}
+
+/**
+ * Preview a dedicated tip address without reserving it.
+ */
+export function dashpayPreviewTipAddress(walletId: string, identity: string, kind: TipKindName): Promise<string> {
+  return invoke<string>("dashpay_preview_tip_address", { walletId, identity, kind });
+}
+
+/**
+ * Set or remove one address at the revision the user confirmed.
+ */
+export function dashpayUpdateTipAddress(walletId: string, identity: string, change: TipChange, grant: string): Promise<null> {
+  return invoke<null>("dashpay_update_tip_address", { walletId, identity, change, grant });
+}
+
+/**
+ * The payment addresses the wallet's own `identity` publishes that are
+ * not this wallet's; all `null` when every one is.
+ */
+export function dashpayUnownedTipAddresses(walletId: string, identity: string): Promise<TipAddresses> {
+  return invoke<TipAddresses>("dashpay_unowned_tip_addresses", { walletId, identity });
+}
+
+/**
+ * Publish several of the wallet's own addresses in one profile update.
+ */
+export function dashpayReplaceTipAddresses(walletId: string, identity: string, changes: Array<TipChange>, grant: string): Promise<null> {
+  return invoke<null>("dashpay_replace_tip_addresses", { walletId, identity, changes, grant });
+}
+
+/**
  * The contract's character limits for a profile.
  */
 export function dashpayProfileLimits(walletId: string): Promise<DashPayProfileLimits> {
@@ -3133,6 +3862,53 @@ export function appConnectDisconnect(walletId: string, identity: string, request
 }
 
 /**
+ * The approval sheet for a `dashpay://sign` transition-signing request
+ * `link_id` on `wallet_id`.
+ */
+export function appSignSheet(walletId: string, linkId: string): Promise<SignSheet> {
+  return invoke<SignSheet>("app_sign_sheet", { walletId, linkId });
+}
+
+/**
+ * Signs and broadcasts the `dashpay://sign` transition `link_id` under
+ * `grant` (an `appSign` grant bound to the sheet's identity, transition
+ * hash, and key id).
+ */
+export function appSignApprove(walletId: string, linkId: string, grant: string): Promise<SignDone> {
+  return invoke<SignDone>("app_sign_approve", { walletId, linkId, grant });
+}
+
+/**
+ * Re-broadcasts the identical signed bytes of a `dashpay://sign` request
+ * whose initial broadcast failed transiently.
+ */
+export function appSignRetryBroadcast(walletId: string, linkId: string): Promise<SignDone> {
+  return invoke<SignDone>("app_sign_retry_broadcast", { walletId, linkId });
+}
+
+/**
+ * The user declined the `dashpay://sign` request (`ac=declined`).
+ */
+export function appSignDeny(linkId: string): Promise<null> {
+  return invoke<null>("app_sign_deny", { linkId });
+}
+
+/**
+ * Opens the return link of an answered OS-delivered `dashpay://sign`
+ * request in the system browser with `ac=<status>`.
+ */
+export function appSignReturn(linkId: string): Promise<null> {
+  return invoke<null>("app_sign_return", { linkId });
+}
+
+/**
+ * Forgets the `dashpay://sign` request when its sheet closes.
+ */
+export function appSignDismiss(linkId: string): Promise<null> {
+  return invoke<null>("app_sign_dismiss", { linkId });
+}
+
+/**
  * Every console command, sorted by name.
  */
 export function consoleCommands(): Promise<Array<ConsoleCommand>> {
@@ -3271,6 +4047,16 @@ export function chooseFilePath(purpose: FilePurpose, save: boolean, suggestedNam
 }
 
 /**
+ * Deletes a phone's copy of a file it picked (`choose_file_path`'s
+ * answer), once its import ended or was given up. One that cannot be
+ * deleted is an error and is tried again while the app runs, and at the
+ * next start. Nothing on a computer, which made no copy.
+ */
+export function forgetPickedFile(path: string): Promise<null> {
+  return invoke<null>("forget_picked_file", { path });
+}
+
+/**
  * How this OS lets the user scan a region of the screen.
  */
 export function screenScanMode(): Promise<ScreenScanMode> {
@@ -3314,6 +4100,201 @@ export function scanQrScreen(): Promise<Array<string> | null> {
  */
 export function cancelScreenScan(): Promise<null> {
   return invoke<null>("cancel_screen_scan");
+}
+
+/**
+ * What the device is and what this build can do on it: the OS,
+ * whether it is a phone, and a flag per native call that works here.
+ */
+export function deviceInfo(): Promise<DeviceInfo> {
+  return invoke<DeviceInfo>("device_info");
+}
+
+/**
+ * A short feel (a tap, a success, an error).
+ */
+export function deviceHaptic(kind: HapticKind): Promise<null> {
+  return invoke<null>("device_haptic", { kind });
+}
+
+/**
+ * The OS share sheet with `content`; answers once it closed.
+ */
+export function deviceShare(content: ShareContent): Promise<ShareOutcome> {
+  return invoke<ShareOutcome>("device_share", { content });
+}
+
+/**
+ * The system bars' icon colour, to follow the app's theme.
+ */
+export function deviceSetStatusBar(style: BarStyle): Promise<null> {
+  return invoke<null>("device_set_status_bar", { style });
+}
+
+/**
+ * Opens the OS maps app at `query` (an address, or `lat,lon`).
+ */
+export function deviceOpenMaps(query: string): Promise<null> {
+  return invoke<null>("device_open_maps", { query });
+}
+
+/**
+ * Whether the OS shows the app's notifications; with `prompt_user`,
+ * the user is first prompted if they were not prompted yet.
+ */
+export function deviceNotifications(promptUser: boolean): Promise<NotificationPermission> {
+  return invoke<NotificationPermission>("device_notifications", { promptUser });
+}
+
+/**
+ * Shows an OS notification now (a payment while the app is in the
+ * background). The renderer decides what it says and when.
+ */
+export function deviceNotify(title: string, body: string): Promise<null> {
+  return invoke<null>("device_notify", { title, body });
+}
+
+/**
+ * The pasteboard's text (`null`: none, or the user refused). iOS 16+
+ * asks the user each time ("Allow Paste") unless the app's "Paste from
+ * Other Apps" setting allows it; iOS 15 shows a "pasted from" banner.
+ * The one-tap way is `device_paste_button`.
+ */
+export function devicePasteText(): Promise<string | null> {
+  return invoke<string | null>("device_paste_text");
+}
+
+/**
+ * Whether the pasteboard holds text, without reading it: no prompt,
+ * no banner. For offering Paste only when it would paste something.
+ */
+export function devicePasteHint(): Promise<PasteHint> {
+  return invoke<PasteHint>("device_paste_hint");
+}
+
+/**
+ * Puts the system's own Paste button (iOS 16+) over the renderer's at
+ * `place`, or removes it (`null`). One tap pastes with no prompt; the
+ * text arrives as the shell event `pasted`. `true` when it is shown.
+ * The renderer moves it whenever its button moves, and removes it when
+ * the button goes.
+ */
+export function devicePasteButton(place: PastePlace | null): Promise<boolean> {
+  return invoke<boolean>("device_paste_button", { place });
+}
+
+/**
+ * Copies a secret (a key, the recovery words) to the clipboard. On a
+ * phone it is marked sensitive so the system's clipboard preview and the
+ * keyboard's suggestions leave it out (Android 13+), and cleared after a
+ * minute if the clipboard still holds it (at the app's next focus when it
+ * is away then). On Windows and macOS it is kept out of clipboard history,
+ * the cloud clipboard and other devices, and cleared at the next lock or
+ * quit if the clipboard still holds it. Elsewhere unsupported: the
+ * renderer writes through the web clipboard.
+ */
+export function deviceCopySecret(text: string): Promise<null> {
+  return invoke<null>("device_copy_secret", { text });
+}
+
+/**
+ * Opens the app's page in the system settings (a permission the user
+ * refused: camera, location).
+ */
+export function deviceOpenAppSettings(): Promise<null> {
+  return invoke<null>("device_open_app_settings");
+}
+
+/**
+ * Opens the system's location switch (location off for the whole
+ * phone). Android only.
+ */
+export function deviceOpenLocationSettings(): Promise<null> {
+  return invoke<null>("device_open_location_settings");
+}
+
+/**
+ * Full screen brightness, and the screen kept on, while `on` (a gift
+ * card's code at a till). The user's brightness returns with `off` and
+ * whenever the app leaves the front, and comes back on return. `on`
+ * ends the signing window first, the phone being in someone else's
+ * hands; `off` opens none (only an unlock does).
+ */
+export function deviceSetScreenBright(on: boolean): Promise<null> {
+  return invoke<null>("device_set_screen_bright", { on });
+}
+
+/**
+ * Where the device is, asked of the OS on every call, its permission
+ * prompt included. Not `fresh`: the OS's last fix at once when it is a
+ * few minutes old at most (`recent`); `fresh`: only a newer one.
+ * `denied` leads to Settings, `dismissed` to nothing (the next call asks
+ * again), `off` (location off for the whole phone) and `unavailable` to
+ * the manual place entry.
+ */
+export function deviceLocate(fresh: boolean): Promise<Located> {
+  return invoke<Located>("device_locate", { fresh });
+}
+
+/**
+ * Whether the phone's connection may charge for data; `true` without a
+ * connection.
+ */
+export function deviceMetered(): Promise<boolean> {
+  return invoke<boolean>("device_metered");
+}
+
+/**
+ * The renderer drew the app's return from the background (the lock
+ * screen when Auto-Lock locked, else the app): a phone takes away the
+ * cover it laid over the app as it stopped. Nothing elsewhere.
+ */
+export function deviceUncover(): Promise<null> {
+  return invoke<null>("device_uncover");
+}
+
+/**
+ * The page has loaded and listens for shell events (sent once per page
+ * load, after its listener is in place): a phone in front with its last
+ * return decided sends that `front` again, which a page reloaded after
+ * it (its web content process killed in the background) missed. It
+ * decides nothing; while a return is under way, that return's `front`
+ * comes instead. Nothing elsewhere.
+ */
+export function devicePageLoaded(): Promise<null> {
+  return invoke<null>("device_page_loaded");
+}
+
+/**
+ * The renderer's words, in the user's language, for what the shell
+ * shows outside the web view: a phone's background notifications and
+ * launcher shortcuts, a computer's menus and dialogs. Sent at start and
+ * when the language changes.
+ */
+export function deviceSetTexts(texts: ShellTexts): Promise<null> {
+  return invoke<null>("device_set_texts", { texts });
+}
+
+/**
+ * Starts the phone's native live QR scanner preview behind the transparent
+ * web view. Decoded codes arrive as `ShellEvent::Scanned`.
+ */
+export function deviceScannerStart(): Promise<ScannerStart> {
+  return invoke<ScannerStart>("device_scanner_start");
+}
+
+/**
+ * Stops the phone's native live QR scanner and removes its preview view.
+ */
+export function deviceScannerStop(): Promise<null> {
+  return invoke<null>("device_scanner_stop");
+}
+
+/**
+ * Toggles the active native scanner's torch; answers the resulting state.
+ */
+export function deviceScannerTorch(on: boolean): Promise<boolean> {
+  return invoke<boolean>("device_scanner_torch", { on });
 }
 
 /**
@@ -3413,14 +4394,15 @@ export function governanceVote(walletId: string, proposal: string, outcome: Vote
 }
 
 /**
- * The open DPNS contests with their tallies, the wallet's masternodes
- * that can vote on names, each with its present choice and the votes
- * this app saw it use per contest, and `votesAllowed` (MG-07 §1). Needs
- * the SPV masternode list (`governance.list_unavailable`) and Platform
- * (`platform.unavailable`), not governance sync.
+ * One page of open DPNS contests with their tallies, the wallet's
+ * masternodes that can vote on names, each with its present choice and
+ * the votes this app saw it use per contest, `votesAllowed`, and
+ * `nextCursor` (MG-07 §1). `cursor` is the previous page's `nextCursor`.
+ * Needs the SPV masternode list (`governance.list_unavailable`) and
+ * Platform (`platform.unavailable`), not governance sync.
  */
-export function governanceContestedNames(walletId: string): Promise<ContestedNames> {
-  return invoke<ContestedNames>("governance_contested_names", { walletId });
+export function governanceContestedNames(walletId: string, cursor: string | null): Promise<ContestedNames> {
+  return invoke<ContestedNames>("governance_contested_names", { walletId, cursor });
 }
 
 /**
@@ -3570,6 +4552,31 @@ export function mnSetLabel(proTxHash: string, label: string | null): Promise<nul
  */
 export function mnAttachKey(proTxHash: string, role: AttachedKeyRoleName, key: string): Promise<KeyCheckName> {
   return invoke<KeyCheckName>("mn_attach_key", { proTxHash, role, key });
+}
+
+/**
+ * Stores many keys at once: `text` holds one a line, `key` or
+ * `key:proTxHash` (WIF or 64 hex; `#` starts a comment). Each key goes
+ * to the masternode it names or to every one that holds it, for the
+ * roles it has there; the masternode is tracked first. `unlisted`: the
+ * user says what stands beside a WIF is a ProTx hash, so one that is
+ * no masternode the wallet knows is looked up on Platform (a
+ * masternode that left the list); without it such a value is sent
+ * nowhere, as it may be a key, and of two 64-hex values neither is
+ * sent either way. Needs an unlocked vault; no grant. No key is
+ * echoed: a row names its line.
+ */
+export function mnImportKeys(text: string, unlisted: boolean): Promise<Array<KeyImportLine>> {
+  return invoke<Array<KeyImportLine>>("mn_import_keys", { text, unlisted });
+}
+
+/**
+ * Shows the open dialog and imports the chosen key file as
+ * `mn_import_keys` does; `null` when the user cancelled. The file's
+ * text never reaches the renderer.
+ */
+export function mnImportKeysFile(unlisted: boolean): Promise<Array<KeyImportLine> | null> {
+  return invoke<Array<KeyImportLine> | null>("mn_import_keys_file", { unlisted });
 }
 
 /**
@@ -4009,8 +5016,8 @@ export function giftCardAccounts(walletId: string): Promise<Array<GiftStoredAcco
  * Creates a PiggyCards account and starts email verification if
  * required, once the buyer accepted PiggyCards' terms and conditions.
  */
-export function giftCardSignup(walletId: string, info: GiftSignup, termsAccepted: boolean): Promise<GiftAccount> {
-  return invoke<GiftAccount>("gift_card_signup", { walletId, info, termsAccepted });
+export function giftCardSignup(walletId: string, email: string, termsAccepted: boolean): Promise<GiftAccount> {
+  return invoke<GiftAccount>("gift_card_signup", { walletId, email, termsAccepted });
 }
 
 /**
@@ -4018,6 +5025,14 @@ export function giftCardSignup(walletId: string, info: GiftSignup, termsAccepted
  */
 export function giftCardOpenTerms(): Promise<null> {
   return invoke<null>("gift_card_open_terms");
+}
+
+/**
+ * Opens a web address from a card's terms or instructions in the
+ * browser: only one a seller gave this run, over HTTPS.
+ */
+export function giftCardOpenLink(link: string): Promise<null> {
+  return invoke<null>("gift_card_open_link", { link });
 }
 
 /**
@@ -4029,7 +5044,8 @@ export function giftCardVerifyEmail(walletId: string, code: string): Promise<Gif
 
 /**
  * Signs in with a stored account's password: `account` (an id from
- * `giftCardAccounts`) becomes the active one, or the active one.
+ * `giftCardAccounts`) becomes the active one, or the active one. If
+ * PiggyCards refuses that password, starts email verification again.
  */
 export function giftCardSignIn(walletId: string, account: string | null): Promise<GiftAccount> {
   return invoke<GiftAccount>("gift_card_sign_in", { walletId, account });
@@ -4082,7 +5098,8 @@ export function giftCardOrders(walletId: string): Promise<Array<GiftOrder>> {
 
 /**
  * Creates a single-card order, recording it in the wallet before any payment.
- * A quote the wallet can't pay with its network fee is refused with
+ * A quote the wallet can't pay with its network fee, from the Dash wallet
+ * or with the Shielded balance, is refused with
  * `send.amount_exceeds_balance` (`needed`, fee included, and `available`)
  * and is not recorded.
  */
@@ -4226,10 +5243,44 @@ export function ctxGiftCardOrders(walletId: string): Promise<Array<CtxOrder>> {
 }
 
 /**
+ * Posts this wallet's CTX `Payment`s that are due, and says when the next
+ * one is. The wallet's kept orders are read first: with none due, nothing
+ * is contacted (no sign-in refresh, no lookup). A due one has its order
+ * read from CTX first, as Order Details does (a paid, fulfilled or
+ * refunded order forgets it), then goes to its payment URL. One run per
+ * wallet at a time; another call meanwhile does nothing.
+ */
+export function ctxGiftCardPostDue(walletId: string): Promise<CtxPaymentRetry> {
+  return invoke<CtxPaymentRetry>("ctx_gift_card_post_due", { walletId });
+}
+
+/**
  * Opens a Pay draft bound to a CTX order.
  */
 export function ctxGiftCardDraft(walletId: string, orderId: string): Promise<number> {
   return invoke<number>("ctx_gift_card_draft", { walletId, orderId });
+}
+
+/**
+ * Fetches and verifies the payment request (BIP70) a CTX order asks to
+ * be paid through, from CTX's own domain only, after CTX confirms the
+ * order is unpaid at the price shown; refused outside the order's quote
+ * window or once it has a payment. The request's total must be the
+ * order's DASH price. A ready request is drafted with `bip70Draft` and
+ * sent with `ctxGiftCardRequestBroadcast`.
+ */
+export function ctxGiftCardOpenRequest(walletId: string, orderId: string): Promise<Bip70Open> {
+  return invoke<Bip70Open>("ctx_gift_card_open_request", { walletId, orderId });
+}
+
+/**
+ * Broadcasts a CTX order's payment request draft (CTX read again first:
+ * unpaid, same price), at most one transaction per order and inside the
+ * order's quote window, then posts the `Payment`; one CTX did not
+ * acknowledge is kept with the order and posted again on later reads.
+ */
+export function ctxGiftCardRequestBroadcast(orderId: string, requestId: string, draft: number, prepared: number): Promise<Bip70Payment> {
+  return invoke<Bip70Payment>("ctx_gift_card_request_broadcast", { orderId, requestId, draft, prepared });
 }
 
 /**
@@ -4275,10 +5326,10 @@ export function cardsrelayGiftCardSignOut(walletId: string): Promise<CardsRelayA
 }
 
 /**
- * CardsRelay's orderable merchants (no sign-in needed).
+ * CardsRelay's orderable merchants in `country`, a two-letter code (no sign-in needed).
  */
-export function cardsrelayGiftCardMerchants(): Promise<Array<CardsRelayMerchant>> {
-  return invoke<Array<CardsRelayMerchant>>("cardsrelay_gift_card_merchants");
+export function cardsrelayGiftCardMerchants(country: string): Promise<Array<CardsRelayMerchant>> {
+  return invoke<Array<CardsRelayMerchant>>("cardsrelay_gift_card_merchants", { country });
 }
 
 /**
@@ -4296,10 +5347,12 @@ export function cardsrelayGiftCardMerchant(merchantId: string, name: string): Pr
 }
 
 /**
- * Orders one CardsRelay gift card, refunds to this wallet.
+ * Orders one CardsRelay gift card of `cents` hundredths of `currency`, the
+ * one the user was shown, refunds to this wallet. `network`:
+ * how it will be paid; the order says which one CardsRelay took.
  */
-export function cardsrelayGiftCardPurchase(walletId: string, merchantId: string, merchantName: string, cents: number): Promise<CardsRelayOrder> {
-  return invoke<CardsRelayOrder>("cardsrelay_gift_card_purchase", { walletId, merchantId, merchantName, cents });
+export function cardsrelayGiftCardPurchase(walletId: string, merchantId: string, merchantName: string, cents: number, currency: string, discountBps: number, network: CardsRelayNetwork): Promise<CardsRelayOrder> {
+  return invoke<CardsRelayOrder>("cardsrelay_gift_card_purchase", { walletId, merchantId, merchantName, cents, currency, discountBps, network });
 }
 
 /**
@@ -4342,6 +5395,16 @@ export function cardsrelayGiftCardDraft(walletId: string, orderId: string): Prom
  */
 export function cardsrelayGiftCardBroadcast(orderId: string, draft: number, prepared: number): Promise<BroadcastOutcome> {
   return invoke<BroadcastOutcome>("cardsrelay_gift_card_broadcast", { orderId, draft, prepared });
+}
+
+/**
+ * Pays a CardsRelay order's Shielded invoice, once, under a
+ * `platformOp` grant of its quote. `invoice` is the one the user
+ * reviewed: refused, the grant unused, unless the order still asks for it.
+ * `progress_id`: the payment's steps are told as `moveProgress` events.
+ */
+export function cardsrelayGiftCardPayShielded(walletId: string, orderId: string, invoice: GiftInvoice, grant: string, progressId: number | null): Promise<BroadcastOutcome> {
+  return invoke<BroadcastOutcome>("cardsrelay_gift_card_pay_shielded", { walletId, orderId, invoice, grant, progressId });
 }
 
 /**
@@ -4450,6 +5513,94 @@ export function bitrefillGiftCardBroadcast(orderId: string, draft: number, prepa
 }
 
 /**
+ * Whether the user agreed to Explore's download, and the directory this
+ * network reads: downloaded or not, when it was last checked and why
+ * the last check failed.
+ */
+export function exploreStatus(): Promise<ExploreStatus> {
+  return invoke<ExploreStatus>("explore_status");
+}
+
+/**
+ * Records the user's answer to the download disclosure. No deletes the
+ * downloaded directories of every network and their logos.
+ */
+export function exploreConsent(agreed: boolean): Promise<ExploreStatus> {
+  return invoke<ExploreStatus>("explore_consent", { agreed });
+}
+
+/**
+ * Checks the published directory and downloads it when it is newer than
+ * the one here (or none is here). Without `force`, a directory checked
+ * in the last six hours is not asked about again. A failure keeps the
+ * directory in use and is reported in `lastError`, not as an error.
+ * Refused (`invalid_argument`) before the user agreed.
+ */
+export function exploreSync(force: boolean): Promise<ExploreStatus> {
+  return invoke<ExploreStatus>("explore_sync", { force });
+}
+
+/**
+ * Merchants, one row per brand, nearest location first when `at` is given.
+ */
+export function exploreMerchants(query: MerchantQuery): Promise<MerchantPage> {
+  return invoke<MerchantPage>("explore_merchants", { query });
+}
+
+/**
+ * One merchant: links, gift card sellers and up to 30 locations.
+ */
+export function exploreMerchant(merchantId: string, at: Coord | null): Promise<MerchantDetail | null> {
+  return invoke<MerchantDetail | null>("explore_merchant", { merchantId, at });
+}
+
+/**
+ * ATMs that buy or sell Dash.
+ */
+export function exploreAtms(query: AtmQuery): Promise<AtmPage> {
+  return invoke<AtmPage>("explore_atms", { query });
+}
+
+/**
+ * Cities, or the area of a ZIP code, from the directory's own addresses.
+ */
+export function explorePlaces(text: string): Promise<Array<Place>> {
+  return invoke<Array<Place>>("explore_places", { text });
+}
+
+/**
+ * The states, provinces and regions merchants are in.
+ */
+export function exploreTerritories(): Promise<Array<string>> {
+  return invoke<Array<string>>("explore_territories");
+}
+
+/**
+ * A merchant's logo as a PNG `data:` URL; `null` when it has none that loads. One on a gift
+ * card seller's host is fetched only with `ctx` or `piggy`: that seller is on and agreed to.
+ */
+export function exploreLogo(merchantId: string, ctx: boolean, piggy: boolean): Promise<string | null> {
+  return invoke<string | null>("explore_logo", { merchantId, ctx, piggy });
+}
+
+/**
+ * Opens a merchant's or ATM's website, phone number or directions in the
+ * OS. The URL is built here from the directory's row; `invalid_argument`
+ * when the row has no such detail.
+ */
+export function exploreOpen(kind: RowKind, id: number, action: ExploreAction): Promise<null> {
+  return invoke<null>("explore_open", { kind, id, action });
+}
+
+/**
+ * Opens a Buy Dash provider's site in the system browser. The faucet is
+ * testnet's only (`invalid_argument` on any other network).
+ */
+export function exploreOpenBuy(provider: BuyProvider): Promise<null> {
+  return invoke<null>("explore_open_buy", { provider });
+}
+
+/**
  * Lists Dash DEX assets supported by NEAR Intents and Maya Protocol with live USD prices.
  */
 export function dexAssets(walletId: string): Promise<DexCatalog> {
@@ -4465,11 +5616,30 @@ export function dexQuote(walletId: string, request: DexQuoteRequest): Promise<De
 }
 
 /**
+ * Dash DEX's assets with live prices on a network where swaps don't run (testnet): read only,
+ * no wallet, so its swap screens can be explored up to the review.
+ */
+export function dexPreviewAssets(): Promise<DexCatalog> {
+  return invoke<DexCatalog>("dex_preview_assets");
+}
+
+/**
+ * A dry quote for that preview: an example address stands in for the wallet's, and nothing is
+ * issued, kept or sent.
+ */
+export function dexPreviewQuote(request: DexQuoteRequest): Promise<DexQuote> {
+  return invoke<DexQuote>("dex_preview_quote", { request });
+}
+
+/**
  * Quotes the largest Sell deposit the wallet can fund, including its network fee.
  * Supplying a limit requests a live quote for the actual destination, up to that amount.
+ * `moved`: what a move from Shielded can add to the Dash wallet for this deposit, in duffs,
+ * less the room for the deposit's fee; `null` where nothing moves. `alone`: only that pays,
+ * nothing of the Dash wallet's.
  */
-export function dexSellMax(walletId: string, assetId: string, address: string | null, limit: number | null): Promise<DexQuote | null> {
-  return invoke<DexQuote | null>("dex_sell_max", { walletId, assetId, address, limit });
+export function dexSellMax(walletId: string, assetId: string, address: string | null, limit: number | null, moved: number | null, alone: boolean): Promise<DexQuote | null> {
+  return invoke<DexQuote | null>("dex_sell_max", { walletId, assetId, address, limit, moved, alone });
 }
 
 /**
@@ -4499,19 +5669,11 @@ export function dexPrepareSellDraft(walletId: string, depositAddress: string, am
  * Broadcasts a Sell deposit draft, at most one transaction per reviewed
  * quote: the engine records the quote's payment before the hand-off and
  * refuses a second transaction for it, and hands it off only before the
- * quote expires.
+ * quote expires. The order, named by the transaction, is saved before
+ * anything is sent; nothing is sent when it can't be (`storage`).
  */
 export function dexSellBroadcast(draft: number, prepared: number): Promise<BroadcastOutcome> {
   return invoke<BroadcastOutcome>("dex_sell_broadcast", { draft, prepared });
-}
-
-/**
- * Persists a broadcast Sell order and (for NEAR Intents) submits the tx hash to
- * speed up deposit detection. Refused unless the order names the quote the sent
- * transaction paid.
- */
-export function dexRecordSellOrder(walletId: string, input: DexRecordSellInput): Promise<DexOrder> {
-  return invoke<DexOrder>("dex_record_sell_order", { walletId, input });
 }
 
 /**
@@ -4564,7 +5726,7 @@ export function walletconnectStatus(): Promise<WalletConnectStatus> {
 }
 
 /**
- * Pairs the wallet with a WalletConnect v2 `wc:` URI on testnet.
+ * Pairs the wallet with a WalletConnect v2 `wc:` URI.
  */
 export function walletconnectPair(uri: string): Promise<WalletConnectPairing> {
   return invoke<WalletConnectPairing>("walletconnect_pair", { uri });
@@ -4579,7 +5741,7 @@ export function walletconnectProposals(): Promise<Array<WalletConnectProposal>> 
 
 /**
  * Approves the pending proposal with the wallet-issued `proposal_handle`, using the wallet's
- * public testnet identity ids (no keys, no signatures).
+ * public identity ids (no keys, no signatures).
  */
 export function walletconnectApproveProposal(proposalHandle: string, walletId: string): Promise<WalletConnectSession> {
   return invoke<WalletConnectSession>("walletconnect_approve_proposal", { proposalHandle, walletId });
@@ -4593,7 +5755,7 @@ export function walletconnectRejectProposal(proposalHandle: string): Promise<nul
 }
 
 /**
- * Lists active WalletConnect sessions for the testnet window and ensures
+ * Lists active WalletConnect sessions for the active window and ensures
  * the relay connection is running while the flag is enabled.
  */
 export function walletconnectSessions(): Promise<Array<WalletConnectSession>> {
@@ -4633,17 +5795,17 @@ export function updateStatus(): Promise<UpdateStatus> {
 }
 
 /**
- * Asks the feed of the user's track for a newer release, for at most
+ * Asks the feeds of the user's track for a newer release, for at most
  * 30 s: the user's "Check for updates", or the automatic check they
  * turned on. The stable track reads the stable feed with the stable
- * key; the candidate track, which the user opted in to, the candidate
- * feed with the candidate key. The request carries no wallet data and
- * no identifier.
+ * keys; the candidate track, which the user opted in to, also the
+ * candidate feed with the candidate key, and offers the newer release.
+ * The requests carry no wallet data and no identifier.
  * `app.updates_unavailable` when this copy cannot update itself from
  * that track,
  * `app.update_not_published` when the Latest release has no feed,
- * `app.update_check` when the feed cannot be reached or read (the
- * status stays as it was). While an install is under way it fetches
+ * `app.update_check` when a feed cannot be reached or read and none
+ * offers a release (the status stays as it was). While an install is under way it fetches
  * nothing.
  */
 export function checkForUpdate(): Promise<UpdateStatus> {
@@ -4748,11 +5910,13 @@ export function historyPageTimed(walletId: string, request: HistoryRequest): Pro
 export type CommandArgs = {
   launch_info: {  };
   recent_notices: {  };
+  take_held_transactions: { network: string };
   startup_mark: { mark: string };
   ui_settings: {  };
   set_ui_settings: { settings: UiSettings };
   open_releases_page: {  };
   open_project_link: { link: ProjectLinkName };
+  open_logs_directory: {  };
   quit_app: {  };
   restart_app: {  };
   probe_unlisted: {  };
@@ -4786,10 +5950,16 @@ export type CommandArgs = {
   authorize_set: { purposes: Array<GrantPurposeSpec>; walletId: string | null; credential: CredentialSpec };
   revoke_grant: { grantId: string };
   reveal_mnemonic: { walletId: string; grantId: string };
+  phrase_backups: {  };
+  check_new_phrase: { phrase: string };
+  reveal_lost_phrase: { walletId: string; prompt: DevicePrompt };
+  confirm_phrase_backup: { ticket: string; words: Array<string> };
+  drop_phrase_check: { ticket: string };
+  adopt_phrase_backups: { later: Array<string> };
   quick_unlock_provider: {  };
   device_approval_eligible: { purposes: Array<GrantPurposeSpec> };
   enroll_quick_unlock: { grantId: string };
-  unlock_with_device: {  };
+  quick_unlock: {  };
   remove_quick_unlock: {  };
   quick_unlock_policy: {  };
   payment_authentication: {  };
@@ -4797,19 +5967,43 @@ export type CommandArgs = {
   set_quick_unlock_spend_limit: { grantId: string; spendLimitDuffs: number };
   recover_with_mnemonic: { walletId: string; mnemonic: string; bip39Passphrase: string; newPassphrase: string };
   destroy_vault: { credential: CredentialSpec };
+  device_unlock_status: {  };
+  device_unlock_pin_probe: {  };
+  create_vault_with_device: { prompt: DevicePrompt };
+  unlock_with_device: { mixingOnly: boolean; prompt: DevicePrompt };
+  add_passphrase: { newPassphrase: string; prompt: DevicePrompt };
+  recover_with_device: { walletId: string; mnemonic: string; bip39Passphrase: string; prompt: DevicePrompt };
+  enroll_biometric_unlock: { grantId: string; prompt: DevicePrompt };
+  unlock_with_biometrics: { mixingOnly: boolean; prompt: DevicePrompt };
+  remove_biometric_unlock: {  };
+  create_vault_with_pin: { pin: string };
+  unlock_with_pin: { pin: string; mixingOnly: boolean };
+  change_pin: { oldPin: string; newPin: string };
+  reset_pin_with_biometric: { newPin: string; prompt: DevicePrompt };
+  replace_lost_pin: { newPin: string; prompt: DevicePrompt };
+  pin_to_passphrase: { pin: string; newPassphrase: string };
+  passphrase_to_pin: { passphrase: string; newPin: string };
+  device_to_pin: { newPin: string; prompt: DevicePrompt };
+  recover_with_pin: { walletId: string; mnemonic: string; bip39Passphrase: string; pin: string };
+  start_over_with_pin: { pin: string; prompt: DevicePrompt };
+  set_pin_biometric: { pin: string; on: boolean; prompt: DevicePrompt };
   generate_mnemonic: { wordCount: number; language: MnemonicLanguageName };
   check_mnemonic: { phrase: string };
   list_wallets: {  };
+  wallet_names: {  };
   wallet_info: { walletId: string };
   balance: { walletId: string };
   wallet_scan_height: { walletId: string };
   create_wallet: { wordCount: number };
   import_wallet: { mnemonic: string; bip39Passphrase: string | null; options: ImportOptions };
-  trezor_account: {  };
+  trezor_account: { operationId: string; path: string | null };
+  trezor_prompt: { operationId: string };
+  trezor_cancel: { operationId: string };
+  trezor_reply: { operationId: string; promptId: string; answer: string | null; confirmation: string | null };
   import_trezor_account: { xpub: string };
-  trezor_verify_address: { walletId: string; address: string };
+  trezor_verify_address: { walletId: string; address: string; operationId: string };
   trezor_message_supported: { message: string };
-  trezor_sign_message: { walletId: string; address: string; message: string; grantId: string };
+  trezor_sign_message: { walletId: string; address: string; message: string; grantId: string; operationId: string };
   import_watch_only: { xpub: string; options: WatchOnlyOptions };
   remove_wallet: { walletId: string; grantId: string };
   rename_wallet: { walletId: string; name: string };
@@ -4834,20 +6028,30 @@ export type CommandArgs = {
   delete_address_book_entry: { walletId: string; address: string };
   set_tx_label: { walletId: string; txid: string; label: string | null };
   tx_label: { walletId: string; txid: string };
+  tx_notes: { walletId: string };
+  home_pools: { walletId: string };
+  set_home_pools: { walletId: string; pools: HomePools };
+  set_tx_note: { walletId: string; txid: string; note: string | null };
+  set_tx_tax_category: { walletId: string; txid: string; category: TaxCategoryName | null };
+  import_tx_notes: { walletId: string; notes: Array<TxNoteImport> };
   tx_message: { walletId: string; txid: string };
   sync_status: {  };
   peers: {  };
   rotate_peers: {  };
-  rescan: { from: RescanStart };
+  rescan: { from: RescanStart; answer: WifiAnswer | null };
   rescan_progress: {  };
   cancel_rescan: {  };
   node_info: {  };
   warnings: {  };
   history_gap: {  };
-  reset_chain_data: {  };
-  set_birth_height: { walletId: string; height: number };
+  reset_chain_data: { answer: WifiAnswer | null };
+  set_birth_height: { walletId: string; height: number; answer: WifiAnswer | null };
   start_spv: {  };
+  sync_wait: {  };
+  answer_wifi: { answer: WifiAnswer; forImport: boolean };
+  wifi_import_ended: { answer: number; failed: boolean };
   stop_spv: {  };
+  payment_sync: { walletId: string };
   spv_running: {  };
   spv_state: {  };
   dashpay_startup: { walletId: string };
@@ -4871,6 +6075,8 @@ export type CommandArgs = {
   backup_wallet: { walletId: string; fileName: string; backupPassphrase: string | null };
   restore_backup: { path: string; passphrase: string | null };
   automatic_backups: { walletId: string | null };
+  backups: {  };
+  share_backup: { path: string };
   automatic_backup_failures: {  };
   backup_directory: {  };
   open_backup_directory: {  };
@@ -4895,13 +6101,14 @@ export type CommandArgs = {
   draft_estimate: { draft: number };
   draft_prepare: { draft: number; grantId: string };
   draft_broadcast: { draft: number; prepared: number };
+  draft_waits: { draft: number; waits: boolean };
   draft_abandon: { draft: number; prepared: number };
   prepared_summary: { prepared: number };
   draft_create_unsigned: { draft: number };
   analyze_psbt: { walletId: string | null; psbt: string };
   sign_psbt: { walletId: string; psbt: string; grantId: string };
-  trezor_sign_psbt: { walletId: string; psbt: string; grantId: string };
-  broadcast_psbt: { psbt: string };
+  trezor_sign_psbt: { walletId: string; psbt: string; grantId: string; operationId: string };
+  broadcast_psbt: { psbt: string; draft: number | null };
   utxos: { walletId: string; filter: UtxoFilter };
   lock_outpoints: { walletId: string; outpoints: Array<OutPoint> };
   unlock_outpoints: { walletId: string; outpoints: Array<OutPoint> };
@@ -4911,7 +6118,7 @@ export type CommandArgs = {
   dust_protection: {  };
   set_dust_protection: { threshold: number | null };
   fee_policy: {  };
-  coin_selection_summary: { walletId: string; outpoints: Array<OutPoint>; payAmounts: Array<number>; fee: FeeMode; allChangeToFee: boolean };
+  coin_selection_summary: { walletId: string; outpoints: Array<OutPoint>; payment: boolean; recipients: Array<SummaryRecipient>; changeAddress: string | null; fee: FeeMode; allChangeToFee: boolean };
   parse_payment_uri: { network: string; text: string };
   build_payment_uri: { address: string; amount: number | null; label: string | null; message: string | null; user: string | null };
   classify_address: { network: string; text: string };
@@ -4963,14 +6170,19 @@ export type CommandArgs = {
   search_marketplace_names: { walletId: string; prefix: string; limit: number; startAfter: string | null };
   marketplace_name_state: { walletId: string; name: string };
   marketplace_name_history: { walletId: string; name: string };
-  token_balances: { walletId: string; identity: string };
+  token_balances: { walletId: string; identity: string | null };
   token_history: { walletId: string; identity: string; token: string };
-  token_add: { walletId: string; token: string };
+  token_add: { walletId: string; token: string; addId: string };
+  token_add_cancel: { walletId: string; token: string; addId: string };
   token_remove: { walletId: string; token: string };
+  shielded_token_quote: { walletId: string; token: string; amount: string; recipient: string };
+  token_transfer: { walletId: string; identity: string | null; token: string; amount: string; recipient: string; source: TokenTransferSource; note: string | null; grant: string };
   marketplace_set_price: { walletId: string; identity: string; name: string; price: string; grant: string };
   marketplace_delist: { walletId: string; identity: string; name: string; grant: string };
   marketplace_purchase: { walletId: string; identity: string; name: string; expectedPrice: string; grant: string };
   marketplace_transfer: { walletId: string; identity: string; name: string; recipient: string; grant: string };
+  old_identity_check: { walletId: string; identity: string; key: string };
+  old_identity_transfer: { walletId: string; identity: string; from: string; name: string; key: string };
   credits_cost_table: { walletId: string };
   credits_top_up_quote: { walletId: string; identity: string; duffs: number };
   credits_top_up: { walletId: string; identity: string; duffs: number; grant: string };
@@ -4987,11 +6199,13 @@ export type CommandArgs = {
   credits_withdrawals: { walletId: string; identity: string };
   platform_addresses: { walletId: string };
   platform_activity: { walletId: string };
+  incoming_transfers: { walletId: string };
+  purchase_moves: { walletId: string; provider: string; order: string };
   platform_addresses_sync: { walletId: string };
   platform_move_to_core_quote: { walletId: string; amount: WithdrawAmount };
   platform_shield_quote: { walletId: string; amount: WithdrawAmount };
   platform_shield: { walletId: string; amount: WithdrawAmount; grant: string };
-  platform_move_to_core: { walletId: string; amount: WithdrawAmount; to: string; exitOf: string | null; grant: string; progressId: number | null };
+  platform_move_to_core: { walletId: string; amount: WithdrawAmount; to: string; exitOf: string | null; grant: string; progressId: number | null; purpose: MovePurposeName | null };
   send_route_quote: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number };
   send_route_start: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number; step1Credits: string; spendGrant: string; grant: string; confirmUnrecorded: boolean };
   send_routes: { walletId: string };
@@ -5002,7 +6216,7 @@ export type CommandArgs = {
   platform_cancel: { walletId: string; of: string; to: string; grant: string };
   platform_receive_address: { walletId: string };
   platform_send_quote: { walletId: string; to: string; amount: WithdrawAmount; retryOf: string | null };
-  platform_send: { walletId: string; operation: string; grant: string };
+  platform_send: { walletId: string; operation: string; grant: string; tip: TipBinding | null };
   platform_fund_quote: { walletId: string; amount: FundAmount };
   platform_fund: { walletId: string; amount: FundAmount; grant: string; progressId: number | null };
   pending_platform_funds: { walletId: string };
@@ -5030,20 +6244,31 @@ export type CommandArgs = {
   shielded_receive_address: { walletId: string };
   shielded_fundraising: { walletId: string };
   reveal_shielded_viewing_key: { walletId: string; grant: string };
+  shielded_new_address: { walletId: string };
   shield_quote: { walletId: string; amount: FundAmount };
-  shield_payment_quote: { walletId: string; to: string; amountDuffs: number };
-  shield_payment: { walletId: string; to: string; amountDuffs: number; grant: string };
+  shield_payment_quote: { walletId: string; to: string; amountDuffs: number; coins: Array<OutPoint> | null };
+  shield_payment: { walletId: string; to: string; amountDuffs: number; grant: string; coins: Array<OutPoint> | null; payee: ShieldPayee | null; acceptEarlier: Array<string> };
+  earlier_payments: { walletId: string; to: string; payee: ShieldPayee | null };
+  earlier_warned: { walletId: string; to: string; payee: ShieldPayee | null; txids: Array<string> };
+  answer_earlier_payment: { walletId: string; txid: string; arrived: boolean };
   shield_from_core: { walletId: string; amount: FundAmount; grant: string; progressId: number | null };
   shield_mixed_quote: { walletId: string };
   stuck_shield_fundings: { walletId: string };
   shield_mixed_coins: { walletId: string; grant: string };
   resume_shield: { walletId: string; txid: string; grant: string };
   shielded_send_quote: { walletId: string; to: string; credits: string };
-  shielded_send: { walletId: string; to: string; credits: string; memo: string | null; grant: string; confirmUnrecorded: boolean };
+  shielded_send: { walletId: string; to: string; credits: string; memo: string | null; grant: string; confirmUnrecorded: boolean; tip: ShieldPayee | null; acceptEarlier: Array<string> };
   unshield_quote: { walletId: string; credits: string; to: string | null };
-  unshield_to_core: { walletId: string; credits: string; to: string | null; grant: string; confirmUnrecorded: boolean; progressId: number | null };
+  unshield_to_core: { walletId: string; credits: string; to: string | null; grant: string; confirmUnrecorded: boolean; progressId: number | null; purpose: MovePurposeName | null };
   unshield_to_platform_quote: { walletId: string; credits: string; to: string | null };
-  unshield_to_platform: { walletId: string; credits: string; to: string | null; grant: string; confirmUnrecorded: boolean; progressId: number | null };
+  unshield_to_platform: { walletId: string; credits: string; to: string | null; grant: string; confirmUnrecorded: boolean; progressId: number | null; topUp: TopUpIntent | null };
+  shielded_move_quote: { walletId: string; to: ShieldedMoveTo; credits: string };
+  shielded_most: { walletId: string; kind: ShieldedSpendKind };
+  shielded_move: { walletId: string; to: ShieldedMoveTo; credits: string; grant: string; confirmUnrecorded: boolean; progressId: number | null; purchase: PurchaseIntent | null; purpose: MovePurposeName | null };
+  shielded_move_finish: { walletId: string; id: string; grant: string; progressId: number | null };
+  shielded_move_dismiss: { walletId: string; id: string };
+  stop_purchase_moves: { walletId: string; provider: string; order: string };
+  shielded_moves: { walletId: string };
   shielded_history: { walletId: string; offset: number; limit: number };
   unfinished_transfers: { walletId: string };
   finish_transfer: { walletId: string; kind: LockKind; txid: string; vout: number; grant: string };
@@ -5071,6 +6296,11 @@ export type CommandArgs = {
   dashpay_mark_read: { walletId: string; identity: string; upTo: number };
   dashpay_unread_count: { walletId: string; identity: string };
   dashpay_profile: { walletId: string; identity: string };
+  dashpay_tip_addresses: { walletId: string; identity: string; username: string | null };
+  dashpay_preview_tip_address: { walletId: string; identity: string; kind: TipKindName };
+  dashpay_update_tip_address: { walletId: string; identity: string; change: TipChange; grant: string };
+  dashpay_unowned_tip_addresses: { walletId: string; identity: string };
+  dashpay_replace_tip_addresses: { walletId: string; identity: string; changes: Array<TipChange>; grant: string };
   dashpay_profile_limits: { walletId: string };
   dashpay_update_profile: { walletId: string; identity: string; edit: ProfileEditArgs; grant: string };
   dashpay_prepare_avatar: { walletId: string; source: AvatarSourceArgs };
@@ -5089,6 +6319,12 @@ export type CommandArgs = {
   app_connect_list: { walletId: string; identity: string };
   app_connect_disconnect_quote: { walletId: string; identity: string; request: string };
   app_connect_disconnect: { walletId: string; identity: string; request: string; grant: string };
+  app_sign_sheet: { walletId: string; linkId: string };
+  app_sign_approve: { walletId: string; linkId: string; grant: string };
+  app_sign_retry_broadcast: { walletId: string; linkId: string };
+  app_sign_deny: { linkId: string };
+  app_sign_return: { linkId: string };
+  app_sign_dismiss: { linkId: string };
   console_commands: {  };
   console_redact: { line: string };
   console_execute: { walletId: string | null; line: string; grantId: string | null };
@@ -5104,11 +6340,34 @@ export type CommandArgs = {
   open_file: { purpose: FilePurpose };
   save_file_as: { purpose: FilePurpose; suggestedName: string; data: string };
   choose_file_path: { purpose: FilePurpose; save: boolean; suggestedName: string | null };
+  forget_picked_file: { path: string };
   screen_scan_mode: {  };
   scan_qr_file: {  };
   scan_qr_image: { data: string };
   scan_qr_screen: {  };
   cancel_screen_scan: {  };
+  device_info: {  };
+  device_haptic: { kind: HapticKind };
+  device_share: { content: ShareContent };
+  device_set_status_bar: { style: BarStyle };
+  device_open_maps: { query: string };
+  device_notifications: { promptUser: boolean };
+  device_notify: { title: string; body: string };
+  device_paste_text: {  };
+  device_paste_hint: {  };
+  device_paste_button: { place: PastePlace | null };
+  device_copy_secret: { text: string };
+  device_open_app_settings: {  };
+  device_open_location_settings: {  };
+  device_set_screen_bright: { on: boolean };
+  device_locate: { fresh: boolean };
+  device_metered: {  };
+  device_uncover: {  };
+  device_page_loaded: {  };
+  device_set_texts: { texts: ShellTexts };
+  device_scanner_start: {  };
+  device_scanner_stop: {  };
+  device_scanner_torch: { on: boolean };
   governance_sync_enabled: {  };
   governance_set_sync_enabled: { enabled: boolean };
   governance_sync_state: {  };
@@ -5121,7 +6380,7 @@ export type CommandArgs = {
   governance_current_votes: { hash: string; outpoint: string | null };
   governance_voting_masternodes: { walletId: string; proposal: string };
   governance_vote: { walletId: string; proposal: string; outcome: VoteOutcomeName; masternodes: Array<string>; grant: string };
-  governance_contested_names: { walletId: string };
+  governance_contested_names: { walletId: string; cursor: string | null };
   governance_vote_name: { walletId: string; label: string; choice: NameChoice; masternodes: Array<string>; grant: string };
   governance_preview_proposal: { walletId: string; draft: ProposalDraft };
   governance_create_proposal: { walletId: string; draft: ProposalDraft; grant: string };
@@ -5143,6 +6402,8 @@ export type CommandArgs = {
   mn_untrack: { proTxHash: string };
   mn_set_label: { proTxHash: string; label: string | null };
   mn_attach_key: { proTxHash: string; role: AttachedKeyRoleName; key: string };
+  mn_import_keys: { text: string; unlisted: boolean };
+  mn_import_keys_file: { unlisted: boolean };
   mn_detach_key: { proTxHash: string; role: AttachedKeyRoleName };
   mn_keys: { walletId: string; role: MasternodeKeyRoleName; start: number; count: number };
   mn_reveal_key: { walletId: string; role: MasternodeKeyRoleName; index: number; grant: string };
@@ -5195,8 +6456,9 @@ export type CommandArgs = {
   refresh_rates: {  };
   gift_card_account: { walletId: string };
   gift_card_accounts: { walletId: string };
-  gift_card_signup: { walletId: string; info: GiftSignup; termsAccepted: boolean };
+  gift_card_signup: { walletId: string; email: string; termsAccepted: boolean };
   gift_card_open_terms: {  };
+  gift_card_open_link: { link: string };
   gift_card_verify_email: { walletId: string; code: string };
   gift_card_sign_in: { walletId: string; account: string | null };
   gift_card_sign_out: { walletId: string };
@@ -5225,23 +6487,27 @@ export type CommandArgs = {
   ctx_gift_card_delete_order: { walletId: string; orderId: string };
   ctx_gift_card_details: { walletId: string; orderId: string };
   ctx_gift_card_orders: { walletId: string };
+  ctx_gift_card_post_due: { walletId: string };
   ctx_gift_card_draft: { walletId: string; orderId: string };
+  ctx_gift_card_open_request: { walletId: string; orderId: string };
+  ctx_gift_card_request_broadcast: { orderId: string; requestId: string; draft: number; prepared: number };
   ctx_gift_card_broadcast: { orderId: string; draft: number; prepared: number };
   cardsrelay_gift_card_login: { email: string };
   cardsrelay_gift_card_verify: { walletId: string; email: string; code: string };
   cardsrelay_gift_card_account: { walletId: string };
   cardsrelay_gift_card_sign_in: { walletId: string };
   cardsrelay_gift_card_sign_out: { walletId: string };
-  cardsrelay_gift_card_merchants: {  };
+  cardsrelay_gift_card_merchants: { country: string };
   cardsrelay_gift_card_logo: { merchantId: string };
   cardsrelay_gift_card_merchant: { merchantId: string; name: string };
-  cardsrelay_gift_card_purchase: { walletId: string; merchantId: string; merchantName: string; cents: number };
+  cardsrelay_gift_card_purchase: { walletId: string; merchantId: string; merchantName: string; cents: number; currency: string; discountBps: number; network: CardsRelayNetwork };
   cardsrelay_gift_card_orders: { walletId: string };
   cardsrelay_gift_card_details: { walletId: string; orderId: string };
   cardsrelay_gift_card_open_claim: { walletId: string; orderId: string; card: number; host: string };
   cardsrelay_gift_card_delete_order: { walletId: string; orderId: string };
   cardsrelay_gift_card_draft: { walletId: string; orderId: string };
   cardsrelay_gift_card_broadcast: { orderId: string; draft: number; prepared: number };
+  cardsrelay_gift_card_pay_shielded: { walletId: string; orderId: string; invoice: GiftInvoice; grant: string; progressId: number | null };
   bitrefill_gift_card_account: { walletId: string };
   bitrefill_gift_card_resume: { walletId: string };
   bitrefill_gift_card_sign_in: { walletId: string };
@@ -5257,14 +6523,26 @@ export type CommandArgs = {
   bitrefill_gift_card_open_claim: { walletId: string; orderId: string; card: number; host: string };
   bitrefill_gift_card_draft: { walletId: string; orderId: string };
   bitrefill_gift_card_broadcast: { orderId: string; draft: number; prepared: number };
+  explore_status: {  };
+  explore_consent: { agreed: boolean };
+  explore_sync: { force: boolean };
+  explore_merchants: { query: MerchantQuery };
+  explore_merchant: { merchantId: string; at: Coord | null };
+  explore_atms: { query: AtmQuery };
+  explore_places: { text: string };
+  explore_territories: {  };
+  explore_logo: { merchantId: string; ctx: boolean; piggy: boolean };
+  explore_open: { kind: RowKind; id: number; action: ExploreAction };
+  explore_open_buy: { provider: BuyProvider };
   dex_assets: { walletId: string };
   dex_quote: { walletId: string; request: DexQuoteRequest };
-  dex_sell_max: { walletId: string; assetId: string; address: string | null; limit: number | null };
+  dex_preview_assets: {  };
+  dex_preview_quote: { request: DexQuoteRequest };
+  dex_sell_max: { walletId: string; assetId: string; address: string | null; limit: number | null; moved: number | null; alone: boolean };
   dex_orders: { walletId: string };
   dex_refresh_order: { walletId: string; orderId: string };
   dex_prepare_sell_draft: { walletId: string; depositAddress: string; amountDuffs: number; memo: string | null; expiresAt: number };
   dex_sell_broadcast: { draft: number; prepared: number };
-  dex_record_sell_order: { walletId: string; input: DexRecordSellInput };
   dex_open_explorer: { url: string };
   bip70_open: { uri: string };
   bip70_draft: { walletId: string; requestId: string };
@@ -5295,11 +6573,13 @@ export type CommandArgs = {
 export type CommandResults = {
   launch_info: LaunchInfo;
   recent_notices: Array<RecentNotice>;
+  take_held_transactions: Array<HeldTransaction>;
   startup_mark: number;
   ui_settings: UiSettings;
   set_ui_settings: UiSettings;
   open_releases_page: null;
   open_project_link: null;
+  open_logs_directory: LogsFolder;
   quit_app: null;
   restart_app: null;
   probe_unlisted: string;
@@ -5333,10 +6613,16 @@ export type CommandResults = {
   authorize_set: Array<AuthGrant>;
   revoke_grant: null;
   reveal_mnemonic: RevealedMnemonic;
+  phrase_backups: Array<PhraseBackupEntry>;
+  check_new_phrase: PhraseCheck;
+  reveal_lost_phrase: RevealedMnemonic;
+  confirm_phrase_backup: boolean;
+  drop_phrase_check: null;
+  adopt_phrase_backups: Array<PhraseBackupEntry>;
   quick_unlock_provider: string | null;
   device_approval_eligible: boolean;
   enroll_quick_unlock: LockStatus;
-  unlock_with_device: LockStatus;
+  quick_unlock: LockStatus;
   remove_quick_unlock: LockStatus;
   quick_unlock_policy: QuickUnlockPolicy;
   payment_authentication: boolean;
@@ -5344,15 +6630,39 @@ export type CommandResults = {
   set_quick_unlock_spend_limit: QuickUnlockPolicy;
   recover_with_mnemonic: VaultRecovery;
   destroy_vault: LockStatus;
+  device_unlock_status: DeviceUnlockStatus;
+  device_unlock_pin_probe: PinProbeStatus;
+  create_vault_with_device: LockStatus;
+  unlock_with_device: LockStatus;
+  add_passphrase: LockStatus;
+  recover_with_device: VaultRecovery;
+  enroll_biometric_unlock: DeviceUnlockStatus;
+  unlock_with_biometrics: LockStatus;
+  remove_biometric_unlock: DeviceUnlockStatus;
+  create_vault_with_pin: LockStatus;
+  unlock_with_pin: LockStatus;
+  change_pin: DeviceUnlockStatus | null;
+  reset_pin_with_biometric: DeviceUnlockStatus;
+  replace_lost_pin: DeviceUnlockStatus | null;
+  pin_to_passphrase: LockStatus;
+  passphrase_to_pin: LockStatus;
+  device_to_pin: DeviceUnlockStatus | null;
+  recover_with_pin: VaultRecovery;
+  start_over_with_pin: VaultRecovery;
+  set_pin_biometric: DeviceUnlockStatus;
   generate_mnemonic: string;
   check_mnemonic: MnemonicCheck;
   list_wallets: Array<WalletSummary>;
+  wallet_names: Array<WalletName>;
   wallet_info: WalletSummary;
   balance: Balances | null;
   wallet_scan_height: number | null;
   create_wallet: CreatedWallet;
   import_wallet: string;
   trezor_account: TrezorAccount;
+  trezor_prompt: TrezorPrompt | null;
+  trezor_cancel: boolean;
+  trezor_reply: boolean;
   import_trezor_account: string;
   trezor_verify_address: null;
   trezor_message_supported: boolean;
@@ -5381,6 +6691,12 @@ export type CommandResults = {
   delete_address_book_entry: null;
   set_tx_label: null;
   tx_label: string | null;
+  tx_notes: Array<TxNote>;
+  home_pools: HomePools;
+  set_home_pools: null;
+  set_tx_note: null;
+  set_tx_tax_category: null;
+  import_tx_notes: Array<TxNoteImportOutcome>;
   tx_message: string | null;
   sync_status: SyncStatus;
   peers: Array<PeerSummary>;
@@ -5394,7 +6710,11 @@ export type CommandResults = {
   reset_chain_data: null;
   set_birth_height: null;
   start_spv: null;
+  sync_wait: SyncWait;
+  answer_wifi: number;
+  wifi_import_ended: null;
   stop_spv: null;
+  payment_sync: PaymentSyncName;
   spv_running: boolean;
   spv_state: SpvStateName;
   dashpay_startup: DashPayStartupInfo;
@@ -5418,6 +6738,8 @@ export type CommandResults = {
   backup_wallet: BackupSummary;
   restore_backup: Array<string>;
   automatic_backups: Array<BackupSummary>;
+  backups: Array<BackupSummary>;
+  share_backup: SharedBackup;
   automatic_backup_failures: Array<AutomaticBackupFailure>;
   backup_directory: string;
   open_backup_directory: null;
@@ -5442,6 +6764,7 @@ export type CommandResults = {
   draft_estimate: TxEstimate;
   draft_prepare: PreparedTxHandle;
   draft_broadcast: BroadcastOutcome;
+  draft_waits: null;
   draft_abandon: null;
   prepared_summary: PreparedTxSummary;
   draft_create_unsigned: string;
@@ -5513,11 +6836,16 @@ export type CommandResults = {
   token_balances: Array<TokenBalance>;
   token_history: TokenHistory;
   token_add: TokenInfo;
+  token_add_cancel: null;
   token_remove: null;
+  shielded_token_quote: ShieldedSpendQuote;
+  token_transfer: TokenTransferOutcome;
   marketplace_set_price: MarketplaceName;
   marketplace_delist: MarketplaceName;
   marketplace_purchase: MarketplaceName;
   marketplace_transfer: MarketplaceName;
+  old_identity_check: OldIdentityCheck;
+  old_identity_transfer: null;
   credits_cost_table: CostTable;
   credits_top_up_quote: TopUpQuote;
   credits_top_up: TopUpOutcome;
@@ -5534,6 +6862,8 @@ export type CommandResults = {
   credits_withdrawals: Array<Withdrawal>;
   platform_addresses: PlatformAddressBalance;
   platform_activity: Array<PlatformActivity>;
+  incoming_transfers: Array<IncomingTransfer>;
+  purchase_moves: Array<PurchaseMove>;
   platform_addresses_sync: PlatformAddressBalance;
   platform_move_to_core_quote: MoveToCoreQuote;
   platform_shield_quote: PlatformShieldQuote;
@@ -5577,9 +6907,13 @@ export type CommandResults = {
   shielded_receive_address: ShieldedAddress;
   shielded_fundraising: ShieldedFundraising;
   reveal_shielded_viewing_key: ShieldedViewingKey;
+  shielded_new_address: ShieldedAddress;
   shield_quote: ShieldQuote;
   shield_payment_quote: ShieldQuote;
   shield_payment: ShieldOutcome;
+  earlier_payments: Array<EarlierPayment>;
+  earlier_warned: null;
+  answer_earlier_payment: PaymentArrival;
   shield_from_core: ShieldOutcome;
   shield_mixed_quote: MixedShieldQuote;
   stuck_shield_fundings: Array<StuckShieldFunding>;
@@ -5591,6 +6925,13 @@ export type CommandResults = {
   unshield_to_core: ShieldedSpendOutcome;
   unshield_to_platform_quote: ShieldedSpendQuote;
   unshield_to_platform: UnshieldToPlatformOutcome;
+  shielded_move_quote: ShieldedSpendQuote;
+  shielded_most: ShieldedMost;
+  shielded_move: ShieldedMoveOutcome;
+  shielded_move_finish: ShieldedMoveOutcome;
+  shielded_move_dismiss: ShieldedMoveView;
+  stop_purchase_moves: null;
+  shielded_moves: Array<ShieldedMoveView>;
   shielded_history: Array<ShieldedActivity>;
   unfinished_transfers: UnfinishedTransfers;
   finish_transfer: LockFinish;
@@ -5618,6 +6959,11 @@ export type CommandResults = {
   dashpay_mark_read: null;
   dashpay_unread_count: number;
   dashpay_profile: DashPayProfile | null;
+  dashpay_tip_addresses: TipAddresses;
+  dashpay_preview_tip_address: string;
+  dashpay_update_tip_address: null;
+  dashpay_unowned_tip_addresses: TipAddresses;
+  dashpay_replace_tip_addresses: null;
   dashpay_profile_limits: DashPayProfileLimits;
   dashpay_update_profile: null;
   dashpay_prepare_avatar: AvatarCandidateInfo;
@@ -5636,6 +6982,12 @@ export type CommandResults = {
   app_connect_list: ConnectedApps;
   app_connect_disconnect_quote: DisconnectQuote;
   app_connect_disconnect: DisconnectDone;
+  app_sign_sheet: SignSheet;
+  app_sign_approve: SignDone;
+  app_sign_retry_broadcast: SignDone;
+  app_sign_deny: null;
+  app_sign_return: null;
+  app_sign_dismiss: null;
   console_commands: Array<ConsoleCommand>;
   console_redact: string;
   console_execute: ConsoleOutput;
@@ -5651,11 +7003,34 @@ export type CommandResults = {
   open_file: OpenedFile | null;
   save_file_as: string | null;
   choose_file_path: string | null;
+  forget_picked_file: null;
   screen_scan_mode: ScreenScanMode;
   scan_qr_file: Array<string> | null;
   scan_qr_image: Array<string>;
   scan_qr_screen: Array<string> | null;
   cancel_screen_scan: null;
+  device_info: DeviceInfo;
+  device_haptic: null;
+  device_share: ShareOutcome;
+  device_set_status_bar: null;
+  device_open_maps: null;
+  device_notifications: NotificationPermission;
+  device_notify: null;
+  device_paste_text: string | null;
+  device_paste_hint: PasteHint;
+  device_paste_button: boolean;
+  device_copy_secret: null;
+  device_open_app_settings: null;
+  device_open_location_settings: null;
+  device_set_screen_bright: null;
+  device_locate: Located;
+  device_metered: boolean;
+  device_uncover: null;
+  device_page_loaded: null;
+  device_set_texts: null;
+  device_scanner_start: ScannerStart;
+  device_scanner_stop: null;
+  device_scanner_torch: boolean;
   governance_sync_enabled: boolean;
   governance_set_sync_enabled: null;
   governance_sync_state: GovernanceSyncState;
@@ -5690,6 +7065,8 @@ export type CommandResults = {
   mn_untrack: UntrackOutcome;
   mn_set_label: null;
   mn_attach_key: KeyCheckName;
+  mn_import_keys: Array<KeyImportLine>;
+  mn_import_keys_file: Array<KeyImportLine> | null;
   mn_detach_key: boolean;
   mn_keys: Array<MasternodeKeyInfo>;
   mn_reveal_key: RevealedMasternodeKey;
@@ -5744,6 +7121,7 @@ export type CommandResults = {
   gift_card_accounts: Array<GiftStoredAccount>;
   gift_card_signup: GiftAccount;
   gift_card_open_terms: null;
+  gift_card_open_link: null;
   gift_card_verify_email: GiftAccount;
   gift_card_sign_in: GiftAccount;
   gift_card_sign_out: GiftAccount;
@@ -5772,7 +7150,10 @@ export type CommandResults = {
   ctx_gift_card_delete_order: null;
   ctx_gift_card_details: CtxOrderDetails;
   ctx_gift_card_orders: Array<CtxOrder>;
+  ctx_gift_card_post_due: CtxPaymentRetry;
   ctx_gift_card_draft: number;
+  ctx_gift_card_open_request: Bip70Open;
+  ctx_gift_card_request_broadcast: Bip70Payment;
   ctx_gift_card_broadcast: BroadcastOutcome;
   cardsrelay_gift_card_login: null;
   cardsrelay_gift_card_verify: CardsRelayAccount;
@@ -5789,6 +7170,7 @@ export type CommandResults = {
   cardsrelay_gift_card_delete_order: null;
   cardsrelay_gift_card_draft: number;
   cardsrelay_gift_card_broadcast: BroadcastOutcome;
+  cardsrelay_gift_card_pay_shielded: BroadcastOutcome;
   bitrefill_gift_card_account: BitrefillAccount;
   bitrefill_gift_card_resume: BitrefillAccount;
   bitrefill_gift_card_sign_in: BitrefillAccount;
@@ -5804,14 +7186,26 @@ export type CommandResults = {
   bitrefill_gift_card_open_claim: null;
   bitrefill_gift_card_draft: number;
   bitrefill_gift_card_broadcast: BroadcastOutcome;
+  explore_status: ExploreStatus;
+  explore_consent: ExploreStatus;
+  explore_sync: ExploreStatus;
+  explore_merchants: MerchantPage;
+  explore_merchant: MerchantDetail | null;
+  explore_atms: AtmPage;
+  explore_places: Array<Place>;
+  explore_territories: Array<string>;
+  explore_logo: string | null;
+  explore_open: null;
+  explore_open_buy: null;
   dex_assets: DexCatalog;
   dex_quote: DexQuote;
+  dex_preview_assets: DexCatalog;
+  dex_preview_quote: DexQuote;
   dex_sell_max: DexQuote | null;
   dex_orders: Array<DexOrder>;
   dex_refresh_order: DexOrder;
   dex_prepare_sell_draft: number;
   dex_sell_broadcast: BroadcastOutcome;
-  dex_record_sell_order: DexOrder;
   dex_open_explorer: null;
   bip70_open: Bip70Open;
   bip70_draft: number;
@@ -5844,11 +7238,13 @@ export type CommandName = keyof CommandResults;
 export const COMMANDS: Record<CommandName, string> = {
   launch_info: "app",
   recent_notices: "app",
+  take_held_transactions: "app",
   startup_mark: "app",
   ui_settings: "app",
   set_ui_settings: "app",
   open_releases_page: "app",
   open_project_link: "app",
+  open_logs_directory: "app",
   quit_app: "app",
   restart_app: "app",
   probe_unlisted: "app",
@@ -5882,10 +7278,16 @@ export const COMMANDS: Record<CommandName, string> = {
   authorize_set: "vault",
   revoke_grant: "vault",
   reveal_mnemonic: "vault",
+  phrase_backups: "vault",
+  check_new_phrase: "vault",
+  reveal_lost_phrase: "vault",
+  confirm_phrase_backup: "vault",
+  drop_phrase_check: "vault",
+  adopt_phrase_backups: "vault",
   quick_unlock_provider: "vault",
   device_approval_eligible: "vault",
   enroll_quick_unlock: "vault",
-  unlock_with_device: "vault",
+  quick_unlock: "vault",
   remove_quick_unlock: "vault",
   quick_unlock_policy: "vault",
   payment_authentication: "vault",
@@ -5893,15 +7295,39 @@ export const COMMANDS: Record<CommandName, string> = {
   set_quick_unlock_spend_limit: "vault",
   recover_with_mnemonic: "vault",
   destroy_vault: "vault",
+  device_unlock_status: "vault",
+  device_unlock_pin_probe: "vault",
+  create_vault_with_device: "vault",
+  unlock_with_device: "vault",
+  add_passphrase: "vault",
+  recover_with_device: "vault",
+  enroll_biometric_unlock: "vault",
+  unlock_with_biometrics: "vault",
+  remove_biometric_unlock: "vault",
+  create_vault_with_pin: "vault",
+  unlock_with_pin: "vault",
+  change_pin: "vault",
+  reset_pin_with_biometric: "vault",
+  replace_lost_pin: "vault",
+  pin_to_passphrase: "vault",
+  passphrase_to_pin: "vault",
+  device_to_pin: "vault",
+  recover_with_pin: "vault",
+  start_over_with_pin: "vault",
+  set_pin_biometric: "vault",
   generate_mnemonic: "vault",
   check_mnemonic: "vault",
   list_wallets: "wallets",
+  wallet_names: "wallets",
   wallet_info: "wallets",
   balance: "wallets",
   wallet_scan_height: "wallets",
   create_wallet: "wallets",
   import_wallet: "wallets",
   trezor_account: "wallets",
+  trezor_prompt: "wallets",
+  trezor_cancel: "wallets",
+  trezor_reply: "wallets",
   import_trezor_account: "wallets",
   trezor_verify_address: "wallets",
   trezor_message_supported: "wallets",
@@ -5930,6 +7356,12 @@ export const COMMANDS: Record<CommandName, string> = {
   delete_address_book_entry: "wallets",
   set_tx_label: "wallets",
   tx_label: "wallets",
+  tx_notes: "wallets",
+  home_pools: "wallets",
+  set_home_pools: "wallets",
+  set_tx_note: "wallets",
+  set_tx_tax_category: "wallets",
+  import_tx_notes: "wallets",
   tx_message: "wallets",
   sync_status: "chain",
   peers: "chain",
@@ -5943,7 +7375,11 @@ export const COMMANDS: Record<CommandName, string> = {
   reset_chain_data: "chain",
   set_birth_height: "chain",
   start_spv: "chain",
+  sync_wait: "chain",
+  answer_wifi: "chain",
+  wifi_import_ended: "chain",
   stop_spv: "chain",
+  payment_sync: "chain",
   spv_running: "chain",
   spv_state: "chain",
   dashpay_startup: "chain",
@@ -5967,6 +7403,8 @@ export const COMMANDS: Record<CommandName, string> = {
   backup_wallet: "backup",
   restore_backup: "backup",
   automatic_backups: "backup",
+  backups: "backup",
+  share_backup: "backup",
   automatic_backup_failures: "backup",
   backup_directory: "backup",
   open_backup_directory: "backup",
@@ -5991,6 +7429,7 @@ export const COMMANDS: Record<CommandName, string> = {
   draft_estimate: "send",
   draft_prepare: "send",
   draft_broadcast: "send",
+  draft_waits: "send",
   draft_abandon: "send",
   prepared_summary: "send",
   draft_create_unsigned: "send",
@@ -6062,11 +7501,16 @@ export const COMMANDS: Record<CommandName, string> = {
   token_balances: "identity",
   token_history: "identity",
   token_add: "identity",
+  token_add_cancel: "identity",
   token_remove: "identity",
+  shielded_token_quote: "identity",
+  token_transfer: "identity",
   marketplace_set_price: "identity",
   marketplace_delist: "identity",
   marketplace_purchase: "identity",
   marketplace_transfer: "identity",
+  old_identity_check: "identity",
+  old_identity_transfer: "identity",
   credits_cost_table: "identity",
   credits_top_up_quote: "identity",
   credits_top_up: "identity",
@@ -6083,6 +7527,8 @@ export const COMMANDS: Record<CommandName, string> = {
   credits_withdrawals: "identity",
   platform_addresses: "identity",
   platform_activity: "identity",
+  incoming_transfers: "identity",
+  purchase_moves: "identity",
   platform_addresses_sync: "identity",
   platform_move_to_core_quote: "identity",
   platform_shield_quote: "identity",
@@ -6126,9 +7572,13 @@ export const COMMANDS: Record<CommandName, string> = {
   shielded_receive_address: "identity",
   shielded_fundraising: "identity",
   reveal_shielded_viewing_key: "identity",
+  shielded_new_address: "identity",
   shield_quote: "identity",
   shield_payment_quote: "identity",
   shield_payment: "identity",
+  earlier_payments: "identity",
+  earlier_warned: "identity",
+  answer_earlier_payment: "identity",
   shield_from_core: "identity",
   shield_mixed_quote: "identity",
   stuck_shield_fundings: "identity",
@@ -6140,6 +7590,13 @@ export const COMMANDS: Record<CommandName, string> = {
   unshield_to_core: "identity",
   unshield_to_platform_quote: "identity",
   unshield_to_platform: "identity",
+  shielded_move_quote: "identity",
+  shielded_most: "identity",
+  shielded_move: "identity",
+  shielded_move_finish: "identity",
+  shielded_move_dismiss: "identity",
+  stop_purchase_moves: "identity",
+  shielded_moves: "identity",
   shielded_history: "identity",
   unfinished_transfers: "identity",
   finish_transfer: "identity",
@@ -6167,6 +7624,11 @@ export const COMMANDS: Record<CommandName, string> = {
   dashpay_mark_read: "social",
   dashpay_unread_count: "social",
   dashpay_profile: "social",
+  dashpay_tip_addresses: "social",
+  dashpay_preview_tip_address: "social",
+  dashpay_update_tip_address: "social",
+  dashpay_unowned_tip_addresses: "social",
+  dashpay_replace_tip_addresses: "social",
   dashpay_profile_limits: "social",
   dashpay_update_profile: "social",
   dashpay_prepare_avatar: "social",
@@ -6185,6 +7647,12 @@ export const COMMANDS: Record<CommandName, string> = {
   app_connect_list: "connect",
   app_connect_disconnect_quote: "connect",
   app_connect_disconnect: "connect",
+  app_sign_sheet: "connect",
+  app_sign_approve: "connect",
+  app_sign_retry_broadcast: "connect",
+  app_sign_deny: "connect",
+  app_sign_return: "connect",
+  app_sign_dismiss: "connect",
   console_commands: "console",
   console_redact: "console",
   console_execute: "console",
@@ -6200,11 +7668,34 @@ export const COMMANDS: Record<CommandName, string> = {
   open_file: "files",
   save_file_as: "files",
   choose_file_path: "files",
+  forget_picked_file: "files",
   screen_scan_mode: "scan",
   scan_qr_file: "scan",
   scan_qr_image: "scan",
   scan_qr_screen: "scan",
   cancel_screen_scan: "scan",
+  device_info: "device",
+  device_haptic: "device",
+  device_share: "device",
+  device_set_status_bar: "device",
+  device_open_maps: "device",
+  device_notifications: "device",
+  device_notify: "device",
+  device_paste_text: "device",
+  device_paste_hint: "device",
+  device_paste_button: "device",
+  device_copy_secret: "device",
+  device_open_app_settings: "device",
+  device_open_location_settings: "device",
+  device_set_screen_bright: "device",
+  device_locate: "device",
+  device_metered: "device",
+  device_uncover: "device",
+  device_page_loaded: "device",
+  device_set_texts: "device",
+  device_scanner_start: "device",
+  device_scanner_stop: "device",
+  device_scanner_torch: "device",
   governance_sync_enabled: "governance",
   governance_set_sync_enabled: "governance",
   governance_sync_state: "governance",
@@ -6239,6 +7730,8 @@ export const COMMANDS: Record<CommandName, string> = {
   mn_untrack: "masternodes",
   mn_set_label: "masternodes",
   mn_attach_key: "masternodes",
+  mn_import_keys: "masternodes",
+  mn_import_keys_file: "masternodes",
   mn_detach_key: "masternodes",
   mn_keys: "masternodes",
   mn_reveal_key: "masternodes",
@@ -6293,6 +7786,7 @@ export const COMMANDS: Record<CommandName, string> = {
   gift_card_accounts: "gift_cards",
   gift_card_signup: "gift_cards",
   gift_card_open_terms: "gift_cards",
+  gift_card_open_link: "gift_cards",
   gift_card_verify_email: "gift_cards",
   gift_card_sign_in: "gift_cards",
   gift_card_sign_out: "gift_cards",
@@ -6321,7 +7815,10 @@ export const COMMANDS: Record<CommandName, string> = {
   ctx_gift_card_delete_order: "gift_cards",
   ctx_gift_card_details: "gift_cards",
   ctx_gift_card_orders: "gift_cards",
+  ctx_gift_card_post_due: "gift_cards",
   ctx_gift_card_draft: "gift_cards",
+  ctx_gift_card_open_request: "gift_cards",
+  ctx_gift_card_request_broadcast: "gift_cards",
   ctx_gift_card_broadcast: "gift_cards",
   cardsrelay_gift_card_login: "gift_cards",
   cardsrelay_gift_card_verify: "gift_cards",
@@ -6338,6 +7835,7 @@ export const COMMANDS: Record<CommandName, string> = {
   cardsrelay_gift_card_delete_order: "gift_cards",
   cardsrelay_gift_card_draft: "gift_cards",
   cardsrelay_gift_card_broadcast: "gift_cards",
+  cardsrelay_gift_card_pay_shielded: "gift_cards",
   bitrefill_gift_card_account: "gift_cards",
   bitrefill_gift_card_resume: "gift_cards",
   bitrefill_gift_card_sign_in: "gift_cards",
@@ -6353,14 +7851,26 @@ export const COMMANDS: Record<CommandName, string> = {
   bitrefill_gift_card_open_claim: "gift_cards",
   bitrefill_gift_card_draft: "gift_cards",
   bitrefill_gift_card_broadcast: "gift_cards",
+  explore_status: "explore",
+  explore_consent: "explore",
+  explore_sync: "explore",
+  explore_merchants: "explore",
+  explore_merchant: "explore",
+  explore_atms: "explore",
+  explore_places: "explore",
+  explore_territories: "explore",
+  explore_logo: "explore",
+  explore_open: "explore",
+  explore_open_buy: "explore",
   dex_assets: "dex",
   dex_quote: "dex",
+  dex_preview_assets: "dex",
+  dex_preview_quote: "dex",
   dex_sell_max: "dex",
   dex_orders: "dex",
   dex_refresh_order: "dex",
   dex_prepare_sell_draft: "dex",
   dex_sell_broadcast: "dex",
-  dex_record_sell_order: "dex",
   dex_open_explorer: "dex",
   bip70_open: "bip70",
   bip70_draft: "bip70",
@@ -6406,6 +7916,8 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "app.no_qr_code",
   "app.screen_capture_unavailable",
   "app.screen_capture",
+  "app.device_unsupported",
+  "app.device",
   "app.network_busy",
   "app.network_switch_failed",
   "app.explorer_open",
@@ -6424,6 +7936,31 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "app.transfer_preparing",
   "app.shared_send_off",
   "app.shared_send_unsupported",
+  "app.device_unlock_unavailable",
+  "app.device_unlock_unsupported",
+  "app.device_unlock_cancelled",
+  "app.device_unlock_locked_out",
+  "app.device_unlock_key_lost",
+  "app.device_unlock_timeout",
+  "app.device_unlock_failed",
+  "app.device_unlock_not_protected",
+  "app.device_unlock_required",
+  "app.device_unlock_restart",
+  "app.device_unlock_recovery_unfinished",
+  "app.device_protected_backup",
+  "app.pin_wrong",
+  "app.pin_wait",
+  "app.pin_destroyed",
+  "app.pin_biometric_changed",
+  "app.pin_biometric_unavailable",
+  "app.pin_required",
+  "app.pin_not_protected",
+  "app.pin_rejected",
+  "app.pin_unavailable",
+  "app.pin_invalidated",
+  "app.new_pin_needed",
+  "app.restore_needed",
+  "app.new_pin_unsaved",
   "invalid_config",
   "invalid_argument",
   "network_not_open",
@@ -6491,6 +8028,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "vault.wallet_secret_exists",
   "vault.os_store_unavailable",
   "vault.corrupt",
+  "vault.change_unclear",
   "signer.locked",
   "signer.path_not_allowed",
   "signer.key_mismatch",
@@ -6510,6 +8048,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "send.outpoint_unavailable",
   "send.absurd_fee",
   "send.tx_too_large",
+  "send.too_long_mempool_chain",
   "send.invalid_change_address",
   "send.watch_only",
   "send.restored",
@@ -6535,6 +8074,8 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "compat.passphrase_required",
   "compat.wrong_passphrase",
   "compat.no_hd_chain",
+  "compat.no_private_keys",
+  "compat.unsupported_hd_material",
   "compat.network_mismatch",
   "compat.invalid_key_material",
   "compat.watch_only",
@@ -6542,6 +8083,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "compat.too_many_plain_keys",
   "compat.wallet_too_large",
   "compat.extra_hd_account",
+  "compat.not_flushed",
   "backup.vault_locked",
   "backup.passphrase_required",
   "backup.wrong_passphrase",
@@ -6605,6 +8147,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "platform.lease_revoked",
   "platform.lease_expired",
   "platform.feature_off",
+  "platform.sync_not_ready",
   "platform.not_implemented",
   "platform.price_changed",
   "platform.not_for_sale",
@@ -6620,6 +8163,9 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "registration.islock_timeout",
   "registration.recoverable",
   "registration.already_has_username",
+  "registration.identity_found",
+  "registration.identity_out_of_reach",
+  "registration.identity_unchecked",
   "registration.unsupported",
   "registration.funded_elsewhere",
   "registration.funding_cancelled",
@@ -6629,6 +8175,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "registration.quote_changed",
   "registration.refunded",
   "registration.payment_consumed",
+  "registration.registered_elsewhere",
   "name.invalid",
   "name.taken",
   "name.contest_open",
@@ -6661,6 +8208,20 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "connect.plan_changed",
   "connect.send_failed",
   "connect.failed",
+  "sign.network",
+  "sign.unsupported",
+  "sign.invalid",
+  "sign.stale",
+  "sign.unknown_identity",
+  "sign.wrong_wallet",
+  "sign.no_eligible_key",
+  "sign.fee_too_high",
+  "sign.answered",
+  "sign.credits",
+  "sign.broadcast_failed",
+  "sign.outcome_unknown",
+  "sign.nothing_to_retry",
+  "sign.rejected",
   "avatar.too_large",
   "avatar.unsupported",
   "avatar.fetch_failed",
@@ -6676,6 +8237,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "credits.recipient_invalid",
   "credits.send_out_of_range",
   "credits.quote_changed",
+  "credits.tip_changed",
   "credits.fund_pending",
   "credits.too_many_inputs",
   "credits.coins_changed",
@@ -6695,6 +8257,14 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "shielded.too_many_inputs",
   "shielded.too_many_notes",
   "shielded.unrecorded_spend",
+  "shielded.tip_pending",
+  "shielded.earlier_open",
+  "shielded.earlier_unconfirmed",
+  "shielded.earlier_arrived",
+  "shielded.earlier_unchecked",
+  "shielded.paid_since",
+  "shielded.paid_since_unread",
+  "shielded.spend_pending",
   "shielded.spend_refused",
   "shielded.mixing_active",
   "shielded.nothing_to_move",
@@ -6762,4 +8332,94 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "rates.throttled",
   "rates.off",
   "rates.storage",
+];
+
+/** The commands a locked wallet answers (dw-app `locked::ALLOWED` gives each one's reason); it refuses every other. */
+export const LOCKED_COMMANDS: readonly CommandName[] = [
+  "launch_info",
+  "startup_mark",
+  "ui_settings",
+  "set_ui_settings",
+  "open_releases_page",
+  "open_project_link",
+  "quit_app",
+  "restart_app",
+  "open_network",
+  "active_network",
+  "get_network_choice",
+  "switch_network",
+  "restore_available",
+  "request_restore",
+  "keep_current_files",
+  "cancel_restore",
+  "finish_without_platform",
+  "recover_in_fresh_folder",
+  "lock_status",
+  "lock",
+  "auto_lock",
+  "unlock",
+  "unlock_mixing_only",
+  "unlock_with_pin",
+  "unlock_with_device",
+  "unlock_with_biometrics",
+  "quick_unlock_provider",
+  "quick_unlock",
+  "device_unlock_status",
+  "device_unlock_pin_probe",
+  "reset_pin_with_biometric",
+  "wallet_names",
+  "check_mnemonic",
+  "recover_with_mnemonic",
+  "recover_with_pin",
+  "start_over_with_pin",
+  "recover_with_device",
+  "forget_picked_file",
+  "drop_phrase_check",
+  "last_lock_report",
+  "leases",
+  "dispatch_status",
+  "end_flow",
+  "revoke_grant",
+  "draft_abandon",
+  "close_draft",
+  "trezor_cancel",
+  "bitrefill_gift_card_cancel_sign_in",
+  "start_spv",
+  "sync_wait",
+  "answer_wifi",
+  "wifi_import_ended",
+  "take_links",
+  "route_link",
+  "shell_sync",
+  "current_receive_address",
+  "build_payment_uri",
+  "qr_matrix",
+  "scan_qr_image",
+  "classify_address",
+  "device_info",
+  "device_metered",
+  "device_haptic",
+  "device_share",
+  "device_set_status_bar",
+  "device_open_maps",
+  "device_notifications",
+  "device_notify",
+  "device_paste_text",
+  "device_paste_hint",
+  "device_paste_button",
+  "device_copy_secret",
+  "device_open_app_settings",
+  "device_open_location_settings",
+  "device_set_screen_bright",
+  "device_locate",
+  "device_scanner_start",
+  "device_scanner_stop",
+  "device_scanner_torch",
+  "device_uncover",
+  "device_page_loaded",
+  "device_set_texts",
+  "selftest_report",
+  "selftest_checkpoint",
+  "selftest_unlock",
+  "selftest_link_routed",
 ];

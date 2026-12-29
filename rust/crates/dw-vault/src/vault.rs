@@ -116,6 +116,7 @@ use crate::vote::VoteSigner;
 use crate::{SignerError, VaultError};
 
 mod compat;
+mod copies;
 mod device;
 mod links;
 pub(crate) mod masternode;
@@ -498,10 +499,21 @@ fn window_purpose(purpose: &GrantPurpose) -> bool {
     matches!(
         purpose,
         GrantPurpose::Spend { .. }
+            | GrantPurpose::Payment { .. }
             | GrantPurpose::PlatformOp { .. }
             | GrantPurpose::ShieldPayment { .. }
             | GrantPurpose::MasternodeWithdraw { .. }
     )
+}
+
+/// How an open signing window ends by itself: at its deadline, or, on a host
+/// that keeps it until the wallet locks ([`Vault::keep_signing_window_until_locked`]),
+/// never by itself. Either way a lock, a sleep, a stale heartbeat, a
+/// credential change or the host ([`Vault::end_signing_window`]) ends it.
+#[derive(Clone, Copy)]
+enum WindowEnd {
+    At(Instant),
+    WithTheLock,
 }
 
 /// Opens a new window. The previous one ends first, with its grants and
@@ -511,7 +523,11 @@ fn window_purpose(purpose: &GrantPurpose) -> bool {
 fn arm_signing_window(inner: &mut Inner, clock: &dyn Clock) {
     clear_signing_window(inner);
     let mono = clock.monotonic();
-    inner.signing_deadline = Some(mono + Duration::from_secs(SIGNING_WINDOW_SECS));
+    inner.signing_window = Some(if inner.window_until_locked {
+        WindowEnd::WithTheLock
+    } else {
+        WindowEnd::At(mono + Duration::from_secs(SIGNING_WINDOW_SECS))
+    });
     inner.window_charged = 0;
     inner.sleep_sample = Some(SleepSample {
         wall: clock.wall(),
@@ -532,14 +548,15 @@ fn window_allowed(inner: &Inner) -> bool {
 /// it has beaten at least once.
 fn window_admits(inner: &Inner) -> bool {
     window_allowed(inner)
-        && inner.signing_deadline.is_some()
+        && inner.signing_window.is_some()
         && (!inner.heartbeat_required || inner.heartbeat.is_some())
 }
 
 fn clear_signing_window(inner: &mut Inner) {
     inner.window_generation = inner.window_generation.wrapping_add(1);
-    inner.signing_deadline = None;
+    inner.signing_window = None;
     inner.window_charged = 0;
+    inner.window_redeemed.clear();
     inner.sleep_sample = None;
     inner.grants.retain(|_, grant| !grant.from_window);
 }
@@ -561,7 +578,7 @@ fn observe_sleep(inner: &mut Inner, wall: SystemTime, mono: Instant) {
         clear_signing_window(inner);
         return;
     }
-    if inner.signing_deadline.is_some() {
+    if inner.signing_window.is_some() {
         inner.sleep_sample = Some(SleepSample { wall, mono });
     }
 }
@@ -573,10 +590,7 @@ fn settle_window(inner: &mut Inner, clock: &dyn Clock) {
 
 fn settle_window_at(inner: &mut Inner, wall: SystemTime, now: Instant) {
     observe_sleep(inner, wall, now);
-    if inner
-        .signing_deadline
-        .is_some_and(|deadline| now >= deadline)
-    {
+    if matches!(inner.signing_window, Some(WindowEnd::At(deadline)) if now >= deadline) {
         clear_signing_window(inner);
     }
 }
@@ -614,6 +628,8 @@ struct Inner {
     file: Option<VaultFile>,
     dek: Option<Key32>,
     scope: UnlockScope,
+    /// [`Vault::end_unlocks`] ran: no unlock installs a key any more.
+    ended: bool,
     /// The data key while the vault is locked with mixing continuing
     /// ([`Vault::lock_for_mixing`]); `dek` is `None` then. Only signers
     /// carrying [`KeySource::Mixing`] read it, and only the mixing signers
@@ -636,14 +652,22 @@ struct Inner {
     /// passphrase is checked or set. Device unlock restores its sealed copy.
     backup_kek: Option<BackupKek>,
     device_unlocked: bool,
-    /// When the post-unlock signing window ends, on the vault clock's
-    /// monotonic timeline. Memory only: not written, so a quit ends it.
-    /// A wall-clock change does not move it. Once cleared, only a new
-    /// passphrase unlock arms it again.
-    signing_deadline: Option<Instant>,
+    /// The open post-unlock signing window and how it ends by itself (its
+    /// deadline on the vault clock's monotonic timeline, or with the lock).
+    /// Memory only: not written, so a quit ends it. A wall-clock change does
+    /// not move it. Once cleared, only a new unlock arms it again.
+    signing_window: Option<WindowEnd>,
+    /// [`Vault::keep_signing_window_until_locked`] was called: a window armed
+    /// from now on has no deadline.
+    window_until_locked: bool,
     /// Duff already authorized from this window, across every credential-free
-    /// grant. Not refunded when a grant goes unused. Cleared with the window.
+    /// grant: given back for a grant revoked unredeemed, or for what a
+    /// redeemed one's ended lease left unused. Cleared with the window.
     window_charged: u64,
+    /// What each window grant redeemed in this window was charged, by grant
+    /// id: the most [`Vault::return_window_charge`] gives back for it, once.
+    /// Cleared with the window.
+    window_redeemed: HashMap<String, u64>,
     /// Clocks at the last look, for [`observe_sleep`].
     sleep_sample: Option<SleepSample>,
     /// The vault id the host said uses the signing window. Any other vault,
@@ -659,6 +683,8 @@ struct Inner {
     heartbeat_required: bool,
     /// [`Vault::attach_policy_commitments`]; none in tests and tools.
     commitments: Option<Arc<dyn PolicyCommitments>>,
+    /// `vault.dwv.replaced-*` copies beside the vault ([`VaultStatus`]).
+    replaced_copies: u32,
     /// The policy generation committed there for the vault in memory.
     policy_floor: Option<u64>,
     #[cfg(test)]
@@ -717,6 +743,14 @@ impl Inner {
             self.revoke(ops);
         }
     }
+
+    /// Ends every change that installed a key: after [`Vault::end_unlocks`] the key goes again
+    /// before anyone can use it.
+    fn keep_ended(&mut self, ops: &EpochGuard<'_>) {
+        if self.ended {
+            self.forget_key(ops);
+        }
+    }
 }
 
 pub(crate) struct Shared {
@@ -752,6 +786,21 @@ pub struct CheckedPassphraseChange {
     new: Zeroizing<Vec<u8>>,
     /// Slot P as checked: the vault id and its wrapped data key.
     slot: (Vec<u8>, crypto::Sealed),
+    copies_follow: bool,
+    /// Nobody can give the old passphrase any more
+    /// ([`Vault::check_lost_passphrase_change`]).
+    lost: bool,
+}
+
+impl CheckedPassphraseChange {
+    /// The new passphrase is one the user types: the copies the app made
+    /// under earlier ones follow it ([`Vault::old_copies_follow`]).
+    pub fn copies_follow(self) -> Self {
+        Self {
+            copies_follow: true,
+            ..self
+        }
+    }
 }
 
 impl std::fmt::Debug for CheckedPassphraseChange {
@@ -785,7 +834,11 @@ impl Vault {
         config: VaultConfig,
     ) -> Result<Self, VaultError> {
         let dir = dir.into();
+        if let Err(e) = file::finish_wipe(&dir) {
+            tracing::warn!(error = %e, "a wipe that stopped is still not finished");
+        }
         let file = file::read(&dir)?;
+        let replaced_copies = file::replaced_copies(&dir);
         if let Some(f) = &file
             && f.network != network_tag
         {
@@ -808,6 +861,7 @@ impl Vault {
                     file,
                     dek: None,
                     scope: UnlockScope::Full,
+                    ended: false,
                     mixing_dek: None,
                     epoch: 0,
                     high_water: 0,
@@ -815,8 +869,10 @@ impl Vault {
                     last_passphrase_at: None,
                     backup_kek: None,
                     device_unlocked: false,
-                    signing_deadline: None,
+                    signing_window: None,
+                    window_until_locked: false,
                     window_charged: 0,
+                    window_redeemed: HashMap::new(),
                     sleep_sample: None,
                     window_vault: None,
                     window_generation: 0,
@@ -824,6 +880,7 @@ impl Vault {
                     heartbeat_required: false,
                     commitments: None,
                     policy_floor: None,
+                    replaced_copies,
                     #[cfg(test)]
                     gate_log: None,
                 }),
@@ -946,6 +1003,75 @@ impl Vault {
         Ok(())
     }
 
+    /// [`Self::persist`] of a new way to open the vault (`slot_p`), with three answers:
+    ///
+    /// - `Ok`: a write held. The caller deletes the old way.
+    /// - An error of its own: nothing changed. The caller deletes the new way.
+    /// - [`VaultError::ChangeUnclear`]: either may open the vault after a restart. The
+    ///   caller deletes neither.
+    ///
+    /// A write that failed can have landed all the same (its folder was not synced): it
+    /// is tried again, and then the old file is written back. That is certain only once
+    /// such a write held too. Without it the old file is back under its name, but a
+    /// power cut can still bring the new one, whose secret may be a PIN's that nobody
+    /// knows: so that is unclear, not undone.
+    fn persist_or_undo(&self, writer: &WriteGuard<'_>, next: VaultFile) -> Result<(), VaultError> {
+        const TRIES: usize = 3;
+        let dir = &self.shared.dir;
+        let before = self.file_copy(writer)?;
+        for _ in 0..TRIES {
+            let Err(e) = self.persist(writer, next.clone()) else {
+                return Ok(());
+            };
+            // A write that fails before its move leaves the data key sealed under the new way.
+            file::remove_unfinished(dir);
+            match file::read(dir) {
+                Ok(Some(there)) if there.slot_p == next.slot_p => {}
+                // This write never landed, nor did one before it: the file would hold the new way.
+                Ok(Some(there)) if there.slot_p == before.slot_p => return Err(e),
+                // The file can't be read, so nothing is certain. On Windows each try more takes long.
+                _ if cfg!(windows) => return Err(VaultError::ChangeUnclear(e.to_string())),
+                _ => {}
+            }
+        }
+        let mut undone = Ok(());
+        for _ in 0..TRIES {
+            undone = file::write(dir, &before);
+            if undone.is_ok() {
+                return Err(VaultError::Storage(
+                    "the vault file did not hold, and the old one was written back".into(),
+                ));
+            }
+        }
+        file::remove_unfinished(dir);
+        undone.map_err(|e| VaultError::ChangeUnclear(e.to_string()))
+    }
+
+    /// [`Self::persist`] of a file that must not be left between two states: a
+    /// write that failed is tried again, and then what is on disk decides. A
+    /// file that landed although its write failed counts as written: with the
+    /// one before it in memory, the next write of any kind would put that back.
+    /// An error means the file is not there, or that it can't be read.
+    fn persist_or_read_back(
+        &self,
+        writer: &WriteGuard<'_>,
+        next: VaultFile,
+    ) -> Result<(), VaultError> {
+        let mut written = Ok(());
+        for _ in 0..3 {
+            written = self.persist(writer, next.clone());
+            if written.is_ok() {
+                return written;
+            }
+        }
+        if matches!(file::read(&self.shared.dir), Ok(Some(there)) if there == next) {
+            tracing::warn!("the vault file landed, though each of its writes failed");
+            self.inner().file = Some(next);
+            return Ok(());
+        }
+        written
+    }
+
     /// [`Self::persist`] of a file whose manifest is at `generation`: the
     /// file and the high-water mark are published together, so no reader
     /// checks the old file against the new mark. The policy generation is
@@ -1061,6 +1187,8 @@ impl Vault {
                 unsealed_links: false,
                 mixing_continues: false,
                 os_key_retirement_pending: false,
+                replaced_vault_copies: inner.replaced_copies,
+                backup_key: false,
             };
         };
         VaultStatus {
@@ -1079,7 +1207,15 @@ impl Vault {
             unsealed_links: self.links_unsealed(),
             mixing_continues: inner.mixing_dek.is_some(),
             os_key_retirement_pending: f.slot_p.is_some() && f.slot_o.is_some(),
+            replaced_vault_copies: inner.replaced_copies,
+            backup_key: Self::state_of(inner) == LockState::Unlocked && inner.backup_kek.is_some(),
         }
+    }
+
+    /// A vault with no record at all: no wallet's secrets, and no masternode
+    /// key added by hand. In-memory read.
+    pub fn holds_nothing(&self) -> bool {
+        (self.inner().file.as_ref()).is_some_and(|f| f.records.is_empty())
     }
 
     /// Current state. In-memory read; also drops expired grants.
@@ -1150,6 +1286,7 @@ impl Vault {
                         kdf,
                         salt: salt.to_vec(),
                         wrapped_dek,
+                        copies_follow: Some(false),
                     }),
                     None,
                 )
@@ -1189,11 +1326,16 @@ impl Vault {
         };
 
         if let Err(e) = file::write(&self.shared.dir, &vault_file) {
-            if let Some(o) = &vault_file.slot_o
-                && let Ok(service) = <[u8; 32]>::try_from(o.service.as_slice())
-                && let Err(cleanup) = self.shared.config.os_store.delete(&service, &o.label)
-            {
-                tracing::warn!(error = %cleanup, "could not remove the data key of a vault that was not created");
+            // The new file can be in place all the same. With a passphrase it stays: that opens it. Without one
+            // nothing does once its key is gone, so the file goes first.
+            if let Some(o) = &vault_file.slot_o {
+                if let Err(left) = file::remove_all(&self.shared.dir) {
+                    tracing::warn!(error = %left, "a vault that was not created may still be there; its key is kept");
+                } else if let Ok(service) = <[u8; 32]>::try_from(o.service.as_slice())
+                    && let Err(cleanup) = self.shared.config.os_store.delete(&service, &o.label)
+                {
+                    tracing::warn!(error = %cleanup, "could not remove the data key of a vault that was not created");
+                }
             }
             return Err(e);
         }
@@ -1211,6 +1353,7 @@ impl Vault {
             inner.last_passphrase_at = Some(now);
             arm_signing_window(&mut inner, self.clock());
         }
+        inner.keep_ended(&ops);
         let mut status = self.status_of(&inner);
         drop(inner);
         drop(ops);
@@ -1255,10 +1398,11 @@ impl Vault {
                 kdf,
                 salt: salt.to_vec(),
                 wrapped_dek: crypto::seal(&kek, &dek[..], &aad)?,
+                copies_follow: Some(false),
             });
             // Keep `slot_o` recorded until the OS-store copy is actually deleted,
             // so a failed delete or crash never orphans the key without a record.
-            self.persist(&writer, next)
+            self.persist_or_undo(&writer, next)
         })?;
         {
             let ops = self.epoch_guard();
@@ -1366,6 +1510,7 @@ impl Vault {
             } else {
                 clear_signing_window(&mut inner);
             }
+            inner.keep_ended(&ops);
             inner.file.as_ref().map(|f| f.vault_id.clone())
         };
         if let Some(vault_id) = vault_id {
@@ -1375,6 +1520,49 @@ impl Vault {
         self.try_retire_slot_o();
         // One snapshot after the OS-store call (see `encrypt`): a `lock()`
         // while it ran reports `Locked`, not the state before it.
+        Ok(self.status())
+    }
+
+    /// Unlocks with the slot B wrap key (biometric unlock on a phone), under
+    /// slot B's rules: only while the passphrase was entered within
+    /// [`PASSPHRASE_MAX_AGE_SECS`] (`PassphraseStale`), and
+    /// `QuickUnlockUnavailable` when the key opens no slot B; `Throttled`
+    /// while a typed attempt would be, and `CredentialRequired` after eight
+    /// failed attempts, as for a desktop device unlock; a desktop device
+    /// enrollment is `QuickUnlockUnavailable` here. The passphrase
+    /// is not known, so purposes that require it still ask for it and no
+    /// backup key is derived: backup files wait for a passphrase unlock.
+    pub fn unlock_quick(
+        &self,
+        wrap_key: &[u8],
+        scope: UnlockScope,
+    ) -> Result<VaultStatus, VaultError> {
+        let writer = self.writer();
+        let (link_dek, vault_id) = {
+            let ops = self.epoch_guard();
+            let mut inner = self.inner();
+            let f = inner.file.as_ref().ok_or(VaultError::NoVault)?;
+            // A desktop device enrollment opens only through `unlock_device`, which marks the
+            // session device-unlocked and opens no signing window.
+            if f.slot_b.as_ref().is_some_and(|slot| slot.device.is_some()) {
+                return Err(VaultError::QuickUnlockUnavailable);
+            }
+            device::check_throttle(f, self.now())?;
+            let dek = self.open_quick_key(&mut inner, wrap_key, None, 0)?;
+            let link_dek = Zeroizing::new(*dek);
+            inner.install_key(dek, scope, &ops);
+            if scope == UnlockScope::Full {
+                arm_signing_window(&mut inner, self.clock());
+            } else {
+                clear_signing_window(&mut inner);
+            }
+            inner.keep_ended(&ops);
+            (link_dek, inner.file.as_ref().map(|f| f.vault_id.clone()))
+        };
+        if let Some(vault_id) = vault_id {
+            self.sync_links_after_key(&link_dek, &vault_id);
+        }
+        drop(writer);
         Ok(self.status())
     }
 
@@ -1398,6 +1586,28 @@ impl Vault {
         let mut inner = self.inner();
         inner.forget_key(&ops);
         self.status_of(&inner)
+    }
+
+    /// For the app's quit, right before its lock: an unlock that is still deriving its key ends
+    /// `Locked`, as does any later one, for as long as this process has the vault open. No grant is
+    /// issued any more either. An unencrypted vault has nothing to unlock and works on.
+    pub fn end_unlocks(&self) {
+        self.inner().ended = true;
+    }
+
+    /// A change of the vault file, a new PIN or passphrase among them, or a
+    /// check of the passphrase is under way. [`Self::lock`] waits for some
+    /// of them only.
+    pub fn is_writing(&self) -> bool {
+        let writer = self.shared.writer.try_lock();
+        matches!(writer, Err(std::sync::TryLockError::WouldBlock))
+    }
+
+    /// Tests: a change of the vault file stays under way until the guard
+    /// drops.
+    #[cfg(any(test, feature = "fault-inject"))]
+    pub fn hold_writes_for_test(&self) -> impl Drop + '_ {
+        self.writer()
     }
 
     /// Auto-lock while CoinJoin mixes (dash-qt's mixing-only unlock): locks
@@ -1483,7 +1693,36 @@ impl Vault {
         let writer = self.writer();
         let (dek, _) = self.check_passphrase(&writer, old)?;
         let slot = self.slot_identity(&self.inner())?;
-        Ok(CheckedPassphraseChange { dek, new, slot })
+        Ok(CheckedPassphraseChange {
+            dek,
+            new,
+            slot,
+            copies_follow: false,
+            lost: false,
+        })
+    }
+
+    /// [`Self::check_passphrase_change`] for a vault whose passphrase nobody
+    /// can give any more (a phone lost the key it was kept under), while the
+    /// vault is open: the data key in memory stands for the old passphrase.
+    /// Refused while locked or open for mixing only. It proves nothing about
+    /// who asks: the caller decides that first.
+    pub fn check_lost_passphrase_change(
+        &self,
+        new: &[u8],
+    ) -> Result<CheckedPassphraseChange, VaultError> {
+        let new = new_passphrase(new)?;
+        let _writer = self.writer();
+        let inner = self.inner();
+        let slot = self.slot_identity(&inner)?;
+        let dek = Self::memory_dek(&inner)?;
+        Ok(CheckedPassphraseChange {
+            dek,
+            new,
+            slot,
+            copies_follow: false,
+            lost: true,
+        })
     }
 
     /// The second half of [`Self::change_passphrase`]: re-wraps the data key
@@ -1494,7 +1733,13 @@ impl Vault {
         &self,
         change: CheckedPassphraseChange,
     ) -> Result<VaultStatus, VaultError> {
-        let CheckedPassphraseChange { dek, new, slot } = change;
+        let CheckedPassphraseChange {
+            dek,
+            new,
+            slot,
+            copies_follow,
+            lost,
+        } = change;
         let writer = self.writer();
         {
             let inner = self.inner();
@@ -1519,10 +1764,15 @@ impl Vault {
             kdf,
             salt: salt.to_vec(),
             wrapped_dek: crypto::seal(&kek, &dek[..], &aad)?,
+            copies_follow: Some(copies_follow),
         });
         let retired = device::enrollment(&next);
         next.slot_b = None;
-        self.persist(&writer, next)?;
+        if lost {
+            self.persist_or_read_back(&writer, next)?;
+        } else {
+            self.persist_or_undo(&writer, next)?;
+        }
         {
             let ops = self.epoch_guard();
             let mut inner = self.inner();
@@ -1704,12 +1954,13 @@ impl Vault {
     /// - `None`: accepted on an unencrypted vault, and on a vault unlocked
     ///   with scope Full except for [`GrantPurpose::requires_credential`]
     ///   purposes, which need the passphrase whenever slot P exists. With
-    ///   slot P, a payment (`Spend`, `PlatformOp`, `MasternodeWithdraw`)
+    ///   slot P, a payment (`Payment`, `Spend`, `PlatformOp`,
+    ///   `MasternodeWithdraw`)
     ///   also needs the open signing window, within its sealed limit; a
     ///   limit of 0 admits none.
-    /// - `QuickUnlock`: the slot B wrap key. Issues `Spend`, `PlatformOp`,
-    ///   `SignMessage`, `Governance`, `MasternodeOp` and `MasternodeWithdraw`
-    ///   grants whose value
+    /// - `QuickUnlock` and `Device`: the slot B wrap key, or the device
+    ///   prompt's. Issues `Payment`, `Spend`, `PlatformOp`, `ShieldPayment`,
+    ///   `SignMessage` and `MasternodeWithdraw` grants whose value
     ///   ([`GrantPurpose::quick_unlock_value`]) is within the spending limit
     ///   (`QuickUnlockLimitExceeded` above it), only while the passphrase was
     ///   entered within [`PASSPHRASE_MAX_AGE_SECS`] (`PassphraseStale`).
@@ -1735,7 +1986,7 @@ impl Vault {
     /// single grant does. Every purpose must be allowed for the credential
     /// ([`Self::authorize`]) or none is issued. With `QuickUnlock` the sum
     /// of the grants' values must be within the spending limit (§3.7), so
-    /// "Accept and pay" (`[PlatformOp{0, accept_cost}, Spend{amount + fee}]`)
+    /// "Accept and pay" (`[PlatformOp{0, accept_cost}, Payment{amount + fee}]`)
     /// reaches the limit once. An empty set is `InvalidArgument`.
     pub fn authorize_set(
         &self,
@@ -1811,7 +2062,8 @@ impl Vault {
                     // Fails when the OS store cannot produce the data key.
                     self.full_dek()?;
                 };
-                if inner.device_unlocked {
+                let scan_only = purposes.iter().all(|p| *p == GrantPurpose::IdentityScan);
+                if inner.device_unlocked && !scan_only {
                     return Err(VaultError::CredentialRequired);
                 }
                 match Self::state_of(&inner) {
@@ -1907,7 +2159,9 @@ impl Vault {
     /// Stores one new grant per purpose, dropping expired ones; each gets
     /// its own copy of `key`. `from_window` marks the credential-free
     /// payment grants of the set, so closing the window drops them; another
-    /// purpose in the same set is not the window's.
+    /// purpose in the same set is not the window's. `Locked` once an
+    /// encrypted vault ended ([`Self::end_unlocks`]): a grant issued after
+    /// that lock would keep a copy of the key until the process ends.
     fn issue(
         &self,
         inner: &mut Inner,
@@ -1916,6 +2170,9 @@ impl Vault {
         key: Option<&Key32>,
         from_window: bool,
     ) -> Result<Vec<AuthGrant>, VaultError> {
+        if inner.ended && inner.file.as_ref().is_some_and(|f| f.slot_p.is_some()) {
+            return Err(VaultError::Locked);
+        }
         let now = self.now();
         inner.drop_expired_grants(now);
         let expires_at = now.saturating_add(self.shared.config.grant_ttl_secs);
@@ -1947,7 +2204,16 @@ impl Vault {
 
     /// Invalidates a grant. Unknown ids are ignored.
     pub fn revoke_grant(&self, grant_id: &str) {
-        self.inner().grants.remove(grant_id);
+        let mut inner = self.inner();
+        // Revoked before its redemption, a window grant signed nothing: what
+        // it was charged to the window is given back. Grants are dropped
+        // when their window ends, so it is this window's charge.
+        if let Some(issued) = inner.grants.remove(grant_id)
+            && issued.from_window
+            && let Some(value) = issued.grant.purpose.quick_unlock_value()
+        {
+            inner.window_charged = inner.window_charged.saturating_sub(value);
+        }
     }
 
     /// Checks that `grant_id` is live, of kind `expected` and bound to
@@ -1968,6 +2234,28 @@ impl Vault {
             return Err(VaultError::GrantPurposeMismatch);
         }
         Ok(issued)
+    }
+
+    /// Gives back to the signing window `unused` of what the window grant
+    /// `grant_id`, redeemed in this window, was charged: at most that charge,
+    /// and once. The caller ended the lease the grant became first, so the
+    /// unused part can sign nothing. Nothing for any other grant.
+    pub fn return_window_charge(&self, grant_id: &str, unused: u64) {
+        let mut inner = self.inner();
+        if let Some(charged) = inner.window_redeemed.remove(grant_id) {
+            inner.window_charged = inner.window_charged.saturating_sub(unused.min(charged));
+        }
+    }
+
+    /// Whether the live grant `grant_id` holds its own copy of the data key
+    /// (a credential authorised it while the vault held no full-scope key),
+    /// so its redemption makes a lease that lapses with that key; `None` for
+    /// a grant that is not live. Consumes nothing.
+    pub fn grant_holds_key(&self, grant_id: &str) -> Option<bool> {
+        let now = self.now();
+        let mut inner = self.inner();
+        inner.drop_expired_grants(now);
+        inner.grants.get(grant_id).map(|g| g.key.is_some())
     }
 
     /// Checks a grant without consuming it: it exists, has not expired, is of
@@ -2029,6 +2317,11 @@ impl Vault {
             .grants
             .remove(grant_id)
             .ok_or(VaultError::GrantInvalid)?;
+        if issued.from_window
+            && let Some(value) = issued.grant.purpose.quick_unlock_value()
+        {
+            inner.window_redeemed.insert(grant_id.to_owned(), value);
+        }
         Ok(GrantToken {
             purpose: issued.grant.purpose,
             wallet: issued.grant.wallet,
@@ -2108,7 +2401,8 @@ impl Vault {
     }
 
     /// The kind and credit cap of a grant that issues a `PlatformIdentity`
-    /// signer: a `PlatformOp`, `AppConnect` or `AppDisconnect` grant of `wallet`.
+    /// signer: a `PlatformOp`, `AppConnect`, `AppDisconnect` or `AppSign` grant
+    /// of `wallet`.
     fn identity_grant(
         &self,
         grant_id: &str,
@@ -2119,6 +2413,7 @@ impl Vault {
             GrantKind::PlatformOp,
             GrantKind::AppConnect,
             GrantKind::AppDisconnect,
+            GrantKind::AppSign,
         ] {
             match self.grant_purpose(grant_id, kind, Some(wallet)) {
                 Ok(GrantPurpose::PlatformOp { max_credits, .. }) => {
@@ -2129,6 +2424,9 @@ impl Vault {
                 }
                 Ok(GrantPurpose::AppDisconnect { max_credits, .. }) => {
                     return Ok((GrantKind::AppDisconnect, max_credits));
+                }
+                Ok(GrantPurpose::AppSign { .. }) => {
+                    return Ok((GrantKind::AppSign, 1));
                 }
                 Ok(_) => return Err(VaultError::GrantPurposeMismatch),
                 Err(VaultError::GrantPurposeMismatch) => last = VaultError::GrantPurposeMismatch,
@@ -2219,9 +2517,11 @@ impl Vault {
         let same_epoch = inner.epoch.ct_eq(&token.epoch);
         let window_ended = token.window.is_some_and(|window| {
             window != inner.window_generation
-                || inner
-                    .signing_deadline
-                    .is_none_or(|deadline| self.clock_mono() >= deadline)
+                || match inner.signing_window {
+                    None => true,
+                    Some(WindowEnd::At(deadline)) => self.clock_mono() >= deadline,
+                    Some(WindowEnd::WithTheLock) => false,
+                }
         });
         if !bool::from(same_vault) {
             TokenBinding::OtherVault
@@ -2622,17 +2922,37 @@ impl Vault {
     ) -> Result<RevealedMnemonic, VaultError> {
         let token = self.redeem_grant(grant_id, GrantKind::RevealSecret, Some(wallet))?;
         self.gated(VaultError::Locked, |op| {
-            let dek = self.key_for(op, &token)?;
-            let phrase = self
-                .read_record(&dek, &record_id(wallet, REC_MNEMONIC))?
-                .ok_or(VaultError::NoSecret)?;
-            let bip39_passphrase = self
-                .read_record(&dek, &record_id(wallet, REC_PASSPHRASE))?
-                .unwrap_or_default();
-            Ok(RevealedMnemonic {
-                phrase,
-                bip39_passphrase,
-            })
+            self.read_mnemonic(&self.key_for(op, &token)?, wallet)
+        })
+    }
+
+    /// [`Self::reveal_mnemonic`] for a vault whose passphrase nobody can give
+    /// any more (a phone lost the key it was kept under), with the key of the
+    /// open vault. Refused while locked or open for mixing only. It proves
+    /// nothing about who asks: the caller decides that first.
+    pub fn reveal_open_mnemonic(&self, wallet: &WalletId) -> Result<RevealedMnemonic, VaultError> {
+        if self.unencrypted() {
+            return Err(VaultError::NotEncrypted);
+        }
+        self.gated(VaultError::Locked, |op| {
+            self.read_mnemonic(&self.gated_dek(op)?, wallet)
+        })
+    }
+
+    fn read_mnemonic(
+        &self,
+        dek: &Key32,
+        wallet: &WalletId,
+    ) -> Result<RevealedMnemonic, VaultError> {
+        let phrase = self
+            .read_record(dek, &record_id(wallet, REC_MNEMONIC))?
+            .ok_or(VaultError::NoSecret)?;
+        let bip39_passphrase = self
+            .read_record(dek, &record_id(wallet, REC_PASSPHRASE))?
+            .unwrap_or_default();
+        Ok(RevealedMnemonic {
+            phrase,
+            bip39_passphrase,
         })
     }
 
@@ -2955,6 +3275,7 @@ impl Vault {
             (GrantPurpose::AppDisconnect { max_credits, .. }, SignerScope::PlatformIdentity) => {
                 max_credits != 0
             }
+            (GrantPurpose::AppSign { .. }, SignerScope::PlatformIdentity) => true,
             _ => false,
         };
         if !granted {
@@ -3370,6 +3691,22 @@ impl Vault {
         self.inner().heartbeat_required = true;
     }
 
+    /// The host ends the window itself when the user leaves it (a phone app
+    /// that goes to the background): from the next unlock the window has no
+    /// deadline and lasts until the wallet locks, or until the host, a
+    /// sleep, a stale heartbeat or a credential change ends it. What it
+    /// admits is unchanged: the user's setting, the sealed limit in total per
+    /// window, the purposes it ever covers. Only the phone app calls this;
+    /// the desktop app and the CLI keep the [`SIGNING_WINDOW_SECS`] deadline.
+    pub fn keep_signing_window_until_locked(&self) {
+        self.inner().window_until_locked = true;
+    }
+
+    /// [`Self::keep_signing_window_until_locked`] was called.
+    pub fn signing_window_until_locked(&self) -> bool {
+        self.inner().window_until_locked
+    }
+
     /// The user's "ask for my passphrase for every payment" for the vault
     /// `vault_id`, which the host stores: `allowed` is the signing window.
     /// The window admits grants only for the vault id allowed last, so a
@@ -3424,6 +3761,20 @@ impl Vault {
             return Err(VaultError::CredentialRequired);
         }
         Ok(())
+    }
+
+    /// Whether the live grant `grant_id` was issued against a credential, or
+    /// on a vault that has none to ask for: not from the signing window,
+    /// whose limit counts DASH alone. An id the vault no longer holds is
+    /// `GrantInvalid`. Consumes nothing.
+    pub fn grant_was_asked(&self, grant_id: &str) -> Result<bool, VaultError> {
+        let mut inner = self.inner();
+        settle_window(&mut inner, self.clock());
+        inner
+            .grants
+            .get(grant_id)
+            .map(|issued| !issued.from_window)
+            .ok_or(VaultError::GrantInvalid)
     }
 
     /// Whether `purposes` could still be issued with [`Credential::None`].
@@ -3544,8 +3895,10 @@ impl Vault {
     /// Forgot passphrase (IOS-014, DESIGN-opus §1.8).
     ///
     /// 1. Checks that `phrase` + `bip39_passphrase` derive `wallet` on this
-    ///    network, with standard BIP39 or else Dash Core's derivation
-    ///    (`RecoveryMismatch` when neither does, or the phrase is invalid).
+    ///    network, with standard BIP39 or else Dash Core's derivation, and
+    ///    that the current vault holds a seed for `wallet`
+    ///    (`RecoveryMismatch` when neither derives it, the phrase is invalid
+    ///    or the vault holds no seed for it).
     /// 2. Keeps a copy of the current file as `vault.dwv.replaced-<now>`:
     ///    the old secrets stay readable with the old passphrase.
     /// 3. Replaces the vault with a new one (new data key and vault id)
@@ -3578,35 +3931,10 @@ impl Vault {
         if old.slot_p.is_none() {
             return Err(VaultError::NotEncrypted);
         }
-        let lost: Vec<WalletId> = old
-            .records
-            .keys()
-            .filter_map(|k| seed_record_wallet(k))
-            .filter(|w| w != wallet)
-            .collect();
+        if !old.records.contains_key(&record_id(wallet, REC_SEED)) {
+            return Err(VaultError::RecoveryMismatch);
+        }
         let spend_limit_duffs = self.carried_spend_limit(&old);
-
-        let now = self.now();
-        let tag = &self.shared.tag;
-        let dek = crypto::random_key()?;
-        let vault_id: [u8; 16] = crypto::random_array()?;
-        let salt: [u8; SALT_LEN] = crypto::random_array()?;
-        let (kdf, kek) = crypto::derive_new_kek(
-            &pw,
-            &salt,
-            self.shared.config.kdf,
-            self.production_network(),
-        )?;
-        let slot_p = PassphraseSlot {
-            wrapped_dek: crypto::seal(
-                &kek,
-                &dek[..],
-                &file::slot_p_aad(&vault_id, tag, &kdf, &salt),
-            )?,
-            kdf,
-            salt: salt.to_vec(),
-        };
-        let backup_kek = BackupKek::of(kdf, &salt, &kek);
         let seed = encode_seed(&secret);
         let payloads: [(String, &[u8]); 3] = [
             (record_id(wallet, REC_MNEMONIC), &secret.mnemonic[..]),
@@ -3616,13 +3944,78 @@ impl Vault {
             ),
             (record_id(wallet, REC_SEED), &seed[..]),
         ];
+        let mut lost = self.replace(writer, old, &pw, &payloads, spend_limit_duffs)?;
+        lost.retain(|w| w != wallet);
+        Ok(lost)
+    }
+
+    /// Start over: [`Self::recover_with_mnemonic`] with no wallet carried
+    /// over. The new vault is empty, and every wallet whose seed was in the
+    /// old one is returned: watch-only until its file, keys or phrase is
+    /// imported. The old file is kept aside in the same way. What only the
+    /// old data key opens does not come back
+    /// (`sealed_kinds_tests` lists it). The spending limit is 0
+    /// until the user sets one. Needs an existing encrypted vault
+    /// (`NoVault`, `NotEncrypted`) that is locked (`InvalidArgument`), mixing
+    /// included: an open one can give its wallets another passphrase instead. The
+    /// caller has made sure who may ask, and that nothing opens this vault.
+    pub fn start_over(&self, new_passphrase_bytes: &[u8]) -> Result<Vec<WalletId>, VaultError> {
+        let pw = new_passphrase(new_passphrase_bytes)?;
+        let writer = self.writer();
+        let old = self.file_copy(&writer)?;
+        if old.slot_p.is_none() {
+            return Err(VaultError::NotEncrypted);
+        }
+        let open = {
+            let inner = self.inner();
+            Self::state_of(&inner) != LockState::Locked || inner.mixing_dek.is_some()
+        };
+        if open {
+            return Err(VaultError::InvalidArgument("the vault is open".into()));
+        }
+        self.replace(writer, old, &pw, &[], 0)
+    }
+
+    /// Replaces `old`, kept aside, with a vault that holds only `payloads`
+    /// under `pw`, unlocked. Returns the wallets whose seeds `old` held.
+    fn replace(
+        &self,
+        writer: WriteGuard<'_>,
+        old: VaultFile,
+        pw: &Zeroizing<Vec<u8>>,
+        payloads: &[(String, &[u8])],
+        spend_limit_duffs: u64,
+    ) -> Result<Vec<WalletId>, VaultError> {
+        let held: Vec<WalletId> = old
+            .records
+            .keys()
+            .filter_map(|k| seed_record_wallet(k))
+            .collect();
+        let now = self.now();
+        let tag = &self.shared.tag;
+        let dek = crypto::random_key()?;
+        let vault_id: [u8; 16] = crypto::random_array()?;
+        let salt: [u8; SALT_LEN] = crypto::random_array()?;
+        let (kdf, kek) =
+            crypto::derive_new_kek(pw, &salt, self.shared.config.kdf, self.production_network())?;
+        let slot_p = PassphraseSlot {
+            wrapped_dek: crypto::seal(
+                &kek,
+                &dek[..],
+                &file::slot_p_aad(&vault_id, tag, &kdf, &salt),
+            )?,
+            kdf,
+            salt: salt.to_vec(),
+            copies_follow: Some(false),
+        };
+        let backup_kek = BackupKek::of(kdf, &salt, &kek);
         let mut records = BTreeMap::new();
         let mut manifest = Manifest {
             generation: 1,
             records: BTreeMap::new(),
             policy: Some(1),
         };
-        for (id, payload) in &payloads {
+        for (id, payload) in payloads {
             let sealed = crypto::seal(&dek, payload, &file::record_aad(&vault_id, tag, id))?;
             manifest
                 .records
@@ -3655,10 +4048,11 @@ impl Vault {
             )?),
         };
 
-        // The `lost` wallets' seeds go with the old vault: drained first
+        // The seeds not in `payloads` go with the old vault: drained first
         // (DP2-02, Sol r3), as `wipe_wallet_secret`.
         let ops = self.drain_ops(&writer);
         file::keep_replaced_copy(&self.shared.dir, now)?;
+        self.inner().replaced_copies = file::replaced_copies(&self.shared.dir);
         file::write(&self.shared.dir, &next)?;
         // From here the old vault is replaced on disk; memory follows even
         // if the read-back check below fails, so nothing keeps using the
@@ -3673,12 +4067,13 @@ impl Vault {
             inner.last_passphrase_at = Some(now);
             arm_signing_window(&mut inner, self.clock());
             inner.policy_floor = None;
+            inner.keep_ended(&ops);
         }
         drop(ops);
         let disk = file::read(&self.shared.dir)?
             .ok_or_else(|| VaultError::Corrupt("vault file vanished after write".into()))?;
         verify_manifest(&disk, &dek, manifest.generation)?;
-        for (id, payload) in &payloads {
+        for (id, payload) in payloads {
             let read = disk.records.get(id).and_then(|sealed| {
                 crypto::open(&dek, sealed, &file::record_aad(&vault_id, tag, id))
             });
@@ -3694,7 +4089,7 @@ impl Vault {
         drop(writer);
         self.retire_device(device::enrollment(&old));
         self.try_retire_slot_o();
-        Ok(lost)
+        Ok(held)
     }
 
     /// The spending limit a recovery keeps from the vault it replaces. With
@@ -3715,19 +4110,51 @@ impl Vault {
     }
 
     /// Deletes the vault (IOS-009 "Delete All", IOS-109 wipe): the vault
-    /// file, its replaced copies and the slot O key in the OS store. The
+    /// file and the slot O key in the OS store. Replaced copies are kept:
+    /// they hold other wallets' seeds under an older passphrase. The
     /// host deletes its slot B item. Refused while the vault holds any
     /// record (`NotEmpty`): remove every wallet first. An encrypted vault
     /// needs the passphrase (`CredentialRequired` for any other credential;
     /// attempts are throttled); an unencrypted one needs none. Idempotent:
     /// without a vault it returns the `NoVault` status.
     pub fn destroy(&self, credential: Credential<'_>) -> Result<VaultStatus, VaultError> {
+        self.destroy_and(credential, false)
+    }
+
+    /// [`Self::destroy`] with the copies kept of replaced vault files
+    /// ([`VaultStatus::replaced_vault_copies`]). Each may hold the only copy
+    /// of a wallet's seed: only a wipe on a phone asks for this. An error means
+    /// that all of them are still there, and the vault too, so the wipe can be
+    /// tried again: they are deleted only once nothing else can fail. What can't
+    /// be deleted then, or is left when the app ends in between, goes when the
+    /// vault is opened next.
+    pub fn destroy_with_copies(
+        &self,
+        credential: Credential<'_>,
+    ) -> Result<VaultStatus, VaultError> {
+        self.destroy_and(credential, true)
+    }
+
+    fn destroy_and(
+        &self,
+        credential: Credential<'_>,
+        copies: bool,
+    ) -> Result<VaultStatus, VaultError> {
         let writer = self.writer();
+        let remove_files = || {
+            if !copies {
+                return file::remove_all(&self.shared.dir);
+            }
+            let removed = file::remove_all_and_copies(&self.shared.dir);
+            self.inner().replaced_copies = file::replaced_copies(&self.shared.dir);
+            removed
+        };
         let Some(current) = self.inner().file.clone() else {
             // Links kept before any vault go too ("Delete All").
             let mut links = self.links_guard();
             self.remove_links(&mut links)?;
             drop(links);
+            remove_files()?;
             drop(writer);
             return Ok(self.status());
         };
@@ -3748,7 +4175,7 @@ impl Vault {
         // a vault that is gone (review r1 #4).
         let mut links = self.links_guard();
         self.remove_links(&mut links)?;
-        file::remove_all(&self.shared.dir)?;
+        remove_files()?;
         {
             let ops = self.epoch_guard();
             let mut inner = self.inner();
@@ -3954,6 +4381,89 @@ mod tests {
         assert_eq!(*seen.borrow(), Some(Ok(())));
     }
 
+    /// The quit's lock while an unlock is under way: no key is left when it ends.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn an_unlock_under_way_at_the_quits_lock_ends_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let pw: &[u8] = b"correct horse";
+        let v = vault_with_wallet(dir.path(), Some(pw), 3);
+        let key = Zeroizing::new(**v.inner().dek.as_ref().unwrap());
+        let change = v
+            .authorize(
+                GrantPurpose::ChangeCredential,
+                None,
+                Credential::Passphrase(pw),
+            )
+            .unwrap();
+        // With a quick unlock enrolled the check re-seals its policy, which runs the hook.
+        v.enroll_quick_unlock(&change.id).unwrap();
+        v.lock();
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let hook = std::rc::Rc::clone(&ran);
+        PERSIST_HOOK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |v: &Vault| {
+                v.end_unlocks();
+                v.lock();
+                hook.set(true);
+            }))
+        });
+        let status = v.unlock(pw, UnlockScope::Full).unwrap();
+        assert!(ran.get(), "the lock came while the unlock ran");
+        assert_eq!(status.state, LockState::Locked);
+        assert!(!inner_holds(&v, &key), "no copy of the key stays");
+        assert!(v.inner().backup_kek.is_none());
+    }
+
+    /// The quit's lock while an approval's passphrase is being checked: no grant is issued, by the
+    /// passphrase or by a quick unlock, so none keeps a copy of the key. The next start approves again.
+    #[test]
+    fn an_approval_under_way_at_the_quits_lock_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let pw: &[u8] = b"correct horse";
+        let os_store = Arc::new(crate::MemoryOsStore::new());
+        let v = vault_with_wallet_in(dir.path(), &os_store, Some(pw), 3);
+        let change = v
+            .authorize(
+                GrantPurpose::ChangeCredential,
+                None,
+                Credential::Passphrase(pw),
+            )
+            .unwrap();
+        let quick = v.enroll_quick_unlock(&change.id).unwrap();
+        v.lock();
+        let spend = |v: &Vault, credential: Credential<'_>| {
+            v.authorize(
+                GrantPurpose::Spend { max_duffs: 1 },
+                Some(&[1; 32]),
+                credential,
+            )
+            .map(drop)
+        };
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let hook = std::rc::Rc::clone(&ran);
+        PERSIST_HOOK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |v: &Vault| {
+                v.end_unlocks();
+                v.lock();
+                hook.set(true);
+            }))
+        });
+        assert_eq!(
+            spend(&v, Credential::Passphrase(pw)),
+            Err(VaultError::Locked)
+        );
+        assert!(ran.get(), "the lock came while the passphrase was checked");
+        assert_eq!(
+            spend(&v, Credential::QuickUnlock(&quick)),
+            Err(VaultError::Locked)
+        );
+        assert!(v.inner().grants.is_empty());
+        drop(v);
+        let again = open_in(dir.path(), &os_store);
+        assert_eq!(spend(&again, Credential::Passphrase(pw)), Ok(()));
+    }
+
     /// App Connect needs the passphrase even with a valid quick unlock in
     /// range: the keys it hands out carry more than its fee.
     #[test]
@@ -3988,6 +4498,191 @@ mod tests {
             v.authorize(connect, wallet, Credential::Passphrase(pw))
                 .is_ok()
         );
+    }
+
+    /// Another program keeps the vault file open: the save says that it failed, the vault stays usable, and the
+    /// same save works afterwards.
+    #[test]
+    fn a_save_that_cannot_replace_the_file_is_reported_and_can_be_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_dir = dir.path().join("vault");
+        let store = Arc::new(crate::MemoryOsStore::new());
+        let v = vault_with_wallet_in(dir.path(), &store, None, 3);
+        let secret = WalletSecret {
+            mnemonic: Zeroizing::new(b"unused".to_vec()),
+            mnemonic_passphrase: Zeroizing::new(Vec::new()),
+            seed: Zeroizing::new([4; 64]),
+            derivation: SeedDerivation::Bip39,
+        };
+        let records = || file::read(&vault_dir).unwrap().unwrap().records.len();
+        let before = records();
+        crate::fault::arm(&vault_dir, crate::fault::Fault::Move);
+        assert!(v.store_wallet_secret(&[2; 32], &secret).is_err());
+        assert_eq!(records(), before);
+        assert_eq!(v.inner().file.as_ref().unwrap().records.len(), before);
+        v.store_wallet_secret(&[2; 32], &secret).unwrap();
+        assert!(records() > before);
+        drop(v);
+        assert!(open_in(dir.path(), &store).has_wallet_secret(&[2; 32]));
+    }
+
+    /// A change of the passphrase, its writes failing in this order: a `DirSync` lands all the same, a `Move`
+    /// changes nothing. Then its answer, and whether the new file is what is on disk.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Change {
+        Holds,
+        Undone,
+        Unclear { new_on_disk: bool },
+    }
+
+    const CHANGES: [(&[crate::fault::Fault], Change); 7] = {
+        use crate::fault::Fault::{DirSync, Move};
+        [
+            (&[DirSync], Change::Holds),
+            (&[DirSync; 2], Change::Holds),
+            (&[Move], Change::Undone),
+            (&[DirSync; 3], Change::Undone),
+            (&[DirSync; 5], Change::Undone),
+            // The old file is back under its name, but no folder sync ever held.
+            (&[DirSync; 6], Change::Unclear { new_on_disk: false }),
+            // The disk takes nothing more once the new file is there.
+            (
+                &[DirSync, Move, Move, Move, Move, Move],
+                Change::Unclear { new_on_disk: true },
+            ),
+        ]
+    };
+
+    impl Change {
+        fn check<T>(self, answer: Result<T, VaultError>, why: &str) {
+            match (self, answer) {
+                (Change::Holds, Ok(_))
+                | (Change::Undone, Err(VaultError::Storage(_)))
+                | (Change::Unclear { .. }, Err(VaultError::ChangeUnclear(_))) => {}
+                (_, Ok(_)) => panic!("{why}: said to hold"),
+                (_, Err(e)) => panic!("{why}: {e}"),
+            }
+        }
+
+        /// Whether the new way opens the vault after a restart, with another save before it or not.
+        fn new_opens(self, saved: bool) -> bool {
+            match self {
+                Change::Holds => true,
+                Change::Undone => false,
+                Change::Unclear { new_on_disk } => new_on_disk && !saved,
+            }
+        }
+    }
+
+    /// Each answer is what a restart shows, and the session goes on with the way that its vault takes.
+    #[test]
+    fn a_passphrase_change_says_what_opens_the_vault_after_a_restart() {
+        let (old, new): (&[u8], &[u8]) = (b"old pw", b"new pw");
+        for (faults, change) in CHANGES {
+            for saves in [false, true] {
+                let why = format!("{faults:?}, another save: {saves}");
+                let dir = tempfile::tempdir().unwrap();
+                let vault_dir = dir.path().join("vault");
+                let store = Arc::new(crate::MemoryOsStore::new());
+                let v = vault_with_wallet_in(dir.path(), &store, Some(old), 3);
+                for fault in faults {
+                    crate::fault::arm(&vault_dir, *fault);
+                }
+                change.check(v.change_passphrase(old, new), &why);
+                assert!(!vault_dir.join(file::TMP_NAME).exists(), "{why}");
+                let slot = |f: Option<VaultFile>| f.unwrap().slot_p;
+                let same = slot(file::read(&vault_dir).unwrap()) == slot(v.inner().file.clone());
+                assert_eq!(
+                    same,
+                    change != Change::Unclear { new_on_disk: true },
+                    "{why}"
+                );
+                let in_session = if change == Change::Holds { new } else { old };
+                v.lock();
+                if saves {
+                    assert!(v.unlock(b"typo", UnlockScope::Full).is_err(), "{why}");
+                }
+                v.unlock(in_session, UnlockScope::Full).expect(&why);
+                drop(v);
+                let v = open_in(dir.path(), &store);
+                let opens = if change.new_opens(saves) { new } else { old };
+                v.unlock(opens, UnlockScope::Full).expect(&why);
+                assert!(v.has_wallet_secret(&[1; 32]), "{why}");
+            }
+        }
+    }
+
+    /// The same for the first passphrase. The key in the system's store goes only once the change holds.
+    #[test]
+    fn an_encryption_says_what_opens_the_vault_after_a_restart() {
+        for (faults, change) in CHANGES {
+            for saves in [false, true] {
+                let why = format!("{faults:?}, another save: {saves}");
+                let dir = tempfile::tempdir().unwrap();
+                let vault_dir = dir.path().join("vault");
+                let store = Arc::new(crate::MemoryOsStore::new());
+                let v = vault_with_wallet_in(dir.path(), &store, None, 3);
+                let grant = v
+                    .authorize(GrantPurpose::ChangeCredential, None, Credential::None)
+                    .unwrap();
+                for fault in faults {
+                    crate::fault::arm(&vault_dir, *fault);
+                }
+                change.check(v.encrypt(b"new pw", &grant.id), &why);
+                assert!(!vault_dir.join(file::TMP_NAME).exists(), "{why}");
+                let holds = change == Change::Holds;
+                assert_eq!(store.len(), usize::from(!holds), "{why}");
+                let state = |encrypted| match encrypted {
+                    true => LockState::Locked,
+                    false => LockState::Unencrypted,
+                };
+                assert_eq!(v.lock_state(), state(holds), "{why}");
+                if saves && !holds {
+                    let secret = WalletSecret {
+                        mnemonic: Zeroizing::new(b"unused".to_vec()),
+                        mnemonic_passphrase: Zeroizing::new(Vec::new()),
+                        seed: Zeroizing::new([4; 64]),
+                        derivation: SeedDerivation::Bip39,
+                    };
+                    v.store_wallet_secret(&[2; 32], &secret).expect(&why);
+                }
+                drop(v);
+                let v = open_in(dir.path(), &store);
+                let encrypted = change.new_opens(saves);
+                assert_eq!(v.lock_state(), state(encrypted), "{why}");
+                if encrypted {
+                    v.unlock(b"new pw", UnlockScope::Full).expect(&why);
+                }
+                assert!(v.has_wallet_secret(&[1; 32]), "{why}");
+            }
+        }
+    }
+
+    /// The new file is in place when its write fails. Without a passphrase neither it nor its key stays, and
+    /// creating again works. With one it stays, and the passphrase opens it.
+    #[test]
+    fn a_creation_that_fails_leaves_no_vault_that_nothing_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_dir = dir.path().join("vault");
+        let store = Arc::new(crate::MemoryOsStore::new());
+        let v = open_in(dir.path(), &store);
+        crate::fault::arm(&vault_dir, crate::fault::Fault::DirSync);
+        assert!(v.create(None).is_err());
+        assert!(file::read(&vault_dir).unwrap().is_none());
+        assert!(store.is_empty());
+        v.create(None).unwrap();
+        assert_eq!(store.len(), 1);
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::MemoryOsStore::new());
+        let v = open_in(dir.path(), &store);
+        crate::fault::arm(&dir.path().join("vault"), crate::fault::Fault::DirSync);
+        assert!(v.create(Some(b"correct horse")).is_err());
+        assert!(store.is_empty());
+        drop(v);
+        let v = open_in(dir.path(), &store);
+        v.unlock(b"correct horse", UnlockScope::Full).unwrap();
+        assert!(store.is_empty());
     }
 
     /// A lower limit whose write fails (here after the new file reached the
@@ -4736,6 +5431,13 @@ mod tests {
         // full disk would.
         let blocker = vault_dir.join(file::TMP_NAME);
         std::fs::create_dir(&blocker).unwrap();
+        assert!(matches!(
+            v.unlock(b"wrong", UnlockScope::Full),
+            Err(VaultError::WrongPassphrase {
+                failed_attempts: 2,
+                ..
+            })
+        ));
         let unlocked = v.unlock(b"pw", UnlockScope::Full);
         let failures_on_disk = open().status().failed_attempts;
         v.lock();
@@ -4754,6 +5456,108 @@ mod tests {
         // The next successful write carries the reset counter.
         v.change_passphrase(b"pw", b"pw2").unwrap();
         assert_eq!(open().status().failed_attempts, 0);
+    }
+
+    /// The key in memory stands for a lost passphrase only while the vault is open in full: the new
+    /// passphrase then opens the same seed, and the old one no longer does.
+    #[test]
+    fn a_lost_passphrase_is_replaced_only_while_the_vault_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault_with_wallet(dir.path(), Some(b"old-pw"), 0x5a);
+        let w = [1u8; 32];
+        v.lock();
+        assert!(matches!(
+            v.check_lost_passphrase_change(b"new-pw"),
+            Err(VaultError::Locked)
+        ));
+        v.unlock(b"old-pw", UnlockScope::MixingOnly).unwrap();
+        assert!(matches!(
+            v.check_lost_passphrase_change(b"new-pw"),
+            Err(VaultError::MixingOnly)
+        ));
+        v.lock();
+        v.unlock(b"old-pw", UnlockScope::Full).unwrap();
+        assert!(v.check_lost_passphrase_change(b"").is_err());
+        let changed = v.check_lost_passphrase_change(b"new-pw").unwrap();
+        v.apply_passphrase_change(changed).unwrap();
+        v.lock();
+        assert!(v.unlock(b"old-pw", UnlockScope::Full).is_err());
+        v.unlock(b"new-pw", UnlockScope::Full).unwrap();
+        assert!(v.has_wallet_secret(&w));
+
+        // Not written at all: the old passphrase stays, in memory and on disk.
+        let tmp = dir.path().join("vault").join(file::TMP_NAME);
+        std::fs::create_dir(&tmp).unwrap();
+        let changed = v.check_lost_passphrase_change(b"third-pw").unwrap();
+        assert!(v.apply_passphrase_change(changed).is_err());
+        std::fs::remove_dir(&tmp).unwrap();
+        v.lock();
+        v.unlock(b"new-pw", UnlockScope::Full).unwrap();
+        // Written, though every try says it failed: the new one is in force, and no later write (a
+        // refused passphrase is counted in the file) puts the old one back.
+        for _ in 0..3 {
+            crate::fault::arm(&dir.path().join("vault"), crate::fault::Fault::DirSync);
+        }
+        let changed = v.check_lost_passphrase_change(b"third-pw").unwrap();
+        v.apply_passphrase_change(changed).unwrap();
+        v.lock();
+        assert!(v.unlock(b"new-pw", UnlockScope::Full).is_err());
+        let there = file::read(&dir.path().join("vault")).unwrap().unwrap();
+        assert_eq!(Some(&there), v.inner().file.as_ref());
+        v.unlock(b"third-pw", UnlockScope::Full).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let open = vault_with_wallet(dir.path(), None, 0x5a);
+        assert!(matches!(
+            open.check_lost_passphrase_change(b"new-pw"),
+            Err(VaultError::NotEncrypted)
+        ));
+    }
+
+    /// The open vault's key shows a wallet's phrase as a grant would, only while the vault is open in
+    /// full.
+    #[test]
+    fn the_open_vaults_key_shows_a_phrase_only_while_it_is_open_in_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault_with_wallet(dir.path(), Some(b"pw"), 0x5a);
+        let w = [1u8; 32];
+        let grant = v
+            .authorize(
+                GrantPurpose::RevealSecret,
+                Some(&w),
+                Credential::Passphrase(b"pw"),
+            )
+            .unwrap();
+        let expected = v.reveal_mnemonic(&w, &grant.id);
+        let open = v.reveal_open_mnemonic(&w);
+        match (&expected, &open) {
+            (Ok(expected), Ok(open)) => {
+                assert_eq!(expected.phrase, open.phrase);
+                assert_eq!(expected.bip39_passphrase, open.bip39_passphrase);
+            }
+            other => panic!("{:?}", (other.0.is_ok(), other.1.is_ok())),
+        }
+        assert!(matches!(
+            v.reveal_open_mnemonic(&[2u8; 32]),
+            Err(VaultError::NoSecret)
+        ));
+        v.lock();
+        assert!(matches!(
+            v.reveal_open_mnemonic(&w),
+            Err(VaultError::Locked)
+        ));
+        v.unlock(b"pw", UnlockScope::MixingOnly).unwrap();
+        assert!(matches!(
+            v.reveal_open_mnemonic(&w),
+            Err(VaultError::MixingOnly)
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let open = vault_with_wallet(dir.path(), None, 0x5a);
+        assert!(matches!(
+            open.reveal_open_mnemonic(&w),
+            Err(VaultError::NotEncrypted)
+        ));
     }
 
     /// Review DW-E0-03 r3 m3: a passphrase change ends the epoch. Grants

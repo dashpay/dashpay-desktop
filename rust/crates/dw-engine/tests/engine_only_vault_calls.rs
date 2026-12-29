@@ -9,13 +9,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Call forms, so unrelated identifiers do not match.
-const FORBIDDEN: [&str; 6] = [
+const FORBIDDEN: [&str; 8] = [
     "dashpay_crypto_signer(",
     "scan_key(",
     "scan_key_held(",
     "master_key(",
     "VaultScanKey",
     "open_backup_bundle(",
+    "seal_shielded_metadata(",
+    "open_shielded_metadata(",
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

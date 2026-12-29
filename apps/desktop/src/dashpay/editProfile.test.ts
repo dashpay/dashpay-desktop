@@ -191,7 +191,7 @@ describe("EditProfileModel: saving (D8–D10)", () => {
     );
     expect(saveErrorText(appError("profile.empty"))).toBe(EDIT_COPY.empty);
     expect(saveErrorText(appError("platform.insufficient_credits"))).toBe(EDIT_COPY.errors.credits);
-    expect(saveErrorText(appError("internal", null, "boom"))).toBe("boom");
+    expect(saveErrorText(appError("internal", null, "boom"))).toBe("Something went wrong (internal).");
     expect(prepareErrorText(appError("avatar.fetch_failed"), "gravatar")).toBe(EDIT_COPY.errors.gravatarFailed);
     expect(prepareErrorText(appError("avatar.fetch_failed"), "url")).toBe(EDIT_COPY.errors.urlFailed);
     expect(prepareErrorText(appError("invalid_argument"), "url")).toBe(EDIT_COPY.errors.urlInvalid);
@@ -200,7 +200,7 @@ describe("EditProfileModel: saving (D8–D10)", () => {
 });
 
 describe("EditProfileModel: leaving with changes (D11)", () => {
-  it("AND-097 closing with changes asks; Keep Editing stays, Discard closes", () => {
+  it("AND-097 closing with changes asks; Keep editing stays, Discard closes", () => {
     const { m } = setup();
     m.setDisplayName("Alice");
     m.requestClose();
@@ -396,7 +396,7 @@ describe("EditProfileModel: pictures (D2–D5, D13, D15)", () => {
     expect(m).toMatchObject({ picture: { kind: "keep" }, error: EDIT_COPY.errors.candidateGone, displayName: "Alice", canSave: true });
   });
 
-  it("any other invalid_argument keeps the new picture and shows the engine's text", async () => {
+  it("any other invalid_argument keeps the new picture and says why", async () => {
     const watchOnly = appError("invalid_argument", null, "invalid argument: the wallet only watches this identity; it cannot publish");
     const noUrl = appError("invalid_argument", null, `invalid argument: ${CANDIDATE_GONE[1]}`);
     const update = vi.fn().mockRejectedValueOnce(watchOnly).mockRejectedValueOnce(noUrl);
@@ -407,7 +407,7 @@ describe("EditProfileModel: pictures (D2–D5, D13, D15)", () => {
     let done = m.save();
     await authorize();
     await done;
-    expect(m).toMatchObject({ picture: { kind: "new", candidate: { id: "c-1" } }, error: watchOnly.message, canSave: true });
+    expect(m).toMatchObject({ picture: { kind: "new", candidate: { id: "c-1" } }, error: "This wallet only watches this account.", canSave: true });
     // The candidate's own refusal, the second of the two, still goes back to the published picture.
     done = m.save();
     await authorize();

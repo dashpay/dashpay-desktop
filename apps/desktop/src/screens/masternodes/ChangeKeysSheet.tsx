@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import type { MasternodeDetail, MasternodeRow, NetworkInfo, ProTxOperation, UpdateRegistrarRequest, WalletSummary } from "../../api/generated/types";
 import { useBackend } from "../../api/queries";
+import { useUi } from "../../app/ui";
 import { AmountText, DashButton } from "../../components/basics";
 import { Sheet } from "../../components/sheet";
 import { useDisplay } from "../../format/display";
@@ -27,9 +28,10 @@ import {
   unsentUpdate,
   type ChangeKeysForm,
 } from "../../masternodes/changeKeys";
-import { registrarLine } from "../../masternodes/model";
+import { registrarLine, rowName } from "../../masternodes/model";
+import { summaryMark } from "../../components/stepSummary";
 import { mnKeys, useMasternodeOperations, useMasternodesRefresh, usePendingAwareText } from "../../masternodes/queries";
-import { CredentialField, useCredential } from "./credential";
+import { CredentialField, CredentialFoot, useCredential } from "./credential";
 
 const P = "masternodes.myMasternodes.changeKeys";
 const DEBOUNCE_MS = 300;
@@ -60,7 +62,8 @@ export function ChangeKeysSheet({
 }) {
   const t = useT();
   const b = useBackend();
-  const sends = registrarUpdateSends(network);
+  const prefs = useUi((s) => s.prefs);
+  const sends = registrarUpdateSends(network, prefs);
   const shown = useDisplay(network);
   const refresh = useMasternodesRefresh();
   const ops = useMasternodeOperations(wallet.walletId);
@@ -157,6 +160,7 @@ export function ChangeKeysSheet({
     return (
       <Sheet title={t(`${P}.title`)} width="medium" testId="mn-change-keys-sheet" closable={!busy} onClose={onClose}>
         <UnsentUpdate
+          upTo={shown.withUnit(stuck.debit)}
           wallet={wallet}
           op={stuck}
           busy={busy}
@@ -224,7 +228,7 @@ export function ChangeKeysSheet({
             <TextField disabled={busy} testId="mn-change-payout-input" label={t(`${P}.payout.address`)} help={t(`${P}.payout.addressHelp`)} value={form.payoutAddress} error={errors.payoutAddress} onChange={(v) => set({ payoutAddress: v })} />
           )}
         </div>
-        <section className="card-l1 mg-change-review" data-testid="mn-change-review" aria-live="polite">
+        <section className="card-l1 mg-change-review" data-testid="mn-change-review" aria-live="polite" {...summaryMark(t("components.pinStep.changeKeys"), rowName(row), current ? shown.withUnit(current.totalDebit) : undefined)}>
           <h3 className="mg-section-title">{t(`${P}.review.title`)}</h3>
           {preview.isError && request !== null && debounced === live ? (
             <p className="mg-field-error" role="alert" data-testid="mn-change-preview-error">
@@ -241,7 +245,7 @@ export function ChangeKeysSheet({
                 ])}
                 <dt>{t(`${P}.review.fee`)}</dt>
                 <dd data-testid="mn-change-review-fee">
-                  <AmountText text={shown.compact(current.fee)} unitName={shown.name} />
+                  <AmountText text={shown.exact(current.fee)} unitName={shown.name} />
                 </dd>
               </dl>
               <p className="mg-muted mg-small mg-flush" data-testid="mn-change-signer">
@@ -262,20 +266,22 @@ export function ChangeKeysSheet({
             <p className="mg-muted mg-small mg-flush">{t(`${P}.review.checking`)}</p>
           ) : null}
         </section>
-        {sends ? <CredentialField c={credential} busy={busy} testId="mn-change" /> : <HeldLine />}
-        <footer className="mg-sheet-footer">
-          <span />
-          <span className="mg-actions">
-            <DashButton variant="tintedGray" size="medium" data-testid="mn-change-cancel" disabled={busy} onClick={onClose}>
-              {t("common.cancel")}
-            </DashButton>
-            {sends && (
-              <DashButton type="submit" variant="filledBlue" size="medium" data-testid="mn-change-send" disabled={busy || !signable || !credential.ready}>
-                {busy ? t(`${P}.sending`) : t(`${P}.send`)}
+        <CredentialFoot c={credential} asks={sends}>
+          {sends ? <CredentialField c={credential} busy={busy} testId="mn-change" /> : <HeldLine />}
+          <footer className="mg-sheet-footer">
+            <span />
+            <span className="mg-actions">
+              <DashButton variant="tintedGray" size="medium" data-testid="mn-change-cancel" disabled={busy} onClick={onClose}>
+                {t("common.cancel")}
               </DashButton>
-            )}
-          </span>
-        </footer>
+              {sends && (
+                <DashButton type="submit" variant="filledBlue" size="medium" data-testid="mn-change-send" disabled={busy || !signable || !credential.ready}>
+                  {busy ? t(`${P}.sending`) : t(`${P}.send`)}
+                </DashButton>
+              )}
+            </span>
+          </footer>
+        </CredentialFoot>
       </form>
     </Sheet>
   );
@@ -284,6 +290,7 @@ export function ChangeKeysSheet({
 /** A signed update that didn't go out: send it again under a grant for its debit, or discard it (MG-04 D7). */
 function UnsentUpdate({
   wallet,
+  upTo,
   op,
   sends,
   busy,
@@ -293,6 +300,8 @@ function UnsentUpdate({
   onClose,
 }: {
   wallet: WalletSummary;
+  /** The most its resend may take, as a PIN step for it says. */
+  upTo: string;
   op: ProTxOperation;
   sends: boolean;
   busy: boolean;
@@ -334,6 +343,7 @@ function UnsentUpdate({
     <form
       className="mg-sheet-body form-stack"
       data-testid="mn-change-unsent"
+      {...summaryMark(t("components.pinStep.resendUpdate", { amount: upTo }))}
       onSubmit={(e) => {
         e.preventDefault();
         if (sends) void act("resend");
@@ -343,33 +353,35 @@ function UnsentUpdate({
         <strong>{t(`${P}.notSent.title`)}</strong> {t(`${P}.notSent.text`)}
       </p>
       {op.lastError === "send.no_peers" && <p className="mg-muted mg-small mg-flush">{t(`${P}.notSent.noPeers`)}</p>}
-      {sends ? (
-        <CredentialField c={credential} busy={busy} testId="mn-change-unsent" />
-      ) : (
-        <>
-          <HeldLine />
-          <p className="form-problem" role="alert" data-testid="mn-change-unsent-error">
-            {credential.error}
-          </p>
-        </>
-      )}
-      <footer className="mg-sheet-footer">
-        <span>
-          <DashButton variant="tintedGray" size="medium" data-testid="mn-change-unsent-discard" disabled={busy} onClick={() => void act("discard")}>
-            {t(`${P}.notSent.discard`)}
-          </DashButton>
-        </span>
-        <span className="mg-actions">
-          <DashButton variant="tintedGray" size="medium" disabled={busy} onClick={onClose}>
-            {t("common.cancel")}
-          </DashButton>
-          {sends && (
-            <DashButton type="submit" variant="filledBlue" size="medium" data-testid="mn-change-unsent-resend" disabled={busy || !credential.ready}>
-              {busy ? t(`${P}.notSent.resending`) : t(`${P}.notSent.resend`)}
+      <CredentialFoot c={credential} asks={sends}>
+        {sends ? (
+          <CredentialField c={credential} busy={busy} testId="mn-change-unsent" />
+        ) : (
+          <>
+            <HeldLine />
+            <p className="form-problem" role="alert" data-testid="mn-change-unsent-error">
+              {credential.error}
+            </p>
+          </>
+        )}
+        <footer className="mg-sheet-footer">
+          <span>
+            <DashButton variant="tintedGray" size="medium" data-testid="mn-change-unsent-discard" disabled={busy} onClick={() => void act("discard")}>
+              {t(`${P}.notSent.discard`)}
             </DashButton>
-          )}
-        </span>
-      </footer>
+          </span>
+          <span className="mg-actions">
+            <DashButton variant="tintedGray" size="medium" disabled={busy} onClick={onClose}>
+              {t("common.cancel")}
+            </DashButton>
+            {sends && (
+              <DashButton type="submit" variant="filledBlue" size="medium" data-testid="mn-change-unsent-resend" disabled={busy || !credential.ready}>
+                {busy ? t(`${P}.notSent.resending`) : t(`${P}.notSent.resend`)}
+              </DashButton>
+            )}
+          </span>
+        </footer>
+      </CredentialFoot>
     </form>
   );
 }

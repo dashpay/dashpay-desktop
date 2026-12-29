@@ -79,6 +79,16 @@ macro_rules! v0_2_0_history_page {
 /// Why v0.2.0's first two history rows trade places.
 const V0_2_0_SWAP: &str = "#1814 lists a spend after a same-time wallet transaction it spends: Savings a349d09c spends Opening deposit f2f9e1c3:1, both at 1795156530 in block 102, so the deposit comes first; the release broke the tie by txid";
 
+/// v0.1.0 through v0.3.0's current receive address for wallet 0ff35f24.
+macro_rules! current_receive_address_call {
+    () => {
+        "calls[15] {\"walletId\":\"0ff35f248c69653efce8336ce14b78e29cd3bbaf4162c42246259850af2c2add\"}"
+    };
+}
+
+const RECEIVE_RESERVED_ROTATION: &str =
+    "#2255 prevents a payment-request address from being shown as the current receive address";
+
 /// Release answers that a later build deliberately corrected: (tag, command,
 /// difference, why, naming the fix). Only a difference that is the fix
 /// working belongs here, where the release's answer was the old defect; a
@@ -86,6 +96,114 @@ const V0_2_0_SWAP: &str = "#1814 lists a spend after a same-time wallet transact
 /// each entry must still occur. Each is a whole difference line, both values
 /// included, so it excuses only that field with exactly the corrected value.
 const CORRECTED: &[(&str, &str, &str, &str)] = &[
+    (
+        "v0.1.0",
+        "current_receive_address",
+        concat!(
+            current_receive_address_call!(),
+            ".index: release 1, this build 2"
+        ),
+        RECEIVE_RESERVED_ROTATION,
+    ),
+    (
+        "v0.1.0",
+        "current_receive_address",
+        concat!(
+            current_receive_address_call!(),
+            ".label: release \"Invoice 7\", this build null"
+        ),
+        RECEIVE_RESERVED_ROTATION,
+    ),
+    (
+        "v0.1.0",
+        "current_receive_address",
+        concat!(
+            current_receive_address_call!(),
+            ".address: release \"yfd64jEpzzTLrHnR1wq3iiYXh68AiU8mcw\", this build \"yTGFWr27HBYsb8tkLbGdxLxuKbspamdbnG\""
+        ),
+        RECEIVE_RESERVED_ROTATION,
+    ),
+    (
+        "v0.1.0",
+        "current_receive_address",
+        concat!(
+            current_receive_address_call!(),
+            ".derivationPath: release \"m/44'/1'/0'/0/1\", this build \"m/44'/1'/0'/0/2\""
+        ),
+        RECEIVE_RESERVED_ROTATION,
+    ),
+    (
+        "v0.2.0",
+        "current_receive_address",
+        concat!(
+            current_receive_address_call!(),
+            ".index: release 1, this build 2"
+        ),
+        RECEIVE_RESERVED_ROTATION,
+    ),
+    (
+        "v0.2.0",
+        "current_receive_address",
+        concat!(
+            current_receive_address_call!(),
+            ".label: release \"Invoice 7\", this build null"
+        ),
+        RECEIVE_RESERVED_ROTATION,
+    ),
+    (
+        "v0.2.0",
+        "current_receive_address",
+        concat!(
+            current_receive_address_call!(),
+            ".address: release \"yfd64jEpzzTLrHnR1wq3iiYXh68AiU8mcw\", this build \"yTGFWr27HBYsb8tkLbGdxLxuKbspamdbnG\""
+        ),
+        RECEIVE_RESERVED_ROTATION,
+    ),
+    (
+        "v0.2.0",
+        "current_receive_address",
+        concat!(
+            current_receive_address_call!(),
+            ".derivationPath: release \"m/44'/1'/0'/0/1\", this build \"m/44'/1'/0'/0/2\""
+        ),
+        RECEIVE_RESERVED_ROTATION,
+    ),
+    (
+        "v0.3.0",
+        "current_receive_address",
+        concat!(
+            current_receive_address_call!(),
+            ".index: release 1, this build 2"
+        ),
+        RECEIVE_RESERVED_ROTATION,
+    ),
+    (
+        "v0.3.0",
+        "current_receive_address",
+        concat!(
+            current_receive_address_call!(),
+            ".label: release \"Invoice 7\", this build null"
+        ),
+        RECEIVE_RESERVED_ROTATION,
+    ),
+    (
+        "v0.3.0",
+        "current_receive_address",
+        concat!(
+            current_receive_address_call!(),
+            ".address: release \"yfd64jEpzzTLrHnR1wq3iiYXh68AiU8mcw\", this build \"yTGFWr27HBYsb8tkLbGdxLxuKbspamdbnG\""
+        ),
+        RECEIVE_RESERVED_ROTATION,
+    ),
+    (
+        "v0.3.0",
+        "current_receive_address",
+        concat!(
+            current_receive_address_call!(),
+            ".derivationPath: release \"m/44'/1'/0'/0/1\", this build \"m/44'/1'/0'/0/2\""
+        ),
+        RECEIVE_RESERVED_ROTATION,
+    ),
     (
         "v0.2.0",
         "history_page",
@@ -1063,9 +1181,29 @@ fn answer_diffs(cmd: &str, want: &Value, got: &Value, path: &str) -> Vec<String>
 }
 
 /// Every field of `want` is in `got` with an equal value, recursively;
-/// arrays match element by element. Differences go to `diffs`.
+/// arrays match element by element. The address list also holds the unused
+/// addresses the wider scan window derives. Differences go to `diffs`.
 fn contains(cmd: &str, want: &Value, got: &Value, path: &str, diffs: &mut Vec<String>) {
     match (want, got) {
+        (Value::Array(w), Value::Array(g)) if cmd == "addresses" => {
+            let at = |v: &Value| (v["chain"].to_string(), v["index"].to_string());
+            let mut rest = std::collections::HashMap::new();
+            for gv in g {
+                if rest.insert(at(gv), gv).is_some() {
+                    diffs.push(format!("{path}: this build lists {gv} twice"));
+                }
+            }
+            for wv in w {
+                let row = format!("{path}[{} {}]", wv["chain"], wv["index"]);
+                match rest.remove(&at(wv)) {
+                    None => diffs.push(format!("{row}: missing (release: {wv})")),
+                    Some(gv) => contains(cmd, wv, gv, &row, diffs),
+                }
+            }
+            for gv in rest.values().filter(|v| v["used"] != json!(false)) {
+                diffs.push(format!("{path}: only this build lists {gv}"));
+            }
+        }
         (Value::Object(w), Value::Object(g)) => {
             for (key, wv) in w {
                 if DROPPED.iter().any(|d| d.0 == cmd && d.1 == key) {
@@ -1340,10 +1478,11 @@ fn spend_every_recorded_coin(
             "draft_set_recipients",
             json!({ "draft": draft, "recipients": [{ "address": to, "amount": total, "subtractFeeFromAmount": true, "label": null, "message": null }] }),
         );
+        let review = ok("draft_estimate", json!({ "draft": draft }));
         let grant = ok(
             "authorize",
             json!({
-                "purpose": { "kind": "spend", "maxDuffs": total },
+                "purpose": { "kind": "payment", "maxDuffs": total, "to": { "kind": "draft", "draft": draft, "receivedDuffs": review["totalSent"] } },
                 "walletId": wallet_id,
                 "credential": { "kind": "passphrase", "passphrase": passphrase },
             }),
@@ -1590,6 +1729,29 @@ fn a_recorded_show_masternodes_compares_as_masternodes_item() {
 }
 
 #[test]
+fn an_address_list_may_grow_by_unused_rows_but_repeats_none() {
+    let row =
+        |index: u32, used: bool| json!({ "chain": "receiving", "index": index, "used": used });
+    let diffs = |got: Value| {
+        let want = json!({ "result": [row(0, true), row(1, false)] });
+        answer_diffs("addresses", &want, &json!({ "result": got }), "calls[0]")
+    };
+    let (used, unused) = (row(0, true), row(1, false));
+    assert_eq!(
+        diffs(json!([used, unused, row(2, false)])),
+        Vec::<String>::new()
+    );
+    assert_eq!(diffs(json!([used, unused, row(2, true)])).len(), 1);
+    assert_eq!(diffs(json!([used])).len(), 1);
+    // The last copy matches the release's row: the first one is caught too.
+    for first in [&unused, &row(1, true)] {
+        let twice = diffs(json!([used, first, unused]));
+        assert_eq!(twice.len(), 1, "{twice:?}");
+        assert!(twice[0].contains("twice"), "{twice:?}");
+    }
+}
+
+#[test]
 fn an_excused_difference_that_no_longer_occurs_fails_and_only_its_paths_are_excused() {
     const LIST: &[(&str, &str, &str, &str)] = &[
         ("v9", "history_page", "calls[1] {}.rows[0].", "a fix"),
@@ -1681,6 +1843,10 @@ fn v0_2_0_page_with(rows: &[&Value]) -> (Vec<String>, Vec<(String, String)>) {
     let expected = v0_2_0_snapshot();
     let mut answers = expected.clone();
     answers["calls"][1]["result"]["masternodesItem"] = json!("on");
+    answers["calls"][15]["result"]["index"] = json!(2);
+    answers["calls"][15]["result"]["label"] = Value::Null;
+    answers["calls"][15]["result"]["address"] = json!("yTGFWr27HBYsb8tkLbGdxLxuKbspamdbnG");
+    answers["calls"][15]["result"]["derivationPath"] = json!("m/44'/1'/0'/0/2");
     answers["calls"][24]["result"]["rows"] = json!(rows);
     let mut found = Vec::new();
     compare_with_release(&expected, &answers, &mut found);

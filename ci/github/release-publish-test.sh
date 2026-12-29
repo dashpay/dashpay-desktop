@@ -109,13 +109,23 @@ case "$1 $2" in
         for t in ${FAKE_RELEASES:-}; do printf '%s\t1\tfalse\t%s\n' "$t" "${FAKE_ASSET_COUNT:-8}"; done
         for t in ${FAKE_DRAFTS:-}; do printf '%s\t2\ttrue\t0\n' "$t"; done
         [[ -z "${FAKE_CONT_RELEASE:-}" ]] || printf 'continuous\t42\tfalse\t%s\n' "$(wc -l < "$FS/ids")"
-        [[ -z "${FAKE_RCFEED_RELEASE:-}" ]] || printf 'dashpay-desktop-rc-feed\t43\t%s\t%s\n' "${FAKE_RCFEED_DRAFT:-false}" "$(wc -l < "$FS/ids")"
         exit 0 ;;
-      "GET releases/43/assets")
-        [[ "${FAKE_API_ERROR:-}" != assets ]] || e503
-        cat "$FS/ids"; exit 0 ;;
+      "GET git/ref/heads/update-feed")
+        [[ -z "${FAKE_NO_FEED_BRANCH:-}" ]] || n404
+        echo 1111111111111111111111111111111111111111; exit 0 ;;
+      "GET contents/candidate/latest.json?ref=update-feed")
+        [[ "${FAKE_API_ERROR:-}" != feed ]] || e503
+        [[ -f "$FS/feed" ]] || n404
+        printf '%s\t%s\n' "$(git hash-object "$FS/feed")" "$(base64 < "$FS/feed" | tr -d '\n')"; exit 0 ;;
+      "PUT contents/candidate/latest.json")
+        in=; for ((i = 0; i < ${#args[@]}; i++)); do [[ ${args[i]} != --input ]] || in=${args[i+1]}; done
+        [[ "$(jq -r .branch "$in")" == update-feed ]] || { echo "gh: wrong branch (HTTP 422)" >&2; exit 1; }
+        have=; [[ ! -f "$FS/feed" ]] || have=$(git hash-object "$FS/feed")
+        [[ "$(jq -r '.sha // ""' "$in")" == "$have" && -z "${FAKE_FEED_RACE:-}" ]] || { echo "gh: does not match (HTTP 409)" >&2; exit 1; }
+        mutate
+        jq -r .content "$in" | base64 --decode > "$FS/feed"
+        jq -r '"feed commit: " + .message' "$in" >> "$LOG"; finish ;;
       "GET releases/42") cat "$FS/notes" 2>/dev/null; exit 0 ;;
-      "GET releases/43") echo "${FAKE_RCFEED_PRERELEASE:-true}"; exit 0 ;;
       "GET releases/1/assets")
         [[ "${FAKE_API_ERROR:-}" != assets ]] || e503
         # The candidate's own latest.json (asset 201, under FS/data), as the --jq select prints its id.
@@ -189,11 +199,11 @@ run() {
   export VERSION=$4 GITHUB_EVENT_NAME=$event GITHUB_REF=$ref GITHUB_SHA=$sha
   : > "$LOG"
   status=0
-  "$here/release-publish.sh" prepare > "$work/prep.out" 2>&1 || status=$?
+  "${publish_sh:-$here/release-publish.sh}" prepare > "$work/prep.out" 2>&1 || status=$?
   [[ $status -ne 0 ]] || publish_only
 }
 publish_only() { # a wrapper shell takes the "Killed" notice of a SIGKILLed script
-  status=0; bash -c '"$@"; exit $?' _ "$here/release-publish.sh" publish > "$work/pub.out" 2>&1 || status=$?
+  status=0; bash -c '"$@"; exit $?' _ "${publish_sh:-$here/release-publish.sh}" publish > "$work/pub.out" 2>&1 || status=$?
 }
 refused() { check "$1" '[[ $status -ne 0 && ! -s "$LOG" ]]'; }
 log_has() { grep -qF -- "$1" "$LOG"; }
@@ -453,7 +463,7 @@ refused "no Flatpak, signed release candidate (DW_SIGN_RC=1): refused"
 fs_reset
 DIST=$work/tagdist DW_FLATPAK_MISSING=1 run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
 check "seven files (DW_FLATPAK_MISSING=1 or not): 8 assets with the Flatpak, notes file as it is, no warning" \
-  '[[ $status -eq 0 && $(ls "$OUT/attest" | wc -l) -eq 8 && ! -e "$OUT/release-notes.md" ]] && log_has "release create v0.1.0-rc.1 " && log_has "$FP" && log_has "--notes-file $here/../../docs/release/0.1.0-notes.md" && ! grep -qF "::warning::" "$work/prep.out"'
+  '[[ $status -eq 0 && $(ls "$OUT/attest" | wc -l) -eq 8 && -f "$OUT/release-notes.md" ]] && log_has "release create v0.1.0-rc.1 " && log_has "$FP" && log_has "--notes-file $OUT/release-notes.md" && cmp -s "$OUT/release-notes.md" "$here/../../docs/release/0.1.0-notes.md" && ! grep -qF "::warning::" "$work/prep.out"'
 tag_bundles 0.1.0; no_flatpak "$work/tagdist" "$work/nofp"; fs_reset
 DIST=$work/nofp DW_FLATPAK_MISSING=1 DW_ALLOW_UNSIGNED_STABLE=1 run push refs/tags/v0.1.0 "$c2" 0.1.0
 refused "no Flatpak, stable tag (even with DW_ALLOW_UNSIGNED_STABLE=1): refused, the Flatpak stays required"
@@ -558,6 +568,151 @@ fp_double "the Flatpak back over none" seed_nofp "$dist" old-nofp new
 fi
 export DIST=$dist
 
+# --- the phone test builds (release.yml android, android-sign, ios): a keyless candidate publishes the signed APK and the
+# unsigned IPA with an install section in its notes, names each one that is missing and why, and nothing else takes them.
+APK_CERT=$(printf '%064x' 3054)
+phone_dist() { # phone_dist SRC DST VERSION [apk] [ipa] [extra-name...]: SRC plus those phone files, and their SHA256SUMS
+  local src=$1 dst=$2 v=$3 x
+  shift 3
+  rm -rf "$dst"; cp -R "$src" "$dst"; rm -f "$dst/SHA256SUMS"
+  for x in "$@"; do
+    case "$x" in
+      apk) echo apk > "$dst/dashpay-mobile-$v-android-arm64.apk"; echo '{}' > "$dst/dashpay-mobile-$v-android-sbom-gradle.cdx.json" ;;
+      apk-only) echo apk > "$dst/dashpay-mobile-$v-android-arm64.apk" ;;
+      ipa) echo ipa > "$dst/dashpay-mobile-$v-ios-arm64.ipa" ;;
+      *) echo other > "$dst/$x" ;;
+    esac
+  done
+  (cd "$dst" && sha256sum dashpay-* > SHA256SUMS)
+}
+APK=dashpay-mobile-0.1.0-rc.1-android-arm64.apk
+APK_SBOM=dashpay-mobile-0.1.0-rc.1-android-sbom-gradle.cdx.json
+IPA=dashpay-mobile-0.1.0-rc.1-ios-arm64.ipa
+notes_before=$(notes_sum)
+tag_bundles 0.1.0-rc.1; phone_dist "$work/tagdist" "$work/ph" 0.1.0-rc.1 apk ipa; fs_reset
+DIST=$work/ph DW_ANDROID_CERT_SHA256=$APK_CERT run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+check "phone builds, candidate: the APK and the IPA are published and attested with the rest (11 assets), as a prerelease" \
+  '[[ $status -eq 0 && $(ls "$OUT/attest" | wc -l) -eq 11 && -f "$OUT/attest/$APK" && -f "$OUT/attest/$APK_SBOM" && -f "$OUT/attest/$IPA" ]] && log_has "release create v0.1.0-rc.1 " && log_has "$OUT/attest/$APK" && log_has "$OUT/attest/$IPA" && log_has "--prerelease"'
+check "phone builds, candidate: the notes are the notes file plus an install section with the APK certificate; the file is unchanged" \
+  'log_has "--notes-file $OUT/release-notes.md" && head -n "$(wc -l < "$here/../../docs/release/0.1.0-notes.md")" "$OUT/release-notes.md" | cmp -s - "$here/../../docs/release/0.1.0-notes.md" && grep -qF "## Phone test builds" "$OUT/release-notes.md" && grep -qF "$APK_CERT" "$OUT/release-notes.md" && grep -qF "/releases/download/v0.1.0-rc.1/$APK)" "$OUT/release-notes.md" && grep -qF "/releases/download/v0.1.0-rc.1/$IPA)" "$OUT/release-notes.md" && grep -qF "unsigned" "$OUT/release-notes.md" && [[ $(notes_sum) == "$notes_before" ]]'
+check "phone builds, candidate: the notes say these are test builds that open mainnet, and never that the IPA ran on a device" \
+  'grep -qF "for testers only" "$OUT/release-notes.md" && grep -qF "opens mainnet" "$OUT/release-notes.md" && grep -qF "Not yet run on a device" "$OUT/release-notes.md" && ! grep -qF "::warning::" "$work/prep.out"'
+phone_lines() { [[ $(sed -n '/^## Phone test builds$/,$p' "$OUT/release-notes.md" | grep -c .) -eq $1 ]]; }
+check "phone builds, candidate: the phone section has one line per paragraph and item (GitHub shows every line break)" 'phone_lines 4'
+DIST=$work/ph DW_ANDROID_CERT_SHA256=$APK_CERT FAKE_RELEASES=v0.1.0-rc.1 FAKE_ASSET_COUNT=11 run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+check "phone builds, candidate, rerun: the complete 11-asset release is left as it is" '[[ $status -eq 0 ]] && ! log_has "release create"'
+fs_reset
+DIST=$work/ph run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+refused "an APK without its certificate SHA-256 (DW_ANDROID_CERT_SHA256): refused"
+DIST=$work/ph DW_ANDROID_CERT_SHA256=$(tr a-f A-F <<<"$APK_CERT") run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+refused "an APK certificate SHA-256 that is not 64 lowercase hex digits: refused"
+DIST=$work/ph DW_ANDROID_CERT_SHA256=$APK_CERT DW_ANDROID_MISSING=failed run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+refused "an APK that DW_ANDROID_MISSING says is missing: refused"
+DIST=$work/ph DW_ANDROID_CERT_SHA256=$APK_CERT DW_IOS_MISSING=1 run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+refused "an IPA that DW_IOS_MISSING says is missing: refused"
+phone_dist "$work/tagdist" "$work/ph-ipa" 0.1.0-rc.1 ipa; fs_reset
+DIST=$work/ph-ipa DW_ANDROID_MISSING=unconfigured run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+check "no candidate Android key: the IPA alone (9 assets), a ::warning::, and the notes say the key is not configured" \
+  '[[ $status -eq 0 && $(ls "$OUT/attest" | wc -l) -eq 9 && ! -e "$OUT/attest/$APK" ]] && ! log_has "$APK" && grep -qF "::warning::v0.1.0-rc.1 publishes no Android APK: the candidate signing key is not configured" "$work/prep.out" && grep -qF "no APK in this candidate. The candidate signing key is not configured" "$OUT/release-notes.md" && grep -qF "/$IPA)" "$OUT/release-notes.md" && phone_lines 4'
+fs_reset
+DIST=$work/ph-ipa DW_ANDROID_MISSING=failed run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+check "a failed Android build or signing: the IPA alone, and the notes say the job failed" \
+  '[[ $status -eq 0 && $(ls "$OUT/attest" | wc -l) -eq 9 ]] && grep -qF "no APK in this candidate: its build or signing job failed" "$OUT/release-notes.md" && phone_lines 4'
+fs_reset
+DIST=$work/ph-ipa run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+check "the IPA without an Android verdict: published, the notes name only what is there" \
+  '[[ $status -eq 0 && $(ls "$OUT/attest" | wc -l) -eq 9 ]] && ! grep -qF "**Android**" "$OUT/release-notes.md" && grep -qF "**iOS**" "$OUT/release-notes.md" && phone_lines 3'
+phone_dist "$work/tagdist" "$work/ph-apk" 0.1.0-rc.1 apk; fs_reset
+DIST=$work/ph-apk DW_ANDROID_CERT_SHA256=$APK_CERT DW_IOS_MISSING=1 run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+check "a failed iOS build: the APK and its SBOM (10 assets), a ::warning::, and the notes say the iOS job failed" \
+  '[[ $status -eq 0 && $(ls "$OUT/attest" | wc -l) -eq 10 && ! -e "$OUT/attest/$IPA" ]] && grep -qF "::warning::v0.1.0-rc.1 publishes no iOS IPA" "$work/prep.out" && grep -qF "no IPA in this candidate: its build job failed" "$OUT/release-notes.md" && grep -qF "$APK_CERT" "$OUT/release-notes.md" && phone_lines 4'
+fs_reset
+DIST=$work/tagdist DW_ANDROID_MISSING=unconfigured DW_IOS_MISSING=1 run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+check "neither phone file: the eight desktop assets, and the notes name both missing files" \
+  '[[ $status -eq 0 && $(ls "$OUT/attest" | wc -l) -eq 8 ]] && grep -qF "candidate signing key is not configured" "$OUT/release-notes.md" && grep -qF "no IPA in this candidate" "$OUT/release-notes.md" && phone_lines 4'
+no_flatpak "$work/tagdist" "$work/nofp"; phone_dist "$work/nofp" "$work/ph-nofp" 0.1.0-rc.1 apk ipa; fs_reset
+DIST=$work/ph-nofp DW_FLATPAK_MISSING=1 DW_ANDROID_CERT_SHA256=$APK_CERT run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+check "no Flatpak, both phone files: 6 + 3 files and SHA256SUMS (10 assets); the notes have the Flatpak line and the phone section" \
+  '[[ $status -eq 0 && $(ls "$OUT/attest" | wc -l) -eq 10 ]] && grep -qF "$FP_NOTE" "$OUT/release-notes.md" && grep -qF "## Phone test builds" "$OUT/release-notes.md"'
+
+# --- GitHub refuses a release body over 125,000 characters (HTTP 422: v1.0.0-rc.62 published nothing). A candidate's body is
+# its notes file plus what the run above added (the Flatpak line and the phone section, the most a build adds). Every
+# docs/release/*-notes.md stays at or under notes_cap, and what a build adds fits in the rest, with 500 characters to spare
+# for the real repository, tag and file names. Pull requests that change a notes file run this (release.yml paths).
+body_limit=125000 notes_cap=121000
+chars() { python3 -I -c 'import sys; print(len(open(sys.argv[1], encoding="utf-8", newline="").read()))' "$1"; }
+added=$(( $(chars "$OUT/release-notes.md") - $(chars "$here/../../docs/release/0.1.0-notes.md") ))
+check "the Flatpak line and the phone section add $added characters: they fit beside a notes file of $notes_cap" \
+  '(( added > 0 && notes_cap + added + 500 <= body_limit ))'
+for notes_file in "$here/../../docs/release/"*-notes.md; do
+  nc=$(chars "$notes_file")
+  check "docs/release/${notes_file##*/} is $nc characters, at most $notes_cap" '(( nc <= notes_cap ))'
+  if (( nc > notes_cap )); then
+    echo "     docs/release/${notes_file##*/} is $nc characters. GitHub refuses a release body over $body_limit, and a candidate's" \
+      "body adds up to $added more: keep the file at $notes_cap or less by moving older entries to another file (as" \
+      "docs/release/1.0.0-rc-fixes.md) linked by its full URL." >&2
+  fi
+done
+# release-publish.sh counts characters, not bytes, of the body it would create, and refuses one over the limit in prepare
+# (before anything is attested) and in publish (before the release is created). A copy of it in a tree with a large notes file:
+bigroot=$work/bigroot
+mkdir -p "$bigroot/ci/github" "$bigroot/docs/release"
+cp "$here/release-publish.sh" "$bigroot/ci/github/"
+big_notes() { python3 -I -c 'import sys; open(sys.argv[1], "w", encoding="utf-8").write("\u00e9" * (int(sys.argv[2]) - 1) + "\n")' "$bigroot/docs/release/0.1.0-notes.md" "$1"; }
+big_notes "$body_limit"; fs_reset
+publish_sh=$bigroot/ci/github/release-publish.sh DIST=$work/tagdist run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+check "a notes file of exactly 125,000 characters (250,000 bytes) and nothing added: published with it" \
+  '[[ $status -eq 0 ]] && log_has "release create v0.1.0-rc.1 " && cmp "$OUT/release-notes.md" "$bigroot/docs/release/0.1.0-notes.md"'
+fs_reset
+publish_sh=$bigroot/ci/github/release-publish.sh DIST=$work/ph-nofp DW_FLATPAK_MISSING=1 DW_ANDROID_CERT_SHA256=$APK_CERT run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+check "the same notes with the Flatpak line and the phone section: prepare refuses it before anything is staged or written, naming the size" \
+  '[[ $status -ne 0 && ! -s "$LOG" && ! -e "$OUT/attest" ]] && grep -qF "release body (docs/release/0.1.0-notes.md and the sections this build adds) is $((body_limit + added)) characters, over GitHub'"'"'s limit of $body_limit" "$work/prep.out"'
+big_notes 100; fs_reset
+export VERSION=0.1.0-rc.1 GITHUB_EVENT_NAME=push GITHUB_REF=refs/tags/v0.1.0-rc.1 GITHUB_SHA=$c2
+DIST=$work/ph-nofp DW_FLATPAK_MISSING=1 DW_ANDROID_CERT_SHA256=$APK_CERT "$bigroot/ci/github/release-publish.sh" prepare > "$work/prep.out" 2>&1 || true
+big_notes "$body_limit"; : > "$LOG"
+DIST=$work/ph-nofp DW_FLATPAK_MISSING=1 DW_ANDROID_CERT_SHA256=$APK_CERT publish_sh=$bigroot/ci/github/release-publish.sh publish_only
+check "notes that grew past the limit after prepare: publish refuses them before the release is created" \
+  '[[ $status -ne 0 && $(writes) -eq 0 ]] && ! log_has "release create" && grep -qF "over GitHub'"'"'s limit of $body_limit" "$work/pub.out"'
+unset publish_sh
+phone_dist "$work/nofp" "$work/ph-nofp-bad" 0.1.0-rc.1 apk ipa; (cd "$work/ph-nofp-bad" && sha256sum dashpay-desktop-* > SHA256SUMS); fs_reset
+DIST=$work/ph-nofp-bad DW_FLATPAK_MISSING=1 DW_ANDROID_CERT_SHA256=$APK_CERT run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+refused "no Flatpak, and a SHA256SUMS that leaves the phone files out: refused"
+phone_dist "$work/tagdist" "$work/ph-bad" 0.1.0-rc.1 apk ipa; (cd "$work/ph-bad" && sha256sum dashpay-desktop-* "$IPA" > SHA256SUMS); fs_reset
+DIST=$work/ph-bad DW_ANDROID_CERT_SHA256=$APK_CERT run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+refused "a SHA256SUMS that leaves the APK out: refused"
+phone_dist "$work/tagdist" "$work/ph-nosbom" 0.1.0-rc.1 apk-only ipa; fs_reset
+DIST=$work/ph-nosbom DW_ANDROID_CERT_SHA256=$APK_CERT run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+refused "an APK without its Gradle SBOM: refused"
+phone_dist "$work/tagdist" "$work/ph-sbom" 0.1.0-rc.1 ipa "$APK_SBOM"; fs_reset
+DIST=$work/ph-sbom DW_ANDROID_MISSING=unconfigured run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+refused "the Gradle SBOM without its APK: refused"
+phone_dist "$work/tagdist" "$work/ph-x86" 0.1.0-rc.1 ipa dashpay-mobile-0.1.0-rc.1-android-x86_64.apk; fs_reset
+DIST=$work/ph-x86 run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+refused "a phone file other than the arm64 APK and IPA: refused"
+phone_dist "$work/tagdist" "$work/ph-old" 0.1.0-rc.1 dashpay-mobile-0.1.0-rc.0-ios-arm64.ipa; fs_reset
+DIST=$work/ph-old run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+refused "a phone file of another version: refused"
+DIST=$work/tagdist DW_ANDROID_MISSING=lost run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+refused "DW_ANDROID_MISSING other than unconfigured or failed: refused"
+DIST=$work/tagdist DW_IOS_MISSING=yes run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+refused "DW_IOS_MISSING other than 1: refused"
+DIST=$work/ph DW_ANDROID_CERT_SHA256=$APK_CERT DW_SIGN_RC=1 run push refs/tags/v0.1.0-rc.1 "$c2" 0.1.0-rc.1
+refused "phone builds on a signed candidate (DW_SIGN_RC=1): refused"
+tag_bundles 0.1.0; phone_dist "$work/tagdist" "$work/ph-stable" 0.1.0 apk ipa; fs_reset
+DIST=$work/ph-stable DW_ALLOW_UNSIGNED_STABLE=1 DW_ANDROID_CERT_SHA256=$APK_CERT run push refs/tags/v0.1.0 "$c2" 0.1.0
+refused "phone builds on a stable tag (even an unsigned override): refused"
+check "the stable refusal says phone builds belong to a keyless candidate" 'grep -qF "belong to a keyless release candidate only" "$work/prep.out"'
+DIST=$work/tagdist DW_ALLOW_UNSIGNED_STABLE=1 DW_IOS_MISSING=1 run push refs/tags/v0.1.0 "$c2" 0.1.0
+refused "DW_IOS_MISSING on a stable tag: refused"
+phone_dist "$dist" "$work/ph-main" "$ver" ipa; fs_reset; unset FAKE_CONT_RELEASE
+DIST=$work/ph-main run push refs/heads/main "$c2" "$ver"
+refused "phone builds on a push to main: refused"
+DIST=$dist DW_ANDROID_MISSING=unconfigured run push refs/heads/main "$c2" "$ver"
+refused "DW_ANDROID_MISSING on a push to main: refused"
+DIST=$work/ph-main run workflow_dispatch refs/heads/main "$c2" "$ver"
+refused "a dispatch with the IPA publishes nothing"
+
 # --- a stable release's update files: the macOS app archive and the owner-signed stable update manifest, published
 # with the release (immutable releases take no later upload; docs/release/STABLE-UPDATES.md), and only on the signed
 # path, where release-attach.sh verified them. A stable release never carries latest.json.
@@ -612,7 +767,7 @@ tag_bundles 0.1.0; fs_reset
 
 # --- the candidate update feed: sign-rc-feed.sh (minisign-sign.py) signs it with a throwaway candidate key in a copy
 # of the tree (the scripts pin rust/crates/dw-app/dashpay-desktop-rc-updater.pub next to them), and release-publish.sh
-# adds it to the candidate's release and moves the rolling dashpay-desktop-rc-feed prerelease to it, never back.
+# adds it to the candidate's release and moves candidate/latest.json on the branch update-feed to it, never back.
 rcroot=$work/rcroot
 mkdir -p "$rcroot/ci/github" "$rcroot/ci/release" "$rcroot/rust/crates/dw-app"
 cp "$here/release-publish.sh" "$here/verify-minisign.py" "$rcroot/ci/github/"
@@ -657,11 +812,25 @@ sign_rc() { # sign_rc KEY PASSWORD VERSION OUT [extra env...]: sets $srs
   rm -rf "$o"; srs=0
   env "$@" DASHPAY_DESKTOP_RC_UPDATER_KEY="$(cat "$work/rckeys/$key.key")" DASHPAY_DESKTOP_RC_UPDATER_KEY_PASSWORD="$pw" \
     "$rcroot/ci/release/sign-rc-feed.sh" --version "$v" --dist-dir "$work/tagdist" \
-    --mac-archive "$work/rc-mac/dashpay-desktop-$v-macos-universal.app.tar.gz" --out-dir "$o" --repo o/r > "$work/sign-rc.out" 2>&1 || srs=$?
+    --mac-archive "$work/rc-mac/dashpay-desktop-$v-macos-universal.app.tar.gz" --out-dir "$o" --repo dashpay/dashpay-desktop > "$work/sign-rc.out" 2>&1 || srs=$?
 }
 sign_rc candidate test-password "$rcv" "$work/rcfeed"
 check "sign-rc-feed: signs the AppImage, the installer and the notarized app archive into a verified latest.json on the candidate's own URLs" \
-  '[[ $srs -eq 0 && $(ls "$work/rcfeed" | wc -l) -eq 2 ]] && cmp -s "$work/rc-mac.app.tar.gz" "$work/rcfeed/dashpay-desktop-$rcv-macos-universal.app.tar.gz" && jq -e --arg v "$rcv" ".version == \$v and .platforms[\"linux-x86_64-appimage\"].url == (\"https://github.com/o/r/releases/download/v\" + \$v + \"/dashpay-desktop-\" + \$v + \"-linux-x86_64.AppImage\") and .platforms[\"darwin-aarch64-app\"].signature == .platforms[\"darwin-x86_64-app\"].signature" "$work/rcfeed/latest.json" > /dev/null && grep -q "verified all 4 platform signatures" "$work/sign-rc.out" && ! ls "$work/tagdist" | grep -q "\.sig$"'
+  '[[ $srs -eq 0 && $(ls "$work/rcfeed" | wc -l) -eq 2 ]] && cmp -s "$work/rc-mac.app.tar.gz" "$work/rcfeed/dashpay-desktop-$rcv-macos-universal.app.tar.gz" && jq -e --arg v "$rcv" ".version == \$v and .platforms[\"linux-x86_64-appimage\"].url == (\"https://github.com/dashpay/dashpay-desktop/releases/download/v\" + \$v + \"/dashpay-desktop-\" + \$v + \"-linux-x86_64.AppImage\") and .platforms[\"darwin-aarch64-app\"].signature == .platforms[\"darwin-x86_64-app\"].signature" "$work/rcfeed/latest.json" > /dev/null && grep -q "verified all 4 platform signatures" "$work/sign-rc.out" && ! ls "$work/tagdist" | grep -q "\.sig$"'
+feed_url_rc=0
+python3 -I - "$work/rcfeed/latest.json" "$here/../../rust/crates/dw-app/src/updates.rs" > "$work/rc-feed-url.out" 2>&1 <<'PY' || feed_url_rc=$?
+import json, re, sys
+from pathlib import Path
+feed = json.loads(Path(sys.argv[1]).read_text())
+source = Path(sys.argv[2]).read_text()
+match = re.search(r'const RELEASES_DOWNLOAD:\s*&str\s*=\s*"([^"]+)"', source)
+assert match, "RELEASES_DOWNLOAD not found"
+prefix = match.group(1)
+urls = [platform["url"] for platform in feed["platforms"].values()]
+assert urls and all(url.startswith(prefix) for url in urls), (prefix, urls)
+PY
+check "sign-rc-feed: package URL bases match updates.rs RELEASES_DOWNLOAD" '[[ $feed_url_rc -eq 0 ]]'
+if [[ $feed_url_rc -ne 0 ]]; then cat "$work/rc-feed-url.out" >&2; fi
 check "sign-rc-feed: each signature's trusted comment names the candidate version (requireSignedVersion)" \
   '[[ $(jq -r ".platforms[].signature" "$work/rcfeed/latest.json" | while read -r sg; do base64 -d <<<"$sg" | sed -n 3p; done | grep -cE "[[:space:]]version:$rcv\$") -eq 4 ]]'
 check "sign-rc-feed: the key never reaches the output" '! grep -rqF "$(cat "$work/rckeys/candidate.key")" "$work/rcfeed" "$work/sign-rc.out"'
@@ -691,50 +860,66 @@ rc_run() { # rc_run FEED_DIR [env...]: prepare + publish v$rcv from the copied t
   env "$@" FEED="$fd" DIST="$work/tagdist" "$rcroot/ci/github/release-publish.sh" prepare > "$work/prep.out" 2>&1 || status=$?
   [[ $status -ne 0 ]] || { env "$@" FEED="$fd" DIST="$work/tagdist" "$rcroot/ci/github/release-publish.sh" publish > "$work/pub.out" 2>&1 || status=$?; }
 }
-seed_rc_feed() { # seed_rc_feed VERSION: the rolling feed release exists and offers VERSION
+seed_rc_feed() { # seed_rc_feed VERSION: the feed branch offers VERSION
   fs_reset
-  jq -n --arg v "$1" '{version: $v}' > "$work/seed-latest.json"
-  FS=$FS bash -c 'id=$(( $(cat "$FS/next") )); echo $((id+1)) > "$FS/next"; printf "%s\tlatest.json\n" "$id" >> "$FS/ids"; cp "$1" "$FS/data/$id"' _ "$work/seed-latest.json"
+  jq -n --arg v "$1" '{version: $v}' > "$FS/feed"
 }
-fs_reset; unset FAKE_CONT_RELEASE FAKE_RCFEED_RELEASE
+feed_version() { jq -r .version "$FS/feed" 2>/dev/null || echo none; }
+fs_reset; unset FAKE_CONT_RELEASE
 rc_run "$work/rcfeed"
 check "rc feed: the candidate's release carries latest.json and the notarized app archive (10 files), a prerelease, never Latest" \
   '[[ $status -eq 0 && $(ls "$OUT/attest" | wc -l) -eq 10 && -f "$OUT/attest/latest.json" && -f "$OUT/attest/dashpay-desktop-$rcv-macos-universal.app.tar.gz" ]] && log_has "release create v$rcv " && log_has "--prerelease" && log_has "--latest=false"'
-check "rc feed: then creates the rolling dashpay-desktop-rc-feed prerelease with latest.json, never Latest, after the candidate's release" \
-  'log_has "release create dashpay-desktop-rc-feed $OUT/attest/latest.json" && [[ $(line_of "release create dashpay-desktop-rc-feed") -gt $(line_of "release create v$rcv ") ]] && grep "release create dashpay-desktop-rc-feed" "$LOG" | grep -q -- "--prerelease --latest=false"'
+# The default candidate: the update feed and the phone builds together.
+rm -rf "$work/tagdist.keep"; cp -R "$work/tagdist" "$work/tagdist.keep"
+echo apk > "$work/tagdist/dashpay-mobile-$rcv-android-arm64.apk"
+echo '{}' > "$work/tagdist/dashpay-mobile-$rcv-android-sbom-gradle.cdx.json"
+echo ipa > "$work/tagdist/dashpay-mobile-$rcv-ios-arm64.ipa"
+(cd "$work/tagdist" && sha256sum dashpay-* > SHA256SUMS)
+fs_reset; rc_run "$work/rcfeed" DW_ANDROID_CERT_SHA256="$APK_CERT"
+check "rc feed and phone builds: the feed, the APK with its SBOM and the IPA (13 files), the feed still verified, the notes with the phone section" \
+  '[[ $status -eq 0 && $(ls "$OUT/attest" | wc -l) -eq 13 && -f "$OUT/attest/latest.json" && -f "$OUT/attest/dashpay-mobile-$rcv-ios-arm64.ipa" ]] && log_has "release create v$rcv " && cmp -s "$FS/feed" "$OUT/attest/latest.json" && grep -qF "## Phone test builds" "$OUT/release-notes.md"'
+rm -rf "$work/tagdist"; mv "$work/tagdist.keep" "$work/tagdist"
+check "rc feed: a first feed is written to the branch, byte for byte, after the candidate's release" \
+  'log_has "feed commit: Offer $rcv" && [[ $(line_of "feed commit:") -gt $(line_of "release create v$rcv ") ]] && cmp -s "$FS/feed" "$OUT/attest/latest.json"'
+check "rc feed: no release but the candidate's own is created or changed (published releases can be immutable)" \
+  '[[ $(grep -cE "^release (create|upload|edit) " "$LOG") -eq 1 ]]'
 seed_rc_feed 0.1.0-rc.2
-FAKE_RCFEED_RELEASE=1 rc_run "$work/rcfeed"
-check "rc feed: an older candidate on the rolling feed is replaced in place (--clobber)" \
-  '[[ $status -eq 0 ]] && log_has "release upload dashpay-desktop-rc-feed $OUT/attest/latest.json --repo o/r --clobber" && [[ "$(body latest.json | jq -r .version)" == "$rcv" && $(wc -l < "$FS/ids") -eq 1 ]]'
+rc_run "$work/rcfeed"
+check "rc feed: an older candidate on the branch is replaced" '[[ $status -eq 0 ]] && cmp -s "$FS/feed" "$OUT/attest/latest.json"'
 for offered in 0.1.0-rc.10 0.1.0-rc.3 0.1.0 0.2.0-rc.1; do
   seed_rc_feed "$offered"
-  FAKE_RCFEED_RELEASE=1 rc_run "$work/rcfeed"
-  check "rc feed: never moves the rolling feed back from $offered to $rcv" \
-    '[[ $status -eq 0 ]] && log_has "release create v$rcv " && ! log_has "release upload dashpay-desktop-rc-feed" && [[ "$(body latest.json | jq -r .version)" == "$offered" ]]'
+  rc_run "$work/rcfeed"
+  check "rc feed: never moves the feed back from $offered to $rcv" \
+    '[[ $status -eq 0 && "$(feed_version)" == "$offered" ]] && log_has "release create v$rcv " && ! log_has "feed commit:"'
 done
 seed_rc_feed 0.1.0-rc.2
-FAKE_RCFEED_RELEASE=1 FAKE_RCFEED_DRAFT=true rc_run "$work/rcfeed"
-check "rc feed: a draft rolling feed release fails the publish instead of being guessed at" '[[ $status -ne 0 ]] && ! log_has "release upload dashpay-desktop-rc-feed"'
+FAKE_NO_FEED_BRANCH=1 rc_run "$work/rcfeed"
+check "rc feed: a missing feed branch stops the publish before the candidate's release is created" \
+  '[[ $status -ne 0 && "$(feed_version)" == 0.1.0-rc.2 ]] && grep -q "cannot read the branch update-feed" "$work/pub.out" && ! log_has "release create"'
 seed_rc_feed 0.1.0-rc.2
-FAKE_RCFEED_RELEASE=1 FAKE_RCFEED_PRERELEASE=false rc_run "$work/rcfeed"
-check "rc feed: a rolling feed release that is not a prerelease fails the publish (it could become Latest)" \
-  '[[ $status -ne 0 ]] && ! log_has "release upload dashpay-desktop-rc-feed" && grep -q "not a prerelease" "$work/pub.out"'
-# A re-run rebuilds and re-signs: the rolling feed must take the published release's own latest.json, whose
+FAKE_API_ERROR=feed rc_run "$work/rcfeed"
+check "rc feed: a feed that cannot be read (503) is not taken for an absent one" \
+  '[[ $status -ne 0 && "$(feed_version)" == 0.1.0-rc.2 ]] && ! log_has "feed commit:"'
+seed_rc_feed 0.1.0-rc.2
+FAKE_FEED_RACE=1 rc_run "$work/rcfeed"
+check "rc feed: a feed that changed since it was read is refused, not overwritten" \
+  '[[ $status -ne 0 && "$(feed_version)" == 0.1.0-rc.2 ]]'
+# A re-run rebuilds and re-signs: the feed must take the published release's own latest.json, whose
 # signatures match the files that release kept, never the re-run's.
 seed_rc_feed 0.1.0-rc.2
 jq '.notes = "first run"' "$work/rcfeed/latest.json" > "$FS/data/201"
-FAKE_RCFEED_RELEASE=1 FAKE_RC_PUBLISHED=1 FAKE_RELEASES=v$rcv FAKE_ASSET_COUNT=10 rc_run "$work/rcfeed"
-check "rc feed: a rerun leaves the complete candidate release and moves the rolling feed to that release's own latest.json" \
-  '[[ $status -eq 0 ]] && ! log_has "release create" && log_has "release upload dashpay-desktop-rc-feed $OUT/published/latest.json" && [[ "$(body latest.json | jq -r .notes)" == "first run" ]]'
+FAKE_RC_PUBLISHED=1 FAKE_RELEASES=v$rcv FAKE_ASSET_COUNT=10 rc_run "$work/rcfeed"
+check "rc feed: a rerun leaves the complete candidate release and moves the feed to that release's own latest.json" \
+  '[[ $status -eq 0 && "$(jq -r .notes "$FS/feed")" == "first run" ]] && ! log_has "release create" && cmp -s "$FS/feed" "$OUT/published/latest.json"'
 seed_rc_feed 0.1.0-rc.2
-FAKE_RCFEED_RELEASE=1 FAKE_RELEASES=v$rcv FAKE_ASSET_COUNT=10 rc_run "$work/rcfeed"
+FAKE_RELEASES=v$rcv FAKE_ASSET_COUNT=10 rc_run "$work/rcfeed"
 check "rc feed: a rerun over a candidate release without its own latest.json moves nothing" \
-  '[[ $status -ne 0 ]] && ! log_has "release upload dashpay-desktop-rc-feed" && grep -q "no single latest.json" "$work/pub.out"'
+  '[[ $status -ne 0 && "$(feed_version)" == 0.1.0-rc.2 ]] && grep -q "no single latest.json" "$work/pub.out"'
 seed_rc_feed 0.1.0-rc.2
 jq '.platforms["linux-x86_64-appimage"].url = "https://example.invalid/x.AppImage"' "$work/rcfeed/latest.json" > "$FS/data/201"
-FAKE_RCFEED_RELEASE=1 FAKE_RC_PUBLISHED=1 FAKE_RELEASES=v$rcv FAKE_ASSET_COUNT=10 rc_run "$work/rcfeed"
+FAKE_RC_PUBLISHED=1 FAKE_RELEASES=v$rcv FAKE_ASSET_COUNT=10 rc_run "$work/rcfeed"
 check "rc feed: a rerun over a release whose latest.json points elsewhere moves nothing" \
-  '[[ $status -ne 0 ]] && ! log_has "release upload dashpay-desktop-rc-feed" && grep -q "does not pin exact release URLs" "$work/pub.out"'
+  '[[ $status -ne 0 && "$(feed_version)" == 0.1.0-rc.2 ]] && grep -q "does not pin exact release URLs" "$work/pub.out"'
 # what release-publish.sh refuses before any write
 fs_reset
 rm -rf "$work/rcfeed-x"; cp -R "$work/rcfeed" "$work/rcfeed-x"
@@ -1007,7 +1192,7 @@ check "tauri-build: plain build without DW_ENABLE_UPDATER adds no updater config
 tb 0 local-key
 check "tauri-build: TAURI_SIGNING_PRIVATE_KEY is refused (no build makes minisign updater artifacts)" \
   '[[ $tbs -ne 0 && "$TB" == *"TAURI_SIGNING_PRIVATE_KEY"* && "$TB" != *"pnpm tauri build"* ]]'
-# DW_RC_UPDATER=1: the candidate feed URL only, no key, the pinned candidate key checked against the stable one.
+# DW_RC_UPDATER=1: the candidate overlay (both feed URLs), no key, the pinned candidate key checked against the stable one.
 tbrc() { # tbrc RC ENABLE_UPDATER TAURI_CONF: runs tauri-build.sh with DW_RC_UPDATER; sets $tbs, $TB
   : > "$work/tb-env"
   tbs=0
@@ -1022,13 +1207,13 @@ jq -r .plugins.updater.pubkey "$work/tb-ok/tauri.conf.json" > "$work/tb-rc-same/
 cp "$work/tb-ok/tauri.conf.json" "$work/tb-rc-retired/"
 jq -r .plugins.updater.pubkey "$work/tb-retired/tauri.conf.json" > "$work/tb-rc-retired/dashpay-desktop-rc-updater.pub"
 tbrc 1 0 "$work/tb-rc/tauri.conf.json"
-check "tauri-build: DW_RC_UPDATER=1 merges the candidate feed URL with createUpdaterArtifacts=false, no secret, no stable feed" \
-  '[[ $tbs -eq 0 && "$TB" == *"--config ../../rust/crates/dw-app/tauri.candidate.conf.json"* && "$TB" == *"createUpdaterArtifacts\":false"* && "$TB" != *"tauri.updater.conf.json"* && "$TB" == *"62E35E5FD661FA21"* && ! -s "$work/tb-env" ]]'
+check "tauri-build: DW_RC_UPDATER=1 merges the candidate overlay alone with createUpdaterArtifacts=false, no secret" \
+  '[[ $tbs -eq 0 && "$TB" == *"--config ../../rust/crates/dw-app/tauri.candidate.conf.json"* && "$TB" == *"createUpdaterArtifacts\":false"* && "$TB" != *"tauri.updater.conf.json"* && "$TB" == *"204CD5E2247145F9"* && ! -s "$work/tb-env" ]]'
 tbrc 1 0 "$work/tb-rc-empty/tauri.conf.json"
 check "tauri-build: DW_RC_UPDATER=1 builds when tauri.conf.json has no minisign key (the stable track has none)" \
-  '[[ $tbs -eq 0 && "$TB" == *"tauri.candidate.conf.json"* && "$TB" == *"62E35E5FD661FA21"* ]]'
+  '[[ $tbs -eq 0 && "$TB" == *"tauri.candidate.conf.json"* && "$TB" == *"204CD5E2247145F9"* ]]'
 tbrc 1 1 "$work/tb-rc/tauri.conf.json"
-check "tauri-build: DW_RC_UPDATER=1 with DW_ENABLE_UPDATER=1 is refused (one feed per build)" '[[ $tbs -ne 0 && "$TB" != *"pnpm tauri build"* ]]'
+check "tauri-build: DW_RC_UPDATER=1 with DW_ENABLE_UPDATER=1 is refused (a candidate or a stable release)" '[[ $tbs -ne 0 && "$TB" != *"pnpm tauri build"* ]]'
 tbrc 1 0 "$work/tb-rc-same/tauri.conf.json"
 check "tauri-build: DW_RC_UPDATER=1 refuses a candidate key that is the stable key" \
   '[[ $tbs -ne 0 && "$TB" == *"the candidate feed needs a key of its own"* && "$TB" != *"pnpm tauri build"* ]]'
@@ -1036,19 +1221,157 @@ tbrc 1 0 "$work/tb-rc-retired/tauri.conf.json"
 check "tauri-build: DW_RC_UPDATER=1 refuses a retired key as the candidate key" '[[ $tbs -ne 0 && "$TB" == *"ED322B963B527B21"* ]]'
 tbrc 0 0 "$work/tb-rc/tauri.conf.json"
 check "tauri-build: DW_RC_UPDATER=0 is the plain build" '[[ $tbs -eq 0 && "$TB" == *"pnpm tauri build --bundles appimage"* && "$TB" != *config* ]]'
+# A leading `bundle` packages what `tauri build --no-bundle` compiled, with the same config merges and refusals.
+tbb() { # tbb RC ENABLE_UPDATER TAURI_CONF [EXTRA_ARGS...]: runs `tauri-build.sh bundle`; sets $tbs, $TB
+  local rc=$1 en=$2 tc=$3
+  shift 3
+  tbs=0
+  TB=$(cd "$work" && PATH="$work/tb-bin:$PATH" DW_RC_UPDATER=$rc DW_ENABLE_UPDATER=$en TAURI_SIGNING_PRIVATE_KEY= \
+    TAURI_CONF=$tc GITHUB_ENV=$work/tb-env "$here/tauri-build.sh" bundle --target universal-apple-darwin --bundles dmg "$@" 2>&1) || tbs=$?
+}
+tbb 0 0 "$work/tb-rc/tauri.conf.json"
+check "tauri-build bundle: the plain bundle runs tauri bundle, not tauri build" \
+  '[[ $tbs -eq 0 && "$TB" == *"pnpm tauri bundle --target universal-apple-darwin --bundles dmg"* && "$TB" != *"tauri build"* && "$TB" != *config* ]]'
+tbb 1 0 "$work/tb-rc/tauri.conf.json"
+check "tauri-build bundle: DW_RC_UPDATER=1 bundles with the candidate feed config the build compiled in" \
+  '[[ $tbs -eq 0 && "$TB" == *"pnpm tauri bundle --target universal-apple-darwin"* && "$TB" == *"--config ../../rust/crates/dw-app/tauri.candidate.conf.json"* && "$TB" == *"createUpdaterArtifacts\":false"* ]]'
+tbb 0 1 "$work/tb-empty/tauri.conf.json"
+check "tauri-build bundle: DW_ENABLE_UPDATER=1 bundles with the stable manifest config" \
+  '[[ $tbs -eq 0 && "$TB" == *"pnpm tauri bundle --target universal-apple-darwin"* && "$TB" == *"tauri.updater.conf.json"* ]]'
+tbb 0 1 "$work/tb-empty/tauri.conf.json" --config '{"plugins":{"updater":{"pubkey":"evil"}}}'
+check "tauri-build bundle: DW_ENABLE_UPDATER=1 refuses a minisign key in --config" \
+  '[[ $tbs -ne 0 && "$TB" == *"inline --config JSON"* && "$TB" != *"pnpm tauri"* ]]'
 python3 -I - "$here/../../rust/crates/dw-app" <<'PY' > "$work/rc-conf.out" 2>&1 && rc_conf=0 || rc_conf=$?
 import json, sys
 from pathlib import Path
 d = Path(sys.argv[1])
 cand = json.loads((d / "tauri.candidate.conf.json").read_text())
-assert cand == {"plugins": {"updater": {"endpoints": [
-    "https://github.com/PastaPastaPasta/dashwallet-desktop/releases/download/dashpay-desktop-rc-feed/latest.json"]}}}, cand
+feeds = [
+    "https://github.com/dashpay/dashpay-desktop/releases/latest/download/stable-update.json",
+    "https://raw.githubusercontent.com/dashpay/dashpay-desktop/update-feed/candidate/latest.json"]
+assert cand == {"plugins": {"updater": {"endpoints": feeds}}}, cand
 src = (d / "src/updates.rs").read_text()
-assert '"https://github.com/PastaPastaPasta/dashwallet-desktop/releases/download/dashpay-desktop-rc-feed/latest.json"' in src
+for url in feeds:
+    assert f'"{url}"' in src, url
 PY
-check "the candidate overlay carries only the pinned candidate feed URL of updates.rs" '[[ $rc_conf -eq 0 ]]'
+check "the candidate overlay carries only the two pinned feed URLs of updates.rs" '[[ $rc_conf -eq 0 ]]'
 if [[ $rc_conf -ne 0 ]]; then cat "$work/rc-conf.out" >&2; fi
 export GITHUB_SHA=$c2
+
+# --- changes_since: a candidate's page lists what merged since the tag before it
+ch=$work/changes
+git init -q "$ch"
+ch_git() { git -C "$ch" -c user.name=t -c user.email=t@example.com "$@"; }
+ch_commit() { ch_git commit -q --allow-empty -m "$1"; }
+# The dates set the order of the tags.
+ch_tag() { GIT_COMMITTER_DATE="2026-01-0$2T00:00:00Z" ch_git tag -a "$1" -m x; }
+changes() { # changes <tag>: runs the function by itself, as publish does
+  (cd "$ch" && tag=$1 sha=$(git rev-parse "$1^{commit}") repo=o/r &&
+    eval "$(sed -n '/^changes_since() {/,/^}/p' "$here/release-publish.sh")" && changes_since) > "$work/changes.out"
+}
+ch_commit one; ch_tag v1.0.0 1
+ch_commit "merge: fix(send): a (#2)"; ch_commit "merge: docs: b (#3)"; ch_tag v1.0.1-rc.1 2
+ch_commit "merge: feat(pay): c (#4)"; ch_commit "merge: test(pay): d (#5)"; ch_tag v0.0.0-rel1 3; ch_commit "fix: e (#6)"; ch_tag v1.0.1-rc.2 4
+ch_tag v1.0.1-rc.3 5
+printf '<details>\n<summary><strong>Changes since v1.0.0</strong></summary>\n\n- fix(send): a (#2)\n- and 1 more\n\n[Every commit](https://github.com/o/r/compare/v1.0.0...v1.0.1-rc.1)\n\n</details>\n' > "$work/changes-rc1"
+check "changes: the first candidate of a version lists what merged since the last stable release" \
+  'changes v1.0.1-rc.1 && cmp "$work/changes.out" "$work/changes-rc1"'
+printf '<details>\n<summary><strong>Changes since v1.0.1-rc.1</strong></summary>\n\n- feat(pay): c (#4)\n- fix: e (#6)\n- and 1 more\n\n[Every commit](https://github.com/o/r/compare/v1.0.1-rc.1...v1.0.1-rc.2)\n\n</details>\n' > "$work/changes-rc2"
+check "changes: the next one lists features, then fixes, since the candidate before it, whatever other tags lie between" \
+  'changes v1.0.1-rc.2 && cmp "$work/changes.out" "$work/changes-rc2"'
+check "changes: a second tag on one commit lists the same" \
+  'changes v1.0.1-rc.3 && sed "s/rc\.3)/rc.2)/" "$work/changes.out" | cmp - "$work/changes-rc2"'
+check "changes: nothing without an earlier tag" 'changes v1.0.0 && [[ ! -s "$work/changes.out" ]]'
+for i in $(seq 160); do ch_commit "fix: number $i"; done; ch_tag v1.0.1-rc.4 6
+check "changes: 150 lines at most, and the rest counted" \
+  'changes v1.0.1-rc.4 && [[ $(grep -c "^- fix" "$work/changes.out") -eq 150 ]] && grep -qxF -- "- and 10 more" "$work/changes.out"'
+ch_commit 'fix(x)!: [a](https://b) ![c](d) <s> `e` @f &#64;h \g *i* _j_ ~~k~~ $l$ (#7)'; ch_commit $'fix(y): cr\r~~~\r# h (#8)'; ch_tag v1.0.1-rc.5 7
+cat > "$work/changes-odd" <<'ODD'
+- fix(x)\!: \[a\](https://b) \!\[c\](d) \<s\> \`e\` @&#8203;f &amp;#64;h \\g \*i\* \_j\_ \~\~k\~\~ &#8203;$&#8203;l&#8203;$&#8203; (#7)
+- fix(y): cr \~\~\~ # h (#8)
+ODD
+check "changes: a title makes no link, image, tag, code, emphasis, math, mention or second line" \
+  'changes v1.0.1-rc.5 && grep "^- " "$work/changes.out" | cmp - "$work/changes-odd"'
+page() ( # page <limit>: a candidate's page of a list, notes and a phone section
+  tag=v1.0.1-rc.2 under_test=0 body_limit=$1
+  changes_since() { printf 'list\n'; }
+  release_text() { printf 'notes\n\nphone\n'; }
+  eval "$(sed -n '/^tag_body() {/,/^}/p' "$here/release-publish.sh")"
+  tag_body
+)
+check "changes: above the notes when the page has room, to the last character" '[[ "$(page 19)" == list$'"'\\n\\n'"'notes$'"'\\n\\n'"'phone ]]'
+check "changes: left out when the page would be too long" '[[ "$(page 18)" == notes$'"'\\n\\n'"'phone ]]'
+
+# --- stable_notes: one notes file, a candidate's wording and a stable release's
+sn() { # sn FILE: stable_notes from release-publish.sh, alone; output in $work/sn.out, sets $sn_rc
+  sn_rc=0
+  bash -c "$(sed -n '/^stable_notes() {$/,/^}$/p' "$here/release-publish.sh"); stable_notes \"\$1\"" _ "$1" > "$work/sn.out" 2> "$work/sn.err" || sn_rc=$?
+}
+printf '%s\n' 'both' '<!-- candidate -->' 'rc only <!-- why -->' '<!-- /candidate -->' '<!-- stable' 'stable only' '/stable -->' 'end' > "$work/sn.md"
+sn "$work/sn.md"
+check "stable notes: candidate blocks go, stable blocks show, the rest stays" \
+  '[[ $sn_rc -eq 0 && "$(cat "$work/sn.out")" == "both"$'"'\\n'"'"stable only"$'"'\\n'"'"end" ]]'
+for broken in '<!-- candidate -->' '<!-- stable' '<!-- /candidate -->' '/stable -->' $'<!-- candidate -->\n<!-- stable\n/stable -->\n<!-- /candidate -->'; do
+  printf 'a\n%s\nb\n' "$broken" > "$work/sn.md"
+  sn "$work/sn.md"
+  check "stable notes: refuses unbalanced or nested markers (${broken%%$'\n'*})" '[[ $sn_rc -ne 0 && -s "$work/sn.err" ]]'
+done
+for notes_file in "$here/../../docs/release/"[0-9]*-notes.md; do
+  sn "$notes_file"
+  check "stable notes: ${notes_file##*/} renders for a stable release, with no marker left" \
+    '[[ $sn_rc -eq 0 && -s "$work/sn.out" ]] && ! grep -qE "^(<!-- /?candidate -->|<!-- stable|/stable -->)$" "$work/sn.out"'
+done
+# --- the layout of a release page (CHECKLIST.md §3): GitHub shows every line break of a body, and Markdown in a <details>
+# section only between blank lines. The notes up to 1.0.0 are older than this rule.
+layout() { # layout FILE: prints each line of a release body that breaks the rule, fails when there is one
+  python3 -I - "$1" <<'PY'
+import re, sys
+
+text = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group().count("\n"), open(sys.argv[1], encoding="utf-8").read(), flags=re.S)
+lines = text.split("\n") + [""]
+own_line = re.compile(r"\s*([-*+] |\d+[.)] |#{1,6} |\||<|```|~~~)")
+source = open(sys.argv[1], encoding="utf-8").read().split("\n") + [""]
+bad, fence, before = [], False, ""
+for n, line in enumerate(lines[:-1], 1):
+    if line.lstrip("> \t").startswith(("```", "~~~")):
+        fence, before = not fence, ""
+        continue
+    if fence:
+        continue
+    if "</summary>" in line and source[n].strip():
+        bad.append(f"line {n}: no blank line after </summary>")
+    if line.strip() == "</details>" and lines[n - 2].strip():
+        bad.append(f"line {n}: no blank line before </details>")
+    prose = re.sub(r"^\s*>\s?", "", line)
+    if prose.strip() and before and not own_line.match(prose):
+        bad.append(f"line {n}: continues the line above: {prose.strip()[:60]}")
+    before = "" if re.match(r"\s*(#{1,6} |\||<|\[!)", prose) else prose.strip()
+print("\n".join(bad))
+sys.exit(bool(bad))
+PY
+}
+for notes_file in "$here/../../docs/release/"[0-9]*-notes.md; do
+  case "${notes_file##*/}" in 0.*-notes.md | 1.0.0-notes.md) continue ;; esac
+  sn "$notes_file"
+  check "layout: ${notes_file##*/} has no wrapped text and blank lines inside each <details>, for a candidate and a stable release" \
+    'layout "$notes_file" >&2 && layout "$work/sn.out" >&2'
+done
+check "layout: the generated list of a candidate's changes keeps to it" 'layout "$work/changes-rc2" >&2 && layout "$work/changes.out" >&2'
+printf '%s\n' '1) one' '2) two' '' '~~~' 'a' 'b' '~~~' '' '> ```' '> a' '> b' '> ```' '' $'\t```' $'\ta' $'\tb' $'\t```' > "$work/fences.md"
+check "layout: takes numbered lists and fenced code, also quoted or indented" 'layout "$work/fences.md" >&2'
+printf '%s\n' '- one' '  two' > "$work/wrapped.md"
+printf '%s\n' '> [!NOTE]' '> one' '> two' > "$work/quoted.md"
+printf '%s\n' '<details>' '<summary>a</summary>' '- one' '' '</details>' > "$work/tight.md"
+printf '%s\n' '<details>' '<summary>a</summary>' '' '- one' '</details>' > "$work/tight-end.md"
+printf '%s\n' '<details>' '<summary>a</summary>' '<!-- candidate -->' '- one' '' '</details>' > "$work/tight-marker.md"
+for broken in wrapped quoted tight tight-end tight-marker; do
+  check "layout: refuses a $broken body" '! layout "$work/$broken.md" > /dev/null'
+done
+sn "$here/../../docs/release/1.0.0-notes.md"
+check "stable notes: 1.0.0 says that its installer and checksums are signed, and nothing about unsigned ones or phone builds" \
+  'grep -q "It is signed by Dash Core Group" "$work/sn.out" && grep -q "SHA256SUMS.asc. is signed with the stable release key" "$work/sn.out" && ! sed "/^<!--\$/,/^-->\$/d" "$work/sn.out" | grep -qE "installer is unsigned|not code-signed|isn.t signed|Android test builds"'
+check "stable notes: the fingerprint in the 1.0.0 notes is the pinned release key's" \
+  'grep -oE "ECD4 [0-9A-F ]+" "$work/sn.out" | head -1 | tr -d " " | grep -qx "$(jq -r .pgp_fingerprint "$here/../../docs/release/signing-identities.json")"'
 
 # --- classify and decide
 check "classify: main push" '[[ $(GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main "$here/release-publish.sh" classify) == main ]]'
@@ -1061,7 +1384,7 @@ check "classify: dry-run tag, branch, PR, dispatch" '[[ $({ for r in refs/tags/v
 decide() {
   local out=$work/decide.out
   : > "$out"
-  GITHUB_EVENT_NAME=$1 GITHUB_REF=$2 GITHUB_SHA=$3 DECIDE_BASE=${4:-} GITHUB_REPOSITORY=${5:-PastaPastaPasta/dashwallet-desktop} \
+  GITHUB_EVENT_NAME=$1 GITHUB_REF=$2 GITHUB_SHA=$3 DECIDE_BASE=${4:-} GITHUB_REPOSITORY=${5:-dashpay/dashpay-desktop} \
     GITHUB_OUTPUT=$out DECIDE_NO_FETCH=1 "$here/release-decide.sh" > "$work/decide.log" 2>&1 || { echo "decide-failed"; return; }
   echo "$(sed -n 's/^publish=//p' "$out") $(sed -n 's/^build=//p' "$out")"
 }
@@ -1073,6 +1396,8 @@ check "decide: an rc tag off main does not publish" '[[ $(decide push refs/tags/
 check "decide: a dry-run tag does not publish" '[[ $(decide push refs/tags/v0.0.0-rel8 "$c2" "") == "false true" ]]'
 check "decide: main on a commit outside origin/main does not publish" '[[ $(decide push refs/heads/main "$side" "") == "false true" ]]'
 check "decide: another repository does not publish" '[[ $(decide push refs/heads/main "$c2" "" someone/dashwallet-desktop) == "false true" ]]'
+check "decide: the moved repository does not publish under its old names" \
+  '[[ $(decide push refs/heads/main "$c2" "" PastaPastaPasta/dashpay-desktop) == "false true" && $(decide push refs/heads/main "$c2" "" PastaPastaPasta/dashwallet-desktop) == "false true" ]]'
 check "decide: a pull request and a dispatch do not publish" '[[ $(decide pull_request refs/pull/9/merge "$c2" "$c1") == "false true" && $(decide workflow_dispatch refs/heads/main "$c2" "") == "false true" ]]'
 check "decide: the schedule builds main and does not publish" '[[ $(decide schedule refs/heads/main "$c2" "") == "false true" ]]'
 check "decide: a docs-only branch push does not build" '[[ $(decide push refs/heads/dw/x "$newer" "$c2") == "false false" ]]'
@@ -1094,21 +1419,43 @@ check "decide: DW_SIGN_RC=1 leaves a candidate off main, a dry run, main and a d
 check "decide: a stable tag is detached whatever DW_SIGN_RC says, and never signed_rc" \
   '[[ $(detached push refs/tags/v0.1.0 "$c2" "") == true && $(DW_SIGN_RC=1 signed_rc push refs/tags/v0.1.0 "$c2" "") == false && $(DW_ALLOW_UNSIGNED_STABLE=1 detached push refs/tags/v0.1.0 "$c2" "") == false ]]'
 sign_macos() { decide "$@" > /dev/null; sed -n 's/^sign_macos=//p' "$work/decide.out"; }
+rc_feed() { decide "$@" > /dev/null; sed -n 's/^rc_feed=//p' "$work/decide.out"; }
 check "decide: every candidate on main gets CI's macOS signing by default (sign_macos=true), and stays not detached" \
   '[[ $(sign_macos push refs/tags/v0.1.0-rc.1 "$c2" "") == true && $(detached push refs/tags/v0.1.0-rc.1 "$c2" "") == false ]]'
 check "decide: DW_RC_MACOS_SIGNING=0 turns candidate macOS signing off; DW_SIGN_RC=1 (the detached path) replaces it" \
   '[[ $(DW_RC_MACOS_SIGNING=0 sign_macos push refs/tags/v0.1.0-rc.1 "$c2" "") == false && $(DW_SIGN_RC=1 sign_macos push refs/tags/v0.1.0-rc.1 "$c2" "") == false && $(DW_RC_MACOS_SIGNING=1 sign_macos push refs/tags/v0.1.0-rc.1 "$c2" "") == true ]]'
-check "decide: no CI macOS signing for a candidate off main, a stable tag, a dry run, main, a schedule or a dispatch" \
-  '[[ "$(sign_macos push refs/tags/v0.1.0-rc.1 "$side" "") $(sign_macos push refs/tags/v0.1.0 "$c2" "") $(sign_macos push refs/tags/v0.0.0-rel8 "$c2" "") $(sign_macos push refs/heads/main "$c2" "") $(sign_macos schedule refs/heads/main "$c2" "") $(sign_macos workflow_dispatch refs/tags/v0.1.0-rc.1 "$c2" "")" == "false false false false false false" ]]'
+check "decide: no CI macOS signing for a candidate off main, a dry run, main, a schedule or a dispatch" \
+  '[[ "$(sign_macos push refs/tags/v0.1.0-rc.1 "$side" "") $(sign_macos push refs/tags/v0.0.0-rel8 "$c2" "") $(sign_macos push refs/heads/main "$c2" "") $(sign_macos schedule refs/heads/main "$c2" "") $(sign_macos workflow_dispatch refs/tags/v0.1.0-rc.1 "$c2" "")" == "false false false false false" ]]'
+check "decide: a stable tag on main gets CI's macOS signing by default and stays detached, with the stable updater and no candidate feed" \
+  '[[ "$(sign_macos push refs/tags/v0.1.0 "$c2" "") $(detached push refs/tags/v0.1.0 "$c2" "") $(signed_stable push refs/tags/v0.1.0 "$c2" "") $(rc_feed push refs/tags/v0.1.0 "$c2" "") $(DW_RC_UPDATER=1 rc_feed push refs/tags/v0.1.0 "$c2" "")" == "true true true false false" ]]'
+check "decide: DW_RC_MACOS_SIGNING=0 and DW_SIGN_RC=1 leave a stable tag's CI macOS signing on" \
+  '[[ "$(DW_RC_MACOS_SIGNING=0 sign_macos push refs/tags/v0.1.0 "$c2" "") $(DW_SIGN_RC=1 sign_macos push refs/tags/v0.1.0 "$c2" "")" == "true true" ]]'
+check "decide: DW_STABLE_MACOS_LOCAL=1 leaves a stable tag's macOS app to the signer (still detached), and candidates alone" \
+  '[[ "$(DW_STABLE_MACOS_LOCAL=1 sign_macos push refs/tags/v0.1.0 "$c2" "") $(DW_STABLE_MACOS_LOCAL=1 detached push refs/tags/v0.1.0 "$c2" "") $(DW_STABLE_MACOS_LOCAL=1 sign_macos push refs/tags/v0.1.0-rc.1 "$c2" "") $(DW_STABLE_MACOS_LOCAL=0 sign_macos push refs/tags/v0.1.0 "$c2" "")" == "false true true true" ]]'
+check "decide: no CI macOS signing for a stable tag off main, an unsigned stable override or a stable tag dispatch" \
+  '[[ "$(sign_macos push refs/tags/v0.1.0 "$side" "") $(DW_ALLOW_UNSIGNED_STABLE=1 sign_macos push refs/tags/v0.1.0 "$c2" "") $(DW_ALLOW_UNSIGNED_STABLE=1 DW_SIGNING_REQUIRED=1 sign_macos push refs/tags/v0.1.0 "$c2" "") $(sign_macos workflow_dispatch refs/tags/v0.1.0 "$c2" "")" == "false false true false" ]]'
 check "decide: a vX.Y.Z-signcheck.N tag on main rehearses CI macOS signing and publishes nothing; off main or in another repository it signs nothing" \
   '[[ $(sign_macos push refs/tags/v0.0.0-signcheck.1 "$c2" "") == true && $(decide push refs/tags/v0.0.0-signcheck.1 "$c2" "") == "false true" && $(sign_macos push refs/tags/v0.0.0-signcheck.1 "$side" "") == false && $(sign_macos push refs/tags/v0.0.0-signcheck.1 "$c2" "" someone/dashwallet-desktop) == false && $(DW_RC_MACOS_SIGNING=0 sign_macos push refs/tags/v0.0.0-signcheck.1 "$c2" "") == false && $(sign_macos push refs/tags/v0.0.0-signcheck "$c2" "") == false ]]'
-rc_feed() { decide "$@" > /dev/null; sed -n 's/^rc_feed=//p' "$work/decide.out"; }
 check "decide: every candidate CI signs on main gets the candidate update feed (rc_feed=true); DW_RC_UPDATER=0 turns it off" \
   '[[ $(rc_feed push refs/tags/v0.1.0-rc.1 "$c2" "") == true && $(DW_RC_UPDATER=0 rc_feed push refs/tags/v0.1.0-rc.1 "$c2" "") == false && $(DW_RC_UPDATER=1 rc_feed push refs/tags/v0.1.0-rc.1 "$c2" "") == true ]]'
 check "decide: no candidate feed without CI macOS signing (DW_RC_MACOS_SIGNING=0, DW_SIGN_RC=1), off main, on a stable tag, a dry run, main, a schedule or a dispatch" \
   '[[ "$(DW_RC_MACOS_SIGNING=0 rc_feed push refs/tags/v0.1.0-rc.1 "$c2" "") $(DW_SIGN_RC=1 rc_feed push refs/tags/v0.1.0-rc.1 "$c2" "") $(rc_feed push refs/tags/v0.1.0-rc.1 "$side" "") $(rc_feed push refs/tags/v0.1.0 "$c2" "") $(rc_feed push refs/tags/v0.0.0-rel8 "$c2" "") $(rc_feed push refs/heads/main "$c2" "") $(rc_feed schedule refs/heads/main "$c2" "") $(rc_feed workflow_dispatch refs/tags/v0.1.0-rc.1 "$c2" "")" == "false false false false false false false false" ]]'
 check "decide: a signcheck rehearsal signs the candidate feed too and publishes nothing" \
   '[[ $(rc_feed push refs/tags/v0.0.0-signcheck.1 "$c2" "") == true && $(decide push refs/tags/v0.0.0-signcheck.1 "$c2" "") == "false true" && $(DW_RC_UPDATER=0 rc_feed push refs/tags/v0.0.0-signcheck.1 "$c2" "") == false ]]'
+mobile() { decide "$@" > /dev/null; sed -n 's/^mobile=//p' "$work/decide.out"; }
+sign_android() { decide "$@" > /dev/null; sed -n 's/^sign_android=//p' "$work/decide.out"; }
+check "decide: the phone apps build on a candidate, the schedule, a dispatch, a dry run, a signcheck and a branch" \
+  '[[ "$(mobile push refs/tags/v0.1.0-rc.1 "$c2" "") $(mobile schedule refs/heads/main "$c2" "") $(mobile workflow_dispatch refs/heads/dw/x "$c2" "") $(mobile workflow_dispatch refs/heads/main "$c2" "") $(mobile push refs/tags/v0.0.0-rel8 "$c2" "") $(mobile push refs/tags/v0.0.0-signcheck.1 "$c2" "") $(mobile push refs/heads/dw/x "$code" "$c2")" == "true true true true true true true" ]]'
+check "decide: no phone apps on a stable tag (on main or off it, signed or not), a signed candidate, a push to main, a pull request or a docs-only push" \
+  '[[ "$(mobile push refs/tags/v0.1.0 "$c2" "") $(mobile push refs/tags/v0.1.0 "$side" "") $(DW_ALLOW_UNSIGNED_STABLE=1 mobile push refs/tags/v0.1.0 "$c2" "") $(DW_SIGN_RC=1 mobile push refs/tags/v0.1.0-rc.1 "$c2" "") $(mobile push refs/heads/main "$c2" "$c1") $(mobile pull_request refs/pull/9/merge "$code" "$c2") $(mobile push refs/heads/dw/x "$newer" "$c2")" == "false false false false false false false" ]]'
+check "decide: CI's Android key signs a keyless candidate on main (sign_android), whatever DW_RC_MACOS_SIGNING says, and a signcheck rehearsal" \
+  '[[ "$(sign_android push refs/tags/v0.1.0-rc.1 "$c2" "") $(DW_RC_MACOS_SIGNING=0 sign_android push refs/tags/v0.1.0-rc.1 "$c2" "") $(sign_android push refs/tags/v0.0.0-signcheck.1 "$c2" "")" == "true true true" ]]'
+check "decide: no Android signing off main, on a signed candidate, a stable tag, a dry run, main, a schedule, a dispatch or a signcheck elsewhere" \
+  '[[ "$(sign_android push refs/tags/v0.1.0-rc.1 "$side" "") $(DW_SIGN_RC=1 sign_android push refs/tags/v0.1.0-rc.1 "$c2" "") $(sign_android push refs/tags/v0.1.0 "$c2" "") $(sign_android push refs/tags/v0.0.0-rel8 "$c2" "") $(sign_android push refs/heads/main "$c2" "") $(sign_android schedule refs/heads/main "$c2" "") $(sign_android workflow_dispatch refs/tags/v0.1.0-rc.1 "$c2" "") $(sign_android push refs/tags/v0.0.0-signcheck.1 "$side" "") $(sign_android push refs/tags/v0.0.0-signcheck.1 "$c2" "" someone/dashwallet-desktop)" == "false false false false false false false false false" ]]'
+check "decide: under DECIDE_DEFER=true (a release tag's run is unfinished) the schedule and a dispatch on main build nothing, phone apps included" \
+  '[[ "$(DECIDE_DEFER=true decide schedule refs/heads/main "$c2" "") $(DECIDE_DEFER=true decide workflow_dispatch refs/heads/main "$c2" "") $(DECIDE_DEFER=true mobile schedule refs/heads/main "$c2" "") $(DECIDE_DEFER=true mobile workflow_dispatch refs/heads/main "$c2" "")" == "false false false false false false" ]]'
+check "decide: DECIDE_DEFER=true never stops a tag, a dispatch on another ref or a pull request" \
+  '[[ "$(DECIDE_DEFER=true decide push refs/tags/v0.1.0-rc.1 "$c2" "") $(DECIDE_DEFER=true mobile push refs/tags/v0.1.0-rc.1 "$c2" "") $(DECIDE_DEFER=true decide workflow_dispatch refs/heads/dw/x "$c2" "") $(DECIDE_DEFER=true decide pull_request refs/pull/9/merge "$code" "$c2")" == "true true true false true false true" ]]'
 check "decide: a docs-only pull request does not build" '[[ $(decide pull_request refs/pull/9/merge "$newer" "$c2") == "false false" ]]'
 check "decide: a code change builds" '[[ $(decide push refs/heads/dw/x "$code" "$c2") == "false true" ]]'
 check "decide: a docs-only push after a code push on the branch still builds (measured from main, not the last push)" '[[ $(decide push refs/heads/dw/x "$docsafter" "$code") == "false true" ]]'
@@ -1578,7 +1925,7 @@ try:
     def iso(t):
         return _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(t))
     def stable_manifest(v=ver, released=now, expires=now + 366 * 86400):
-        base = f"https://github.com/PastaPastaPasta/dashwallet-desktop/releases/download/v{v}/"
+        base = f"https://github.com/dashpay/dashpay-desktop/releases/download/v{v}/"
         def entry(path, name):
             return {"url": base + name, "sha256": sha256_file(path), "size": path.stat().st_size}
         mac = entry(signed_app_tar, f"dashpay-desktop-{v}-macos-universal.app.tar.gz")
@@ -2250,22 +2597,23 @@ PY
   check "windows_signer: nothing is left attached from the refused signature" \
     '[[ ! -e "$e2e/attached-signer-planted/signed-manifest.json" ]]'
 
-  # unpack-signatures.py: what release-sign.yml's signing job hands to the publish job
+  # unpack-signatures.py: what release-sign.yml's signing job hands to the publish job. Without COPYFILE_DISABLE, macOS
+  # tar adds a `._` member for each file with extended attributes.
   up=$e2e/unpack
   mkdir -p "$up/src/sigs/osx/DashPay Desktop.app" "$up/src/sigs/win" "$up/out-ok" "$up/out-link" "$up/out-outside" "$up/out-dotdot" "$up/src-outside/other"
   echo sums > "$up/src/sigs/unsigned.SHA256SUMS"
   echo m > "$up/src/sigs/osx/DashPay Desktop.app/manifest.json"
   echo p > "$up/src/sigs/win/setup.exe.pem"
-  tar -cf "$up/ok.tar" -C "$up/src" sigs
+  COPYFILE_DISABLE=1 tar -cf "$up/ok.tar" -C "$up/src" sigs
   up_rc=0
   python3 "$here/unpack-signatures.py" "$up/ok.tar" "$up/out-ok" > "$up/ok.out" 2>&1 || up_rc=$?
   check "unpack-signatures: unpacks the signature tree as packed" \
     '[[ $up_rc -eq 0 ]] && diff -r "$up/src/sigs" "$up/out-ok/sigs" >/dev/null'
   ln -s /etc/hosts "$up/src/sigs/win/link"
-  tar -cf "$up/link.tar" -C "$up/src" sigs
+  COPYFILE_DISABLE=1 tar -cf "$up/link.tar" -C "$up/src" sigs
   rm "$up/src/sigs/win/link"
   echo x > "$up/src-outside/other/file"
-  tar -cf "$up/outside.tar" -C "$up/src-outside" other
+  COPYFILE_DISABLE=1 tar -cf "$up/outside.tar" -C "$up/src-outside" other
   python3 - "$up/dotdot.tar" <<'PY'
 import io, sys, tarfile
 with tarfile.open(sys.argv[1], "w") as tar:
@@ -2788,6 +3136,88 @@ FGH
   check "L3: fetch-unsigned.sh refuses world-writable existing --sigs-dir" \
     '[[ $fu_rc -ne 0 && ! -d "$fu/out-ww" ]] && grep -q "group- or world-writable" "$fu/ww.out"'
 
+  # A stable tag whose macOS app CI signed: fetch-ci-macos.sh takes release.yml's macos-signed-<tag> in place of
+  # sign-macos.sh, once the run, the attestation and the detached signature over the attested unsigned app all check out
+  fc=$e2e/fetch-ci-macos
+  fc_tar=dashpay-desktop-0.1.0-macos-ci-signed.tar
+  fc_dmg=dashpay-desktop-0.1.0-macos-universal.dmg
+  fc_app=dashpay-desktop-0.1.0-macos-universal.app.tar.gz
+  fc_bundle() { # fc_bundle <name>: a macos-signed artifact as macos-sign packs it, in $fc/<name>/src (tree in $fc/<name>/tree)
+    mkdir -p "$fc/$1/tree/dist" "$fc/$1/tree/feed" "$fc/$1/src"
+    cp -R "$e2e/sigs/osx" "$fc/$1/tree/osx"
+    cp "$e2e/work/$fc_dmg" "$fc/$1/tree/dist/"
+    cp "$e2e/work/$fc_app" "$fc/$1/tree/feed/"
+  }
+  fc_pack() { COPYFILE_DISABLE=1 tar -cf "$fc/$1/src/$fc_tar" -C "$fc/$1/tree" osx dist feed; }
+  fc_add() { # fc_add <name> <member name> <file>: appends a member under any name, as a hostile archive could
+    python3 -I -c 'import sys, tarfile; tf = tarfile.open(sys.argv[1], "a:"); tf.add(sys.argv[3], arcname=sys.argv[2]); tf.close()' \
+      "$fc/$1/src/$fc_tar" "$2" "$3"
+  }
+  fc_direct() { # fc_direct <name> <src name> [tag] [env...]: runs on the dirs already in $fc/<name>; sets $fc_rc
+    local name=$1 src=$2 tag=${3:-v0.1.0}; shift 3 || shift $#
+    fc_rc=0
+    env PATH="$fu/bin:$PATH" FU_SRC_DIR="$fc/$src/src" FU_REMOTE_SHA="$fu_sha" "$@" \
+      "$here/../release/fetch-ci-macos.sh" --tag "$tag" --tag-sha "$fu_sha" --run-id 555 --repo o/r \
+      --unsigned-dir "$fc/$name/u" --sigs-dir "$fc/$name/s" --out-dir "$fc/$name/o" > "$fc/$name.out" 2>&1 || fc_rc=$?
+  }
+  fc_fresh() { # fc_fresh <name>: fresh copies of fetch-unsigned's output in $fc/<name>
+    rm -rf "$fc/$1/u" "$fc/$1/s" "$fc/$1/o" && mkdir -p "$fc/$1"
+    cp -R "$fu/out-ok" "$fc/$1/u" && cp -R "$fu/sigs-ok" "$fc/$1/s"
+  }
+  fc_run() { # fc_run <name> [tag] [env...]: sets $fc_rc; output in $fc/<name>.out
+    local name=$1; shift
+    fc_fresh "$name" && fc_direct "$name" "$name" "$@"
+  }
+  fc_none() { [[ ! -e "$fc/$1/s/osx" && ! -e "$fc/$1/o" ]]; }
+  fc_bundle ok && fc_pack ok && fc_run ok
+  check "fetch-ci-macos: a stable tag takes CI's detached signature, signed dmg and notarized app archive where sign-macos.sh would write them" \
+    '[[ $fc_rc -eq 0 ]] && diff -qr "$e2e/sigs/osx" "$fc/ok/s/osx" && cmp -s "$fc/ok/o/dist/$fc_dmg" "$e2e/work/$fc_dmg" && cmp -s "$fc/ok/o/feed/$fc_app" "$e2e/work/$fc_app" && grep -q "fetch-ci-macos: done" "$fc/ok.out"'
+  if [[ $fc_rc -ne 0 ]]; then cat "$fc/ok.out" >&2 || true; fi
+  fc_run ok v0.1.0 FU_FAIL_ATTEST=1
+  check "fetch-ci-macos: refuses an archive whose attestation fails, and writes nothing" \
+    '[[ $fc_rc -ne 0 ]] && fc_none ok && grep -q "attestation mismatch" "$fc/ok.out"'
+  fc_run ok v0.1.0 FU_RUN_SHA="$fu_moved"
+  check "fetch-ci-macos: refuses a run that built another commit, and writes nothing" \
+    '[[ $fc_rc -ne 0 ]] && fc_none ok && grep -q "built another commit" "$fc/ok.out"'
+  fc_run ok v0.1.0-rc.1 FU_RUN_BRANCH=v0.1.0-rc.1
+  check "fetch-ci-macos: takes only a stable tag" '[[ $fc_rc -ne 0 ]] && fc_none ok && grep -q "must be a stable vX.Y.Z" "$fc/ok.out"'
+  fc_run ok && fc_first_rc=$fc_rc
+  rm -rf "$fc/again" && cp -R "$fc/ok" "$fc/again"
+  fc_direct again ok
+  check "fetch-ci-macos: never writes over a macOS signature already made (sign-macos.sh, or a first fetch)" \
+    '[[ $fc_first_rc -eq 0 && $fc_rc -ne 0 ]] && grep -q "already exists" "$fc/again.out" && cmp -s "$fc/again/o/dist/$fc_dmg" "$e2e/work/$fc_dmg"'
+  fc_bundle swapped && cp "$e2e/unsigned/dashpay-desktop-0.1.0-macos-unsigned.tar.gz" "$fc/swapped/tree/feed/$fc_app" && fc_pack swapped && fc_run swapped
+  check "fetch-ci-macos: refuses an app archive that is not the attested unsigned app with the detached signature" \
+    '[[ $fc_rc -ne 0 ]] && fc_none swapped && grep -q "is not the attested unsigned app" "$fc/swapped.out"'
+  fc_bundle extra && printf 'x\n' > "$fc/extra/tree/dist/dashpay-desktop-0.1.0-windows-x64-setup.exe" && fc_pack extra && fc_run extra
+  check "fetch-ci-macos: refuses a file that is not the macOS signature, dmg or app archive" \
+    '[[ $fc_rc -ne 0 ]] && fc_none extra && grep -q "unexpected file" "$fc/extra.out"'
+  fc_bundle link && ln -s /etc/hosts "$fc/link/tree/osx/DashPay Desktop.app/evil-link" && fc_pack link && fc_run link
+  check "fetch-ci-macos: refuses a link in the archive" \
+    '[[ $fc_rc -ne 0 ]] && fc_none link && grep -q "not a regular file" "$fc/link.out"'
+  fc_bundle two && cp "$fc/two/tree/dist/$fc_dmg" "$fc/two/src/$fc_dmg" && fc_pack two && fc_run two
+  check "fetch-ci-macos: refuses an artifact that holds anything beside the one archive" \
+    '[[ $fc_rc -ne 0 ]] && fc_none two && grep -q "must hold exactly" "$fc/two.out"'
+  fc_bundle trav && fc_pack trav && fc_add trav "osx/DashPay Desktop.app/../../../escaped" "$e2e/work/$fc_dmg" && fc_run trav
+  check "fetch-ci-macos: refuses a member path that leaves the archive, and writes nothing" \
+    '[[ $fc_rc -ne 0 ]] && fc_none trav && grep -q "refusing path" "$fc/trav.out"'
+  fc_bundle dup && fc_pack dup && fc_add dup "dist//$fc_dmg" "$e2e/unsigned/$fc_dmg" && fc_run dup
+  check "fetch-ci-macos: refuses a file that is in the archive twice" \
+    '[[ $fc_rc -ne 0 ]] && fc_none dup && grep -q "in the archive twice" "$fc/dup.out"'
+  fc_bundle nomanifest && rm "$fc/nomanifest/tree/osx/DashPay Desktop.app/manifest.json" && fc_pack nomanifest && fc_run nomanifest
+  check "fetch-ci-macos: refuses an archive without the detached signature's manifest" \
+    '[[ $fc_rc -ne 0 ]] && fc_none nomanifest && grep -q "the archive lacks" "$fc/nomanifest.out"'
+  fc_fresh changed
+  printf 'x' >> "$fc/changed/u/dashpay-desktop-0.1.0-macos-unsigned.tar.gz"
+  fc_direct changed ok
+  check "fetch-ci-macos: refuses an unsigned app archive changed since fetch-unsigned.sh verified it" \
+    '[[ $fc_rc -ne 0 ]] && fc_none changed && grep -q "changed since fetch-unsigned.sh verified it" "$fc/changed.out"'
+  fc_fresh sums
+  printf '%064d  extra\n' 0 >> "$fc/sums/s/unsigned.SHA256SUMS"
+  fc_direct sums ok
+  check "fetch-ci-macos: refuses a signatures directory whose unsigned.SHA256SUMS is not fetch-unsigned.sh's" \
+    '[[ $fc_rc -ne 0 ]] && fc_none sums && grep -q "differs from" "$fc/sums.out"'
+
   # Signed release candidate: fetch-unsigned takes a vX.Y.Z-rc.N tag; sign-checksums signs 7 files without a feed
   fu_rc=0
   PATH="$fu/bin:$PATH" FU_SRC_DIR="$e2e/rc-unsigned" FU_REMOTE_SHA="$fu_sha" FU_RUN_BRANCH=v0.1.0-rc.1 \
@@ -2833,6 +3263,7 @@ FGH
   ck_keys() { # ck_keys <cmd> [ids]: runs ci-signing-keys.sh as the workflow does; sets $ck_rc
     ck_rc=0
     RUNNER_TEMP="$ck/runner" GITHUB_ENV="$ck/env" RELEASE_PGP_PRIVATE_KEY="$ck_key" RELEASE_PGP_PASSPHRASE='ci pass' \
+      STABLE_PGP_PRIVATE_KEY="$ck_key" STABLE_PGP_PASSPHRASE='ci pass' \
       "$here/../release/ci-signing-keys.sh" "$@" > "$ck/keys.out" 2>&1 || ck_rc=$?
   }
   : > "$ck/env"
@@ -2848,7 +3279,7 @@ FGH
     '[[ $ck_rc -ne 0 && ! -s "$ck/env" && ! -e "$ck/runner/dw-signing" ]] && grep -q "ci_pgp_fingerprint is not pinned" "$ck/keys.out"'
   ck_keys pgp "$ck/ids-same.json"
   check "ci-signing-keys: refuses a CI key that is also pinned as the release key" \
-    '[[ $ck_rc -ne 0 && ! -s "$ck/env" && ! -e "$ck/runner/dw-signing" ]] && grep -q "CI holds a key of its own" "$ck/keys.out"'
+    '[[ $ck_rc -ne 0 && ! -s "$ck/env" && ! -e "$ck/runner/dw-signing" ]] && grep -q "have a key each" "$ck/keys.out"'
   ck_keys cleanup
   ck_keys pgp "$ck/ids.json"
   ck_home=$(sed -n 's/^GNUPGHOME=//p' "$ck/env")
@@ -2869,6 +3300,19 @@ FGH
   check "sign-checksums --passphrase-fd: signs SHA256SUMS with the passphrase-protected key, no terminal" \
     '[[ $ck_rc -eq 0 && -s "$ck/sigs/SHA256SUMS.asc" ]] && grep -q "Good signature" "$ck/sign.out"'
   if [[ $ck_rc -ne 0 ]]; then cat "$ck/sign.out" >&2 || true; fi
+  ck_keys cleanup
+  : > "$ck/env"
+  ck_keys stable-pgp "$ck/ids.json"
+  check "ci-signing-keys stable-pgp: refuses a candidate's key in the stable key's place" \
+    '[[ $ck_rc -ne 0 && ! -s "$ck/env" ]] && grep -q "STABLE_PGP_PRIVATE_KEY must hold exactly the pinned key" "$ck/keys.out"'
+  ck_keys cleanup
+  ck_keys stable-pgp "$ck/ids-same.json"
+  check "ci-signing-keys stable-pgp: refuses one key pinned for both" \
+    '[[ $ck_rc -ne 0 && ! -s "$ck/env" ]] && grep -q "have a key each" "$ck/keys.out"'
+  ck_keys stable-pgp "$ck/ids-release-only.json"
+  check "ci-signing-keys stable-pgp: imports the key pinned as pgp_fingerprint" \
+    '[[ $ck_rc -eq 0 ]] && grep -q "^GNUPGHOME=/tmp/dwsign" "$ck/env" && ! grep -qF "ci pass" "$ck/keys.out"'
+  ck_home=$(sed -n 's/^GNUPGHOME=//p' "$ck/env")
   ck_keys cleanup
   check "ci-signing-keys: cleanup removes the GNUPGHOME and the working directory" \
     '[[ $ck_rc -eq 0 && ! -e "$ck_home" && ! -e "$ck/runner/dw-signing" ]]'
@@ -3003,10 +3447,28 @@ d = re.search(r"(?m)^  decide:\n([\s\S]*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text)
 assert d and "DW_SIGN_RC: ${{ vars.DW_SIGN_RC }}" in d.group(1), "decide step does not pass DW_SIGN_RC"
 assert "detached: ${{ steps.kind.outputs.detached }}" in d.group(1), "decide does not output detached"
 gated = re.findall(r"if: \$\{\{ needs\.decide\.outputs\.(\w+) == 'true' \}\}", text)
-assert gated and gated.count("detached") == 7 and gated.count("rc_feed") == 3 and set(gated) == {"detached", "rc_feed"}, \
-    f"signing-input/wait steps must key on detached, the candidate feed's on rc_feed: {gated}"
+assert gated and gated.count("detached") == 11 and gated.count("rc_feed") == 3 and set(gated) == {"detached", "rc_feed"}, \
+    f"signing-input/wait steps (a stable tag's macos-sign steps included) must key on detached, the candidate feed's on rc_feed: {gated}"
 upd = re.findall(r"DW_ENABLE_UPDATER: \$\{\{ needs\.decide\.outputs\.(\w+) == 'true'", text)
-assert upd == ["signed_stable"] * 3, f"DW_ENABLE_UPDATER must follow signed_stable on all three builds: {upd}"
+assert upd == ["signed_stable"] * 4, \
+    f"DW_ENABLE_UPDATER must follow signed_stable on the macOS build and bundle, Windows and Linux: {upd}"
+# The universal macOS app: each architecture compiles in its own macos-build job, and the macos job lipos the two
+# and bundles them with the same config merges, without compiling.
+mb = re.search(r"(?m)^  macos-build:\n([\s\S]*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text)
+assert mb, "macos-build job not found"
+assert "ci/github/tauri-build.sh --target \"$TARGET\" --no-bundle" in mb.group(1), "macos-build must compile without bundling"
+assert re.findall(r"- target: (\S+)", mb.group(1)) == ["aarch64-apple-darwin", "x86_64-apple-darwin"], \
+    "macos-build must build aarch64-apple-darwin and x86_64-apple-darwin"
+assert "    if: ${{ needs.decide.outputs.build == 'true' && github.event_name != 'pull_request' }}\n" in mb.group(1)
+mjob = re.search(r"(?m)^  macos:\n([\s\S]*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text).group(1)
+assert "    needs: [decide, macos-build]\n" in mjob, "the macos job must need macos-build"
+assert "ci/github/tauri-build.sh bundle --target universal-apple-darwin --bundles dmg" in mjob, \
+    "the macos job must bundle the universal app"
+for banned in ("--no-bundle", "pinned-sources", "rustup target add"):
+    assert banned not in mjob, f"the macos job compiles nothing ({banned})"
+for job in (mb.group(1), mjob):
+    rc = re.findall(r"DW_RC_UPDATER: (.*)", job)
+    assert rc == ["${{ needs.decide.outputs.rc_feed == 'true' && '1' || '0' }}"], f"DW_RC_UPDATER must follow rc_feed: {rc}"
 # CI macOS signing of candidates: decide outputs sign_macos; macos-sign is the only job in release-signing, builds
 # nothing, and replaces dist-macos; checksums waits for it and stops when it fails.
 assert "DW_RC_MACOS_SIGNING: ${{ vars.DW_RC_MACOS_SIGNING }}" in d.group(1), "decide step does not pass DW_RC_MACOS_SIGNING"
@@ -3017,19 +3479,48 @@ job = ms.group(1)
 assert "    needs: [decide, macos]\n" in job, "macos-sign must need decide and macos"
 assert "    if: ${{ needs.decide.outputs.sign_macos == 'true' && github.event_name == 'push' }}\n" in job, "macos-sign must key on sign_macos"
 assert "    environment: release-signing\n" in job, "macos-sign must use the release-signing environment"
-assert re.findall(r"(?m)^    environment:\s*(\S+)", text) == ["release-signing", "release-signing"], \
-    "only macos-sign and dashpay-desktop-rc-feed may use an environment in release.yml"
+assert re.findall(r"(?m)^    environment:\s*(\S+)", text) == ["release-signing"] * 3, \
+    "only macos-sign, dashpay-desktop-rc-feed and android-sign may use an environment in release.yml"
 for banned in ("tauri-build", "pnpm", "rustup", "cargo", "npm ", "setup-node", "rust-cache", "pinned-sources"):
     assert banned not in job, f"macos-sign must build nothing and install nothing ({banned})"
 assert "ci/release/sign-macos-dmg.sh --dmg \"$RUNNER_TEMP/dist/dashpay-desktop-$VERSION-macos-universal.dmg\"" in job
-assert re.search(r"name: macos-unsigned-dmg\n\s+path: \$\{\{ runner\.temp \}\}/dist\n", job), "macos-sign must download macos-unsigned-dmg"
-assert re.search(r"name: dist-macos\n\s+path: \$\{\{ runner\.temp \}\}/dist/\n\s+if-no-files-found: error\n", job), "macos-sign must upload dist-macos"
+assert re.search(r"if: \$\{\{ needs\.decide\.outputs\.detached != 'true' \}\}\n\s+with:\n\s+name: macos-unsigned-dmg\n\s+path: \$\{\{ runner\.temp \}\}/dist\n", job), \
+    "macos-sign must download a candidate's macos-unsigned-dmg"
+assert re.search(r"if: \$\{\{ needs\.decide\.outputs\.detached != 'true' \}\}\n\s+with:\n\s+name: dist-macos\n\s+path: \$\{\{ runner\.temp \}\}/dist/\n\s+if-no-files-found: error\n", job), \
+    "macos-sign must upload a candidate's signed dmg as dist-macos, and never a stable tag's"
 mj = re.search(r"(?m)^  macos:\n([\s\S]*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text)
-assert mj and "name: ${{ needs.decide.outputs.sign_macos == 'true' && 'macos-unsigned-dmg' || 'dist-macos' }}" in mj.group(1), \
-    "the macos job must keep a candidate's unsigned dmg out of dist-*"
+assert mj and "name: ${{ needs.decide.outputs.sign_macos == 'true' && needs.decide.outputs.detached != 'true' && 'macos-unsigned-dmg' || 'dist-macos' }}" in mj.group(1), \
+    "the macos job must keep a candidate's unsigned dmg out of dist-*, and a stable tag's unsigned dmg in it"
+# A stable tag (detached): macos-sign signs the unsigned .app archive in the detached form (sign-macos.sh), packs the
+# detached signature, signed dmg and notarized app archive into one tar, and publish attests it with the unsigned inputs.
+assert "DW_STABLE_MACOS_LOCAL: ${{ vars.DW_STABLE_MACOS_LOCAL }}" in d.group(1), "decide step does not pass DW_STABLE_MACOS_LOCAL"
+assert re.search(r"if: \$\{\{ needs\.decide\.outputs\.detached == 'true' \}\}\n\s+with:\n\s+name: unsigned-macos-v\$\{\{ env\.VERSION \}\}\n\s+path: \$\{\{ runner\.temp \}\}/unsigned-macos\n", job), \
+    "macos-sign must download a stable tag's unsigned .app archive"
+ms_steps = re.split(r"(?m)^      - ", job)[1:]
+def ms_step(needle):
+    hits = [s for s in ms_steps if needle in s]
+    assert len(hits) == 1, f"{needle!r} is in {len(hits)} macos-sign steps, expected 1"
+    return hits[0]
+stable_sign = ms_step("ci/release/sign-macos.sh --version \"$VERSION\" --unsigned-dir \"$in\"")
+assert "if: ${{ needs.decide.outputs.detached == 'true' }}" in stable_sign, "the stable signing step must key on detached"
+assert "if: ${{ needs.decide.outputs.detached != 'true' }}" in ms_step("ci/release/sign-macos-dmg.sh"), "the candidate signing step must not run on a stable tag"
+assert [s for s in ms_steps if "secrets." in s] == [ms_step("ci-signing-keys.sh apple")], "only the import step may see the Apple secrets"
+assert sorted(re.findall(r"secrets\.(\w+)", job)) == ["APPLE_API_KEY_P8", "APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD"], \
+    "macos-sign sees the same three Apple secrets on a candidate and a stable tag"
+assert ms_steps.index(ms_step("ci-signing-keys.sh apple")) < ms_steps.index(stable_sign) < ms_steps.index(ms_step("ci-signing-keys.sh cleanup"))
+pack = ms_step("-macos-ci-signed.tar")
+assert "if: ${{ needs.decide.outputs.detached == 'true' }}" in pack and '-C "$RUNNER_TEMP/ci-macos" osx dist feed' in pack
+assert 'hdiutil attach "$SIGNED_DMG"' in ms_step("launch-macos-signed \"$RUNNER_TEMP/launch\""), "the launch check opens the dmg this run signed"
+assert re.search(r"if: \$\{\{ needs\.decide\.outputs\.detached == 'true' \}\}\n\s+with:\n\s+name: macos-signed-v\$\{\{ env\.VERSION \}\}\n\s+path: \$\{\{ runner\.temp \}\}/macos-signed/\n\s+if-no-files-found: error\n", job), \
+    "macos-sign must upload a stable tag's signed app as macos-signed-v<version>"
+assert re.search(r"if: \$\{\{ needs\.decide\.outputs\.detached == 'true' && needs\.decide\.outputs\.sign_macos == 'true' \}\}\n\s+with:\n\s+name: macos-signed-v\$\{\{ env\.VERSION \}\}\n", m.group(1)), \
+    "publish must download a stable tag's CI-signed macOS app"
+assert 'cp "$RUNNER_TEMP/macos-signed/dashpay-desktop-$VERSION-macos-ci-signed.tar" "$RUNNER_TEMP/unsigned-attest/"' in m.group(1), \
+    "publish must attest a stable tag's CI-signed macOS app with the unsigned inputs"
 assert re.search(r"- name: Remove the keychain and the API key\n\s+if: always\(\)\n\s+run: ci/release/ci-signing-keys.sh cleanup\n", job), "macos-sign must always clean up its keys"
 ck = re.search(r"(?m)^  checksums:\n([\s\S]*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text)
-assert ck and "    needs: [decide, macos, macos-sign, windows, linux, flatpak, sbom]\n" in ck.group(1), "checksums must need macos-sign"
+assert ck and "    needs: [decide, macos, macos-sign, windows, linux, flatpak, sbom, android, android-sign, ios]\n" in ck.group(1), \
+    "checksums must need macos-sign and the phone jobs"
 ck_if = re.search(r"(?m)^    if: \$\{\{ (.*) \}\}$", ck.group(1))
 assert ck_if, "checksums has no if:"
 ck_if = ck_if.group(1)
@@ -3044,17 +3535,60 @@ for want in ("!cancelled()", "needs.decide.result == 'success'", "needs.macos.re
              "needs.decide.outputs.detached != 'true'))"):
     assert want in ck_if, f"checksums if: lacks {want}"
 assert "flatpak_missing: ${{ steps.sums.outputs.flatpak_missing }}" in ck.group(1), "checksums must output flatpak_missing"
-assert 'if [[ "$FLATPAK_RESULT" == success ]]; then' in ck.group(1) and "rm -f ./*.flatpak" in ck.group(1) and "::warning::" in ck.group(1), \
-    "checksums must count 7 files after a Flatpak, 6 without (dropping a failed job's bundle) and warn"
+assert "merge-multiple: false" in ck.group(1) and \
+    'python3 -I ci/github/release-checksums.py "$RUNNER_TEMP/artifacts" "$RUNNER_TEMP/release" "$VERSION"' in ck.group(1), \
+    "checksums must validate each dist-* artifact separately before staging"
 assert m.group(1).count("DW_FLATPAK_MISSING: ${{ needs.checksums.outputs.flatpak_missing == 'true' && '1' || '' }}\n") == 2, \
     "prepare and publish must both get DW_FLATPAK_MISSING"
+# The phone builds: decide outputs mobile and sign_android; android and ios build without a secret; android-sign alone
+# holds the candidate Android key, in release-signing, builds nothing, and passes its verdict through checksums.
+assert "mobile: ${{ steps.kind.outputs.mobile }}" in d.group(1) and "sign_android: ${{ steps.kind.outputs.sign_android }}" in d.group(1)
+def job_of(name):
+    j = re.search(r"(?m)^  " + re.escape(name) + r":\n([\s\S]*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text)
+    assert j, f"{name} job not found"
+    return j.group(1)
+for name in ("android", "ios"):
+    b = job_of(name)
+    assert "    if: ${{ needs.decide.outputs.mobile == 'true' && github.event_name != 'pull_request' }}\n" in b, f"{name} must key on mobile"
+    assert "secrets." not in b and "environment:" not in b, f"{name} must hold no secret"
+    assert "cache: 'false'" in b and "persist-credentials: false" in b
+an, asg, io = job_of("android"), job_of("android-sign"), job_of("ios")
+assert 'ci/github/android-sdk.sh "$RUNNER_TEMP/android-sdk" all >> "$GITHUB_ENV"' in an
+assert 'ci/github/android-release-build.sh "$RUNNER_TEMP/android" "$VERSION"' in an
+assert re.search(r"name: android-unsigned-apk\n\s+path: \$\{\{ runner\.temp \}\}/android/\n", an), "the unsigned APK stays out of dist-*"
+assert 'ci/github/ios-release-build.sh "$RUNNER_TEMP/dist" "$VERSION"' in io
+assert "    needs: [decide, android]\n" in asg
+assert "    if: ${{ needs.decide.outputs.sign_android == 'true' && github.event_name == 'push' }}\n" in asg
+assert "    environment: release-signing\n" in asg
+for banned in ("tauri", "pnpm", "rustup", "cargo", "npm ", "setup-node", "pinned-sources", "gradlew", "apt-get", "pip", "brew"):
+    assert banned not in asg, f"android-sign must build nothing ({banned})"
+sign_steps = [st for st in re.split(r"(?m)^      - ", asg)[1:] if "secrets." in st]
+assert len(sign_steps) == 1 and "ci/github/android-sign.sh" in sign_steps[0], "only the signing step may see the Android key"
+assert sorted(re.findall(r"secrets\.(\w+)", asg)) == ["ANDROID_RC_KEYSTORE_B64", "ANDROID_RC_KEYSTORE_PASSWORD",
+    "ANDROID_RC_KEY_ALIAS", "ANDROID_RC_KEY_PASSWORD"], "android-sign sees exactly the four ANDROID_RC_* secrets"
+assert not [x for x in re.findall(r"secrets\.(\w+)", text.replace(asg, "")) if x.startswith("ANDROID_RC_")], "no other job may see the Android key"
+assert asg.index("android-sdk.sh") < asg.index("secrets."), "the build tools come before the key"
+assert re.search(r"if: \$\{\{ steps\.verify\.outputs\.signed == 'true' \}\}\n\s+with:\n\s+name: dist-android\n", asg), \
+    "only a verified signed APK reaches dist-android"
+assert asg.index("android-apk-check.sh") < asg.index("secrets."), "the unsigned APK is parsed before the key is in reach"
+verify_step = [st for st in re.split(r"(?m)^      - ", asg)[1:] if "android-sign.sh verify" in st]
+assert len(verify_step) == 1 and "secrets." not in verify_step[0], "the signed APK is verified without the key"
+for k in ("android_missing: ${{ steps.sums.outputs.android_missing }}", "ios_missing: ${{ steps.sums.outputs.ios_missing }}",
+          "android_cert_sha256: ${{ needs.android-sign.outputs.cert_sha256 }}"):
+    assert k in ck.group(1), f"checksums must output {k}"
+for k in ("DW_ANDROID_MISSING: ${{ needs.checksums.outputs.android_missing }}\n",
+          "DW_ANDROID_CERT_SHA256: ${{ needs.checksums.outputs.android_cert_sha256 }}\n",
+          "DW_IOS_MISSING: ${{ needs.checksums.outputs.ios_missing }}\n"):
+    assert m.group(1).count(k) == 2, f"prepare and publish must both get {k.strip()}"
+for want in ("needs.android", "needs.ios"):
+    assert want not in ck_if, "a phone job never stops checksums"
 # The candidate update feed: decide reads DW_RC_UPDATER and outputs rc_feed; every build embeds the candidate feed on
 # it; macos-sign packs the notarized app; dashpay-desktop-rc-feed alone holds the candidate key, in release-signing,
 # builds nothing, and gates publish, which hands its feed to release-publish.sh.
 assert "DW_RC_UPDATER: ${{ vars.DW_RC_UPDATER }}" in d.group(1), "decide step does not pass DW_RC_UPDATER"
 assert "rc_feed: ${{ steps.kind.outputs.rc_feed }}" in d.group(1), "decide does not output rc_feed"
 rcu = re.findall(r"DW_RC_UPDATER: \$\{\{ needs\.decide\.outputs\.(\w+) == 'true' && '1' \|\| '0' \}\}", text)
-assert rcu == ["rc_feed"] * 3, f"DW_RC_UPDATER must follow rc_feed on all three builds: {rcu}"
+assert rcu == ["rc_feed"] * 4, f"DW_RC_UPDATER must follow rc_feed on the macOS build and bundle, Windows and Linux: {rcu}"
 assert "ci/release/pack-notarized-app.sh \"$RUNNER_TEMP/dist/dashpay-desktop-$VERSION-macos-universal.dmg\"" in job, "macos-sign must pack the notarized app"
 assert re.search(r"name: dashpay-desktop-rc-feed-macos\n\s+path: \$\{\{ runner\.temp \}\}/rc-feed-macos/\n\s+if-no-files-found: error\n", job)
 rf = re.search(r"(?m)^  dashpay-desktop-rc-feed:\n([\s\S]*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text)
@@ -3072,8 +3606,10 @@ assert sorted(re.findall(r"secrets\.(\w+)", feed_job)) == ["DASHPAY_DESKTOP_RC_U
 assert [m for m in re.findall(r"secrets\.(\w+)", text) if "RC_UPDATER" in m] == ["DASHPAY_DESKTOP_RC_UPDATER_KEY", "DASHPAY_DESKTOP_RC_UPDATER_KEY_PASSWORD"], \
     "no other job may see the candidate key"
 assert "persist-credentials: false" in feed_job
+assert '--out-dir "$RUNNER_TEMP/rc-feed" --repo dashpay/dashpay-desktop' in feed_job, \
+    "candidate feed URLs must use the app's repository prefix"
 assert re.search(r"name: dashpay-desktop-rc-feed-v\$\{\{ env\.VERSION \}\}\n\s+path: \$\{\{ runner\.temp \}\}/rc-feed/\n\s+if-no-files-found: error\n", feed_job)
-assert "    needs: [decide, checksums, script-tests, dashpay-desktop-rc-feed]\n" in m.group(1), "publish must wait for the candidate feed"
+assert "    needs: [decide, checksums, script-tests, script-tests-macos, dashpay-desktop-rc-feed]\n" in m.group(1), "publish must wait for the candidate feed"
 assert "(needs.decide.outputs.rc_feed != 'true' || needs.dashpay-desktop-rc-feed.result == 'success')" in m.group(1), \
     "publish must stop when the candidate feed fails"
 assert m.group(1).count("FEED: ${{ runner.temp }}/feed\n") == 2, "prepare and publish must both get the feed"
@@ -3082,7 +3618,8 @@ assert "group: release-publish-${{ needs.decide.outputs.rc_feed == 'true' && 'da
 # A skipped ancestor (macos-sign) skips a job whose `if` has no status function: publish states its own.
 # It names each job instead of failure(), which the flatpak job (an ancestor through checksums) would trip.
 assert ("    if: ${{ !cancelled() && needs.decide.result == 'success' && needs.checksums.result == 'success' && "
-        "needs.script-tests.result == 'success' && needs.dashpay-desktop-rc-feed.result != 'failure' && "
+        "needs.script-tests.result == 'success' && needs.script-tests-macos.result == 'success' && "
+        "needs.dashpay-desktop-rc-feed.result != 'failure' && "
         "github.event_name == 'push'") in m.group(1), "publish must not be skipped when macos-sign is skipped"
 PY
 check "r4688012522: release.yml maps DW_UPDATER_REQUIRED, DW_SIGNING_REQUIRED, DW_ALLOW_UNSIGNED_STABLE and DW_SIGN_RC on prepare and publish, passes DW_SIGN_RC to decide, gates signing inputs on detached and the updater on signed_stable; macos-sign is the only release-signing job and gates checksums" \
@@ -3128,12 +3665,90 @@ PY
 check "release-sign.yml: the YubiKey's Windows signature is required, attached and verified against its pin before the Apple and PGP keys are used, with no cloud signer" \
   '[[ $order_rc -eq 0 ]]'
 if [[ $order_rc -ne 0 ]]; then cat "$work/sign-order.out" >&2; fi
+stable_rc=0
+python3 - "$here/../../.github/workflows/release-sign-stable.yml" > "$work/sign-stable.out" 2>&1 <<'PY' || stable_rc=$?
+import re, sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text()
+gate, sign, stage = (re.search(rf"(?m)^  {n}:\n([\s\S]*?)(?=^  [a-z]+:\n|\Z)", text).group(1) for n in ("gate", "sign", "stage"))
+assert re.search(r"(?m)^on:\n  workflow_dispatch:\n", text) and "workflow_call" not in text and "pull_request" not in text
+assert re.findall(r"(?m)^    environment:\s*(\S+)", text) == ["stable-signing"] and "environment: stable-signing" in sign
+for job in (gate, stage):
+    assert "secrets." not in job, "only the sign job may see the stable key"
+for job in (gate,):
+    assert "refs/heads/main" in job, "gate must refuse any ref but main"
+    assert ": write" not in job and "id-token:" not in job, "gate must not write or mint OIDC tokens"
+assert "refs/heads/main" in sign, "the signing job must refuse any ref but main"
+assert "id-token: write" in sign and "secrets: inherit" not in text and "continue-on-error" not in text
+sign_permissions = re.search(r"(?m)^    permissions:\n((?:      [^\n]+\n)+)", sign).group(1)
+assert "id-token: write" in sign_permissions
+assert not [line for line in sign_permissions.splitlines() if line.endswith(": write") and line.strip() != "id-token: write"], \
+    "the sign job's only write permission must be id-token"
+assert "id-token:" not in stage and "id-token:" not in gate, "only the sign job may mint OIDC tokens"
+assert "    needs: gate\n" in sign and "    needs: sign\n" in stage
+steps = sign.split("\n      - ")[1:]
+def step(needle):
+    hits = [i for i, st in enumerate(steps) if needle in st]
+    assert len(hits) == 1, f"{needle!r} is in {len(hits)} steps of the sign job, expected 1"
+    return hits[0]
+key = step("ci-signing-keys.sh stable-pgp")
+for before in ("ci/release/fetch-unsigned.sh", "ci/release/fetch-windows-signature.sh", "ci/release/sign-windows.sh", "ci/github/windows-verify-pinned.sh",
+               "ci/release/stable-gate.sh"):
+    assert step(before) < key, f"{before} must come before the key"
+same = [i for i, st in enumerate(steps) if '"$now" == "$TAG_SHA"' in st]
+assert len(same) == 2 and same[0] < step("ci/release/stable-gate.sh") and same[1] == key - 1, "the tag's commit is compared before the gate and right before the key"
+assert '--sha "$TAG_SHA"' in steps[step("ci/release/stable-gate.sh")] and "now=" not in steps[0] and "GITHUB_ENV" not in "".join(l for i in same for l in steps[i].splitlines() if "TAG_SHA=" in l), "the commit is the approved one, never the tag's own"
+assert "secrets." not in "".join(steps[:key]) + sign.split("\n      - ")[0], "no secret before the import step"
+assert key < step("scripts/sign-stable-release.sh") < step("ci-signing-keys.sh cleanup")
+assert "if: ${{ always() }}" in steps[step("ci-signing-keys.sh cleanup")]
+assert sorted(set(re.findall(r"secrets\.(\w+)", text))) == ["STABLE_PGP_PASSPHRASE", "STABLE_PGP_PRIVATE_KEY"]
+assert "azure/login@053f7285eb20bf5469ef084617b0b24d3cec53fc" in sign
+assert "JSIGN_SHA256" in text and "--jsign-storetype TRUSTEDSIGNING" in sign
+assert '[[ -z "$INPUT_WIN_REF" || "$INPUT_WIN_REF" =~ ^[0-9a-f]{40}$ ]]' in sign
+assert "required: false" in text.split("windows_sig_ref:", 1)[1].split("type:", 1)[0]
+run_name = re.search(r"(?m)^run-name: (.+)$", text).group(1)
+assert "inputs.tag" in run_name and "inputs.tag_sha" in run_name and "inputs.release_run_id" in run_name
+assert "Azure Artifact Signing" in run_name and "inputs.windows_sig_ref" in run_name
+others = [p for p in Path(sys.argv[1]).parent.glob("*.yml") if p.name != "release-sign-stable.yml"]
+assert not [p.name for p in others if "STABLE_PGP" in p.read_text() or "stable-signing" in p.read_text()], "no other workflow may reach the stable key"
+PY
+check "release-sign-stable.yml: main only, one keyed job, everything verified before the stable key, no other workflow reaches it" \
+  '[[ $stable_rc -eq 0 ]]'
+if [[ $stable_rc -ne 0 ]]; then cat "$work/sign-stable.out" >&2; fi
+check "stable-gate.sh: its own tests pass" '"$here/../release/stable-gate-test.sh" > "$work/gate-test.out" 2>&1 || { cat "$work/gate-test.out" >&2; false; }'
+check "from the signed files to Latest and back: promotion-test.sh passes" '"$here/../release/promotion-test.sh" > "$work/promotion-test.out" 2>&1 || { cat "$work/promotion-test.out" >&2; false; }'
+check "the build's and the signed files, and the stand-in for github.com: signed-files-test.sh passes" '"$here/../release/signed-files-test.sh" > "$work/signed-files-test.out" 2>&1 || { cat "$work/signed-files-test.out" >&2; false; }'
+check "ship.sh: its own tests pass" '"$here/../release/ship-test.sh" > "$work/ship-test.out" 2>&1 || { cat "$work/ship-test.out" >&2; false; }'
+cat > "$work/flaky" <<'SH'
+#!/usr/bin/env bash
+echo x >> "$1"; [[ $(wc -l < "$1") -ge $2 ]] || exit 7
+SH
+chmod +x "$work/flaky"
+check "retry.sh: a second attempt that works is a success, and the command is not run again" \
+  'DW_RETRY_SECONDS=0 "$here/retry.sh" 3 "$work/flaky" "$work/tries-a" 2 2> /dev/null && [[ $(wc -l < "$work/tries-a") -eq 2 ]]'
+check "retry.sh: gives up after N attempts, with the exit code of the last" \
+  'rrc=0; DW_RETRY_SECONDS=0 "$here/retry.sh" 3 "$work/flaky" "$work/tries-b" 9 2> /dev/null || rrc=$?; [[ $rrc -eq 7 && $(wc -l < "$work/tries-b") -eq 3 ]]'
+check "release-publish-signed.yml: signatures of a signing run are published under test, never through the route to Latest" \
+  '[[ $(grep -cF "DW_UNDER_TEST: \${{ inputs.sign_run_id && '"'"'1'"'"' || '"'"''"'"' }}" "$here/../../.github/workflows/release-publish-signed.yml") -eq 2 ]] && grep -qF "Sign \$TAG at \$TAG_SHA for a pre-release, build \$BUILD_RUN, Windows signature " "$here/../../.github/workflows/release-publish-signed.yml" && grep -qF "inputs.windows_sig_ref ==" "$here/../../.github/workflows/release-sign-stable.yml" && grep -qF "Azure Artifact Signing" "$here/../../.github/workflows/release-sign-stable.yml"'
 check "release-publish-signed.yml passes no test-only Windows flag to release-attach.sh" \
   '! grep -qE -- "--skip-win-chain-verify|--allow-non-darwin" "$here/../../.github/workflows/release-publish-signed.yml"'
 
+# --- mobile-version.sh: a phone build's version code orders candidates, releases and dev builds
+mv_code() { "$here/mobile-version.sh" code "$1" 2>/dev/null; }
+check "mobile version code: rc.1 < rc.2 < rc.10 < the release < the next version's dev build and candidate" \
+  '[[ $(mv_code 1.0.0-rc.1) -lt $(mv_code 1.0.0-rc.2) && $(mv_code 1.0.0-rc.2) -lt $(mv_code 1.0.0-rc.10) && $(mv_code 1.0.0-rc.10) -lt $(mv_code 1.0.0) && $(mv_code 1.0.0) -lt $(mv_code 1.0.1-dev.3.gabcdef0) && $(mv_code 1.0.1-dev.3.gabcdef0) -lt $(mv_code 1.0.1-rc.1) && $(mv_code 1.0.1) -lt $(mv_code 1.1.0-rc.1) && $(mv_code 1.99.99) -lt $(mv_code 2.0.0-rc.1) ]]'
+check "mobile version code: the exact values, and at least 1 for a dry run" \
+  '[[ "$(mv_code 1.0.0-rc.3) $(mv_code 1.0.0) $(mv_code 1.0.0-dev.57.g1a2b3c4) $(mv_code 0.0.0-rel8) $(mv_code 2.3.4-rc.12)" == "10000003 10000999 10000000 1 20304012" ]]'
+check "mobile version code: refuses what would overflow its fields or Google Play's limit" \
+  '! mv_code 1.100.0 && ! mv_code 1.0.100 && ! mv_code 1.0.0-rc.999 && ! mv_code 1.0.0-rc.0 && ! mv_code 210.0.0 && ! mv_code 1.0 && [[ $(mv_code 209.99.99) -eq 2099999999 ]]'
+check "mobile short version: X.Y.Z" '[[ $("$here/mobile-version.sh" short 1.2.3-rc.4) == 1.2.3 ]]'
+
 # --- release-version.sh
-cd "$here/../.."
-v() { env -i PATH="$PATH" GITHUB_ENV="$work/env" "$@" ci/github/release-version.sh > /dev/null 2>&1 && tail -1 "$work/env"; }
+# In a tree of its own at 1.0.0, so that a version bump leaves these cases as they are.
+mkdir -p "$work/version/ci/github" "$work/version/rust/crates/dw-app"
+cp "$here/release-version.sh" "$work/version/ci/github/"
+printf '{\n  "version": "1.0.0",\n}\n' > "$work/version/rust/crates/dw-app/tauri.conf.json"
+v() { env -i PATH="$PATH" GITHUB_ENV="$work/env" "$@" "$work/version/ci/github/release-version.sh" > /dev/null 2>&1 && tail -1 "$work/env"; }
 : > "$work/env"
 check "version: main push" '[[ $(v GITHUB_REF_TYPE=branch GITHUB_SHA=1234567890 GITHUB_RUN_NUMBER=5) == "VERSION=1.0.0-dev.5.g1234567" ]]'
 check "version: tag v1.0.0" '[[ $(v GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v1.0.0) == "VERSION=1.0.0" ]]'

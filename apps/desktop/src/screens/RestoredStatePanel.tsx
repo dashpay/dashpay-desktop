@@ -1,6 +1,7 @@
-import { useId } from "react";
+import { useEffect, useId } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { errorMessage, isAppError, type Backend } from "../api/backend";
+import { isAppError, type Backend } from "../api/backend";
+import { errorMessage } from "../api/errorText";
 import type { LockStatus } from "../api/generated/types";
 import { keys, useBackend, useRestored, useRestoreStatus, useWallets } from "../api/queries";
 import { setRestoreFinishing } from "../api/restoreGate";
@@ -72,6 +73,25 @@ export class RestoredStateActions extends Model {
   failedLink: string | null = null;
   /** What the panel showed when Finish without Dash Platform started: shown until it ends. */
   finishing: RestoreStatus | null = null;
+  /** The panel is open in the restored banner's sheet: a failure it shows needs no place on Home. A
+   * failure left when the sheet goes without the user closing it (a read again remounts the banner)
+   * shows on Home; one the user closed the sheet on is `seen`. */
+  inSheet = false;
+
+  /** The user closed the sheet that showed the last failure: they have seen it. A sheet that didn't show
+   * the panel (Home shows it) leaves it. Its close runs before the panel leaves the sheet. */
+  seen() {
+    if (!this.inSheet || (this.problem === null && this.failedLink === null)) return;
+    this.problem = null;
+    this.failedLink = null;
+    this.changed();
+  }
+
+  setInSheet(open: boolean) {
+    if (this.inSheet === open) return;
+    this.inSheet = open;
+    this.changed();
+  }
 
   constructor(
     private readonly api: Pick<Backend, "restoreRetry" | "finishWithoutPlatform" | "openProjectLink">,
@@ -160,11 +180,16 @@ export function restoredStateActions(api: Backend, client: QueryClient): Restore
   return actions;
 }
 
-/** Under the restored banner while `restore_status` says something (RESTORED set, or only Platform and
- * Shielded funds held): what the engine still waits for, Try again, Finish without Dash Platform while
- * Platform's first check holds the Core funds too, and Report a problem. Read again on each sync
- * (events.ts), never on a timer; nothing while RESTORED is not known. */
-export function RestoredStatePanel() {
+/** Something went wrong, rather than a wait: Home shows it, not only the banner's sheet. */
+const failed = (s: RestoreStatus) => s.clearFailed || s.historyWallets.length > 0;
+
+/** While `restore_status` says something (RESTORED set, or only Platform and Shielded funds held):
+ * what the engine still waits for, Try again, Finish without Dash Platform while Platform's first check
+ * holds the Core funds too, and Report a problem. On Home while it says something failed, no restored
+ * banner shows (only Platform and Shielded held), or an action failed with no sheet open to say so;
+ * otherwise in the banner's sheet (`in: "sheet"`), so a plain wait is the banner's one line. Read again on each sync (events.ts), never on a timer; nothing
+ * while RESTORED is not known. */
+export function RestoredStatePanel({ in: where = "home" }: { in?: "home" | "sheet" }) {
   const restored = useRestored().data;
   const known = restored !== undefined;
   const status = useRestoreStatus(known);
@@ -172,26 +197,38 @@ export function RestoredStatePanel() {
   const actions = useModel(restoredStateActions(useBackend(), useQueryClient()));
   const held = restored === true || (restored === false && status.data?.platformOnly === true);
   const shown = actions.finishing ?? (held ? status.data : null);
+  const sheet = where === "sheet" && shown != null && restored === true && !failed(shown);
+  useEffect(() => {
+    if (!sheet) return;
+    actions.setInSheet(true);
+    return () => actions.setInSheet(false);
+  }, [actions, sheet]);
   if (!shown) return null;
+  // An action's failure that no open sheet shows (a read again closed it) is on Home too.
+  const unseen = !actions.inSheet && (actions.problem !== null || actions.failedLink !== null);
+  if (where === "sheet" ? !sheet : restored === true && !failed(shown) && !unseen) return null;
   const names = new Map((wallets.data ?? []).map((w) => [w.walletId, walletDisplayName(w)]));
-  return <RestoredStateView status={shown} nameOf={(id) => names.get(id) ?? `${id.slice(0, 8)}…`} actions={actions} />;
+  return <RestoredStateView status={shown} nameOf={(id) => names.get(id) ?? `${id.slice(0, 8)}…`} actions={actions} bare={where === "sheet"} />;
 }
 
 export function RestoredStateView({
   status,
   nameOf,
   actions,
+  bare = false,
 }: {
   status: RestoreStatus;
   nameOf: (walletId: string) => string;
   actions: Pick<RestoredStateActions, "running" | "problem" | "failedLink" | "retry" | "finishWithoutPlatform" | "report">;
+  /** In a sheet: no card of its own. */
+  bare?: boolean;
 }) {
   const tr = useT();
   const meaningId = useId();
   if (!saysSomething(status)) return null;
   const finish = offersFinishWithoutPlatform(status);
   return (
-    <section className="restored-state-panel card-l1" data-testid="restored-state" aria-busy={actions.running}>
+    <section className={bare ? "restored-state-panel" : "restored-state-panel card-l1"} data-testid="restored-state" aria-busy={actions.running}>
       <div className="protocol-advisory-body" role="status">
         {status.platformOnly && (
           <p className="protocol-advisory-text" data-testid="restored-platform-only">

@@ -58,6 +58,8 @@ pub mod os_store;
 mod owner;
 pub mod paths;
 mod platform;
+#[cfg(test)]
+mod sealed_kinds_tests;
 mod shared;
 mod shielded;
 mod signer;

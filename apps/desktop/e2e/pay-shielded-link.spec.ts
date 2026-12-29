@@ -24,7 +24,7 @@ async function openUri(page: Page, uri: string) {
   await page.getByTestId("open-uri-open").click();
 }
 
-async function expectFilled(page: Page, amount = "0.20000000", memo = MEMO) {
+async function expectFilled(page: Page, amount = "0.20", memo = MEMO) {
   await expect(page.getByTestId("pay-address")).toHaveValue(SHIELDED);
   await expect(page.getByTestId("pay-amount")).toHaveValue(amount);
   await expect(page.getByTestId("pay-from-shielded").getByRole("radio")).toBeChecked();
@@ -50,8 +50,7 @@ test("a link opened from Open URI fills Pay from Shielded with its memo, and sen
   await expect(page.getByTestId("shielded-quote-to")).toHaveText(SHIELDED);
   await expect(page.getByTestId("shielded-quote-memo")).toHaveText(MEMO);
   expect(await sends(page)).toBe(0);
-  await page.getByTestId("shielded-go").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("shielded-go"));
   await expect(page.getByTestId("shielded-outcome-title")).toHaveText("Sent");
   await expect
     .poll(() => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.activity[0]))
@@ -89,7 +88,7 @@ test("a memo longer than a memo holds is shown whole, and Review says it is too 
   await open(page);
   const long = "Thank you for organising this, from all of us";
   await openUri(page, `dash:${SHIELDED}?amount=0.2&memo=${encodeURIComponent(long)}`);
-  await expectFilled(page, "0.20000000", long);
+  await expectFilled(page, "0.20", long);
   await expect(page.getByTestId("pay-shielded-memo")).toHaveAttribute("aria-invalid", "true");
   await expect.poll(() => reasonOf(page, "pay-continue")).toBe("The memo is too long.");
   await page.getByTestId("pay-shielded-memo").fill("Thank you");

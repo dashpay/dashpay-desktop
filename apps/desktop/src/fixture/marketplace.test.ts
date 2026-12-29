@@ -5,6 +5,7 @@ import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as cmd from "../api/generated/commands";
 import { IDENTITY } from "./dashpay";
+import { WORK_IDENTITY } from "./identities";
 import { installFixture } from "./index";
 import { FIXTURE_PASSPHRASE, FIXTURE_WALLET_ID as W } from "./scenarios";
 
@@ -77,5 +78,37 @@ describe("fixture marketplace", () => {
     const given = await cmd.marketplaceTransfer(W, ME, "alice-art", IDENTITY.bob, await grant(FEE));
     expect(given).toMatchObject({ ownerId: IDENTITY.bob, price: null });
     expect((await cmd.marketplaceNameHistory(W, "alice-art"))[0]).toMatchObject({ kind: "transferred", from: ME, to: IDENTITY.bob });
+  });
+
+  it("lists and transfers only under a grant a passphrase was given for; buys and delists without one", async () => {
+    installFixture({ scenario: "dashpay-registered" }).world.paymentAuth = false;
+    const quick = async (credits: bigint) => (await cmd.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits: String(credits) }, W, { kind: "unencrypted" })).id;
+    expect(await codeOf(cmd.marketplaceTransfer(W, ME, "alice-art", IDENTITY.bob, await quick(FEE)))).toBe("platform.needs_grant");
+    expect(await codeOf(cmd.marketplaceSetPrice(W, ME, "alice", String(DASH), await quick(FEE)))).toBe("platform.needs_grant");
+    expect((await cmd.marketplaceNameState(W, "alice-art"))?.ownerId).toBe(ME);
+    expect((await cmd.marketplaceDelist(W, ME, "alice-art", await quick(FEE))).price).toBeNull();
+    expect(await cmd.marketplacePurchase(W, ME, "moon", String(DASH / 4n), await quick(DASH / 4n + FEE))).toMatchObject({ ownerId: ME });
+    expect(await cmd.marketplaceTransfer(W, ME, "alice-art", IDENTITY.bob, await grant(FEE))).toMatchObject({ ownerId: IDENTITY.bob });
+  });
+
+  it("a transfer takes the name off the sender's own list, and with it a main name; a recipient of the wallet's gains it", async () => {
+    installFixture({ scenario: "dashpay-identities" });
+    const of = async (identity: string) => {
+      const { names, mainName } = (await cmd.identities(W)).find((i) => i.identity === identity)!;
+      return { names, mainName };
+    };
+    expect(await of(WORK_IDENTITY)).toEqual({ names: ["alicework", "aliceatwork"], mainName: "alicework" });
+    // A refused transfer leaves the names as they were.
+    expect(await codeOf(cmd.marketplaceTransfer(W, WORK_IDENTITY, "alicework", ME, await grant(FEE - 1n)))).toBe("platform.grant_exceeded");
+    expect(await codeOf(cmd.marketplaceTransfer(W, ME, "alicework", IDENTITY.bob, await grant(FEE)))).toBe("invalid_argument");
+    expect(await of(WORK_IDENTITY)).toEqual({ names: ["alicework", "aliceatwork"], mainName: "alicework" });
+
+    expect(await cmd.marketplaceTransfer(W, WORK_IDENTITY, "alicework", ME, await grant(FEE))).toMatchObject({ label: "alicework", ownerId: ME });
+    expect(await of(WORK_IDENTITY)).toEqual({ names: ["aliceatwork"], mainName: "aliceatwork" });
+    expect(await of(ME)).toEqual({ names: ["alice", "alicework"], mainName: "alice" });
+
+    await cmd.marketplaceTransfer(W, WORK_IDENTITY, "aliceatwork", IDENTITY.bob, await grant(FEE));
+    expect(await of(WORK_IDENTITY)).toEqual({ names: [], mainName: null });
+    expect((await cmd.marketplaceNameState(W, "aliceatwork"))?.ownerId).toBe(IDENTITY.bob);
   });
 });

@@ -9,7 +9,7 @@ private Xvfb display. agentbox is shared with other agents. During these runs th
 average was 45–130 on 32 vCPUs**, so every timing below is an upper bound, and the load is recorded
 beside each sample. G-02 should repeat the timings on a quiet box and on the CI runners.
 
-Raw data: [`g-01-data/`](g-01-data/). The final run (all criteria, release build of the branch
+Raw data (`g-01-data/`, kept in git history). The final run (all criteria, release build of the branch
 head) is `linux-gate.json`, `linux-packages.json`, `u1.json`, `boxes-u3c.json`, `contrast.json`,
 `atspi-summary.json` and the trimmed self-test reports. Some numbers in §2 are ranges over earlier runs
 of the same day at different loads. Screenshots: [`docs/screenshots/gate/`](../screenshots/gate/).
@@ -76,7 +76,7 @@ app under Xvfb with the AT-SPI bus, and compares the screens with `dwcli` on a r
 ## 3. Packaging (U7)
 
 `apps/desktop/scripts/gate/linux-packages.sh` checks both bundles on agentbox. Result:
-[`g-01-data/linux-packages.json`](g-01-data/linux-packages.json).
+`g-01-data/linux-packages.json` (in git history).
 
 | Bundle | Size | Contents | Result |
 |---|---|---|---|

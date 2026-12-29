@@ -333,10 +333,13 @@ mod portal {
         /// A portal on the other end of a socket pair: it answers the first
         /// `Screenshot` with `response` and `uri`, sending the `Response`
         /// signal before the method's reply (the order the client must
-        /// survive), or never answers when `response` is `None`.
+        /// survive), or never answers when `response` is `None`. It listens
+        /// before this returns: zbus reads the socket from the connection's
+        /// build on and drops a call that no iterator is there to take.
         fn fake_portal(response: Option<u32>, uri: Option<String>) -> Connection {
             let (server, client) = UnixStream::pair().unwrap();
             let guid = zbus::Guid::generate();
+            let (listening_tx, listening) = mpsc::channel();
             std::thread::spawn(move || {
                 let conn = Builder::async_io_unix_stream(server)
                     .server(guid)
@@ -344,7 +347,9 @@ mod portal {
                     .p2p()
                     .build()
                     .unwrap();
-                for msg in MessageIterator::from(&conn) {
+                let calls = MessageIterator::from(&conn);
+                listening_tx.send(()).unwrap();
+                for msg in calls {
                     let Ok(msg) = msg else { return };
                     let header = msg.header();
                     if header.member().map(|m| m.as_str()) != Some("Screenshot") {
@@ -388,7 +393,11 @@ mod portal {
                         .unwrap();
                 }
             });
-            Builder::async_io_unix_stream(client).p2p().build().unwrap()
+            let conn = Builder::async_io_unix_stream(client).p2p().build().unwrap();
+            listening
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the fake portal never listened");
+            conn
         }
 
         fn soon() -> Instant {
@@ -411,7 +420,10 @@ mod portal {
         #[test]
         fn test_IOS_043_a_cancelled_pick_is_none() {
             let conn = fake_portal(Some(1), None);
-            assert_eq!(capture(&conn, soon(), &|| false).unwrap(), None);
+            let deadline = soon();
+            assert_eq!(capture(&conn, deadline, &|| false).unwrap(), None);
+            // The portal's answer, not the deadline's `None`.
+            assert!(Instant::now() < deadline);
         }
 
         #[test]

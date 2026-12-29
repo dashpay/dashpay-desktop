@@ -16,9 +16,11 @@ import type { Ctx, Handlers } from "./handlers";
 import { fundable } from "./registration";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import type { PlatformAddressRow, TopUpFromPlatformOutcome } from "../api/generated/types";
-import { preCheck, type PlatformWorld } from "./pending";
+import { nextRowAt, preCheck, type PlatformWorld } from "./pending";
 import { isHeldOp } from "../platform/move";
 import { PLATFORM_ADDRESS_SENDS } from "../platform/mainnetOff";
+import { EXP, experimentalOverride } from "../settings/experimental";
+import { openVotes } from "../dashpay/status";
 
 /** A wallet's credits state: its top-up locks Platform has not taken, its fundings whose outcome
  * is unknown, the own contest as `contest_status` reads it (`null`: derived from the status), and
@@ -29,6 +31,8 @@ export interface CreditsWorld {
   contest: ContestStatus | null;
   /** `broadcastUnknown`: the next funding's outcome is unknown, so its step is left stuck. */
   next: TopUpState["kind"] | "broadcastUnknown";
+  /** What Platform's proved state says of a pending lock when "Credits arrived" asks. */
+  proves: "used" | "unused" | "nothing";
   /** Locks funded so far: each gets its own txid. */
   locks: number;
   /** DP6-02: Platform's withdrawal documents of the wallet's identities, newest first. */
@@ -46,6 +50,7 @@ export const newCreditsWorld = (patch: Partial<CreditsWorld> = {}): CreditsWorld
   stuck: [],
   contest: null,
   next: "applied",
+  proves: "used",
   locks: 0,
   withdrawals: [],
   nextWithdraw: "applied",
@@ -90,11 +95,12 @@ function temporaryOf(dp: DashPayWorld, identity: string, label: string): string 
 /** `contest_status` with no contest set: the status's own contest, its votes counted. */
 function derivedContest(dp: DashPayWorld, identity: string, label: string): ContestStatus {
   const s = dp.status;
-  if (s.kind !== "contestPending" || s.identity !== identity || s.label !== label) throw fail("invalid_argument", "no contest of that label", { kind: "reason", reason: "no contest" });
+  const vote = s.kind === "contestPending" && s.identity === identity ? openVotes(s).find((v) => v.label === label) : undefined;
+  if (!vote) throw fail("invalid_argument", "no contest of that label", { kind: "reason", reason: "no contest" });
   return {
     label,
     state: { kind: "open" },
-    endsAt: s.endsAt,
+    endsAt: vote.endsAt,
     contenders: [
       { identity, votes: 12, isSelf: true },
       { identity: IDENTITY.mallory, votes: 4, isSelf: false },
@@ -102,7 +108,7 @@ function derivedContest(dp: DashPayWorld, identity: string, label: string): Cont
     lockVotes: 2,
     abstainVotes: 1,
     // The engine's `temporary_name` pref, which only a registered temporary name sets.
-    temporaryName: temporaryOf(dp, identity, label),
+    temporaryName: dp.temporaryName ?? temporaryOf(dp, identity, label),
   };
 }
 
@@ -118,22 +124,30 @@ function withdrawPlan(balance: bigint, amount: WithdrawAmount): bigint {
     return credits;
   }
   const credits = BigInt(amount.credits);
-  if (credits < R.min || credits > R.max) throw fail("credits.withdrawal_out_of_range", "out of range", { kind: "creditRange", min: String(R.min), max: String(R.max) });
+  if (credits < R.min || credits > R.max) throw fail("credits.withdrawal_out_of_range", "credits outside the payout range", { kind: "creditRange", min: String(R.min), max: String(R.max) });
   if (balance < credits + R.fee) throw fail("platform.insufficient_credits", "insufficient credits", { kind: "credits", needed: String(credits + R.fee), available: String(balance) });
   return credits;
 }
 
 /** A top-up from Platform's rules (credits): dpp's fee (a base and a per-input cost, one input's
- * totalling the fee below), the band input 0 keeps (three fees), the least input and the least an
- * identity is funded with. */
+ * totalling the fee below), the band (three fees), the least input and the least an identity is
+ * funded with. */
 export const FROM_PLATFORM_RULES = { fee: 1_000_000n, band: 3_000_000n, min: 200_000n } as const;
 const feeFor = (inputs: number) => 500_000n + 500_000n * BigInt(inputs);
-const keepFor = (inputs: number) => 3n * feeFor(inputs);
+/** The engine's bound on the fee Platform meters for a top-up from `inputs` addresses
+ * (`credit_costs::top_up_metered_bound` at the fixture's fee version, rounded up). */
+const boundFor = (inputs: number) => 30_000_000n + 31_500_000n * BigInt(inputs);
+/** What input 0 keeps (`Limits::keep`): the band, and at least the bound. */
+const keepFor = (inputs: number) => {
+  const band = 3n * feeFor(inputs);
+  const bound = boundFor(inputs);
+  return band > bound ? band : bound;
+};
 const MIN_INPUT = 100_000n;
 
-/** The engine's plan (`top_up_plan`): input 0 is the first funded address that keeps the band for
- * the inputs the plan takes, so the plan is made again with that count's band until it holds; Max
- * is what the taken addresses hold less it. */
+/** The engine's plan (`top_up_plan`): input 0 is the first funded address that keeps `keepFor` the
+ * inputs the plan takes, so the plan is made again with that count's until it holds; Max is what
+ * the taken addresses hold less it. */
 function fromPlatformPlan(addresses: readonly PlatformAddressRow[], amount: WithdrawAmount): { credits: bigint; inputs: PlatformAddressRow[]; debit: bigint; fee: bigint } {
   const R = FROM_PLATFORM_RULES;
   const ordered = [...addresses].sort((a, b) => (a.address < b.address ? -1 : 1)).filter((a) => BigInt(a.credits) > 0n);
@@ -171,8 +185,8 @@ function fromPlatformPlan(addresses: readonly PlatformAddressRow[], amount: With
       count = inputs.length;
       continue;
     }
-    const firstRow = ordered.find((a) => a.address === inputs[0]?.address);
-    const debit = credits + (firstRow ? BigInt(firstRow.credits) - BigInt(inputs[0].credits) : 0n);
+    // The grant covers the fee bound.
+    const debit = credits + boundFor(inputs.length);
     return { credits, inputs, debit, fee: feeFor(inputs.length) };
   }
 }
@@ -230,7 +244,9 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
 
   /** A top-up from Platform's refusals before the grant, in the engine's order. */
   function fromPlatformChecks(world: World, amount: WithdrawAmount) {
-    if (world.launch.network.kind === "mainnet" && world.addressSendsOff === true) throw fail("platform.feature_off", PLATFORM_ADDRESS_SENDS, { kind: "feature", feature: PLATFORM_ADDRESS_SENDS });
+    const override = experimentalOverride(world.settings.ui, world.launch.network.dirName, EXP.platformAddressSends);
+    const off = override !== undefined ? !override : world.launch.network.kind === "mainnet" && world.addressSendsOff === true;
+    if (off) throw fail("platform.feature_off", PLATFORM_ADDRESS_SENDS, { kind: "feature", feature: PLATFORM_ADDRESS_SENDS });
     const p = world.pending.platform;
     if (p === null || p.sendsActive === false) throw fail("platform.feature_off", "platform_addresses", { kind: "feature", feature: "platform_addresses" });
     const held = p.activity.find(isHeldOp);
@@ -315,7 +331,7 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
       const next = p.nextTopUp;
       p.nextTopUp = "done";
       const id = `ti-${p.activity.length + 1}`;
-      const at = Math.floor(FIXTURE_NOW.getTime() / 1000);
+      const at = nextRowAt(p);
       const state = next === "done" ? "done" : next === "pending" ? "pending" : "failed";
       const mayLand = next === "pending" || next === "held";
       let balance: string | null = null;
@@ -394,6 +410,11 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
       const c = creditsOf(d.dashpay(ctx.world, walletId));
       const row = c.pending.find((p) => p.txid === txid && p.proved);
       if (!row) throw fail("invalid_argument", "no pending top-up of that txid is proved", { kind: "reason", reason: "no pending top-up of that txid is proved" });
+      if (c.proves === "nothing") throw fail("platform.unavailable", "fixture: no proved state");
+      if (c.proves === "unused") {
+        c.pending = c.pending.map((p) => (p === row ? { ...p, consumptionUnknown: false } : p));
+        throw fail("credits.top_up_pending", "a top-up is pending", { kind: "txid", txid });
+      }
       c.pending = c.pending.filter((p) => p !== row);
       changed(ctx, walletId);
       return null;

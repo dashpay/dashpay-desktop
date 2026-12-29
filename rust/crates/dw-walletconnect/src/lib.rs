@@ -39,8 +39,8 @@ pub use protocol::{
     SessionProposeParams, SessionProposeResult, SessionRequest, SessionRequestParams,
     SessionRequestPayload, SessionSettleParams, SessionSummary, VerifyStatus, WC_ERR_EXPIRED,
     WC_ERR_UNSUPPORTED_CHAINS, WC_ERR_UNSUPPORTED_EVENTS, WC_ERR_UNSUPPORTED_METHODS,
-    WC_ERR_USER_DISCONNECTED, WC_ERR_USER_REJECTED, build_approved_namespaces, validate_proposal,
-    validate_session_request,
+    WC_ERR_USER_DISCONNECTED, WC_ERR_USER_REJECTED, build_approved_namespaces,
+    validate_proposal_for, validate_session_request_for,
 };
 pub use relay::{RelayClient, RelayEventReceiver, RelaySubscriptionData};
 pub use uri::PairingUri;
@@ -59,13 +59,45 @@ pub const BIP122_MAINNET_CHAIN: &str = "bip122:00000ffd590b1485b3caadc19b22e637"
 pub const METHOD_GET_IDENTITIES: &str = "dashevo_getIdentities";
 pub const METHOD_APP_CONNECT: &str = "dashevo_appConnect";
 
-pub fn wallet_metadata() -> Metadata {
+/// Network policy for a WalletConnect v2 client instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WalletConnectNetwork {
+    #[default]
+    Testnet,
+    Mainnet,
+}
+
+impl WalletConnectNetwork {
+    pub const fn dashevo_chain(self) -> &'static str {
+        match self {
+            Self::Testnet => DASHEVO_TESTNET_CHAIN,
+            Self::Mainnet => DASHEVO_MAINNET_CHAIN,
+        }
+    }
+
+    pub const fn bip122_chain(self) -> &'static str {
+        match self {
+            Self::Testnet => BIP122_TESTNET_CHAIN,
+            Self::Mainnet => BIP122_MAINNET_CHAIN,
+        }
+    }
+}
+
+pub fn wallet_metadata_for(network: WalletConnectNetwork) -> Metadata {
+    let label = match network {
+        WalletConnectNetwork::Testnet => "testnet",
+        WalletConnectNetwork::Mainnet => "mainnet",
+    };
     Metadata {
         name: "DashPay Desktop".into(),
-        description: "DashPay Desktop experimental WalletConnect v2 wallet (testnet)".into(),
+        description: format!("DashPay Desktop experimental WalletConnect v2 wallet ({label})"),
         url: "https://www.dash.org/".into(),
         icons: vec!["https://www.dash.org/favicon.ico".into()],
     }
+}
+
+pub fn wallet_metadata() -> Metadata {
+    wallet_metadata_for(WalletConnectNetwork::Testnet)
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]

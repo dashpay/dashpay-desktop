@@ -1,6 +1,8 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { TxStatusInfo } from "../api/generated/types";
-import { abandonQuestion, actionProblem, confirmationDetail, statusText } from "./TxDetailSheet";
+import { abandonQuestion, actionProblem, confirmationDetail, headingAmount, phoneStatus, RawTransactionRow, statusText } from "./TxDetailSheet";
 import { summary, WALLET_A } from "../onboarding/testWorld";
 
 const status = (over: Partial<TxStatusInfo> = {}): TxStatusInfo => ({
@@ -33,7 +35,7 @@ describe("transaction detail status", () => {
     expect(confirmationDetail(status({ kind: "unconfirmed", confirmations: 0 }))).toBeNull();
     expect(confirmationDetail(status({ kind: "confirming", confirmations: 1 }))).toBe("1 confirmation");
     expect(confirmationDetail(status({ kind: "confirmed", confirmations: 6 }))).toBe("6 confirmations");
-    expect(confirmationDetail(status({ kind: "immature", confirmations: 1, maturesIn: 99 }))).toBe("1 confirmation, available in 99 more blocks");
+    expect(confirmationDetail(status({ kind: "immature", confirmations: 1, maturesIn: 99 }))).toBe("1 confirmation · Available in 99 more blocks");
     expect(confirmationDetail(status({ kind: "immature", confirmations: 40, maturesIn: null }))).toBe("40 confirmations");
     // No "0 confirmations", whatever the status says.
     expect(confirmationDetail(status({ kind: "confirming", confirmations: 0 }))).toBeNull();
@@ -49,11 +51,20 @@ describe("transaction detail status", () => {
   });
 });
 
+describe("the heading's amount", () => {
+  it("has no sign while the name is held, a lock's minus included, and its own sign after", () => {
+    expect(headingAmount(-100_000_226, "assetLock", true)).toEqual({ duffs: 100_000_226, signed: false });
+    expect(headingAmount(19_998_000, "platformTransfer", true)).toEqual({ duffs: 19_998_000, signed: false });
+    expect(headingAmount(-100_000_226, "assetLock", false)).toEqual({ duffs: -100_000_226, signed: true });
+    expect(headingAmount(19_998_000, "platformTransfer", false)).toEqual({ duffs: 19_998_000, signed: false });
+  });
+});
+
 describe("the abandon confirmation", () => {
-  const OUTGOING = "Abandon this transaction? DashPay Desktop stops counting it, but it may still send it again while retries stop. For payments, unspent coins come back after retries stop and the rescan finishes. Coins used to move or consolidate mixed coins stay reserved until the move or a competing spend is locked or confirmed. To retry an abandoned move, choose Resend in Activity. The original payment can still go through. Before paying again, check that it can no longer confirm. Using different coins could pay twice.";
-  const INCOMING = "Abandon this transaction? DashPay Desktop stops counting it. If it's locked or confirmed anyway, it counts again.";
+  const OUTGOING = "Abandon this transaction? It may still go through. Before paying again, make sure it can no longer confirm, or you could pay twice.";
+  const INCOMING = "Abandon this transaction? It stops counting toward your balance. If it confirms anyway, it counts again.";
   const UNKNOWN_INPUTS =
-    "Abandon this transaction? DashPay Desktop stops counting it, but it may still send it again while retries stop. Coins used to move or consolidate mixed coins stay reserved until the move or a competing spend is locked or confirmed. To retry an abandoned move, choose Resend in Activity. If the transaction is locked or confirmed anyway, it counts again. If you sent this payment, check that it can no longer confirm before paying again. Using different coins could pay twice.";
+    "Abandon this transaction? If it confirms anyway, it counts again. If you sent this payment, make sure it can no longer confirm before paying again, or you could pay twice.";
 
   it("warns about paying twice when the wallet spent inputs", () => {
     expect(abandonQuestion({ totalDebit: 50_000_226, inputsUnresolved: false })).toBe(OUTGOING);
@@ -92,19 +103,19 @@ describe("a refused abandon", () => {
     );
   });
 
-  it("keeps the engine's text for a Resend refused while the wallet catches up", () => {
-    expect(actionProblem({ code: "rescan_in_progress", message: "a rescan is in progress", data: null }, "resend")).toBe("a rescan is in progress");
+  it("says why a Resend is refused while the wallet catches up", () => {
+    expect(actionProblem({ code: "rescan_in_progress", message: "a rescan is in progress", data: null }, "resend")).toBe("The wallet is catching up with the network. Try again once it has finished.");
   });
 
   it("says why a payment with a locked or confirmed later payment can't be abandoned, from the catalog", () => {
     expect(actionProblem(refused("settledDescendant", "engine text"), "abandon")).toBe(
-      "This transaction can't be abandoned because a later transaction that depends on it is already locked or confirmed.",
+      "This can't be abandoned: a later transaction that depends on it has already confirmed.",
     );
   });
 
   it("says why a payment funding an unfinished Platform transfer can't be abandoned, from the catalog", () => {
     expect(actionProblem(refused("platformFunding", "engine text"), "abandon")).toBe(
-      "This payment can't be abandoned, because it pays for a Platform transfer, identity balance top-up or username registration that hasn't finished. DashPay Desktop sends it again until that finishes.",
+      "This can't be abandoned: it pays for a Platform transfer, top-up or username that hasn't finished. DashPay Desktop keeps sending it until it does.",
     );
   });
 
@@ -112,14 +123,50 @@ describe("a refused abandon", () => {
     const unreadable = { ...refused("recordUnreadable", "engine text"), data: { kind: "txAction", refusal: "recordUnreadable", walletId: WALLET_A } };
     const savings = summary(WALLET_A, "Savings");
     expect(actionProblem(unreadable, "abandon", [savings, summary("b2".repeat(32), "Spending")])).toBe(
-      "DashPay Desktop can't read one of the transaction records in Savings, so Abandon and Remove Unconfirmed are unavailable in every wallet until it's fixed. To fix it, you'll remove Savings and restore it from its recovery phrase. First make sure you have that phrase and your own copies of any masternode keys or shared-masternode standbys you added, because the phrase doesn't restore them. Then, in Settings ▸ Wallet, remove Savings and restore it with Add wallet… and its phrase. Its coins come back once it syncs. Wait until it has finished syncing before you use Abandon or Remove Unconfirmed in any wallet.",
+      "DashPay Desktop can't read one of the transaction records in Savings, so Abandon and Remove unconfirmed transactions are unavailable in every wallet until it's fixed. To fix it, you'll remove Savings and restore it from its recovery phrase. First make sure you have that phrase and your own copies of any masternode keys or shared-masternode standbys you added, because the phrase doesn't restore them. Then, in Settings ▸ Wallet, remove Savings and restore it with Add wallet and its phrase. Its coins come back once it syncs. Wait until it has finished syncing before you use Abandon or Remove unconfirmed transactions in any wallet.",
     );
     expect(actionProblem(unreadable, "abandon", [savings])).toBe(
-      "DashPay Desktop can't read one of the transaction records in Savings, so Abandon and Remove Unconfirmed are unavailable until it's fixed. To fix it, you'll remove Savings and restore it from its recovery phrase. First make sure you have that phrase and your own copies of any masternode keys or shared-masternode standbys you added, because the phrase doesn't restore them. Then, in Settings ▸ Wallet: add another wallet (a new one is fine), remove Savings, and restore it with Add wallet… and its phrase. Its coins come back once it syncs. Wait until it has finished syncing before you use Abandon or Remove Unconfirmed. You can remove the extra wallet afterwards.",
+      "DashPay Desktop can't read one of the transaction records in Savings, so Abandon and Remove unconfirmed transactions are unavailable until it's fixed. To fix it, you'll remove Savings and restore it from its recovery phrase. First make sure you have that phrase and your own copies of any masternode keys or shared-masternode standbys you added, because the phrase doesn't restore them. Then, in Settings ▸ Wallet: add another wallet (a new one is fine), remove Savings, and restore it with Add wallet and its phrase. Its coins come back once it syncs. Wait until it has finished syncing before you use Abandon or Remove unconfirmed transactions. You can remove the extra wallet afterwards.",
     );
   });
 
-  it("gives any other refusal the engine's message", () => {
-    expect(actionProblem(refused("instantLocked", "transaction action refused: InstantLocked"), "abandon")).toBe("transaction action refused: InstantLocked");
+  it("never shows any other refusal's engine text", () => {
+    expect(actionProblem(refused("instantLocked", "transaction action refused: InstantLocked"), "abandon")).toBe("This can't be done with this transaction now.");
+  });
+});
+
+describe("a phone's status (A-55)", () => {
+  const s = (over: Partial<TxStatusInfo>): TxStatusInfo => ({ kind: "confirmed", confirmations: 3, instantLocked: false, chainLocked: false, maturesIn: null, ...over }) as TxStatusInfo;
+  it("says Pending while it waits and Confirmed once final, an InstantSend lock included", () => {
+    expect(phoneStatus(s({ kind: "unconfirmed", confirmations: 0 }))).toEqual({ text: "Pending", tone: "progress" });
+    expect(phoneStatus(s({ kind: "unconfirmed", confirmations: 0, instantLocked: true }))).toEqual({ text: "Confirmed", tone: "final" });
+    expect(phoneStatus(s({ kind: "confirming" }))).toEqual({ text: "Confirmed", tone: "final" });
+    expect(phoneStatus(s({ kind: "immature", maturesIn: 10 })).tone).toBe("progress");
+    expect(phoneStatus(s({ kind: "conflicted" })).tone).toBe("problem");
+  });
+});
+
+describe("raw transaction hex viewer (issue 452)", () => {
+  const longHex = "0200000001" + "ab".repeat(60);
+  const shortHex = "0200000001abcdef";
+
+  it("shows a collapsed truncated preview by default and reveals the full rawHex when expanded", () => {
+    const collapsed = renderToStaticMarkup(createElement(RawTransactionRow, { rawHex: longHex }));
+    expect(collapsed).toContain(`${longHex.slice(0, 32)}…`);
+    expect(collapsed).toContain('data-testid="tx-detail-raw-toggle"');
+    expect(collapsed).toContain('aria-expanded="false"');
+    expect(collapsed).not.toContain('data-testid="tx-detail-raw-full"');
+    expect(collapsed).not.toContain(longHex);
+
+    const expanded = renderToStaticMarkup(createElement(RawTransactionRow, { rawHex: longHex, defaultExpanded: true }));
+    expect(expanded).toContain('aria-expanded="true"');
+    expect(expanded).toContain('data-testid="tx-detail-raw-full"');
+    expect(expanded).toContain(longHex);
+  });
+
+  it("omits the toggle when rawHex fits within 32 characters", () => {
+    const html = renderToStaticMarkup(createElement(RawTransactionRow, { rawHex: shortHex }));
+    expect(html).toContain(shortHex);
+    expect(html).not.toContain('data-testid="tx-detail-raw-toggle"');
   });
 });

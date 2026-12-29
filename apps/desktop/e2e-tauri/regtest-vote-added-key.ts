@@ -6,7 +6,7 @@
 // judge: Core must hold the vote.
 //
 // Flow: unlock → Show Masternodes → Governance on, the list syncs and shows the proposal → My
-// masternodes ▸ More ▸ Track a masternode…: find it by ProTx hash, Track → Add keys opens: the
+// masternodes ▸ More ▸ Track a masternode: find it by ProTx hash, Track → Add keys opens: the
 // voting key, typed only into the masked field → "Matches this masternode's voting key." → the
 // tracked row says the key matches → Governance ▸ the proposal ▸ Vote…: the masternode is listed
 // with "key you added", Yes, passphrase, Vote Yes → "1 of 1 vote sent". Screenshots (none while the

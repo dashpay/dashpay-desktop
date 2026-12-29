@@ -9,12 +9,14 @@ import { useQueries } from "@tanstack/react-query";
 import type { MasternodeDetail, MasternodeKeyInfo, MasternodeKeyRoleName } from "../../api/generated/types";
 import { hasCode } from "../../api/backend";
 import { useBackend, useLockStatus } from "../../api/queries";
+import { useCompact } from "../../app/layout";
 import { useSecretScreen } from "../../app/ui";
+import { Chevron } from "../../components/adaptive";
 import { DashButton } from "../../components/basics";
 import { CopyValue, DetailRow } from "../../components/detail";
 import { PassphrasePrompt } from "../../components/passphrase";
-import { CaptureUnavailableNotice, noCopy, ProtectionPending } from "../../components/phrase";
-import { Sheet } from "../../components/sheet";
+import { noCopy, ProtectionPending } from "../../components/phrase";
+import { focusIsLost, Sheet } from "../../components/sheet";
 import { shortAddress } from "../../format/tx";
 import { useT } from "../../i18n";
 import { canCopySecret, KEY_ROLES, KEYS_PAGE, KeyRevealModel, keyMatches, keysErrorText, knownMatches, type KeyMatch, type MatchState } from "../../masternodes/keys";
@@ -38,6 +40,7 @@ export function MasternodeKeysSheet({
   onClose: () => void;
 }) {
   const t = useT();
+  const compact = useCompact();
   const [role, setRole] = useState<MasternodeKeyRoleName>(initialRole ?? "owner");
   const [pages, setPages] = useState(1);
   const [open, setOpen] = useState<number | null>(null);
@@ -55,7 +58,8 @@ export function MasternodeKeysSheet({
     if (!refocusList.current || keys.error !== null) return;
     refocusList.current = false;
     // Only when focus fell to the page; a role picked meanwhile keeps it.
-    if (document.activeElement === null || document.activeElement === document.body) list.current?.focus();
+    const el = list.current;
+    if (el && focusIsLost(el)) el.focus();
   }, [keys.error]);
   const choose = (r: MasternodeKeyRoleName) => {
     setRole(r);
@@ -63,7 +67,7 @@ export function MasternodeKeysSheet({
     setOpen(null);
   };
   const rows = keys.keys.map((k) => ({ key: k, matches: keyMatches(k, details, (d) => rowName(d.row)) }));
-  const matched = rows.filter((r) => r.matches.length > 0).length;
+  const opened = open === null ? undefined : keys.keys.find((k) => k.index === open);
   return (
     <Sheet title={t(`${P}.title`)} width="large" testId="mn-keys" onClose={onClose}>
       {keys.watchOnly ? (
@@ -72,9 +76,6 @@ export function MasternodeKeysSheet({
         </p>
       ) : (
         <>
-          <p className="sheet-text" data-testid="mn-keys-intro">
-            {t(`${P}.intro`)} {known.state === "done" && matched > 0 && t(`${P}.matchedCount`, { count: matched })}
-          </p>
           {noSeed && (
             <p className="sheet-warning" role="note" data-testid="mn-keys-no-seed">
               {t(`${P}.noSeed`)}
@@ -121,33 +122,41 @@ export function MasternodeKeysSheet({
             </p>
           ) : (
             <ul role="list" className="mg-key-list card-l1" data-testid="mn-keys-list" ref={list} tabIndex={-1}>
-              {rows.map(({ key, matches }) => (
-                <li key={`${key.role}-${key.index}`} className="mg-key-row" data-testid={`mn-key-${key.index}`}>
-                  <div className="mg-notice-row">
-                    <span>
-                      <span>{t(`${P}.keypair`, { n: key.index + 1 })}</span>
-                      {" · "}
-                      <span className="mono">{shortKey(key)}</span>
-                      {" · "}
-                      <span className="mg-muted" data-testid={`mn-key-${key.index}-match`}>
-                        {known.state === "done"
-                          ? matchText(t, matches)
-                          : t(known.state === "checking" ? `${P}.checking` : `${P}.checkFailed`)}
-                      </span>
-                    </span>
-                    <DashButton
-                      variant="tintedBlue"
-                      size="small"
-                      aria-expanded={open === key.index}
-                      data-testid={`mn-key-${key.index}-show`}
-                      onClick={() => setOpen(open === key.index ? null : key.index)}
-                    >
-                      {open === key.index ? t(`${P}.hide`) : t(`${P}.show`)}
-                    </DashButton>
-                  </div>
-                  {open === key.index && <KeyPanel key={`${walletId}-${key.role}-${key.index}`} walletId={walletId} k={key} noSeed={noSeed} />}
-                </li>
-              ))}
+              {rows.map(({ key, matches }) => {
+                const label = (
+                  <span>
+                    <span>{t(`${P}.keypair`, { n: key.index + 1 })}</span>
+                    {" · "}
+                    <span className="mono">{shortKey(key)}</span>
+                    {(known.state !== "done" || matches.length > 0) && (
+                      <>
+                        {" · "}
+                        <span className="mg-muted" data-testid={`mn-key-${key.index}-match`}>
+                          {known.state === "done" ? matchText(t, matches) : t(known.state === "checking" ? `${P}.checking` : `${P}.checkFailed`)}
+                        </span>
+                      </>
+                    )}
+                  </span>
+                );
+                return (
+                  <li key={`${key.role}-${key.index}`} className="mg-key-row" data-testid={`mn-key-${key.index}`}>
+                    {compact ? (
+                      // A phone: the whole row opens the keypair, with a chevron (audit C-54).
+                      <button type="button" className="mg-key-row-button" aria-haspopup="dialog" data-testid={`mn-key-${key.index}-show`} onClick={() => setOpen(key.index)}>
+                        <span className="mg-notice-row">{label}</span>
+                        <Chevron className="choice-row-chevron ph-item-chevron" />
+                      </button>
+                    ) : (
+                      <div className="mg-notice-row">
+                        {label}
+                        <DashButton variant="tintedBlue" size="small" aria-haspopup="dialog" data-testid={`mn-key-${key.index}-show`} onClick={() => setOpen(key.index)}>
+                          {t(`${P}.show`)}
+                        </DashButton>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
           {keys.more && (
@@ -157,6 +166,11 @@ export function MasternodeKeysSheet({
           )}
         </>
       )}
+      {opened && (
+        <Sheet title={t(`${P}.keypair`, { n: opened.index + 1 })} width="large" testId="mn-key-sheet" onClose={() => setOpen(null)}>
+          <KeyPanel key={`${walletId}-${opened.role}-${opened.index}`} walletId={walletId} k={opened} noSeed={noSeed} />
+        </Sheet>
+      )}
     </Sheet>
   );
 }
@@ -164,7 +178,6 @@ export function MasternodeKeysSheet({
 type Translate = ReturnType<typeof useT>;
 
 function matchText(t: Translate, matches: KeyMatch[]): string {
-  if (matches.length === 0) return t(`${P}.notMatched`);
   const m = matches[0];
   const name = matches.map((x) => x.name).join(t("common.listSeparator"));
   return matches.length === 1 && m.service ? t(`${P}.matchedToService`, { name, service: m.service }) : t(`${P}.matchedTo`, { name });
@@ -191,12 +204,11 @@ function useKeyPages(walletId: string, role: MasternodeKeyRoleName, pages: numbe
   const keys = results.flatMap((r) => r.data ?? []);
   const last = results[results.length - 1];
   const error = failed !== null && !watchOnly ? keysErrorText(failed) : null;
-  // A page that never loaded drops its error while it is read again, and an offline read is paused
-  // rather than fetching: the retried error and an inert Try again stay until this role's read
-  // settles, and are forgotten once it does or the role changes.
+  // A page that never loaded drops its error while it is read again: the retried error and an inert
+  // Try again stay until this role's read settles, and are forgotten once it does or the role changes.
   const [retried, setRetried] = useState<{ role: MasternodeKeyRoleName; error: string } | null>(null);
   // A refetch dispatches its fetch synchronously, so the render after Try again already reads.
-  const reading = results.some((r) => r.isFetching || r.isPaused);
+  const reading = results.some((r) => r.isFetching);
   const retrying = retried !== null && retried.role === role && reading;
   useEffect(() => {
     if (retried !== null && !retrying) setRetried(null);
@@ -243,22 +255,22 @@ function KeyPanel({ walletId, k, noSeed }: { walletId: string; k: MasternodeKeyI
       </DetailRow>
       {k.address && (
         <DetailRow label={t(`${P}.address`)} testId={`mn-key-${k.index}-address`}>
-          <CopyValue value={k.address} label={t(`${P}.address`)} mono truncate />
+          <CopyValue value={k.address} label={t(`${P}.address`)} mono truncate line />
         </DetailRow>
       )}
       {k.platformNodeId && (
         <DetailRow label={t(`${P}.nodeId`)} testId={`mn-key-${k.index}-node-id`}>
-          <CopyValue value={k.platformNodeId} label={t(`${P}.nodeId`)} mono truncate />
+          <CopyValue value={k.platformNodeId} label={t(`${P}.nodeId`)} mono truncate line />
         </DetailRow>
       )}
       {!k.address && (
         <DetailRow label={t(`${P}.publicKey`)} testId={`mn-key-${k.index}-public-key`}>
-          <CopyValue value={k.publicKeyHex} label={t(`${P}.publicKey`)} mono truncate />
+          <CopyValue value={k.publicKeyHex} label={t(`${P}.publicKey`)} mono truncate line />
         </DetailRow>
       )}
       {k.legacyPublicKeyHex && (
         <DetailRow label={t(`${P}.legacyPublicKey`)} testId={`mn-key-${k.index}-legacy-key`}>
-          <CopyValue value={k.legacyPublicKeyHex} label={t(`${P}.legacyPublicKey`)} mono truncate />
+          <CopyValue value={k.legacyPublicKeyHex} label={t(`${P}.legacyPublicKey`)} mono truncate line />
         </DetailRow>
       )}
       <DetailRow label={t(`${P}.privateKey`)} testId={`mn-key-${k.index}-secret`}>
@@ -270,7 +282,6 @@ function KeyPanel({ walletId, k, noSeed }: { walletId: string; k: MasternodeKeyI
           <ProtectionPending protection={protection} />
         ) : (
           <>
-            {protection === "unavailable" && <CaptureUnavailableNotice />}
             <Reveal walletId={walletId} k={k} />
           </>
         )}
@@ -281,6 +292,7 @@ function KeyPanel({ walletId, k, noSeed }: { walletId: string; k: MasternodeKeyI
 
 function Reveal({ walletId, k }: { walletId: string; k: MasternodeKeyInfo }) {
   const t = useT();
+  const compact = useCompact();
   const backend = useBackend();
   const [model] = useState(() => new KeyRevealModel(backend, walletId, k.role, k.index));
   const [asking, setAsking] = useState(false);
@@ -343,12 +355,14 @@ function Reveal({ walletId, k }: { walletId: string; k: MasternodeKeyInfo }) {
         </p>
       )}
       {!asking ? (
-        <DashButton variant="tintedBlue" size="small" data-testid={`mn-key-${k.index}-reveal`} disabled={model.step === "loading" || model.step === "failed"} onClick={() => setAsking(true)}>
-          {t(`${P}.reveal`)}
+        // A phone's Reveal is the sheet's full-width action, its word without the window's "…" (audit C-54).
+        <DashButton variant="tintedBlue" size={compact ? "large" : "small"} fill={compact} data-testid={`mn-key-${k.index}-reveal`} disabled={model.step === "loading" || model.step === "failed"} onClick={() => setAsking(true)}>
+          {t(compact ? `${P}.revealAction` : `${P}.reveal`)}
         </DashButton>
       ) : model.encrypted ? (
         <PassphrasePrompt
           testId={`mn-key-${k.index}-passphrase`}
+          pinOnly
           error={model.lock.message}
           busy={model.lock.working || model.step === "working"}
           disabled={model.lock.blocked}
@@ -376,7 +390,7 @@ function SecretLine({ label, value, testId, role }: { label: string; value: stri
     <div className="mg-key-secret-line" data-testid={`mn-key-secret-${testId}`}>
       <span className="mg-small mg-muted">{label}</span>
       {canCopySecret(role) ? (
-        <CopyValue value={value} label={label} mono />
+        <CopyValue value={value} label={label} mono secret />
       ) : (
         <span className="mono mg-key-no-copy" translate="no" onCopy={noCopy} onCut={noCopy}>
           {value}

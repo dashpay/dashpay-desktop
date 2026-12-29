@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useBackend } from "../../api/queries";
+import { monogramTone } from "../../explore/model";
 import { merchantInitials, type UnifiedMerchant } from "./model";
 
 const PNG_DATA_URL = /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/;
@@ -90,7 +91,7 @@ export function MerchantLogo({
   return (
     <span
       ref={ref}
-      className={`gift-logo-tile${large ? " is-large" : ""}${src ? "" : " is-fallback"}`}
+      className={`gift-logo-tile${large ? " is-large" : ""}${src ? " has-image" : ` is-fallback tone-${monogramTone(merchant.name)}`}`}
       aria-hidden="true"
     >
       {src ? <img src={src} alt="" width={size} height={size} /> : merchantInitials(merchant.name)}

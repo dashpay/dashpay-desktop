@@ -79,18 +79,15 @@ describe("C1, C2 (D5, F7): the claim's own row comes before the status", () => {
 
   it("C1: the progress screen steps say what a claim does (D10)", () => {
     expect(screenModel(row({ phase: "draft" }), screen).step).toEqual({ n: 1, text: "Checking the invitation" });
-    expect(screenModel(row(), screen).step).toEqual({ n: 2, text: "Creating identity" });
+    expect(screenModel(row(), screen).step).toEqual({ n: 2, text: "Creating your account" });
     expect(screenModel(row({ phase: "nameRequested", identity: BOB }), screen).step?.n).toBe(3);
   });
 
   it("C2 (F2, D8): Done says whether the request went out, and nothing when none was asked", () => {
     const done = (invitation: RegistrationStatus["invitation"]) => row({ phase: "done", identity: BOB, invitation });
-    expect(screenModel(done({ linkId: LINK, inviter: BOB, requestFailure: null }), screen).lines).toEqual([REG_COPY.done.message, REG_COPY.done.requestSent]);
-    expect(screenModel(done({ linkId: LINK, inviter: BOB, requestFailure: "contact.ineligible" }), screen).lines).toEqual([
-      REG_COPY.done.message,
-      REG_COPY.done.requestRefused,
-    ]);
-    expect(screenModel(done({ linkId: LINK, inviter: null, requestFailure: null }), screen).lines).toEqual([REG_COPY.done.message]);
+    expect(screenModel(done({ linkId: LINK, inviter: BOB, requestFailure: null }), screen).lines).toEqual([REG_COPY.done.requestSent]);
+    expect(screenModel(done({ linkId: LINK, inviter: BOB, requestFailure: "contact.ineligible" }), screen).lines).toEqual([REG_COPY.done.requestRefused]);
+    expect(screenModel(done({ linkId: LINK, inviter: null, requestFailure: null }), screen).lines).toEqual([]);
     expect(requestNote(row({ invitation: null, phase: "done" }))).toBeNull();
     expect(requestNote(row())).toBeNull();
   });
@@ -139,7 +136,7 @@ describe("C3–C9: the invitation before a claim", () => {
       username: "bob",
       identity: BOB,
       avatarUrl: null,
-      line: "DashPay Desktop checked that @bob is a DashPay username. It cannot check who sent you this link.",
+      line: "@bob is a DashPay username. Only accept links from people you know.",
     });
     const all = JSON.stringify(m).toLowerCase();
     expect(all).not.toMatch(/verified|trusted/);
@@ -157,10 +154,10 @@ describe("C11 (Opus-h r1 n3, D6): the request's recipient before Claim", () => {
   it("names the recipient, what the request carries, and the identity whole", () => {
     const r = recipientLines(inviter());
     expect(r?.identity).toBe(BOB);
-    expect(r?.text).toMatch(/^A contact request will go to @bob\./);
+    expect(r?.text).toMatch(/^A contact request goes to @bob,/);
     expect(r?.text).toMatch(/extended public key/);
     // Opus r1 nit: an identity id is not a handle.
-    expect(recipientLines(inviter({ username: null }))?.text).toMatch(new RegExp(`^A contact request will go to ${BOB}\\.`));
+    expect(recipientLines(inviter({ username: null }))?.text).toMatch(new RegExp(`^A contact request goes to ${BOB},`));
     expect(handleOf(inviter())).toBe("@bob");
     expect(handleOf(inviter({ username: null }))).toBe(BOB);
     expect(recipientLines(null)).toBeNull();
@@ -171,6 +168,7 @@ describe("C12: the claim's refusals", () => {
   it("says each invitation refusal in the claim's words; the rest as the wizard does", () => {
     expect(claimErrorText(appError("invitation.claimed"), amount)).toBe(`${CLAIM_COPY.claimed.title}. ${CLAIM_COPY.claimed.text}`);
     expect(claimErrorText(appError("invitation.expired"), amount)).toMatch(/no longer saved/);
+    expect(claimErrorText(appError("registration.identity_out_of_reach"), amount)).toMatch(/use the invitation to create a new one\.$/);
     expect(claimErrorText(appError("invitation.invalid"), amount)).toBe(CLAIM_COPY.invalid.malformed);
     expect(claimErrorText(appError("invitation.already_has_identity"), amount)).toBe(CLAIM_COPY.hasIdentity);
     expect(claimErrorText(appError("name.unavailable_for_invite"), amount)).toBe(CLAIM_COPY.name.contestedRefused);

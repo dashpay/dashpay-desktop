@@ -40,7 +40,7 @@ test("Settings > Connected Apps: pastes a fixture connect link and opens AppConn
   const sheet = page.getByTestId("connect-app-sheet");
   await expect(sheet).toBeVisible();
   await expect(sheet.getByRole("heading", { name: "Connect an app" })).toBeVisible();
-  await expect(sheet.getByTestId("connect-app-no-return")).toContainText("return link is dropped on purpose");
+  await expect(sheet.getByTestId("connect-app-no-return")).toContainText("switch back to the app yourself");
   await expect(sheet.getByTestId("connect-app-submit")).toBeDisabled();
 
   await fontsReady(page);
@@ -59,7 +59,7 @@ test("Settings > Connected Apps: pastes a fixture connect link and opens AppConn
   expect(errors).toEqual([]);
 });
 
-test("DashPay (My Profile): pastes a fixture connect link and opens AppConnectSheet", async ({ page }) => {
+test("DashPay (My profile): pastes a fixture connect link and opens AppConnectSheet", async ({ page }) => {
   const errors = await openProfile(page);
 
   const entry = page.getByTestId("profile-connect-app");
@@ -68,7 +68,7 @@ test("DashPay (My Profile): pastes a fixture connect link and opens AppConnectSh
 
   const sheet = page.getByTestId("connect-app-sheet");
   await expect(sheet).toBeVisible();
-  await expect(sheet.getByTestId("connect-app-no-return")).toContainText("can't send you back to the app automatically");
+  await expect(sheet.getByTestId("connect-app-no-return")).toContainText("switch back to the app yourself");
 
   await mockClipboard(page, FIXTURE_CONNECT_LINK);
   await sheet.getByTestId("connect-app-paste").click();
@@ -129,9 +129,13 @@ test("Escape still closes the sheet after a delayed invalid link response", asyn
   await input.press("Enter");
   await expect(input).toBeDisabled();
   await input.evaluate((field) => field.blur());
+  // A frame passes before the refusal: the sheet has parked focus on itself (keepFocusIn).
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await expect(sheet).toBeFocused();
   await release.evaluate((finish) => finish());
 
   await expect(sheet.getByTestId("connect-app-error")).toContainText("dashpay://connect");
+  // The field takes focus back from its sheet.
   await expect(input).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);

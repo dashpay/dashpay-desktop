@@ -8,6 +8,7 @@ mod store_upgrade_common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dw_engine::store_upgrade::RestoreState;
 use dw_engine::{DashNetwork, Engine, EngineError};
@@ -64,7 +65,18 @@ fn open_in_child(root: &Path) -> String {
     open_in_child_with(root, false)
 }
 
+/// The store names its backup before an upgrade to the second, so a restored
+/// store can't be upgraded again within the second of its first upgrade.
+fn past_the_last_upgrades_second(root: &Path) {
+    if dw_store_upgrade::pending_restore(&root.join("regtest")).is_ok_and(|p| p.is_some()) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let into = Duration::from_nanos(now.subsec_nanos().into());
+        std::thread::sleep(Duration::from_secs(1) - into);
+    }
+}
+
 fn open_in_child_with(root: &Path, without_p9a: bool) -> String {
+    past_the_last_upgrades_second(root);
     let p9a = [(CHILD_WITHOUT_P9A, "1")];
     child_result("child_open", root, if without_p9a { &p9a } else { &[] })
 }

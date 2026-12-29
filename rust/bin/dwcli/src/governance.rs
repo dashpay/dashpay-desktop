@@ -87,8 +87,7 @@ fn line<T: Serialize>(kind: &str, value: &T) {
 }
 
 /// The least margin a proposal `Spend` grant gives over the estimated
-/// network fee: about 60 more P2PKH inputs at the 1 duff/byte minimum relay
-/// fee (MG-06 D25). `gov prepare` and `governance --propose` share it.
+/// network fee (MG-06 D25). `gov prepare` and `governance --propose` share it.
 pub(crate) const PROPOSAL_FEE_MARGIN: u64 = 10_000;
 
 /// Cap of the `Spend` grant for creating `preview`: the proposal fee, the
@@ -283,6 +282,7 @@ pub fn run(
             session: Arc::clone(session),
             wallet: None,
             grant_id: None,
+            refuse_typed_passphrase: false,
         };
         println!("console {text}");
         match engine.block_on(ctx.run(text)) {

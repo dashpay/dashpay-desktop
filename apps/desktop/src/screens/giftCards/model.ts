@@ -3,11 +3,19 @@ import type { BitrefillMerchant, BitrefillMerchantDetails, BitrefillOrder, Bitre
 import { isAppError } from "../../api/backend";
 import { formatMinor, minorToDuffs, minorUnits } from "../../format/fiat";
 import type { Outcome } from "../pay/model";
+import { typedAmount } from "../../format/typedAmount";
 
 export type ProviderId = "ctx" | "piggy" | "bitrefill" | "cardsrelay";
 
 /** The networks CardsRelay serves: its production server on mainnet, its staging server on testnet. */
 export const CARDSRELAY_NETWORKS: readonly string[] = ["mainnet", "testnet"];
+
+/** dw-app's refusal (cardsrelay_commands.rs) when CardsRelay asks for more than the user was shown: no order is
+ * kept or paid, and the new price is read. */
+export const CARDSRELAY_PRICE_CHANGED = "CardsRelay changed this card's price. Check the new one and try again.";
+
+/** dw-app's refusal (cardsrelay.rs) when a card isn't in the currency the user was shown: no order is made. */
+export const CARDSRELAY_CURRENCY_CHANGED = "CardsRelay changed this card's currency. Close the card and open it again.";
 
 export interface CountryOption {
   code: string;
@@ -48,6 +56,58 @@ export const SUPPORTED_COUNTRIES: readonly CountryOption[] = [
   { code: "AE", name: "United Arab Emirates", currency: "AED" },
 ];
 
+/** The key of a CardsRelay card listed beside a card of the same name in another currency. */
+const besideKey = (nameKey: string, currency: string) => `${nameKey}#cardsrelay${currency === "USD" ? "" : `:${currency}`}`;
+
+/** A row's key without what sets a CardsRelay card apart from one of the same name in another currency. */
+export const withoutBeside = (key: string) => key.replace(/#cardsrelay(?::[A-Z]{3})?$/, "");
+
+/** The country CardsRelay gives a card that works anywhere. */
+export const ANYWHERE = "GLOBAL";
+
+/** The CardsRelay listings that work in `country`; one that names no country is listed with the US ones. */
+export function cardsrelayIn(listings: readonly CardsRelayMerchant[], country: string): CardsRelayMerchant[] {
+  return listings.filter((l) => l.countries.includes(country) || l.countries.includes(ANYWHERE) || (l.countries.length === 0 && country === "US"));
+}
+
+/** What CardsRelay says of the listing `id`, or before one is chosen, of them all: nothing while they differ, or while
+ * one is still being read (`reading`). */
+export function cardsrelayTexts(offers: readonly CardsRelayMerchant[], id: string | null, reading = false): Pick<CardsRelayMerchant, "terms" | "instructions" | "links"> | null {
+  if (id === null && reading) return null;
+  const [first, ...rest] = offers.filter((o) => (id === null ? o.values.length > 0 || o.min !== null : o.id === id));
+  return first && rest.every((o) => o.terms === first.terms && o.instructions === first.instructions) ? first : null;
+}
+
+/** A CardsRelay listing as one per saving it gives, so each amount is quoted with its own: the catalogue's
+ * listing, whose amounts are not read yet, stays whole. */
+export function cardsrelayBySaving(listing: CardsRelayMerchant): CardsRelayMerchant[] {
+  const parts = new Map<string, CardsRelayMerchant>();
+  for (const { min, max, discountBps } of listing.savings) {
+    const fixed = listing.values.includes(min);
+    const key = fixed ? `${discountBps}` : `${min}-${max}`;
+    const part = parts.get(key);
+    if (part) part.values.push(min);
+    else parts.set(key, { ...listing, discountBps, savings: [], values: fixed ? [min] : [], min: fixed ? null : min, max: fixed ? null : max });
+  }
+  return parts.size > 0 ? [...parts.values()] : [listing];
+}
+
+/** Where a seller's card for this merchant works: `country`, the one chosen, when it does there, else the
+ * card's own; or `ANYWHERE`. `null` when CardsRelay doesn't say. Of CardsRelay's listings only `listing`, once one is
+ * chosen.
+ * CTX and PiggyCards sell US cards only. */
+export function cardCountry(merchant: UnifiedMerchant, provider: ProviderId, country: string, listing: string | null = null): string | null {
+  if (provider === "bitrefill") return merchant.bitrefill?.country || country;
+  if (provider === "cardsrelay") {
+    const listed = merchant.cardsrelayOffers.filter((l) => listing === null || l.id === listing);
+    if (listed.some((l) => l.countries.length === 0)) return null;
+    if (listed.every((l) => l.countries.includes(ANYWHERE))) return ANYWHERE;
+    if (listed.some((l) => l.countries.includes(country))) return country;
+    return listed.flatMap((l) => l.countries).find((c) => c !== ANYWHERE) ?? null;
+  }
+  return "US";
+}
+
 export interface UnifiedMerchant {
   key: string;
   name: string;
@@ -64,6 +124,7 @@ export interface UnifiedMerchant {
     summary: GiftBrandSummary | null;
   } | null;
   bitrefill: BitrefillMerchant | null;
+  otherBitrefillIds?: string[];
   cardsrelayOffers: CardsRelayMerchant[];
 }
 
@@ -111,6 +172,9 @@ export type ProviderOffer =
   | {
       provider: "cardsrelay";
       merchantId: string;
+      currency: string;
+      /** An order for it can ask to be paid from Shielded. */
+      shielded: boolean;
       discountBps: number;
       paymentCents: number;
       instantDelivery: boolean;
@@ -119,6 +183,8 @@ export type ProviderOffer =
 
 export interface UnifiedOrder {
   key: string;
+  bitrefillId?: string;
+  rejected?: boolean;
   provider: ProviderId;
   id: string;
   merchantName: string;
@@ -196,15 +262,41 @@ export function findMerchantForOrder(
   const cleaned = cleanOrderMerchantName(orderName);
   const key = merchantMatchKey(cleaned);
   if (!key) return null;
-  const exact = merchants.find((m) => m.key === key);
-  if (exact) return exact;
   let best: UnifiedMerchant | null = null;
+  let bestName = "";
   for (const m of merchants) {
-    if (key.startsWith(`${m.key} `) && (!best || m.key.length > best.key.length)) {
+    const name = withoutBeside(m.key);
+    if (name !== key && !key.startsWith(`${name} `)) continue;
+    if (!best || name.length > bestName.length || (name.length === bestName.length && m.key.length < best.key.length)) {
       best = m;
+      bestName = name;
     }
   }
   return best;
+}
+
+/** What sellers add to a brand's name for a card of it, as `merchantMatchKey` writes it: "digital gift card 5 usd". A bare number may be part of the name: "Forever 21". */
+const CARD_WORDS_RE = /^(?! \d)(?: (?:e|egift|gift|digital|physical|cards?|vouchers?|usa?|uk|usd|gbp|eur|instant|delivery|\d+))+$/;
+
+/** An amount with its currency: "Amazon 25 USD", "Amazon £10", "Amazon 10-500 EUR". */
+const NAMED_AMOUNT_RE = /\s(?:[$£€] ?\d[\d.,]*(?: ?[-–] ?[$£€]?\d[\d.,]*)?|\d[\d.,]*(?:[-–]\d[\d.,]*)? ?(?:USD|GBP|EUR|[£€]))(?![\p{L}\p{N}])/giu;
+
+/** An order's name without the last amount in it. */
+function withoutNamedAmount(orderName: string): string {
+  const last = [...orderName.matchAll(NAMED_AMOUNT_RE)].at(-1);
+  return last ? orderName.slice(0, last.index) + orderName.slice(last.index + last[0].length) : orderName;
+}
+
+/** The merchant an order's card can be bought from again: the order's own brand, sold in the order's currency. */
+export function merchantToBuyAgain(orderName: string, currency: string, merchants: readonly UnifiedMerchant[]): UnifiedMerchant | null {
+  const found = findMerchantForOrder(orderName, merchants);
+  if (!found) return null;
+  const name = withoutBeside(found.key);
+  // The amount can be the brand's own: "Forever 21 USD" at Forever 21.
+  const ordered = [withoutNamedAmount(orderName), orderName].map((n) => merchantMatchKey(cleanOrderMerchantName(n))).find((k) => k === name || k.startsWith(`${name} `));
+  const added = ordered?.slice(name.length);
+  if (added === undefined || (added && !CARD_WORDS_RE.test(added))) return null;
+  return merchants.find((m) => m.currency === currency && withoutBeside(m.key) === name) ?? null;
 }
 
 export function merchantMatchKey(raw: string): string {
@@ -374,6 +466,7 @@ export function mergeMerchants(
       });
     } else {
       const rowKey = `${key}#bitrefill:${br.id}`;
+      if (existing) (existing.otherBitrefillIds ??= []).push(br.id);
       byKey.set(rowKey, {
         key: rowKey,
         name: br.name.trim() || cleaned || br.id,
@@ -394,10 +487,13 @@ export function mergeMerchants(
 
   for (const cr of cardsrelayMerchants) {
     const cleaned = cleanMerchantName(cr.name);
-    const key = merchantMatchKey(cleaned);
-    if (!key) continue;
+    const nameKey = merchantMatchKey(cleaned);
+    if (!nameKey) continue;
+    // Beside a card of the same name in another currency, a row of its own: it is a different card.
+    const taken = byKey.get(nameKey);
+    const key = taken && taken.currency !== cr.currency ? besideKey(nameKey, cr.currency) : nameKey;
     const existing = byKey.get(key);
-    if (existing && existing.currency === "USD") {
+    if (existing) {
       if (existing.cardsrelayOffers.length === 0 && (existing.ctxOffers.length > 0 || existing.piggy || existing.bitrefill)) {
         existing.minCents = null;
         existing.maxCents = null;
@@ -406,11 +502,11 @@ export function mergeMerchants(
       existing.bestDiscountBps = Math.max(existing.bestDiscountBps, cr.discountBps);
       existing.hasFixed = existing.hasFixed || !cr.range;
       existing.hasRange = existing.hasRange || cr.range;
-    } else if (!existing) {
+    } else {
       byKey.set(key, {
         key,
         name: cleaned,
-        currency: "USD",
+        currency: cr.currency,
         bestDiscountBps: cr.discountBps,
         minCents: null,
         maxCents: null,
@@ -615,8 +711,10 @@ export function pickOffersForAmount(
     offers.push({
       provider: "cardsrelay",
       merchantId: relayed.id,
+      currency: relayed.currency,
+      shielded: relayed.shielded,
       discountBps: relayed.discountBps,
-      paymentCents: discountedCents(cents, relayed.discountBps),
+      paymentCents: discountedCents(cents, relayed.discountBps, Math.ceil),
       instantDelivery: !relayed.delayed,
       signedIn: Boolean(signedIn.cardsrelay),
     });
@@ -753,13 +851,6 @@ export function formatMoney(cents: number, currency = "USD"): string {
   return formatMinor(centsToIsoMinor(cents, code), code);
 }
 
-/** Formats money with the ISO code suffix only when `formatMoney` does not already include it (e.g. avoids "CHF 25.00 CHF"). */
-export function formatMoneyWithCode(cents: number, currency = "USD"): string {
-  const code = currency.trim().toUpperCase() || "USD";
-  const formatted = formatMoney(cents, code);
-  return formatted.toUpperCase().includes(code) ? formatted : `${formatted} ${code}`;
-}
-
 export function formatPlainAmount(cents: number, currency = "USD"): string {
   const code = currency.trim().toUpperCase() || "USD";
   const decimals = minorUnits(code);
@@ -791,7 +882,7 @@ export function chipDollars(cents: number): string {
 const CURRENCY_PREFIX_RE = /^[$€£¥₹₱₩₪฿₫₺₴₦₲₵₡\s]+/;
 
 export function parseCents(text: string): number | null {
-  const trimmed = text.trim().replace(CURRENCY_PREFIX_RE, "");
+  const trimmed = typedAmount(text.trim().replace(CURRENCY_PREFIX_RE, "")) ?? "";
   return /^\d{1,7}(\.\d{1,2})?$/.test(trimmed) ? Math.round(Number(trimmed) * 100) : null;
 }
 
@@ -803,7 +894,7 @@ export function amountProblem(
   range: { min: number; max: number; wholeDollarsOnly: boolean },
   currency = "USD",
 ): AmountProblem | null {
-  const typed = /^(\d+)(?:\.(\d+))?$/.exec(text.trim().replace(CURRENCY_PREFIX_RE, ""));
+  const typed = /^(\d+)(?:\.(\d+))?$/.exec(typedAmount(text.trim().replace(CURRENCY_PREFIX_RE, "")) ?? "");
   if (!typed) return "invalid";
   const fraction = typed[2] ?? "";
   const wholeOnly = range.wholeDollarsOnly || minorUnits(currency.trim().toUpperCase() || "USD") === 0;
@@ -815,10 +906,10 @@ export function amountProblem(
   return null;
 }
 
-export function discountedCents(cents: number, discountBps: number): number {
+export function discountedCents(cents: number, discountBps: number, round = Math.round): number {
   const clamped = Math.max(-9_999, Math.min(9_999, Math.round(discountBps)));
   if (clamped === 0) return cents;
-  return Math.round((cents * (10_000 - clamped)) / 10_000);
+  return round((cents * (10_000 - clamped)) / 10_000);
 }
 
 export function savingsCents(cents: number, discountBps: number): number {
@@ -1027,12 +1118,12 @@ export function piggyPlaceholder(order: GiftOrder): GiftOrderDetails {
 
 /** A listed CTX order shown until its first read returns; Pay and Delete wait for that read. */
 export function ctxPlaceholder(order: CtxOrder): CtxOrderDetails {
-  return { order, invoiceVerifiable: false, finished: false, cardNumber: null, cardPin: null, redeemUrl: null };
+  return { order, invoiceVerifiable: false, finished: false, cardNumber: null, cardPin: null, redeemUrl: null, barcode: null, extras: [], invoiceProblem: null, paymentUnacknowledged: false };
 }
 
 /** A listed CardsRelay order shown until its first read returns; Pay and Delete wait for that read. */
 export function cardsrelayPlaceholder(order: CardsRelayOrder): CardsRelayOrderDetails {
-  return { order, invoiceVerifiable: false, finished: false, cards: [], refund: null, partialRefund: null };
+  return { order, invoiceVerifiable: false, priceChanged: false, finished: false, cards: [], refund: null, partialRefund: null };
 }
 
 /** A listed Bitrefill order shown until its first read returns; Pay and Delete wait for that read. */
@@ -1168,13 +1259,16 @@ export function combineOrders(
           ? "processing"
           : o.status === "fulfilled"
             ? "complete"
-            : o.status === "rejected"
-              ? "cancelled"
-              : "unknown";
+            : o.txid !== null
+              ? "paymentSubmitted"
+              : o.status === "rejected" && !o.paymentUnknown
+                ? "cancelled"
+                : "unknown";
     out.push({
       key: `ctx:${o.id}`,
       provider: "ctx",
       id: o.id,
+      rejected: o.status === "rejected",
       merchantName: cleanOrderMerchantName(o.merchantName || o.id),
       currency: "USD",
       cents: o.cents,
@@ -1205,6 +1299,7 @@ export function combineOrders(
       key: `bitrefill:${o.id}`,
       provider: "bitrefill",
       id: o.id,
+      bitrefillId: o.merchantId,
       merchantName: cleanOrderMerchantName(o.merchantName || o.id),
       currency: o.currency || "USD",
       cents: o.faceMinor,
@@ -1221,8 +1316,9 @@ export function combineOrders(
       key: `cardsrelay:${o.id}`,
       provider: "cardsrelay",
       id: o.id,
+      rejected: o.status === "rejected",
       merchantName: cleanOrderMerchantName(o.merchantName || o.id),
-      currency: "USD",
+      currency: o.currency,
       cents: o.cents,
       paymentCents: o.paymentCents,
       expiresAt: o.expiresAt,

@@ -40,6 +40,8 @@ pub(crate) struct WalletStore {
     /// Each wallet's filter checkpoint as `load` last read it.
     loaded_at: std::sync::Mutex<HashMap<RawWalletId, u32>>,
     sweep_committed: std::sync::OnceLock<Box<SweepCommitted>>,
+    /// See [`Self::spend_writes`].
+    spend_writes: std::sync::atomic::AtomicU64,
     /// The records a fork replaced the block of (#1219).
     pub(crate) forks: crate::fork_marks::ForkMarker,
     /// Tests: a store the predicate matches fails (`LockPoisoned`) and
@@ -53,12 +55,28 @@ pub(crate) struct WalletStore {
     /// barrier, then at the second, before it reaches the persister.
     #[cfg(test)]
     pub(crate) hold_store: std::sync::Mutex<Option<StoreHold>>,
+    /// Tests: the next store of an asset lock stops there for good, for a
+    /// process that is killed (H-03).
+    #[cfg(test)]
+    pub(crate) hold_lock: std::sync::Mutex<Option<(LockHold, Arc<crate::coins::TestPause>)>>,
 }
 
 type SweepCommitted = dyn Fn(WalletId, &[dashcore::OutPoint]) + Send + Sync;
 
 #[cfg(test)]
 pub(crate) type StoreHold = (StoreFailure, Arc<(std::sync::Barrier, std::sync::Barrier)>);
+
+/// Where [`WalletStore::hold_lock`] holds the store of an asset lock.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LockHold {
+    /// Before the dispatch journal records it.
+    Signed,
+    /// Between the journal's record and `wallet.sqlite`'s row.
+    Recorded,
+    /// Once both have it.
+    Stored,
+}
 
 #[cfg(test)]
 pub(crate) type StoreFailure = Box<dyn Fn(&PlatformWalletChangeSet) -> bool + Send>;
@@ -84,12 +102,15 @@ impl WalletStore {
             replay: std::sync::OnceLock::new(),
             loaded_at: Default::default(),
             sweep_committed: Default::default(),
+            spend_writes: Default::default(),
             #[cfg(test)]
             fail_store: Default::default(),
             #[cfg(test)]
             on_register: Default::default(),
             #[cfg(test)]
             hold_store: Default::default(),
+            #[cfg(test)]
+            hold_lock: Default::default(),
         }
     }
 
@@ -177,6 +198,11 @@ impl WalletStore {
         )
     }
 
+    /// How often a batch with spends by blocks, of any wallet, was stored.
+    pub(crate) fn spend_writes(&self) -> u64 {
+        self.spend_writes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub(crate) fn unloaded(&self) -> Vec<RawWalletId> {
         let mut v: Vec<RawWalletId> = self
             .unloaded
@@ -246,6 +272,10 @@ impl PlatformWalletPersistence for WalletStore {
         self.inner.persists_durably()
     }
 
+    fn stores_dashpay_backfill(&self) -> bool {
+        self.replay.get().is_some()
+    }
+
     fn store(
         &self,
         wallet_id: RawWalletId,
@@ -268,9 +298,27 @@ impl PlatformWalletPersistence for WalletStore {
                 && let Some(replay) = replay()
             {
                 replay.note_store_failed(WalletId(wallet_id));
+                self.forks.followed.forget(WalletId(wallet_id));
             }
             return Err(PersistenceError::LockPoisoned);
         }
+        #[cfg(test)]
+        let hold_lock = {
+            let locks = (changeset.asset_locks.as_ref()).is_some_and(|c| !c.asset_locks.is_empty());
+            move |at: LockHold| {
+                let mut held = self.hold_lock.lock().unwrap();
+                if locks && held.as_ref().is_some_and(|(hold, _)| *hold == at) {
+                    let (_, pause) = held.take().unwrap();
+                    drop(held);
+                    pause.mark_reached();
+                    loop {
+                        std::thread::park();
+                    }
+                }
+            }
+        };
+        #[cfg(test)]
+        hold_lock(LockHold::Signed);
         // The wallet as the call began: a removal (and a reimport) that
         // overtakes the record below leaves it unjournaled.
         let epoch = self.tap.epoch(WalletId(wallet_id));
@@ -280,6 +328,8 @@ impl PlatformWalletPersistence for WalletStore {
         if let Some(classified) = &classified {
             self.tap.note_signed(WalletId(wallet_id), classified);
         }
+        #[cfg(test)]
+        hold_lock(LockHold::Recorded);
         #[cfg(test)]
         let registered = changeset.wallet_metadata.is_some();
         let core = changeset.core.is_some();
@@ -296,6 +346,7 @@ impl PlatformWalletPersistence for WalletStore {
             .collect();
         // Committed when the call returns `Ok` (SQLite's `Immediate` mode).
         let committed = (changeset.core.as_ref())
+            .filter(|c| !c.synced_height_is_rewind)
             .and_then(|c| c.synced_height)
             .filter(|_| self.inner.store_commits_inline());
         // The nullifiers a proved scan, or a spend's proved result, found
@@ -317,10 +368,43 @@ impl PlatformWalletPersistence for WalletStore {
             tracing::error!(wallet = %WalletId(wallet_id), error = %e, "a batch with a fork is not stored: the records the fork replaced could not be marked");
             if let Some(replay) = replay() {
                 replay.note_store_failed(WalletId(wallet_id));
+                self.forks.followed.forget(WalletId(wallet_id));
             }
             return Err(PersistenceError::backend(e));
         }
+        if let Some(replay) = replay()
+            && let Some(core) = &changeset.core
+            && let Err(e) = replay.before_store(WalletId(wallet_id), core)
+        {
+            tracing::error!(wallet = %WalletId(wallet_id), error = %e, "a batch is not stored: the replay's start could not be lowered to it");
+            replay.note_store_failed(WalletId(wallet_id));
+            self.forks.followed.forget(WalletId(wallet_id));
+            return Err(PersistenceError::backend(e));
+        }
+        // Stored with the rewind it vouches for, before that is told as done.
+        if let Some(covered) = &changeset.dashpay_backfill {
+            let id = WalletId(wallet_id);
+            let rewind = (changeset.core.as_ref())
+                .filter(|c| c.synced_height_is_rewind)
+                .and_then(|c| c.synced_height);
+            let stored = match replay() {
+                Some(replay) => {
+                    replay.cover_contacts(id, covered, rewind, self.loaded_checkpoint(&wallet_id))
+                }
+                None => Err(crate::EngineError::Storage("the session is closed".into())),
+            };
+            if let Err(e) = stored {
+                tracing::warn!(wallet = %id, error = %e, "the contacts scanned for are not stored: they are scanned for again at the next start");
+                return Err(PersistenceError::backend(e));
+            }
+        }
         let mined = crate::fork_marks::mined_again(&changeset);
+        let fork = (changeset.core.as_ref()).and_then(|c| c.block_spends_truncated_above);
+        let height = (changeset.core.as_ref()).and_then(|c| c.synced_height);
+        let spends = (changeset.core.as_ref()).is_some_and(|c| {
+            !c.block_spends.is_empty() || c.block_spends_truncated_above.is_some()
+        });
+        let block_spends = (changeset.core.as_ref()).map_or(Vec::new(), |c| c.block_spends.clone());
         // A claim sweep's note lands before the sweep itself (#797): a stop
         // after the sweep is saved still has the note, and a note written
         // for a sweep that then fails names a parent the store still holds.
@@ -328,10 +412,21 @@ impl PlatformWalletPersistence for WalletStore {
         if let Err(e) = self.inner.store(wallet_id, changeset) {
             if core && let Some(replay) = replay() {
                 replay.note_store_failed(WalletId(wallet_id));
+                self.forks.followed.forget(WalletId(wallet_id));
             }
             return Err(e);
         }
+        if spends {
+            self.spend_writes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        #[cfg(test)]
+        hold_lock(LockHold::Stored);
         self.forks.after_store(wallet_id, mined);
+        self.forks.note_block_spends(wallet_id, fork, &block_spends);
+        let highest = replay().and_then(|r| r.highest_commit(WalletId(wallet_id)));
+        self.forks
+            .follow(wallet_id, fork, committed, highest.max(height));
         if swept && let Some(notify) = self.sweep_committed.get() {
             notify(WalletId(wallet_id), &released);
         }
@@ -392,8 +487,9 @@ impl PlatformWalletPersistence for WalletStore {
             .retain(|id, _| !unloaded.contains(id));
         let mut loaded_at = self.loaded_at.lock().unwrap_or_else(|p| p.into_inner());
         loaded_at.retain(|id, _| state.wallets.contains_key(id));
-        for (id, wallet) in &state.wallets {
+        for (id, wallet) in &mut state.wallets {
             loaded_at.insert(*id, wallet.wallet_info.metadata.synced_height);
+            wallet.dashpay_backfill = crate::contact_coverage::load(&self.appdb, WalletId(*id));
         }
         Ok(state)
     }

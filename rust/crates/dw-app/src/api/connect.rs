@@ -10,7 +10,7 @@ use ts_rs::TS;
 
 use crate::error::{AppCode, AppError, ErrorData};
 use crate::ipc::commands;
-use crate::shell::links::ConnectLink;
+use crate::shell::links::{ConnectLink, SignLink};
 
 pub(crate) const EXCLUDED: &[(&str, &str)] = &[];
 
@@ -263,6 +263,79 @@ pub struct DisconnectDone {
     pub response_may_have_landed: bool,
 }
 
+/// High-visibility warning flags rendered on the `dashpay://sign` sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SignWarning {
+    MasterKey,
+    FeeIncrease,
+    MovesFunds,
+    PartialDescription,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SignField {
+    pub label: String,
+    pub value: String,
+    pub mono: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SignItem {
+    pub heading: String,
+    pub fields: Vec<SignField>,
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SignKeyInfo {
+    pub key_id: u32,
+    pub purpose: String,
+    pub security_level: String,
+    pub key_type: String,
+}
+
+/// Everything the approval sheet shows for a `dashpay://sign` request before
+/// the user decides, plus the exact `appSign` grant specification to request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SignSheet {
+    pub identity: String,
+    pub username: Option<String>,
+    pub transition_hash: String,
+    pub signing_key: SignKeyInfo,
+    pub app_id: Option<String>,
+    pub app_owner: Option<String>,
+    pub returns_to: Option<String>,
+    /// UNIX seconds from `exp=`.
+    #[ts(type = "number")]
+    pub expires_at_secs: u64,
+    /// UNIX milliseconds: Platform's block time when read.
+    #[ts(type = "number")]
+    pub block_time_ms: u64,
+    pub kind: String,
+    pub summary: String,
+    pub summary_amount: Option<String>,
+    pub warnings: Vec<SignWarning>,
+    pub fields: Vec<SignField>,
+    pub items: Vec<SignItem>,
+    pub raw_fields_json: String,
+    pub description_complete: bool,
+    pub user_fee_increase: u16,
+    pub grant: crate::api::vault::GrantPurposeSpec,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SignDone {
+    pub identity: String,
+    pub key_id: u32,
+    pub transaction_id: String,
+}
+
 impl From<engine::ConnectLevel> for ConnectLevel {
     fn from(l: engine::ConnectLevel) -> Self {
         match l {
@@ -458,6 +531,139 @@ impl From<engine::DisconnectDone> for DisconnectDone {
             keys_remaining: d.keys_remaining,
             has_unresolved_keys: d.has_unresolved_keys,
             response_may_have_landed: d.response_may_have_landed,
+        }
+    }
+}
+
+impl From<engine::SignWarning> for SignWarning {
+    fn from(w: engine::SignWarning) -> Self {
+        match w {
+            engine::SignWarning::MasterKey => Self::MasterKey,
+            engine::SignWarning::FeeIncrease => Self::FeeIncrease,
+            engine::SignWarning::MovesFunds => Self::MovesFunds,
+            engine::SignWarning::PartialDescription => Self::PartialDescription,
+        }
+    }
+}
+
+impl From<engine::SignField> for SignField {
+    fn from(f: engine::SignField) -> Self {
+        Self {
+            label: f.label,
+            value: f.value,
+            mono: f.mono,
+        }
+    }
+}
+
+impl From<engine::SignItem> for SignItem {
+    fn from(i: engine::SignItem) -> Self {
+        Self {
+            heading: i.heading,
+            fields: i.fields.into_iter().map(Into::into).collect(),
+            warning: i.warning,
+        }
+    }
+}
+
+impl From<engine::SignDone> for SignDone {
+    fn from(d: engine::SignDone) -> Self {
+        Self {
+            identity: d.identity,
+            key_id: d.key_id,
+            transaction_id: d.transaction_id,
+        }
+    }
+}
+
+fn sign_sheet_of(s: engine::SignSheet, link: &SignLink) -> SignSheet {
+    let key_id = s.signing_key.key_id;
+    SignSheet {
+        identity: s.identity,
+        username: s.username,
+        transition_hash: s.transition_hash,
+        signing_key: SignKeyInfo {
+            key_id,
+            purpose: s.signing_key.purpose,
+            security_level: s.signing_key.security_level,
+            key_type: s.signing_key.key_type,
+        },
+        app_id: s.app_id,
+        app_owner: s.app_owner,
+        returns_to: link.returns_to(),
+        expires_at_secs: s.expires_at_secs,
+        block_time_ms: s.block_time_ms,
+        kind: s.kind,
+        summary: s.summary,
+        summary_amount: s.summary_amount,
+        warnings: s.warnings.into_iter().map(Into::into).collect(),
+        fields: s.fields.into_iter().map(Into::into).collect(),
+        items: s.items.into_iter().map(Into::into).collect(),
+        raw_fields_json: s.raw_fields_json,
+        description_complete: s.description_complete,
+        user_fee_increase: s.user_fee_increase,
+        grant: crate::api::vault::GrantPurposeSpec::AppSign {
+            identity: s.identity_id,
+            transition_hash: s.transition_hash_bytes,
+            key_id,
+        },
+    }
+}
+
+fn unknown_sign_link() -> AppError {
+    AppError::invalid_argument("no such signing request")
+}
+
+fn sign_answered<T>(
+    links: &crate::shell::links::SignLinks,
+    link_id: &str,
+    link: &SignLink,
+    by: Refused,
+    result: Result<T, engine::SignError>,
+) -> Result<T, AppError> {
+    let e = match result {
+        Ok(v) => return Ok(v),
+        Err(e) => e,
+    };
+    match (e.status(), by) {
+        (Some(status), Refused::ByApproval) => links.answer(link_id, status),
+        (Some(status), Refused::ByRead) => links.refuse(link_id, status),
+        (None, _) => {}
+    }
+    let network = matches!(e, engine::SignError::Network);
+    let mut e = AppError::from(e);
+    if network {
+        e.data = Some(ErrorData::ConnectNetwork {
+            requested: link.uri.network.into(),
+        });
+    }
+    Err(e)
+}
+
+struct SignApproving<'a> {
+    links: &'a crate::shell::links::SignLinks,
+    link_id: &'a str,
+    armed: bool,
+}
+
+impl<'a> SignApproving<'a> {
+    fn new(links: &'a crate::shell::links::SignLinks, link_id: &'a str) -> Self {
+        Self {
+            links,
+            link_id,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for SignApproving<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.links.finish(self.link_id);
         }
     }
 }
@@ -733,7 +939,7 @@ commands! {
         let url = link
             .return_url()
             .ok_or_else(|| AppError::invalid_argument("no return link to open"))?;
-        tauri::async_runtime::spawn_blocking(move || open::that_detached(&url))
+        tauri::async_runtime::spawn_blocking(move || crate::shell::open_detached(&url))
             .await
             .map_err(|e| AppError::app(AppCode::BrowserOpen, e.to_string()))?
             .map_err(|e| AppError::app(AppCode::BrowserOpen, e.to_string()))?;
@@ -799,6 +1005,117 @@ commands! {
         let dashpay = state.dashpay(&wallet_id).await?;
         let done = dashpay.app_connect_disconnect(identity, request, grant).await?;
         Ok(done.into())
+    }
+
+    /// The approval sheet for a `dashpay://sign` transition-signing request
+    /// `link_id` on `wallet_id`.
+    #[facade("DashPay::app_sign_sheet")]
+    fn app_sign_sheet(state, wallet_id: String, link_id: String) -> SignSheet {
+        let links = &state.shell.inbox.sign;
+        let link = links.show(&link_id).ok_or_else(unknown_sign_link)?;
+        if link.answer.is_some() || link.started {
+            return Err(engine::SignError::Answered.into());
+        }
+        let dashpay = state.dashpay(&wallet_id).await?;
+        let sheet = sign_answered(
+            links,
+            &link_id,
+            &link,
+            Refused::ByRead,
+            dashpay.app_sign_sheet(link.uri.clone()).await,
+        )?;
+        Ok(sign_sheet_of(sheet, &link))
+    }
+
+    /// Signs and broadcasts the `dashpay://sign` transition `link_id` under
+    /// `grant` (an `appSign` grant bound to the sheet's identity, transition
+    /// hash, and key id).
+    #[facade("DashPay::app_sign_approve")]
+    fn app_sign_approve(
+        state,
+        wallet_id: String,
+        link_id: String,
+        grant: String,
+    ) -> SignDone {
+        let links = &state.shell.inbox.sign;
+        links.get(&link_id).ok_or_else(unknown_sign_link)?;
+        let dashpay = state.dashpay(&wallet_id).await?;
+        let link = links
+            .start(&link_id)
+            .ok_or(engine::SignError::Answered)?;
+        let mut approving = SignApproving::new(links, &link_id);
+        let done = dashpay.app_sign_approve(link.uri.clone(), grant).await;
+        if done.as_ref().is_err_and(engine::SignError::keeps_open) {
+            links.unstart(&link_id);
+            approving.disarm();
+        }
+        let done = sign_answered(links, &link_id, &link, Refused::ByApproval, done)?;
+        links.answer(&link_id, dw_uri::connect::Status::Ok);
+        Ok(done.into())
+    }
+
+    /// Re-broadcasts the identical signed bytes of a `dashpay://sign` request
+    /// whose initial broadcast failed transiently.
+    #[facade("DashPay::app_sign_retry_broadcast")]
+    fn app_sign_retry_broadcast(state, wallet_id: String, link_id: String) -> SignDone {
+        let links = &state.shell.inbox.sign;
+        let (link, _resending) = match links.resend(&link_id).ok_or_else(unknown_sign_link)? {
+            crate::shell::links::SignResend::Ready(link) => {
+                (*link, SignApproving::new(links, &link_id))
+            }
+            crate::shell::links::SignResend::Approving => {
+                return Err(engine::SignError::Answered.into());
+            }
+            crate::shell::links::SignResend::Answered(dw_uri::connect::Status::Stale) => {
+                return Err(engine::SignError::Stale.into());
+            }
+            crate::shell::links::SignResend::Answered(_) => {
+                return Err(engine::SignError::Answered.into());
+            }
+        };
+        let dashpay = state.dashpay(&wallet_id).await?;
+        let done = dashpay.app_sign_retry_broadcast(link.uri.clone()).await;
+        let done = sign_answered(links, &link_id, &link, Refused::ByApproval, done)?;
+        links.answer(&link_id, dw_uri::connect::Status::Ok);
+        Ok(done.into())
+    }
+
+    /// The user declined the `dashpay://sign` request (`ac=declined`).
+    #[facade()]
+    fn app_sign_deny(state, link_id: String) -> () {
+        let links = &state.shell.inbox.sign;
+        links.get(&link_id).ok_or_else(unknown_sign_link)?;
+        if !links.decline(&link_id) {
+            return Err(engine::SignError::Answered.into());
+        }
+        Ok(())
+    }
+
+    /// Opens the return link of an answered OS-delivered `dashpay://sign`
+    /// request in the system browser with `ac=<status>`.
+    #[facade()]
+    fn app_sign_return(state, link_id: String) -> () {
+        let link = state
+            .shell
+            .inbox
+            .sign
+            .get(&link_id)
+            .ok_or_else(unknown_sign_link)?;
+        let url = link
+            .return_url()
+            .ok_or_else(|| AppError::invalid_argument("no return link to open"))?;
+        tauri::async_runtime::spawn_blocking(move || crate::shell::open_detached(&url))
+            .await
+            .map_err(|e| AppError::app(AppCode::BrowserOpen, e.to_string()))?
+            .map_err(|e| AppError::app(AppCode::BrowserOpen, e.to_string()))?;
+        Ok(())
+    }
+
+    /// Forgets the `dashpay://sign` request when its sheet closes.
+    #[facade()]
+    fn app_sign_dismiss(state, link_id: String) -> () {
+        state.shell.inbox.sign.forget(&link_id);
+        Ok(())
     }
 }
 

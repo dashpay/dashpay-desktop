@@ -24,6 +24,8 @@
     "allow-mn-set-label",
     "allow-mn-attach-key",
     "allow-mn-detach-key",
+    "allow-mn-import-keys",
+    "allow-mn-import-keys-file",
     "allow-mn-keys",
     "allow-mn-reveal-key",
     "allow-mn-preview-update-registrar",

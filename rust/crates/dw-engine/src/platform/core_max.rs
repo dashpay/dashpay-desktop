@@ -16,7 +16,9 @@
 //! funding leaves alone), past [`MAX_LOCK_INPUTS`] coins, and below the
 //! lock's floor, all before signing. A coin not final yet stays behind
 //! (`arriving_duffs`), as do the coins of every other account, CoinJoin's
-//! (`left_duffs`);
+//! (`left_duffs`) unless the user includes mixed coins: then CoinJoin
+//! account 0's coins a move of mixed coins would take join the plan as
+//! its mixed leg (`mixed_duffs`), which that move carries, not this lock;
 //! below the floor, the refusal says whether the plan would clear it were
 //! every arriving coin final (`arriving_clears`). It takes the wallet's
 //! CoinJoin claim (`CoinJoinRuntime::claim_sweep`) through the funding:
@@ -35,6 +37,7 @@ use dashcore::OutPoint;
 use dashcore::hashes::{HashEngine, sha256};
 use dw_vault::paths;
 use key_wallet::bip32::{ChildNumber, DerivationPath};
+use key_wallet::managed_account::ManagedCoreFundsAccount;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
 
@@ -127,7 +130,12 @@ pub(crate) fn claim(
 }
 
 pub(super) fn coin_set(coins: &[DrainCoin]) -> [u8; 32] {
-    let mut outpoints: Vec<_> = coins.iter().map(|coin| coin.outpoint).collect();
+    outpoint_set(coins.iter().map(|coin| coin.outpoint))
+}
+
+/// One hash of `outpoints`, whatever their order.
+pub(super) fn outpoint_set(outpoints: impl Iterator<Item = OutPoint>) -> [u8; 32] {
+    let mut outpoints: Vec<_> = outpoints.collect();
     outpoints.sort_unstable();
     let mut hash = sha256::Hash::engine();
     for outpoint in outpoints {
@@ -153,15 +161,31 @@ pub(crate) fn plan(
     if read.coins.iter().any(|c| c.held) {
         return Err(MaxRefusal::CoinsLocked);
     }
-    let inputs = read.coins.len();
-    if inputs > MAX_LOCK_INPUTS {
+    // The mixed leg goes as a move of mixed coins, which batches its own
+    // inputs: the cap is the lock's, on the core leg, and the fee bounds
+    // each leg apart, the mixed one in lock-sized batches.
+    let (mixed_coins, core_coins): (Vec<&DrainCoin>, Vec<&DrainCoin>) =
+        read.coins.iter().partition(|c| c.fully_mixed);
+    if core_coins.len() > MAX_LOCK_INPUTS {
         return Err(MaxRefusal::TooManyInputs {
-            inputs: inputs as u64,
+            inputs: core_coins.len() as u64,
             max: MAX_LOCK_INPUTS as u64,
         });
     }
+    let inputs = read.coins.len();
     let total_duffs: u64 = read.coins.iter().map(|c| c.value).sum();
-    let fee_duffs = crate::fees::asset_lock_fee_bound(inputs);
+    let mixed_duffs: u64 = mixed_coins.iter().map(|c| c.value).sum();
+    let fee_duffs = if mixed_coins.is_empty() {
+        crate::fees::asset_lock_fee_bound(inputs)
+    } else {
+        let batched = |n: usize| -> u64 {
+            (0..n)
+                .step_by(MAX_LOCK_INPUTS)
+                .map(|i| crate::fees::asset_lock_fee_bound((n - i).min(MAX_LOCK_INPUTS)))
+                .sum()
+        };
+        batched(mixed_coins.len()) + batched(core_coins.len())
+    };
     let duffs = total_duffs.saturating_sub(fee_duffs);
     if duffs < floor {
         let (left_duffs, arriving_duffs) = (read.left_duffs, read.arriving_duffs);
@@ -209,17 +233,22 @@ pub(crate) fn plan(
             left_duffs: read.left_duffs,
             arriving_duffs: read.arriving_duffs,
             coin_set,
+            mixed_duffs,
         },
     })
 }
 
 /// [`CoreCoins`] of `snapshot`, `account` being the funding accounts'
-/// coins with their address paths. A coin the wallet cannot place on a
-/// funding address (BIP44, BIP32, DashPay receiving) reads held: no
-/// funding signer could sign it.
+/// coins with their address paths and `mixed` CoinJoin account 0's (empty
+/// unless the user included mixed coins: the coins a move of mixed coins
+/// takes, confirmed, free and above `SWEEP_MIN_COIN`, join the plan as the
+/// mixed leg, marked `fully_mixed`; the rest stay left). A coin the wallet cannot
+/// place on a funding address (BIP44, BIP32, DashPay receiving) reads
+/// held: no funding signer could sign it.
 pub(crate) fn coins_of(
     snapshot: CoinSnapshot,
     account: &HashMap<OutPoint, Option<DerivationPath>>,
+    mixed: &HashMap<OutPoint, Option<DerivationPath>>,
     network: dashcore::Network,
 ) -> CoreCoins {
     let height = snapshot.height;
@@ -227,6 +256,28 @@ pub(crate) fn coins_of(
     for c in snapshot.coins {
         let (utxo, value) = (&c.utxo, c.utxo.value());
         let fin = (utxo.is_confirmed || utxo.is_instantlocked) && utxo.is_mature(height);
+        let taken = mixed.get(&utxo.outpoint).and_then(|path| {
+            path.clone().filter(|p| {
+                dw_vault::paths::is_coinjoin_path(p, network)
+                    && utxo.is_confirmed
+                    && utxo.is_mature(height)
+                    && !c.user_locked
+                    && !c.reserved
+                    && c.excluded.is_none()
+                    && value > dw_coinjoin::recovery::SWEEP_MIN_COIN
+            })
+        });
+        if let Some(path) = taken {
+            out.coins.push(DrainCoin {
+                outpoint: utxo.outpoint,
+                value,
+                path,
+                fully_mixed: true,
+                confirmed: true,
+                held: false,
+            });
+            continue;
+        }
         let Some(path) = account.get(&utxo.outpoint) else {
             if !fin && c.excluded.is_none() {
                 out.other_arriving_duffs += value;
@@ -265,9 +316,11 @@ pub(crate) fn coins_of(
 }
 
 /// The fenced wallet's [`CoreCoins`], refused while a replay runs.
+/// `include_mixed` adds CoinJoin account 0's coins as the mixed leg.
 pub(crate) async fn read(
     session: &NetworkSession,
     fence: &CoinFence,
+    include_mixed: bool,
 ) -> Result<CoreCoins, PlatformError> {
     let id = fence.wallet_id();
     let read = async {
@@ -276,20 +329,36 @@ pub(crate) async fn read(
         let state = crate::wallet_read::info_of(&wallet).await?;
         let info = &state.core_wallet;
         let accounts = &info.accounts;
+        let paths_of = |a: &ManagedCoreFundsAccount| {
+            a.utxos
+                .values()
+                .map(|u| {
+                    let path = crate::coins::own_address_info(info, &u.address);
+                    (u.outpoint, path.map(|i| i.path))
+                })
+                .collect::<Vec<_>>()
+        };
         let pooled = (accounts.standard_bip44_accounts.get(&0).into_iter())
             .chain(accounts.standard_bip32_accounts.get(&0))
             .chain(accounts.dashpay_receival_accounts.values());
-        let account: HashMap<_, _> = pooled
-            .flat_map(|a| a.utxos.values())
-            .map(|u| {
-                let path = crate::coins::own_address_info(info, &u.address);
-                (u.outpoint, path.map(|i| i.path))
-            })
-            .collect();
-        Ok::<_, crate::EngineError>((snapshot, account))
+        let account: HashMap<_, _> = pooled.flat_map(&paths_of).collect();
+        let mixed: HashMap<_, _> = match include_mixed {
+            true => accounts
+                .coinjoin_accounts
+                .get(&0)
+                .map(|a| paths_of(a).into_iter().collect())
+                .unwrap_or_default(),
+            false => HashMap::new(),
+        };
+        Ok::<_, crate::EngineError>((snapshot, account, mixed))
     };
-    let (snapshot, account) = session.replay_guarded(id, read).await?;
-    Ok(coins_of(snapshot, &account, session.network.core_network()))
+    let (snapshot, account, mixed) = session.replay_guarded(id, read).await?;
+    Ok(coins_of(
+        snapshot,
+        &account,
+        &mixed,
+        session.network.core_network(),
+    ))
 }
 
 /// Whether `path` is an address a funding signer signs for: BIP44, BIP32

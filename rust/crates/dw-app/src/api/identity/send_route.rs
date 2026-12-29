@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::flows::GrantRequest;
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode, PlatformCode};
 
 /// A duff in credits.
 const CREDITS_PER_DUFF: u64 = 1000;
@@ -402,7 +402,33 @@ pub(crate) async fn views(
 ) -> Result<Vec<SendRouteView>, AppError> {
     let evidence = evidence(session, dashpay, wallet).await?;
     let views = session.route_views(wallet, &evidence).await?;
+    if wakes_auto_finish_on_read(&views, std::time::Instant::now()) {
+        tauri::async_runtime::spawn(auto_finish(Arc::clone(session)));
+    }
     Ok(views.into_iter().map(Into::into).collect())
+}
+
+/// The least time between two automatic passes that reads wake: a route
+/// that stays ready and armed while it waits (no signing window, no peer)
+/// is read as often as its card is.
+const READ_WAKE_GAP: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether a read of the routes at `now` wakes the automatic step 2: one is
+/// ready and armed, and no read woke it within [`READ_WAKE_GAP`]. Its funds
+/// can become ready with no engine event to wake it (SPV verified the
+/// quorum that signed step 1's payout after the payout came), and a pass
+/// that finds nothing to send does nothing.
+fn wakes_auto_finish_on_read(views: &[RouteView], now: std::time::Instant) -> bool {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    if !(views.iter()).any(|v| v.state == RouteState::Ready && v.auto == RouteAuto::Armed) {
+        return false;
+    }
+    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    if last.is_some_and(|at| now.saturating_duration_since(at) < READ_WAKE_GAP) {
+        return false;
+    }
+    *last = Some(now);
+    true
 }
 
 async fn view_of(
@@ -418,6 +444,46 @@ async fn view_of(
         .ok_or_else(|| refused("unknown"))
 }
 
+/// Step 1 of the payment: what the source's own record of it is, or `None` where it
+/// moved nothing.
+async fn step1(
+    dashpay: &DashPay,
+    source: SendRouteSource,
+    (q, own): (Step1Quote, String),
+    grant: String,
+    confirm_unrecorded: bool,
+) -> Result<Option<String>, AppError> {
+    match source {
+        SendRouteSource::Platform => dashpay
+            .move_to_core(
+                engine::WithdrawAmount::Credits { credits: q.input },
+                own,
+                q.exit_of,
+                grant,
+                None,
+                engine::MovePurpose::Payment,
+            )
+            .await
+            .map(|o| {
+                let failed = o.state == engine::PlatformActivityState::Failed;
+                (!failed).then_some(o.id)
+            })
+            .map_err(AppError::from),
+        SendRouteSource::Shielded => dashpay
+            .unshield_to_core(
+                q.input,
+                Some(own),
+                grant,
+                confirm_unrecorded,
+                engine::MovePurpose::Payment,
+                None,
+            )
+            .await
+            .map(|o| Some(o.unresolved.map(|u| u.activity_id).unwrap_or_default()))
+            .map_err(AppError::from),
+    }
+}
+
 /// `sendRouteStart`: records the route, then runs step 1 to a fresh own
 /// receiving address under `grant`. Step 1's outcome is noted when it says
 /// the move went out; on any failure the record stays unnoted and the
@@ -431,6 +497,11 @@ pub(crate) async fn start(
     grant: String,
     confirm_unrecorded: bool,
 ) -> Result<SendRouteView, AppError> {
+    // Before anything of the payment is recorded; the move asks again.
+    match session.payment_sync(wallet).await? {
+        engine::PaymentSync::Ready => {}
+        state => return Err(engine::PlatformError::SyncNotReady { state }.into()),
+    }
     session.route_refuse_off(wallet)?;
     let evidence = evidence(session, dashpay, wallet).await?;
     if (session.route_views(wallet, &evidence).await?.iter()).any(|v| v.state.open()) {
@@ -455,27 +526,20 @@ pub(crate) async fn start(
     };
     let (record, running) = session.route_begin(wallet, plan, &evidence).await?;
     let id = record.id.clone();
-    let moved = match source {
-        SendRouteSource::Platform => dashpay
-            .move_to_core(
-                engine::WithdrawAmount::Credits { credits: q.input },
-                own,
-                q.exit_of,
-                grant,
-                None,
-            )
-            .await
-            .map(|o| {
-                let failed = o.state == engine::PlatformActivityState::Failed;
-                (!failed).then_some(o.id)
-            })
-            .map_err(AppError::from),
-        SendRouteSource::Shielded => dashpay
-            .unshield_to_core(q.input, Some(own), grant, confirm_unrecorded, None)
-            .await
-            .map(|o| Some(o.unresolved.map(|u| u.activity_id).unwrap_or_default()))
-            .map_err(AppError::from),
+    let approval = grant.clone();
+    // From here on nothing but the user stops the sync before step 2 is sent.
+    let waits = engine::Waiting::route(wallet, &id);
+    let moved = match session.payment_waits(wallet, waits).await {
+        Ok(()) => step1(dashpay, source, (q, own), grant, confirm_unrecorded).await,
+        Err(e) => Err(e.into()),
     };
+    let may_come = match &moved {
+        Ok(sent) => sent.is_some(),
+        Err(e) => e.code == ErrorCode::Platform(PlatformCode::BroadcastUnknown),
+    };
+    if !may_come {
+        session.payment_waits_no_more(waits);
+    }
     let outcome = match moved {
         Ok(Some(reference)) => {
             let reference = (!reference.is_empty()).then_some(reference);
@@ -486,14 +550,31 @@ pub(crate) async fn start(
                 .map_err(AppError::from)
         }
         Ok(None) => Ok(()),
-        Err(e) => Err(e),
+        Err(e) => {
+            // Refused before anything left the wallet: no evidence is needed that nothing moved.
+            if nothing_left(session.vault(), &approval, e.code) {
+                let code = e.code.as_str().into();
+                let noted = session.route_note_step1(wallet, &id, RouteStep1::Refused { code });
+                if let Err(e) = noted.await {
+                    tracing::warn!(error = %e, "a refused two-step payment was not noted");
+                }
+            }
+            Err(e)
+        }
     };
     drop(running);
     outcome?;
     view_of(session, dashpay, wallet, &id).await
 }
 
-/// `sendRouteFinish`: step 2 under `grant` (a `spend` grant).
+/// Whether step 1, refused with `code`, surely left nothing: its approval is still there to use, or the engine's last
+/// look before the move leaves refused it.
+pub(crate) fn nothing_left(vault: &dw_vault::Vault, approval: &str, code: ErrorCode) -> bool {
+    code == ErrorCode::Platform(PlatformCode::SyncNotReady)
+        || vault.grant_was_asked(approval).is_ok()
+}
+
+/// `sendRouteFinish`: step 2 under `grant` (a `payment` grant for the route's payment).
 pub(crate) async fn finish(
     session: &Arc<NetworkSession>,
     dashpay: &DashPay,
@@ -562,8 +643,8 @@ pub(crate) fn wakes_auto_finish(event: &crate::bridge::AppEvent) -> bool {
 pub(crate) async fn auto_finish(session: Arc<NetworkSession>) {
     for (_, id, outcome) in session.route_auto_finish().await {
         match outcome {
-            Ok(_) => tracing::info!(route = %id, "a two-step payment's step 2 ran on its own"),
-            Err(e) => tracing::info!(route = %id, error = %e, "a two-step payment's automatic step 2 was refused"),
+            Ok(_) => tracing::debug!(route = %id, "a two-step payment's step 2 ran on its own"),
+            Err(e) => tracing::warn!(route = %id, error = %e, "a two-step payment's automatic step 2 was refused"),
         }
     }
 }
@@ -582,7 +663,9 @@ mod tests {
             network: network(),
             status: SyncStatus {
                 running: true,
+                checking: None,
                 phases: Vec::new(),
+                scan: None,
                 active_phase: None,
                 tip_height: None,
                 tip_time: None,
@@ -590,6 +673,7 @@ mod tests {
                 connected_peers,
                 caught_up: false,
                 seconds_since_progress: None,
+                stuck: false,
             },
         };
         let lock = |state| E::VaultLockState {
@@ -619,6 +703,53 @@ mod tests {
             assert!(!wakes_auto_finish(&sync(0)));
             assert!(wakes_auto_finish(&sync(2)));
         }
+    }
+
+    #[test]
+    fn a_read_wakes_the_automatic_step2_only_for_a_ready_armed_route() {
+        let view = |state: RouteState, auto: RouteAuto| RouteView {
+            record: dw_engine::RouteRecord {
+                id: "r".into(),
+                source: RouteSource::Shielded,
+                recipient: "y".into(),
+                amount_duffs: 1_000,
+                fee_per_kb: 1_000,
+                own_address: "x".into(),
+                step1_credits: "2000000".into(),
+                step1_fee_credits: "1000".into(),
+                step1_expected_duffs: 2_000,
+                step2_fee_duffs: 1_000,
+                created_at: 0,
+                step1: RouteStep1::Sent { reference: None },
+                cancelled: false,
+                arrived: false,
+                auto: true,
+                unpaid: false,
+                left: false,
+            },
+            state,
+            auto,
+            arrived_duffs: 0,
+            step1_known: true,
+        };
+        let start = std::time::Instant::now();
+        for quiet in [
+            view(RouteState::Moving, RouteAuto::Armed),
+            view(RouteState::Ready, RouteAuto::Off),
+            view(RouteState::Ready, RouteAuto::AwaitingPassphrase),
+            view(RouteState::Sent { txid: "t".into() }, RouteAuto::Armed),
+        ] {
+            assert!(!wakes_auto_finish_on_read(&[quiet], start));
+        }
+        assert!(!wakes_auto_finish_on_read(&[], start));
+        let waiting = [
+            view(RouteState::Moving, RouteAuto::Armed),
+            view(RouteState::Ready, RouteAuto::Armed),
+        ];
+        assert!(wakes_auto_finish_on_read(&waiting, start));
+        // Read again while it waits: one pass per gap, not one per read.
+        assert!(!wakes_auto_finish_on_read(&waiting, start + READ_WAKE_GAP / 2));
+        assert!(wakes_auto_finish_on_read(&waiting, start + READ_WAKE_GAP));
     }
 
     #[test]

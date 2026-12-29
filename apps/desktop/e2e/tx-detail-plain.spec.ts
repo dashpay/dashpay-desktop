@@ -2,7 +2,10 @@ import { expect, test, type Page } from "@playwright/test";
 import type { NetworkKind } from "../src/api/generated/types";
 import { shortAddress } from "../src/format/tx";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
+import { failOnResizeLoops } from "./resizeLoops";
+
+failOnResizeLoops();
 
 // A transaction's sheet says who, what, how much and when in the activity row's words, opens
 // Insight on mainnet and testnet through the app, and keeps the txid, fee and inputs folded until asked.
@@ -39,14 +42,14 @@ async function openKind(page: Page, kind: Kind, theme: Theme, network?: NetworkK
 const explorerCalls = (page: Page) => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "open_tx_in_explorer"));
 const explorerOpened = (page: Page) => page.evaluate(() => window.__dwFixture!.world.explorerOpened ?? []);
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`plain words for a sent, a received, a contact and an unconfirmed payment, ${theme}`, async ({ page }) => {
     const errors = trackPageErrors(page);
 
     const sent = await openKind(page, "sent", theme);
     await expect(page.getByTestId("tx-detail-who")).toHaveText("Alice");
     await expect(page.getByTestId("tx-detail-title")).toHaveText("Sent");
-    await expect(page.getByTestId("tx-detail-amount")).toContainText("-");
+    await expect(page.getByTestId("tx-detail-amount")).toContainText("\u2212");
     await expect(page.getByTestId("tx-detail-when")).toContainText(" at ");
     await expect(page.getByTestId("tx-detail-status")).toHaveText("Confirmed");
     await expect(page.getByTestId("tx-detail")).not.toContainText("0/unconfirmed");
@@ -60,12 +63,12 @@ for (const theme of THEMES) {
     await page.evaluate(() => window.__dwFixture!.fail("open_tx_in_explorer", "none"));
     await explorer.click();
     await expect(page.getByTestId("tx-detail-explorer-error")).toHaveText("Could not open the explorer.");
-    const folded = page.getByTestId("tx-detail-technical");
-    await expect(folded).not.toHaveAttribute("open");
+    const folded = page.getByTestId("tx-detail-technical-sheet");
+    await expect(folded).toHaveCount(0);
     await expect(page.getByTestId("tx-detail-txid")).toBeHidden();
     await expect(page.getByTestId("tx-detail-inputs")).toBeHidden();
     await expect(page.getByTestId("tx-detail-outputs")).toBeHidden();
-    await folded.locator("summary").click();
+    await page.getByTestId("tx-detail-technical").click();
     const txid = page.getByTestId("tx-detail-txid");
     const identifier = txid.locator("bdi[title]");
     await expect(identifier).toHaveAttribute("title", sent.txid);
@@ -94,6 +97,7 @@ for (const theme of THEMES) {
       const size = Number((await folded.getByText(/^\d+ bytes$/).textContent())!.split(" ")[0]);
       expect(copied).toMatch(/^[0-9a-f]+$/);
       expect(copied.length).toBe(size * 2);
+      // The window shows its start, as before the phone layout (a phone: one line, its middle elided).
       await expect(raw).toContainText(`${copied.slice(0, 32)}…`);
     }
 
@@ -102,7 +106,7 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("tx-detail-who")).toHaveText(shortAddress(received.address!));
     await expect(page.getByTestId("tx-detail-amount")).toContainText("+");
     await expect(page.getByTestId("tx-detail-status")).toHaveText("Confirmed");
-    await expect(page.getByTestId("tx-detail-technical")).not.toHaveAttribute("open");
+    await expect(page.getByTestId("tx-detail-technical-sheet")).toHaveCount(0);
 
     await openKind(page, "contact", theme);
     await expect(page.getByTestId("tx-detail-who")).toContainText("Bob Builder");
@@ -114,13 +118,13 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("tx-detail-amount")).toContainText("+");
     await expect(page.getByTestId("tx-detail-status")).toHaveText("Confirmed");
     await expect(page.getByTestId("tx-detail-explorer")).toBeVisible();
-    await expect(page.getByTestId("tx-detail-technical")).not.toHaveAttribute("open");
+    await expect(page.getByTestId("tx-detail-technical-sheet")).toHaveCount(0);
 
     await openKind(page, "unconfirmed", theme);
     await expect(page.getByTestId("tx-detail-status")).toHaveText("Waiting for confirmation");
     await expect(page.getByTestId("tx-detail-status")).not.toContainText("unconfirmed");
     await expect(page.getByTestId("tx-detail")).not.toContainText("0/unconfirmed");
-    await expect(page.getByTestId("tx-detail-technical")).not.toHaveAttribute("open");
+    await expect(page.getByTestId("tx-detail-technical-sheet")).toHaveCount(0);
 
     expect(errors).toEqual([]);
   });
@@ -128,7 +132,7 @@ for (const theme of THEMES) {
   test(`axe on the plain-words sheet, closed and opened, ${theme}`, async ({ page }) => {
     await openKind(page, "contact", theme);
     expect(await seriousAxeViolations(page)).toEqual([]);
-    await page.getByTestId("tx-detail-technical").locator("summary").click();
+    await page.getByTestId("tx-detail-technical").click();
     await page.getByTestId("tx-detail-txid").waitFor();
     expect(await seriousAxeViolations(page)).toEqual([]);
     await openKind(page, "unconfirmed", theme);

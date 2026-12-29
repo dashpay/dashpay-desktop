@@ -45,13 +45,13 @@ impl Context<'_> {
 
     pub async fn signup(
         &self,
-        info: GiftSignup,
+        email: &str,
         terms_accepted: bool,
     ) -> Result<GiftAccount, AppError> {
         if !terms_accepted {
             return Err(fail("Accept the PiggyCards terms and conditions first."));
         }
-        let info = info.checked()?;
+        let signup = GiftSignup::new(email)?;
         let book = self.store.read().await?;
         if book
             .session
@@ -61,12 +61,16 @@ impl Context<'_> {
         {
             return Err(fail("Sign out of PiggyCards before changing accounts."));
         }
-        let created = self.piggy.signup(&info).await?;
+        self.request_code(signup).await
+    }
+
+    async fn request_code(&self, signup: GiftSignup) -> Result<GiftAccount, AppError> {
+        let created = self.piggy.signup(&signup.email).await?;
         if created.user_id.trim().is_empty() || created.user_id.len() > 128 {
             return Err(fail("PiggyCards did not return a user ID."));
         }
         let account = Account {
-            signup: info,
+            signup,
             user_id: created.user_id,
             password: created.generated_password,
         };
@@ -129,7 +133,8 @@ impl Context<'_> {
     }
 
     /// Signs in to the active account, or to `account` (one of this
-    /// wallet's stored accounts), which becomes the active one.
+    /// wallet's stored accounts), which becomes the active one. When
+    /// PiggyCards refuses the stored password, it emails a new code instead.
     pub async fn sign_in(&self, account: Option<String>) -> Result<GiftAccount, AppError> {
         let book = self.store.read().await?;
         let key = account
@@ -138,7 +143,12 @@ impl Context<'_> {
         let account = book
             .account(&key)
             .ok_or_else(|| fail("Set up a PiggyCards account first."))?;
-        self.finish_sign_in(account).await
+        match self.finish_sign_in(account).await {
+            Err(error) if error.message == ACCESS_REFUSED => {
+                self.request_code(account.signup.clone()).await
+            }
+            result => result,
+        }
     }
 
     async fn finish_sign_in(&self, account: &Account) -> Result<GiftAccount, AppError> {
@@ -238,11 +248,11 @@ impl Context<'_> {
         }
         let token = match self.fetch_token(account).await {
             Ok(token) => token,
-            Err(_) => {
-                if active {
+            Err(error) => {
+                if active && error.message == ACCESS_REFUSED {
                     self.store.write(&[Change::AutoResume(false)]).await?;
                 }
-                return Err(fail(ACCESS_REFUSED));
+                return Err(error);
             }
         };
         let result = request(self.remember_access(account, token, active).await?).await;
@@ -252,9 +262,7 @@ impl Context<'_> {
         {
             self.cards.forget_account_token(&self.store.scope(), &account.key());
             if active {
-                self.store
-                    .write(&[Change::Session(None), Change::AutoResume(false)])
-                    .await?;
+                self.store.write(&[Change::Session(None)]).await?;
             }
         }
         result

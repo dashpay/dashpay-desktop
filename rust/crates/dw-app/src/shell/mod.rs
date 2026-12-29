@@ -12,15 +12,36 @@
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod appimage;
+#[cfg(any(mobile, test))]
+pub(crate) mod awake;
+#[cfg_attr(desktop, allow(dead_code))]
+pub mod away;
 pub mod camera;
+pub mod device;
 pub mod files;
+#[cfg(target_os = "ios")]
+pub mod ios;
 pub mod links;
+#[cfg(desktop)]
 pub mod menu;
+#[cfg(mobile)]
+pub mod mobile;
+#[cfg(desktop)]
 pub mod native;
+#[cfg_attr(desktop, allow(dead_code))]
+pub mod notices;
+#[cfg(desktop)]
 pub mod quit;
 pub mod sleep;
+#[cfg(any(target_os = "ios", all(test, unix)))]
+pub mod stdio;
+// Phones send no desktop words: only `say` is called there.
+#[cfg_attr(mobile, allow(dead_code))]
+pub mod texts;
 #[cfg(desktop)]
 pub mod tray;
+#[cfg_attr(desktop, allow(dead_code))]
+pub mod vault_lock;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod webview_health;
 
@@ -39,7 +60,7 @@ use self::links::{Inbox, LinkSource, link_scheme};
 pub const EVENT: &str = "shell://event";
 
 /// What the shell tells the renderer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -52,6 +73,72 @@ pub enum ShellEvent {
     Command { command: ShellCommand },
     /// WalletConnect proposals or sessions changed on the testnet relay.
     WalletConnectChanged,
+    /// The user tapped an OS notification: open what it is about.
+    Open { target: OpenTarget },
+    /// A phone: the user came back, left, or a system surface of the app's
+    /// own covers it ([`Presence`]). Auto-Lock counts only time away; the
+    /// shell has already locked the vault when `Front` arrives after a
+    /// longer absence.
+    Presence {
+        state: Presence,
+        /// With `Front` after `Away`: how long the user was away.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional, type = "number")]
+        away_ms: Option<u64>,
+    },
+    /// A phone's screen is kept on, or no longer, while a long catch-up runs
+    /// (`shell::awake`).
+    Awake { on: bool },
+    /// Whether the sync waits for Wi-Fi has changed: read it (`sync_wait`).
+    SyncWait,
+    /// The system Paste button (`device_paste_button`) was tapped: its text
+    /// follows as `Pasted` with the same `id`.
+    PasteBegan {
+        #[ts(type = "number")]
+        id: u64,
+    },
+    /// The system Paste button (`device_paste_button`) pasted `text`.
+    Pasted {
+        text: String,
+        /// The `PasteBegan` this answers; absent from a shell that sends none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional, type = "number")]
+        id: Option<u64>,
+    },
+    /// The phone's native live QR scanner (`device_scanner_start`) decoded one
+    /// or more codes. Texts may carry bearer keys, so never log them.
+    Scanned { texts: Vec<String> },
+    /// The live scanner's camera failed or another app took it: its preview
+    /// is gone, and `device_scanner_start` tries again.
+    ScannerLost,
+}
+
+/// Whether the user is in the app, on a phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum Presence {
+    /// In front and active.
+    Front,
+    /// Still in the app, under a system surface of its own: a Face ID
+    /// prompt, a permission alert, Control Center. Not leaving: Auto-Lock
+    /// does not count it. A share sheet, photo picker or camera is the app's
+    /// own view and changes nothing.
+    Covered,
+    /// The user left the app (home, another app, the lock screen).
+    Away,
+}
+
+/// What a tapped OS notification is about (`shell::notices`), as the bell
+/// opens it: a wallet's transaction, or a contact's pane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum OpenTarget {
+    Transaction { wallet_id: String, txid: String },
+    Contact { wallet_id: String, contact: String },
 }
 
 /// A command from the native menus or the tray.
@@ -134,6 +221,7 @@ pub struct ShellSync {
 }
 
 type SyncFn = Box<dyn Fn(ShellSync) + Send + Sync>;
+type UncoverFn = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
 
 /// Applies `secret_shown` to the main window's content protection and
 /// answers once the platform has it, or with why it could not (U-02 D27).
@@ -155,6 +243,18 @@ pub struct Shell {
     choose: Mutex<Option<files::ChooseFn>>,
     /// A file dialog is open: a second is refused, not stacked (U-05 D31).
     choosing: AtomicBool,
+    /// The phone's native calls (`shell::mobile`); none on the desktop.
+    native: std::sync::OnceLock<Arc<dyn device::NativeDevice>>,
+    /// Takes away the cover a phone lays over the app when it stops
+    /// ([`cover_on_return`]); none where there is none.
+    uncover: std::sync::OnceLock<UncoverFn>,
+    /// The page loaded and listens: a phone repeats a `front` it may have missed
+    /// (`shell::mobile::page_loaded`); none elsewhere.
+    page_loaded: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Sends a command to the renderer ([`Shell::command`]); set by the shell that has one.
+    emitter: std::sync::OnceLock<Box<dyn Fn(ShellEvent) + Send + Sync>>,
+    /// Commands that came before the renderer took its first links.
+    deferred: Mutex<Option<Vec<ShellEvent>>>,
     /// The self-test's link trace (`--selftest-link-trace`), behind a lock:
     /// lines come from concurrent commands and native callbacks.
     trace: Option<Mutex<PathBuf>>,
@@ -168,6 +268,11 @@ impl Shell {
             protect: Mutex::default(),
             choose: Mutex::default(),
             choosing: AtomicBool::new(false),
+            native: std::sync::OnceLock::new(),
+            uncover: std::sync::OnceLock::new(),
+            page_loaded: std::sync::OnceLock::new(),
+            emitter: std::sync::OnceLock::new(),
+            deferred: Mutex::new(Some(Vec::new())),
             trace: trace.map(Mutex::new),
         }
     }
@@ -204,6 +309,79 @@ impl Shell {
             Some(reply) => reply
                 .await
                 .unwrap_or_else(|_| Err("the main thread did not run the change".to_owned())),
+        }
+    }
+
+    /// The renderer drew the app's return: the phone's cover goes once that
+    /// frame is on screen. A native call, so not on the main thread.
+    pub fn uncover(&self) -> Result<(), String> {
+        self.uncover.get().map_or(Ok(()), |f| f())
+    }
+
+    /// The page loaded and listens for shell events ([`Shell::page_loaded`]'s hook).
+    pub fn page_loaded(&self) {
+        if let Some(f) = self.page_loaded.get() {
+            f();
+        }
+    }
+
+    /// Installs what a page load does (a phone's), once.
+    pub fn on_page_loaded(&self, f: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.page_loaded.set(f);
+    }
+
+    /// Installs the phone's native calls, once.
+    pub fn set_native(&self, native: Arc<dyn device::NativeDevice>) {
+        let _ = self.native.set(native);
+    }
+
+    /// The device's facts and calls: the native ones, or the desktop's.
+    pub fn device(&self) -> Arc<dyn device::NativeDevice> {
+        self.native
+            .get()
+            .cloned()
+            .unwrap_or_else(|| Arc::new(device::Desktop))
+    }
+
+    /// How [`Shell::command`] reaches the renderer.
+    pub fn set_emitter(&self, emit: Box<dyn Fn(ShellEvent) + Send + Sync>) {
+        let _ = self.emitter.set(emit);
+    }
+
+    /// Sends `command` to the renderer (a launcher shortcut), or keeps it
+    /// until the renderer has started: its first `take_links`.
+    pub fn command(&self, command: ShellCommand) {
+        self.send(ShellEvent::Command { command });
+    }
+
+    /// Sends `event` to the renderer (a launcher shortcut, a tapped
+    /// notification), or keeps it until the renderer has started.
+    pub fn send(&self, event: ShellEvent) {
+        if let Some(waiting) = self
+            .deferred
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            waiting.push(event);
+            return;
+        }
+        if let Some(emit) = self.emitter.get() {
+            emit(event);
+        }
+    }
+
+    /// The renderer took its links: it listens now. Sends what waited.
+    pub fn renderer_ready(&self) {
+        let waiting = self
+            .deferred
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let (Some(waiting), Some(emit)) = (waiting, self.emitter.get()) {
+            for event in waiting {
+                emit(event);
+            }
         }
     }
 
@@ -298,6 +476,54 @@ impl Shell {
     }
 }
 
+/// The first link a phone app was handed, by which path ([`launch_duplicate`]).
+pub struct FirstLink(Mutex<Option<(String, LinkSource, std::time::Instant)>>);
+
+impl FirstLink {
+    pub const fn new() -> Self {
+        FirstLink(Mutex::new(None))
+    }
+}
+
+impl Default for FirstLink {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The link that launches an Android app can reach it twice, through the
+/// deep-link plugin's event (`opened`) and its `get_current` (`launch`), in
+/// either order: the second copy, by the other path within a few seconds,
+/// is a duplicate. A repeat by the same path is a new click.
+pub fn launch_duplicate(first: &FirstLink, url: &str, source: LinkSource) -> bool {
+    launch_duplicate_at(first, url, source, std::time::Instant::now())
+}
+
+fn launch_duplicate_at(
+    first: &FirstLink,
+    url: &str,
+    source: LinkSource,
+    now: std::time::Instant,
+) -> bool {
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+    let mut first = first.0.lock().unwrap_or_else(|e| e.into_inner());
+    match &*first {
+        None => {
+            *first = Some((url.to_owned(), source, now));
+            false
+        }
+        Some((seen, by, at)) => {
+            let duplicate =
+                seen == url && *by != source && now.saturating_duration_since(*at) < WINDOW;
+            if duplicate {
+                // Settled: later clicks of the same link are new ones.
+                *first = Some((String::new(), source, *at));
+            }
+            duplicate
+        }
+    }
+}
+
 /// The shell's state from Tauri's managed state.
 pub fn shell<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<Shell>> {
     app.try_state::<Arc<Shell>>().map(|s| Arc::clone(&s))
@@ -316,41 +542,82 @@ pub fn emit<R: Runtime>(app: &AppHandle<R>, event: ShellEvent) {
 /// From any other thread Tauri only queues the change; on the main thread
 /// it applies it at once and returns its result, so the change runs there
 /// and the answer comes back once it is in effect. Linux has no content
-/// protection (D15): nothing to apply, the answer is immediate.
+/// protection (D15): nothing to apply, the answer is immediate. A phone
+/// applies it through tauri-plugin-dw-device (`shell::mobile::protect`).
 pub fn protect_secrets<R: Runtime>(app: &AppHandle<R>) {
+    cover_on_return(app);
     let Some(shell) = shell(app) else { return };
     let app = app.clone();
     shell.on_protect(Box::new(move |on| {
         let (tx, rx) = tokio::sync::oneshot::channel();
+        // A phone: tauri-plugin-dw-device (Android's FLAG_SECURE, iOS's
+        // cover); the call waits for the main thread, so not on it.
+        #[cfg(mobile)]
+        {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(mobile::protect(&app, on));
+            });
+        }
+        // Tauri's content protection does nothing on Linux.
+        #[cfg(desktop)]
         if cfg!(target_os = "linux") {
             let _ = tx.send(if on {
                 Err("unsupported: screen-capture protection is not available on Linux".to_owned())
             } else {
                 Ok(())
             });
-            return rx;
+        } else {
+            let handle = app.clone();
+            // Not run (the event loop is gone): `tx` is dropped with the closure
+            // and `Shell::protect` answers with an error.
+            let _ = app.run_on_main_thread(move || {
+                let applied = match handle.get_webview_window("main") {
+                    Some(window) => window.set_content_protected(on).map_err(|e| e.to_string()),
+                    None => Err("no main window".to_owned()),
+                };
+                let _ = tx.send(applied);
+            });
         }
-        let handle = app.clone();
-        // Not run (the event loop is gone): `tx` is dropped with the closure
-        // and `Shell::protect` answers with an error.
-        let _ = app.run_on_main_thread(move || {
-            let applied = match handle.get_webview_window("main") {
-                Some(window) => window.set_content_protected(on).map_err(|e| e.to_string()),
-                None => Err("no main window".to_owned()),
-            };
-            let _ = tx.send(applied);
-        });
         rx
     }));
+}
+
+/// A phone: the app is covered from the moment it stops (iOS: resigns or
+/// leaves) until the renderer says it drew the return (`device_uncover`), so
+/// the wallet frame from before leaving never shows again, nor before the lock
+/// screen when Auto-Lock locked. Set up with the content protection
+/// ([`protect_secrets`]).
+fn cover_on_return<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(mobile)]
+    if let Some(shell) = shell(app) {
+        use tauri_plugin_dw_device::DwDeviceExt as _;
+        let app = app.clone();
+        let _ = shell.uncover.set(Box::new(move || {
+            app.dw_device().uncover().map_err(|e| e.to_string())
+        }));
+    }
+    #[cfg(not(mobile))]
+    let _ = app;
 }
 
 /// Shows, restores and focuses the main window.
 pub fn reveal<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
+        #[cfg(desktop)]
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+/// Opens `target` with the OS's handler and does not wait for it: a web
+/// link in the browser, or on the desktop a folder in the file manager.
+pub fn open_detached(target: impl AsRef<std::ffi::OsStr>) -> std::io::Result<()> {
+    #[cfg(desktop)]
+    return open::that_detached(target);
+    #[cfg(mobile)]
+    return mobile::open_url(target.as_ref());
 }
 
 /// Queues the links among `args`; when there are any, brings the window
@@ -416,6 +683,7 @@ mod tests {
         let request = files::FileRequest {
             purpose: files::FilePurpose::Psbt,
             save: false,
+            start_directory: None,
             suggested_name: None,
         };
         let first = tokio::spawn({
@@ -505,6 +773,59 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_link_counts_once_whichever_path_comes_first() {
+        let start = std::time::Instant::now();
+        let secs = std::time::Duration::from_secs;
+        for (one, two) in [
+            (LinkSource::Opened, LinkSource::Launch),
+            (LinkSource::Launch, LinkSource::Opened),
+        ] {
+            let first = FirstLink::new();
+            assert!(!launch_duplicate_at(&first, "dash:y1", one, start));
+            assert!(launch_duplicate_at(&first, "dash:y1", two, start + secs(1)));
+            // Settled: the same link again, either way, is a new click.
+            assert!(!launch_duplicate_at(
+                &first,
+                "dash:y1",
+                one,
+                start + secs(2)
+            ));
+            assert!(!launch_duplicate_at(
+                &first,
+                "dash:y1",
+                two,
+                start + secs(3)
+            ));
+        }
+        let first = FirstLink::new();
+        assert!(!launch_duplicate_at(
+            &first,
+            "dash:y1",
+            LinkSource::Opened,
+            start
+        ));
+        // Twice by the same path, or too late, or another link: no duplicate.
+        assert!(!launch_duplicate_at(
+            &first,
+            "dash:y1",
+            LinkSource::Opened,
+            start + secs(1)
+        ));
+        assert!(!launch_duplicate_at(
+            &first,
+            "dash:y2",
+            LinkSource::Launch,
+            start + secs(1)
+        ));
+        assert!(!launch_duplicate_at(
+            &first,
+            "dash:y1",
+            LinkSource::Launch,
+            start + secs(11)
+        ));
+    }
+
+    #[test]
     fn events_serialise_with_a_kind() {
         let json = |e: ShellEvent| serde_json::to_value(e).unwrap();
         assert_eq!(
@@ -526,6 +847,53 @@ mod tests {
                 }
             }),
             serde_json::json!({"kind": "command", "command": {"kind": "tools", "tab": "signVerify"}})
+        );
+    }
+
+    #[test]
+    fn presence_and_paste_events_serialise_for_the_renderer() {
+        let json = |e: ShellEvent| serde_json::to_value(e).unwrap();
+        assert_eq!(
+            json(ShellEvent::Presence {
+                state: Presence::Front,
+                away_ms: Some(90_500)
+            }),
+            serde_json::json!({"kind": "presence", "state": "front", "awayMs": 90_500})
+        );
+        assert_eq!(
+            json(ShellEvent::Presence {
+                state: Presence::Covered,
+                away_ms: None
+            }),
+            serde_json::json!({"kind": "presence", "state": "covered"})
+        );
+        assert_eq!(
+            json(ShellEvent::Pasted {
+                text: "yLrh".into(),
+                id: None
+            }),
+            serde_json::json!({"kind": "pasted", "text": "yLrh"})
+        );
+        assert_eq!(
+            json(ShellEvent::PasteBegan { id: 7 }),
+            serde_json::json!({"kind": "pasteBegan", "id": 7})
+        );
+        assert_eq!(
+            json(ShellEvent::Pasted {
+                text: "yLrh".into(),
+                id: Some(7)
+            }),
+            serde_json::json!({"kind": "pasted", "text": "yLrh", "id": 7})
+        );
+        assert_eq!(
+            json(ShellEvent::Scanned {
+                texts: vec!["dash:X123".into()]
+            }),
+            serde_json::json!({"kind": "scanned", "texts": ["dash:X123"]})
+        );
+        assert_eq!(
+            json(ShellEvent::ScannerLost),
+            serde_json::json!({"kind": "scannerLost"})
         );
     }
 }

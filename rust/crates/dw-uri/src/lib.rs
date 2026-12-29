@@ -5,6 +5,7 @@
 //!   `formatBitcoinURI`, `PaymentServer::handleURIOrFile`).
 //! - [`ext`]: the iOS wallet's wider payment-string parser and URI writer.
 //! - [`connect`]: App Connect v2 login requests (`dashpay://connect`).
+//! - [`sign`]: App Connect v2 transition signing requests (`dashpay://sign`).
 //! - [`deeplink`]: routing of opened or scanned links.
 //! - [`keyio`]: Dash Core's Base58 address and WIF decoding, plus Platform
 //!   and shielded address classification.
@@ -24,5 +25,7 @@ pub mod keyio;
 pub mod qr;
 mod qurl;
 pub mod redact;
+pub mod sign;
+pub mod text;
 
 pub use dashcore::Network;

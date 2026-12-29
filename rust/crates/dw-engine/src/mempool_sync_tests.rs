@@ -9,6 +9,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use dashcore::{Address, Block, BlockHash, InstantLock, OutPoint, Transaction, TxIn, TxOut, Txid};
 use platform_wallet::PlatformWalletInfo;
@@ -20,6 +21,8 @@ use crate::{DashNetwork, Engine, WalletBalances, WalletId};
 
 #[path = "asset_unlock_status_tests.rs"]
 mod asset_unlock_status_tests;
+#[path = "coldstart_total_tests.rs"]
+mod coldstart_total_tests;
 #[path = "crash_send_tests.rs"]
 pub(crate) mod crash_send_tests;
 #[path = "dismissed_spend_disk_tests.rs"]
@@ -39,6 +42,8 @@ mod islock_spendable_tests;
 #[cfg(unix)]
 #[path = "kill9_abandon_tests.rs"]
 mod kill9_abandon_tests;
+#[path = "mined_records_tests.rs"]
+mod mined_records_tests;
 #[path = "own_spend_balance_tests.rs"]
 mod own_spend_balance_tests;
 #[path = "own_spend_disk_tests.rs"]
@@ -49,8 +54,12 @@ mod psbt_sent_mark_tests;
 mod removed_payment_way_out_tests;
 #[path = "restore_holds_tests.rs"]
 mod restore_holds_tests;
+#[path = "scanned_block_tests.rs"]
+mod scanned_block_tests;
 #[path = "signed_coin_pin_tests.rs"]
 mod signed_coin_pin_tests;
+#[path = "spend_unconfirmed_tests.rs"]
+mod spend_unconfirmed_tests;
 #[path = "status_recheck_tests.rs"]
 mod status_recheck_tests;
 #[path = "store_repair_legacy_tests.rs"]
@@ -61,6 +70,8 @@ mod store_repair_tests;
 mod stored_verdict_tests;
 #[path = "stuck_lock_repair_tests.rs"]
 mod stuck_lock_repair_tests;
+#[path = "stuck_sync_event_tests.rs"]
+mod stuck_sync_event_tests;
 #[path = "withheld_coin_tests.rs"]
 mod withheld_coin_tests;
 
@@ -199,7 +210,7 @@ fn reopen(engine: &Engine, session: Arc<NetworkSession>) -> Arc<NetworkSession> 
 
 /// Runs `op` on the session's wallet manager as dash-spv does, then hands
 /// the hub the events it emitted and waits for the store to have them.
-fn deliver<F>(engine: &Engine, session: &NetworkSession, id: WalletId, op: F)
+pub(crate) fn deliver<F>(engine: &Engine, session: &NetworkSession, id: WalletId, op: F)
 where
     F: for<'a> FnOnce(
             &'a mut platform_wallet::key_wallet_manager::WalletManager<PlatformWalletInfo>,
@@ -283,7 +294,7 @@ fn payment(to: &Address) -> Transaction {
     }
 }
 
-fn block_with(txs: Vec<Transaction>) -> Block {
+pub(crate) fn block_with(txs: Vec<Transaction>) -> Block {
     let mut block = Block {
         header: dashcore::blockdata::block::Header {
             version: dashcore::blockdata::block::Version::from_consensus(1),
@@ -299,7 +310,7 @@ fn block_with(txs: Vec<Transaction>) -> Block {
     block
 }
 
-fn mempool(engine: &Engine, session: &NetworkSession, id: WalletId, tx: &Transaction) {
+pub(crate) fn mempool(engine: &Engine, session: &NetworkSession, id: WalletId, tx: &Transaction) {
     let tx = tx.clone();
     deliver(engine, session, id, move |wm| {
         Box::pin(async move {
@@ -335,7 +346,7 @@ fn instant_lock(engine: &Engine, session: &NetworkSession, id: WalletId, tx: &Tr
 
 /// The scan reaches `height`, whose block holds `txs`, and commits its
 /// checkpoint there.
-fn mined(
+pub(crate) fn mined(
     engine: &Engine,
     session: &NetworkSession,
     id: WalletId,
@@ -391,6 +402,19 @@ fn rows(
 fn the_engine_asks_dash_spv_for_mempool_relay_while_syncing() {
     let (_dir, _engine, session, _id) = engine_wallet();
     assert!(session.spv_config().unwrap().mempool_during_sync);
+}
+
+#[test]
+fn filter_retention_applies_to_running_and_restarted_sync() {
+    let (_dir, _engine, session, _id) = engine_wallet();
+    let running = session.spv_config().unwrap();
+    assert!(!running.retain_filters.load(Ordering::Relaxed));
+    session.set_retain_block_filters(true);
+    assert!(running.retain_filters.load(Ordering::Relaxed));
+    let restarted = session.spv_config().unwrap();
+    assert!(restarted.retain_filters.load(Ordering::Relaxed));
+    session.set_retain_block_filters(false);
+    assert!(!restarted.retain_filters.load(Ordering::Relaxed));
 }
 
 /// Before the scan starts the balance is what the wallet knows, flagged as

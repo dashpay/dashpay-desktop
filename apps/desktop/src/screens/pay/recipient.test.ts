@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ContactList, ContactSummaryInfo, UserHit } from "../../api/generated/types";
-import { bareSolanaAllowed, editRecipient, parseRecipientInput, recipientSuggestions, resolveRecipient, savedMatches, type RecipientApi } from "./recipient";
+import { bareSolanaAllowed, directRecipient, editRecipient, parseRecipientInput, recipientSuggestions, resolveRecipient, savedMatches, type RecipientApi } from "./recipient";
 
 const ADDRESS = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
 const hit: UserHit = { identity: "bob", username: "bob", displayName: "Bob Builder", relation: "contact", unverified: true, avatarUrl: null };
@@ -78,6 +78,27 @@ describe("Pay to", () => {
       kind: "externalCrypto",
       match: { chain: "NEAR", assetId: "NEAR.NEAR", address: "alice.near" },
     });
+  });
+
+  it("refuses a link or an address with a tag in it, and says why, without asking anyone", async () => {
+    const backend = api();
+    for (const text of [
+      "ripple:rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH?amount=100&dt=104398712",
+      "rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH?dt=104398712",
+      "X7AcgcsBL6XDcUb289X4mJ8djcdyKaGZMhc9YTE92ehJ2Fu",
+      "ton://transfer/EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c?text=104398712",
+    ]) {
+      const input = parseRecipientInput(text);
+      expect(directRecipient(input), text).toBe(true);
+      expect(await resolveRecipient(backend, "wallet", "mainnet", input), text).toEqual({
+        kind: "invalid",
+        error: "Swaps can't send a tag or memo. Use an address that needs none.",
+      });
+    }
+    const token = parseRecipientInput("ton://transfer/EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c?jetton=EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c&amount=1000000");
+    expect(await resolveRecipient(backend, "wallet", "mainnet", token)).toEqual({ kind: "invalid", error: "Swaps can't send the token this link asks for." });
+    expect(backend.classifyAddress).not.toHaveBeenCalled();
+    expect(backend.routeLink).not.toHaveBeenCalled();
   });
 
   it("offers a saved contact for a pasted identity ID, not a Solana swap, when the wallet has an identity", async () => {

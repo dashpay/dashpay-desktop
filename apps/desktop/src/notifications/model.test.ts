@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ContactList, DashPayEventInfo, DashPayEventPage } from "../api/generated/types";
 import { DEFAULT_PREFS, ui } from "../app/ui";
-import { eventLink, eventText, feedOf, inbox, namesFrom, newestId, popoverCut } from "./model";
+import { eventLink, eventText, feedOf, inbox, namesFrom, newestId, popoverCut, withoutWaitingRequests } from "./model";
 
 const BOB = "8GopLQQPjKr2gXjNEt9G8k2PzRZrdbBqQBNTCXV2DYiN";
 const UNKNOWN = "MALLoRyCRFtBn7r9fqD4ZcVaxu3Rx1oEkJ38EN6Hbnm";
@@ -53,6 +53,11 @@ describe("event lines", () => {
     expect(eventText(ev(1, { kind: "paymentReceived", contact: null, reference: "b0" }), names)).toBe("Someone sent you a payment");
   });
 
+  it("says who each contact is beside the name", () => {
+    expect(names(BOB)).toEqual({ name: "Bob Builder", sub: "@bob", letters: "BB" });
+    expect(names(UNKNOWN)).toEqual({ name: "MALLoR…Hbnm", sub: null, letters: "?" });
+  });
+
   it("follows the chosen language", () => {
     ui.set({ prefs: { ...DEFAULT_PREFS, language: "en-XA" } });
     expect(eventText(ev(1, { kind: "paymentReceived", reference: "b0" }), names)).toMatch(/^⟦Bob Builder .+⟧$/);
@@ -93,6 +98,12 @@ describe("the feed of an opening", () => {
     expect(newestId(page({}))).toBeNull();
   });
 
+  it("lists events newest first by when they happened, not by when the wallet found them", () => {
+    // A restore journals an old request (id 7, 2 Dec) after a newer one (id 6, 10 Dec).
+    const restored = page({ earlier: [ev(7, { at: 1_764_633_600, readAt: 1 }), ev(6, { at: 1_765_324_800, readAt: 1 }), ev(5, { at: 1_765_324_800, readAt: 1 })] });
+    expect(feedOf([restored], new Set()).earlier.map((e) => e.id)).toEqual([6, 5, 7]);
+  });
+
   it("pairs only the latest inbound event with a waiting request and preserves history", () => {
     const request = ev(5, { kind: "requestReceived" });
     const fresh = [ev(6, { kind: "paymentReceived" }), request, ev(4, { kind: "requestReceived", contact: UNKNOWN })];
@@ -111,5 +122,14 @@ describe("the feed of an opening", () => {
     const feed = { pending: Array(7).fill(pending[0]), fresh: [1, 2, 3, 4, 5, 6].map((i) => ev(i)), earlier: [] };
     const cut = popoverCut(feed);
     expect([cut.pending.length, cut.morePending, cut.fresh.length, cut.moreFresh]).toEqual([5, 2, 5, 1]);
+  });
+});
+
+describe("a phone names a waiting request once", () => {
+  it("drops the request events of people still under Contact requests, and keeps the rest", () => {
+    const waiting = { ...list.sections[0].contacts[0], contact: UNKNOWN, relation: "pendingIncoming" as const };
+    const ev = (id: number, kind: DashPayEventInfo["kind"], contact: string): DashPayEventInfo => ({ id, kind, contact, reference: null, at: id, readAt: id > 2 ? 9 : null });
+    const feed = { pending: [waiting], fresh: [ev(1, "requestReceived", UNKNOWN), ev(2, "requestReceived", BOB)], earlier: [ev(3, "requestReceived", UNKNOWN), ev(4, "contactEstablished", UNKNOWN)] };
+    expect(withoutWaitingRequests(feed)).toEqual({ pending: [waiting], fresh: [feed.fresh[1]], earlier: [feed.earlier[1]] });
   });
 });

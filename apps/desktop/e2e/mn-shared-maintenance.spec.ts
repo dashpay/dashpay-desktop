@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
-import { fixtureUrl, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
 // A shared masternode's maintenance (MG-10 §2.5–§2.8, S6) on the fixture: Dissolve alone from its
 // preview to the send, a standby created and saved behind MG's alert, a dissolution together approved
@@ -18,13 +18,13 @@ const FULL_EARLY_ALERT = (height: string) =>
   `Anyone who has this file can dissolve this masternode from block ${height}, when the full refund becomes valid. Every owner's share still goes back to its refund address, but the masternode stops earning. To leave immediately before block ${height}, use Create it to make a standby with an immediate line. Keep the file private, and give it only to co-owners you trust.`;
 const UNKNOWN_PENALTY_ALERT =
   "Anyone who has this file can dissolve this masternode at any time, and the masternode stops earning. The file also holds a line that pays the early-exit penalty: anyone who has it can send that line, even after the early period ends, and make your share pay the early-exit penalty to the other owners. Keep the file private, and give it only to co-owners you trust.";
-const REFUSED = "DashPay Desktop isn't connected to the Dash network, so this wasn't sent. Send it again from In progress.";
+const REFUSED = "Not connected, so this wasn't sent. Send it again from In progress.";
 const DISSOLVE_LINE =
   "This version can't send shared-masternode transactions on mainnet yet. To leave now, create a standby dissolution and save it with Save a copy… Then run sendrawtransaction in Dash Core's console with the hex line under FULL PRINCIPAL. Before the early period ends, use the line under IMMEDIATE instead, which pays the early-exit penalty. You can still follow this masternode and approve steps here.";
 const KEY_APPROVE_OFF = "This version can't change a shared masternode's keys on mainnet yet, so you can't approve this change here.";
 const CLOSE_NOTHING =
-  "None of this wallet's coins are reserved for this session. Keeping it lets you carry on where you left off. If you discard it while the others are still waiting for you, they have to start over.";
-const SEND_NOTE = "This version can't send shared-masternode transactions on mainnet yet. You can still follow this masternode, approve steps and save a standby dissolution here.";
+  "Keep it to carry on later. If you discard it, the others have to start over.";
+const SEND_NOTE = "This version can't send shared-masternode transactions on mainnet yet.";
 
 const go = async (page: Page, scenario: string, theme: Theme) => {
   await page.clock.setFixedTime(FIXTURE_NOW);
@@ -55,7 +55,7 @@ const shot = async (page: Page, name: string, theme: Theme, chromium: boolean) =
   if (SHOTS && chromium) await page.screenshot({ path: `${SHOTS}/${name}-${theme}.png` });
 };
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`shared maintenance ${theme}: Dissolve alone, preview to sent`, async ({ page }, info) => {
     const errors = trackPageErrors(page);
     const chromium = info.project.name === "chromium";
@@ -90,8 +90,8 @@ for (const theme of THEMES) {
     await page.getByTestId("sh-dissolve-open").click();
     await page.getByTestId("sh-dissolve-together").click();
     const fee = page.getByTestId("sh-together-fee");
-    await expect(fee).toHaveValue("0.00001000");
-    await expect(page.getByTestId("sh-together-fee-help")).toHaveText("Suggested fee for 3 shares: 0.00001000 tDASH");
+    await expect(fee).toHaveValue("0.00001");
+    await expect(page.getByTestId("sh-together-fee-help")).toHaveText("Suggested fee for 3 shares: 0.00001 tDASH");
     await expect(page.getByTestId("sh-dissolve-together-form")).not.toContainText("duffs");
     await passphrase(page, "sh-together-credential");
     await expect(page.getByTestId("sh-together-start")).toBeEnabled();
@@ -122,8 +122,8 @@ for (const theme of THEMES) {
     await page.getByTestId("sh-standby-save-0-1000").click();
     await expect(page.getByTestId("sh-standby-export")).toBeVisible();
     await expect(page.getByTestId("sh-export-facts")).toContainText("Alice");
-    await expect(page.getByTestId("sh-export-facts")).toContainText("0.00001000 tDASH");
-    await expect(page.getByTestId("sh-export-alert")).toHaveText(PENALTY_ALERT("your share", "20.00000000 tDASH"));
+    await expect(page.getByTestId("sh-export-facts")).toContainText("0.00001 tDASH");
+    await expect(page.getByTestId("sh-export-alert")).toHaveText(PENALTY_ALERT("your share", "20.00 tDASH"));
     await expect(page.getByTestId("sh-export-save")).toHaveText("Save a copy…");
     await shot(page, "sh-standby-export", theme, chromium);
     await passphrase(page, "sh-export-credential");
@@ -139,7 +139,7 @@ for (const theme of THEMES) {
     const setHandoff = () => page.evaluate((kind) => {
       if (kind === "unknown") window.__dwFixture!.world.shared.handoff = "send.broadcast_unknown";
     }, handoff);
-    const warning = handoff === "refused" ? REFUSED : "DashPay Desktop couldn't confirm that the dissolution reached the network. It may still confirm. You can send it again from In progress.";
+    const warning = handoff === "refused" ? REFUSED : "Couldn't confirm the dissolution was sent. It may still confirm. You can send it again from In progress.";
     await openPane(page, "sh-handoff-refused", theme);
     await setHandoff();
     await page.getByTestId("sh-dissolve-open").click();
@@ -182,7 +182,7 @@ for (const theme of THEMES) {
     await shot(page, "sh-standby-export-full-early", theme, chromium);
     await page.getByTestId("sh-standby-export").getByRole("button", { name: /close/i }).first().click();
     await page.getByTestId("sh-standby-save-1-1000").click();
-    await expect(page.getByTestId("sh-export-alert")).toHaveText(PENALTY_ALERT(BOB_SHARE, "20.00000000 tDASH"));
+    await expect(page.getByTestId("sh-export-alert")).toHaveText(PENALTY_ALERT(BOB_SHARE, "20.00 tDASH"));
     await shot(page, "sh-standby-export-other", theme, chromium);
     expect(errors).toEqual([]);
   });
@@ -207,6 +207,9 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("sh-dissolve").locator('input[type="radio"]')).toHaveCount(0);
     await expect(page.getByTestId("sh-dissolve-figures")).toContainText("You get back (Bob)");
     await expect(page.getByTestId("sh-dissolve-figures")).toContainText("Remaining shares");
+    // The penalty splits unevenly; what is approved shows every duff.
+    await expect(page.getByTestId("sh-dissolve-others")).toContainText("411.42857142 tDASH");
+    await expect(page.getByTestId("sh-dissolve-others")).toContainText("308.57142857 tDASH");
     await expect(page.getByTestId("sh-dissolve-figures")).toContainText("Alice");
     await expect(page.getByTestId("sh-dissolve-figures")).toContainText("yours");
     await shot(page, "sh-dissolve-two-shares", theme, chromium);

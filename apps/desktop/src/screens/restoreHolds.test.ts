@@ -27,9 +27,9 @@ import { abandonHint, actionOffer, actionProblem, Actions } from "./TxDetailShee
 import { payWithCoinsOffered } from "./tools/CoinSelection";
 
 const PENDING_UNPROVEN =
-  "DashPay Desktop can't yet tell whether the payment that sent this coin will confirm, so the coin isn't counted in your spendable balance or offered for spending until it does.";
+  "This coin isn't spendable until the payment that sent it confirms.";
 const RESTORED_HINT =
-  "This payment was still pending in your wallet data from before the upgrade, and it hasn't confirmed since. Anything you did with it after the upgrade, such as abandoning it, is no longer recorded here.";
+  "This payment was pending before the upgrade and hasn't confirmed since.";
 const ALL_COINS = { includeLocked: true, fullyMixedOnly: false, minConfirmations: null };
 const SHOWN = display({ unit: "dash", decimalDigits: 2 }, { kind: "testnet", dirName: "testnet", unitName: "tDASH" });
 const escaped = (text: string) => text.replace(/&/g, "&amp;").replace(/'/g, "&#x27;").replace(/"/g, "&quot;");
@@ -98,10 +98,10 @@ describe("a coin a restored payment still holds (H1)", () => {
     const b = (await cmd.balance(W))!;
     expect(b.unconfirmed).toBe(before.unconfirmed + held.amount);
     expect(b.restoreHeld).toBe(held.amount);
-    const spendable = (await coinsOf()).filter((u) => notSelectable(u) === null).reduce((n, u) => n + u.amount, 0);
+    const spendable = (await coinsOf()).filter((u) => notSelectable(u) === null && (u.confirmations > 0 || u.instantLocked)).reduce((n, u) => n + u.amount, 0);
     expect(b.confirmed).toBe(spendable);
     expect(homeBalance(b, "absent", "absent").pools.core).toBe(b.confirmed + before.unconfirmed);
-    expect(coreSubtitle(b, (d) => String(d), "Dash wallet")).toBe(
+    expect(coreSubtitle(b, (d) => String(d), "Dash")).toBe(
       `${t("home.core.pending", { amount: String(before.unconfirmed) })}${t("home.core.separator")}${t("home.core.pendingExcluded", { amount: String(held.amount) })}`,
     );
   });

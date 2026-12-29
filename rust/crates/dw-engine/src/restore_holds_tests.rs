@@ -1370,6 +1370,27 @@ fn a_mark_gone_outside_the_clear_ends_the_watcher_once() {
     );
 }
 
+/// A mark that goes after the watcher's try read it, and before the try ends:
+/// what waited still runs at the next look, not a minute later.
+#[test]
+fn a_mark_gone_during_a_try_does_not_wait_for_the_slow_recheck() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (_dir, _engine, session, _id, _paid, _p) = held_payment();
+    let restore = &session.hub.restore;
+    let pause = Arc::new(crate::coins::TestPause::default());
+    *restore.pause_try.lock().unwrap() = Some(Arc::clone(&pause));
+    restore.wake.notify_one();
+    assert!(
+        pause.wait_reached(std::time::Duration::from_secs(20)),
+        "the watcher tried"
+    );
+    std::fs::remove_file(mark_dir(&session).join("RESTORED")).unwrap();
+    pause.release.notify_one();
+    eventually("the watcher lets what waited run", || {
+        restore.cleared_runs.load(SeqCst) == 1
+    });
+}
+
 /// [`held_payment`] on an engine whose events are kept.
 fn recorded_held_payment() -> (
     tempfile::TempDir,
@@ -1492,11 +1513,18 @@ fn a_finish_without_platform_holds_platform_funds_until_platform_is_checked() {
     let (g1, g2, g3, g4) = (grant(), grant(), grant(), grant());
     let codes = [
         engine
-            .block_on(dp.platform_send("op".into(), g1.clone()))
+            .block_on(dp.platform_send("op".into(), g1.clone(), None))
             .err()
             .map(|e| e.code()),
         engine
-            .block_on(dp.shielded_send("x".into(), 1000, None, g2.clone(), false))
+            .block_on(dp.shielded_send(
+                "x".into(),
+                1000,
+                None,
+                g2.clone(),
+                Default::default(),
+                None,
+            ))
             .err()
             .map(|e| e.code()),
         engine
@@ -1506,6 +1534,7 @@ fn a_finish_without_platform_holds_platform_funds_until_platform_is_checked() {
                 Some("cancel-of-move-1-0-at-1-1".into()),
                 g4.clone(),
                 None,
+                crate::platform::MovePurpose::Own,
             ))
             .err()
             .map(|e| e.code()),
@@ -1515,7 +1544,6 @@ fn a_finish_without_platform_holds_platform_funds_until_platform_is_checked() {
                 "22".repeat(32),
                 WithdrawalReview::Owner {
                     address: String::new(),
-                    confirmed_not_p2sh: false,
                 },
                 WithdrawAmount::Credits { credits: 100_000 },
                 None,
@@ -1784,13 +1812,15 @@ fn without_platform_every_platform_funds_flow_is_refused_up_front() {
         1000,
         None,
         g.clone(),
-        false
+        Default::default(),
+        None,
     ));
     call!("unshield_to_core", |g| dp.unshield_to_core(
         1000,
         None,
         g.clone(),
         false,
+        crate::platform::MovePurpose::Own,
         None
     ));
     call!("unshield_to_platform", |g| dp.unshield_to_platform(
@@ -1798,6 +1828,7 @@ fn without_platform_every_platform_funds_flow_is_refused_up_front() {
         None,
         g.clone(),
         false,
+        None,
         None
     ));
     call!("shield_from_core", |g| dp.shield_from_core(
@@ -1808,14 +1839,18 @@ fn without_platform_every_platform_funds_flow_is_refused_up_front() {
     call!("shield_mixed_coins", |g| dp.shield_mixed_coins(g.clone()));
     call!("resume_shield", |g| dp
         .resume_shield(txid.clone(), g.clone()));
-    call!("platform_send", |g| dp
-        .platform_send("op".into(), g.clone()));
+    call!("platform_send", |g| dp.platform_send(
+        "op".into(),
+        g.clone(),
+        None
+    ));
     call!("move_to_core", |g| dp.move_to_core(
         amount(),
         "x".into(),
         None,
         g.clone(),
-        None
+        None,
+        crate::platform::MovePurpose::Own
     ));
     call!("platform_cancel", |g| dp.platform_cancel(
         "move-1-0".into(),
@@ -1942,7 +1977,6 @@ fn without_platform_every_platform_funds_flow_is_refused_up_front() {
         "22".repeat(32),
         WithdrawalReview::Owner {
             address: String::new(),
-            confirmed_not_p2sh: false,
         },
         amount(),
         None,
@@ -2157,6 +2191,170 @@ fn watch_only_xpub() -> key_wallet::bip32::ExtendedPubKey {
     ExtendedPubKey::from_priv(&master.derive_priv(&path).unwrap())
 }
 
+/// `key` as the first account of a testnet Trezor.
+fn first_account(key: key_wallet::bip32::ExtendedPubKey) -> dw_hw::Account {
+    let path = dw_hw::AccountPath::first(dashcore::Network::Testnet).unwrap();
+    dw_hw::Account::new(path, key).unwrap()
+}
+
+/// Accounts past the first and custom paths: each its own wallet, which
+/// receives as any other and keeps its path over a restart.
+#[test]
+fn trezor_accounts_at_other_paths_are_wallets_of_their_own() {
+    use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
+    let (_dir, engine) = engine_without_network();
+    let open = || {
+        engine
+            .block_on(engine.open_network(crate::DashNetwork::Testnet, super::offline()))
+            .unwrap()
+    };
+    let session = open();
+    engine
+        .block_on(session.vault_op(|vault| vault.create(None)))
+        .unwrap();
+    let master = ExtendedPrivKey::new_master(dashcore::Network::Testnet, &[21; 64]).unwrap();
+    let paired: Vec<_> = ["m/44'/1'/0'", "m/44'/1'/3'", "m/0'", "m/1'/2/3'/4/5'/6"]
+        .into_iter()
+        .map(|text| {
+            let path: dw_hw::AccountPath = text.parse().unwrap();
+            let steps: key_wallet::bip32::DerivationPath = text.parse().unwrap();
+            let key = ExtendedPubKey::from_priv(&master.derive_priv(&steps).unwrap());
+            let account = dw_hw::Account::new(path, key).unwrap();
+            let pair = || {
+                *session.pending_trezor.lock().unwrap() =
+                    Some((account.clone(), std::time::Instant::now()));
+                engine
+                    .block_on(session.import_trezor_account(key.to_string()))
+                    .unwrap()
+            };
+            let id = pair();
+            assert_eq!(pair(), id, "pairing again keeps the wallet");
+            let steps = [0, 0].map(key_wallet::bip32::ChildNumber::from);
+            let first = key.derive_pub(&steps).unwrap().public_key;
+            let first =
+                dashcore::Address::p2pkh(&dashcore::PublicKey::new(first), key.network).to_string();
+            let received = engine
+                .block_on(session.current_receive_address(id))
+                .unwrap();
+            assert_eq!(received.address, first, "{text}");
+            assert_eq!(
+                received.derivation_path.trim_start_matches("m/"),
+                format!("{text}/0/0").trim_start_matches("m/")
+            );
+            (text, id, account)
+        })
+        .collect();
+    // A watch-only wallet of a later account keeps it in another slot: it
+    // is not paired in place.
+    let steps: key_wallet::bip32::DerivationPath = "m/44'/1'/5'".parse().unwrap();
+    let key = ExtendedPubKey::from_priv(&master.derive_priv(&steps).unwrap());
+    let watched = engine
+        .block_on(session.import_watch_only(key.to_string(), Default::default()))
+        .unwrap();
+    *session.pending_trezor.lock().unwrap() = Some((
+        dw_hw::Account::new("m/44'/1'/5'".parse().unwrap(), key).unwrap(),
+        std::time::Instant::now(),
+    ));
+    assert!(matches!(
+        engine.block_on(session.import_trezor_account(key.to_string())),
+        Err(EngineError::WalletAlreadyExists(_))
+    ));
+    assert!(!session.wallet_info(&watched).unwrap().trezor);
+    drop(session);
+    assert!(
+        engine
+            .block_on(engine.close_network(crate::DashNetwork::Testnet))
+            .unwrap()
+    );
+    let session = open();
+    let mut states = session.wallet_load_states().unwrap();
+    states.retain(|state| state.wallet_id != watched);
+    assert_eq!(states.len(), paired.len());
+    for (text, id, account) in paired {
+        let state = states.iter().find(|s| s.wallet_id == id).unwrap();
+        assert!(state.trezor && state.watch_only);
+        assert_eq!(state.trezor_path.as_deref(), Some(text));
+        assert_eq!(
+            engine.block_on(session.device_account(id)).unwrap(),
+            account
+        );
+        let xpub = engine.block_on(session.account_xpub(id, 0)).unwrap();
+        assert_eq!(xpub.derivation_path, text);
+        assert_eq!(xpub.xpub, account.key().to_string());
+    }
+}
+
+/// A path the key is not at is no reason to sign at the first account.
+#[test]
+fn a_damaged_trezor_path_is_refused() {
+    let (_dir, engine, session, key) = trezor_recovery();
+    *session.pending_trezor.lock().unwrap() = Some((first_account(key), std::time::Instant::now()));
+    let id = engine
+        .block_on(session.import_trezor_account(key.to_string()))
+        .unwrap();
+    for (stored, refused) in [
+        ("m/44'/1'/1'", crate::HardwareError::Mismatch),
+        ("m/0'", crate::HardwareError::Mismatch),
+        ("nonsense", crate::HardwareError::InvalidPath),
+    ] {
+        let scope = id.to_string();
+        engine
+            .block_on(session.appdb_op(move |db| {
+                db.set_setting(
+                    &scope,
+                    crate::multiwallet::TREZOR_PATH_SETTING,
+                    Some(stored),
+                )
+            }))
+            .unwrap();
+        assert!(matches!(
+            engine.block_on(session.device_account(id)),
+            Err(EngineError::Hardware(e)) if e == refused
+        ));
+        engine
+            .block_on(session.current_receive_address(id))
+            .unwrap();
+    }
+}
+
+#[test]
+fn trezor_pairing_upgrades_a_matching_xpub_in_place_and_survives_restart() {
+    let (_dir, engine) = engine_without_network();
+    let open = || {
+        engine
+            .block_on(engine.open_network(crate::DashNetwork::Testnet, super::offline()))
+            .unwrap()
+    };
+    let session = open();
+    engine
+        .block_on(session.vault_op(|vault| vault.create(None)))
+        .unwrap();
+    let mut key = watch_only_xpub();
+    key.network = dashcore::Network::Testnet;
+    let id = engine
+        .block_on(session.import_watch_only(key.to_string(), Default::default()))
+        .unwrap();
+    assert!(!session.wallet_info(&id).unwrap().trezor);
+    *session.pending_trezor.lock().unwrap() = Some((first_account(key), std::time::Instant::now()));
+    assert_eq!(
+        engine
+            .block_on(session.import_trezor_account(key.to_string()))
+            .unwrap(),
+        id
+    );
+    drop(session);
+    assert!(
+        engine
+            .block_on(engine.close_network(crate::DashNetwork::Testnet))
+            .unwrap()
+    );
+    let session = open();
+    let info = session.wallet_info(&id).unwrap();
+    assert!(session.wallet_load_states().unwrap()[0].trezor);
+    assert!(info.trezor && info.watch_only && !info.has_mnemonic);
+    assert_eq!(session.wallet_infos().unwrap().len(), 1);
+}
+
 fn trezor_recovery() -> (
     tempfile::TempDir,
     Engine,
@@ -2202,7 +2400,10 @@ fn trezor_recovery() -> (
 #[test]
 fn trezor_recovery_requires_the_paired_key_and_builds_holds_before_clearing() {
     let (_dir, engine, session, key) = trezor_recovery();
-    let pair = || *session.pending_trezor.lock().unwrap() = Some((key, std::time::Instant::now()));
+    let pair = || {
+        *session.pending_trezor.lock().unwrap() =
+            Some((first_account(key), std::time::Instant::now()))
+    };
     let import = |text| engine.block_on(session.import_trezor_account(text));
     let expired = |result| {
         assert!(matches!(
@@ -2212,7 +2413,7 @@ fn trezor_recovery_requires_the_paired_key_and_builds_holds_before_clearing() {
     };
     expired(import(key.to_string()));
     *session.pending_trezor.lock().unwrap() = Some((
-        key,
+        first_account(key),
         std::time::Instant::now() - std::time::Duration::from_secs(600),
     ));
     expired(import(key.to_string()));
@@ -2226,6 +2427,7 @@ fn trezor_recovery_requires_the_paired_key_and_builds_holds_before_clearing() {
     let id = import(key.to_string()).unwrap();
     expired(import(key.to_string()));
     assert!(session.wallet_info(&id).unwrap().watch_only);
+    assert!(session.wallet_info(&id).unwrap().trezor);
     assert_eq!(session.wallet_info(&id).unwrap().name, "Wallet 1");
     assert!(mark_present(&session));
     assert!(session.refuse_while_restored().is_err());
@@ -2257,7 +2459,7 @@ fn trezor_recovery_requires_the_paired_key_and_builds_holds_before_clearing() {
 fn trezor_mixed_recovery_still_waits_for_shielded_sync() {
     let (_dir, engine, session, key) = trezor_recovery();
     let seed = import(&engine, &session);
-    *session.pending_trezor.lock().unwrap() = Some((key, std::time::Instant::now()));
+    *session.pending_trezor.lock().unwrap() = Some((first_account(key), std::time::Instant::now()));
     let id = engine
         .block_on(session.import_trezor_account(key.to_string()))
         .unwrap();
@@ -2494,7 +2696,11 @@ fn a_wallet_closed_at_the_platform_check_is_held_until_checked_after_its_load() 
         )
         .unwrap()
         .id;
-    let send = engine.block_on(session.dashpay(other).platform_send("op".into(), grant));
+    let send = engine.block_on(
+        session
+            .dashpay(other)
+            .platform_send("op".into(), grant, None),
+    );
     assert_eq!(send.err().map(|e| e.code()), Some("platform.restored"));
     let status = engine.block_on(session.restore_status()).unwrap().unwrap();
     assert!(status.platform_only && !status.platform_off, "{status:?}");

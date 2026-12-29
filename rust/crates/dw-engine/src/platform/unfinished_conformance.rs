@@ -96,6 +96,19 @@ pub(crate) trait Rig {
     fn prove_spent(&self, _outpoint: OutPoint, _read: SpentRead) {}
 }
 
+/// `run` on a thread with an engine thread's stack, which the library's calls
+/// need in a debug build.
+pub(super) fn on_engine_stack<T: Send>(run: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(crate::engine::ENGINE_THREAD_STACK_SIZE)
+            .spawn_scoped(s, run)
+            .unwrap()
+            .join()
+            .unwrap()
+    })
+}
+
 /// A lock transaction `n` of `outputs` credit outputs of `duffs` each, every
 /// one paying `script`.
 pub(crate) fn transaction(n: u8, outputs: usize, duffs: u64, script: &ScriptBuf) -> Transaction {

@@ -56,7 +56,7 @@ pub(super) fn wrap_aad(
     }
 }
 
-fn check_throttle(file: &VaultFile, now: u64) -> Result<(), VaultError> {
+pub(super) fn check_throttle(file: &VaultFile, now: u64) -> Result<(), VaultError> {
     if let Some(retry_after_secs) = retry_after(&file.throttle, now) {
         return Err(VaultError::Throttled { retry_after_secs });
     }
@@ -67,7 +67,7 @@ fn check_throttle(file: &VaultFile, now: u64) -> Result<(), VaultError> {
 }
 
 pub(super) fn approval_total(purposes: &[GrantPurpose]) -> Result<u64, VaultError> {
-    if purposes.is_empty() {
+    if purposes.is_empty() || purposes.iter().any(GrantPurpose::requires_credential) {
         return Err(VaultError::CredentialRequired);
     }
     purposes.iter().try_fold(0u64, |total, purpose| {
@@ -369,6 +369,7 @@ impl Vault {
             inner.device_unlocked = true;
             inner.backup_kek = Some(backup);
             super::clear_signing_window(&mut inner);
+            inner.keep_ended(&ops);
             (dek, vault_id)
         };
         self.sync_links_after_key(&link_dek, &vault_id);

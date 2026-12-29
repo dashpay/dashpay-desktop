@@ -1,0 +1,346 @@
+[data-layout="compact"] .lock-screen.phone-lock {
+  --lock-ink: var(--dw-role-text-on-hero);
+  --lock-ring: color-mix(in srgb, var(--lock-ink) var(--lock-ornament), transparent);
+  --lock-hairline: color-mix(in srgb, var(--lock-ink) 22%, transparent);
+  --lock-key: clamp(48px, 8.4svh, 76px);
+  --lock-field-height: 52px;
+  --lock-action: var(--ph-section-size);
+}
+
+/* The screen scrolls when its column is taller than the phone (a long lock report at large text):
+   nothing on it is ever clipped, a PIN wallet's included (pin.css hides the old PIN lock's overflow). */
+[data-layout="compact"] .lock-screen.phone-lock {
+  display: block;
+  overflow-y: auto;
+}
+
+[data-layout="compact"] .phone-column {
+  position: relative;
+  width: 100%;
+  max-width: 460px;
+  min-height: 100%;
+  margin-inline: auto;
+  /* The foot keeps a step above the home indicator: the quick row never sits on the safe line. */
+  padding: calc(var(--safe-top) + var(--dw-space-xl)) var(--compact-gutter-end) calc(max(var(--dw-space-l), var(--safe-bottom-device)) + var(--dw-space-s)) var(--compact-gutter-start);
+  display: flex;
+  flex-direction: column;
+  text-align: center;
+  overflow: clip;
+}
+
+[data-layout="compact"] .phone-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--dw-space-m);
+}
+
+[data-layout="compact"] .phone-brand .lock-logo {
+  width: min(29vw, 120px);
+  height: min(7.8vw, 32px);
+  margin: 0;
+}
+
+[data-layout="compact"] .phone-mixing {
+  margin: var(--dw-space-s) 0 0;
+  font-size: var(--ph-footnote-size);
+  line-height: 1.35;
+  text-wrap: balance;
+}
+
+[data-layout="compact"] .phone-lock :is(.phone-unlock, .phone-submit, .phone-link) {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: var(--compact-tap);
+  margin-inline: auto;
+  padding: 0;
+  border: none;
+  border-radius: var(--dw-radius-card);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--ph-subhead-size);
+  font-weight: var(--ph-weight-medium);
+  gap: var(--dw-space-s);
+  text-wrap: balance;
+}
+
+/* The caption sits a step (the dial's own margin round its face, about 16 px) under the visible disc,
+   so it reads as the dial's. With rings (--lock-ornament above 0) the outer one is drawn 16 px out:
+   the gap then needs 2 × --dw-space-l to clear it. */
+[data-layout="compact"] .phone-lock .phone-unlock {
+  flex-direction: column;
+  gap: 0;
+  font-size: var(--lock-action);
+  line-height: 1.3;
+  font-weight: var(--ph-weight-semibold);
+}
+
+[data-layout="compact"] .phone-column > .phone-gone {
+  margin-block: auto;
+}
+
+[data-layout="compact"] .phone-dial {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(46vw, 23svh, 196px);
+  margin-inline: auto;
+  aspect-ratio: 1;
+}
+
+[data-layout="compact"] .phone-unlock .phone-dial::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1px solid var(--lock-ring);
+  outline: 1px solid color-mix(in srgb, var(--lock-ring) 48%, transparent);
+  outline-offset: var(--dw-space-l);
+}
+
+[data-layout="compact"] .phone-dial-face {
+  width: 83%;
+  height: 83%;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--dw-c-white-alpha15);
+  color: var(--lock-ink);
+  transition: transform 120ms ease-out;
+}
+
+[data-layout="compact"] .phone-dial-face .lock-hero-glyph {
+  width: 52%;
+  height: 52%;
+  stroke: currentColor;
+}
+
+[data-layout="compact"] .phone-unlock:active:not(:disabled) .phone-dial-face {
+  transform: scale(.94);
+}
+
+[data-layout="compact"] .phone-pin {
+  margin-block: auto;
+  padding-block: var(--dw-space-m);
+}
+
+[data-layout="compact"] .phone-pin .pin-title,
+[data-layout="compact"] .phone-heading {
+  font-size: var(--ph-title-size);
+  line-height: var(--ph-title-line);
+  font-weight: var(--ph-weight-semibold);
+  color: inherit;
+  margin: 0 0 var(--dw-space-m);
+}
+
+[data-layout="compact"] .phone-pin .pin-dots {
+  gap: var(--dw-space-xl);
+}
+
+[data-layout="compact"] .phone-pin .pin-dot {
+  width: var(--dw-space-l);
+  height: var(--dw-space-l);
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+
+[data-layout="compact"] .phone-pin-feedback,
+[data-layout="compact"] .phone-feedback {
+  display: grid;
+  align-content: center;
+  min-height: max(var(--dw-space-xxxl), 2.6em);
+  margin-inline: calc(-1 * var(--dw-space-xs));
+  font-size: var(--ph-footnote-size);
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+[data-layout="compact"] .phone-lock :is(.pin-status, .lock-error) {
+  margin: 0;
+  min-height: 0;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+[data-layout="compact"] .phone-lock .pin-status.is-problem {
+  font-weight: var(--ph-weight-semibold);
+}
+
+[data-layout="compact"] .phone-pin-links {
+  display: flex;
+  justify-content: center;
+  min-height: var(--compact-tap);
+}
+
+[data-layout="compact"] .phone-pin-setup {
+  margin-block: auto;
+}
+
+[data-layout="compact"] .phone-pad {
+  padding-block: var(--dw-space-s) var(--dw-space-xl);
+}
+
+/* The pad on the hero's blue: pin.css's flat keys in the lock's ink, a white tint while pressed. */
+[data-layout="compact"] .phone-lock .pin-keys {
+  --pin-key: var(--lock-key);
+  --pin-ink: var(--lock-ink);
+  --pin-key-ring: var(--lock-ring);
+  --pin-press-fill: var(--lock-hairline);
+  --pin-key-off: 0.64;
+  --pin-icon-off: 0.64;
+}
+
+/* The lock's links ("Forgot PIN?", "Use passphrase instead") are full targets: 48 dp on Android. */
+[data-layout="compact"][data-os="android"] .phone-lock .phone-link {
+  min-height: 48px;
+}
+
+[data-layout="compact"] .phone-lock .lock-tile:active,
+[data-layout="compact"] .phone-lock .phone-link:active {
+  background: var(--lock-hairline);
+  transition: none;
+}
+
+[data-layout="compact"] .phone-quick {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  border-block-start: var(--ph-hairline) solid var(--lock-hairline);
+  padding-block-start: var(--dw-space-m);
+}
+
+[data-layout="compact"] .phone-quick .lock-tile {
+  gap: var(--dw-space-xxs);
+  padding: var(--dw-space-xxs);
+  min-height: 64px;
+  font-size: var(--ph-footnote-size);
+  line-height: 1.25;
+  background: transparent;
+}
+
+[data-layout="compact"] .phone-form {
+  display: flex;
+  flex-direction: column;
+  margin-block: auto;
+  padding-block: var(--dw-space-l);
+}
+
+[data-layout="compact"] .phone-passphrase .phone-dial {
+  margin-block-end: var(--dw-space-xxxl);
+  width: min(26vw, 13svh);
+}
+
+[data-layout="compact"] .phone-unlock + .phone-passphrase {
+  min-height: calc(2 * var(--lock-field-height) + 3 * var(--dw-space-m));
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding-block-start: var(--dw-space-m);
+}
+
+[data-layout="compact"] .phone-password {
+  position: relative;
+}
+
+[data-layout="compact"] .phone-password .lock-field {
+  width: 100%;
+  height: var(--lock-field-height);
+  border-radius: var(--dw-radius-card);
+}
+
+[data-layout="compact"] .phone-password .lock-field::placeholder,
+[data-layout="compact"] .phone-password .lock-reveal {
+  color: var(--dw-role-hero-edge);
+  opacity: 1;
+}
+
+[data-layout="compact"] .phone-lock .phone-submit {
+  width: 100%;
+  margin-block: var(--dw-space-m);
+  min-height: var(--lock-field-height);
+  background: var(--lock-ink);
+  color: var(--dw-role-hero);
+  font-size: var(--ph-headline-size);
+  font-weight: var(--ph-weight-semibold);
+}
+
+[data-layout="compact"] .phone-lock .phone-submit:disabled {
+  background: var(--dw-c-white-alpha10);
+  color: var(--lock-ink);
+}
+
+[data-layout="compact"]:is([style*="--keyboard-inset"], [data-keyboard]) .phone-column {
+  padding-block: calc(var(--safe-top) + var(--dw-space-s)) var(--dw-space-s);
+}
+
+[data-layout="compact"]:is([style*="--keyboard-inset"], [data-keyboard]) .phone-column :is(.phone-quick, .phone-brand, .phone-dial) {
+  display: none;
+}
+
+/* A short phone (360 x 640, an SE): the PIN lock fits without scrolling at text 1.3 when there is
+   no report; the gaps give the room, never the keys' targets or the text. */
+@media (max-height: 700px) {
+  [data-layout="compact"] .phone-column {
+    padding-top: calc(var(--safe-top) + var(--dw-space-s));
+  }
+
+  [data-layout="compact"] .phone-pin {
+    padding-block: var(--dw-space-xxs);
+  }
+
+  [data-layout="compact"] .phone-pin .pin-title {
+    margin-bottom: var(--dw-space-s);
+  }
+
+  [data-layout="compact"] .phone-pin .pin-dots {
+    padding-block: 0 var(--dw-space-xs);
+  }
+
+  [data-layout="compact"] .phone-pin-feedback {
+    min-height: max(var(--dw-space-xl), 1.3em);
+  }
+
+  [data-layout="compact"] .phone-lock .pin-keys {
+    --pin-gap-y: var(--dw-space-sm);
+  }
+
+  [data-layout="compact"] .phone-pad {
+    padding-block: var(--dw-space-xs) var(--dw-space-s);
+  }
+
+  [data-layout="compact"] .phone-quick {
+    padding-block-start: var(--dw-space-xs);
+  }
+
+  [data-layout="compact"] .phone-quick .lock-tile {
+    min-height: 52px;
+  }
+}
+
+@media (max-height: 510px) {
+  [data-layout="compact"] .phone-form[data-typing] {
+    padding-block: 0;
+  }
+
+  [data-layout="compact"] .phone-column:has(.phone-form[data-typing]) :is(.phone-brand, .phone-quick, .phone-dial) {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] .phone-dial-face {
+    transition: none;
+  }
+}
+
+/* The lock report's list in the centred column: one block as wide as its longest line, centred, its
+   lines starting at their own start edge with each bullet beside its text (a wrapped line starts
+   under the text, not under the bullet). The heading and the note above and below stay centred. */
+[data-layout="compact"] .phone-lock .lock-report-flows {
+  width: fit-content;
+  max-width: 100%;
+  margin-inline: auto;
+  text-align: start;
+}

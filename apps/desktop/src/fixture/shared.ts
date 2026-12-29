@@ -7,6 +7,7 @@
 
 import type { AppError } from "../api/generated/commands";
 import type { DissolvePreview, KeyChangeRequest, ProTxOperation, SharedCapability, SharedImport, SharedMessage, SharedSession, SharedShares, Standby, ShareFact, ShareRow, ShareTermsView, StandbyDescription, UnreadableSession, ThemeName, TxRow } from "../api/generated/types";
+import { EXP, isExperimentalEnabled } from "../settings/experimental";
 import type { Ctx, Handlers } from "./handlers";
 import type { FixtureWallet, World } from "./scenarios";
 import { roles, row } from "./masternodes";
@@ -398,12 +399,17 @@ function requireSending(world: World) {
 /** MG's ruling, as dw-app's binding refuses it: before the engine, naming the network. */
 function requireSends(world: World) {
   const n = world.launch.network;
-  if (n.kind === "mainnet") throw fail("app.shared_send_off", "this version sends shared-masternode transactions on test networks only", { kind: "sharedSendNetwork", network: n.dirName });
+  if (!isExperimentalEnabled(world.settings.ui, n, EXP.sharedMasternodeSends)) {
+    throw fail("app.shared_send_off", "this version sends shared-masternode transactions on test networks only", { kind: "sharedSendNetwork", network: n.dirName });
+  }
 }
 
-/** The engine's mainnet refusal for every call that locks a coin or takes a grant (`require_protx_sending`). */
+/** The engine's refusal for every call that locks a coin or takes a grant (`require_shared_sending`). */
 function requireProtxSending(world: World) {
-  if (world.launch.network.kind === "mainnet") throw fail("masternodes.unsupported", "protx sending is off on mainnet", { kind: "unsupported", feature: "protx_sending", field: "mainnet" });
+  const n = world.launch.network;
+  if (!isExperimentalEnabled(world.settings.ui, n, EXP.sharedMasternodeSends)) {
+    throw fail("masternodes.unsupported", "protx sending is off on mainnet", { kind: "unsupported", feature: "protx_sending", field: n.dirName });
+  }
 }
 
 function requireV24(world: World) {

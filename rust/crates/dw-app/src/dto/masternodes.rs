@@ -327,6 +327,41 @@ pub struct UntrackOutcome {
 
 mirror_struct!(engine::UntrackOutcome => UntrackOutcome { keys_deleted });
 
+/// What became of one imported key for one masternode (`mn_import_keys`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyImportResultName {
+    Added,
+    AlreadyAdded,
+    KeyExists,
+    Invalid,
+    NotFound,
+    UnknownMasternode,
+    NoRole,
+    Unavailable,
+    Failed,
+}
+
+mirror_enum!(engine::KeyImportResult => KeyImportResultName {
+    Added, AlreadyAdded, KeyExists, Invalid, NotFound, UnknownMasternode, NoRole, Unavailable, Failed
+});
+
+/// One imported key's result for one masternode: `line` is its line in the
+/// text, from 1; `proTxHash` only once it is a masternode's (a key written
+/// in its place is never repeated); `roles` are the roles `result` speaks
+/// of; `tracked`: the import started tracking the masternode. Never the key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyImportLine {
+    pub line: u32,
+    pub pro_tx_hash: Option<String>,
+    pub result: KeyImportResultName,
+    pub roles: Vec<AttachedKeyRoleName>,
+    pub tracked: bool,
+}
+
+mirror_struct!(engine::KeyImportLine => KeyImportLine { line, pro_tx_hash, result: into, roles: vec, tracked });
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EvonodeCredits {

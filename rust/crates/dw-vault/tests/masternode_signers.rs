@@ -91,15 +91,15 @@ fn signer_of(sig: &[u8; 65], vote: &FundingVote, v: &Vault) -> [u8; 20] {
 // MARK: The purposes (§1, D2)
 
 #[test]
-fn the_purposes_are_wallet_bound_ask_for_the_passphrase_and_keep_their_quick_unlock_values() {
+fn the_purposes_are_wallet_bound_ask_for_the_passphrase_and_have_no_quick_unlock_value() {
     assert_eq!(GOV.kind(), GrantKind::Governance);
     assert_eq!(MN_OP.kind(), GrantKind::MasternodeOp);
     for p in [GOV, MN_OP] {
         assert!(p.wallet_scoped(), "{p:?}");
         assert!(p.requires_credential(), "{p:?}");
     }
-    assert_eq!(GOV.quick_unlock_value(), Some(0));
-    assert_eq!(MN_OP.quick_unlock_value(), Some(1_000));
+    assert_eq!(GOV.quick_unlock_value(), None);
+    assert_eq!(MN_OP.quick_unlock_value(), None);
 
     let fx = Fixture::new();
     let v = encrypted(&fx);
@@ -138,7 +138,7 @@ fn the_purposes_are_wallet_bound_ask_for_the_passphrase_and_keep_their_quick_unl
 }
 
 #[test]
-fn quick_unlock_issues_both_within_the_limit() {
+fn quick_unlock_issues_neither() {
     const L: u64 = DEFAULT_QUICK_UNLOCK_SPEND_LIMIT;
     let fx = Fixture::new();
     let v = encrypted(&fx);
@@ -156,12 +156,18 @@ fn quick_unlock_issues_both_within_the_limit() {
             .map(|g| g.len())
     };
     let op = |max_duffs| GrantPurpose::MasternodeOp { max_duffs };
-    assert_eq!(qu(&[GOV]), Ok(1));
-    assert_eq!(qu(&[op(L)]), Ok(1));
-    assert_eq!(qu(&[op(L), GOV]), Ok(2));
-    let exceeded = Err(VaultError::QuickUnlockLimitExceeded { limit_duffs: L });
-    assert_eq!(qu(&[op(L + 1)]), exceeded);
-    assert_eq!(qu(&[op(L), GrantPurpose::Spend { max_duffs: 1 }]), exceeded);
+    let refused = Err(VaultError::CredentialRequired);
+    for set in [
+        &[GOV][..],
+        &[op(0)],
+        &[op(L)],
+        &[op(L), GOV],
+        &[op(L + 1)],
+        &[op(1), GrantPurpose::Spend { max_duffs: 1 }],
+    ] {
+        assert_eq!(qu(set), refused, "{set:?}");
+    }
+    assert_eq!(qu(&[GrantPurpose::Spend { max_duffs: L }]), Ok(1));
 }
 
 // MARK: Which grant issues which signer (§1, §2)

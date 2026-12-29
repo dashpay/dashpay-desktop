@@ -3,8 +3,8 @@
 //! next start shows the payment pending, keeps the coins it signed out of
 //! the balance and coin control, and offers Resend and Abandon.
 //!
-//! The cases run in a separate process (#690). To run an individual case,
-//! pass its name to Cargo and add `-- --ignored`.
+//! The cases run in separate processes, a quarter in each (#690). To run an
+//! individual case, pass its name to Cargo and add `-- --ignored`.
 
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -23,7 +23,7 @@ use crate::send::CoinSource;
 use crate::session::NetworkSession;
 use crate::{Engine, WalletId};
 
-/// Headroom over measured 128–162 s serial runs of the crash-send cases.
+/// Headroom over measured 128–162 s serial runs of all the crash-send cases.
 const SUBPROCESS_DEADLINE: Duration = Duration::from_secs(360);
 
 /// Runs `cmd` with a parent-enforced `deadline`, draining stdout and stderr on
@@ -65,24 +65,77 @@ pub(crate) fn run_child_with_deadline(
     }
 }
 
-#[test]
-fn all_cases_in_a_subprocess() {
+/// Runs every `SHARES`th case from the `SHARE`th one, one after another, in
+/// one subprocess.
+fn run_share_in_a_subprocess<const SHARE: usize, const SHARES: usize>() {
     let (_, module) = module_path!().split_once("::").unwrap();
     let filter = format!("{module}::");
-    let mut cmd = Command::new(std::env::current_exe().unwrap());
-    cmd.args(["--ignored", "--test-threads=1", "--nocapture", &filter]);
-    let (status, stdout, stderr) = match run_child_with_deadline(cmd, SUBPROCESS_DEADLINE) {
+    let exe = std::env::current_exe().unwrap();
+    let mut list = Command::new(&exe);
+    list.args(["--ignored", "--list", &filter]);
+    let (status, listed, stderr) = match run_child_with_deadline(list, SUBPROCESS_DEADLINE) {
         Ok(res) => res,
         Err((stdout, stderr)) => panic!(
-            "crash-send subprocess timed out after {SUBPROCESS_DEADLINE:?} (filter {filter}):\n{stdout}{stderr}"
+            "listing the crash-send cases timed out after {SUBPROCESS_DEADLINE:?}:\n{stdout}{stderr}"
         ),
     };
     assert!(
-        status.success() && !stdout.contains("test result: ok. 0 passed;"),
+        status.success(),
+        "listing the crash-send cases exited with {status}:\n{listed}{stderr}"
+    );
+    let mut cases: Vec<&str> = listed
+        .lines()
+        .filter_map(|l| l.strip_suffix(": test"))
+        .collect();
+    cases.sort_unstable();
+    let cases: Vec<&str> = cases.into_iter().skip(SHARE).step_by(SHARES).collect();
+    assert!(!cases.is_empty(), "no case in:\n{listed}");
+    let mut cmd = Command::new(exe);
+    cmd.args(["--ignored", "--test-threads=1", "--nocapture", "--exact"])
+        .args(&cases);
+    let (status, stdout, stderr) = match run_child_with_deadline(cmd, SUBPROCESS_DEADLINE) {
+        Ok(res) => res,
+        Err((stdout, stderr)) => panic!(
+            "crash-send subprocess timed out after {SUBPROCESS_DEADLINE:?} ({cases:?}):\n{stdout}{stderr}"
+        ),
+    };
+    let passed = format!("test result: ok. {} passed; 0 failed;", cases.len());
+    assert!(
+        status.success() && stdout.contains(&passed),
         "crash-send subprocess exited with {status}:\n{stdout}{stderr}"
     );
     print!("{stdout}");
 }
+
+/// One test per share, each with its own subprocess, so that a run with
+/// free cores or several shards does not wait for all the cases in a row.
+macro_rules! shares {
+    ($count:literal: $($name:ident = $share:literal),+) => {
+        // Every share from 0 to the count, once.
+        const _: () = {
+            let shares: &[usize] = &[$($share),+];
+            assert!(shares.len() == $count);
+            let mut n = 0;
+            while n < shares.len() {
+                assert!(shares[n] == n);
+                n += 1;
+            }
+        };
+        $(
+            #[test]
+            fn $name() {
+                run_share_in_a_subprocess::<$share, $count>();
+            }
+        )+
+    };
+}
+
+shares!(4:
+    cases_in_a_subprocess_1_of_4 = 0,
+    cases_in_a_subprocess_2_of_4 = 1,
+    cases_in_a_subprocess_3_of_4 = 2,
+    cases_in_a_subprocess_4_of_4 = 3
+);
 
 #[test]
 fn parent_deadline_kills_a_blocked_subprocess_and_captures_output() {

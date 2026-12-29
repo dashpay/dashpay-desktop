@@ -6,8 +6,10 @@
 import { useId, useState, type ReactNode } from "react";
 import type { NetworkInfo, OperatorChoice, RewardChoice, SharedOutcome, StartSharedRequest, VotingChoice, WalletSummary } from "../../api/generated/types";
 import { useBackend, useBalance } from "../../api/queries";
+import { useUi } from "../../app/ui";
 import { saveText } from "../../app/files";
 import { DashButton } from "../../components/basics";
+import { SelectMenu } from "../../components/SelectMenu";
 import { Sheet } from "../../components/sheet";
 import { showToast } from "../../components/toast";
 import { walletDisplayName } from "../../format/walletName";
@@ -15,7 +17,7 @@ import { useT } from "../../i18n";
 import { useMasternodesRefresh } from "../../masternodes/queries";
 import { portsOf } from "../../masternodes/registration";
 import {
-  COIN,
+  dashText,
   DEFAULT_FEE,
   MAX_SHARES,
   operatorKeyProblem,
@@ -65,6 +67,7 @@ export function SharedSetup({
   const refresh = useMasternodesRefresh();
   const { dash, networkName } = useSharedText(network);
   const balance = useBalance(wallet.walletId);
+  const prefs = useUi((s) => s.prefs);
   const id = useId();
   const [step, setStep] = useState<Step>("shares");
   const oneStepPerClick = useOneStepPerClick(step);
@@ -88,7 +91,8 @@ export function SharedSetup({
   const [showProblems, setShowProblems] = useState(false);
   const [created, setCreated] = useState<SharedOutcome | null>(null);
 
-  const whole = (duffs: number) => new Intl.NumberFormat(t.language.tag, { maximumFractionDigits: 8 }).format(duffs / COIN);
+  // As the fields beside it read them: what is still unassigned can be typed as it stands here.
+  const whole = dashText;
   const shares: SetupShare[] = rows.map((r) => ({ label: r.label, amount: parseDash(r.amount) ?? 0 }));
   const sum = shares.reduce((a, s) => a + s.amount, 0);
   const smallest = shares.length ? Math.min(...shares.map((s) => s.amount)) : 0;
@@ -162,7 +166,9 @@ export function SharedSetup({
 
   const field = (key: string, label: string, input: ReactNode, help?: string) => (
     <div className="mg-field" key={key}>
-      <label htmlFor={`${id}-${key}`}>{label}</label>
+      <label id={`${id}-${key}-label`} htmlFor={`${id}-${key}`}>
+        {label}
+      </label>
       {input}
       {help && <span className="mg-field-help">{help}</span>}
     </div>
@@ -266,13 +272,15 @@ export function SharedSetup({
         {field(
           "period",
           t(`${P}.period`),
-          <select id={`${id}-period`} data-testid="sh-setup-period" value={period} onChange={(e) => setPeriod(Number(e.target.value))}>
-            {PERIOD_PRESETS.map((p) => (
-              <option key={p.blocks} value={p.blocks}>
-                {t(`${P}.periods.${p.key}`)}
-              </option>
-            ))}
-          </select>,
+          <SelectMenu
+            id={`${id}-period`}
+            testId="sh-setup-period"
+            label={t(`${P}.period`)}
+            labelledBy={`${id}-period-label`}
+            value={period}
+            options={PERIOD_PRESETS.map((p) => ({ value: p.blocks, label: t(`${P}.periods.${p.key}`) }))}
+            onChange={setPeriod}
+          />,
           t(`${P}.periodHelp`),
         )}
         {field(
@@ -310,7 +318,7 @@ export function SharedSetup({
         {reward === "address" && field("rewardAddress", t(`${P}.rewardAddressLabel`), <input id={`${id}-rewardAddress`} className="verbatim" data-testid="sh-setup-reward-address" spellCheck={false} value={rewardAddress} onChange={(e) => setRewardAddress(e.target.value)} />)}
         <p className="mg-muted mg-small">{t(`${P}.nothingSent`)}</p>
         <p className="mg-muted mg-small" data-testid="sh-reservation-note">
-          {reservationNote(network)}
+          {reservationNote(network, prefs)}
         </p>
       </>
     ),

@@ -101,7 +101,7 @@ fn shield_quoted(
 fn quote_of(fx: &Fixture, lib: &Arc<FakeShielded>) -> Result<ShieldQuote, ShieldedError> {
     let wallet = fx.wallet;
     run(fx, lib, move |s, lib| async move {
-        pool::shield_max_quote(&s, wallet, &*lib).await
+        pool::shield_max_quote(&s, wallet, &*lib, false).await
     })
 }
 
@@ -185,6 +185,7 @@ fn core_max_quote(inputs: u32) -> crate::platform::credits::CoreMax {
         left_duffs: 7_000_000,
         arriving_duffs: 1_500_000,
         coin_set: super::super::core_max::coin_set(&account().coins),
+        mixed_duffs: 0,
     }
 }
 
@@ -536,6 +537,7 @@ fn core_max_leaves_other_accounts() {
             block_time: None,
             chain_locked: false,
             foreign_incoming: true,
+            own_unconfirmed: false,
             user_locked: false,
             dust_locked: false,
             reserved: false,
@@ -596,8 +598,10 @@ fn core_max_leaves_other_accounts() {
             denomination_other,
             pending_other,
         ],
+        spend_unconfirmed: true,
         excluded: Default::default(),
         in_round: Vec::new(),
+        masternode_held: Default::default(),
     };
     let path = |p: &str| Some(DerivationPath::from_str(p).unwrap());
     let account: std::collections::HashMap<OutPoint, Option<DerivationPath>> = [
@@ -617,7 +621,12 @@ fn core_max_leaves_other_accounts() {
     .into_iter()
     .map(|(n, p)| (OutPoint::new(Txid::from_byte_array([n; 32]), 0), p))
     .collect();
-    let read = core_max::coins_of(snapshot, &account, dashcore::Network::Testnet);
+    let read = core_max::coins_of(
+        snapshot,
+        &account,
+        &Default::default(),
+        dashcore::Network::Testnet,
+    );
     let got: Vec<(u8, bool)> = (read.coins.iter())
         .map(|c| (c.outpoint.txid.to_byte_array()[0], c.held))
         .collect();
@@ -645,4 +654,275 @@ fn core_max_leaves_other_accounts() {
     assert_eq!(read.arriving_duffs, 2_000 + 7_000 + 9_000);
     assert_eq!(read.other_arriving_duffs, 16_000);
     assert_eq!(read.left_duffs, 13_000 + 14_000);
+}
+
+/// A CoinJoin account 0 coin (regtest) as a mixed Max reads it.
+fn mixed_coin(i: u32, value: u64) -> DrainCoin {
+    DrainCoin {
+        outpoint: OutPoint::new(Txid::from_byte_array([0x9d; 32]), i),
+        value,
+        path: DerivationPath::from_str(&format!("m/9'/1'/4'/0'/0/{i}")).unwrap(),
+        fully_mixed: true,
+        confirmed: true,
+        held: false,
+    }
+}
+
+/// A Max that includes mixed coins plans them beside the funding
+/// accounts' coins: the total and the set are both legs', `mixed_duffs`
+/// names the CoinJoin leg, and the fee bounds each leg apart. Without
+/// mixed coins in the read the plan is the core plan, one lock's fee.
+#[test]
+fn mixed_max_plan_names_both_legs() {
+    let bound = crate::fees::asset_lock_fee_bound;
+    let core = vec![bip44(0, 300_000_000), bip44(1, 50_000_000)];
+    let plain = core_max::plan(
+        CoreCoins {
+            coins: core.clone(),
+            left_duffs: 40_000_000,
+            ..CoreCoins::default()
+        },
+        1_000_000,
+        None,
+    )
+    .unwrap();
+    assert_eq!(plain.max.mixed_duffs, 0);
+    assert_eq!(plain.fee_duffs, bound(2));
+    assert_eq!(plain.max.left_duffs, 40_000_000);
+
+    let mut coins = core.clone();
+    coins.push(mixed_coin(0, 40_000_000));
+    let both = core_max::plan(
+        CoreCoins {
+            coins: coins.clone(),
+            ..CoreCoins::default()
+        },
+        1_000_000,
+        None,
+    )
+    .unwrap();
+    assert_eq!(both.total_duffs, 390_000_000);
+    assert_eq!(both.fee_duffs, bound(2) + bound(1));
+    assert_eq!(both.duffs, 390_000_000 - bound(2) - bound(1));
+    assert_eq!(both.max.mixed_duffs, 40_000_000);
+    assert_eq!(both.max.inputs, 3);
+    assert_eq!(both.max.coin_set, core_max::coin_set(&coins));
+    assert_eq!(both.max.left_duffs, 0);
+}
+
+/// The lock's input cap is the core leg's: a mixed leg of many
+/// denominations goes as a move of mixed coins, which batches its own
+/// inputs, and its fee is bounded in lock-sized batches. A core leg past
+/// the cap still refuses, however few mixed coins ride along.
+#[test]
+fn mixed_max_plan_caps_only_the_core_leg() {
+    let bound = crate::fees::asset_lock_fee_bound;
+    let cap = crate::platform::shielded_pool::MAX_LOCK_INPUTS;
+    let many: Vec<DrainCoin> = (0..cap as u32 + 10)
+        .map(|i| mixed_coin(i, 1_000_000))
+        .collect();
+    let plan = core_max::plan(
+        CoreCoins {
+            coins: [vec![bip44(0, 300_000_000)], many].concat(),
+            ..CoreCoins::default()
+        },
+        1_000_000,
+        None,
+    )
+    .unwrap();
+    assert_eq!(plan.max.inputs as usize, cap + 11);
+    assert_eq!(plan.fee_duffs, bound(1) + bound(cap) + bound(10));
+
+    let core: Vec<DrainCoin> = (0..cap as u32 + 1).map(|i| bip44(i, 1_000_000)).collect();
+    let refused = core_max::plan(
+        CoreCoins {
+            coins: [core, vec![mixed_coin(0, 1_000_000)]].concat(),
+            ..CoreCoins::default()
+        },
+        1_000_000,
+        None,
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(core_max::MaxRefusal::TooManyInputs { inputs, .. }) if inputs as usize == cap + 1
+        ),
+        "{refused:?}"
+    );
+}
+
+/// The read with mixed coins included takes CoinJoin account 0's coins a
+/// move of mixed coins takes: confirmed, free, above `SWEEP_MIN_COIN`, on
+/// a CoinJoin path. They join the plan marked mixed and are no longer
+/// left; a locked, unconfirmed or dust CoinJoin coin stays behind, never
+/// held, so it refuses nothing. Without the mixed read every CoinJoin
+/// coin stays left, as before.
+#[test]
+fn mixed_read_takes_the_coins_a_mixed_move_takes() {
+    use crate::coins::{CoinSnapshot, WalletCoin};
+    use dashcore::{Address, TxOut};
+    let coin = |n: u8, value: u64, send_account: bool| {
+        let address = Address::from_str("yQWsoTNJq59DqBg4Z2Qup3k3qchPaWz29n")
+            .unwrap()
+            .assume_checked();
+        let txout = TxOut {
+            value,
+            script_pubkey: address.script_pubkey(),
+        };
+        let outpoint = OutPoint::new(Txid::from_byte_array([n; 32]), 0);
+        let mut utxo = key_wallet::Utxo::new(outpoint, txout, address, 100, false);
+        utxo.is_confirmed = true;
+        WalletCoin {
+            utxo,
+            send_account,
+            coinjoin_account: !send_account,
+            counted_denomination: false,
+            is_change: false,
+            block_time: None,
+            chain_locked: false,
+            foreign_incoming: true,
+            own_unconfirmed: false,
+            user_locked: false,
+            dust_locked: false,
+            reserved: false,
+            mixing_held: false,
+            coinjoin_handoff: None,
+            lock_input: false,
+            unresolved_lock: false,
+            awaiting_history: false,
+            excluded: None,
+        }
+    };
+    let snapshot = || {
+        let locked = WalletCoin {
+            user_locked: true,
+            ..coin(14, 14_000, false)
+        };
+        let mut instant = coin(15, 15_000, false);
+        instant.utxo.is_confirmed = false;
+        instant.utxo.is_instantlocked = true;
+        CoinSnapshot {
+            height: 200,
+            coins: vec![
+                coin(1, 1_000_000, true),
+                coin(13, 13_000, false),
+                locked,
+                instant,
+                coin(16, dw_coinjoin::recovery::SWEEP_MIN_COIN, false),
+            ],
+            spend_unconfirmed: true,
+            excluded: Default::default(),
+            in_round: Vec::new(),
+            masternode_held: Default::default(),
+        }
+    };
+    let at = |n: u8, p: &str| {
+        (
+            OutPoint::new(Txid::from_byte_array([n; 32]), 0),
+            Some(DerivationPath::from_str(p).unwrap()),
+        )
+    };
+    let account = [at(1, "m/44'/1'/0'/0/1")].into_iter().collect();
+    let mixed = (13..=16)
+        .map(|n| at(n, &format!("m/9'/1'/4'/0'/0/{n}")))
+        .collect();
+
+    let without = core_max::coins_of(
+        snapshot(),
+        &account,
+        &Default::default(),
+        dashcore::Network::Testnet,
+    );
+    assert_eq!(without.coins.len(), 1);
+    assert!(without.coins.iter().all(|c| !c.fully_mixed));
+
+    let with = core_max::coins_of(snapshot(), &account, &mixed, dashcore::Network::Testnet);
+    let taken: Vec<(u64, bool, bool)> = (with.coins.iter())
+        .map(|c| (c.value, c.fully_mixed, c.held))
+        .collect();
+    assert_eq!(taken, [(1_000_000, false, false), (13_000, true, false)]);
+    assert_eq!(with.left_duffs, without.left_duffs - 13_000);
+    assert!(core_max::plan(with, 10_000, None).is_ok());
+}
+
+/// A mixed Shield Max, as the switch asks: `include_mixed` reads the coins
+/// "Move mixed coins" drains to Shielded.
+fn mixed_quote_of(fx: &Fixture, lib: &Arc<FakeShielded>) -> Result<ShieldQuote, ShieldedError> {
+    let wallet = fx.wallet;
+    run(fx, lib, move |s, lib| async move {
+        pool::shield_max_quote(&s, wallet, &*lib, true).await
+    })
+}
+
+/// A CoinJoin account 0 coin as the drain reads it: not mixed to the end.
+fn drained(i: u32, value: u64) -> DrainCoin {
+    DrainCoin {
+        fully_mixed: false,
+        ..mixed_coin(i, value)
+    }
+}
+
+/// With mixed coins included, a Shield Max's mixed leg is the drain's
+/// coins: in the total, out of what stays behind, and its own shield, so
+/// two pool fees. Without them the drain's coins count nowhere.
+#[test]
+fn mixed_shield_max_takes_the_drain_and_pays_a_pool_fee_per_shield() {
+    let fx = Fixture::new(0);
+    let lib = maxer(&fx, account());
+    *lib.drain.lock().unwrap() = vec![drained(0, 4_000_000), drained(1, 3_000_000)];
+    let core = quote_of(&fx, &lib).unwrap();
+    assert_eq!(core.total_duffs, sum(&account().coins));
+    assert_eq!(core.pool_fee_credits, pool_fee());
+    assert_eq!(core.max.unwrap().mixed_duffs, 0);
+
+    let both = mixed_quote_of(&fx, &lib).unwrap();
+    let max = both.max.unwrap();
+    assert_eq!(both.total_duffs, sum(&account().coins) + 7_000_000);
+    assert_eq!((max.mixed_duffs, max.inputs), (7_000_000, 5));
+    assert_eq!(max.left_duffs, 0);
+    assert_eq!(both.pool_fee_credits, 2 * pool_fee());
+    assert_eq!(both.credits, both.duffs * CREDITS_PER_DUFF - 2 * pool_fee());
+
+    *lib.core.lock().unwrap() = CoreCoins::default();
+    let alone = mixed_quote_of(&fx, &lib).unwrap();
+    assert_eq!(alone.pool_fee_credits, pool_fee(), "the mixed shield only");
+    drop(fx.s.coinjoin.claim_sweep(fx.wallet).unwrap());
+}
+
+/// The mixed leg is refused as the drain refuses it: a held or an
+/// unconfirmed CoinJoin coin, a leg below the floor. Too many coins is no
+/// refusal: "Move mixed coins" combines them first.
+#[test]
+fn mixed_shield_max_is_refused_as_the_drain_is() {
+    let fx = Fixture::new(0);
+    let lib = maxer(&fx, account());
+    let held = DrainCoin {
+        held: true,
+        ..drained(1, 3_000_000)
+    };
+    let unconfirmed = DrainCoin {
+        confirmed: false,
+        ..drained(1, 3_000_000)
+    };
+    let cases = [
+        (vec![drained(0, 4_000_000), held], "shielded.coins_locked"),
+        (
+            vec![drained(0, 4_000_000), unconfirmed],
+            "shielded.coins_unconfirmed",
+        ),
+        (vec![drained(0, 10_000)], "shielded.below_minimum"),
+    ];
+    for (drain, refused) in cases {
+        *lib.drain.lock().unwrap() = drain;
+        let got = mixed_quote_of(&fx, &lib).unwrap_err();
+        assert_eq!(got.code(), refused, "{got:?}");
+        assert!(
+            quote_of(&fx, &lib).is_ok(),
+            "off, the drain refuses nothing"
+        );
+    }
+    *lib.drain.lock().unwrap() = (0..60).map(|i| drained(i, 1_000_000)).collect();
+    let many = mixed_quote_of(&fx, &lib).unwrap();
+    assert_eq!(many.max.unwrap().mixed_duffs, 60_000_000);
+    drop(fx.s.coinjoin.claim_sweep(fx.wallet).unwrap());
 }

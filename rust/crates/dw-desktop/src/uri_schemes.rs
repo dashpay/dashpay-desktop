@@ -4,7 +4,7 @@
 //! run from a folder.
 //!
 //! - Linux: `$XDG_DATA_HOME/applications/<app_id>.desktop` with
-//!   `MimeType=x-scheme-handler/<scheme>;…` and `Exec=<exec> %u`, the
+//!   `MimeType=x-scheme-handler/<scheme>;…` and `Exec=<exec> -- %u`, the
 //!   defaults in `$XDG_CONFIG_HOME/mimeapps.list`, then
 //!   `update-desktop-database` when it is installed.
 //! - Windows: `HKCU\Software\Classes\<scheme>` with `URL Protocol` and
@@ -88,7 +88,7 @@ pub(crate) mod linux {
             .map(|s| format!("x-scheme-handler/{s}"))
             .collect();
         let entry = format!(
-            "[Desktop Entry]\nType=Application\nVersion=1.5\nName={HANDLER_NAME}\nExec={} %u\nTerminal=false\nNoDisplay=true\nMimeType={};\n",
+            "[Desktop Entry]\nType=Application\nVersion=1.5\nName={HANDLER_NAME}\nExec={} -- %u\nTerminal=false\nNoDisplay=true\nMimeType={};\n",
             exec_line([exec_path]),
             mime_types.join(";")
         );
@@ -126,7 +126,8 @@ pub(crate) mod linux {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
+#[cfg_attr(test, allow(dead_code))]
 mod windows {
     use std::process::Command;
 
@@ -150,8 +151,13 @@ mod windows {
         }
     }
 
+    pub(crate) fn handler_command(exec_path: &str) -> String {
+        format!("{} \"%1\"", windows_command_line(&[exec_path]))
+    }
+
+    #[cfg(windows)]
     pub(crate) fn register(exec_path: &str, schemes: &[String]) -> Result<(), DesktopError> {
-        let command = format!("{} \"%1\"", windows_command_line(&[exec_path]));
+        let command = handler_command(exec_path);
         for scheme in schemes {
             let key = format!(r"HKCU\Software\Classes\{scheme}");
             reg_add(&key, &["/ve", "/d", &format!("URL:{scheme} Protocol")])?;
@@ -185,7 +191,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             std::fs::read_to_string(apps.join("org.dash.DashWallet.desktop")).unwrap(),
-            "[Desktop Entry]\nType=Application\nVersion=1.5\nName=DashPay Desktop\nExec=\"/opt/Dash Wallet/dash-wallet\" %u\nTerminal=false\nNoDisplay=true\nMimeType=x-scheme-handler/dash;x-scheme-handler/pay;\n"
+            "[Desktop Entry]\nType=Application\nVersion=1.5\nName=DashPay Desktop\nExec=\"/opt/Dash Wallet/dash-wallet\" -- %u\nTerminal=false\nNoDisplay=true\nMimeType=x-scheme-handler/dash;x-scheme-handler/pay;\n"
         );
         assert_eq!(
             std::fs::read_to_string(config.path().join("mimeapps.list")).unwrap(),
@@ -213,6 +219,14 @@ mod tests {
             register("org.dash.DashWallet", "/x", &[]),
             Err(DesktopError::InvalidArgument(_))
         ));
+    }
+
+    #[test]
+    fn windows_handler_command_keeps_installer_compatible_form() {
+        assert_eq!(
+            windows::handler_command(r#"C:\Program Files\DashPay\dashpay-desktop.exe"#),
+            r#""C:\Program Files\DashPay\dashpay-desktop.exe" "%1""#
+        );
     }
 
     #[cfg(target_os = "macos")]

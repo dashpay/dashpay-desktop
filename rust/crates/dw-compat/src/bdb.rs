@@ -15,7 +15,7 @@ const PAGE_MAX: usize = 65_536;
 /// Largest key or value copied out of a file. Wallet records we keep are
 /// far smaller; this is the same cap as a Core serialized field.
 const MAX_RECORD: usize = 32 * 1024 * 1024;
-const MAX_RECORDS: usize = 500_000;
+const MAX_RECORDS: usize = 2_000_000;
 pub(crate) const MAX_FILE: usize = 256 * 1024 * 1024;
 const BTREE_MAGIC: u32 = 0x0005_3162;
 const BTREE_VERSION: u32 = 9;
@@ -136,8 +136,8 @@ fn lsn_is_reset(page: &[u8], swap: bool) -> Result<(), WalletDatError> {
     if file == 0 && off == 1 {
         Ok(())
     } else {
-        Err(corrupt(
-            "wallet file is not flushed; close Dash Core and import again",
+        Err(WalletDatError::NotFlushed(
+            "close Dash Core and import again".into(),
         ))
     }
 }
@@ -350,6 +350,9 @@ pub(crate) fn read_pairs(file: &[u8]) -> Result<Vec<Record>, WalletDatError> {
     if outer.pagesize > file.len() {
         return Err(corrupt("bad page size"));
     }
+    // A copy made while the file grew has the wrong length too: its first
+    // page says why.
+    lsn_is_reset(page(file, outer.pagesize, 0)?, outer.other_endian)?;
     if !file.len().is_multiple_of(outer.pagesize) {
         return Err(corrupt("file is not a whole number of pages"));
     }

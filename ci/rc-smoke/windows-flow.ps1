@@ -2,11 +2,12 @@
 # dashpay-desktop.exe and drives it through UI Automation, which WebView2 exposes for the page: the
 # release build opens no DevTools port, so WebDriver cannot attach to it. Steps: first launch,
 # create a wallet (passphrase, recovery phrase, verify) to Home, Add wallet > restore the throwaway
-# phrase of testnet-restore.json to Home, Exit, relaunch and unlock. Every wait checks that the app
-# is still running, and Home is held 30 s after create and after restore: an app that exits on its
-# own fails the step.
+# phrase of testnet-restore.json to Home, Exit, relaunch and unlock, then Settings > About (the
+# version is the tag's) and Tools > Information (a candidate's pre-release warning). Every wait checks
+# that the app is still running, and Home is held 30 s after create and after restore: an app that
+# exits on its own fails the step.
 #
-#   powershell -File ci/rc-smoke/windows-flow.ps1 -Exe <installed exe> -Out <dir>
+#   powershell -File ci/rc-smoke/windows-flow.ps1 -Exe <installed exe> -Out <dir> [-Theme dark] [-Tag vX.Y.Z-rc.N -Sha <commit>]
 #
 # Writes Out\NN-<step>.png, Out\app-<launch>.log (DW_LOG=info), Out\steps.tsv, Out\summary.md, and a
 # UIA dump of the window on a failure. While a recovery-phrase screen is open the app hides its
@@ -14,7 +15,11 @@
 param(
     [Parameter(Mandatory)] [string] $Exe,
     [Parameter(Mandatory)] [string] $Out,
-    [int] $HoldSeconds = 30
+    [int] $HoldSeconds = 30,
+    [ValidateSet('light', 'dark')] [string] $Theme = 'light',
+    [string] $Tag = '',
+    [string] $Sha = '',
+    [switch] $StartOnly
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
@@ -24,6 +29,12 @@ Add-Type -Namespace RcSmoke -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr after, int x, int y, int cx, int cy, uint flags);
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, System.UIntPtr extra);
+[DllImport("user32.dll")] public static extern System.IntPtr GetMenu(System.IntPtr h);
+[DllImport("user32.dll")] public static extern int GetMenuItemCount(System.IntPtr m);
+[DllImport("user32.dll")] public static extern System.IntPtr GetSubMenu(System.IntPtr m, int pos);
+[DllImport("user32.dll")] public static extern uint GetMenuItemID(System.IntPtr m, int pos);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetMenuString(System.IntPtr m, uint item, System.Text.StringBuilder s, int max, uint flags);
+[DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint msg, System.UIntPtr w, System.IntPtr l);
 '@
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $fixture = Get-Content -Raw (Join-Path $PSScriptRoot 'testnet-restore.json') | ConvertFrom-Json
@@ -56,7 +67,7 @@ function Launch {
     $script:launches++
     $log = Join-Path $Out "app-$($script:launches).log"
     $script:proc = Start-Process -FilePath $Exe -PassThru -RedirectStandardOutput (Join-Path $Out "app-$($script:launches).out.log") -RedirectStandardError $log `
-        -ArgumentList @("--datadir=$data", '--network=testnet', '--window-size=960x620', '--theme=light')
+        -ArgumentList @("--datadir=$data", '--network=testnet', '--window-size=960x620', "--theme=$Theme")
     # Holds the process handle: without it Windows PowerShell's object cannot read the exit code.
     $null = $script:proc.Handle
     Write-Host "launch $($script:launches): $Exe (pid $($script:proc.Id))"
@@ -260,6 +271,13 @@ Step 'first-launch' {
     [void](WaitFor '^(DashPay Desktop is an early release|Welcome to DashPay Desktop)$' 120)
     "$w; first screen up"
 }
+# After the first screen: the end of a test that asks only whether the signed app starts.
+if ($StartOnly) {
+    $script:proc.Refresh()
+    Stop-Process -Id $script:proc.Id -Force -ErrorAction SilentlyContinue
+    Summary
+    exit 0
+}
 Step 'welcome' {
     if (Present '^DashPay Desktop is an early release$') { Press '^I understand$' 30 }
     [void](WaitFor '^Create a new wallet$' 60)
@@ -305,7 +323,7 @@ Step 'restore-wallet' {
     if (Present '^Unlock wallet$') { SetText 'secure:0' $pass; Press '^Unlock$' 30 'ControlType.Button' }
     [void](WaitFor '^Restore a wallet$' 60)
     SetText 'edit:0' $fixture.phrase
-    Press '^Advanced options$' 60
+    Press '^Advanced options(:| \(|$)' 60
     Press '^A block height$' 30 'ControlType.RadioButton'
     SetText 'edit:Block height' ([string]$fixture.scanHeight)
     Press '^Restore wallet$' 30 'ControlType.Button'
@@ -329,22 +347,53 @@ function MenuItems($parent, [int] $depth) {
         $c = $walker.GetNextSibling($c)
     }
 }
-# File > Exit through the native menu bar; its popup (class #32768) is a top-level window of its own.
-function MenuExit {
+# The window's Win32 menu bar, which UI Automation may not show: posts the item's WM_COMMAND, as
+# choosing it does. Returns the menu path chosen.
+function MenuCommand([string] $menuRe, [string] $itemRe) {
+    $name = { param($m, $i) $sb = New-Object System.Text.StringBuilder 256; [void][RcSmoke.Native]::GetMenuString($m, [uint32]$i, $sb, 256, 0x400); ($sb.ToString() -split "`t")[0] -replace '&', '' }
+    $bar = [RcSmoke.Native]::GetMenu($script:hwnd)
+    if ($bar -eq [IntPtr]::Zero) { throw 'the window has no menu bar' }
+    $n = [RcSmoke.Native]::GetMenuItemCount($bar)
+    if ($n -le 0) { throw 'the menu bar is empty' }
+    $tops = @(0..($n - 1) | ForEach-Object { & $name $bar $_ })
+    $t = [array]::FindIndex([string[]]$tops, [Predicate[string]] { param($x) $x -match $menuRe })
+    if ($t -lt 0) { throw "no menu /$menuRe/ in the menu bar: $($tops -join ', ')" }
+    $sub = [RcSmoke.Native]::GetSubMenu($bar, $t)
+    $n = [RcSmoke.Native]::GetMenuItemCount($sub)
+    if ($n -le 0) { throw "the menu $($tops[$t]) is empty" }
+    $items = @(0..($n - 1) | ForEach-Object { & $name $sub $_ })
+    $i = [array]::FindIndex([string[]]$items, [Predicate[string]] { param($x) $x -match $itemRe })
+    if ($i -lt 0) { throw "no item /$itemRe/ in $($tops[$t]): $($items -join ', ')" }
+    $id = [RcSmoke.Native]::GetMenuItemID($sub, $i)
+    if (-not [RcSmoke.Native]::PostMessage($script:hwnd, 0x111, [UIntPtr]$id, [IntPtr]::Zero)) { throw "could not post the menu command $id" }
+    "$($tops[$t]) > $($items[$i])"
+}
+# A native menu's item (File > Exit, Tools > Information): through UI Automation, where its popup
+# (class #32768) is a top-level window of its own, else through the Win32 menu.
+function MenuPick([string] $menuRe, [string] $itemRe) {
     $items = @(MenuItems $script:root 2)
     Write-Host "menu items: $(($items | ForEach-Object { $_.Current.Name }) -join ', ')"
-    $file = @($items | Where-Object { $_.Current.Name -match '^&?File$' })
-    if (-not $file.Count) { throw 'no File menu' }
+    $menu = @($items | Where-Object { $_.Current.Name -match $menuRe })
+    if (-not $menu.Count) { Write-Host "chose $(MenuCommand $menuRe $itemRe) (Win32 menu)"; return }
     Front
     $o = $null
-    if ($file[0].TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$o)) { $o.Expand() } else { Click $file[0] }
+    if ($menu[0].TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$o)) { $o.Expand() } else { Click $menu[0] }
     $popup = New-Object System.Windows.Automation.PropertyCondition($AE::ClassNameProperty, '#32768')
-    $exit = Poll 10 {
-        $m = @($AE::RootElement.FindAll($TS::Children, $popup) | ForEach-Object { MenuItems $_ 2 } | Where-Object { $_.Current.Name -match '^&?Exit' })
+    $item = Poll 10 {
+        $m = @($AE::RootElement.FindAll($TS::Children, $popup) | ForEach-Object { MenuItems $_ 2 } | Where-Object { $_.Current.Name -match $itemRe })
         if ($m.Count) { $m[0] } else { $null }
     }
-    if ($null -eq $exit) { throw 'no Exit item in the File menu' }
-    if ($exit.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$o)) { $o.Invoke() } else { Click $exit }
+    if ($null -eq $item) { throw "no item /$itemRe/ in the menu /$menuRe/" }
+    if ($item.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$o)) { $o.Invoke() } else { Click $item }
+}
+function MenuExit { MenuPick '^&?File$' '^&?Exit' }
+# Waits for /$re/ and scrolls it into view; returns its text.
+function Show([string] $re, [int] $seconds = 30) {
+    $e = WaitFor $re $seconds
+    $o = $null
+    if ($e.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$o)) { try { $o.ScrollIntoView() } catch {} }
+    Start-Sleep -Milliseconds 400
+    return (@(Texts $e | Where-Object { [regex]::IsMatch($_, $re) }) + @(Texts $e))[0]
 }
 # Ends the app as a user does: File > Exit, else its shortcut Ctrl+Q, else the window's close
 # button (the app has no other window, so closing it quits). The app ends with exit code 0.
@@ -378,6 +427,43 @@ Step 'relaunch-unlock' {
     [void](WaitFor '^Receive$' 120)
     Hold '^Receive$' 10
     "$w; unlocked to Home"
+}
+
+Step 'about' {
+    Press '^Settings$' 30
+    Press '^About$' 30
+    $want = $Tag -replace '^v', ''
+    if (-not $want) { $want = (Get-Item $Exe).VersionInfo.ProductVersion }
+    $v = Show "^v?$([regex]::Escape($want))( \(| \u00B7 |\+)[0-9a-f]{7,}" 30
+    $commit = [regex]::Match($v, '[0-9a-f]{7,40}').Value
+    if ($commit -and $Sha -and -not $Sha.StartsWith($commit)) { throw "About names commit $commit, not $($Sha.Substring(0, 9))" }
+    [void](WaitFor '^Version$' 10)
+    "Settings > About: Version $v"
+}
+# The banner shows only the most severe warning, so a more severe one is waited out.
+Step 'information' {
+    try { MenuPick '^&?Tools$' '^&?Information' } catch {
+        Write-Host "menu: $($_.Exception.Message); pressing Ctrl+Shift+I"
+        Front
+        [System.Windows.Forms.SendKeys]::SendWait('^+i')
+    }
+    [void](WaitFor '^Client version$' 60)
+    $warn = '^This is a pre-release test build - use at your own risk - do not use for mining or merchant applications$'
+    $other = "^(The wallet was not shut down cleanly|Sync has not made progress|Check your computer.s date|Dash Platform data cannot be verified)"
+    if (Present $other) { Write-Host "a more severe warning shows first: $((TextsMatching $other) -join '; ')" }
+    if ($Tag -match '-') {
+        try { $w = Show $warn 120 } catch {
+            if ($_.Exception.Message -like 'the app*exited*') { throw }
+            throw "no pre-release warning after 120 s; banner: $((TextsMatching $other) -join '; ')"
+        }
+        "Tools > Information warns: $w"
+    } else {
+        $clear = Poll 120 { if (Present $other) { $null } else { $true } }
+        if ($null -eq $clear) { throw 'a more severe warning still shows after 120 s' }
+        Start-Sleep -Seconds 3
+        if (Present $warn) { throw 'a final release shows the pre-release warning' }
+        'Tools > Information: no pre-release warning on a final release'
+    }
 }
 
 $script:proc.Refresh()

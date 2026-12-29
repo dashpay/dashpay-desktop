@@ -123,9 +123,12 @@ struct Outbox {
     items: HashMap<[u8; 32], OutItem>,
     /// The last round handed out ([`OutItem::round`]).
     rounds: u64,
-    /// The peers that fetched each own object since it was last queued
+    /// The peers that fetched each own item since it was last queued
     /// (MG-06 D6).
     fetched: HashMap<[u8; 32], Vec<SocketAddr>>,
+    /// Own votes waiting to be sent, queued or not: a peer that announces
+    /// one has it.
+    awaited: HashSet<[u8; 32]>,
 }
 
 #[derive(Debug)]
@@ -160,7 +163,7 @@ impl Outbox {
         self.items.remove(hash).is_some()
     }
 
-    /// `addr` fetched the queued object `hash`.
+    /// `addr` fetched the queued item `hash`.
     fn note_fetch(&mut self, hash: [u8; 32], addr: SocketAddr) {
         let fetchers = self.fetched.entry(hash).or_default();
         if !fetchers.contains(&addr) {
@@ -222,7 +225,16 @@ impl Shared {
     /// later runs once those are, and served on `getdata`.
     /// Returns how many peers are connected. The caller stored the vote.
     pub fn relay_vote(&self, vote: &GovernanceVote) -> u32 {
-        (self.outbox()).queue(INV_GOVERNANCE_VOTE, vote.hash(), vote.encode());
+        {
+            let mut o = self.outbox();
+            let hash = vote.hash();
+            let announced = o
+                .fetched
+                .remove(&hash)
+                .filter(|_| !o.items.contains_key(&hash));
+            o.queue(INV_GOVERNANCE_VOTE, hash, vote.encode());
+            o.fetched.extend(announced.map(|by| (hash, by)));
+        }
         self.relay.notify_one();
         self.progress().peers
     }
@@ -255,6 +267,35 @@ impl Shared {
         self.outbox().withdraw(hash)
     }
 
+    /// Takes a queued vote out: neither announced nor served any more.
+    pub fn withdraw_vote(&self, hash: &[u8; 32]) -> bool {
+        let mut o = self.outbox();
+        o.awaited.remove(hash);
+        o.withdraw(hash)
+    }
+
+    /// Takes the vote `hash` out unless a peer has it; whether none has.
+    pub fn withdraw_unsent(&self, hash: &[u8; 32]) -> bool {
+        let mut o = self.outbox();
+        let unsent = !o.fetched.contains_key(hash);
+        if unsent {
+            o.withdraw(hash);
+        }
+        unsent
+    }
+
+    /// Notes whether a peer has the vote `hash`, queued or not yet, until
+    /// [`Self::withdraw_vote`].
+    pub fn await_vote(&self, hash: &[u8; 32]) {
+        self.outbox().awaited.insert(*hash);
+    }
+
+    /// Whether a peer has the vote `hash`: it fetched the queued one, or
+    /// announced an awaited one.
+    pub fn vote_fetched(&self, hash: &[u8; 32]) -> bool {
+        self.outbox().fetched.contains_key(hash)
+    }
+
     /// Whether `hash` is queued for relay.
     pub fn is_queued(&self, hash: &[u8; 32]) -> bool {
         self.outbox().items.contains_key(hash)
@@ -266,7 +307,7 @@ impl Shared {
         self.outbox().fetched.get(hash).cloned().unwrap_or_default()
     }
 
-    /// Records a fetch of the queued object `hash` by `addr`, as a peer's
+    /// Records a fetch of the queued item `hash` by `addr`, as a peer's
     /// `getdata` does (for the engine's tests). Not queued: nothing.
     #[doc(hidden)]
     pub fn note_object_fetch(&self, hash: &[u8; 32], addr: SocketAddr) {
@@ -1170,6 +1211,14 @@ impl Run {
         let mut confirmed = Vec::new();
         let mut wanted = Vec::new();
         {
+            let mut o = self.shared.outbox();
+            for i in &items {
+                if i.kind == INV_GOVERNANCE_VOTE && o.awaited.contains(&i.hash) {
+                    o.note_fetch(i.hash, addr);
+                }
+            }
+        }
+        {
             let mut store = self.shared.store();
             for i in items {
                 let object = i.kind == INV_GOVERNANCE_OBJECT;
@@ -1600,9 +1649,7 @@ impl Run {
                     continue;
                 };
                 answers.push((item.kind, item.payload.clone()));
-                if item.kind == INV_GOVERNANCE_OBJECT {
-                    o.note_fetch(i.hash, addr);
-                }
+                o.note_fetch(i.hash, addr);
             }
             answers
         };

@@ -25,8 +25,7 @@ async function addFromSearch(page: Page, prefix: string, name: string) {
     .getByTestId("add-contact-hit")
     .filter({ has: page.locator(".contact-row-name", { hasText: name }) })
     .click();
-  await page.getByTestId("add-contact-send").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("add-contact-send"));
   await expect(page.locator(".toast-host")).toContainText("Contact request sent");
   await page.getByTestId("add-contact-close").click();
 }
@@ -44,7 +43,7 @@ test("an identity with three names, added by a search that matched one that is n
   await expect(rowNames(page, "pending")).toContainText([SEARCHED]);
   await expect(page.getByTestId("contacts-groups")).not.toContainText(FIRST);
   await row(page, IDENTITY.xander).click();
-  await expect(page.locator("#contact-detail-name")).toHaveText(SEARCHED);
+  await expect(page.locator("#contact-detail-name")).toHaveText(`@${SEARCHED}`);
   await expect(page.getByTestId("contact-detail-other-usernames")).toHaveText(`@${FIRST}, @zz-quiet-88`);
 
   // A relaunch keeps it.
@@ -53,7 +52,7 @@ test("an identity with three names, added by a search that matched one that is n
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("lock-screen")).toHaveCount(0);
   await openContacts(page);
-  await expect(row(page, IDENTITY.xander).locator(".contact-row-name")).toHaveText(SEARCHED);
+  await expect(row(page, IDENTITY.xander).locator(".contact-row-name")).toHaveText(`@${SEARCHED}`);
 
   // They accept: the contact keeps the name.
   expect(await page.evaluate((id) => window.__dwFixture!.acceptRequest(id), IDENTITY.xander)).toBe(true);
@@ -66,7 +65,7 @@ test("an identity with three names, added by a search that matched one that is n
     .getByTestId("pay-picker-row")
     .filter({ has: page.locator(".contact-row-name", { hasText: SEARCHED }) })
     .click();
-  await expect(page.getByTestId("pay-payee-name")).toHaveText(SEARCHED);
+  await expect(page.getByTestId("pay-payee-name")).toHaveText(`@${SEARCHED}`);
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();
@@ -89,7 +88,7 @@ test("a contested name the identity holds wins over the searched one; a single-n
   await page.goto(fixtureUrl("dashpay-registered", "light"));
   await openContacts(page);
   await addFromSearch(page, "xo", "xo-lane-42");
-  await expect(row(page, IDENTITY.quinn).locator(".contact-row-name")).toHaveText("quill");
+  await expect(row(page, IDENTITY.quinn).locator(".contact-row-name")).toHaveText("@quill");
   await row(page, IDENTITY.quinn).click();
   await expect(page.getByTestId("contact-detail-other-usernames")).toHaveText("@2222-xo-lane, @xo-lane-42");
 

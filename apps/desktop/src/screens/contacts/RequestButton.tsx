@@ -3,6 +3,7 @@
 
 import { DashButton } from "../../components/basics";
 import type { NetworkInfo } from "../../api/generated/types";
+import { useKeysFirst } from "../../app/useKeysFirst";
 import type { ActionOutcome, ContactActions } from "../../contacts/actions";
 import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
@@ -19,6 +20,7 @@ export function SendRequestButton({
   username = null,
   size,
   testId,
+  whyId,
   onDone,
 }: {
   actions: ContactActions | null;
@@ -29,20 +31,24 @@ export function SendRequestButton({
   username?: string | null;
   size?: Size;
   testId: string;
+  /** The line that already says why it is off. */
+  whyId?: string;
   onDone: (o: ActionOutcome | null) => void;
 }) {
   const t = useT();
+  const keysFirst = useKeysFirst(actions?.walletId ?? "");
   return (
-    <DashButton variant="filledBlue" size={size} data-testid={testId} disabled={!actions || actions.busy} onClick={() => void actions?.send(contact, name, scan, username).then(onDone)}>
+    <DashButton variant="filledBlue" size={size} data-testid={testId} disabled={!actions || actions.busy || keysFirst !== null} why={keysFirst} whyId={whyId} onClick={() => void actions?.send(contact, name, scan, username).then(onDone)}>
       {actions?.isRunning("send", contact) ? t("contacts.request.sending") : t("contacts.request.send")}
     </DashButton>
   );
 }
 
-export function EnableButton({ actions, size, testId, onDone }: { actions: ContactActions | null; size?: Size; testId: string; onDone: (o: ActionOutcome | null) => void }) {
+export function EnableButton({ actions, size, testId, whyId, onDone }: { actions: ContactActions | null; size?: Size; testId: string; whyId?: string; onDone: (o: ActionOutcome | null) => void }) {
   const t = useT();
+  const keysFirst = useKeysFirst(actions?.walletId ?? "");
   return (
-    <DashButton variant="tintedBlue" size={size} data-testid={testId} disabled={!actions || actions.busy} onClick={() => void actions?.enable().then(onDone)}>
+    <DashButton variant="tintedBlue" size={size} data-testid={testId} disabled={!actions || actions.busy || keysFirst !== null} why={keysFirst} whyId={whyId} onClick={() => void actions?.enable().then(onDone)}>
       {actions?.isRunning("enable", null) ? t("contacts.enable.busy") : t("contacts.enable.button")}
     </DashButton>
   );

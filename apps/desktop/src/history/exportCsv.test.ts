@@ -1,10 +1,21 @@
 import { describe, expect, it } from "vitest";
+import { device, installDeviceBridge, webDeviceInfo } from "../app/device";
 import { csvFileName, exportHistory, utcOffsetSecs, type CsvFilter } from "./exportCsv";
 
 describe("Export CSV", () => {
   it("names the file with the local date", () => {
     expect(csvFileName(new Date(2026, 10, 1, 23, 59))).toBe("DashPay Desktop history 2026-11-01.csv");
     expect(csvFileName(new Date(2026, 0, 9))).toBe("DashPay Desktop history 2026-01-09.csv");
+  });
+
+  it("names the app as a phone does on a phone", () => {
+    const desktop = device.info;
+    installDeviceBridge({ info: webDeviceInfo("Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", "") });
+    try {
+      expect(csvFileName(new Date(2026, 10, 1))).toBe("DashPay history 2026-11-01.csv");
+    } finally {
+      installDeviceBridge({ info: desktop });
+    }
   });
 
   it("gives the offset east of UTC in seconds", () => {

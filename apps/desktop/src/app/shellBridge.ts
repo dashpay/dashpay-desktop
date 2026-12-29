@@ -5,16 +5,17 @@
 
 import { useEffect, useEffectEvent } from "react";
 import type { Backend } from "../api/backend";
-import { errorMessage } from "../api/backend";
-import type { ConnectRejected, LinkRoute, ShellCommand, UriRejected } from "../api/generated/types";
+import { errorMessage } from "../api/errorText";
+import { walletIdsPastLock } from "../api/lockGate";
+import type { ConnectRejected, LinkRoute, OpenTarget, ShellCommand, UriRejected } from "../api/generated/types";
 import { inTauri, tauriTools } from "../api/tauri";
 import { messageTable, t } from "../i18n";
 import { showShellToast } from "../components/toast";
 import { NetworkText } from "../network/choice";
 import { setLinkDrop } from "./dropGuard";
 import { noteLiveLink, SavedLinksText } from "./savedLinks";
-import { navigate, openPayForm, openPaymentRequest, ui } from "./ui";
-import { currentPage } from "./currentPage";
+import { navigate, openPayForm, openPaymentRequest, switchWallet, ui } from "./ui";
+import { currentPage, directlyFocusedField } from "./currentPage";
 
 const PAYMENT_REJECTED: Readonly<Record<UriRejected["kind"], string>> = messageTable("app.link.payment", ["doubleSlash", "notDashUri", "unparsable", "invalidAddress", "invalidAmount"] as const);
 
@@ -80,37 +81,61 @@ export function traceName(route: LinkRoute): string {
 /** Drops the pending `focusPage` wait, if any. */
 let cancelLanding = () => {};
 
+let landing: Promise<void> = Promise.resolve();
+
+/** Settles once the newest `focusPage` call has moved focus, left it where the user moved it, or
+ * been replaced. */
+export const pageLanded = () => landing;
+
+/** How many frames focus waits for a page that has not drawn yet (about 3 s). */
+export const PAGE_WAIT_FRAMES = 180;
+
 /** Moves focus to the page a link or a menu opened (its title, else the page), so keyboard and
  * screen reader users land on it. Sidebar clicks keep their focus. The move waits a frame for
- * the page, and a frame can come late: focus that moved after the user pressed a key or a pointer
- * meanwhile stays (BL-165). A closing sheet's return to its opener, or a key that moved nothing (a
+ * the page. Keep focus moved by a key or pointer (BL-165), or directly to a text field by assistive
+ * technology (#2359). A closing sheet's return to its opener, or a key that moved nothing (a
  * modifier, Escape), is not the user moving focus: the page takes it. A newer call replaces a
  * pending one, so a window whose frames are paused (hidden) holds one wait, not one per page. */
 export function focusPage() {
   cancelLanding();
   // Where focus was at the first key or pointer press since the call; `undefined` before one.
   let atInput: Element | null | undefined;
+  let field: Element | null = null;
+  const trackField = () => { field = directlyFocusedField(); };
   let waiting = true;
+  let landed = () => {};
+  landing = new Promise((resolve) => (landed = resolve));
   const act = () => void (atInput ??= document.activeElement);
   const stop = () => {
     waiting = false;
+    landed();
     cancelLanding = () => {};
     document.removeEventListener("keydown", act, true);
     document.removeEventListener("pointerdown", act, true);
+    document.removeEventListener("focusin", trackField, true);
+    document.removeEventListener("input", trackField, true);
   };
   document.addEventListener("keydown", act, true);
   document.addEventListener("pointerdown", act, true);
-  const frame = requestAnimationFrame(() => {
+  document.addEventListener("focusin", trackField, true);
+  document.addEventListener("input", trackField, true);
+  // A page opened before its chunk is in draws a few frames later (app/lazyScreens.ts); a key or a
+  // pointer meanwhile ends the wait, so focus never jumps from what the user has gone on with.
+  let frames = PAGE_WAIT_FRAMES;
+  const land = () => {
     if (!waiting) return; // replaced by a newer call, its frame not cancelled in time
+    const page = currentPage();
+    if (!page && atInput === undefined && --frames > 0) return void (frame = requestAnimationFrame(land));
     stop();
     const active = document.activeElement;
     if (atInput !== undefined && active && active !== atInput && active !== document.body) return;
-    const page = currentPage();
+    if (field && active === field && page?.contains(field)) return;
     const target = page?.querySelector<HTMLElement>("h1") ?? page;
     if (!target) return;
     if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
     target.focus({ preventScroll: true });
-  });
+  };
+  let frame = requestAnimationFrame(land);
   cancelLanding = () => {
     cancelAnimationFrame(frame);
     stop();
@@ -126,7 +151,7 @@ export const wipeOpenText = () => t("app.link.whileWiping");
 export function applyLink(route: LinkRoute) {
   if (ui.get().wiping) return showShellToast(wipeOpenText());
   noteLiveLink();
-  ui.set({ dialog: null });
+  ui.set({ dialog: null, recoveryBackup: false });
   switch (route.kind) {
     case "pay": {
       const { uri, username } = route;
@@ -160,10 +185,18 @@ export function applyLink(route: LinkRoute) {
       const request = route.walletConnect
         ? { linkId: route.linkId, returnsTo: route.returnsTo, walletConnect: route.walletConnect }
         : { linkId: route.linkId, returnsTo: route.returnsTo };
-      const { appConnect, appConnectQueue } = ui.get();
+      const { appConnect, appConnectQueue, appSign } = ui.get();
       if (appConnect?.linkId === request.linkId || appConnectQueue.some((q) => q.linkId === request.linkId)) return;
-      if (appConnect === null) ui.set({ appConnect: request, detail: null });
+      if (appConnect === null && appSign === null) ui.set({ appConnect: request, detail: null });
       else ui.set({ appConnectQueue: [...appConnectQueue, request] });
+      return;
+    }
+    case "appSign": {
+      const request = { linkId: route.linkId, returnsTo: route.returnsTo };
+      const { appConnect, appSign, appSignQueue } = ui.get();
+      if (appSign?.linkId === request.linkId || appSignQueue.some((q) => q.linkId === request.linkId)) return;
+      if (appSign === null && appConnect === null) ui.set({ appSign: request, detail: null });
+      else ui.set({ appSignQueue: [...appSignQueue, request] });
       return;
     }
     default:
@@ -200,7 +233,7 @@ export async function openLinkText(
   text: string,
   options?: { only?: "appConnect" },
 ): Promise<string | null> {
-  if (options?.only === "appConnect" && isInvitationLink(text)) {
+  if (options?.only === "appConnect" && (isInvitationLink(text) || /^dashpay:\/\/sign(?:[/?#]|$)/i.test(text.trim()))) {
     return t("dashpay.connect.entry.notConnectLink");
   }
   try {
@@ -221,6 +254,17 @@ export async function openLinkText(
   } catch (e) {
     return errorMessage(e);
   }
+}
+
+/** A tapped phone notification (shell/notices.rs): its payment's details or its contact, in the
+ * wallet it came from. Nothing during setup, a wipe or a switch, nor for a wallet this network does
+ * not hold (removed, or a notification from before a wipe or a network switch). */
+export function openTarget(target: OpenTarget, walletIds: readonly string[]) {
+  const { switching, wiping, onboarding, walletId } = ui.get();
+  if (switching || wiping || onboarding || !walletIds.includes(target.walletId)) return;
+  if (walletId !== target.walletId) switchWallet(target.walletId);
+  if (target.kind === "transaction") ui.set({ detail: target.txid });
+  else navigate("contacts", { contact: target.contact, addContact: null, contactPrefill: null });
 }
 
 /** Carries out a menu or tray command. A route command closes an open dialog first, as a link
@@ -256,7 +300,7 @@ export function runCommand(command: ShellCommand, lock: () => void) {
       ui.set({ onboarding: true, dialog: null, detail: null });
       return;
     case "recoveryPhrase":
-      ui.set({ dialog: "recoveryPhrase", recoveryWallet: null });
+      ui.set({ dialog: "recoveryPhrase", recoveryWallet: null, recoveryBackup: false });
   }
 }
 
@@ -369,6 +413,13 @@ export function useShellBridge(backend: Backend, network: string, trace: boolean
     const unlisten = backend.onShellEvent((event) => {
       if (event.kind === "linksPending") void take();
       else if (event.kind === "command" && (handlesLock || event.command.kind !== "lock")) runCommand(event.command, lockNow);
+      else if (event.kind === "open") {
+        const { target } = event;
+        walletIdsPastLock(backend).then(
+          (ids) => openTarget(target, ids),
+          () => {},
+        );
+      }
     });
     // The first take once the listener is in: a link queued in between still gets heard.
     void unlisten

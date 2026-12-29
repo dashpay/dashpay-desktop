@@ -28,7 +28,7 @@ use super::profile::{
 };
 use super::profiles::{
     BUILT_IN_LIMITS, ProfileDocument, ProfileProperties, bundled_schema, check_contract,
-    contract_limits, limits, merged, normalized, schema_of, update,
+    contract_limits, limits, merged, normalized, remember, schema_of, update,
 };
 use super::registration_flow::b58;
 use super::requests::tests::{Fixture, keys, wait_until};
@@ -37,8 +37,9 @@ use crate::{EngineEvent, PlatformChange};
 const ME: u8 = 1;
 /// A contact of ours.
 const ERIN: u8 = 5;
-/// Unknown to the wallet.
+/// Unknown to the wallet until a test says otherwise.
 const DAVE: u8 = 4;
+const OSCAR: u8 = 21;
 
 fn edit(display_name: Option<&str>, public_message: Option<&str>) -> ProfileEdit {
     ProfileEdit {
@@ -469,10 +470,9 @@ fn an_avatar_candidate_sets_the_three_fields() {
 }
 
 /// A session with a test pipeline, and Dave publishing an avatar on
-/// Platform (the wallet holds nothing of him). The local server speaks
-/// plain HTTP to the `https` URL a profile must show, so a fetch of it
-/// fails, counted at the listener: the verdicts are the pipeline's
-/// (avatar_tests.rs).
+/// Platform. The local server speaks plain HTTP to the `https` URL a profile
+/// must show, so a fetch of it fails, counted at the listener: the verdicts
+/// are the pipeline's (avatar_tests.rs).
 struct DavesAvatar {
     server: super::avatar_tests::Server,
     /// The session's pipeline, the URL Dave's profile publishes, and the
@@ -483,7 +483,14 @@ struct DavesAvatar {
     _tmp: tempfile::TempDir,
 }
 
+/// [`publish_daves_avatar`], Dave a contact the wallet holds no profile of.
 fn with_daves_avatar(f: &Fixture) -> DavesAvatar {
+    use super::contacts_tests::established_contact;
+    f.with_me(|m, _| m.apply_established_contact(established_contact(DAVE, 1_000, 2_000)));
+    publish_daves_avatar(f)
+}
+
+fn publish_daves_avatar(f: &Fixture) -> DavesAvatar {
     use super::avatar::Pipeline;
     use super::avatar_cache::ThumbDir;
     use super::avatar_fetch::NameResolver;
@@ -579,42 +586,139 @@ fn the_pictures_toggle_holds_at_the_session() {
     assert_eq!(p.server.connections(), connections, "the failure is kept");
 }
 
-/// D43, #1700: a user this wallet sent a request to, whose profile the
-/// library does not fetch (only contacts' and incoming requests'), has the
-/// picture read from Platform as a stranger's is; a held profile is used
-/// without a read.
+impl DavesAvatar {
+    /// A profile the library holds, with the picture Dave publishes.
+    fn held_profile(&self) -> DashPayProfile {
+        use platform_wallet::wallet::identity::{
+            calculate_avatar_hash, calculate_dhash_fingerprint,
+        };
+        DashPayProfile {
+            avatar_url: Some(self.url.clone()),
+            avatar_hash: Some(calculate_avatar_hash(&self.picture)),
+            avatar_fingerprint: Some(calculate_dhash_fingerprint(&self.picture).unwrap()),
+            ..Default::default()
+        }
+    }
+}
+
+/// D44: a picture is read for an accepted contact only. A stranger's, a sent
+/// request's and a received one's reach neither Platform nor the avatar
+/// host, whether or not the wallet holds their profile; once the request is
+/// accepted the picture is read.
 #[test]
-fn a_sent_requests_picture_is_read_from_platform() {
+fn a_picture_is_read_once_the_request_is_accepted() {
     use super::contacts_tests::request;
     use super::errors::AvatarError;
     let f = fixture();
-    let p = with_daves_avatar(&f);
+    let p = publish_daves_avatar(&f);
+    let before = f.profile_reads();
+    let avatar = |n: u8| f.engine.block_on(f.read_avatar(n));
+    assert_eq!(avatar(DAVE), Ok(None), "a stranger");
     f.with_me(|m, persister| {
         m.add_sent_contact_request(request(ME, DAVE, 1_000_000), persister)
             .unwrap()
     });
-    let before = f.profile_reads();
-    let avatar = |n: u8| f.engine.block_on(f.read_avatar(n));
-    assert_eq!(avatar(DAVE), Err(AvatarError::FetchFailed));
-    assert_eq!(f.profile_reads(), before + 1);
-    assert!(p.server.connections() >= 1);
-
-    f.with_me(|m, persister| {
-        m.add_incoming_contact_request(request(ERIN, ME, 2_000_000), persister)
+    assert_eq!(avatar(DAVE), Ok(None), "a request sent");
+    let held = p.held_profile();
+    f.with_me(move |m, persister| {
+        m.add_incoming_contact_request(request(OSCAR, ME, 2_000_000), persister)
             .unwrap();
         m.dashpay_contact_profiles_mut().insert(
-            id(ERIN),
+            id(OSCAR),
             ContactProfileEntry {
-                profile: Some(DashPayProfile {
-                    display_name: Some("Erin".into()),
-                    ..Default::default()
-                }),
+                profile: Some(held),
                 checked_at_ms: 0,
             },
         );
     });
-    assert_eq!(avatar(ERIN), Ok(None));
+    assert_eq!(avatar(OSCAR), Ok(None), "a request received");
+    assert_eq!((f.profile_reads(), p.server.connections()), (before, 0));
+
+    f.with_me(|m, persister| {
+        m.add_incoming_contact_request(request(DAVE, ME, 3_000_000), persister)
+            .unwrap()
+    });
+    assert_eq!(avatar(DAVE), Err(AvatarError::FetchFailed), "a contact");
+    assert_eq!(f.profile_reads(), before + 1);
+    assert!(p.server.connections() >= 1);
+    f.with_me(|m, persister| {
+        m.add_sent_contact_request(request(ME, OSCAR, 4_000_000), persister)
+            .unwrap()
+    });
+    assert_eq!(avatar(OSCAR), Err(AvatarError::FetchFailed), "a contact");
     assert_eq!(f.profile_reads(), before + 1, "the held profile is used");
+}
+
+/// D44 for a picture in the cache, too: it is shown while its user is an
+/// accepted contact whom no identity of the wallet hides, never fetched
+/// again, and not shown to a read that a hiding overtakes.
+#[test]
+fn a_kept_picture_is_shown_for_a_contact_in_sight_only() {
+    use super::contacts_tests::{established_contact, request};
+    use super::requests::tests::identity;
+    const OTHER: u8 = 22;
+    let f = fixture();
+    let p = publish_daves_avatar(&f);
+    p.pipeline.seed(&p.url, &p.picture);
+    let shown = || f.engine.block_on(f.read_avatar(DAVE)).unwrap().is_some();
+    let hide = |hidden: bool| {
+        f.with_me(move |m, _| m.established_contact_mut(&id(DAVE)).unwrap().is_hidden = hidden);
+    };
+    let before = f.profile_reads();
+    assert!(!shown(), "a stranger");
+    assert_eq!(f.profile_reads(), before);
+    f.with_me(|m, _| m.apply_established_contact(established_contact(DAVE, 1_000, 2_000)));
+    assert!(shown(), "a contact");
+    hide(true);
+    assert!(!shown(), "a hidden contact");
+    hide(false);
+    assert!(shown(), "in sight again");
+
+    let toggle = f.s.platform.avatars.toggle();
+    let (reached, release) = super::avatar_tests::pause_at(&toggle, "thumbnail");
+    std::thread::scope(|scope| {
+        let read = scope.spawn(shown);
+        f.engine.block_on(reached).unwrap();
+        hide(true);
+        release.send(()).unwrap();
+        assert!(!read.join().unwrap(), "hidden while it was read");
+    });
+
+    // Another identity of the wallet has the contact too.
+    let (manager, wallet) = (f.s.manager().unwrap(), f.wallet);
+    f.engine.block_on(async move {
+        let wallet = manager.get_wallet(&wallet.0).await.unwrap();
+        let mut state = wallet.state_mut().await;
+        let identities = &mut state.identity_manager;
+        let other = identity(OTHER, keys(true), 0);
+        identities
+            .add_identity(other, 1, wallet.wallet_id(), wallet.persister())
+            .unwrap();
+        (identities.managed_identity_mut(&id(OTHER)).unwrap()).apply_established_contact(
+            platform_wallet::EstablishedContact::new(
+                id(DAVE),
+                request(OTHER, DAVE, 1_000),
+                request(DAVE, OTHER, 2_000),
+            ),
+        );
+    });
+    assert!(!shown(), "hidden by one identity");
+    hide(false);
+    assert!(shown(), "hidden by none");
+    let (manager, wallet) = (f.s.manager().unwrap(), f.wallet);
+    f.engine.block_on(async move {
+        let wallet = manager.get_wallet(&wallet.0).await.unwrap();
+        let mut state = wallet.state_mut().await;
+        let other = (state.identity_manager.managed_identity_mut(&id(OTHER))).unwrap();
+        other.established_contact_mut(&id(DAVE)).unwrap().is_hidden = true;
+    });
+    assert!(!shown(), "hidden by the other identity");
+
+    // The owner's own picture needs no contact.
+    let held = p.held_profile();
+    f.with_me(move |m, persister| m.set_dashpay_profile(Some(held), persister));
+    assert!(f.engine.block_on(f.read_avatar(ME)).unwrap().is_some());
+    assert_eq!(p.server.connections(), 0);
 }
 
 /// An off while a read is about to read Platform holds for it (D33, D36):
@@ -822,11 +926,11 @@ fn a_kept_platform_failure_ends_with_its_epoch() {
     assert_eq!(f.profile_reads(), before + 1, "asked again");
 }
 
-/// Reads of one identity the wallet does not hold share one Platform read
+/// Reads of one contact held without a profile share one Platform read
 /// (D35): eight at once, the first held at Platform while the others queue,
 /// make one read.
 #[test]
-fn reads_of_one_unknown_identity_share_one_platform_read() {
+fn reads_of_one_contact_share_one_platform_read() {
     let f = fixture();
     let _p = with_daves_avatar(&f);
     let before = f.profile_reads();
@@ -844,7 +948,7 @@ fn reads_of_one_unknown_identity_share_one_platform_read() {
 }
 
 /// A failed Platform read is shared too (D35): with Platform down, eight
-/// reads at once of one unknown identity ask it once, and all fail.
+/// reads at once of one contact ask it once, and all fail.
 #[test]
 fn a_failed_platform_read_is_shared_with_the_reads_queued_behind_it() {
     use std::sync::atomic::AtomicU32;
@@ -1175,6 +1279,11 @@ fn every_shipped_dashpay_contract_passes_the_guard() {
         let profile = contract.document_type_for_name("profile").unwrap();
         let live = schema_of(profile.properties());
         assert_eq!(check_contract(Some(&live)), Ok(()), "protocol {v}");
+        assert_eq!(
+            super::tips::supported(Some(&live)).is_ok(),
+            v >= 14,
+            "protocol {v}"
+        );
     }
     assert_eq!(
         dashpay.into_iter().collect::<Vec<_>>(),
@@ -1211,4 +1320,465 @@ fn a_profile_platform_would_shape_otherwise_is_not_written() {
     *f.net.profile_schema.lock().unwrap() = Some(Some(fewer));
     f.update(edit(Some("Al"), None), &grant).unwrap();
     assert_eq!(f.document().unwrap().revision, 4);
+}
+
+#[test]
+fn profile_edits_never_sign_unverified_tip_fields() {
+    let f = fixture();
+    let grant = f.grant(DOCUMENT_10K_CREDITS);
+    f.net.profile_unverified.store(true, Ordering::SeqCst);
+    for name in [
+        "corePaymentAddress",
+        "platformPaymentAddress",
+        "shieldedAddress",
+    ] {
+        f.publish(properties([(name, Value::Bytes(vec![1; 20]))]), 3);
+        assert!(matches!(
+            f.update(edit(Some("Alice"), None), &grant),
+            Err(PlatformError::ProofInvalid)
+        ));
+        assert!(f.unused(&grant));
+        assert_eq!(f.document().unwrap().revision, 3);
+    }
+    f.publish(properties([("displayName", text("Al"))]), 3);
+    f.update(edit(Some("Alice"), None), &grant).unwrap();
+    assert_eq!(f.document().unwrap().revision, 4);
+}
+
+#[test]
+fn tip_edits_check_ownership_and_the_verified_revision_and_keep_other_fields() {
+    use super::{TipChange, TipKind};
+    let f = Fixture::with_platform_balance(u64::MAX / 2);
+    let network = f.s.vault.network();
+    let read = || super::tips::addresses(f.document().as_ref(), network);
+    let change = |kind, revision: String, address: Option<String>| {
+        let (net, wallet_id, grant) = (Arc::clone(&f.net), f.wallet, f.grant(DOCUMENT_10K_CREDITS));
+        let dp = f.s.dashpay(f.wallet);
+        f.engine.block_on(dp.on_wallet(move |s, _, w| async move {
+            update(
+                &*net,
+                &s,
+                &w,
+                (wallet_id, &b58(&id(ME))),
+                TipChange {
+                    revision,
+                    kind,
+                    address,
+                },
+                grant,
+            )
+            .await
+        }))
+    };
+    let dp = f.s.dashpay(f.wallet);
+    let preview = |kind| {
+        f.engine
+            .block_on(dp.preview_tip_address(b58(&id(ME)), kind))
+            .unwrap()
+    };
+    assert!(
+        f.engine
+            .block_on(dp.preview_tip_address(b58(&id(DAVE)), TipKind::Shielded))
+            .is_err()
+    );
+    let address = preview(TipKind::Core);
+    let current = f
+        .engine
+        .block_on(f.s.current_receive_address(f.wallet))
+        .unwrap()
+        .address;
+    assert_ne!(address, current);
+    assert_eq!(preview(TipKind::Core), address);
+    f.publish(
+        properties([
+            ("displayName", text("Alice")),
+            ("shieldedAddress", Value::Bytes(vec![1; 2])),
+        ]),
+        3,
+    );
+    let initial = read();
+    assert!(initial.shielded.is_none());
+    f.net.profile_unverified.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        change(
+            TipKind::Core,
+            initial.revision.clone(),
+            Some(address.clone())
+        ),
+        Err(PlatformError::ProofInvalid)
+    ));
+    f.net.profile_unverified.store(false, Ordering::SeqCst);
+    assert!(matches!(
+        change(
+            TipKind::Core,
+            initial.revision.clone(),
+            Some("not-a-dash-address".into())
+        ),
+        Err(PlatformError::InvalidArgument { .. })
+    ));
+    change(
+        TipKind::Core,
+        initial.revision.clone(),
+        Some(address.clone()),
+    )
+    .unwrap();
+    assert_eq!(read().core, Some(address.clone()));
+    assert!(change(TipKind::Core, initial.revision, None).is_err());
+    assert_eq!(
+        f.document().unwrap().properties["displayName"],
+        text("Alice")
+    );
+    assert_ne!(preview(TipKind::Core), address);
+    assert_ne!(
+        f.engine
+            .block_on(f.s.next_receive_address(f.wallet, None))
+            .unwrap()
+            .address,
+        address
+    );
+    let platform = preview(TipKind::Platform);
+    let receive = || {
+        f.engine
+            .block_on(dp.platform_receive_address())
+            .unwrap()
+            .address
+    };
+    assert_ne!(platform, receive());
+    change(TipKind::Platform, read().revision, Some(platform.clone())).unwrap();
+    assert_ne!(platform, receive());
+    assert_ne!(preview(TipKind::Platform), platform);
+    f.engine
+        .block_on(super::shielded_pool::on_pool(
+            &f.s,
+            f.wallet,
+            |_, lib| async move {
+                use super::shielded_pool::ShieldedLib;
+                assert!(lib.bind().await?.is_bound());
+                Ok(())
+            },
+        ))
+        .unwrap();
+    let shielded = |index| {
+        platform_wallet::profile_payment_address_to_string(
+            platform_wallet::ProfilePaymentAddressKind::Shielded,
+            &f.s.vault
+                .shielded_tip_address(&f.wallet.0, index)
+                .unwrap()
+                .1,
+            network,
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        change(TipKind::Shielded, read().revision, Some(shielded(1))),
+        Err(PlatformError::InvalidArgument { .. })
+    ));
+    change(TipKind::Shielded, read().revision, Some(shielded(0))).unwrap();
+    f.update(edit(Some("Edited"), None), &f.grant(DOCUMENT_10K_CREDITS))
+        .unwrap();
+    assert_eq!(read().core, Some(address.clone()));
+    change(TipKind::Core, read().revision, None).unwrap();
+    assert_eq!(read().core, None);
+    assert_eq!(read().platform, Some(platform.clone()));
+    assert_eq!(read().shielded, Some(shielded(0)));
+    change(TipKind::Platform, read().revision, None).unwrap();
+    change(TipKind::Shielded, read().revision, None).unwrap();
+    assert_eq!(read().platform, None);
+    assert_eq!(read().shielded, None);
+    assert_ne!(preview(TipKind::Platform), platform);
+    assert_ne!(preview(TipKind::Core), address);
+    assert_eq!(
+        f.document().unwrap().properties["displayName"],
+        text("Edited")
+    );
+}
+
+const FAR: u32 = 700;
+
+/// The address `FAR` past the wallet's receiving pool, and past its Platform
+/// payment pool: what a device with the same phrase may have handed out.
+fn far_addresses(f: &Fixture) -> (String, String) {
+    use key_wallet::AccountType;
+    use key_wallet::account::StandardAccountType;
+    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+    use key_wallet::managed_account::managed_account_type::ManagedAccountType;
+    let wallet_id = f.wallet;
+    let dp = f.s.dashpay(f.wallet);
+    let network = f.s.vault.network();
+    f.engine
+        .block_on(dp.on_wallet(move |_, manager, w| async move {
+            let core = {
+                let wm = manager.wallet_manager_arc();
+                let wm = wm.read().await;
+                let (wallet, info) = wm.get_wallet_and_info(&wallet_id.0).unwrap();
+                let source = wallet.key_source_for_account(AccountType::Standard {
+                    index: 0,
+                    standard_account_type: StandardAccountType::BIP44Account,
+                });
+                let account = &info.core_wallet.accounts.standard_bip44_accounts[&0];
+                let ManagedAccountType::Standard {
+                    external_addresses, ..
+                } = account.managed_account_type()
+                else {
+                    panic!("a standard account");
+                };
+                let mut pool = external_addresses.clone();
+                let ahead = pool.generate_addresses(FAR, &source).unwrap();
+                ahead.last().unwrap().address.to_string()
+            };
+            let platform = super::platform_moves::with_payment_pool(&w, |pool, source| {
+                let ahead = pool.clone().generate_addresses(FAR, source).unwrap();
+                Ok(ahead.last().unwrap().address.clone())
+            })
+            .await?;
+            let platform = dpp::address_funds::PlatformAddress::try_from(platform).unwrap();
+            Ok::<_, PlatformError>((core, platform.to_bech32m_string(network)))
+        }))
+        .unwrap()
+}
+
+impl Fixture {
+    /// The library's cached own profile, as a sync leaves it.
+    fn cache(&self, properties: ProfileProperties) {
+        let dp = self.s.dashpay(self.wallet);
+        self.engine
+            .block_on(dp.on_wallet(move |_, _, w| async move {
+                remember(&w, id(ME), &properties).await;
+                Ok::<_, PlatformError>(())
+            }))
+            .unwrap();
+    }
+
+    fn unowned(&self) -> Result<super::TipAddresses, PlatformError> {
+        let (net, wallet_id) = (Arc::clone(&self.net), self.wallet);
+        let dp = self.s.dashpay(self.wallet);
+        self.engine
+            .block_on(dp.on_wallet(move |s, _, w| async move {
+                super::tips::others(&*net, &s, &w, wallet_id, id(ME)).await
+            }))
+    }
+
+    fn core_synced(&self, synced: bool) {
+        *self.s.hub.restore.core_synced.lock().unwrap() = Some(synced);
+    }
+}
+
+fn published(
+    f: &Fixture,
+    core: Option<&str>,
+    platform: Option<&str>,
+    shielded: Option<[u8; 43]>,
+) -> ProfileProperties {
+    use platform_wallet::{ProfilePaymentAddressKind as Kind, profile_payment_address_from_string};
+    let network = f.s.vault.network();
+    let bytes = |kind, a: &str| {
+        Value::Bytes(profile_payment_address_from_string(kind, a, network).unwrap())
+    };
+    let mut out = properties([("displayName", text("Alice"))]);
+    if let Some(a) = core {
+        out.insert("corePaymentAddress".into(), bytes(Kind::Core, a));
+    }
+    if let Some(a) = platform {
+        out.insert("platformPaymentAddress".into(), bytes(Kind::Platform, a));
+    }
+    if let Some(raw) = shielded {
+        out.insert("shieldedAddress".into(), Value::Bytes(raw.to_vec()));
+    }
+    out
+}
+
+fn elsewhere(f: &Fixture) -> (String, String, [u8; 43]) {
+    use platform_wallet::{ProfilePaymentAddressKind as Kind, profile_payment_address_to_string};
+    let network = f.s.vault.network();
+    let mut hash = vec![0];
+    hash.extend([9; 20]);
+    let show = |kind| profile_payment_address_to_string(kind, &hash, network).unwrap();
+    let other = platform_wallet::wallet::shielded::OrchardKeySet::from_seed(&[9; 64], network, 0)
+        .unwrap()
+        .default_address
+        .to_raw_address_bytes();
+    (show(Kind::Core), show(Kind::Platform), other)
+}
+
+/// Every address the wallet's keys give is its own, one another device with
+/// the same phrase handed out included, and none costs a Platform read.
+#[test]
+fn addresses_of_the_wallets_keys_are_its_own_wherever_they_were_handed_out() {
+    use platform_wallet::wallet::shielded::AccountViewingKeys;
+    one_test_at_a_time();
+    let f = Fixture::with_platform_balance(u64::MAX / 2);
+    f.core_synced(true);
+    let dp = f.s.dashpay(f.wallet);
+    let near = |kind| {
+        (f.engine)
+            .block_on(dp.preview_tip_address(b58(&id(ME)), kind))
+            .unwrap()
+    };
+    let (core, platform) = far_addresses(&f);
+    let tip = f.s.vault.shielded_tip_address(&f.wallet.0, 0).unwrap().1;
+    let main =
+        AccountViewingKeys::from_fvk_bytes(&f.s.vault.shielded_viewing_key(&f.wallet.0).unwrap())
+            .unwrap();
+    let another = main.contact_address(&[1; 32], &[2; 32], 3);
+    let reads = f.net.profile_reads.load(Ordering::SeqCst);
+    let none = published(&f, None, None, None);
+    for own in [
+        none,
+        published(
+            &f,
+            Some(&near(super::TipKind::Core)),
+            Some(&near(super::TipKind::Platform)),
+            Some(tip),
+        ),
+        published(
+            &f,
+            Some(&core),
+            Some(&platform),
+            Some(main.default_address.to_raw_address_bytes()),
+        ),
+        published(&f, None, None, Some(another.to_raw_address_bytes())),
+    ] {
+        f.cache(own);
+        let found = f.unowned().unwrap();
+        assert_eq!(
+            (found.core, found.platform, found.shielded),
+            (None, None, None)
+        );
+    }
+    assert_eq!(f.net.profile_reads.load(Ordering::SeqCst), reads);
+}
+
+/// Another wallet's address is named only as Platform proves it now, and a
+/// Core one not before the wallet has caught up.
+#[test]
+fn an_address_of_another_wallet_is_named_once_platform_confirms_it() {
+    one_test_at_a_time();
+    let f = Fixture::with_platform_balance(u64::MAX / 2);
+    let (core, platform, shielded) = elsewhere(&f);
+    let theirs = published(&f, Some(&core), Some(&platform), Some(shielded));
+    f.cache(theirs.clone());
+    f.publish(theirs, 4);
+
+    f.core_synced(false);
+    let found = f.unowned().unwrap();
+    assert_eq!(found.core, None, "not caught up");
+    assert_eq!(found.platform.as_deref(), Some(platform.as_str()));
+    assert!(found.shielded.is_some());
+
+    f.core_synced(true);
+    let found = f.unowned().unwrap();
+    assert_eq!(found.core.as_deref(), Some(core.as_str()));
+    assert!(found.revision.ends_with(":4"));
+    // A block being fetched takes nothing back.
+    f.core_synced(false);
+    assert_eq!(f.unowned().unwrap().core, Some(core));
+
+    f.net.profile_unverified.store(true, Ordering::SeqCst);
+    assert!(matches!(f.unowned(), Err(PlatformError::ProofInvalid)));
+    f.net.profile_unverified.store(false, Ordering::SeqCst);
+
+    // Put right elsewhere since the last sync.
+    f.publish(published(&f, None, None, None), 5);
+    let found = f.unowned().unwrap();
+    assert_eq!(
+        (found.core, found.platform, found.shielded),
+        (None, None, None)
+    );
+}
+
+/// Core reads caught up while a wallet's own scan is still behind it: one
+/// just added, or rewound since that reading. Its pool may not reach an
+/// address of its own yet, so none is called another's.
+#[test]
+fn a_core_address_waits_for_this_wallets_own_scan() {
+    use dash_spv::{BlockHeadersProgress, FiltersProgress, SyncProgress, SyncState};
+    one_test_at_a_time();
+    let f = Fixture::with_platform_balance(u64::MAX / 2);
+    let mut headers = BlockHeadersProgress::default();
+    headers.update_target_height(100);
+    headers.update_tip_height(100);
+    headers.set_state(SyncState::Synced);
+    let mut filters = FiltersProgress::default();
+    filters.update_target_height(100);
+    filters.update_committed_height(100);
+    filters.set_state(SyncState::Synced);
+    let mut progress = SyncProgress::default();
+    progress.update_headers(headers);
+    progress.update_filters(filters);
+    f.s.hub.tracker().set_running(true);
+    f.s.hub.pin_progress(&progress);
+    assert!(f.s.hub.tracker().caught_up());
+
+    let (other, _, _) = elsewhere(&f);
+    let owns_at = |height: u32| {
+        f.engine.block_on(async {
+            let wm = f.s.manager().unwrap().wallet_manager_arc();
+            let mut wm = wm.write().await;
+            let info = wm.get_wallet_info_mut(&f.wallet.0).unwrap();
+            crate::events::set_checkpoint(&mut info.core_wallet, height);
+            drop(wm);
+            f.s.owns_core_address(f.wallet, &other).await.unwrap()
+        })
+    };
+    assert_eq!(owns_at(99), None);
+    assert_eq!(owns_at(100), Some(false));
+    assert_eq!(owns_at(101), Some(false), "ahead of the last reading");
+    assert_eq!(owns_at(40), None, "rewound");
+}
+
+/// Several addresses go back in one update, and only the wallet's own.
+#[test]
+fn own_addresses_replace_others_in_one_update() {
+    use super::{TipChange, TipKind};
+    one_test_at_a_time();
+    let f = Fixture::with_platform_balance(u64::MAX / 2);
+    f.core_synced(true);
+    let (core, platform, _) = elsewhere(&f);
+    let theirs = published(&f, Some(&core), Some(&platform), None);
+    f.cache(theirs.clone());
+    f.publish(theirs, 4);
+    let revision = f.unowned().unwrap().revision;
+    let dp = f.s.dashpay(f.wallet);
+    let own = |kind| {
+        (f.engine)
+            .block_on(dp.preview_tip_address(b58(&id(ME)), kind))
+            .unwrap()
+    };
+    let replace = |changes: Vec<TipChange>| {
+        let (net, wallet_id, grant) = (Arc::clone(&f.net), f.wallet, f.grant(DOCUMENT_10K_CREDITS));
+        let dp = f.s.dashpay(f.wallet);
+        f.engine.block_on(dp.on_wallet(move |s, _, w| async move {
+            update(&*net, &s, &w, (wallet_id, &b58(&id(ME))), changes, grant).await
+        }))
+    };
+    let change = |kind, address: String| TipChange {
+        revision: revision.clone(),
+        kind,
+        address: Some(address),
+    };
+    let refused = replace(vec![
+        change(TipKind::Core, own(TipKind::Core)),
+        change(TipKind::Platform, platform),
+    ]);
+    assert!(matches!(
+        refused,
+        Err(PlatformError::InvalidArgument { .. })
+    ));
+    assert_eq!(f.net.writes(), 0);
+
+    let (core, platform) = (own(TipKind::Core), own(TipKind::Platform));
+    replace(vec![
+        change(TipKind::Core, core.clone()),
+        change(TipKind::Platform, platform.clone()),
+    ])
+    .unwrap();
+    assert_eq!(f.net.writes(), 1);
+    let now = super::tips::addresses(f.document().as_ref(), f.s.vault.network());
+    assert_eq!((now.core, now.platform), (Some(core), Some(platform)));
+    assert_eq!(
+        f.document().unwrap().properties["displayName"],
+        text("Alice")
+    );
+    let found = f.unowned().unwrap();
+    assert_eq!((found.core, found.platform), (None, None));
 }

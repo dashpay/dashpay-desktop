@@ -79,7 +79,7 @@ describe("In progress (§1.10)", () => {
       "Registration · Abandoned",
     );
     expect(t(`${I}.abandoned`)).toBe(
-      "The coins this transaction spent are available again. It may still confirm if it reached the network. To make sure it never does, send one of its coins to yourself.",
+      "Its coins are available again. To make sure it never confirms, send one of them to yourself.",
     );
   });
 

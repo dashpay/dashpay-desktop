@@ -6,15 +6,18 @@
 // Pay waits for a re-read of Mine and, if the proposal is there, sends the user to it (D34). Once
 // paid, the proposal is the engine's (Mine shows it and resumes it after a restart, D27).
 
+import { summaryMark } from "../../components/stepSummary";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { isAppError } from "../../api/backend";
 import { lockGeneration, refusedWhileLocked, walletGateClosed } from "../../api/lockGate";
 import type { MyProposal, NetworkInfo, ProposalDraft, ProposalFieldName, ProposalPreview, WalletSummary } from "../../api/generated/types";
 import { useBackend } from "../../api/queries";
-import { AmountText, DashButton } from "../../components/basics";
+import { AmountText, DashButton, SlotLabel } from "../../components/basics";
 import { DetailRow } from "../../components/detail";
 import { LoadingState } from "../../components/history";
+import { usePinsFeet } from "../../components/pinnedFoot";
+import { SelectMenu } from "../../components/SelectMenu";
 import { Sheet } from "../../components/sheet";
 import { useDisplay } from "../../format/display";
 import {
@@ -41,7 +44,7 @@ import { useT } from "../../i18n";
 import { useAmountField } from "../pay/form";
 import { failureText } from "../pay/model";
 import { useNowSecs } from "./common";
-import { CredentialField, useCredential } from "./credential";
+import { CredentialField, CredentialFoot, typesPassphrase, useCredential } from "./credential";
 
 type Step = 1 | 2 | 3;
 const STEPS = [
@@ -101,6 +104,11 @@ export function CreateProposalSheet({
   const [errors, setErrors] = useState<FieldErrors>({});
   const [general, setGeneral] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Pay's re-read of the figures, before the grant is asked for: the sheet may be left (or Back
+  // pressed) meanwhile, which ends the press. `phase` and `presses` are read in the same tick as a press.
+  const [rereading, setRereading] = useState(false);
+  const phase = useRef<"idle" | "reread" | "write">("idle");
+  const presses = useRef(0);
   /** The preview the review shows, for the draft it was read for: the first one, then only Pay's
    *  own re-read moves it, never a background one (an engine event re-reads every query), so what
    *  the user confirms is what they saw (D33). A draft that changes on the review (its first
@@ -109,6 +117,10 @@ export function CreateProposalSheet({
   const [firstMoved, setFirstMoved] = useState(false);
   /** Pay's re-read found other figures than the review showed: they need a fresh confirm (D33). */
   const [feeChanged, setFeeChanged] = useState(false);
+  const feeNotice = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (feeChanged) feeNotice.current?.scrollIntoView({ block: "center" });
+  }, [feeChanged, reviewed]);
   const mine = useMyProposals(wallet.walletId);
   const [after, setAfter] = useState<AfterFailure | null>(null);
   /** The engine refused the draft before anything was paid. */
@@ -147,6 +159,9 @@ export function CreateProposalSheet({
     t(`masternodes.governance.createSheet.ask`),
     figures ? feeGrantCap(figures) : null,
   );
+  const pinsFeet = usePinsFeet();
+  /** The review asks its passphrase beside its actions, in a window. */
+  const footed = pinsFeet && step === 3 && !!draft && !!figures && !preview.isPending && typesPassphrase(credential);
   /** The draft on screen now, for a press whose awaits outlive it. */
   const shownKey = useRef(draftKey);
   shownKey.current = draftKey;
@@ -162,8 +177,11 @@ export function CreateProposalSheet({
   useEffect(() => {
     // Read once per failed preview, [Pay]'s re-read included.
     if (step !== 3 || !preview.isError) return;
-    if (!refuseFields(preview.error)) setGeneral(governanceErrorText(preview.error) ?? failureText(preview.error, shown.chain, shown.amountUnit));
+    if (!refuseFields(preview.error)) setGeneral(isAppError(preview.error) && preview.error.code === "platform.timeout" ? t("common.tookTooLong") : governanceErrorText(preview.error) ?? failureText(preview.error, shown.chain, shown.amountUnit));
   }, [preview.isError, preview.error]);
+
+  // The first read of the figures ended at the engine's bound: Pay reads them again in place.
+  const readAgain = step === 3 && !figures && preview.isError && !preview.isFetching && isAppError(preview.error) && preview.error.code === "platform.timeout";
 
   const next = async () => {
     setGeneral(null);
@@ -243,10 +261,16 @@ export function CreateProposalSheet({
     // Once the sheet closes or a lock comes, nothing this press started may pay.
     const gen = lockGeneration();
     const departed = () => !mounted.current || walletGateClosed() || lockGeneration() !== gen;
+    const press = ++presses.current;
     setBusy(true);
     setGeneral(null);
+    phase.current = "reread";
+    setRereading(true);
     try {
       const r = await preview.refetch();
+      if (presses.current !== press) return;
+      phase.current = "write";
+      if (mounted.current) setRereading(false);
       if (departed()) return;
       if (r.isError || !r.data) return; // the preview's effect says why
       if (shownKey.current !== draftKey) return; // the draft moved on (D33): its own review
@@ -272,6 +296,7 @@ export function CreateProposalSheet({
         if (refusedWhileLocked(e) || !mounted.current || refuseFields(e)) return;
         const existing = inProgressRefusal(e);
         if (existing !== undefined) {
+          phase.current = "idle";
           setBusy(false);
           await showExisting(existing);
           return;
@@ -279,6 +304,7 @@ export function CreateProposalSheet({
         credential.setError(governanceErrorText(e) ?? failureText(e, shown.chain, shown.amountUnit));
         // `after` keeps Pay and Back off; the sheet may close while Mine is read.
         // (A refusal, above, keeps Pay off and leaves Back on.)
+        phase.current = "idle";
         setBusy(false);
         await checkMine(draft, known);
         return;
@@ -288,9 +314,31 @@ export function CreateProposalSheet({
     } catch (e) {
       if (mounted.current) credential.setError(governanceErrorText(e) ?? failureText(e, shown.chain, shown.amountUnit));
     } finally {
-      if (mounted.current) setBusy(false);
+      if (presses.current === press) {
+        phase.current = "idle";
+        if (mounted.current) {
+          setRereading(false);
+          setBusy(false);
+        }
+      }
     }
   };
+  /** Ends Pay's re-read if one runs, its press then asking for nothing; `false` once that press's
+   * grant is asked for, or while another call holds the sheet. */
+  const leaveReread = () => {
+    if (phase.current === "write") return false;
+    if (phase.current === "reread") {
+      phase.current = "idle";
+      presses.current += 1;
+      setRereading(false);
+      setBusy(false);
+      return true;
+    }
+    return !busy;
+  };
+  // The PIN step can be left by closing while no PIN is checked: the press waiting on it ends with it.
+  const close = () => ((credential.stepOpen && !credential.answering) || leaveReread()) && onClose();
+
 
   const fieldProps = (f: ProposalFieldName) => ({
     "aria-invalid": errors[f] ? true : undefined,
@@ -306,7 +354,7 @@ export function CreateProposalSheet({
   const firstSb = sb.find((s) => s.height === first);
   const lastSb = sb[sb.findIndex((s) => s.height === first) + count - 1];
   const total = amount.duffs ? amount.duffs * count : null;
-  const notice = budgetNotice(info.data, (d) => `${shown.compact(d)} ${shown.name}`);
+  const notice = budgetNotice(info.data, (d) => shown.briefWithUnit(d));
   const strong = (children: ReactNode) => <strong>{children}</strong>;
   const paidTo = draft && (
     <span className="mono" title={draft.paymentAddress}>
@@ -321,13 +369,11 @@ export function CreateProposalSheet({
         <label className={`mg-field mg-span ${errors.name ? "has-error" : ""}`}>
           {t("masternodes.governance.createSheet.name")}
           <input data-testid="create-name" className="mono" value={name} maxLength={40} autoComplete="off" data-autofocus onChange={(e) => setName(e.target.value)} {...fieldProps("name")} />
-          <span className="mg-field-help">{GovText.nameHelp}</span>
           {fieldError("name")}
         </label>
         <label className={`mg-field mg-span ${errors.url ? "has-error" : ""}`}>
           {t("masternodes.governance.createSheet.link")}
           <input data-testid="create-url" value={url} placeholder="https://" onChange={(e) => setUrl(e.target.value)} {...fieldProps("url")} />
-          <span className="mg-field-help">{GovText.linkHelp}</span>
           {fieldError("url")}
           {fieldError("payload")}
         </label>
@@ -344,30 +390,35 @@ export function CreateProposalSheet({
           </p>
         ) : (
           <div className="mg-form">
-            <label className="mg-field">
-              {t("masternodes.governance.createSheet.firstPayment")}
-              <select data-testid="create-first" value={first ?? ""} onChange={(e) => setFirst(Number(e.target.value))} {...fieldProps("first_payment")}>
-                {sb.map((s) => (
-                  <option key={s.height} value={s.height}>
-                    {superblockOption(s)}
-                  </option>
-                ))}
-              </select>
-              <span className="mg-field-help">{GovText.firstPaymentHelp}</span>
+            <div className="mg-field">
+              <span id={`${id}-first-label`}>{t("masternodes.governance.createSheet.firstPayment")}</span>
+              <SelectMenu
+                testId="create-first"
+                label={t("masternodes.governance.createSheet.firstPayment")}
+                labelledBy={`${id}-first-label`}
+                value={first ?? 0}
+                options={sb.map((s) => ({ value: s.height, label: superblockOption(s) }))}
+                onChange={setFirst}
+                invalid={!!errors.first_payment}
+                describedBy={fieldProps("first_payment")["aria-describedby"]}
+              />
               {fieldError("first_payment")}
-            </label>
-            <label className="mg-field">
-              {t("masternodes.governance.createSheet.count")}
-              <select data-testid="create-count" value={count} onChange={(e) => setCount(Number(e.target.value))} {...fieldProps("payment_count")}>
-                {Array.from({ length: MAX_PAYMENTS }, (_, i) => i + 1).map((n) => (
-                  <option key={n} value={n}>
-                    {n}
-                  </option>
-                ))}
-              </select>
+            </div>
+            <div className="mg-field">
+              <span id={`${id}-count-label`}>{t("masternodes.governance.createSheet.count")}</span>
+              <SelectMenu
+                testId="create-count"
+                label={t("masternodes.governance.createSheet.count")}
+                labelledBy={`${id}-count-label`}
+                value={count}
+                options={Array.from({ length: MAX_PAYMENTS }, (_, i) => ({ value: i + 1, label: String(i + 1) }))}
+                onChange={setCount}
+                invalid={!!errors.payment_count}
+                describedBy={fieldProps("payment_count")["aria-describedby"]}
+              />
               <span className="mg-field-help">{lastPaymentText(sb, first, count)}</span>
               {fieldError("payment_count")}
-            </label>
+            </div>
             <label className={`mg-field ${errors.payment_amount ? "has-error" : ""}`}>
               {t("masternodes.governance.createSheet.amount")}
               <span className="mg-field-row">
@@ -389,12 +440,19 @@ export function CreateProposalSheet({
                 {total !== null ? shown.withUnit(total) : "—"}
               </span>
             </div>
-            <label className={`mg-field mg-span ${errors.payment_address ? "has-error" : ""}`}>
-              {t("masternodes.governance.createSheet.payTo")}
-              <select data-testid="create-pay-to" value={payTo} onChange={(e) => setPayTo(e.target.value as "new" | "other")}>
-                <option value="new">{t("masternodes.governance.createSheet.newAddress")}</option>
-                <option value="other">{t("masternodes.governance.createSheet.otherAddress")}</option>
-              </select>
+            <div className={`mg-field mg-span ${errors.payment_address ? "has-error" : ""}`}>
+              <span id={`${id}-pay-to-label`}>{t("masternodes.governance.createSheet.payTo")}</span>
+              <SelectMenu
+                testId="create-pay-to"
+                label={t("masternodes.governance.createSheet.payTo")}
+                labelledBy={`${id}-pay-to-label`}
+                value={payTo}
+                options={[
+                  { value: "new" as const, label: t("masternodes.governance.createSheet.newAddress") },
+                  { value: "other" as const, label: t("masternodes.governance.createSheet.otherAddress") },
+                ]}
+                onChange={setPayTo}
+              />
               {payTo === "other" && (
                 <input
                   data-testid="create-address"
@@ -407,7 +465,7 @@ export function CreateProposalSheet({
                 />
               )}
               {fieldError("payment_address")}
-            </label>
+            </div>
           </div>
         )}
         {choice.notice && first === choice.height && (
@@ -429,7 +487,7 @@ export function CreateProposalSheet({
           <LoadingState testId="create-preview-loading" text={t("masternodes.governance.createSheet.checking")} />
         ) : figures && draft ? (
           <>
-            <dl className="detail-list card-l1" data-testid="create-review">
+            <dl className="detail-list card-l1" data-testid="create-review" {...summaryMark(t("components.pinStep.createProposal"), draft.name, shown.withUnit(feeGrantCap(figures)))}>
               <DetailRow label={t("masternodes.governance.createSheet.name")}>
                 <span className="mono">{draft.name}</span>
               </DetailRow>
@@ -444,11 +502,11 @@ export function CreateProposalSheet({
                       ? "masternodes.governance.createSheet.reviewPaymentsTo"
                       : "masternodes.governance.createSheet.reviewPayments",
                   {
-                    amount: <AmountText text={shown.compact(draft.paymentAmount)} unitName={shown.name} />,
+                    amount: <AmountText text={shown.exact(draft.paymentAmount)} unitName={shown.name} />,
                     count: String(draft.paymentCount),
                     first: firstSb ? shortDate(firstSb.estimatedTime) : "",
                     last: lastSb ? shortDate(lastSb.estimatedTime) : "",
-                    total: <AmountText text={shown.compact(draft.paymentAmount * draft.paymentCount)} unitName={shown.name} />,
+                    total: <AmountText text={shown.exact(draft.paymentAmount * draft.paymentCount)} unitName={shown.name} />,
                   },
                 )}
               </DetailRow>
@@ -457,12 +515,12 @@ export function CreateProposalSheet({
               </DetailRow>
               <DetailRow label={t("masternodes.governance.createSheet.fee")} testId="create-review-fee">
                 {t.rich("masternodes.governance.createSheet.feeValue", {
-                  fee: <AmountText text={shown.full(figures.fee)} unitName={shown.name} />,
-                  networkFee: <AmountText text={shown.full(figures.networkFee)} unitName={shown.name} />,
+                  fee: <AmountText text={shown.exact(figures.fee)} unitName={shown.name} />,
+                  networkFee: <AmountText text={shown.exact(figures.networkFee)} unitName={shown.name} />,
                 })}
               </DetailRow>
               <DetailRow label={t("masternodes.governance.createSheet.youPay")} testId="create-review-total">
-                <AmountText text={shown.full(feeTotal(figures))} unitName={shown.name} />
+                <AmountText text={shown.exact(feeTotal(figures))} unitName={shown.name} />
               </DetailRow>
             </dl>
             {firstMoved && firstSb && (
@@ -471,20 +529,14 @@ export function CreateProposalSheet({
               </p>
             )}
             {feeChanged && (
-              <p className="mg-notice mg-notice-warning" role="alert" data-testid="create-fee-changed">
+              <p ref={feeNotice} className="mg-notice mg-notice-warning" role="alert" data-testid="create-fee-changed">
                 {t("masternodes.governance.createSheet.feeChanged", { networkFee: shown.withUnit(figures.networkFee), total: shown.withUnit(feeTotal(figures)) })}
               </p>
             )}
-            <details className="disclosure card-l1">
-              <summary>{t("masternodes.governance.createSheet.json")}</summary>
-              <pre className="mono mg-json" data-testid="create-json">
-                {figures.dataJson}
-              </pre>
-            </details>
             <p className="mg-notice mg-notice-warning" data-testid="create-fee-warning">
               <strong>{t("masternodes.governance.feeWarning", { fee: PROPOSAL_FEE })}</strong> {GovText.feeAfter}
             </p>
-            <CredentialField c={credential} busy={busy} testId="create" className="mg-create-credential" />
+            {!footed && <CredentialField c={credential} busy={busy} testId="create" className="mg-create-credential" />}
             {after?.kind === "checking" && <LoadingState testId="create-checking" text={t("masternodes.governance.createSheet.checkingMade")} />}
             {after?.kind === "created" && (
               <div className="mg-notice mg-notice-warning" role="alert" data-testid="create-already-made">
@@ -521,12 +573,19 @@ export function CreateProposalSheet({
     );
 
   const current = STEPS.find((s) => s.n === step)!;
+  const tryAgain = t("masternodes.governance.tryAgain");
+  const payLabel = busy ? t("masternodes.governance.createSheet.paying") : t("masternodes.governance.createSheet.pay", { fee: `${shown.exact(figures?.fee ?? 100_000_000)} ${shown.name}` });
   return (
-    <Sheet title={t("masternodes.governance.createSheet.title")} width="large" testId="create-sheet" closable={!busy} focusKey={String(step)} onClose={onClose}>
+    <Sheet title={t("masternodes.governance.createSheet.title")} width="large" stepped testId="create-sheet" closable={!busy || rereading} focusKey={String(step)} onClose={close}>
       <form
         className="mg-sheet-body form-stack"
         onSubmit={(e) => {
           e.preventDefault();
+          if (readAgain) {
+            setGeneral(null);
+            void preview.refetch();
+            return;
+          }
           void (step === 3 ? create() : next());
         }}
       >
@@ -538,7 +597,7 @@ export function CreateProposalSheet({
               </li>
             ))}
           </ol>
-          <div className="mg-step" data-testid={`create-step-${step}`}>
+          <div className={footed ? "mg-step mg-create-review" : "mg-step"} data-testid={`create-step-${step}`}>
             <h3 className="mg-step-title">{t(`masternodes.governance.createSheet.${current.heading}`)}</h3>
             {body}
             <p className="form-problem" role="alert" data-testid="create-general">
@@ -546,41 +605,45 @@ export function CreateProposalSheet({
             </p>
           </div>
         </div>
-        <footer className="mg-sheet-footer">
-          <span className="mg-sheet-footer-note">
-            {t("masternodes.governance.createSheet.stepOf", { step: String(current.n), steps: String(STEPS.length) })}
-          </span>
-          <span className="mg-actions">
-            {step > 1 ? (
-              <DashButton
-                variant="tintedGray"
-                size="medium"
-                data-testid="create-back"
-                disabled={busy || (after !== null && !refused)}
-                onClick={() => {
-                  // A refusal paid nothing: the user may go back and rename, and Pay comes back.
-                  if (refused) setAfter(null);
-                  setStep((s) => (s - 1) as Step);
-                }}
-              >
-                {t("masternodes.governance.createSheet.back")}
-              </DashButton>
-            ) : (
-              <DashButton variant="tintedGray" size="medium" data-testid="create-cancel" onClick={onClose}>
-                {t("common.cancel")}
-              </DashButton>
-            )}
-            {step < 3 ? (
-              <DashButton type="submit" variant="filledBlue" size="medium" data-testid="create-continue" disabled={step === 2 && amountPending}>
-                {t("masternodes.governance.createSheet.continue")}
-              </DashButton>
-            ) : (
-              <DashButton type="submit" variant="filledBlue" size="medium" data-testid="create-pay" disabled={busy || after !== null || !figures || !credential.ready}>
-                {busy ? t("masternodes.governance.createSheet.paying") : t("masternodes.governance.createSheet.pay", { fee: `${shown.compact(figures?.fee ?? 100_000_000)} ${shown.name}` })}
-              </DashButton>
-            )}
-          </span>
-        </footer>
+        <CredentialFoot c={credential} asks={footed}>
+          {footed && <CredentialField c={credential} busy={busy} testId="create" className="mg-create-field" />}
+          <footer className="mg-sheet-footer">
+            <span className="mg-sheet-footer-note">
+              <span className="mg-step-of">{t("masternodes.governance.createSheet.stepOf", { step: String(current.n), steps: String(STEPS.length) })}</span>
+            </span>
+            <span className="mg-actions ph-footer is-pair">
+              {step > 1 ? (
+                <DashButton
+                  variant="tintedGray"
+                  size="medium"
+                  data-testid="create-back"
+                  disabled={(busy && !rereading) || (after !== null && !refused)}
+                  onClick={() => {
+                    if (!leaveReread()) return;
+                    // A refusal paid nothing: the user may go back and rename, and Pay comes back.
+                    if (refused) setAfter(null);
+                    setStep((s) => (s - 1) as Step);
+                  }}
+                >
+                  {t("masternodes.governance.createSheet.back")}
+                </DashButton>
+              ) : (
+                <DashButton variant="tintedGray" size="medium" data-testid="create-cancel" onClick={onClose}>
+                  {t("common.cancel")}
+                </DashButton>
+              )}
+              {step < 3 ? (
+                <DashButton type="submit" variant="filledBlue" size="medium" data-testid="create-continue" disabled={step === 2 && amountPending}>
+                  {t("masternodes.governance.createSheet.continue")}
+                </DashButton>
+              ) : (
+                <DashButton type="submit" variant="filledBlue" size="medium" data-testid="create-pay" disabled={!readAgain && (busy || after !== null || !figures || !credential.ready)} arm armKey={figures}>
+                  <SlotLabel label={readAgain ? tryAgain : payLabel} other={readAgain ? payLabel : tryAgain} />
+                </DashButton>
+              )}
+            </span>
+          </footer>
+        </CredentialFoot>
       </form>
     </Sheet>
   );

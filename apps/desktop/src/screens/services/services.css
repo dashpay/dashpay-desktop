@@ -1,0 +1,94 @@
+/* The first-use sheets: a headline of the sheet's own title, who runs the flow, and three points. */
+
+.sheet.sheet:is([data-testid="swap-services"], [data-testid="gift-services"]) > .sheet-header {
+  grid-template-columns: minmax(0, 1fr) 44px;
+  align-items: start;
+  padding: var(--dw-space-xl) var(--dw-space-m) 0;
+  padding-inline-start: var(--dw-space-xl);
+  border-bottom: 0;
+  background: none;
+}
+
+.sheet.sheet:is([data-testid="swap-services"], [data-testid="gift-services"]) > .sheet-header > .sheet-title {
+  grid-column: 1;
+  padding: var(--dw-space-s) 0 0;
+  font-size: var(--dw-type-title2-size);
+  font-weight: var(--dw-type-title2-weight);
+  line-height: var(--dw-type-title2-line);
+  text-align: start;
+  text-wrap: balance;
+}
+
+.sheet.sheet:is([data-testid="swap-services"], [data-testid="gift-services"]) > .sheet-header > .sheet-close {
+  grid-column: 2;
+}
+
+.sheet.sheet:is([data-testid="swap-services"], [data-testid="gift-services"]) > .sheet-body {
+  gap: 0;
+  padding-block-start: var(--dw-space-xs);
+  padding-inline: var(--dw-space-xl);
+}
+
+.services-names {
+  margin: 0;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+.services-points {
+  display: grid;
+  gap: var(--dw-space-xl);
+  margin: var(--dw-space-xxl) 0;
+  padding: 0;
+  list-style: none;
+}
+
+.services-points > li {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--dw-space-l);
+}
+
+.services-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-accent-tint);
+  color: var(--dw-role-text-link);
+}
+
+/* The set's glyphs are drawn by the phone's styles; a window draws them here. */
+.services-icon svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.services-point {
+  display: grid;
+  align-content: center;
+  gap: var(--dw-space-xxs);
+  min-height: 40px;
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+.services-point > strong {
+  color: var(--dw-role-text-primary);
+  font-weight: 600;
+}
+
+.services-point > span {
+  text-wrap: pretty;
+  color: var(--dw-role-text-secondary);
+}
+
+.services-actions {
+  display: grid;
+  gap: var(--dw-space-s);
+}

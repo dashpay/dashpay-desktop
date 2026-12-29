@@ -30,8 +30,10 @@ use crate::error::{AppCode, AppError};
 /// GitHub's "latest" is never a pre-release or a draft. A stable release
 /// carries no `latest.json`: copies of 0.3.0 read that one, with a key that
 /// must never sign again.
-pub const FEED_URL: &str = "https://github.com/PastaPastaPasta/dashwallet-desktop/releases/latest/download/stable-update.json";
-pub const STABLE_SIGNATURE_URL: &str = "https://github.com/PastaPastaPasta/dashwallet-desktop/releases/latest/download/stable-update.json.asc";
+pub const FEED_URL: &str =
+    "https://github.com/dashpay/dashpay-desktop/releases/latest/download/stable-update.json";
+pub const STABLE_SIGNATURE_URL: &str =
+    "https://github.com/dashpay/dashpay-desktop/releases/latest/download/stable-update.json.asc";
 
 /// The owner's OpenPGP public keys and their fingerprints, pinned at build
 /// time (`ci/release/pin-release-keys.sh`): the release key, which also
@@ -73,12 +75,14 @@ pub fn owner_keys() -> Result<&'static [OwnerKey], &'static Rejection> {
         .map(Vec::as_slice)
 }
 
-/// The release-candidate channel's feed: the `latest.json` of the rolling
-/// `dashpay-desktop-rc-feed` prerelease, which CI replaces on every release
-/// candidate tag (never with an older version).
-pub const CANDIDATE_FEED_URL: &str = "https://github.com/PastaPastaPasta/dashwallet-desktop/releases/download/dashpay-desktop-rc-feed/latest.json";
+/// The release-candidate channel's feed: `candidate/latest.json` on the
+/// branch `update-feed`, which CI replaces on every release candidate tag
+/// (never with an older version). It is not a release asset, so published
+/// releases can be immutable.
+pub const CANDIDATE_FEED_URL: &str =
+    "https://raw.githubusercontent.com/dashpay/dashpay-desktop/update-feed/candidate/latest.json";
 
-/// The candidate updater public key (minisign key ID 62E35E5FD661FA21), as
+/// The candidate updater public key (minisign key ID 204CD5E2247145F9), as
 /// `tauri signer generate` writes it. Its private key lives only in CI's
 /// `release-signing` environment; it verifies the candidate feed and nothing
 /// else. The stable track never trusts a minisign key.
@@ -100,8 +104,7 @@ const DOWNLOAD_USER_AGENT: &str = concat!("dashpay-desktop/", env!("CARGO_PKG_VE
 
 /// Where a candidate's packages come from: its own release on this
 /// repository, `…/releases/download/v<version>/<file>`.
-const RELEASES_DOWNLOAD: &str =
-    "https://github.com/PastaPastaPasta/dashwallet-desktop/releases/download/";
+const RELEASES_DOWNLOAD: &str = "https://github.com/dashpay/dashpay-desktop/releases/download/";
 
 /// Whether this copy of the app can update itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -122,8 +125,8 @@ pub enum UpdateAvailability {
     /// A macOS app run from its disk image or a translocated path, which it
     /// cannot replace: it has to be moved to Applications first.
     MoveToApplications,
-    /// A release candidate on the stable track: the build reads only the
-    /// candidate feed, which the user has not opted in to.
+    /// A release candidate on the stable track whose build reads only the
+    /// candidate feed (it pins no owner key).
     NoStableFeed,
 }
 
@@ -218,9 +221,13 @@ pub fn movable_only(exe: &Path) -> bool {
 /// endpoint, and no `pubkey`: the stable track trusts only the owner's
 /// OpenPGP key, and the candidate track sets its own key. The shipped config
 /// has no endpoint; `tauri-build.sh` adds the stable feed on a stable tag
-/// and the candidate feed on a release candidate. The stable feed counts
-/// only while the build pins the owner key ([`owner_keys`]).
+/// and both feeds on a release candidate. The stable feed counts
+/// only while the build pins the owner key ([`owner_keys`]). Android and
+/// iOS read none: their app stores update them.
 pub fn build_channels(config: &tauri::Config) -> Channels {
+    if cfg!(mobile) {
+        return Channels::default();
+    }
     channels_for(config, owner_keys().is_ok())
 }
 
@@ -311,10 +318,11 @@ pub fn is_offered(current: &Version, release: &Version) -> bool {
     is_offered_on(UpdateChannel::Stable, current, release)
 }
 
-/// A release is offered on `channel` when it is newer than this build and
-/// on that track: a stable release on the stable track, a release candidate
-/// `X.Y.Z-rc.N` on the candidate track. The candidate key is CI's, so it
-/// never offers a stable version. Nothing older or equal is ever offered.
+/// A release from `channel`'s feed is offered when it is newer than this
+/// build and of that feed's kind: a stable release from the stable feed, a
+/// release candidate `X.Y.Z-rc.N` from the candidate feed. The candidate key
+/// is CI's, so its feed never offers a stable version. Nothing older or
+/// equal is ever offered.
 pub fn is_offered_on(channel: UpdateChannel, current: &Version, release: &Version) -> bool {
     let on_track = match channel {
         UpdateChannel::Stable => release.pre.is_empty(),
@@ -347,6 +355,20 @@ pub fn plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R, tauri_plugin_update
     tauri_plugin_updater::Builder::new()
         .default_version_comparator(|current, release| is_offered(&current, &release.version))
         .build()
+}
+
+/// Register the updater only for release builds whose configuration has a
+/// pinned update feed. Keeping this decision beside the plugin prevents a
+/// startup change from accidentally enabling an unreviewed updater path.
+pub fn register<R: Runtime>(
+    builder: tauri::Builder<R>,
+    config: &tauri::Config,
+) -> tauri::Builder<R> {
+    if build_has_updater(config) {
+        builder.plugin(plugin())
+    } else {
+        builder
+    }
 }
 
 /// Where this run is in finding and installing an update.
@@ -411,14 +433,14 @@ pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Called with the bytes received so far and the total, when known.
 pub(crate) type Progress<'a> = &'a (dyn Fn(u64, Option<u64>) + Send + Sync);
 
+/// A feed's answer: the release it offers, if any.
+type Answer = Result<Option<Arc<dyn Release>>, AppError>;
+
 /// Where updates come from: the plugin in the app, a fake in tests.
 pub(crate) trait Feed: Send + Sync {
-    /// The newest release offered on `channel`, if any, from that track's
-    /// feed and checked with that track's key.
-    fn check(
-        &self,
-        channel: UpdateChannel,
-    ) -> BoxFuture<'_, Result<Option<Arc<dyn Release>>, AppError>>;
+    /// The release `channel`'s own feed offers, if any, checked with that
+    /// feed's key.
+    fn check(&self, channel: UpdateChannel) -> BoxFuture<'_, Answer>;
     /// Ends the app through its quit path and starts the installed one.
     fn restart(&self);
     /// Shows the main window again, which the Windows installer's hook hid.
@@ -568,7 +590,8 @@ impl Updates {
         })
     }
 
-    /// Asks the feed of the user's track once, for at most 30 s. While a
+    /// Asks the feeds of the user's track once, for at most 30 s: the stable
+    /// one, and on the candidate track the candidate one too. While a
     /// check, download or install is under way, or once an update is
     /// installed, it fetches nothing and returns the status. A failed check
     /// leaves the status as it was. `app.updates_unavailable` when the build
@@ -595,14 +618,15 @@ impl Updates {
                 prev_channel,
             )
         };
-        let found = tokio::time::timeout(self.check_timeout, feed.check(channel))
-            .await
-            .unwrap_or_else(|_| {
-                Err(AppError::app(
-                    AppCode::UpdateCheck,
-                    "the update check timed out",
-                ))
-            });
+        let found = if channel == UpdateChannel::Candidate && self.channels.stable {
+            let (stable, candidate) = tokio::join!(
+                self.ask(feed, UpdateChannel::Stable),
+                self.ask(feed, UpdateChannel::Candidate)
+            );
+            newest(stable, candidate)
+        } else {
+            self.ask(feed, channel).await
+        };
         let mut s = self.session();
         match found {
             Ok(Some(release)) => {
@@ -624,6 +648,19 @@ impl Updates {
             }
         }
         Ok(self.status_of(&s, preferred))
+    }
+
+    /// One feed's answer. Each has its own time limit, so a feed that stalls
+    /// does not lose what the other one offers.
+    async fn ask(&self, feed: &dyn Feed, channel: UpdateChannel) -> Answer {
+        tokio::time::timeout(self.check_timeout, feed.check(channel))
+            .await
+            .unwrap_or_else(|_| {
+                Err(AppError::app(
+                    AppCode::UpdateCheck,
+                    "the update check timed out",
+                ))
+            })
     }
 
     /// Downloads, verifies and installs the offered `version`: the one the
@@ -782,6 +819,24 @@ impl Updates {
             }
             phase => Err(state_error(format!("restart in {phase:?}"))),
         }
+    }
+}
+
+/// The newer of what the two feeds offer. A feed that failed does not hide
+/// the other's offer; without one its failure stands, because "up to date"
+/// would be a guess.
+fn newest(stable: Answer, candidate: Answer) -> Answer {
+    let version = |r: &Arc<dyn Release>| Version::parse(&r.version()).ok();
+    match (stable, candidate) {
+        (Ok(Some(s)), Ok(Some(c))) => Ok(Some(if version(&c) > version(&s) { c } else { s })),
+        (Ok(Some(offer)), other) | (other, Ok(Some(offer))) => {
+            if let Err(e) = other {
+                tracing::warn!(code = e.code_str(), "one of the update feeds failed");
+            }
+            Ok(Some(offer))
+        }
+        (Err(e), _) | (_, Err(e)) => Err(e),
+        (Ok(None), Ok(None)) => Ok(None),
     }
 }
 
@@ -987,10 +1042,7 @@ impl<R: Runtime> PluginFeed<R> {
 }
 
 impl<R: Runtime> Feed for PluginFeed<R> {
-    fn check(
-        &self,
-        channel: UpdateChannel,
-    ) -> BoxFuture<'_, Result<Option<Arc<dyn Release>>, AppError>> {
+    fn check(&self, channel: UpdateChannel) -> BoxFuture<'_, Answer> {
         Box::pin(async move {
             if channel == UpdateChannel::Stable {
                 let keys = owner_keys().map_err(|e| rejected(e.clone()))?;

@@ -3,38 +3,12 @@
 //! wallet (Delete All included) deletes them. The app seals each value to
 //! the wallet's seed before it is written here.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use crate::{EngineError, NetworkSession, WalletId};
 
 /// Every gift card row's key starts with this.
 pub const GIFT_CARD_PREFIX: &str = "giftcards.";
-
-pub(crate) fn clear_gift_card_sessions(dir: &Path) -> Result<(), EngineError> {
-    let path = dir.join(dw_appdb::APP_DB_FILE);
-    if !path.try_exists()? {
-        return Ok(());
-    }
-    dw_appdb::AppDb::open(&path)
-        .and_then(|db| {
-            db.delete_settings_matching_durable(
-                &[
-                    "giftcards.piggy.auto_resume",
-                    "giftcards.piggy.pending",
-                    "giftcards.ctx.active",
-                    "giftcards.ctx.staging.active",
-                    "giftcards.bitrefill.auth",
-                ],
-                &[
-                    "giftcards.session.",
-                    "giftcards.ctx.tokens.",
-                    "giftcards.ctx.staging.tokens.",
-                ],
-            )
-        })
-        .map_err(|_| EngineError::Storage("Could not clear gift card sessions.".into()))
-}
 
 impl NetworkSession {
     /// `wallet`'s gift card rows, by key.

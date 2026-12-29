@@ -1,7 +1,7 @@
 // The Swap token picker: which catalog assets it lists, in what order, and which it marks as not canonical.
 
 import type { DexAsset } from "../api/generated/types";
-import { EVM_CHOICES, SPL_TOKENS } from "./address";
+import { EVM_CHOICES, LINK_TOKENS, SPL_TOKENS } from "./address";
 
 /** Assets priced below this show as "$0.0000" and are hidden until the user asks for every asset. */
 export const MIN_LISTED_PRICE_USD = 0.00005;
@@ -11,8 +11,13 @@ const NATIVE_SYMBOL: Readonly<Record<string, string>> = {
   ARB: "ETH",
   BASE: "ETH",
   OP: "ETH",
+  SCROLL: "ETH",
+  HOOD: "ETH",
+  PLASMA: "XPL",
   BSC: "BNB",
   TRON: "TRX",
+  TON: "GRAM",
+  STELLAR: "XLM",
   THOR: "RUNE",
   MAYA: "CACAO",
   GNO: "XDAI",
@@ -43,7 +48,7 @@ const KNOWN_TOKENS: ReadonlyMap<string, KnownToken> = new Map(
   [
     ...EVM_CHOICES.map((c) => ({ id: c.assetId, chain: c.chain, symbol: c.symbol })),
     ...Object.values(SPL_TOKENS).map((s) => ({ id: s.assetId, chain: "SOL", symbol: s.symbol })),
-    { id: "TRON.USDT-TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", chain: "TRON", symbol: "USDT" },
+    ...LINK_TOKENS.map((t) => ({ id: t.assetId, chain: t.chain, symbol: t.symbol })),
     { id: "BSC.USDT-0x55d398326f99059fF775485246999027B3197955", chain: "BSC", symbol: "USDT" },
   ].map((entry) => [
     idKey(entry.id),

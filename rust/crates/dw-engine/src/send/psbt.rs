@@ -14,7 +14,7 @@ use rand::seq::SliceRandom;
 use dashcore::consensus::encode::serialize_hex;
 use dashcore::{Address, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid};
 use dw_psbt::{InputData, KeyPaths, PartiallySignedTransaction, Status};
-use dw_vault::{GrantKind, VaultError};
+use dw_vault::VaultError;
 use key_wallet::bip32::{DerivationPath, Fingerprint};
 use key_wallet::managed_account::address_pool::PublicKeyType;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -147,7 +147,9 @@ fn held_lock_input(tx: &Transaction, held: &HashSet<OutPoint>) -> Result<(), Psb
 /// Why `outpoint` is held by the wallet and what frees it, or `None` when
 /// PSBT signing and broadcast may spend it. User-locked coins without a
 /// wallet hold stay allowed so a user can lock an input while collecting
-/// co-signatures (`pin_377_a_signed_psbts_coin_locked_by_hand_is_not_spent_and_the_psbt_still_broadcasts`).
+/// co-signatures (`pin_377_a_signed_psbts_coin_locked_by_hand_is_not_spent_and_the_psbt_still_broadcasts`);
+/// a coin the wallet holds for a masternode does not
+/// ([`crate::coins::CoinSnapshot::masternode_held`]).
 fn held_input_reason(
     outpoint: OutPoint,
     snapshot: &crate::coins::CoinSnapshot,
@@ -217,6 +219,11 @@ fn held_input_reason(
             "input {outpoint} is held: its transaction history has not finished loading (wait for wallet sync to finish)"
         ));
     }
+    if snapshot.masternode_held.contains(&outpoint) {
+        return Some(format!(
+            "input {outpoint} is held: it is a masternode collateral or reserved by a masternode transaction (release the collateral, or wait for the masternode transaction to confirm or abandon it)"
+        ));
+    }
     if reserved {
         return Some(format!(
             "input {outpoint} is held: another pending payment, sweep, or restore hold reserves it (wait for it to confirm or abandon it in Activity)"
@@ -227,7 +234,7 @@ fn held_input_reason(
 
 /// Refuses `tx` when any of its inputs is held by the wallet (unresolved asset
 /// lock, fork/rescan/unproven exclusion, CoinJoin hand-off, active mixing
-/// session, awaiting history, or another reservation).
+/// session, awaiting history, a masternode's hold, or another reservation).
 fn check_held_inputs(
     tx: &Transaction,
     snapshot: &crate::coins::CoinSnapshot,
@@ -357,7 +364,7 @@ pub struct PsbtAnalysis {
     /// What leaves the wallet: its inputs minus the outputs paying it (the
     /// outputs not paying it plus the fee when every input is the wallet's;
     /// every output plus the fee without a wallet); `None` like `fee`. A
-    /// signing `Spend` grant must cover it.
+    /// signing `Payment` (or `Spend`) grant must cover it.
     pub total: Option<u64>,
     pub unsigned_inputs: u32,
     pub status: Status,
@@ -369,13 +376,14 @@ pub struct PsbtAnalysis {
     /// whatever the signatures or other PSBT fields, so it names the payment
     /// across differently encoded copies of one PSBT.
     pub unsigned_txid: Txid,
+    pub finalized_txid: Option<Txid>,
 }
 
 /// What the wallet knows about a PSBT: the derivation paths of the inputs
 /// it can sign, and which outputs pay it.
-struct Ownership {
+pub(super) struct Ownership {
     paths: KeyPaths,
-    outputs_mine: Vec<bool>,
+    pub(super) outputs_mine: Vec<bool>,
 }
 
 impl Ownership {
@@ -383,7 +391,7 @@ impl Ownership {
     /// previous transactions only, see [`dw_psbt::spent_output`]) minus the
     /// outputs paying it. With every input the wallet's this is the value
     /// sent to others plus the fee. `None` on overflow.
-    fn outflow(&self, psbt: &PartiallySignedTransaction) -> Option<u64> {
+    pub(super) fn outflow(&self, psbt: &PartiallySignedTransaction) -> Option<u64> {
         let spent = self.paths.keys().try_fold(0u64, |sum, &i| {
             sum.checked_add(dw_psbt::spent_output(psbt, i)?.value)
         })?;
@@ -398,7 +406,7 @@ impl Ownership {
     }
 }
 
-fn ownership(
+pub(super) fn ownership(
     info: &ManagedWalletInfo,
     psbt: &PartiallySignedTransaction,
     network: dashcore::Network,
@@ -455,6 +463,13 @@ pub(super) fn derivation_of(
     Some((pk, fp, a.path))
 }
 
+/// Kept with the draft so private notes never enter a PSBT or a device request.
+pub(super) struct DraftPayment {
+    unsigned_txid: Txid,
+    records: Vec<super::RecipientRecord>,
+    policy: super::MetadataPolicy,
+}
+
 impl TxDraft {
     /// dash-qt "Create Unsigned" (QT-076/077): plans the draft as `estimate`
     /// does and returns it as a PSBT with each input's previous transaction
@@ -462,6 +477,8 @@ impl TxDraft {
     /// master fingerprint is known). Signs and reserves nothing and needs no
     /// grant, so watch-only wallets can use it. With automatic change the
     /// next change address is used, as `prepare` does.
+    /// Fully mixed payments take recipients only. The shared plan rejects
+    /// proposal data outputs and swap memos for this source.
     pub async fn create_unsigned(
         self: &Arc<Self>,
     ) -> Result<PartiallySignedTransaction, EngineError> {
@@ -489,10 +506,11 @@ impl TxDraft {
                     }
                     (ChangeTarget::Auto, None) => r.plan.inputs[0].address.clone(),
                 };
-                // A CoinJoin payment has no change: its remainder is fee, so
-                // it is built from the plan as `prepare` builds it, not by
-                // key-wallet's builder, which would make that remainder change.
-                let tx = if r.coinjoin {
+                // A CoinJoin payment, or one of coins spent whole, has no
+                // change: its remainder is fee, so it is built from the plan
+                // as `prepare` builds it, not by key-wallet's builder, which
+                // would make that remainder change.
+                let tx = if r.no_change {
                     Transaction {
                         version: 2,
                         lock_time: 0,
@@ -577,9 +595,35 @@ impl TxDraft {
                     })
                     .collect();
                 drop(state);
-                dw_psbt::create_unsigned(tx, inputs, outputs)
-                    .map_err(|e| EngineError::Internal(format!("PSBT: {e}")))
+                let psbt = dw_psbt::create_unsigned(tx, inputs, outputs)
+                    .map_err(|e| EngineError::Internal(format!("PSBT: {e}")))?;
+                *this.psbt_payment.lock().unwrap_or_else(|p| p.into_inner()) = Some(DraftPayment {
+                    unsigned_txid: dw_psbt::unsigned_txid(&psbt),
+                    records: r.recipient_records(),
+                    policy: super::MetadataPolicy {
+                        address_book: r.address_book && r.contact.is_none(),
+                        coinjoin_send: r.fully_mixed_only && r.data.is_none(),
+                    },
+                });
+                Ok(psbt)
             })
+            .await
+    }
+
+    /// Direct Send hands back the signed version of this draft's payment.
+    pub async fn broadcast_psbt(
+        &self,
+        psbt: PartiallySignedTransaction,
+    ) -> Result<Txid, EngineError> {
+        let unsigned = dw_psbt::unsigned_txid(&psbt);
+        let payment = self
+            .psbt_payment
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take_if(|p| p.unsigned_txid == unsigned)
+            .ok_or(super::SendFailure::Cancelled)?;
+        self.session
+            .broadcast_psbt_inner(psbt, Some((self.wallet_id, payment)))
             .await
     }
 }
@@ -628,6 +672,7 @@ impl NetworkSession {
                     signability: PsbtSignability::NoWallet,
                     external_sent: None,
                     unsigned_txid,
+                    finalized_txid: (base.unsigned_inputs == 0).then(|| psbt.extract_tx().txid()),
                 });
             };
             let w = this.wallet(&id).await?;
@@ -648,10 +693,18 @@ impl NetworkSession {
                 .filter(|i| !dw_psbt::input_signed(&psbt, **i))
                 .count();
             let total = base.fee.and(owned.outflow(&psbt));
-            let signability = if !this.vault.has_wallet_secret(&id.0) {
-                if let Ok(key) = this.hardware_key(id).await
+            let signability = if dw_psbt::is_special(&psbt) {
+                PsbtSignability::WatchOnly
+            } else if !this.vault.has_wallet_secret(&id.0) {
+                if let Ok(account) = this.hardware_account(id).await
                     && hardware::check_fee(&psbt, &base).is_ok()
-                    && dw_hw::validate_payment(&key, &psbt, &owned.paths, None).is_ok()
+                    && dw_hw::validate_payment(
+                        &account,
+                        &psbt,
+                        &hardware::device_paths(&account, owned.paths.clone()),
+                        None,
+                    )
+                    .is_ok()
                     && this.hardware_coins(id, &psbt).await.is_ok()
                 {
                     PsbtSignability::Trezor
@@ -681,13 +734,15 @@ impl NetworkSession {
                 signability,
                 external_sent: Some(external_sent),
                 unsigned_txid,
+                finalized_txid: (base.unsigned_inputs == 0).then(|| psbt.extract_tx().txid()),
             })
         })
         .await
     }
 
     /// "Sign Tx": signs every input the wallet owns with the vault and
-    /// returns the new PSBT. Needs a `Spend` grant for the wallet whose cap
+    /// returns the new PSBT. Needs a `Spend` grant for the wallet, or a
+    /// `Payment` one for this transaction ([`Self::psbt_terms`]), whose cap
     /// covers the wallet's net outflow (its inputs minus the outputs paying
     /// it: what it sends plus the fee), redeemed after the checks. Every
     /// amount comes from txid-verified previous transactions
@@ -697,8 +752,9 @@ impl NetworkSession {
     /// send flow does: a signed PSBT can be broadcast anywhere, past
     /// `broadcast_psbt`'s rate check. Any input held by the wallet (unresolved
     /// asset lock, fork/rescan/unproven exclusion, CoinJoin hand-off, active
-    /// mixing session, awaiting history, or another reservation) is refused
-    /// (`Invalid`, [`check_held_inputs`]).
+    /// mixing session, awaiting history, a masternode's hold, or another
+    /// reservation) is refused (`Invalid`, [`check_held_inputs`]), and so is
+    /// a special transaction ([`dw_psbt::is_special`]).
     pub async fn sign_psbt(
         self: &Arc<Self>,
         wallet_id: WalletId,
@@ -712,9 +768,12 @@ impl NetworkSession {
             if !this.vault.has_wallet_secret(&wallet_id.0) {
                 return Err(PsbtFailure::WatchOnly.into());
             }
+            if dw_psbt::is_special(&psbt) {
+                return Err(PsbtFailure::from(dw_psbt::PsbtError::SpecialTransaction).into());
+            }
+            let kind = this.psbt_grant_kind(&wallet_id, &grant_id, &psbt)?;
             if let Err(e @ (VaultError::NoVault | VaultError::Locked | VaultError::MixingOnly)) =
-                this.vault
-                    .check_grant(&grant_id, GrantKind::Spend, Some(&wallet_id.0))
+                this.vault.check_grant(&grant_id, kind, Some(&wallet_id.0))
             {
                 return Err(vault_failure(e));
             }
@@ -735,7 +794,7 @@ impl NetworkSession {
             let _fence = this.coin_fence(wallet_id).await?;
             // Not while a replay may still credit or spend a coin it signs
             // for, as a send or contact payment.
-            this.replay_guard(wallet_id, 0).await?;
+            let guarded = this.replay_guard(wallet_id, 0).await?;
             let snapshot = this.coin_snapshot(&_fence, &w).await?;
             let recovery_excluded = {
                 let state = crate::wallet_read::info_of(&w).await?;
@@ -750,7 +809,7 @@ impl NetworkSession {
             )?;
             let vault = this.vault.clone();
             let signer = tokio::task::spawn_blocking(move || {
-                let token = vault.redeem_grant(&grant_id, GrantKind::Spend, Some(&wallet_id.0))?;
+                let token = vault.redeem_grant(&grant_id, kind, Some(&wallet_id.0))?;
                 let max_duffs = token.max_duffs().unwrap_or(0);
                 if outflow > max_duffs {
                     return Ok(Err(PsbtFailure::GrantExceeded { max_duffs }));
@@ -762,6 +821,8 @@ impl NetworkSession {
             dw_psbt::sign(&mut psbt, &owned.paths, &signer)
                 .await
                 .map_err(PsbtFailure::from)?;
+            this.coin_fences.prepare_pause_point().await;
+            this.replay_guard(wallet_id, guarded).await?;
             Ok(psbt)
         })
         .await
@@ -775,18 +836,28 @@ impl NetworkSession {
     /// fence, held through the send (up to dash-spv's acceptance wait),
     /// refuses any input held by an owning wallet (unresolved asset lock,
     /// fork/rescan/unproven exclusion, CoinJoin hand-off, active mixing
-    /// session, awaiting history, or another reservation) or by any wallet's
-    /// unresolved asset lock (`Invalid`, [`check_held_inputs`] /
-    /// [`held_lock_input`]), then writes each owning wallet's durable sent
-    /// mark (`sent:`, `senttx:`, `sentin:`) before handing the transaction to
-    /// peers, drops freshly written marks on `NoPeers` / `BroadcastRejected`,
-    /// and keeps them on acceptance or `BroadcastUnknown`. A rejection whose
-    /// fresh mark cannot be dropped is `SendFailure::HeldUntilRestart`: not
-    /// sent, and the kept mark holds its inputs from the next start, where
-    /// it is listed pending, to be abandoned.
+    /// session, awaiting history, a masternode's hold, or another
+    /// reservation) or by any wallet's unresolved asset lock (`Invalid`,
+    /// [`check_held_inputs`] / [`held_lock_input`]) and a special
+    /// transaction spending an owning wallet's coin, then writes each owning
+    /// wallet's durable sent mark (`sent:`, `senttx:`, `sentin:`) before
+    /// handing the transaction to peers, drops freshly written marks on
+    /// `NoPeers` / `BroadcastRejected`, and keeps them on acceptance or
+    /// `BroadcastUnknown`. A rejection whose fresh mark cannot be dropped is
+    /// `SendFailure::HeldUntilRestart`: not sent, and the kept mark holds its
+    /// inputs from the next start, where it is listed pending, to be
+    /// abandoned.
     pub async fn broadcast_psbt(
         self: &Arc<Self>,
+        psbt: PartiallySignedTransaction,
+    ) -> Result<Txid, EngineError> {
+        self.broadcast_psbt_inner(psbt, None).await
+    }
+
+    async fn broadcast_psbt_inner(
+        self: &Arc<Self>,
         mut psbt: PartiallySignedTransaction,
+        payment: Option<(WalletId, DraftPayment)>,
     ) -> Result<Txid, EngineError> {
         let this = Arc::clone(self);
         self.on_runtime(async move {
@@ -811,6 +882,12 @@ impl NetworkSession {
                 broadcaster.wait_until_ready(BROADCAST_READY_WAIT).await;
             }
             this.coin_fences.broadcast_pause_point().await;
+            // A draft must keep its paying wallet loaded from ownership through
+            // settlement. Tools can relay a transaction without a local wallet.
+            let _lifecycle = match &payment {
+                Some(_) => Some(this.wallet_lifecycle.hold().await),
+                None => None,
+            };
             // Held inputs are read under the coin fence of each wallet that
             // owns an input, kept through the send (review P2b r7): a
             // funding call keeps its wallet's fence until its lock is
@@ -848,12 +925,32 @@ impl NetworkSession {
                     owning.push((id, w, own_inputs, fence));
                 }
             }
+            if let Some((payer, _)) = &payment
+                && !owning.iter().any(|(id, _, inputs, _)| id == payer && inputs.len() == tx.input.len())
+            {
+                return Err(super::SendFailure::Cancelled.into());
+            }
+            if !owning.is_empty() && dw_psbt::is_special(&psbt) {
+                return Err(PsbtFailure::Invalid(
+                    "a special transaction spending the wallet's coins is not broadcast: its payload is not shown for review".into(),
+                )
+                .into());
+            }
+            // A hardware wallet's claim on this payment's coins does not
+            // hold back the payment itself.
+            let claim = hardware::device_claim(&psbt);
             for (id, w, _, fence) in &owning {
-                let snapshot = this.coin_snapshot(fence, w).await?;
-                let recovery_excluded = {
+                let snapshot = (this.coin_snapshot_exempt(fence, w, Some(claim), Some(&tx))).await?;
+                let (recovery_excluded, taken) = {
                     let state = crate::wallet_read::info_of(w).await?;
-                    this.hub.recovery_exclusions(*id, &state.core_wallet)
+                    let core = &state.core_wallet;
+                    let again = crate::withhold::SentAgain { tx: &tx, origins: false };
+                    let excluded = this.hub.recovery_exclusions_again(*id, core, again);
+                    (excluded, this.hub.input_gone(*id, core, &tx))
                 };
+                if let Some(coin) = taken {
+                    return Err(super::SendFailure::OutpointUnavailable(coin).into());
+                }
                 let unresolved = this.leases.unresolved_lock_inputs(*id);
                 check_held_inputs(&tx, &snapshot, &recovery_excluded, &unresolved)?;
             }
@@ -900,23 +997,9 @@ impl NetworkSession {
                     broadcaster.broadcast(&tx).await
                 }
             };
-            match broadcast_result {
-                Ok(txid) => {
-                    this.hub.note_announced(txid);
-                    for (id, _, _, _) in &owning {
-                        this.refresh_wallet_state(&manager, *id).await;
-                        this.hub.pump.mark_balances(*id);
-                        this.hub.pump.mark_history(*id, None);
-                    }
-                    Ok(txid)
-                }
+            let outcome = match broadcast_result {
+                Ok(sent) => Ok(sent),
                 Err(BroadcastError::MaybeSent { reason }) => {
-                    this.hub.note_announced(txid);
-                    for (id, _, _, _) in &owning {
-                        this.refresh_wallet_state(&manager, *id).await;
-                        this.hub.pump.mark_balances(*id);
-                        this.hub.pump.mark_history(*id, None);
-                    }
                     Err(PsbtFailure::BroadcastUnknown { reason }.into())
                 }
                 Err(BroadcastError::Rejected { reason }) => {
@@ -929,14 +1012,26 @@ impl NetworkSession {
                     if drop_failed {
                         return Err(super::SendFailure::HeldUntilRestart.into());
                     }
-                    Err(if reason_means_no_peers(&reason) {
+                    return Err(if reason_means_no_peers(&reason) {
                         PsbtFailure::NoPeers
                     } else {
                         PsbtFailure::BroadcastRejected { reason }
                     }
-                    .into())
+                    .into());
                 }
+            };
+            this.hub.note_announced(txid);
+            if let Some((wallet, payment)) = payment
+                && let Err(e) = this.save_send_metadata(wallet, txid.to_string(), &payment.records, payment.policy).await
+            {
+                tracing::warn!(error = %e, %txid, "storing the payment's message and address-book entries failed");
             }
+            for (id, _, _, _) in &owning {
+                this.refresh_wallet_state(&manager, *id).await;
+                this.hub.pump.mark_balances(*id);
+                this.hub.pump.mark_history(*id, None);
+            }
+            outcome
         })
         .await
     }

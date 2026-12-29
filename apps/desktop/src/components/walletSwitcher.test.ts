@@ -62,7 +62,7 @@ async function triggerLabel(scenario: ScenarioName, reads: Reads = {}) {
   return trigger?.replace(/[⁦-⁩]/g, "");
 }
 
-it("hides a contest's temporary name while the registrations are unread, as My Profile does", async () => {
+it("hides a contest's temporary name while the registrations are unread, as My profile does", async () => {
   expect(await triggerLabel("dashpay-instant-ok")).toBe("Wallet 1");
 });
 

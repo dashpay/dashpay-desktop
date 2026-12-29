@@ -5,7 +5,8 @@
 // Under Tauri the report also carries the U5 IPC timings and the U6 security probes.
 
 import type { QueryClient } from "@tanstack/react-query";
-import { errorMessage, isAppError, type Backend } from "../api/backend";
+import { isAppError, type Backend } from "../api/backend";
+import { errorMessage } from "../api/errorText";
 import type { LockStateName } from "../api/generated/types";
 import { keys } from "../api/queries";
 import { SELFTEST_LOCKED } from "./selftestText";

@@ -4,14 +4,22 @@
 
 import type { Backend } from "../api/backend";
 import type { CsvUnitName, HistoryRequest } from "../api/generated/types";
+import { device } from "../app/device";
 import { saveText } from "../app/files";
+import { productName } from "../i18n/deviceCopy";
 
 export type CsvFilter = Omit<HistoryRequest, "cursor" | "limit">;
 
-/** `DashPay Desktop history 2026-11-01.csv`, the local date. */
-export function csvFileName(now: Date): string {
+/** `2026-11-01`, the local date. */
+export function localDate(now: Date): string {
   const two = (n: number) => String(n).padStart(2, "0");
-  return `DashPay Desktop history ${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}.csv`;
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
+/** `DashPay Desktop history 2026-11-01.csv`, the local date, with the app named as the device does
+ * (`DashPay history …` on a phone). */
+export function csvFileName(now: Date): string {
+  return productName(`DashPay Desktop history ${localDate(now)}.csv`, "en", device.info.mobile);
 }
 
 /** Seconds east of UTC at `now`, for the CSV's local dates. */

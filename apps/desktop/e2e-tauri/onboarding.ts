@@ -26,6 +26,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AuthGrant, WalletSummary } from "../src/api/generated/types";
 import { APP, CHAIN, driverGone, DWCLI, env, leaks, poll, startDriver, stopDriver, tid, TIMEOUT_MS, WebDriver } from "./driver.ts";
+import { tryAgainIn, unknownWord, wrongPassphrase } from "./copy.ts";
 
 const REGTEST = resolve(env("DW_REGTEST_SH"));
 const P2P = env("DW_REGTEST_P2P");
@@ -233,7 +234,7 @@ async function main() {
     await wd.press(tid("onboarding-restore"));
     const words = funded.phrase.split(" ");
     await retype("restore-input", `${words[0]} zzzz `);
-    await waitText(tid("restore-problem"), /Word 2/, "the unknown-word message");
+    await waitText(tid("restore-problem"), unknownWord("zzzz"), "the unknown-word message");
     const last = words[11]!;
     await retype("restore-input", `${words.slice(0, 11).join(" ")} ${last.slice(0, -1)}`);
     await wd.waitFor(tid("restore-suggestion"), "suggestions for the last word");
@@ -251,10 +252,11 @@ async function main() {
 
     // ---- its balance arrives through SPV from dashd (GL)
     await wd.waitFor(tid("hero"), "the Overview of the restored wallet");
-    const restoredName = await wd.script<string>(
-      `const s = document.querySelector('[data-testid="toolbar-wallet-picker"]'); return s ? s.selectedOptions[0].textContent : ""`,
-    );
-    const createdName = (await texts(`${tid("toolbar-wallet-picker")} option`)).find((n) => n !== restoredName);
+    // The toolbar's wallet switcher is a menu button naming the open wallet by id.
+    const openId = await wd.script<string>(`return document.querySelector(arguments[0])?.dataset.walletId ?? ""`, [tid("toolbar-wallet-picker")]);
+    const listed = await wallets();
+    const restoredName = listed.find((w) => w.walletId === openId)?.name;
+    const createdName = listed.find((w) => w.walletId !== openId)?.name;
     if (!restoredName || !createdName) throw new Error("the toolbar does not offer both wallets");
     const balance = await poll(SYNC_TIMEOUT_MS, `the restored balance (${AMOUNT} DASH) through SPV`, async () => {
       const shown = await wd.script<string>(`return document.querySelector('[data-testid="hero-amount"] .amount')?.title || ""`);
@@ -266,7 +268,7 @@ async function main() {
     // ---- lock screen: wrong passphrase, mixing only, the unlock sheet (IOS-012, IOS-013)
     await lock();
     await unlock("not the passphrase");
-    await waitText(tid("lock-error"), /incorrect.*\d+ attempts? remaining/, "attempts remaining");
+    await waitText(tid("lock-error"), wrongPassphrase("any"), "attempts remaining");
     await wd.screenshot("07-wrong-passphrase");
     await wd.press(tid("lock-mixing-only"));
     await unlock(PASSPHRASE);
@@ -334,7 +336,7 @@ async function main() {
 
     await lock();
     await unlock(PASSPHRASE);
-    await waitText(tid("lock-error"), /incorrect.*7 attempts remaining/, "the old passphrase refused");
+    await waitText(tid("lock-error"), wrongPassphrase(7), "the old passphrase refused");
     await unlock(NEW_PASSPHRASE);
     await wd.waitGone(tid("lock-screen"), "the lock screen");
     step("the old passphrase fails, the new one unlocks");
@@ -342,7 +344,7 @@ async function main() {
     // ---- three failures: the wait, kept across a relaunch (IOS-012). Each waits for its own
     // message, so the next is not typed while the last is still being checked.
     await lock();
-    for (const [i, want] of [/7 attempts remaining/, /6 attempts remaining/, /try again in/].entries()) {
+    for (const [i, want] of [wrongPassphrase(7), wrongPassphrase(6), tryAgainIn].entries()) {
       await unlock(`wrong ${i + 1}`);
       await waitText(tid("lock-error"), want, `failure ${i + 1}`);
     }
@@ -351,7 +353,7 @@ async function main() {
     await wd.screenshot("11-lock-wait");
     await wd.end();
     await launch();
-    await waitText(tid("lock-error"), /try again in/, "the wait after the relaunch");
+    await waitText(tid("lock-error"), tryAgainIn, "the wait after the relaunch");
     if (!(await isDisabled("lock-field"))) throw new Error("the relaunched lock screen takes a passphrase during the wait");
     await wd.screenshot("12-lock-wait-relaunched");
     step("three failures: the wait, kept across a relaunch");

@@ -10,7 +10,7 @@
 
 import type { NetworkInfo } from "../api/generated/types";
 
-const SAFETY_MARGIN_SECS = 7 * 24 * 3600;
+export const SAFETY_MARGIN_SECS = 7 * 24 * 3600;
 
 /** `[height, block time (Unix seconds)]`, both ascending. */
 const ANCHORS: Partial<Record<NetworkInfo["kind"], readonly (readonly [number, number])[]>> = {
@@ -41,6 +41,26 @@ const ANCHORS: Partial<Record<NetworkInfo["kind"], readonly (readonly [number, n
   ],
 };
 
+/** A block's share of what a scan downloads (its header, filter header, filter, and the blocks that
+ * match): up to 1.75 GB measured for all of Mainnet. */
+const BYTES_PER_BLOCK = 680;
+
+/** What a scan from block `height` downloads, in bytes, about; 0 on a network without checkpoints. */
+export function scanDownload(height: number, network: NetworkInfo["kind"], now: Date): number {
+  const [from, to] = (ANCHORS[network] ?? []).slice(-2);
+  if (!to) return 0;
+  const since = Math.max(0, now.getTime() / 1000 - to[1]);
+  const tip = to[0] + (since * (to[0] - from[0])) / (to[1] - from[1]);
+  return Math.max(0, tip - height) * BYTES_PER_BLOCK;
+}
+
+/** A download's size in words, rounded up: "1.5 GB", "350 MB". */
+export function downloadSize(bytes: number, locale: string | undefined): string {
+  const large = bytes > 950e6;
+  const value = large ? Math.ceil(bytes / 1e8) / 10 : Math.ceil(bytes / 50e6) * 50;
+  return new Intl.NumberFormat(locale, { style: "unit", unit: large ? "gigabyte" : "megabyte", maximumFractionDigits: 1 }).format(value);
+}
+
 export function birthHeightFor(date: Date, network: NetworkInfo["kind"]): number {
   const cutoff = date.getTime() / 1000 - SAFETY_MARGIN_SECS;
   let height = 0;
@@ -49,4 +69,15 @@ export function birthHeightFor(date: Date, network: NetworkInfo["kind"]): number
     height = h;
   }
   return height;
+}
+
+/** When block `height` was mined, about (Unix seconds): read between the two checkpoints around it;
+ * `null` past the last checkpoint, or on a network without them. */
+export function checkpointTime(height: number, network: NetworkInfo["kind"]): number | null {
+  const anchors = ANCHORS[network] ?? [];
+  const at = anchors.findIndex(([h]) => h >= height);
+  if (at < 0) return null;
+  if (at === 0) return anchors[0][1];
+  const [[h0, t0], [h1, t1]] = [anchors[at - 1], anchors[at]];
+  return t0 + ((height - h0) / (h1 - h0)) * (t1 - t0);
 }

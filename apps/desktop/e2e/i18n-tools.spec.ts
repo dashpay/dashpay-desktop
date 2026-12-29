@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { ToolsTab } from "../src/api/generated/types";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
-import { authorize, fixtureUrl, openToolsTab, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { authorize, fixtureUrl, openToolsTab, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 import { checkArea, counted, PSEUDO, readFirst } from "./pseudo";
 
 // Localization (MP-14): Tools under the two pseudo-locales (./pseudo.ts): all eight tabs,
@@ -60,8 +60,7 @@ async function openTreeMode(page: Page, theme: Theme, lang: string) {
 
 /** Repair ▸ Finish transfers, authorized, through to its report. */
 async function finishTransfers(page: Page) {
-  await page.getByTestId("repair-finish-transfers").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("repair-finish-transfers"));
   await expect(page.getByTestId("repair-outcome")).toBeVisible();
 }
 
@@ -243,7 +242,7 @@ const STATES: Record<string, { open: (page: Page, theme: Theme, lang: string) =>
   },
 };
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   for (const pseudo of PSEUDO)
     for (const [name, state] of Object.entries(STATES))
       test(`Tools ${name} shows only catalog text under ${pseudo[0]}, fits, and passes axe, ${theme}`, async ({ page }, info) => {

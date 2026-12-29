@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ScannedContactInfo } from "../api/generated/types";
 import { appError, WALLET_A } from "../onboarding/testWorld";
+import { shortId } from "./model";
 import {
   AddText,
   AddContactModel,
@@ -14,6 +15,7 @@ import {
   claimLine,
   claimNote,
   currentRelation,
+  isDashPayCode,
   linkUsername,
   listedNow,
   eligibilityLine,
@@ -64,7 +66,7 @@ describe("eligibility (D4, D13)", () => {
     expect(eligibilityLine("noDashPayKeys")).toEqual({ text: "Enable DashPay to send contact requests.", next: "enable" });
     expect(eligibilityLine("contactCannotReceive")).toEqual({ text: "This user cannot receive contact requests yet.", next: null });
     // #1298: shown with the request, where Ignore dismisses it.
-    expect(eligibilityLine("privateRequest")).toEqual({ text: "They sent you a private contact request. DashPay Desktop can't reply to private requests yet, so it can't be accepted here. You can ignore it.", next: "showRequest" });
+    expect(eligibilityLine("privateRequest")).toEqual({ text: "They sent you a private contact request, which this version can't accept. You can ignore it.", next: "showRequest" });
   });
 
   it("IOS-073 answers no identity, self and ignored before any read", () => {
@@ -82,7 +84,7 @@ describe("eligibility (D4, D13)", () => {
   });
 
   it("D14 goes by the contact list once it is read", () => {
-    const c = candidateOfHit({ identity: GRACE, username: "grace", displayName: null, relation: "stranger", unverified: false, readSeq: 100 });
+    const c = candidateOfHit({ identity: GRACE, username: "grace", displayName: null, relation: "stranger", readSeq: 100 });
     expect(currentRelation(c, undefined)).toBe("stranger");
     expect(currentRelation(c, { rows: [{ contact: GRACE, relation: "pendingOutgoing" }], seq: 50 })).toBe("pendingOutgoing");
     expect(currentRelation(c, { rows: [{ contact: GRACE, relation: "ignored" }], seq: 50 })).toBe("ignored");
@@ -90,7 +92,7 @@ describe("eligibility (D4, D13)", () => {
   });
 
   it("D34 D38 an ignore sticks until a list read begun after it says otherwise", () => {
-    const ignored = candidateOfHit({ identity: GRACE, username: "grace", displayName: null, relation: "ignored", unverified: false, readSeq: 100 });
+    const ignored = candidateOfHit({ identity: GRACE, username: "grace", displayName: null, relation: "ignored", readSeq: 100 });
     const stale = (rows: { contact: string; relation: "pendingIncoming" }[], seq: number) => ({ rows, seq });
     const incoming = [{ contact: GRACE, relation: "pendingIncoming" as const }];
     // A list read begun before the hit arrived: still ignored, so the card answers at once, no Send.
@@ -114,14 +116,14 @@ describe("eligibility (D4, D13)", () => {
     expect(listedNow(list([], true))).toBeUndefined();
     expect(listedNow(list([], false))).toEqual({ rows: [], seq: 5 });
     expect(listedNow(list(rows, true))).toEqual({ rows, seq: 5 });
-    const c = candidateOfHit({ identity: GRACE, username: "grace", displayName: null, relation: "stranger", unverified: false, readSeq: 1 });
+    const c = candidateOfHit({ identity: GRACE, username: "grace", displayName: null, relation: "stranger", readSeq: 1 });
     expect(currentRelation(c, listedNow(list([], true)))).toBe("stranger");
   });
 
   it("names the candidate by display name, username, then id", () => {
     expect(candidateName({ displayName: "Grace", username: "g", identity: GRACE })).toBe("Grace");
     expect(candidateName({ displayName: null, username: "g", identity: GRACE })).toBe("@g");
-    expect(candidateName({ displayName: null, username: null, identity: GRACE })).toBe(GRACE);
+    expect(candidateName({ displayName: null, username: null, identity: GRACE })).toBe(shortId(GRACE));
   });
 });
 
@@ -185,7 +187,7 @@ describe("copy (D6, D7, D9, D12)", () => {
     expect(myQr({ data: undefined, error: null, isError: false })).toEqual({ kind: "loading" });
     expect(myQr({ data: undefined, error: appError("contact.no_username"), isError: true })).toEqual({ kind: "noUsername" });
     expect(myQr({ data: undefined, error: appError("platform.unavailable"), isError: true })).toEqual({ kind: "updating" });
-    expect(myQr({ data: undefined, error: appError("internal", null, "boom"), isError: true })).toEqual({ kind: "failed", text: "boom" });
+    expect(myQr({ data: undefined, error: appError("internal", null, "boom"), isError: true })).toEqual({ kind: "failed", text: "Something went wrong (internal)." });
   });
 
   it("D12 My QR shows no link read for another name than the one it says it shares", () => {
@@ -195,7 +197,7 @@ describe("copy (D6, D7, D9, D12)", () => {
     expect(myQr({ data: link, error: null, isError: false, isFetching: true }, "grace2")).toEqual({ kind: "loading" });
     expect(myQr({ data: link, error: null, isError: false, isFetching: false }, "grace2")).toEqual({ kind: "updating" });
     expect(myQr({ data: link, error: appError("platform.unavailable"), isError: true }, "grace2")).toEqual({ kind: "updating" });
-    expect(myQr({ data: link, error: appError("internal", null, "boom"), isError: true }, "grace2")).toEqual({ kind: "failed", text: "boom" });
+    expect(myQr({ data: link, error: appError("internal", null, "boom"), isError: true }, "grace2")).toEqual({ kind: "failed", text: "Something went wrong (internal)." });
   });
 
   it("D12 My QR drops a cached link once the engine refuses one, and keeps it through other failures", () => {
@@ -255,7 +257,7 @@ describe("an open claim (D36)", () => {
 describe("AddContactModel", () => {
   it("IOS-073 a search hit is a candidate without verification", () => {
     const { api, model } = setup();
-    model.pick({ identity: GRACE, username: "grace", displayName: null, relation: "stranger", unverified: false, readSeq: 1 });
+    model.pick({ identity: GRACE, username: "grace", displayName: null, relation: "stranger", readSeq: 1 });
     expect(model.candidate).toMatchObject({ identity: GRACE, source: "search", claim: null });
     expect(api.dashpayVerifyScanned).not.toHaveBeenCalled();
   });
@@ -369,7 +371,7 @@ describe("AddContactModel", () => {
         throw appError("app.no_qr_code");
       }),
     });
-    model.pick({ identity: GRACE, username: "grace", displayName: null, relation: "stranger", unverified: false, readSeq: 1 });
+    model.pick({ identity: GRACE, username: "grace", displayName: null, relation: "stranger", readSeq: 1 });
     await model.openImage();
     expect(model.scan).toEqual({ kind: "idle" });
     expect(model.candidate?.identity).toBe(GRACE);
@@ -434,3 +436,13 @@ describe("AddContactModel", () => {
     expect(model.candidate).toBeNull();
   });
 });
+
+describe("a phone's search field tells a code from a name", () => {
+  it("takes a whole dashpay link or a contact code as a code, and anything else as a search", () => {
+    for (const code of ["  dashpay://user?id=abc&username=a  ", "DashPay://USER?id=x", "dashpay://invite?pk=1", "dash:?du=mallory&dapk=1700000000", "DASH:?dapk=1&du=a"])
+      expect(isDashPayCode(code), code).toBe(true);
+    for (const name of ["dashpay", "dashpay:", "dashpay://user", "dashpay://user?", "dash", "dash:", "mallory", "dash:?"])
+      expect(isDashPayCode(name), name).toBe(false);
+  });
+});
+

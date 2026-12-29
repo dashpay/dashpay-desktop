@@ -16,9 +16,11 @@ import { installFixture } from "../fixture/index";
 import { FIXTURE_WALLET_ID } from "../fixture/scenarios";
 import { t } from "../i18n";
 import { ConnectSteps } from "../screens/dashpay/AppConnectSheet";
+import { shortId } from "../contacts/model";
 import { needsPassphrase } from "../tools/grant";
 import {
   bindingText,
+  cannotText,
   ConnectFlow,
   connectErrorText,
   creditsDash,
@@ -40,6 +42,8 @@ import {
   quotedLimit,
   tokenAmountText,
   tokenCostText,
+  appClaim,
+  appName,
   validLimit,
 } from "./connect";
 import type { ConnectBinding } from "../api/generated/types";
@@ -75,13 +79,13 @@ describe("connect.failed's detail", () => {
 
   it("is said without the error's own text", () => {
     const text = connectErrorText(err("connect.failed", { kind: "connectFailure", failure: "notConfirmed" }), "testnet");
-    expect(text).toBe("Sign-in didn't finish: Dash Platform didn't confirm the new keys in time. They may still be added; if you try again, DashPay Desktop checks your identity first.");
+    expect(text).toBe("Sign-in didn't finish: The new keys weren't confirmed in time. If you try again, DashPay Desktop checks first.");
     expect(connectErrorText(err("connect.failed"), "testnet")).toBe("Sign-in didn't finish: something went wrong on the way.");
   });
 
   it("tells the user the keys were added when the app's request expired during the approval", () => {
     const text = connectErrorText(err("app.connect_expired_granted"), "testnet");
-    expect(text).toContain("The keys were added to your identity");
+    expect(text).toContain("it may still have access");
     expect(text).toContain("Settings ▸ Advanced ▸ Connected apps");
   });
 
@@ -91,7 +95,7 @@ describe("connect.failed's detail", () => {
   });
 
   it("adds what is on the identity only where the engine proved it, never after notConfirmed", () => {
-    const added = "The keys were added to your identity.";
+    const added = "The keys were added.";
     const suffix = (failure: string) => {
       const text = connectErrorText(err("connect.failed", { kind: "connectFailure", failure } as AppError["data"]), "testnet");
       return text.endsWith(added) ? "added" : null;
@@ -112,7 +116,7 @@ describe("connect.failed's detail", () => {
     expect(FAILURE_KEYS).toEqual(pinned);
     for (const [failure, keys] of Object.entries(pinned)) expect([failure, suffix(failure)]).toEqual([failure, keys]);
     expect(connectErrorText(err("connect.failed", { kind: "connectFailure", failure: "scopeChanged" }), "testnet")).toBe(
-      "Sign-in didn't finish: the app changed its contracts or keys on Dash Platform after your keys were added. The keys were added to your identity.",
+      "Sign-in didn't finish: the app changed its contracts or keys on Dash Platform after your keys were added. The keys were added.",
     );
   });
 });
@@ -126,9 +130,9 @@ describe("refusals", () => {
     );
     expect(connectErrorText(err("connect.network"), "testnet")).toBe("Couldn't check this request with Platform. Try again.");
     expect(connectErrorText(err("connect.credits", { kind: "credits", needed: "120000000", available: "4000000" }), "testnet")).toBe(
-      "Your identity needs 116000 more to add these keys. Top up its identity balance, then try again.",
+      "You need 116000 more in your DashPay balance. Top up, then try again.",
     );
-    expect(connectErrorText(err("platform.unavailable"), "testnet")).toContain("Make sure Dash Platform is on and connected");
+    expect(connectErrorText(err("platform.unavailable"), "testnet")).toContain("Dash Platform isn't available right now");
     expect(connectErrorText(err("platform.restored"), "testnet")).toContain("Finish checking the restored wallet data");
     expect(connectErrorText(new Error("boom"), "testnet")).toBe("Couldn't check this request with Platform. Try again.");
   });
@@ -176,7 +180,7 @@ describe("helpers", () => {
     ];
     const line = (level: ConnectBinding["level"]) => scopes.map((scope) => criticalText({ level, scope }));
     const tokens =
-      "This key has critical access: it can do anything these contracts let your identity do, including sending the app's tokens your identity holds. The funding limit doesn't cap tokens.";
+      "This key can do anything these contracts allow, including sending the app's tokens you hold. The funding limit doesn't cap tokens.";
     const noTokens = "This key has critical access: within what it covers, it can do anything your identity can.";
     expect(line("critical")).toEqual([tokens, tokens, noTokens, noTokens, noTokens]);
     expect(line("high")).toEqual([null, null, null, null, null]);
@@ -193,7 +197,7 @@ describe("helpers", () => {
     ];
     const line = (level: ConnectBinding["level"], tokenCost: ConnectBinding["tokenCost"]) =>
       scopes.map((scope) => tokenCostText({ index: 0, primary: true, level, scope, tokenCost }));
-    const unknown = "Saving documents with this key can also spend tokens your identity holds, if the contract charges tokens for them. The funding limit doesn't apply to tokens.";
+    const unknown = { text: "This key can also spend tokens you hold. The funding limit doesn't apply to tokens.", charges: [] };
     const known: ConnectBinding["tokenCost"] = { kind: "known", charges: [{ tokenName: "Yappr Points", maxAmount: "5000", decimals: 2 }], mutable: false };
     const knownMutable: ConnectBinding["tokenCost"] = { kind: "known", charges: [{ tokenName: "Yappr Points", maxAmount: "5000", decimals: 2 }], mutable: true };
     const multi: ConnectBinding["tokenCost"] = {
@@ -204,9 +208,13 @@ describe("helpers", () => {
       ],
       mutable: false,
     };
-    const namedText = "Saving documents with this key can spend up to 50 Yappr Points per action. The funding limit doesn't apply to tokens.";
-    const mutableText = "Saving documents with this key can spend up to 50 Yappr Points per action, and this contract can be updated to add more token costs. The funding limit doesn't apply to tokens.";
-    const multiText = "Saving documents with this key can spend up to 12.5 Yappr Points, 3 Badges per action. The funding limit doesn't apply to tokens.";
+    const intro = "This key can spend tokens. The funding limit doesn't apply to them. At most, per action:";
+    const namedText = { text: intro, charges: ["50 “Yappr Points”"] };
+    const mutableText = {
+      text: "This key can spend tokens, and the contract can add more. The funding limit doesn't apply to them. At most now, per action:",
+      charges: ["50 “Yappr Points”"],
+    };
+    const multiText = { text: intro, charges: ["12.5 “Yappr Points”", "3 “Badges”"] };
 
     // No token costs -> no warning anywhere.
     expect(line("high", { kind: "none" })).toEqual([null, null, null, null, null]);
@@ -219,8 +227,8 @@ describe("helpers", () => {
     // Known token cost -> names token and max per-action amount, unless profile or critical already warns about tokens.
     expect(line("high", known)).toEqual([namedText, namedText, namedText, namedText, null]);
     expect(line("critical", known)).toEqual([null, null, namedText, namedText, null]);
-    expect(tokenCostText({ index: 0, primary: true, level: "high", scope: scopes[1], tokenCost: knownMutable })).toBe(mutableText);
-    expect(tokenCostText({ index: 0, primary: true, level: "high", scope: scopes[2], tokenCost: multi })).toBe(multiText);
+    expect(tokenCostText({ index: 0, primary: true, level: "high", scope: scopes[1], tokenCost: knownMutable })).toEqual(mutableText);
+    expect(tokenCostText({ index: 0, primary: true, level: "high", scope: scopes[2], tokenCost: multi })).toEqual(multiText);
 
     // Token amount decimal formatting.
     expect([
@@ -233,11 +241,17 @@ describe("helpers", () => {
     ]).toEqual(["50", "50", "12.5", "0.05", "1", "0.25"]);
   });
 
+  it("names an app by what it calls itself, or by its ID where it gives no readable name", () => {
+    const appId = "3xYmQ7bN2vKfWc5LrT8pHdZs6JgUa9EeRt4BnMkVwXyD";
+    expect([appClaim("Zoé's 店"), appName({ label: "Zoé's 店", appId })]).toEqual(["“Zoé's 店” (name given by the app, not verified)", "Zoé's 店"]);
+    expect([appClaim(""), appName({ label: "", appId })]).toEqual(["This app gives no readable name", `App ${shortId(appId)}`]);
+  });
+
   it("pins the ruled group sentence, {admins, select}, as its two keys", () => {
     const group = { group: "g", owner: "o", admins: [] as string[], contracts: ["a", "b"], documentTypes: [], tokens: [] };
     const row = (admins: string[]) => bindingText({ scope: { kind: "group", group: { ...group, admins } } });
-    expect(row([])).toBe("A key for the app's contracts (2). The app's owner can add contracts to this group later, and this key will work for those too.");
-    expect(row(["x"])).toBe("A key for the app's contracts (2). The app's owner and admins can add contracts to this group later, and this key will work for those too.");
+    expect(row([])).toBe("A key for the app's contracts (2). It also works for contracts the app adds later.");
+    expect(row(["x"])).toBe("A key for the app's contracts (2). It also works for contracts the app or its admins add later.");
   });
 
   it("validates expiry presets and custom end dates against the 1-year maximum", () => {
@@ -288,8 +302,8 @@ describe("the flow over the fixture", () => {
 
   const settle = () => new Promise((r) => setTimeout(r, 0));
 
-  async function open(outcome: ConnectOutcome, returnsTo: string | null = "yappr.example") {
-    const fixture = installFixture({ scenario: "dashpay-registered" });
+  async function open(outcome: ConnectOutcome, returnsTo: string | null = "yappr.example", lockGate = false) {
+    const fixture = installFixture({ scenario: "dashpay-registered", lockGate });
     const linkId = CONNECT_LINKS[outcome];
     fixture.world.links.push({ kind: "appConnect", linkId, returnsTo });
     const backend = new IpcBackend("fixture");
@@ -317,13 +331,42 @@ describe("the flow over the fixture", () => {
     flow.toggle(primary);
     expect(flow.selected(primary)).toBe(true);
     flow.toggle(profile);
-    expect(flow.selected(profile)).toBe(false);
+    expect(flow.selected(profile)).toBe(true);
     await settle();
-    expect(flow.choice()!.selection).toEqual([0, 2]);
-    expect(BigInt(flow.quote!.fee)).toBeLessThan(BigInt(fee));
+    expect(flow.choice()!.selection).toEqual([0, 1, 2]);
+    expect(BigInt(flow.quote!.fee)).toBeGreaterThan(BigInt(fee));
     flow.setLimit("0");
     await settle();
     expect([flow.choice(), flow.quote]).toEqual([null, null]);
+  });
+
+  it("signs in without the DashPay profile key unless the user turns it on", async () => {
+    const { flow, link } = await open("ok");
+    const profile = flow.sheet!.bindings.find((b) => b.scope.kind === "profile")!;
+    expect(flow.selected(profile)).toBe(false);
+    expect(flow.choice()!.selection).toEqual([0, 2]);
+    await approve(flow);
+    expect(flow.phase).toBe("done");
+    expect(link().answer).toBe("ok");
+  });
+
+  it("keeps the profile key the user turned on when the sheet is read again", async () => {
+    const { flow } = await open("ok");
+    const profile = flow.sheet!.bindings[1];
+    flow.toggle(profile);
+    await flow.load();
+    await settle();
+    expect(flow.selected(profile)).toBe(true);
+    flow.toggle(profile);
+    await flow.load();
+    expect(flow.selected(profile)).toBe(false);
+  });
+
+  it("says what the keys can't do by whether the app asks for the profile", () => {
+    const group = { index: 0, primary: true, level: "high", scope: { kind: "contract", contract: "c", tokens: false }, tokenCost: { kind: "none" } } as ConnectBinding;
+    const profile = { ...group, index: 1, primary: false, scope: { kind: "profile" } } as ConnectBinding;
+    expect(cannotText({ bindings: [group] })).toContain("It can't spend Dash from this wallet");
+    expect(cannotText({ bindings: [group, profile] })).toContain("It can't spend Dash that's already in this wallet");
   });
 
   it("Deny answers the request; Return goes back, then the sheet closes", async () => {
@@ -411,7 +454,7 @@ describe("the flow over the fixture", () => {
     const { fixture, flow, link } = await open("ok");
     await approve(flow);
     expect(flow.phase).toBe("done");
-    expect(flow.done!.keysAdded).toEqual([5, 6, 7]);
+    expect(flow.done!.keysAdded).toEqual([5, 6]);
     expect(link().answer).toBe("ok");
     expect(fixture.world.grants.filter((g) => g.grant.purpose.kind === "appConnect").map((g) => g.used)).toEqual([true]);
   });
@@ -431,10 +474,10 @@ describe("the flow over the fixture", () => {
     expect(flow.phase).toBe("sendFailed");
     expect(flow.closable).toBe(true);
     expect(t("dashpay.connect.sendFailed")).toBe(
-      "The keys were added to your identity, but the app may not have received them yet. Retry sending, or return to the app and start again.",
+      "The app may not have received the keys yet. Retry, or go back to the app and start again.",
     );
     expect(t("dashpay.connect.app.unverified")).toBe(
-      "DashPay Desktop can't check which app sent this request. Approve it only if you just started signing in on that app's own website.",
+      "DashPay Desktop can't tell which app sent this. Approve only if you just started signing in on that app's own website.",
     );
     await flow.retrySend();
     expect(flow.phase).toBe("done");
@@ -534,7 +577,7 @@ describe("the flow over the fixture", () => {
     await vi.waitFor(() => expect(flow.phase).toBe("sheet"));
     await settle();
     expect([flow.phase, flow.quote, flow.quoting, flow.error]).toEqual(["sheet", null, false, null]);
-    expect(connectErrorText(flow.quoteError, "testnet")).toContain("Make sure Dash Platform is on and connected");
+    expect(connectErrorText(flow.quoteError, "testnet")).toContain("Dash Platform isn't available right now");
 
     flow.retryQuote();
     await vi.waitFor(() => expect(sheet).toHaveBeenCalledTimes(3));
@@ -723,7 +766,7 @@ describe("the flow over the fixture", () => {
     const approved = flow.choice();
     await approve(flow);
     expect(flow.phase).toBe("sheet");
-    expect(connectErrorText(flow.quoteError, "testnet")).toContain("DashPay Desktop checks your identity first.");
+    expect(connectErrorText(flow.quoteError, "testnet")).toContain("DashPay Desktop checks first.");
     expect(flow.attempted).toEqual(approved);
     flow.setLimit("0.02");
     flow.toggle(flow.sheet!.bindings[1]!);
@@ -743,7 +786,7 @@ describe("the flow over the fixture", () => {
     const again = new ConnectFlow(new IpcBackend("fixture"), FIXTURE_WALLET_ID, flow.linkId, flow.returnsTo, vi.fn());
     await again.load();
     expect([again.sheet!.earlierApproval, again.attempted, again.choice()]).toEqual([approved, approved, approved]);
-    expect([again.editable, again.limit, again.selected(again.sheet!.bindings[1]!)]).toEqual([false, "0.02", false]);
+    expect([again.editable, again.limit, again.selected(again.sheet!.bindings[1]!)]).toEqual([false, "0.02", true]);
     await again.deny();
     expect(again.phase).toBe("denied");
     expect(again.attempted).toEqual(approved);
@@ -756,9 +799,9 @@ describe("the flow over the fixture", () => {
     expect(flow.phase).toBe("denied");
     expect(flow.attempted).not.toBeNull();
     expect(t("dashpay.connect.deniedAfterApprove")).toBe(
-      "You declined this sign-in request. Keys from your earlier approval may already be on your identity, and the app may already have them.",
+      "You declined. Keys from your earlier approval may already be with the app.",
     );
-    expect(t("dashpay.connect.denied")).toBe("You declined this sign-in request. Nothing was added to your identity.");
+    expect(t("dashpay.connect.denied")).toBe("You declined. Nothing was added.");
   });
 
   it("a refusal shows its code's text", async () => {
@@ -774,7 +817,7 @@ describe("the flow over the fixture", () => {
     const { flow, backend } = await open("quoteOffline");
     const earlier = flow.sheet!.earlierApproval!;
     expect([flow.editable, flow.choice(), flow.quote]).toEqual([false, earlier, null]);
-    expect(connectErrorText(flow.quoteError, "testnet")).toContain("Make sure Dash Platform is on and connected");
+    expect(connectErrorText(flow.quoteError, "testnet")).toContain("Dash Platform isn't available right now");
     const quote = vi.spyOn(backend, "appConnectQuote");
     await flow.requote();
     expect(quote).toHaveBeenCalledWith(FIXTURE_WALLET_ID, flow.linkId, earlier);
@@ -786,10 +829,10 @@ describe("the flow over the fixture", () => {
   it("a credit shortfall keeps the sheet open, Approve off", async () => {
     const { flow } = await open("credits");
     expect([flow.phase, flow.quote]).toEqual(["sheet", null]);
-    expect(connectErrorText(flow.quoteError, "testnet")).toMatch(/^Your identity needs \d+ more to add these keys/);
+    expect(connectErrorText(flow.quoteError, "testnet")).toMatch(/^You need \d+ more in your DashPay balance/);
     await flow.requote();
     expect([flow.phase, flow.quote, flow.quoting]).toEqual(["sheet", null, false]);
-    expect(connectErrorText(flow.quoteError, "testnet")).toMatch(/^Your identity needs \d+ more to add these keys/);
+    expect(connectErrorText(flow.quoteError, "testnet")).toMatch(/^You need \d+ more in your DashPay balance/);
   });
 
   it("carries token-cost state on the sheet: none for ok, named for tokenCost, unknown for tokenCostUnknown", async () => {
@@ -798,15 +841,14 @@ describe("the flow over the fixture", () => {
     clearMocks();
 
     const named = (await open("tokenCost")).flow;
-    expect(tokenCostText(named.sheet!.bindings[0]!)).toBe(
-      "Saving documents with this key can spend up to 50 Yappr Points per action. The funding limit doesn't apply to tokens.",
-    );
+    expect(tokenCostText(named.sheet!.bindings[0]!)?.charges).toEqual(["50 “Yappr Points”"]);
     clearMocks();
 
     const unknown = (await open("tokenCostUnknown")).flow;
-    expect(tokenCostText(unknown.sheet!.bindings[0]!)).toBe(
-      "Saving documents with this key can also spend tokens your identity holds, if the contract charges tokens for them. The funding limit doesn't apply to tokens.",
-    );
+    expect(tokenCostText(unknown.sheet!.bindings[0]!)).toEqual({
+      text: "This key can also spend tokens you hold. The funding limit doesn't apply to tokens.",
+      charges: [],
+    });
   });
 
   it("moves each progress step from pending to active to done as appConnectProgress events arrive", async () => {
@@ -878,6 +920,30 @@ describe("the flow over the fixture", () => {
       stopBridge();
     }
   });
+  it("completes approval when final progress is withheld during lock", async () => {
+    const { fixture, flow, backend } = await open("ok", "yappr.example", true);
+    const progress = vi.fn();
+    const stop = await backend.onEvent((event) => {
+      if (event.kind === "appConnectProgress") progress(event);
+    });
+    try {
+      const release = fixture.hold("app_connect_approve");
+      const done = flow.approve();
+      await vi.waitFor(() => expect(flow.grants.pending).not.toBeNull());
+      expect(await flow.grants.submit("demo")).toBe(true);
+      await vi.waitFor(() => expect(flow.phase).toBe("approving"));
+      await backend.lock();
+      release();
+      await done;
+      await backend.unlock("demo");
+      expect(flow.phase).toBe("done");
+      expect(flow.busy).toBe(false);
+      expect(progress).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
   it("defaults to the sheet's expiry preset, lets the user pick another preset or custom date, and grants the chosen expiry", async () => {
     const day = 86_400_000;
     const { flow, backend } = await open("ok");
@@ -1013,3 +1079,8 @@ describe("the flow over the fixture", () => {
   });
 });
 
+describe("a wallet without its keys", () => {
+  it("is told what it needs, not to try again", () => {
+    expect(connectErrorText({ code: "signer.no_secret", message: "", data: null }, "testnet")).toBe("Add this wallet's keys first.");
+  });
+});

@@ -339,6 +339,7 @@ async fn an_imported_record_that_executed_is_marked_spent_by_the_scan() {
 /// journal's row of it imports), read with `status`.
 fn artifact(status: ArtifactStatus) -> ShieldedArtifact {
     ShieldedArtifact {
+        source_account: 0,
         activity: ACTIVITY,
         origin: ArtifactOrigin::ImportedRedrive,
         st_hash: Some(Sha256::digest(ST).into()),

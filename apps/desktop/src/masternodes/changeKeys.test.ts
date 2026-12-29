@@ -85,8 +85,8 @@ describe("Change keys or payout", () => {
     const pending = { code: "masternodes.update_pending", message: "x", data: { kind: "operation", operation: "u1" } };
     const op = (kind: ProTxOperation["state"]["kind"], opKind: ProTxOperation["kind"] = "update_registrar") => [{ id: "u1", kind: opKind, state: { kind } } as ProTxOperation];
     const SENT =
-      "An earlier change to this masternode was sent but hasn't reached the masternode list yet. Wait for it to confirm. If it never will, because it was replaced or dropped from the network, abandon it in Activity. That frees its coins, and you can make a new change. Don't abandon a change that may still be on the network.";
-    const NEVER_SENT = "An earlier change to this masternode hasn't reached the masternode list yet. Wait for it, or discard it in In progress if it was never sent.";
+      "An earlier change was sent but hasn't confirmed. Wait for it. If it never will, abandon it in Activity, then try again. Don't abandon one that may still confirm.";
+    const NEVER_SENT = "An earlier change hasn't reached the masternode list yet. Wait, or discard it in In progress if it was never sent.";
     expect(changeKeysErrorText(pending, op("sent"))).toBe(SENT);
     expect(changeKeysErrorText(pending, op("not_sent"))).toBe(NEVER_SENT);
     expect(changeKeysErrorText(pending, op("signed"))).toBe(NEVER_SENT);

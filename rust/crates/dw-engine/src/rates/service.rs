@@ -1,6 +1,7 @@
 //! The rates service: one per [`crate::Engine`], beside its sessions,
 //! since prices belong to no network. A task fetches every 5 minutes while
-//! prices are on, the disclosure was shown and a mainnet network is open;
+//! prices are on, the disclosure was shown and a priced network is open
+//! (Mainnet, or Testnet shown at Mainnet's price);
 //! otherwise it makes no request. A minute's tick re-reads the state, so a
 //! price turns stale or expires with no fetch. Every change of the view is
 //! announced with [`EngineEvent::Rates`].
@@ -74,8 +75,8 @@ fn unix_now() -> u64 {
 
 struct Inner {
     stored: Stored,
-    /// Open mainnet sessions (0 or 1 per engine).
-    mainnet: usize,
+    /// Open priced sessions: Mainnet and Testnet, 0 to 2 per engine.
+    priced: usize,
     /// Failed attempts in a row.
     failures: usize,
     /// When the next fetch is due (UNIX seconds); `None`: as soon as
@@ -102,6 +103,8 @@ pub(crate) struct RatesHub {
     wake: Arc<Notify>,
     /// Notified when prices are turned off: the attempt in flight stops.
     off: Notify,
+    #[cfg(test)]
+    on_save: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl RatesHub {
@@ -137,7 +140,7 @@ impl RatesHub {
             sink,
             inner: Mutex::new(Inner {
                 stored,
-                mainnet: 0,
+                priced: 0,
                 failures: 0,
                 next_due: None,
                 announced: None,
@@ -147,6 +150,8 @@ impl RatesHub {
             attempt: tokio::sync::Mutex::new(()),
             wake: Arc::new(Notify::new()),
             off: Notify::new(),
+            #[cfg(test)]
+            on_save: Mutex::new(None),
         })
     }
 
@@ -158,22 +163,22 @@ impl RatesHub {
         (self.cfg.clock)()
     }
 
-    pub(crate) fn mainnet_opened(&self) {
-        self.lock().mainnet += 1;
+    pub(crate) fn priced_opened(&self) {
+        self.lock().priced += 1;
         self.changed();
     }
 
-    pub(crate) fn mainnet_closed(&self) {
+    pub(crate) fn priced_closed(&self) {
         {
             let mut inner = self.lock();
-            inner.mainnet = inner.mainnet.saturating_sub(1);
+            inner.priced = inner.priced.saturating_sub(1);
         }
         self.changed();
     }
 
     pub(crate) fn view(&self) -> RatesView {
         let inner = self.lock();
-        inner.stored.view(self.now(), inner.mainnet > 0)
+        inner.stored.view(self.now(), inner.priced > 0)
     }
 
     /// The price a transaction first seen now is stamped with: the chosen
@@ -198,14 +203,14 @@ impl RatesHub {
         let inner = self.lock();
         inner.off_epoch == epoch
             && !matches!(
-                inner.stored.view(self.now(), inner.mainnet > 0).state,
+                inner.stored.view(self.now(), inner.priced > 0).state,
                 RateState::Off(_)
             )
     }
 
     pub(crate) fn currencies(&self) -> Vec<CurrencyRate> {
         let inner = self.lock();
-        let view = inner.stored.view(self.now(), inner.mainnet > 0);
+        let view = inner.stored.view(self.now(), inner.priced > 0);
         if matches!(view.state, RateState::Off(_)) {
             return Vec::new();
         }
@@ -271,7 +276,7 @@ impl RatesHub {
 
     /// An attempt now, unless prices are off or one was made within
     /// `refresh_min`.
-    pub(crate) async fn refresh(&self) -> Result<RatesView, RatesError> {
+    pub(crate) async fn refresh(self: &Arc<Self>) -> Result<RatesView, RatesError> {
         let view = self.view();
         if let RateState::Off(why) = view.state {
             return Err(RatesError::Off(why));
@@ -296,7 +301,7 @@ impl RatesHub {
     /// brought. Makes no request when prices are off.
     /// Turning prices off stops it: the request is dropped, and nothing is
     /// stored.
-    pub(crate) async fn attempt(&self) {
+    pub(crate) async fn attempt(self: &Arc<Self>) {
         let _one = self.attempt.lock().await;
         // Listening before the epoch is read: an Off after this is heard.
         let off = self.off.notified();
@@ -307,7 +312,7 @@ impl RatesHub {
             return;
         }
         let Some(http) = self.http.clone() else {
-            self.finish(None, epoch);
+            self.finish(None, epoch).await;
             return;
         };
         let fetch = async {
@@ -327,20 +332,32 @@ impl RatesHub {
             () = &mut off => return,
             got = fetch => got,
         };
-        // Not allowed any more (not disclosed, no mainnet): nothing it brought is kept.
+        // Not allowed any more (not disclosed, no priced network): nothing it brought is kept.
         if !self.may_fetch() {
             return;
         }
-        self.finish(got, epoch);
+        self.finish(got, epoch).await;
+    }
+
+    /// [`Self::store`] on the blocking pool: saving `rates.json` syncs it
+    /// to disk.
+    async fn finish(self: &Arc<Self>, got: Option<super::sources::SourceRates>, epoch: u64) {
+        let hub = Arc::clone(self);
+        join_save(tokio::task::spawn_blocking(move || hub.store(got, epoch)).await);
     }
 
     /// Stores what the attempt started at `epoch` brought, unless prices
-    /// were turned off since.
-    fn finish(&self, got: Option<super::sources::SourceRates>, epoch: u64) {
+    /// were turned off since or are not allowed now.
+    fn store(&self, got: Option<super::sources::SourceRates>, epoch: u64) {
         let now = self.now();
         {
             let mut inner = self.lock();
-            if inner.off_epoch != epoch {
+            if inner.off_epoch != epoch
+                || matches!(
+                    inner.stored.view(now, inner.priced > 0).state,
+                    RateState::Off(_)
+                )
+            {
                 return;
             }
             let mut next = inner.stored.clone();
@@ -394,6 +411,10 @@ impl RatesHub {
     }
 
     fn write(&self, stored: &Stored) -> Result<(), RatesError> {
+        #[cfg(test)]
+        if let Some(hook) = self.on_save.lock().unwrap().clone() {
+            hook();
+        }
         let json =
             serde_json::to_vec_pretty(stored).map_err(|e| RatesError::Storage(e.to_string()))?;
         write_private(&self.path, &json)
@@ -438,7 +459,10 @@ impl RatesHub {
 async fn run(hub: std::sync::Weak<RatesHub>) {
     loop {
         let Some(h) = hub.upgrade() else { return };
-        h.retry_persist();
+        if h.lock().persist_pending {
+            let pending = Arc::clone(&h);
+            join_save(tokio::task::spawn_blocking(move || pending.retry_persist()).await);
+        }
         let (wait, due) = h.next_wait();
         if due {
             h.attempt().await;
@@ -465,6 +489,16 @@ impl RatesHub {
         stored.last_attempt_at.map_or(now, |at| {
             at + jittered(self.cfg.cadence, self.cfg.jitter).as_secs()
         })
+    }
+}
+
+/// A save handed to the blocking pool: its panic is the caller's, and one
+/// cancelled at shutdown is logged.
+fn join_save(joined: Result<(), tokio::task::JoinError>) {
+    match joined {
+        Ok(()) => {}
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(e) => tracing::warn!(error = %e, "rates: the save did not run"),
     }
 }
 
@@ -504,6 +538,11 @@ pub(super) async fn run_for_tests(hub: std::sync::Weak<RatesHub>) {
 
 #[cfg(test)]
 impl RatesHub {
+    /// Runs `hook` on every save of `rates.json`.
+    pub(super) fn on_save_for_tests(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self.on_save.lock().unwrap() = Some(Arc::new(hook));
+    }
+
     /// Seconds until the next fetch is due.
     pub(super) fn due_in_for_tests(&self) -> u64 {
         let now = self.now();

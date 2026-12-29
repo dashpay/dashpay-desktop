@@ -195,13 +195,13 @@ describe("the withdraw sheet (DP6-02)", () => {
       "Not enough Dash: 0.0040119 tDASH needed with the fee, 0.00004 tDASH available.",
     );
     expect(withdrawErrorText(appError("identity.keys_missing", { kind: "keysMissing", purpose: "transfer" }), credits)).toBe(
-      "This identity has no transfer key in this wallet, so it cannot withdraw.",
+      "This wallet can't withdraw from this account.",
     );
-    expect(withdrawErrorText(appError("platform.broadcast_unknown"), credits)).toBe("It may have been sent. Check your withdrawals in My Profile before trying again.");
+    expect(withdrawErrorText(appError("platform.broadcast_unknown"), credits)).toBe("It may have been sent. Check your withdrawals in My profile before trying again.");
     expect(withdrawErrorText(appError("credits.withdrawal_landed"), credits)).toBe(
-      "Your last withdrawal went through after all, so this one does not. Withdraw again only if you want a second one.",
+      "Your last withdrawal went through after all, so this one didn't. Withdraw again only if you want a second one.",
     );
-    expect(withdrawErrorText(appError("platform.trust_mismatch"), credits)).toBe("This identity's data could not be verified against the network. Nothing was withdrawn.");
+    expect(withdrawErrorText(appError("platform.trust_mismatch"), credits)).toBe("Couldn't verify with the network. Nothing was withdrawn.");
     expect(withdrawErrorText(appError("invalid_argument"), credits)).toBe("Enter a Dash address of this network.");
     expect(withdrawErrorText(appError("platform.grant_invalid"), credits)).toBe("It stopped with platform.grant_invalid.");
   });
@@ -213,7 +213,7 @@ describe("the withdraw sheet (DP6-02)", () => {
   });
 });
 
-describe("My Profile's recent withdrawals (D11)", () => {
+describe("My profile's recent withdrawals (D11)", () => {
   it("§3: Platform's statuses; an expired payout is re-signed, so it stays pending", () => {
     expect((["queued", "pooled", "broadcasted", "expired"] as const).map((s) => statusText(s))).toEqual(Array(4).fill({ text: "Pending", pending: true }));
     expect(statusText("complete")).toEqual({ text: "Sent", pending: false });

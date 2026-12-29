@@ -1,12 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
 import { STATES as COINJOIN, pressStart, seedExplainerDismissed } from "./coinjoin";
-import { CARDS, payFrom, payFromDashWallet, platformRunFails, privacyTip, setShielded, shieldedRunFails } from "./dashpay";
+import { CARDS, payFrom, payFromDashWallet, platformRunFails, privacyTip, shieldedRunFails } from "./dashpay";
 import { openConnect, quoted } from "./connect";
 import { contrast } from "./contrast";
 import type { ConnectOutcome } from "../src/fixture/connect";
 import { fileDialogAnswers, WIDE_PNG } from "./editProfile";
-import { authorize, fixtureUrl, fontsReady, openTransfer, SCREENS, SHELL_WIDTHS, show, THEMES, type Theme } from "./helpers";
+import { authorize, fixtureUrl, fontsReady, lockEnrolled, openTransfer, SCREENS, SHELL_WIDTHS, show, THEMES, type Theme } from "./helpers";
 import { openIdentities } from "./identities";
 import { IDENTITY } from "../src/fixture/dashpay";
 import { showSettingsView, type SettingsView } from "./settings";
@@ -127,7 +127,7 @@ const LATER: Record<string, { scenario: string; go: (page: Page) => Promise<void
   // Every sync the user waits on: the bar while Shielded's first scan runs, Sync progress then and
   // once synced, a failed pass, and Receive's Shielded tab with its address while syncing and locked.
   "status-shielded-syncing": { scenario: "shielded-syncing", go: (page) => expect(page.getByTestId("status-state")).toHaveText("Syncing Shielded…") },
-  "status-shielded-incomplete": { scenario: "shielded-pass-failed", go: (page) => expect(page.getByTestId("status-state")).toHaveText("Shielded sync didn't finish") },
+  "status-shielded-incomplete": { scenario: "shielded-pass-failed", go: (page) => expect(page.getByTestId("status-state")).toHaveText("Shielded isn't synced yet") },
   "sync-items-syncing": {
     scenario: "shielded-syncing",
     go: async (page) => {
@@ -142,12 +142,19 @@ const LATER: Record<string, { scenario: string; go: (page: Page) => Promise<void
       await expect(page.getByTestId("sync-item-shielded")).toContainText("Done");
     },
   },
-  "status-platform-incomplete": { scenario: "platform-addresses-failed", go: (page) => expect(page.getByTestId("status-state")).toHaveText("Platform sync didn't finish") },
+  "status-platform-incomplete": { scenario: "platform-addresses-failed", go: (page) => expect(page.getByTestId("status-state")).toHaveText("Platform isn't synced yet") },
   "sync-items-failed": {
     scenario: "shielded-pass-failed",
     go: async (page) => {
       await page.getByTestId("status-sync").click();
-      await expect(page.getByTestId("sync-item-shielded")).toContainText("The last pass failed");
+      await expect(page.getByTestId("sync-item-shielded")).toContainText("Not synced yet");
+    },
+  },
+  "sync-items-network": {
+    scenario: "platform-waits-for-network",
+    go: async (page) => {
+      await page.getByTestId("status-sync").click();
+      await expect(page.getByTestId("sync-item-platform")).toContainText("Waiting for the Dash network");
     },
   },
   "sync-items-unread": {
@@ -216,6 +223,13 @@ const LATER: Record<string, { scenario: string; go: (page: Page) => Promise<void
       await expect(page.getByTestId("transfer-picker")).toBeVisible();
     },
   },
+  "lock-device": {
+    scenario: "funded",
+    go: async (page) => {
+      await lockEnrolled(page);
+      await page.getByTestId("lock-device").waitFor();
+    },
+  },
   "lock-wait": { scenario: "locked-throttled", go: (page) => page.getByTestId("lock-error").getByText("try again").waitFor() },
   // Auto lock while mixing: locked, and mixing goes on.
   "lock-mixing": { scenario: "coinjoin-locked-mixing", go: (page) => page.getByTestId("lock-mixing-continues").waitFor() },
@@ -265,7 +279,7 @@ for (const theme of THEMES) {
   }
 }
 
-const WALLET: WalletView[] = ["pay", "payConfirm", "payResult", "receive", "activityTable"];
+const WALLET: WalletView[] = ["pay", "payConfirm", "payResult", "payResultFailed", "receive", "activityTable"];
 
 for (const theme of THEMES) {
   for (const view of WALLET) {
@@ -470,10 +484,23 @@ for (const theme of THEMES) {
 
 const SETTINGS: SettingsView[] = ["general", "security", "wallets", "backups", "advanced", "about", "exportSheet"];
 
+/** Advanced's cards are in and its page is at the top. Identities lands after a click has scrolled
+ * Export into view, so the page behind the export sheet would otherwise rest at a different place each run. */
+async function settleAdvanced(page: Page) {
+  await page.getByTestId("identities-none").waitFor();
+  await page.getByTestId("settings-experimental-reset").waitFor();
+  const scroller = page.locator("main.page");
+  await scroller.evaluate((el) => el.scrollTo(0, 0));
+  await expect
+    .poll(() => scroller.evaluate((el) => new Promise<number>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(el.scrollTop))))))
+    .toBe(0);
+}
+
 for (const theme of THEMES) {
   for (const view of SETTINGS) {
     test(`visual settings-${view} ${theme}`, async ({ page }) => {
       await showSettingsView(page, view, theme);
+      if (view === "advanced" || view === "exportSheet") await settleAdvanced(page);
       await expect(page).toHaveScreenshot(`${theme}-settings-${view}.png`, { animations: "disabled", caret: "hide" });
     });
   }
@@ -535,7 +562,7 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("page-contacts").locator("h1")).toBeFocused();
     await page.getByTestId("contacts-search").locator("input").fill("234");
     await expect(page.getByTestId("network-row")).toHaveCount(3);
-    await page.getByTestId("network-row").nth(1).locator(".contact-avatar[data-picture]").waitFor();
+    await page.getByTestId("network-row").nth(1).waitFor();
     await page.getByTestId("contacts-no-saved-match").waitFor();
     await page.mouse.move(0, 0);
     await shoot(page, "contacts-search-network", theme);
@@ -557,11 +584,11 @@ for (const theme of THEMES) {
 // readiness states, the voting info and the FAQ.
 const SHOT = { animations: "disabled", caret: "hide" } as const;
 
-const JOIN: Record<string, { scenario: string; ready: string; shielded?: Record<string, unknown> }> = {
+const JOIN: Record<string, { scenario: string; ready: string }> = {
   joined: { scenario: "dashpay-registered", ready: "join-share" },
-  join: { scenario: "dashpay-no-identity", ready: "join-cost" },
-  // C-funding F16: neither balance can pay.
-  "join-shortfall": { scenario: "empty", ready: "join-shortfall", shielded: { balance: "0", notes: undefined } },
+  join: { scenario: "dashpay-no-identity", ready: "join-create" },
+  // C-funding F16: no balance can pay.
+  "join-shortfall": { scenario: "empty-activity", ready: "join-shortfall" },
   "join-waiting": { scenario: "dashpay-waiting-for-sync", ready: "join-waiting" },
   "join-watch-only": { scenario: "dashpay-watch-only", ready: "join-watch-only" },
   "join-voting": { scenario: "dashpay-contest-pending", ready: "dashpay-card" },
@@ -624,6 +651,8 @@ const REGISTRATION: Record<string, { scenario: string; reach: (page: Page) => Pr
       await instantForm(page);
       await page.getByTestId("registration-next").click();
       await page.getByTestId("registration-fee").waitFor();
+      // Confirm & pay appears where Next was pressed: not under the pointer.
+      await page.mouse.move(0, 0);
     },
   },
   "voting-instant": {
@@ -631,14 +660,12 @@ const REGISTRATION: Record<string, { scenario: string; reach: (page: Page) => Pr
     reach: async (page) => {
       await instantForm(page);
       await page.getByTestId("registration-next").click();
-      await page.getByTestId("registration-accept").check();
-      await page.getByTestId("registration-pay").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("registration-pay"));
       await page.evaluate(() => {
         const d = window.__dwFixture!.world.dashpay.registrations.at(-1)!.draft;
         while (window.__dwFixture!.advanceRegistration(d));
       });
-      await expect(page.getByTestId("registration-lines")).toContainText("In the meantime you are reachable");
+      await expect(page.getByTestId("registration-lines")).toContainText("Until then, friends can find you as");
     },
   },
   "voting-instant-failed": {
@@ -647,9 +674,7 @@ const REGISTRATION: Record<string, { scenario: string; reach: (page: Page) => Pr
       await page.evaluate(() => (window.__dwFixture!.world.dashpay.temporaryRefused = true));
       await instantForm(page);
       await page.getByTestId("registration-next").click();
-      await page.getByTestId("registration-accept").check();
-      await page.getByTestId("registration-pay").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("registration-pay"));
       await page.evaluate(() => {
         const d = window.__dwFixture!.world.dashpay.registrations.at(-1)!.draft;
         while (window.__dwFixture!.advanceRegistration(d));
@@ -684,13 +709,14 @@ const REGISTRATION: Record<string, { scenario: string; reach: (page: Page) => Pr
   "privacy-partly": { scenario: "dashpay-no-identity", reach: (page) => privacyTip(page, { balance: "1000000000", notes: undefined }, "partly") },
   "privacy-resting": { scenario: "dashpay-no-identity", reach: (page) => privacyTip(page, { restingUntil: 1_900_000_000 }, "resting") },
   "privacy-pool": { scenario: "dashpay-no-identity", reach: (page) => privacyTip(page, { poolNotes: 120 }, "pool") },
-  // On mainnet a username paid from the Shielded balance is off (flag shielded_registration): the Dash wallet only.
+  // On mainnet Shielded and the Dash wallet pay for a username; Platform is off (flag platform_registration).
   "privacy-mainnet": {
     scenario: "dashpay-no-identity-mainnet",
     reach: async (page) => {
       await page.getByTestId("join-create").click();
       await expect(page.getByTestId("pay-with-core-balance")).toBeVisible();
-      await expect(page.getByTestId("pay-with-shielded-note")).toHaveCount(0);
+      await expect(page.getByTestId("pay-with-shielded").getByRole("radio")).toBeChecked();
+      await expect(page.getByTestId("privacy-advanced")).toHaveCount(0);
       await page.mouse.move(0, 0);
     },
   },
@@ -700,7 +726,7 @@ const REGISTRATION: Record<string, { scenario: string; reach: (page: Page) => Pr
       await page.getByTestId("join-create").click();
       await payFromDashWallet(page);
       await page.getByTestId("registration-name-field").fill("alice");
-      await expect(page.getByTestId("registration-availability")).toHaveText("Username available");
+      await expect(page.getByTestId("registration-availability")).toHaveText(/Fee: about/);
     },
   },
   confirm: {
@@ -747,6 +773,22 @@ const REGISTRATION: Record<string, { scenario: string; reach: (page: Page) => Pr
   stopped: { scenario: "dashpay-registration-stopped", reach: (page) => page.locator("[data-testid=registration-screen][data-kind=stopped]").waitFor() },
   refunded: { scenario: "dashpay-no-identity", reach: (page) => platformRunFails(page, "alice-77", "paidFailure") },
   "shielded-consumed": { scenario: "dashpay-no-identity", reach: (page) => shieldedRunFails(page, "alice-77", "consumed") },
+  "shielded-elsewhere": { scenario: "dashpay-no-identity", reach: (page) => shieldedRunFails(page, "alice-77", "elsewhere") },
+  "shielded-not-found": { scenario: "dashpay-no-identity", reach: (page) => shieldedRunFails(page, "alice-77", "notFound") },
+  "start-not-found": {
+    scenario: "dashpay-no-identity",
+    reach: async (page) => {
+      await page.evaluate(() => (window.__dwFixture!.world.dashpay.elsewhere = "notFound"));
+      await page.getByTestId("join-create").click();
+      await payFromDashWallet(page);
+      await page.getByTestId("registration-name-field").fill("alice-77");
+      await expect(page.getByTestId("registration-next")).toBeEnabled();
+      await page.getByTestId("registration-next").click();
+      await authorize(page, page.getByTestId("registration-pay"));
+      await page.getByTestId("registration-error").waitFor();
+      await page.mouse.move(0, 0);
+    },
+  },
   "quote-changed": { scenario: "dashpay-no-identity", reach: (page) => platformRunFails(page, "alice-77", "replanRefused") },
   // PRODUCT #4: the welcome, after a new username's run to its end.
   welcome: {
@@ -757,8 +799,7 @@ const REGISTRATION: Record<string, { scenario: string; reach: (page: Page) => Pr
       await page.getByTestId("registration-name-field").fill("alice-77");
       await expect(page.getByTestId("registration-next")).toBeEnabled();
       await page.getByTestId("registration-next").click();
-      await page.getByTestId("registration-pay").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("registration-pay"));
       await page.evaluate(() => {
         const d = window.__dwFixture!.world.dashpay.registrations.at(-1)!.draft;
         while (window.__dwFixture!.advanceRegistration(d));
@@ -831,23 +872,26 @@ for (const theme of THEMES) {
     });
     const picker = page.getByTestId("toolbar-wallet-picker");
     await expect(picker).toContainText("alice.dash");
+    // Home's total behind the menu, not its loading skeleton.
+    await page.getByTestId("hero").waitFor();
+    await expect(page.getByTestId("page-home").locator(".hero-skeleton")).toHaveCount(0);
     await picker.click();
     await page.getByTestId("toolbar-wallet-menu").waitFor();
     await fontsReady(page);
     await expect(page).toHaveScreenshot(`${theme}-wallet-switcher-open.png`, { ...SHOT, clip: { x: 0, y: 0, width: 1000, height: 340 } });
   });
-  for (const [name, { scenario, ready, shielded }] of Object.entries(JOIN)) {
+  for (const [name, { scenario, ready }] of Object.entries(JOIN)) {
     test(`visual dashpay-${name} ${theme}`, async ({ page }) => {
       await openJoin(page, scenario, theme);
-      if (shielded) await setShielded(page, shielded);
       if (name === "joined") await expect(page.getByTestId(ready)).toBeEnabled();
       else await page.getByTestId(ready).waitFor();
       await shoot(page, `dashpay-${name}`, theme);
     });
   }
   test(`visual dashpay-voting-info ${theme}`, async ({ page }) => {
-    await openJoin(page, "dashpay-no-identity", theme);
-    await page.getByTestId("join-voting-info").click();
+    await openJoin(page, "dashpay-contest-pending", theme);
+    await page.getByTestId("sidebar-home").click();
+    await page.getByTestId("dashpay-card-action").click();
     await page.getByTestId("voting-info").waitFor();
     await shoot(page, "dashpay-voting-info", theme);
   });
@@ -979,6 +1023,44 @@ for (const theme of THEMES) {
     await shoot(page, "pay-contact-form", theme);
   });
 
+  // Send to a username who publishes a payment address: the contact's form, the address never shown.
+  test(`visual pay-username ${theme}`, async ({ page }) => {
+    await page.goto(fixtureUrl("dashpay-registered", theme));
+    await page.getByTestId("toolbar").waitFor();
+    await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "pay" }));
+    await page.getByTestId("pay-address").fill("dashpay://user?id=MALLoRyCRFtBn7r9fqD4ZcVaxu3Rx1oEkJ38EN6Hbnm&username=mallory");
+    await page.getByTestId("pay-recipient-note").waitFor();
+    await page.getByTestId("pay-amount").fill("0.01");
+    await page.getByTestId("pay-continue").and(page.locator(":enabled")).waitFor();
+    await page.mouse.move(0, 0);
+    await shoot(page, "pay-username", theme);
+  });
+
+  // They publish a Shielded address only and this wallet's Shielded balance is empty: the Dash wallet pays it.
+  test(`visual pay-username-dash-wallet ${theme}`, async ({ page }) => {
+    await page.goto(fixtureUrl("dashpay-registered", theme));
+    await page.getByTestId("toolbar").waitFor();
+    const statusReads = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "shielded_status").length);
+    const before = await statusReads();
+    await page.evaluate(() => {
+      const f = window.__dwFixture!;
+      const id = "MALLoRyCRFtBn7r9fqD4ZcVaxu3Rx1oEkJ38EN6Hbnm";
+      f.world.dashpay.tips![id] = { ...f.world.dashpay.tips![id], core: null, platform: null };
+      f.world.pending.shielded!.balance = "0";
+      f.emit({ kind: "platform", network: "testnet", walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
+    });
+    // Send opens once the emptied Shielded balance has been read, so its tile never shows the balance it had.
+    await expect.poll(statusReads).toBeGreaterThan(before);
+    await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "pay" }));
+    await page.getByTestId("pay-address").fill("dashpay://user?id=MALLoRyCRFtBn7r9fqD4ZcVaxu3Rx1oEkJ38EN6Hbnm&username=mallory");
+    await expect(page.getByTestId("pay-from-core").getByRole("radio")).toBeChecked();
+    await expect(page.getByTestId("pay-from-shielded-balance")).toHaveText("0.00 tDASH");
+    await page.getByTestId("pay-amount").fill("0.01");
+    await page.getByTestId("pay-continue").and(page.locator(":enabled")).waitFor();
+    await page.mouse.move(0, 0);
+    await shoot(page, "pay-username-dash-wallet", theme);
+  });
+
   test(`visual pay-contact-accept ${theme}`, async ({ page }) => {
     await openPayContact(page, theme);
     await payContactForm(page, "Grace Hopper");
@@ -1019,9 +1101,9 @@ for (const theme of THEMES) {
   });
 }
 
-// U-06: the CoinJoin Home card in each state it shows, the page (off, mixing, paused, locked) and
+// U-06: the CoinJoin Home card in each state it shows, the page (disabled, off, mixing, paused, locked) and
 // Settings ▸ CoinJoin.
-const COINJOIN_PAGES = ["off", "mixing", "paused", "locked"] as const;
+const COINJOIN_PAGES = ["disabled", "off", "mixing", "paused", "locked"] as const;
 
 /** The CoinJoin page's move card, where it shows, knows whether Shielded is offered. */
 const moveCardSettled = (page: Page) => page.waitForFunction(() => document.querySelector("[data-testid=coinjoin-move][data-shielded=loading]") === null);
@@ -1048,7 +1130,7 @@ for (const theme of THEMES) {
       await page.getByTestId("toolbar").waitFor();
       await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "coinJoin" }));
       await page.locator(`[data-testid=coinjoin-status][data-state=${state}]`).waitFor();
-      await page.getByTestId("coinjoin-levels").locator("fieldset").waitFor();
+      if (state !== "disabled") await page.getByTestId("coinjoin-levels").locator("fieldset").waitFor();
       await moveCardSettled(page);
       // Below the status bar otherwise: the move card's buttons in view.
       if (state === "mixing" || state === "paused") await page.getByTestId("coinjoin-move").scrollIntoViewIfNeeded();
@@ -1078,8 +1160,7 @@ for (const theme of THEMES) {
     await page.getByTestId("toolbar").waitFor();
     await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "coinJoin" }));
     await page.getByTestId("coinjoin-move-open").click();
-    await page.getByTestId("move-mixed-confirm").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("move-mixed-confirm"));
     await page.locator("[data-testid=move-mixed-body][data-outcome=partial]").waitFor();
     await moveCardSettled(page);
     await shoot(page, "move-mixed-partial", theme);
@@ -1216,8 +1297,7 @@ for (const theme of THEMES) {
     await page.mouse.move(0, 0);
     await shoot(page, "profile-extra-name-confirm", theme);
 
-    await page.getByTestId("registration-pay").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("registration-pay"));
     await expect(page.getByTestId("registration-screen")).toHaveAttribute("data-kind", "extraDone");
     await page.mouse.move(0, 0);
     await shoot(page, "profile-extra-name-done", theme);
@@ -1247,8 +1327,7 @@ for (const theme of THEMES) {
     await page.getByTestId("topup-quote").waitFor();
     await page.mouse.move(0, 0);
     await shoot(page, "profile-top-up-confirm", theme);
-    await page.getByTestId("topup-pay").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("topup-pay"));
     await page.getByTestId("topup-done").waitFor();
     await page.mouse.move(0, 0);
     await shoot(page, "profile-top-up-done", theme);
@@ -1265,8 +1344,7 @@ for (const theme of THEMES) {
     await page.getByTestId("withdraw-quote").waitFor();
     await page.mouse.move(0, 0);
     await shoot(page, "profile-withdraw-confirm", theme);
-    await page.getByTestId("withdraw-go").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("withdraw-go"));
     await page.getByTestId("withdraw-done").waitFor();
     await page.mouse.move(0, 0);
     await shoot(page, "profile-withdraw-done", theme);
@@ -1321,8 +1399,7 @@ const EDIT_PROFILE: Record<string, { scenario: string; reach: (page: Page) => Pr
     scenario: "dashpay-profile-save-error",
     reach: async (p) => {
       await p.getByTestId("edit-profile-name").fill("Alice");
-      await p.getByTestId("edit-profile-save").click();
-      await authorize(p);
+      await authorize(p, p.getByTestId("edit-profile-save"));
       await p.getByTestId("edit-profile-error").waitFor();
     },
   },
@@ -1357,7 +1434,7 @@ const AVATAR_LISTS: Record<string, (page: Page) => Promise<void>> = {
   bell: async (p) => {
     await p.getByTestId("home-frequent").waitFor();
     await p.getByTestId("toolbar-bell").click();
-    await p.getByTestId("bell-request").first().locator(".contact-avatar[data-picture]").waitFor();
+    await p.getByTestId("bell-event").locator(".contact-avatar[data-picture]").first().waitFor();
   },
   notifications: async (p) => {
     await p.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "notifications" }));
@@ -1444,7 +1521,8 @@ for (const theme of THEMES) {
     await page.getByTestId("create-url").fill("https://www.dashcentral.org/p/desktop-translations");
     await shoot(page, "governance-create-details", theme);
     await page.getByTestId("create-continue").click();
-    await page.getByTestId("create-count").selectOption("3");
+    await page.getByTestId("create-count").click();
+    await page.getByTestId("create-count-3").click();
     await page.getByTestId("create-amount").fill("12.5");
     await expect(page.getByTestId("create-total")).toContainText("37.5");
     await page.mouse.move(0, 0);
@@ -1506,6 +1584,33 @@ for (const theme of THEMES) {
   }
 }
 
+// Import keys, and Withdraw all rewards over three evonodes: two that sign with their payout keys and one with
+// its owner key, whose payout address the wallet can't check.
+for (const theme of THEMES) {
+  test(`visual mn-import-keys ${theme}`, async ({ page }) => {
+    await page.clock.setFixedTime(FIXTURE_NOW);
+    await page.goto(fixtureUrl("mn-evonodes", theme));
+    await page.getByTestId("toolbar").waitFor();
+    await page.getByTestId("sidebar-masternodes").click();
+    await page.getByTestId("mn-page-more").click();
+    await page.getByRole("menuitem", { name: "Import keys" }).click();
+    await page.getByTestId("mn-import-keys-input").waitFor();
+    await page.mouse.move(0, 0);
+    await shoot(page, "mn-import-keys", theme);
+  });
+
+  test(`visual mn-withdraw-all ${theme}`, async ({ page }) => {
+    await page.clock.setFixedTime(FIXTURE_NOW);
+    await page.goto(fixtureUrl("mn-evonodes-keys", theme));
+    await page.getByTestId("toolbar").waitFor();
+    await page.getByTestId("sidebar-masternodes").click();
+    await page.getByTestId("mn-summary-withdraw-all").click();
+    await page.getByTestId("mn-withdraw-all-total").waitFor();
+    await page.mouse.move(0, 0);
+    await shoot(page, "mn-withdraw-all", theme);
+  });
+}
+
 // Masternode keys (MG-10 §1.5): the operator segment with its first keypair open, its secret hidden.
 for (const theme of THEMES) {
   test(`visual mn-keys ${theme}`, async ({ page }) => {
@@ -1514,7 +1619,7 @@ for (const theme of THEMES) {
     await page.getByTestId("toolbar").waitFor();
     await page.getByTestId("sidebar-masternodes").click();
     await page.getByTestId("mn-page-more").click();
-    await page.getByRole("menuitem", { name: "Masternode keys…" }).click();
+    await page.getByRole("menuitem", { name: "Masternode keys" }).click();
     await page.getByTestId("mn-keys-role-operator").click();
     await page.getByTestId("mn-key-0-show").click();
     await page.getByTestId("mn-key-0-reveal").waitFor();
@@ -1588,49 +1693,34 @@ for (const theme of THEMES) {
   });
 }
 
-// Unfinished transfers on Home: the card for a restored Core → Shielded lock in each state, and
-// the Details sheet with a lock this version can't finish.
+// A restore's transfers on their way: Shielded's sheet with them, Home's one line for those the network
+// gave no answer for, and the Details sheet with a lock this version can't finish.
 for (const theme of THEMES) {
-  for (const scenario of ["recovery-one", "recovery-restored-mixed", "recovery-checking"]) {
-    test(`visual unfinished-card ${scenario} ${theme}`, async ({ page }) => {
+  for (const scenario of ["recovery-one", "recovery-restored-mixed"]) {
+    test(`visual pending-sheet ${scenario} ${theme}`, async ({ page }) => {
       await page.clock.setFixedTime(FIXTURE_NOW);
       await page.goto(fixtureUrl(scenario, theme));
-      const card = page.getByTestId("unfinished-card");
-      await expect(card.getByTestId("unfinished-text")).toBeVisible();
+      await page.getByTestId("breakdown-shielded").click();
+      const sheet = page.getByTestId("balance-info-sheet");
+      await expect(sheet.getByTestId("pending-shielded")).toBeVisible();
       await fontsReady(page);
-      await expect(card).toHaveScreenshot(`${theme}-unfinished-card-${scenario}.png`, SHOT);
+      await expect(sheet).toHaveScreenshot(`${theme}-pending-sheet-${scenario}.png`, SHOT);
     });
   }
-  // The background check of restored transfers: still running (no count, no action), and after it
-  // the transfers the network gave no answer for.
-  for (const [scenario, kind] of [
-    ["recovery-auto-checking", "verifying"],
-    ["recovery-auto-unresolved", "checking"],
-  ] as const) {
-    test(`visual unfinished-card ${scenario} ${theme}`, async ({ page }) => {
+  for (const scenario of ["recovery-checking", "recovery-auto-unresolved"]) {
+    test(`visual transfer-attention ${scenario} ${theme}`, async ({ page }) => {
       await page.clock.setFixedTime(FIXTURE_NOW);
       await page.goto(fixtureUrl(scenario, theme));
-      const card = page.getByTestId("unfinished-card");
-      await expect(card).toHaveAttribute("data-kind", kind);
+      const card = page.getByTestId("transfer-attention");
+      await expect(card.getByTestId("restored-checking")).toBeVisible();
       await fontsReady(page);
-      await expect(card).toHaveScreenshot(`${theme}-unfinished-card-${scenario}.png`, SHOT);
+      await expect(card).toHaveScreenshot(`${theme}-transfer-attention-${scenario}.png`, SHOT);
     });
   }
-  test(`visual unfinished-card recovery-auto-finished ${theme}`, async ({ page }) => {
-    await page.clock.setFixedTime(FIXTURE_NOW);
-    await page.goto(fixtureUrl("recovery-auto-ready", theme));
-    const card = page.getByTestId("unfinished-card");
-    await expect(card).toHaveAttribute("data-kind", "ready");
-    await card.getByTestId("unfinished-finish").click();
-    await page.getByTestId("restore-to-self").click();
-    await authorize(page);
-    await expect(card).toHaveAttribute("data-kind", "done");
-    await fontsReady(page);
-    await expect(card).toHaveScreenshot(`${theme}-unfinished-card-recovery-auto-finished.png`, SHOT);
-  });
   test(`visual unfinished-sheet recovery-unsupported ${theme}`, async ({ page }) => {
     await page.clock.setFixedTime(FIXTURE_NOW);
     await page.goto(fixtureUrl("recovery-unsupported", theme));
+    await page.getByTestId("breakdown-shielded").click();
     await page.getByTestId("unfinished-details").click();
     const sheet = page.getByTestId("unfinished-sheet");
     await expect(sheet.getByTestId("unfinished-row").first()).toBeVisible();
@@ -1657,8 +1747,7 @@ for (const theme of THEMES) {
 // refusal, a failed approval, and keys not confirmed in time.
 const approveConnect = async (page: Page) => {
   await quoted(page);
-  await page.getByTestId("connect-approve").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("connect-approve"));
 };
 const CONNECT: Record<string, { outcome: ConnectOutcome; returnsTo?: string | null; extra?: string; reach: (page: Page) => Promise<unknown> }> = {
   sheet: { outcome: "ok", reach: quoted },
@@ -1768,8 +1857,7 @@ const CONNECTED_APPS: Record<string, { scenario: string; extra?: string; reach: 
       await page.evaluate(() => {
         window.__dwFixture!.world.disconnectOutcome = "notConfirmed";
       });
-      await page.getByTestId("disconnect-confirm").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("disconnect-confirm"));
       await page.getByTestId("disconnect-error").waitFor();
     },
   },
@@ -1778,8 +1866,7 @@ const CONNECTED_APPS: Record<string, { scenario: string; extra?: string; reach: 
     reach: async (page) => {
       await page.getByTestId("connected-app-row").first().getByTestId("connected-app-disconnect").click();
       await page.getByTestId("disconnect-fee").filter({ hasText: "DASH." }).waitFor();
-      await page.getByTestId("disconnect-confirm").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("disconnect-confirm"));
       await page.getByTestId("connected-apps-done").waitFor();
       await expect(page.getByTestId("connected-app-row")).toHaveCount(1);
       await expect(page.getByTestId("connected-apps-refresh")).toHaveText("Refresh");
@@ -1863,8 +1950,7 @@ const HELD_EXIT: Record<string, { scenario: string; reach: (page: Page) => Promi
     reach: async (page) => {
       await openDetails(page, "platform:moveToCore:pm-held:mayland");
       await page.getByTestId("source-detail-cancel").click();
-      await page.getByTestId("platform-cancel-go").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("platform-cancel-go"));
       await page.getByTestId("platform-cancel-outcome").waitFor();
     },
   },
@@ -1893,8 +1979,7 @@ const HELD_EXIT: Record<string, { scenario: string; reach: (page: Page) => Promi
       await openDetails(page, "platform:cancelMove:pc-held:mayland");
       await page.getByTestId("source-detail-move-to-core").click();
       await page.getByTestId("transfer-continue").click();
-      await page.getByTestId("platform-move-go").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("platform-move-go"));
       await page.getByTestId("platform-move-outcome-text").waitFor();
     },
   },
@@ -1914,8 +1999,7 @@ const HELD_EXIT: Record<string, { scenario: string; reach: (page: Page) => Promi
       await openDetails(page, "platform:moveToCore:pm-held:mayland");
       await page.evaluate(() => (window.__dwFixture!.world.pending.platform!.cancelPreCheck = "rulesUnsupported"));
       await page.getByTestId("source-detail-cancel").click();
-      await page.getByTestId("platform-cancel-go").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("platform-cancel-go"));
       await page.getByTestId("platform-cancel-refused").waitFor();
     },
   },
@@ -2001,7 +2085,7 @@ for (const theme of THEMES) {
     await page.goto(fixtureUrl("coinjoin-move", theme));
     await page.getByTestId("shortcut-send").click();
     const from = page.getByTestId("pay-from");
-    await expect(from.getByTestId("pay-from-mixed-balance")).toHaveText("0.20000200 tDASH");
+    await expect(from.getByTestId("pay-from-mixed-balance")).toHaveText("0.20 tDASH");
     await from.getByTestId("pay-from-mixed").getByRole("radio").check();
     await fontsReady(page);
     await expect(from).toHaveScreenshot(`${theme}-pay-mixed-sources.png`, SHOT);
@@ -2011,6 +2095,28 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("transfer-picker-mixed")).toBeVisible();
     await shoot(page, "transfer-mixed-sources", theme);
   });
+
+  for (const size of [
+    { name: "window", viewport: null },
+    { name: "phone", viewport: { width: 390, height: 844 } },
+  ] as const) {
+    test(`visual transfer include mixed ${size.name} ${theme}`, async ({ page }) => {
+      if (size.viewport) await page.setViewportSize(size.viewport);
+      await page.goto(fixtureUrl("coinjoin-move", theme));
+      await openTransfer(page, "coreToShielded");
+      const toggle = page.getByTestId("transfer-include-mixed");
+      await expect(toggle).toBeVisible();
+      await expect(toggle).not.toBeChecked();
+      await expect(page.getByTestId("transfer-include-mixed-note")).toBeVisible();
+      await shoot(page, `transfer-include-mixed-off-${size.name}`, theme);
+      const at = (await toggle.boundingBox())!.y;
+      await toggle.check();
+      await expect(toggle).toBeChecked();
+      // Turning it on moves nothing on the sheet.
+      expect((await toggle.boundingBox())!.y).toBe(at);
+      await shoot(page, `transfer-include-mixed-on-${size.name}`, theme);
+    });
+  }
 }
 
 // The page shell at a narrow, the default and a wide window: the column, header included, is

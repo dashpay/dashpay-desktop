@@ -320,7 +320,8 @@ impl NetworkSession {
     }
 
     /// [`Self::check_no_pending_maintenance`]'s operations: the
-    /// `update_share` and `dissolve` rows of masternode `hash`.
+    /// `update_share` and `dissolve` rows of masternode `hash`. An abandoned
+    /// payout change still holds later maintenance because it can confirm.
     pub(crate) async fn check_no_pending_ops(
         &self,
         wallet: WalletId,
@@ -359,6 +360,7 @@ impl NetworkSession {
                     ProTxOperationState::Signed
                         | ProTxOperationState::NotSent
                         | ProTxOperationState::Sent
+                        | ProTxOperationState::Abandoned
                         | ProTxOperationState::Confirmed { .. }
                 ) {
                     return Err(MasternodesError::UpdateSuperseded { operation });
@@ -368,7 +370,8 @@ impl NetworkSession {
             let pending = match state {
                 ProTxOperationState::Signed
                 | ProTxOperationState::NotSent
-                | ProTxOperationState::Sent => true,
+                | ProTxOperationState::Sent
+                | ProTxOperationState::Abandoned => true,
                 ProTxOperationState::Confirmed { height } => !buried(height),
                 _ => false,
             };

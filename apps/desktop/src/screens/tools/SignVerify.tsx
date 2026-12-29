@@ -6,6 +6,9 @@
 import { useCallback, useId, useState, type ReactNode } from "react";
 import type { NetworkInfo } from "../../api/generated/types";
 import { useBackend, useWallets } from "../../api/queries";
+import { device as platform } from "../../app/device";
+import { useCompact } from "../../app/layout";
+import { useKeysFirst } from "../../app/useKeysFirst";
 import { DashButton } from "../../components/basics";
 import { CopyDashButton } from "../../components/copy";
 import { useT } from "../../i18n";
@@ -27,9 +30,12 @@ function Field({ label, children }: { label: string; children: (id: string) => R
 
 export function SignVerifyTab({ grants, walletId, network }: { grants: GrantModel; walletId: string; network: NetworkInfo }) {
   const t = useT();
+  const compact = useCompact();
   const b = useBackend();
   const wallet = useWallets().data?.find((row) => row.walletId === walletId);
-  const device = wallet?.watchOnly === true && (network.kind === "mainnet" || network.kind === "testnet");
+  // A phone opens no Trezor.
+  const device = !platform.info.mobile && wallet?.watchOnly === true && (network.kind === "mainnet" || network.kind === "testnet");
+  const keysFirst = useKeysFirst(walletId);
   const [model] = useState(() => new SignVerifyModel(b, grants, walletId, network.dirName));
   useModel(model);
   const [signAddress, setSignAddress] = useState("");
@@ -37,14 +43,19 @@ export function SignVerifyTab({ grants, walletId, network }: { grants: GrantMode
   const [verifyAddress, setVerifyAddress] = useState("");
   const [verifyMessage, setVerifyMessage] = useState("");
   const [signature, setSignature] = useState("");
-  const [picking, setPicking] = useState(false);
+  const [picking, setPicking] = useState<"receive" | "send" | null>(null);
   const chosen = useCallback(
     (address: string) => {
-      setSignAddress(address);
-      model.clearSign();
-      setPicking(false);
+      if (picking === "receive") {
+        setSignAddress(address);
+        model.clearSign();
+      } else if (picking === "send") {
+        setVerifyAddress(address);
+        model.clearVerify();
+      }
+      setPicking(null);
     },
-    [model],
+    [model, picking],
   );
   const verified = model.verifyResult;
 
@@ -75,7 +86,7 @@ export function SignVerifyTab({ grants, walletId, network }: { grants: GrantMode
                     model.clearSign();
                   }}
                 />
-                <DashButton variant="tintedGray" size="small" data-testid="sign-choose" onClick={() => setPicking(true)}>
+                <DashButton variant="tintedGray" size="small" data-testid="sign-choose" onClick={() => setPicking("receive")}>
                   {t("tools.signVerify.choose")}
                 </DashButton>
               </span>
@@ -97,13 +108,13 @@ export function SignVerifyTab({ grants, walletId, network }: { grants: GrantMode
               />
             )}
           </Field>
-          <div className="tool-actions">
-            <DashButton type="submit" variant="filledBlue" size="small" data-testid="sign-sign" disabled={!wallet || model.signing || signAddress.trim() === "" || (device && !signMessage)}>
+          <div className="tool-actions ph-footer">
+            <DashButton type="submit" variant="filledBlue" size={compact ? "large" : "small"} data-testid="sign-sign" disabled={!wallet || model.signing || signAddress.trim() === "" || (device ? !signMessage : keysFirst !== null)} why={device ? null : keysFirst}>
               {device ? t(model.signing ? "onboarding.hardware.waiting" : "onboarding.hardware.sign") : t(model.signing ? "tools.signVerify.signing" : "tools.signVerify.signButton")}
             </DashButton>
             <DashButton
               variant="tintedGray"
-              size="small"
+              size={compact ? "large" : "small"}
               data-testid="sign-clear"
               onClick={() => {
                 setSignAddress("");
@@ -140,19 +151,24 @@ export function SignVerifyTab({ grants, walletId, network }: { grants: GrantMode
         >
           <Field label={t("tools.signVerify.address")}>
             {(id) => (
-              <input
-                id={id}
-                className="tool-field mono"
-                data-testid="verify-address"
-                value={verifyAddress}
-                autoComplete="off"
-                spellCheck={false}
-                placeholder={t("tools.signVerify.verifyAddressPlaceholder")}
-                onChange={(e) => {
-                  setVerifyAddress(e.target.value);
-                  model.clearVerify();
-                }}
-              />
+              <span className="sign-address-row verify-address-row">
+                <input
+                  id={id}
+                  className="tool-field mono"
+                  data-testid="verify-address"
+                  value={verifyAddress}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={t("tools.signVerify.verifyAddressPlaceholder")}
+                  onChange={(e) => {
+                    setVerifyAddress(e.target.value);
+                    model.clearVerify();
+                  }}
+                />
+                <DashButton variant="tintedGray" size={compact ? "large" : "small"} data-testid="verify-choose" onClick={() => setPicking("send")}>
+                  {t("tools.signVerify.choose")}
+                </DashButton>
+              </span>
             )}
           </Field>
           <Field label={t("tools.signVerify.message")}>
@@ -186,13 +202,13 @@ export function SignVerifyTab({ grants, walletId, network }: { grants: GrantMode
               />
             )}
           </Field>
-          <div className="tool-actions">
-            <DashButton type="submit" variant="filledBlue" size="small" data-testid="verify-verify" disabled={verifyAddress.trim() === "" || signature.trim() === ""}>
+          <div className="tool-actions ph-footer">
+            <DashButton type="submit" variant="filledBlue" size={compact ? "large" : "small"} data-testid="verify-verify" disabled={verifyAddress.trim() === "" || signature.trim() === ""}>
               {t("tools.signVerify.verifyButton")}
             </DashButton>
             <DashButton
               variant="tintedGray"
-              size="small"
+              size={compact ? "large" : "small"}
               data-testid="verify-clear"
               onClick={() => {
                 setVerifyAddress("");
@@ -207,7 +223,16 @@ export function SignVerifyTab({ grants, walletId, network }: { grants: GrantMode
           <Outcome ok={!verified || model.verified} text={verified?.text ?? null} testId="verify-result" polite reserved />
         </form>
       </ToolCard>
-      {picking && <AddressBookPicker walletId={walletId} network={network} purpose="receive" onChoose={chosen} onClose={() => setPicking(false)} />}
+      {picking && (
+        <AddressBookPicker
+          walletId={walletId}
+          network={network}
+          purpose={picking}
+          title={picking === "send" ? t("tools.addressBook.sending") : undefined}
+          onChoose={chosen}
+          onClose={() => setPicking(null)}
+        />
+      )}
     </div>
   );
 }

@@ -2,11 +2,17 @@
 // its picture's sources, the crop step and the discard question; the model is
 // dashpay/editProfile.ts, one per wallet (D1).
 
-import { useId, useRef, type ClipboardEvent, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
+import { summaryMark } from "../../components/stepSummary";
+import { useId, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
 import { navigate } from "../../app/ui";
+import { generalMoreTab } from "../settings/General";
 import { DashButton } from "../../components/basics";
 import { Sheet } from "../../components/sheet";
+import { RowIcon } from "../../components/adaptive";
+import type { VectorName } from "../../components/icons/vector";
 import { MAX_ZOOM, MIN_ZOOM, PAN_STEP, ZOOM_STEP, cropRect, panBy, placement, zoomTo } from "../../dashpay/crop";
+import { device } from "../../app/device";
+import { useCompact } from "../../app/layout";
 import { charCount, EDIT_COPY, type EditProfileModel } from "../../dashpay/editProfile";
 import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
@@ -14,6 +20,7 @@ import { Avatar } from "../contacts/Avatar";
 import type { NetworkInfo } from "../../api/generated/types";
 import { GrantSheet } from "../tools/common";
 import { IdentityTopUp } from "./TopUpSheet";
+import { ownSurfaceUntilReturn } from "../../app/appPresence";
 
 const C = EDIT_COPY;
 /** The crop frame's side in CSS pixels (D4). */
@@ -62,7 +69,12 @@ function Counted({
     <div className="form-field edit-profile-field">
       <label htmlFor={id}>{label}</label>
       {multiline ? <textarea rows={3} {...props} /> : <input type="text" autoComplete="off" {...props} />}
-      <span className={over ? "field-hint edit-profile-count is-over" : "field-hint edit-profile-count"} id={`${id}-count`} data-testid={`${testId}-count`}>
+      <span
+        className={over ? "field-hint edit-profile-count is-over" : "field-hint edit-profile-count"}
+        id={`${id}-count`}
+        data-testid={`${testId}-count`}
+        data-near={charCount(value) >= Math.floor(max * 0.8) || undefined}
+      >
         {over ? C.countOver(charCount(value), max) : C.count(charCount(value), max)}
       </span>
     </div>
@@ -94,19 +106,89 @@ function ChosenPicture({ m, letters }: { m: EditProfileModel; letters: string })
   }
 }
 
+/** A phone's picture sources: the avatar with a pencil opens them in a sheet (Android's and
+ * iOS's pattern); a source closes it. The file source appears only with an upload host. */
+function PictureMenu({ m, letters, take }: { m: EditProfileModel; letters: string; take: (file: File | null) => void }) {
+  useT();
+  const [open, setOpen] = useState(false);
+  const busy = m.saving !== null;
+  const close = () => setOpen(false);
+  // The Settings sheets' action rows (the shared grouped row): a glyph and the action's name; Remove
+  // in red, with neither.
+  const row = (testId: string, label: string, onSelect: () => void, icon: VectorName | null) => (
+    <li>
+      <button
+        type="button"
+        className={icon ? "overflow-row ph-item ph-row" : "overflow-row is-danger ph-item ph-row is-destructive"}
+        data-testid={testId}
+        onClick={() => {
+          device.haptic("selection");
+          close();
+          onSelect();
+        }}
+      >
+        {icon && <RowIcon name={icon} />}
+        <span className="overflow-row-label ph-item-title">{label}</span>
+      </button>
+    </li>
+  );
+  return (
+    <>
+      <button type="button" className="edit-profile-avatar-button" data-testid="edit-profile-change" aria-label={C.picture.change} aria-haspopup="dialog" disabled={busy} onClick={() => setOpen(true)}>
+        <ChosenPicture m={m} letters={letters} />
+        <span className="edit-profile-avatar-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24">
+            <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4ZM13.5 6.5l4 4" />
+          </svg>
+        </span>
+      </button>
+      {open && (
+        <Sheet title={C.picture.change} width="small" testId="edit-profile-change-sheet" onClose={close}>
+          <ul className="overflow-list ph-group" role="list">
+            {m.canUse("file") && (
+              <li>
+                <label className="overflow-row ph-item ph-row" data-testid="edit-profile-file">
+                  <input
+                    type="file"
+                    onClick={ownSurfaceUntilReturn}
+                    accept="image/*"
+                    className="sr-only"
+                    onChange={(e) => {
+                      take(e.target.files?.[0] ?? null);
+                      close();
+                    }}
+                  />
+                  <RowIcon name="fileIn" />
+                  <span className="overflow-row-label ph-item-title">{C.picture.chooseFile}</span>
+                </label>
+              </li>
+            )}
+            {m.canUse("url") && row("edit-profile-url", C.picture.url, () => m.openStep("url"), "globe")}
+            {m.canUse("gravatar") && row("edit-profile-gravatar", C.picture.gravatar, () => m.openStep("gravatar"), "person")}
+            {m.hasPicture && m.picture.kind === "keep" && row("edit-profile-remove", C.picture.remove, () => m.removePicture(), null)}
+          </ul>
+        </Sheet>
+      )}
+    </>
+  );
+}
+
 /** The picture block of the form (E1, E2, E4, E9, E10). */
 function Picture({ m, letters }: { m: EditProfileModel; letters: string }) {
   useT();
   const p = m.picture;
   const busy = m.saving !== null;
+  const compact = useCompact();
   const take = (file: File | null) => {
     if (file) void m.takeFile(file);
   };
+  const menu = compact && m.picturesOn;
   return (
     <section
       className="edit-profile-picture"
       data-testid="edit-profile-picture"
       data-choice={p.kind}
+      data-upload={m.uploadAvailable ? "on" : "off"}
       aria-label={C.picture.change}
       onDragOver={(e: DragEvent) => {
         if (!m.canUse("file")) return;
@@ -125,7 +207,7 @@ function Picture({ m, letters }: { m: EditProfileModel; letters: string }) {
         take(file);
       }}
     >
-      <ChosenPicture m={m} letters={letters} />
+      {menu ? <PictureMenu m={m} letters={letters} take={take} /> : <ChosenPicture m={m} letters={letters} />}
       <div className="edit-profile-picture-side">
         {p.kind !== "keep" && (
           <p className="edit-profile-picture-state" data-testid="edit-profile-picture-state">
@@ -135,7 +217,7 @@ function Picture({ m, letters }: { m: EditProfileModel; letters: string }) {
             </DashButton>
           </p>
         )}
-        {m.picturesOn ? (
+        {menu ? null : m.picturesOn ? (
           <div className="edit-profile-sources">
             <DashButton variant="tintedBlue" size="small" data-testid="edit-profile-file" disabled={!m.canUse("file")} onClick={() => void m.chooseFile()}>
               {C.picture.chooseFile}
@@ -150,17 +232,21 @@ function Picture({ m, letters }: { m: EditProfileModel; letters: string }) {
         ) : (
           <p className="field-hint" data-testid="edit-profile-pictures-off">
             {C.picture.off}{" "}
-            <DashButton variant="tintedBlue" size="small" data-testid="edit-profile-open-settings" onClick={() => navigate("settings", { settingsTab: "general" })}>
+            <DashButton variant="tintedBlue" size="small" data-testid="edit-profile-open-settings" onClick={() => {
+                const tab = generalMoreTab();
+                // A phone's Advanced is long: it opens at the setting asked for (settings/settingsFocus.ts).
+                navigate("settings", { settingsTab: tab, ...(tab === "advanced" ? { settingsFocus: "settings-privacy" } : {}) });
+              }}>
               {C.picture.openSettings}
             </DashButton>
           </p>
         )}
-        {m.picturesOn && (
+        {m.picturesOn && !menu && (
           <p className="field-hint" data-testid="edit-profile-file-hint">
             {m.uploadAvailable ? C.picture.drop : C.picture.noUpload}
           </p>
         )}
-        {m.hasPicture && p.kind === "keep" && (
+        {m.hasPicture && p.kind === "keep" && !menu && (
           <DashButton variant="plainRed" size="small" data-testid="edit-profile-remove" disabled={busy} onClick={() => m.removePicture()}>
             {C.picture.remove}
           </DashButton>
@@ -176,10 +262,12 @@ function Picture({ m, letters }: { m: EditProfileModel; letters: string }) {
 }
 
 function Form({ m, letters, username }: { m: EditProfileModel; letters: string; username: string | null }) {
-  useT();
+  const t = useT();
   const busy = m.saving !== null;
   return (
     <>
+      {/* What a PIN step for Save approves: the profile, by the name it will show. */}
+      <span hidden {...summaryMark(t("components.pinStep.saveProfile"), m.displayName.trim() || username || "")} />
       <Picture m={m} letters={letters} />
       <Counted
         label={C.displayName}
@@ -212,11 +300,11 @@ function Form({ m, letters, username }: { m: EditProfileModel; letters: string; 
           {m.error}
         </p>
       )}
-      <div className="sheet-actions">
-        <DashButton variant="tintedGray" size="large" data-testid="edit-profile-cancel" disabled={busy} onClick={() => m.requestClose()}>
+      <div className="sheet-actions ph-footer">
+        <DashButton variant="tintedGray" size="large" data-testid="edit-profile-cancel" data-dismiss disabled={busy} onClick={() => m.requestClose()}>
           {C.cancel}
         </DashButton>
-        <DashButton variant="filledBlue" size="large" data-testid="edit-profile-save" disabled={!m.canSave} onClick={() => void m.save()}>
+        <DashButton variant="filledBlue" size="large" data-testid="edit-profile-save" arm disabled={!m.canSave} onClick={() => void m.save()}>
           {C.save}
         </DashButton>
       </div>
@@ -246,6 +334,7 @@ function SourceStep({ m, kind }: { m: EditProfileModel; kind: "url" | "gravatar"
           type={type}
           data-autofocus
           autoComplete="off"
+          enterKeyHint="go"
           spellCheck={false}
           value={value}
           placeholder={placeholder}
@@ -352,6 +441,8 @@ function CropStep({ m }: { m: EditProfileModel }) {
           step={0.01}
           value={view?.zoom ?? MIN_ZOOM}
           disabled={!view || m.preparing}
+          // How far the slider is filled, for a phone's track (compact-dashpay.css).
+          style={{ "--zoom-fill": `${(((view?.zoom ?? MIN_ZOOM) - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100}%` } as CSSProperties}
           data-testid="edit-profile-crop-zoom"
           onChange={(e) => view && m.setCrop(zoomTo(view, Number(e.target.value)))}
         />
@@ -398,7 +489,7 @@ export function EditProfileSheet({ model, letters, username, network }: { model:
   if (!m.open || m.identity === null) return <GrantSheet grants={m.grants} />;
   return (
     <>
-      <Sheet title={C.title} width="medium" testId="edit-profile-sheet" focusKey={m.step} closable={m.saving === null} onClose={() => m.requestClose()}>
+      <Sheet title={C.title} width="medium" testId="edit-profile-sheet" grants={m.grants} focusKey={m.step} closable={m.saving === null} onClose={() => m.requestClose()}>
         <div ref={body} className="edit-profile-body" data-testid="edit-profile-body" data-step={m.step} data-saving={m.saving ?? undefined}>
           {m.step === "form" && <Form m={m} letters={letters} username={username} />}
           {(m.step === "url" || m.step === "gravatar") && <SourceStep m={m} kind={m.step} />}

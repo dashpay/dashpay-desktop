@@ -4,7 +4,7 @@ import { CLUB, HOME, OFFICE, OP_UPDATE_SAVED } from "../src/fixture/masternodes"
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, fontsReady, THEMES, trackPageErrors } from "./helpers";
+import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors } from "./helpers";
 
 // MG-10 S3: Change keys or payout (ProUpRegTx, signed with the owner key) and the operator
 // explanation sheet on the fixture. DW_ROUTE_SHOTS=<dir> (scripts/e2e-docker.sh) also writes each
@@ -32,7 +32,7 @@ async function shot(page: Page, name: string, theme: string) {
 const sheet = (page: Page) => page.getByTestId("mn-change-keys-sheet");
 const PAYOUT = "yNewPayoutMn7qR2vWx9KfT4Mn7qR2vWx9";
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`change keys ${theme}: the PoSe warning, the recorded payout, then send; 0 serious axe issues`, async ({ page }) => {
     const errors = await open(page, "mn-list", theme);
     await page.getByTestId(`mn-row-${HOME}`).click();
@@ -61,7 +61,7 @@ for (const theme of THEMES) {
     await page.getByTestId("mn-change-keys-done").click();
     // The next change waits for this one to reach the list (MG-04 D49).
     await page.getByTestId("mn-change-keys").click();
-    await expect(page.getByTestId("mn-change-preview-error")).toContainText("hasn't reached the masternode list yet");
+    await expect(page.getByTestId("mn-change-preview-error")).toContainText("was sent but hasn't confirmed");
     await shot(page, "change-keys-pending", theme);
     expect(errors).toEqual([]);
   });
@@ -71,7 +71,7 @@ for (const theme of THEMES) {
     await page.getByTestId(`mn-row-${HOME}`).click();
     await page.getByTestId("mn-more").click();
     await page.getByTestId("mn-more-operator").click();
-    await expect(page.getByTestId("mn-operator-intro")).toContainText("This wallet derives your operator key");
+    await expect(page.getByTestId("mn-operator-intro")).toContainText("Send these from your node");
     await expect(page.getByTestId("mn-operator-replace")).toBeVisible();
     await expect(page.getByTestId("mn-operator-end")).toBeVisible();
     await shot(page, "operator-self-run", theme);
@@ -79,9 +79,9 @@ for (const theme of THEMES) {
     await page.getByTestId(`mn-row-${CLUB}`).click();
     await page.getByTestId("mn-more").click();
     await page.getByTestId("mn-more-operator").click();
-    await expect(page.getByTestId("mn-operator-intro")).toContainText("Your operator signs these with the operator key");
+    await expect(page.getByTestId("mn-operator-intro")).toContainText("Your operator sends these from the server");
     // Its owner key is added but the wallet lacks the registration: the sheet says why it can't replace the operator.
-    await expect(page.getByTestId("mn-operator-reason")).toContainText("Changing keys needs this masternode's registration");
+    await expect(page.getByTestId("mn-operator-reason")).toContainText("This wallet doesn't hold this masternode's registration");
     await expect(page.getByTestId("mn-operator-change-keys")).toHaveCount(0);
     await shot(page, "operator-hosted", theme);
   });
@@ -108,7 +108,7 @@ test("a given operator key and another payout address are signed as reviewed; a 
   expect(terms).toMatchObject({ operatorPublicKey: "ab".repeat(48), payoutAddress: PAYOUT });
 });
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   test(`an update that didn't go out ${theme}: send it again, or discard it`, async ({ page }) => {
     const errors = await open(page, "mn-update-not-sent", theme);
     await page.getByTestId(`mn-row-${HOME}`).click();
@@ -181,13 +181,13 @@ test("a saved change that didn't go out: Discard, then a fresh preview, with not
   expect(errors).toEqual([]);
 });
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   test(`a change already sent ${theme}: the sheet says how to free the masternode (#438)`, async ({ page }) => {
     const errors = await open(page, "mn-update-sent", theme);
     await page.getByTestId(`mn-row-${HOME}`).click();
     await page.getByTestId("mn-change-keys").click();
     const error = page.getByTestId("mn-change-preview-error");
-    await expect(error).toContainText("was sent but hasn't reached the masternode list yet");
+    await expect(error).toContainText("was sent but hasn't confirmed");
     await expect(error).toContainText("abandon it in Activity");
     await expect(page.getByTestId("mn-change-unsent")).toHaveCount(0);
     await fontsReady(page);
@@ -196,7 +196,7 @@ for (const theme of THEMES)
     expect(errors).toEqual([]);
   });
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   test(`a change abandoned in Activity ${theme}: a new one previews, and sending it says how to clear the old one`, async ({ page }) => {
     const errors = await open(page, "mn-update-abandoned", theme);
     await page.getByTestId(`mn-row-${HOME}`).click();
@@ -207,7 +207,7 @@ for (const theme of THEMES)
     await page.getByTestId("mn-change-passphrase").fill(FIXTURE_PASSPHRASE);
     await page.getByTestId("mn-change-send").click();
     await expect(page.getByTestId("mn-change-error")).toHaveText(
-      "An abandoned change to this masternode may still confirm, and it would undo this one. To clear it, send one of that change's coins to yourself. You can make this change once that payment is in a block.",
+      "An abandoned change may still confirm and undo this one. Send one of its coins to yourself, then try again once that's in a block.",
     );
     await expect(page.getByTestId("mn-change-keys-sent")).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.grants.filter((g) => !g.used).length)).toBe(0);
@@ -220,7 +220,7 @@ for (const theme of THEMES)
 
 test("Send again of a change saved behind a sent one: the sent line, in the sheet and in In progress (#438)", async ({ page }) => {
   const errors = await open(page, "mn-update-saved-behind-sent");
-  const SENT = "was sent but hasn't reached the masternode list yet";
+  const SENT = "was sent but hasn't confirmed";
   await page.getByTestId(`mn-row-${HOME}`).click();
   await page.getByTestId("mn-change-keys").click();
   await page.getByTestId("mn-change-unsent-passphrase").fill(FIXTURE_PASSPHRASE);
@@ -249,7 +249,7 @@ test("Send again words the refusal from the operations read after it, not the ca
   });
   await page.getByTestId("mn-change-unsent-passphrase").fill(FIXTURE_PASSPHRASE);
   await page.getByTestId("mn-change-unsent-resend").click();
-  await expect(page.getByTestId("mn-change-unsent-error")).toContainText("was sent but hasn't reached the masternode list yet");
+  await expect(page.getByTestId("mn-change-unsent-error")).toContainText("was sent but hasn't confirmed");
   expect(errors.filter((e) => !e.includes("not in the list yet"))).toEqual([]);
 });
 

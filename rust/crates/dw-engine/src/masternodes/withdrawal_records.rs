@@ -12,7 +12,6 @@ use crate::platform::WithdrawalStatus;
 pub enum WithdrawalReview {
     Owner {
         address: String,
-        confirmed_not_p2sh: bool,
     },
     Payout {
         identity_key_id: u32,
@@ -78,6 +77,10 @@ pub enum WithdrawalCheckingReason {
     /// P2SH, and Drive would pay an owner-key withdrawal to the P2PKH of
     /// its 20 bytes, which nobody can spend.
     OwnerPayoutP2sh,
+    /// The owner key only: Platform runs, or has decided to run, a protocol
+    /// version this build doesn't know, so the wallet can't tell which
+    /// payout key Drive will pay. Only an update of the app ends it.
+    UnknownProtocol,
     /// (c): the identity read failed rule 5 (P12).
     Unverified,
     /// SPV has no synced header tip to compare with.
@@ -93,6 +96,7 @@ impl WithdrawalCheckingReason {
             Self::PayoutChangeAbandoned => "payout_change_abandoned",
             Self::PayoutChangeUnconfirmed => "payout_change_unconfirmed",
             Self::OwnerPayoutP2sh => "owner_payout_p2sh",
+            Self::UnknownProtocol => "unknown_protocol",
             Self::Unverified => "unverified",
             Self::SpvUnsynced => "spv_unsynced",
         }
@@ -168,15 +172,6 @@ pub struct WithdrawalQuote {
     /// The owner key's destination; `None` without an owner key or when
     /// Drive's window pays nowhere.
     pub owner_destination: Option<WithdrawalDestinationCheck>,
-    /// The owner destination is fixed, but the loaded wallets' history
-    /// doesn't show that it is the masternode's latest payout (no
-    /// registration or payout change there, a change this version doesn't
-    /// decode, or one made elsewhere that the history misses), so the
-    /// wallet can't tell whether the payout is P2SH, which an owner-key
-    /// withdrawal would pay to an address nobody can spend
-    /// (dashpay/platform#5840). The host has the user acknowledge that
-    /// before an owner-key withdrawal.
-    pub owner_payout_unknown: bool,
     /// The first payout key's own address; `None` without a payout key.
     pub payout_destination: Option<WithdrawalDestinationCheck>,
     pub status: WithdrawalPlatformStatus,

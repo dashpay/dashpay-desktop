@@ -81,6 +81,11 @@ pub enum PlatformError {
     LeaseExpired,
     #[error("feature off: {feature}")]
     FeatureOff { feature: String },
+    /// A payment that needs Dash moved to the Dash wallet first, while the
+    /// sync does not run or the wallet's rescan refuses the payment: nothing
+    /// moved. The grant is kept, unless the rescan began after it was redeemed.
+    #[error("the sync this payment waits for is {}", state.as_str())]
+    SyncNotReady { state: super::PaymentSync },
     /// `call` is `"DashPay.<method>"`, `"NetworkSession.<method>"` or the
     /// free function's name.
     #[error("not implemented: {call}")]
@@ -103,6 +108,10 @@ pub enum PlatformError {
     NetworkNotOpen,
     #[error("wallet not found")]
     WalletNotFound,
+    /// Every receiving address inside the gap limit is handed out, but for
+    /// the one Receive shows: the wallet has none to give anything else.
+    #[error("no unused receiving address inside the gap limit")]
+    GapLimit,
     /// A rescan the user stopped part way must run again (0.1.x-bal §1).
     #[error("a rescan was interrupted")]
     RescanInterrupted,
@@ -133,6 +142,7 @@ impl PlatformError {
             Self::LeaseRevoked { .. } => "platform.lease_revoked",
             Self::LeaseExpired => "platform.lease_expired",
             Self::FeatureOff { .. } => "platform.feature_off",
+            Self::SyncNotReady { .. } => "platform.sync_not_ready",
             Self::NotImplemented { .. } => "platform.not_implemented",
             Self::PriceChanged { .. } => "platform.price_changed",
             Self::NotForSale => "platform.not_for_sale",
@@ -141,6 +151,7 @@ impl PlatformError {
             Self::InvalidArgument { .. } => "invalid_argument",
             Self::NetworkNotOpen => "network_not_open",
             Self::WalletNotFound => "wallet_not_found",
+            Self::GapLimit => "gap_limit",
             Self::RescanInterrupted => "rescan_interrupted",
             Self::Storage { .. } => "storage",
             Self::Internal { .. } => "internal",
@@ -236,6 +247,20 @@ pub enum RegistrationError {
     Recoverable { draft: String },
     #[error("the identity already has a username")]
     AlreadyHasUsername,
+    /// The wallet's phrase has an identity it did not know, made in another
+    /// app or before a restore: it is stored now, and nothing was paid. A
+    /// row's failure too.
+    #[error("the wallet already has an identity")]
+    IdentityFound,
+    /// The wallet's phrase paid for an identity that exists and that the
+    /// wallet cannot find: nothing was paid, and asked for again the
+    /// registration goes on. A row's failure too, which may run again.
+    #[error("the wallet's phrase has an identity this wallet cannot find")]
+    IdentityOutOfReach,
+    /// A payment of the wallet's phrase may have made an identity, and
+    /// Platform could not be asked: nothing was paid.
+    #[error("whether the wallet already has an identity could not be checked")]
+    IdentityUnchecked,
     /// The row was written by a newer build: its funding or profile
     /// encoding, or its phase, is one this build does not know. Read-time
     /// only: the row is never advanced, funded or discarded here, and stays
@@ -293,6 +318,13 @@ pub enum RegistrationError {
     /// nothing retries.
     #[error("the registration's payment notes were spent without an identity")]
     PaymentConsumed,
+    /// A row's failure: another install of the seed registered an identity,
+    /// at an index of its own, with the notes this create selected (C-funding
+    /// F12). The notes paid once, for that identity, which is searched for
+    /// before the row fails; nothing retries. While the wallet has not found
+    /// it, a start is refused with this too.
+    #[error("another device registered with the registration's payment notes")]
+    RegisteredElsewhere,
     #[error(transparent)]
     Name(NameError),
     #[error(transparent)]
@@ -313,6 +345,9 @@ impl RegistrationError {
             Self::IslockTimeout => "registration.islock_timeout",
             Self::Recoverable { .. } => "registration.recoverable",
             Self::AlreadyHasUsername => "registration.already_has_username",
+            Self::IdentityFound => "registration.identity_found",
+            Self::IdentityOutOfReach => "registration.identity_out_of_reach",
+            Self::IdentityUnchecked => "registration.identity_unchecked",
             Self::Unsupported => "registration.unsupported",
             Self::FundedElsewhere => "registration.funded_elsewhere",
             Self::FundingCancelled => "registration.funding_cancelled",
@@ -322,6 +357,7 @@ impl RegistrationError {
             Self::QuoteChanged => "registration.quote_changed",
             Self::Refunded => "registration.refunded",
             Self::PaymentConsumed => "registration.payment_consumed",
+            Self::RegisteredElsewhere => "registration.registered_elsewhere",
             Self::Name(e) => e.code(),
             Self::Invitation(e) => e.code(),
             Self::Credits(e) => e.code(),
@@ -626,6 +662,109 @@ impl ConnectError {
     }
 }
 
+/// App Connect transition signing (`dashpay://sign`, DIP pasta-app-connect).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SignError {
+    #[error("the signing request is for another network")]
+    Network,
+    #[error("the signing request asks for a transition this wallet does not support")]
+    Unsupported,
+    #[error("the signing request is malformed or already signed")]
+    Invalid,
+    #[error("the signing request has expired or its nonce/revision is out of date")]
+    Stale,
+    #[error("this wallet does not hold the requested identity")]
+    UnknownIdentity { identity: String },
+    #[error("the requested identity belongs to another wallet in this app")]
+    WrongWallet {
+        wallet_id: String,
+        wallet_name: String,
+        identity: String,
+        username: Option<String>,
+    },
+    #[error("the identity has no eligible unbound key to sign this transition")]
+    NoEligibleKey,
+    #[error("the signing request sets a fee increase above the wallet's limit")]
+    FeeTooHigh,
+    #[error("the signing request was already answered")]
+    Answered,
+    #[error("insufficient credits: {needed} needed, {available} available")]
+    Credits { needed: u64, available: u64 },
+    #[error("the signed transition could not be broadcast; retry sends the identical bytes")]
+    BroadcastFailed,
+    #[error("signed transition outcome is unknown; it may already have been applied on Platform")]
+    OutcomeUnknown,
+    #[error("nothing to retry broadcasting")]
+    NothingToRetry,
+    #[error("Platform rejected the transition")]
+    Rejected,
+    #[error(transparent)]
+    Platform(#[from] PlatformError),
+}
+
+impl SignError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Network => "sign.network",
+            Self::Unsupported => "sign.unsupported",
+            Self::Invalid => "sign.invalid",
+            Self::Stale => "sign.stale",
+            Self::UnknownIdentity { .. } => "sign.unknown_identity",
+            Self::WrongWallet { .. } => "sign.wrong_wallet",
+            Self::NoEligibleKey => "sign.no_eligible_key",
+            Self::FeeTooHigh => "sign.fee_too_high",
+            Self::Answered => "sign.answered",
+            Self::Credits { .. } => "sign.credits",
+            Self::BroadcastFailed => "sign.broadcast_failed",
+            Self::OutcomeUnknown => "sign.outcome_unknown",
+            Self::NothingToRetry => "sign.nothing_to_retry",
+            Self::Rejected => "sign.rejected",
+            Self::Platform(e) => e.code(),
+        }
+    }
+
+    pub fn platform(&self) -> Option<&PlatformError> {
+        match self {
+            Self::Platform(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Whether the inbox reopens a started request (not answered, nothing
+    /// parked for broadcast retry).
+    pub fn keeps_open(&self) -> bool {
+        self.status().is_none()
+            && !matches!(
+                self,
+                Self::BroadcastFailed | Self::Credits { .. } | Self::OutcomeUnknown
+            )
+    }
+
+    /// The `ac=<status>` answer for a return link (DIP "Status Codes").
+    /// `None` when the user can still act (switch wallet, retry broadcast,
+    /// top up credits, or retry after a transient Platform error).
+    pub fn status(&self) -> Option<dw_uri::connect::Status> {
+        use dw_uri::connect::Status;
+        Some(match self {
+            Self::Unsupported => Status::Unsupported,
+            Self::Invalid => Status::Invalid,
+            Self::Stale => Status::Stale,
+            Self::Network
+            | Self::UnknownIdentity { .. }
+            | Self::NoEligibleKey
+            | Self::FeeTooHigh
+            | Self::Rejected => Status::Failed,
+            Self::WrongWallet { .. }
+            | Self::Credits { .. }
+            | Self::BroadcastFailed
+            | Self::OutcomeUnknown
+            | Self::NothingToRetry
+            | Self::Answered
+            | Self::Platform(_) => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AvatarError {
     #[error("avatar too large")]
@@ -719,6 +858,8 @@ pub enum CreditsError {
     /// and the grant is unredeemed: quote it again and review it.
     #[error("the balances changed since this send was quoted; quote it again")]
     QuoteChanged,
+    #[error("could not verify the tip recipient again")]
+    TipChanged,
     /// An earlier "Add from Dash wallet" of the wallet is not applied yet:
     /// its lock `txid` waits for its proof or for `resume_platform_fund`,
     /// and a new one would fund a second lock while it pends.
@@ -783,6 +924,7 @@ impl CreditsError {
             Self::RecipientInvalid { .. } => "credits.recipient_invalid",
             Self::SendOutOfRange { .. } => "credits.send_out_of_range",
             Self::QuoteChanged => "credits.quote_changed",
+            Self::TipChanged => "credits.tip_changed",
             Self::FundPending { .. } => "credits.fund_pending",
             Self::TooManyInputs { .. } => "credits.too_many_inputs",
             Self::CoinsChanged => "credits.coins_changed",
@@ -860,6 +1002,14 @@ pub enum ShieldedError {
     /// redeemed, so nothing is reserved or signed.
     #[error("the spend needs {notes} notes; at most {max} fit one transition ({most} credits)")]
     TooManyNotes { notes: u64, max: u64, most: u64 },
+    /// A move of several transitions whose amount would leave its last one
+    /// under `min`, the least one transition moves (Platform's withdrawal
+    /// minimum to Core): an amount within that minimum above where one
+    /// transition's notes end. Refused at the quote, before anything is
+    /// reserved or signed. `most` is the most under it that moves, in
+    /// credits, whole duffs.
+    #[error("the move's last transition would be under {min} credits; move up to {most}")]
+    MoveUnderMinimum { min: u64, most: u64 },
     /// Platform refused a withdrawal from the pool because the pool holds
     /// fewer than `required` notes (`InsufficientPoolNotesError`): "Shielded
     /// withdrawals open once the network's shielded pool has enough
@@ -876,6 +1026,44 @@ pub enum ShieldedError {
         "a shielded payment from before the restart may still go through; confirm to send anyway"
     )]
     UnrecordedSpend,
+    #[error("wait for the earlier shielded spend to settle before tipping")]
+    TipPending,
+    /// An earlier payment of the Dash wallet to the same person
+    /// (`earlier_payment.rs`), by lock `txid`, may still go through, and the
+    /// user was not warned of it, or can finish it. As every refusal of this
+    /// kind, nothing was signed and the approval stands.
+    #[error("the earlier payment {txid} to them may still go through")]
+    EarlierOpen { txid: String },
+    /// Platform proved the earlier payment's Dash used and nothing shows that
+    /// it arrived: the user says whether it did (`answer_earlier_payment`).
+    #[error("whether the earlier payment {txid} to them arrived is not known")]
+    EarlierUnconfirmed { txid: String },
+    /// The user was told that it may still go through or isn't confirmed, or
+    /// said that it did not arrive, and it did.
+    /// Refused until they were shown that (`answer_earlier_payment`).
+    #[error("the earlier payment {txid} to them arrived")]
+    EarlierArrived { txid: String },
+    /// Platform or the pool gave no proved answer about it in time. `txid` is
+    /// empty where the wallet's own records did not even say which one it is.
+    #[error("the earlier payment {txid} to them could not be checked")]
+    EarlierUnchecked { txid: String },
+    /// What was paid to the recipient of the payment by lock `txid` after it,
+    /// or may have been, is not what the review its approval is of showed.
+    /// Nothing was sent.
+    #[error("what was paid after {} has changed since its review", .0.txid)]
+    PaidSince(Box<super::shielded::FinishReview>),
+    /// What was paid to the recipient of the payment by lock `txid` after it
+    /// could not be read. Nothing was sent.
+    #[error("what was paid after {txid} could not be read")]
+    PaidSinceUnread { txid: String },
+    /// A Shielded token send while an earlier Shielded spend of the wallet
+    /// has not settled (its notes held, its signed transition kept to send
+    /// again, or its dispatch journaled and not proved): it may still go
+    /// through, and another transfer would spend other notes. "An earlier
+    /// Shielded payment may still go through. Wait for it to settle before
+    /// sending again." Nothing was selected or signed.
+    #[error("wait for the earlier shielded spend to settle before sending again")]
+    SpendPending,
     /// A send or unshield was refused before anything was sent: the
     /// engine's check of the spend the library was about to send did not
     /// pass (the session is closing, its notes are not the account's or
@@ -932,7 +1120,16 @@ impl ShieldedError {
             Self::PoolTooSmall { .. } => "shielded.pool_too_small",
             Self::TooManyInputs { .. } => "shielded.too_many_inputs",
             Self::TooManyNotes { .. } => "shielded.too_many_notes",
+            Self::MoveUnderMinimum { .. } => "shielded.below_minimum",
             Self::UnrecordedSpend => "shielded.unrecorded_spend",
+            Self::TipPending => "shielded.tip_pending",
+            Self::EarlierOpen { .. } => "shielded.earlier_open",
+            Self::EarlierUnconfirmed { .. } => "shielded.earlier_unconfirmed",
+            Self::EarlierArrived { .. } => "shielded.earlier_arrived",
+            Self::EarlierUnchecked { .. } => "shielded.earlier_unchecked",
+            Self::PaidSince(_) => "shielded.paid_since",
+            Self::PaidSinceUnread { .. } => "shielded.paid_since_unread",
+            Self::SpendPending => "shielded.spend_pending",
             Self::SpendRefused => "shielded.spend_refused",
             Self::MixingActive => "shielded.mixing_active",
             Self::NothingToMove => "shielded.nothing_to_move",
@@ -1143,6 +1340,7 @@ impl From<crate::EngineError> for PlatformError {
             }
             E::NetworkNotOpen(_) => Self::NetworkNotOpen,
             E::WalletNotFound(_) => Self::WalletNotFound,
+            E::GapLimit => Self::GapLimit,
             // A replay that runs: a wait for sync, as `PwLib::fence` reports it.
             E::RescanInProgress => Self::ContextUnavailable,
             E::RescanInterrupted => Self::RescanInterrupted,
@@ -1187,6 +1385,7 @@ mod mapping_tests {
                 "network_not_open",
             ),
             (EngineError::WalletNotFound("w".into()), "wallet_not_found"),
+            (EngineError::GapLimit, "gap_limit"),
             (
                 EngineError::RescanInProgress,
                 "platform.context_unavailable",

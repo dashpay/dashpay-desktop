@@ -8,7 +8,7 @@ import { platformActivityRefetchMs, PENDING_MOVE_REFETCH_MS } from "../api/queri
 import { isMayLandRow, platformRow, sourceRowTitle, SourceRowText } from "../history/sourceRows";
 import { appError } from "../onboarding/testWorld";
 import { hasPendingMove, hasUnansweredOp } from "../platform/move";
-import { canPay, FROM_PLATFORM_COPY, fromPlatformErrorText, liveOutcome, maxMasked, offersMove, platformHold, platformOutcomeText, SOURCE_COPY, topUpSources, type SourceInputs } from "./topupSource";
+import { canPay, FROM_PLATFORM_COPY, FROM_SHIELDED_COPY, fromPlatformErrorText, liveOutcome, maxMasked, offersMove, platformHold, platformOutcomeText, SOURCE_COPY, topUpSources, type SourceInputs } from "./topupSource";
 
 const amount = (duffs: number) => `${duffs / 1e8} tDASH`;
 
@@ -19,6 +19,7 @@ const inputs = (patch: Partial<SourceInputs> = {}): SourceInputs => ({
   platform: addresses("40000000000", 40_000_000),
   hold: null,
   shieldedDuffs: 2_000_000,
+  shieldedMoving: false,
   amount,
   discreet: false,
   ...patch,
@@ -58,6 +59,10 @@ describe("Pay with (C3-8)", () => {
     expect(reasons(inputs({ shieldedDuffs: 0 })).shielded).toBe(SOURCE_COPY.shieldedEmpty);
     expect(reasons(inputs({ shieldedDuffs: null })).shielded).toBe(SOURCE_COPY.shieldedAbsent);
     expect(reasons(inputs({ shieldedDuffs: undefined })).shielded).toBe(SOURCE_COPY.loading);
+    // Another move could take the amount twice while an earlier one is on its way, or may be.
+    expect(reasons(inputs({ shieldedMoving: true })).shielded).toBe(FROM_SHIELDED_COPY.running.text);
+    expect(reasons(inputs({ shieldedMoving: undefined })).shielded).toBe(SOURCE_COPY.loading);
+    expect(reasons(inputs({ shieldedMoving: "unread" })).shielded).toBe(SOURCE_COPY.unread);
     expect(reasons(inputs({ platform: null })).platform).toBe("Not available on this network yet.");
     expect(SOURCE_COPY.notOffered).toBe("Not available on this network yet.");
   });

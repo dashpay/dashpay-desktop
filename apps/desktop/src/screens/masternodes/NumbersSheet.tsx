@@ -15,7 +15,7 @@ export function NumbersSheet({ info, network, onClose }: { info: GovernanceInfo;
   const shown = useDisplay(network);
   const sync = useGovernanceSyncState();
   const rows = useProposals("current", "", sync.data?.phase === "synced").data;
-  const { cycle, votes } = numbersRows(info, sync.data, rows, (d) => `${shown.compact(d)} ${shown.name}`);
+  const { cycle, votes } = numbersRows(info, sync.data, rows, (d) => shown.briefWithUnit(d));
   return (
     <Sheet title={t("masternodes.governance.numbersSheet.title")} width="medium" testId="numbers-sheet" onClose={onClose}>
       <div className="mg-sheet-body form-stack">

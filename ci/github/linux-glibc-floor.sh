@@ -6,9 +6,12 @@
 #
 #   ci/github/linux-glibc-floor.sh MAX FILE...
 #
-# Each FILE is an ELF file, or an AppImage, whose bundled ELF files are all checked. Prints how many
-# ELF files each AppImage holds and the highest GLIBC_ symbol version needed overall. A FILE given
+# Each FILE is an ELF file, an AppImage or a directory; every ELF file an AppImage bundles or a
+# directory holds is checked. Prints how many ELF files each AppImage or directory holds and the
+# highest GLIBC_ symbol version needed overall. A FILE given
 # here that needs no GLIBC_ version at all fails: objdump could not read it, so nothing was checked.
+# A bundled ELF file objdump cannot read fails too (#2160); a bundled one that needs no GLIBC_
+# version, or has no dynamic section at all (statically linked), loads no glibc and is skipped.
 set -euo pipefail
 
 max=${1:?usage: linux-glibc-floor.sh MAX FILE...}
@@ -20,13 +23,28 @@ trap 'rm -rf "$work"' EXIT
 
 is_elf() { [[ -f "$1" && ! -L "$1" && "$(head -c 4 "$1" | od -An -c | tr -d ' ')" == '177ELF' ]]; }
 
+# Statically linked: readelf reads the program headers without a diagnostic, and they hold a
+# LOAD segment but no INTERP or DYNAMIC one. A truncated file fails here (readelf complains).
+is_static() {
+  readelf -lW "$1" > "$work/phdrs" 2> "$work/phdrs.err" && [[ ! -s "$work/phdrs.err" ]] &&
+    grep -q '^ *LOAD ' "$work/phdrs" && ! grep -qE '^ *(INTERP|DYNAMIC) ' "$work/phdrs"
+}
+
 worst=0 status=0
 check() {
   local file=$1 label=$2 need
-  need=$(objdump -T "$file" 2>/dev/null | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -n 1 || true)
+  if ! objdump -T "$file" > "$work/dump" 2> "$work/dump.err"; then
+    if [[ "$label" != "$file" ]] && is_static "$file"; then
+      return 0
+    fi
+    echo "::error::$label: objdump -T failed: $(head -n 1 "$work/dump.err")" >&2
+    status=1
+    return 0
+  fi
+  need=$(grep -o 'GLIBC_[0-9][0-9.]*' "$work/dump" | sed 's/^GLIBC_//' | sort -uV | tail -n 1 || true)
   if [[ -z "$need" ]]; then
     [[ "$label" == "$file" ]] || return 0
-    echo "::error::$file: no GLIBC_ symbol version read (objdump -T failed or found none)" >&2
+    echo "::error::$file: no GLIBC_ symbol version read (objdump -T found none)" >&2
     status=1
     return 0
   fi
@@ -37,21 +55,30 @@ check() {
   fi
 }
 
+# Every ELF file under ROOT, labelled NAME:path; at least one must be there.
+check_tree() {
+  local root=$1 name=$2 count=0 elf
+  while IFS= read -r -d '' elf; do
+    is_elf "$elf" || continue
+    check "$elf" "$name:${elf#"$root"/}"
+    count=$((count + 1))
+  done < <(find "$root" -type f -print0)
+  [[ $count -gt 0 ]] || { echo "::error::$name holds no ELF files" >&2; exit 1; }
+  echo "$name: $count ELF files checked"
+}
+
 for file in "$@"; do
+  if [[ -d "$file" ]]; then
+    check_tree "${file%/}" "$file"
+    continue
+  fi
   is_elf "$file" || { echo "::error::$file is not an ELF file" >&2; exit 1; }
   if [[ "$file" == *.AppImage ]]; then
     dir="$work/$(basename "$file")"
     mkdir -p "$dir"
     abs=$(cd "$(dirname "$file")" && pwd)/$(basename "$file")
     (cd "$dir" && "$abs" --appimage-extract > /dev/null)
-    count=0
-    while IFS= read -r -d '' elf; do
-      is_elf "$elf" || continue
-      check "$elf" "$(basename "$file"):${elf#"$dir"/squashfs-root/}"
-      count=$((count + 1))
-    done < <(find "$dir/squashfs-root" -type f -print0)
-    [[ $count -gt 0 ]] || { echo "::error::$file holds no ELF files" >&2; exit 1; }
-    echo "$(basename "$file"): $count ELF files checked"
+    check_tree "$dir/squashfs-root" "$(basename "$file")"
   else
     check "$file" "$file"
   fi

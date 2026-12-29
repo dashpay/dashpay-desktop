@@ -53,6 +53,11 @@ export function dismissBackupReminder(walletId: string, nowSecs: number) {
   write(state);
 }
 
+/** Whether a backup file of the wallet was made on this device (Settings ▸ Backups). */
+export function fileBackedUp(walletId: string): boolean {
+  return read()[walletId]?.backedUp === true;
+}
+
 export function completeBackupReminder(walletId: string, nowSecs: number) {
   const state = read();
   const current = state[walletId] ?? { fundedAt: nowSecs };

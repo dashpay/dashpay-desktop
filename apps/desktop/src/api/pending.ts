@@ -4,7 +4,8 @@
 // dw-app's (`generated/commands.ts`): lane E2's network choice and Platform addresses (contract
 // m4-dashpay-engine §2.12, §8) and lane E1's shielded funds (§2.13), integrated at m4 v47.
 
-import type { ErrorData, FundAmount, ShieldedCode } from "./generated/types";
+import { Said } from "./errorText";
+import type { ErrorData, FundAmount, ShieldedActivity, ShieldedCode } from "./generated/types";
 import { t } from "../i18n";
 
 /** Platform's credits per duff (dpp's `CREDITS_PER_DUFF`): what `PlatformAddressBalance.duffs` and
@@ -81,6 +82,14 @@ export const SHIELDED_CODES = {
   moveRunning: "shielded.move_running",
   coinsChanged: "shielded.coins_changed",
   unrecordedSpend: "shielded.unrecorded_spend",
+  tipPending: "shielded.tip_pending",
+  earlierOpen: "shielded.earlier_open",
+  earlierUnconfirmed: "shielded.earlier_unconfirmed",
+  earlierArrived: "shielded.earlier_arrived",
+  earlierUnchecked: "shielded.earlier_unchecked",
+  paidSince: "shielded.paid_since",
+  paidSinceUnread: "shielded.paid_since_unread",
+  spendPending: "shielded.spend_pending",
   spendRefused: "shielded.spend_refused",
   storeClosed: "shielded.store_closed",
 } as const satisfies Record<string, ShieldedCode>;
@@ -109,7 +118,7 @@ export async function orAbsent<T>(call: Promise<T>): Promise<T | null> {
  * funds: the call means nothing without it). */
 export async function orUnavailable<T>(call: Promise<T>): Promise<T> {
   const got = await orAbsent(call);
-  if (got === null) throw new Error(t("app.unavailableInBuild"));
+  if (got === null) throw new Said(t("app.unavailableInBuild"));
   return got;
 }
 
@@ -119,7 +128,15 @@ export async function absentAsUnavailable<T>(call: Promise<T>): Promise<T> {
   try {
     return await call;
   } catch (e) {
-    if (commandAbsent(e)) throw new Error(t("app.unavailableInBuild"));
+    if (commandAbsent(e)) throw new Said(t("app.unavailableInBuild"));
     throw e;
   }
 }
+
+/** A Shielded history row as the engine shows it while the wallet's private details are locked: no memo, no recipient but a
+ * withdrawal's, and no username a payment from Shielded was sent to. */
+export const withoutPrivateDetails = (a: ShieldedActivity): ShieldedActivity => {
+  const { contact, ...row } = a;
+  const named = contact && (a.kind !== "sent" || a.paidFromCore);
+  return { ...row, counterparty: a.kind === "withdrawal" ? a.counterparty : null, memo: null, ...(named && { contact }) };
+};

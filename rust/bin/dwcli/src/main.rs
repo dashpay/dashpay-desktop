@@ -170,7 +170,7 @@ enum Command {
         /// Display name.
         #[arg(long)]
         name: Option<String>,
-        /// Address lookahead of the restore scan (1..=1000).
+        /// Address lookahead of the restore scan (1..=1000, default 1000).
         #[arg(long)]
         lookahead: Option<u32>,
         /// File holding the BIP39 passphrase ("25th word"), first line, as
@@ -435,10 +435,16 @@ fn sync(
     let mut last_line = String::new();
     let outcome = loop {
         let snap = session.sync_snapshot()?;
-        let line = format!(
+        let mut line = format!(
             "sync running={} caught_up={} tip={:?} peers={} active={:?}",
             snap.running, snap.caught_up, snap.tip_height, snap.connected_peers, snap.active_phase
         );
+        if let Some(scan) = snap.scan {
+            line += &format!(
+                " scan={}/{} from={} blocks_read={} went_back={}",
+                scan.height, scan.target_height, scan.from_height, scan.blocks_read, scan.went_back
+            );
+        }
         if line != last_line {
             eprintln!("{line}");
             last_line = line;
@@ -538,6 +544,7 @@ fn open_failure(e: &EngineError, opts: &SessionOptions) -> &'static str {
             "invalid or missing --dapi value"
         }
         EngineError::StorageInUse { .. } => "--datadir is in use by another process",
+        EngineError::StorageTooNew(_) => "--datadir was written by a newer version",
         EngineError::Storage(_)
         | EngineError::DataFolderNotPrivate { .. }
         | EngineError::Io(_)

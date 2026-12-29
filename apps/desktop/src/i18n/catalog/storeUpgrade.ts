@@ -104,6 +104,8 @@ export const storeUpgrade = {
   },
   restore: {
     banner: "Anything that moves your funds is paused until syncing finishes.",
+    /** A phone's one-line notice; the sheet it opens says the rest. */
+    short: "Moving funds is paused while syncing",
     waiting: {
       core: "Waiting for the wallet to finish syncing with the Dash network.",
       platform: "Waiting for DashPay Desktop's first check with Dash Platform.",

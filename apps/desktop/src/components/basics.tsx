@@ -5,18 +5,38 @@ import type { CSSProperties, ReactNode } from "react";
 import { useAppearance } from "../app/theme";
 import type { NetworkInfo } from "../api/generated/types";
 import { useT } from "../i18n";
-import { iconFiles, type IconFiles, type UsedIcon } from "./icons";
+import { useCompact } from "../app/layout";
+import { iconFiles, vectorMasks, VECTOR_ICONS, type IconFiles, type UsedIcon } from "./icons";
+import { VectorBadge, VectorIcon, type VectorName } from "./icons/vector";
 
 export function Icon({ id, size, className }: { id: UsedIcon; size: number; className?: string }) {
   const appearance = useAppearance();
+  const compact = useCompact();
+  const vector = compact && id !== "dashCurrency" && id !== "dashLogo" ? VECTOR_ICONS[id] : null;
+  if (vector) {
+    const look = vector.badgeFrom !== undefined && size >= vector.badgeFrom ? "tint" : vector.look;
+    if (look === "plain") return <VectorIcon name={vector.glyph} size={size} className={className} />;
+    return <VectorBadge name={vector.glyph} look={look} tone={vector.tone ?? "accent"} size={size} className={className} />;
+  }
   const files: IconFiles = iconFiles[id];
   const src = appearance === "dark" && files.dark ? files.dark : files.light;
   return <img className={className} src={src} width={size} height={size} alt="" aria-hidden="true" draggable={false} />;
 }
 
+/** A drawn glyph on a tinted circle (`className` sets the circle) in a window; on a phone the same
+ * destination as a tinted badge from the vector set, like the icons above. */
+export function GlyphIcon({ vector, size, className, children }: { vector: VectorName; size: number; className: string; children: ReactNode }) {
+  if (useCompact()) return <VectorBadge name={vector} look="tint" tone="accent" size={size} className={className} />;
+  return (
+    <span className={className} aria-hidden="true">
+      <svg viewBox="0 0 24 24">{children}</svg>
+    </span>
+  );
+}
+
 /** The Dash wordmark as a template, tinted by the `.dash-logo` rule's colour. */
 export function DashLogo({ className }: { className: string }) {
-  const style = { "--logo-url": `url("${iconFiles.dashLogo.light}")` } as CSSProperties;
+  const style = { "--logo-url": `url("${iconFiles.dashLogo.light}")`, "--logo-vector": `url("${vectorMasks.dashLogo}")` } as CSSProperties;
   return <span className={`dash-logo ${className}`} style={style} role="img" aria-label="Dash" />;
 }
 
@@ -43,13 +63,17 @@ export function EyeIcon({ hidden }: { hidden: boolean }) {
 
 /** The Dash currency glyph, a template image tinted with the text colour. */
 export function Glyph({ factor = 1 }: { factor?: number }) {
-  const style = { "--glyph-url": `url("${iconFiles.dashCurrency.light}")`, "--glyph-factor": factor } as CSSProperties;
+  const style = { "--glyph-url": `url("${iconFiles.dashCurrency.light}")`, "--glyph-vector": `url("${vectorMasks.dashCurrency}")`, "--glyph-factor": factor } as CSSProperties;
   return <span className="glyph" style={style} aria-hidden="true" />;
 }
 
 export function VisuallyHidden({ children }: { children: ReactNode }) {
   return <span className="sr-only">{children}</span>;
 }
+
+/** The glyph stands for a whole Dash only: any smaller unit is written out by its name. */
+const GLYPH_UNITS: ReadonlySet<string> = new Set(["DASH", "tDASH"]);
+export const drawsGlyph = (unitName: string) => GLYPH_UNITS.has(unitName);
 
 /**
  * `[sign][number]` then the Dash glyph (DASH/tDASH) or a space and the unit name. The view
@@ -83,7 +107,7 @@ export function AmountText({
         {text}
         {minor && <span className="amount-minor">{minor}</span>}
       </span>
-      {glyph ? (
+      {glyph && drawsGlyph(unitName) ? (
         <>
           <Glyph factor={glyphFactor} />
           <VisuallyHidden> {unitName}</VisuallyHidden>
@@ -97,8 +121,9 @@ export function AmountText({
 
 export type Tone = "info" | "warning" | "danger";
 
-export function Chip({ tone = "info", children }: { tone?: Tone; children: ReactNode }) {
-  return <span className={`chip chip-${tone}`}>{children}</span>;
+/** `quiet`: an ordinary state (InstantSend) a phone's list leaves out, where only the unusual shows. */
+export function Chip({ tone = "info", quiet = false, children }: { tone?: Tone; quiet?: boolean; children: ReactNode }) {
+  return <span className={`chip chip-${tone}${quiet ? " chip-quiet" : ""}`}>{children}</span>;
 }
 
-export { DashButton, type ButtonSize, type ButtonStyle } from "./button";
+export { DashButton, SlotLabel, type ButtonSize, type ButtonStyle } from "./button";

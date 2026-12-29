@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { MAIN_PHRASE } from "../src/fixture/vault";
-import { CARDS, payFrom, payFromDashWallet, platformRunFails, setShielded } from "./dashpay";
-import { authorize, fixtureUrl, THEMES, trackPageErrors } from "./helpers";
+import { CARDS, payFrom, payFromDashWallet, platformRunFails, setDash, setShielded } from "./dashpay";
+import { authorize, fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors } from "./helpers";
 import { checkArea, overflow, PANES, PSEUDO, untranslated } from "./pseudo";
 
 // Localization (MP-14): DashPay's join and registration under the two pseudo-locales (./pseudo.ts):
@@ -10,11 +10,13 @@ import { checkArea, overflow, PANES, PSEUDO, untranslated } from "./pseudo";
 
 /** Amounts, usernames, identities, a profile's display name and the engine's codes. */
 const DATA = [
-  /^[+-]?[\p{Nd}.,٫٬\s]+( (t?DASH|mDASH|μDASH|duffs))?$/u,
+  /^[+\u2212-]?[\p{Nd}.,٫٬\s]+( (t?DASH|mDASH|μDASH|duffs))?$/u,
   /^(t?DASH)$/,
   /^@?[a-z0-9-]+$/,
   /^[1-9A-HJ-NP-Za-km-z]{40,}$/,
   /^(Bob Builder|Alice Liddell)$/,
+  // An avatar's initials, when its picture is not loaded.
+  /^[A-Z]{1,2}$/,
   /^[a-z]+\.[a-z_]+$/,
   /^›$/,
   /^https?:\/\/\S+$/,
@@ -72,9 +74,7 @@ async function offered(page: Page) {
 
 async function started(page: Page, label = LABEL) {
   await confirm(page, label);
-  if (label === "alice") await page.getByTestId("registration-accept").check();
-  await page.getByTestId("registration-pay").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("registration-pay"));
 }
 
 /** The Join page's voting card, once it offers `action`. */
@@ -119,25 +119,45 @@ const card = (name: string): State => ({
 
 export const STATES: Record<string, State> = {
   ...Object.fromEntries(Object.keys(CARDS).map((name) => [`card-${name}`, card(name)])),
-  join: { scenario: "dashpay-no-identity", roots: ["page-joinDashPay"], go: (page) => toJoin(page).then(() => page.getByTestId("join-cost").waitFor()) },
+  join: { scenario: "dashpay-no-identity", roots: ["page-joinDashPay"], go: (page) => toJoin(page).then(() => page.getByTestId("join-create").waitFor()) },
   "join-shortfall": {
-    scenario: "empty",
+    scenario: "empty-activity",
     roots: ["page-joinDashPay"],
     go: async (page) => {
       await toJoin(page);
-      await setShielded(page, { balance: "0", notes: undefined });
       await page.getByTestId("join-shortfall").waitFor();
+    },
+  },
+  "join-locked": {
+    scenario: "empty-activity",
+    roots: ["page-joinDashPay"],
+    go: async (page) => {
+      await toJoin(page);
+      await setDash(page, 5_000_000, "locked");
+      await expect(page.getByTestId("join-create")).toBeDisabled();
+      await page.getByTestId("join-shortfall").waitFor();
+    },
+  },
+  "no-funds": {
+    scenario: "dashpay-no-identity-mainnet",
+    roots: ["page-joinDashPay"],
+    go: async (page) => {
+      await toJoin(page);
+      await page.getByTestId("join-create").click();
+      await page.getByTestId("pay-with-core-balance").waitFor();
+      await setShielded(page, { balance: "0", notes: undefined });
+      await setDash(page, 0);
+      await page.getByTestId("registration-no-funds").waitFor();
     },
   },
   "join-watch-only": { scenario: "dashpay-watch-only", roots: ["page-joinDashPay"], go: (page) => toJoin(page).then(() => page.getByTestId("join-watch-only").waitFor()) },
   "join-joined": { scenario: "dashpay-registered", roots: ["page-joinDashPay"], go: (page) => toJoin(page).then(() => page.getByTestId("join-joined").waitFor()) },
   "join-card": { scenario: "dashpay-not-started", roots: ["page-joinDashPay"], go: (page) => toJoin(page).then(() => page.getByTestId("dashpay-card").waitFor()) },
   "voting-info": {
-    scenario: "dashpay-no-identity",
+    scenario: "dashpay-contest-pending",
     roots: ["voting-info"],
     go: async (page) => {
-      await toJoin(page);
-      await page.getByTestId("join-voting-info").click();
+      await page.getByTestId("dashpay-card-action").click();
       await page.getByTestId("voting-info").waitFor();
     },
   },
@@ -192,8 +212,10 @@ export const STATES: Record<string, State> = {
       await expect(page.getByTestId("registration-name-field")).toHaveAttribute("aria-invalid", "true");
     },
   },
-  "name-available-contested": { scenario: "dashpay-no-identity", roots: ["page-joinDashPay"], go: (page) => typed(page, "alice", /ok/) },
-  "name-contest-open": { scenario: "dashpay-no-identity", roots: ["page-joinDashPay"], go: (page) => typed(page, "carol", /neutral/) },
+  "name-available-contested": { scenario: "dashpay-no-identity", roots: ["page-joinDashPay"], go: (page) => typed(page, "alice", /vote/) },
+  "name-contest-open": { scenario: "dashpay-no-identity", roots: ["page-joinDashPay"], go: (page) => typed(page, "carol", /vote/) },
+  "name-vote-closed": { scenario: "dashpay-no-identity", roots: ["page-joinDashPay"], go: (page) => typed(page, "nina", /problem/) },
+  "name-vote-unchecked": { scenario: "dashpay-no-identity", roots: ["page-joinDashPay"], go: (page) => typed(page, "oscar", /problem/) },
   "name-taken": { scenario: "dashpay-no-identity", roots: ["page-joinDashPay"], go: (page) => typed(page, "b0b", /problem/) },
   confirm: { scenario: "dashpay-no-identity", roots: ["page-joinDashPay"], go: (page) => confirm(page, LABEL) },
   "confirm-contested": { scenario: "dashpay-no-identity", roots: ["page-joinDashPay"], go: (page) => confirm(page, "alice") },
@@ -224,13 +246,11 @@ export const STATES: Record<string, State> = {
     },
   },
   "confirm-shortfall": {
-    scenario: "empty",
+    scenario: "dashpay-no-identity",
     roots: ["page-joinDashPay"],
     go: async (page) => {
-      // Neither balance can pay: "Continue without privacy" reaches the Dash wallet's Confirm.
-      await toolbar(page);
-      await setShielded(page, { balance: "0", notes: undefined });
       await confirm(page, LABEL);
+      await setDash(page, 0);
       await page.getByTestId("registration-shortfall").waitFor();
     },
   },
@@ -272,8 +292,7 @@ export const STATES: Record<string, State> = {
     roots: ["page-joinDashPay"],
     go: async (page) => {
       await onScreen(page, "repair");
-      await page.getByTestId("registration-finish").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("registration-finish"));
       await page.getByTestId("registration-finished").waitFor();
     },
   },
@@ -383,7 +402,7 @@ export const STATES: Record<string, State> = {
   },
 };
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   for (const pseudo of PSEUDO)
     for (const [name, state] of Object.entries(STATES))
       test(`DashPay ${name} shows only catalog text under ${pseudo[0]}, fits, and passes axe, ${theme}`, async ({ page }, info) => {
@@ -403,7 +422,7 @@ for (const theme of THEMES)
 
 // The Join page while the wallet syncs. Its text is checked like the states above, but not with
 // axe: the sync note fails colour contrast in the light theme, in English too (issue 326).
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   for (const [lang, kind] of PSEUDO)
     test(`DashPay join-waiting shows only catalog text under ${lang} and fits, ${theme}`, async ({ page }) => {
       const errors = trackPageErrors(page);
@@ -445,10 +464,9 @@ test("the DashPay card and the Join page follow a language change with no reload
   await expect(page.getByTestId("dashpay-card-action")).toHaveText(/^⟦.+⟧$/);
   await toJoin(page);
   await expect(page.locator(".join-feature-title").first()).toHaveText(/^⟦.+⟧$/);
-  await expect(page.getByTestId("join-cost")).toHaveText(/^⟦.+⟧$/);
   await language("");
   await toJoin(page);
-  await expect(page.locator(".join-feature-title").first()).toHaveText("Pay to usernames");
+  await expect(page.locator(".join-feature-title").first()).toHaveText("Pay by username");
   expect(errors).toEqual([]);
 });
 

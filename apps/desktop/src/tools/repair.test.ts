@@ -1,13 +1,20 @@
 // Tools ▸ Repair, by parity ID (the Swift `ToolsViewModelTests`, ported), and the stuck funding
 // Repair (E0-04 C9).
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { NetworkInfo } from "../api/generated/types";
+import { resetWalletGate } from "../api/lockGate";
+import { answerPending, pendingDownload, pendingHolds } from "../app/downloadAnswer";
+import { device } from "../app/device";
 import type { FeePolicy, IdentitySummary, RegistrationQuote, RegistrationStatus, RescanStart, RescanStatus, StuckShieldFunding, StuckTopUpFunding } from "../api/generated/types";
+import { feedSync, shownSync } from "../api/syncDisplay";
+import { syncPercent } from "../format/sync";
+import { caughtUp } from "../fixture/wallet";
 import { DEFAULT_PREFS, ui } from "../app/ui";
 import { appError, summary, WALLET_A } from "../onboarding/testWorld";
 import { fakeVault } from "./testApi";
 import { GrantModel } from "./grant";
-import { RepairModel, repairErrorText, RepairText, shieldBlockedText, stuckFundingText } from "./repair";
+import { isFund, RepairModel, repairErrorText, RepairText, shieldBlockedText, stuckFundingText } from "./repair";
 
 const reg = (draft: string, waiting: RegistrationStatus["waiting"]): RegistrationStatus => ({
   draft,
@@ -37,6 +44,7 @@ const QUOTE: RegistrationQuote = {
   feeDuffs: 2_260,
   totalDuffs: 3_002_260,
   remainingCredits: "1000000000",
+  writesCredits: "1000000000",
   availableDuffs: 10e8,
   grant: { maxDuffs: 3_002_261, maxCredits: "2000000000" },
   readiness: null,
@@ -58,8 +66,6 @@ function setup(lock = {}) {
       progress = null;
       return true;
     }),
-    stopSpv: vi.fn(async () => (calls.push("stop"), null)),
-    startSpv: vi.fn(async () => (calls.push("start"), null)),
     resetChainData: vi.fn(async () => (calls.push("reset"), null)),
     setBirthHeight: vi.fn(async (_: string, height: number) => {
       if (height > 1_200_000) throw appError("height_out_of_range");
@@ -87,6 +93,8 @@ function setup(lock = {}) {
   return { model: new RepairModel(api, grants, WALLET_A), api, calls, vault, grants };
 }
 
+afterEach(() => void vi.restoreAllMocks());
+
 describe("Repair (QT-117, QT-148, IOS-034, IOS-113)", () => {
   it("QT117_rescanWithProgressAndCancel", async () => {
     const { model, calls } = setup();
@@ -96,6 +104,26 @@ describe("Repair (QT-117, QT-148, IOS-034, IOS-113)", () => {
     expect(model.progressFraction).toBe(0.25);
     await model.cancelRescan();
     expect(model.rescanning).toBe(false);
+  });
+
+  it("resets the displayed sync percentage once when a rescan starts", async () => {
+    const { model, api } = setup();
+    const reading = (height: number) => ({
+      ...caughtUp(),
+      caughtUp: false,
+      phases: [{ phase: "filterHeaders" as const, currentHeight: height, targetHeight: 100, done: false }],
+    });
+    feedSync(api, reading(80));
+    api.rescan.mockRejectedValueOnce(appError("rescan_in_progress"));
+    await model.rescan({ kind: "genesis" });
+    feedSync(api, reading(60));
+    expect(syncPercent(shownSync(api)!)).toBe(80);
+    await model.rescan({ kind: "genesis" });
+    feedSync(api, reading(20));
+    expect(syncPercent(shownSync(api)!)).toBe(20);
+    await model.refresh();
+    feedSync(api, reading(10));
+    expect(syncPercent(shownSync(api)!)).toBe(20);
   });
 
   it("QT117_rescanWhileRescanningSaysWalletIsRescanning", async () => {
@@ -112,7 +140,7 @@ describe("Repair (QT-117, QT-148, IOS-034, IOS-113)", () => {
     await model.confirm();
     expect(model.state).toEqual({
       kind: "failed",
-      text: "The wallet is catching up with the network. You can remove unconfirmed transactions once it has finished.",
+      text: "The wallet is catching up. Try again once it's done.",
     });
   });
 
@@ -129,59 +157,110 @@ describe("Repair (QT-117, QT-148, IOS-034, IOS-113)", () => {
     expect(calls).toEqual([]);
     model.ask("resetChainData");
     await model.confirm();
-    expect(calls).toEqual(["stop", "reset", "start"]);
+    expect(calls).toEqual(["reset"]);
     expect(model.state).toEqual({ kind: "done", text: RepairText.resetDone });
   });
 
-  it("QT148_resetWhileSPVRunsReportsTheEngineCode, and sync starts again", async () => {
-    const { model, api, calls } = setup();
+  it("QT148_aFailedResetReportsTheEngineCode", async () => {
+    const { model, api } = setup();
     api.resetChainData.mockRejectedValueOnce(appError("spv_running"));
     model.ask("resetChainData");
     await model.confirm();
     expect(model.state).toEqual({ kind: "failed", text: "Stop syncing first." });
-    expect(calls).toEqual(["stop", "start"]);
   });
 
-  it("a reset while mixing is refused as a network switch is, and sync starts again", async () => {
-    const { model, api, calls } = setup();
+  it("a reset while mixing is refused as a network switch is", async () => {
+    const { model, api } = setup();
     api.resetChainData.mockRejectedValueOnce(
       appError("app.network_busy", { kind: "networkBusy", flows: [], stalled: false, mixing: true, broadcast: false, draining: false }),
     );
     model.ask("resetChainData");
     await model.confirm();
     expect(model.state).toEqual({ kind: "failed", text: "CoinJoin is mixing. Stop mixing first, then try again." });
-    expect(calls).toEqual(["stop", "start"]);
   });
 
-  it("a reset while a signed round's inputs are held says to wait, and sync starts again", async () => {
-    const { model, api, calls } = setup();
+  it("a reset while a signed round's inputs are held says to wait", async () => {
+    const { model, api } = setup();
     api.resetChainData.mockRejectedValueOnce(appError("coinjoin.inputs_held"));
     model.ask("resetChainData");
     await model.confirm();
     expect(model.state).toEqual({
       kind: "failed",
-      text: "A CoinJoin round that just finished is still settling, so chain data can't be reset yet. This takes up to an hour. Try again then.",
+      text: "A mixing round is still settling. Try again in up to an hour.",
     });
-    expect(calls).toEqual(["stop", "start"]);
   });
 
-  it("QT148_aStopThatFailsAfterStoppingStillStartsSyncAgain", async () => {
-    const { model, api, calls } = setup();
-    api.stopSpv.mockRejectedValueOnce(appError("platform.timeout"));
+  it("a phone's answer goes with the reset and with an earlier start; a closed question changes nothing", async () => {
+    const { api, grants } = setup();
+    resetWalletGate(false);
+    vi.spyOn(device, "info", "get").mockReturnValue({ ...device.info, mobile: true });
+    vi.spyOn(device, "metered").mockResolvedValue(true);
+    const asks = { ...api, activeNetwork: async () => ({ kind: "mainnet" }) as NetworkInfo, answerWifi: vi.fn(), listWallets: async () => [{ walletId: WALLET_A, birthHeight: 2_000_000 }], now: () => new Date("2026-12-21T00:00:00Z") };
+    const model = new RepairModel(asks as never, grants, WALLET_A);
+    const answered = async (run: Promise<void>, answer: "now" | "wait" | null) => {
+      await vi.waitFor(() => expect(pendingDownload()).not.toBeNull());
+      answerPending(answer);
+      await run;
+    };
     model.ask("resetChainData");
-    await model.confirm();
-    expect(calls).toEqual(["start"]);
-    expect(api.resetChainData).not.toHaveBeenCalled();
-    expect(model.state.kind).toBe("failed");
+    await answered(model.confirm(), null);
+    expect([model.state, api.resetChainData.mock.calls]).toEqual([{ kind: "idle" }, []]);
+    model.ask("resetChainData");
+    await answered(model.confirm(), "wait");
+    expect(api.resetChainData).toHaveBeenLastCalledWith("wait");
+    await answered(model.setBirthHeight("1000"), "now");
+    expect(api.setBirthHeight).toHaveBeenLastCalledWith(WALLET_A, 1000, "downloadNow");
+    await model.setBirthHeight("2000001");
+    expect(api.setBirthHeight, "a later start downloads nothing").toHaveBeenLastCalledWith(WALLET_A, 2_000_001, null);
+
+    // A rescan of what is stored downloads nothing.
+    const rescans = async (m: RepairModel, from: Parameters<RepairModel["rescan"]>[0]) => {
+      await m.rescan(from);
+      expect(api.rescan).toHaveBeenLastCalledWith(from, null);
+      await m.cancelRescan();
+    };
+    await rescans(model, { kind: "walletBirth" });
+    await rescans(model, { kind: "height", height: 2_000_000 });
+    // One from before that begins the filters anew: all up to the tip, however little is missing.
+    const asksFor = async (m: RepairModel, from: Parameters<RepairModel["rescan"]>[0], answer: "now" | "wait" | null) => {
+      const run = m.rescan(from);
+      await vi.waitFor(() => expect(pendingDownload()).not.toBeNull());
+      const bytes = pendingDownload()!;
+      expect(pendingHolds()).toBe(true);
+      answerPending(answer);
+      await run;
+      return Math.round(bytes / 1e6);
+    };
+    api.rescan.mockClear();
+    expect(await asksFor(model, { kind: "genesis" }, null)).toBe(1_763);
+    expect(api.rescan).not.toHaveBeenCalled();
+    expect(await asksFor(model, { kind: "height", height: 1_900_000 }, "wait")).toBe(471);
+    expect(api.rescan).toHaveBeenLastCalledWith({ kind: "height", height: 1_900_000 }, "wait");
+    await model.cancelRescan();
+    // Kept filters stay: only what is missing.
+    const keeps = new RepairModel({ ...asks, uiSettings: async () => ({ retainBlockFilters: true }) } as never, grants, WALLET_A);
+    await rescans(keeps, { kind: "height", height: 1_900_000 });
+    expect(await asksFor(keeps, { kind: "genesis" }, null)).toBe(1_360);
+    // A wallet older than the stored chain: its own start is before that. One whose start isn't known says nothing.
+    const wallets = async () => [{ walletId: WALLET_A, birthHeight: 2_000_000 }, { walletId: "b2".repeat(32), birthHeight: null }];
+    const gap = new RepairModel({ ...asks, listWallets: wallets, historyGap: async () => ({ startHeight: 2_300_000, walletIds: [WALLET_A] }) } as never, grants, WALLET_A);
+    expect(await asksFor(gap, { kind: "walletBirth" }, "now")).toBe(403);
+    expect(api.rescan).toHaveBeenLastCalledWith({ kind: "walletBirth" }, "downloadNow");
+    // Where the stored chain begins can't be said: asked, for the most it may be.
+    for (const listWallets of [async () => Promise.reject(new Error("no")), async () => [{ walletId: WALLET_A, birthHeight: null }]]) {
+      const unknown = new RepairModel({ ...asks, listWallets } as never, grants, WALLET_A);
+      expect(await asksFor(unknown, { kind: "walletBirth" }, null)).toBe(1_763);
+      expect(await asksFor(unknown, { kind: "height", height: 1_900_000 }, null)).toBe(471);
+    }
   });
 
-  it("QT148_aRestartThatFailsTooLeavesTheFirstFailureShown", async () => {
-    const { model, api } = setup();
-    api.resetChainData.mockRejectedValueOnce(appError("spv_running"));
-    api.startSpv.mockRejectedValueOnce(appError("platform.timeout"));
+  it("a reset says the sync waits where a phone's download waits for Wi-Fi", async () => {
+    const { api, grants } = setup();
+    const syncWait = async () => ({ number: 3, waits: true, paused: false, waitsLater: false });
+    const model = new RepairModel({ ...api, syncWait }, grants, WALLET_A);
     model.ask("resetChainData");
     await model.confirm();
-    expect(model.state).toEqual({ kind: "failed", text: "Stop syncing first." });
+    expect(model.state).toEqual({ kind: "done", text: "The chain data was deleted. It syncs again on Wi-Fi." });
   });
 
   it("QT117_rescanFromATypedHeightNeedsAWholeNumber", async () => {
@@ -190,7 +269,7 @@ describe("Repair (QT-117, QT-148, IOS-034, IOS-113)", () => {
     expect(model.state).toEqual({ kind: "failed", text: RepairText.birthHeightInvalid });
     expect(api.rescan).not.toHaveBeenCalled();
     await model.rescanFrom(" 900000 ");
-    expect(api.rescan).toHaveBeenCalledExactlyOnceWith({ kind: "height", height: 900_000 });
+    expect(api.rescan).toHaveBeenCalledExactlyOnceWith({ kind: "height", height: 900_000 }, null);
   });
 
   it("IOS034_dropUnconfirmedCountsAndSchedulesRescan", async () => {
@@ -201,7 +280,7 @@ describe("Repair (QT-117, QT-148, IOS-034, IOS-113)", () => {
     expect(api.dropUnconfirmed).toHaveBeenCalledExactlyOnceWith(WALLET_A);
     expect(RepairText.dropped(1)).toBe("1 transaction was removed; a rescan was scheduled.");
     expect(RepairText.dropUnconfirmedQuestion).toBe(
-      "Abandon unconfirmed transactions that aren't locked yet, and rescan? Locked transactions are kept, because they will confirm, and so is any transaction a locked or confirmed one depends on. So is a payment that an unfinished Platform transfer, identity balance top-up or username registration depends on. A masternode registration or key change it abandons ends, and its coins are released. Coins used to move or consolidate mixed coins stay reserved until the move or a competing spend is locked or confirmed. To retry an abandoned move, choose Resend in Activity. DashPay Desktop may still resend abandoned transactions while retries stop. The original payments may still confirm. Check that a payment can no longer confirm before paying again, even with different coins.",
+      "Abandon unconfirmed transactions that aren't locked yet, and rescan? Locked transactions, and those they or a pending Platform transfer depend on, are kept. A masternode registration or key change it abandons ends. An abandoned payment may still confirm: before paying again, make sure it can't, or you could pay twice.",
     );
   });
 
@@ -212,7 +291,7 @@ describe("Repair (QT-117, QT-148, IOS-034, IOS-113)", () => {
     await model.confirm();
     expect(model.state).toEqual({
       kind: "failed",
-      text: "DashPay Desktop can't read one of the transaction records in Savings, so Abandon and Remove Unconfirmed are unavailable in every wallet until it's fixed. To fix it, you'll remove Savings and restore it from its recovery phrase. First make sure you have that phrase and your own copies of any masternode keys or shared-masternode standbys you added, because the phrase doesn't restore them. Then, in Settings ▸ Wallet, remove Savings and restore it with Add wallet… and its phrase. Its coins come back once it syncs. Wait until it has finished syncing before you use Abandon or Remove Unconfirmed in any wallet.",
+      text: "DashPay Desktop can't read one of the transaction records in Savings, so Abandon and Remove unconfirmed transactions are unavailable in every wallet until it's fixed. To fix it, you'll remove Savings and restore it from its recovery phrase. First make sure you have that phrase and your own copies of any masternode keys or shared-masternode standbys you added, because the phrase doesn't restore them. Then, in Settings ▸ Wallet, remove Savings and restore it with Add wallet and its phrase. Its coins come back once it syncs. Wait until it has finished syncing before you use Abandon or Remove unconfirmed transactions in any wallet.",
     });
   });
 
@@ -276,7 +355,11 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
     expect(stuckFundingText({ kind: "spendUnsettled", txid: "ab" }, true)).toBe(
       "Transaction ab, which this transfer depends on, isn't final on the network yet. Try again once it is.",
     );
-    expect(stuckFundingText({ kind: "lockInputsSpent", txid: "cd" }, false)).toBe("The coins for this transfer have already been spent, so there's nothing to send back. If its payment (transaction cd) went through, finish the transfer from Tools ▸ Repair ▸ Finish transfers.");
+    expect(stuckFundingText({ kind: "lockInputsSpent", txid: "cd" }, false)).toBe("These coins were already spent. If the payment (cd) went through, use Finish transfers.");
+    expect(stuckFundingText({ kind: "lockCoinsUncounted", txid: "cd" }, true)).toBe("The wallet doesn't count one or more of these coins yet. Restart DashPay Desktop, then try again.");
+    expect(shieldBlockedText({ reason: "coinsUncounted", retryLater: true })).toBe(
+      "Repair can't send these coins back yet: The wallet doesn't count one or more of them yet. Restart DashPay Desktop so that it does. Check again later.",
+    );
     expect(stuckFundingText({ kind: "lockAbandoned", txid: "cd" }, true)).toBe(
       "DashPay Desktop abandoned the payment for this transfer, so it no longer counts it or sends it again. Its coins come back once DashPay Desktop has checked that they haven't been spent elsewhere. Then try again. If the payment had already reached the network, it can still confirm. If it does, nothing is sent back, and you can finish the transfer from Tools ▸ Repair ▸ Finish transfers.",
     );
@@ -300,7 +383,7 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
     const step = "topup/0-1/funding";
     api.creditsStuckTopUpFundings.mockResolvedValue([{ step, identityIndex: 0, identity: "alice-id", state: "maybeSent" }]);
     await model.refresh();
-    expect(model.stuckTopUps.map((t) => [t.funding.step, RepairText.topUp(t.name)])).toEqual([[step, "A top-up of @alice's identity balance"]]);
+    expect(model.stuckTopUps.map((t) => [t.funding.step, RepairText.topUp(t.name)])).toEqual([[step, "A top-up of @alice's DashPay balance"]]);
     ui.set({ prefs: { ...DEFAULT_PREFS, language: "ar-XB" } });
     try {
       expect(RepairText.topUp("alice")).toContain("\u2068@alice\u2069");
@@ -346,6 +429,21 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
     expect(model.stuckShields).toEqual([]);
   });
 
+  it("settles a stuck move to Platform as a move into Shielded, and names nothing of Shielded", async () => {
+    const { model, api, calls, vault } = setup({ encrypted: false });
+    const step = "paddr/0/funding";
+    const stuck: StuckShieldFunding = { step, state: "maybeSent", repair: { mixed: false, inputs: 2, totalDuffs: 110_001_100, feeDuffs: 340 }, blocked: null };
+    api.stuckShieldFundings.mockResolvedValue([stuck]);
+    await model.refresh();
+    expect(model.stuckShields.map(isFund)).toEqual([true]);
+    model.ask("resolveStuck", model.stuckShields[0]);
+    api.stuckShieldFundings.mockResolvedValue([]);
+    await model.confirm();
+    expect(vault.calls.authorize[0]).toMatchObject({ purpose: { kind: "spend", maxDuffs: 340 }, walletId: WALLET_A });
+    expect(calls).toEqual([`resolve a1 ${step} grant-1`]);
+    expect(model.state).toEqual({ kind: "done", text: `The coins were sent back to your wallet (transaction ${"ab".repeat(32)}).` });
+  });
+
   it("a stuck move Repair refuses now is listed with why, and is never asked", async () => {
     const { model, api, calls } = setup({ encrypted: false });
     const blocked = { reason: "spendUnsettled", retryLater: true } as const;
@@ -359,6 +457,39 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
     expect(shieldBlockedText(blocked)).toBe(
       "Repair can't send these coins back yet: An earlier payment from this wallet is not confirmed yet. Check again later.",
     );
+  });
+
+  it("a stuck move whose own payment is in no block is stopped, with nothing paid", async () => {
+    const { model, api, vault, calls } = setup({ encrypted: false });
+    const step = "paddr/0/funding";
+    const blocked = { reason: "ownLockUnconfirmed", retryLater: true } as const;
+    api.stuckShieldFundings.mockResolvedValue([{ step, state: "maybeSent", repair: null, blocked }]);
+    await model.refresh();
+    model.ask("resolveStuck", model.stuckShields[0]);
+    expect(model.state).toMatchObject({ kind: "confirming", what: "resolveStuck" });
+    const refused = (kind: string) => ({ code: "stuck_funding", message: "", retryable: false, data: { kind: "stuckFunding", refusal: { kind, txid: "ab".repeat(32) }, retryLater: true } });
+    api.resolveStuckFunding.mockRejectedValueOnce(refused("lockAbandoned"));
+    await model.confirm();
+    // Less than any fee: should the coins be back already, no payment fits it.
+    expect(vault.calls.authorize[0]).toMatchObject({ purpose: { kind: "spend", maxDuffs: 1 } });
+    expect(model.state.kind).toBe("done");
+    expect(model.state).toMatchObject({ text: expect.stringContaining("Its coins come back once") });
+    expect(model.state).toMatchObject({ text: expect.stringContaining("Finish transfers.") });
+
+    // A payment to someone is not one Finish transfers finishes.
+    api.resolveStuckFunding.mockRejectedValueOnce(refused("lockAbandoned"));
+    await model.resolveStuck({ step: "shield/pay-ab/funding", state: "maybeSent", repair: null, blocked });
+    expect(model.state).toMatchObject({ kind: "done", text: expect.stringContaining("Even if it does, the recipient isn't paid until you finish it: on Home, open Shielded and choose Resume.") });
+    expect(model.state).not.toMatchObject({ text: expect.stringContaining("Finish transfers") });
+    // Refused so where no stop was asked, it is a refusal as before.
+    api.resolveStuckFunding.mockRejectedValueOnce(refused("lockAbandoned"));
+    await model.resolveStuck({ step: "topup/0-0/funding", identityIndex: 0, identity: null, state: "maybeSent" });
+    expect(model.state.kind).toBe("failed");
+
+    api.resolveStuckFunding.mockRejectedValueOnce(refused("spendUnsettled"));
+    await model.resolveStuck(model.stuckShields[0]);
+    expect(model.state.kind).toBe("failed");
+    expect(calls).toEqual([]);
   });
 
   it("a stuck move Repair can never settle says so, and that moves into Shielded stay paused", () => {
@@ -377,10 +508,10 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
     expect(shieldBlockedText(retry, true)).toBe(shieldBlockedText(retry));
     expect(RepairText.resolvedShield("ab".repeat(32), true)).toBe(`The coins were sent back to your wallet (transaction ${"ab".repeat(32)}).`);
     expect(RepairText.stuckShieldsHint(true)).toBe(
-      "Whether these moves' payment reached the network is unknown. Repair settles each with a payment back to your own wallet; you confirm its coins and its fee first.",
+      "These moves' payments may not have reached the network. Repair settles each by paying yourself; you confirm the coins and fee first.",
     );
     expect(RepairText.stuckShieldsHint()).toBe(
-      "Whether these moves' payment reached the network is unknown, so no new move into Shielded can start. Repair settles each with a payment back to your own wallet; you confirm its coins and its fee first.",
+      "These moves' payments may not have reached the network, so no new move into Shielded can start. Repair settles each by paying yourself; you confirm the coins and fee first.",
     );
     expect(RepairText.shieldRepair(true, 2, "1.1 DASH", "0.0000034 DASH", true)).toBe(
       "Repair sends the move's 2 mixed coins (1.1 DASH) back to your wallet's main balance, at a network fee of 0.0000034 DASH.",

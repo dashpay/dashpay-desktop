@@ -97,7 +97,7 @@ where
             .unwrap();
         let (result, permit) = call(Arc::clone(&s), coins, total, permit).await;
         let signatures = permit.signatures().released();
-        let outcome = permit.finish(result.is_ok());
+        let outcome = permit.finish_funded(&result).await;
         let after = lease.available(BudgetPurpose::Funding).unwrap();
         let pw = s.wallet(&wallet).await.unwrap();
         let tracked = pw.asset_locks().list_tracked_locks().await.len();
@@ -166,26 +166,23 @@ fn drop_coin(w: &Wallet, outpoint: OutPoint) {
 
 /// The library's drain of the planned coins: its builder takes exactly
 /// them, the drain signer admits the build and signs each coin once, and
-/// the library then refuses its own broadcast (no SPV client): that
-/// refusal comes after the signatures, so the call reads possibly sent
-/// (`MaybeSent`, the charge kept) though the library untracked the lock.
+/// the library then refuses its own broadcast (no SPV client) and untracks
+/// the lock. Nothing of it can be sent, so the call ends `Cancelled`: the
+/// charge comes back and no coin stays held.
 #[test]
 fn the_library_drain_of_the_plan_signs_every_coin_and_stops_at_the_broadcast() {
     let w = wallet_with_coins();
     let coins = plan(&w);
     assert_eq!(coins.len(), 3);
     let f = fund(&w, &coins, floor());
-    let Err(FundError::NotSent(e)) = &f.result else {
-        panic!("{f:?}");
-    };
-    assert!(
-        e.to_string().contains("client not started"),
-        "stopped at the broadcast: {e}"
-    );
+    assert!(matches!(f.result, Err(FundError::Rejected(_))), "{f:?}");
     assert_eq!(f.signatures, 3, "one signature per planned coin");
-    assert_eq!(f.outcome, FlowOutcome::MaybeSent);
-    assert!(f.budget.1 < f.budget.0, "the charge stays");
     assert_eq!(f.tracked, 0, "the library untracked the refused lock");
+    assert_eq!(f.outcome, FlowOutcome::Cancelled);
+    assert_eq!(f.budget.0, f.budget.1, "the charge refunded");
+    let leases = &w.session.leases;
+    assert!(leases.unresolved_lock_inputs(w.wallet).is_empty());
+    assert!(leases.stuck_shield_steps(w.wallet).unwrap().is_empty());
 }
 
 /// A planned coin replaced by a larger one at the same

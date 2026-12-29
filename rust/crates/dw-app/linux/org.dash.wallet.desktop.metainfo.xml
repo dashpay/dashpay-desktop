@@ -15,8 +15,8 @@
     </p>
   </description>
   <launchable type="desktop-id">org.dash.wallet.desktop.desktop</launchable>
-  <url type="homepage">https://github.com/PastaPastaPasta/dashwallet-desktop</url>
-  <url type="bugtracker">https://github.com/PastaPastaPasta/dashwallet-desktop/issues</url>
+  <url type="homepage">https://github.com/dashpay/dashpay-desktop</url>
+  <url type="bugtracker">https://github.com/dashpay/dashpay-desktop/issues</url>
   <categories>
     <category>Office</category>
     <category>Finance</category>

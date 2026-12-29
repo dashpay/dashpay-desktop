@@ -13,6 +13,7 @@ import { useDebounced } from "../../app/useDebounced";
 import { useUi } from "../../app/ui";
 import { DashButton } from "../../components/basics";
 import { confirmedFees, payoutFeeCredits, ReviewSummary } from "../../components/ReviewSummary";
+import { usePhoneAmount } from "../../components/phoneAmount";
 import { TransferOutcome } from "../../components/TransferOutcome";
 import { Sheet } from "../../components/sheet";
 import { creditBalance } from "../../dashpay/profile";
@@ -28,6 +29,8 @@ import {
 } from "../../dashpay/withdraw";
 import { useWithdrawals, useWithdrawQuote } from "../../dashpay/withdrawQueries";
 import { useDisplay } from "../../format/display";
+import { useCompact } from "../../app/layout";
+import { AddressLine } from "../../components/AddressLine";
 import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
 import { GrantSheet } from "../tools/common";
@@ -49,7 +52,9 @@ function FormStep({ flow, walletId, identity, costs, network }: { flow: Withdraw
   const text = flow.text.trim();
   const checked = useDebounced(text, 300);
   const parsed = useQuery({ queryKey: ["parseAmount", shown.unit, checked], queryFn: () => b.parseAmount(checked, shown.unit), enabled: !flow.max && checked !== "", staleTime: Infinity });
-  const to = (flow.to ?? receive.data?.address ?? "").trim();
+  const typed = flow.to ?? receive.data?.address ?? "";
+  const to = typed.trim();
+  const compact = useCompact();
   const checkedTo = useDebounced(to, 300);
   const cls = useQuery({ queryKey: ["classifyAddress", network.dirName, checkedTo], queryFn: () => b.classifyAddress(network.dirName, checkedTo), enabled: checkedTo !== "", staleTime: Infinity });
   const duffs = !flow.max && checked === text && typeof parsed.data === "number" ? parsed.data : null;
@@ -67,7 +72,6 @@ function FormStep({ flow, walletId, identity, costs, network }: { flow: Withdraw
         if (ready) flow.next(amount, to);
       }}
     >
-      <p className="sheet-text">{C.form.intro}</p>
       {unconfirmedIn(recent.data, unconfirmed) !== null && (
         <p className="form-problem" role="status" data-testid="withdraw-unconfirmed">
           {C.form.unconfirmed}
@@ -77,7 +81,6 @@ function FormStep({ flow, walletId, identity, costs, network }: { flow: Withdraw
         <label className="topup-choice" data-testid="withdraw-max">
           <input type="radio" name={`${id}-amount`} checked={flow.max} onChange={() => flow.setMax(true)} />
           <span className="topup-choice-amount">{C.form.max}</span>
-          <span className="topup-choice-buys">{C.form.maxLine}</span>
         </label>
         <label className="topup-choice" data-testid="withdraw-other">
           <input type="radio" name={`${id}-amount`} checked={!flow.max} onChange={() => flow.setMax(false)} />
@@ -102,30 +105,35 @@ function FormStep({ flow, walletId, identity, costs, network }: { flow: Withdraw
       <p className="form-problem" id={`${id}-amount-problem`} role="alert" data-testid="withdraw-amount-problem">
         {amountProblem}
       </p>
-      <label className="form-field">
+      <label className="form-field withdraw-to-field">
         {C.form.to}
-        <input
-          className="verbatim"
-          data-testid="withdraw-to"
-          spellCheck={false}
-          autoComplete="off"
-          value={flow.to ?? receive.data?.address ?? ""}
-          aria-invalid={toProblem !== null}
-          aria-describedby={`${id}-to-hint ${id}-to-problem`}
-          onChange={(e) => flow.setTo(e.target.value)}
-        />
+        <span className="withdraw-to-box">
+          <input
+            className="verbatim"
+            data-testid="withdraw-to"
+            spellCheck={false}
+            autoComplete="off"
+            value={typed}
+            aria-invalid={toProblem !== null}
+            aria-describedby={`${id}-to-problem`}
+            onChange={(e) => flow.setTo(e.target.value)}
+          />
+          {/* A phone shows the address on one line, its middle elided, until the field is edited. */}
+          {compact && to !== "" && (
+            <span className="withdraw-to-line" aria-hidden="true">
+              <AddressLine address={to} />
+            </span>
+          )}
+        </span>
       </label>
-      <p className="field-hint" id={`${id}-to-hint`}>
-        {C.form.toHint}
-      </p>
       <p className="form-problem" id={`${id}-to-problem`} role="alert" data-testid="withdraw-to-problem">
         {toProblem}
       </p>
       <div className="sheet-actions">
-        <DashButton variant="tintedGray" size="large" type="button" data-testid="withdraw-cancel" onClick={() => flow.close()}>
+        <DashButton variant="tintedGray" size="large" type="button" data-testid="withdraw-cancel" data-dismiss onClick={() => flow.close()}>
           {C.form.cancel}
         </DashButton>
-        <DashButton variant="filledBlue" size="large" type="submit" data-testid="withdraw-next" disabled={!ready} why={C.form.first}>
+        <DashButton variant="filledBlue" size="large" type="submit" data-testid="withdraw-next" disabled={!ready}>
           {C.form.next}
         </DashButton>
       </div>
@@ -134,13 +142,15 @@ function FormStep({ flow, walletId, identity, costs, network }: { flow: Withdraw
 }
 
 /** W2: the quote and Confirm & withdraw under its grant. */
-/** An identity withdrawal's review of `q` to `destination`. */
-export function WithdrawReview({ quote: q, destination, amount, remember }: { quote: WithdrawQuote; destination: string | null; amount: (duffs: number) => string; remember?: { owner: object; key: unknown } }) {
+/** An identity withdrawal's review of `q` to `destination`. Its Total never reads above the identity's credit
+ * balance it is taken from (`balance`). */
+export function WithdrawReview({ quote: q, destination, amount, remember, balance }: { quote: WithdrawQuote; destination: string | null; amount: (duffs: number) => string; remember?: { owner: object; key: unknown }; balance?: string }) {
   const t = useT();
   const payoutFee = payoutFeeCredits(q.credits, q.expectedDuffs);
   return (
     <ReviewSummary
       testId="withdraw-quote"
+      action="withdraw"
       source="identity"
       remember={remember}
       address={destination ?? undefined}
@@ -151,6 +161,7 @@ export function WithdrawReview({ quote: q, destination, amount, remember }: { qu
       taken={BigInt(q.credits) + BigInt(q.feeCredits)}
       takenId="withdraw-quote-total"
       takenBound="atMost"
+      takenFrom={balance !== undefined ? BigInt(balance) : undefined}
       duffs={amount}
       fees={[
         { label: t("transfer.review.platformFeeAtMost"), credits: BigInt(q.feeCredits), testId: "withdraw-quote-fee", bound: "atMost" },
@@ -160,7 +171,7 @@ export function WithdrawReview({ quote: q, destination, amount, remember }: { qu
   );
 }
 
-function ConfirmStep({ flow, walletId, credits, amount }: { flow: WithdrawFlow; walletId: string; credits: (c: string) => string; amount: (duffs: number) => string }) {
+function ConfirmStep({ flow, walletId, credits, amount, balance }: { flow: WithdrawFlow; walletId: string; credits: (c: string) => string; amount: (duffs: number) => string; balance?: IdentityBalance }) {
   useT();
   const quote = useWithdrawQuote(walletId, flow.identity, flow.amount);
   const q = quote.data;
@@ -176,13 +187,13 @@ function ConfirmStep({ flow, walletId, credits, amount }: { flow: WithdrawFlow; 
           {C.confirm.quoting}
         </p>
       ) : (
-        <WithdrawReview quote={q} destination={flow.destination} amount={amount} remember={{ owner: flow, key: flow.amount }} />
+        <WithdrawReview quote={q} destination={flow.destination} amount={amount} remember={{ owner: flow, key: flow.amount }} balance={balance && balance.identity === flow.identity && balance.credits !== null ? balance.credits : undefined} />
       )}
       <div className="sheet-actions">
         <DashButton variant="tintedGray" size="large" data-testid="withdraw-back" disabled={flow.running} onClick={() => flow.back()}>
           {C.confirm.back}
         </DashButton>
-        <DashButton variant="filledBlue" size="large" data-testid="withdraw-go" disabled={!q || quote.isError || quote.isFetching || flow.running} onClick={() => q && void flow.withdraw(q.grant)}>
+        <DashButton variant="filledBlue" size="large" data-testid="withdraw-go" arm disabled={!q || quote.isError || quote.isFetching || flow.running} onClick={() => q && void flow.withdraw(q.grant)}>
           {C.confirm.go}
         </DashButton>
       </div>
@@ -190,13 +201,18 @@ function ConfirmStep({ flow, walletId, credits, amount }: { flow: WithdrawFlow; 
   );
 }
 
-export function WithdrawSheet({ flow, walletId, network, costs }: { flow: WithdrawFlow; walletId: string; network: NetworkInfo; costs: CostTable | undefined }) {
+/** An identity's credit balance, as My Profile reads it. */
+type IdentityBalance = { identity: string; credits: string | null };
+
+export function WithdrawSheet({ flow, walletId, network, costs, balance }: { flow: WithdrawFlow; walletId: string; network: NetworkInfo; costs: CostTable | undefined; balance?: IdentityBalance }) {
   const t = useT();
   useModel(flow);
   const shown = useDisplay(network);
   const discreet = useUi((s) => s.discreet);
+  // "About" a figure: a phone's short one, not seven decimals.
+  const phone = usePhoneAmount();
   if (!flow.open) return <GrantSheet grants={flow.grants} />;
-  const amount = (duffs: number) => (discreet ? shown.masked() : `${shown.compact(duffs)} ${shown.name}`);
+  const amount = (duffs: number) => (discreet ? shown.masked() : `${shown.exact(duffs)} ${shown.name}`);
   // A credit figure as Dash at the table's rate, else in credits (as the credits block).
   const credits = (c: string) => creditBalance(c, costs, discreet, amount, shown.masked());
   const { step, outcome } = flow;
@@ -204,10 +220,10 @@ export function WithdrawSheet({ flow, walletId, network, costs }: { flow: Withdr
   const confirmedLine = confirmedFees(flow, flow.amount);
   return (
     <>
-      <Sheet title={C.title} width="small" testId="withdraw-sheet" onClose={() => flow.close()}>
+      <Sheet title={C.title} width="small" testId="withdraw-sheet" grants={flow.grants} onClose={() => flow.close()}>
         <div className="move-body" data-testid="withdraw-body" data-step={step}>
           {step === "form" && flow.identity !== null && <FormStep flow={flow} walletId={walletId} identity={flow.identity} costs={costs} network={network} />}
-          {step === "confirm" && <ConfirmStep flow={flow} walletId={walletId} credits={credits} amount={amount} />}
+          {step === "confirm" && <ConfirmStep flow={flow} walletId={walletId} credits={credits} amount={amount} balance={balance} />}
           {step === "running" && (
             <div role="status" className="topup-running">
               <p className="topup-title">
@@ -224,7 +240,7 @@ export function WithdrawSheet({ flow, walletId, network, costs }: { flow: Withdr
               success
               title={C.done.title}
               text={t.rich("dashpay.withdraw.done.text", {
-                amount: <bdi dir="ltr">{outcome.expectedDuffs === null ? credits(outcome.credits) : amount(outcome.expectedDuffs)}</bdi>,
+                amount: <bdi dir="ltr">{outcome.expectedDuffs === null ? credits(outcome.credits) : phone ? phone(outcome.expectedDuffs).text : amount(outcome.expectedDuffs)}</bdi>,
                 to: <bdi dir="ltr">{flow.destination ?? ""}</bdi>,
               })}
               fees={confirmedLine && { line: confirmedLine, duffs: amount }}
@@ -251,7 +267,7 @@ export function WithdrawSheet({ flow, walletId, network, costs }: { flow: Withdr
                     {C.confirm.back}
                   </DashButton>
                 )}
-                <DashButton variant="filledBlue" size="large" data-testid="withdraw-close" onClick={() => flow.close()}>
+                <DashButton variant="filledBlue" size="large" data-testid="withdraw-close" data-dismiss onClick={() => flow.close()}>
                   {C.close}
                 </DashButton>
               </div>
@@ -265,11 +281,11 @@ export function WithdrawSheet({ flow, walletId, network, costs }: { flow: Withdr
 }
 
 /** My Profile's Withdraw (D9): beside Top up; nothing to take while the balance is unknown or 0. */
-export function WithdrawButton({ flow, identity, balance }: { flow: WithdrawFlow; identity: string; balance: string | null }) {
+export function WithdrawButton({ flow, identity, balance, keyless = false }: { flow: WithdrawFlow; identity: string; balance: string | null; keyless?: boolean }) {
   useT();
   const empty = balance === null || BigInt(balance) === 0n;
   return (
-    <DashButton variant="tintedBlue" data-testid="profile-withdraw" disabled={empty || flow.running} onClick={() => flow.begin(identity)}>
+    <DashButton variant="tintedBlue" data-testid="profile-withdraw" disabled={empty || flow.running || keyless} onClick={() => flow.begin(identity)}>
       {flow.running ? C.running.title : C.action}
     </DashButton>
   );

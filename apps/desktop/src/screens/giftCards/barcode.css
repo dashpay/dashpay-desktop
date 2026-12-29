@@ -1,0 +1,284 @@
+/* A gift card's barcode and the "Show to cashier" view: black on white in either theme, so a
+   scanner reads it. */
+
+.gift-barcode {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-sm);
+}
+
+.gift-barcode-paper {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dw-space-xs);
+  padding: var(--dw-space-m) var(--dw-space-l);
+  border: 1px solid var(--dw-role-card-border);
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-c-white);
+  color: var(--dw-c-black);
+}
+
+.gift-barcode-box {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  max-width: 320px;
+  min-height: 88px;
+}
+
+.gift-barcode-bars {
+  display: block;
+  flex: none;
+  color: var(--dw-c-black);
+}
+
+.gift-barcode-ground {
+  fill: var(--dw-c-white);
+}
+
+.gift-barcode-paper.is-large {
+  padding: var(--dw-space-xl);
+}
+
+.gift-barcode-paper.is-large .gift-barcode-box {
+  max-width: 100%;
+  min-height: 140px;
+}
+
+.gift-barcode-text {
+  font-family: var(--dw-font-mono);
+  font-size: var(--dw-type-footnote-size);
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+}
+
+.gift-cashier {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-l);
+}
+
+.gift-cashier .explore-muted {
+  margin: 0;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  text-align: center;
+}
+
+.gift-cashier-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--dw-space-xxs) var(--dw-space-m);
+  padding: var(--dw-space-m) var(--dw-space-l);
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-field-fill);
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-medium-size);
+}
+
+.gift-cashier-line code {
+  color: var(--dw-role-text-primary);
+  font-family: var(--dw-font-mono);
+  font-size: var(--dw-type-title2-size);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+/* A bought card at the till: the code first and large, then one-line rows. */
+.gift-redeem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-m);
+}
+
+.gift-redeem-code {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+.gift-redeem-code .gift-barcode-paper {
+  padding: var(--dw-space-l);
+}
+
+.gift-redeem-code .gift-barcode-box {
+  max-width: 100%;
+}
+
+.gift-redeem-switch {
+  align-self: center;
+}
+
+.gift-redeem-rows,
+.gift-card-texts,
+.gift-order-details-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.gift-redeem-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dw-space-m);
+  min-height: 44px;
+  padding: var(--dw-space-xs) 0;
+  border: 0;
+  border-bottom: 1px solid var(--dw-role-separator);
+  background: none;
+  color: var(--dw-role-text-primary);
+  font: inherit;
+  text-align: start;
+}
+
+.gift-redeem-row:last-child {
+  border-bottom: 0;
+}
+
+.gift-redeem-row.is-link {
+  cursor: pointer;
+}
+
+.gift-redeem-label {
+  flex: none;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-subhead-size);
+}
+
+.gift-redeem-row.is-link .gift-redeem-label {
+  color: var(--dw-role-text-primary);
+}
+
+.gift-redeem-row .copy-value {
+  min-width: 0;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+}
+
+.gift-redeem-chevron {
+  color: var(--dw-role-text-tertiary);
+  font-size: var(--dw-type-title3-size);
+}
+
+.gift-redeem-instructions {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+/* A web address in a seller's text: it wraps with the words around it, which no button does. */
+.gift-text-link {
+  color: var(--dw-role-text-link);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.gift-order-details {
+  margin-top: var(--dw-space-s);
+}
+
+.gift-redeem-note {
+  margin: 0;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  text-align: center;
+}
+
+/* The number and the PIN under the code: a window keeps its two boxes (the group adds no box). */
+.gift-cashier-rows {
+  display: contents;
+}
+
+/* A code or PIN wraps whole, never cut: a cashier reads it or types it. */
+.gift-redeem-row .copy-value > .mono {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------------ a phone */
+
+/* The number and the PIN: one group, each label and its value on one baseline; a long value wraps
+   under its label, whole. */
+[data-layout="compact"] .gift-cashier-rows {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-field-fill);
+}
+
+[data-layout="compact"] .gift-cashier-rows > .gift-cashier-line {
+  border-radius: 0;
+  background: none;
+}
+
+[data-layout="compact"] .gift-cashier-line + .gift-cashier-line {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .gift-cashier-line code {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: end;
+}
+
+/* The card's facts: every label in one column and every value starting at one x after it, the copy
+   icon at the end; a long value wraps there, whole. One row height, a divider under every row. Where
+   the web view has no subgrid, each label stands over its value, whole. The label column takes at
+   most two fifths of the row: a long label (a provider's own field) wraps there, and the values
+   keep their room. */
+[data-layout="compact"] .gift-redeem-rows {
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  column-gap: var(--dw-space-m);
+}
+
+[data-layout="compact"] .gift-redeem-rows .gift-redeem-label {
+  overflow-wrap: anywhere;
+}
+
+[data-layout="compact"] .gift-redeem-rows > .gift-redeem-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+  box-sizing: border-box;
+  /* A tap tall at least, so the copy icons of two rows each keep a whole tap. */
+  min-height: var(--ph-tap);
+}
+
+[data-layout="compact"] .gift-redeem-rows > .gift-redeem-row.is-link {
+  align-items: center;
+}
+
+[data-layout="compact"] .gift-redeem-rows > .gift-redeem-row.is-link > .gift-redeem-chevron {
+  justify-self: end;
+}
+
+[data-layout="compact"] .gift-card-texts > .gift-redeem-row {
+  min-height: var(--ph-tap);
+}
+
+/* Details continues the card's rows: the divider over it, no gap before it. */
+[data-layout="compact"] :is(.gift-redeem, .gift-bitrefill-card) + .gift-order-details {
+  margin-top: calc(-1 * var(--dw-space-m));
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .gift-redeem-row .copy-value {
+  display: flex;
+  justify-content: space-between;
+}
+
+[data-layout="compact"] .gift-redeem-row .copy-value > .mono {
+  font-size: var(--dw-type-subhead-size);
+}

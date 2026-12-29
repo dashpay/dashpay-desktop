@@ -3,8 +3,9 @@
 // `governance_vote_name`; the result lists each masternode's vote, an `unconfirmed` one as not
 // confirmed until Check again re-reads Platform and finds its choice there (MG-07 D7).
 
+import { summaryMark } from "../../components/stepSummary";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { errorMessage } from "../../api/backend";
+import { errorMessage } from "../../api/errorText";
 import type { ContestedName, ContestedNames, NameChoice, NameVoteCast, NetworkInfo, WalletSummary } from "../../api/generated/types";
 import { useBackend } from "../../api/queries";
 import { DashButton } from "../../components/basics";
@@ -14,6 +15,7 @@ import { selectionNote, shortHash } from "../../governance/model";
 import {
   choiceKey,
   choiceOptions,
+  compactVoteButtonText,
   defaultVoters,
   endsText,
   isClosed,
@@ -24,14 +26,13 @@ import {
   nameVoteResult,
   pickedVoters,
   sameChoice,
-  voteButtonText,
 } from "../../governance/names";
 import { timeOfDay } from "../../format/tx";
 import { failureText } from "../pay/model";
 import { t as tr, useT } from "../../i18n";
 import { useNodeNames } from "../../masternodes/queries";
 import { StatusChip, useNowSecs } from "./common";
-import { CredentialField, useCredential } from "./credential";
+import { CredentialField, CredentialFoot, useCredential } from "./credential";
 
 /** What each choice does, under its title. */
 const stillText = (at: Date) => tr("masternodes.names.result.still", { time: timeOfDay(at) });
@@ -174,6 +175,7 @@ function NameVoteForm({
   return (
     <form
       className="mg-sheet-body form-stack"
+      {...summaryMark(choice === null ? "" : compactVoteButtonText(choice, contest), t("components.pinStep.tail.vote", { what: contest.label }))}
       onSubmit={(e) => {
         e.preventDefault();
         void vote();
@@ -190,7 +192,7 @@ function NameVoteForm({
             <label key={key} className="mg-choice" data-testid={`name-choice-${key}`}>
               <input type="radio" name="name-choice" value={key} checked={sameChoice(choice, o.choice)} disabled={busy} onChange={() => setChoice(o.choice)} />
               <span className="mg-choice-text">
-                <span className={o.identity && !o.named ? "mono" : "verbatim"} title={o.identity ?? undefined}>
+                <span className={o.identity && !o.named ? "mg-identity mono" : "mg-identity verbatim"} title={o.identity ?? undefined}>
                   {o.title}
                 </span>
                 <span className="mg-muted mg-small">{t("masternodes.names.sheet.choiceLine", { note: t(`masternodes.names.sheet.choiceNote.${o.choice.kind}`), count: o.votes })}</span>
@@ -247,23 +249,25 @@ function NameVoteForm({
           {last}
         </p>
       )}
-      <div className="mg-spread mg-vote-bottom">
-        <p className="mg-muted mg-small mg-flush mg-vote-note">{NameText.limitNote(allowed)}</p>
-        <CredentialField c={credential} busy={busy} testId="name-vote" className="mg-vote-credential" />
-      </div>
-      <footer className="mg-sheet-footer">
-        <span className="mg-sheet-footer-note" data-testid="name-vote-selection">
-          {selectionNote(picked)}
-        </span>
-        <span className="mg-actions">
-          <DashButton variant="tintedGray" size="medium" data-testid="name-vote-cancel" disabled={busy} onClick={onCancel}>
-            {t("masternodes.names.sheet.cancel")}
-          </DashButton>
-          <DashButton type="submit" variant="filledBlue" size="medium" data-testid="name-vote-send" disabled={busy || closed || choice === null || picked.length === 0 || !credential.ready}>
-            {busy ? t("masternodes.names.sheet.voting") : voteButtonText(choice, contest)}
-          </DashButton>
-        </span>
-      </footer>
+      <CredentialFoot c={credential}>
+        <div className="mg-spread mg-vote-bottom">
+          <p className="mg-muted mg-small mg-flush mg-vote-note">{NameText.limitNote(allowed)}</p>
+          <CredentialField c={credential} busy={busy} testId="name-vote" className="mg-vote-credential" />
+        </div>
+        <footer className="mg-sheet-footer">
+          <span className="mg-sheet-footer-note" data-testid="name-vote-selection">
+            {selectionNote(picked)}
+          </span>
+          <span className="mg-actions ph-footer">
+            <DashButton variant="tintedGray" size="medium" data-testid="name-vote-cancel" disabled={busy} onClick={onCancel}>
+              {t("masternodes.names.sheet.cancel")}
+            </DashButton>
+            <DashButton type="submit" variant="filledBlue" size="medium" data-testid="name-vote-send" disabled={busy || closed || choice === null || picked.length === 0 || !credential.ready}>
+              <span className="mg-vote-send-label">{busy ? t("masternodes.names.sheet.voting") : compactVoteButtonText(choice, contest)}</span>
+            </DashButton>
+          </span>
+        </footer>
+      </CredentialFoot>
     </form>
   );
 }
@@ -329,7 +333,6 @@ function NameVoteResult({
           </li>
         ))}
       </ul>
-      <p className="mg-muted mg-small mg-flush">{NameText.counts}</p>
       {checkError && (
         <p className="mg-notice mg-notice-warning" data-testid="name-vote-check-error">
           {t("masternodes.names.result.checkFailed", { reason: checkError })}
@@ -345,7 +348,7 @@ function NameVoteResult({
       </span>
       <footer className="mg-sheet-footer">
         <span />
-        <span className="mg-actions">
+        <span className="mg-actions ph-footer">
           {view.unconfirmed && (
             <DashButton variant="tintedGray" size="medium" data-testid="name-vote-check" aria-disabled={checking || undefined} onClick={() => void check()}>
               {checking ? t("masternodes.names.result.checking") : t("masternodes.names.result.checkAgain")}

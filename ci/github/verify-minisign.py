@@ -23,6 +23,7 @@ from pathlib import Path
 RETIRED_UPDATER_KEY_IDS = frozenset({
     "ED322B963B527B21",  # former GitHub Actions `release` environment key (PK-03)
     "7A4629E8E5438F3C",  # earlier dead test key
+    "62E35E5FD661FA21",  # candidate key until 1.0.0-rc.63, replaced in rc.64
 })
 RETIRED_UPDATER_PUBKEY_SHA256 = frozenset({
     # SHA-256 of the 32-byte Ed25519 public key for retired CI key ED322B963B527B21

@@ -1,14 +1,14 @@
 import { mkdirSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, fontsReady, THEMES } from "./helpers";
+import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES } from "./helpers";
 
 const ROUTE_SHOTS = process.env.DW_ROUTE_SHOTS;
 
 const VALID_WC_URI = `wc:${"ab".repeat(32)}@2?relay-protocol=irn&symKey=${"cd".repeat(32)}`;
 const wcToggle = (page: Page) => page.getByTestId("settings-walletconnect-toggle");
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   test(`WalletConnect testnet pair, proposal approval, session list and disconnect (${theme})`, async ({ page }) => {
     await page.goto(fixtureUrl("funded", theme, "&network=testnet"));
     await expect(page.getByTestId("sidebar-home")).toBeVisible();
@@ -33,9 +33,10 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("wc-proposal-url")).toHaveText("https://testnet-dapp.fixture.invalid");
     await expect(page.getByTestId("wc-proposal-verify")).toHaveText("Domain not verified");
     await expect(page.getByTestId("wc-proposal-unverified-note")).toBeVisible();
-    await expect(page.getByTestId("wc-proposal-chains")).toContainText("dashevo:dash-testnet-51");
-    await expect(page.getByTestId("wc-proposal-methods")).toContainText("dashevo_getIdentities");
-    await expect(page.getByTestId("wc-proposal-methods")).toContainText("dashevo_appConnect");
+    await expect(page.getByTestId("wc-proposal-chains").locator('[title="dashevo:dash-testnet-51"]')).toHaveCount(1);
+    await expect(page.getByTestId("wc-proposal-methods").locator('[title="dashevo_getIdentities"]')).toHaveCount(1);
+    await expect(page.getByTestId("wc-proposal-methods").locator('[title="dashevo_appConnect"]')).toHaveCount(1);
+    await expect(page.getByTestId("wc-proposal-methods")).not.toContainText("dashevo_");
 
     // Approve -> session appears in active sessions list.
     await page.getByTestId("wc-proposal-approve").click();
@@ -50,13 +51,34 @@ for (const theme of THEMES) {
   });
 }
 
-test("WalletConnect has no entry point on mainnet", async ({ page }) => {
+test("WalletConnect is off by default on mainnet and can be enabled in Settings", async ({ page }) => {
   await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
   await expect(page.getByTestId("sidebar-walletConnect")).toHaveCount(0);
   await page.getByTestId("sidebar-settings").click();
   await expect(page.getByTestId("settings-display")).toBeVisible();
-  await expect(page.getByTestId("settings-walletconnect")).toHaveCount(0);
-  await expect(wcToggle(page)).toHaveCount(0);
+  await expect(page.getByTestId("settings-walletconnect")).toBeVisible();
+  await expect(wcToggle(page)).not.toBeChecked();
+
+  // Enabling WalletConnect on mainnet requires confirmation; Cancel leaves it off.
+  await wcToggle(page).click();
+  const wcConfirm = page.getByTestId("settings-walletconnect-confirm");
+  await expect(wcConfirm).toBeVisible();
+  await expect(wcConfirm).toContainText("issue 1068");
+  await page.getByTestId("settings-walletconnect-confirm-cancel").click();
+  await expect(wcConfirm).toHaveCount(0);
+  await expect(wcToggle(page)).not.toBeChecked();
+  await expect(page.getByTestId("sidebar-walletConnect")).toHaveCount(0);
+
+  await wcToggle(page).click();
+  await page.getByTestId("settings-walletconnect-confirm-confirm").click();
+  await expect(page.getByTestId("settings-walletconnect-mainnet-warning")).toBeVisible();
+  await expect(page.getByTestId("sidebar-walletConnect")).toBeVisible();
+  await page.getByTestId("sidebar-walletConnect").click();
+  await expect(page.getByTestId("walletconnect-pair-card")).toBeVisible();
+  await page.getByTestId("walletconnect-uri").fill(VALID_WC_URI);
+  await page.getByTestId("walletconnect-pair").click();
+  await expect(page.getByTestId("walletconnect-proposal-sheet")).toBeVisible();
+  await expect(page.getByTestId("wc-proposal-chains").locator('[title="dashevo:evo1"]')).toHaveCount(1);
 });
 
 test("WalletConnect shows not configured when DW_WALLETCONNECT_PROJECT_ID is missing", async ({ page }) => {
@@ -89,7 +111,7 @@ test("WalletConnect surfaces unreadable saved sessions and resets after confirma
 
   await expect(page.getByTestId("walletconnect-persistence-blocked")).toBeVisible();
   await expect(page.getByTestId("walletconnect-persistence-blocked")).toContainText(
-    "Saved sessions couldn't be read; new sessions won't be saved.",
+    "Couldn't read saved connections. New ones won't be saved.",
   );
   await page.getByTestId("wc-reset-saved-sessions").click();
   await expect(page.getByTestId("wc-reset-confirm-box")).toBeVisible();
@@ -153,7 +175,7 @@ test("WalletConnect shows a load failure with a retry instead of the setup hint"
 });
 
 for (const status of ["domainMismatch", "scam"] as const) {
-  for (const theme of THEMES) {
+  for (const theme of FUNCTIONAL_THEMES) {
     test(`WalletConnect proposal sheet shows warning alert for ${status} (${theme})`, async ({ page }) => {
       await page.goto(fixtureUrl("funded", theme, `&network=testnet&wcVerify=${status}`));
       await page.getByTestId("sidebar-settings").click();

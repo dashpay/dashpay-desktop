@@ -2,7 +2,7 @@
 
 use dw_engine::platform::{
     AvatarCandidate, AvatarChange, AvatarImage, AvatarSize, AvatarSource, CropRect,
-    ProfileBaseline, ProfileEdit, ProfileLimits,
+    ProfileBaseline, ProfileEdit, ProfileLimits, TipKind,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -232,6 +232,52 @@ impl From<AvatarCandidate> for AvatarCandidateInfo {
             preview: preview.into(),
             url,
             needs_upload,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TipAddresses {
+    pub revision: String,
+    pub core: Option<String>,
+    pub platform: Option<String>,
+    pub shielded: Option<String>,
+}
+
+impl From<dw_engine::platform::TipAddresses> for TipAddresses {
+    fn from(a: dw_engine::platform::TipAddresses) -> Self {
+        Self {
+            revision: a.revision,
+            core: a.core,
+            platform: a.platform,
+            shielded: a.shielded,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum TipKindName {
+    Core,
+    Platform,
+    Shielded,
+}
+mirror_enum!(TipKindName => TipKind { Core, Platform, Shielded });
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TipChange {
+    pub revision: String,
+    pub kind: TipKindName,
+    pub address: Option<String>,
+}
+impl From<TipChange> for dw_engine::platform::TipChange {
+    fn from(a: TipChange) -> Self {
+        Self {
+            revision: a.revision,
+            kind: a.kind.into(),
+            address: a.address,
         }
     }
 }

@@ -88,8 +88,15 @@ pub const DUST_PROTECTION_KEY: &str = "dust_protection_threshold";
 /// dash-qt's range for the threshold (QT-075).
 pub const DUST_PROTECTION_MAX: u64 = 1_000_000;
 
-/// Settings key for Dash Core's `-spendzeroconfchange` (QT-065).
-/// Absent or `"1"` = on (default, matching Core); `"0"` = off.
+/// Settings key of "Spend unconfirmed funds" (QT-065, owner ruling
+/// 2026-12-12), stored under the name of Dash Core's
+/// `-spendzeroconfchange` it began as. Absent or `"1"` = on (default):
+/// an ordinary payment's automatic selection may spend the wallet's own
+/// unconfirmed coins once the trusted ones fall short
+/// ([`WalletCoin::auto_round`]), never a coin someone else sent before it
+/// is InstantSend-locked or confirmed (Core's `CachedTxIsTrusted`). `"0"` =
+/// off: it spends confirmed or InstantSend-locked coins only, as Core with
+/// `-spendzeroconfchange=0`.
 pub const SPEND_UNCONFIRMED_CHANGE_KEY: &str = "spend_unconfirmed_change";
 
 /// Wall clock in UNIX seconds.
@@ -195,6 +202,13 @@ pub(crate) struct WalletCoin {
     /// The funding transaction spent none of the wallet's coins (or, when
     /// key-wallet no longer has the record, the coin is not change).
     pub foreign_incoming: bool,
+    /// Unconfirmed, and the wallet's own by Dash Core's rule
+    /// (`CachedTxIsTrusted`): its transaction spends only the wallet's
+    /// coins, each from a confirmed or InstantSend-locked transaction or
+    /// another such own one, or it is an asset unlock paying one of the
+    /// wallet's own moves to Core (its journal). Set by
+    /// [`NetworkSession::coin_snapshot`] ([`own_unmined`]).
+    pub own_unconfirmed: bool,
     /// Locked by the user or by dust protection (`dust_locked` says which).
     pub user_locked: bool,
     /// The lock is dust protection's (QT-075), not the user's.
@@ -235,9 +249,66 @@ impl WalletCoin {
         self.utxo.is_spendable(height) && self.trusted() && !self.user_locked && !self.reserved
     }
 
-    /// Eligible for automatic selection in an ordinary payment.
+    /// Eligible for automatic selection in an ordinary payment's first
+    /// round ([`AutoRound::Trusted`]).
+    #[cfg(test)]
     pub(crate) fn auto_selectable(&self, height: u32) -> bool {
         self.trusted_spendable(height) && !self.counted_denomination
+    }
+
+    /// The round in which an ordinary payment's automatic selection may
+    /// spend the coin, or `None` (owner ruling 2026-12-12, as Dash Core
+    /// does it). Every hold of [`Self::chosen_selectable`] and the
+    /// denomination rule of [`Self::auto_selectable`] apply to every round.
+    /// An unconfirmed coin is offered only as the wallet's own
+    /// ([`Self::own_unconfirmed`]); one someone else sent that is neither
+    /// locked nor confirmed, or that descends from one, is coin control's
+    /// alone (Core's `include_unsafe`). With `spend_unconfirmed` off
+    /// (QT-065) only trusted coins are offered, and the snapshot has
+    /// already cleared unconfirmed change's trust.
+    pub(crate) fn auto_round(&self, height: u32, spend_unconfirmed: bool) -> Option<AutoRound> {
+        if !self.chosen_selectable(height) || self.counted_denomination {
+            None
+        } else if self.trusted() {
+            Some(AutoRound::Trusted)
+        } else if spend_unconfirmed && self.own_unconfirmed {
+            Some(AutoRound::OwnUnconfirmed)
+        } else {
+            None
+        }
+    }
+
+    /// Unconfirmed, not InstantSend-locked, and not the wallet's own: a
+    /// coin someone else sent (or one that descends from one) that its
+    /// sender could still replace. Automatic selection leaves it to coin
+    /// control.
+    pub(crate) fn received_unconfirmed(&self) -> bool {
+        !self.trusted() && !self.own_unconfirmed
+    }
+
+    /// The round in which an ordinary payment's automatic selection may
+    /// spend the coin as a CoinJoin denomination, or `None`: every hold of
+    /// [`Self::chosen_selectable`] applies (a live session's claim, a
+    /// handoff, a sweep's, a payment's), the trust rule of
+    /// [`Self::auto_round`] too, and a coin of the CoinJoin account only
+    /// while `mixing_idle` (no session of the wallet runs or is starting).
+    /// A collateral amount is no denomination and stays out.
+    pub(crate) fn denomination_round(
+        &self,
+        height: u32,
+        spend_unconfirmed: bool,
+        mixing_idle: bool,
+        fully_mixed: bool,
+    ) -> Option<AutoRound> {
+        let account = self.send_account || (self.coinjoin_account && mixing_idle);
+        let trust = self.trusted() || (spend_unconfirmed && self.own_unconfirmed);
+        (self.counted_denomination && account && trust && self.chosen_selectable(height)).then_some(
+            if fully_mixed {
+                AutoRound::FullyMixed
+            } else {
+                AutoRound::Denominated
+            },
+        )
     }
 
     pub(crate) fn asset_lock_selectable(&self, height: u32) -> bool {
@@ -253,6 +324,12 @@ impl WalletCoin {
         self.utxo.is_spendable(height) && !self.user_locked && !self.reserved
     }
 
+    /// Whether a payment takes the coin when it is picked by hand, but for
+    /// Repair's exemptions ([`Self::self_spend_selectable`]).
+    pub(crate) fn payment_may_choose(&self, height: u32) -> bool {
+        self.send_account && self.chosen_selectable(height)
+    }
+
     /// Eligible for Repair's self-spend when the draft exempts it (E0-04
     /// §6.5): as when picked by hand, except that a tracked asset lock's
     /// reservation does not hold it back.
@@ -261,11 +338,39 @@ impl WalletCoin {
     }
 }
 
+/// The rounds of an ordinary payment's automatic selection, in the order
+/// it reaches for them: each adds its coins to the earlier rounds' when
+/// those cannot pay (owner ruling 2026-12-12; Dash Core's ordered
+/// `CoinEligibilityFilter`s, wallet/spend.cpp `AutomaticCoinSelection`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum AutoRound {
+    /// Confirmed, InstantSend-locked, or the wallet's own unconfirmed
+    /// change of final coins (Core's `CachedTxIsTrusted`).
+    Trusted,
+    /// Unconfirmed, and the wallet's own ([`WalletCoin::own_unconfirmed`]):
+    /// an unshield or a move from Platform its journal names, or an output
+    /// of its own payment on final or own coins.
+    OwnUnconfirmed,
+    /// A CoinJoin denomination not fully mixed: created or partly mixed on
+    /// the CoinJoin account while no session of the wallet runs, or on a
+    /// BIP44 address, which this wallet never mixes (Dash Core's knapsack
+    /// tries denominations after every other coin, wallet/coinselection.cpp
+    /// `KnapsackSolver` `tryDenom`).
+    Denominated,
+    /// A fully mixed denomination, last: spending it beside other coins
+    /// links it to them.
+    FullyMixed,
+}
+
 /// Every unspent output of a wallet at its processed height.
 #[derive(Debug, Clone)]
 pub(crate) struct CoinSnapshot {
     pub height: u32,
     pub coins: Vec<WalletCoin>,
+    /// "Spend unconfirmed funds" (QT-065) as the snapshot read it: whether
+    /// automatic selection reaches past trusted coins
+    /// ([`WalletCoin::auto_round`]). `false` where no setting was read.
+    pub spend_unconfirmed: bool,
     /// Full exclusion map before unlisted reasons (`ForkKeptLock`,
     /// `RescanHold`, `Defeated`) are pruned from `coins`.
     pub excluded: crate::withhold::Exclusions,
@@ -274,6 +379,12 @@ pub(crate) struct CoinSnapshot {
     /// (`SessionHub::signed_round_inputs`): not in `coins`, counted only in
     /// the CoinJoin balances, reserved and with no handoff to return.
     pub in_round: Vec<WalletCoin>,
+    /// Outpoints the wallet holds for a masternode: a live collateral
+    /// ([`NetworkSession::lock_collaterals`]), a shared session's
+    /// reservation or a ProTx operation's inputs
+    /// ([`dw_appdb::AppDb::held_outpoints`]). Locked as a user's coin is,
+    /// but a PSBT never spends one.
+    pub masternode_held: HashSet<OutPoint>,
 }
 
 /// Why a funding-account coin holds a library funding build back (E0-04
@@ -755,6 +866,10 @@ pub struct CoinInfo {
     /// Rounds of a CoinJoin denomination (input-chain walk); `None` for
     /// other coins and unknown chains ("n/a").
     pub coinjoin_rounds: Option<u32>,
+    /// On the CoinJoin account: a payment from coins picked by hand refuses
+    /// it ([`WalletCoin::payment_may_choose`]). It takes a denomination that
+    /// is on an ordinary account.
+    pub coinjoin_account: bool,
     pub spendable: bool,
     /// Can fund an ordinary asset lock under the library's final-input policy.
     pub asset_lock_spendable: bool,
@@ -765,6 +880,10 @@ pub struct CoinInfo {
     /// unproven (`restore_gate`, H1): neither offered nor counted as
     /// spendable until it is mined, dropped or abandoned.
     pub pending_unproven: bool,
+    /// Someone else sent it, or it descends from such a payment, and it is
+    /// neither locked nor confirmed ([`WalletCoin::received_unconfirmed`]):
+    /// only coin control spends it, and Pay counts it as still confirming.
+    pub received_unconfirmed: bool,
 }
 
 /// `(txid display hex, vout)`, the dw-appdb key of an outpoint.
@@ -815,6 +934,7 @@ fn collect(
             foreign_incoming: record.map_or(!is_change, |r| {
                 r.direction == TransactionDirection::Incoming
             }),
+            own_unconfirmed: false,
             user_locked: false,
             dust_locked: false,
             reserved: false,
@@ -867,8 +987,10 @@ pub(crate) fn read_coins(info: &ManagedWalletInfo) -> CoinSnapshot {
     CoinSnapshot {
         height: info.last_processed_height(),
         coins,
+        spend_unconfirmed: false,
         excluded: Default::default(),
         in_round: Vec::new(),
+        masternode_held: HashSet::new(),
     }
 }
 
@@ -893,6 +1015,155 @@ pub(crate) fn tx_chain_locked(info: &ManagedWalletInfo, txid: &Txid) -> bool {
             || a.transaction_is_finalized(txid)
     };
     funding_accounts(accounts).any(locked) || accounts.coinjoin_accounts.values().any(locked)
+}
+
+/// A transaction of the history with no inputs (an asset unlock) that is
+/// neither mined, InstantSend-locked nor abandoned.
+pub(crate) fn unsettled_without_inputs(e: &crate::history::TxEntry) -> bool {
+    e.tx.input.is_empty()
+        && !e.is_abandoned()
+        && e.context.block_info().is_none()
+        && !crate::history::instant_locked(e)
+}
+
+/// Where the asset unlock `e` of the history stands
+/// ([`crate::platform::shielded_kept::own_unlocks`]) at tip `tip`.
+pub(crate) fn unlock_standing(
+    e: &crate::history::TxEntry,
+    tip: u32,
+) -> crate::platform::shielded_kept::Standing {
+    use crate::platform::shielded_kept::Standing;
+    if e.context.block_info().is_some() || crate::history::instant_locked(e) {
+        Standing::Settled
+    } else if !e.is_abandoned() && crate::tx_actions::unlock_minable(&e.tx, false, tip) {
+        Standing::Minable
+    } else {
+        Standing::Dead
+    }
+}
+
+/// The unmined transactions of the history whose outputs key-wallet may
+/// trust only on the strength of a transaction with no inputs that is
+/// neither mined, locked nor abandoned: that transaction and every unmined
+/// one spending an output of one of them. key-wallet trusts an unmined
+/// output paying a change address when every input of its transaction is
+/// the wallet's and final or trusted, which an empty input list satisfies
+/// (`managed_core_funds_account.rs:453-457` at rust-dashcore 6d86b33), and
+/// a transaction with no inputs is an asset unlock, which dash-spv relays
+/// without checking its quorum signature. The wallet's own unlocks pay
+/// receive addresses, which key-wallet never trusts, so this takes trust
+/// only from what a peer forged.
+pub(crate) fn trust_on_unlock(txs: &HashMap<Txid, crate::history::TxEntry>) -> HashSet<Txid> {
+    let mut out: HashSet<Txid> = (txs.iter())
+        .filter(|(_, e)| unsettled_without_inputs(e))
+        .map(|(t, _)| *t)
+        .collect();
+    if out.is_empty() {
+        return out;
+    }
+    let pending: Vec<(&Txid, &crate::history::TxEntry)> = (txs.iter())
+        .filter(|(t, e)| {
+            !out.contains(*t)
+                && !e.is_abandoned()
+                && e.context.block_info().is_none()
+                && !crate::history::instant_locked(e)
+        })
+        .collect();
+    loop {
+        let before = out.len();
+        for (t, e) in &pending {
+            if !out.contains(*t)
+                && (e.tx.input.iter()).any(|i| out.contains(&i.previous_output.txid))
+            {
+                out.insert(**t);
+            }
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
+}
+
+/// What key-wallet counts as confirmed of `core`'s coins that it trusts
+/// only on the strength of an unmined transaction with no inputs
+/// (`tainted`, [`trust_on_unlock`]): pending, not confirmed, in every
+/// balance the app shows. `excluded` coins count in no balance and are
+/// left out.
+pub(crate) fn unproven_trust_value(
+    core: &ManagedWalletInfo,
+    excluded: &BTreeMap<OutPoint, impl Sized>,
+    tainted: &HashSet<Txid>,
+) -> u64 {
+    if tainted.is_empty() {
+        return 0;
+    }
+    let height = core.last_processed_height();
+    let mut value = 0u64;
+    for account in core.accounts.all_funding_accounts() {
+        for u in account.utxos.values() {
+            if u.is_trusted
+                && !u.is_confirmed
+                && !u.is_instantlocked
+                && !u.is_locked
+                && u.is_mature(height)
+                && !excluded.contains_key(&u.outpoint)
+                && tainted.contains(&u.outpoint.txid)
+            {
+                value = value.saturating_add(u.txout.value);
+            }
+        }
+    }
+    value
+}
+
+/// The wallet's transactions in no block, not abandoned and not
+/// InstantSend-locked that are its own by Dash Core's `CachedTxIsTrusted`
+/// (wallet/receive.cpp:257-286): every input is the wallet's and spends an
+/// output of a confirmed or InstantSend-locked transaction or of another
+/// such own one. A transaction with no inputs is own only when it is one
+/// of `own_unlocks`, the asset unlocks paying the wallet's own moves to
+/// Core. A parent the history does not hold denies it. One with inputs is
+/// own only when this app signed and sent it (`sent`, its sent mark,
+/// `tx_actions::SENT_PREFIX`): Core requires it in its validated mempool,
+/// and SPV validates no script, so a peer knowing one of the wallet's
+/// coins could relay a spend of it whose script no node accepts.
+pub(crate) fn own_unmined(
+    txs: &HashMap<Txid, crate::history::TxEntry>,
+    own_unlocks: &HashSet<Txid>,
+    sent: &HashSet<Txid>,
+) -> HashSet<Txid> {
+    let settled = |e: &crate::history::TxEntry| {
+        e.context.block_info().is_some() || crate::history::instant_locked(e)
+    };
+    let pending: Vec<(&Txid, &crate::history::TxEntry)> = (txs.iter())
+        .filter(|(_, e)| !settled(e) && !e.is_abandoned())
+        .collect();
+    let mut own = HashSet::new();
+    loop {
+        let before = own.len();
+        for (t, e) in &pending {
+            if own.contains(*t) {
+                continue;
+            }
+            let mine = if e.tx.input.is_empty() {
+                own_unlocks.contains(*t)
+            } else {
+                sent.contains(*t)
+                    && e.own_inputs.len() == e.tx.input.len()
+                    && e.tx.input.iter().all(|i| {
+                        let parent = i.previous_output.txid;
+                        txs.get(&parent)
+                            .is_some_and(|p| settled(p) || own.contains(&parent))
+                    })
+            };
+            if mine {
+                own.insert(**t);
+            }
+        }
+        if own.len() == before {
+            return own;
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1040,6 +1311,25 @@ impl NetworkSession {
         }));
     }
 
+    /// Hands the hub what claims the coins of payments a fork took out of their
+    /// block ([`Self::claim_replaced`]), as [`Self::attach_balance_reread`] does.
+    pub(crate) fn attach_replaced_claims(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let rt = self.rt.clone();
+        self.hub.attach_replaced_claims(Box::new(move |id| {
+            let weak = weak.clone();
+            #[cfg(test)]
+            let running = weak.upgrade().map(|s| s.hub.reread_started());
+            rt.spawn(async move {
+                if let Some(session) = weak.upgrade() {
+                    session.claim_replaced(id).await;
+                }
+                #[cfg(test)]
+                drop(running);
+            });
+        }));
+    }
+
     /// Hands the hub what sweeps a redelivered ChainLock defeat again
     /// ([`NetworkSession::resweep_chainlock_defeat`]), on the runtime, and
     /// counted as a balance reread so a test that delivers the record waits
@@ -1077,14 +1367,42 @@ impl NetworkSession {
         fence: &CoinFence,
         snapshot: &CoinSnapshot,
     ) -> Result<(), EngineError> {
-        let unlisted = (snapshot.excluded.iter())
-            .filter(|(_, r)| !r.listed())
-            .map(|(o, _)| *o);
-        let denoms: Vec<OutPoint> = snapshot
+        let denoms = snapshot
             .coins
             .iter()
             .filter(|c| c.send_account && (c.counted_denomination || c.excluded.is_some()))
-            .map(|c| c.utxo.outpoint)
+            .map(|c| c.utxo.outpoint);
+        self.lock_under_fence(fence, snapshot, denoms).await
+    }
+
+    /// Coin control for a library funding: keeps every funding coin outside
+    /// `chosen` out of the builder's selection until `fence` drops, with
+    /// what [`Self::exclude_denominations_under_fence`] keeps out, the same
+    /// way: unstored locks only this call's fence releases.
+    pub(crate) async fn exclude_unchosen_under_fence(
+        &self,
+        fence: &CoinFence,
+        snapshot: &CoinSnapshot,
+        chosen: &HashSet<OutPoint>,
+    ) -> Result<(), EngineError> {
+        let unchosen = snapshot
+            .coins
+            .iter()
+            .filter(|c| c.send_account && !chosen.contains(&c.utxo.outpoint))
+            .map(|c| c.utxo.outpoint);
+        self.lock_under_fence(fence, snapshot, unchosen).await
+    }
+
+    async fn lock_under_fence(
+        &self,
+        fence: &CoinFence,
+        snapshot: &CoinSnapshot,
+        coins: impl Iterator<Item = OutPoint>,
+    ) -> Result<(), EngineError> {
+        let unlisted = (snapshot.excluded.iter())
+            .filter(|(_, r)| !r.listed())
+            .map(|(o, _)| *o);
+        let held: Vec<OutPoint> = coins
             .chain(self.hub.rescan_held(&fence.wallet))
             .chain(unlisted)
             .collect();
@@ -1094,8 +1412,7 @@ impl NetworkSession {
             let info = guard
                 .get_wallet_info_mut(&fence.wallet.0)
                 .ok_or_else(|| EngineError::WalletNotFound(fence.wallet.to_string()))?;
-            denoms
-                .into_iter()
+            held.into_iter()
                 .filter(|op| info.core_wallet.lock_outpoint(*op))
                 .collect()
         };
@@ -1141,14 +1458,31 @@ impl NetworkSession {
         fence: &CoinFence,
         wallet: &PlatformWallet,
     ) -> Result<CoinSnapshot, EngineError> {
+        self.coin_snapshot_exempt(fence, wallet, None, None).await
+    }
+
+    /// [`Self::coin_snapshot`] with `exempt`'s own spend claims left out: a
+    /// coin only it holds reads as unclaimed. So does one only the payment `again` holds,
+    /// which is sent again ([`crate::withhold::SentAgain`]).
+    pub(crate) async fn coin_snapshot_exempt(
+        &self,
+        fence: &CoinFence,
+        wallet: &PlatformWallet,
+        exempt: Option<crate::send::SpendOwner>,
+        again: Option<&dashcore::Transaction>,
+    ) -> Result<CoinSnapshot, EngineError> {
         let wallet_id = fence.wallet;
         debug_assert_eq!(
             wallet.wallet_id(),
             wallet_id.0,
             "the fence of another wallet"
         );
-        let (mut snapshot, lock_inputs, unseen, applied, (mut excluded, round_candidates)) = {
+        if !self.gate.is_paused() {
+            self.spends.releases_settled(&wallet_id).await;
+        }
+        let (mut snapshot, lock_inputs, unseen, applied, (mut excluded, round_candidates, own)) = {
             let state = crate::wallet_read::info_of(wallet).await?;
+            let again = again.map(|tx| crate::withhold::SentAgain { tx, origins: false });
             let snapshot = read_coins(&state.core_wallet);
             let unseen = unseen_collateral_sized(&self.hub.history, wallet_id, &snapshot.coins);
             (
@@ -1161,14 +1495,15 @@ impl NetworkSession {
                     .last_applied_chain_lock
                     .as_ref()
                     .map(|c| (c.block_height, c.block_hash)),
-                (self.hub).spend_exclusions_in_round(wallet_id, &state.core_wallet)?,
+                (self.hub).spend_exclusions_in_round(wallet_id, &state.core_wallet, again)?,
             )
         };
         // Coins before the history: a ProRegTx that lands between the two
         // reads is still seen, where the other order could read its coin
         // without it.
         let collaterals = self.hub.history.registration_collaterals(&wallet_id);
-        let unlocked = (self.lock_collaterals(fence, collaterals, &snapshot.coins)).await?;
+        let (unlocked, mut masternode_held) =
+            (self.lock_collaterals(fence, collaterals, &snapshot.coins)).await?;
         for coin in &mut snapshot.coins {
             if unlocked.contains(&coin.utxo.outpoint) {
                 coin.utxo.is_locked = false;
@@ -1209,7 +1544,7 @@ impl NetworkSession {
             .filter(|coin| !coin.utxo.is_confirmed)
             .map(|coin| coin.utxo.outpoint.txid)
             .collect();
-        let (locked, sweep_outs, handoffs, returning, spend_unconfirmed_change) = self
+        let (locked, sweep_outs, handoffs, returning, spend_unconfirmed_change, row_held) = self
             .appdb_op(move |db| {
                 if let Some(threshold) =
                     parse_threshold(db.setting(GLOBAL_SCOPE, DUST_PROTECTION_KEY)?)?
@@ -1246,9 +1581,22 @@ impl NetworkSession {
                     .setting(GLOBAL_SCOPE, SPEND_UNCONFIRMED_CHANGE_KEY)?
                     .as_deref()
                     != Some("0");
-                Ok((locked, sweep_outs, handoffs, returning, spend_unconf))
+                let row_held = db.held_outpoints(&id, dw_appdb::Holder::None)?;
+                Ok((
+                    locked,
+                    sweep_outs,
+                    handoffs,
+                    returning,
+                    spend_unconf,
+                    row_held,
+                ))
             })
             .await?;
+        masternode_held.extend(
+            row_held
+                .into_iter()
+                .filter_map(|(txid, vout)| Some(OutPoint::new(Txid::from_str(&txid).ok()?, vout))),
+        );
         // A sweep chunk that may be on the network holds its inputs from
         // every spender, across restarts, while it is pending (`coinjoin.rs`
         // `sweep_out_state`); a sweep or a resend drops the final records.
@@ -1267,7 +1615,15 @@ impl NetworkSession {
         let swept = crate::coinjoin::held_inputs(&pending);
         let unspent: HashSet<OutPoint> = snapshot.coins.iter().map(|c| c.utxo.outpoint).collect();
         self.spends.retain_unspent(&wallet_id, &unspent);
-        let (reserved, mixing_only) = self.spends.snapshot_by_kind(&wallet_id);
+        let (mut reserved, mixing_only) = self.spends.snapshot_by_kind(&wallet_id, exempt);
+        // The payment sent again, where it holds a coin.
+        let again = again.map(|tx| tx.txid()).filter(|_| !own.is_empty());
+        if let Some(txid) = again {
+            let mut its = vec![crate::send::SpendOwner::Tx(txid)];
+            its.extend(exempt);
+            let others = self.spends.held_besides(&wallet_id, &its);
+            reserved.retain(|coin| !own.contains(coin) || others.contains(coin));
+        }
         let unresolved = self.leases.unresolved_lock_inputs(wallet_id);
         // A replay re-credits a coin whose spender is still unconfirmed at
         // close until a block spends it (0.1.x-bal §1): held as Core holds it.
@@ -1290,8 +1646,12 @@ impl NetworkSession {
         };
         let (spent, (restore_outputs, restore_inputs)) =
             (self.hub.history).read_wallet(&wallet_id, |h| {
+                let mut txs = std::borrow::Cow::Borrowed(&h.txs);
+                if let Some(txid) = &again {
+                    txs.to_mut().remove(txid);
+                }
                 (
-                    crate::history::spent_outpoints(&h.txs, |txid, entry, locked| {
+                    crate::history::spent_outpoints(&txs, |txid, entry, locked| {
                         let Some(block) = entry.context.block_info() else {
                             return false;
                         };
@@ -1323,9 +1683,12 @@ impl NetworkSession {
                 .or_insert(ExclusionReason::RescanHold);
             *reason = (*reason).max(ExclusionReason::RescanHold);
         }
-        // QT-065: when "Spend unconfirmed change" is off, unconfirmed change
+        // QT-065: when "Spend unconfirmed funds" is off, unconfirmed change
         // that the library marked as trusted is no longer spendable until it
-        // is confirmed or InstantSend-locked.
+        // is confirmed or InstantSend-locked, and automatic selection takes
+        // no unconfirmed coin.
+        snapshot.spend_unconfirmed = spend_unconfirmed_change;
+        self.mark_own_unconfirmed(wallet_id, &mut snapshot).await;
         if !spend_unconfirmed_change {
             for coin in &mut snapshot.coins {
                 if coin.is_change
@@ -1399,6 +1762,7 @@ impl NetworkSession {
             })
             .collect();
         snapshot.excluded = excluded;
+        snapshot.masternode_held = masternode_held;
         // Coins of a payment whose record did not read, and every coin when
         // the sent marks did not: nothing offers them until a restart (#1221).
         let (marks_unread, unread_holds) = self
@@ -1416,6 +1780,85 @@ impl NetworkSession {
         (snapshot.coins).retain(|c| c.excluded.is_none_or(|r| r.listed()));
         fence.record_checked(snapshot.free_outpoints());
         Ok(snapshot)
+    }
+
+    /// Marks the snapshot's unconfirmed coins that are the wallet's own
+    /// ([`WalletCoin::own_unconfirmed`], [`own_unmined`]). An asset unlock
+    /// is own only when it pays one of the wallet's own moves to Core that
+    /// no other unlock contests
+    /// ([`crate::platform::shielded_kept::own_unlocks`]): dash-spv checks
+    /// no quorum signature, so a peer can relay a forged one paying any
+    /// address, or a copy of a real one. A payment is own only with its
+    /// sent mark. A journal or marks that do not read name nothing.
+    async fn mark_own_unconfirmed(&self, wallet_id: WalletId, snapshot: &mut CoinSnapshot) {
+        use crate::platform::shielded_kept::Standing;
+        let unsettled = |c: &WalletCoin| !c.utxo.is_confirmed && !c.utxo.is_instantlocked;
+        if !snapshot.coins.iter().any(unsettled) {
+            return;
+        }
+        // An unlock already spent still decides whether the payments built
+        // on it are the wallet's own.
+        let tainted = (self.hub.history).read_wallet(&wallet_id, |h| trust_on_unlock(&h.txs));
+        for coin in &mut snapshot.coins {
+            if unsettled(coin) && tainted.contains(&coin.utxo.outpoint.txid) {
+                coin.utxo.is_trusted = false;
+            }
+        }
+        let unlock_pending = !tainted.is_empty();
+        let own_unlocks: HashSet<Txid> = if unlock_pending {
+            let awaited: Vec<_> = crate::platform::shielded_kept::own_payouts(self, wallet_id)
+                .await
+                .into_iter()
+                .map(|(a, _)| a)
+                .collect();
+            let owned: HashSet<dashcore::ScriptBuf> = match self.wallet(&wallet_id).await {
+                Ok(wallet) => match crate::wallet_read::info_of(&wallet).await {
+                    Ok(state) => crate::history_ops::owned_scripts(&state)
+                        .into_keys()
+                        .collect(),
+                    Err(_) => HashSet::new(),
+                },
+                Err(_) => HashSet::new(),
+            };
+            let tip = snapshot.height;
+            let unlocks = (self.hub.history).read_wallet(&wallet_id, |h| {
+                let unlocks = crate::history::unlocks_paying(&h.txs, |s| owned.contains(s));
+                (unlocks.into_iter())
+                    .map(|u| {
+                        let standing = h
+                            .txs
+                            .get(&u.outpoint.txid)
+                            .map_or(Standing::Dead, |e| unlock_standing(e, tip));
+                        (u, standing)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            crate::platform::shielded_kept::own_unlocks(&awaited, unlocks)
+        } else {
+            HashSet::new()
+        };
+        let scope = wallet_id.to_string();
+        let sent: HashSet<Txid> = match self
+            .appdb_op(move |db| {
+                db.settings_with_prefix_lossy(&scope, crate::tx_actions::SENT_PREFIX)
+            })
+            .await
+        {
+            Ok(rows) => (rows.into_iter())
+                .filter_map(|(key, _)| {
+                    Txid::from_str(&key[crate::tx_actions::SENT_PREFIX.len()..]).ok()
+                })
+                .collect(),
+            Err(e) => {
+                tracing::warn!(wallet_id = %wallet_id, error = %e, "the sent marks could not be read: no payment counts as the wallet's own");
+                HashSet::new()
+            }
+        };
+        let own = (self.hub.history)
+            .read_wallet(&wallet_id, |h| own_unmined(&h.txs, &own_unlocks, &sent));
+        for coin in &mut snapshot.coins {
+            coin.own_unconfirmed = unsettled(coin) && own.contains(&coin.utxo.outpoint.txid);
+        }
     }
 
     /// Coin control list of `wallet_id`, largest first (dash-qt's default
@@ -1467,11 +1910,13 @@ impl NetworkSession {
                         coinjoin_denominated: m.denominated(),
                         coinjoin_rounds: (m.denominated() && m.rounds >= 0)
                             .then_some(m.rounds as u32),
+                        coinjoin_account: c.coinjoin_account,
                         spendable: can_spend && c.chosen_selectable(height),
                         asset_lock_spendable: c.asset_lock_selectable(height),
                         excluded: c.excluded,
                         pending_unproven: restore_outputs.contains(&u.outpoint.txid)
                             || restore_inputs.contains(&u.outpoint),
+                        received_unconfirmed: c.received_unconfirmed(),
                     }
                 })
                 .filter(|row| {
@@ -1626,25 +2071,34 @@ impl NetworkSession {
         .await
     }
 
-    /// Dash Core's `spendzeroconfchange` (QT-065): whether the wallet's own
-    /// unconfirmed change is treated as spendable. Default `true`.
+    /// "Spend unconfirmed funds" (QT-065, owner ruling 2026-12-12): whether
+    /// an ordinary payment's automatic selection may spend the wallet's own
+    /// unconfirmed coins once the trusted ones fall short; never a coin
+    /// someone else sent before it is final. Default `true`. Off, it
+    /// spends confirmed or InstantSend-locked coins only (Dash Core's
+    /// `-spendzeroconfchange=0`).
     pub async fn spend_unconfirmed_change(self: &Arc<Self>) -> Result<bool, EngineError> {
         let this = Arc::clone(self);
         self.on_runtime(async move {
             let _op = this.enter().await?;
             this.manager()?;
-            this.appdb_op(|db| {
-                Ok(db
-                    .setting(GLOBAL_SCOPE, SPEND_UNCONFIRMED_CHANGE_KEY)?
-                    .as_deref()
-                    != Some("0"))
-            })
-            .await
+            this.spends_unconfirmed().await
         })
         .await
     }
 
-    /// Turns "Spend unconfirmed change" on or off. The change takes effect
+    /// [`Self::spend_unconfirmed_change`] for a call already admitted.
+    pub(crate) async fn spends_unconfirmed(&self) -> Result<bool, EngineError> {
+        self.appdb_op(|db| {
+            Ok(db
+                .setting(GLOBAL_SCOPE, SPEND_UNCONFIRMED_CHANGE_KEY)?
+                .as_deref()
+                != Some("0"))
+        })
+        .await
+    }
+
+    /// Turns "Spend unconfirmed funds" on or off. The change takes effect
     /// the next time the wallet's coins are read.
     pub async fn set_spend_unconfirmed_change(
         self: &Arc<Self>,
@@ -2224,6 +2678,7 @@ mod tests {
             block_time: None,
             chain_locked: false,
             foreign_incoming: false,
+            own_unconfirmed: false,
             user_locked: false,
             dust_locked: false,
             reserved: false,
@@ -2290,8 +2745,10 @@ mod tests {
                 coinjoin,
                 unresolved.clone(),
             ],
+            spend_unconfirmed: true,
             excluded: Default::default(),
             in_round: Vec::new(),
+            masternode_held: Default::default(),
         };
         let held: Vec<HeldCoin> = snapshot.held_funding_coins().collect();
         let expect = |c: &WalletCoin, hold| HeldCoin {
@@ -2344,6 +2801,326 @@ mod tests {
         c.utxo.is_confirmed = false;
         c.utxo.is_instantlocked = true;
         assert!(c.trusted());
+    }
+
+    /// The eligibility truth table of an ordinary payment (owner ruling
+    /// 2026-12-12): origin × hold × "Spend unconfirmed funds" × automatic
+    /// selection (`auto_round`) or coin control (`chosen_selectable`).
+    #[test]
+    fn auto_round_truth_table() {
+        use AutoRound::{OwnUnconfirmed as Own, Trusted};
+        #[derive(Clone, Copy, Debug)]
+        enum Origin {
+            Confirmed,
+            InstantLocked,
+            TrustedChange,
+            /// Change of the wallet's own payment on own unconfirmed coins.
+            OwnChain,
+            /// Change of the wallet's payment that spent a coin someone else
+            /// sent, not yet locked: not own by Core's rule.
+            TaintedChange,
+            OwnUnlock,
+            /// An asset unlock no own move names: maybe forged by a peer.
+            UnknownUnlock,
+            Received,
+        }
+        let make = |origin: Origin| {
+            let mut c = coin(5, true);
+            match origin {
+                Origin::Confirmed => c.utxo.is_confirmed = true,
+                Origin::InstantLocked => c.utxo.is_instantlocked = true,
+                Origin::TrustedChange => {
+                    c.is_change = true;
+                    c.utxo.is_trusted = true;
+                }
+                Origin::OwnChain => {
+                    c.is_change = true;
+                    c.own_unconfirmed = true;
+                }
+                Origin::TaintedChange => c.is_change = true,
+                Origin::OwnUnlock => {
+                    c.foreign_incoming = true;
+                    c.own_unconfirmed = true;
+                }
+                Origin::UnknownUnlock => c.foreign_incoming = true,
+                Origin::Received => c.foreign_incoming = true,
+            }
+            c
+        };
+        // The snapshot's QT-065 off step: unconfirmed change loses its trust.
+        let setting = |mut c: WalletCoin, on: bool| {
+            if !on && c.is_change && !c.utxo.is_confirmed && !c.utxo.is_instantlocked {
+                c.utxo.is_trusted = false;
+            }
+            c
+        };
+        let rows = [
+            (Origin::Confirmed, Some(Trusted), Some(Trusted)),
+            (Origin::InstantLocked, Some(Trusted), Some(Trusted)),
+            (Origin::TrustedChange, Some(Trusted), None),
+            (Origin::OwnChain, Some(Own), None),
+            (Origin::TaintedChange, None, None),
+            (Origin::OwnUnlock, Some(Own), None),
+            (Origin::UnknownUnlock, None, None),
+            (Origin::Received, None, None),
+        ];
+        for (origin, on, off) in rows {
+            let free = make(origin);
+            assert_eq!(
+                setting(free.clone(), true).auto_round(100, true),
+                on,
+                "{origin:?} on"
+            );
+            assert_eq!(
+                setting(free.clone(), false).auto_round(100, false),
+                off,
+                "{origin:?} off"
+            );
+            assert!(
+                free.chosen_selectable(100),
+                "{origin:?}: coin control picks it"
+            );
+            assert_eq!(
+                free.auto_selectable(100),
+                on == Some(Trusted),
+                "{origin:?}: the trusted round"
+            );
+            // Every hold keeps it out of every round and out of coin control
+            // (an excluded, restore-held, awaiting-history or lock-input coin
+            // reads `reserved` in the snapshot).
+            let held = [
+                WalletCoin {
+                    user_locked: true,
+                    ..free.clone()
+                },
+                WalletCoin {
+                    user_locked: true,
+                    dust_locked: true,
+                    ..free.clone()
+                },
+                WalletCoin {
+                    reserved: true,
+                    ..free.clone()
+                },
+                WalletCoin {
+                    reserved: true,
+                    excluded: Some(crate::ExclusionReason::PendingUnproven),
+                    ..free.clone()
+                },
+            ];
+            for c in held {
+                for on in [true, false] {
+                    assert_eq!(
+                        setting(c.clone(), on).auto_round(100, on),
+                        None,
+                        "{origin:?} held"
+                    );
+                }
+                assert!(
+                    !c.chosen_selectable(100),
+                    "{origin:?} held: not by hand either"
+                );
+            }
+            // A denomination stays out of every automatic round; coin control
+            // may still pick it.
+            let denomination = WalletCoin {
+                counted_denomination: true,
+                ..free.clone()
+            };
+            assert_eq!(
+                denomination.auto_round(100, true),
+                None,
+                "{origin:?} denomination"
+            );
+            // An immature coinbase is never spendable.
+            let mut immature = free.clone();
+            immature.utxo.is_coinbase = true;
+            assert_eq!(immature.auto_round(150, true), None, "{origin:?} immature");
+            assert!(!immature.chosen_selectable(150));
+        }
+    }
+
+    /// Dash Core's `CachedTxIsTrusted` over the wallet's unmined history
+    /// (`own_unmined`): an unlock is own only when its journal names it; a
+    /// payment is own only when every input is the wallet's and each parent
+    /// is final or own; a coin someone else sent taints what spends it.
+    #[test]
+    fn own_unmined_follows_dash_cores_trust_rule() {
+        use crate::history::TxEntry;
+        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
+        let address = coin(1, true).utxo.address;
+        let tx = |seed: u8, parents: &[OutPoint]| dashcore::Transaction {
+            version: 2,
+            lock_time: u32::from(seed),
+            input: (parents.iter())
+                .map(|p| dashcore::TxIn {
+                    previous_output: *p,
+                    ..Default::default()
+                })
+                .collect(),
+            output: vec![dashcore::TxOut {
+                value: 1_000,
+                script_pubkey: address.script_pubkey(),
+            }],
+            special_transaction_payload: None,
+        };
+        let entry = |tx: dashcore::Transaction, ours: usize, context| TxEntry {
+            own_inputs: (0..ours as u32)
+                .map(|i| (i, (1_000, address.clone())))
+                .collect(),
+            tx,
+            context,
+            instant_locked: false,
+            first_seen: None,
+            abandoned: false,
+        };
+        let mined = TransactionContext::InBlock(BlockInfo::new(
+            10,
+            dashcore::BlockHash::from_byte_array([3; 32]),
+            0,
+        ));
+        let mempool = TransactionContext::Mempool;
+        let out = |t: &dashcore::Transaction| OutPoint::new(t.txid(), 0);
+        let settled = tx(1, &[OutPoint::new(Txid::from_byte_array([1; 32]), 0)]);
+        let unlock = tx(2, &[]);
+        let forged = tx(3, &[]);
+        let received = tx(4, &[OutPoint::new(Txid::from_byte_array([4; 32]), 0)]);
+        let on_unlock = tx(5, &[out(&unlock)]);
+        let on_forged = tx(6, &[out(&forged)]);
+        let on_received = tx(7, &[out(&received), out(&settled)]);
+        let after_received = tx(8, &[out(&on_received)]);
+        let own_chain = tx(9, &[out(&on_unlock), out(&settled)]);
+        let half_ours = tx(
+            10,
+            &[
+                out(&settled),
+                OutPoint::new(Txid::from_byte_array([9; 32]), 0),
+            ],
+        );
+        let txs: HashMap<Txid, TxEntry> = [
+            entry(settled.clone(), 0, mined),
+            entry(unlock.clone(), 0, mempool.clone()),
+            entry(forged.clone(), 0, mempool.clone()),
+            entry(received.clone(), 0, mempool.clone()),
+            entry(on_unlock.clone(), 1, mempool.clone()),
+            entry(on_forged.clone(), 1, mempool.clone()),
+            entry(on_received.clone(), 2, mempool.clone()),
+            entry(after_received.clone(), 1, mempool.clone()),
+            entry(own_chain.clone(), 2, mempool.clone()),
+            entry(half_ours.clone(), 1, mempool.clone()),
+        ]
+        .into_iter()
+        .map(|e| (e.tx.txid(), e))
+        .collect();
+        let sent: HashSet<Txid> = (txs.iter())
+            .filter(|(_, e)| !e.tx.input.is_empty())
+            .map(|(t, _)| *t)
+            .collect();
+        let unlocks = HashSet::from([unlock.txid()]);
+        let own = own_unmined(&txs, &unlocks, &sent);
+        let want: HashSet<Txid> = [unlock.txid(), on_unlock.txid(), own_chain.txid()].into();
+        assert_eq!(own, want);
+        assert!(
+            own_unmined(&txs, &HashSet::new(), &sent).is_empty(),
+            "no journal, no own unlock"
+        );
+        // A spend of the wallet's coins it never sent (a peer relays one
+        // whose script no node accepts) is not its own, nor what spends it.
+        let unsent: HashSet<Txid> = sent
+            .iter()
+            .copied()
+            .filter(|t| *t != on_unlock.txid())
+            .collect();
+        assert_eq!(
+            own_unmined(&txs, &unlocks, &unsent),
+            HashSet::from([unlock.txid()])
+        );
+    }
+
+    /// CoinJoin denominations in an ordinary payment: account × mixing ×
+    /// mixed × trust × hold (`denomination_round`), and no denomination in
+    /// `auto_round`.
+    #[test]
+    fn denomination_round_truth_table() {
+        use AutoRound::{Denominated, FullyMixed};
+        let denom = |send_account: bool| {
+            let mut c = coin(9, send_account);
+            c.counted_denomination = true;
+            c.utxo.is_confirmed = true;
+            c
+        };
+        for send_account in [true, false] {
+            let c = denom(send_account);
+            assert_eq!(c.auto_round(100, true), None, "never in the plain rounds");
+            for idle in [true, false] {
+                let open = send_account || idle;
+                let want = |r| open.then_some(r);
+                assert_eq!(
+                    c.denomination_round(100, true, idle, false),
+                    want(Denominated)
+                );
+                assert_eq!(
+                    c.denomination_round(100, true, idle, true),
+                    want(FullyMixed)
+                );
+                assert_eq!(
+                    c.denomination_round(100, false, idle, false),
+                    want(Denominated)
+                );
+                let mut unconfirmed = c.clone();
+                unconfirmed.utxo.is_confirmed = false;
+                assert_eq!(
+                    unconfirmed.denomination_round(100, false, idle, false),
+                    None,
+                    "unconfirmed, the setting off"
+                );
+                assert_eq!(
+                    unconfirmed.denomination_round(100, true, idle, false),
+                    None,
+                    "unconfirmed and not the wallet's own (a round's others could replace it)"
+                );
+                let own = WalletCoin {
+                    own_unconfirmed: true,
+                    ..unconfirmed.clone()
+                };
+                assert_eq!(
+                    own.denomination_round(100, true, idle, false),
+                    want(Denominated)
+                );
+                assert_eq!(own.denomination_round(100, false, idle, false), None);
+                for held in [
+                    WalletCoin {
+                        reserved: true,
+                        mixing_held: true,
+                        ..c.clone()
+                    },
+                    WalletCoin {
+                        reserved: true,
+                        ..c.clone()
+                    },
+                    WalletCoin {
+                        user_locked: true,
+                        ..c.clone()
+                    },
+                    WalletCoin {
+                        reserved: true,
+                        excluded: Some(crate::ExclusionReason::ForkKeptLock),
+                        ..c.clone()
+                    },
+                ] {
+                    assert_eq!(held.denomination_round(100, true, idle, true), None);
+                }
+            }
+            let plain = WalletCoin {
+                counted_denomination: false,
+                ..c.clone()
+            };
+            assert_eq!(
+                plain.denomination_round(100, true, true, false),
+                None,
+                "no denomination"
+            );
+        }
     }
 
     /// One fence per wallet, never reentrant; `try_acquire` refuses a held

@@ -235,7 +235,9 @@ fn core_source(
     let s = Arc::clone(session);
     engine.block_on(async move {
         let fence = s.coin_fence(id).await.unwrap();
-        let read = crate::platform::core_max::read(&s, &fence).await.unwrap();
+        let read = crate::platform::core_max::read(&s, &fence, false)
+            .await
+            .unwrap();
         let total = read.coins.iter().map(|c| c.value).sum();
         let coins = read.coins.iter().map(|c| c.outpoint).collect();
         (coins, total, read.arriving_duffs)

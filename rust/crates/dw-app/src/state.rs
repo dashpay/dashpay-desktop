@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use dw_engine::governance::Governance;
@@ -23,12 +23,23 @@ use crate::error::{AppCode, AppError, EngineCode};
 use crate::instance::InstanceLock;
 use crate::launch::LaunchOptions;
 use crate::shell::Shell;
+use crate::sync_owner::{self, SyncOwner};
 
 /// Debug builds only: milliseconds [`AppState::shutdown_engine`] waits
 /// before it shuts the engine down, to stand in for a slow shutdown when
 /// quitting and relaunching is checked by hand (issue 399).
 #[cfg(debug_assertions)]
 pub const DEBUG_QUIT_DELAY: &str = "DW_DEBUG_QUIT_DELAY_MS";
+
+/// How long a quit waits for the engine to close: the library's shutdown budgets together (about 86 s),
+/// and more than a lease's drain (H = 10 s) and a payment's wait for the network's echo (65 s), so a
+/// payment going out at the quit still gets its note. The engine's own waits (a Shielded pass, an
+/// operation in flight) have no limit; what runs longer ends as a crash would end it (E0-04 §8.5).
+pub const QUIT_LIMIT: Duration = Duration::from_secs(90);
+/// The same while a start hangs in dash-spv (`NetworkSession::start_hangs`) and nothing is on its way. A
+/// close waits for that start before anything else and nothing ends it, so none of its steps would begin.
+/// The user was told to open the app again, and that launch waits `InstanceLock::LAUNCH_WAIT` for the folder.
+pub const HUNG_QUIT_LIMIT: Duration = Duration::from_secs(2);
 
 #[cfg(test)]
 thread_local! {
@@ -105,6 +116,8 @@ pub struct AppState {
     /// `switch_network` opens another. `open_network(null)` opens it, and
     /// `launch_info` reports it to a renderer that boots again.
     window_network: StdMutex<DashNetwork>,
+    /// Whether the window's network syncs, decided in one place.
+    pub(crate) sync: Arc<SyncOwner>,
     /// Broadcasts handed to the engine that have not returned
     /// ([`AppState::broadcasting`]): a network switch refuses meanwhile.
     /// Taken, once the session is found, by `draft_broadcast`,
@@ -120,6 +133,18 @@ pub struct AppState {
     /// The network the window shows (D-row "one active session"). Session
     /// commands act on it; `open_network` and `close_network` change it.
     session: Mutex<Option<Arc<NetworkSession>>>,
+    /// `session` as of its last change, read without waiting for a command
+    /// that holds the slot ([`Self::session_for_lock`]).
+    session_seen: StdMutex<Option<Arc<NetworkSession>>>,
+    /// Tests: commands pass the lock gate (`locked`).
+    #[cfg(test)]
+    pub(crate) lock_gate_off: std::sync::atomic::AtomicBool,
+    /// Tests: a quit's limit, and how long the engine's close hangs.
+    #[cfg(test)]
+    pub(crate) quit_for_test: StdMutex<Option<(Duration, Duration)>>,
+    /// How long a quit's lock waits for a vault write under way.
+    #[cfg(test)]
+    pub(crate) quit_lock_waits: StdMutex<Duration>,
     /// Recovery redirects that committed before their restart preference.
     pub(crate) recovery_choice_pending: Mutex<HashMap<DashNetwork, PathBuf>>,
     /// Ends the app (`AppHandle::exit`); `selftest_report` and `quit_app`
@@ -136,9 +161,16 @@ pub struct AppState {
     /// Orders "require authentication for every payment" against the
     /// grants issued under it (`api::vault`, D11).
     pub payment_policy: Arc<PaymentPolicy>,
+    /// Usernames as an approval prompt may say them.
+    pub(crate) proved_names: crate::payment_words::ProvedNames,
+    /// The OS secure store of device-protected wallets (phones; none on the
+    /// desktop) and the lock that keeps its prompts one at a time.
+    pub device: crate::device_unlock::DeviceUnlock,
     /// Deep links and the native menus' state (U-01). The same `Arc` is
     /// Tauri-managed, for the callbacks that run before this state exists.
     pub shell: Arc<Shell>,
+    /// Dialog-chosen open paths and listed backup paths for this session.
+    pub(crate) chosen_files: crate::api::files::ChosenFiles,
     /// Updates (PK-03): unavailable unless the build, the install and the
     /// user allow them.
     pub updates: crate::updates::Updates,
@@ -308,19 +340,18 @@ enum BuildState {
     Idle,
     Starting,
     Failed(AppError),
-    Ready,
+    Ready(Arc<Engine>),
     Abandoned(AppError),
 }
 
-enum ShutdownStep<'a> {
-    Ready(&'a Engine),
+enum ShutdownStep {
+    Ready(Arc<Engine>),
     PendingAbandoned,
     Failed(AppError),
     AlreadyAbandoned,
 }
 
 struct EngineSlot {
-    cell: OnceLock<Engine>,
     state: StdMutex<BuildState>,
     notify: Notify,
     /// Set when the window may paint, before the build runs.
@@ -345,7 +376,6 @@ impl EngineHandle {
     fn pending() -> Self {
         Self {
             inner: Arc::new(EngineSlot {
-                cell: OnceLock::new(),
                 state: StdMutex::new(BuildState::Idle),
                 notify: Notify::new(),
                 #[cfg(test)]
@@ -389,9 +419,12 @@ impl EngineHandle {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The engine, once its build has finished.
-    pub(crate) fn ready(&self) -> Option<&Engine> {
-        self.inner.cell.get()
+    #[cfg(test)]
+    pub(crate) fn ready(&self) -> Option<Arc<Engine>> {
+        match &*self.inner.state.lock().unwrap_or_else(|e| e.into_inner()) {
+            BuildState::Ready(engine) => Some(Arc::clone(engine)),
+            _ => None,
+        }
     }
 
     #[cfg(test)]
@@ -421,13 +454,10 @@ impl EngineHandle {
         true
     }
 
-    fn begin_shutdown(&self) -> ShutdownStep<'_> {
+    fn begin_shutdown(&self) -> ShutdownStep {
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         match &*state {
-            BuildState::Ready => {
-                let engine = self.inner.cell.get().expect("ready engine installed");
-                ShutdownStep::Ready(engine)
-            }
+            BuildState::Ready(engine) => ShutdownStep::Ready(Arc::clone(engine)),
             BuildState::Idle | BuildState::Starting => {
                 *state = BuildState::Abandoned(AppError::from(EngineError::Internal(
                     "quit while the engine was still starting".into(),
@@ -462,7 +492,7 @@ impl EngineHandle {
             BuildState::Failed(err) | BuildState::Abandoned(err) => {
                 EngineBuildView::Failed(err.clone())
             }
-            BuildState::Ready => EngineBuildView::Ready,
+            BuildState::Ready(_) => EngineBuildView::Ready,
         }
     }
 
@@ -489,8 +519,7 @@ impl EngineHandle {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
                 }
-                let _ = self.inner.cell.set(engine);
-                *state = BuildState::Ready;
+                *state = BuildState::Ready(Arc::new(engine));
             }
             Err(e) => {
                 *state = BuildState::Failed(e);
@@ -503,20 +532,13 @@ impl EngineHandle {
 
     /// Waits until the build installs the engine or records its failure.
     /// Already finished: ready on the first poll, no runtime required.
-    pub(crate) async fn wait(&self) -> Result<&Engine, AppError> {
-        if let Some(engine) = self.ready() {
-            return Ok(engine);
-        }
+    pub(crate) async fn wait(&self) -> Result<Arc<Engine>, AppError> {
         loop {
             let notified = self.inner.notify.notified();
-            match self.build_view() {
-                EngineBuildView::Ready => {
-                    if let Some(engine) = self.ready() {
-                        return Ok(engine);
-                    }
-                }
-                EngineBuildView::Failed(err) => return Err(err),
-                EngineBuildView::Pending => {}
+            match &*self.inner.state.lock().unwrap_or_else(|e| e.into_inner()) {
+                BuildState::Ready(engine) => return Ok(Arc::clone(engine)),
+                BuildState::Failed(err) | BuildState::Abandoned(err) => return Err(err.clone()),
+                BuildState::Idle | BuildState::Starting => {}
             }
             #[cfg(test)]
             self.inner.parked.fetch_add(1, Ordering::SeqCst);
@@ -524,6 +546,22 @@ impl EngineHandle {
             #[cfg(test)]
             self.inner.parked.fetch_sub(1, Ordering::SeqCst);
         }
+    }
+
+    /// Releases the engine after shutdown while Tauri keeps managing `AppState`.
+    #[cfg(test)]
+    pub(crate) fn release_engine(&self) {
+        let previous = {
+            let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(
+                &mut *state,
+                BuildState::Abandoned(AppError::from(EngineError::Internal(
+                    "test teardown released the engine".into(),
+                ))),
+            )
+        };
+        self.inner.notify.notify_waiters();
+        drop(previous);
     }
 }
 
@@ -553,6 +591,46 @@ impl Drop for FinishEngine {
                 .is_ok()
         {
             crate::startup_phase(self.started, "engine-failed");
+        }
+    }
+}
+
+/// The session slot while a command holds it. What it holds as it is let go
+/// is what [`AppState::session_for_lock`] reads from then on.
+pub(crate) struct SessionSlot<'a> {
+    sync: &'a SyncOwner,
+    seen: &'a StdMutex<Option<Arc<NetworkSession>>>,
+    slot: tokio::sync::MutexGuard<'a, Option<Arc<NetworkSession>>>,
+}
+
+impl std::ops::Deref for SessionSlot<'_> {
+    type Target = Option<Arc<NetworkSession>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.slot
+    }
+}
+
+impl std::ops::DerefMut for SessionSlot<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.slot
+    }
+}
+
+impl Drop for SessionSlot<'_> {
+    fn drop(&mut self) {
+        // Before the slot itself is let go: no command sees a session the
+        // locks cannot.
+        let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+        let same = match (&*seen, &*self.slot) {
+            (Some(was), Some(now)) => Arc::ptr_eq(was, now),
+            (None, None) => true,
+            _ => false,
+        };
+        *seen = self.slot.clone();
+        drop(seen);
+        if !same {
+            self.sync.session_changed();
         }
     }
 }
@@ -646,17 +724,46 @@ impl AppState {
                 }
             });
         }));
+        let sync = sync_owner::of(app, &data_root);
+        let sink_sync = Arc::clone(&sync);
         let sink_app = app.clone();
         let sink_memory = Arc::clone(&memory);
         let sink_wc = Arc::clone(&walletconnect);
         let engine_build: EngineBuild = std::sync::Arc::new(move || {
             let wc = Arc::clone(&sink_wc);
+            let sink_sync = Arc::clone(&sink_sync);
             let route_app = sink_app.clone();
             let sink = Arc::new(TauriSink::new_with_observer(
                 sink_app.clone(),
                 Arc::clone(&sink_memory),
                 Some(Arc::new(move |event| {
                     wc.observe_engine_event(event);
+                    sink_sync.hear(event);
+                    // A secret copied on the desktop leaves the clipboard
+                    // with the lock, a wipe or the session's close (a phone
+                    // clears its own after a minute).
+                    #[cfg(desktop)]
+                    if matches!(
+                        event,
+                        crate::bridge::AppEvent::VaultLockState {
+                            state: crate::dto::LockStateName::Locked
+                                | crate::dto::LockStateName::UnlockedMixingOnly
+                                | crate::dto::LockStateName::NoVault
+                                | crate::dto::LockStateName::NoKeys,
+                            ..
+                        } | crate::bridge::AppEvent::SessionClosed { .. }
+                    ) {
+                        tauri::async_runtime::spawn_blocking(crate::shell::device::clear_secret);
+                    }
+                    #[cfg(mobile)]
+                    crate::shell::mobile::follow_sync(event);
+                    // A payment while a phone app is in the background: an OS notification.
+                    #[cfg(mobile)]
+                    crate::shell::notices::observe(
+                        &route_app,
+                        event,
+                        crate::shell::mobile::in_background,
+                    );
                     // A two-step payment's step 2 runs on its own once its
                     // funds are ready (dw-engine `send::route`).
                     if crate::api::identity::send_route::wakes_auto_finish(event) {
@@ -691,11 +798,15 @@ impl AppState {
             engine_build,
             data_root,
             earlier_network_data,
+            sync,
             gift_cards: Default::default(),
             dex: Default::default(),
             bip70: Default::default(),
             walletconnect,
             apply_theme: Box::new(move |theme| {
+                // Tauri's window theme does nothing on a phone: the shell's own.
+                #[cfg(mobile)]
+                crate::shell::mobile::apply_theme(&window, theme);
                 if let Some(w) = window.get_webview_window("main") {
                     let _ = w.set_theme(theme.map(Into::into));
                     // Tao turns GTK's dark preference off for "System"
@@ -719,13 +830,23 @@ impl AppState {
             #[cfg(test)]
             broadcasts_taken: AtomicUsize::new(0),
             session: Mutex::new(None),
+            session_seen: StdMutex::new(None),
+            #[cfg(test)]
+            lock_gate_off: Default::default(),
+            #[cfg(test)]
+            quit_for_test: StdMutex::new(None),
+            #[cfg(test)]
+            quit_lock_waits: StdMutex::new(Duration::ZERO),
             recovery_choice_pending: Mutex::new(HashMap::new()),
             exit: Box::new(move |code| handle.exit(code)),
             restart: Box::new(move || restarting.request_restart()),
             sends: SendHandles::default(),
             memory,
             payment_policy: Arc::default(),
+            proved_names: Default::default(),
+            device: Default::default(),
             shell,
+            chosen_files: Default::default(),
             updates: updates_for(app),
             _instance: instance,
             #[cfg(test)]
@@ -852,7 +973,88 @@ impl AppState {
     /// Shuts a ready engine down. If startup has not produced an engine, marks
     /// the slot abandoned so late completion drops the result without releasing
     /// queued commands, and returns without waiting on the build.
+    ///
+    /// The open wallet locks before the close, which may hang, and stays locked; both together have
+    /// [`QUIT_LIMIT`], of which the close has [`Self::quit_lock`]'s. A close cut short is no error: the
+    /// process ends either way.
     pub(crate) async fn shutdown_engine(&self) -> Result<(), AppError> {
+        let (limit, lock) = self.quit_lock();
+        #[cfg(test)]
+        let whole = (self.quit_for_test.lock().unwrap()).map_or(QUIT_LIMIT, |(limit, _)| limit);
+        #[cfg(not(test))]
+        let whole = QUIT_LIMIT;
+        // Within the limit too: the lock waits for a vault operation under way.
+        let locked = tauri::async_runtime::spawn_blocking(lock);
+        let closing = async {
+            if let Err(e) = locked.await {
+                tracing::error!(error = %e, "the quit's lock ended early");
+            }
+            tokio::time::timeout(limit, self.close_engine()).await
+        };
+        match tokio::time::timeout(whole, closing).await.flatten() {
+            Ok(closed) => closed,
+            Err(_) => {
+                tracing::warn!(?limit, ?whole, "quitting before the engine closed");
+                Ok(())
+            }
+        }
+    }
+
+    /// Locks the open wallet for the rest of the process; how long the quit then waits for the engine.
+    #[cfg(desktop)]
+    pub fn begin_quit(&self) -> Duration {
+        let (limit, lock) = self.quit_lock();
+        lock();
+        limit
+    }
+
+    /// A payment, mixing, a Platform flow, a Shielded call or a change of the vault or of a device slot
+    /// runs on `session`, or that can't be read. A flow whose lease a lock ended counts until its call has returned.
+    fn on_its_way(&self, session: &NetworkSession) -> bool {
+        let running = crate::api::network::running(session, &self.broadcasts);
+        let returning = |leases: Vec<dw_engine::platform::LeaseView>| {
+            (leases.iter()).any(|lease| lease.call_running || lease.in_flight > 0)
+        };
+        !matches!(running, Ok(None))
+            || session.leases().map_or(true, returning)
+            || session.shielded_call_runs()
+            || session.vault().is_writing()
+            || self.device.is_changing()
+    }
+
+    /// Locks the open wallet for the rest of the process.
+    #[cfg(desktop)]
+    pub(crate) fn lock_for_quit(&self) {
+        self.quit_lock().1();
+    }
+
+    /// The quit's lock, and how long the engine then has. That is read first: the lock ends the leases,
+    /// which tell what is on its way.
+    pub(crate) fn quit_lock(&self) -> (Duration, impl FnOnce() + Send + 'static) {
+        let session = self.session_for_lock();
+        let hangs = (session.as_ref()).is_some_and(|s| s.start_hangs() && !self.on_its_way(s));
+        let limit = if hangs { HUNG_QUIT_LIMIT } else { QUIT_LIMIT };
+        #[cfg(test)]
+        let waits = *self.quit_lock_waits.lock().unwrap();
+        let lock = move || {
+            #[cfg(test)]
+            std::thread::sleep(waits);
+            if let Some(session) = session {
+                session.lock_for_quit();
+            }
+        };
+        (limit, lock)
+    }
+
+    /// [`Self::shutdown_engine`] without the lock and the limit, for a desktop's quit, which sets both
+    /// itself (`shell::quit::close_engine`).
+    pub(crate) async fn close_engine(&self) -> Result<(), AppError> {
+        #[cfg(test)]
+        let delay = (self.quit_for_test.lock().unwrap()).map(|(_, delay)| delay);
+        #[cfg(test)]
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
         #[cfg(debug_assertions)]
         if let Some(ms) = std::env::var(DEBUG_QUIT_DELAY)
             .ok()
@@ -875,6 +1077,12 @@ impl AppState {
     }
 
     #[cfg(test)]
+    pub(crate) async fn release_for_teardown(&self) {
+        *self.session_slot().await = None;
+        self.engine.release_engine();
+    }
+
+    #[cfg(test)]
     pub(crate) async fn pause_payment_set(&self, at: SetPause) {
         let pause = self.payment_set_pause.lock().unwrap().clone();
         if let Some((stage, seam)) = pause
@@ -888,6 +1096,18 @@ impl AppState {
     /// never waits.
     pub(crate) fn session_now(&self) -> Option<Arc<NetworkSession>> {
         self.session.try_lock().ok().and_then(|slot| slot.clone())
+    }
+
+    /// The active session for a lock or a signing window's end: never waits
+    /// for a command that holds the slot (an open, a close, a switch), so
+    /// neither waits on one nor gives up while one runs. While an open or a
+    /// close holds the slot it is the session from before; the new one opens
+    /// locked, and no command reaches it before the slot is let go.
+    pub(crate) fn session_for_lock(&self) -> Option<Arc<NetworkSession>> {
+        self.session_seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// The active session for work an engine event starts: waits out a
@@ -913,15 +1133,34 @@ impl AppState {
         let session = slot
             .clone()
             .ok_or_else(|| AppError::new(EngineCode::NetworkNotOpen, "call open_network first"))?;
-        Ok((session, self.sends.epoch()))
+        let epoch = self.sends.epoch();
+        drop(slot);
+        crate::locked::check(self, &session).await?;
+        Ok((session, epoch))
     }
 
     /// The slot `open_network` and `close_network` hold while they change
     /// the active session, so two of them never interleave.
-    pub(crate) async fn session_slot(
-        &self,
-    ) -> tokio::sync::MutexGuard<'_, Option<Arc<NetworkSession>>> {
-        self.session.lock().await
+    pub(crate) async fn session_slot(&self) -> SessionSlot<'_> {
+        SessionSlot {
+            sync: &self.sync,
+            seen: &self.session_seen,
+            slot: self.session.lock().await,
+        }
+    }
+
+    /// [`Self::session_slot`] for a command that is judged by the session it finds there, as
+    /// [`Self::session_and_epoch`] does; the slot is let go before a refusal waits.
+    pub(crate) async fn judged_session_slot(&self) -> Result<SessionSlot<'_>, AppError> {
+        let slot = self.session_slot().await;
+        let refusal = slot
+            .as_ref()
+            .and_then(|session| crate::locked::judge(self, session));
+        let Some(refusal) = refusal else {
+            return Ok(slot);
+        };
+        drop(slot);
+        Err(refusal.answer().await)
     }
 
     /// The DashPay facade of one wallet of the active session.

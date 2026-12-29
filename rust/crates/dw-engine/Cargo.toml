@@ -27,10 +27,10 @@ fault-inject = ["dw-appdb/fault-inject"]
 # `platform::fuzzing`: the avatar decoder and the invitation parser for
 # dw-fuzz's libFuzzer targets (H-02), enabled only by its `engine` feature.
 fuzzing = []
-# Drive's own storage, for the test that meters what an asset lock's
-# address funding is charged (`cargo test -p dw-engine --lib --features
-# fee-meter single_output_asset_lock_funding_fee`). It builds RocksDB, so
-# no default build has it.
+# Drive's own storage, for the tests that compare the app with Drive itself: nine
+# meter what Platform charges against the fees the app shows, one the address an
+# owner-key withdrawal pays (`ci/github/fee-bounds.sh`, run from rust/).
+# It builds RocksDB, so no default build has it.
 fee-meter = ["drive/full"]
 
 [dependencies]
@@ -43,6 +43,8 @@ bincode = { package = "grovedb-bincode", version = "=2.1.0", features = ["serde"
 # and the fundraising address come from (the pinned platform's grovedb).
 bech32 = { version = "0.11.1", default-features = false, features = ["alloc"] }
 grovedb-commitment-tree = { git = "https://github.com/dashpay/grovedb", tag = "v7.0.0" }
+# The byte order Drive keeps an identity's key ids in (its own encoder).
+integer-encoding = "4"
 dash-sdk = { workspace = true }
 dash-context-provider = { workspace = true }
 rs-sdk-trusted-context-provider = { workspace = true }
@@ -50,7 +52,7 @@ dpp = { workspace = true }
 drive = { workspace = true }
 # `eddsa`: the masternode keychain's platform node keys (already on in the
 # graph through platform-wallet).
-dashcore = { workspace = true, features = ["eddsa"] }
+dashcore = { workspace = true, features = ["bls", "eddsa"] }
 key-wallet = { workspace = true }
 dash-spv = { workspace = true }
 # Validate the DAPI CA file at open the way the SDK's TLS stack will parse it
@@ -85,6 +87,8 @@ zeroize = { workspace = true }
 rand = "0.8"
 # dpp `Signer` and platform-wallet `ContactCryptoProvider` are async traits.
 async-trait = "0.1.92"
+# The checksum at the end of dash-spv's own files (already in the graph).
+blake3 = "1.8.5"
 # The names checks' bounded concurrency inside one task (DP1-08 D27; already
 # in the graph through the SDK).
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
@@ -99,12 +103,18 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 # DP4-02 avatars: the guarded fetch (the reqwest the trusted context provider
 # already links; its TLS), URL parsing, the bounded decoder and thumbnails
 # (the image features platform-wallet's dHash builds with), the hashes.
-reqwest = { version = "0.12", default-features = false, features = ["default-tls"] }
 url = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 sha2 = "0.10"
 md-5 = "0.10"
 tempfile = { workspace = true }
+
+# DP4-02 avatars' reqwest (above): the platform TLS where the OS has one;
+# Android has no system OpenSSL, so rustls with its bundled roots there.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["default-tls"] }
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 
 [target.'cfg(unix)'.dependencies]
 # The avatar cache's openat/renameat/unlinkat on its directory descriptor

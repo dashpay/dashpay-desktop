@@ -48,7 +48,7 @@ export const CLAIM_COPY = withTable(claim("", ["checking", "checkFailed", "paid"
       return t("dashpay.claim.contestedRefused");
     },
   },
-  paste: claim("paste", ["open", "title", "field", "refused", "cancel", "ok"]),
+  paste: claim("paste", ["open", "title", "field", "hint", "refused", "cancel", "ok"]),
 });
 
 /** The claim screen's states before a claim (C1 and C2 are the claim row's own screens). */
@@ -180,5 +180,6 @@ export function claimErrorText(e: unknown, amount: (duffs: number) => string): s
   if (hasCode(e, "invitation.already_has_identity")) return CLAIM_COPY.hasIdentity;
   if (hasCode(e, "name.unavailable_for_invite")) return CLAIM_COPY.name.contestedRefused;
   if (hasCode(e, "registration.funding_insufficient")) return t("dashpay.claim.notCovered");
+  if (hasCode(e, "registration.identity_out_of_reach")) return t("dashpay.registration.startError.identityOutOfReachClaim");
   return startErrorText(e, amount);
 }

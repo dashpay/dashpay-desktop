@@ -45,24 +45,26 @@ const row = (info: NodeSummary, title: string) => rows(info).find((r) => r.title
 describe("Information (QT-143, QT-144, QT-040)", () => {
   it("QT143_unknownAndFullNodeOnlyRowsShowADash", () => {
     expect(row(NODE, "Number of connections")?.value).toBe("8 (In: 0 / Out: 8)");
-    expect(row(NODE, "Name")?.value).toBe("test");
-    expect(row(NODE, "Current number of transactions")).toEqual({ title: "Current number of transactions", value: NONE, note: "Requires full-node data source" });
+    expect(row(NODE, "Network")?.value).toBe("test");
+    expect(row(NODE, "Current number of transactions")).toEqual({ title: "Current number of transactions", value: NONE, note: "Requires full-node data source", missing: true });
     expect(row(NODE, "Memory usage")?.note).toBe("Requires full-node data source");
     expect(row(NODE, "Masternodes")?.value).toBe("Total: 3000 (Enabled: 2900)");
     expect(row(NODE, "EvoNodes")?.value).toBe(NONE);
-    expect(row(NODE, "Local Addresses")?.value).toBe(NONE);
+    expect(row(NODE, "Local Addresses")).toEqual({ title: "Local Addresses", value: NONE, missing: true });
+    // A phone names the network as the app does elsewhere, not dash-qt's "test".
+    expect(row(NODE, "Network")?.phoneValue).toBe("Testnet");
     expect(row(NODE, "ChainLocks")?.value).toBe(`1199998, ${"11".repeat(32)}`);
     expect(row(NODE, "Client version")).toEqual({ title: "Client version", value: "0.1.0-dev.57.g1a2b3c4", ltr: true });
     expect(row(NODE, "Engine version")).toEqual({ title: "Engine version", value: "0.4.2", ltr: true });
-    expect(row(NODE, "User Agent")).toEqual({ title: "User Agent", value: "/dash-spv:0.42.0/", ltr: true });
-    expect(row(NODE, "Datadir")).toEqual({ title: "Datadir", value: "/home/user/.local/share/dash-wallet/testnet", ltr: true });
+    expect(row(NODE, "User Agent")).toEqual({ title: "User Agent", value: "/dash-spv:0.42.0/", ltr: true, computerOnly: true });
+    expect(row(NODE, "Datadir")).toEqual({ title: "Datadir", value: "/home/user/.local/share/dash-wallet/testnet", ltr: true, path: true });
   });
 
   it("QT144_fullNodeValuesShowWhenTheEngineHasThem", () => {
     const full = { ...NODE, mempoolTxCount: 12, mempoolUsageBytes: 2_345_678, network: { kind: "devnet", dirName: "devnet-paloma", unitName: "tDASH" } } as const;
     expect(row(full, "Current number of transactions")).toEqual({ title: "Current number of transactions", value: "12" });
     expect(row(full, "Memory usage")?.value).toBe("2.3 MB");
-    expect(row(full, "Name")?.value).toBe("devnet-paloma");
+    expect(row(full, "Network")?.value).toBe("devnet-paloma");
   });
 
   it("formats dates as dash-qt", () => {
@@ -75,7 +77,7 @@ describe("Information (QT-143, QT-144, QT-040)", () => {
       { code: "syncStalled", detail: "" },
       { code: "clockSkew", detail: "" },
     ] as const;
-    expect(bannerText([...warnings])).toMatch(/^Please check that your computer's date and time are correct!/);
+    expect(bannerText([...warnings])).toMatch(/^Check your computer's date and time\./);
     expect(bannerText([])).toBeNull();
     const model = new InformationModel({ nodeInfo: async () => NODE, warnings: async () => [...warnings] });
     await model.load();

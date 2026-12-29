@@ -15,9 +15,6 @@ export const PassphraseText = {
   get tooLong() {
     return t("onboarding.passphrase.tooLong");
   },
-  get warning() {
-    return t("onboarding.passphrase.warning");
-  },
 };
 
 /** Why `text` cannot be the new passphrase, or `null` when it can. Characters are counted as

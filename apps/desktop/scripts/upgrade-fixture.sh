@@ -48,13 +48,14 @@ mkdir "$work/assets" "$work/release"
 if [[ -n "${DW_UPGRADE_ASSETS:-}" ]]; then
   cp "$DW_UPGRADE_ASSETS/SHA256SUMS" "$DW_UPGRADE_ASSETS/$deb" "$work/assets/"
 else
-  gh release download "$tag" -R PastaPastaPasta/dashwallet-desktop -D "$work/assets" -p SHA256SUMS -p "$deb"
+  gh release download "$tag" -R dashpay/dashpay-desktop -D "$work/assets" -p SHA256SUMS -p "$deb"
 fi
 want=$(awk -v f="$deb" '$2 == f { print $1 }' "$work/assets/SHA256SUMS")
 got=$(sha256sum "$work/assets/$deb" | awk '{ print $1 }')
 [[ "$got" == "$pinned" ]] || { echo "upgrade-fixture: $deb is $got, not the pinned $pinned" >&2; exit 1; }
 [[ -n "$want" && "$want" == "$got" ]] || { echo "upgrade-fixture: $deb does not match SHA256SUMS ($got, want ${want:-none})" >&2; exit 1; }
-gh attestation verify "$work/assets/$deb" -R PastaPastaPasta/dashwallet-desktop \
+# GitHub keeps the attestations of releases from before the move with the former owner (docs/release/verifying.md).
+gh attestation verify "$work/assets/$deb" --owner PastaPastaPasta \
   --signer-workflow PastaPastaPasta/dashwallet-desktop/.github/workflows/release.yml --source-ref "refs/tags/$tag" >&2 ||
   { echo "upgrade-fixture: $deb has no build attestation from the release workflow at $tag" >&2; exit 1; }
 dpkg-deb -x "$work/assets/$deb" "$work/release"

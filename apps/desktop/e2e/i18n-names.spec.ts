@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
-import { fixtureUrl, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 import { checkArea, counted, PSEUDO, readFirst } from "./pseudo";
 
 // Localization (MP-14): Masternodes ▸ Username voting under the two pseudo-locales (./pseudo.ts): the
@@ -127,7 +127,7 @@ export const STATES: Record<string, State> = {
   partial: { scenario: "names-partial", roots: PAGE, go: (p) => expect(p.getByTestId("name-partial")).toBeVisible() },
 };
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   for (const pseudo of PSEUDO)
     for (const [name, s] of Object.entries(STATES))
       test(`Username voting ${name} shows only catalog text under ${pseudo[0]}, fits, and passes axe, ${theme}`, async ({ page }, info) => {
@@ -150,8 +150,10 @@ test("Username voting follows a language change with no reload", async ({ page }
   await open(page, "names", "light", "en");
   await expect(page.getByTestId("name-pane-lead")).toHaveText("Alice (8ZtW…R97P) leads with 9 of 18 votes");
   await page.evaluate(() => window.__dwFixture!.setLanguage("en-XA"));
-  for (const id of ["names-intro", "name-pane-lead", "name-vote"]) await expect(page.getByTestId(id)).toHaveText(/^⟦.+⟧$/);
-  await expect(page.getByTestId("names-sort").locator("option").first()).toHaveText(/^⟦.+⟧$/);
+  for (const id of ["name-pane-lead", "name-vote"]) await expect(page.getByTestId(id)).toHaveText(/^⟦.+⟧$/);
+  await page.getByTestId("names-sort").click();
+  await expect(page.getByTestId("names-sort-menu").getByRole("option").first()).toHaveText(/^⟦.+⟧$/);
+  await page.keyboard.press("Escape");
   expect(errors).toEqual([]);
 });
 

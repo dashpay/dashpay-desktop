@@ -1,11 +1,16 @@
-import { isAppError } from "../api/backend";
 import type { WalletConnectVerifyStatus } from "../api/generated/types";
 import { t } from "../i18n";
 
+export const DASHEVO_MAINNET_CHAIN = "dashevo:evo1";
+export const BIP122_MAINNET_CHAIN = "bip122:00000ffd590b1485b3caadc19b22e637";
 export const DASHEVO_TESTNET_CHAIN = "dashevo:dash-testnet-51";
 export const BIP122_TESTNET_CHAIN = "bip122:00000bafbc94add76cb75e2ec9289483";
 export const METHOD_GET_IDENTITIES = "dashevo_getIdentities";
 export const METHOD_APP_CONNECT = "dashevo_appConnect";
+
+export function walletConnectNetworkSupported(kind: string): boolean {
+  return kind === "testnet" || kind === "mainnet";
+}
 
 /** WalletConnect is unavailable on Windows; the backend refuses it there too. */
 export function walletConnectPlatformSupported(userAgent: string = typeof navigator === "undefined" ? "" : navigator.userAgent): boolean {
@@ -27,6 +32,8 @@ export function isPlausiblePairingUri(raw: string): boolean {
 }
 
 export function chainDisplayName(chain: string): string {
+  if (chain === DASHEVO_MAINNET_CHAIN) return t("walletconnect.chain.dashevoMainnet");
+  if (chain === BIP122_MAINNET_CHAIN) return t("walletconnect.chain.bip122Mainnet");
   if (chain === DASHEVO_TESTNET_CHAIN) return t("walletconnect.chain.dashevoTestnet");
   if (chain === BIP122_TESTNET_CHAIN) return t("walletconnect.chain.bip122Testnet");
   return chain;
@@ -61,6 +68,4 @@ export function formatSessionExpiry(unixSeconds: number, locale?: string): strin
   return t("walletconnect.expiresAt", { date: formatted });
 }
 
-export function walletConnectError(error: unknown, fallback: string): string {
-  return isAppError(error) ? error.message : fallback;
-}
+

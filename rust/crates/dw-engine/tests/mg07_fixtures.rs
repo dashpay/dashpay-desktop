@@ -103,6 +103,7 @@ fn contested_names() -> ContestedNames {
             },
         ],
         votes_allowed: 5,
+        next_cursor: None,
     }
 }
 

@@ -1,6 +1,8 @@
 import { QueryClient } from "@tanstack/react-query";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Backend } from "./backend";
+import { LOCKED_COMMANDS as ANSWERED } from "./generated/commands";
 import type { LockStatus } from "./generated/types";
 import {
   closeWalletGate,
@@ -14,17 +16,26 @@ import {
   freshLockStatus,
   guardWhileLocked,
   keptWhileLocked,
+  ENCRYPT_ANSWER_MS,
+  LOCK_ANSWER_MS,
+  lockAsked,
   lockGeneration,
   lockStateChanged,
+  lockUnanswered,
   lockUnconfirmed,
+  LOCKED_COMMANDS,
   refusedWhileLocked,
   resetWalletGate,
   seedLockStatus,
+  subscribeLockEnd,
   subscribeWalletGate,
   walletGateClosed,
+  walletIdsPastLock,
   walletNamesForRecovery,
 } from "./lockGate";
 import { keys } from "./queries";
+import { IpcBackend } from "./tauri";
+import { pinCredential } from "../app/deviceUnlock";
 
 const STATUS: LockStatus = { state: "unlocked", encrypted: true, quickUnlockEnrolled: false, failedAttempts: 0, retryAfterSecs: null, walletsWithSecrets: [] };
 
@@ -34,7 +45,7 @@ afterEach(() => resetWalletGate());
 describe("forgetWalletContent", () => {
   it("keeps the lock screen's reads and the network, and drops everything else", () => {
     const client = new QueryClient();
-    const kept = [keys.network, keys.lockStatus, keys.lastLockReport, [...keys.lockReconcile, { flows: [] }], keys.lockDrain, keys.upgradeNotice, keys.receiveAddress("w")];
+    const kept = [keys.network, keys.lockStatus, keys.lastLockReport, [...keys.lockReconcile, { flows: [] }], keys.lockDrain, keys.upgradeNotice, keys.receiveAddress("w"), [...keys.deviceUnlock, "locked", true, 1]];
     const dropped = [
       keys.wallets,
       keys.balance("w"),
@@ -110,7 +121,7 @@ describe("the lock gate", () => {
     const client = new QueryClient();
     const asked: string[] = [];
     const ask = (name: string) => async () => (asked.push(name), name);
-    const backend = guardWhileLocked({ kind: "fixture", balance: ask("balance"), draftBroadcast: ask("draftBroadcast"), unlock: ask("unlock"), quickUnlockProvider: ask("provider"), unlockWithDevice: ask("device"), lockStatus: ask("lockStatus"), onEvent: ask("onEvent") } as unknown as Backend);
+    const backend = guardWhileLocked({ kind: "fixture", balance: ask("balance"), draftBroadcast: ask("draftBroadcast"), unlock: ask("unlock"), quickUnlockProvider: ask("provider"), quickUnlock: ask("device"), lockStatus: ask("lockStatus"), onEvent: ask("onEvent") } as unknown as Backend);
     expect(await backend.balance("w")).toBe("balance");
     closeWalletGate(client);
     const refused = await backend.draftBroadcast(1, 2).catch((e: unknown) => e);
@@ -119,11 +130,54 @@ describe("the lock gate", () => {
     await expect(backend.balance("w")).rejects.toMatchObject({ code: "vault.locked" });
     expect(await backend.unlock({ kind: "passphrase", passphrase: "p" } as never)).toBe("unlock");
     expect(await backend.quickUnlockProvider()).toBe("provider");
-    expect(await backend.unlockWithDevice()).toBe("device");
+    expect(await backend.quickUnlock()).toBe("device");
     expect(await backend.lockStatus()).toBe("lockStatus");
     expect(backend.kind).toBe("fixture");
     expect(asked).toEqual(["balance", "unlock", "provider", "device", "lockStatus"]);
     expect(refusedWhileLocked({ code: "vault.locked", message: "", data: null })).toBe(false);
+  });
+
+  it("lets a PIN unlock and a restore onto a PIN through while locked, and nothing else a PIN does", async () => {
+    const client = new QueryClient();
+    const asked: string[] = [];
+    const ask = (name: string) => async () => (asked.push(name), name);
+    const backend = guardWhileLocked({
+      kind: "fixture",
+      unlock: ask("unlock"),
+      unlockMixingOnly: ask("unlockMixingOnly"),
+      recoverWithMnemonic: ask("recoverWithMnemonic"),
+      changePassphrase: ask("changePassphrase"),
+      setPinBiometric: ask("setPinBiometric"),
+      onEvent: ask("onEvent"),
+    } as unknown as Backend);
+    closeWalletGate(client);
+    const pin = pinCredential("482916");
+    expect(await backend.unlock(pin)).toBe("unlock");
+    expect(await backend.unlockMixingOnly(pin)).toBe("unlockMixingOnly");
+    expect(await backend.recoverWithMnemonic("w", "phrase", "", pin)).toBe("recoverWithMnemonic");
+    await expect(backend.changePassphrase(pin, pinCredential("000000"))).rejects.toMatchObject({ code: "vault.locked" });
+    await expect(backend.setPinBiometric!(pin, true)).rejects.toMatchObject({ code: "vault.locked" });
+    expect(asked).toEqual(["unlock", "unlockMixingOnly", "recoverWithMnemonic"]);
+  });
+
+  it("lets Scan to pay read a code while locked, and still refuses the send it leads to", async () => {
+    const client = new QueryClient();
+    const asked: string[] = [];
+    const ask = (name: string) => async () => (asked.push(name), name);
+    const backend = guardWhileLocked({
+      kind: "fixture",
+      scanQrImage: ask("scanQrImage"),
+      classifyAddress: ask("classifyAddress"),
+      routeLink: ask("routeLink"),
+      draftBroadcast: ask("draftBroadcast"),
+      onEvent: ask("onEvent"),
+    } as unknown as Backend);
+    closeWalletGate(client);
+    expect(await backend.scanQrImage("frame")).toBe("scanQrImage");
+    expect(await backend.classifyAddress("testnet", "x")).toBe("classifyAddress");
+    expect(await backend.routeLink("testnet", "dash:x")).toBe("routeLink");
+    await expect(backend.draftBroadcast(1, 2)).rejects.toMatchObject({ code: "vault.locked" });
+    expect(asked).toEqual(["scanQrImage", "classifyAddress", "routeLink"]);
   });
 
   it("lets a first run read and make its network choice through a gate that never opened (#1867)", async () => {
@@ -146,6 +200,71 @@ describe("the lock gate", () => {
     expect(await backend.quitApp()).toBeNull();
     expect(await backend.restartApp()).toBeNull();
     expect(asked).toEqual(["quitApp", "restartApp"]);
+  });
+
+  it("knows from just before each call that locks the wallet that a lock is under way, and from no other call", async () => {
+    const during: [string, boolean][] = [];
+    const ask = (name: string) => () => (during.push([name, lockAsked()]), new Promise(() => undefined));
+    for (const [name, ...args] of [["lock"], ["autoLock"], ["quitApp"], ["restartApp"], ["restartToUpdate"], ["encryptVault", "p", "g"], ["consoleExecute", "w", " walletlock"], ["consoleExecute", "w", "getbalance"], ["balance", "w"]] as const) {
+      const client = new QueryClient();
+      const backend = guardWhileLocked({ [name]: ask(name) } as unknown as Backend) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+      expect(lockAsked()).toBe(false);
+      void backend[name](...args).catch(() => undefined);
+      closeWalletGate(client);
+      expect(lockAsked()).toBe(false);
+      resetWalletGate();
+    }
+    expect(during).toEqual([["lock", true], ["autoLock", true], ["quitApp", true], ["restartApp", true], ["restartToUpdate", true], ["encryptVault", true], ["consoleExecute", true], ["consoleExecute", false], ["balance", false]]);
+  });
+
+  it("a lock without an answer fails after a while, a first passphrase after longer, a restart never, and all end unknown", async () => {
+    vi.useFakeTimers();
+    const ends: string[] = [];
+    const stop = subscribeLockEnd((how) => ends.push(how));
+    try {
+      const said: string[] = [];
+      const backend = guardWhileLocked({ lock: () => new Promise(() => undefined), restartToUpdate: () => new Promise(() => undefined), encryptVault: () => new Promise(() => undefined) } as unknown as Backend);
+      backend.encryptVault("p", "g").catch((e) => said.push(lockUnanswered(e) ? "passphrase unanswered" : "other"));
+      backend.lock().catch((e) => said.push(lockUnanswered(e) ? "unanswered" : "other"));
+      backend.restartToUpdate().catch(() => said.push("restart"));
+      await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS - 1);
+      expect(said).toEqual([]);
+      expect(lockAsked()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(said).toEqual(["unanswered"]);
+      expect(ends).toEqual(["unknown", "unknown"]);
+      await vi.advanceTimersByTimeAsync(ENCRYPT_ANSWER_MS - LOCK_ANSWER_MS - 1);
+      expect(ends).toHaveLength(2);
+      expect(lockAsked()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(said).toEqual(["unanswered", "passphrase unanswered"]);
+      expect(ends).toEqual(["unknown", "unknown", "unknown"]);
+      expect(lockAsked()).toBe(false);
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("a lock asked for while the status is only being read has its time limit too", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new QueryClient();
+      confirmLockState(client, () => new Promise(() => undefined));
+      const asked: string[] = [];
+      const ask = (name: string) => () => (asked.push(name), new Promise(() => undefined));
+      const backend = guardWhileLocked({ lock: ask("lock"), autoLock: ask("autoLock"), balance: ask("balance") } as unknown as Backend);
+      const said: boolean[] = [];
+      backend.lock().catch((e) => said.push(lockUnanswered(e)));
+      backend.autoLock().catch((e) => said.push(lockUnanswered(e)));
+      await expect(backend.balance("w")).rejects.toMatchObject({ code: "vault.locked" });
+      expect([asked, lockAsked()]).toEqual([["lock", "autoLock"], true]);
+      await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS);
+      expect([said, lockAsked()]).toEqual([[true, true], false]);
+    } finally {
+      disposeConfirm();
+      vi.useRealTimers();
+    }
   });
 
   it("lets the refused open's restore and recover calls and Report a problem through a gate that never opened", async () => {
@@ -475,12 +594,34 @@ describe("the lock gate", () => {
     }),
   );
 
-  it("lets Forgot passphrase read the wallets' names alone while locked, and nothing else read them", async () => {
+  it("answers the wallets' names while locked, and nothing else of them", async () => {
     const client = new QueryClient();
-    const summary = { walletId: "w", name: "Main", balance: { confirmed: 5 }, network: "testnet" };
-    const backend = guardWhileLocked({ listWallets: async () => [summary] } as unknown as Backend);
+    const names = [{ walletId: "w", name: "Main", customName: null, dpnsUsername: null }];
+    const backend = guardWhileLocked({ listWallets: async () => names, walletNames: async () => names } as unknown as Backend);
     closeWalletGate(client);
     await expect(backend.listWallets()).rejects.toMatchObject({ code: "vault.locked" });
     expect(await walletNamesForRecovery(backend)).toEqual([{ walletId: "w", name: "Main" }]);
+    expect(await walletIdsPastLock(backend)).toEqual(["w"]);
+  });
+
+  it("takes dw-app's refusal for its own: neither command ran", () => {
+    expect(refusedWhileLocked({ code: "vault.locked", message: "the wallet is locked", data: { kind: "lockGate" } })).toBe(true);
+    expect(refusedWhileLocked({ code: "vault.locked", message: "", data: null })).toBe(false);
+  });
+
+  it("asks a locked wallet only for what dw-app answers", async () => {
+    const sent: string[] = [];
+    vi.stubGlobal("window", globalThis);
+    mockIPC((command) => (sent.push(command), null));
+    const backends = [new IpcBackend("tauri"), new IpcBackend("fixture")];
+    for (const backend of backends)
+      for (const name of LOCKED_COMMANDS) {
+        const call = (backend as unknown as Record<string, (...args: string[]) => Promise<unknown>>)[name];
+        await call.call(backend, "a", "b", "c", "d", "e").catch(() => undefined);
+      }
+    clearMocks();
+    vi.unstubAllGlobals();
+    expect(sent.length).toBeGreaterThan(LOCKED_COMMANDS.size);
+    expect(sent.filter((command) => !(ANSWERED as readonly string[]).includes(command))).toEqual([]);
   });
 });

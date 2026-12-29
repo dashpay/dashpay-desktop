@@ -2,6 +2,8 @@
 //! asset lock is signed and tracked, before its broadcast; after the
 //! relaunch nothing is funded twice: the step is listed as stuck funding,
 //! which Repair resolves, and a new top-up is refused on it until then.
+//! Row R10b: one killed once Platform took its lock, before anything recorded
+//! it, settles itself.
 
 use super::*;
 use crate::kill9;
@@ -38,29 +40,38 @@ fn fixture_at(dir: tempfile::TempDir, root: &std::path::Path, first: bool) -> Fi
     }
 }
 
-/// Run by the row in a child process: a top-up held once its lock is
-/// tracked, reported with what Platform and the library's calls saw.
+/// Run by the rows in a child process: a top-up held once its lock is
+/// tracked, or once Platform took it, reported with what Platform and the library's calls saw.
 #[test]
 #[ignore = "a child process of the H-03 kill -9 matrix"]
 fn topup_child() {
     let Some(child) = kill9::child(ROW) else {
         return;
     };
-    assert_eq!(child.point, "fund_tracked");
+    let hang = match child.point.as_str() {
+        "fund_tracked" => (Call::Fund, When::Tracked),
+        "applied" => (Call::Apply, When::After),
+        other => panic!("no such point: {other}"),
+    };
     let f = fixture_at(kill9::scratch(&child), &child.root, true);
     let lib = f.stored_fake(None);
-    lib.w().hang = Some((Call::Fund, When::Tracked));
+    lib.w().hang = Some(hang);
     let grant = f.grant(DUFFS + f.fee_bound());
     let (session, wallet, run) = (Arc::clone(&f.session), f.wallet, Arc::clone(&lib));
     let _task = f.session.rt.spawn(async move {
         topup::top_up(&session, wallet, &*run, &b58(identity()), DUFFS, &grant).await
     });
-    kill9::eventually("the top-up's lock is tracked", || {
+    kill9::eventually("the top-up reaches the point", || {
         lib.hung.load(Ordering::SeqCst)
     });
     let w = lib.w();
-    assert!(w.consumed.is_empty());
-    let report = serde_json::json!({ "funds": w.funds, "applies": w.applies });
+    let taken: Vec<String> = w.consumed.iter().map(|o| o.to_string()).collect();
+    assert_eq!(taken.len(), usize::from(hang.0 == Call::Apply));
+    let report = serde_json::json!({
+        "funds": w.funds,
+        "taken": taken,
+        "balance": w.balances[&identity()],
+    });
     drop(w);
     kill9::reached(&child, &report.to_string());
 }
@@ -105,4 +116,36 @@ fn kill9_r10_topup_killed_with_its_lock_tracked_funds_once() {
     assert_eq!(lib.counts(), (1, 0));
     assert!(f.signed(&top_up_step(0, 1)).is_empty());
     assert_eq!(lib.balance(), START_BALANCE);
+}
+
+/// Killed once Platform took the lock: the relaunch reads Platform's proved
+/// state, so the top-up leaves the list with no word from the user, its
+/// credits are added once and the next top-up goes through.
+#[test]
+#[ignore = "H-03 kill -9 matrix (nightly): cargo test -p dw-engine --lib kill9 -- --ignored --skip kill9_finding"]
+fn kill9_r10b_topup_killed_after_platform_took_it_settles_itself() {
+    let (dir, report) = kill9::killed_at(CHILD, ROW, "applied");
+    let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    let root = dir.path().to_path_buf();
+    let f = fixture_at(dir, &root, false);
+    let lib = f.stored_fake(None);
+    {
+        let mut w = lib.w();
+        w.funds = report["funds"].as_u64().unwrap() as u32;
+        w.consumed
+            .insert(report["taken"][0].as_str().unwrap().parse().unwrap());
+        w.balances
+            .insert(identity(), report["balance"].as_u64().unwrap());
+        w.proves_spent = true;
+    }
+    let balance = START_BALANCE + credited(DUFFS);
+    assert_eq!(lib.balance(), balance);
+    assert_eq!(f.status(&top_up_step(0, 0)), Some(DispatchState::Sent));
+    assert_eq!(f.pending(&lib).len(), 1);
+    assert_eq!(f.check(&lib), [true]);
+    assert!(f.pending(&lib).is_empty());
+    assert_eq!(counted(f.finish(&lib)), (0, 0, 0));
+    assert_eq!(lib.counts().1, 0, "not submitted again");
+    f.top_up(&lib, DUFFS).unwrap();
+    assert_eq!(lib.balance(), balance + credited(DUFFS));
 }

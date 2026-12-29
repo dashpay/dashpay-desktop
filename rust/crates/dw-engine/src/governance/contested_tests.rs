@@ -49,8 +49,8 @@ use super::super::records::{
 };
 use super::super::{Governance, GovernanceError};
 use super::{
-    Broadcast, Cast, NameVoteNet, Refusal, broadcast_outcome, consensus, platform_order,
-    proof_outcome, refusal, set_votes_used,
+    Broadcast, CONTEST_PAGE_SIZE, Cast, EndDatePage, NameVoteNet, Refusal, broadcast_outcome,
+    consensus, platform_order, proof_outcome, refusal, set_votes_used,
 };
 use crate::events::unix_now;
 use crate::masternode_keys::MasternodeKeyRole;
@@ -90,6 +90,8 @@ const LABEL: &str = "c0ntest";
 #[derive(Default)]
 pub(crate) struct FakeNames {
     ends: Mutex<BTreeMap<String, u64>>,
+    ends_ms: Mutex<BTreeMap<String, u64>>,
+    non_dpns_ends_ms: Mutex<Vec<u64>>,
     polls: Mutex<HashMap<String, Poll>>,
     votes: Mutex<HashMap<[u8; 32], BTreeMap<String, NameChoice>>>,
     nonces: Mutex<HashMap<[u8; 32], u64>>,
@@ -169,6 +171,57 @@ impl ContestNet for FakeNames {
 impl NameVoteNet for FakeNames {
     fn votes_allowed(&self) -> u32 {
         5
+    }
+
+    async fn end_date_page(
+        &self,
+        start_ms: u64,
+        inclusive: bool,
+        limit: u16,
+    ) -> Result<EndDatePage, PlatformError> {
+        self.up()?;
+        let ms_map = lock(&self.ends_ms);
+        let mut items: Vec<(u64, Option<String>)> = lock(&self.ends)
+            .iter()
+            .map(|(l, &s)| {
+                let ms = ms_map
+                    .get(l)
+                    .copied()
+                    .unwrap_or_else(|| s.saturating_mul(1000));
+                (ms, Some(l.clone()))
+            })
+            .collect();
+        for (l, &ms) in ms_map.iter() {
+            if !lock(&self.ends).contains_key(l) {
+                items.push((ms, Some(l.clone())));
+            }
+        }
+        for &ms in lock(&self.non_dpns_ends_ms).iter() {
+            items.push((ms, None));
+        }
+        items.retain(|(ms, _)| {
+            if inclusive {
+                *ms >= start_ms
+            } else {
+                *ms > start_ms
+            }
+        });
+        items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        items.truncate(usize::from(limit));
+        let last_ms = items.last().map(|(ms, _)| *ms);
+        let distinct_ts: HashSet<u64> = items.iter().map(|(ms, _)| *ms).collect();
+        let single_ts_saturated = distinct_ts.len() == 1 && items.len() >= usize::from(limit);
+        let mut dpns: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        for (ms, label) in items {
+            if let Some(label) = label {
+                dpns.entry(ms).or_default().push(label);
+            }
+        }
+        Ok(EndDatePage {
+            dpns,
+            last_ms,
+            single_ts_saturated,
+        })
     }
 
     async fn votes_of(
@@ -413,7 +466,7 @@ fn contested_names_lists_open_contests_and_the_wallets_voters() {
     });
     let names =
         n.f.engine
-            .block_on(n.gov.contested_names(n.f.wallet))
+            .block_on(n.gov.contested_names(n.f.wallet, None))
             .unwrap();
     assert_eq!(
         names.contests,
@@ -459,7 +512,10 @@ fn contested_names_lists_open_contests_and_the_wallets_voters() {
         poll.verified = false;
         poll.labels.clear();
     }
-    let fallback = n.f.engine.block_on(n.gov.contested_names(wallet)).unwrap();
+    let fallback =
+        n.f.engine
+            .block_on(n.gov.contested_names(wallet, None))
+            .unwrap();
     assert_eq!(
         fallback
             .contests
@@ -580,7 +636,7 @@ fn vote_name_casts_one_transition_per_masternode() {
 
     let names =
         n.f.engine
-            .block_on(n.gov.contested_names(n.f.wallet))
+            .block_on(n.gov.contested_names(n.f.wallet, None))
             .unwrap();
     let used: Vec<_> = (names.voters.iter())
         .map(|v| {
@@ -664,7 +720,7 @@ fn whole_call_errors_leave_the_grant_unused() {
         ));
         assert_eq!(e.unwrap_err().code(), "invalid_argument");
     }
-    let names = n.f.engine.block_on(n.gov.contested_names(n.f.wallet));
+    let names = n.f.engine.block_on(n.gov.contested_names(n.f.wallet, None));
     assert_eq!(names.unwrap_err().code(), "governance.list_unavailable");
     *lock(&n.f.session.governance.name_list) = list;
     assert!(lock(&n.net.sent).is_empty());
@@ -742,7 +798,7 @@ fn refusals_are_reported_per_masternode() {
     }
     let names =
         n.f.engine
-            .block_on(n.gov.contested_names(n.f.wallet))
+            .block_on(n.gov.contested_names(n.f.wallet, None))
             .unwrap();
     let used = |i: usize| {
         names.voters[i]
@@ -1109,7 +1165,7 @@ fn refusals_map_from_platforms_consensus_errors() {
 #[allow(dead_code)]
 fn the_name_calls_are_send(g: &Governance, wallet: crate::WalletId) {
     fn send<T: Send>(_: T) {}
-    send(g.contested_names(wallet));
+    send(g.contested_names(wallet, None));
     send(g.vote_name(
         wallet,
         String::new(),
@@ -1117,4 +1173,153 @@ fn the_name_calls_are_send(g: &Governance, wallet: crate::WalletId) {
         Vec::new(),
         String::new(),
     ));
+}
+
+fn simple_open_poll() -> Poll {
+    Poll {
+        winner: None,
+        verified: true,
+        contenders: vec![(ID1.into(), Some(1))],
+        lock_votes: Some(0),
+        abstain_votes: Some(0),
+        labels: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn contested_names_paginates_past_100_with_ties_and_non_dpns_polls() {
+    let n = names();
+    let base_ms = (unix_now() + 7200) * 1000;
+    let total = 125usize;
+    let mut expected = Vec::with_capacity(total);
+    {
+        lock(&n.net.ends).clear();
+        let mut ends_ms = lock(&n.net.ends_ms);
+        let mut polls = lock(&n.net.polls);
+        polls.clear();
+        let mut non_dpns = lock(&n.net.non_dpns_ends_ms);
+        for i in 0..total {
+            // Put a 4-way millisecond tie right across the first page boundary (48..52).
+            let ms = if (48..52).contains(&i) {
+                base_ms + 48_000
+            } else {
+                base_ms + (i as u64) * 1000
+            };
+            let label = format!("name-{i:03}");
+            ends_ms.insert(label.clone(), ms);
+            polls.insert(label.clone(), simple_open_poll());
+            expected.push((ms, label));
+        }
+        // Interleave non-DPNS polls so Drive's 100-item limit splits mid-stream.
+        for j in 0..35u64 {
+            non_dpns.push(base_ms + j * 500 + 250);
+        }
+    }
+    expected.sort();
+
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    let mut pages = 0usize;
+    loop {
+        let page =
+            n.f.engine
+                .block_on(n.gov.contested_names(n.f.wallet, cursor))
+                .unwrap();
+        pages += 1;
+        assert!(page.contests.len() <= CONTEST_PAGE_SIZE);
+        for c in page.contests {
+            seen.push(c.label);
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+        assert!(pages < 10, "too many pages");
+    }
+    let expected_labels: Vec<String> = expected.into_iter().map(|(_, l)| l).collect();
+    assert_eq!(pages, 3);
+    assert_eq!(seen, expected_labels);
+}
+
+#[test]
+fn contested_names_exact_page_multiple_has_no_trailing_cursor() {
+    let n = names();
+    let base_ms = (unix_now() + 7200) * 1000;
+    {
+        lock(&n.net.ends).clear();
+        let mut ends_ms = lock(&n.net.ends_ms);
+        let mut polls = lock(&n.net.polls);
+        polls.clear();
+        for i in 0..CONTEST_PAGE_SIZE {
+            let label = format!("exact-{i:02}");
+            ends_ms.insert(label.clone(), base_ms + (i as u64) * 1000);
+            polls.insert(label, simple_open_poll());
+        }
+    }
+    let page =
+        n.f.engine
+            .block_on(n.gov.contested_names(n.f.wallet, None))
+            .unwrap();
+    assert_eq!(page.contests.len(), CONTEST_PAGE_SIZE);
+    assert_eq!(page.next_cursor, None);
+}
+
+#[test]
+fn contested_names_rejects_malformed_cursor() {
+    let n = names();
+    for bad in [
+        "",
+        "notanumber:alice",
+        "12345:",
+        "12345:bad:colon",
+        "12345:has space",
+    ] {
+        let err =
+            n.f.engine
+                .block_on(n.gov.contested_names(n.f.wallet, Some(bad.into())))
+                .unwrap_err();
+        assert_eq!(err.code(), "invalid_argument", "cursor {bad:?}");
+    }
+}
+
+#[test]
+fn contested_names_errors_when_single_timestamp_saturates_drive_limit() {
+    let n = names();
+    let ts_ms = (unix_now() + 7200) * 1000;
+    {
+        lock(&n.net.ends).clear();
+        let mut ends_ms = lock(&n.net.ends_ms);
+        let mut polls = lock(&n.net.polls);
+        polls.clear();
+        for i in 0..105usize {
+            let label = format!("same-{i:03}");
+            ends_ms.insert(label.clone(), ts_ms);
+            polls.insert(label, simple_open_poll());
+        }
+    }
+    let err =
+        n.f.engine
+            .block_on(n.gov.contested_names(n.f.wallet, None))
+            .unwrap_err();
+    assert_eq!(err.code(), "platform.unavailable");
+}
+
+#[test]
+fn contested_names_errors_when_drive_page_cap_exceeded() {
+    let n = names();
+    let base_ms = (unix_now() + 7200) * 1000;
+    {
+        lock(&n.net.ends).clear();
+        lock(&n.net.polls).clear();
+        let mut non_dpns = lock(&n.net.non_dpns_ends_ms);
+        // More than MAX_DRIVE_PAGES * ENDS_PAGE distinct non-DPNS timestamps.
+        for i in 0..25_000u64 {
+            non_dpns.push(base_ms + i * 10);
+        }
+    }
+    let err =
+        n.f.engine
+            .block_on(n.gov.contested_names(n.f.wallet, None))
+            .unwrap_err();
+    assert_eq!(err.code(), "platform.unavailable");
 }

@@ -1143,6 +1143,62 @@ async fn a_rebalance_whose_input_was_withdrawn_before_ready_sends_no_entry() {
     assert_eq!(*wallet.signs.lock().unwrap(), 0);
 }
 
+/// An `inv` is answered with one `getdata` for its distinct queues, at
+/// most a hundred of them.
+#[tokio::test]
+async fn an_inv_is_answered_once_per_queue_and_bounded() {
+    let mn = Mn::new().await;
+    let wallet = TestWallet::with_coins(1, LARGER);
+    let (stop_tx, stop) = watch::channel(false);
+    let p = rebalance_params(&mn, wallet.entry(RebalanceKind::Demotion));
+    let hashes = |count: u32| -> Vec<[u8; 32]> {
+        (0..count)
+            .map(|i| {
+                let mut hash = [0; 32];
+                hash[..4].copy_from_slice(&i.to_le_bytes());
+                hash
+            })
+            .collect()
+    };
+    let server = async {
+        let mut conn = mn.peer.accept().await.unwrap();
+        conn.recv_command("dsa").await.unwrap();
+        conn.send(
+            "dssu",
+            &status(
+                StatusUpdateKind::Accepted,
+                PoolState::Queue,
+                PoolMessage::NoError,
+            ),
+        )
+        .await
+        .unwrap();
+        let mut repeated = hashes(3);
+        repeated.extend(hashes(4));
+        for (announced, requested) in [
+            (hashes(100), hashes(100)),
+            (hashes(50_000), hashes(100)),
+            (repeated, hashes(4)),
+        ] {
+            conn.send(INV, &encode_dsq_inventory(&announced))
+                .await
+                .unwrap();
+            let getdata = conn.recv_command(GETDATA).await.unwrap();
+            let got = decode_dsq_inv(&getdata.payload).unwrap();
+            assert!(
+                got == requested,
+                "{} announced, {} requested",
+                announced.len(),
+                got.len()
+            );
+        }
+        stop_tx.send(true).unwrap();
+        conn
+    };
+    let (_conn, outcome) = tokio::join!(server, run_session(&wallet, p, |_| {}, stop));
+    assert_eq!(outcome, SessionOutcome::Failed(SessionFailure::Cancelled));
+}
+
 /// A demotion promises ten outputs: with nine scripts it sends no entry
 /// and gives the nine back.
 #[tokio::test]

@@ -305,6 +305,12 @@ pub struct VotingMasternode {
     /// other masternode of the list holds (MG-02 D49).
     pub current_vote: Option<VoteOutcome>,
     pub vote_time: Option<i64>,
+    /// When the network takes its next vote on the proposal: an hour after
+    /// it took the current one, as far as the wallet knows (`too_often`
+    /// before).
+    pub change_after: Option<i64>,
+    /// Its latest vote cast here, when no peer took it.
+    pub unsent_vote: Option<UnsentVote>,
     /// Masternodes of the tip list holding the voting key, this one
     /// included. Past one, the key's votes are not told apart by
     /// masternode until their collateral is resolved.
@@ -313,6 +319,15 @@ pub struct VotingMasternode {
     /// masternodes; `None` for a key one masternode holds.
     pub key_last_vote: Option<VoteOutcome>,
     pub key_last_vote_time: Option<i64>,
+}
+
+/// A vote cast in this wallet that no peer took (MG-05 §5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsentVote {
+    pub outcome: VoteOutcome,
+    /// The voting deadline passed first, or its key changed: it is not sent
+    /// any more. Else it waits for a peer, and is the current vote.
+    pub missed: bool,
 }
 
 /// Core `voteraw`'s arguments.
@@ -439,6 +454,9 @@ pub struct ContestedNames {
     pub voters: Vec<NameVoter>,
     /// The votes a masternode has per poll: one and its changes (§4).
     pub votes_allowed: u32,
+    /// Cursor for the next page of open contests, or `None` when no more
+    /// open contests follow this page.
+    pub next_cursor: Option<String>,
 }
 
 /// One masternode's vote of a `vote_name` batch (MG-07 §1, §3).

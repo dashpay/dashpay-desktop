@@ -1,17 +1,14 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixtureUrl, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 import { checkArea, PSEUDO } from "./pseudo";
 
 // Localization (MP-14): Home under the two pseudo-locales (./pseudo.ts): the balance hero in each
 // sync state, its breakdown and Core line, discreet mode, the shortcuts, the History header and its
-// loading, failed and hidden states, the protocol advisory banner, and the Unfinished transfers card
+// loading, failed and hidden states, the protocol advisory banner, and the transfers needing attention
 // and sheet. The history rows themselves are Activity's and stay out of these roots.
 
 /** Formatted Dash amounts ("0.50 tDASH", "30.19698287", "#.##"), and the sync line's empty state. */
-const DATA = [/^[+-]?[\p{Nd}.,٫٬\s•*#]+( (t?DASH|mDASH|μDASH|duffs))?$/u, /^[—…]$/, /^[0-9a-f]+…[0-9a-f]+$/];
-
-/** Engine text, not translated in 1.0 (`errorMessage`): the failed read's message. */
-const ENGINE = [/^fixture: /];
+const DATA = [/^\u2066?[+\u2212-]?[\p{Nd}.,٫٬\s•*#<\u2060\u2069]+( (t?DASH|mDASH|μDASH|duffs))?$/u, /^[—…]$/, /^[0-9a-f]+…[0-9a-f]+$/];
 
 const BAND = ["hero-band"];
 const HISTORY = ["history-header"];
@@ -101,7 +98,7 @@ export const STATES: Record<string, State> = {
   unavailable: { scenario: "funded", extra: "&fail=balance:none", roots: BAND, go: (page) => expect(page.getByTestId("hero-amount")).toHaveClass(/hero-unknown/) },
   "pool-failed": { scenario: "funded", extra: "&fail=platform_addresses:none", roots: BAND, go: (page) => expect(page.getByTestId("breakdown-platform")).toContainText("—") },
   "pool-loading": { scenario: "funded", extra: "&hold=shielded_status", roots: BAND, go: (page) => expect(page.getByTestId("breakdown-shielded")).toContainText("…") },
-  "history-failed": { scenario: "funded", extra: "&fail=history_page:none", roots: [...HISTORY, "history-error"], data: ENGINE, go: (page) => page.getByTestId("history-error").waitFor() },
+  "history-failed": { scenario: "funded", extra: "&fail=history_page:none", roots: [...HISTORY, "history-error"], go: (page) => page.getByTestId("history-error").waitFor() },
   "history-loading": { scenario: "funded", extra: "&hold=history_page", roots: [...HISTORY, "history-loading"], go: (page) => page.getByTestId("history-loading").waitFor() },
   advisory: { scenario: "protocol-upgraded", roots: ["protocol-advisory-banner"], go: (page) => page.getByTestId("protocol-advisory-banner").waitFor() },
   "advisory-open-failed": {
@@ -113,18 +110,24 @@ export const STATES: Record<string, State> = {
       await page.getByTestId("protocol-advisory-error").waitFor();
     },
   },
-  "unfinished-card": { scenario: "recovery-restored-mixed", roots: ["unfinished-card"], go: (page) => page.getByTestId("unfinished-text").waitFor() },
+  "transfer-attention": { scenario: "recovery-restored-mixed", roots: ["transfer-attention"], go: (page) => page.getByTestId("restored-checking").waitFor() },
+  "pending-sheet": {
+    scenario: "recovery-restored-mixed",
+    roots: ["balance-info-sheet"],
+    go: (page) => page.getByTestId("breakdown-shielded").click().then(() => page.getByTestId("pending-shielded").waitFor()),
+  },
   "unfinished-sheet": {
     scenario: "recovery-restored-mixed",
     roots: ["unfinished-sheet"],
     go: async (page) => {
+      await page.getByTestId("breakdown-shielded").click();
       await page.getByTestId("unfinished-details").click();
       await expect(page.getByTestId("unfinished-row")).toHaveCount(3);
     },
   },
 };
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   for (const pseudo of PSEUDO)
     for (const [name, state] of Object.entries(STATES))
       test(`Home ${name} shows only catalog text under ${pseudo[0]}, fits, and passes axe, ${theme}`, async ({ page }, info) => {
@@ -238,8 +241,8 @@ test.describe("amounts keep their order under ar-XB", () => {
 
     const note = page.getByRole("tooltip");
     await expect(note).toContainText(/·.*·/);
-    const pendingStart = await span(note, /demrifnocnU|Unconfirmed/);
-    const pendingEnd = await span(note, /ecnalab|balance/);
+    const pendingStart = await span(note, /dedulcnI|Included/);
+    const pendingEnd = await span(note, /smrifnoc|confirms/);
     const immature = await span(note, /2\.00/);
     const immatureWord = await span(note, /erutammi|immature/);
     const locked = await span(note, /10\.00/);
@@ -259,8 +262,9 @@ test.describe("amounts keep their order under ar-XB", () => {
   });
 
 
-  test("an Unfinished transfers row's amount comes before its unit", async ({ page }) => {
+  test("a pending transfers row's amount comes before its unit", async ({ page }) => {
     await openHome(page, "recovery-restored-mixed", "light", "ar-XB");
+    await page.getByTestId("breakdown-shielded").click();
     await page.getByTestId("unfinished-details").click();
     const amount = page.getByTestId("unfinished-row-amount").first();
     await expect(amount).toContainText(/\p{Nd}/u);

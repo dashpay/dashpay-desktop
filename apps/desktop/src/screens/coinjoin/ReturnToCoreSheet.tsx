@@ -18,7 +18,7 @@ import {
   returnResultText,
   type ReturnToCoreFlow,
 } from "../../coinjoin/move";
-import { useCoinJoinAmount, useMaskedAmount } from "../../coinjoin/queries";
+import { useMaskedAmount } from "../../coinjoin/queries";
 import { useDisplay } from "../../format/display";
 import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
@@ -27,15 +27,13 @@ import { GrantSheet } from "../tools/common";
 export function ReturnToCoreSheet({ flow, network }: { flow: ReturnToCoreFlow; network: NetworkInfo }) {
   const t = useT();
   useModel(flow);
-  const plain = useCoinJoinAmount(network);
   const masked = useMaskedAmount(network);
-  const amount = (duffs: number) => masked ?? plain(duffs);
   const display = useDisplay(network);
-  const exact = (duffs: number) => masked ?? `${display.full(duffs)} ${display.name}`;
+  const exact = (duffs: number) => masked ?? display.withUnit(duffs);
   const outcomeId = useId();
   if (!flow.open) return <GrantSheet grants={flow.grants} />;
   const { step, plan, result } = flow;
-  const outcome = step === "done" && result ? returnResultText(result, amount) : null;
+  const outcome = step === "done" && result ? returnResultText(result, exact) : null;
   const close = (
     <DashButton variant="filledBlue" size="large" data-testid="return-to-core-close" data-result-action={outcome?.kind === "unknown" && flow.resent === "resolved" ? "" : undefined} aria-describedby={outcome ? `${outcomeId}-title ${outcomeId}-text` : undefined} onClick={() => flow.close()}>
       {MOVE_COPY.close}
@@ -43,7 +41,7 @@ export function ReturnToCoreSheet({ flow, network }: { flow: ReturnToCoreFlow; n
   );
   return (
     <>
-      <Sheet title={RETURN_COPY.title} width="small" testId="return-to-core-sheet" onClose={() => flow.close()}>
+      <Sheet title={RETURN_COPY.title} width="small" testId="return-to-core-sheet" grants={flow.grants} onClose={() => flow.close()}>
         <div className="coinjoin-move-body" data-testid="return-to-core-body" data-step={step} data-outcome={outcome?.kind}>
           {step === "plan" && (
             <p className="sheet-text" role="status">
@@ -61,12 +59,12 @@ export function ReturnToCoreSheet({ flow, network }: { flow: ReturnToCoreFlow; n
               <p className="sheet-text">{RETURN_COPY.confirm.message}</p>
               <ReviewSummary
                 testId="return-to-core-plan"
+                action="return"
                 source="mixed"
                 destination={RETURN_COPY.confirm.destinationCore}
                 destinationId="return-to-core-destination"
                 received={BigInt(planReceives(plan)) * CREDITS_PER_DUFF}
                 receivedId="return-to-core-receive"
-                receivedBound="about"
                 taken={BigInt(plan.total) * CREDITS_PER_DUFF}
                 takenId="return-to-core-amount"
                 duffs={exact}
@@ -89,7 +87,7 @@ export function ReturnToCoreSheet({ flow, network }: { flow: ReturnToCoreFlow; n
                 <DashButton variant="tintedGray" size="large" data-testid="return-to-core-cancel" disabled={flow.running} onClick={() => flow.close()}>
                   {MOVE_COPY.confirm.cancel}
                 </DashButton>
-                <DashButton variant="filledBlue" size="large" data-testid="return-to-core-confirm" disabled={flow.running} onClick={() => void flow.returnNow()}>
+                <DashButton variant="filledBlue" size="large" data-testid="return-to-core-confirm" arm disabled={flow.running} onClick={() => void flow.returnNow()}>
                   {RETURN_COPY.confirm.action}
                 </DashButton>
               </div>
@@ -111,7 +109,7 @@ export function ReturnToCoreSheet({ flow, network }: { flow: ReturnToCoreFlow; n
             </>
           )}
           {(step === "running" || outcome?.kind === "done") && (
-            <TransferOutcome kind={network.kind} prefix="return-to-core" detailsOpen={step === "running"} success={outcome?.kind === "done"}
+            <TransferOutcome kind={network.kind} prefix="return-to-core" success={outcome?.kind === "done"}
               title={result && outcome?.kind === "done"
                 ? t("transfer.outcome.sentToWallet")
                 : RETURN_COPY.running.title}

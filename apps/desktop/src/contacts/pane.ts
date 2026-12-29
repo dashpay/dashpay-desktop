@@ -5,7 +5,7 @@
 
 import type { ActivityFilterName, ContactActivityItem, ContactSummaryInfo, CostTable, PrivateContactDetails } from "../api/generated/types";
 import { t } from "../i18n";
-import { relationTitle, shownName } from "./model";
+import { fullName, relationTitle, shownName } from "./model";
 
 /** What the pane offers (D2): a request to answer, one sent, a contact, or an ignored sender. */
 export type PaneActions =
@@ -17,15 +17,16 @@ export type PaneActions =
   | { kind: "none" };
 
 /** The actions of `c`'s relation; `hasKeys` is whether the main identity has its DashPay keys
- * (`undefined` while unknown: Accept stays offered and the engine refuses if need be). */
-export function paneActions(c: Pick<ContactSummaryInfo, "relation" | "channel">, hasKeys: boolean | undefined): PaneActions {
+ * (`undefined` while unknown: Accept stays offered and the engine refuses if need be), `keysFirst` why
+ * the wallet can sign nothing. */
+export function paneActions(c: Pick<ContactSummaryInfo, "relation" | "channel" | "displayName" | "username" | "alias" | "contact">, hasKeys: boolean | undefined, keysFirst: string | null = null): PaneActions {
   switch (c.relation) {
     case "pendingIncoming":
-      return { kind: "request", acceptBlocked: hasKeys === false ? t("contacts.pane.enableFirst") : null };
+      return { kind: "request", acceptBlocked: keysFirst ?? (hasKeys === false ? t("contacts.pane.enableFirst") : null) };
     case "pendingOutgoing":
       return { kind: "sent" };
     case "contact":
-      return { kind: "contact", payBlocked: c.channel === "broken" ? t("contacts.pane.broken") : null, payNote: payNote(c.channel) };
+      return { kind: "contact", payBlocked: c.channel === "broken" ? t("contacts.pane.cantPay", { name: payeeName(c) }) : null, payNote: payNote(c.channel) };
     case "ignored":
       return { kind: "ignored" };
     default:
@@ -33,18 +34,16 @@ export function paneActions(c: Pick<ContactSummaryInfo, "relation" | "channel">,
   }
 }
 
+/** Who a held-back Pay names: the display name, else the `@username`. */
+function payeeName(c: Pick<ContactSummaryInfo, "displayName" | "username" | "alias" | "contact">): string {
+  return shownName({ ...c, alias: null });
+}
+
 /** D9, by the DIP-15 channel: only a broken one holds Pay back (DP3-01 D19: a payment finishes a
- * channel's setup); the others say why a payment may not go through yet. */
+ * channel's setup, so one still being set up says nothing); one not set up says a payment may not go
+ * through yet. */
 export function payNote(channel: ContactSummaryInfo["channel"]): string | null {
-  switch (channel) {
-    case "ready":
-    case "broken":
-      return null;
-    case "setupPending":
-      return t("contacts.pane.setupPending");
-    case "notEstablished":
-      return t("contacts.pane.notEstablished");
-  }
+  return channel === "notEstablished" ? t("contacts.pane.notEstablished") : null;
 }
 
 /** The private details' form (D7), from what the engine holds. */
@@ -106,5 +105,5 @@ export function activityRow(item: ContactActivityItem): { title: string; signed:
 
 /** D14: what the detail slot announces when the selection changes. */
 export function selectionAnnouncement(c: Pick<ContactSummaryInfo, "alias" | "displayName" | "username" | "contact" | "relation"> | null): string {
-  return c ? t("contacts.pane.announce", { name: shownName(c), relation: relationTitle(c.relation) }) : "";
+  return c ? t("contacts.pane.announce", { name: fullName(c), relation: relationTitle(c.relation) }) : "";
 }

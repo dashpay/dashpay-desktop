@@ -62,11 +62,22 @@ export const SPL_TOKENS: Record<string, { symbol: string; assetId: string }> = {
   Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: { symbol: "USDT", assetId: "SOL.USDT-Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB" },
 };
 
+type LinkToken = { chain: string; symbol: string; assetId: string; contract: string; decimals: number };
+/** Tokens a TON, Sui or TRON link can name by contract, as the catalog lists them. */
+export const LINK_TOKENS: readonly LinkToken[] = [
+  { chain: "TON", symbol: "USDT", contract: "EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs", decimals: 6 },
+  { chain: "SUI", symbol: "USDC", contract: "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC", decimals: 6 },
+  { chain: "TRON", symbol: "USDT", contract: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", decimals: 6 },
+].map((token) => ({ ...token, assetId: `${token.chain}.${token.symbol}-${token.contract}` }));
+
 /** USDC and USDT on these chains use 6 decimals. */
 function evmToken(chain: string, contract: string): ExternalCryptoOption | null {
   const suffix = `-${contract.toUpperCase()}`;
   return EVM_CHOICES.find((c) => c.chain === chain && c.assetId.toUpperCase().endsWith(suffix)) ?? null;
 }
+
+/** The network of a 0x address that comes without one. */
+const ANY_EVM = "Ethereum / EVM";
 
 const BASE58 = /^[1-9A-HJ-NP-Za-km-z]+$/;
 const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
@@ -126,9 +137,11 @@ function isDashLike(text: string): boolean {
   return DASH_URI.test(text) || DASH_LIKE_BASE58.test(text) || DASH_LIKE_BECH32.test(text);
 }
 
+/** Names in lower case: a QR code is often all capitals (`BITCOIN:BC1…?AMOUNT=…`), which makes it smaller. */
 function parseQuery(raw: string): URLSearchParams {
   const q = raw.indexOf("?");
-  return new URLSearchParams(q >= 0 ? raw.slice(q + 1) : "");
+  const params = new URLSearchParams(q >= 0 ? raw.slice(q + 1).replace(/&amp;/gi, "&") : "");
+  return new URLSearchParams([...params].map(([key, value]) => [key.toLowerCase(), value]));
 }
 
 function stripQuery(raw: string): string {
@@ -136,31 +149,141 @@ function stripQuery(raw: string): string {
   return (q >= 0 ? raw.slice(0, q) : raw).trim();
 }
 
-function parsePositiveAmount(raw: string | null): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) return null;
-  if (!(Number(trimmed) > 0)) return null;
-  return trimmed.startsWith(".") ? `0${trimmed}` : trimmed;
+/** A link's scheme, address and parameters, whatever separates them; a bare address has no scheme. */
+function splitLink(raw: string): { scheme?: string; address: string; params: [string, string][] } {
+  const [, scheme, rest] = /^(?:([a-z][a-z0-9+.-]*):(?:\/\/)?)?(.*)$/is.exec(raw.trim())!;
+  const [address, ...params] = rest.split(/[?&;#]/);
+  return { scheme: scheme?.toLowerCase(), address, params: [...new URLSearchParams(params.join("&"))].map(([key, value]) => [key, value.trim()]) };
 }
 
-function weiToDecimal(raw: string | null, decimals = 18): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  // EIP-681 `value` may be in scientific notation like `1e18` or plain integer wei.
-  if (/^\d+(?:\.\d+)?[eE]\+?\d+$/.test(trimmed)) {
-    const n = Number(trimmed);
-    if (!Number.isFinite(n) || n <= 0) return null;
-    const eth = n / 10 ** decimals;
-    return eth > 0 ? String(Number(eth.toPrecision(8))) : null;
+/** Chains whose exchanges give customers one shared address and tell them apart by a tag, memo or comment. */
+const MEMO_CHAINS = new Set(["XRP", "STELLAR", "TON", "THOR", "MAYA"]);
+
+export function chainUsesMemo(chain: string): boolean {
+  return MEMO_CHAINS.has(chain.toUpperCase());
+}
+
+/** The links read below, and Stellar's. Not Bitcoin's, Litecoin's or Dogecoin's: a memo there is a note to the
+ * payer, and none is ever sent. */
+const MEMO_SCHEMES = new Set([
+  "ethereum", "solana", "bitcoincash", "zcash", "ripple", "xrpl", "web+cardano", "cardano", "tron", "ton", "sui", "near", "stellar", "web+stellar",
+]);
+/** What tells the payee whose payment it is, by `memoKey`: Solana Pay's `reference` and Sui's `nonce` too. */
+const MEMO_PARAMS = new Set(["dt", "tag", "destinationtag", "invoiceid", "memo", "memoid", "text", "comment", "bin", "data", "reference", "nonce", "opreturn", "opreturnraw"]);
+/** A parameter's name in one spelling: any case, `memo_id`, Zcash's numbered `memo.1`. */
+const memoKey = (key: string) => key.toLowerCase().replace(/\.\d+$|[_-]/g, "");
+/** An XRP X-address and a Stellar M-address hold the tag inside the address. */
+const TAGGED_ADDRESS = /^(?:X[1-9A-HJ-NP-Za-km-z]{46}|M[A-Z2-7]{68})$/;
+/** An account, or a contract's address. */
+const STELLAR_ADDRESS = /^[GC][A-Z2-7]{55}$/;
+
+/** A Stellar address ends in its own CRC16 (XMODEM, low byte first). */
+function stellarChecksumOk(address: string): boolean {
+  let bits = 0, held = 0;
+  const bytes: number[] = [];
+  for (const ch of address) {
+    held = ((held << 5) | "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(ch)) & 0xfff;
+    bits += 5;
+    if (bits >= 8) bytes.push((held >> (bits -= 8)) & 0xff);
   }
-  if (!/^\d+$/.test(trimmed)) return null;
-  const padded = trimmed.padStart(decimals + 1, "0");
-  const split = padded.length - decimals;
-  const whole = padded.slice(0, split).replace(/^0+/, "") || "0";
-  const frac = padded.slice(split).replace(/0+$/, "");
+  let crc = 0;
+  for (const byte of bytes.slice(0, 33)) {
+    crc ^= byte << 8;
+    for (let i = 0; i < 8; i++) crc = ((crc << 1) ^ (crc & 0x8000 ? 0x1021 : 0)) & 0xffff;
+  }
+  return bytes[33] === (crc & 0xff) && bytes[34] === crc >> 8;
+}
+
+/** A link or address with a tag or memo in it. The swap providers take an address alone, so paying
+ * it would lose the tag: it is refused, never read as the address without it. */
+export function carriesMemo(raw: string): boolean {
+  if (isDashLike(raw.trim())) return false;
+  const { scheme, address, params } = splitLink(raw);
+  if (scheme ? !MEMO_SCHEMES.has(scheme) : !TAGGED_ADDRESS.test(address) && !STELLAR_ADDRESS.test(address) && matchBareAddress(address) === null) return false;
+  if (TAGGED_ADDRESS.test(address)) return true;
+  // An Ethereum link's nonce only counts the payer's transactions, and `0x` is no data.
+  const empty = (key: string, value: string) => value === "" || (scheme === "ethereum" && (key === "nonce" || (key === "data" && value === "0x")));
+  return params.some(([key, value]) => MEMO_PARAMS.has(memoKey(key)) && !empty(memoKey(key), value));
+}
+
+/** What names a coin in a link, by `memoKey`. Solana's `spl-token` is read with its link (`splMints`). */
+const TOKEN_PARAMS = new Set([
+  "jetton", "jettonaddress", "jettonmaster", "trc20", "erc20", "bep20", "token", "tokenid", "tokenaddress", "tokencontract", "tokensymbol", "contract", "contractaddress", "contractid", "mint", "cointype", "coin",
+  "asset", "assetid", "assetcode", "assetissuer", "reqasset", "issuer", "symbol", "policyid", "propertyid", "mptissuanceid", "category", "c", "nft",
+]);
+
+/** Every different mint a Solana link names, however `spl-token` is spelled. */
+const splMints = (params: [string, string][]) => [...new Set(params.filter(([key]) => memoKey(key) === "spltoken").map(([, value]) => value))];
+
+/** A token contract in one spelling: a TON address by its hash, whichever of its forms; Sui's own coin at `0x2`. */
+function contractKey(chain: string, contract: string): string {
+  if (chain === "SUI") return contract.replace(/^0x0*/i, "0x").toLowerCase();
+  if (chain !== "TON") return contract;
+  const raw = /^0:([0-9a-f]{64})$/i.exec(contract);
+  if (raw) return raw[1].toLowerCase();
+  if (!/^[A-Za-z0-9+/_-]{48}$/.test(contract)) return contract;
+  const bytes = atob(contract.replace(/-/g, "+").replace(/_/g, "/"));
+  return [...bytes.slice(2, 34)].map((ch) => ch.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+}
+
+/** `match`, a chain's own coin as a link was read, as the coin that link names: itself, a token above, or
+ * `null` for any other. Paying the chain's own coin to a link that asks for a token would send the wrong one. */
+function asCoinNamed(match: ExternalCryptoMatch, raw: string): ExternalCryptoMatch | null {
+  const { chain } = match;
+  const { params } = splitLink(raw);
+  const amounts = [...new Set(params.filter(([key]) => key.toLowerCase() === "amount").map(([, value]) => value))];
+  // An XRP link can name an issued token inside its amount: `100/USD/r…`.
+  if (amounts.some((value) => value.includes("/"))) return null;
+  // Two different amounts: neither is filled in, the user enters it.
+  const amount = amounts.length === 1 ? amounts[0] : "";
+  // Bitcoin's kind of link has no tokens: its `currency` is what a price is shown in.
+  const names = (key: string) => TOKEN_PARAMS.has(key) || (key === "currency" && !["BTC", "LTC", "DOGE", "BCH"].includes(chain));
+  const named = params.filter(([key, value]) => names(memoKey(key)) && value !== "").map(([, value]) => value);
+  const own = [match.symbol, match.chainName, match.assetId.split("-")[1]].map((name) => name?.toUpperCase());
+  const isOwn = (name: string) => own.includes(name.toUpperCase()) || (chain === "SUI" && contractKey(chain, name) === "0x2::sui::sui");
+  if (named.every(isOwn)) return amounts.length > 1 ? { ...match, externalAmount: null } : match;
+  const token = LINK_TOKENS.find((t) => t.chain === chain && named.some((name) => contractKey(chain, name) === contractKey(chain, t.contract)));
+  if (!token || !named.every((name) => name.toUpperCase() === token.symbol || contractKey(chain, name) === contractKey(chain, token.contract))) return null;
+  // TON and Sui count a token in its smallest unit. TRON has no rule, so its amount is left to the user.
+  const units = chain === "TRON" ? null : weiToDecimal(/^\d+$/.test(amount) ? amount : null, token.decimals);
+  return { ...match, symbol: token.symbol, assetId: token.assetId, externalAmount: units };
+}
+
+/** An Ethereum or TRON link to a token's contract, which names the payee as `transfer`'s argument. */
+const isTokenCall = (scheme: string | undefined, address: string, params: [string, string][]) =>
+  (scheme === "ethereum" || scheme === "tron") && (/\/transfer$/i.test(address) || params.some(([key]) => key === "uint256" || key === "address"));
+
+/** Why a payment link or address to another chain is refused, or `null`: a tag or memo, or a coin swaps can't send. */
+export function linkRefusal(raw: string): string | null {
+  if (carriesMemo(raw)) return t("dex.address.noMemo");
+  const input = raw.trim();
+  if (isDashLike(input)) return null;
+  const own = readExternal(input);
+  const { scheme, address, params } = splitLink(input);
+  const asksToken = own ? !asCoinNamed(own, input)
+    : (scheme === "solana" && splMints(params).length > 0) || isTokenCall(scheme, address, params);
+  return asksToken ? t("dex.address.unknownToken") : null;
+}
+
+/** `raw` divided by 10^`decimals`, digit for digit: `null` unless it is a number above zero. Takes an exponent, as
+ * EIP-681 allows (`1.5e18`) and as a shop's code writes a small amount (`5e-7`). */
+function exactDecimal(raw: string, decimals = 0): string | null {
+  const m = /^(\d*)(?:\.(\d+))?(?:e([+-]?)0*(\d{1,2}))?$/i.exec(raw.trim());
+  if (!m || m[0].length > 100 || !(m[1] || m[2])) return null;
+  const digits = m[1] + (m[2] ?? "");
+  const point = m[1].length + Number(`${m[3] ?? ""}${m[4] ?? 0}`) - decimals;
+  const whole = (point > 0 ? digits.slice(0, point).padEnd(point, "0") : "").replace(/^0+/, "") || "0";
+  const frac = (point >= 0 ? digits.slice(point) : "0".repeat(-point) + digits).replace(/0+$/, "");
   const out = frac ? `${whole}.${frac}` : whole;
   return out === "0" ? null : out;
+}
+
+const parsePositiveAmount = (raw: string | null): string | null => (raw ? exactDecimal(raw) : null);
+
+/** An amount given in a coin's smallest unit, which has no fraction of its own. */
+function weiToDecimal(raw: string | null, decimals = 18): string | null {
+  const out = raw ? exactDecimal(raw, decimals) : null;
+  return out !== null && (out.split(".")[1] ?? "").length <= decimals ? out : null;
 }
 
 function makeMatch(
@@ -184,8 +307,12 @@ function makeMatch(
   };
 }
 
+/** An address all in capitals whose letter case says nothing, as a QR code holds it: in its usual small letters. */
+const CAPITALS = /^(?:(?:BC1|LTC1|ADDR1|THOR1|MAYA1|U1)[A-Z0-9]+|[QP][A-Z0-9]{41})$/;
+
 function matchBareAddress(raw: string, amount: string | null = null): ExternalCryptoMatch | null {
-  const s = raw.trim();
+  const trimmed = raw.trim();
+  const s = CAPITALS.test(trimmed) ? trimmed.toLowerCase() : trimmed;
   if (!s || isDashLike(s)) return null;
 
   // Bitcoin Bech32 / Taproot (bc1q / bc1p)
@@ -202,7 +329,7 @@ function matchBareAddress(raw: string, amount: string | null = null): ExternalCr
   }
   // EVM 20-byte hex (Ethereum, Arbitrum, Base, Optimism, Polygon, BNB, Avalanche, Gnosis)
   if (/^0x[0-9a-fA-F]{40}$/.test(s)) {
-    return makeMatch("ETH", "Ethereum / EVM", "ETH", "ETH.ETH", s, amount, true);
+    return makeMatch("ETH", ANY_EVM, "ETH", "ETH.ETH", s, amount, true);
   }
   // Litecoin Bech32 / Legacy / P2SH
   if (/^ltc1[a-z0-9]{38,59}$/i.test(s) || /^[LM][1-9A-HJ-NP-Za-km-z]{26,33}$/.test(s)) {
@@ -232,9 +359,9 @@ function matchBareAddress(raw: string, amount: string | null = null): ExternalCr
   if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(s)) {
     return makeMatch("TRON", "TRON", "TRX", "TRON.TRX", s, amount);
   }
-  // TON user-friendly (EQ... / UQ..., 48 chars base64url)
+  // TON user-friendly (EQ... / UQ..., 48 chars base64url). Its coin has been Gram (GRAM) since June 2026.
   if (/^(?:EQ|UQ)[A-Za-z0-9_-]{46}$/.test(s)) {
-    return makeMatch("TON", "TON", "TON", "TON.TON", s, amount);
+    return makeMatch("TON", "TON", "GRAM", "TON.GRAM", s, amount);
   }
   // THORChain (thor1...)
   if (/^thor1[a-z0-9]{38}$/i.test(s)) {
@@ -257,12 +384,18 @@ function matchBareAddress(raw: string, amount: string | null = null): ExternalCr
 
 /**
  * Recognizes an external (non-Dash) cryptocurrency address or payment URI.
- * Returns `null` for Dash addresses, Dash URIs, plain usernames, or unrecognized text.
+ * Returns `null` for Dash addresses, Dash URIs, plain usernames, unrecognized text, or a link it
+ * can't pay as asked (`linkRefusal`).
  */
 export function detectExternalCrypto(raw: string): ExternalCryptoMatch | null {
   const input = raw.trim();
-  if (!input || isDashLike(input)) return null;
+  if (!input || isDashLike(input) || carriesMemo(input)) return null;
+  const match = readExternal(input);
+  return match && asCoinNamed(match, input);
+}
 
+/** `input` as its chain's address and amount, before the coin a link names is read. */
+function readExternal(input: string): ExternalCryptoMatch | null {
   const schemeMatch = /^([a-z][a-z0-9+.-]*):(.*)$/i.exec(input);
   if (schemeMatch) {
     const scheme = schemeMatch[1].toLowerCase();
@@ -270,6 +403,17 @@ export function detectExternalCrypto(raw: string): ExternalCryptoMatch | null {
     const params = parseQuery(rest);
     const body = stripQuery(rest).replace(/^\/\//, "");
     const amount = parsePositiveAmount(params.get("amount"));
+    /** The one value of a parameter: none for one given twice with different values. */
+    const only = (key: string) => (new Set(params.getAll(key).map((value) => value.trim().toLowerCase())).size === 1 ? params.get(key) : null);
+    /** The amount, also given in the smallest unit as `key`, unless any of them differ. */
+    const agreed = (key: string, decimals?: number) => {
+      const other = weiToDecimal(only(key), decimals);
+      if ((params.has(key) && other === null) || (amount !== null && other !== null && amount !== other)) return null;
+      return amount ?? other;
+    };
+
+    /** TON and Sui count `amount` in the smallest unit, unless it is written with a fraction. */
+    const nano = () => (/^\d*\.\d+$/.test(params.get("amount")?.trim() ?? "") ? amount : weiToDecimal(params.get("amount"), 9));
 
     switch (scheme) {
       case "bitcoin": {
@@ -284,25 +428,26 @@ export function detectExternalCrypto(raw: string): ExternalCryptoMatch | null {
         if (fn !== undefined) {
           const evm = EVM_CHAIN_BY_ID[chainId || "1"];
           const token = fn === "transfer" && evm && /^0x[0-9a-fA-F]{40}$/.test(addr) ? evmToken(evm.chain, addr) : null;
-          const to = params.get("address")?.trim() ?? "";
+          const to = only("address")?.trim() ?? "";
           if (!token || !/^0x[0-9a-fA-F]{40}$/.test(to)) return null;
-          return makeMatch(token.chain, evm.chainName, token.symbol, token.assetId, to, amount ?? weiToDecimal(params.get("uint256"), 6));
+          return makeMatch(token.chain, evm.chainName, token.symbol, token.assetId, to, agreed("uint256", 6));
         }
         const recipient = addr;
+        if (params.has("uint256") || params.has("address")) return null;
         if (!/^0x[0-9a-fA-F]{40}$/.test(recipient)) return null;
-        const val = amount ?? weiToDecimal(params.get("value"));
+        const val = agreed("value");
         if (chainId !== undefined) {
           const evm = EVM_CHAIN_BY_ID[chainId];
           if (!evm) return null;
           return makeMatch(evm.chain, evm.chainName, evm.symbol, evm.assetId, recipient, val, true);
         }
-        return makeMatch("ETH", "Ethereum / EVM", "ETH", "ETH.ETH", recipient, val, true);
+        return makeMatch("ETH", ANY_EVM, "ETH", "ETH.ETH", recipient, val, true);
       }
       case "solana": {
         if (!(body.length >= 32 && body.length <= 44 && BASE58.test(body))) return null;
-        const mint = params.get("spl-token");
-        if (mint === null) return makeMatch("SOL", "Solana", "SOL", "SOL.SOL", body, amount);
-        const token = Object.hasOwn(SPL_TOKENS, mint.trim()) ? SPL_TOKENS[mint.trim()] : null;
+        const mints = splMints(splitLink(input).params);
+        if (mints.length === 0) return makeMatch("SOL", "Solana", "SOL", "SOL.SOL", body, amount);
+        const token = mints.length === 1 && Object.hasOwn(SPL_TOKENS, mints[0]) ? SPL_TOKENS[mints[0]] : null;
         return token ? makeMatch("SOL", "Solana", token.symbol, token.assetId, body, amount) : null;
       }
       case "litecoin": {
@@ -336,23 +481,19 @@ export function detectExternalCrypto(raw: string): ExternalCryptoMatch | null {
         return m && m.chain === "ADA" ? m : null;
       }
       case "tron": {
+        if (params.has("uint256") || params.has("address")) return null;
         const m = matchBareAddress(body, amount);
         return m && m.chain === "TRON" ? m : null;
       }
       case "ton": {
-        // Reject comment/payload-bearing TON links: Sell swaps cannot forward destination memos.
-        if (params.get("text") || params.get("bin") || params.get("comment")) return null;
         const addr = body.replace(/^transfer\//i, "");
-        const rawAmt = params.get("amount")?.trim() ?? null;
-        const tonAmount = rawAmt && /^\d+$/.test(rawAmt) ? weiToDecimal(rawAmt, 9) : amount;
-        const m = matchBareAddress(addr, tonAmount);
+        const m = matchBareAddress(addr, nano());
         return m && m.chain === "TON" ? m : null;
       }
       case "sui": {
-        const receiver = params.get("receiver")?.trim() || body;
-        const rawAmt = params.get("amount")?.trim() ?? null;
-        const suiAmount = rawAmt && /^\d+$/.test(rawAmt) ? weiToDecimal(rawAmt, 9) : amount;
-        const m = matchBareAddress(receiver, suiAmount);
+        const receivers = [...params.getAll("receiver"), ...(matchBareAddress(body)?.chain === "SUI" ? [body] : [])].map((value) => value.trim()).filter(Boolean);
+        const receiver = new Set(receivers.map((value) => value.toLowerCase())).size > 1 ? "" : receivers[0] ?? body;
+        const m = matchBareAddress(receiver, nano());
         return m && m.chain === "SUI" ? m : null;
       }
       case "near": {
@@ -367,11 +508,83 @@ export function detectExternalCrypto(raw: string): ExternalCryptoMatch | null {
   return matchBareAddress(input);
 }
 
+const XRP_BASE58 = "rpshnaf39wBUDNEGHJKLM4PQRST7VWXYZ2bcdeCg65jkm8oFqi1tuvAxyz";
+
+/** One spelling for an address that has several: letter case, TON's forms, an XRP X-address and its classic one. */
+function addressKey(raw: string): string {
+  const address = raw.trim().replace(/^bitcoincash:/i, "");
+  if (/^(?:[EUk0]Q[A-Za-z0-9_-]{46}|0:[0-9a-f]{64})$/i.test(address)) return contractKey("TON", address);
+  if (/^(?:0x|bc1|ltc1|addr1|thor1|maya1|u1)[a-z0-9]+$/i.test(address) || /^[qp][a-z0-9]{41}$/i.test(address)) return address.toLowerCase();
+  if (/^(?:r[1-9A-HJ-NP-Za-km-z]{24,34}|X[1-9A-HJ-NP-Za-km-z]{46})$/.test(address)) {
+    const value = [...address].reduce((n, ch) => n * 58n + BigInt(XRP_BASE58.indexOf(ch)), 0n);
+    // The account's 20 bytes, after the version: one byte of 25, or two of an X-address's 35.
+    return address.startsWith("r") ? value.toString(16).padStart(50, "0").slice(2, 42) : value.toString(16).padStart(70, "0").slice(4, 44);
+  }
+  return address;
+}
+
+function decoded(text: string): string {
+  try {
+    return decodeURIComponent(text).trim();
+  } catch {
+    return text.trim();
+  }
+}
+
+/** Parameters that name who is paid, by `memoKey`. */
+const PAYEE_PARAMS = new Set(["address", "receiver", "recipient", "destination", "to", "account", "payee"]);
+
+/** The addresses a refused code names, or `null` when who it pays can't be told: it then stands for any. */
+function addressesIn(text: string): string[] | null {
+  const { scheme, address, params } = splitLink(text);
+  // One Bitcoin Cash or Zcash account has addresses that share no letters.
+  if (scheme === "bitcoincash" || scheme === "zcash") return null;
+  const read = (part: string): string | null => {
+    let plain = decoded(part);
+    // TON allows plain base64 too, and Sui an address without its leading zeros.
+    if (/^[EUk0]Q[A-Za-z0-9+/_-]{46}$/.test(plain)) plain = plain.replace(/\+/g, "-").replace(/\//g, "_");
+    if (scheme === "sui" && /^0x[0-9a-f]{1,63}$/i.test(plain)) plain = `0x${plain.slice(2).padStart(64, "0")}`;
+    return TAGGED_ADDRESS.test(plain) || matchBareAddress(plain) !== null ? addressKey(plain) : null;
+  };
+  const own = address.replace(/^(?:transfer\/|pay-)/i, "");
+  const path = [own, ...own.split(/[@/]/)].map(read).filter((key) => key !== null);
+  const payees = params.filter(([key]) => PAYEE_PARAMS.has(memoKey(key))).map(([, value]) => read(value));
+  if (payees.includes(null)) return null;
+  // A token call's own address is the contract: the payee is an argument.
+  if (payees.length === 0 && isTokenCall(scheme, address, params)) return null;
+  const named = [...path, ...payees.filter((key) => key !== null)];
+  return named.length > 0 ? named : null;
+}
+
+/** A link that leaves nothing to choose on Send: how much, of which coin, on which network. An EVM link without a
+ * chain leaves the network to the user. */
+export const asksExactly = (m: ExternalCryptoMatch): boolean => m.externalAmount !== null && m.chainName !== ANY_EVM;
+
+/** A code says which coin or how much, beyond its address. */
+const saysMore = (m: ExternalCryptoMatch) => m.externalAmount !== null || m.assetId !== matchBareAddress(m.address.replace(/^bitcoincash:/, ""))?.assetId;
+
+/** Of several codes read at once, one that can be paid as it stands: not when another for the same address is
+ * refused (its tag or token would be lost), nor an address alone beside a link that says which coin or how much. */
+export function payableAmong(texts: readonly string[], code: string): boolean {
+  const match = detectExternalCrypto(code);
+  if (!match) return false;
+  const key = addressKey(match.address);
+  return texts.every((text) => {
+    const other = detectExternalCrypto(text);
+    if (other) return saysMore(match) || !saysMore(other) || addressKey(other.address) !== key;
+    if (linkRefusal(text) !== null) return addressesIn(text)?.includes(key) === false;
+    // A link that can't be read at all, such as one that gives two recipients.
+    return !(MEMO_SCHEMES.has(splitLink(text).scheme ?? "") && addressesIn(text)?.includes(key));
+  });
+}
+
 /** Validates an address for a specific DEX chain (client-side helper mirroring dw-app). */
 export function validateDexAddress(chain: string, raw: string): string | null {
+  if (carriesMemo(raw)) return t("dex.address.noMemo");
   const shapeError = validateDexAddressShape(chain, raw);
   if (shapeError) return shapeError;
   const s = raw.trim();
+  if (chain.toUpperCase() === "STELLAR" && !stellarChecksumOk(s)) return t("dex.address.typo", { chain: "Stellar" });
   const check = BECH32_CHECKS[chain.toUpperCase()];
   if (check && s.toLowerCase().startsWith(check.prefix) && !check.ok(s)) {
     return t("dex.address.typo", { chain: check.name });
@@ -381,53 +594,60 @@ export function validateDexAddress(chain: string, raw: string): string | null {
 
 function validateDexAddressShape(chain: string, raw: string): string | null {
   const s = raw.trim();
-  if (!s) return "Enter an address.";
-  if (isDashLike(s)) return "This looks like a Dash address. Enter an address for the selected external asset.";
+  if (!s) return t("dex.address.enter");
+  if (isDashLike(s)) return t("dex.address.dash");
   const c = chain.toUpperCase();
-  const evm = new Set(["ETH", "ARB", "BASE", "OP", "POL", "BSC", "AVAX", "GNO"]);
+  const evm = new Set([
+    "ETH", "ARB", "BASE", "OP", "POL", "BSC", "AVAX", "GNO", "BERA", "MONAD", "XLAYER", "SCROLL", "PLASMA", "HOOD", "ADI",
+  ]);
   if (evm.has(c)) {
-    return /^0x[0-9a-fA-F]{40}$/.test(s) ? null : "Enter a valid 0x EVM address (42 characters).";
+    return /^0x[0-9a-fA-F]{40}$/.test(s) ? null : t("dex.address.evm");
   }
   switch (c) {
     case "BTC":
       return /^bc1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{38,87}$/i.test(s) || /^[13][1-9A-HJ-NP-Za-km-z]{25,34}$/.test(s)
         ? null
-        : "Enter a valid Bitcoin address (bc1…, 1…, or 3…).";
+        : t("dex.address.invalidStarts", { chain: "Bitcoin", starts: "bc1…, 1…, 3…" });
     case "SOL":
-      return s.length >= 32 && s.length <= 44 && BASE58.test(s) ? null : "Enter a valid Solana address.";
+      return s.length >= 32 && s.length <= 44 && BASE58.test(s) ? null : t("dex.address.invalid", { chain: "Solana" });
     case "LTC":
       return /^ltc1[a-z0-9]{38,59}$/i.test(s) || /^[LM][1-9A-HJ-NP-Za-km-z]{26,33}$/.test(s)
         ? null
-        : "Enter a valid Litecoin address (ltc1…, L…, or M…).";
+        : t("dex.address.invalidStarts", { chain: "Litecoin", starts: "ltc1…, L…, M…" });
     case "DOGE":
-      return /^D[1-9A-HJ-NP-Za-km-z]{33}$/.test(s) ? null : "Enter a valid Dogecoin address (D…).";
+      return /^D[1-9A-HJ-NP-Za-km-z]{33}$/.test(s) ? null : t("dex.address.invalidStarts", { chain: "Dogecoin", starts: "D…" });
     case "BCH":
       return /^(?:bitcoincash:)?[qp][a-z0-9]{41}$/i.test(s) || /^[13][1-9A-HJ-NP-Za-km-z]{25,34}$/.test(s)
         ? null
-        : "Enter a valid Bitcoin Cash address.";
+        : t("dex.address.invalid", { chain: "Bitcoin Cash" });
     case "ZEC":
       return /^t[13][1-9A-HJ-NP-Za-km-z]{33}$/.test(s) || /^u1[a-z0-9]{100,}$/i.test(s)
         ? null
-        : "Enter a valid Zcash address.";
+        : t("dex.address.invalid", { chain: "Zcash" });
     case "XRP":
-      return /^r[1-9A-HJ-NP-Za-km-z]{24,34}$/.test(s) ? null : "Enter a valid XRP address (r…).";
+      return /^r[1-9A-HJ-NP-Za-km-z]{24,34}$/.test(s) ? null : t("dex.address.invalidStarts", { chain: "XRP", starts: "r…" });
     case "ADA":
-      return /^addr1[a-z0-9]{50,}$/i.test(s) ? null : "Enter a valid Cardano address (addr1…).";
+      return /^addr1[a-z0-9]{50,}$/i.test(s) ? null : t("dex.address.invalidStarts", { chain: "Cardano", starts: "addr1…" });
     case "TRON":
-      return /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(s) ? null : "Enter a valid TRON address (T…).";
+      return /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(s) ? null : t("dex.address.invalidStarts", { chain: "TRON", starts: "T…" });
     case "TON":
-      return /^(?:EQ|UQ)[A-Za-z0-9_-]{46}$/.test(s) ? null : "Enter a valid TON address (EQ… or UQ…).";
+      return /^(?:EQ|UQ)[A-Za-z0-9_-]{46}$/.test(s) ? null : t("dex.address.invalidStarts", { chain: "TON", starts: "EQ…, UQ…" });
     case "SUI":
-      return /^0x[0-9a-fA-F]{64}$/.test(s) ? null : "Enter a valid Sui address (0x + 64 hex chars).";
+      return /^0x[0-9a-fA-F]{64}$/.test(s) ? null : t("dex.address.hex", { chain: "Sui" });
     case "THOR":
-      return /^thor1[a-z0-9]{38}$/i.test(s) ? null : "Enter a valid THORChain address (thor1…).";
+      return /^thor1[a-z0-9]{38}$/i.test(s) ? null : t("dex.address.invalidStarts", { chain: "THORChain", starts: "thor1…" });
     case "MAYA":
-      return /^maya1[a-z0-9]{38}$/i.test(s) ? null : "Enter a valid Maya address (maya1…).";
+      return /^maya1[a-z0-9]{38}$/i.test(s) ? null : t("dex.address.invalidStarts", { chain: "Maya", starts: "maya1…" });
+    case "STRK":
+      // No checksum of its own, so a cut-off one must not pass; only leading zeros may be left out.
+      return /^0x[0-9a-fA-F]{60,64}$/.test(s) ? null : t("dex.address.hex", { chain: "Starknet" });
+    case "STELLAR":
+      return STELLAR_ADDRESS.test(s) ? null : t("dex.address.invalidStarts", { chain: "Stellar", starts: "G…" });
     case "NEAR":
       return /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?\.near$/.test(s) || /^[0-9a-f]{64}$/i.test(s)
         ? null
-        : "Enter a valid NEAR account (e.g. alice.near).";
+        : t("dex.address.near");
     default:
-      return s.length >= 16 && !/\s/.test(s) ? null : "Enter a valid destination address.";
+      return s.length >= 16 && !/\s/.test(s) ? null : t("dex.address.destination");
   }
 }

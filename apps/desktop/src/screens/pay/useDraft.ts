@@ -14,14 +14,14 @@
 
 import { useCallback, useEffect, useRef } from "react";
 import { hasCode } from "../../api/backend";
-import type { BroadcastOutcome, ChangePolicy, CoinSource, FeeMode, PreparedTxHandle, AppError, TxEstimate } from "../../api/generated/types";
+import type { OutPoint, BroadcastOutcome, ChangePolicy, CoinSource, FeeMode, PreparedTxHandle, AppError, TxEstimate } from "../../api/generated/types";
 import { closeSendDraft } from "../../api/send";
 import { subscribeWalletGate, walletGateClosed } from "../../api/lockGate";
 import { ui } from "../../app/ui";
 import { useBackend } from "../../api/queries";
 import { showToast } from "../../components/toast";
 import type { Recipient } from "../../api/generated/types";
-import { isContact, type PayRecipient } from "./model";
+import { isContact, type DirectPayment, type PayFunding, type PayRecipient } from "./model";
 import type { RequestFacts } from "./paymentRequest";
 
 export interface DraftSpec {
@@ -32,9 +32,18 @@ export interface DraftSpec {
   source: CoinSource;
   fee: FeeMode;
   change: ChangePolicy;
+  /** The memo a swap's deposit carries, for what it costs: the swap's own draft writes it, `useDraft`'s writes none. */
+  memo?: string;
+}
+
+export interface UnsignedPayment {
+  psbt: string;
+  broadcast(signed: string): Promise<string>;
 }
 
 export interface DraftApi {
+  /** Pays a gift card order without its `giftOrderId`: by its payment request (`paysGiftOrder`). */
+  giftOrder?: boolean;
   giftOrderId?: string;
   giftProvider?: "piggy" | "ctx" | "bitrefill" | "cardsrelay";
   /** True for Dash DEX sell swaps (hides Create Unsigned PSBT on ConfirmSheet). */
@@ -46,14 +55,25 @@ export interface DraftApi {
   paymentRequest?: RequestFacts;
   /** What else a sent payment says (the merchant's answer to a payment request), by its prepared
    * handle, once `broadcast` returned. */
-  sentNote?: (prepared: number) => string | undefined;
+  sentNote?: (prepared: number) => { note: string; memo?: string } | undefined;
   /** Writes `spec` into the draft and estimates it. */
   estimate(spec: DraftSpec): Promise<TxEstimate>;
+  /** What `estimate` (this draft's, of `spec`) counted on from another balance, to be moved before the
+   * payment is signed (a gift card paid with the Shielded balance); `null`: the Dash wallet pays alone. */
+  funding?(estimate: TxEstimate, spec: DraftSpec): PayFunding | null;
+  /** How this draft's payment, estimated as `estimate`, is sent where no transaction is signed here. */
+  direct?(estimate: TxEstimate): DirectPayment | null;
+  /** What pays `estimate`, in words, where the payment chose its balance (payFunds.ts); else the coins say it. */
+  paidFrom?(estimate: TxEstimate): string;
+  /** Holds the payment to exactly `coins`; `null` gives it any again. */
+  spendOnly?(coins: OutPoint[] | null): Promise<void>;
+  /** Writes `spec` into the draft and returns its handle: what the payment's approval names. */
+  open(spec: DraftSpec): Promise<number>;
   /** Writes `spec` into the draft and signs it with `grantId` (nothing is sent). */
   prepare(spec: DraftSpec, grantId: string): Promise<{ draft: number; prepared: PreparedTxHandle }>;
   /** Writes `spec` into the draft and returns it as an unsigned PSBT, base64 (Create Unsigned,
    * QT-077): nothing is signed or reserved. */
-  createUnsigned(spec: DraftSpec): Promise<string>;
+  createUnsigned(spec: DraftSpec): Promise<UnsignedPayment>;
   /** `draftBroadcast`, counted as running until it settles (DEC-67's line on close). */
   broadcast(draft: number, prepared: number): Promise<BroadcastOutcome>;
   /** Releases a prepared transaction that will not be sent. */
@@ -64,6 +84,8 @@ export interface DraftApi {
    * when the returned release runs, not before. A lock or another wallet shown still closes it at once,
    * whether or not the page is still there. */
   own?(): () => void;
+  /** Its page, or a lock, ended it for good: a payment still waiting for its Dash can't be signed with it. */
+  ended?(): boolean;
 }
 
 const CLOSED: AppError = { code: "send.cancelled", message: "The payment form was closed.", data: null };
@@ -168,6 +190,14 @@ export function useDraft(walletId: string, locked: boolean, giftOrderId?: string
     [b, serial, write],
   );
 
+  const open = useCallback(
+    (spec: DraftSpec) => {
+      const gen = generation.current;
+      return serial(() => write(gen, spec, (d) => Promise.resolve(d), false));
+    },
+    [serial, write],
+  );
+
   // A signature is never retried on another draft: the confirm sheet showed this one's estimate.
   const prepare = useCallback(
     (spec: DraftSpec, grantId: string) => {
@@ -177,12 +207,21 @@ export function useDraft(walletId: string, locked: boolean, giftOrderId?: string
     [b, serial, write],
   );
 
+  const trackBroadcast = useCallback(<T,>(run: Promise<T>) => {
+    broadcasts.current.add(run);
+    void run.catch(() => undefined).finally(() => broadcasts.current.delete(run));
+    return run;
+  }, []);
+
   const createUnsigned = useCallback(
     (spec: DraftSpec) => {
       const gen = generation.current;
-      return serial(() => write(gen, spec, (d) => b.draftCreateUnsigned(d), false));
+      return serial(() => write(gen, spec, async (d): Promise<UnsignedPayment> => ({
+        psbt: await b.draftCreateUnsigned(d),
+        broadcast: (signed) => trackBroadcast(b.broadcastPsbt(signed, d)),
+      }), false));
     },
-    [b, serial, write],
+    [b, serial, trackBroadcast, write],
   );
 
   const broadcast = useCallback(
@@ -196,11 +235,9 @@ export function useDraft(walletId: string, locked: boolean, giftOrderId?: string
               ? b.cardsrelayGiftCardBroadcast(giftOrderId, d, prepared)
               : b.giftCardBroadcast(giftOrderId, d, prepared))
         : b.draftBroadcast(d, prepared);
-      broadcasts.current.add(run);
-      void run.catch(() => undefined).finally(() => broadcasts.current.delete(run));
-      return run;
+      return trackBroadcast(run);
     },
-    [b, giftOrderId, giftProvider],
+    [b, giftOrderId, giftProvider, trackBroadcast],
   );
 
   const abandon = useCallback(async (d: number, prepared: number) => void (await b.draftAbandon(d, prepared).catch(() => null)), [b]);
@@ -258,5 +295,5 @@ export function useDraft(walletId: string, locked: boolean, giftOrderId?: string
     if (locked) void close();
   }, [close, locked]);
 
-  return { giftOrderId, giftProvider, estimate, prepare, createUnsigned, broadcast, abandon, close, own };
+  return { giftOrderId, giftProvider, estimate, open, prepare, createUnsigned, broadcast, abandon, close, own };
 }

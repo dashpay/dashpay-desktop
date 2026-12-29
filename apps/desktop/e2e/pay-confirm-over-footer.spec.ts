@@ -82,7 +82,7 @@ for (const size of WINDOWS) {
           expect(await shown(page, field), "the passphrase field").toMatchObject(IN_FULL);
           await field.fill("demo");
         }
-        for (const id of ["pay-confirm-cancel", "pay-confirm-unsigned"]) {
+        for (const id of ["pay-confirm-cancel", "pay-confirm-details"]) {
           expect(await shown(page, page.getByTestId(id)), id).toMatchObject(IN_FULL);
         }
         const send = await shown(page, page.getByTestId("pay-confirm-send"));

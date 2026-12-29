@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { DEFAULT_PREFS, ui } from "../app/ui";
 import { build, fill, flatten, pluralForm, pseudoCatalog, renderTag, tokenize, type Catalog, type Params } from "./core";
 import { en } from "./en";
@@ -66,8 +67,8 @@ describe("t", () => {
     const parts = build<string>("Read <b>the {doc}</b> and <link>open {n}</link>.", { doc: "terms", n: 2 }, { locale: "en", isolate: false }, (tag, c) => `[${tag}:${c.join("")}]`);
     expect(parts.join("")).toBe("Read [b:the terms] and [link:open 2].");
     expect(build<string>("<b>unclosed", {}, { locale: "en", isolate: false }, (tag, c) => `[${tag}:${c.join("")}]`).join("")).toBe("[b:unclosed]");
-    const node = t.rich("settings.privacy.usernameInRequestsHint", { wallet: createElement("strong", null, "Main") });
-    expect(text(node)).toContain("payment requests of “[bdi:[strong:Main]]” show");
+    const node = t.rich("network.confirmTitle", { network: createElement("strong", null, "Main") });
+    expect(text(node)).toBe("Switch to [bdi:[strong:Main]]?");
     expect(tokenize("a {b} <c>d</c>")).toEqual([
       { kind: "text", text: "a " },
       { kind: "param", name: "b" },
@@ -322,29 +323,36 @@ describe("bidi isolation", () => {
     try {
       choose("ar-x-dwtest");
       expect(t("shell.status.synced")).toBe("متزامن");
-      expect(t("shell.status.peers", { count: 21 })).toBe(`\u2066\u2068${new Intl.NumberFormat("ar").format(21)}\u2069 peers\u2069`);
+      expect(t("shell.status.peers", { count: 21 })).toBe(`\u2066\u2068${new Intl.NumberFormat("ar-u-nu-latn").format(21)}\u2069 peers\u2069`);
       expect(text(t.rich("network.confirmTitle", { network: "x" }))).toBe("\u2066[bdi:Switch to \u2068x\u2069?]\u2069");
       // The left-to-right isolate cannot span a paragraph separator either, so it ends and starts again at one.
       expect(t("network.confirmTitle", { network: "x\u2029y" })).toBe("\u2066Switch to \u2068x\u2069\u2069\u2029\u2066\u2068y\u2069?\u2069");
       expect(text(t.rich("network.confirmTitle", { network: "x\u2029y" }))).toBe("\u2066[bdi:Switch to \u2068x\u2069\u2069\u2029\u2066\u2068y\u2069?]\u2069");
+      // Each part of the fallback is keyed: elements among its parts raise no React warning.
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        renderToStaticMarkup(createElement("p", null, t.rich("masternodes.governance.withService", { name: createElement("span", null, "n"), service: createElement("span", null, "s") })));
+        expect(errors.mock.calls.flat().join(" ")).not.toMatch(/key/);
+      } finally {
+        errors.mockRestore();
+      }
     } finally {
       LANGUAGES.pop();
     }
   });
 });
 
-describe("other catalogs", () => {
+// The shipped languages hold no text until they are loaded: locales.test.ts checks theirs, from their files.
+describe("the pseudo-locales' texts", () => {
   /** Placeholders and tags a message uses. */
   const marks = (m: string | object) =>
     [...new Set((typeof m === "string" ? [m] : Object.values(m)).flatMap((s: string) => s.match(/\{\w+\}|<\/?\w+>/g) ?? []))].sort();
 
   it("use only English's placeholders and tags in each message", () => {
     const english = flatten(en);
-    for (const l of LANGUAGES)
-      for (const [key, m] of l.messages) {
-        const source = english.get(key);
-        expect(source, `${l.tag} ${key}`).toBeDefined();
-        expect(marks(m).filter((x) => !marks(source!).includes(x)), `${l.tag} ${key}`).toEqual([]);
-      }
+    const pseudo = LANGUAGES.filter((l) => l.pseudo);
+    expect(pseudo.map((l) => l.messages.size)).toEqual([english.size, english.size]);
+    const wrong = pseudo.flatMap((l) => [...l.messages].filter(([key, m]) => !english.has(key) || marks(m).some((x) => !marks(english.get(key)!).includes(x))).map(([key]) => `${l.tag} ${key}`));
+    expect(wrong).toEqual([]);
   });
 });

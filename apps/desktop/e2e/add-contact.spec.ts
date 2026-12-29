@@ -3,7 +3,7 @@ import type { LinkRoute } from "../src/api/generated/types";
 import { IDENTITY } from "../src/fixture/dashpay";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
 import { seriousAxeViolations } from "./axe";
-import { artifactPath, authorize, fixtureUrl, fontsReady, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { artifactPath, authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
 // DP2-08: Add Contact in the Contacts detail slot on the fixture backend, whose eligibility,
 // send, verification and scan commands refuse as the engine's do (src/fixture/addContact.test.ts).
@@ -68,14 +68,14 @@ const qrImage = (...codes: string[]) => ["fixture-qr:", ...codes].join("\n");
 
 test("IOS-073 finds a user by username and sends a contact request under a passphrase grant", async ({ page }) => {
   const errors = await openAdd(page);
-  await expect(add(page).getByRole("heading", { level: 2 })).toHaveText("Add a New Contact");
+  await expect(add(page).getByRole("heading", { level: 2 })).toHaveText("Add a new contact");
   await expect(tab(page, "search")).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByTestId("add-contact-search-hint")).toBeVisible();
+  await expect(page.getByTestId("add-contact-hit")).toHaveCount(0);
   // Every hit, with how it relates to the identity (D3).
   await field(page).fill("ma");
-  await expect(page.getByTestId("add-contact-hit").locator(".contact-row-name")).toHaveText(["Mallory", "Marta", "mateo", "Maxine", "Mayumi"]);
+  await expect(page.getByTestId("add-contact-hit").locator(".contact-row-name")).toHaveText(["Mallory", "Marta", "@mateo", "Maxine", "Mayumi"]);
   await field(page).fill("a");
-  await expect(page.getByTestId("add-contact-search-hint")).toBeVisible();
+  await expect(page.getByTestId("add-contact-hit")).toHaveCount(0);
   const tabs = page.getByTestId("add-contact-tabs");
   const controls = [tabs, field(page)];
   const boxes = () => Promise.all(controls.map((control) => control.boundingBox()));
@@ -85,8 +85,8 @@ test("IOS-073 finds a user by username and sends a contact request under a passp
   expect(await boxes()).toEqual(searchLayout);
   await expect(page.getByTestId("add-contact-name")).toBeFocused();
   await expect(page.getByTestId("add-contact-username")).toHaveText("@mallory");
-  await expect(page.getByTestId("add-contact-verified")).toContainText("Verified on the Dash network");
-  await expect(page.getByTestId("add-contact-verified")).toContainText("Found by username search");
+  await expect(page.getByTestId("add-contact-source")).toHaveText("Found by username search");
+  await expect(page.getByTestId("add-contact-candidate").locator(".chip")).toHaveCount(0);
   await fontsReady(page);
   const send = page.getByTestId("add-contact-send");
   const show = page.getByTestId("add-contact-show");
@@ -95,7 +95,7 @@ test("IOS-073 finds a user by username and sends a contact request under a passp
   await send.click();
   await expect(send).toHaveText("Sending…");
   await expect(page.getByTestId("grant-sheet")).toContainText("authorize this Dash Platform operation");
-  await authorize(page);
+  await authorize(page, "pending");
   await expect(page.locator(".toast-host")).toHaveText("Contact request sent to Mallory.");
   await expect(page.getByTestId("add-contact-line")).toHaveText("Contact request sent.");
   await expect(show).toBeFocused();
@@ -116,10 +116,10 @@ test("IOS-073 the eligibility pre-check says why no request can go, with the one
   await pick(page, "bob", "Bob Builder");
   await expect(line).toHaveText("Already in your contacts.");
   await expect(page.getByTestId("add-contact-send")).toHaveCount(0);
-  await expect(page.getByTestId("add-contact-show")).toHaveText("Show Contact");
+  await expect(page.getByTestId("add-contact-show")).toHaveText("Show contact");
   await pick(page, "grace", "Grace Hopper");
   await expect(line).toHaveText("They sent you a contact request.");
-  await expect(page.getByTestId("add-contact-show")).toHaveText("Show Request");
+  await expect(page.getByTestId("add-contact-show")).toHaveText("Show request");
   await pick(page, "frank", "Frank");
   await expect(line).toHaveText("Contact request sent.");
   await pick(page, "ivan", "Ivan");
@@ -186,8 +186,7 @@ test("IOS-073 without DashPay keys the card offers Enable, not Send", async ({ p
   const send = page.getByTestId("add-contact-send");
   await fontsReady(page);
   const box = await enable.boundingBox();
-  await enable.click();
-  await authorize(page);
+  await authorize(page, enable);
   await expect(send).toBeFocused();
   expect(await send.boundingBox()).toEqual(box);
 });
@@ -206,7 +205,7 @@ test("D3 a network failure says so with Try again; Close returns focus to Add co
 
 test("IOS-073 a Contacts search's network row opens its hit; Show more carries the search", async ({ page }) => {
   await openContacts(page);
-  await page.getByRole("searchbox", { name: "Search contacts or a username" }).fill("ma");
+  await page.getByRole("searchbox", { name: "Search", exact: true }).fill("ma");
   await page.getByTestId("contacts-network-more").click();
   await expect(field(page)).toHaveValue("ma");
   await expect(hit(page, "Mayumi")).toBeVisible();
@@ -223,7 +222,7 @@ test("IOS-073 a dashpay: link opens Add Contact verified; a link that does not v
   await expect(page.getByTestId("contacts-add")).toHaveAttribute("aria-expanded", "true");
   // Platform's spelling, not the link's.
   await expect(page.getByTestId("add-contact-username")).toHaveText("@mallory");
-  await expect(page.getByTestId("add-contact-verified")).toContainText("From a link");
+  await expect(page.getByTestId("add-contact-source")).toHaveText("From a link");
   await expect(page.getByTestId("add-contact-send")).toBeVisible();
 
   // The username is someone else's.
@@ -280,7 +279,7 @@ test("IOS-043 a pasted link or code is verified; text that is not one, or does n
   await expect(page.getByTestId("add-contact-paste")).toHaveValue("");
   await paste(page, { text: LINK(IDENTITY.mallory, "mallory") });
   await expect(page.getByTestId("add-contact-name")).toHaveText("Mallory");
-  await expect(page.getByTestId("add-contact-verified")).toContainText("From a QR code");
+  await expect(page.getByTestId("add-contact-source")).toHaveText("From a QR code");
   // A typed link goes on Enter, and the field is cleared.
   await page.getByTestId("add-contact-paste").fill(LINK(IDENTITY.marta, "marta"));
   await page.getByTestId("add-contact-paste").press("Enter");
@@ -299,8 +298,7 @@ test("IOS-073 D7 an auto-accept code says so, and its send carries the claim onc
   // D16: the key went to verification only: not on the page, in its storage or in its URL.
   const kept = await page.evaluate(() => [document.documentElement.outerHTML, JSON.stringify({ ...localStorage }), JSON.stringify({ ...sessionStorage }), location.href].filter((t) => t.includes("dapk")));
   expect(kept).toEqual([]);
-  await page.getByTestId("add-contact-send").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("add-contact-send"));
   await expect(page.locator(".toast-host")).toHaveText("Contact request sent to Mallory.");
   // The send carried the claim: the fixture spent it.
   expect(await page.evaluate(() => window.__dwFixture!.world.dashpay.scans.map((s) => s.spent))).toEqual([true]);
@@ -350,7 +348,7 @@ test("IOS-043 D10 Scan a Screen Region: the picker's region, its cancel, Cancel,
     scan.screen = "unavailable";
   });
   await page.getByTestId("add-contact-screen").click();
-  await expect(page.getByTestId("add-contact-scan-error")).toHaveText("This desktop has no screen capture. Take a screenshot, then open or paste it here.");
+  await expect(page.getByTestId("add-contact-scan-error")).toHaveText("Take a screenshot, then open or paste it here.");
 });
 
 test("IOS-043 D10 on macOS the Scan tab points to the system's shortcut", async ({ page }) => {
@@ -358,6 +356,54 @@ test("IOS-043 D10 on macOS the Scan tab points to the system's shortcut", async 
   await tab(page, "scan").click();
   await expect(page.getByTestId("add-contact-screen")).toHaveCount(0);
   await expect(page.getByTestId("add-contact-screen-shortcut")).toHaveText("Press Control-Shift-Command-4 to copy a region of the screen, then paste it here.");
+});
+
+test("IOS-043 the Scan tab's sources show once the system has said whether there is a camera and a region picker, as they stay", async ({ page }) => {
+  // A busy machine: the camera list and the region picker both answer late; there is no camera.
+  await page.addInitScript(() => {
+    let answer!: () => void;
+    const asked = new Promise<void>((r) => (answer = r));
+    Object.assign(window, { __answerDevices: answer });
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: () => Promise.reject(new Error("no camera")), enumerateDevices: () => asked.then(() => []) },
+    });
+  });
+  await openAdd(page);
+  const release = await page.evaluateHandle(() => window.__dwFixture!.hold("screen_scan_mode"));
+  await tab(page, "scan").click();
+  const sources = page.getByTestId("add-contact-drop").locator(".qr-sources");
+  await expect(page.getByTestId("add-contact-drop")).toBeVisible();
+  const drop = await page.getByTestId("add-contact-drop").boundingBox();
+  await expect(sources).toBeHidden();
+  await release.evaluate((resume) => resume());
+  await expect(sources).toBeHidden();
+  await page.evaluate(() => (window as unknown as { __answerDevices: () => void }).__answerDevices());
+  await expect(sources).toBeVisible();
+  const look = () =>
+    Promise.all(["add-contact-camera", "add-contact-screen", "add-contact-open-image"].map(async (id) => {
+      const button = page.getByTestId(id);
+      return { id, box: await button.boundingBox(), filled: await button.evaluate((el) => el.classList.contains("dash-button-filledBlue")) };
+    }));
+  const first = await look();
+  expect(first.map((b) => b.filled)).toEqual([false, false, false]);
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 300)));
+  expect(await look()).toEqual(first);
+  expect(await page.getByTestId("add-contact-drop").boundingBox()).toEqual(drop);
+});
+
+test("IOS-043 a camera list that never answers still shows the Scan tab's sources, Camera not the primary one", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: () => Promise.reject(new Error("no camera")), enumerateDevices: () => new Promise(() => undefined) },
+    });
+  });
+  await openAdd(page);
+  await tab(page, "scan").click();
+  await expect(page.getByTestId("add-contact-drop").locator(".qr-sources")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId("add-contact-camera")).not.toHaveClass(/dash-button-filledBlue/);
+  await expect(page.getByTestId("add-contact-screen")).toBeVisible();
 });
 
 test("IOS-073 My QR shows the plain link as a QR code with Copy Link; no username says so", async ({ page }) => {
@@ -459,7 +505,7 @@ const STATES: Record<string, { scenario: string; go: (page: Page) => Promise<voi
   },
 };
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   for (const [name, { scenario, go }] of Object.entries(STATES)) {
     test(`add contact ${name} ${theme}: 0 serious axe issues`, async ({ page }, info) => {
       const errors = await openContacts(page, scenario, theme);

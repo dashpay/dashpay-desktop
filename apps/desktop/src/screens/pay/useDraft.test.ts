@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Backend } from "../../api/backend";
 import { BackendContext } from "../../api/queries";
 import { resetWalletGate } from "../../api/lockGate";
+import { showToast } from "../../components/toast";
+import { SIGNED_BEFORE_LOCK } from "../../api/send";
 import { ui } from "../../app/ui";
 import { useDraft, type DraftApi, type DraftSpec } from "./useDraft";
 
@@ -114,6 +116,17 @@ it("a payment left while it authorizes signs on a draft that closes once it sett
   expect(made()).toBe(1);
 });
 
+it("the draft a payment is approved by is the one it signs on, holding what was reviewed", async () => {
+  const { b, made } = fakeBackend(Promise.resolve());
+  const wrote = vi.spyOn(b, "draftSetRecipients");
+  await mount(b);
+  const approved = await draft.open(SPEC);
+  expect(wrote).toHaveBeenLastCalledWith(approved, [SPEC.recipient]);
+  expect((await draft.prepare(SPEC, "grant")).draft).toBe(approved);
+  expect(made()).toBe(1);
+  await act(async () => root.unmount());
+});
+
 it("a lock still closes the draft of a payment under way, though its page went", async () => {
   const signing = deferred<void>();
   const { b } = fakeBackend(signing.promise);
@@ -172,4 +185,24 @@ it("a payment left while it authorizes makes no draft once the wallet locks", as
   await expect(api.prepare(SPEC, "grant")).rejects.toMatchObject({ code: "send.cancelled" });
   expect(made()).toBe(0);
   release();
+});
+
+it("switching wallets during a Trezor broadcast waits for it and warns on close", async () => {
+  const receipt = deferred<string>();
+  const { b } = fakeBackend(Promise.resolve());
+  b.draftCreateUnsigned = async () => "unsigned";
+  b.broadcastPsbt = vi.fn(() => receipt.promise);
+  await mount(b);
+  const release = draft.own!();
+  const payment = await draft.createUnsigned(SPEC);
+  const sent = payment.broadcast("signed");
+  expect(b.broadcastPsbt).toHaveBeenCalledWith("signed", 1);
+  ui.set({ walletId: "v" });
+  await act(async () => root.unmount());
+  expect(closed).toEqual([]);
+  receipt.resolve("txid");
+  await sent;
+  release();
+  await vi.waitFor(() => expect(closed).toEqual([1]));
+  expect(showToast).toHaveBeenCalledWith(SIGNED_BEFORE_LOCK);
 });

@@ -1,0 +1,73 @@
+# Chromium Playwright on pull requests that need it (ci/github/pr-jobs.sh, docs/ci.md, "Pull request checks"). In a workflow
+# of its own, so that a push cancels and a re-run repeats these tests apart from the Rust suite. Routine renderer changes
+# run a smoke set, targeted changes add their desktop specs, and shared harness changes run the four-shard suite.
+#
+# A draft does not run them. GitHub counts a skipped required check as passed, so the last job always runs, and on a draft
+# that needs the tests it goes by another name: the required check "UI tests (Playwright, axe)" is then missing, which
+# blocks a merge, until the run that "Ready for review" starts has passed. Every later push runs the tests again.
+name: UI tests
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# A re-run gets a group of its own, as in ci.yml: one of an older run must not cancel the tests of the current head.
+concurrency:
+  group: ui-${{ github.ref }}${{ github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Does it need the UI tests?
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    outputs:
+      ui: ${{ steps.jobs.outputs.ui }}
+      ui_mode: ${{ steps.jobs.outputs.ui_mode }}
+      ui_shards: ${{ steps.jobs.outputs.ui_shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: jobs
+        run: ci/github/pr-jobs.sh | tee -a "$GITHUB_OUTPUT"
+
+  ui-playwright-suite:
+    name: Playwright
+    needs: changes
+    if: ${{ !cancelled() && !github.event.pull_request.draft && !(needs.changes.result == 'success' && needs.changes.outputs.ui == 'false') }}
+    uses: ./.github/workflows/playwright.yml
+    with:
+      mode: ${{ needs.changes.outputs.ui_mode || 'full' }}
+      shards: ${{ (needs.changes.outputs.ui_mode || 'full') == 'full' && '[1, 2, 3, 4]' || (needs.changes.outputs.ui_shards == '2' && '[1, 2]' || '[1]') }}
+      shard_count: ${{ (needs.changes.outputs.ui_mode || 'full') == 'full' && 4 || (needs.changes.outputs.ui_shards == '2' && 2 || 1) }}
+
+  ui-playwright:
+    name: ${{ github.event.pull_request.draft && !(needs.changes.result == 'success' && needs.changes.outputs.ui == 'false') && 'UI tests wait for Ready for review' || 'UI tests (Playwright, axe)' }}
+    needs: [changes, ui-playwright-suite]
+    if: ${{ always() }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      - name: The Playwright suite passed, or nothing here needs it
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          SUITE: ${{ needs.ui-playwright-suite.result }}
+          UI: ${{ needs.changes.outputs.ui }}
+        run: |
+          if [[ "$CHANGES" == success && "$UI" == false ]]; then
+            echo "no changed file needs the UI tests"
+          elif [[ "$DRAFT" == true ]]; then
+            echo "::notice::a draft: the UI tests run when it is marked ready for review"
+          else
+            [[ "$SUITE" == success ]] || { echo "::error::the Playwright suite ended '$SUITE', not success"; exit 1; }
+          fi

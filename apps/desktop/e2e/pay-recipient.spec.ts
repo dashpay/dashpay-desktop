@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
+import { IDENTITY } from "../src/fixture/dashpay";
 import { MARKER_SCRIPT } from "../e2e-tauri/atspi-marker";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, openPaySection } from "./helpers";
+import { artifactPath, fixtureUrl, openPaySection } from "./helpers";
 
 const ADDRESS = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
 
@@ -74,7 +75,7 @@ test("pasting a QR image resolves in the same field", async ({ page }) => {
   }, ADDRESS);
   await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
   await expect(field).toHaveValue(ADDRESS);
-  await expect(page.getByTestId("pay-amount")).toHaveValue("0.25000000");
+  await expect(page.getByTestId("pay-amount")).toHaveValue("0.25");
 });
 
 test("changing a quoted recipient requires a fresh estimate before review", async ({ page }) => {
@@ -152,6 +153,38 @@ test("an invalid address reports the existing inline error without moving the fo
   await expect(page.getByTestId("pay-continue")).toBeDisabled();
   expect(await amount.boundingBox()).toEqual(before);
 });
+
+const BOB_LINK = `dashpay://user?id=${IDENTITY.bob}&username=bob`;
+
+test("a wallet without an identity can join DashPay from a username or user link", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-no-identity", "light"));
+  await page.getByTestId("sidebar-pay").click();
+  const field = page.getByTestId("pay-address");
+  const join = page.getByTestId("pay-scan").getByRole("button", { name: "Join DashPay" });
+  for (const value of ["mallory", "@mallory", BOB_LINK]) {
+    await field.fill(value);
+    await expect(field).toHaveAccessibleDescription(/This wallet hasn't joined DashPay\. Join to pay by username\./);
+    await expect(join).toBeVisible();
+    await expect(page.getByTestId("pay-continue")).toBeDisabled();
+  }
+  await join.click();
+  await expect(page.getByTestId("page-joinDashPay")).toBeVisible();
+});
+
+for (const [scenario, message] of [
+  ["dashpay-starting", "Your DashPay account isn't available. Try again once DashPay has synced."],
+  ["dashpay-waiting-for-sync", "You can join DashPay once the wallet has synced."],
+  ["dashpay-watch-only", "A watch-only wallet cannot pay contacts."],
+]) {
+  test(`a user link gives the reason joining is unavailable (${scenario})`, async ({ page }) => {
+    await page.goto(fixtureUrl(scenario, "light"));
+    await page.getByTestId("sidebar-pay").click();
+    const field = page.getByTestId("pay-address");
+    await field.fill(BOB_LINK);
+    await expect(field).toHaveAccessibleDescription(message);
+    await expect(page.getByTestId("pay-contact-join")).toHaveCount(0);
+  });
+}
 
 test("a DashPay user link resolves to the verified contact identity", async ({ page }) => {
   const field = await pay(page);
@@ -247,7 +280,7 @@ test("a payment link with an amount preserves a typed amount, and picking a cont
   await page.getByTestId("pay-recipient-clear").click();
   await field.fill(`dash:${ADDRESS}?amount=0.25&label=Rent`);
   await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
-  await expect(amount).toHaveValue("0.25000000");
+  await expect(amount).toHaveValue("0.25");
   await page.getByTestId("pay-contacts").click();
   await page.getByRole("option", { name: /Bob Builder/ }).first().click();
   await expect(page.getByTestId("pay-recipient-chip")).toContainText("Bob Builder");
@@ -378,7 +411,7 @@ test("link-derived amount, label and message clear when the recipient changes, w
   const next = "yXdjeVZqmWp4ZcVJ2Hh8hcFhUzFE8wD1Cd";
   await field.fill(`dash:${ADDRESS}?amount=0.25&label=Rent&message=June`);
   await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
-  await expect(page.getByTestId("pay-amount")).toHaveValue("0.25000000");
+  await expect(page.getByTestId("pay-amount")).toHaveValue("0.25");
   await expect(page.getByTestId("pay-label")).toHaveValue("Rent");
   await expect(page.getByTestId("pay-message")).toHaveValue("June");
 
@@ -394,10 +427,10 @@ test("link-derived amount, label and message clear when the recipient changes, w
 test("Change on a resolved non-contact user link clears Pay to instead of reopening the card", async ({ page }) => {
   const field = await pay(page);
   const identity = await page.evaluate(() =>
-    window.__dwFixture!.world.dashpay.directory.find((u) => u.username === "mallory")!.identity,
+    window.__dwFixture!.world.dashpay.directory.find((u) => u.username === "marta")!.identity,
   );
-  await field.fill(`dashpay://user?id=${identity}&username=mallory`);
-  await expect(page.getByTestId("pay-found-name")).toHaveText("Mallory");
+  await field.fill(`dashpay://user?id=${identity}&username=marta`);
+  await expect(page.getByTestId("pay-found-name")).toHaveText("Marta");
   await page.getByTestId("pay-found-back").click();
   await expect(page.getByTestId("pay-found")).toHaveCount(0);
   await expect(field).toBeFocused();
@@ -450,4 +483,78 @@ test("AT-SPI Pay contacts walk finds a marker while waitingForSync", async ({ pa
     [MARKER_SCRIPT, '[data-testid="pay-contact-none"]'] as const,
   );
   expect(marker).toEqual(["PARAGRAPH", "You can join DashPay once the wallet has synced."]);
+});
+
+for (const theme of ["light", "dark"] as const) {
+  test(`a click in the empty Send to field lists contacts and wallets, and a pick collapses to the recipient (${theme})`, async ({ page }, info) => {
+    await page.goto(fixtureUrl("dashpay-two-wallets", theme));
+    await page.getByTestId("sidebar-pay").click();
+    const field = page.getByRole("combobox", { name: "Send to" });
+    const list = page.getByTestId("pay-recipient-popover");
+    const amount = page.getByTestId("pay-amount");
+    const before = await amount.boundingBox();
+    await field.focus();
+    await expect(list).toHaveCount(0);
+
+    await field.click();
+    await expect(list).toBeVisible();
+    await expect(field).toBeFocused();
+    expect(await amount.boundingBox()).toEqual(before);
+    const groups = list.getByRole("group");
+    expect(await groups.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")))).toEqual(["Recent contacts", "My wallets", "My contacts", "Contact requests"]);
+    await expect(list).not.toContainText("Address book");
+    // A contact is listed once.
+    const contacts = await list.locator("[data-contact]").evaluateAll((els) => els.map((e) => e.getAttribute("data-contact")));
+    expect(new Set(contacts).size).toBe(contacts.length);
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    await page.screenshot({ path: artifactPath(info, `send-to-open-${theme}.png`) });
+
+    await page.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+    await expect(field).toBeFocused();
+    await field.press("ArrowDown");
+    await expect(list).toBeVisible();
+    await field.fill("Bob");
+    await expect(list.getByRole("option").first()).toContainText("Bob Builder");
+    await field.fill("");
+    await field.click();
+    await list.getByTestId("pay-wallet-row").first().click();
+    await expect(list).toHaveCount(0);
+    await expect(page.getByTestId("pay-wallet-payee")).toBeVisible();
+    await expect(amount).toBeFocused();
+    expect(await amount.boundingBox()).toEqual(before);
+    await page.screenshot({ path: artifactPath(info, `send-to-picked-${theme}.png`) });
+  });
+}
+
+test("a click in Send to opens nothing when there is no one to list", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light"));
+  await page.getByTestId("sidebar-pay").click();
+  await page.getByRole("combobox", { name: "Send to" }).click();
+  await page.waitForTimeout(500);
+  await expect(page.getByTestId("pay-recipient-popover")).toHaveCount(0);
+});
+
+test("Send to's list opened while DashPay starts keeps to the wallets when the contacts come", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-two-wallets", "light"));
+  await page.getByTestId("toolbar").waitFor();
+  const setStarting = (on: boolean) => page.evaluate((starting) => {
+    const f = window.__dwFixture!;
+    const dp = f.world.dashpay as typeof f.world.dashpay & { was?: typeof f.world.dashpay.status };
+    dp.was ??= dp.status;
+    dp.status = starting ? { kind: "startupIncomplete", startup: "starting" } : dp.was;
+    f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "identities" } });
+  }, on);
+  await setStarting(true);
+  await page.getByTestId("sidebar-pay").click();
+  await page.getByRole("combobox", { name: "Send to" }).click();
+  const list = page.getByTestId("pay-recipient-popover");
+  await expect(list.getByRole("group")).toHaveCount(1);
+  const row = list.getByTestId("pay-wallet-row");
+  const at = await row.boundingBox();
+  await setStarting(false);
+  await expect(page.getByTestId("sidebar-contacts")).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(list.getByRole("group")).toHaveCount(1);
+  expect(await row.boundingBox()).toEqual(at);
 });

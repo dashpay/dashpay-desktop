@@ -52,6 +52,16 @@ fn dashd_dumps_parse_and_rewrite_byte_identically() {
             "{file}: writer output differs"
         );
 
+        // Cut off at any line, or within the last one, it is refused: the keys lost could not be told.
+        let lines: Vec<&str> = text.lines().collect();
+        for kept in 0..lines.len() {
+            assert!(
+                dump::parse(&lines[..kept].join("\n")).is_err(),
+                "{file}: {kept} lines"
+            );
+        }
+        assert!(dump::parse(text.trim_end().strip_suffix("dump").unwrap()).is_err());
+
         // CRLF files (dumpwallet on Windows) parse to the same content.
         assert_eq!(
             dump::parse(&text.replace('\n', "\r\n")).unwrap(),

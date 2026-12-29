@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixtureUrl, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
-import { checkArea, overflow, PANES, PSEUDO, untranslated } from "./pseudo";
+import { checkArea, PSEUDO } from "./pseudo";
 
 // Localization (MP-14): the app's own text under the two pseudo-locales (./pseudo.ts): the splash,
 // a refused store, a data folder others can change and StorageInUse, and the wallet list's loading and failed states, File ▸ Open URI… with a refused link, About,
@@ -10,7 +10,7 @@ import { checkArea, overflow, PANES, PSEUDO, untranslated } from "./pseudo";
 
 /** Amounts, fiat values, versions, the network's name and engine text. */
 const DATA = [
-  /^[+-]?[\p{Nd}.,٫٬\s•*#]+( (t?DASH|mDASH|μDASH|duffs|USD))?$/u,
+  /^[+\u2212-]?[\p{Nd}.,٫٬\s•*#]+( (t?DASH|mDASH|μDASH|duffs|USD))?$/u,
   /^≈? ?[$€£]?[\p{Nd}.,٫٬]+$/u,
   /^(t?DASH|USD)$/,
   /^⇅ ?$/,
@@ -55,6 +55,7 @@ interface State {
   scenario: string;
   extra?: string;
   roots: string[];
+  panes?: string[];
   go: (page: Page) => Promise<void>;
 }
 
@@ -76,6 +77,18 @@ export const STATES: Record<string, State> = {
       await toolbar(page);
       await command(page, { kind: "openUri" });
       await page.getByTestId("open-uri").waitFor();
+    },
+  },
+  "open-uri-refused": {
+    panes: ['[data-testid="open-uri"]'],
+    scenario: "funded",
+    roots: ["open-uri"],
+    go: async (page) => {
+      await toolbar(page);
+      await command(page, { kind: "openUri" });
+      await page.getByTestId("open-uri-input").fill(`dash://${PAYEE}`);
+      await page.getByTestId("open-uri-open").click();
+      await page.getByTestId("open-uri-problem").waitFor();
     },
   },
   about: {
@@ -145,7 +158,7 @@ export const STATES: Record<string, State> = {
   },
 };
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   for (const pseudo of PSEUDO)
     for (const [name, state] of Object.entries(STATES))
       test(`App ${name} shows only catalog text under ${pseudo[0]}, fits, and passes axe, ${theme}`, async ({ page }, info) => {
@@ -154,6 +167,7 @@ for (const theme of THEMES)
         await checkArea(page, info, theme, pseudo, {
           name: `app-${name}`,
           roots: state.roots,
+          panes: state.panes,
           data: DATA,
           open: async (lang) => {
             await openApp(page, state.scenario, theme, lang, state.extra);
@@ -162,23 +176,6 @@ for (const theme of THEMES)
         });
         expect(errors).toEqual([]);
       });
-
-// A refused link in Open URI. Its text is checked like the states above, but not with axe: the
-// Open button fails colour contrast once the field has text, in English too (issue 323).
-for (const theme of THEMES)
-  for (const [lang, kind] of PSEUDO)
-    test(`App open-uri-refused shows only catalog text under ${lang} and fits, ${theme}`, async ({ page }) => {
-      const errors = trackPageErrors(page);
-      await openApp(page, "funded", theme, lang);
-      await toolbar(page);
-      await command(page, { kind: "openUri" });
-      await page.getByTestId("open-uri-input").fill(`dash://${PAYEE}`);
-      await page.getByTestId("open-uri-open").click();
-      await page.getByTestId("open-uri-problem").waitFor();
-      expect(await untranslated(page, ["open-uri"], kind, DATA)).toEqual([]);
-      expect(await overflow(page, [...PANES, '[data-testid="open-uri"]'])).toEqual([]);
-      expect(errors).toEqual([]);
-    });
 
 /** The left edges of `re`'s two groups in the first text node under `root` that matches it. */
 async function lefts(root: Locator, re: RegExp): Promise<[number, number] | null> {

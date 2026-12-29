@@ -1,9 +1,14 @@
 // The window shell (UX-SPEC §4.1, DASHPAY §4 R11): toolbar, sidebar and status bar.
 
+import { wholePercentText } from "../format/sync";
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { DashPayStatus, IdentitySummary, LockStatus, RegistrationStatus, SyncStatus, WalletSummary } from "../api/generated/types";
 import { useBackend, type WalletDashPayInfo } from "../api/queries";
 import { navigate, switchWallet, ui, useUi, type Route } from "../app/ui";
+import { useBackHandler } from "../app/navigation";
+import { useSheetDrag } from "./sheetDrag";
+import { useClosing } from "./sheetExit";
+import { useCompact } from "../app/layout";
 import { IS_MAC, isSidebarShortcut, sidebarShortcutLive, toggleSidebar } from "../app/sidebar";
 import { useShownMainName } from "../dashpay/queries";
 import { namesState, type NamesState } from "../dashpay/status";
@@ -12,6 +17,7 @@ import { useT, type Translate } from "../i18n";
 import { useModel } from "../onboarding/model";
 import { updatesModel } from "../settings/updates";
 import { DashButton, DashLogo, EyeIcon } from "./basics";
+import { VectorIcon } from "./icons/vector";
 import { WalletName } from "./walletName";
 import { barSync, type SyncItem } from "../format/syncItems";
 import { Avatar } from "../screens/contacts/Avatar";
@@ -93,16 +99,17 @@ export function sidebarJoins(status: DashPayStatus | undefined): boolean {
   return status?.kind === "noIdentity" || status?.kind === "registering";
 }
 
-export function sidebarItems(joined: boolean, explore: boolean, masternodesShown: boolean, walletConnect = false): SidebarItem[] {
+export function sidebarItems(joined: boolean, explore: boolean, masternodesShown: boolean, walletConnect = false, trezor = false): SidebarItem[] {
   const contacts: SidebarItem = joined ? { route: "contacts", icon: CONTACTS_ICON } : { route: "joinDashPay", icon: CONTACTS_ICON };
-  return [HOME, PAY, RECEIVE, SWAP, contacts, ACTIVITY, COINJOIN, ...(explore ? [EXPLORE] : []), ...(walletConnect ? [WALLETCONNECT] : []), ...(masternodesShown ? [MASTERNODES] : [])];
+  const primary = trezor ? [HOME, PAY, RECEIVE, ACTIVITY] : [HOME, PAY, RECEIVE, SWAP, contacts, ACTIVITY, COINJOIN];
+  return [...primary, ...(explore ? [EXPLORE] : []), ...(walletConnect ? [WALLETCONNECT] : []), ...(masternodesShown ? [MASTERNODES] : [])];
 }
 
 /** Home, Pay, Receive, Contacts (Join DashPay while there is no identity; a badge for requests
  * waiting), Activity, CoinJoin and Explore when enabled (DASHPAY §4). */
-const badgeText = (n: number) => (n > 99 ? "99+" : String(n));
+export const badgeText = (n: number) => (n > 99 ? "99+" : String(n));
 
-export function Sidebar({ joined, requests, masternodes, explore, walletConnect }: { joined: boolean; requests: number; masternodes: { shown: boolean; badge: number }; explore: boolean; walletConnect?: boolean }) {
+export function Sidebar({ joined, requests, masternodes, explore, walletConnect, trezor }: { trezor?: boolean; joined: boolean; requests: number; masternodes: { shown: boolean; badge: number }; explore: boolean; walletConnect?: boolean }) {
   const t = useT();
   const route = useUi((s) => s.route);
   const collapsed = useUi((s) => s.sidebarCollapsed);
@@ -121,7 +128,7 @@ export function Sidebar({ joined, requests, masternodes, explore, walletConnect 
   }, []);
   const shortcut = IS_MAC ? "⌘B" : "Ctrl+B";
   const toggleLabel = t(collapsed ? "shell.sidebar.expand" : "shell.sidebar.collapse", { shortcut });
-  const items = sidebarItems(joined, explore, masternodes.shown, walletConnect);
+  const items = sidebarItems(joined, explore, masternodes.shown, walletConnect, trezor);
   const badges: Partial<Record<Route, number>> = { contacts: requests, masternodes: masternodes.badge };
   const item = (item: SidebarItem) => {
     const title = t(`routes.${item.route}`);
@@ -212,7 +219,7 @@ function SidebarTooltip({ children }: { children: string }) {
   return <span className="sidebar-tooltip" role="tooltip" aria-hidden="true">{children}</span>;
 }
 
-function LockIcon() {
+export function LockIcon() {
   return (
     <svg viewBox="0 0 20 20" aria-hidden="true" className="toolbar-icon">
       <rect x="4.5" y="9" width="11" height="8" rx="1.5" />
@@ -221,7 +228,7 @@ function LockIcon() {
   );
 }
 
-function BellIcon() {
+export function BellIcon() {
   return (
     <svg viewBox="0 0 20 20" aria-hidden="true" className="toolbar-icon">
       <path d="M5 14V9a5 5 0 0 1 10 0v5l1.5 1.5h-13L5 14Z" />
@@ -321,7 +328,7 @@ function WalletMenuItem({
   );
 }
 
-function WalletSwitcher({
+export function WalletSwitcher({
   wallets,
   current,
   chip,
@@ -333,6 +340,7 @@ function WalletSwitcher({
   walletDashPay?: ReadonlyMap<string, WalletDashPayInfo>;
 }) {
   const t = useT();
+  const compact = useCompact();
   const [open, setOpen] = useState(false);
   const [focusTarget, setFocusTarget] = useState<MenuFocusTarget>("active");
   const rootRef = useRef<HTMLDivElement>(null);
@@ -349,6 +357,13 @@ function WalletSwitcher({
     setFocusTarget(target);
     setOpen(true);
   }, []);
+
+  // A phone's menu slides back down as it closes, inert from its first closing frame.
+  const exit = useClosing(open, compact);
+  // System back (compact layout) folds the menu first.
+  useBackHandler(open, () => close({ refocus: false }));
+  // A phone's menu is a sheet: its grabber drags it down and away, as every sheet's does.
+  useSheetDrag(menuRef, compact && open, true, () => close({ refocus: false }));
 
   const currentId = current?.walletId ?? null;
   const currentInfo = currentId ? walletDashPay?.get(currentId) : undefined;
@@ -453,16 +468,35 @@ function WalletSwitcher({
         <WalletName className="toolbar-wallet-name" name={displayName} />
         <ChevronIcon open={open} />
       </button>
-      {open && (
+      {/* A phone draws the menu as a bottom sheet over this scrim; a tap on it closes the menu. */}
+      {exit.shown && <div className="compact-only wallet-menu-scrim" aria-hidden="true" data-closing={exit.closing || undefined} onClick={() => close({ refocus: false })} />}
+      {exit.shown && (
         <div
           ref={menuRef}
           id={menuId}
           role="menu"
           className="wallet-menu"
+          data-closing={exit.closing || undefined}
+          inert={exit.closing}
+          onAnimationEnd={(e) => exit.closing && e.target === e.currentTarget && exit.end()}
           data-testid="toolbar-wallet-menu"
           aria-label={t("shell.toolbar.wallet")}
           onKeyDown={onMenuKeyDown}
         >
+          {/* A phone's menu is a sheet: it names itself, and its actions read as rows (an icon, a chevron). */}
+          <div className="compact-only sheet-header wallet-menu-header">
+            <span className="sheet-header-side" />
+            <span className="sheet-title wallet-menu-title" aria-hidden="true">
+              {t("settings.tabs.wallets")}
+            </span>
+            <span className="sheet-header-side">
+              <button type="button" className="sheet-close" aria-label={t("components.sheet.close")} data-testid="toolbar-wallet-menu-close" onClick={() => close({ refocus: true })}>
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M5 5l10 10M15 5 5 15" />
+                </svg>
+              </button>
+            </span>
+          </div>
           {wallets.map((w) => {
             const selected = w.walletId === current.walletId;
             const info = walletDashPay?.get(w.walletId);
@@ -493,7 +527,9 @@ function WalletSwitcher({
                 navigate("profile");
               }}
             >
+              <VectorIcon name="person" size={20} className="compact-only wallet-menu-action-icon" />
               <span>{chip.kind === "contest" ? chipText(t, chip) : t("shell.toolbar.myProfile")}</span>
+              <VectorIcon name="chevronRight" size={18} className="compact-only wallet-menu-action-chevron" />
             </button>
           )}
           {chip?.kind === "registering" && (
@@ -507,21 +543,28 @@ function WalletSwitcher({
                 navigate("joinDashPay");
               }}
             >
+              <VectorIcon name="person" size={20} className="compact-only wallet-menu-action-icon" />
               <span>{chipText(t, chip)}</span>
+              <VectorIcon name="chevronRight" size={18} className="compact-only wallet-menu-action-chevron" />
             </button>
           )}
-          <button
-            type="button"
-            role="menuitem"
-            className="wallet-menu-item wallet-menu-action"
-            data-testid="toolbar-menu-marketplace"
-            onClick={() => {
-              close({ refocus: false });
-              navigate("marketplace");
-            }}
-          >
-            <span>{t("routes.marketplace")}</span>
-          </button>
+          {/* A phone lists the marketplace under the profile on More. */}
+          {!compact && (
+            <button
+              type="button"
+              role="menuitem"
+              className="wallet-menu-item wallet-menu-action"
+              data-testid="toolbar-menu-marketplace"
+              onClick={() => {
+                close({ refocus: false });
+                navigate("marketplace");
+              }}
+            >
+              <VectorIcon name="marketplace" size={20} className="compact-only wallet-menu-action-icon" />
+              <span>{t("routes.marketplace")}</span>
+              <VectorIcon name="chevronRight" size={18} className="compact-only wallet-menu-action-chevron" />
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"
@@ -532,7 +575,9 @@ function WalletSwitcher({
               navigate("settings", { settingsTab: "wallets" });
             }}
           >
+            <VectorIcon name="settings" size={20} className="compact-only wallet-menu-action-icon" />
             <span>{t("shell.toolbar.manageWallets")}</span>
+            <VectorIcon name="chevronRight" size={18} className="compact-only wallet-menu-action-chevron" />
           </button>
         </div>
       )}
@@ -601,12 +646,12 @@ export function Toolbar({
             onClick={() => (bellPanel ? setOpenFor(open ? null : (bellOwner ?? null)) : navigate("notifications"))}
           >
             <BellIcon />
-            {!!unread && (
-              <span className="toolbar-badge" data-testid="toolbar-bell-badge" aria-hidden="true">
-                {badgeText(unread)}
-              </span>
-            )}
           </button>
+          {!!unread && (
+            <span className="toolbar-badge" data-testid="toolbar-bell-badge" aria-hidden="true">
+              {badgeText(unread)}
+            </span>
+          )}
           {open && bellPanel(panelId, closeBell)}
         </span>
         <button
@@ -616,7 +661,7 @@ export function Toolbar({
           aria-pressed={discreet}
           aria-label={discreetLabel}
           title={discreetLabel}
-          onClick={() => ui.set({ discreet: !discreet })}
+          onClick={() => ui.set({ discreet: !ui.get().discreet })}
         >
           <EyeIcon hidden={discreet} />
         </button>
@@ -642,6 +687,7 @@ export function StatusBar({
   lock,
   unitName,
   hd,
+  trezor,
   onUnlock,
   onSync,
   governance = null,
@@ -653,6 +699,7 @@ export function StatusBar({
   lock: LockStatus | undefined;
   unitName: string;
   hd: boolean;
+  trezor?: boolean;
   /** Opens the unlock sheet: the lock state is a button while unlocked for mixing only (U-02 D12). */
   onUnlock: () => void;
   /** Opens Sync progress. */
@@ -663,16 +710,13 @@ export function StatusBar({
   const t = useT();
   const { locale } = useBackend();
   const bar = barSync(sync, items);
-  const percentText =
-    bar.percent !== null
-      ? new Intl.NumberFormat(locale, { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(bar.percent / 100)
-      : null;
+  const percentText = bar.percent !== null ? wholePercentText(bar.percent, locale) : null;
   const syncLabel =
     percentText !== null
       ? t("shell.status.showSyncPercent", { state: bar.text, percent: percentText })
       : t("shell.status.showSyncState", { state: bar.text });
   const buttonText = bar.button && t(`shell.status.${bar.button}`);
-  const lockText = lock && t(`shell.status.lock.${lock.state}`);
+  const lockText = lock && !(trezor && lock.state === "noKeys") && t(`shell.status.lock.${lock.state}`);
   return (
     <footer className="status-bar" data-testid="status-bar">
       <span className="status-left" data-sync={bar.button}>
@@ -686,7 +730,7 @@ export function StatusBar({
               aria-label={syncLabel}
               onClick={onSync}
             >
-              <span data-testid="status-state">{bar.text}</span>
+              <span className="status-state" data-testid="status-state">{bar.text}</span>
               {bar.percent !== null && (
                 <>
                   <span aria-hidden="true">{percentText}</span>
@@ -700,7 +744,7 @@ export function StatusBar({
           </>
         ) : (
           <>
-            <span role="status" data-testid="status-state">
+            <span role="status" className="status-state" data-testid="status-state">
               {bar.text}
             </span>
             {bar.percent !== null && (
@@ -714,13 +758,13 @@ export function StatusBar({
       </span>
       <span className="status-right">
         <span>{unitName}</span>
-        {hd && <span>{t("shell.status.hd")}</span>}
+        {hd && <span>{t(trezor ? "onboarding.hardware.name" : "shell.status.hd")}</span>}
         {lock?.state === "unlockedMixingOnly" ? (
           <DashButton variant="tintedBlue" size="small" className="status-unlock" data-testid="status-unlock" title={t("shell.status.unlockFully")} onClick={onUnlock}>
             {lockText}
           </DashButton>
         ) : (
-          lock && <span>{lockText}</span>
+          lockText && <span>{lockText}</span>
         )}
         {sync && <span>{t("shell.status.peers", { count: sync.connectedPeers })}</span>}
         {governance}

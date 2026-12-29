@@ -22,17 +22,26 @@ pub enum DashPayStatus {
     NoIdentity { reason: Option<NoIdentityReason> },
     /// A registration flow is running; `draft` is its id.
     Registering { draft: String },
-    /// The main identity's username is in a contest.
+    /// The main identity's username is in a contest. `others`: its further
+    /// open contests, if it asked for several names.
     ContestPending {
         identity: String,
         label: String,
         ends_at: Option<u64>,
         vote_poll_ms: Option<u64>,
+        others: Vec<OpenContest>,
     },
     /// `main` is the main identity.
     Ready { main: String },
     /// The bring-up did not settle (§3.2).
     StartupIncomplete { startup: StartupStatus },
+}
+
+/// A username still being voted on; `ends_at` is `None` while its end is not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenContest {
+    pub label: String,
+    pub ends_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,12 +54,16 @@ pub enum NoIdentityReason {
 }
 
 /// The bring-up outcome: the library's seven `WalletStartupStatus` values
-/// plus our own `NotRun`, `Starting` and `IdentityUnsettled` (§3.2).
+/// plus our own `NotRun`, `Starting`, `WaitingForNetwork` and
+/// `IdentityUnsettled` (§3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StartupStatus {
     NotRun,
     Starting,
+    /// It ended unanswered before SPV had the masternode list, which strict
+    /// trust checks Platform's proofs against; masternode sync runs it again.
+    WaitingForNetwork,
     Ready,
     NoIdentity,
     PartialNoIdentity,
@@ -68,8 +81,12 @@ pub enum StartupStatus {
 pub struct DashPaySyncStatus {
     pub startup: StartupStatus,
     pub last_pass: Option<SyncPassReport>,
-    /// Contacts waiting for an unlock to finish setting up.
+    /// Contact accounts still to be built. The session goes on building them
+    /// while the vault is unlocked.
     pub pending_contact_crypto: u32,
+    /// The last try at them, or at the pass that finds them, got nowhere, or
+    /// none came for ten minutes. The session tries again by itself.
+    pub contacts_paused: bool,
     pub loops: Vec<SyncLoopStatus>,
     pub quorum_source: QuorumSource,
     /// The session runs with Platform (not `--no-platform`): without it no
@@ -174,6 +191,10 @@ impl DashPay {
             startup: startup.startup,
             last_pass: None,
             pending_contact_crypto: startup.contact_accounts_pending,
+            contacts_paused: s.platform.contact_work_paused(&self.wallet_id)
+                || (startup.contact_accounts_pending > 0
+                    && s.platform
+                        .contact_tries_stopped(&self.wallet_id, startup.finished_at)),
             loops: s.platform_loops()?,
             quorum_source: s.quorum_source()?,
             platform_enabled: s.platform.enabled(),

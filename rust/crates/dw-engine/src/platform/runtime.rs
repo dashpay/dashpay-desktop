@@ -15,7 +15,7 @@ use tokio::task::{AbortHandle, JoinHandle};
 use super::registration::RegistrationWait;
 use super::startup::{StartupStatus, SyncLoop, SyncLoopStatus};
 use super::startup_status::{DashPayStartup, PlatformCadence, SpvState};
-use crate::events::SessionHub;
+use crate::events::{SessionHub, unix_now};
 use crate::session::Manager;
 use crate::{EngineError, NetworkSession, PlatformChange, WalletId};
 
@@ -52,12 +52,40 @@ pub(super) const STARTUP_RETRY_MAX: Duration = Duration::from_secs(600);
 /// next one a changeset asks for (#84). An unlock drains whenever.
 pub(super) const CONTACT_DRAIN_BACKOFF: Duration = Duration::from_secs(300);
 
+/// How long a contact-request pass that Platform left unanswered waits before
+/// the session asks again: it can hold the supervisor for its whole budget.
+const CONTACT_PASS_RETRY: Duration = Duration::from_secs(120);
+
+/// Whether a try at `last` is too long ago for the tries to be going on: two
+/// back-offs, as the sweep that asks after one has its own pace.
+fn tries_stopped(last: Option<u64>, now: u64) -> bool {
+    last.is_some_and(|at| now.saturating_sub(at) > 2 * CONTACT_DRAIN_BACKOFF.as_secs())
+}
+
+#[cfg(test)]
+#[test]
+fn contact_tries_count_as_stopped_after_two_back_offs() {
+    assert!(!tries_stopped(None, 5_000));
+    assert!(!tries_stopped(Some(4_400), 5_000));
+    assert!(tries_stopped(Some(4_399), 5_000));
+}
+
 /// The queued-account drains asked of the supervisor (#84): a sweep stores
 /// the queue again for every contact still without its accounts.
 #[derive(Default)]
 pub(super) struct ContactDrains {
     /// A drain is asked for and its job has not started.
     requested: HashSet<WalletId>,
+    /// When the vault was last unlocked, UNIX seconds: every wallet is
+    /// drained then.
+    unlocked: Option<u64>,
+    /// When the last queued-account drain ended, UNIX seconds.
+    ended: HashMap<WalletId, u64>,
+    /// The last queued-account drain left work and built nothing.
+    fruitless: HashSet<WalletId>,
+    /// When the last contact-request pass after a drain ended without an
+    /// answer.
+    unanswered: HashMap<WalletId, Instant>,
     /// When the wallet's last such drain left work queued.
     failed: HashMap<WalletId, Instant>,
 }
@@ -139,7 +167,6 @@ pub(super) struct Supervisor {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LockView {
     pub(super) prompt_free: bool,
-    pub(super) scan_ready: bool,
     pub(super) locks: u64,
 }
 
@@ -156,6 +183,9 @@ pub(crate) struct PlatformRuntime {
     pub(super) supervisor: Mutex<Option<Supervisor>>,
     /// Orders `start_spv`, `stop_spv` and `reset_chain_data`.
     pub(crate) lifecycle: tokio::sync::Mutex<()>,
+    /// Tests: the state [`NetworkSession::spv_state`] answers with.
+    #[cfg(test)]
+    pub(crate) spv_state_in_tests: std::sync::Mutex<Option<SpvState>>,
     startup: RwLock<HashMap<WalletId, DashPayStartup>>,
     /// Wallets whose last bring-up ended before SPV could verify Platform
     /// (strict trust): masternode sync runs them again (`supervise`).
@@ -169,6 +199,11 @@ pub(crate) struct PlatformRuntime {
     /// names them ([`Self::preparing`]).
     bring_up_waiters: AtomicUsize,
     cadence: Mutex<PlatformCadence>,
+    /// `cadence.window_visible`, to wait on.
+    pub(super) visible: watch::Sender<bool>,
+    /// The returns to visible so far: each ends the tasks
+    /// [`NetworkSession::keep_pace`] started for the one before.
+    returns: Arc<AtomicU64>,
     pub(super) lock: watch::Sender<LockView>,
     /// Each wallet's bring-up or unlock task in flight, ended when the
     /// wallet is removed or closed.
@@ -208,9 +243,25 @@ pub(crate) struct PlatformRuntime {
     pub(crate) shielded_bind_warnings: Mutex<HashSet<&'static str>>,
     /// App Connect responses sealed and not yet published.
     pub(crate) app_connect: super::app_connect::PendingSends,
+    pub(crate) app_sign: super::app_sign::PendingSignBroadcasts,
+    /// Addresses an own profile published that were judged not the wallet's.
+    pub(crate) not_own: super::tips::NotOwn,
     /// The background checks of restored transfers, and what their proved
     /// reads showed in this session (`unfinished_auto`).
     pub(crate) auto_checks: super::unfinished_auto::AutoChecks,
+    /// The checks of this install's open shields.
+    pub(super) own_shield_checks: super::shield_used::OwnChecks,
+    /// The same for the identity locks a restore found (`restored_locks`).
+    pub(super) identity_checks: super::restored_locks::IdentityChecks,
+    /// The token adds checking now (`tokens.rs`).
+    pub(crate) token_adds: super::tokens::TokenAdds,
+    /// Tests: `bounded_read::READ_BUDGET` while `None`.
+    #[cfg(test)]
+    pub(crate) read_budget: Mutex<Option<Duration>>,
+    /// Tests: how each username registration was asked for
+    /// (`names::DashPay::register`).
+    #[cfg(test)]
+    pub(super) name_calls: Mutex<Vec<super::names::NameCall>>,
     /// A test's pause of the next shielded pass, after its admission and
     /// before the library's pass (`shielded_pool::guarded_pass`).
     #[cfg(test)]
@@ -256,6 +307,26 @@ pub(crate) struct PlatformRuntime {
     /// runs meanwhile. Apart from `shielded_passes` so a lock's drain waits
     /// for the passes only, not for a spend's network call.
     pub(crate) shielded_spends: tokio::sync::RwLock<()>,
+    /// The background shielded passes a spend waiting in
+    /// `shielded_pool::hold_passes`, or a quote in
+    /// `shielded_pool::on_pool_notes`, may take the turn of (#2295).
+    pub(crate) shielded_pass_preempt: Mutex<super::shielded_pool::PassPreempt>,
+    /// Tests: run once in place of the library's scan by the next pass,
+    /// which ends it as upstream's stop does ([`Self::scan_stopped`]).
+    #[cfg(test)]
+    pub(crate) scan_stand_in: Mutex<Option<super::shielded_pool::PassProbe>>,
+    /// Tests: a pass stopped its library scan.
+    #[cfg(test)]
+    pub(crate) scan_stopped: tokio::sync::Notify,
+    /// Tests: run once each, inside the pass's preemptible scope, at the
+    /// next pass to reach their phase.
+    #[cfg(test)]
+    pub(crate) pass_probes: Mutex<
+        std::collections::VecDeque<(
+            super::shielded_pool::PassPhase,
+            super::shielded_pool::PassProbe,
+        )>,
+    >,
     /// Held to read by each shielded call that signs (a send, an unshield,
     /// a shield, its "Check again") from before it enters the session to
     /// its end; to write by an in-app close from its check of the wallets
@@ -296,16 +367,41 @@ pub(crate) struct PlatformRuntime {
     pub(crate) shielded_calls: std::sync::Mutex<
         std::collections::HashMap<WalletId, std::sync::Weak<tokio::sync::Mutex<()>>>,
     >,
+    /// Each wallet's running moves out of Shielded, which hand transitions
+    /// off (`shielded_move::Moving`).
+    pub(crate) shielded_moving: std::sync::Mutex<std::collections::HashMap<WalletId, u32>>,
     /// The addresses each wallet's running fund applies hold
     /// (`platform_moves::FundHold`).
     pub(crate) fund_holds: super::platform_moves::FundHolds,
-    /// Each wallet's unshield to a Platform address about to sign
-    /// (`shielded_pool::UnshieldIntent`).
     /// The activities of the Shielded spends the dispatch hook is answering
     /// now: a saved record of one has no artifact yet and is not held (#1716).
     pub(crate) shielded_dispatching: std::sync::Mutex<std::collections::HashSet<[u8; 32]>>,
+    /// Who each wallet's Shielded send about to sign pays
+    /// (`shielded_pool::PayeeSlot`).
+    pub(crate) shielded_payees:
+        std::sync::Mutex<std::collections::HashMap<WalletId, super::shielded::ShieldPayee>>,
+    /// Each wallet's unshield to a Platform address about to sign
+    /// (`shielded_pool::UnshieldIntent`).
     pub(crate) unshield_intents:
         std::sync::Mutex<std::collections::HashMap<WalletId, super::shielded_pool::UnshieldIntent>>,
+    /// The invoice each wallet's shielded send about to sign pays
+    /// (`shielded_invoice::InvoiceSlot`).
+    pub(crate) invoice_intents:
+        std::sync::Mutex<std::collections::HashMap<WalletId, super::shielded::ShieldedInvoice>>,
+    /// The gift card payment each wallet's withdrawal about to sign is for
+    /// (`incoming::PurchaseSlot`).
+    pub(crate) purchase_intents:
+        std::sync::Mutex<std::collections::HashMap<WalletId, super::incoming::PurchaseLink>>,
+    /// Each wallet's withdrawal about to sign that a payment waits for
+    /// (`payment_sync::MoveSlot`).
+    pub(crate) move_intents:
+        std::sync::Mutex<std::collections::HashMap<WalletId, super::payment_sync::MoveIntent>>,
+    /// The payments that wait for Dash on its way (`payment_sync::Waiting`).
+    pub(crate) payment_waits: std::sync::Mutex<Vec<super::payment_sync::Wait>>,
+    /// The host keeps the sync off, or is about to (`NetworkSession::hold_sync`).
+    pub(crate) sync_on_hold: std::sync::atomic::AtomicBool,
+    /// Payments handed to the network whose answer is out.
+    pub(crate) broadcasts: std::sync::atomic::AtomicUsize,
     /// Each wallet's Shielded-funded registration create about to sign
     /// (`registration_shielded::CreateIntent`).
     pub(crate) registration_intents: std::sync::Mutex<
@@ -345,6 +441,8 @@ pub(crate) struct PlatformRuntime {
     pub(crate) registrations: Arc<super::registration_flow::Flows>,
     /// The quoted Platform sends not yet sent (`platform_moves::SendOps`).
     pub(crate) send_ops: super::platform_moves::SendOps,
+    /// When each move to Shielded was first read done (`incoming.rs`).
+    pub(crate) incoming: super::incoming::Handovers,
     /// A test's network for the invitation checks (DP5-02).
     #[cfg(test)]
     pub(crate) invitation_net: Mutex<Option<Arc<dyn super::invitation_check::InvitationNet>>>,
@@ -373,11 +471,25 @@ pub(crate) struct PlatformRuntime {
     /// Tests: holds the next supervisor between starting SPV and marking it
     /// running (`runtime_tests.rs`).
     #[cfg(test)]
-    pub(super) pause_before_running: Mutex<Option<Arc<TestPause>>>,
+    pub(crate) pause_before_running: Mutex<Option<Arc<TestPause>>>,
+    /// Tests: polls at which the supervisor's post-sync look still waited
+    /// for masternode sync, and post-sync looks it has ended (`supervise`).
+    #[cfg(test)]
+    pub(super) look_awaits_sync: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(test)]
+    pub(super) looks_ended: Arc<std::sync::atomic::AtomicU64>,
+    /// Tests: the pause of [`Self::look_pause`], in place of
+    /// [`startup_retry_pause`].
+    #[cfg(test)]
+    pub(super) look_pause: Mutex<Option<Duration>>,
     /// Tests: [`Self::await_bring_up`]'s queued and running waits in place
     /// of [`super::bringup::FLOW_QUEUE_WAIT`] and [`super::bringup::FLOW_WAIT`].
     #[cfg(test)]
     pub(super) bring_up_waits: Mutex<Option<(Duration, Duration)>>,
+    /// Tests: at most this for a bring-up's Platform work
+    /// ([`crate::NetworkSession::start_spv_unreachable`]).
+    #[cfg(test)]
+    pub(super) platform_budget: Mutex<Option<Duration>>,
     /// Tests: holds the next [`Self::await_bring_up`] after it read the
     /// hold and before it waits for a change.
     #[cfg(test)]
@@ -387,6 +499,10 @@ pub(crate) struct PlatformRuntime {
     /// Tests: how many contact-crypto drains ran (`bringup.rs`).
     #[cfg(test)]
     pub(super) contact_drains_run: AtomicU64,
+    /// Tests: the contact pass that settles a bring-up completes, as one
+    /// that Platform answers does.
+    #[cfg(test)]
+    pub(super) contact_pass_completes: AtomicBool,
     /// Tests: holds the next queued-account drain job before it starts.
     #[cfg(test)]
     pub(super) pause_contact_drain: Mutex<Option<Arc<TestPause>>>,
@@ -457,9 +573,9 @@ impl Drop for Waiting<'_> {
 /// A one-shot pause point for tests.
 #[cfg(test)]
 #[derive(Default)]
-pub(super) struct TestPause {
-    pub(super) reached: AtomicBool,
-    pub(super) release: tokio::sync::Notify,
+pub(crate) struct TestPause {
+    pub(crate) reached: AtomicBool,
+    pub(crate) release: tokio::sync::Notify,
 }
 
 /// The bring-up's blocking vault work: building its keys can read the OS
@@ -613,7 +729,7 @@ pub(crate) fn prompt_free(state: LockState) -> bool {
     )
 }
 
-pub(super) fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -630,15 +746,18 @@ impl PlatformRuntime {
             funds_off_in_tests: AtomicBool::new(false),
             supervisor: Mutex::new(None),
             lifecycle: tokio::sync::Mutex::new(()),
+            #[cfg(test)]
+            spv_state_in_tests: std::sync::Mutex::new(None),
             startup: RwLock::new(HashMap::new()),
             looked_unverifiable: Mutex::default(),
             hub,
             startup_seen: watch::Sender::new(0),
             bring_up_waiters: AtomicUsize::new(0),
             cadence: Mutex::new(PlatformCadence::default()),
+            visible: watch::channel(PlatformCadence::default().window_visible).0,
+            returns: Arc::default(),
             lock: watch::Sender::new(LockView {
                 prompt_free: prompt_free(lock),
-                scan_ready: prompt_free(lock),
                 locks: 0,
             }),
             tasks: Mutex::new(HashMap::new()),
@@ -653,7 +772,16 @@ impl PlatformRuntime {
             shielded_receive_check: Arc::default(),
             shielded_bind_warnings: Mutex::default(),
             app_connect: Default::default(),
+            app_sign: Default::default(),
+            not_own: Default::default(),
             auto_checks: Default::default(),
+            own_shield_checks: Default::default(),
+            identity_checks: Default::default(),
+            token_adds: Default::default(),
+            #[cfg(test)]
+            read_budget: Mutex::new(None),
+            #[cfg(test)]
+            name_calls: Mutex::default(),
             #[cfg(test)]
             pass_pause: Mutex::new(None),
             #[cfg(test)]
@@ -677,6 +805,13 @@ impl PlatformRuntime {
             #[cfg(test)]
             release_net: Mutex::new(None),
             shielded_spends: tokio::sync::RwLock::new(()),
+            shielded_pass_preempt: Mutex::default(),
+            #[cfg(test)]
+            scan_stand_in: Mutex::default(),
+            #[cfg(test)]
+            scan_stopped: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            pass_probes: Mutex::default(),
             close_preflight: tokio::sync::RwLock::new(()),
             wallet_loads: tokio::sync::RwLock::new(()),
             #[cfg(test)]
@@ -690,8 +825,16 @@ impl PlatformRuntime {
             #[cfg(test)]
             hold_settle_retain: std::sync::Mutex::default(),
             shielded_calls: std::sync::Mutex::default(),
+            shielded_moving: std::sync::Mutex::default(),
             fund_holds: Arc::default(),
+            shielded_payees: std::sync::Mutex::default(),
             unshield_intents: std::sync::Mutex::default(),
+            invoice_intents: std::sync::Mutex::default(),
+            purchase_intents: std::sync::Mutex::default(),
+            move_intents: std::sync::Mutex::default(),
+            payment_waits: std::sync::Mutex::default(),
+            sync_on_hold: std::sync::atomic::AtomicBool::default(),
+            broadcasts: std::sync::atomic::AtomicUsize::default(),
             shielded_dispatching: std::sync::Mutex::default(),
             registration_intents: std::sync::Mutex::default(),
             #[cfg(test)]
@@ -709,6 +852,7 @@ impl PlatformRuntime {
             avatars: Default::default(),
             registrations: Default::default(),
             send_ops: Default::default(),
+            incoming: Default::default(),
             #[cfg(test)]
             invitation_net: Mutex::new(None),
             contests: Default::default(),
@@ -724,12 +868,22 @@ impl PlatformRuntime {
             #[cfg(test)]
             pause_before_running: Mutex::new(None),
             #[cfg(test)]
+            look_awaits_sync: Arc::default(),
+            #[cfg(test)]
+            looks_ended: Arc::default(),
+            #[cfg(test)]
+            look_pause: Mutex::new(None),
+            #[cfg(test)]
             bring_up_waits: Mutex::new(None),
+            #[cfg(test)]
+            platform_budget: Mutex::new(None),
             #[cfg(test)]
             pause_bring_up_wait: Mutex::new(None),
             contact_drains: Mutex::default(),
             #[cfg(test)]
             contact_drains_run: AtomicU64::new(0),
+            #[cfg(test)]
+            contact_pass_completes: AtomicBool::new(false),
             #[cfg(test)]
             pause_contact_drain: Mutex::new(None),
         }
@@ -820,14 +974,58 @@ impl PlatformRuntime {
         guard(&self.contact_drains).requested.remove(&id);
     }
 
-    /// The job's drain ended; `drained`: it left nothing queued.
-    pub(super) fn contact_drain_ended(&self, id: WalletId, drained: bool) {
+    /// The job's drain ended; `drained`: it left nothing queued;
+    /// `built`: it built an account.
+    pub(super) fn contact_drain_ended(&self, id: WalletId, drained: bool, built: bool) {
         let mut drains = guard(&self.contact_drains);
+        drains.ended.insert(id, unix_now());
+        if built {
+            drains.unanswered.remove(&id);
+        }
+        if drained || built {
+            drains.fruitless.remove(&id);
+        } else {
+            drains.fruitless.insert(id);
+        }
         if drained {
             drains.failed.remove(&id);
         } else {
             drains.failed.insert(id, Instant::now());
         }
+    }
+
+    /// The contact-request pass that settles `id`'s bring-up ended.
+    pub(super) fn contact_pass_ended(&self, id: WalletId, complete: bool) {
+        let mut drains = guard(&self.contact_drains);
+        if complete {
+            drains.unanswered.remove(&id);
+        } else {
+            drains.unanswered.insert(id, Instant::now());
+        }
+    }
+
+    /// The contact pass that ended without an answer is not due again yet.
+    pub(super) fn contact_pass_waits(&self, id: &WalletId) -> bool {
+        guard(&self.contact_drains)
+            .unanswered
+            .get(id)
+            .is_some_and(|at| at.elapsed() < CONTACT_PASS_RETRY)
+    }
+
+    /// `id`'s last try at its contacts got nowhere; the next comes later.
+    pub(super) fn contact_work_paused(&self, id: &WalletId) -> bool {
+        let drains = guard(&self.contact_drains);
+        drains.fruitless.contains(id) || drains.unanswered.contains_key(id)
+    }
+
+    /// Accounts are queued and nothing has tried them for a while: no sweep
+    /// reaches Platform. `since`: when the bring-up ended, UNIX seconds.
+    pub(super) fn contact_tries_stopped(&self, id: &WalletId, since: Option<u64>) -> bool {
+        let drains = guard(&self.contact_drains);
+        let last = since
+            .max(drains.ended.get(id).copied())
+            .max(drains.unlocked);
+        tries_stopped(last, unix_now())
     }
 
     /// Tests: whether `id`'s last queued-account drain left work queued.
@@ -838,7 +1036,11 @@ impl PlatformRuntime {
 
     /// An unlock drains every wallet: the back-offs end.
     pub(super) fn contact_drains_unlocked(&self) {
-        guard(&self.contact_drains).failed.clear();
+        let mut drains = guard(&self.contact_drains);
+        drains.unlocked = Some(unix_now());
+        drains.failed.clear();
+        drains.fruitless.clear();
+        drains.unanswered.clear();
     }
 
     /// A new supervisor: nothing is asked of it yet.
@@ -854,21 +1056,24 @@ impl PlatformRuntime {
     }
 
     /// Called by the session whenever it reports a lock-state change.
-    pub(crate) fn note_lock_state(&self, state: LockState, device_unlocked: bool) {
+    /// `rekeyed`: the vault ended its epoch without a lock in between (a
+    /// passphrase unlock over a device session), which ends the keys a
+    /// bring-up holds as a lock does.
+    pub(crate) fn note_lock_state(&self, state: LockState, rekeyed: bool) {
         let ready = prompt_free(state);
-        let scan_ready = ready && !device_unlocked;
         let changed = self.lock.send_if_modified(|view| {
-            if view.prompt_free == ready && view.scan_ready == scan_ready {
+            if view.prompt_free == ready && !rekeyed {
                 return false;
             }
-            if !ready || (view.scan_ready && !scan_ready) {
+            if !ready || rekeyed {
                 view.locks += 1;
             }
             view.prompt_free = ready;
-            view.scan_ready = scan_ready;
             true
         });
         if changed && ready {
+            // Now, not when the supervisor gets to it.
+            self.contact_drains_unlocked();
             self.signal(PlatformSignal::Unlocked);
         }
     }
@@ -896,6 +1101,12 @@ impl PlatformRuntime {
             }
             None => false,
         }
+    }
+
+    /// Tests: reads `true` once a stop or close cancels the start that runs.
+    #[cfg(test)]
+    pub(crate) fn stopping(&self) -> Option<watch::Receiver<bool>> {
+        (guard(&self.supervisor).as_ref()).map(|s| s.cancel.subscribe())
     }
 
     /// Cancels the supervisor and waits for it (not for its key work: see
@@ -952,6 +1163,15 @@ impl PlatformRuntime {
             hub: &self.hub,
             seen: &self.startup_seen,
         }
+    }
+
+    /// The pause before the `nth` rerun of an unanswered bring-up
+    /// ([`super::bringup::Looks`]).
+    pub(super) fn look_pause(&self, nth: u32) -> Duration {
+        let pause = startup_retry_pause(nth);
+        #[cfg(test)]
+        let pause = guard(&self.look_pause).unwrap_or(pause);
+        pause
     }
 
     pub(super) fn startup_of(&self, id: &WalletId) -> Option<DashPayStartup> {
@@ -1019,8 +1239,8 @@ impl PlatformRuntime {
 
     /// `hold`, a read of wallet `id`'s funding hold, after asking for the
     /// bring-up's rerun ([`Self::retry_startup`]) when it is
-    /// [`RegistrationWait::Startup`]: nothing else runs it again before the
-    /// next start.
+    /// [`RegistrationWait::Startup`]: by itself it runs again only later
+    /// (`bringup.rs` `Looks`).
     pub(crate) fn ask_on_startup_hold(
         &self,
         id: WalletId,
@@ -1196,15 +1416,22 @@ impl PlatformRuntime {
             let mut drains = guard(&self.contact_drains);
             drains.requested.remove(id);
             drains.failed.remove(id);
+            drains.ended.remove(id);
+            drains.fruitless.remove(id);
+            drains.unanswered.remove(id);
         }
         self.recovery.forget(id);
+        self.identity_checks.forget(id);
         self.contacts.forget(id);
         self.users.scans.forget(id);
         self.registrations.forget_wallet(*id);
         self.contests.forget(id);
         self.balances.forget(id);
+        self.incoming.forget(id);
         self.payments.forget(id);
         self.absence_expiries.forget(id);
+        self.app_sign.clear_wallet(*id);
+        self.not_own.clear_wallet(*id);
     }
 
     /// Takes wallet `id` out of `manager` (a removal, an unload, a restore's
@@ -1282,6 +1509,12 @@ impl NetworkSession {
         false
     }
 
+    /// Whether a Shielded call that signs is running, a move into or out of
+    /// the pool too (`close_preflight`).
+    pub fn shielded_call_runs(&self) -> bool {
+        self.platform.close_preflight.try_write().is_err()
+    }
+
     /// Whether SPV is starting or running ([`Self::spv_state`] tells which).
     /// While starting, calls that need a running SPV (`rescan`,
     /// `rotate_peers`, a broadcast) still fail as when it is stopped.
@@ -1297,6 +1530,10 @@ impl NetworkSession {
     }
 
     pub(crate) fn platform_spv_state(&self, manager: &Manager) -> SpvState {
+        #[cfg(test)]
+        if let Some(state) = *guard(&self.platform.spv_state_in_tests) {
+            return state;
+        }
         self.platform.spv_state(manager.spv().is_started())
     }
 
@@ -1315,12 +1552,12 @@ impl NetworkSession {
         startup.read_only = read_only;
         // Strict trust: a look the bring-up could not answer before SPV runs
         // again at masternode sync (`supervise`); until then, while SPV runs
-        // or is starting, it is starting.
+        // or is starting, it waits for that.
         if self.trust.awaits_spv()
             && startup.startup.is_incomplete()
             && guard(&self.platform.supervisor).is_some()
         {
-            startup.startup = StartupStatus::Starting;
+            startup.startup = StartupStatus::WaitingForNetwork;
         }
         Ok(startup)
     }
@@ -1366,17 +1603,114 @@ impl NetworkSession {
         ])
     }
 
-    /// Paces the loops (§3.2 "Cadence"). A window becoming visible also runs
-    /// a DashPay pass at once.
+    /// Paces the loops (§3.2 "Cadence"); an unanswered bring-up is not run
+    /// again by itself while hidden. Nothing in flight is touched, nor SPV.
+    /// On the way back each loop is at the visible pace again at once
+    /// ([`Self::keep_pace`]), and stale balances are refreshed.
+    ///
+    /// Only the phone apps report being hidden: a desktop wallet goes on in
+    /// the tray, its reruns at their growing pauses.
     pub fn set_platform_cadence(&self, cadence: PlatformCadence) -> Result<(), EngineError> {
         let _op = self.try_enter()?;
         let manager = self.manager()?;
-        let before = std::mem::replace(&mut *guard(&self.platform.cadence), cadence);
+        let before = {
+            let mut now = guard(&self.platform.cadence);
+            let before = *now;
+            let contest_ending_soon = cadence.contest_ending_soon.or(before.contest_ending_soon);
+            *now = PlatformCadence {
+                contest_ending_soon,
+                ..cadence
+            };
+            before
+        };
         self.apply_cadence(&manager);
+        self.platform.visible.send_replace(cadence.window_visible);
+        self.hub.tracker().on_screen(cadence.window_visible);
         if cadence.window_visible && !before.window_visible {
-            self.kick_dashpay_sync(&manager);
+            self.platform.returns.fetch_add(1, Ordering::SeqCst);
+            if self.platform.is_running() {
+                self.kick_balance_pass();
+            }
+            let dashpay = Arc::downgrade(&manager.dashpay_sync_arc());
+            let last = dashpay.clone();
+            self.keep_pace(
+                (DASHPAY_VISIBLE, DASHPAY_HIDDEN),
+                move || Some(last.upgrade()?.last_sync_unix_seconds()),
+                move || {
+                    let dashpay = dashpay.upgrade();
+                    async move {
+                        if let Some(dashpay) = dashpay {
+                            dashpay.sync_now().await;
+                        }
+                    }
+                },
+            );
+            let addresses = Arc::downgrade(&manager.platform_address_sync_arc());
+            let last = addresses.clone();
+            let rt = self.rt.clone();
+            self.keep_pace(
+                (PLATFORM_ADDRESSES_VISIBLE, PLATFORM_ADDRESSES_HIDDEN),
+                move || Some(last.upgrade()?.last_sync_unix_seconds()),
+                move || {
+                    let (addresses, rt) = (addresses.upgrade(), rt.clone());
+                    // The library's pass is not `Send`.
+                    let pass = tokio::task::spawn_blocking(move || {
+                        if let Some(addresses) = addresses {
+                            rt.block_on(addresses.sync_now());
+                        }
+                    });
+                    async move {
+                        if let Err(e) = pass.await {
+                            tracing::warn!(error = %e, "a Platform address pass did not end");
+                        }
+                    }
+                },
+            );
         }
         Ok(())
+    }
+
+    /// A loop takes a new interval only with its next sleep, so one that fell
+    /// asleep at its hidden pace would stay slow for that long on the way
+    /// back. Until then this runs a pass whenever one is due at the visible
+    /// pace, however often the user comes and goes; one that did not complete
+    /// is run again only that pace later.
+    /// `last`: when the last pass ended, `None` once the session is gone.
+    pub(super) fn keep_pace<F: Future<Output = ()> + Send>(
+        &self,
+        (every, asleep): (Duration, Duration),
+        last: impl Fn() -> Option<Option<u64>> + Send + 'static,
+        run: impl Fn() -> F + Send + 'static,
+    ) {
+        let mut visible = self.platform.visible.subscribe();
+        let loops_on = Arc::clone(&self.platform.loops_on);
+        let returns = Arc::clone(&self.platform.returns);
+        let this_return = returns.load(Ordering::SeqCst);
+        self.rt.spawn(async move {
+            let awake = tokio::time::Instant::now() + asleep;
+            let mut failed = None;
+            while let Some(before) = last() {
+                let since = Duration::from_secs(unix_now().saturating_sub(before.unwrap_or(0)));
+                // At least a second: a pass already running leaves `before` as it is.
+                let due = if failed == Some(before) {
+                    every
+                } else {
+                    every.saturating_sub(since).max(Duration::from_secs(1))
+                };
+                let hidden = super::bringup::until(&mut visible, |v| !*v);
+                if tokio::time::timeout(due, hidden).await.is_ok()
+                    || tokio::time::Instant::now() >= awake
+                    || !loops_on.load(Ordering::Acquire)
+                    || returns.load(Ordering::SeqCst) != this_return
+                {
+                    return;
+                }
+                if last() == Some(before) {
+                    run().await;
+                    failed = Some(before);
+                }
+            }
+        });
     }
 
     /// Runs a DashPay pass now, in the background (§3.2: Contacts or the
@@ -1435,11 +1769,13 @@ impl NetworkSession {
         } else {
             DASHPAY_HIDDEN
         });
-        manager.dpns_sync().set_interval(if c.contest_ending_soon {
-            MARKETPLACE_ENDING
-        } else {
-            MARKETPLACE
-        });
+        manager
+            .dpns_sync()
+            .set_interval(if c.contest_ending_soon == Some(true) {
+                MARKETPLACE_ENDING
+            } else {
+                MARKETPLACE
+            });
         manager
             .platform_address_sync()
             .set_interval(if c.window_visible {

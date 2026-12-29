@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import type { Plugin } from "vite";
@@ -37,11 +39,41 @@ function noFixtureModules(): Plugin {
   };
 }
 
+/** Fails a production build that bundles an npm package the third-party notice does not cover
+ * (licenses/index.json, scripts/licenses.mjs). Vite's and Rolldown's own helpers have virtual ids. */
+function licensedModules(): Plugin {
+  return {
+    name: "dw-licensed-modules",
+    generateBundle(_, bundle) {
+      const { npm } = JSON.parse(readFileSync(resolve(import.meta.dirname, "licenses/index.json"), "utf8")) as { npm: { shipped: string[] } };
+      const covered = new Set(npm.shipped);
+      for (const chunk of Object.values(bundle))
+        if (chunk.type === "chunk")
+          for (const id of Object.keys(chunk.modules)) {
+            const root = /^(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)[\\/]/.exec(id)?.[1];
+            if (!root || id.startsWith("\0")) continue;
+            const { name, version } = JSON.parse(readFileSync(`${root}/package.json`, "utf8")) as { name: string; version: string };
+            if (!covered.has(`${name}@${version}`)) this.error(`the third-party license notice does not cover ${name}@${version} (${id}): run \`pnpm licenses\``);
+          }
+    },
+  };
+}
+
+/** The commit a production renderer is built from, for About; empty outside a git checkout. Fixture
+ * builds leave it empty, so their screens do not change with every commit. */
+function shortCommit(): string {
+  try {
+    return execFileSync("git", ["rev-parse", "--short=9", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+  } catch {
+    return "";
+  }
+}
+
 export default defineConfig(({ command, mode }) => {
   const fixtures = command === "serve" || mode === "fixture";
   return {
-    plugins: fixtures ? [react()] : [react(), noFixtureModules()],
-    define: { __DW_FIXTURES__: JSON.stringify(fixtures) },
+    plugins: fixtures ? [react()] : [react(), noFixtureModules(), licensedModules()],
+    define: { __DW_FIXTURES__: JSON.stringify(fixtures), __DW_COMMIT__: JSON.stringify(fixtures ? "" : shortCommit()) },
     clearScreen: false,
     resolve: {
       alias: { "@icons": resolve(repo, "Resources/Icons") },

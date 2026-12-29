@@ -176,9 +176,9 @@ impl Stored {
         refused
     }
 
-    /// The chosen currency's state at `now`; `mainnet` says whether a
-    /// mainnet network is open.
-    pub(crate) fn view(&self, now: u64, mainnet: bool) -> RatesView {
+    /// The chosen currency's state at `now`; `priced` says whether a
+    /// network that shows prices (Mainnet or Testnet) is open.
+    pub(crate) fn view(&self, now: u64, priced: bool) -> RatesView {
         let s = &self.settings;
         let mut view = RatesView {
             settings: s.clone(),
@@ -193,7 +193,7 @@ impl Stored {
             Some(RatesOff::Disabled)
         } else if !s.disclosed {
             Some(RatesOff::NotDisclosed)
-        } else if !mainnet {
+        } else if !priced {
             Some(RatesOff::NotMainnet)
         } else {
             None

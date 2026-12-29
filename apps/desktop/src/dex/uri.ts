@@ -77,7 +77,7 @@ export function buildDepositUri(
       return amt ? `web+cardano:${addr}?amount=${encodeURIComponent(amt)}` : `web+cardano:${addr}`;
     case "SUI": {
       const mist = decimalToBaseUnits(amt, asset.decimals);
-      return mist ? `sui:pay?receiver=${encodeURIComponent(addr)}&amount=${mist}` : addr;
+      return mist ? `sui:pay?receiver=${encodeURIComponent(addr)}&amount=${mist}&coinType=${encodeURIComponent(contract ?? "0x2::sui::SUI")}` : addr;
     }
     default: {
       const chainId = EVM_CHAIN_IDS[chain];

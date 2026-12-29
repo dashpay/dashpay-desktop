@@ -24,10 +24,11 @@ pub enum EngineError {
     StorageInUse { detail: String, retryable: bool },
     #[error("storage error: {0}")]
     Storage(String),
-    /// The wallet database was written by a newer build: its schema history
-    /// is beyond what this build knows (DP3-04b D35), met outside the open's
-    /// store-upgrade check (which reports it as [`Self::StoreRefused`] with
-    /// cause `SchemaTooNew`). Nothing was changed.
+    /// The wallet database or `app.sqlite` was written by a newer build: its
+    /// schema history is beyond what this build knows (DP3-04b D35), met
+    /// outside the open's store-upgrade check (which reports the wallet
+    /// database's as [`Self::StoreRefused`] with cause `SchemaTooNew`).
+    /// Nothing was changed.
     #[error("this wallet file was written by a newer build: {0}")]
     StorageTooNew(String),
     /// The open's store-upgrade check refused the network's wallet data
@@ -318,7 +319,11 @@ impl From<VaultError> for EngineError {
 
 impl From<dw_appdb::AppDbError> for EngineError {
     fn from(e: dw_appdb::AppDbError) -> Self {
-        EngineError::Storage(format!("app.sqlite: {e}"))
+        let detail = format!("app.sqlite: {e}");
+        match e {
+            dw_appdb::AppDbError::SchemaTooNew { .. } => EngineError::StorageTooNew(detail),
+            _ => EngineError::Storage(detail),
+        }
     }
 }
 

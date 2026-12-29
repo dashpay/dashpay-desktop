@@ -42,7 +42,7 @@ concurrency:
 jobs:
   public:
     name: Release settings match the baseline
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,6 +58,7 @@ jobs:
     name: Admin-only settings match their baseline
     if: ${{ vars.SETTINGS_AUDIT_ENABLED == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
     environment: settings-audit
+    # It reads secrets, so it stays on a GitHub-hosted runner (ci/github/workflow-lint.py, rule 6).
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

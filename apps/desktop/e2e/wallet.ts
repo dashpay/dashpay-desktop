@@ -6,7 +6,7 @@ import { fixtureUrl, fontsReady, type Theme, openPaySection } from "./helpers";
 /** A testnet P2PKH address the fixture's classify_address accepts. */
 export const PAYEE = "yXdjeVZqmWp4ZcVJ2Hh8hcFhUzFE8wD1Cd";
 
-export const WALLET_VIEWS = ["pay", "payAdvanced", "payConfirm", "payResult", "receive", "requestSheet", "activityTable"] as const;
+export const WALLET_VIEWS = ["pay", "payAdvanced", "payConfirm", "payResult", "payResultFailed", "receive", "requestSheet", "activityTable"] as const;
 export type WalletView = (typeof WALLET_VIEWS)[number];
 
 /** Opens the `funded` wallet and shows `view`. */
@@ -27,7 +27,8 @@ export async function showWalletView(page: Page, view: WalletView, theme: Theme)
     await page.getByTestId("coin-table").locator("tbody tr").first().locator("input").check();
     await page.getByTestId("coin-summary").waitFor();
   }
-  if (view === "payConfirm" || view === "payResult") {
+  if (view === "payResultFailed") await page.evaluate(() => void (window.__dwFixture!.world.send.broadcast = "rejected"));
+  if (view === "payConfirm" || view === "payResult" || view === "payResultFailed") {
     const review = page.getByTestId("pay-continue");
     await review.and(page.locator(":enabled")).waitFor();
     await review.click();
@@ -40,6 +41,13 @@ export async function showWalletView(page: Page, view: WalletView, theme: Theme)
     // Behind the sheet the form has cleared; its footer passes "Checking the payment…" on the way to
     // its settled hint, so a capture must wait for that (issue 562).
     await expect(page.getByTestId("pay-incomplete")).toHaveText("Enter an address and an amount first.");
+  }
+  if (view === "payResultFailed") {
+    await page.getByTestId("pay-confirm-passphrase").fill("demo");
+    await page.getByTestId("pay-confirm-send").click();
+    await page.getByTestId("pay-result-failed").waitFor();
+    await page.getByTestId("pay-result-error-toggle").click();
+    await page.getByTestId("pay-result-error-code").waitFor();
   }
   if (view === "receive" || view === "requestSheet") {
     await page.getByTestId("sidebar-receive").click();

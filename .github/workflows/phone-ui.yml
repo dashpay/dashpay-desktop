@@ -1,0 +1,92 @@
+# The phone layout's Playwright suite (apps/desktop/e2e/mobile, playwright.mobile.config.ts) on the fixture backend, in
+# the pinned Playwright image, without Rust or the engine, in shards. ci.yml calls it with one project, on
+# main and on a pull request that changes how the suite runs; nightly.yml with all three. By hand:
+# gh workflow run phone-ui.yml --ref <branch>.
+name: Phone UI tests
+
+on:
+  workflow_call:
+    inputs:
+      projects:
+        description: projects of playwright.mobile.config.ts, separated by spaces
+        type: string
+        required: true
+      shards:
+        description: JSON list 1..N, one job each
+        type: string
+        required: true
+      skip:
+        description: leave out the tests whose file or title matches this pattern
+        type: string
+        default: ''
+  workflow_dispatch:
+    inputs:
+      projects:
+        description: projects of playwright.mobile.config.ts, separated by spaces
+        type: string
+        default: iphone-webkit android-chromium iphone-chromium
+      shards:
+        description: JSON list 1..N, one job each
+        type: string
+        default: '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]'
+      skip:
+        description: leave out the tests whose file or title matches this pattern
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  suite:
+    name: shard ${{ matrix.shard }} of ${{ strategy.job-total }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      # The runners are shared with the rest of the organization.
+      max-parallel: 6
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.2-noble
+      options: --ipc=host --init
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: apps/desktop/package.json
+      - run: pnpm install --frozen-lockfile
+      - name: The image matches @playwright/test
+        run: |
+          want=$(node -p 'require("./package.json").devDependencies["@playwright/test"]')
+          have=$(pnpm exec playwright --version)
+          [[ "$have" == "Version $want" ]] || { echo "::error::image has $have, package.json pins $want"; exit 1; }
+      - run: pnpm build:fixture
+      - name: playwright test
+        env:
+          CI: "1"
+          SKIP: ${{ inputs.skip }}
+          PROJECTS: ${{ inputs.projects }}
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          read -ra projects <<< "$PROJECTS"
+          scripts/phone-suite.sh "${projects[@]/#/--project=}" --shard="$SHARD" ${SKIP:+--grep-invert "$SKIP"}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # A shard that runs out of time counts as cancelled.
+        if: ${{ failure() || cancelled() }}
+        with:
+          name: phone-ui-shard-${{ matrix.shard }}
+          path: apps/desktop/test-results-mobile/
+          if-no-files-found: ignore
+          retention-days: 7

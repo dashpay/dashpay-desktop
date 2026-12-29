@@ -1,0 +1,327 @@
+# Sign a stable release's checksums and update manifest with the stable release key (docs/release/STABLE-SIGNING.md).
+#
+# Dispatch it on main, for a tag vX.Y.Z that release.yml has built. By default the Windows signature is made by Azure
+# Artifact Signing. Pass the full detached-sigs/<tag> commit in windows_sig_ref to use the YubiKey fallback instead.
+#
+#   gate   no environment and no secret: ci/release/stable-gate.sh decides whether the tag may be signed.
+#   sign   the only job that sees signing credentials, through the `stable-signing` environment. That environment takes main
+#          only, so the workflow and scripts that run here are main's reviewed ones, never the tag's. It needs an
+#          approval from an account that did not start the run. The job builds nothing. It verifies the attested build
+#          and both platform signatures before it imports the key, and it cannot write to the repository. Azure uses the
+#          same approval and GitHub OIDC. A supplied windows_sig_ref keeps the hardware-token path available.
+#   stage  no environment and no secret: puts the detached signatures on detached-sigs/<tag> and the signed .dmg in a
+#          draft release, where release-publish-signed.yml takes them.
+#
+# Nothing is published here. release-publish-signed.yml, dispatched on the tag, checks every signature again against the
+# identities pinned at the tag: once with dry_run=true, then to publish.
+#
+# With route=prerelease (docs/release/STABLE-SIGNING.md, "Ship a version") only `sign` runs, with the gate inside it, so
+# the approver has only the title to go by: it names the commit, the build and the Windows signature, and the job refuses
+# if the tag names another commit when it starts or right before the key. GitHub cuts long titles in lists, so the commit
+# comes first; the page of the run shows all of it, and the gate's summary repeats it.
+# release-publish-signed.yml takes the signatures from this run (sign_run_id). It publishes a pre-release under test.
+# The signatures never reach detached-sigs/<tag>, from which the other route publishes straight to Latest.
+name: Sign stable release
+run-name: Sign ${{ inputs.tag }}${{ inputs.route == 'prerelease' && format(' at {0} for a pre-release, build {1}, Windows signature {2}', inputs.tag_sha, inputs.release_run_id, inputs.windows_sig_ref == '' && 'Azure Artifact Signing' || inputs.windows_sig_ref) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Stable tag to sign (v1.0.0)"
+        required: true
+        type: string
+      release_run_id:
+        description: "Actions run ID of the Release run that built the tag"
+        required: true
+        type: string
+      windows_sig_ref:
+        description: "Optional full 40-hex detached-sigs/<tag> commit for the YubiKey fallback. Empty uses Azure Artifact Signing"
+        required: false
+        default: ""
+        type: string
+      route:
+        description: "candidate: a soaked candidate of the same commit, published straight to Latest. prerelease: published as a pre-release, tested, then promoted"
+        required: false
+        default: candidate
+        type: choice
+        options: [candidate, prerelease]
+      tag_sha:
+        description: "route=prerelease: the full commit the tag names. It is in the run's title, and the job signs no other"
+        required: false
+        default: ""
+        type: string
+      expedite_reason:
+        description: "Security fix, broken stable or first release only: why the candidate may soak 2 hours instead of 48"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  JSIGN_VERSION: "7.6"
+  JSIGN_SHA256: 6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5
+
+concurrency:
+  group: release-sign-stable
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: May this tag be signed?
+    if: ${{ inputs.route != 'prerelease' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+    outputs:
+      tag_sha: ${{ steps.gate.outputs.tag_sha }}
+    steps:
+      - name: Dispatched on main
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::dispatch this workflow on main (got $GITHUB_REF)" >&2; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          RUN_ID: ${{ inputs.release_run_id }}
+          EXPEDITE: ${{ inputs.expedite_reason }}
+          WIN_REF: ${{ inputs.windows_sig_ref }}
+        run: ci/release/stable-gate.sh --tag "$TAG" --run-id "$RUN_ID" --repo "$GITHUB_REPOSITORY" --expedite "$EXPEDITE"
+
+  sign:
+    name: Sign SHA256SUMS and the stable update manifest
+    needs: gate
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || inputs.route == 'prerelease' && needs.gate.result == 'skipped') }}
+    environment: stable-signing
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
+      issues: read
+      id-token: write
+    steps:
+      - name: Validate inputs
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_WIN_REF: ${{ inputs.windows_sig_ref }}
+          GATE_SHA: ${{ needs.gate.outputs.tag_sha }}
+          ROUTE: ${{ inputs.route }}
+          INPUT_SHA: ${{ inputs.tag_sha }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::not on main" >&2; exit 1; }
+          [[ "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::tag must be vX.Y.Z" >&2; exit 1; }
+          [[ -z "$INPUT_WIN_REF" || "$INPUT_WIN_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::windows_sig_ref must be empty or a full 40-hex commit" >&2; exit 1; }
+          # Without a gate job before the approval, the commit is the one in the run's title, which the approver saw.
+          [[ "$ROUTE" != prerelease ]] || GATE_SHA=$INPUT_SHA
+          [[ "$GATE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit to sign: the gate named none, or route=prerelease has no tag_sha" >&2; exit 1; }
+          {
+            echo "TAG=$INPUT_TAG"
+            echo "VERSION=${INPUT_TAG#v}"
+            echo "TAG_SHA=$GATE_SHA"
+            echo "UNSIGNED=$RUNNER_TEMP/unsigned"
+            echo "SIGS=$RUNNER_TEMP/sigs"
+            echo "OUT=$RUNNER_TEMP/out"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      # The approval can come long after the gate: the tag must still name the commit the gate passed.
+      - name: The tag names the commit that was approved
+        run: |
+          git fetch --quiet origin "+refs/tags/$TAG:refs/tags/$TAG"
+          now=$(git rev-parse "refs/tags/$TAG^{commit}")
+          [[ "$now" == "$TAG_SHA" ]] || { echo "::error::$TAG names $now, but $TAG_SHA was approved" >&2; exit 1; }
+          if grep -qx -- '-----BEGIN CERTIFICATE-----' docs/release/windows-ca.pem; then
+            echo "WIN_CA=docs/release/windows-ca.pem" >> "$GITHUB_ENV"
+          fi
+      # The approval, or a re-run of this job alone, can come long after the gate: a hold opened since then still counts.
+      - name: The gate still passes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.release_run_id }}
+          EXPEDITE: ${{ inputs.expedite_reason }}
+          WIN_REF: ${{ inputs.windows_sig_ref }}
+          ROUTE: ${{ inputs.route }}
+        run: ci/release/stable-gate.sh --tag "$TAG" --run-id "$RUN_ID" --repo "$GITHUB_REPOSITORY" --expedite "$EXPEDITE" --route "$ROUTE" --sha "$TAG_SHA"
+      - name: Build pinned osslsigncode with runner OpenSSL and use runner GnuPG
+        run: bash ci/github/install-signing-tools.sh
+      - name: Download the pinned jsign tool for Azure
+        if: ${{ inputs.windows_sig_ref == '' }}
+        run: |
+          java -version
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 --max-time 300 --retry-max-time 900 --output "$RUNNER_TEMP/jsign.jar" \
+            "https://github.com/ebourg/jsign/releases/download/$JSIGN_VERSION/jsign-$JSIGN_VERSION.jar"
+          echo "$JSIGN_SHA256  $RUNNER_TEMP/jsign.jar" | shasum -a 256 -c -
+      - name: Download and attestation-verify the unsigned build and CI's macOS signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.release_run_id }}
+        run: |
+          args=(--tag "$TAG" --tag-sha "$TAG_SHA" --run-id "$RUN_ID" --repo "$GITHUB_REPOSITORY" --unsigned-dir "$UNSIGNED" --sigs-dir "$SIGS")
+          ci/release/fetch-unsigned.sh "${args[@]}"
+          mkdir -p "$OUT/dist" "$OUT/feed"
+          ci/release/fetch-ci-macos.sh "${args[@]}" --out-dir "$OUT"
+      - name: Check the Windows signer pin for Azure or the YubiKey fallback
+        env:
+          WIN_REF: ${{ inputs.windows_sig_ref }}
+        run: |
+          ids=docs/release/signing-identities.json
+          if [[ -z "$WIN_REF" ]]; then
+            jq -e 'has("windows_signer") and (.windows_signer.organization | type == "string" and length > 0 and (test("REPLACE_|[\\n\\r]") | not)) and (.windows_signer.eku | type == "string" and test("^1[.]3[.]6[.]1[.]4[.]1[.]311[.]97[.][0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$")) and ((.windows_leaf_sha256 // "") | test("^sha256:[0-9a-fA-F]{64}$") | not)' "$ids" >/dev/null || {
+              echo "::error::Azure signing needs windows_signer and no windows_leaf_sha256 in $ids. Complete the enrollment pin before using Azure." >&2
+              exit 1
+            }
+            grep -qx -- '-----BEGIN CERTIFICATE-----' docs/release/windows-ca.pem || {
+              echo "::error::Azure signing needs the pinned Microsoft root in docs/release/windows-ca.pem" >&2
+              exit 1
+            }
+          else
+            jq -e '((.windows_leaf_sha256 // "") | test("^sha256:[0-9a-fA-F]{64}$")) and (has("windows_signer") | not)' "$ids" >/dev/null || {
+              echo "::error::the YubiKey fallback needs windows_leaf_sha256 and no windows_signer in $ids" >&2
+              exit 1
+            }
+          fi
+      - name: Sign the Windows installer with Azure Artifact Signing through OIDC
+        if: ${{ inputs.windows_sig_ref == '' }}
+        uses: azure/login@053f7285eb20bf5469ef084617b0b24d3cec53fc # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_PROD_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_PROD_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_PROD_SUBSCRIPTION_ID }}
+      - name: Windows, sign with Azure Artifact Signing
+        if: ${{ inputs.windows_sig_ref == '' }}
+        env:
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_PROD_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_PROD_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_PROD_SIGNING_PROFILE }}
+        run: |
+          [[ -n "$AZURE_SIGNING_ENDPOINT" && -n "$AZURE_SIGNING_ACCOUNT" && -n "$AZURE_SIGNING_PROFILE" ]] || {
+            echo "::error::Azure Artifact Signing variables are not set in the stable-signing environment" >&2
+            exit 1
+          }
+          endpoint=${AZURE_SIGNING_ENDPOINT#https://}
+          endpoint=${endpoint%/}
+          AZURE_SIGNING_TOKEN=$(az account get-access-token --resource https://codesigning.azure.net --query accessToken --output tsv)
+          [[ -n "$AZURE_SIGNING_TOKEN" ]] || { echo "::error::Azure returned no Artifact Signing access token" >&2; exit 1; }
+          echo "::add-mask::$AZURE_SIGNING_TOKEN"
+          export AZURE_SIGNING_TOKEN
+          args=(--version "$VERSION" --unsigned-dir "$UNSIGNED" --sigs-dir "$SIGS" --out-dir "$OUT"
+            --jsign-jar "$RUNNER_TEMP/jsign.jar" --jsign-storetype TRUSTEDSIGNING
+            --jsign-keystore "$endpoint" --jsign-alias "$AZURE_SIGNING_ACCOUNT/$AZURE_SIGNING_PROFILE"
+            --jsign-storepass-env AZURE_SIGNING_TOKEN --tsa http://timestamp.acs.microsoft.com
+            --ca-file docs/release/windows-ca.pem)
+          ci/release/sign-windows.sh "${args[@]}"
+      - name: Clear the Azure CLI session
+        if: ${{ always() && inputs.windows_sig_ref == '' }}
+        run: az account clear || true
+      - name: Attach the Windows signature from detached-sigs/${{ inputs.tag }}
+        if: ${{ inputs.windows_sig_ref != '' }}
+        env:
+          WIN_REF: ${{ inputs.windows_sig_ref }}
+        run: |
+          args=(--repo-url "https://github.com/$GITHUB_REPOSITORY.git" --commit "$WIN_REF" --tag "$TAG"
+            --unsigned-dir "$UNSIGNED" --sigs-dir "$SIGS" --out-dir "$OUT")
+          [[ -z "${WIN_CA:-}" ]] || args+=(--ca-file "$WIN_CA")
+          ci/release/fetch-windows-signature.sh "${args[@]}"
+      - name: The signed installer is the pinned publisher's
+        run: |
+          args=(--exe "$OUT/dist/dashpay-desktop-$VERSION-windows-x64-setup.exe")
+          if [[ -z "${{ inputs.windows_sig_ref }}" ]]; then
+            args+=(--signer-org "$(jq -r .windows_signer.organization docs/release/signing-identities.json)"
+              --signer-eku "$(jq -r .windows_signer.eku docs/release/signing-identities.json)")
+          else
+            args+=(--leaf-hash "$(jq -r .windows_leaf_sha256 docs/release/signing-identities.json | tr '[:upper:]' '[:lower:]')")
+          fi
+          [[ -z "${WIN_CA:-}" ]] || args+=(--ca-file "$WIN_CA")
+          ci/github/windows-verify-pinned.sh "${args[@]}"
+      - name: Copy the files no signature changes
+        run: |
+          for suffix in linux-x86_64.AppImage linux-amd64.deb linux-x86_64.flatpak sbom-rust.cdx.json sbom-npm.cdx.json; do
+            cp "$UNSIGNED/dashpay-desktop-$VERSION-$suffix" "$OUT/dist/"
+          done
+      # The checks above take a while, and the gate fetches the tag again.
+      - name: The tag still names the approved commit, right before the key
+        run: |
+          git fetch --quiet origin "+refs/tags/$TAG:refs/tags/$TAG"
+          now=$(git rev-parse "refs/tags/$TAG^{commit}")
+          [[ "$now" == "$TAG_SHA" ]] || { echo "::error::$TAG names $now, but $TAG_SHA was approved" >&2; exit 1; }
+      - name: Import the stable release key
+        env:
+          STABLE_PGP_PRIVATE_KEY: ${{ secrets.STABLE_PGP_PRIVATE_KEY }}
+          STABLE_PGP_PASSPHRASE: ${{ secrets.STABLE_PGP_PASSPHRASE }}
+        run: ci/release/ci-signing-keys.sh stable-pgp docs/release/signing-identities.json
+      - name: Sign SHA256SUMS and the stable update manifest
+        env:
+          STABLE_PGP_PASSPHRASE: ${{ secrets.STABLE_PGP_PASSPHRASE }}
+        run: |
+          fpr=$(jq -r .pgp_fingerprint docs/release/signing-identities.json)
+          ci/release/sign-checksums.sh --version "$VERSION" --dist-dir "$OUT/dist" --feed-dir "$OUT/feed" --sigs-dir "$SIGS" \
+            --gpg-key "$fpr" --passphrase-fd 3 3<<<"$STABLE_PGP_PASSPHRASE"
+          scripts/sign-stable-release.sh --version "$VERSION" --dir "$OUT/dist" --dir "$OUT/feed" --out "$SIGS/stable" \
+            --passphrase-fd 3 3<<<"$STABLE_PGP_PASSPHRASE"
+      - name: Remove the GnuPG home
+        if: ${{ always() }}
+        run: ci/release/ci-signing-keys.sh cleanup
+      - name: Pack the detached signatures and the signed .dmg
+        run: |
+          mkdir -p "$RUNNER_TEMP/stable-signed"
+          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/stable-signed/signatures.tar" -C "$RUNNER_TEMP" sigs
+          cp "$OUT/dist/dashpay-desktop-$VERSION-macos-universal.dmg" "$RUNNER_TEMP/stable-signed/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stable-signed-${{ inputs.tag }}
+          path: ${{ runner.temp }}/stable-signed/
+          if-no-files-found: error
+          retention-days: 14
+
+  stage:
+    name: Stage the signatures for publishing
+    needs: sign
+    if: ${{ inputs.route != 'prerelease' && needs.sign.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag }}
+      RUN_ID: ${{ inputs.release_run_id }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stable-signed-${{ inputs.tag }}
+          path: ${{ runner.temp }}/stable-signed
+      - name: Push detached-sigs/${{ inputs.tag }} and draft the signed .dmg
+        run: |
+          mkdir "$RUNNER_TEMP/unpacked"
+          python3 -I ci/github/unpack-signatures.py "$RUNNER_TEMP/stable-signed/signatures.tar" "$RUNNER_TEMP/unpacked"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gh auth setup-git
+          sigs_ref=$(ci/release/push-detached-sigs.sh --tag "$TAG" --sigs-dir "$RUNNER_TEMP/unpacked/sigs")
+          gh release delete "staging-dmg-$TAG" --repo "$GITHUB_REPOSITORY" --yes 2>/dev/null || true
+          gh release create "staging-dmg-$TAG" "$RUNNER_TEMP/stable-signed/dashpay-desktop-${TAG#v}-macos-universal.dmg" \
+            --repo "$GITHUB_REPOSITORY" --draft --title "Staging signed dmg for $TAG" --notes "Deleted once $TAG is published."
+          echo "::notice::signatures for $TAG are at $sigs_ref. Rehearse first: gh workflow run release-publish-signed.yml --ref $TAG -f tag=$TAG -f release_run_id=$RUN_ID -f sigs_ref=$sigs_ref -f dry_run=true"

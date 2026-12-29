@@ -7,22 +7,22 @@
   "expires": "2027-06-03T17:00:00Z",
   "platforms": {
     "linux-x86_64-appimage": {
-      "url": "https://github.com/PastaPastaPasta/dashwallet-desktop/releases/download/v1.0.0/dashpay-desktop-1.0.0-linux-x86_64.AppImage",
+      "url": "https://github.com/dashpay/dashpay-desktop/releases/download/v1.0.0/dashpay-desktop-1.0.0-linux-x86_64.AppImage",
       "sha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
       "size": 3
     },
     "windows-x86_64-nsis": {
-      "url": "https://github.com/PastaPastaPasta/dashwallet-desktop/releases/download/v1.0.0/dashpay-desktop-1.0.0-windows-x64-setup.exe",
+      "url": "https://github.com/dashpay/dashpay-desktop/releases/download/v1.0.0/dashpay-desktop-1.0.0-windows-x64-setup.exe",
       "sha256": "fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9",
       "size": 3
     },
     "darwin-aarch64-app": {
-      "url": "https://github.com/PastaPastaPasta/dashwallet-desktop/releases/download/v1.0.0/dashpay-desktop-1.0.0-macos-universal.app.tar.gz",
+      "url": "https://github.com/dashpay/dashpay-desktop/releases/download/v1.0.0/dashpay-desktop-1.0.0-macos-universal.app.tar.gz",
       "sha256": "baa5a0964d3320fbc0c6a922140453c8513ea24ab8fd0577034804a967248096",
       "size": 3
     },
     "darwin-x86_64-app": {
-      "url": "https://github.com/PastaPastaPasta/dashwallet-desktop/releases/download/v1.0.0/dashpay-desktop-1.0.0-macos-universal.app.tar.gz",
+      "url": "https://github.com/dashpay/dashpay-desktop/releases/download/v1.0.0/dashpay-desktop-1.0.0-macos-universal.app.tar.gz",
       "sha256": "baa5a0964d3320fbc0c6a922140453c8513ea24ab8fd0577034804a967248096",
       "size": 3
     }

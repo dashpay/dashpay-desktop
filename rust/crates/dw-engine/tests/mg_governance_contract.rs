@@ -68,13 +68,14 @@ const FACADE: &[&str] = &[
 ];
 
 /// Files of `src/governance/` that are not part of the facade: the sync
-/// task and its tracker, the collateral resolver (D80) with its tests,
-/// `vote`'s tests (MG-05), the own proposals' tests (MG-06) and the
-/// contested-name tests (MG-07).
+/// task and its tracker, the collateral resolver (D80) with its tests, the
+/// votes kept on disk and `vote`'s tests (MG-05), the own proposals' tests
+/// (MG-06) and the contested-name tests (MG-07).
 const NOT_FACADE: &[&str] = &[
     "collateral.rs",
     "collateral_tests.rs",
     "contested_tests.rs",
+    "kept_votes.rs",
     "proposals_tests.rs",
     "sync.rs",
     "voting_tests.rs",
@@ -762,7 +763,8 @@ fn engine_codes_pass_through() {
 }
 
 /// The `vote_rejected` reasons `voting.rs` can produce: the literals given
-/// to `rejected(…)` and the ones `rejection_reason` returns.
+/// to `rejected(…)`, the ones `rejection_reason` returns and those of
+/// `kept_votes.rs`, whose refusals it passes on.
 fn source_reasons() -> BTreeSet<String> {
     fn quoted(text: &str) -> impl Iterator<Item = String> + '_ {
         text.split('"').skip(1).step_by(2).map(String::from)
@@ -789,6 +791,10 @@ fn source_reasons() -> BTreeSet<String> {
             }
             _ => {}
         }
+    }
+    let kept = std::fs::read_to_string(governance_dir().join("kept_votes.rs"));
+    for part in kept.expect("read source").split("Err(\"").skip(1) {
+        reasons.extend(part.split('"').next().map(String::from));
     }
     reasons
 }

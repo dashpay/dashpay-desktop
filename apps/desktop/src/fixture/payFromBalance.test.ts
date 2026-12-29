@@ -149,3 +149,22 @@ describe("fixture contact payment from a balance", () => {
     expect(await refusal(cmd.contactPay(W, ME, BOB, { credits: CREDITS, source: "platform", note: null, confirmUnrecorded: false }, grant.id))).toBe("platform.grant_exceeded");
   });
 });
+
+describe("Pay's limit of one payment from Shielded to a contact", () => {
+  it("is the Core withdrawal's, which the contact payment's quote accepts to the duff; the send's is more than it takes", async () => {
+    const { shieldedMostKind } = await import("../screens/pay/fromBalance");
+    expect(shieldedMostKind(true, undefined)).toBe("core");
+    expect(shieldedMostKind(false, "core")).toBe("core");
+    expect(shieldedMostKind(false, "shielded")).toBe("send");
+    const s = fixture.world.pending.shielded!;
+    s.notes = [...Array(6).fill("100000000000"), ...Array(3).fill("50000000000")];
+    s.balance = "750000000000";
+    const floor = (c: string) => BigInt(c) - (BigInt(c) % 1000n);
+    const core = floor((await cmd.shieldedMost(W, "core")).one);
+    const send = floor((await cmd.shieldedMost(W, "send")).one);
+    expect(await refusal(cmd.contactPayQuote(W, ME, BOB, String(core), "shielded"))).toBeNull();
+    expect(await refusal(cmd.contactPayQuote(W, ME, BOB, String(core + 1000n), "shielded"))).not.toBeNull();
+    expect(send).toBeGreaterThan(core);
+    expect(await refusal(cmd.contactPayQuote(W, ME, BOB, String(send), "shielded"))).not.toBeNull();
+  });
+});

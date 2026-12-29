@@ -193,6 +193,10 @@ struct Coin {
     /// Neither user-locked, reserved nor immature: whether it is held back for
     /// another reason.
     selectable: Option<bool>,
+    /// The round automatic selection reaches for it in: an unvalidated lock
+    /// never makes it trusted (owner ruling 2026-12-12 spends it as funds
+    /// received unconfirmed, last).
+    round: Option<crate::coins::AutoRound>,
 }
 
 /// What the engine shows of the payment: its detail's InstantSend flag, its
@@ -246,6 +250,7 @@ fn view(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId, txid: &Txi
         Coin {
             listed_locked: c.instant_locked,
             selectable: held.map(|w| w.chosen_selectable(snap.height)),
+            round: held.and_then(|w| w.auto_round(snap.height, true)),
         }
     };
     View {
@@ -265,12 +270,14 @@ fn view(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId, txid: &Txi
 const NOT_FINAL_COIN: Coin = Coin {
     listed_locked: false,
     selectable: Some(true),
+    round: None,
 };
 
 /// The payment is in the engine and not final: its detail not locked, one
 /// unconfirmed row without a lock, its amount unconfirmed and none confirmed,
 /// one coin that is not InstantSend-locked and is held back for nothing else,
-/// and nothing a send without coin control may spend.
+/// which only coin control reaches: a send without it never spends a coin
+/// someone else sent before it is final, as in Dash Core.
 fn not_final_violation(v: &View) -> Option<String> {
     let amount = i64::try_from(PAID).unwrap();
     let ok = !v.detail_locked
@@ -282,8 +289,8 @@ fn not_final_violation(v: &View) -> Option<String> {
     (!ok).then(|| {
         format!(
             "want a detail and one Unconfirmed row without a lock for {PAID}, confirmed 0, \
-             unconfirmed {PAID}, one selectable coin not locked and 0 spendable without \
-             coin control; got {v:?}"
+             unconfirmed {PAID}, one selectable coin not locked, in no automatic round, \
+             and nothing spendable without coin control; got {v:?}"
         )
     })
 }
@@ -496,6 +503,7 @@ fn assert_final(v: &View, amount: u64, what: &str) {
     let final_coin = Coin {
         listed_locked: true,
         selectable: Some(true),
+        round: Some(crate::coins::AutoRound::Trusted),
     };
     assert_eq!(v.coins, [final_coin], "{what}: one locked coin");
     assert_eq!(

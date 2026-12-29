@@ -6,7 +6,7 @@
   G-01 rulings of DEC-36: U4 is judged on UX-SPEC §2.1a's WCAG AA colours; U5 separates the UI's own
   cost from the engine's.
 - Tauri inputs: the G-01 spike ([report](../research/g-01-tauri-spike.md)), measured by G-02 on branch
-  `dw/g-02-tauri-measure`. Raw data: [`docs/research/g-02-data/`](../research/g-02-data/).
+  `dw/g-02-tauri-measure`. Raw data (`docs/research/g-02-data/`) is kept in git history.
 
 ## Decision
 
@@ -87,7 +87,7 @@ cost from the engine's, so a U5 cell can read "**pass (UI)** / **fail (engine)**
 ## Tauri: method and raw data (G-02)
 
 Measured by G-02 on branch `dw/g-02-tauri-measure` (Tauri 2.12, React 19, dw-app in-process over
-dw-engine at desktop main 85ab16e). Raw data: [`docs/research/g-02-data/`](../research/g-02-data/).
+dw-engine at desktop main 85ab16e). Raw data (`docs/research/g-02-data/`) is kept in git history.
 G-01's spike report ([`g-01-tauri-spike.md`](../research/g-01-tauri-spike.md)) describes the app.
 
 ### Machines
@@ -295,8 +295,7 @@ same file.
 
 Measured by G-03 on branch `dw/g-03-crossui-measure`, from main 85ab16e. The app is the existing
 `dashpay-desktop` (SwiftCrossUI 0.10.0, vendored at `Vendor/swift-cross-ui`): GtkBackend on Linux,
-AppKitBackend on macOS and WinUIBackend on Windows. Raw data is in
-[`docs/research/g-03-data/`](../research/g-03-data/).
+AppKitBackend on macOS and WinUIBackend on Windows. Raw data (`docs/research/g-03-data/`) is kept in git history.
 
 ### Machines and builds
 
@@ -367,7 +366,7 @@ Each change is a commit on this branch. The measured builds include all of them.
 - **U3.** Four screens (lock, Overview, Transactions, detail) were captured in light and dark on
   each platform. An independent reviewer judged them against UX-SPEC's Cross column alone; the
   checklist, counts and every finding are in
-  [`g-03-data/u3-review.md`](../research/g-03-data/u3-review.md).
+  `g-03-data/u3-review.md` (in git history).
   - The Linux font check (U3) passed: the bundled Inter is the face in use.
   - On Linux, every sampled colour and type size is exact.
   - The misses are structural:
@@ -403,7 +402,7 @@ Each change is a commit on this branch. The measured builds include all of them.
     agentbox's process CPU time to that paint is ≤ 1.5 s.
   - This harness does not drop the page cache (G-02's does), so only the first start of each run is
     cold: 3.198 s (run 38115456933) and 2.562 s (run 38124495440,
-    [`ci-ubuntu-r2/`](../research/g-03-data/ci-ubuntu-r2/results.json)).
+    `g-03-data/ci-ubuntu-r2/results.json`).
   - The warm medians are 1.529 and 1.270 s, and agentbox's CPU time is 4.41 s. Both legs fail.
     agentbox's wall-clock time is recorded but not judged.
 
@@ -419,7 +418,7 @@ Each change is a commit on this branch. The measured builds include all of them.
     on CI. The demo services add no delay on this path.
   - On agentbox, about 57 % of that CPU goes to llvmpipe shader compiles. With
     `GSK_RENDERER=cairo`, the CPU at Overview falls from 4.3–5.0 s to 3.2–3.7 s (5 launches each,
-    [`agentbox/renderer-ab.txt`](../research/g-03-data/agentbox/renderer-ab.txt)). This is
+    `g-03-data/agentbox/renderer-ab.txt`). This is
     information only: the app does not choose a renderer.
   - On the live wallet, the engine opens the wallet before the lock screen. That is the same E-HIST
     and wallet-open cost the Tauri column reports (`dwcli list` 5.2–9.2 s on agentbox).
@@ -442,7 +441,7 @@ Each change is a commit on this branch. The measured builds include all of them.
   - A perf profile of one round on agentbox: 62 % libgtk-4, 22 % libgobject, about 7 % the app.
     Turning accessibility off (`GTK_A11Y=none`) left the CPU per round unchanged: 51 and 64 s
     without it, 50 and 67 s with it (one launch each,
-    [`agentbox/a11y-ab.txt`](../research/g-03-data/agentbox/a11y-ab.txt)).
+    `g-03-data/agentbox/a11y-ab.txt`).
   - SwiftCrossUI 0.10's `List`/`ForEach` builds a full widget subtree per row, with no
     virtualization.
   - The probable cause of most of the cost: every widget SwiftCrossUI styles gets its own
@@ -454,11 +453,11 @@ Each change is a commit on this branch. The measured builds include all of them.
     - A provider is removed only when its Swift widget object deinits.
     - An experiment confirmed it as the larger part. A provider scoped to each widget's style
       context, not the display, was patched in temporarily
-      ([`widget-scoped-css.diff`](../research/g-03-data/agentbox-css-experiment/widget-scoped-css.diff),
+      (`g-03-data/agentbox-css-experiment/widget-scoped-css.diff`,
       not committed). The same agentbox history phase (3 launches × 3 rounds) then gave a median of
       5.90 s (p95 8.24 s, CPU median 5.50 s), against 33.60 s (CPU 31.38 s) unpatched. The rounds
       no longer grew much: 5.6, 7.8 and 8.2 s in one launch, against 17.7, 34.0 and 37.2 s
-      ([`agentbox-css-experiment/results.json`](../research/g-03-data/agentbox-css-experiment/results.json),
+      (`g-03-data/agentbox-css-experiment/results.json`,
       load 128–145). The eight screens drew the same pixels as unpatched, apart from a hover
       highlight on Send (the pointer's position), and AT-SPI naming was unchanged.
     - What is left, about 5.3 s of CPU per 200 rows on agentbox, is still about 270 times the
@@ -484,7 +483,7 @@ Each change is a commit on this branch. The measured builds include all of them.
     - The tarball (`linux-pack.sh`) runs every gate phase from its unpacked copy. `ldd` lists no
       Swift libraries.
     - The Flatpak (`ci/gate/crossui/flatpak/`, GNOME 47) was built and installed on agentbox and
-      reached Overview ([`agentbox/flatpak.txt`](../research/g-03-data/agentbox/flatpak.txt)).
+      reached Overview (`g-03-data/agentbox/flatpak.txt`).
   - macOS: an unsigned `.dmg`, copied to /Applications and launched with `open`.
   - Windows: see below.
 - **U8.**
@@ -507,21 +506,21 @@ Each change is a commit on this branch. The measured builds include all of them.
 - **The 1 MB main-thread stack (fixed).**
   - With Windows' default 1 MB main-thread stack, every launch that unlocked died with 0xC00000FD
     before it painted. Only the lock screen rendered (runs 38114456775 and 38116419564,
-    [`windows-1mb-stack/`](../research/g-03-data/windows-1mb-stack/)).
-  - The `cdb` stack ([`overview-cdb.txt`](../research/g-03-data/windows-1mb-stack/overview-cdb.txt))
+    `g-03-data/windows-1mb-stack/`).
+  - The `cdb` stack (`g-03-data/windows-1mb-stack/overview-cdb.txt`)
     is SwiftCrossUI's nested view updates through `withObservationTracking`: 172 `swiftObservation`
     frames. Linux and macOS give the main thread 8 MB.
   - `Package.swift` now links `dashpay-desktop` with `/STACK:8388608` on Windows. The harness reads the
     reserve back from the PE header (`stack reserve: 8388608 bytes`).
 - **WinUIBackend with the 8 MB stack** (run 38119740971,
-  [`windows/`](../research/g-03-data/windows/)):
+  `g-03-data/windows/`):
   - All eight shots reach their screen mark: lock 6.1 s, Overview 7.1–8.8 s, Transactions
     7.6–10.2 s, detail 11.7 s from launch, on the 40k wallet. Working set 222–336 MB.
   - U2: the unlocked Overview is still up at 612 s; peak working set 245 MB.
   - U4: the UIA walk fails on all three screens. `FindAll` throws E_UNEXPECTED, and within 5 s the
     app exits with 0xC0000005. WinUIBackend logs that it does not support accessibility labels.
     This is swift-cross-ui#787, and it is why the brief's GtkBackend fallback applies.
-  - U3: 48/104 ([`u3-review.md`](../research/g-03-data/u3-review.md)). The window opens
+  - U3: 48/104 (`g-03-data/u3-review.md`). The window opens
     un-maximized and larger than the 1024×768 screen.
   - The dark detail shot shows the list with a row selected and no detail, although the probe
     logged its detail mark.
@@ -532,7 +531,7 @@ Each change is a commit on this branch. The measured builds include all of them.
     `${pcfiledir}` and checks that gtk4's 24-file Requires closure has no drive letter left.
   - The app asks Fontconfig for Inter but does not register its bundled copy on Windows (that is
     `os(Linux)` code), so GTK falls back to a system face.
-  - Run 38135678506 ([`windows-gtk/`](../research/g-03-data/windows-gtk/)), after two build fixes:
+  - Run 38135678506 (`g-03-data/windows-gtk/`), after two build fixes:
     P15 (GLib's `gulong` is 32-bit and `gsize` imports as `UInt64` on Windows) and
     `GtkAccessibleRole`'s raw type (MSVC gives C enums a signed `Int32`; `DashUICross` uses
     `RawValue`). Its first run (38130603972) missed every screen mark because Pango's

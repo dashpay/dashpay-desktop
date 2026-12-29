@@ -9,7 +9,7 @@ import { ConfirmSheet } from "../pay/ConfirmSheet";
 import { confirmedOf, type Advanced, type Sending } from "../pay/model";
 import type { DraftApi, DraftSpec } from "../pay/useDraft";
 import { CtxAccountPanel, PiggyAccountPanel } from "./AccountForms";
-import { chooseOffer, invoiceRecipient, mergeMerchants, pickOffersForAmount, providerCatalogs, quoteBlocker, type ProviderOffer, type UnifiedMerchant } from "./model";
+import { cardsrelayTexts, chooseOffer, invoiceRecipient, mergeMerchants, pickOffersForAmount, providerCatalogs, quoteBlocker, type ProviderOffer, type UnifiedMerchant } from "./model";
 import { MerchantProviders, ProviderIdentity, ProviderOfferPicker, QuoteProviderRow } from "./ProviderIdentity";
 import { placeGiftOrder } from "./PurchasePane";
 
@@ -60,14 +60,17 @@ afterEach(() => {
 });
 
 describe("gift card provider labels", () => {
-  it("names CTX and PiggyCards with their bundled logos, and Bitrefill by name", () => {
+  it("says the seller once: the CTX logo alone, words wherever there is a sentence", () => {
+    const ctxMark = render(createElement(ProviderIdentity, { provider: "ctx" }));
+    expect(ctxMark).toMatch(/<img src="[^"]*ctx\.svg"[^>]*alt="CTX"/);
+    expect(text(ctxMark).trim()).toBe("");
     const ctx = render(createElement(ProviderIdentity, { provider: "ctx", context: "soldBy" }));
     expect(text(ctx)).toContain("Sold by CTX");
-    expect(ctx).toMatch(/<img src="[^"]*ctx\.svg"/);
+    expect(ctx).not.toContain("<img");
     const piggy = render(createElement(ProviderIdentity, { provider: "piggy", context: "paymentGoesTo" }));
     expect(text(piggy)).toContain("Payment goes to PiggyCards");
-    expect(piggy).toMatch(/<img src="[^"]*piggycards\.svg"/);
-    for (const html of [ctx, piggy]) expect(html).not.toMatch(/src="(https?:)?\/\//);
+    expect(piggy).not.toContain("<img");
+    expect(ctxMark).not.toMatch(/src="(https?:)?\/\//);
     const bitrefill = render(createElement(ProviderIdentity, { provider: "bitrefill" }));
     expect(text(bitrefill)).toContain("Bitrefill");
     expect(bitrefill).not.toContain("<img");
@@ -132,7 +135,7 @@ describe("gift card provider offers", () => {
     const html = render(createElement(ProviderOfferPicker, {
       catalogs, offers: [], selected: "ctx", cents: null, currency: "USD", onSelect: () => undefined,
     }));
-    expect(text(html)).toContain("Up to 5% off");
+    expect(text(html)).toContain("Save up to 5%");
     expect(text(html)).toContain("Save 3.5%");
   });
 
@@ -147,7 +150,7 @@ describe("gift card provider offers", () => {
   it("requires an email for a Bitrefill guest quote and allows it after entry", () => {
     const bitrefill = {
       id: "amazon_com-usa", name: "Amazon.com", country: "US", currency: "USD", inStock: true,
-      supportsDash: true, minMinor: null, maxMinor: null, stepMinor: null, instructions: null,
+      supportsDash: true, minMinor: null, maxMinor: null, stepMinor: null, instructions: null, links: [],
       packages: [{ packageValue: "100", faceMinor: 10_000, paymentMinor: 10_000 }],
     };
     const [offer] = pickOffersForAmount(10_000, [], null, null, SIGNED_IN, bitrefill);
@@ -166,8 +169,27 @@ describe("gift card provider offers", () => {
       catalogs: providerCatalogs(CTX, PIGGY, null), offers, selected: chosen!.provider, cents: 2500, currency: "USD", onSelect: () => undefined,
     }));
     expect(checked(html)).toEqual(["ctx"]);
-    expect(text(html)).toContain("You pay about $23.75 USD");
-    expect(text(html)).toContain("You pay about $24.13 USD");
+    expect(text(html)).toContain("You pay about $23.75 ");
+    expect(text(html)).toContain("You pay about $24.13 ");
+    expect(text(html)).not.toContain("USD");
+  });
+
+  it("draws a price above face value as a cost, and names none that depends on the amount before one is chosen", () => {
+    const relay = (id: string, discountBps: number, value: number) => ({
+      id, name: "Fixture Groceries", currency: "USD", values: [value], min: null, max: null, wholeDollarsOnly: false, discountBps, savings: [], hasLogo: false, delayed: false, range: false, shielded: true, countries: ["US"], terms: null, instructions: null, links: [],
+    });
+    const picker = (cents: number | null, relayed: ReturnType<typeof relay>[]) => {
+      const offers = cents === null ? [] : pickOffersForAmount(cents, CTX, null, null, SIGNED_IN, null, relayed);
+      const html = render(createElement(ProviderOfferPicker, {
+        catalogs: providerCatalogs(CTX, null, null, relayed), offers, selected: "ctx", cents, currency: "USD", onSelect: () => undefined,
+      }));
+      return html.slice(html.indexOf('data-testid="gift-offer-cardsrelay"'));
+    };
+    const mixed = [relay("a", -150, 1000), relay("b", -50, 2500)];
+    expect(picker(2500, mixed)).toContain('<span class="gift-offer-discount is-premium">0.5% above face value</span>');
+    expect(picker(null, mixed)).not.toContain("gift-offer-discount");
+    expect(picker(null, [relay("a", -150, 1000)])).toContain("1.5% above face value");
+    expect(picker(null, [relay("a", -150, 1000), relay("b", 160, 2500)])).toContain('<span class="gift-offer-discount is-saving">Save up to 1.6%</span>');
   });
 
   it("re-quotes with the other provider when the user switches, and falls back when it does not sell the amount", () => {
@@ -211,6 +233,21 @@ describe("gift card provider offers", () => {
     }
   });
 
+  it("orders a CardsRelay card at the rate the quote showed for its amount", async () => {
+    const backend = { cardsrelayGiftCardPurchase: vi.fn().mockResolvedValue({ id: "cr-order" }) };
+    const listing = { id: "cr-1", name: "Fixture Groceries", currency: "GBP", values: [], wholeDollarsOnly: false, savings: [], hasLogo: false, delayed: false, range: true, shielded: true, countries: ["US"], terms: null, instructions: null, links: [] };
+    const parts = [{ ...listing, min: 500, max: 9_999, discountBps: -150 }, { ...listing, min: 10_000, max: 20_000, discountBps: 400 }];
+    const [chosen] = pickOffersForAmount(15_000, null, null, null, SIGNED_IN, null, parts);
+    const placed = await placeGiftOrder(backend as unknown as Backend, "w1", chosen, 15_000, "Fixture Groceries", "");
+    expect(placed.preview.currency).toBe("GBP");
+    expect(backend.cardsrelayGiftCardPurchase).toHaveBeenCalledExactlyOnceWith("w1", "cr-1", "Fixture Groceries", 15_000, "GBP", 400, "core");
+  });
+
+  it("asks for a Shielded order only where the listing takes one", () => {
+    const listing = { id: "cr-1", name: "Fixture Groceries", currency: "GBP", values: [], min: 500, max: 20_000, wholeDollarsOnly: false, discountBps: 0, savings: [], hasLogo: false, delayed: false, range: true, countries: ["US"], terms: null, instructions: null, links: [] };
+    for (const shielded of [true, false]) expect(pickOffersForAmount(1_000, null, null, null, SIGNED_IN, null, [{ ...listing, shielded }])).toMatchObject([{ provider: "cardsrelay", shielded }]);
+  });
+
   it("names the paying provider on the confirm step without changing the invoice", () => {
     const recipient = invoiceRecipient(INVOICE, "CTX", "CTX gift card order ctx-order");
     expect(recipient).toEqual({
@@ -227,9 +264,9 @@ describe("gift card provider offers", () => {
       fee: { kind: "recommended", targetBlocks: 2 },
       change: { kind: "address", address: CHANGE_ADDRESS },
     };
-    const confirmed = confirmedOf(recipient, { fee: 226, sizeBytes: 226, inputCount: 1, change: 1_000, totalSent: INVOICE.duffs, leftOver: 0 }, spec.change);
+    const confirmed = confirmedOf(recipient, { fee: 226, sizeBytes: 226, inputCount: 1, change: 1_000, totalSent: INVOICE.duffs, leftOver: 0, waitsForIncoming: false, spendsFullyMixed: false }, spec.change);
     const coins: Advanced = { coins: "any", selected: [], fee: { kind: "recommended", targetBlocks: 2 }, changeAddress: CHANGE_ADDRESS };
-    const draft: DraftApi = { estimate: vi.fn(), prepare: vi.fn(), broadcast: vi.fn(), abandon: vi.fn(), createUnsigned: vi.fn(), close: vi.fn() };
+    const draft: DraftApi = { estimate: vi.fn(), open: vi.fn(), prepare: vi.fn(), broadcast: vi.fn(), abandon: vi.fn(), createUnsigned: vi.fn(), close: vi.fn() };
     const html = render(
       createElement(ConfirmSheet, {
         confirmed, spec, coins, walletId: "w1", network: NETWORK, draft,
@@ -245,6 +282,22 @@ describe("gift card provider offers", () => {
       },
     );
     const payTo = html.slice(html.indexOf('data-testid="pay-confirm-address"'));
-    expect(payTo).toMatch(/^[^]*?<span class="confirm-label verbatim">CTX<\/span><span class="address-full">yS9g2k4M6n8P1q3R5t7V9w2X4y6Z8a1B3c<\/span>/);
+    expect(payTo).toContain('<span class="confirm-label verbatim">CTX</span><span class="address-full">yS9g2k4M6n8P1q3R5t7V9w2X4y6Z8a1B3c</span>');
   });
+});
+
+it("shows CardsRelay's texts before an amount only when every listing it could be says the same", () => {
+  const listing = (id: string, terms: string | null, values = [1000]) => ({
+    id, name: "X", currency: "USD", values, min: null, max: null, wholeDollarsOnly: false, discountBps: 0, savings: [], hasLogo: false, delayed: false, range: false, shielded: true, countries: ["US"], terms, instructions: null, links: [],
+  });
+  const two = [listing("a", "One"), listing("b", "Two")];
+  expect(cardsrelayTexts(two, null)).toBeNull();
+  expect(cardsrelayTexts(two, "b")?.terms).toBe("Two");
+  expect(cardsrelayTexts([listing("a", "One"), listing("b", null)], null)).toBeNull();
+  expect(cardsrelayTexts([listing("a", "One"), listing("b", "One")], null)?.terms).toBe("One");
+  expect(cardsrelayTexts([listing("a", "One"), listing("b", "Two", [])], null)?.terms).toBe("One");
+  // The other listing is not read yet: it may say something else.
+  expect(cardsrelayTexts([listing("a", "One"), listing("b", null, [])], null, true)).toBeNull();
+  expect(cardsrelayTexts([listing("a", "One"), listing("b", null, [])], "a", true)?.terms).toBe("One");
+  expect(cardsrelayTexts([], null)).toBeNull();
 });

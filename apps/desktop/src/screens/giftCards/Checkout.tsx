@@ -1,20 +1,22 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { orderMessage } from "../../api/errorText";
 import type { GiftInvoice, GiftOrderDetails, NetworkInfo } from "../../api/generated/types";
 import { useBackend, useLockStatus } from "../../api/queries";
-import { AmountText, DashButton } from "../../components/basics";
-import { useRateCurrencies, useRates } from "../../fiat/rates";
+import { AmountText, DashButton, drawsGlyph } from "../../components/basics";
 import { useDisplay } from "../../format/display";
-import { duffsToMinor, formatMinor } from "../../format/fiat";
 import { useT } from "../../i18n";
 import { ConfirmSheet } from "../pay/ConfirmSheet";
 import { draftSpec, useEstimate, usePaySheets } from "../pay/form";
-import { confirmedOf, DEFAULT_ADVANCED, failureText } from "../pay/model";
+import { confirmedOf, DEFAULT_ADVANCED, failureText, sendErrorText } from "../pay/model";
 import { ResultSheet, SendingSheet } from "../pay/ResultSheet";
 import { useDraft } from "../pay/useDraft";
 import { confirmSheetVisible, invoiceRecipient, paymentSent, showExpiredNotice } from "./model";
+import { CardMarketPrice } from "./CardMarketPrice";
 import { ProviderIdentity, useProviderName } from "./ProviderIdentity";
 import { NotKept } from "../../app/KeptPage";
+import { EstimateNote } from "./EstimateNote";
+import { useShieldedFunding } from "./funding";
 
 function formatRemaining(ms: number): string {
   const secs = Math.max(0, Math.ceil(ms / 1000));
@@ -47,7 +49,7 @@ export function Checkout({
   const [relayError, setRelayError] = useState<string | null>(null);
   const shown = useDisplay(network);
   const locked = useLockStatus().data?.state === "locked";
-  const draft = useDraft(walletId, locked, order.id);
+  const draft = useShieldedFunding(walletId, useDraft(walletId, locked, order.id), network, order.expiresAt, { purchase: { provider: "piggy", order: order.id, duffs: invoice.duffs } });
   const [paidHere, setPaidHere] = useState(false);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -92,14 +94,8 @@ export function Checkout({
     if (phase.kind === "confirm" && !payable && !inFlight) cancel();
   }, [phase.kind, payable, inFlight, cancel]);
   const spec = payable ? draftSpec(invoiceRecipient(invoice, providerName("piggy"), t("giftCards.orderNote", { id: order.id })), DEFAULT_ADVANCED) : null;
-  const { estimate, general, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held, shown, order.id);
+  const { estimate, general, cleared, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held, shown, order.id);
   const issue = general ?? (estimate.isError ? failureText(estimate.error, shown.chain, shown.amountUnit) : null);
-  const ratesOn = useRates().data?.settings.enabled === true;
-  const usd = useRateCurrencies(payable && ratesOn).data?.find((rate) => rate.code === "USD");
-  const age = usd ? Date.now() - usd.rateAt * 1000 : Infinity;
-  const marketCents = ratesOn && usd && age >= 0 && age <= 30 * 60_000
-    ? duffsToMinor(invoice.duffs, usd.price, "USD") : null;
-  const overFaceValue = marketCents !== null && marketCents * 100n > BigInt(order.cents) * 105n;
 
   return (
     <>
@@ -108,14 +104,11 @@ export function Checkout({
         <div className="gift-checkout">
           <div className="gift-quote">
             <p className="gift-quote-provider"><ProviderIdentity provider="piggy" context="paymentGoesTo" /></p>
-            <AmountText text={shown.full(invoice.duffs)} unitName={shown.name} />
+            <AmountText text={shown.exact(invoice.duffs)} unitName={shown.name} glyph={drawsGlyph(shown.name)} />
             <p className="gift-quote-timer">{t("giftCards.quoteValidFor", { time: formatRemaining(remainingMs) })}</p>
             <p className="field-hint">{t("giftCards.beforeFee")}</p>
-            {marketCents !== null && <p className={overFaceValue ? "fee-warning" : "field-hint"} role={overFaceValue ? "alert" : undefined}>
-              {t(overFaceValue ? "giftCards.overFaceValue" : "giftCards.marketPrice", { market: formatMinor(marketCents, "USD") })}
-            </p>}
-            {issue && <p className="form-problem" role="alert">{issue}</p>}
-            {!ready && !issue && !sheets.held && <p className="field-hint" role="status">{t("giftCards.preparing")}</p>}
+            <CardMarketPrice duffs={invoice.duffs} worth={BigInt(order.cents)} />
+            <EstimateNote issue={issue} cleared={cleared} preparing={!ready && !sheets.held ? t("giftCards.preparing") : null} />
           </div>
           <DashButton ref={review} className="gift-cta-full" variant="filledBlue" size="large" disabled={!ready} onClick={() => {
             if (spec && estimate.data && ready) sheets.review(confirmedOf(spec.recipient, estimate.data, spec.change), spec);
@@ -132,7 +125,7 @@ export function Checkout({
               try {
                 await backend.giftCardResend(walletId, order.id);
               } catch (error) {
-                setRelayError(failureText(error, shown.chain, shown.amountUnit));
+                setRelayError(sendErrorText(error, shown.chain, shown.amountUnit)?.text ?? orderMessage(error, t("giftCards.providerError")));
               } finally {
                 setRelaying(false);
                 refresh();

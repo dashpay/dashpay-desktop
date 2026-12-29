@@ -41,10 +41,21 @@ describe("QrSources", () => {
     expect([...html.matchAll(/class="qr-source-label">([^<]+)</g)].map((m) => m[1])).toEqual(["Camera", "Screen", "Image"]);
   });
 
-  it("fills Camera only where scanning is the screen's task", () => {
+  it("fills Camera only where scanning is the screen's task, and only once it knows a camera is there", () => {
+    const filled = (html: string) => buttons(html).map((b) => b.cls.includes("dash-button-filledBlue"));
+    const settling = (html: string) => /class="qr-sources[^"]* is-settling"/.test(html);
+    // A system that cannot list its cameras: Camera is filled at once.
+    vi.stubGlobal("navigator", { userAgent: "test", mediaDevices: { getUserMedia: async () => ({}) } });
+    expect(filled(render({ primary: true }))).toEqual([true, false, false]);
+    expect(settling(render({ primary: true }))).toBe(false);
+    // Still asked: the group keeps its room, unseen, with Camera not filled.
     withCamera();
-    expect(buttons(render({ primary: true })).map((b) => b.cls.includes("dash-button-filledBlue"))).toEqual([true, false, false]);
-    expect(buttons(render()).some((b) => b.cls.includes("dash-button-filledBlue"))).toBe(false);
+    expect(filled(render({ primary: true }))).toEqual([false, false, false]);
+    expect(settling(render({ primary: true }))).toBe(true);
+    expect(filled(render())).toEqual([false, false, false]);
+    expect(settling(render())).toBe(false);
+    // The region picker still asked about holds the group too.
+    expect(settling(render({ screenPending: true }))).toBe(true);
   });
 
   it("has no Screen where the OS has no picker; a pick under way turns Screen into Cancel, which stays enabled", () => {

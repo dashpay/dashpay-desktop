@@ -41,6 +41,11 @@ use crate::WalletId;
 /// before the lock is read again.
 pub(crate) const RECHECK_AFTER: Duration = Duration::from_secs(10 * 60);
 
+/// The first wait of a lock whose look at the pool had to be put off, as
+/// another pass ran or a spend came first; doubled each time, at most
+/// [`RECHECK_AFTER`].
+pub(crate) const PUT_OFF: Duration = Duration::from_secs(30);
+
 /// How many reads in a row with no proved answer end a pass.
 pub(crate) const UNREAD_IN_A_ROW: u32 = 3;
 
@@ -81,13 +86,23 @@ struct Checked {
     /// list), or left Checking (no proved answer, an answer the kind does
     /// not keep, a keep that failed).
     held: HashMap<OutPoint, Instant>,
+    /// Of `held`, those put off, and how often in a row ([`PUT_OFF`]).
+    put_off: HashMap<OutPoint, u32>,
     /// The pass's reads in a row with no proved answer.
     unread_run: u32,
 }
 
 impl Checked {
+    /// How long what is remembered of `at` holds.
+    fn wait(&self, at: &OutPoint) -> Duration {
+        self.put_off.get(at).map_or(RECHECK_AFTER, |times| {
+            (PUT_OFF * 2u32.pow(times.saturating_sub(1).min(8))).min(RECHECK_AFTER)
+        })
+    }
+
     fn fresh(&self, at: &OutPoint, now: Instant) -> bool {
-        let recent = |when: Option<&Instant>| when.is_some_and(|w| now - *w < RECHECK_AFTER);
+        let wait = self.wait(at);
+        let recent = |when: Option<&Instant>| when.is_some_and(|w| now - *w < wait);
         recent(self.unspent.get(at)) || recent(self.held.get(at))
     }
 }
@@ -127,9 +142,11 @@ impl KindChecks {
         let checked = self.lock();
         checked
             .unspent
-            .values()
-            .chain(checked.held.values())
-            .filter_map(|when| RECHECK_AFTER.checked_sub(now.saturating_duration_since(*when)))
+            .iter()
+            .chain(checked.held.iter())
+            .filter_map(|(at, when)| {
+                (checked.wait(at)).checked_sub(now.saturating_duration_since(*when))
+            })
             .filter(|delay| !delay.is_zero())
             .min()
             .unwrap_or(RECHECK_AFTER)
@@ -154,6 +171,7 @@ impl KindChecks {
         let mut checked = self.lock();
         checked.unspent.remove(&at);
         checked.held.remove(&at);
+        checked.put_off.remove(&at);
         match read {
             SpentRead::Unspent => checked.unspent.insert(at, now),
             _ => checked.held.insert(at, now),
@@ -163,6 +181,43 @@ impl KindChecks {
             _ => 0,
         };
         checked.unread_run >= UNREAD_IN_A_ROW
+    }
+
+    /// The look at `at` had to be put off: it is due again soon.
+    pub(super) fn note_put_off(&self, at: OutPoint) {
+        let mut checked = self.lock();
+        checked.unspent.remove(&at);
+        checked.held.insert(at, Instant::now());
+        *checked.put_off.entry(at).or_default() += 1;
+        checked.unread_run = 0;
+    }
+
+    /// The first of `locks`, every lock the caller would check, that no
+    /// recent read answered. What was remembered of any other is dropped.
+    pub(super) fn first_due(&self, locks: &[OutPoint]) -> Option<OutPoint> {
+        let now = Instant::now();
+        let mut checked = self.lock();
+        checked.unspent.retain(|at, _| locks.contains(at));
+        checked.held.retain(|at, _| locks.contains(at));
+        checked.put_off.retain(|at, _| locks.contains(at));
+        (locks.iter().copied()).find(|at| !checked.fresh(at, now))
+    }
+
+    /// Notes each of `locks` no recent read answered as unanswered, unread.
+    pub(super) fn hold_due(&self, locks: &[OutPoint]) {
+        let now = Instant::now();
+        let mut checked = self.lock();
+        for at in locks {
+            if !checked.fresh(at, now) {
+                checked.held.insert(*at, now);
+            }
+        }
+    }
+
+    /// Whether it remembers any answer.
+    pub(super) fn remembers(&self) -> bool {
+        let checked = self.lock();
+        !(checked.unspent.is_empty() && checked.held.is_empty())
     }
 
     /// Notes `locks` as read with no proved answer, unread.

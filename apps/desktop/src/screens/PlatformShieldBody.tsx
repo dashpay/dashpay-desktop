@@ -3,7 +3,7 @@
 
 import type { NetworkInfo, PlatformShieldQuote } from "../api/generated/types";
 import { creditsToDuffs } from "../api/pending";
-import { usePlatformActivity } from "../api/queries";
+import { usePlatformActivity, usePlatformAddresses } from "../api/queries";
 import { useUi } from "../app/ui";
 import { DashButton } from "../components/basics";
 import { confirmedFees, ReviewSummary } from "../components/ReviewSummary";
@@ -15,13 +15,15 @@ import { moveCanRetry } from "../platform/move";
 import { PLATFORM_SHIELD_COPY as C, platformShieldErrorText, type PlatformShieldFlow } from "../platform/shield";
 import { reviewFigures } from "../transfer/review";
 
-/** Platform → Shielded's review of `q`. */
-export function PlatformShieldReview({ quote: q, amount, remember }: { quote: PlatformShieldQuote; amount: (duffs: number) => string; remember?: { owner: object; key: unknown } }) {
+/** Platform → Shielded's review of `q`. The quote's debit is the approval cap across the selected
+ * Platform addresses, so the Total and fee are shown as limits. */
+export function PlatformShieldReview({ quote: q, amount, remember, balance }: { quote: PlatformShieldQuote; amount: (duffs: number) => string; remember?: { owner: object; key: unknown }; balance?: string }) {
   const tr = useT();
   const figures = reviewFigures({ route: "platformToShielded", quote: q });
   return (
     <ReviewSummary
       testId="platform-shield-quote"
+      action="shield"
       source="platform"
       remember={remember}
       destination={tr("transfer.pools.shielded")}
@@ -30,9 +32,11 @@ export function PlatformShieldReview({ quote: q, amount, remember }: { quote: Pl
       receivedId="platform-shield-quote-receive"
       taken={figures.taken}
       takenId="platform-shield-quote-taken"
-      takenBound="about"
+      takenBound="atMost"
+      takenFrom={balance !== undefined ? BigInt(balance) : undefined}
+      binds
       duffs={amount}
-      fees={[{ label: tr("transfer.review.platformFeeAbout"), credits: figures.fees, testId: "platform-shield-quote-fee", bound: "about" }]}
+      fees={[{ label: tr("transfer.review.platformFeeAtMost"), credits: figures.fees, testId: "platform-shield-quote-fee", bound: "atMost" }]}
     />
   );
 }
@@ -43,7 +47,8 @@ export function PlatformShieldBody({ flow, walletId, network }: { flow: Platform
   const shown = useDisplay(network);
   const discreet = useUi((s) => s.discreet);
   const activity = usePlatformActivity(walletId);
-  const amount = (duffs: number) => (discreet ? shown.masked() : `${shown.full(duffs)} ${shown.name}`);
+  const addresses = usePlatformAddresses(walletId).data;
+  const amount = (duffs: number) => (discreet ? shown.masked() : `${shown.exact(duffs)} ${shown.name}`);
   const credits = (c: string | bigint) => amount(creditsToDuffs(String(c)));
   const { step, quote: q } = flow;
   const row = activity.data?.find((a) => a.id === flow.outcome?.id);
@@ -63,13 +68,13 @@ export function PlatformShieldBody({ flow, walletId, network }: { flow: Platform
               {C.quoting}
             </p>
           ) : (
-            <PlatformShieldReview quote={q!} amount={amount} remember={{ owner: flow, key: flow.quote }} />
+            <PlatformShieldReview quote={q!} amount={amount} remember={{ owner: flow, key: flow.quote }} balance={addresses?.movableCredits} />
           )}
           <div className="sheet-actions">
             <DashButton variant="tintedGray" size="large" data-testid="platform-shield-back" disabled={flow.running} onClick={() => flow.back()}>
               {C.back}
             </DashButton>
-            <DashButton variant="filledBlue" size="large" data-testid="platform-shield-go" disabled={!q || flow.running} why={flow.running ? C.running.title : !q && !flow.quoteError ? C.quoting : null} onClick={() => void flow.confirm()}>
+            <DashButton variant="filledBlue" size="large" data-testid="platform-shield-go" arm disabled={!q || flow.running} why={flow.running ? C.running.title : !q && !flow.quoteError ? C.quoting : null} onClick={() => void flow.confirm()}>
               {C.go}
             </DashButton>
           </div>

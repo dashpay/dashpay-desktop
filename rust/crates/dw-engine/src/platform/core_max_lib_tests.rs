@@ -61,8 +61,8 @@ fn funding_availability_matches_the_asset_lock_builder() {
                 crate::FeeMode::PerKb(1_000),
             ))
             .unwrap(),
-        COIN + COIN / 2,
-        "ordinary sends also accept trusted change",
+        COIN + COIN / 2 + COIN / 10 + 100,
+        "ordinary sends also accept trusted change and an idle CoinJoin denomination",
     );
 
     w.engine.block_on(async {
@@ -103,7 +103,7 @@ fn wallet_with_coins() -> Wallet {
 fn read(w: &Wallet) -> CoreCoins {
     w.engine.block_on(async {
         let fence = w.session.coin_fence(w.wallet).await.unwrap();
-        core_max::read(&w.session, &fence).await.unwrap()
+        core_max::read(&w.session, &fence, false).await.unwrap()
     })
 }
 
@@ -141,7 +141,7 @@ fn fund(
         let lib = pool::PwShielded::open(&s, wallet).await.unwrap();
         let result = lib.fund_core_max(&coins, total, floor, &permit).await;
         let signatures = permit.signatures().released();
-        let outcome = permit.finish(result.is_ok());
+        let outcome = permit.finish_funded(&result).await;
         let after = lease.available(BudgetPurpose::Funding).unwrap();
         (result, signatures, outcome, (before, after))
     })
@@ -160,12 +160,9 @@ fn the_library_core_max_signs_exactly_the_planned_coins() {
     assert!(r.coins.iter().all(|c| !c.held), "{r:?}");
     assert_eq!(r.left_duffs, COIN / 10 + 100);
     let (result, signatures, outcome, _) = fund(&w, &r.coins);
-    let Err(FundError::NotSent(e)) = &result else {
-        panic!("{result:?}");
-    };
-    assert!(e.to_string().contains("client not started"), "{e}");
+    assert!(matches!(result, Err(FundError::Rejected(_))), "{result:?}");
     assert_eq!(signatures, 2, "one signature per planned coin");
-    assert_eq!(outcome, FlowOutcome::MaybeSent);
+    assert_eq!(outcome, FlowOutcome::Cancelled);
 }
 
 /// A coin that came after the plan: the library's drain takes it too, so
@@ -204,7 +201,7 @@ fn an_unconfirmed_coin_is_arriving_and_never_signed() {
     assert_eq!(arriving, [pending]);
     assert!(r.coins.iter().all(|c| c.outpoint != pending));
     let (result, signatures, _, _) = fund(&w, &r.coins);
-    assert!(matches!(result, Err(FundError::NotSent(_))), "{result:?}");
+    assert!(matches!(result, Err(FundError::Rejected(_))), "{result:?}");
     assert_eq!(signatures, 2);
 }
 
@@ -314,7 +311,7 @@ fn build(w: &Wallet, route: Route, plan: &MaxPlan) -> Built {
             .await;
         let tx = signer.drain_shown();
         let signatures = permit.signatures().released();
-        let outcome = permit.finish(result.is_ok());
+        let outcome = permit.finish_funded(&result).await;
         Built {
             result,
             signatures,
@@ -368,11 +365,12 @@ fn credit_of(tx: &Transaction) -> u64 {
 /// spends and the fee out of it, within the quoted bound; BIP44 account 0
 /// left at `left`.
 fn assert_drained(w: &Wallet, plan: &MaxPlan, built: &Built, left: u64) {
-    let Err(FundError::NotSent(e)) = &built.result else {
-        panic!("{:?}", built.result);
-    };
-    assert!(e.to_string().contains("client not started"), "{e}");
-    assert_eq!(built.outcome, FlowOutcome::MaybeSent);
+    assert!(
+        matches!(built.result, Err(FundError::Rejected(_))),
+        "{:?}",
+        built.result
+    );
+    assert_eq!(built.outcome, FlowOutcome::Cancelled);
     assert_eq!(built.signatures, plan.coins.len() as u64);
     let tx = built
         .tx
@@ -466,7 +464,7 @@ fn a_build_with_a_change_output_is_refused_unsigned() {
                 let refusal = signer.drain_refusal();
                 let shown = signer.drain_shown();
                 let signatures = permit.signatures().released();
-                let outcome = permit.finish(result.is_ok());
+                let outcome = permit.finish_funded(&result).await;
                 let tracked = pw.wallet.asset_locks().list_tracked_locks().await.len();
                 (result, refusal, shown, signatures, outcome, tracked)
             });
@@ -671,12 +669,9 @@ fn a_payment_from_a_contact_is_planned_signed_and_equals_from() {
     assert_eq!(plan.total_duffs, COIN / 20);
     assert_eq!(plan.total_duffs, from_balance(&w), "Max is the From figure");
     let (result, signatures, outcome, _) = fund(&w, &plan.coins);
-    let Err(FundError::NotSent(e)) = &result else {
-        panic!("{result:?}");
-    };
-    assert!(e.to_string().contains("client not started"), "{e}");
+    assert!(matches!(result, Err(FundError::Rejected(_))), "{result:?}");
     assert_eq!(signatures, 1, "the contact's coin signed");
-    assert_eq!(outcome, FlowOutcome::MaybeSent);
+    assert_eq!(outcome, FlowOutcome::Cancelled);
 }
 
 /// BIP44 coins and a contact's coin are one plan, the From figure, all of
@@ -696,9 +691,9 @@ fn bip44_and_contact_coins_are_one_max() {
     }
     let plan = max_plan(&w, Route::Shield).unwrap();
     let (result, signatures, outcome, _) = fund(&w, &plan.coins);
-    assert!(matches!(result, Err(FundError::NotSent(_))), "{result:?}");
+    assert!(matches!(result, Err(FundError::Rejected(_))), "{result:?}");
     assert_eq!(signatures, 3, "every planned coin signed");
-    assert_eq!(outcome, FlowOutcome::MaybeSent);
+    assert_eq!(outcome, FlowOutcome::Cancelled);
 }
 
 /// Mixed coins stay out of Max and out of From alike (the CoinJoin account
@@ -731,7 +726,7 @@ fn a_pooled_max_signs_only_planned_coins() {
             assert_eq!(outcome, FlowOutcome::Cancelled);
             assert_eq!(before, after, "the charge refunded");
         }
-        Err(FundError::NotSent(_)) => assert!(signatures <= 2, "{signatures}"),
+        Err(FundError::Rejected(_)) => assert!(signatures <= 2, "{signatures}"),
         other => panic!("{other:?}"),
     }
 }

@@ -17,7 +17,7 @@ import { display } from "../format/display";
 import { coreSubtitle, homeBalance } from "../format/homeBalance";
 import { en } from "../i18n/en";
 import { notSelectable } from "./pay/model";
-import { PendingUnprovenLine, UnprovenAbandonHint, withholds } from "./TxDetailSheet";
+import { UnprovenAbandonHint, withholds } from "./TxDetailSheet";
 
 const FEE = { kind: "perKb", duffsPerKb: 1_000 } as const;
 const WITHHELD = { txid: TXID, vout: 1 };
@@ -41,9 +41,11 @@ async function coins(): Promise<Utxo[]> {
   return cmd.utxos(W, { includeLocked: true, fullyMixedOnly: false, minConfirmations: null });
 }
 
-/** The coins the engine's selection takes besides the withheld one. */
+/** The coins the engine's selection takes besides the withheld one: with Spend unconfirmed funds on
+ * (owner ruling 2026-12-12) the wallet's own unconfirmed coins too, never someone else's payment
+ * before it is final, never a withheld coin. */
 async function others(): Promise<Utxo[]> {
-  return (await coins()).filter((u) => u.spendable && !u.reserved && !u.userLocked && u.coinjoinRounds === null);
+  return (await coins()).filter((u) => u.spendable && !u.receivedUnconfirmed && !u.reserved && !u.userLocked && u.coinjoinRounds === null);
 }
 
 /** What the wallet can spend besides the withheld coin. */
@@ -67,10 +69,10 @@ describe("a withheld coin is in no balance the app shows (condition (a))", () =>
     expect(home.total).toBeLessThan(b.confirmed + b.unconfirmed + CHANGE);
     expect(b.total).toBe(b.confirmed + b.unconfirmed + b.immature + b.locked);
     const fmt = (duffs: number) => String(duffs);
-    expect(coreSubtitle(b, fmt, "Dash wallet")).toBe(`${b.unconfirmed} pending · ${CHANGE} held`);
+    expect(coreSubtitle(b, fmt, "Dash")).toBe(`${b.unconfirmed} pending · ${CHANGE} held`);
     const none: Balances = { ...b, unconfirmed: 0, withheld: CHANGE };
     expect(homeBalance(none, "absent", "absent").pools.core).toBe(b.confirmed);
-    expect(coreSubtitle(none, fmt, "Dash wallet")).toBe(`${CHANGE} held`);
+    expect(coreSubtitle(none, fmt, "Dash")).toBe(`${CHANGE} held`);
   });
 
   it("Send's available amount leaves it out", async () => {
@@ -146,14 +148,11 @@ describe("the coin row and the payment's details (condition (e))", () => {
     expect(notSelectable({ ...u, excluded: null })).toBe(en.pay.notSelectable.reserved);
   });
 
-  it("the payment's details show the pending line and, beside Abandon, the hint", async () => {
+  it("the payment's details show, beside Abandon, the hint", async () => {
     const x = await cmd.txDetailExtras(W, TXID);
     expect(x.withheldOutputs).toEqual([WITHHELD]);
     expect(x.canAbandon).toBe(true);
     expect(withholds(x)).toBe(true);
-    const line = renderToStaticMarkup(createElement(PendingUnprovenLine, { x }));
-    expect(line).toContain('data-testid="tx-detail-pending-unproven"');
-    expect(line).toContain(PENDING_HTML);
     const hint = renderToStaticMarkup(createElement(UnprovenAbandonHint, { x }));
     expect(hint).toContain('data-testid="tx-abandon-unproven-hint"');
     expect(hint).toContain(HINT_HTML);
@@ -163,7 +162,6 @@ describe("the coin row and the payment's details (condition (e))", () => {
     const other = fixture.world.wallets[0].rows.find((r) => r.txid !== TXID && r.category === "sent")!;
     const x: TxDetailExtrasInfo = await cmd.txDetailExtras(W, other.txid);
     expect(x.withheldOutputs).toEqual([]);
-    expect(renderToStaticMarkup(createElement(PendingUnprovenLine, { x }))).toBe("");
     expect(renderToStaticMarkup(createElement(UnprovenAbandonHint, { x: { ...x, canAbandon: true } }))).toBe("");
   });
 

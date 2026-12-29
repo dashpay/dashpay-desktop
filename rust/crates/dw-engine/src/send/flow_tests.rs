@@ -41,11 +41,15 @@ fn fixture(encrypted: bool) -> Fixture {
 }
 
 fn fixture_on(network: DashNetwork, encrypted: bool) -> Fixture {
+    fixture_with(network, encrypted, 2)
+}
+
+fn fixture_with(network: DashNetwork, encrypted: bool, worker_threads: usize) -> Fixture {
     let dir = dw_testutil::private_tempdir();
     let engine = Engine::new(
         EngineConfig {
             data_root: dir.path().join("data"),
-            worker_threads: Some(2),
+            worker_threads: Some(worker_threads),
             vault: VaultConfig {
                 kdf: KdfPolicy::Fixed(KdfParams::TEST),
                 os_store: Arc::new(MemoryOsStore::new()),
@@ -258,6 +262,25 @@ impl Fixture {
             .id
     }
 
+    /// A grant for the one payment of `amount` to `address`.
+    fn payment_grant(&self, address: &str, amount: u64, max_duffs: u64) -> String {
+        let terms = (self.session)
+            .address_terms(self.wallet, address, amount, None)
+            .unwrap();
+        self.terms_grant(&terms, max_duffs)
+    }
+
+    fn terms_grant(&self, terms: &crate::PaymentTerms, max_duffs: u64) -> String {
+        let purpose = GrantPurpose::Payment {
+            max_duffs,
+            payment: terms.id,
+        };
+        (self.session.vault())
+            .authorize(purpose, Some(&self.wallet.0), Credential::None)
+            .unwrap()
+            .id
+    }
+
     fn draft(&self, recipients: Vec<Recipient>) -> Arc<TxDraft> {
         let d = self.session.new_tx_draft(self.wallet).unwrap();
         d.set_recipients(recipients).unwrap();
@@ -294,7 +317,7 @@ fn other_foreign() -> String {
 
 /// Room for the fee in a grant whose test is not about the cap: a few
 /// inputs at the default rate cost well under this.
-const FEE_ROOM: u64 = 10_000;
+const FEE_ROOM: u64 = 1_000_000;
 
 #[test]
 fn prepare_signs_reserves_and_abandon_releases() {
@@ -306,7 +329,7 @@ fn prepare_signs_reserves_and_abandon_releases() {
     let estimate = f.engine.block_on(draft.estimate()).unwrap();
     assert_eq!(estimate.input_count, 1);
     assert_eq!(estimate.total_sent, 30_000_000);
-    assert_eq!(estimate.fee, 226);
+    assert_eq!(estimate.fee, 22_600);
 
     let prepared = f
         .engine
@@ -412,6 +435,163 @@ fn foreign_change_counts_against_the_cap() {
     let out = p.summary().outputs.iter().find(|o| o.is_change).unwrap();
     assert!(!out.is_mine);
     assert_eq!(p.summary().total_debit, COIN);
+}
+
+#[test]
+fn coins_spent_whole_make_no_change_and_only_when_chosen() {
+    let f = fixture(false);
+    let a = f.credit(1, 10_000_000 + 1_000);
+    f.credit(2, COIN);
+    // What the coin holds beyond the amount is the fee: no change output,
+    // though the remainder would be change otherwise.
+    let draft = f.draft(vec![pay(FOREIGN, 10_000_000)]);
+    draft.set_fee(FeeMode::PerKb(MIN_FEE_PER_KB)).unwrap();
+    draft.set_source(CoinSource::Outpoints(vec![a])).unwrap();
+    let with_change = f.engine.block_on(draft.estimate()).unwrap();
+    assert!(with_change.change.is_some(), "{with_change:?}");
+    draft.spend_whole();
+    let whole = f.engine.block_on(draft.estimate()).unwrap();
+    assert_eq!((whole.fee, whole.change), (1_000, None));
+    // The fee is outflow the grant caps like any other.
+    let r = f
+        .engine
+        .block_on(draft.prepare(f.spend_grant(10_000_000 + 999)));
+    assert!(matches!(send_failure(r), SendFailure::GrantExceeded { .. }));
+    let p = f
+        .engine
+        .block_on(draft.prepare(f.spend_grant(10_000_000 + 1_000)))
+        .unwrap();
+    let summary = p.summary();
+    assert_eq!(
+        summary
+            .inputs
+            .iter()
+            .map(|i| i.outpoint)
+            .collect::<Vec<_>>(),
+        vec![a]
+    );
+    assert_eq!(summary.outputs.len(), 1, "{summary:?}");
+    assert_eq!((summary.fee, summary.total_debit), (1_000, 10_001_000));
+    f.engine.block_on(draft.abandon(p)).unwrap();
+
+    // Never with automatic selection, nor with a recipient that pays the fee.
+    let any = f.draft(vec![pay(FOREIGN, 10_000_000)]);
+    any.spend_whole();
+    assert!(matches!(
+        f.engine.block_on(any.estimate()),
+        Err(EngineError::InvalidArgument(_))
+    ));
+    let mut payer = pay(FOREIGN, 10_000_000);
+    payer.subtract_fee_from_amount = true;
+    let subtract = f.draft(vec![payer]);
+    subtract.set_source(CoinSource::Outpoints(vec![a])).unwrap();
+    subtract.spend_whole();
+    assert!(matches!(
+        f.engine.block_on(subtract.estimate()),
+        Err(EngineError::InvalidArgument(_))
+    ));
+}
+
+#[test]
+fn small_change_is_fee_where_the_draft_says_so() {
+    const AMOUNT: u64 = 18_549_900;
+    let f = fixture(false);
+    f.credit(1, 1_774);
+    let prev = f.credit_with_prev(2, AMOUNT + 200_000);
+    f.remember_previous(prev.clone());
+    let moved = OutPoint::new(prev.txid(), 0);
+    // As any payment: what the fee leaves of the coin comes back.
+    let draft = f.draft(vec![pay(FOREIGN, AMOUNT)]);
+    let plain = f.engine.block_on(draft.estimate()).unwrap();
+    assert_eq!((plain.fee, plain.change), (22_600, Some(177_400)));
+
+    draft.small_change_to_fee();
+    // Choosing automatic change again, as each write of a draft does, keeps it.
+    draft.set_change(ChangePolicy::Auto).unwrap();
+    let estimate = f.engine.block_on(draft.estimate()).unwrap();
+    assert_eq!(
+        (estimate.fee, estimate.change, estimate.input_count),
+        (200_000, None, 1)
+    );
+    let unsigned = f.engine.block_on(draft.create_unsigned()).unwrap();
+    assert_eq!(unsigned.unsigned_tx.output.len(), 1);
+    let p = f
+        .engine
+        .block_on(draft.prepare(f.spend_grant(AMOUNT + 200_000)))
+        .unwrap();
+    let summary = p.summary();
+    assert_eq!(
+        (summary.inputs.iter().map(|i| i.outpoint)).collect::<Vec<_>>(),
+        vec![moved]
+    );
+    assert_eq!(summary.outputs.len(), 1, "{summary:?}");
+    assert_eq!((summary.total_sent, summary.fee), (AMOUNT, 200_000));
+    f.engine.block_on(draft.abandon(p)).unwrap();
+
+    // Change worth a coin comes back, and so does any to a chosen address.
+    let less = f.draft(vec![pay(FOREIGN, AMOUNT - SMALL_CHANGE)]);
+    less.small_change_to_fee();
+    let kept = f.engine.block_on(less.estimate()).unwrap();
+    assert_eq!(
+        (kept.fee, kept.change),
+        (22_600, Some(177_400 + SMALL_CHANGE))
+    );
+    draft
+        .set_change(ChangePolicy::Address(other_foreign()))
+        .unwrap();
+    let custom = f.engine.block_on(draft.estimate()).unwrap();
+    assert_eq!(custom.change, Some(177_400));
+}
+
+/// To the duff: the renderer counts on it to move no more Dash for a gift card
+/// whose own move already pays (funding.ts `coinsPay`).
+#[test]
+fn a_payment_without_change_takes_its_exact_fee() {
+    const AMOUNT: u64 = 12_345_678;
+    let estimate = |coins: &[u64], memo: Option<usize>| {
+        let f = fixture(false);
+        for (seed, value) in (1..).zip(coins) {
+            f.credit(seed, *value);
+        }
+        let draft = f.draft(vec![pay(FOREIGN, AMOUNT)]);
+        draft.small_change_to_fee();
+        draft.set_swap_memo(memo.map(|n| vec![b'm'; n])).unwrap();
+        f.engine
+            .block_on(draft.estimate())
+            .map(|e| (e.fee, e.change, e.input_count))
+    };
+    let half = AMOUNT / 2;
+    type Exact<'a> = (&'a [u64], Option<usize>, u64, u32);
+    let exact: [Exact; 9] = [
+        (&[AMOUNT], None, 19_200, 1),
+        (&[AMOUNT - half, half], None, 34_000, 2),
+        (&[AMOUNT - 190_000, 190_000], None, 34_000, 2),
+        // Coins that bring no more than they cost to spend stay out.
+        (&[AMOUNT, 14_800, 1_000], None, 19_200, 1),
+        // A swap's memo costs its own output (funding.ts `memoFee`).
+        (&[AMOUNT], Some(1), 19_200 + 1_200, 1),
+        (&[AMOUNT], Some(75), 19_200 + 8_600, 1),
+        (&[AMOUNT], Some(76), 19_200 + 8_800, 1),
+        (&[AMOUNT], Some(80), 19_200 + 9_200, 1),
+        (&[AMOUNT - half, half], Some(80), 34_000 + 9_200, 2),
+    ];
+    for (coins, memo, fee, inputs) in exact {
+        let mut coins = coins.to_vec();
+        coins[0] += fee;
+        assert_eq!(
+            estimate(&coins, memo).unwrap(),
+            (fee, None, inputs),
+            "{coins:?} {memo:?}"
+        );
+        coins[0] -= 1;
+        assert!(
+            matches!(
+                send_failure(estimate(&coins, memo)),
+                SendFailure::AmountWithFeeExceedsBalance { .. }
+            ),
+            "{coins:?} {memo:?}"
+        );
+    }
 }
 
 #[test]
@@ -952,6 +1132,48 @@ fn address_book_follows_dash_qt_rules() {
     );
 }
 
+/// Private notes and tax categories (lane F2): stored per wallet, a note
+/// trimmed, an import never replacing a stored note, a removed wallet's
+/// write refused.
+#[test]
+fn tx_notes_and_categories_are_kept_per_wallet() {
+    use dw_appdb::{NoteImport, TaxCategory};
+    let f = fixture(false);
+    let s = &f.session;
+    let (t1, t2) = ("ab".repeat(32), "cd".repeat(32));
+    f.engine
+        .block_on(s.set_tx_note(f.wallet, t1.clone(), Some(" lunch ".into())))
+        .unwrap();
+    f.engine
+        .block_on(s.set_tx_tax_category(f.wallet, t1.clone(), Some(TaxCategory::Expense)))
+        .unwrap();
+    let got = f
+        .engine
+        .block_on(s.import_tx_notes(
+            f.wallet,
+            vec![(t1.clone(), "older".into()), (t2.clone(), "gift".into())],
+        ))
+        .unwrap();
+    assert_eq!(got, [NoteImport::Kept, NoteImport::Imported]);
+    let rows = f.engine.block_on(s.tx_notes(f.wallet)).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].note.as_deref(), Some("lunch"));
+    assert_eq!(rows[0].category, Some(TaxCategory::Expense));
+    assert_eq!(rows[1].note.as_deref(), Some("gift"));
+    assert!(matches!(
+        f.engine
+            .block_on(s.set_tx_note(f.wallet, "AB".repeat(32), Some("x".into()))),
+        Err(EngineError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        f.engine.block_on(s.import_tx_notes(
+            f.wallet,
+            vec![(t2.clone(), "y".repeat(crate::MAX_TX_NOTE_CHARS + 1))]
+        )),
+        Err(EngineError::InvalidArgument(_))
+    ));
+}
+
 #[test]
 fn close_waits_for_in_flight_prepare_and_broadcast() {
     let f = fixture(false);
@@ -1052,34 +1274,76 @@ fn unknown_outcome_stays_reserved_and_rebroadcastable() {
     assert!(f.session.spends.snapshot(&f.wallet).is_empty());
 }
 
+/// Coin control spends every chosen coin, also one worth less than its own
+/// input at the rate.
 #[test]
-fn coin_control_choice_the_builder_would_drop_fails_before_the_grant() {
+fn coin_control_keeps_a_coin_worth_less_than_its_input() {
     let f = fixture(false);
     let big = f.credit(1, COIN);
-    // At 10 duff/byte an input costs 1,480 duffs × 1000 / 1000 = 1.48M
-    // duffs; this coin is worth less, so key-wallet's selector covers the
-    // payment without it.
     let tiny = f.credit(2, 1_000_000);
     let draft = f.draft(vec![pay(FOREIGN, 10_000_000)]);
     draft
         .set_source(CoinSource::Outpoints(vec![big, tiny]))
         .unwrap();
+    // An input costs 1.48M duffs at this rate.
     draft.set_fee(FeeMode::PerKb(MAX_FEE_PER_KB)).unwrap();
-    assert_eq!(
-        send_failure(f.engine.block_on(draft.estimate())),
-        SendFailure::OutpointUnavailable(tiny)
-    );
-    // At this rate the fee can be up to the fee bound.
+    let estimate = f.engine.block_on(draft.estimate()).unwrap();
     let grant = f.spend_grant(10_000_000 + MAX_TX_FEE);
-    assert_eq!(
-        send_failure(f.engine.block_on(draft.prepare(grant.clone()))),
-        SendFailure::OutpointUnavailable(tiny)
-    );
-    assert!(f.reserved().is_empty());
-    // The grant was not redeemed: it pays for the payment without the coin.
-    draft.set_source(CoinSource::Outpoints(vec![big])).unwrap();
     let p = f.engine.block_on(draft.prepare(grant)).unwrap();
-    assert_eq!(p.summary().inputs.len(), 1);
+    let spent: std::collections::HashSet<_> =
+        p.summary().inputs.iter().map(|i| i.outpoint).collect();
+    assert_eq!(spent, std::collections::HashSet::from([big, tiny]));
+    assert_eq!(p.summary().fee, estimate.fee);
+}
+
+/// Chosen coins that each barely pay for their own input: the builder covers
+/// the payment with one fewer, and what is left over is too small for a
+/// change output. Refused before the grant is used.
+#[test]
+fn a_choice_the_builder_would_not_spend_whole_fails_before_the_grant() {
+    let f = fixture(false);
+    let coins: Vec<_> = (1..=20).map(|n| f.credit(n, 15_100)).collect();
+    let draft = f.draft(vec![pay(FOREIGN, 1_250)]);
+    draft.set_source(CoinSource::Outpoints(coins)).unwrap();
+    let grant = f.spend_grant(COIN / 10);
+    assert!(matches!(
+        send_failure(f.engine.block_on(draft.prepare(grant.clone()))),
+        SendFailure::OutpointUnavailable(_)
+    ));
+    assert!(f.reserved().is_empty());
+    // The grant was not redeemed: it pays from another coin.
+    let big = f.credit(21, COIN);
+    draft.set_source(CoinSource::Outpoints(vec![big])).unwrap();
+    f.engine.block_on(draft.prepare(grant)).unwrap();
+}
+
+/// Max spends every coin at the recommended rate, one worth less than its
+/// own input included.
+#[test]
+fn max_spends_a_wallet_with_a_coin_worth_less_than_its_input() {
+    let f = fixture(false);
+    let big = f.credit(1, COIN);
+    let tiny = f.credit(2, 10_000);
+    let max = (f.engine)
+        .block_on(f.session.max_spendable(
+            f.wallet,
+            CoinSource::Any,
+            FeeMode::Recommended { target_blocks: 6 },
+        ))
+        .unwrap();
+    assert_eq!(max, COIN + 10_000);
+    let draft = f.draft(vec![Recipient {
+        subtract_fee_from_amount: true,
+        ..pay(FOREIGN, max)
+    }]);
+    let p = (f.engine)
+        .block_on(draft.prepare(f.spend_grant(max)))
+        .unwrap();
+    let s = p.summary();
+    let spent: std::collections::HashSet<_> = s.inputs.iter().map(|i| i.outpoint).collect();
+    assert_eq!(spent, std::collections::HashSet::from([big, tiny]));
+    assert_eq!((s.fee, s.total_sent), (34_000, max - 34_000));
+    assert_eq!(s.outputs.len(), 1);
 }
 
 #[test]
@@ -1201,6 +1465,45 @@ fn a_draft_kept_out_of_the_address_book_adds_no_entry() {
         .block_on(f.session.tx_message(f.wallet, txid))
         .unwrap();
     assert_eq!(message.as_deref(), Some("swap"));
+}
+
+#[test]
+fn unlabelled_send_to_another_open_wallet_adds_no_address_book_entry() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    let second = f
+        .engine
+        .block_on(f.session.create_wallet(12))
+        .unwrap()
+        .wallet_id;
+    let target = f
+        .engine
+        .block_on(f.session.current_receive_address(second))
+        .unwrap()
+        .address;
+    let draft = f.draft(vec![Recipient {
+        label: None,
+        message: Some("Savings transfer".into()),
+        ..pay(&target, 10_000_000)
+    }]);
+    let p = f
+        .engine
+        .block_on(draft.prepare(f.spend_grant(10_000_000 + FEE_ROOM)))
+        .unwrap();
+    f.engine
+        .block_on(f.session.record_send_metadata(f.wallet, &p))
+        .unwrap();
+    let book = f
+        .engine
+        .block_on(f.session.address_book(f.wallet, None, None))
+        .unwrap();
+    assert!(book.iter().all(|e| e.address != target), "{book:?}");
+    let txid = p.summary().txid.clone();
+    let message = f
+        .engine
+        .block_on(f.session.tx_message(f.wallet, txid))
+        .unwrap();
+    assert_eq!(message.as_deref(), Some("Savings transfer"));
 }
 
 /// #263: the payment's metadata is written after the hand-off; a wallet
@@ -1405,6 +1708,22 @@ impl Fixture {
                 .await
                 .unwrap()
         })
+    }
+
+    fn remember_previous(&self, prev: Transaction) {
+        self.session.hub.history.with_wallet(self.wallet, |h| {
+            h.txs.insert(
+                prev.txid(),
+                crate::history::TxEntry {
+                    tx: prev,
+                    context: key_wallet::transaction_checking::TransactionContext::Mempool,
+                    instant_locked: false,
+                    first_seen: None,
+                    own_inputs: Default::default(),
+                    abandoned: false,
+                },
+            )
+        });
     }
 
     fn sign_psbt(
@@ -1824,19 +2143,7 @@ fn psbt_create_unsigned_records_no_derivation_for_a_contacts_address() {
         }))
         .unwrap();
     let prev = f.credit_with_prev(1, COIN);
-    f.session.hub.history.with_wallet(f.wallet, |h| {
-        h.txs.insert(
-            prev.txid(),
-            crate::history::TxEntry {
-                tx: prev.clone(),
-                context: key_wallet::transaction_checking::TransactionContext::Mempool,
-                instant_locked: false,
-                first_seen: None,
-                own_inputs: Default::default(),
-                abandoned: false,
-            },
-        )
-    });
+    f.remember_previous(prev.clone());
     (f.session.live().unwrap().appdb)
         .set_setting(
             &f.wallet.to_string(),
@@ -2073,9 +2380,9 @@ fn test_IOS_016_send_quick_unlock_limit_includes_the_fee() {
 
 // --- The coin fence (E0-04 §2a.6, `coins.rs`) ------------------------------
 
-/// Waits up to 5 s for `f`.
+/// Waits for `f`, up to 30 s: a busy machine can take more than 5.
 fn eventually(what: &str, mut f: impl FnMut() -> bool) {
-    for _ in 0..250 {
+    for _ in 0..1_500 {
         if f() {
             return;
         }
@@ -2335,6 +2642,10 @@ fn a_data_output_takes_only_automatic_change() {
         f.engine.block_on(mixed.estimate()),
         Err(EngineError::InvalidArgument(_))
     ));
+    assert!(matches!(
+        f.engine.block_on(mixed.create_unsigned()),
+        Err(EngineError::InvalidArgument(_))
+    ));
 }
 
 // ---- 0.1.x-bal §1: the replay window ----------------------------------------
@@ -2460,6 +2771,32 @@ fn a_replay_refuses_psbt_signing_until_it_reaches_its_target() {
     let mut signed = f.sign_psbt(&psbt, f.spend_grant(55_000_000)).unwrap();
     assert!(dw_psbt::finalize(&mut signed));
     dw_psbt::extract(&signed).unwrap();
+}
+
+#[test]
+fn a_rewind_during_psbt_signing_withholds_the_signed_psbt() {
+    let f = fixture(false);
+    let prev = f.credit_with_prev(1, COIN);
+    f.advance(1_000);
+    let psbt = psbt_spending(
+        &prev,
+        &[(FOREIGN, COIN / 2), (&f.own_address(), 45_000_000)],
+    );
+    let pause = Arc::new(crate::coins::TestPause::default());
+    *f.session.coin_fences.pause_prepare.lock().unwrap() = Some(Arc::clone(&pause));
+    let session = Arc::clone(&f.session);
+    let wallet = f.wallet;
+    let grant = f.spend_grant(55_000_000);
+    let sign = f
+        .session
+        .rt
+        .spawn(async move { session.sign_psbt(wallet, psbt, grant).await });
+    eventually("the signed PSBT before return", || {
+        pause.reached.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    f.checkpoint(500);
+    pause.release.notify_one();
+    assert!(replaying(f.engine.block_on(sign).unwrap()));
 }
 
 /// The prepare of `draft` on the runtime, for a test to interleave with.
@@ -2732,7 +3069,320 @@ fn a_conflicted_transactions_descendant_frees_its_other_inputs() {
     assert_eq!(prepared.summary().inputs[0].outpoint, q);
 }
 
+/// As [`the_coin_summary_says_what_the_drafts_estimate_does`], for two coins and
+/// two recipients of which one or none pays the fee, at the lowest rate and at
+/// a high one.
+#[test]
+fn the_coin_summary_says_what_the_estimate_of_two_coins_and_two_recipients_does() {
+    let f = fixture(false);
+    let coins = vec![f.credit(1, COIN), f.credit(2, COIN)];
+    let other = f.own_address();
+    for per_kb in [1_000, 1_000_000] {
+        let fee = FeeMode::PerKb(per_kb);
+        for payer in [None, Some(0), Some(1)] {
+            let without = 374 * per_kb / 1_000;
+            let with = 408 * per_kb / 1_000;
+            for left in [
+                0,
+                546,
+                547,
+                without - 1,
+                without,
+                with,
+                with + 546,
+                with + 547,
+            ] {
+                let amounts = [COIN, COIN - left];
+                let mut to = vec![pay(FOREIGN, amounts[0]), pay(&other, amounts[1])];
+                if let Some(i) = payer {
+                    to[i].subtract_fee_from_amount = true;
+                }
+                let draft = f.draft(to.clone());
+                draft
+                    .set_source(CoinSource::Outpoints(coins.clone()))
+                    .unwrap();
+                draft.set_fee(fee).unwrap();
+                let recipients = (to.into_iter())
+                    .map(|r| crate::SummaryRecipient {
+                        address: Some(r.address),
+                        amount: r.amount,
+                        subtract_fee: r.subtract_fee_from_amount,
+                    })
+                    .collect();
+                let said = f.engine.block_on(f.session.coin_selection_summary(
+                    f.wallet,
+                    coins.clone(),
+                    true,
+                    recipients,
+                    None,
+                    fee,
+                    false,
+                ));
+                let said = said.unwrap();
+                let case = format!("{left} left at {per_kb}, the payer {payer:?}");
+                let paid = f.engine.block_on(draft.estimate()).ok();
+                assert_eq!(said.insufficient_funds, paid.is_none(), "{case}");
+                assert_eq!(paid.is_none(), payer.is_none() && left < without, "{case}");
+                if let Some(paid) = paid {
+                    assert_eq!(
+                        (said.bytes, said.fee, said.change),
+                        (paid.size_bytes, paid.fee, paid.change.unwrap_or(0)),
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Coin control's summary says of the chosen coins what the draft's estimate
+/// does: whether they pay, the size, the fee and the change. At each edge, with
+/// the recipient paying the fee or not, and to ordinary and script addresses.
+#[test]
+fn the_coin_summary_says_what_the_drafts_estimate_does() {
+    use crate::SummaryRecipient;
+    use dashcore::address::Payload;
+    let f = fixture(false);
+    let coin = f.credit(1, COIN);
+    let script = dashcore::Address::new(
+        dashcore::Network::Regtest,
+        Payload::ScriptHash(dashcore::ScriptHash::from_byte_array([7; 20])),
+    )
+    .to_string();
+    let fee = FeeMode::Recommended { target_blocks: 6 };
+    let mut short = 0;
+    for (to, change, subtract_fee) in [FOREIGN, &script].into_iter().flat_map(|to| {
+        [None, Some(script.clone())]
+            .into_iter()
+            .flat_map(move |change| [false, true].map(|subtract| (to, change.clone(), subtract)))
+    }) {
+        for left in [
+            0, 540, 541, 546, 547, 18_999, 19_000, 19_199, 19_200, 22_199, 22_200, 22_400, 22_600,
+            22_740, 22_741, 22_940, 22_941, 23_146, 23_147, 1_000_000,
+        ] {
+            let amount = COIN - left;
+            let mut recipient = pay(to, amount);
+            recipient.subtract_fee_from_amount = subtract_fee;
+            let draft = f.draft(vec![recipient]);
+            draft.set_source(CoinSource::Outpoints(vec![coin])).unwrap();
+            draft.set_fee(fee).unwrap();
+            if let Some(change) = &change {
+                draft
+                    .set_change(ChangePolicy::Address(change.clone()))
+                    .unwrap();
+            }
+            let said = f.engine.block_on(f.session.coin_selection_summary(
+                f.wallet,
+                vec![coin],
+                true,
+                vec![SummaryRecipient {
+                    address: Some(to.to_owned()),
+                    amount,
+                    subtract_fee,
+                }],
+                change.clone(),
+                fee,
+                false,
+            ));
+            let said = said.unwrap();
+            let case = format!("{left} left, to {to}, change {change:?}, subtract {subtract_fee}");
+            match f.engine.block_on(draft.estimate()) {
+                Ok(paid) => {
+                    assert!(!said.insufficient_funds, "{case}");
+                    assert_eq!(
+                        (said.bytes, said.fee, said.change),
+                        (paid.size_bytes, paid.fee, paid.change.unwrap_or(0)),
+                        "{case}"
+                    );
+                }
+                Err(e) => {
+                    short += 1;
+                    assert!(said.insufficient_funds, "{case}: {e:?}");
+                    assert!(!subtract_fee, "{case}: {e:?}");
+                }
+            }
+        }
+    }
+    assert!(short > 0);
+}
+
+/// Chosen coins the payment refuses are refused by the coin list for the same
+/// reason: a recipient left with too little after its share of the fee, or more
+/// coins than one transaction takes.
+#[test]
+fn the_coin_summary_gives_the_drafts_reason() {
+    let f = fixture(false);
+    let one = [f.credit(1, COIN)];
+    let many = f.credit_many(2, crate::send::plan::MAX_INPUTS + 1, 1_000_000);
+    let small = crate::SummaryRefusal::TooSmallAfterFee;
+    let large = crate::SummaryRefusal::TxTooLarge;
+    for (coins, amount, subtract_fee, refusal) in [
+        (&one[..], 23_146, true, None),
+        (&one[..], 23_145, true, Some(small)),
+        (&many[1..], 100_000_000, false, None),
+        (&many[..], 100_000_000, false, Some(large)),
+    ] {
+        let (said, paid) = f.summary_and_estimate(coins, amount, subtract_fee);
+        let case = format!("{} coins, {amount}", coins.len());
+        assert_eq!(said.refusal, refusal, "{case}");
+        assert!(!said.insufficient_funds && said.unavailable.is_empty());
+        match (paid, refusal) {
+            (Ok(paid), None) => assert_eq!(said.fee, paid.fee, "{case}"),
+            (Err(EngineError::Send(e)), Some(refusal)) => assert!(
+                match refusal {
+                    crate::SummaryRefusal::TooSmallAfterFee =>
+                        matches!(e, SendFailure::AmountTooSmallAfterFee { index: 0 }),
+                    crate::SummaryRefusal::TxTooLarge => e == SendFailure::TxTooLarge,
+                },
+                "{case}: {e:?}"
+            ),
+            (paid, _) => panic!("{case}: {paid:?}"),
+        }
+    }
+}
+
+/// A coin is locked, or reserved by another payment, after it was chosen: for
+/// a payment, its amount entered or not, it is unavailable, as the payment and
+/// Max say, and in no sum, though the other coin would do. In Tools it counts,
+/// and for the payment once it is free again. So too for a paired Trezor's account.
+#[test]
+fn the_coin_summary_leaves_out_a_chosen_coin_the_payment_refuses() {
+    for (reserved, trezor) in [(false, false), (true, false), (false, true)] {
+        let f = if trezor {
+            trezor_fixture()
+        } else {
+            fixture(false)
+        };
+        let (a, b) = (f.credit(1, COIN), f.credit(2, COIN));
+        let chosen = [a, b];
+        let said = |amount| f.summary_and_estimate(&chosen, amount, false);
+        assert_eq!(said(COIN).0.quantity, 2);
+        let prepared = if reserved {
+            let draft = f.draft(vec![pay(FOREIGN, 10_000_000)]);
+            draft.set_source(CoinSource::Outpoints(vec![b])).unwrap();
+            let grant = f.spend_grant(10_000_000 + FEE_ROOM);
+            let prepared = f.engine.block_on(draft.prepare(grant)).unwrap();
+            Some((draft, prepared))
+        } else {
+            f.engine
+                .block_on(f.session.lock_outpoints(f.wallet, vec![b]))
+                .unwrap();
+            None
+        };
+
+        let (now, paid) = said(COIN / 2);
+        assert_eq!((now.quantity, now.amount), (1, COIN), "{reserved}");
+        assert_eq!(now.unavailable, [b], "{reserved}");
+        assert!(
+            matches!(&paid, Err(EngineError::Send(SendFailure::OutpointUnavailable(o))) if *o == b),
+            "{reserved}: {paid:?}"
+        );
+        let fee = FeeMode::Recommended { target_blocks: 6 };
+        let without_amount = |payment| {
+            let said = f.engine.block_on(f.session.coin_selection_summary(
+                f.wallet,
+                chosen.to_vec(),
+                payment,
+                Vec::new(),
+                None,
+                fee,
+                false,
+            ));
+            let said = said.unwrap();
+            (said.quantity, said.amount, said.unavailable)
+        };
+        assert_eq!(without_amount(false), (2, 2 * COIN, Vec::new()));
+        assert_eq!(without_amount(true), (1, COIN, vec![b]), "{reserved}");
+        let max = f.engine.block_on(f.session.max_spendable(
+            f.wallet,
+            CoinSource::Outpoints(chosen.to_vec()),
+            fee,
+        ));
+        assert!(
+            matches!(&max, Err(EngineError::Send(SendFailure::OutpointUnavailable(o))) if *o == b),
+            "{reserved}: {max:?}"
+        );
+
+        // Free again.
+        match prepared {
+            Some((draft, prepared)) => f.engine.block_on(draft.abandon(prepared)).unwrap(),
+            None => f
+                .engine
+                .block_on(f.session.unlock_outpoints(f.wallet, vec![b]))
+                .unwrap(),
+        }
+        let (free, paid) = said(COIN / 2);
+        assert_eq!((free.quantity, free.unavailable), (2, Vec::new()));
+        assert_eq!(free.fee, paid.unwrap().fee, "{reserved}");
+    }
+}
+
 impl Fixture {
+    /// Coin control's summary and the draft's estimate, for `coins` that pay
+    /// `amount` to one recipient at the recommended rate.
+    fn summary_and_estimate(
+        &self,
+        coins: &[OutPoint],
+        amount: u64,
+        subtract_fee: bool,
+    ) -> (
+        crate::CoinSelectionSummary,
+        Result<crate::TxEstimate, EngineError>,
+    ) {
+        let fee = FeeMode::Recommended { target_blocks: 6 };
+        let mut recipient = pay(FOREIGN, amount);
+        recipient.subtract_fee_from_amount = subtract_fee;
+        let draft = self.draft(vec![recipient]);
+        draft
+            .set_source(CoinSource::Outpoints(coins.to_vec()))
+            .unwrap();
+        draft.set_fee(fee).unwrap();
+        let said = self.engine.block_on(self.session.coin_selection_summary(
+            self.wallet,
+            coins.to_vec(),
+            true,
+            vec![crate::SummaryRecipient {
+                address: Some(FOREIGN.to_owned()),
+                amount,
+                subtract_fee,
+            }],
+            None,
+            fee,
+            false,
+        ));
+        (said.unwrap(), self.engine.block_on(draft.estimate()))
+    }
+
+    /// Credits `count` confirmed coins of `value`, outputs of one transaction.
+    fn credit_many(&self, seed: u8, count: usize, value: u64) -> Vec<OutPoint> {
+        let first = self.credit(seed, value);
+        let (session, id) = (Arc::clone(&self.session), self.wallet);
+        let coins: Vec<OutPoint> = (0..count as u32)
+            .map(|vout| OutPoint { vout, ..first })
+            .collect();
+        let all = coins.clone();
+        self.engine
+            .block_on(self.session.on_runtime(async move {
+                let wallet = session.wallet(&id).await?;
+                let mut state = wallet.state_mut().await;
+                let accounts = &mut state.core_wallet.accounts.standard_bip44_accounts;
+                let utxos = &mut accounts.get_mut(&0).expect("BIP44 account 0").utxos;
+                let one = utxos[&first].clone();
+                for outpoint in all {
+                    utxos.insert(
+                        outpoint,
+                        Utxo {
+                            outpoint,
+                            ..one.clone()
+                        },
+                    );
+                }
+                Ok(())
+            }))
+            .unwrap();
+        coins
+    }
+
     /// The persister commits a store whose checkpoint is `height`, through
     /// the store platform-wallet writes to.
     fn commit(&self, height: u32) -> Result<(), platform_wallet::changeset::PersistenceError> {
@@ -3254,6 +3904,7 @@ fn a_clean_close_after_the_replay_ends_its_record() {
     f.advance(1_000);
     f.commit(1_000).unwrap();
     f.rescan(400).unwrap();
+    f.batch_in_flight();
     f.advance(1_000);
     f.commit(1_000).unwrap();
     assert!(
@@ -3370,9 +4021,20 @@ fn interrupted<T: std::fmt::Debug>(r: &Result<T, EngineError>) -> bool {
 /// The replay has passed a coin's funding block, so the coin is credited
 /// again and stored unspent, and not yet the block that spent it, when
 /// the app quits. The reopened wallet holds the stored coin: spends wait
-/// for the resumed replay, which spends it again.
+/// for the resumed replay, which spends it again. The replay's start follows
+/// the store in the background, so it may have reached 160 at the quit, or
+/// not: the payment is refused either way until the spend is read again.
 #[test]
 fn a_quit_after_a_late_coin_replayed_holds_it_until_its_spend_replays() {
+    late_coin_held_over_a_quit(false);
+}
+
+#[test]
+fn a_late_coin_is_held_also_when_the_replays_start_is_past_it() {
+    late_coin_held_over_a_quit(true);
+}
+
+fn late_coin_held_over_a_quit(followed: bool) {
     use platform_wallet::changeset::CoreChangeSet;
     let f = fixture(false);
     let coin = f.late_coin(7, COIN, 150);
@@ -3394,6 +4056,13 @@ fn a_quit_after_a_late_coin_replayed_holds_it_until_its_spend_replays() {
     });
     f.advance(160);
     assert!(f.offers(coin.outpoint), "the replay credits the coin again");
+    if followed {
+        eventually("the start at 160", || {
+            f.commit(160).unwrap();
+            f.settle();
+            f.record().map(|r| r.reached) == Some(160)
+        });
+    }
     f.crash_on_close();
     let f = f.reopen();
     let draft = f.draft(vec![pay(FOREIGN, 10_000_000)]);
@@ -3408,8 +4077,14 @@ fn a_quit_after_a_late_coin_replayed_holds_it_until_its_spend_replays() {
         payment.as_ref().map(|p| p.summary().inputs[0].outpoint)
     );
     assert!(offered, "the store keeps the replay's credit");
-    assert!(synced < 100, "resumed at {}, past the replay", synced + 1);
+    match followed {
+        true => assert_eq!(synced, 160),
+        false => assert!(synced <= 160, "resumed at {}, past the replay", synced + 1),
+    }
     assert!(replaying(payment), "the spent coin pays after a restart");
+    f.advance(699);
+    let payment = f.pay_from_the_draft(&draft);
+    assert!(replaying(payment), "its spend is not read again yet");
     f.see_spent(coin.outpoint);
     f.store_core(CoreChangeSet {
         spent_utxos: vec![coin.clone()],
@@ -3423,8 +4098,1526 @@ fn a_quit_after_a_late_coin_replayed_holds_it_until_its_spend_replays() {
     assert!(!replaying(f.pay_from_the_draft(&draft)));
 }
 
+impl Fixture {
+    /// A filter batch SPV commits up to `height`, as key-wallet's manager
+    /// reports it: the event goes through platform-wallet's persistence
+    /// adapter to the store. Returns once that commit is applied.
+    fn scan_to(&self, height: u32) {
+        use platform_wallet::key_wallet_manager::WalletInterface;
+        let (s, id) = (Arc::clone(&self.session), self.wallet);
+        self.engine
+            .block_on(self.session.on_runtime(async move {
+                let manager = s.manager()?;
+                let wm = manager.wallet_manager_arc();
+                let mut wm = wm.write().await;
+                wm.update_wallet_synced_height(&id.0, height);
+                wm.update_wallet_last_processed_height(&id.0, height);
+                Ok(())
+            }))
+            .unwrap();
+        (self.session.hub).apply_wallet_event(
+            &platform_wallet::events::WalletEvent::SyncHeightAdvanced {
+                wallet_id: self.wallet.0,
+                height,
+            },
+        );
+        let records = self.records();
+        eventually("the batch's commit", || {
+            records.last_commit(self.wallet) == Some(height)
+        });
+        drop(records);
+        self.settle();
+    }
+
+    /// Scans to 1,001, above a replay's target of 1,000, and on until the
+    /// replay's record is gone; the height it reached. The store and the hub
+    /// hear of a height apart: when the store is first, the record goes with
+    /// a later block.
+    fn scan_past_the_replay(&self) -> u32 {
+        let mut height = 1_000;
+        eventually("the record's end", || {
+            height += 1;
+            self.scan_to(height);
+            self.record().is_none()
+        });
+        height
+    }
+}
+
+/// A rescan the app is closed in the middle of again and again: each
+/// launch goes on from the blocks already replayed and stored, so the
+/// replay gets through and spends come back.
+#[test]
+fn a_replay_interrupted_at_every_launch_keeps_its_progress() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(400).unwrap();
+    let mut f = f;
+    let mut starts = vec![f.synced()];
+    for height in [550, 700, 850] {
+        f.spv_starts();
+        f.scan_to(height);
+        f.crash_on_close();
+        f = f.reopen();
+        starts.push(f.synced());
+        assert!(replaying(f.guard()), "spends wait for the replay");
+    }
+    eprintln!("a replay to 1000 interrupted at 550, 700 and 850 starts at {starts:?}");
+    assert_eq!(starts, [399, 550, 700, 850]);
+    let back = f.scan_past_the_replay();
+    assert_eq!(f.guard().unwrap(), back);
+}
+
+/// Seams for a scan that runs while the checkpoint moves.
+impl Fixture {
+    /// SPV starts: from here on commits can be in flight.
+    fn spv_starts(&self) {
+        let s = Arc::clone(&self.session);
+        self.engine
+            .block_on(self.session.on_runtime(async move {
+                let live = s.live()?;
+                live.replay.scan_starts(&live.manager).await;
+                Ok(())
+            }))
+            .unwrap();
+    }
+
+    /// Where a relaunch after a crash resumes, and the wallet then.
+    fn relaunch_after_a_crash(self) -> (Fixture, u32) {
+        self.crash_on_close();
+        let f = self.reopen();
+        let start = f.synced();
+        (f, start)
+    }
+
+    /// A batch was in flight at this session's rewinds: none of its commits
+    /// tells what of the replay is stored, so the replay's start stays.
+    fn batch_in_flight(&self) {
+        self.records().lose_scan(self.wallet);
+    }
+
+    fn replay_start(&self) -> Option<u32> {
+        self.record().map(|r| r.reached)
+    }
+}
+
+/// A batch committed after a rewind, whose height the scan reported before
+/// it, does not move the start: the blocks below it are not replayed yet.
+/// The library does not mark what is in flight at our rewind, so nothing
+/// after it counts either until the next launch.
+#[test]
+fn a_batch_in_flight_at_a_rewind_does_not_move_the_replays_start() {
+    use platform_wallet::key_wallet_manager::WalletInterface;
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    let barriers = Arc::new((std::sync::Barrier::new(2), std::sync::Barrier::new(2)));
+    let store = Arc::clone(&f.session.live().unwrap().store);
+    *store.hold_store.lock().unwrap() = Some((
+        Box::new(|cs| cs.core.as_ref().is_some_and(|c| c.synced_height.is_some())),
+        Arc::clone(&barriers),
+    ));
+    let report = |height| {
+        let (s, id) = (Arc::clone(&f.session), f.wallet);
+        f.engine
+            .block_on(f.session.on_runtime(async move {
+                let wm = s.manager()?.wallet_manager_arc();
+                wm.write().await.update_wallet_synced_height(&id.0, height);
+                Ok(())
+            }))
+            .unwrap();
+    };
+    report(1_010);
+    barriers.0.wait();
+    f.rescan(400).unwrap();
+    report(700);
+    barriers.1.wait();
+    let records = f.records();
+    eventually("the commits", || records.last_commit(f.wallet) == Some(700));
+    drop((records, store));
+    f.scan_to(800);
+    assert_eq!(f.replay_start(), Some(399));
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!(start, 399);
+    // Nothing is in flight at the relaunch's rewind.
+    f.spv_starts();
+    f.scan_to(750);
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!(start, 750);
+    assert!(replaying(f.guard()));
+}
+
+/// The replay credits a coin again below where it is stored and not yet the
+/// block that spent it: a crash after each step resumes below the spend,
+/// refuses spends, and the coin is spent once its spend replays.
+#[test]
+fn a_crash_after_each_step_of_a_replay_never_offers_a_spent_coin() {
+    use platform_wallet::changeset::CoreChangeSet;
+    let f = fixture(false);
+    f.spv_starts();
+    let coin = f.late_coin(7, COIN, 150);
+    f.store_core(CoreChangeSet {
+        new_utxos: vec![coin.clone()],
+        spent_utxos: vec![coin.clone()],
+        ..Default::default()
+    });
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    let credit = |f: &Fixture| {
+        f.put_coin(coin.clone());
+        f.store_core(CoreChangeSet {
+            new_utxos: vec![coin.clone()],
+            ..Default::default()
+        });
+    };
+    let refused = |f: &Fixture| {
+        let draft = f.draft(vec![pay(FOREIGN, 10_000_000)]);
+        replaying(f.pay_from_the_draft(&draft))
+    };
+    // Crashed before any batch of the replay is stored.
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!(start, 99);
+    assert!(refused(&f));
+    // The coin's block is stored, and not its batch.
+    credit(&f);
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!(start, 99);
+    assert!(f.offers(coin.outpoint) && refused(&f), "credited again");
+    // Its batch, and one more, below the spend at 700.
+    credit(&f);
+    f.scan_to(160);
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!(start, 160);
+    assert!(f.offers(coin.outpoint) && refused(&f));
+    f.scan_to(690);
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!(start, 690);
+    assert!(f.offers(coin.outpoint) && refused(&f));
+    // The spend's block, then its batch.
+    let spend = |f: &Fixture| {
+        f.see_spent(coin.outpoint);
+        f.store_core(CoreChangeSet {
+            spent_utxos: vec![coin.clone()],
+            ..Default::default()
+        });
+    };
+    spend(&f);
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!(start, 690);
+    assert!(refused(&f));
+    f.scan_to(710);
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!(start, 710);
+    assert!(!f.offers(coin.outpoint) && refused(&f));
+    let back = f.scan_past_the_replay();
+    assert_eq!(f.guard().unwrap(), back);
+    assert!(!f.offers(coin.outpoint));
+}
+
+/// The library lowers the checkpoint below the noted start (its contacts'
+/// backfill) and the scan credits a coin there: the start is stored below
+/// the coin before the coin is, so a crash replays its spend. When it
+/// cannot be, the coin is not stored.
+#[test]
+fn a_coin_credited_below_the_noted_start_lowers_it_first() {
+    use platform_wallet::changeset::CoreChangeSet;
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    f.scan_to(700);
+    assert_eq!(f.replay_start(), Some(700));
+    f.checkpoint(300);
+    let coin = f.late_coin(7, COIN, 350);
+    let credit = || CoreChangeSet {
+        new_utxos: vec![coin.clone()],
+        ..Default::default()
+    };
+    f.store_core(credit());
+    assert_eq!(f.replay_start(), Some(349));
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!(start, 349);
+    assert!(replaying(f.guard()));
+
+    f.spv_starts();
+    f.scan_to(700);
+    assert_eq!(f.replay_start(), Some(700));
+    f.checkpoint(300);
+    let records = f.records();
+    let fail = |on| (records.fail_writes).store(on, std::sync::atomic::Ordering::SeqCst);
+    fail(true);
+    use platform_wallet::changeset::{PlatformWalletChangeSet, PlatformWalletPersistence};
+    let (store, id) = (Arc::clone(&f.session.live().unwrap().store), f.wallet);
+    let changeset = PlatformWalletChangeSet {
+        core: Some(credit()),
+        ..Default::default()
+    };
+    let refused = f
+        .engine
+        .block_on(f.session.on_runtime(async move {
+            Ok(tokio::task::spawn_blocking(move || store.store(id.0, changeset)).await?)
+        }))
+        .unwrap();
+    fail(false);
+    assert!(refused.is_err(), "stored above a start that is not lowered");
+}
+
+/// The replay's progress could not be stored: what the store holds is read
+/// again before a coin below it is.
+#[test]
+fn a_coin_credited_below_the_start_after_a_failed_write_lowers_it() {
+    use platform_wallet::changeset::CoreChangeSet;
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    f.scan_to(300);
+    let records = f.records();
+    let fail = |on| (records.fail_writes).store(on, std::sync::atomic::Ordering::SeqCst);
+    fail(true);
+    f.scan_to(700);
+    fail(false);
+    f.checkpoint(200);
+    let coin = f.late_coin(7, COIN, 250);
+    f.store_core(CoreChangeSet {
+        new_utxos: vec![coin],
+        ..Default::default()
+    });
+    drop(records);
+    assert_eq!(f.relaunch_after_a_crash().1, 249);
+}
+
+/// A start goes up only once the wallet store's own log is synced.
+#[cfg(unix)]
+#[test]
+fn a_wallet_store_whose_log_cannot_be_synced_keeps_the_start() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    f.scan_to(300);
+    let log = f.session.data_dir().join("wallet.sqlite-wal");
+    let aside = log.with_extension("aside");
+    // SQLite goes on with the file it has open.
+    std::fs::rename(&log, &aside).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    f.scan_to(700);
+    assert_eq!(f.replay_start(), Some(300));
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&aside, &log).unwrap();
+    f.scan_to(800);
+    assert_eq!(f.replay_start(), Some(800));
+}
+
+/// The start follows the first batch of a session and then waits, so a long
+/// rescan does not wait for the disk at every batch; the record still goes
+/// when the replay is back.
+#[test]
+fn a_replays_start_follows_the_first_batch_and_then_at_intervals() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    let records = f.records();
+    let every = |duration| *records.follow_every.lock().unwrap() = duration;
+    every(crate::replay_record::FOLLOW_EVERY * 360);
+    let syncs = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = Arc::clone(&syncs);
+    *records.on_sync.lock().unwrap() = Some(Box::new(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }));
+    for height in [200, 300, 400, 500] {
+        f.scan_to(height);
+        assert_eq!(f.replay_start(), Some(200), "at {height}");
+    }
+    every(std::time::Duration::ZERO);
+    f.scan_to(600);
+    assert_eq!(f.replay_start(), Some(600));
+    every(crate::replay_record::FOLLOW_EVERY * 360);
+    f.scan_to(700);
+    f.scan_to(1_001);
+    eventually("the record's end", || f.record().is_none());
+    assert_eq!(syncs.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+
+/// The store and the hub hear of a rescan's last height apart. When the store
+/// is first, the hub still counts the wallet as rescanning, and the record
+/// stays; it goes as soon as the hub has heard too, not only with the next
+/// block.
+#[test]
+fn a_replay_stored_before_the_hub_hears_of_its_end_ends_with_the_hub() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    let hub = &f.session.hub;
+    let rescan = |resume_height, reached| {
+        let mut rescan = hub.rescan();
+        let wallet = rescan.as_mut().unwrap().wallets.get_mut(&f.wallet).unwrap();
+        (wallet.resume_height, wallet.reached) = (resume_height, reached);
+    };
+    // Whatever height the hub hears of, it is not back yet.
+    rescan(u32::MAX, None);
+    f.scan_to(1_001);
+    assert!(f.record().is_some(), "stored, and the hub still waits");
+    // It hears of the last height now.
+    rescan(1_000, Some(700));
+    hub.apply_wallet_event(&platform_wallet::events::WalletEvent::SyncHeightAdvanced {
+        wallet_id: f.wallet.0,
+        height: 1_001,
+    });
+    eventually("the record's end", || f.record().is_none());
+    assert!(!replaying(f.guard()));
+}
+
+/// The last height is stored, and heard of by the hub, while the wallet is
+/// still being opened or an abandon of it runs: the record stays, and goes as
+/// soon as that is over, not only with the next block.
+#[test]
+fn a_replay_that_ends_while_the_hub_holds_the_wallet_ends_after_that() {
+    for opening in [true, false] {
+        let f = fixture(false);
+        f.credit(1, COIN);
+        f.spv_starts();
+        f.scan_to(1_000);
+        f.rescan(100).unwrap();
+        let hub = &f.session.hub;
+        let abandon = (!opening).then(|| hub.abandon_batch(f.wallet));
+        if opening {
+            hub.update_wallet_state(f.wallet, |s| s.loading = true);
+        }
+        f.scan_to(1_001);
+        hub.apply_wallet_event(&platform_wallet::events::WalletEvent::SyncHeightAdvanced {
+            wallet_id: f.wallet.0,
+            height: 1_001,
+        });
+        f.settle();
+        assert!(!hub.rescan().as_ref().unwrap().replaying(&f.wallet));
+        assert!(f.record().is_some(), "held, opening: {opening}");
+        drop(abandon);
+        if opening {
+            hub.note_opened(f.wallet);
+        }
+        eventually("the record's end", || f.record().is_none());
+        assert!(!replaying(f.guard()));
+    }
+}
+
+/// Seams for commits that come faster than the start follows them.
+impl Fixture {
+    /// A rescan from 100 whose start has just followed the batch at 200.
+    fn replay_followed_to_200(every: std::time::Duration) -> Fixture {
+        let f = fixture(false);
+        f.credit(1, COIN);
+        f.spv_starts();
+        f.scan_to(1_000);
+        f.rescan(100).unwrap();
+        *f.records().follow_every.lock().unwrap() = every;
+        f.scan_to(200);
+        assert_eq!(f.replay_start(), Some(200));
+        f
+    }
+}
+
+const NOT_SOON: std::time::Duration = std::time::Duration::from_secs(3_600);
+
+/// Several batches are committed at once and then none for a long time: the
+/// start follows the last of them when its time has come.
+#[test]
+fn a_replays_start_follows_the_last_of_a_group_of_batches() {
+    let f = Fixture::replay_followed_to_200(Duration::from_secs(1));
+    for height in [300, 400, 500] {
+        f.scan_to(height);
+    }
+    eventually("the start at 500", || f.replay_start() == Some(500));
+}
+
+/// The scan is lowered before the time of a held back batch has come: that
+/// batch no longer counts, whoever lowered it.
+#[test]
+fn a_held_back_batch_does_not_count_after_a_rewind() {
+    for by_the_library in [false, true] {
+        let f = Fixture::replay_followed_to_200(Duration::from_secs(1));
+        f.scan_to(500);
+        let held_back = f.replay_start() == Some(200);
+        match by_the_library {
+            true => {
+                f.checkpoint(300);
+                f.cover_a_contact(300, Some(300)).unwrap();
+            }
+            false => {
+                let (s, id) = (Arc::clone(&f.session), f.wallet);
+                f.engine
+                    .block_on(f.session.on_runtime(async move {
+                        let manager = s.manager()?;
+                        s.record_rewind(&manager, id, 300).await?;
+                        s.rewind_recorded(&manager, id, 300).await
+                    }))
+                    .unwrap();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1_500));
+        f.settle();
+        let start = f.replay_start().unwrap();
+        // A slow machine may have let the batch's time come before.
+        assert!(!held_back || start <= 300, "{by_the_library}: {start}");
+    }
+}
+
+/// A clean close stores where the replay is, however recently the start
+/// moved; a crash leaves it at what was stored.
+#[test]
+fn a_clean_close_stores_where_a_replay_is() {
+    for (crash, start) in [(false, 500), (true, 200)] {
+        let f = Fixture::replay_followed_to_200(NOT_SOON);
+        f.scan_to(500);
+        assert_eq!(f.replay_start(), Some(200));
+        if crash {
+            f.crash_on_close();
+        }
+        let f = f.reopen();
+        assert_eq!((f.synced(), f.replay_start()), (start, Some(start)));
+        assert!(replaying(f.guard()));
+    }
+}
+
+/// The last batch is committed as the app is closed: the close waits for
+/// it, and the start follows it.
+#[test]
+fn a_clean_close_waits_for_its_last_batch() {
+    let f = Fixture::replay_followed_to_200(NOT_SOON);
+    let pause = Arc::new(crate::coins::TestPause::default());
+    *f.records().pause_commit.lock().unwrap() = Some(Arc::clone(&pause));
+    f.advance(500);
+    f.commit(500).unwrap();
+    eventually("the commit's pause", || {
+        pause.reached.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        pause.release.notify_one();
+    });
+    assert_eq!(f.reopen().synced(), 500);
+    release.join().unwrap();
+}
+
+/// The notes of the last batches take longer than a close waits: it goes on
+/// without them, and no start is written behind its back.
+#[test]
+fn a_close_that_has_waited_long_enough_starts_no_write() {
+    let f = Fixture::replay_followed_to_200(NOT_SOON);
+    let pause = Arc::new(crate::coins::TestPause::default());
+    *f.records().pause_commit.lock().unwrap() = Some(Arc::clone(&pause));
+    f.advance(500);
+    f.commit(500).unwrap();
+    eventually("the commit's pause", || {
+        pause.reached.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    let (records, manager) = (f.records(), f.session.manager().unwrap());
+    f.engine.block_on(records.close(&manager, &f.session.hub));
+    pause.release.notify_one();
+    f.settle();
+    assert_eq!(f.replay_start(), Some(200));
+}
+
+/// A close counts nothing of a session with a store that failed, or whose
+/// scan was lowered with a batch in flight.
+#[test]
+fn a_clean_close_keeps_the_start_when_what_is_stored_is_not_known() {
+    for failed in [true, false] {
+        let f = Fixture::replay_followed_to_200(NOT_SOON);
+        f.scan_to(500);
+        match failed {
+            true => f.records().note_store_failed(f.wallet),
+            false => f.batch_in_flight(),
+        }
+        assert_eq!(f.reopen().synced(), 200, "failed: {failed}");
+    }
+}
+
+/// A phone puts the app in the background, which may be the last it hears:
+/// the start follows at once.
+#[test]
+fn a_replays_start_follows_when_the_app_may_end() {
+    let f = Fixture::replay_followed_to_200(NOT_SOON);
+    f.scan_to(500);
+    assert_eq!(f.replay_start(), Some(200));
+    f.session.keep_rescan_progress();
+    eventually("the start at 500", || f.replay_start() == Some(500));
+    f.scan_to(600);
+    assert_eq!(f.replay_start(), Some(500));
+}
+
+/// The old chain's batch at 1,001 is stored and would end the rescan's
+/// record, but does so only later: an abandon still runs, or the note of its
+/// commit waits. Meanwhile a fork takes the wallet back to 1,000 and it scans
+/// the new chain's 1,001, not stored yet. The record stays: a crash would
+/// leave the old chain's checkpoint in the store, and the new chain's block
+/// would never be scanned.
+#[test]
+fn an_old_chains_batch_that_would_end_a_record_late_leaves_it() {
+    for held in [true, false] {
+        let f = fixture(false);
+        f.credit(1, COIN);
+        f.spv_starts();
+        f.scan_to(1_000);
+        f.rescan(100).unwrap();
+        let hub = &f.session.hub;
+        let abandon = held.then(|| hub.abandon_batch(f.wallet));
+        let pause = Arc::new(crate::coins::TestPause::default());
+        if !held {
+            *f.records().pause_commit.lock().unwrap() = Some(Arc::clone(&pause));
+        }
+        f.advance(1_001);
+        f.commit(1_001).unwrap();
+        match held {
+            true => f.settle(),
+            false => eventually("the commit's pause", || {
+                pause.reached.load(std::sync::atomic::Ordering::SeqCst)
+            }),
+        }
+        f.truncate(1_000);
+        f.advance(1_001);
+        drop(abandon);
+        pause.release.notify_one();
+        let record = f.record();
+        assert_eq!(
+            record.map(|r| (r.target, r.forked_from)),
+            Some((1_000, 1_001)),
+            "held: {held}"
+        );
+        let (f, start) = f.relaunch_after_a_crash();
+        assert!(start <= 1_000, "held: {held}: starts at {start}");
+        // The new chain past the old one's height ends it.
+        f.spv_starts();
+        f.scan_to(1_001);
+        assert!(f.record().is_some(), "held: {held}");
+        f.scan_to(1_002);
+        eventually("the record's end", || f.record().is_none());
+    }
+}
+
+/// A batch that would have ended a wallet's record does not end the one of the
+/// same wallet removed and imported again.
+#[test]
+fn a_removed_wallets_last_batch_does_not_end_the_record_of_its_next_import() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    let hub = &f.session.hub;
+    let abandon = hub.abandon_batch(f.wallet);
+    f.scan_to(1_001);
+    assert!(f.record().is_some());
+    assert!(!f.session.rescan_running());
+    (f.engine)
+        .block_on((f.session).remove_wallet(f.wallet, f.wipe_grant(f.wallet)))
+        .unwrap();
+    assert_eq!(f.import_again().unwrap(), f.wallet);
+    f.advance(500);
+    f.rescan(100).unwrap();
+    f.advance(501);
+    let before = f.record();
+    assert!(before.is_some_and(|r| r.target == 500));
+    drop(abandon);
+    assert_eq!(f.record(), before);
+}
+
+/// The note of a wallet's last batch is being applied, and that takes long. It
+/// goes on once the same wallet is imported again and has scanned past the
+/// target of its new record: that stays, also when the wallet was closed and
+/// opened in between.
+#[test]
+fn a_batch_applied_after_its_wallet_was_imported_again_ends_no_record() {
+    for reopened in [false, true] {
+        let f = fixture(false);
+        f.credit(1, COIN);
+        f.spv_starts();
+        f.scan_to(1_000);
+        f.rescan(100).unwrap();
+        let records = f.records();
+        let pause = Arc::new(crate::coins::TestPause::default());
+        *records.pause_commit.lock().unwrap() = Some(Arc::clone(&pause));
+        f.advance(1_001);
+        f.commit(1_001).unwrap();
+        eventually("the commit's pause", || {
+            pause.reached.load(std::sync::atomic::Ordering::SeqCst)
+        });
+        assert!(!f.session.rescan_running());
+        (f.engine)
+            .block_on((f.session).remove_wallet(f.wallet, f.wipe_grant(f.wallet)))
+            .unwrap();
+        assert_eq!(f.import_again().unwrap(), f.wallet);
+        f.advance(500);
+        f.rescan(100).unwrap();
+        if reopened {
+            f.reopen_wallet();
+        }
+        f.advance(501);
+        let before = f.engine.block_on(records.get(f.wallet)).unwrap();
+        assert!(before.is_some_and(|r| r.target == 500));
+        pause.release.notify_one();
+        assert_eq!(f.record(), before, "reopened: {reopened}");
+    }
+}
+
+/// The note of a removed wallet's batch comes only after one of the same
+/// wallet imported again, whose record is due to end once the hub lets go of
+/// it: it does end then, and not only at the next batch.
+#[test]
+fn a_late_note_of_a_removed_wallet_does_not_keep_the_next_imports_record() {
+    use crate::replay_record::ReplayNote;
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    (f.engine)
+        .block_on((f.session).remove_wallet(f.wallet, f.wipe_grant(f.wallet)))
+        .unwrap();
+    assert_eq!(f.import_again().unwrap(), f.wallet);
+    f.advance(500);
+    f.rescan(100).unwrap();
+    let (wallet, records) = (f.wallet, f.records());
+    let loading = |on| (f.session.hub).update_wallet_state(wallet, |s| s.loading = on);
+    loading(true);
+    f.scan_to(501);
+    assert!(f.record().is_some(), "held");
+    let height = 1_001;
+    records.note_late(ReplayNote::Committed { wallet, height }, 1);
+    f.settle();
+    loading(false);
+    records.note(ReplayNote::Unheld(wallet));
+    assert_eq!(f.record(), None);
+}
+
+/// A wallet leaves its record behind for the session: it was removed and its
+/// app.sqlite rows could not be deleted, so that a late note reads the record
+/// again; or the restore that added it was taken back. The rescan of its next
+/// import is stored all the same.
+#[test]
+fn a_record_left_by_a_removal_does_not_stand_for_the_next_imports() {
+    let stored = [false, true].map(|taken_back| {
+        let f = fixture(false);
+        f.credit(1, COIN);
+        f.spv_starts();
+        f.scan_to(1_000);
+        f.rescan(100).unwrap();
+        let pause = Arc::new(crate::coins::TestPause::default());
+        *f.records().pause_commit.lock().unwrap() = Some(Arc::clone(&pause));
+        f.advance(1_001);
+        f.commit(1_001).unwrap();
+        eventually("the commit's pause", || {
+            pause.reached.load(std::sync::atomic::Ordering::SeqCst)
+        });
+        assert!(!f.session.rescan_running());
+        if taken_back {
+            let (s, id) = (Arc::clone(&f.session), f.wallet);
+            (f.engine)
+                .block_on((f.session).on_runtime(async move { s.remove_registered(id).await }))
+                .unwrap();
+        } else {
+            let file = f.session.data_dir().join(dw_appdb::APP_DB_FILE);
+            let db = rusqlite::Connection::open(file).unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER keep BEFORE DELETE ON settings_kv WHEN OLD.key = 'replay'
+                 BEGIN SELECT RAISE(ABORT, 'test: not deleted'); END;",
+            )
+            .unwrap();
+            (f.engine)
+                .block_on((f.session).remove_wallet(f.wallet, f.wipe_grant(f.wallet)))
+                .unwrap_err();
+            db.execute_batch("DROP TRIGGER keep").unwrap();
+        }
+        pause.release.notify_one();
+        f.settle();
+        assert_eq!(f.import_again().unwrap(), f.wallet);
+        f.advance(500);
+        f.rescan(200).unwrap();
+        f.stored_record().is_some()
+    });
+    assert_eq!(stored, [true, true], "removed, taken back");
+}
+
+/// Two wallets rescan, and one is closed: its start follows what is stored,
+/// and nothing is written for the other.
+#[test]
+fn a_wallets_close_stores_nothing_of_another_wallets_replay() {
+    let mut f = fixture(false);
+    let one = f.wallet;
+    let two = f.import_watch_only(&f.first_xpub()).unwrap();
+    assert_ne!(one, two);
+    f.spv_starts();
+    let both = |f: &mut Fixture, height| {
+        for wallet in [one, two] {
+            f.wallet = wallet;
+            f.scan_to(height);
+        }
+    };
+    both(&mut f, 1_000);
+    let s = Arc::clone(&f.session);
+    (f.engine)
+        .block_on(
+            (f.session)
+                .on_runtime(async move { s.start_rescan(vec![one, two], 100, |_| 100).await }),
+        )
+        .unwrap();
+    *f.records().follow_every.lock().unwrap() = NOT_SOON;
+    both(&mut f, 200);
+    both(&mut f, 500);
+    assert_eq!(f.replay_start(), Some(200));
+    f.reopen_wallet();
+    assert_eq!(f.replay_start(), Some(500), "the closed one");
+    f.wallet = one;
+    assert_eq!(f.replay_start(), Some(200), "the other");
+}
+
+/// A wallet closed while the app goes on keeps what its rescan has stored,
+/// however recently the start moved.
+#[test]
+fn a_wallet_closed_in_a_replay_stores_where_it_is() {
+    let f = Fixture::replay_followed_to_200(NOT_SOON);
+    f.scan_to(500);
+    assert_eq!(f.replay_start(), Some(200));
+    f.reopen_wallet();
+    assert_eq!((f.synced(), f.replay_start()), (500, Some(500)));
+    assert!(replaying(f.guard()));
+}
+
+/// A wallet closed and opened again while SPV runs has its replay resumed
+/// there and then, and the start follows it in that session too.
+#[test]
+fn a_replay_of_a_wallet_opened_while_spv_runs_is_followed() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    f.scan_to(300);
+    f.reopen_wallet();
+    assert_eq!((f.synced(), f.replay_start()), (300, Some(300)));
+    // One commit may have been under way when the wallet was closed.
+    for (height, start) in [(400, 300), (500, 500), (600, 600)] {
+        f.scan_to(height);
+        assert_eq!(f.replay_start(), Some(start), "at {height}");
+    }
+    assert_eq!(f.relaunch_after_a_crash().1, 600);
+}
+
+/// A record that could not be read is read again before a coin that may be
+/// below its start is stored.
+#[test]
+fn a_coin_credited_while_the_record_does_not_read_lowers_the_start() {
+    use platform_wallet::changeset::CoreChangeSet;
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    f.scan_to(700);
+    let records = f.records();
+    let fail = |on| (records.fail_reads).store(on, std::sync::atomic::Ordering::SeqCst);
+    // As at an open whose read failed: nothing of the record is known.
+    f.engine.block_on(records.forget(f.wallet));
+    fail(true);
+    assert!(f.engine.block_on(records.get(f.wallet)).is_err());
+    fail(false);
+    f.checkpoint(200);
+    let coin = f.late_coin(7, COIN, 250);
+    f.store_core(CoreChangeSet {
+        new_utxos: vec![coin],
+        ..Default::default()
+    });
+    drop(records);
+    assert_eq!(f.relaunch_after_a_crash().1, 249);
+}
+
+/// A wallet closed since the start of the session has its record read as it
+/// opens: a coin SPV stores before the replay is resumed lowers the start.
+#[test]
+fn a_coin_credited_before_an_opened_wallets_replay_resumes_lowers_the_start() {
+    use platform_wallet::changeset::CoreChangeSet;
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    f.scan_to(700);
+    let coin = f.late_coin(7, COIN, 250);
+    f.engine
+        .block_on(f.session.unload_wallet(f.wallet))
+        .unwrap();
+    f.engine.block_on(f.records().forget(f.wallet));
+    let pause = Arc::new(crate::coins::TestPause::default());
+    *f.session.hub.pause_claims.lock().unwrap() = Some(Arc::clone(&pause));
+    let load = {
+        let (s, id) = (Arc::clone(&f.session), f.wallet);
+        f.session.rt.spawn(async move { s.load_wallet(id).await })
+    };
+    eventually("the open's pause", || {
+        pause.reached.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    f.store_core(CoreChangeSet {
+        new_utxos: vec![coin],
+        ..Default::default()
+    });
+    pause.release.notify_one();
+    f.engine.block_on(load).unwrap().unwrap();
+    assert_eq!((f.synced(), f.replay_start()), (249, Some(249)));
+}
+
+/// A cancel that did not happen puts the record back, and not above a start
+/// lowered meanwhile.
+#[test]
+fn a_record_put_back_keeps_a_start_lowered_since() {
+    use platform_wallet::changeset::CoreChangeSet;
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    f.scan_to(700);
+    let records = f.records();
+    let cancel = records.note_cancel(f.wallet, 700, 1_000);
+    let old = f.engine.block_on(cancel).unwrap();
+    let coin = f.late_coin(7, COIN, 250);
+    f.store_core(CoreChangeSet {
+        new_utxos: vec![coin],
+        ..Default::default()
+    });
+    f.engine.block_on(records.restore(f.wallet, old)).unwrap();
+    let record = f.record().unwrap();
+    assert_eq!((record.reached, record.cancelled), (249, false));
+}
+
+/// An abandon's rewind that is recorded and not made yet keeps the start,
+/// whatever the scan stores above it meanwhile.
+#[test]
+fn a_rewind_an_abandon_recorded_keeps_the_replays_start() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    f.scan_to(300);
+    let ahead = |checkpoint| {
+        let (s, id) = (Arc::clone(&f.session), f.wallet);
+        f.engine
+            .block_on(f.session.on_runtime(async move {
+                let wm = s.manager()?.wallet_manager_arc();
+                let wm = wm.write().await;
+                let info = wm.get_wallet_info(&id.0).unwrap();
+                s.record_rewind_locked(id, info, checkpoint).await
+            }))
+            .unwrap();
+    };
+    ahead(150);
+    assert_eq!(f.replay_start(), Some(150));
+    f.scan_to(400);
+    f.scan_to(500);
+    assert_eq!(f.replay_start(), Some(150));
+    f.recorded_rewind(150);
+    f.scan_to(200);
+    assert_eq!(f.replay_start(), Some(200), "made since");
+    // Its blocks are applied above the scan, which has not come to them.
+    ahead(210);
+    f.scan_to(220);
+    assert_eq!(f.replay_start(), Some(200));
+    f.recorded_rewind(210);
+    f.scan_to(230);
+    assert_eq!(f.replay_start(), Some(230));
+}
+
+/// After the library lowers the checkpoint, one commit may have been under
+/// way: the start follows from the one after it.
+#[test]
+fn a_replay_the_library_rewound_is_followed_again() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    f.scan_to(300);
+    f.checkpoint(200);
+    for (height, start) in [(400, 300), (500, 300), (600, 600)] {
+        f.scan_to(height);
+        assert_eq!(f.replay_start(), Some(start), "at {height}");
+    }
+    assert_eq!(f.relaunch_after_a_crash().1, 600);
+}
+
+/// A rewind that is recorded and not made yet is the record's start,
+/// whatever the scan stores above it meanwhile.
+#[test]
+fn a_rewind_recorded_ahead_keeps_the_replays_start() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    f.scan_to(700);
+    let (s, id) = (Arc::clone(&f.session), f.wallet);
+    f.engine
+        .block_on(f.session.on_runtime(async move {
+            let manager = s.manager()?;
+            s.record_rewind(&manager, id, 299).await
+        }))
+        .unwrap();
+    assert_eq!(f.replay_start(), Some(299));
+    f.scan_to(800);
+    f.scan_to(900);
+    assert_eq!(f.replay_start(), Some(299));
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!(start, 299);
+    assert!(replaying(f.guard()));
+}
+
+/// Rewinds on top of each other: a lower one takes the start down, a higher
+/// one leaves it where the first replay is stored.
+#[test]
+fn a_rewind_during_a_replay_keeps_the_lower_start() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    f.scan_to(700);
+    f.recorded_rewind(299);
+    assert_eq!(f.replay_start(), Some(299));
+    f.scan_to(600);
+    assert_eq!(f.replay_start(), Some(600));
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!(start, 600);
+    f.spv_starts();
+    f.scan_to(800);
+    f.recorded_rewind(750);
+    assert_eq!(f.replay_start(), Some(750));
+    assert_eq!(f.record().map(|r| r.target), Some(1_000));
+    f.scan_to(760);
+    assert_eq!(f.relaunch_after_a_crash().1, 760);
+}
+
+impl Fixture {
+    fn recorded_rewind(&self, checkpoint: u32) {
+        let (s, id) = (Arc::clone(&self.session), self.wallet);
+        self.engine
+            .block_on(self.session.on_runtime(async move {
+                let manager = s.manager()?;
+                s.rewind_recorded(&manager, id, checkpoint).await.map(drop)
+            }))
+            .unwrap();
+    }
+}
+
+/// A cancelled replay holds spends from what it stored, whatever the scan
+/// stores after it: a relaunch keeps the hold and a rescan from it ends it.
+#[test]
+fn a_cancelled_replays_hold_stays_at_what_it_stored() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    f.scan_to(700);
+    assert!(f.engine.block_on(f.session.cancel_rescan()).unwrap());
+    f.scan_to(1_010);
+    f.scan_to(1_020);
+    let record = f.record().unwrap();
+    assert_eq!((record.reached, record.cancelled), (700, true));
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!(start, 1_020, "not resumed");
+    assert!(interrupted(&f.guard()));
+    f.recorded_rewind(701);
+    assert!(interrupted(&f.guard()), "block 701 is not replayed");
+    f.recorded_rewind(700);
+    assert!(replaying(f.guard()));
+}
+
+/// A fork below the noted start takes it down to the fork, and the start
+/// follows the new chain from there.
+#[test]
+fn a_fork_below_the_noted_start_lowers_it() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    f.scan_to(950);
+    assert_eq!(f.replay_start(), Some(950));
+    f.truncate(900);
+    let record = f.record().unwrap();
+    assert_eq!((record.reached, record.target), (900, 900));
+    // One old-chain commit may have been under way at the fork.
+    f.scan_to(902);
+    assert_eq!(f.replay_start(), Some(900));
+    f.scan_to(904);
+    f.scan_to(906);
+    let record = f.record().unwrap();
+    assert_eq!((record.reached, record.target), (906, 906));
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!(start, 906);
+    let back = f.scan_past_the_replay();
+    assert_eq!(f.guard().unwrap(), back);
+}
+
+/// Once a store of the wallet failed, its later checkpoints are not
+/// followed: what the failed one held is not on disk.
+#[test]
+fn a_failed_store_ends_the_replays_progress() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    f.scan_to(300);
+    let store = Arc::clone(&f.session.live().unwrap().store);
+    *store.fail_store.lock().unwrap() = Some(Box::new(|cs| cs.core.is_some()));
+    assert!(f.commit(400).is_err());
+    *store.fail_store.lock().unwrap() = None;
+    drop(store);
+    f.scan_to(500);
+    f.scan_to(600);
+    assert_eq!(f.replay_start(), Some(300));
+    assert_eq!(f.relaunch_after_a_crash().1, 300);
+}
+
+/// A followed record is one every build since version 2 reads, and resumes
+/// from its start.
+#[test]
+fn a_followed_record_keeps_its_stored_form() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    f.scan_to(700);
+    f.settle();
+    let appdb = Arc::clone(&f.session.live().unwrap().appdb);
+    assert_eq!(
+        (appdb.setting(&f.wallet.to_string(), "replay").unwrap()).as_deref(),
+        Some("2:1000:700:0:0")
+    );
+}
+
+/// Seams for the contacts' coverage.
+impl Fixture {
+    /// The wallet watches the receiving addresses of the contact
+    /// [`Self::cover_a_contact`] covers. Without that account the library
+    /// drops its coverage at a load.
+    fn add_the_contacts_account(&self) {
+        use key_wallet::account::AccountType;
+        use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
+        let network = dashcore::Network::Regtest;
+        let seed = key_wallet::Mnemonic::from_phrase(PHRASE)
+            .unwrap()
+            .to_seed("");
+        let path = AccountType::DashpayReceivingFunds {
+            index: 0,
+            user_identity_id: [1; 32],
+            friend_identity_id: [2; 32],
+        }
+        .derivation_path(network)
+        .unwrap();
+        let master = ExtendedPrivKey::new_master(network, &seed[..]).unwrap();
+        let xpub = ExtendedPubKey::from_priv(&master.derive_priv(&path).unwrap());
+        let (s, id) = (Arc::clone(&self.session), self.wallet);
+        self.engine
+            .block_on(self.session.on_runtime(async move {
+                let wallet = s.wallet(&id).await?;
+                let (me, contact) = ([1; 32].into(), [2; 32].into());
+                (wallet.identity().dashpay())
+                    .register_contact_account(&me, &contact, 0, xpub)
+                    .await?;
+                Ok(())
+            }))
+            .unwrap();
+    }
+
+    /// The round platform-wallet stores for a contact scanned for from
+    /// `covered_from`, with the checkpoint it lowered the scan to.
+    fn cover_a_contact(
+        &self,
+        covered_from: u32,
+        rewind: Option<u32>,
+    ) -> Result<(), platform_wallet::changeset::PersistenceError> {
+        self.cover_a_contact_seen_at(covered_from, rewind, 1_000)
+    }
+
+    /// The same, the scan lowered from `rewound_from`.
+    fn cover_a_contact_seen_at(
+        &self,
+        covered_from: u32,
+        rewind: Option<u32>,
+        rewound_from: u32,
+    ) -> Result<(), platform_wallet::changeset::PersistenceError> {
+        use platform_wallet::changeset::{
+            CoreChangeSet, DashPayBackfillCoveredContact, DashPayBackfillRecord,
+            PlatformWalletChangeSet, PlatformWalletPersistence,
+        };
+        let contact = DashPayBackfillCoveredContact {
+            owner: dpp::prelude::Identifier::from([1; 32]),
+            contact: dpp::prelude::Identifier::from([2; 32]),
+            account_index: 0,
+            covered_from,
+        };
+        let changeset = PlatformWalletChangeSet {
+            core: rewind.map(|height| CoreChangeSet {
+                synced_height: Some(height),
+                synced_height_is_rewind: true,
+                ..Default::default()
+            }),
+            dashpay_backfill: Some(DashPayBackfillRecord::from_entries(
+                covered_from,
+                rewound_from,
+                vec![contact],
+            )),
+            ..Default::default()
+        };
+        let (store, id) = (Arc::clone(&self.session.live().unwrap().store), self.wallet);
+        // As the library calls it: in an async task, under the manager's lock.
+        self.engine
+            .block_on(
+                self.session
+                    .on_runtime(async move { Ok(store.store(id.0, changeset)) }),
+            )
+            .unwrap()
+    }
+
+    /// The height the store hands back as the contact's coverage at a load.
+    fn covered_from(&self) -> Option<u32> {
+        let live = self.session.live().unwrap();
+        let record = crate::contact_coverage::load(&live.appdb, self.wallet);
+        record.covered().first().map(|c| c.covered_from)
+    }
+}
+
+/// The library needs a store that keeps the coverage durably, in the write
+/// that carries its rewind; ours says it does.
+#[test]
+fn the_wallet_store_keeps_the_contacts_coverage() {
+    let f = fixture(false);
+    let live = f.session.live().unwrap();
+    assert!(platform_wallet::changeset::persists_backfill_coverage(
+        &*live.store
+    ));
+}
+
+/// The scan is lowered for a contact and the app is closed before it is
+/// back: the relaunch goes on from what is stored and refuses spends until
+/// then, and the contact stays covered, so nothing lowers it again.
+#[test]
+fn a_contacts_scan_cut_short_goes_on_at_the_next_launch() {
+    use platform_wallet::changeset::PlatformWalletPersistence;
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.add_the_contacts_account();
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.checkpoint(300);
+    f.cover_a_contact(300, Some(300)).unwrap();
+    let record = f.record().unwrap();
+    assert_eq!(
+        (record.target, record.reached, record.cancelled),
+        (1_000, 300, false)
+    );
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!((start, f.covered_from()), (300, Some(300)));
+    assert!(replaying(f.guard()));
+    let loaded = f.session.live().unwrap().store.load().unwrap();
+    let handed_back = &loaded.wallets[&f.wallet.0].dashpay_backfill;
+    assert_eq!(handed_back.covered().len(), 1, "at each load");
+
+    f.spv_starts();
+    f.scan_to(600);
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!((start, f.covered_from()), (600, Some(300)));
+    let back = f.scan_past_the_replay();
+    assert_eq!(f.guard().unwrap(), back);
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!(
+        (start, f.record(), f.covered_from()),
+        (back, None, Some(300))
+    );
+}
+
+/// Coverage of a contact whose account the wallet does not hold vouches for
+/// addresses nothing watched: a load drops it, and the contact is scanned
+/// for once its account is back.
+#[test]
+fn a_covered_contact_without_its_account_is_scanned_for_again() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.cover_a_contact(300, Some(300)).unwrap();
+    assert_eq!(f.covered_from(), Some(300));
+    let (f, start) = f.relaunch_after_a_crash();
+    assert_eq!((start, f.covered_from()), (300, None));
+}
+
+/// A contact the scan covers from here on is recorded without a replay.
+#[test]
+fn a_contact_the_scan_has_ahead_of_it_stores_no_replay() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.cover_a_contact(1_000, None).unwrap();
+    assert_eq!((f.covered_from(), f.record()), (Some(1_000), None));
+    assert_eq!(f.relaunch_after_a_crash().1, 1_000);
+}
+
+/// The coverage and the replay it vouches for are stored together or not at
+/// all, and neither while a cancelled replay would leave the contact's
+/// blocks out: the next launch then scans for the contact again.
+#[test]
+fn a_contacts_coverage_is_never_stored_without_its_replay() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    let records = f.records();
+    let fail = |on| (records.fail_writes).store(on, std::sync::atomic::Ordering::SeqCst);
+    fail(true);
+    let refused = f.cover_a_contact(300, Some(300)).unwrap_err();
+    assert!(
+        !refused.is_transient(),
+        "the library would rewind each pass"
+    );
+    fail(false);
+    assert_eq!((f.covered_from(), f.record()), (None, None));
+
+    f.rescan(100).unwrap();
+    f.scan_to(500);
+    assert!(f.engine.block_on(f.session.cancel_rescan()).unwrap());
+    let held = f.record();
+    assert!(held.is_some_and(|r| r.cancelled));
+    // A refused round still tells the hub where the wallet was.
+    let hub = &f.session.hub;
+    hub.update_wallet_state(f.wallet, |s| s.scan_target = 600);
+    // Without a rewind when the last checkpoint stored is below it already.
+    for rewind in [Some(700), None] {
+        assert!(f.cover_a_contact(700, rewind).is_err());
+        assert_eq!((f.covered_from(), f.record()), (None, held));
+        assert_eq!(hub.wallet_state(&f.wallet).unwrap().scan_target, 1_000);
+    }
+}
+
+/// A cancel leaves out blocks a contact's scan was to cover: a load covers
+/// nobody then, so the contact is scanned for again at each launch, until a
+/// rescan from the hold brings those blocks. A round that covers no more
+/// than before is stored meanwhile, as a load may need it.
+#[test]
+fn a_cancelled_scan_covers_no_contact_until_a_rescan_from_the_hold() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.add_the_contacts_account();
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.cover_a_contact(300, Some(300)).unwrap();
+    // The user can cancel it once a launch has resumed it.
+    let (f, _) = f.relaunch_after_a_crash();
+    assert_eq!(f.covered_from(), Some(300));
+    f.spv_starts();
+    f.scan_to(500);
+    assert!(f.engine.block_on(f.session.cancel_rescan()).unwrap());
+    let held = f.record().unwrap();
+    assert!(held.cancelled);
+    assert_eq!(f.covered_from(), None);
+    f.cover_a_contact(300, None).unwrap();
+    assert!(f.cover_a_contact(200, None).is_err());
+    f.rescan(held.reached).unwrap();
+    assert_eq!(f.covered_from(), Some(300));
+}
+
+/// The hub hears of a checkpoint late, and of none while a wallet is being
+/// opened. A contact's rewind then still names the highest checkpoint the
+/// wallet had, whichever of the three tells it: the record is not done
+/// before the scan is back there, spends wait for it, and a relaunch goes on
+/// from what was scanned.
+#[test]
+fn a_contacts_replay_ends_where_the_wallet_was_and_not_where_the_hub_was() {
+    for told_by in ["the rewind", "a commit", "the load"] {
+        let mut f = fixture(false);
+        f.credit(1, COIN);
+        f.add_the_contacts_account();
+        f.spv_starts();
+        f.scan_to(1_000);
+        if told_by != "a commit" {
+            f = f.relaunch_after_a_crash().0;
+            f.spv_starts();
+        }
+        let hub = &f.session.hub;
+        hub.update_wallet_state(f.wallet, |s| s.scan_target = 0);
+        f.checkpoint(300);
+        let from = match told_by {
+            "the rewind" => 1_100,
+            _ => 0,
+        };
+        f.cover_a_contact_seen_at(300, Some(300), from).unwrap();
+        let target = from.max(1_000);
+        let record = f.record().unwrap();
+        assert_eq!((record.target, record.reached), (target, 300), "{told_by}");
+        assert_eq!(hub.wallet_state(&f.wallet).unwrap().scan_target, target);
+        assert!(replaying(f.guard()), "{told_by}");
+        for height in [600, 650, 700] {
+            f.scan_to(height);
+        }
+        assert!(f.record().is_some(), "{told_by}: done too early");
+        let (f, start) = f.relaunch_after_a_crash();
+        assert_eq!((start, f.covered_from()), (700, Some(300)), "{told_by}");
+        assert!(replaying(f.guard()), "{told_by}");
+    }
+}
+
+/// After a fork the hub's target is the new chain's, which the replay can
+/// reach, and the record keeps the old chain's checkpoint.
+#[test]
+fn a_contacts_rewind_after_a_fork_keeps_both_chains_heights() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.truncate(900);
+    f.settle();
+    f.checkpoint(300);
+    f.cover_a_contact(300, Some(300)).unwrap();
+    let shape = |r: Option<crate::replay_record::ReplayRecord>| {
+        r.map(|r| (r.target, r.reached, r.forked_from))
+    };
+    assert_eq!(shape(f.record()), Some((900, 300, 1_000)));
+}
+
+/// Once the new chain is above the old one's checkpoint, a height the hub
+/// has not heard of is the new chain's: the replay goes there too, also when
+/// the app is closed before.
+#[test]
+fn a_contacts_rewind_above_a_forks_old_chain_replays_to_where_the_wallet_was() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.add_the_contacts_account();
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.truncate(900);
+    f.settle();
+    f.scan_to(1_100);
+    let hub = &f.session.hub;
+    hub.update_wallet_state(f.wallet, |s| s.scan_target = 1_050);
+    f.checkpoint(300);
+    f.cover_a_contact_seen_at(300, Some(300), 0).unwrap();
+    assert_eq!(
+        f.record().map(|r| (r.target, r.reached)),
+        Some((1_100, 300))
+    );
+    for height in [600, 1_040, 1_060] {
+        f.scan_to(height);
+    }
+    assert!(replaying(f.guard()));
+    let f = f.reopen();
+    assert_eq!((f.synced(), f.covered_from()), (1_060, Some(300)));
+    assert!(replaying(f.guard()));
+}
+
+/// The library stores a contact's coverage from an async task, while another
+/// holds the replay records and needs the engine's only worker to go on. The
+/// store lends it the worker and gets through; so does the task.
+#[test]
+fn a_contacts_coverage_waits_for_the_records_with_one_worker() {
+    let f = fixture_with(DashNetwork::Regtest, false, 1);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    let (records, held) = (f.records(), Arc::new(tokio::sync::Notify::new()));
+    let holds = Arc::clone(&held);
+    let holder = f.engine.block_on(f.session.on_runtime(async move {
+        Ok(tokio::spawn(async move {
+            let _records = records.hold().await;
+            holds.notify_one();
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            std::time::Instant::now()
+        }))
+    }));
+    f.engine.block_on(held.notified());
+    f.cover_a_contact(300, Some(300)).unwrap();
+    let stored = std::time::Instant::now();
+    let let_go = f.engine.block_on(holder.unwrap()).unwrap();
+    assert!(
+        stored > let_go,
+        "stored while another task held the records"
+    );
+    assert_eq!(f.record().map(|r| r.reached), Some(300));
+}
+
+/// The checkpoint a rewind stores is no commit of the scan: it neither ends
+/// a replay nor moves its start.
+#[test]
+fn a_contacts_rewind_is_no_commit_of_the_scan() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.cover_a_contact(300, Some(300)).unwrap();
+    assert_eq!(f.records().last_commit(f.wallet), Some(1_000));
+}
+
+/// A replay already under way keeps its start and target: the lower start
+/// and the higher target of the two.
+#[test]
+fn a_contacts_rewind_during_a_replay_merges_with_it() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.spv_starts();
+    f.scan_to(1_000);
+    f.rescan(100).unwrap();
+    f.scan_to(700);
+    f.checkpoint(400);
+    f.cover_a_contact(400, Some(400)).unwrap();
+    let shape = |f: &Fixture| f.record().map(|r| (r.target, r.reached));
+    assert_eq!(shape(&f), Some((1_000, 400)));
+    f.checkpoint(350);
+    f.cover_a_contact(350, Some(600)).unwrap();
+    assert_eq!(shape(&f), Some((1_000, 400)));
+    assert_eq!(f.relaunch_after_a_crash().1, 400);
+}
+
+/// The coverage describes this install's scan, so a `.dwbackup`, which
+/// carries the wallet's own scope, leaves it out, and removing the wallet
+/// deletes it.
+#[test]
+fn a_contacts_coverage_stays_on_this_install() {
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.scan_to(1_000);
+    f.cover_a_contact(300, Some(300)).unwrap();
+    let appdb = Arc::clone(&f.session.live().unwrap().appdb);
+    let id = f.wallet.to_string();
+    let key = crate::contact_coverage::KEY;
+    assert_eq!(appdb.setting(&id, key).unwrap(), None);
+    let local = dw_appdb::local_scope(&id);
+    assert!(appdb.setting(&local, key).unwrap().is_some());
+    let wipe = (f.session.vault)
+        .authorize(GrantPurpose::Wipe, Some(&f.wallet.0), Credential::None)
+        .unwrap()
+        .id;
+    f.engine
+        .block_on(f.session.remove_wallet(f.wallet, wipe))
+        .unwrap();
+    assert_eq!(appdb.setting(&local, key).unwrap(), None);
+}
+
 /// A cancel's hold is kept by a later rewind that starts above it, a
-/// rescan or a hidden one (the DashPay backfill on each launch), whatever
+/// rescan or a hidden one (the DashPay backfill), whatever
 /// the guard reads meanwhile, across restarts and a replay past the
 /// target; a rescan from the hold ends it.
 #[test]
@@ -3528,6 +5721,7 @@ fn a_replay_the_hub_holds_keeps_its_record() {
 /// `reached` and sends are back at the new tip; the record goes once the
 /// chain is stored at the old height.
 fn quit_below_then_past_the_old_height(f: Fixture, reached: u32) {
+    f.batch_in_flight();
     f.advance(901);
     f.commit(901).unwrap();
     let f = f.reopen();
@@ -3650,6 +5844,7 @@ fn a_wallet_opened_mid_session_refuses_spends_until_its_history_is_loaded() {
         ..Default::default()
     });
     f.advance(1_000);
+    (f.engine).block_on(f.session.store_scanned_block(f.wallet));
     f.engine
         .block_on(f.session.unload_wallet(f.wallet))
         .unwrap();
@@ -3692,6 +5887,7 @@ impl Fixture {
 
     /// The wallet closed and opened again in the session.
     fn reopen_wallet(&self) {
+        (self.engine).block_on(self.session.store_scanned_block(self.wallet));
         (self.engine)
             .block_on(self.session.unload_wallet(self.wallet))
             .unwrap();
@@ -4912,6 +7108,7 @@ fn a_fork_then_canonical_progress_survives_a_crash(second_fork: Option<u32>) {
     });
     f.advance(6_000);
     f.rescan(100).unwrap();
+    f.batch_in_flight();
     f.truncate(5_000);
     f.advance(5_000);
     f.see_spent(coin.outpoint);
@@ -4978,8 +7175,8 @@ mod normal_payment_beside_mixing {
     const MIXING: u64 = 100_001_000;
     const MIXED: u64 = 10_000_100;
     const RECOMMENDED: FeeMode = FeeMode::Recommended { target_blocks: 6 };
-    /// One P2PKH input, one P2PKH output, no change, at 1000 duff/kB.
-    const FEE: u64 = 192;
+    /// One P2PKH input, one P2PKH output, no change, at the recommended rate.
+    const FEE: u64 = 19_200;
 
     /// A denomination `rounds` mixing transactions deep, as the wallet holds
     /// it: the chain in the history, the last output in the CoinJoin account.
@@ -5081,12 +7278,127 @@ mod normal_payment_beside_mixing {
         d
     }
 
+    /// A chosen CoinJoin coin counts in Tools and is not called gone. A payment
+    /// refuses it, and Send says so before an amount is entered too.
+    #[test]
+    fn the_coin_summary_counts_a_chosen_coinjoin_coin_in_tools_only() {
+        let f = fixture(false);
+        let plain = f.credit(1, UNMIXED);
+        f.credit(2, MIXED);
+        let mixed = coinjoin_coin(&f, 3, MIXED, 8);
+        let rows = f.session.utxos(f.wallet, Default::default());
+        let rows = f.engine.block_on(rows).unwrap();
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            let summary = f.engine.block_on(f.session.coin_selection_summary(
+                f.wallet,
+                vec![row.outpoint],
+                true,
+                Vec::new(),
+                None,
+                RECOMMENDED,
+                false,
+            ));
+            let refused = summary.unwrap().unavailable;
+            assert_eq!(row.coinjoin_account, row.outpoint == mixed);
+            assert_eq!(!refused.is_empty(), row.coinjoin_account, "{refused:?}");
+            assert_eq!(row.coinjoin_denominated, row.outpoint != plain);
+        }
+        let said = |payment, recipients| {
+            let s = f.engine.block_on(f.session.coin_selection_summary(
+                f.wallet,
+                vec![plain, mixed],
+                payment,
+                recipients,
+                None,
+                RECOMMENDED,
+                false,
+            ));
+            let s = s.unwrap();
+            (s.quantity, s.amount, s.unavailable)
+        };
+        assert_eq!(said(false, Vec::new()), (2, UNMIXED + MIXED, Vec::new()));
+        assert_eq!(said(true, Vec::new()), (1, UNMIXED, vec![mixed]));
+        let pay = crate::SummaryRecipient {
+            address: Some(FOREIGN.into()),
+            amount: MIXED,
+            subtract_fee: false,
+        };
+        assert_eq!(said(true, vec![pay]), (1, UNMIXED, vec![mixed]));
+        let d = draft(&f, MIXED);
+        d.set_source(CoinSource::Outpoints(vec![plain, mixed]))
+            .unwrap();
+        let refused = f.engine.block_on(d.estimate());
+        assert_eq!(
+            send_failure(refused),
+            SendFailure::OutpointUnavailable(mixed)
+        );
+    }
+
+    /// The review's figures (`TxEstimate`, before the user authorises) say
+    /// when the payment spends a fully mixed coin, as its prepared summary
+    /// says after: a payment from other coins does not.
+    #[test]
+    fn the_estimate_says_when_a_payment_spends_fully_mixed_coins() {
+        let f = fixture(false);
+        f.credit(1, UNMIXED);
+        coinjoin_coin(&f, 2, MIXING, 2);
+        coinjoin_coin(&f, 3, MIXED, 8);
+        let says = |d: &Arc<crate::send::TxDraft>| {
+            f.engine.block_on(d.estimate()).unwrap().spends_fully_mixed
+        };
+        assert!(!says(&draft(&f, UNMIXED / 2)), "the unmixed coin pays");
+        let mixed = draft(&f, MIXED);
+        mixed.set_source(CoinSource::FullyMixedOnly).unwrap();
+        assert!(says(&mixed), "the fully mixed coin pays");
+        // With no session running, a payment larger than the other coins
+        // reaches the fully mixed one last.
+        let all = draft(&f, UNMIXED + MIXING + MIXED);
+        assert!(says(&all), "every coin pays");
+    }
+
+    /// Small amounts at the recommended rate: Max of a small coin delivers
+    /// what the fee leaves of it, a coin the fee would take whole is
+    /// refused, and a payment far below its own fee keeps its change to the
+    /// duff.
+    #[test]
+    fn small_payments_pay_the_recommended_fee_exactly() {
+        let f = fixture(false);
+        let coin = f.credit(1, 30_000);
+        let e = f.engine.block_on(draft(&f, 30_000).estimate()).unwrap();
+        assert_eq!((e.fee, e.total_sent, e.change), (FEE, 30_000 - FEE, None));
+        f.spend_coin(coin);
+        let coin = f.credit(2, FEE + 300);
+        assert_eq!(
+            send_failure(f.engine.block_on(draft(&f, FEE + 300).estimate())),
+            SendFailure::AmountTooSmallAfterFee { index: 0 }
+        );
+        f.spend_coin(coin);
+        f.credit(3, UNMIXED);
+        let d = draft(&f, 1_000);
+        d.set_recipients(vec![Recipient {
+            address: FOREIGN.into(),
+            amount: 1_000,
+            subtract_fee_from_amount: false,
+            label: None,
+            message: None,
+        }])
+        .unwrap();
+        let e = f.engine.block_on(d.estimate()).unwrap();
+        assert_eq!(
+            (e.fee, e.total_sent, e.change),
+            (22_600, 1_000, Some(UNMIXED - 1_000 - 22_600))
+        );
+    }
+
     #[test]
     fn a_full_balance_subtract_fee_payment_spends_only_the_unmixed_coin() {
         let f = fixture(false);
         let unmixed = f.credit(1, UNMIXED);
         coinjoin_coin(&f, 2, MIXING, 2);
         coinjoin_coin(&f, 3, MIXED, 8);
+        // Beside a running mixer: its denominations are not ordinary money.
+        f.session.coinjoin.set_mixing_for_test(f.wallet, true);
         // The mixing view tells the two apart: one fully mixed, one not yet.
         assert_eq!(max(&f, CoinSource::FullyMixedOnly), MIXED);
         // A normal payment counts the unmixed coin alone.
@@ -5099,7 +7411,7 @@ mod normal_payment_beside_mixing {
             .unwrap();
         assert_eq!(
             (half.input_count, half.change, half.fee, half.total_sent),
-            (1, Some(UNMIXED - UNMIXED / 2), 226, UNMIXED / 2 - 226)
+            (1, Some(UNMIXED - UNMIXED / 2), 22_600, UNMIXED / 2 - 22_600)
         );
 
         let all = draft(&f, UNMIXED);
@@ -5123,7 +7435,7 @@ mod normal_payment_beside_mixing {
         );
         // The signed transaction pays that fee (inputs − outputs). The fee
         // budgets the largest signature (148-byte input), so the signed size
-        // is at most the estimate and the rate it pays at least 1000 duff/kB.
+        // is at most the estimate and the rate it pays at least the recommended.
         let tx: Transaction = dashcore::consensus::deserialize(&prepared.raw().unwrap()).unwrap();
         assert_eq!(
             tx.input
@@ -5138,7 +7450,7 @@ mod normal_payment_beside_mixing {
         assert_eq!(size, u64::from(s.size_bytes));
         assert!((190..=192).contains(&size), "signed size {size}");
         assert_eq!(s.fee_rate_per_kb, FEE * 1000 / size);
-        assert!(s.fee_rate_per_kb >= 1_000);
+        assert!(s.fee_rate_per_kb >= 100_000);
 
         // Normal funds read 0 once it is signed, and once the wallet sees it
         // spent; the same payment is then refused for them, which is what the
@@ -5394,9 +7706,20 @@ mod normal_payment_beside_mixing {
                 .block_on(f.session.max_spendable(id, source, RECOMMENDED))
                 .unwrap()
         };
+        // Denominations on BIP44 addresses are ordinary money: this wallet
+        // never mixes them (Dash Core's ordinary send spends them last).
+        let bip44_denominations: u64 = f
+            .engine
+            .block_on(f.session.utxos(id, CoinFilter::default()))
+            .unwrap()
+            .into_iter()
+            .filter(|u| u.coinjoin_denominated && !u.reserved && !u.user_locked)
+            .map(|u| u.amount)
+            .sum();
+        assert!(bip44_denominations > 0);
         assert_eq!(
             spendable(CoinSource::Any),
-            unmixed_val + change_val + collateral_val
+            unmixed_val + change_val + collateral_val + bip44_denominations
         );
         assert_eq!(spendable(CoinSource::FullyMixedOnly), 2 * d);
 
@@ -5495,7 +7818,12 @@ mod normal_payment_beside_mixing {
             draft.set_fee(RECOMMENDED).unwrap();
             let estimate = f.engine.block_on(draft.estimate()).unwrap();
             let psbt = f.engine.block_on(draft.create_unsigned()).unwrap();
-            (estimate, psbt.unsigned_tx.clone())
+            assert_eq!(estimate.fee, 50_000);
+            assert_eq!(
+                dw_psbt::analyze(&psbt, dashcore::Network::Regtest).fee,
+                Some(estimate.fee)
+            );
+            (estimate, psbt.unsigned_tx)
         };
         let (estimate, unsigned) = unsigned;
         assert_eq!(
@@ -5827,11 +8155,11 @@ fn a_silent_truncation_leaves_no_replay_target_above_the_new_chain() {
 }
 
 /// The history follows a truncation no event announced: a spend mined in
-/// a replaced block, which key-wallet dropped, is gone and its coin, which
-/// key-wallet put back, is no longer reserved; an InstantSend-locked
-/// transaction mined there reads unconfirmed.
+/// a replaced block, which key-wallet dropped, is out of it and holds its coin,
+/// which key-wallet put back; an InstantSend-locked transaction mined there
+/// reads unconfirmed.
 #[test]
-fn a_silent_truncation_drops_the_replaced_blocks_spends_from_the_history() {
+fn a_silent_truncation_takes_the_replaced_blocks_spends_out_in_the_history() {
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
     let mined = |height| {
         TransactionContext::InBlock(BlockInfo::new(height, dashcore::BlockHash::all_zeros(), 9))
@@ -5859,15 +8187,14 @@ fn a_silent_truncation_drops_the_replaced_blocks_spends_from_the_history() {
     eprintln!(
         "ROW5965 silent truncation to 900: guard {guard:?}, spend mined at 950 {gone:?}, IS-locked at 960 {unconfirmed:?}, reserved {reserved:?}, coin offered {offered}"
     );
-    assert_eq!(gone, None, "the replaced spend stays");
+    assert_eq!(gone, Some((None, false)), "still mined at 950");
     assert_eq!(unconfirmed, Some((None, true)), "still mined at 960");
-    assert!(offered, "key-wallet did not put the coin back");
-    assert!(!reserved.contains(&coin), "the coin stays reserved");
+    assert!(!offered, "the coin is offered");
 }
 
 /// A check for a fork waits for one being applied: a replay guard read
 /// while a fork, heard or found, has lowered the heights but not yet the
-/// history sees the history without the replaced spend.
+/// history sees the history with the replaced spend out of its block.
 #[test]
 fn a_guard_during_a_forks_application_sees_its_history() {
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
@@ -5911,7 +8238,8 @@ fn a_guard_during_a_forks_application_sees_its_history() {
         "ROW5965 a guard during a heard fork's application: guard {guard:?}, spend mined at 950 {gone:?}"
     );
     assert_eq!(guard.unwrap(), 900);
-    assert_eq!(gone, None, "the guard read the history before the fork's");
+    let out = Some((None, false));
+    assert_eq!(gone, out, "the guard read the history before the fork's");
 }
 
 /// Opus m1: a rescan from 400 to 1000, then a fork to 900 no event
@@ -6055,6 +8383,36 @@ fn a_wallet_stored_with_its_processed_height_behind_keeps_its_replay_target_at_o
     assert_eq!(heights.2, 1_100);
 }
 
+/// The library stores a fork on its own, apart from the event the hub hears.
+/// Even after the new chain's progress that store does no more than lower the
+/// start to the fork: a few blocks are read again, and none is passed over.
+#[test]
+fn the_store_of_a_fork_only_lowers_the_start_to_it() {
+    use platform_wallet::changeset::CoreChangeSet;
+    let f = fixture(false);
+    f.credit(1, COIN);
+    f.advance(1_000);
+    f.commit(1_000).unwrap();
+    f.rescan(400).unwrap();
+    // The first commit after a rewind may have been under way at it.
+    for height in [904, 905] {
+        f.advance(height);
+        f.commit(height).unwrap();
+    }
+    let (before, heights) = (f.record().unwrap(), f.hub_heights());
+    assert_eq!(before.reached, 905);
+    f.store_core(CoreChangeSet {
+        block_spends_truncated_above: Some(900),
+        ..Default::default()
+    });
+    let lowered = crate::replay_record::ReplayRecord {
+        reached: 900,
+        ..before
+    };
+    assert_eq!((f.record(), f.hub_heights()), (Some(lowered), heights));
+    assert_eq!(f.relaunch_after_a_crash().1, 900);
+}
+
 /// A truncation the hub found is not applied again when its event comes
 /// late, after the new chain's progress: nothing is lowered further.
 #[test]
@@ -6069,8 +8427,8 @@ fn a_truncation_heard_after_it_was_found_lowers_nothing_further() {
         }
         f.truncate_silently(900);
         let _ = f.guard();
-        f.advance(905);
-        f.commit(905).unwrap();
+        // After the library's own store of the fork, as every batch is.
+        f.scan_to(905);
         let before = (f.hub_heights(), f.record());
         f.hear_truncation(900);
         let after = (f.hub_heights(), f.record());
@@ -6121,8 +8479,8 @@ fn a_truncation_found_after_its_event_was_heard_is_not_applied_again() {
     let heard = (f.hub_heights(), f.record());
     let _ = f.guard();
     let found = (f.hub_heights(), f.record());
-    f.advance(905);
-    f.commit(905).unwrap();
+    // After the library's own store of the fork, as every batch is.
+    f.scan_to(905);
     let progressed = (f.hub_heights(), f.record());
     let _ = f.guard();
     let after = (f.hub_heights(), f.record());
@@ -6160,10 +8518,12 @@ fn a_quit_after_a_silent_truncation_below_the_old_height_replays_from_the_fork()
         let record = f.record();
         let f = f.reopen();
         let (synced, reopened) = (f.synced(), f.record());
+        f.batch_in_flight();
         f.advance(950);
         f.commit(950).unwrap();
         let f = f.reopen();
         let (again, at_950) = (f.synced(), f.record());
+        f.batch_in_flight();
         f.advance(1_000);
         f.commit(1_000).unwrap();
         let before_quit = f.record();
@@ -6181,7 +8541,11 @@ fn a_quit_after_a_silent_truncation_below_the_old_height_replays_from_the_fork()
             assert_eq!(found, 900);
         }
         if guard_before || guard_after {
-            assert_eq!(shape(record), Some((905, found, 1_000)));
+            // The library's own store of the fork, which can come later,
+            // lowers a start found above it.
+            let record = record.unwrap();
+            assert!((found..=905).contains(&record.reached));
+            assert_eq!((record.target, record.forked_from), (905, 1_000));
         }
         assert_eq!(
             (synced, shape(reopened)),
@@ -6203,6 +8567,7 @@ fn a_forks_lowered_record_survives_a_clean_quit_below_the_old_height() {
     f.advance(1_000);
     f.commit(1_000).unwrap();
     f.rescan(400).unwrap();
+    f.batch_in_flight();
     f.truncate(900);
     f.advance(905);
     f.commit(905).unwrap();
@@ -6418,12 +8783,12 @@ fn a_send_after_a_forks_reopen_waits_only_for_the_replay_to_the_tip() {
 
 /// The new chain's progress past a fork no event announced, before
 /// anything checked for it: the fork is found at 905, above the fork at
-/// 900. A spend mined at 902 in a replaced block is gone and its coin no
-/// longer reserved; a transaction mined again at 903 stays; an
+/// 900. A spend mined at 902 in a replaced block is out of it and holds its
+/// coin; a transaction mined again at 903 stays; an
 /// InstantSend-locked one mined at 903 reads unconfirmed; records only
 /// read from storage, at 600 and 800, stay.
 #[test]
-fn a_fork_found_past_its_height_drops_the_replaced_blocks_spends_below_it() {
+fn a_fork_found_past_its_height_takes_the_replaced_blocks_spends_out_below_it() {
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
     let mined = |height| {
         TransactionContext::InBlock(BlockInfo::new(height, dashcore::BlockHash::all_zeros(), 9))
@@ -6464,13 +8829,12 @@ fn a_fork_found_past_its_height_drops_the_replaced_blocks_spends_below_it() {
         "ROW5965 fork to 900 found at 905: guard {guard:?}; replaced at 902, IS-locked at 903, mined again at 903, stored at 600 and 800: {entries:?}; reserved {reserved:?}, coin offered {offered}"
     );
     assert_eq!(guard.unwrap(), 905);
-    assert_eq!(entries[0], None, "the replaced spend stays");
+    assert_eq!(entries[0], Some((None, false)), "still mined at 902");
     assert_eq!(entries[1], Some((None, true)), "still mined at 903");
     assert!(entries[2].is_some(), "the transaction mined again is gone");
     assert_eq!(entries[3], Some((Some(600), false)));
     assert_eq!(entries[4], Some((Some(800), false)));
-    assert!(offered, "key-wallet did not put the coin back");
-    assert!(!reserved.contains(&coin), "the coin stays reserved");
+    assert!(!offered, "the coin is offered");
 }
 
 /// A transaction seen this session first in a ChainLocked block, which
@@ -6504,10 +8868,10 @@ fn a_fork_found_past_its_height_keeps_a_finalized_transaction() {
 /// key-wallet's last ChainLock, at 950, refuses a fork below it. A fork
 /// above it, to 960, found at 965: a transaction key-wallet still holds
 /// in a block at 940 stays, one it held at 962 that the fork replaced is
-/// gone, and one only read from storage at 970, above the found height,
-/// is gone.
+/// out of a block, and so is one only read from storage at 970, above the found
+/// height.
 #[test]
-fn a_fork_above_a_chain_lock_drops_what_it_replaced_and_keeps_what_key_wallet_holds() {
+fn a_fork_above_a_chain_lock_takes_out_what_it_replaced_and_keeps_what_key_wallet_holds() {
     use dashcore::bls_sig_utils::BLSSignature;
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
     use platform_wallet::key_wallet_manager::WalletInterface;
@@ -6542,7 +8906,8 @@ fn a_fork_above_a_chain_lock_drops_what_it_replaced_and_keeps_what_key_wallet_ho
     );
     assert!(refused);
     assert_eq!(guard.unwrap(), 965);
-    assert_eq!(entries, [Some((Some(940), false)), None, None]);
+    let out = Some((None, false));
+    assert_eq!(entries, [Some((Some(940), false)), out, out]);
 }
 
 /// The transactions key-wallet held are the session's: an unload forgets
@@ -6726,6 +9091,7 @@ fn an_old_chains_store_heard_after_a_forks_record_raises_its_old_checkpoint() {
         let _ = f.guard();
         f.commit(1_010).unwrap();
         f.settle();
+        f.batch_in_flight();
         f.advance(tip);
         f.commit(tip).unwrap();
         let record = f.record();
@@ -6850,9 +9216,9 @@ fn mined_at(height: u32) -> key_wallet::transaction_checking::TransactionContext
 
 /// The new chain's ChainLock at 905, applied after a fork to 900 and
 /// before anything checked for it: a spend mined at 902 in a replaced
-/// block is gone, and its coin no longer reserved.
+/// block is out of it, and holds its coin.
 #[test]
-fn a_new_chains_chain_lock_before_the_check_keeps_no_spend_the_fork_replaced() {
+fn a_new_chains_chain_lock_before_the_check_keeps_no_spend_in_a_replaced_block() {
     let f = fixture(false);
     let coin = f.credit(1, COIN);
     f.quietly_at(1_000);
@@ -6866,16 +9232,15 @@ fn a_new_chains_chain_lock_before_the_check_keeps_no_spend_the_fork_replaced() {
         "ROW5965 fork to 900, new chain to 905 with its ChainLock at 905, then found: guard {guard:?}, replaced at 902 {entry:?}, reserved {reserved:?}, coin offered {offered}"
     );
     assert_eq!(guard.unwrap(), 905);
-    assert_eq!(entry, None, "the replaced spend stays");
-    assert!(offered, "key-wallet did not put the coin back");
-    assert!(!reserved.contains(&coin), "the coin stays reserved");
+    assert_eq!(entry, Some((None, false)), "still mined at 902");
+    assert!(!offered, "the coin is offered");
 }
 
 /// The new chain's ChainLock one block above its filters, at 906, and an
 /// old chain's transaction at 906, above the found height 905: it is
-/// gone.
+/// out of its block.
 #[test]
-fn an_old_chains_transaction_at_a_chain_lock_above_the_found_height_is_dropped() {
+fn an_old_chains_transaction_at_a_chain_lock_above_the_found_height_is_taken_out() {
     let f = fixture(false);
     let coin = f.credit(1, COIN);
     f.quietly_at(1_000);
@@ -6889,7 +9254,7 @@ fn an_old_chains_transaction_at_a_chain_lock_above_the_found_height_is_dropped()
         "ROW5965 fork to 900 found at 905, ChainLock at 906: guard {guard:?}, the old chain's at 906 {entry:?}"
     );
     assert_eq!(guard.unwrap(), 905);
-    assert_eq!(entry, None);
+    assert_eq!(entry, Some((None, false)));
 }
 
 /// A transaction the history has in a ChainLocked block at 902, held this
@@ -6954,7 +9319,7 @@ fn a_stale_event_from_before_an_unload_leaves_the_reloaded_history() {
 
 /// A transaction key-wallet holds when the history is read, with no event
 /// of it, is this session's: a fork found past its height that replaced
-/// it drops it.
+/// it takes it out of its block.
 #[test]
 fn a_record_key_wallet_holds_at_the_history_load_is_this_sessions() {
     use key_wallet::transaction_checking::WalletTransactionChecker;
@@ -6992,7 +9357,7 @@ fn a_record_key_wallet_holds_at_the_history_load_is_this_sessions() {
     );
     assert_eq!(loaded, Some((Some(902), false)));
     assert_eq!(guard.unwrap(), 905);
-    assert_eq!(entry, None);
+    assert_eq!(entry, Some((None, false)));
 }
 
 /// A clean quit while the old chain's store at 1010 is committed and its
@@ -7528,8 +9893,8 @@ fn a_removed_wallet_whose_import_again_fails_is_not_heard() {
 }
 
 /// A transaction only a block's event carries (`BlockProcessed::inserted`)
-/// is this session's: a fork found past its height that replaced it drops
-/// it.
+/// is this session's: a fork found past its height that replaced it takes it
+/// out of its block.
 #[test]
 fn a_transaction_only_a_block_event_carried_is_this_sessions() {
     let f = fixture(false);
@@ -7566,7 +9931,7 @@ fn a_transaction_only_a_block_event_carried_is_this_sessions() {
     );
     assert_eq!(seen, Some((Some(902), false)));
     assert_eq!(guard.unwrap(), 905);
-    assert_eq!(entry, None);
+    assert_eq!(entry, Some((None, false)));
 }
 
 /// A removed wallet whose import again registers it and then fails: the
@@ -7775,6 +10140,7 @@ fn trezor_invalid_messages_leave_the_grant_unused() {
             address.clone(),
             message,
             grant.id.clone(),
+            "message".into(),
         ));
         assert!(
             matches!(
@@ -7820,9 +10186,12 @@ fn trezor_preflight_preserves_grants_and_classifies_unsigned_payments() {
     let grant = fixture.spend_grant(COIN);
     payment.inputs[0].sighash_type = Some(dw_psbt::PsbtSighashType::from_u32(2));
     assert_eq!(eligibility(payment.clone()), PsbtSignability::WatchOnly);
-    let result = fixture
-        .engine
-        .block_on(session.trezor_sign_psbt(id, payment, grant.clone()));
+    let result = fixture.engine.block_on(session.trezor_sign_psbt(
+        id,
+        payment,
+        grant.clone(),
+        "payment".into(),
+    ));
     assert!(
         matches!(
             result,
@@ -7837,23 +10206,371 @@ fn trezor_preflight_preserves_grants_and_classifies_unsigned_payments() {
 }
 
 #[test]
-fn trezor_signing_discards_an_over_limit_signed_payment() {
+fn trezor_send_draft_with_change_reaches_broadcast_with_the_signed_txid() {
+    use platform_wallet::broadcaster::BroadcastError;
+    #[derive(Clone, Copy)]
+    enum Offline {
+        Accepted,
+        MaybeSent,
+        Rejected,
+        Closed,
+        Tools,
+    }
+    impl super::psbt::PsbtBroadcaster for Offline {
+        fn broadcast(
+            &self,
+            tx: &dashcore::Transaction,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Txid, BroadcastError>> + Send>>
+        {
+            Box::pin(std::future::ready(match self {
+                Self::Closed => panic!("broadcast after the paying wallet closed"),
+                Self::Accepted | Self::Tools => Ok(tx.txid()),
+                Self::MaybeSent => Err(BroadcastError::MaybeSent {
+                    reason: "lost receipt".into(),
+                }),
+                Self::Rejected => Err(BroadcastError::Rejected {
+                    reason: "rejected".into(),
+                }),
+            }))
+        }
+    }
+
+    for outcome in [
+        Offline::Accepted,
+        Offline::MaybeSent,
+        Offline::Rejected,
+        Offline::Closed,
+        Offline::Tools,
+    ] {
+        let mut f = fixture_on(DashNetwork::Testnet, false);
+        let software = f.wallet;
+        let device = f.import_watch_only(&f.first_xpub()).unwrap();
+        f.wallet = device;
+        f.remember_previous(f.credit_with_prev(110, COIN));
+        let draft = f.draft(vec![Recipient {
+            label: Some("Studio".into()),
+            message: Some("December rent".into()),
+            ..pay(FOREIGN, COIN / 2)
+        }]);
+        let estimate = f.engine.block_on(draft.estimate()).unwrap();
+        let payment = f.engine.block_on(draft.create_unsigned()).unwrap();
+        let before = f
+            .engine
+            .block_on(f.session.analyze_psbt(Some(device), payment.clone()))
+            .unwrap();
+        assert_eq!(before.signability, PsbtSignability::Trezor);
+        assert_eq!(before.fee, Some(estimate.fee));
+        assert_eq!(before.total, Some(COIN / 2 + estimate.fee));
+        assert_eq!(before.finalized_txid, None);
+        f.wallet = software;
+        let mut signed = f.sign_psbt(&payment, f.spend_grant(COIN)).unwrap();
+        assert!(dw_psbt::finalize(&mut signed));
+        f.wallet = device;
+        let result = f
+            .engine
+            .block_on(f.session.sign_device_payment(
+                device,
+                payment,
+                f.spend_grant(before.total.unwrap()),
+                "send".into(),
+                move |_, original, _, change, _| {
+                    assert!(change.is_some());
+                    assert_eq!(original.unsigned_tx, signed.unsigned_tx);
+                    Ok(signed)
+                },
+            ))
+            .unwrap();
+        let after = f
+            .engine
+            .block_on(f.session.analyze_psbt(Some(device), result.clone()))
+            .unwrap();
+        assert_eq!(after.unsigned_txid, before.unsigned_txid);
+        assert_eq!(after.total, before.total);
+        assert_eq!(after.unsigned_inputs, 0);
+        let sent = after.finalized_txid.unwrap();
+        assert_ne!(sent, before.unsigned_txid);
+        *f.session.psbt_broadcaster.lock().unwrap() = Some(Arc::new(outcome));
+        let mut other = result.clone();
+        other.unsigned_tx.output[0].value -= 1;
+        assert!(matches!(
+            f.engine.block_on(draft.broadcast_psbt(other)),
+            Err(EngineError::Send(SendFailure::Cancelled))
+        ));
+        draft.set_recipients(vec![pay(FOREIGN, COIN / 2)]).unwrap();
+        if matches!(outcome, Offline::Closed) {
+            let pause = Arc::new(crate::coins::TestPause::default());
+            *f.session.coin_fences.pause_broadcast.lock().unwrap() = Some(Arc::clone(&pause));
+            let task = f
+                .session
+                .rt
+                .spawn(async move { draft.broadcast_psbt(result).await });
+            assert!(pause.wait_reached(Duration::from_secs(30)));
+            f.engine.block_on(f.session.unload_wallet(device)).unwrap();
+            pause.release.notify_one();
+            assert!(matches!(
+                f.engine.block_on(task).unwrap(),
+                Err(EngineError::Send(SendFailure::Cancelled))
+            ));
+            assert!(
+                crate::tx_actions::load_sent(&f.session.live().unwrap().appdb, software)
+                    .0
+                    .is_empty()
+            );
+            continue;
+        }
+        let receipt = match outcome {
+            Offline::Accepted => {
+                let pause = Arc::new(crate::coins::TestPause::default());
+                *f.session.hub.pause_metadata.lock().unwrap() = Some(Arc::clone(&pause));
+                let task = f
+                    .session
+                    .rt
+                    .spawn(async move { draft.broadcast_psbt(result).await });
+                assert!(pause.wait_reached(Duration::from_secs(30)));
+                let session = Arc::clone(&f.session);
+                let close = f
+                    .session
+                    .rt
+                    .spawn(async move { session.unload_wallet(device).await });
+                eventually("unload reaches the lifecycle lock", || {
+                    close.is_finished() || f.session.wallet_lifecycle.waiting() > 0
+                });
+                let closed_early = close.is_finished();
+                pause.release.notify_one();
+                assert!(!closed_early, "unload must wait for payment settlement");
+                let receipt = f.engine.block_on(task).unwrap();
+                f.engine.block_on(close).unwrap().unwrap();
+                f.engine.block_on(f.session.load_wallet(device)).unwrap();
+                let db = &f.session.live().unwrap().appdb;
+                assert!(
+                    crate::tx_actions::load_sent(db, device)
+                        .0
+                        .contains_key(&sent)
+                );
+                receipt
+            }
+            Offline::Tools => f.engine.block_on(f.session.broadcast_psbt(result)),
+            _ => f.engine.block_on(draft.broadcast_psbt(result)),
+        };
+        match outcome {
+            Offline::Closed => unreachable!(),
+            Offline::Accepted | Offline::Tools => assert_eq!(receipt.unwrap(), sent),
+            Offline::MaybeSent => assert!(matches!(
+                receipt,
+                Err(EngineError::Psbt(PsbtFailure::BroadcastUnknown { .. }))
+            )),
+            Offline::Rejected => assert!(matches!(
+                receipt,
+                Err(EngineError::Psbt(PsbtFailure::BroadcastRejected { .. }))
+            )),
+        }
+        let saved = matches!(outcome, Offline::Accepted | Offline::MaybeSent);
+        let message = |wallet, id: Txid| {
+            f.engine
+                .block_on(f.session.tx_message(wallet, id.to_string()))
+                .unwrap()
+        };
+        assert_eq!(
+            message(device, sent).as_deref(),
+            saved.then_some("December rent")
+        );
+        assert_eq!(message(device, before.unsigned_txid), None);
+        assert_eq!(message(software, sent), None);
+        let book = f
+            .engine
+            .block_on(f.session.address_book(device, None, None))
+            .unwrap();
+        assert_eq!(
+            book.iter()
+                .find(|e| e.address == FOREIGN)
+                .map(|e| e.label.as_str()),
+            saved.then_some("Studio")
+        );
+    }
+}
+
+fn signed_trezor_payment(
+    fee: u64,
+) -> (
+    Fixture,
+    dw_psbt::PartiallySignedTransaction,
+    dw_psbt::PartiallySignedTransaction,
+) {
     let mut fixture = fixture_on(DashNetwork::Testnet, false);
     let software = fixture.wallet;
     let device = fixture.import_watch_only(&fixture.first_xpub()).unwrap();
     fixture.wallet = device;
     let prev = fixture.credit_with_prev(110, COIN);
-    let payment = psbt_spending(&prev, &[(FOREIGN, COIN - 1_920_000)]);
+    let payment = psbt_spending(&prev, &[(FOREIGN, COIN - fee)]);
     fixture.wallet = software;
     let mut signed = fixture
         .sign_psbt(&payment, fixture.spend_grant(COIN))
         .unwrap();
     assert!(dw_psbt::finalize(&mut signed));
+    signed.inputs[0].final_script_sig = Some(dashcore::ScriptBuf::from(vec![1; 100]));
     fixture.wallet = device;
+    (fixture, payment, signed)
+}
+
+/// The device gets the paths of its own account, whatever path that is,
+/// not those of the wallet's slot that watches it.
+#[test]
+fn trezor_payment_of_a_custom_path_names_the_devices_paths() {
+    let mut f = fixture_on(DashNetwork::Testnet, false);
+    let software = f.wallet;
+    let device = f.import_watch_only(&f.first_xpub()).unwrap();
+    f.wallet = device;
+    let path = "m/9'/7/0'";
+    f.engine
+        .block_on(f.session.appdb_op(move |db| {
+            db.set_setting(
+                &device.to_string(),
+                crate::multiwallet::TREZOR_PATH_SETTING,
+                Some(path),
+            )
+        }))
+        .unwrap();
+    // Verify and Sign message go by the same path.
+    let own = f.own_address();
+    let account = f.engine.block_on(f.session.device_account(device)).unwrap();
+    let (address, at) = f
+        .engine
+        .block_on(f.session.hardware_address(device, &account, own.clone()))
+        .unwrap();
+    assert_eq!(address.to_string(), own);
+    assert_eq!(at, format!("{path}/0/0").parse().unwrap());
+    f.remember_previous(f.credit_with_prev(110, COIN));
+    let draft = f.draft(vec![pay(FOREIGN, COIN / 2)]);
+    let payment = f.engine.block_on(draft.create_unsigned()).unwrap();
+    let before = f
+        .engine
+        .block_on(f.session.analyze_psbt(Some(device), payment.clone()))
+        .unwrap();
+    assert_eq!(before.signability, PsbtSignability::Trezor);
+    f.wallet = software;
+    let mut signed = f.sign_psbt(&payment, f.spend_grant(COIN)).unwrap();
+    assert!(dw_psbt::finalize(&mut signed));
+    f.wallet = device;
+    f.engine
+        .block_on(f.session.sign_device_payment(
+            device,
+            payment,
+            f.spend_grant(before.total.unwrap()),
+            "send".into(),
+            move |account, _, paths, change, _| {
+                assert_eq!(account.path().to_string(), path);
+                let at = |address: &str| format!("{path}/{address}").parse().unwrap();
+                assert_eq!(paths.values().collect::<Vec<_>>(), [&at("0/0")]);
+                assert_eq!(change.unwrap().1, at("1/0"));
+                Ok(signed)
+            },
+        ))
+        .unwrap();
+}
+
+#[test]
+fn trezor_cancel_during_preflight_leaves_the_spend_grant_unused() {
+    let f = trezor_fixture();
+    let id = f.wallet;
+    let payment = psbt_spending(&f.credit_with_prev(110, COIN), &[(FOREIGN, COIN - 1_000)]);
+    let grant = f.spend_grant(COIN);
+    let fence = f.engine.block_on(f.session.coin_fence(id)).unwrap();
+    let session = Arc::clone(&f.session);
+    let token = grant.clone();
+    let task = f.session.rt.spawn(async move {
+        session
+            .sign_device_payment(id, payment, token, "payment".into(), |_, _, _, _, _| {
+                panic!("cancelled before signing")
+            })
+            .await
+    });
+    eventually("preflight waits for the coin fence", || {
+        f.session.coin_fences.waiting(id) == 1
+    });
+    assert!(f.session.trezor_cancel("payment"));
+    drop(fence);
+    assert!(matches!(
+        f.engine.block_on(task).unwrap(),
+        Err(EngineError::Hardware(crate::HardwareError::Cancelled))
+    ));
+    f.session
+        .vault()
+        .check_grant(&grant, dw_vault::GrantKind::Spend, Some(&id.0))
+        .unwrap();
+}
+
+#[test]
+fn trezor_cancel_during_the_final_coin_check_discards_the_signature() {
+    let (f, payment, signed) = signed_trezor_payment(1_000);
+    let id = f.wallet;
+    let claim = SpendOwner::Device(dw_psbt::unsigned_txid(&payment));
+    let grant = f.spend_grant(COIN);
+    let session = Arc::clone(&f.session);
+    let (send, receive) = std::sync::mpsc::channel();
+    let task = f.session.rt.spawn(async move {
+        let signer = Arc::clone(&session);
+        session
+            .sign_device_payment(
+                id,
+                payment,
+                grant,
+                "payment".into(),
+                move |_, _, _, _, _| {
+                    send.send(signer.coin_fences.try_acquire(id).unwrap())
+                        .unwrap();
+                    Ok(signed)
+                },
+            )
+            .await
+    });
+    let fence = receive.recv_timeout(Duration::from_secs(10)).unwrap();
+    eventually("final check waits for the coin fence", || {
+        f.session.coin_fences.waiting(id) == 1
+    });
+    let cancelled = f.session.trezor_cancel("payment");
+    drop(fence);
+    let result = f.engine.block_on(task).unwrap();
+    assert!(cancelled);
+    assert!(matches!(
+        result,
+        Err(EngineError::Hardware(crate::HardwareError::Cancelled))
+    ));
+    assert!(f.session.spends.held_by(&id, claim).is_empty());
+}
+
+#[test]
+fn trezor_signing_discards_a_payment_completed_after_cancellation() {
+    let (fixture, payment, signed) = signed_trezor_payment(1_000);
+    let session = Arc::clone(&fixture.session);
     let result = fixture.engine.block_on(fixture.session.sign_device_payment(
-        device,
+        fixture.wallet,
         payment,
         fixture.spend_grant(COIN),
+        "payment".into(),
+        move |_, original, _, _, _| {
+            assert_eq!(original.unsigned_tx, signed.unsigned_tx);
+            assert!(session.trezor_cancel("payment"));
+            Ok(signed)
+        },
+    ));
+    assert!(matches!(
+        result,
+        Err(EngineError::Hardware(crate::HardwareError::Cancelled))
+    ));
+}
+
+/// The highest fee the check before signing takes for one input and one
+/// output (a 189-byte transaction at the shortest signature it counts,
+/// #2225), discarded after signing when the device's scriptSig is shorter
+/// still.
+#[test]
+fn trezor_signing_discards_an_over_limit_signed_payment() {
+    let (fixture, payment, signed) = signed_trezor_payment(1_890_000);
+    let result = fixture.engine.block_on(fixture.session.sign_device_payment(
+        fixture.wallet,
+        payment,
+        fixture.spend_grant(COIN),
+        "payment".into(),
         move |_, original, _, _, _| {
             assert_eq!(original.unsigned_tx, signed.unsigned_tx);
             Ok(signed)
@@ -7863,6 +10580,63 @@ fn trezor_signing_discards_an_over_limit_signed_payment() {
         psbt_failure(result),
         PsbtFailure::FeeRateTooHigh { .. }
     ));
+}
+
+/// #2225 (4): a payment signed on the device holds its coin, as a software
+/// send's signature does. Another payment over the same coin is refused
+/// before the device is asked; the same payment may be signed again and
+/// broadcast, and the coin is listed held meanwhile.
+#[test]
+fn trezor_signature_holds_its_coin_from_another_payment() {
+    let mut fixture = fixture_on(DashNetwork::Testnet, false);
+    let software = fixture.wallet;
+    let device = fixture.import_watch_only(&fixture.first_xpub()).unwrap();
+    fixture.wallet = device;
+    let prev = fixture.credit_with_prev(110, COIN);
+    let coin = OutPoint::new(prev.txid(), 0);
+    let first = psbt_spending(&prev, &[(FOREIGN, COIN - 1_000)]);
+    let second = psbt_spending(&prev, &[(&other_foreign(), COIN - 1_000)]);
+    fixture.wallet = software;
+    let mut signed = fixture
+        .sign_psbt(&first, fixture.spend_grant(COIN))
+        .unwrap();
+    assert!(dw_psbt::finalize(&mut signed));
+    fixture.wallet = device;
+    let sign_on_device = |psbt, returned: Option<dw_psbt::PartiallySignedTransaction>| {
+        fixture.engine.block_on(fixture.session.sign_device_payment(
+            device,
+            psbt,
+            fixture.spend_grant(COIN),
+            "payment".into(),
+            move |_, _, _, _, _| Ok(returned.expect("the device is not asked")),
+        ))
+    };
+    sign_on_device(first.clone(), Some(signed.clone())).unwrap();
+    match psbt_failure(sign_on_device(second, None)) {
+        PsbtFailure::Invalid(why) => assert!(
+            why.contains(&coin.to_string()) && why.contains("hardware wallet"),
+            "{why}"
+        ),
+        other => panic!("expected the coin held, got {other:?}"),
+    }
+    sign_on_device(first, Some(signed.clone())).unwrap();
+    let listed = fixture
+        .engine
+        .block_on(fixture.session.utxos(device, CoinFilter::default()))
+        .unwrap();
+    assert!(
+        listed.iter().any(|c| c.outpoint == coin && c.reserved),
+        "listed held"
+    );
+    assert_eq!(
+        psbt_failure(
+            fixture
+                .engine
+                .block_on(fixture.session.broadcast_psbt(signed))
+        ),
+        PsbtFailure::NoPeers,
+        "the payment's own claim does not hold it back"
+    );
 }
 
 #[test]
@@ -7879,6 +10653,7 @@ fn trezor_psbt_accepts_a_manual_lock_but_still_checks_the_spend_cap() {
         fixture.wallet,
         psbt,
         fixture.spend_grant(COIN - 1_000),
+        "payment".into(),
     ));
     assert_eq!(
         psbt_failure(result),
@@ -8058,7 +10833,9 @@ fn invoice_payment_recovered_in_activity_cannot_be_resent() {
         matches!(result, Err(EngineError::InvalidArgument(message)) if message.contains("gift card order"))
     );
 
-    f.engine.block_on(f.session.start_spv()).unwrap();
+    f.engine
+        .block_on(f.session.start_spv_unreachable())
+        .unwrap();
     f.engine.block_on(async {
         tokio::time::timeout(Duration::from_secs(30), async {
             while !matches!(f.session.spv_state().unwrap(), crate::SpvState::Running) {
@@ -8520,5 +11297,130 @@ fn swap_memo_enforces_size_and_maya_output_order() {
     );
 }
 
+/// A special transaction's sighash commits to a payload the review does
+/// not show: the wallet does not offer to sign one, signs none, and
+/// broadcasts none spending its coins, signed elsewhere or not. The same
+/// payment as a plain transaction signs and broadcasts as before.
+#[test]
+fn psbt_special_transactions_are_neither_signed_nor_broadcast() {
+    use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
+    let f = fixture(false);
+    let prev = f.credit_with_prev(110, COIN);
+    let plain = psbt_spending(&prev, &[(FOREIGN, COIN - 1_000)]);
+    let mut special = plain.clone();
+    special.unsigned_tx.version = 3;
+    special.unsigned_tx.special_transaction_payload =
+        Some(TransactionPayload::RawPayloadType(1, vec![0x42; 32]));
+    let signability = |psbt: &dw_psbt::PartiallySignedTransaction| {
+        f.engine
+            .block_on(f.session.analyze_psbt(Some(f.wallet), psbt.clone()))
+            .unwrap()
+            .signability
+    };
+    let refused = |r: PsbtFailure| match r {
+        PsbtFailure::Invalid(why) => assert!(why.contains("special transaction"), "{why}"),
+        other => panic!("expected a special transaction refused, got {other:?}"),
+    };
+
+    assert_eq!(signability(&special), PsbtSignability::WatchOnly);
+    refused(psbt_failure(f.sign_psbt(&special, f.spend_grant(COIN))));
+    let mut signed_elsewhere = special.clone();
+    signed_elsewhere.inputs[0].final_script_sig = Some(dashcore::ScriptBuf::from(vec![0x51]));
+    refused(psbt_failure(
+        f.engine
+            .block_on(f.session.broadcast_psbt(signed_elsewhere)),
+    ));
+
+    assert_eq!(signability(&plain), PsbtSignability::CanSign);
+    let mut signed = f.sign_psbt(&plain, f.spend_grant(COIN)).unwrap();
+    assert!(dw_psbt::finalize(&mut signed));
+    assert_eq!(
+        psbt_failure(f.engine.block_on(f.session.broadcast_psbt(signed))),
+        PsbtFailure::NoPeers
+    );
+}
+
+/// A coin the user locked by hand is no hold of the wallet's: a PSBT
+/// spending it is offered for signing, signs, and broadcasts up to the
+/// network as before.
+#[test]
+fn psbt_a_coin_locked_by_hand_still_signs() {
+    let f = fixture(false);
+    let prev = f.credit_with_prev(110, COIN);
+    let coin = OutPoint::new(prev.txid(), 0);
+    f.engine
+        .block_on(f.session.lock_outpoints(f.wallet, vec![coin]))
+        .unwrap();
+    let psbt = psbt_spending(&prev, &[(FOREIGN, COIN - 1_000)]);
+    let analysis = f
+        .engine
+        .block_on(f.session.analyze_psbt(Some(f.wallet), psbt.clone()))
+        .unwrap();
+    assert_eq!(analysis.signability, PsbtSignability::CanSign);
+    let mut signed = f.sign_psbt(&psbt, f.spend_grant(COIN)).unwrap();
+    assert!(dw_psbt::finalize(&mut signed));
+    assert_eq!(
+        psbt_failure(f.engine.block_on(f.session.broadcast_psbt(signed))),
+        PsbtFailure::NoPeers
+    );
+}
+
+/// The hardware wallet's PSBT signing refuses a coin a masternode row
+/// holds (here a shared session's reservation) before the spend cap or the
+/// device is asked; a coin locked by hand reaches the cap
+/// (`trezor_psbt_accepts_a_manual_lock_but_still_checks_the_spend_cap`).
+#[test]
+fn trezor_psbt_refuses_a_coin_held_for_a_masternode() {
+    let fixture = trezor_fixture();
+    let prev = fixture.credit_with_prev(110, COIN);
+    let coin = OutPoint::new(prev.txid(), 0);
+    let psbt = psbt_spending(&prev, &[(FOREIGN, COIN - 1_000)]);
+    let session = dw_appdb::SharedSessionRow {
+        id: "ab".repeat(32),
+        kind: "registration".into(),
+        role: "coordinator".into(),
+        envelope: "{}".into(),
+        my_shares: "{}".into(),
+        contribution: None,
+        reserved: format!("[\"{coin}\"]"),
+        approved_terms: None,
+        base_keys: None,
+        signed_tx: None,
+        txid: None,
+        out_at: None,
+        abandon_txid: None,
+        created_at: 1,
+        updated_at: 1,
+        last_error: None,
+        abandon_tx: None,
+        abandon_log: None,
+        legacy_bound: false,
+        resend_marked: false,
+    };
+    let db = fixture.session.live().unwrap().appdb;
+    db.insert_shared_session_durable(&fixture.wallet.to_string(), &session, 1)
+        .unwrap();
+    fixture
+        .engine
+        .block_on(fixture.session.lock_outpoints(fixture.wallet, vec![coin]))
+        .unwrap();
+    let result = fixture.engine.block_on(fixture.session.trezor_sign_psbt(
+        fixture.wallet,
+        psbt,
+        fixture.spend_grant(COIN - 1_000),
+        "payment".into(),
+    ));
+    match psbt_failure(result) {
+        PsbtFailure::Invalid(why) => assert!(
+            why.contains(&coin.to_string()) && why.contains("masternode"),
+            "{why}"
+        ),
+        other => panic!("expected {coin} held for a masternode, got {other:?}"),
+    }
+}
+
 #[path = "route_tests.rs"]
 mod route_tests;
+
+#[path = "approval_tests.rs"]
+mod approval_tests;

@@ -166,16 +166,16 @@ only) is not applied, on pasta's decision of 2026-11-19: localization is in 1.0,
 
 ### Localization without slipping the release candidate
 
-- **Languages in the release candidate:** Spanish, Portuguese, German, French, Italian, Russian, Turkish,
-  Simplified Chinese, Japanese, Korean, and Arabic (which is also the right-to-left check). English stays the
-  source and the fallback for any missing string. More languages are a 1.0.x item.
+- **Languages:** Spanish, Portuguese, German, French, Italian, Polish, Russian, Ukrainian, Turkish, Simplified
+  Chinese, Japanese, Korean, and Arabic (which is also the right-to-left check), each with every string English has.
+  English stays the source. More languages are a 1.0.x item.
 - **Who translates:** agents, in this repository; no Transifex and no outside access. Each language gets a second,
   independent pass that checks meaning, length and the wallet's terms (a glossary is kept with the catalog), and
   the release notes say the translations are machine-made and that corrections are welcome as pull requests.
 - **Not slipping 11-30:** moving a screen's copy into the catalog changes no behavior, and English stays the
   default until a language is complete, so a half-converted app is always releasable. Each conversion pull
   request covers one screen area and waits for that area's open pull requests, so it does not collide with the
-  other lanes. Copy freezes on 11-27; a string changed after that ships in English until its translation lands.
+  other lanes. A string that is added or changed carries its translations (docs/design/LOCALIZATION.md, "Translations").
 - **If it slips:** the release candidate ships the languages that are complete and checked; the rest follow in
   1.0.x. Localization never holds the release candidate.
 

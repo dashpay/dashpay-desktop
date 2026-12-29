@@ -139,10 +139,11 @@ pub(crate) mod linux {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) use windows::command_line as windows_command_line;
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
+#[cfg_attr(test, allow(dead_code))]
 mod windows {
     use std::process::Command;
 

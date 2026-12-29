@@ -15,11 +15,16 @@
 // held identity keys (`identity.keys_missing`), and the lock report, which is the scenario's
 // (`World.cut`), not derived from the leases.
 
-import type { AppError, AppEvent, CommandArgs, CommandName, CommandResults } from "../api/generated/commands";
-import type { NetworkInfo, OpenedNetwork, AuthGrant, Budget, ContactDetailInfo, PaymentSourceName, ContactSummaryInfo, CredentialSpec, FlowKindName, GrantPurposeSpec, Lease, LockOutcome } from "../api/generated/types";
+import { shieldedSeam } from "./shieldedSeam";
+import { checkPin, DEVICE_SECRET, deviceUnlockStatus, phraseBackupFacts, pinProbeStatus, refuseWithoutWayBack, startOverDue, wayBackIn } from "./phone";
+import { isPinCredential, isWellFormedPin, pinCredential, pinOf } from "../app/deviceUnlock";
+import type { AppError, AppEvent, CommandArgs, CommandName, CommandResults, ShellEvent } from "../api/generated/commands";
+import type { MovePurposeName, TipKindName, NetworkInfo, OpenedNetwork, AuthGrant, Budget, ContactDetailInfo, PaymentSourceName, ContactSummaryInfo, CredentialSpec, FlowKindName, GrantPurposeSpec, Lease, LockOutcome, PhraseCheck } from "../api/generated/types";
 import { isCheckable } from "../api/lockReport";
 import { CREDITS_PER_DUFF } from "../api/pending";
 import { quickValue } from "../api/quickUnlock";
+import { PIN_ONLY } from "../tools/grant";
+import { EXP, isExperimentalEnabled } from "../settings/experimental";
 import type { DashPayEventPage, DashPayProfile, ProfileFieldName, CostTable, GrantAction, PrivateContactDetails, EligibilityName, UserHit, ScannedContactInfo } from "../api/generated/types";
 import { userLinkText } from "../contacts/add";
 import { CANDIDATE_GONE, MAX_FILE_BYTES } from "../dashpay/editProfile";
@@ -29,23 +34,26 @@ import { coinjoinHandlers, haltAll, mixerBusy } from "./coinjoin";
 import { governanceHandlers } from "./governance";
 import { dexHandlers } from "./dex";
 import { paymentRequestHandlers } from "./paymentRequests";
+import { exploreHandlers } from "./explore";
 import { giftCardsHandlers } from "./giftCards";
 import { marketplaceHandlers } from "./marketplace";
 import { tokenHandlers } from "./tokens";
 import { walletConnectHandlers } from "./walletconnect";
 import { addedVoters, masternodesHandlers, staleAddedVoter } from "./masternodes";
 import { sharedHandlers } from "./shared";
-import { advance, checkRegistration, checkUsername, claimPlan, costs, CREATE_CREDITS, existingNameQuote, failRun, fundable, invitationOf, platformQuote, registerNameCredits, registrationHandlers, shieldedOff, shieldedQuote, shieldedSpendsOff } from "./registration";
+import { advance, checkRegistration, checkUsername, claimPlan, dpnsUsernameValid, costs, CREATE_CREDITS, existingNameQuote, failRun, fundable, invitationOf, newNamesCost, platformQuote, registerNameCredits, registrationHandlers, shieldedOff, shieldedQuote, shieldedSpendsOff } from "./registration";
 import { connectHandlers, connectRoute, takeConnect } from "./connect";
+import { signHandlers, signRoute, takeSign } from "./sign";
 import { intake, routeLink, stashRoute } from "./links";
 import { normalizePhrase } from "../onboarding/words";
-import { sendHandlers, type Pair, type SendDeps } from "./send";
+import { paymentTerms, receiveAddress, sendHandlers, type Pair, type SendDeps } from "./send";
 import { toolsHandlers } from "./tools";
+import { trezorHandlers } from "./trezor";
 import { landHeldTopUp as landTopUp, topUpHandlers, type TopUpDeps } from "./topup";
 import { ratesHandlers } from "./rates";
 import { updatesHandlers } from "./updates";
 import { identitiesHandlers } from "./identities";
-import { FIXTURE_DATA_DIR, isClosed, restoreOnly, settingsHandlers } from "./settings";
+import { FIXTURE_DATA_DIR, FIXTURE_LOGS_DIR, isClosed, restoreOnly, settingsHandlers } from "./settings";
 import { offersEarlierRestore, storageInUseError, storeNotPrivateError, storeRefusedError, storeRestoreError, storeRetryError } from "./errors";
 import type { RestoredNetworkInfo } from "../api/storeOpen";
 import { AVATAR_PNG, emptyWallet, MAX_REPORT_WALLETS, type FixtureGrant, type World } from "./scenarios";
@@ -56,6 +64,10 @@ export interface Ctx {
   moveStage?: (stage: import("../api/generated/types").MoveStage) => void;
   world: World;
   emit(event: AppEvent): void;
+  /** An event of the shell (absent outside a page). */
+  emitShell?(event: ShellEvent): void;
+  /** Runs `then` as the call answers: at once, or when a held call is released. */
+  whenAnswered?(then: () => void): void;
   /** Quits and relaunches the page as `FixtureHandle.relaunch` does (absent outside a page). */
   relaunch?(): void;
 }
@@ -64,9 +76,10 @@ export type Handlers = { [K in CommandName]?: (args: CommandArgs[K], ctx: Ctx) =
 
 /** dw-app's `ProjectLinkName::url` table, for the fixture's failed opens. */
 const PROJECT_LINKS = {
-  sourceCode: "https://github.com/PastaPastaPasta/dashwallet-desktop",
-  issues: "https://github.com/PastaPastaPasta/dashwallet-desktop/issues",
+  sourceCode: "https://github.com/dashpay/dashpay-desktop",
+  issues: "https://github.com/dashpay/dashpay-desktop/issues",
   website: "https://www.dash.org",
+  webViewUpdate: "https://play.google.com/store/apps/details?id=com.google.android.webview",
 } as const;
 
 const fail = (code: AppError["code"], message: string, data: AppError["data"] = null): AppError => ({ code, message, data });
@@ -87,7 +100,7 @@ export function wallet(w: World, walletId: string) {
 }
 
 /** The wallet's DashPay state, for one of its identities. */
-function dashpay(w: World, walletId: string, identity?: string) {
+export function dashpay(w: World, walletId: string, identity?: string) {
   wallet(w, walletId);
   const dp = w.dashpayOf?.[walletId] ?? w.dashpay;
   if (identity !== undefined && !dp.identities.some((i) => i.identity === identity))
@@ -216,6 +229,7 @@ const COST_TABLE: CostTable = {
   creditsPerDuff: 1000,
   topUpFee: "50000000",
   topUpMinDuffs: 50_000,
+  platformTopUpReserve: "61500000",
   lowCredits: "1200000000",
   emptyCredits: "61330100",
 };
@@ -230,6 +244,8 @@ const KEY_TTL_SECS = 240;
 const grantInvalid = () => fail("platform.grant_invalid", "grant invalid");
 const grantExceeded = (needed: bigint, remaining: bigint) =>
   fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "credits", needed: String(needed), remaining: String(remaining) });
+const notDeviceProtected = () => fail("app.device_unlock_not_protected", "fixture: this vault is not protected by the phone's lock");
+const noScreenLock = () => fail("app.device_unlock_unavailable", "fixture: no secure screen lock");
 
 /** Not ended or revoked: a lock revokes it, an epoch change makes it need a grant. */
 const live = (l: Lease) => l.state.kind !== "ended" && l.state.kind !== "revoked";
@@ -257,7 +273,7 @@ function windowOpen(w: World): boolean {
 
 /** dw-vault's `window_purpose`: the window issues payments only. */
 function windowPurpose(p: GrantPurposeSpec): boolean {
-  return p.kind === "spend" || p.kind === "platformOp" || p.kind === "shieldPayment" || p.kind === "masternodeWithdraw";
+  return p.kind === "spend" || p.kind === "payment" || p.kind === "platformOp" || p.kind === "shieldPayment" || p.kind === "masternodeWithdraw";
 }
 
 /** What this set counts against the window: dw-vault's window purposes only, as `admit_window`. */
@@ -293,15 +309,37 @@ function checkCredential(w: World, credential: CredentialSpec, purposes: GrantPu
       p.kind === "governance" ||
       p.kind === "masternodeOp" ||
       p.kind === "appConnect" ||
-      p.kind === "appDisconnect",
+      p.kind === "appDisconnect" ||
+      p.kind === "appSign",
   );
-  if (credential.kind === "unencrypted" && w.lock.encrypted && (sensitive || w.lock.deviceUnlocked))
+  const scanOnly = purposes.every((p) => p.kind === "identityScan");
+  if (credential.kind === "unencrypted" && w.lock.encrypted && (sensitive || (w.lock.deviceUnlocked && !scanOnly)))
     throw fail("vault.credential_required", "the passphrase is required");
   const pays = purposes.some((p) => windowPurpose(p) || p.kind === "masternodeOp" || p.kind === "governance");
   if (credential.kind === "unencrypted" && w.lock.encrypted && w.lock.state === "unlocked" && pays && (w.paymentAuth || !windowCovers(w, purposes)))
     throw fail("vault.credential_required", "every payment needs authentication");
   switch (credential.kind) {
+    case "pin":
+      if (credential.forPassphrase) {
+        if (purposes.length !== 1 || purposes[0]?.kind !== "changeCredential") {
+          throw fail("invalid_argument", "the PIN conversion check requires a changeCredential grant");
+        }
+        if (w.phone?.recoveryUnfinished) {
+          throw fail("app.device_unlock_recovery_unfinished", "finish restoring this wallet before changing its unlock method");
+        }
+      }
+      checkPin(w, credential.pin);
+      w.lock = { ...w.lock, failedAttempts: 0 };
+      return;
+    case "biometric":
+      // A PIN wallet's biometric item: the prompt passed (fixture/index.ts shows it first). Secrets
+      // and the other purposes that need a credential take the PIN itself.
+      if (!w.phone?.pin) throw fail("app.pin_not_protected", "fixture: this wallet has no PIN");
+      if (purposes.some((p) => PIN_ONLY.has(p.kind))) throw fail("app.pin_required", "fixture: the PIN itself is required");
+      if (!w.lock.quickUnlockEnrolled || w.phone.pinDestroyed) throw fail("app.pin_biometric_unavailable", "fixture: no biometric item");
+      return;
     case "passphrase": {
+      if (w.phone?.pin) throw fail("app.pin_required", "fixture: this wallet takes its PIN");
       if (credential.passphrase !== w.passphrase) {
         // As `unlock` counts a wrong passphrase.
         const failedAttempts = w.lock.failedAttempts + 1;
@@ -334,6 +372,12 @@ function checkCredential(w: World, credential: CredentialSpec, purposes: GrantPu
       if (total > BigInt(w.spendLimitDuffs)) throw fail("vault.quick_unlock_limit_exceeded", "over limit", { kind: "limit", duffs: w.spendLimitDuffs });
       return;
     }
+    case "device":
+      // The phone's prompt passed (fixture/index.ts shows it first): its secret is the vault's.
+      if (!w.phone?.protected) throw notDeviceProtected();
+      if (w.phone.keyLost) throw fail("app.device_unlock_key_lost", "fixture: the phone lost the key");
+      w.lock = { ...w.lock, failedAttempts: 0 };
+      return;
     case "unencrypted":
       if (w.lock.state === "locked") throw fail("vault.locked", "vault locked");
       if (w.lock.state === "unlockedMixingOnly") throw fail("vault.mixing_only", "vault unlocked for mixing only");
@@ -348,20 +392,37 @@ export function authorizeSet(w: World, purposes: GrantPurposeSpec[], walletId: s
   if (purposes.length === 0) throw fail("invalid_argument", "no grant purpose");
   const unbound = purposes.find((p) => (p.kind !== "changeCredential") !== (walletId !== null));
   if (unbound) throw fail("invalid_argument", `a ${unbound.kind} grant ${walletId === null ? "needs a wallet id" : "is not bound to a wallet"}`);
+  // A payment is read as it stands now, before the credential is asked for.
+  const pays = purposes.map((p) => (p.kind === "payment" ? paymentTerms(w, walletId!, p.to) : undefined));
   checkCredential(w, credential, purposes);
   chargeWindow(w, credential, purposes);
   const expiresAt = secs(FIXTURE_NOW) + GRANT_TTL_SECS;
   const ownKey = keyless(w);
-  return purposes.map((purpose) => {
+  const unasked = credential.kind === "unencrypted" && w.lock.encrypted;
+  return purposes.map((purpose, i) => {
     const grant: AuthGrant = { id: freshId(w, "9a7e"), purpose, walletId, expiresAt, singleUse: true };
-    w.grants.push({ grant, used: false, ownKey });
+    w.grants.push({ grant, used: false, ownKey, unasked, ...(pays[i] !== undefined && { pays: pays[i] }) });
     return grant;
   });
+}
+
+/** `NetworkSession::require_asked`: a username or tokens go only under a grant a credential was
+ * given for, never one of the post-unlock window. */
+export function requireAsked(w: World, id: string) {
+  if (w.grants.some((g) => g.grant.id === id && g.unasked)) throw fail("platform.needs_grant", "a credential is needed for this", { kind: "needsGrant", purpose: "credits" });
 }
 
 /** dw-vault's `revoke`: a lock, or an unlock that installs the data key, ends every grant. */
 function revokeGrants(w: World) {
   w.grants = [];
+}
+
+/** `admit_move`: a payment's move to the Dash wallet is refused while the sync is not running or the wallet is scanned
+ * again, its grant unspent. A purpose left unsaid is a payment's. */
+export function refuseUnsynced(world: World, purpose: MovePurposeName | null | undefined): void {
+  const state = world.paymentSync ?? "ready";
+  if (purpose === "own" || state === "ready") return;
+  throw fail("platform.sync_not_ready", "the sync this payment waits for is not ready", { kind: "reason", reason: state });
 }
 
 /** `Vault::check_grant`: the unused grant `id` of `walletId` and of one of `kinds`, if a key
@@ -412,7 +473,7 @@ function newLease(ctx: Ctx, walletId: string, flow: FlowKindName, grants: Fixtur
     if (grant.purpose.kind === "platformOp") {
       budget("funding", String(grant.purpose.maxDuffs));
       budget("credits", grant.purpose.maxCredits);
-    } else if (grant.purpose.kind === "spend") budget("spend", String(grant.purpose.maxDuffs));
+    } else if (grant.purpose.kind === "spend" || grant.purpose.kind === "payment") budget("spend", String(grant.purpose.maxDuffs));
     else if (grant.purpose.kind === "masternodeOp") budget("masternode", String(grant.purpose.maxDuffs));
   }
   budgets.sort((a, b) => BUDGET_ORDER.indexOf(a.purpose) - BUDGET_ORDER.indexOf(b.purpose));
@@ -431,6 +492,8 @@ function newLease(ctx: Ctx, walletId: string, flow: FlowKindName, grants: Fixtur
     callRunning: false,
   };
   world.leases = [...world.leases, lease];
+  const pays = grants.find((g) => g.pays !== undefined)?.pays;
+  if (pays !== undefined) world.leasePays[lease.id] = pays;
   leaseChanged(ctx, lease);
   return [id, lease];
 }
@@ -492,8 +555,27 @@ function isIdentityId(s: string): boolean {
 function lookup(dp: DashPayWorld, username: string): UserHit | null {
   if (dp.searchOffline) throw fail("platform.unavailable", "DAPI did not answer");
   const label = username.trim().replace(/\.dash$/i, "").toLowerCase();
-  const hit = dp.directory.find((u) => u.username === label);
+  const hit = dp.directory.find((u) => u.username === label) ?? ownedByContact(dp, label);
   return hit ? { ...hit, relation: relationOf(dp, hit.identity) } : null;
+}
+
+/** A contact's own name, which the directory need not list. */
+function ownedByContact(dp: DashPayWorld, label: string): UserHit | undefined {
+  const c = dp.contacts.find((x) => x.summary.username === label)?.summary;
+  return c && { identity: c.contact, username: label, displayName: c.displayName, avatarUrl: null, relation: c.relation, unverified: false };
+}
+
+/** A name looked up and found with `owner` (`null`: no one) leaves every other contact who showed it
+ * (contact_names.rs `name_belongs_to`). */
+function takeName(ctx: Ctx, walletId: string, dp: DashPayWorld, username: string, owner: string | null) {
+  const label = username.trim().replace(/\.dash$/i, "").toLowerCase();
+  const lost = dp.contacts.filter((c) => c.summary.username === label && c.summary.contact !== owner);
+  if (lost.length === 0) return;
+  for (const c of lost) {
+    c.usernames = c.usernames.filter((n) => n !== label);
+    c.summary = { ...c.summary, username: c.usernames[0] ?? null };
+  }
+  ctx.emit({ kind: "platform", network: ctx.world.launch.network.dirName, walletId, change: { domain: "contacts", identity: dp.identities.find((i) => i.isMain)?.identity ?? "" } });
 }
 
 /** `verify_scanned`'s answer for the user `hit`, verified by `code`. */
@@ -617,10 +699,23 @@ function markRead(ctx: Ctx, walletId: string, dp: DashPayWorld, identity: string
  * enforced: the screens enforce their own (U-02 D8). Installing the data key ends the epoch
  * (dw-vault `install_key`): every grant goes, and every live lease needs a grant again, its key
  * dropped (the lease table's `epoch_changed`). */
-function unlock(ctx: Ctx, passphrase: string, state: "unlocked" | "unlockedMixingOnly") {
+/** `biometric`: the PIN wallet's biometric item (or slot B) released the secret: no PIN counted. */
+/** dw-app `refuse_typed`: a device-protected wallet takes no typed passphrase, and counts none. */
+function refuseTypedForDevice(world: World, passphrase: string): string {
+  if (world.phone?.protected && !world.phone.pin && world.lock.encrypted) throw fail("app.device_unlock_required", "fixture: this wallet unlocks with the device lock");
+  return passphrase;
+}
+
+function unlock(ctx: Ctx, passphrase: string, state: "unlocked" | "unlockedMixingOnly", biometric = false) {
   const { world } = ctx;
   if (world.lock.state === "noVault") throw fail("vault.no_vault", "no vault");
   if (!world.lock.encrypted) throw fail("vault.not_encrypted", "vault not encrypted");
+  // A PIN wallet takes its PIN (its own counter) or its biometric item, never a typed passphrase.
+  if (world.phone?.pin && !biometric) {
+    if (!isPinCredential(passphrase)) throw fail("app.pin_required", "fixture: this wallet opens with its PIN");
+    checkPin(world, pinOf(passphrase));
+  }
+  if (isPinCredential(passphrase) && !world.phone?.pin) throw fail("app.pin_not_protected", "fixture: this wallet has no PIN");
   if (passphrase !== world.passphrase) {
     const failedAttempts = world.lock.failedAttempts + 1;
     const retryAfterSecs = throttleWaitSecs(failedAttempts) || null;
@@ -638,7 +733,8 @@ function unlock(ctx: Ctx, passphrase: string, state: "unlocked" | "unlockedMixin
   const shielded = world.pending.shielded;
   if (state === "unlocked" && shielded && (shielded.account === "locked" || shielded.account === "mixingOnly")) shielded.account = "bound";
   setLock(ctx, state);
-  world.signingUntil = state === "unlocked" ? Date.now() + SIGNING_WINDOW_MS : null;
+  // A phone's window lasts until the lock or an away (shell::vault_lock::window_lasts); a computer's, five minutes.
+  world.signingUntil = state === "unlocked" ? (world.phone ? Number.POSITIVE_INFINITY : Date.now() + SIGNING_WINDOW_MS) : null;
   world.windowCharged = 0;
   return world.lock;
 }
@@ -658,9 +754,30 @@ function walletSummaryOf(world: World, w: World["wallets"][number]) {
   return { ...w.summary, dpnsUsername: dpnsOf(world, w.summary.walletId) };
 }
 
+/** The fixture's phrase checks (dw-app src/phrase_backup.rs): fixed positions, so tests can answer. */
+function phraseChecks(world: World) {
+  return (world.phraseChecks ??= { generated: {}, tickets: {}, next: 1 });
+}
+
+function issuePhraseCheck(world: World, phrase: string, walletId: string | null): PhraseCheck {
+  const checks = phraseChecks(world);
+  const count = phrase.split(" ").length;
+  const positions = [1, 4, 7, 10].map((p) => (p * count) / 12).map(Math.floor);
+  const ticket = `fixture-check-${checks.next++}`;
+  checks.tickets[ticket] = { phrase, positions, walletId };
+  return { ticket, positions };
+}
+
+export function recordPhraseBackup(world: World, walletId: string, state: "verified" | "pending") {
+  // What a full disk did not take counts until the app closes; the next record that is saved takes it along.
+  world.phraseBackupsSaved = world.phone?.recordFull ? (world.phraseBackupsSaved ?? { ...world.phraseBackups }) : undefined;
+  world.phraseBackups = { ...world.phraseBackups, [walletId]: state };
+}
+
 /** Adds the wallet of `phrase` (`NetworkSession::import_wallet`): a phrase of a watch-only wallet
  * gives it its keys back; one of a wallet with keys is `wallet_already_exists`. */
 function importWallet(ctx: Ctx, phrase: string, name: string | null): string {
+  refuseWithoutWayBack(ctx.world);
   const { world } = ctx;
   if (world.lock.state === "noVault") throw fail("vault.no_vault", "no vault");
   if (world.lock.state === "locked") throw fail("vault.locked", "vault locked");
@@ -671,7 +788,7 @@ function importWallet(ctx: Ctx, phrase: string, name: string | null): string {
     throw fail("invalid_argument", "a wallet name is 1 to 64 characters");
   }
   const normalized = normalizePhrase(phrase);
-  const known = Object.entries(world.phrases).find(([, p]) => p === normalized)?.[0];
+  const known = Object.entries({ ...world.sealedPhrases, ...world.phrases }).find(([, p]) => p === normalized)?.[0];
   const walletId = known ?? walletIdOf(normalized);
   const existing = world.wallets.find((x) => x.summary.walletId === walletId);
   if (existing && !existing.summary.watchOnly) throw fail("wallet_already_exists", "wallet already exists");
@@ -683,6 +800,11 @@ function importWallet(ctx: Ctx, phrase: string, name: string | null): string {
   }
   world.phrases[walletId] = normalized;
   world.lock = { ...world.lock, walletsWithSecrets: [...new Set([...world.lock.walletsWithSecrets, walletId])].sort() };
+  // Checked when generated here, "Later" when generated and not checked, a restore otherwise.
+  const generated = phraseChecks(world).generated;
+  const checked = generated[normalized];
+  delete generated[normalized];
+  recordPhraseBackup(world, walletId, checked === false ? "pending" : "verified");
   ctx.emit(existing ? { kind: "walletLoadChanged", network, walletId, loaded: true } : { kind: "walletCreated", network, walletId });
   return walletId;
 }
@@ -715,12 +837,12 @@ const checkContact: SendDeps["checkContact"] = (w, walletId, r, stage, amount) =
 /** A contact payment's lease (DP3-01 D5): an `acceptAndPay` or `contactPayment` lease of the
  * wallet with a Spend budget (else `send.grant_invalid`); revoked is `send.cancelled`; the charge
  * must fit what is left (`send.grant_exceeded`). */
-const chargeLease: SendDeps["chargeLease"] = (ctx, walletId, id, outflow) => {
+const chargeLease: SendDeps["chargeLease"] = (ctx, walletId, id, outflow, pays) => {
   const key = leaseKey(id);
   if (key === null) return false;
   const lease = ctx.world.leases.find((l) => l.id === ctx.world.flowLeases[key] && l.walletId === walletId);
   const spend = lease?.budgets.find((b) => b.purpose === "spend");
-  if (!lease || !spend || (lease.flow !== "acceptAndPay" && lease.flow !== "contactPayment") || lease.state.kind === "ended") throw fail("send.grant_invalid", "grant invalid");
+  if (!lease || !spend || (lease.flow !== "acceptAndPay" && lease.flow !== "contactPayment") || lease.state.kind === "ended" || ctx.world.leasePays[lease.id] !== pays) throw fail("send.grant_invalid", "grant invalid");
   if (lease.state.kind === "revoked") throw fail("send.cancelled", "cancelled");
   if (lease.state.kind === "needsGrant") throw fail("send.vault_locked", "vault locked");
   const remaining = Number(spend.ceiling) - Number(spend.spent);
@@ -763,7 +885,7 @@ export function payoutOnContact(ctx: Ctx, walletId: string, pair: Pair, c: Conta
 
 const sendDeps: SendDeps = {
   wallet,
-  spendGrant: (w, id, walletId) => checkGrant(w, id, walletId, ["spend"]),
+  paymentGrant: (w, id, walletId) => checkGrant(w, id, walletId, ["payment"]),
   useGrant,
   checkContact,
   chargeLease,
@@ -819,10 +941,19 @@ export function restoredNetwork(world: World): RestoredNetworkInfo {
 
 const send = sendHandlers(sendDeps);
 
+function previewTip({ walletId, identity, kind }: CommandArgs["dashpay_preview_tip_address"], ctx: Ctx): string {
+  const dp = dashpay(ctx.world, walletId, identity);
+  const w = wallet(ctx.world, walletId);
+  if (kind === "core") return receiveAddress(w, w.receive.issued + 1, null).address;
+  if (kind === "platform") return "tdash1" + "q".repeat(30) + String(dp.platformTipIndex ?? 0).padStart(8, "0");
+  return shieldedSeam.tipAddress(ctx, walletId);
+}
+
 export const HANDLERS: Handlers = {
   // Pay and Receive (U-03): send.ts.
   ...send,
   ...giftCardsHandlers(send),
+  ...exploreHandlers(),
   ...marketplaceHandlers({
     fail,
     wallet,
@@ -832,8 +963,13 @@ export const HANDLERS: Handlers = {
       return me;
     },
     writeLease,
+    requireAsked,
     isIdentityId,
-    domainOwner: (w, walletId, label) => dashpay(w, walletId).directory.find((u) => u.username === label)?.identity ?? null,
+    ownIdentity: (w, walletId, identity) => dashpay(w, walletId).identities.find((i) => i.identity === identity) ?? null,
+    domainOwner: (w, walletId, label) => {
+      const dp = dashpay(w, walletId);
+      return dp.identities.find((i) => i.names.some((n) => n.toLowerCase() === label))?.identity ?? dp.directory.find((u) => u.username === label)?.identity ?? null;
+    },
   }),
   ...tokenHandlers({ fail, wallet, identityOf: (w, walletId, identity) => dashpay(w, walletId, identity) }),
   ...dexHandlers(send),
@@ -843,6 +979,7 @@ export const HANDLERS: Handlers = {
   ...toolsHandlers({ wallet, grant: checkGrant, useGrant }),
   // Settings (U-04): settings.ts.
   ...settingsHandlers({ wallet, grant: checkGrant, useGrant, dpnsOf }),
+  ...trezorHandlers(),
   ...scanHandlers(),
   // CoinJoin (U-06): coinjoin.ts.
   ...coinjoinHandlers({ wallet, grant: checkGrant, useGrant }),
@@ -858,6 +995,7 @@ export const HANDLERS: Handlers = {
   // Settings ▸ Advanced ▸ Identities (DP6-01): identities.ts.
   ...identitiesHandlers({ dashpay, grant: checkGrant, useGrant }),
   ...connectHandlers({ wallet, dashpay, grant: checkGrant, useGrant }),
+  ...signHandlers({ wallet, dashpay, grant: checkGrant, useGrant }),
   // Prices in fiat (MP-01): rates.ts.
   ...ratesHandlers(),
   ...updatesHandlers(),
@@ -873,6 +1011,11 @@ export const HANDLERS: Handlers = {
     world.linksOpened = [...(world.linksOpened ?? []), link];
     if (world.linkOpenFails) throw fail("app.browser_open", "no browser", { kind: "link", url: PROJECT_LINKS[link] });
     return null;
+  },
+  open_logs_directory: (_, { world }) => {
+    if (world.logsFolderFails === "noFolder") throw fail("app.folder_open", "fixture: the logs folder could not be made");
+    world.logsOpened = (world.logsOpened ?? 0) + 1;
+    return { path: FIXTURE_LOGS_DIR, opened: world.logsFolderFails !== "noFileManager" };
   },
   protocol_compatibility: (_, { world }) => world.protocolCompatibility ?? { networkVersion: 15, supportedVersion: 15 },
   open_network: (_, { world }) => {
@@ -911,8 +1054,101 @@ export const HANDLERS: Handlers = {
     const left = (world.throttledUntil ?? 0) - Date.now();
     return left > 0 ? { ...world.lock, retryAfterSecs: Math.ceil(left / 1000) } : world.lock;
   },
-  unlock: ({ passphrase }, ctx) => unlock(ctx, passphrase, "unlocked"),
-  unlock_mixing_only: ({ passphrase }, ctx) => unlock(ctx, passphrase, "unlockedMixingOnly"),
+  unlock: ({ passphrase }, ctx) => unlock(ctx, refuseTypedForDevice(ctx.world, passphrase), "unlocked"),
+  unlock_mixing_only: ({ passphrase }, ctx) => unlock(ctx, refuseTypedForDevice(ctx.world, passphrase), "unlockedMixingOnly"),
+  // The phone's device unlock and biometric unlock (docs/design/MOBILE-UNLOCK.md, fixture/phone.ts):
+  // the fixture keeps slot B as `quickUnlockEnrolled`; fixture/index.ts shows the system prompt
+  // before these run and ends the call there when the prompt fails.
+  device_unlock_status: (_, { world }) => deviceUnlockStatus(world),
+  device_unlock_pin_probe: (_, { world }) => pinProbeStatus(world),
+  // dw-app `reset_pin_with_biometric`: only for a PIN the phone dropped, behind the biometric prompt.
+  reset_pin_with_biometric: ({ newPin }, { world }) => {
+    const phone = world.phone;
+    if (!phone?.pin) throw fail("app.pin_not_protected", "fixture: this wallet has no PIN");
+    if (!phone.pinInvalidated) throw fail("app.pin_required", "fixture: the PIN still opens this wallet");
+    if (!world.lock.quickUnlockEnrolled) throw fail("app.pin_biometric_unavailable", "fixture: no biometric item");
+    if (!isWellFormedPin(newPin)) throw fail("app.pin_rejected", "fixture: a PIN is six or four digits");
+    world.passphrase = pinCredential(newPin);
+    phone.pinInvalidated = false;
+    phone.pinFailed = 0;
+    phone.pinWaitUntil = null;
+    return deviceUnlockStatus(world);
+  },
+  // dw-app `replace_lost_pin`: the phone's own lock first (fixture/index.ts), then the new PIN.
+  replace_lost_pin: ({ newPin }, { world }) => {
+    const phone = world.phone;
+    const way = wayBackIn(world);
+    if (!phone || way === "open") throw fail("app.pin_required", "fixture: the wallet still opens");
+    if (way === "phrase") throw fail("app.restore_needed", "fixture: a new PIN takes the recovery phrase here");
+    if (!isWellFormedPin(newPin)) throw fail("app.pin_rejected", "fixture: a PIN is six or four digits");
+    if (phone.vaultFull) {
+      // The new PIN's slot stands beside a vault that may not take it: `pinUnproven`.
+      Object.assign(phone, { pin: true, protected: false, keyLost: false, pinInvalidated: false, pinUnproven: true });
+      throw fail("app.new_pin_unsaved", "fixture: the vault can't be written");
+    }
+    Object.assign(phone, { pin: true, protected: false, keyLost: false, pinInvalidated: false, pinUnproven: false, pinFailed: 0, pinWaitUntil: null, newPinStays: false });
+    world.passphrase = pinCredential(newPin);
+    return deviceUnlockStatus(world);
+  },
+  unlock_with_device: ({ mixingOnly }, ctx) => {
+    const phone = ctx.world.phone;
+    if (!phone?.protected) throw notDeviceProtected();
+    if (phone.keyLost) throw fail("app.device_unlock_key_lost", "fixture: the phone lost the key");
+    return unlock(ctx, DEVICE_SECRET, mixingOnly ? "unlockedMixingOnly" : "unlocked");
+  },
+  create_vault_with_device: (_, ctx) => {
+    const { world } = ctx;
+    if (world.lock.state !== "noVault") throw fail("vault.already_exists", "vault already exists");
+    if (!world.phone || world.phone.lock === "none") throw noScreenLock();
+    // As dw-app maps the store's `unavailable: noHardware` (`app.device_unlock_unsupported`).
+    if (world.phone.noHardware) throw fail("app.device_unlock_unsupported", "fixture: no secure hardware");
+    world.phone.protected = true;
+    world.phone.keyLost = false;
+    world.passphrase = DEVICE_SECRET;
+    world.lock = { ...world.lock, encrypted: true, quickUnlockEnrolled: false, failedAttempts: 0, retryAfterSecs: null, walletsWithSecrets: [] };
+    // dw-app: a vault made here has no earlier list to take.
+    world.phraseBackupsMigrated = true;
+    setLock(ctx, "unlocked");
+    return world.lock;
+  },
+  add_passphrase: ({ newPassphrase }, ctx) => {
+    const { world } = ctx;
+    if (!world.phone?.protected) throw notDeviceProtected();
+    if (world.phone.recoveryUnfinished) throw fail("app.device_unlock_recovery_unfinished", "finish restoring this wallet before changing its unlock method");
+    if (newPassphrase === "") throw fail("vault.passphrase_rejected", "the passphrase is empty");
+    if (world.changeUnclear) throw fail("vault.change_unclear", "the vault may have changed");
+    world.passphrase = newPassphrase;
+    world.phone.protected = false;
+    // Set a PIN (Security ▸ Advanced) moves a device-protected wallet to a PIN the same way.
+    world.phone.pin = isPinCredential(newPassphrase);
+    endVaultEpoch(ctx, "passphraseChange");
+    return world.lock;
+  },
+  recover_with_device: ({ walletId, mnemonic, bip39Passphrase }, ctx) => {
+    if (!ctx.world.phone || ctx.world.phone.lock === "none") throw noScreenLock();
+    const recovered = HANDLERS.recover_with_mnemonic!({ walletId, mnemonic, bip39Passphrase, newPassphrase: DEVICE_SECRET }, ctx);
+    ctx.world.phone.protected = true;
+    ctx.world.phone.keyLost = false;
+    ctx.world.lock = { ...ctx.world.lock, quickUnlockEnrolled: false };
+    return recovered;
+  },
+  enroll_biometric_unlock: ({ grantId }, { world }) => {
+    if (world.lock.state === "noVault") throw fail("vault.no_vault", "no vault");
+    if (!world.lock.encrypted) throw fail("vault.not_encrypted", "vault not encrypted");
+    if (!credentialGrant(world, grantId)) throw fail("vault.grant_invalid", "grant invalid");
+    useGrant(world, grantId);
+    world.lock = { ...world.lock, quickUnlockEnrolled: true };
+    return deviceUnlockStatus(world);
+  },
+  unlock_with_biometrics: ({ mixingOnly }, ctx) => {
+    if (ctx.world.phone?.pin && (!ctx.world.lock.quickUnlockEnrolled || ctx.world.phone.pinDestroyed)) throw fail("app.pin_biometric_unavailable", "fixture: no biometric item");
+    if (!ctx.world.lock.encrypted || !ctx.world.lock.quickUnlockEnrolled) throw fail("app.device_unlock_not_protected", "biometric unlock is not on");
+    return unlock(ctx, ctx.world.passphrase, mixingOnly ? "unlockedMixingOnly" : "unlocked", true);
+  },
+  remove_biometric_unlock: (_, { world }) => {
+    world.lock = { ...world.lock, quickUnlockEnrolled: false };
+    return deviceUnlockStatus(world);
+  },
   lock: (_, ctx) => lockVault(ctx, false),
   // dw-engine `auto_lock_vault`: while a wallet mixes, the vault locks for everything but mixing.
   auto_lock: (_, ctx) => lockVault(ctx, Object.keys(ctx.world.coinjoin.mixers).some((id) => mixerBusy(ctx.world, id))),
@@ -920,15 +1156,51 @@ export const HANDLERS: Handlers = {
   create_vault: ({ passphrase }, ctx) => {
     const { world } = ctx;
     if (world.lock.state !== "noVault") throw fail("vault.already_exists", "vault already exists");
+    if (isPinCredential(passphrase) && world.phone?.noHardware) throw fail("app.pin_unavailable", "fixture: this phone can't keep an app PIN");
     if (passphrase !== null) world.passphrase = passphrase;
-    world.lock = { ...world.lock, encrypted: passphrase !== null, failedAttempts: 0, retryAfterSecs: null, walletsWithSecrets: [] };
+    if (world.phone) {
+      world.phone.protected = false;
+      world.phone.pin = isPinCredential(passphrase);
+    }
+    world.lock = { ...world.lock, encrypted: passphrase !== null, quickUnlockEnrolled: false, failedAttempts: 0, retryAfterSecs: null, walletsWithSecrets: [] };
+    world.phraseBackupsMigrated = true;
     setLock(ctx, passphrase === null ? "noKeys" : "unlocked");
     return world.lock;
   },
   generate_mnemonic: ({ wordCount, language }, { world }) => {
     if (world.restored) throw restoreOnly();
     if (language !== "english" || (wordCount !== 12 && wordCount !== 24)) throw fail("invalid_argument", "the fixture makes English phrases of 12 or 24 words");
-    return wordCount === 12 ? CREATED_12 : CREATED_24;
+    const phrase = wordCount === 12 ? CREATED_12 : CREATED_24;
+    phraseChecks(world).generated[phrase] = false;
+    return phrase;
+  },
+  phrase_backups: (_, { world }) => Object.entries(phraseBackupFacts(world)).map(([walletId, state]) => ({ walletId, state })),
+  drop_phrase_check: ({ ticket }, { world }) => {
+    delete phraseChecks(world).tickets[ticket];
+    return null;
+  },
+  check_new_phrase: ({ phrase }, { world }) => {
+    const normalized = normalizePhrase(phrase);
+    if (!(normalized in phraseChecks(world).generated)) throw fail("invalid_argument", "not a phrase this app generated");
+    return issuePhraseCheck(world, normalized, null);
+  },
+  confirm_phrase_backup: ({ ticket, words }, { world }) => {
+    const checks = phraseChecks(world);
+    const check = checks.tickets[ticket];
+    delete checks.tickets[ticket];
+    if (!check) throw fail("invalid_argument", "no such phrase check");
+    const all = check.phrase.split(" ");
+    if (words.length !== check.positions.length || check.positions.some((p, i) => all[p] !== words[i].trim().toLowerCase())) throw fail("invalid_argument", "the words do not match the phrase");
+    if (!check.walletId) return (checks.generated[check.phrase] = true);
+    recordPhraseBackup(world, check.walletId, "verified");
+    return !world.phone?.recordFull;
+  },
+  adopt_phrase_backups: ({ later }, { world }) => {
+    if (!world.phraseBackupsMigrated) {
+      for (const id of world.lock.walletsWithSecrets) if (!world.phraseBackups?.[id]) recordPhraseBackup(world, id, later.includes(id) ? "pending" : "verified");
+      world.phraseBackupsMigrated = true;
+    }
+    return Object.entries(phraseBackupFacts(world)).map(([walletId, state]) => ({ walletId, state }));
   },
   check_mnemonic: ({ phrase }) => checkPhrase(phrase),
   reveal_mnemonic: ({ walletId, grantId }, { world }) => {
@@ -936,21 +1208,63 @@ export const HANDLERS: Handlers = {
     useGrant(world, grantId);
     const phrase = world.phrases[walletId];
     if (!phrase) throw fail("vault.no_secret", "no secret for this wallet");
-    return { phrase, bip39Passphrase: "" };
+    return { phrase, bip39Passphrase: world.bip39Passphrases?.[walletId] ?? "", check: issuePhraseCheck(world, phrase, walletId) };
+  },
+  // dw-app `reveal_lost_phrase`: the phone's own lock first (fixture/index.ts).
+  reveal_lost_phrase: ({ walletId }, { world }) => {
+    const phone = world.phone;
+    const way = wayBackIn(world);
+    if (way === "phrase") throw fail("app.restore_needed", "fixture: this takes the recovery phrase here");
+    if (!phone || way === "open" || phraseBackupFacts(world)[walletId] !== "pending") throw fail("app.pin_required", "fixture: this phrase takes the PIN");
+    phone.newPinStays = true;
+    const phrase = world.phrases[walletId];
+    if (!phrase) throw fail("vault.no_secret", "no secret for this wallet");
+    return { phrase, bip39Passphrase: world.bip39Passphrases?.[walletId] ?? "", check: issuePhraseCheck(world, phrase, walletId) };
   },
   recover_with_mnemonic: ({ walletId, mnemonic, newPassphrase }, ctx) => {
     const { world } = ctx;
     if (world.lock.state === "noVault") throw fail("vault.no_vault", "no vault");
     if (world.phrases[walletId] !== normalizePhrase(mnemonic)) throw fail("vault.recovery_mismatch", "the phrase does not derive this wallet");
+    // dw-vault: only a wallet whose seed the vault holds replaces it.
+    if (!world.lock.walletsWithSecrets.includes(walletId)) throw fail("vault.recovery_mismatch", "the vault holds no seed for this wallet");
+    recordPhraseBackup(world, walletId, "verified");
     const walletsWithoutSecrets = world.lock.walletsWithSecrets.filter((w) => w !== walletId);
     for (const w of world.wallets)
       if (walletsWithoutSecrets.includes(w.summary.walletId)) w.summary = { ...w.summary, watchOnly: true, hasMnemonic: false };
     world.phrases = { [walletId]: world.phrases[walletId] };
     world.passphrase = newPassphrase;
+    if (world.phone) {
+      world.phone.protected = false;
+      world.phone.pin = isPinCredential(newPassphrase);
+    }
     // A new vault: no grant or lease of the old one survives (E0-13 D3: `recoverWithMnemonic` revokes every lease).
     revokeGrants(world);
     for (const lease of world.leases.filter(live)) setLease(ctx, { ...lease, state: { kind: "revoked", cause: "passphraseChange" }, keyExpiresInSecs: null });
-    world.lock = { ...world.lock, encrypted: true, quickUnlockEnrolled: false, legacyQuickUnlock: false, failedAttempts: 0, retryAfterSecs: null, walletsWithSecrets: [walletId] };
+    // The replaced vault stays beside the new one (`vault.dwv.replaced-*`).
+    const replacedVaultCopies = (world.lock.replacedVaultCopies ?? 0) + 1;
+    world.lock = { ...world.lock, encrypted: true, quickUnlockEnrolled: false, legacyQuickUnlock: false, failedAttempts: 0, retryAfterSecs: null, walletsWithSecrets: [walletId], replacedVaultCopies };
+    setLock(ctx, "unlocked");
+    for (const id of walletsWithoutSecrets) ctx.emit({ kind: "walletLoadChanged", network: world.launch.network.dirName, walletId: id, loaded: true });
+    return { status: world.lock, walletsWithoutSecrets };
+  },
+  // dw-app `start_over_with_pin`: the same with no wallet carried over.
+  start_over_with_pin: ({ pin }, ctx) => {
+    const { world } = ctx;
+    const phone = world.phone;
+    if (!startOverDue(world)) throw fail(wayBackIn(world) === "open" ? "app.pin_required" : "app.restore_needed", "fixture: only the recovery phrase opens this wallet");
+    if (!phone || phone.lock === "none") throw noScreenLock();
+    if (phone.osTooOld) throw fail("app.device_unlock_unsupported", "fixture: this phone's lock can't be asked");
+    if (!isWellFormedPin(pin)) throw fail("app.pin_rejected", "fixture: a PIN is six or four digits");
+    const walletsWithoutSecrets = world.lock.walletsWithSecrets;
+    for (const w of world.wallets)
+      if (walletsWithoutSecrets.includes(w.summary.walletId)) w.summary = { ...w.summary, watchOnly: true, hasMnemonic: false };
+    world.sealedPhrases = { ...world.sealedPhrases, ...world.phrases };
+    world.phrases = Object.fromEntries(Object.entries(world.phrases).filter(([id]) => !walletsWithoutSecrets.includes(id)));
+    world.passphrase = pinCredential(pin);
+    Object.assign(phone, { pinInvalidated: false, pinFailed: 0, pinWaitUntil: null });
+    revokeGrants(world);
+    const replacedVaultCopies = (world.lock.replacedVaultCopies ?? 0) + 1;
+    world.lock = { ...world.lock, failedAttempts: 0, retryAfterSecs: null, walletsWithSecrets: [], replacedVaultCopies };
     setLock(ctx, "unlocked");
     for (const id of walletsWithoutSecrets) ctx.emit({ kind: "walletLoadChanged", network: world.launch.network.dirName, walletId: id, loaded: true });
     return { status: world.lock, walletsWithoutSecrets };
@@ -963,6 +1277,7 @@ export const HANDLERS: Handlers = {
     if (!credentialGrant(world, grantId)) throw fail("vault.grant_invalid", "grant invalid");
     if (newPassphrase === "") throw fail("vault.passphrase_rejected", "the passphrase is empty");
     useGrant(world, grantId);
+    if (world.changeUnclear) throw fail("vault.change_unclear", "the vault may have changed");
     world.passphrase = newPassphrase;
     world.lock = { ...world.lock, quickUnlockEnrolled: false, legacyQuickUnlock: false };
     endVaultEpoch(ctx, "passphraseChange");
@@ -974,10 +1289,22 @@ export const HANDLERS: Handlers = {
     const { world } = ctx;
     if (world.lock.state === "noVault") throw fail("vault.no_vault", "no vault");
     if (!world.lock.encrypted) throw fail("vault.not_encrypted", "vault not encrypted");
-    // DEC-134: a wrong old passphrase counts like a wrong unlock and revokes nothing.
-    checkCredential(world, { kind: "passphrase", passphrase: oldPassphrase }, []);
+    // DEC-134: a wrong old passphrase counts like a wrong unlock and revokes nothing. Old and new may
+    // each be a PIN (change PIN, PIN ⇄ passphrase).
+    if (world.phone?.recoveryUnfinished && isPinCredential(oldPassphrase) && !isPinCredential(newPassphrase)) {
+      throw fail("app.device_unlock_recovery_unfinished", "finish restoring this wallet before changing its unlock method");
+    }
+    checkCredential(world, isPinCredential(oldPassphrase) ? { kind: "pin", pin: pinOf(oldPassphrase) } : { kind: "passphrase", passphrase: oldPassphrase }, []);
     if (newPassphrase === "") throw fail("vault.passphrase_rejected", "the passphrase is empty");
+    if (isPinCredential(newPassphrase) && !isWellFormedPin(pinOf(newPassphrase))) throw fail("app.pin_rejected", "fixture: a PIN is six or four digits");
+    if (world.changeUnclear) throw fail("vault.change_unclear", "the vault may have changed");
     world.passphrase = newPassphrase;
+    // PIN ⇄ passphrase (Security ▸ Advanced): the new credential says which the wallet is now; a
+    // passphrase drops the PIN's biometric item.
+    if (world.phone) {
+      world.phone.pin = isPinCredential(newPassphrase);
+      if (!world.phone.pin && isPinCredential(oldPassphrase)) world.lock = { ...world.lock, quickUnlockEnrolled: false };
+    }
     world.lock = { ...world.lock, quickUnlockEnrolled: false, legacyQuickUnlock: false };
     endVaultEpoch(ctx, "passphraseChange");
     return world.lock;
@@ -1011,7 +1338,7 @@ export const HANDLERS: Handlers = {
     world.lock = { ...world.lock, quickUnlockEnrolled: false, legacyQuickUnlock: false };
     return world.lock;
   },
-  unlock_with_device: (_, ctx) => {
+  quick_unlock: (_, ctx) => {
     const { world } = ctx;
     if (world.lock.state !== "locked") throw fail("vault.credential_required", "wallet not locked");
     checkCredential(world, { kind: "quickUnlock" }, []);
@@ -1030,7 +1357,7 @@ export const HANDLERS: Handlers = {
       lastPassphraseAt: world.lastPassphraseAt ?? null,
       signingWindowOpen: windowOpen(world),
       signingWindowRemainingDuffs: windowOpen(world) && !world.spendLimitUnreadable ? Math.max(0, world.spendLimitDuffs - (world.windowCharged ?? 0)) : null,
-      signingWindowSecs: SIGNING_WINDOW_MS / 1000,
+      signingWindowSecs: world.phone ? 0 : SIGNING_WINDOW_MS / 1000,
       spendLimitUnreadable: unreadable,
     };
   },
@@ -1049,7 +1376,7 @@ export const HANDLERS: Handlers = {
       lastPassphraseAt: world.lastPassphraseAt ?? null,
       signingWindowOpen: windowOpen(world),
       signingWindowRemainingDuffs: windowOpen(world) ? Math.max(0, spendLimitDuffs - (world.windowCharged ?? 0)) : null,
-      signingWindowSecs: SIGNING_WINDOW_MS / 1000,
+      signingWindowSecs: world.phone ? 0 : SIGNING_WINDOW_MS / 1000,
       spendLimitUnreadable: false,
     };
   },
@@ -1057,12 +1384,17 @@ export const HANDLERS: Handlers = {
     const { world } = ctx;
     if (world.lock.state === "noVault") return world.lock;
     if (world.lock.walletsWithSecrets.length > 0) throw fail("vault.not_empty", "the vault still holds wallet secrets");
-    if (world.lock.encrypted && credential.kind !== "passphrase") throw fail("vault.credential_required", "the passphrase is required");
+    if (world.lock.encrypted && credential.kind !== "passphrase" && credential.kind !== "device" && credential.kind !== "pin" && credential.kind !== "biometric") throw fail("vault.credential_required", "the passphrase is required");
+    if (world.phone?.pin && credential.kind === "biometric") throw fail("app.pin_required", "fixture: Wipe takes the PIN itself");
     checkCredential(world, credential, []);
     endVaultEpoch(ctx, "passphraseChange");
     world.passphrase = "";
+    if (world.phone) {
+      world.phone.protected = false;
+      world.phone.pin = false;
+    }
     world.paymentAuth = true;
-    world.lock = { ...world.lock, encrypted: false, quickUnlockEnrolled: false, legacyQuickUnlock: false, failedAttempts: 0, retryAfterSecs: null, walletsWithSecrets: [] };
+    world.lock = { ...world.lock, encrypted: false, quickUnlockEnrolled: false, legacyQuickUnlock: false, failedAttempts: 0, retryAfterSecs: null, walletsWithSecrets: [], ...(world.phone ? { replacedVaultCopies: 0 } : {}) };
     setLock(ctx, "noVault");
     return world.lock;
   },
@@ -1075,8 +1407,8 @@ export const HANDLERS: Handlers = {
   },
   // NetworkSession::begin_flow: every grant checked before any is redeemed (lease/session.rs
   // `issue`): unused, the wallet's, usable by a key, one per kind, of a kind the flow allows (a
-  // `platformOp`, and for "Accept and pay" a `spend` too; a contact payment's only a `spend`; the
-  // masternode flows' one `governance` or `masternodeOp`, MG-05).
+  // `platformOp`, and for "Accept and pay" a `payment` or a `spend` too; a contact payment's only one of
+  // those two; the masternode flows' one `governance` or `masternodeOp`, MG-05).
   begin_flow: ({ walletId, flow, grants, source }, ctx) => {
     const { world } = ctx;
     wallet(world, walletId);
@@ -1088,9 +1420,9 @@ export const HANDLERS: Handlers = {
       throw fail("invalid_argument", "the payment source does not fit the flow");
     const kinds: GrantPurposeSpec["kind"][] =
       flow === "acceptAndPay"
-        ? ["platformOp", "spend"]
+        ? ["platformOp", "payment", "spend"]
         : flow === "contactPayment"
-          ? ["spend"]
+          ? ["payment", "spend"]
           : flow === "voting"
             ? ["governance"]
             : flow === "masternodeRegistration" ||
@@ -1128,9 +1460,9 @@ export const HANDLERS: Handlers = {
   // The shell (U-01): links are queued already routed (FixtureHandle.deliverLinks).
   take_links: ({ network }, { world }) => {
     if (network !== world.launch.network.dirName) throw fail("invalid_argument", `not the window's network: ${network}`);
-    return world.links.splice(0).map((route) => takeConnect(world, intake(world.stash, route, hasWallet(world))));
+    return world.links.splice(0).map((route) => takeSign(world, takeConnect(world, intake(world.stash, route, hasWallet(world)))));
   },
-  route_link: ({ text }, { world }) => takeConnect(world, connectRoute(text) ?? intake(world.stash, routeLink(text), hasWallet(world))),
+  route_link: ({ text }, { world }) => takeSign(world, takeConnect(world, connectRoute(text) ?? signRoute(text) ?? intake(world.stash, routeLink(text), hasWallet(world)))),
   // The link stash (DP5-01): its entries without their text.
   stashed_links: (_, { world }) => world.stash.map((s) => s.info),
   open_stashed_link: ({ linkId }, { world }) => {
@@ -1149,8 +1481,8 @@ export const HANDLERS: Handlers = {
   },
   stash_invitation: ({ link }, { world }) => {
     const route = routeLink(link);
-    // invitations.rs: other text is `InvitationError::Invalid`.
-    if (route.kind !== "invitation") throw fail("invitation.invalid", "not an invitation link");
+    // invitations.rs: other text, or a link with a control character, is `InvitationError::Invalid`.
+    if (route.kind !== "invitation" || /\p{Cc}/u.test(link.trim())) throw fail("invitation.invalid", "not an invitation link");
     return stashRoute(world.stash, route).id;
   },
   dismiss_stashed_link: ({ linkId }, { world }) => {
@@ -1164,12 +1496,17 @@ export const HANDLERS: Handlers = {
   },
   shell_sync: ({ sync }, { world }) => {
     world.shellSync = sync;
-    if (sync.secretShown && world.captureUnavailable) throw fail("app.screen_capture_unavailable", "unsupported: not available");
+    if (world.captureUnavailable && sync.secretShown) throw fail("app.screen_capture_unavailable", "unsupported: screenshots cannot be blocked here");
     return null;
   },
 
   // Wallets and chain
   list_wallets: (_, { world }) => world.wallets.filter((x) => !isClosed(world, x.summary.walletId)).map((x) => walletSummaryOf(world, x)),
+  wallet_names: (_, { world }) =>
+    world.wallets
+      .filter((x) => !isClosed(world, x.summary.walletId))
+      .map((x) => walletSummaryOf(world, x))
+      .map(({ walletId, name, customName, dpnsUsername }) => ({ walletId, name, customName, dpnsUsername })),
   wallet_info: ({ walletId }, { world }) => walletSummaryOf(world, wallet(world, walletId)),
   balance: ({ walletId }, { world }) => wallet(world, walletId).summary.balances,
   wallet_scan_height: ({ walletId }, { world }) => {
@@ -1179,6 +1516,10 @@ export const HANDLERS: Handlers = {
   },
   import_wallet: ({ mnemonic, options }, ctx) => importWallet(ctx, mnemonic, options.name),
   sync_status: (_, { world }) => world.sync,
+  payment_sync: (_, { world }) => {
+    if (world.paymentSync === "unread") throw fail("internal", "[fixture engine] the sync could not be asked");
+    return world.paymentSync ?? "ready";
+  },
   history_page: ({ walletId, request }, { world }) => historyPage(wallet(world, walletId).rows, request),
   export_history_csv: ({ walletId, filter, sort, unit, utcOffsetSecs }, { world }) => historyCsv(wallet(world, walletId).rows, filter, sort, unit, utcOffsetSecs),
   // The rows a `newTransactions` event names, in dash-qt's popup shape.
@@ -1244,6 +1585,7 @@ export const HANDLERS: Handlers = {
       startup: d.startup.startup,
       lastPass: d.lastPass ?? null,
       pendingContactCrypto: d.startup.contactAccountsPending,
+      contactsPaused: d.contactsPaused ?? false,
       loops: fixtureLoops(world.sync.running),
       quorumSource: world.trust.source,
       platformEnabled: true,
@@ -1272,6 +1614,7 @@ export const HANDLERS: Handlers = {
         feeDuffs: 0,
         totalDuffs: 0,
         remainingCredits: String(BigInt(held * 1000) - plan.credits),
+        writesCredits: String(plan.credits),
         availableDuffs: 0,
         grant: { maxDuffs: 0, maxCredits: String(plan.credits) },
         readiness: null,
@@ -1280,22 +1623,24 @@ export const HANDLERS: Handlers = {
     }
     if (funding.kind === "faucetAssetLock") throw fail("platform.feature_off", "faucet", { kind: "feature", feature: "faucet" });
     if (funding.kind === "shielded") {
-      // Shielded-funded username registration remains separately gated on mainnet.
-      if (world.launch.network.kind === "mainnet") throw shieldedOff();
-      const spendsOff = shieldedSpendsOff(world.pending.shielded);
+      // Settings can turn a username paid from the Shielded balance off.
+      if (!isExperimentalEnabled(world.settings.ui, world.launch.network, EXP.shieldedRegistration)) throw shieldedOff();
+      const spendsOff = shieldedSpendsOff(world);
       if (spendsOff) throw spendsOff;
+      if (world.pending.shielded?.quoteHangs) return new Promise(() => undefined) as never;
       return shieldedQuote(label, world.pending.shielded, request.temporaryLabel);
     }
     if (funding.kind === "existingIdentity") return existingNameQuote(dashpay(world, walletId), request);
-    if (funding.kind === "platformAddresses") return platformQuote(label, world.pending.platform, world.launch.network.kind === "mainnet", dashpay(world, walletId));
-    const { contested, lockDuffs, feeDuffs, totalDuffs, credits: names } = costs(label, request.temporaryLabel);
-    const credits = request.identityOnly ? CREATE_CREDITS : names;
+    if (funding.kind === "platformAddresses") return platformQuote(label, world.pending.platform, !isExperimentalEnabled(world.settings.ui, world.launch.network, EXP.platformRegistration), dashpay(world, walletId), request.temporaryLabel);
+    const { contested, lockDuffs, feeDuffs, totalDuffs } = costs(label, request.temporaryLabel);
+    const credits = request.identityOnly ? CREATE_CREDITS : newNamesCost(label, request.temporaryLabel).credits;
     return {
       contested,
       lockDuffs,
       feeDuffs,
       totalDuffs,
       remainingCredits: String(BigInt(lockDuffs * 1000) - credits),
+      writesCredits: String(credits),
       availableDuffs: funding.kind === "coreBalance" ? fundable(wallet(world, walletId)) : 0,
       // D30: one duff past the total for a lock, the identity step's proof authority (registration.rs).
       grant: { maxDuffs: funding.kind === "coreBalance" ? totalDuffs + 1 : totalDuffs, maxCredits: String(credits) },
@@ -1311,7 +1656,17 @@ export const HANDLERS: Handlers = {
       .slice(0, limit)
       .map((u) => ({ ...u, relation: relationOf(dp, u.identity) }));
   },
-  resolve_user: ({ walletId, username }, { world }) => lookup(dashpay(world, walletId), username),
+  resolve_user: ({ walletId, username }, ctx) => {
+    const dp = dashpay(ctx.world, walletId);
+    const { [username.trim()]: _, ...others } = dp.provedNames ?? {};
+    dp.provedNames = others;
+    const hit = lookup(dp, username);
+    const take = () => takeName(ctx, walletId, dp, username, hit?.identity ?? null);
+    if (hit) dp.provedNames = { ...others, [username.trim()]: hit.identity };
+    if (ctx.whenAnswered) ctx.whenAnswered(take);
+    else take();
+    return hit;
+  },
 
   // DashPay: contacts
   dashpay_contacts: ({ walletId, identity, query }, { world }) => contactList(dashpay(world, walletId, identity), query),
@@ -1328,7 +1683,7 @@ export const HANDLERS: Handlers = {
   dashpay_send_request: ({ walletId, identity, to, scan, username, grant }, ctx) => {
     const { world } = ctx;
     const dp0 = dashpay(world, walletId);
-    if (username !== null && !checkUsername(username.trim().replace(/\.dash$/i, "")).valid) throw fail("invalid_argument", "not a username");
+    if (username !== null && !dpnsUsernameValid(username.trim().replace(/\.dash$/i, ""))) throw fail("invalid_argument", "not a username");
     if (!isIdentityId(identity) || !isIdentityId(to)) throw fail("invalid_argument", "not an identity id");
     let claim: FixtureScan | undefined;
     if (scan !== null) {
@@ -1549,16 +1904,67 @@ export const HANDLERS: Handlers = {
   },
   dashpay_profile: ({ walletId, identity }, { world }) =>
     dashpay(world, walletId, identity).identities.find((i) => i.identity === identity)!.profile,
-  // DP4-02: an own identity's picture shows with the toggle off too (from the engine's cache).
+  // DP4-02: an own identity's picture shows with the toggle off too (from the engine's cache),
+  // another user's only once they are a contact (D44).
   // Each read is counted by identity, so a spec can tell the renderer asked nothing (D13).
   dashpay_avatar: ({ walletId, identity, size }, { world }) => {
     const dp = dashpay(world, walletId);
     const reads = (dp.avatarReads ??= {});
     reads[identity] = (reads[identity] ?? 0) + 1;
     const own = dp.identities.some((i) => i.identity === identity);
-    const shown = (world.loadContactPictures ?? true) || own;
+    const shown = own || ((world.loadContactPictures ?? true) && dp.contacts.some(({ summary: c }) => c.contact === identity && c.relation === "contact" && !c.hidden));
     const png = shown ? dp.avatars?.[identity] : undefined;
     return png === undefined ? null : { png, size };
+  },
+  dashpay_tip_addresses: ({ walletId, identity, username }, { world }) => {
+    const dp = dashpay(world, walletId);
+    if (dp.searchOffline || (username && !dp.directory.some(u => u.identity === identity && u.username === username)))
+      throw fail("platform.proof_invalid", "could not verify tip recipient");
+    return dp.tips?.[identity] ?? { revision: "", core: null, platform: null, shielded: null };
+  },
+  dashpay_preview_tip_address: previewTip,
+  dashpay_update_tip_address: ({ walletId, identity, change, grant }, ctx) => {
+    const dp = dashpay(ctx.world, walletId, identity);
+    const tips = dp.tips ??= {};
+    const current = tips[identity] ?? { revision: "", core: null, platform: null, shielded: null };
+    if (current.revision !== change.revision) throw fail("profile.conflict", "stale tip address revision");
+    const w = wallet(ctx.world, walletId);
+    if (change.address && change.address !== previewTip({ walletId, identity, kind: change.kind }, ctx))
+      throw fail("invalid_argument", "receive address changed");
+    writeLease(ctx, walletId, grant, ["profileEdit"], DOCUMENT_10K_CREDITS)();
+    if (change.address && change.kind === "core") (w.receive.tipIndices ??= []).push(++w.receive.issued);
+    if (change.address && change.kind === "platform") dp.platformTipIndex = (dp.platformTipIndex ?? 0) + 1;
+    tips[identity] = { ...current, [change.kind]: change.address, revision: String(Number(current.revision) + 1) };
+    ctx.emit({ kind: "platform", network: ctx.world.launch.network.dirName, walletId, change: { domain: "identities" } });
+    return null;
+  },
+  // DashPay::unowned_tip_addresses: `unowned` marks the kinds of an own profile whose address is not the wallet's.
+  dashpay_unowned_tip_addresses: ({ walletId, identity }, { world }) => {
+    const dp = dashpay(world, walletId);
+    const published = dp.tips?.[identity] ?? { revision: "", core: null, platform: null, shielded: null };
+    const only = (kind: TipKindName) => (dp.unowned?.[identity]?.includes(kind) ? published[kind] : null);
+    return { revision: published.revision, core: only("core"), platform: only("platform"), shielded: only("shielded") };
+  },
+  dashpay_replace_tip_addresses: ({ walletId, identity, changes, grant }, ctx) => {
+    const dp = dashpay(ctx.world, walletId, identity);
+    const tips = dp.tips ??= {};
+    const current = tips[identity] ?? { revision: "", core: null, platform: null, shielded: null };
+    if (changes.length === 0) throw fail("invalid_argument", "no address to publish");
+    if (changes.some((c) => c.revision !== current.revision)) throw fail("profile.conflict", "stale tip address revision");
+    if (changes.some((c) => c.address !== null && c.address !== previewTip({ walletId, identity, kind: c.kind }, ctx))) throw fail("invalid_argument", "receive address changed");
+    writeLease(ctx, walletId, grant, ["profileEdit"], DOCUMENT_10K_CREDITS)();
+    const next = { ...current, revision: String(Number(current.revision) + 1) };
+    const { receive } = wallet(ctx.world, walletId);
+    for (const { kind, address } of changes) {
+      if (address && kind === "core") (receive.tipIndices ??= []).push(++receive.issued);
+      if (address && kind === "platform") dp.platformTipIndex = (dp.platformTipIndex ?? 0) + 1;
+      next[kind] = address;
+    }
+    tips[identity] = next;
+    const left = (dp.unowned?.[identity] ?? []).filter((kind) => !changes.some((c) => c.kind === kind));
+    if (dp.unowned) dp.unowned[identity] = left;
+    ctx.emit({ kind: "platform", network: ctx.world.launch.network.dirName, walletId, change: { domain: "identities" } });
+    return null;
   },
   dashpay_profile_limits: () => PROFILE_LIMITS,
   // DashPay::update_profile (DP4-01): texts trimmed and counted in characters, the candidate,
@@ -1620,7 +2026,7 @@ export const HANDLERS: Handlers = {
       if (source.url.includes("huge")) throw fail("avatar.too_large", "image too large");
       url = source.url;
     } else if (source.kind === "gravatar") {
-      if (!/^[^@\s]+@[^@\s]+$/.test(source.email)) throw fail("invalid_argument", "email: not an e-mail address");
+      if (!/^[^@\s]+@[^@\s]+$/.test(source.email)) throw fail("invalid_argument", "invalid argument: not an e-mail address");
       if (source.email.startsWith("nobody@")) throw fail("avatar.fetch_failed", "fetch failed: 404");
       url = `https://gravatar.com/avatar/fixture-${pictures.prepares.length}?s=400&d=404`;
     } else {

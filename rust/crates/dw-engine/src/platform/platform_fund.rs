@@ -104,6 +104,9 @@ const ACCOUNT: u32 = 0;
 /// `platform_fund_tests.rs` scripts a fake.
 pub(crate) trait FundLib: Send + Sync {
     fn network(&self) -> Network;
+    fn feature_enabled(&self, feature: crate::ExperimentalFeature) -> bool {
+        feature.default_for_core(self.network())
+    }
     /// The network's protocol version after one proved read (the one held
     /// when the read fails).
     fn refresh_protocol_version(&self) -> impl Future<Output = u32> + Send;
@@ -125,6 +128,10 @@ pub(crate) trait FundLib: Send + Sync {
     fn fee_bound(&self) -> impl Future<Output = Result<u64, PlatformError>> + Send;
     /// What holds a funding back (SPV behind, the bring-up not answered).
     fn funding_hold(&self) -> Option<RegistrationWait>;
+    /// No peer is connected (`RegistrationLib::no_peers`).
+    fn no_peers(&self) -> bool {
+        false
+    }
     fn funding_permit(
         &self,
         lease: &Lease,
@@ -179,10 +186,12 @@ pub(crate) trait FundLib: Send + Sync {
     /// A sync pass of the wallet's Platform addresses, so the balance takes
     /// in an apply.
     fn sync_now(&self) -> impl Future<Output = ()> + Send;
-    /// A Core Max: the funding accounts read under `fence` (`core_max.rs`).
+    /// A Core Max: the funding accounts read under `fence` (`core_max.rs`);
+    /// `include_mixed` adds CoinJoin account 0's coins as the mixed leg.
     fn core_coins(
         &self,
         fence: &CoinFence,
+        include_mixed: bool,
     ) -> impl Future<Output = Result<CoreCoins, PlatformError>> + Send;
     /// One fund lock of `coins` worth `total_duffs`, signed under
     /// `permit` (`core_max::fund`).
@@ -394,15 +403,35 @@ async fn max_gate(
 }
 
 /// What a Core Max to the Platform address takes and adds, the funding
-/// accounts read under `fence` (`core_max.rs`).
+/// accounts read under `fence` (`core_max.rs`). A mixed leg goes to the
+/// Dash wallet first (a sweep, one output per batch of inputs), and the
+/// next Max spends those outputs beside the core leg: they count against
+/// the lock's input cap now.
 async fn max_plan(
     lib: &impl FundLib,
     (rules, to): (&'static PlatformVersion, PlatformAddress),
     expected: Option<[u8; 32]>,
     fence: &CoinFence,
+    include_mixed: bool,
 ) -> Result<(PlatformFundQuote, MaxPlan), CreditsError> {
     let fee = fee_credits(rules);
-    let plan = core_max::plan(lib.core_coins(fence).await?, minimum_duffs(rules), expected)?;
+    let plan = core_max::plan(
+        lib.core_coins(fence, include_mixed).await?,
+        minimum_duffs(rules),
+        expected,
+    )?;
+    let mixed = plan.coins.iter().filter(|c| c.fully_mixed).count();
+    if mixed > 0 {
+        let swept = mixed.div_ceil(dw_coinjoin::recovery::SWEEP_MAX_INPUTS);
+        let inputs = plan.coins.len() - mixed + swept;
+        if inputs > super::shielded_pool::MAX_LOCK_INPUTS {
+            return Err(core_max::MaxRefusal::TooManyInputs {
+                inputs: inputs as u64,
+                max: super::shielded_pool::MAX_LOCK_INPUTS as u64,
+            }
+            .into());
+        }
+    }
     let quote = PlatformFundQuote {
         duffs: plan.duffs,
         fee_duffs: plan.fee_duffs,
@@ -425,14 +454,65 @@ pub(crate) async fn quote(
     lib: &impl FundLib,
     amount: FundAmount,
 ) -> Result<PlatformFundQuote, CreditsError> {
-    platform_moves::address_sends_open(lib.network())?;
+    if !lib.feature_enabled(crate::ExperimentalFeature::PlatformAddressSends) {
+        return Err(PlatformError::FeatureOff {
+            feature: platform_moves::PLATFORM_ADDRESS_SENDS.into(),
+        }
+        .into());
+    }
+    session.settle_unsent_fundings(wallet).await;
+    match amount_quote(session, wallet, lib, amount).await {
+        Err(refused) => Err(or_stuck(session, wallet, refused).await),
+        quote => quote,
+    }
+}
+
+/// `refused`, or, where it says that the coins do not do, [`next_step`]'s
+/// refusal: an earlier fund that may have been sent holds the coins missing
+/// here, and the user can settle it.
+async fn or_stuck(
+    session: &NetworkSession,
+    wallet: WalletId,
+    refused: CreditsError,
+) -> CreditsError {
+    let coins = matches!(
+        refused,
+        CreditsError::FundingInsufficient { .. }
+            | CreditsError::CoinsLocked
+            | CreditsError::BelowMinimum { max: Some(_), .. }
+    );
+    if !coins || !session.leases.refresh_funding(wallet).await {
+        return refused;
+    }
+    match next_step(session, wallet) {
+        Err(
+            stuck @ (PlatformError::BroadcastUnknown { .. } | PlatformError::WillBeSent { .. }),
+        ) => stuck.into(),
+        _ => refused,
+    }
+}
+
+async fn amount_quote(
+    session: &NetworkSession,
+    wallet: WalletId,
+    lib: &impl FundLib,
+    amount: FundAmount,
+) -> Result<PlatformFundQuote, CreditsError> {
     match amount {
         FundAmount::Duffs { duffs } => plan(session, wallet, lib, duffs).await,
-        FundAmount::All | FundAmount::QuotedAll { .. } => {
+        FundAmount::All | FundAmount::QuotedAll { .. } | FundAmount::AllWithMixed => {
             let gated = max_gate(session, wallet, lib).await?;
             let _claim = core_max::claim(session, wallet)?;
             let fence = (session.coin_fence(wallet).await).map_err(PlatformError::from)?;
-            Ok(max_plan(lib, gated, None, &fence).await?.0)
+            Ok(max_plan(
+                lib,
+                gated,
+                None,
+                &fence,
+                matches!(amount, FundAmount::AllWithMixed),
+            )
+            .await?
+            .0)
         }
     }
 }
@@ -506,7 +586,12 @@ pub(crate) async fn fund(
     amount: FundAmount,
     grant: &str,
 ) -> Result<PlatformFundOutcome, CreditsError> {
-    platform_moves::address_sends_open(lib.network())?;
+    if !lib.feature_enabled(crate::ExperimentalFeature::PlatformAddressSends) {
+        return Err(PlatformError::FeatureOff {
+            feature: platform_moves::PLATFORM_ADDRESS_SENDS.into(),
+        }
+        .into());
+    }
     (session.platform)
         .settle_startup_hold(wallet, || lib.funding_hold())
         .await;
@@ -518,10 +603,11 @@ pub(crate) async fn fund(
     }
     let lock = fund_lock(wallet);
     let _funding = lock.lock().await;
+    session.settle_unsent_fundings(wallet).await;
     // The amount's plan, or a Core Max's gate: it holds the wallet's
     // CoinJoin claim through its funding.
     let (claim, quoted) = match amount {
-        FundAmount::All => return Err(CreditsError::CoinsChanged),
+        FundAmount::All | FundAmount::AllWithMixed => return Err(CreditsError::CoinsChanged),
         FundAmount::QuotedAll { coin_set } => {
             let gated = max_gate(session, wallet, lib).await?;
             (
@@ -529,7 +615,10 @@ pub(crate) async fn fund(
                 Err((gated, coin_set)),
             )
         }
-        FundAmount::Duffs { duffs } => (None, Ok(plan(session, wallet, lib, duffs).await?)),
+        FundAmount::Duffs { duffs } => match plan(session, wallet, lib, duffs).await {
+            Err(refused) => return Err(or_stuck(session, wallet, refused).await),
+            plan => (None, Ok(plan?)),
+        },
     };
     if !session.leases.refresh_funding(wallet).await {
         return Err(PlatformError::Unavailable.into());
@@ -541,7 +630,7 @@ pub(crate) async fn fund(
         Ok(plan) => (plan, None),
         Err((gated, coin_set)) => {
             let fence = (session.coin_fence(wallet).await).map_err(PlatformError::from)?;
-            let (plan, max) = max_plan(lib, gated, Some(coin_set), &fence).await?;
+            let (plan, max) = max_plan(lib, gated, Some(coin_set), &fence, false).await?;
             (plan, Some((max, fence)))
         }
     };
@@ -565,6 +654,9 @@ pub(crate) async fn fund(
     let lease = held.lease();
     let funded = lease
         .scope_step(Some(step.clone()), async {
+            if lib.no_peers() {
+                return Err(FundError::Refused(PlatformError::ContextUnavailable));
+            }
             let (permit, funded) = match max {
                 None => {
                     let permit =
@@ -592,7 +684,7 @@ pub(crate) async fn fund(
                     (permit, funded)
                 }
             };
-            permit.finish(funded.is_ok());
+            permit.finish_funded(&funded).await;
             funded
         })
         .await;
@@ -603,7 +695,13 @@ pub(crate) async fn fund(
         (lib.fund_lock_rows().await.into_iter()).find(|l| signed.contains(&l.info.outpoint.txid));
     let Some(lock) = own else {
         return Err(match funded {
-            Err(FundError::Refused(e) | FundError::NotSent(e)) => e.into(),
+            // Refused, and the step unsent: a lock of it still held by the
+            // journal may be out, whatever the call answered.
+            Err(FundError::Refused(e) | FundError::NotSent(e) | FundError::Rejected(e))
+                if signed.is_empty() =>
+            {
+                e.into()
+            }
             Err(FundError::CoinsLocked) => CreditsError::CoinsLocked,
             Err(FundError::CoinsChanged) => CreditsError::CoinsChanged,
             Err(FundError::BelowMinimum { min }) => CreditsError::BelowMinimum { min, max: None },
@@ -846,6 +944,10 @@ impl FundLib for PwFund {
         self.pw.session.vault.network()
     }
 
+    fn feature_enabled(&self, feature: crate::ExperimentalFeature) -> bool {
+        self.pw.session.feature_enabled(feature)
+    }
+
     async fn refresh_protocol_version(&self) -> u32 {
         (self.pw.session.refresh_protocol_version().await)
             .unwrap_or_else(|_| self.pw.sdk.protocol_version_number())
@@ -888,6 +990,10 @@ impl FundLib for PwFund {
 
     fn funding_hold(&self) -> Option<RegistrationWait> {
         Reg::funding_hold(&self.pw)
+    }
+
+    fn no_peers(&self) -> bool {
+        Reg::no_peers(&self.pw)
     }
 
     async fn funding_permit(
@@ -1021,8 +1127,12 @@ impl FundLib for PwFund {
         }
     }
 
-    async fn core_coins(&self, fence: &CoinFence) -> Result<CoreCoins, PlatformError> {
-        core_max::read(&self.pw.session, fence).await
+    async fn core_coins(
+        &self,
+        fence: &CoinFence,
+        include_mixed: bool,
+    ) -> Result<CoreCoins, PlatformError> {
+        core_max::read(&self.pw.session, fence, include_mixed).await
     }
 
     async fn fund_core_max(

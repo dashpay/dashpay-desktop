@@ -9,6 +9,15 @@ import type { World } from "./scenarios";
 
 type Base = (theme: ThemeName | null) => World;
 
+/** The Core side of a transfer on its way: its lock, unconfirmed, at the top of history. */
+function lockRow(w: World, txid: string, duffs: number): World {
+  const main = w.wallets[0];
+  const status = { kind: "unconfirmed" as const, confirmations: 0, instantLocked: false, chainLocked: false, maturesIn: null };
+  const timestamp = Math.max(0, ...main.rows.map((r) => r.timestamp ?? 0)) + 60;
+  main.rows = [{ txid, recordIndex: 0, txType: "assetLock", category: "sent", status, timestamp, blockHeight: null, amount: -(duffs + 226), fee: 226, address: null, label: null, countsTowardBalance: true, involvesWatchOnly: false }, ...main.rows];
+  return w;
+}
+
 /** Coins of 0.1 DASH each for the main balance, `n` of them. */
 function smallCoins(w: World, n: number): World {
   const main = w.wallets[0];
@@ -105,6 +114,62 @@ export function transferScenarios(base: Base) {
       w.pending.shielded!.shield = "proofWaiting";
       return w;
     },
+    /** The next add to Shielded locks without its proof, which lands 2 s later; payments need no
+     * passphrase while the signing window is open, so the wallet finishes it by itself. */
+    "transfer-shield-auto": (t: ThemeName | null) => {
+      const w = { ...base(t), paymentAuth: false };
+      w.pending.shielded!.shield = "proofWaiting";
+      w.pending.shielded!.proofAfterMs = 2_000;
+      return w;
+    },
+    /** As `transfer-shield-auto`, with every payment asking for the passphrase: the pending line's Finish asks. */
+    "transfer-shield-ask": (t: ThemeName | null) => {
+      const w = base(t);
+      w.pending.shielded!.shield = "proofWaiting";
+      w.pending.shielded!.proofAfterMs = 2_000;
+      return w;
+    },
+    /** An add to Shielded on its way, its proof not in yet: pending on the Shielded row. */
+    "home-pending-shield": (t: ThemeName | null) => {
+      const w = base(t);
+      w.pending.shielded!.pendingShields = [{ txid: "c0ffee03".repeat(8), duffs: 100_000_000, proved: false, consumptionUnknown: false }];
+      return lockRow(w, "c0ffee03".repeat(8), 100_000_000);
+    },
+    /** As `home-pending-shield`, its proof landing 2 s after the start, with no passphrase asked while
+     * the signing window is open: the wallet finishes it by itself. */
+    "home-pending-shield-auto": (t: ThemeName | null) => {
+      const w = { ...base(t), paymentAuth: false };
+      const txid = "c0ffee05".repeat(8);
+      w.pending.shielded!.pendingShields = [{ txid, duffs: 100_000_000, proved: false, consumptionUnknown: false }];
+      w.pending.shielded!.proofDue = { [txid]: Date.now() + 2_000 };
+      return lockRow(w, txid, 100_000_000);
+    },
+    /** As `home-pending-shield-auto` with every payment asking for the passphrase: the Shielded sheet's Finish asks. */
+    "home-pending-shield-ask": (t: ThemeName | null) => {
+      const w = base(t);
+      const txid = "c0ffee06".repeat(8);
+      w.pending.shielded!.pendingShields = [{ txid, duffs: 100_000_000, proved: true, consumptionUnknown: false }];
+      return lockRow(w, txid, 100_000_000);
+    },
+    /** An add to Platform on its way, its proof not in yet: pending on the Platform row. */
+    "home-pending-fund": (t: ThemeName | null) => {
+      const w = base(t);
+      w.pending.platform!.funds = [{ txid: "f0c0ffee".repeat(8), duffs: 50_000_000, proved: false, consumptionUnknown: false, state: "confirming" }];
+      return lockRow(w, "f0c0ffee".repeat(8), 50_000_000);
+    },
+    /** An add to Platform ready to finish, with every payment asking for the passphrase: the Platform sheet's Finish asks. */
+    "home-pending-fund-ask": (t: ThemeName | null) => {
+      const w = base(t);
+      w.pending.platform!.funds = [{ txid: "f1c0ffee".repeat(8), duffs: 50_000_000, proved: true, consumptionUnknown: false, state: "ready" }];
+      return lockRow(w, "f1c0ffee".repeat(8), 50_000_000);
+    },
+    /** An add to Shielded whose finish Platform refuses: the wallet's own try fails, and Home asks. */
+    "home-pending-failed": (t: ThemeName | null) => {
+      const w = { ...base(t), paymentAuth: false };
+      w.pending.shielded!.pendingShields = [{ txid: "c0ffee04".repeat(8), duffs: 100_000_000, proved: true, consumptionUnknown: false }];
+      w.pending.shielded!.resumeNotApplied = true;
+      return lockRow(w, "c0ffee04".repeat(8), 100_000_000);
+    },
     /** The reference wallet on mainnet. */
     "transfer-mainnet": (t: ThemeName | null) => {
       const w = base(t);
@@ -118,6 +183,18 @@ export function transferScenarios(base: Base) {
       w.pending.shielded!.next = "refused";
       return w;
     },
+    /** Add to Shielded is refused while an unresumed/restored lock row (txid artifact) is still being sent. */
+    "transfer-shielded-will-be-sent": (t: ThemeName | null) => {
+      const w = base(t);
+      w.pending.shielded!.shieldWillBeSent = "row";
+      return w;
+    },
+    /** Add to Shielded is refused while this install's recorded funding step (`shield/1/funding`) is still being sent. */
+    "transfer-shielded-will-be-sent-step": (t: ThemeName | null) => {
+      const w = base(t);
+      w.pending.shielded!.shieldWillBeSent = "step";
+      return w;
+    },
     /** The next add to Platform locks, and Platform does not apply it. */
     "transfer-fund-not-applied": (t: ThemeName | null) => {
       const w = base(t);
@@ -128,6 +205,13 @@ export function transferScenarios(base: Base) {
     "transfer-fund-waiting": (t: ThemeName | null) => {
       const w = base(t);
       w.pending.platform!.nextFund = "proofWaiting";
+      return w;
+    },
+    /** The next add to Platform locks without its proof, which lands 2 s later: the wallet finishes it by itself. */
+    "transfer-fund-auto": (t: ThemeName | null) => {
+      const w = { ...base(t), paymentAuth: false };
+      w.pending.platform!.nextFund = "proofWaiting";
+      w.pending.platform!.fundProofAfterMs = 2_000;
       return w;
     },
     /** The next move from Platform is refused by Platform. */

@@ -24,7 +24,6 @@ export const marketplace = {
     paused: { one: "{count} name checked, up to “{reached}”.", other: "{count} names checked, up to “{reached}”." },
     done: { one: "{count} name checked.", other: "All {count} names checked." },
     more: "Check more names",
-    why: "Dash Platform keeps no list of usernames for sale, so the wallet checks usernames in alphabetical order and shows the ones with a price, cheapest first.",
   },
   empty: {
     noneForSale: "No usernames for sale found",
@@ -51,15 +50,20 @@ export const marketplace = {
     delist: "Remove listing",
     transfer: "Transfer",
   },
+  sell: {
+    title: "Sell a username",
+    empty: "You don’t have a username to sell yet.",
+    noLongerOwned: "You no longer own @{name}.",
+  },
   buy: {
     title: "Buy {name}",
-    text: "Buy {name} for {price}. The username moves to your identity, and the price goes to its owner.",
-    fee: "The price and a small Platform fee are paid from your identity balance.",
+    text: "Buy {name} for {price}. The price goes to its owner.",
+    fee: "The price and a small Platform fee are paid from your DashPay balance.",
   },
   list: {
     title: "List {name} for sale",
     changeTitle: "Change the price of {name}",
-    text: "Anyone can buy the username at this price until you remove the listing. Listing costs a small Platform fee from your identity balance.",
+    text: "Anyone can buy the username at this price until you remove it. Listing takes a small fee from your DashPay balance.",
     current: "Listed now for {price}.",
     field: "Price in {unit}",
     invalid: "Enter a price above zero.",
@@ -67,7 +71,7 @@ export const marketplace = {
   },
   delist: {
     title: "Remove {name} from sale",
-    text: "{name} stays yours and can no longer be bought. This costs a small Platform fee from your identity balance.",
+    text: "{name} stays yours and can no longer be bought. This takes a small fee from your DashPay balance.",
   },
   transfer: {
     title: "Transfer {name}",
@@ -77,10 +81,11 @@ export const marketplace = {
     notFound: "No DashPay user is named @{name}.",
     idNotFound: "Platform has no identity with this ID. Check it and try again.",
     unverified: "Platform couldn't prove this identity yet. Try again in a moment.",
-    changedHands: "@{name} has changed hands since it was registered. Enter the identity ID of the user instead.",
+    changedHands: "@{name} has a new owner since it was registered. Enter the user's ID instead.",
     self: "That identity already owns this username.",
     confirm: "Give {name} to {who}?",
-    final: "Only the new owner can give it back. This costs a small Platform fee from your identity balance.",
+    last: "This is your only username. Without one, nobody can find you by name.",
+    final: "Only the new owner can give it back. This takes a small fee from your DashPay balance.",
   },
   done: {
     bought: "{name} is yours now.",
@@ -89,7 +94,7 @@ export const marketplace = {
     transferred: "{name} was transferred.",
   },
   errors: {
-    credits: "Your identity balance is too low. Top it up and try again.",
+    credits: "Your DashPay balance is too low. Top it up and try again.",
     platform: "Dash Platform didn't answer. Try again in a moment.",
     maybeSent: "This may have gone through. Check the username again before trying again.",
     locked: "Unlock the wallet and try again.",

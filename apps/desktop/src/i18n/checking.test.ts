@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { shieldResultText } from "../coinjoin/move";
 import { FUND_COPY, fundRowView } from "../platform/fund";
-import { RECOVERY_COPY } from "../recovery/model";
 import { SHIELDED_COPY } from "../shielded/flow";
 import { flatten } from "./core";
 import { en } from "./en";
@@ -24,27 +23,22 @@ describe("the Checking lines", () => {
     expect(texts.filter((m) => m.includes("Check again adds it"))).toEqual([]);
   });
 
-  it("name the Home row's own Check again button", () => {
+  it("on a result with no button, name Home and its Check again button", () => {
     for (const copy of [FUND_COPY, SHIELDED_COPY]) {
-      const label = copy.card.checkAgain;
-      expect(copy.done.checking.row).toContain(`Choose ${label} to confirm it.`);
-      expect(copy.done.checking.row).toContain(`, ${label} tries to add it.`);
+      expect(copy.done.checking.text).toContain(`Home offers ${copy.card.checkAgain}.`);
     }
   });
 
-  it("on a result with no button, name Home's Unfinished transfers card and its Check again button", () => {
-    for (const copy of [FUND_COPY, SHIELDED_COPY]) {
-      const label = copy.card.checkAgain;
-      expect(copy.done.checking.text).toContain(`choose ${label} on the ${RECOVERY_COPY.title} card on Home.`);
-      expect(copy.done.checking.text).toContain(`, ${label} tries to add it.`);
-    }
-  });
-
-  it("go to the right screens: a move's result names Home, Home's row names its button", () => {
+  it("go to the right screens: a move's result names Home, Home's line has the button", () => {
     const result = shieldResultText({ txid: "aa".repeat(32), state: { kind: "consumptionUnknown" } });
     expect([result.title, result.text]).toEqual([SHIELDED_COPY.done.checking.title, SHIELDED_COPY.done.checking.text]);
     const row = fundRowView({ duffs: 50_000_000, state: "checking", consumptionUnknown: true }, String);
-    expect(row).toEqual({ kind: "checking", text: FUND_COPY.done.checking.row, action: "checkAgain" });
+    expect(row).toEqual({ kind: "checking", text: "", action: "checkAgain" });
+  });
+
+  it("never call a transfer on its way unfinished, locked or not applied", () => {
+    const texts = [...flatten(en).entries()].filter(([k]) => k.startsWith("transfer.") || k.startsWith("onboarding.unfinished.") || k.startsWith("network.")).flatMap(([, m]) => (typeof m === "string" ? [m] : Object.values(m)));
+    expect(texts.filter((m) => /unfinished transfers|is not applied yet|locked, not applied/i.test(m))).toEqual([]);
   });
 });
 

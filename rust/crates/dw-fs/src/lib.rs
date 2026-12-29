@@ -34,10 +34,23 @@
 //! Otherwise the item is left as it is and a warning logged; the storage check
 //! then names the directory that is too open.
 //!
+//! On iOS every app runs as the same user (`mobile`, 501): what keeps other
+//! apps out of this one's files is the sandbox, whose boundary is the app's
+//! container (`/private/var/mobile/Containers/Data/Application/<UUID>`).
+//! Above it the sandbox refuses opening a directory to read (`/private`),
+//! and the uid and mode checks would tell nothing apart, so on iOS a path in
+//! the app's data container is walked from the container's own directory,
+//! trusted as `/` is elsewhere, and a symlink or `..` that leaves it (or a
+//! container directory that is itself a symlink) is refused. Only
+//! `Containers/Data/Application/<UUID>` counts, below `/private/var/mobile`
+//! on a device and below a simulated device's `data` in the simulator; app
+//! group and extension containers do not (the app has neither).
+//!
 //! Windows keeps its per-user ACLs under the profile: there these functions
 //! only create what is missing.
 
 pub mod cache_dir;
+pub mod held_dir;
 pub mod instance;
 #[cfg(windows)]
 mod owner_only;
@@ -82,7 +95,7 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
 pub fn create_owned_dir(base: &Path, owned: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        unix::Walk::new()?.run(base, owned)
+        unix::walk(base, owned, unix::IN_CONTAINER).map(drop)
     }
     #[cfg(not(unix))]
     {
@@ -222,7 +235,7 @@ pub fn open_owner_only(path: &Path) -> io::Result<std::fs::File> {
 pub fn create_owned_file(base: &Path, owned: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        unix::owned_file(base, owned)
+        unix::owned_file(base, owned, unix::IN_CONTAINER)
     }
     #[cfg(not(unix))]
     {
@@ -270,11 +283,12 @@ impl std::fmt::Display for InsecureAncestor {
 /// replace entries: one group- or other-writable without the sticky bit, or
 /// one another user owns. The storage only warns below one, so the engine
 /// refuses to open it; a root the user chose is not the engine's to change.
+/// On iOS, up to the app's container instead (see the module docs).
 /// Windows: always `None`.
 pub fn insecure_ancestor(dir: &Path) -> io::Result<Option<InsecureAncestor>> {
     #[cfg(unix)]
     {
-        unix::insecure_ancestor(dir)
+        unix::insecure_ancestor(dir, unix::IN_CONTAINER)
     }
     #[cfg(not(unix))]
     {
@@ -390,8 +404,162 @@ mod unix {
     /// Symlinks one walk follows before giving up (the kernel's limit).
     const MAX_SYMLINKS: usize = 40;
     const STICKY: u32 = 0o1000;
+    /// Android keeps every app's storage below `/data`, `/data/user` and
+    /// `/data/user/0`, owned `system:system` (AID_SYSTEM, 1000) and `0771`.
+    /// No app can run as `system` or join its group, so that identity is
+    /// trusted like root there (as platform-wallet-storage's
+    /// `parent_permissions` does).
+    #[cfg(target_os = "android")]
+    const PLATFORM_IDS: &[u32] = &[1000];
+    #[cfg(not(target_os = "android"))]
+    const PLATFORM_IDS: &[u32] = &[];
+
+    /// The groups whose write access to a directory is no replacement risk:
+    /// [`PLATFORM_IDS`], and on Android the app's own group, whose gid equals
+    /// its uid and is that app's alone (`<dataDir>/files` is `0771` in it).
+    fn trusted_groups(euid: u32) -> Vec<u32> {
+        let mut groups = PLATFORM_IDS.to_vec();
+        if cfg!(target_os = "android") {
+            groups.push(euid);
+        }
+        groups
+    }
+
+    /// Whether others may replace entries in a directory of `mode` and group
+    /// `gid`, the sticky bit aside: every account may write to it, or a group
+    /// outside `trusted_groups`.
+    fn writable_by_others(mode: u32, gid: u32, trusted_groups: &[u32]) -> bool {
+        mode & 0o002 != 0 || (mode & 0o020 != 0 && !trusted_groups.contains(&gid))
+    }
+
+    /// The current user, root (or the uid root maps to), or one of
+    /// `platform_ids`.
+    fn trusted_owner(owner: u32, euid: u32, root_uid: u32, platform_ids: &[u32]) -> bool {
+        owner == euid || owner == 0 || owner == root_uid || platform_ids.contains(&owner)
+    }
+
+    /// Whether a path in an app container is walked from the container
+    /// ([`container_of`]) rather than from `/`: on iOS, the simulator too.
+    pub(super) const IN_CONTAINER: bool = cfg!(target_os = "ios");
+
+    /// Where an app container may be.
+    #[derive(Clone, Copy)]
+    enum Location {
+        /// Below `/private/var/mobile` (or `/var/mobile`), where no app may
+        /// write: an iPhone.
+        Device,
+        /// Below a simulated device's `data` (`.../CoreSimulator/Devices/<UUID>/data`,
+        /// or an Xcode test clone's `.../XCTestDevices/<UUID>/data`).
+        Simulator,
+        /// Anywhere: off iOS, where only the tests look for one.
+        Anywhere,
+    }
+
+    const LOCATION: Location = if !cfg!(target_os = "ios") {
+        Location::Anywhere
+    } else if cfg!(target_abi = "sim") {
+        Location::Simulator
+    } else {
+        Location::Device
+    };
+
+    /// The app container `path` is in, and the rest of `path` below it: the
+    /// directory after `Containers/Data/Application` whose name is a UUID, as
+    /// iOS names an app's data container. `path` is absolute. App group
+    /// (`Containers/Shared/AppGroup`) and extension containers are not
+    /// matched: the app has neither, and the Files app's own storage is an
+    /// app group container.
+    pub(super) fn container_of(path: &Path) -> Option<(PathBuf, PathBuf)> {
+        container_in(path, LOCATION)
+    }
+
+    fn container_in(path: &Path, location: Location) -> Option<(PathBuf, PathBuf)> {
+        let parts: Vec<Component> = path.components().collect();
+        let is = |c: &Component, name: &str| c.as_os_str() == name;
+        let at = parts.windows(4).position(|w| {
+            is(&w[0], "Containers")
+                && is(&w[1], "Data")
+                && is(&w[2], "Application")
+                && w[3].as_os_str().to_str().is_some_and(is_uuid)
+        })?;
+        let above: Vec<&OsStr> = parts[..at].iter().map(|c| c.as_os_str()).collect();
+        let named = |prefix: &[&str]| above.iter().copied().eq(prefix.iter().map(OsStr::new));
+        let placed = match location {
+            Location::Device => {
+                named(&["/", "private", "var", "mobile"]) || named(&["/", "var", "mobile"])
+            }
+            Location::Simulator => {
+                let n = above.len();
+                n >= 4
+                    && above[n - 1] == "data"
+                    && above[n - 2].to_str().is_some_and(is_uuid)
+                    && (above[n - 3] == "XCTestDevices"
+                        || (above[n - 3] == "Devices" && above[n - 4] == "CoreSimulator"))
+            }
+            Location::Anywhere => true,
+        };
+        if !placed {
+            return None;
+        }
+        let root: PathBuf = parts[..at + 4].iter().collect();
+        let rest: PathBuf = parts[at + 4..].iter().collect();
+        Some((root, rest))
+    }
+
+    fn is_uuid(name: &str) -> bool {
+        let groups: Vec<&str> = name.split('-').collect();
+        groups.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12])
+            && groups
+                .iter()
+                .all(|g| g.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+
+    /// `target`, an absolute symlink target, relative to the container
+    /// `root` when it is in it: `/var` and `/private/var` name the same
+    /// directory on Darwin, so either spelling of `root` counts.
+    fn within(root: &Path, target: &Path) -> Option<PathBuf> {
+        let other = if let Ok(rest) = root.strip_prefix("/private/var") {
+            Some(Path::new("/var").join(rest))
+        } else {
+            root.strip_prefix("/var")
+                .ok()
+                .map(|rest| Path::new("/private/var").join(rest))
+        };
+        std::iter::once(root)
+            .chain(other.as_deref())
+            .find_map(|root| target.strip_prefix(root).ok())
+            .map(Path::to_path_buf)
+    }
+
+    fn leaves_container(path: &Path) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} leads outside the app's container", path.display()),
+        )
+    }
+
+    /// Puts a symlink's `target` on top of `steps`. Below a container
+    /// `bound`, an absolute target goes back to the container's directory,
+    /// and one outside it is refused.
+    fn push_target(
+        steps: &mut Vec<Step>,
+        link: &Path,
+        target: &Path,
+        bound: Option<&Path>,
+    ) -> io::Result<()> {
+        match bound {
+            Some(root) if target.is_absolute() => {
+                let rest = within(root, target).ok_or_else(|| leaves_container(link))?;
+                push_steps(steps, &rest, Part::Chosen);
+                steps.push(Step::Root);
+            }
+            _ => push_steps(steps, target, Part::Chosen),
+        }
+        Ok(())
+    }
     /// `O_PATH` needs only search permission on the directory; elsewhere a
-    /// directory the user may not read cannot be walked.
+    /// directory the user may not read cannot be walked (on iOS the walk
+    /// starts at the app's container, which the app may read).
     #[cfg(any(target_os = "linux", target_os = "android"))]
     const DIR_FLAGS: OFlags = OFlags::PATH
         .union(OFlags::DIRECTORY)
@@ -414,7 +582,7 @@ mod unix {
 
     /// One component still to walk.
     enum Step {
-        /// Back to `/`: an absolute symlink target.
+        /// Back to `/` (or the container): an absolute symlink target.
         Root,
         /// `..`: back to the directory the current one was opened from.
         Up,
@@ -426,15 +594,20 @@ mod unix {
         fd: OwnedFd,
         stat: Stat,
         path: PathBuf,
-        /// No other user could have replaced an entry from `/` to here.
+        /// No other user could have replaced an entry from the walk's root
+        /// (`/` or the container) to here.
         safe: bool,
     }
 
-    /// The open directories from `/` to the current one. Each is the actual
-    /// child of the one before it, so `..` pops one, as in the kernel.
+    /// The open directories from `/` (or an app's container) to the current
+    /// one. Each is the actual child of the one before it, so `..` pops one,
+    /// as in the kernel.
     pub(super) struct Walk {
         dirs: Vec<Item>,
+        /// The app container the walk started at, which it never leaves.
+        bound: Option<PathBuf>,
         euid: u32,
+        trusted_groups: Vec<u32>,
         /// The owner of `/`: root, or the uid root maps to in a user namespace.
         root_uid: u32,
         links: usize,
@@ -444,19 +617,60 @@ mod unix {
         owned_link: bool,
     }
 
+    /// Walks to `base`, then to `owned` below it: from `/`, or with
+    /// `in_container` from the app container `base` is in.
+    pub(super) fn walk(base: &Path, owned: &Path, in_container: bool) -> io::Result<Walk> {
+        let base = if base.as_os_str().is_empty() {
+            std::env::current_dir()?
+        } else {
+            std::path::absolute(base)?
+        };
+        if !owned
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is not a plain relative path", owned.display()),
+            ));
+        }
+        let (mut walk, base) = match in_container.then(|| container_of(&base)).flatten() {
+            Some((root, rest)) => (Walk::open(root, true)?, rest),
+            None => (Walk::open(PathBuf::from("/"), false)?, base),
+        };
+        walk.run(&base, owned)?;
+        Ok(walk)
+    }
+
     impl Walk {
-        pub(super) fn new() -> io::Result<Self> {
-            let fd = rustix::fs::open("/", DIR_FLAGS, Mode::empty())?;
+        /// Opens `root`: `/`, or an app container (`container`), whose
+        /// directory is reached by the kernel's lookup alone, and trusted.
+        fn open(root: PathBuf, container: bool) -> io::Result<Self> {
+            let fd = rustix::fs::open(&root, DIR_FLAGS, Mode::empty()).map_err(|e| {
+                if !container {
+                    e.into()
+                } else if std::fs::symlink_metadata(&root).is_ok_and(|m| m.file_type().is_symlink())
+                {
+                    // O_NOFOLLOW refused it (ELOOP, or ENOTDIR on Darwin).
+                    leaves_container(&root)
+                } else {
+                    at(&root, e)
+                }
+            })?;
             let stat = rustix::fs::fstat(&fd)?;
+            let euid = rustix::process::geteuid().as_raw();
             Ok(Self {
-                root_uid: uid(&stat),
+                // iOS has no user namespaces: root is uid 0.
+                root_uid: if container { 0 } else { uid(&stat) },
+                bound: container.then(|| root.clone()),
                 dirs: vec![Item {
                     fd,
                     stat,
-                    path: PathBuf::from("/"),
+                    path: root,
                     safe: true,
                 }],
-                euid: rustix::process::geteuid().as_raw(),
+                euid,
+                trusted_groups: trusted_groups(euid),
                 links: 0,
                 unsafe_link: false,
                 owned_link: false,
@@ -464,41 +678,32 @@ mod unix {
         }
 
         fn current(&self) -> &Item {
-            self.dirs.last().expect("/ stays open")
+            self.dirs.last().expect("the root stays open")
         }
 
-        /// Walks to `base`, then to `owned` below it.
-        pub(super) fn run(&mut self, base: &Path, owned: &Path) -> io::Result<()> {
-            let base = if base.as_os_str().is_empty() {
-                std::env::current_dir()?
-            } else {
-                std::path::absolute(base)?
-            };
-            if !owned
-                .components()
-                .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("{} is not a plain relative path", owned.display()),
-                ));
-            }
+        /// Walks `base` (absolute, or relative to the container), then
+        /// `owned` below it.
+        fn run(&mut self, base: &Path, owned: &Path) -> io::Result<()> {
             // A stack: the next step is last.
             let mut steps = Vec::new();
             push_steps(&mut steps, owned, Part::Owned);
-            push_steps(&mut steps, &base, Part::Chosen);
+            push_steps(&mut steps, base, Part::Chosen);
             while let Some(step) = steps.pop() {
                 match step {
                     Step::Root => self.dirs.truncate(1),
                     Step::Up => {
                         if self.dirs.len() > 1 {
                             self.dirs.pop();
+                        } else if self.bound.is_some() {
+                            return Err(leaves_container(&self.current().path.join("..")));
                         }
                     }
                     Step::Name(name, part) => {
-                        // A symlink's target is the user's choice, wherever it is.
+                        // A symlink's target is the user's choice, wherever it is
+                        // (in the container, when the walk is bound to one).
                         if let Some(target) = self.enter(&name, part)? {
-                            push_steps(&mut steps, &target, Part::Chosen);
+                            let link = self.current().path.join(&name);
+                            push_target(&mut steps, &link, &target, self.bound.as_deref())?;
                         }
                     }
                 }
@@ -650,7 +855,7 @@ mod unix {
         }
 
         fn trusted(&self, uid: u32) -> bool {
-            uid == self.euid || uid == 0 || uid == self.root_uid
+            trusted_owner(uid, self.euid, self.root_uid, PLATFORM_IDS)
         }
 
         /// Whether an untrusted user could replace the entry of `entry_uid`
@@ -658,7 +863,8 @@ mod unix {
         fn replaceable(&self, dir: &Stat, entry_uid: u32) -> bool {
             let mode = mode(dir);
             !self.trusted(uid(dir))
-                || (mode & 0o022 != 0 && (mode & STICKY == 0 || !self.trusted(entry_uid)))
+                || (writable_by_others(mode, gid(dir), &self.trusted_groups)
+                    && (mode & STICKY == 0 || !self.trusted(entry_uid)))
         }
 
         /// The app's own directories and symlinks are never an untrusted
@@ -678,15 +884,14 @@ mod unix {
         }
     }
 
-    pub(super) fn owned_file(base: &Path, owned: &Path) -> io::Result<()> {
+    pub(super) fn owned_file(base: &Path, owned: &Path, in_container: bool) -> io::Result<()> {
         let name = owned.file_name().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("{} names no file", owned.display()),
             )
         })?;
-        let mut walk = Walk::new()?;
-        walk.run(base, owned.parent().unwrap_or(Path::new("")))?;
+        let walk = walk(base, owned.parent().unwrap_or(Path::new("")), in_container)?;
         let dir = walk.current();
         let path = dir.path.join(name);
         // O_NONBLOCK: a FIFO put there must not hang the open.
@@ -695,12 +900,23 @@ mod unix {
         let create = flags | OFlags::CREATE | OFlags::EXCL;
         let (fd, created) = match rustix::fs::openat(&dir.fd, name, create, raw_mode(0o600)) {
             Ok(fd) => (fd, true),
-            Err(Errno::EXIST) => match rustix::fs::openat(&dir.fd, name, flags, Mode::empty()) {
-                Ok(fd) => (fd, false),
-                // A symlink: whoever put it there chose its target.
-                Err(Errno::LOOP | Errno::MLINK) => return Ok(()),
-                Err(e) => return Err(at(&path, e)),
-            },
+            Err(Errno::EXIST) => {
+                // Closing another descriptor on a SQLite database drops the
+                // process's POSIX record locks. Inspect private files in place.
+                if rustix::fs::statat(&dir.fd, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| {
+                    file_type(&stat) == FileType::RegularFile
+                        && uid(&stat) == walk.euid
+                        && mode(&stat) == 0o600
+                }) {
+                    return Ok(());
+                }
+                match rustix::fs::openat(&dir.fd, name, flags, Mode::empty()) {
+                    Ok(fd) => (fd, false),
+                    // A symlink: whoever put it there chose its target.
+                    Err(Errno::LOOP | Errno::MLINK) => return Ok(()),
+                    Err(e) => return Err(at(&path, e)),
+                }
+            }
             Err(e) => return Err(at(&path, e)),
         };
         let stat = rustix::fs::fstat(&fd)?;
@@ -721,28 +937,53 @@ mod unix {
         walk.set_mode(&file, wanted, created).map(drop)
     }
 
-    pub(super) fn insecure_ancestor(dir: &Path) -> io::Result<Option<super::InsecureAncestor>> {
+    /// [`super::insecure_ancestor`]; with `in_container`, from the app
+    /// container `dir` is in rather than from `/`.
+    pub(super) fn insecure_ancestor(
+        dir: &Path,
+        in_container: bool,
+    ) -> io::Result<Option<super::InsecureAncestor>> {
         use super::{InsecureAncestor, InsecureReason};
         use std::os::unix::fs::MetadataExt;
         let euid = rustix::process::geteuid().as_raw();
-        let root_uid = std::fs::metadata("/")
-            .map_err(|e| io_at(Path::new("/"), e))?
-            .uid();
+        let trusted_groups = trusted_groups(euid);
         let absolute = std::path::absolute(dir).map_err(|e| io_at(dir, e))?;
-        let mut path = PathBuf::from("/");
         let mut steps = Vec::new();
+        let (root, bound, root_uid) = match in_container.then(|| container_of(&absolute)).flatten()
+        {
+            Some((root, rest)) => {
+                push_steps(&mut steps, &rest, Part::Chosen);
+                // The container itself is checked, as `/` is.
+                steps.push(Step::Root);
+                (root.clone(), Some(root), 0)
+            }
+            None => {
+                push_steps(&mut steps, &absolute, Part::Chosen);
+                let root_uid = std::fs::metadata("/")
+                    .map_err(|e| io_at(Path::new("/"), e))?
+                    .uid();
+                (PathBuf::from("/"), None, root_uid)
+            }
+        };
+        let mut path = root.clone();
         let mut links = 0;
-        push_steps(&mut steps, &absolute, Part::Chosen);
         while let Some(step) = steps.pop() {
             match step {
-                Step::Root => path = PathBuf::from("/"),
+                Step::Root => path = root.clone(),
                 Step::Up => {
+                    if bound.is_some() && path == root {
+                        return Err(leaves_container(&path.join("..")));
+                    }
                     path.pop();
                     continue;
                 }
                 Step::Name(name, _) => path.push(name),
             }
             let meta = std::fs::symlink_metadata(&path).map_err(|e| io_at(&path, e))?;
+            // As the walk's O_NOFOLLOW open: a symlinked container is not followed.
+            if bound.is_some() && path == root && meta.file_type().is_symlink() {
+                return Err(leaves_container(&path));
+            }
             let mode = meta.mode() & 0o7777;
             let owner = meta.uid();
             let named = |reason, detail| {
@@ -753,7 +994,10 @@ mod unix {
                 }))
             };
             let shown = path.display();
-            if !meta.file_type().is_symlink() && mode & 0o022 != 0 && mode & STICKY == 0 {
+            if !meta.file_type().is_symlink()
+                && writable_by_others(mode, meta.gid(), &trusted_groups)
+                && mode & STICKY == 0
+            {
                 let reason = if mode & 0o002 != 0 {
                     InsecureReason::OtherWritable
                 } else {
@@ -767,7 +1011,7 @@ mod unix {
                     ),
                 );
             }
-            if owner != euid && owner != 0 && owner != root_uid {
+            if !trusted_owner(owner, euid, root_uid, PLATFORM_IDS) {
                 return named(
                     InsecureReason::OtherOwner,
                     format!(
@@ -782,8 +1026,9 @@ mod unix {
                 if links > MAX_SYMLINKS {
                     return Err(at(&path, Errno::LOOP));
                 }
+                let link = path.clone();
                 path.pop();
-                push_steps(&mut steps, &target, Part::Chosen);
+                push_target(&mut steps, &link, &target, bound.as_deref())?;
             } else if !meta.is_dir() {
                 return Err(at(&path, Errno::NOTDIR));
             }
@@ -833,6 +1078,11 @@ mod unix {
         stat.st_uid as u32
     }
 
+    #[allow(clippy::unnecessary_cast)]
+    fn gid(stat: &Stat) -> u32 {
+        stat.st_gid as u32
+    }
+
     #[cfg(test)]
     pub(crate) type Hook = Box<dyn FnMut(&Path)>;
 
@@ -851,6 +1101,144 @@ mod unix {
                 hook(_path)
             }
         });
+    }
+
+    #[cfg(test)]
+    mod container_tests {
+        use super::{Location, container_in, within};
+        use std::path::{Path, PathBuf};
+
+        const U: &str = "6F1D3C2A-9B4E-4C1F-8A2D-3E5B7C9D0F11";
+
+        #[test]
+        fn var_and_private_var_name_the_same_container() {
+            let private = format!("/private/var/mobile/Containers/Data/Application/{U}");
+            let var = format!("/var/mobile/Containers/Data/Application/{U}");
+            let x = Some(PathBuf::from("x/y"));
+            for (root, target) in [(&private, &var), (&var, &private), (&private, &private)] {
+                let target = format!("{target}/x/y");
+                assert_eq!(
+                    within(Path::new(root), Path::new(&target)),
+                    x,
+                    "{root} {target}"
+                );
+            }
+            for target in [
+                format!("/var/mobile/Containers/Data/Application/{U}x/y"),
+                format!("/private/var/mobile/../mobile/Containers/Data/Application/{U}/x"),
+                format!("/private/var/mobile/Containers/Data/Application/{U}2/x"),
+                "/private/var/mobile/Library".to_string(),
+            ] {
+                assert_eq!(
+                    within(Path::new(&private), Path::new(&target)),
+                    None,
+                    "{target}"
+                );
+            }
+            let sim = format!("/Users/u/data/Containers/Data/Application/{U}");
+            assert_eq!(
+                within(Path::new(&sim), Path::new(&format!("{private}/x"))),
+                None
+            );
+            assert_eq!(
+                within(Path::new(&sim), Path::new(&format!("{sim}/x"))),
+                Some(PathBuf::from("x"))
+            );
+        }
+
+        #[test]
+        fn in_the_simulator_a_container_is_only_below_a_simulated_device() {
+            let found = |path: String| {
+                container_in(Path::new(&path), Location::Simulator).map(|(root, _)| root)
+            };
+            for above in [
+                format!("/Users/u/Library/Developer/CoreSimulator/Devices/{U}/data"),
+                format!("/Users/u/Library/Developer/XCTestDevices/{U}/data"),
+            ] {
+                let root = format!("{above}/Containers/Data/Application/{U}");
+                assert_eq!(found(format!("{root}/Library")), Some(PathBuf::from(&root)));
+            }
+            for path in [
+                format!("/tmp/x/Containers/Data/Application/{U}/Library"),
+                format!("/Users/u/CoreSimulator/Devices/x/data/Containers/Data/Application/{U}"),
+                format!("/Users/u/Devices/{U}/data/Containers/Data/Application/{U}"),
+                format!("/Users/u/CoreSimulator/Devices/{U}/other/Containers/Data/Application/{U}"),
+                format!("/private/var/mobile/Containers/Data/Application/{U}"),
+            ] {
+                assert_eq!(found(path.clone()), None, "{path}");
+            }
+        }
+
+        #[test]
+        fn on_a_device_a_container_is_only_below_var_mobile() {
+            let found = |path: String| {
+                container_in(Path::new(&path), Location::Device).map(|(root, _)| root)
+            };
+            for prefix in ["/private/var/mobile", "/var/mobile"] {
+                let root = format!("{prefix}/Containers/Data/Application/{U}");
+                assert_eq!(found(format!("{root}/Library")), Some(PathBuf::from(&root)));
+            }
+            for path in [
+                format!("/Users/u/data/Containers/Data/Application/{U}/Library"),
+                format!("/tmp/x/Containers/Data/Application/{U}/Library"),
+                format!("/private/var/mobile/x/Containers/Data/Application/{U}"),
+                format!("/private/var/root/Containers/Data/Application/{U}"),
+                format!("var/mobile/Containers/Data/Application/{U}"),
+            ] {
+                assert_eq!(found(path.clone()), None, "{path}");
+                assert!(
+                    container_in(Path::new(&path), Location::Anywhere).is_some(),
+                    "{path}"
+                );
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod trust_tests {
+        use super::{PLATFORM_IDS, trusted_groups, trusted_owner, writable_by_others};
+
+        const APP: u32 = 10216;
+        /// Android's trusted sets, whatever the host: `system` and the app's group.
+        const ANDROID_GROUPS: &[u32] = &[1000, APP];
+
+        #[test]
+        fn android_system_and_app_dirs_are_not_writable_by_others() {
+            // `/data`, `/data/user/0`: 0771 system:system.
+            assert!(!writable_by_others(0o771, 1000, ANDROID_GROUPS));
+            // `<dataDir>/files`: 0771 in the app's own group.
+            assert!(!writable_by_others(0o771, APP, ANDROID_GROUPS));
+            // Another app's group, or the app's cache group (20000 + id).
+            assert!(writable_by_others(0o771, APP + 1, ANDROID_GROUPS));
+            assert!(writable_by_others(0o2771, 20216, ANDROID_GROUPS));
+            // Every account may write: no group makes that safe.
+            assert!(writable_by_others(0o777, APP, ANDROID_GROUPS));
+            assert!(writable_by_others(0o777, 1000, ANDROID_GROUPS));
+            assert!(!writable_by_others(0o751, 1234, ANDROID_GROUPS));
+        }
+
+        #[test]
+        fn android_system_owner_is_trusted_and_other_apps_are_not() {
+            assert!(trusted_owner(1000, APP, 0, &[1000]));
+            assert!(trusted_owner(APP, APP, 0, &[1000]));
+            assert!(!trusted_owner(APP + 1, APP, 0, &[1000]));
+        }
+
+        #[test]
+        fn off_android_no_group_or_owner_is_trusted_beyond_root_and_the_user() {
+            if cfg!(target_os = "android") {
+                return;
+            }
+            let euid = 1001;
+            assert!(PLATFORM_IDS.is_empty());
+            assert!(trusted_groups(euid).is_empty());
+            // A group-writable directory, even in the user's own group.
+            assert!(writable_by_others(0o770, euid, &trusted_groups(euid)));
+            assert!(writable_by_others(0o771, 1000, &trusted_groups(euid)));
+            assert!(!trusted_owner(1000, euid, 0, PLATFORM_IDS));
+            assert!(trusted_owner(euid, euid, 0, PLATFORM_IDS));
+            assert!(trusted_owner(0, euid, 0, PLATFORM_IDS));
+        }
     }
 }
 
@@ -1164,6 +1552,284 @@ mod tests {
         assert_eq!(mode(&net.join("backups")), 0o700);
     }
 
+    const UUID: &str = "6F1D3C2A-9B4E-4C1F-8A2D-3E5B7C9D0F11";
+
+    /// An app container below `sealed`, a directory the app may look up
+    /// names in but not open to read, as the iOS sandbox treats `/private`
+    /// on a device. Unsealed on drop, so the temporary tree can go.
+    struct Sealed {
+        sealed: PathBuf,
+        apps: PathBuf,
+        container: PathBuf,
+    }
+
+    impl Sealed {
+        fn new(tmp: &Path) -> Self {
+            let base = tmp.canonicalize().unwrap();
+            let sealed = mkdir(&base.join("private"), 0o700);
+            let mut apps = sealed.clone();
+            for name in ["var", "mobile", "Containers", "Data", "Application"] {
+                apps = mkdir(&apps.join(name), 0o755);
+            }
+            let container = mkdir(&apps.join(UUID), 0o755);
+            chmod(&sealed, 0o311);
+            Self {
+                sealed,
+                apps,
+                container,
+            }
+        }
+    }
+
+    impl Drop for Sealed {
+        fn drop(&mut self) {
+            chmod(&self.sealed, 0o700);
+        }
+    }
+
+    /// Every path the walk opens on this thread, from now on.
+    fn record_opened() -> std::rc::Rc<std::cell::RefCell<Vec<PathBuf>>> {
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = seen.clone();
+        unix::OPENED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |path: &Path| {
+                log.borrow_mut().push(path.to_path_buf())
+            }));
+        });
+        seen
+    }
+
+    fn euid() -> u32 {
+        rustix::process::geteuid().as_raw()
+    }
+
+    #[test]
+    fn the_app_container_is_found_on_a_device_and_in_the_simulator() {
+        let found = |path: &str| {
+            unix::container_of(Path::new(path))
+                .map(|(root, rest)| (root.display().to_string(), rest.display().to_string()))
+        };
+        let device = format!("/private/var/mobile/Containers/Data/Application/{UUID}");
+        assert_eq!(
+            found(&format!(
+                "{device}/Library/Application Support/org.dash.wallet.mobile"
+            )),
+            Some((
+                device.clone(),
+                "Library/Application Support/org.dash.wallet.mobile".into()
+            ))
+        );
+        assert_eq!(found(&device), Some((device.clone(), String::new())));
+        let lower = format!(
+            "/var/mobile/Containers/Data/Application/{}",
+            UUID.to_lowercase()
+        );
+        assert_eq!(
+            found(&format!("{lower}/tmp")),
+            Some((lower.clone(), "tmp".into()))
+        );
+        let sim = format!(
+            "/Users/u/Library/Developer/CoreSimulator/Devices/{UUID}/data/Containers/Data/Application/{UUID}"
+        );
+        assert_eq!(
+            found(&format!("{sim}/Library")),
+            Some((sim.clone(), "Library".into()))
+        );
+        for no in [
+            "/private/var/mobile/Containers/Data/Application".to_string(),
+            "/private/var/mobile/Containers/Data/Application/not-a-uuid/Library".into(),
+            format!("/private/var/containers/Bundle/Application/{UUID}/DashPay.app"),
+            format!("/private/var/mobile/Containers/Data/Other/{UUID}"),
+            format!("/private/var/mobile/Containers/Shared/AppGroup/{UUID}/File Provider Storage"),
+            format!("/private/var/mobile/Containers/Data/PluginKitPlugin/{UUID}/Library"),
+            format!("/private/var/mobile/Containers/Data/Application/{UUID}x/Library"),
+            "/home/u/.local/share/org.dash.wallet".into(),
+            format!("/Users/u/Library/Application Support/{UUID}"),
+        ] {
+            assert_eq!(found(&no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn a_container_walk_opens_nothing_above_the_app_container() {
+        let tmp = private_tempdir();
+        let fixture = Sealed::new(tmp.path());
+        let container = &fixture.container;
+        let data = container.join("Library/Application Support/org.dash.wallet.mobile");
+        let seen = record_opened();
+        unix::walk(&data, Path::new("testnet/spv"), true).unwrap();
+        unix::owned_file(&data, Path::new("testnet/app.sqlite"), true).unwrap();
+        let seen = seen.take();
+        assert!(!seen.is_empty());
+        for path in &seen {
+            assert!(path.starts_with(container), "opened {}", path.display());
+        }
+        for dir in ["Library", "Library/Application Support"] {
+            assert_eq!(mode(&container.join(dir)), 0o700, "{dir}");
+        }
+        assert_eq!(mode(&data), 0o700);
+        assert_eq!(mode(&data.join("testnet/spv")), 0o700);
+        assert_eq!(mode(&data.join("testnet/app.sqlite")), 0o600);
+        assert_eq!(insecure_ancestor_in(&data), None);
+
+        // From `/` the same path stops at the sealed directory, where only
+        // Linux's O_PATH (or root) passes.
+        if !cfg!(any(target_os = "linux", target_os = "android")) && euid() != 0 {
+            let refused = unix::walk(&data, Path::new(""), false)
+                .map(drop)
+                .unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+            assert!(
+                refused
+                    .to_string()
+                    .contains(&fixture.sealed.display().to_string()),
+                "{refused}"
+            );
+        }
+    }
+
+    fn insecure_ancestor_in(dir: &Path) -> Option<InsecureAncestor> {
+        unix::insecure_ancestor(dir, true).unwrap()
+    }
+
+    #[test]
+    fn a_container_walk_never_leaves_the_container() {
+        let tmp = private_tempdir();
+        let fixture = Sealed::new(tmp.path());
+        let container = &fixture.container;
+        let base = tmp.path().canonicalize().unwrap();
+        let outside = mkdir(&base.join("outside"), 0o775);
+        let library = mkdir(&container.join("Library"), 0o700);
+        let support = library.join("Application Support");
+        let refused = |result: io::Result<()>| {
+            let e = result.unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+            assert!(e.to_string().contains("outside the app's container"), "{e}");
+        };
+
+        // An absolute symlink out of it.
+        symlink(&outside, &support).unwrap();
+        refused(unix::walk(&support, Path::new("org.x"), true).map(drop));
+        refused(unix::owned_file(
+            &support,
+            Path::new("org.x/app.sqlite"),
+            true,
+        ));
+        refused(unix::insecure_ancestor(&support.join("org.x"), true).map(drop));
+        assert!(!outside.join("org.x").exists());
+        assert_eq!(mode(&outside), 0o775);
+
+        // One in the app's own part.
+        symlink(&outside, library.join("owned-out")).unwrap();
+        refused(unix::walk(&library, Path::new("owned-out/x"), true).map(drop));
+
+        // A relative one that climbs out of it.
+        std::fs::remove_file(&support).unwrap();
+        symlink("../..", &support).unwrap();
+        refused(unix::walk(&support, Path::new("org.x"), true).map(drop));
+        refused(unix::owned_file(
+            &library,
+            Path::new("Application Support/app.sqlite"),
+            true,
+        ));
+        refused(unix::insecure_ancestor(&support.join("org.x"), true).map(drop));
+
+        // The container's directory itself a symlink, to a sibling container.
+        let sibling = mkdir(
+            &fixture.apps.join("11111111-2222-3333-4444-555555555555"),
+            0o755,
+        );
+        mkdir(&sibling.join("Library"), 0o700);
+        let moved = fixture.apps.join("moved");
+        std::fs::rename(container, &moved).unwrap();
+        symlink("11111111-2222-3333-4444-555555555555", container).unwrap();
+        refused(unix::walk(&container.join("Library"), Path::new("x"), true).map(drop));
+        refused(unix::insecure_ancestor(&container.join("Library"), true).map(drop));
+        chmod(&sibling, 0o775);
+        refused(unix::insecure_ancestor(&container.join("Library"), true).map(drop));
+        assert!(!sibling.join("Library/x").exists());
+        std::fs::remove_file(container).unwrap();
+        std::fs::rename(&moved, container).unwrap();
+
+        // A `..` in the path itself.
+        let climbing = container.join("..").join(UUID).join("Library");
+        refused(unix::walk(&climbing, Path::new(""), true).map(drop));
+        refused(unix::insecure_ancestor(&climbing, true).map(drop));
+
+        // An absolute one that stays in it is followed there, from the
+        // container's own directory.
+        std::fs::remove_file(&support).unwrap();
+        let real = mkdir(&container.join("Real"), 0o700);
+        symlink(&real, &support).unwrap();
+        unix::walk(&support, Path::new("org.x"), true).unwrap();
+        assert_eq!(mode(&real.join("org.x")), 0o700);
+        assert_eq!(insecure_ancestor_in(&support.join("org.x")), None);
+        let mut names: Vec<_> = std::fs::read_dir(container)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["Library", "Real"],
+            "nothing made from the target's /"
+        );
+        assert!(!outside.join("x").exists());
+    }
+
+    #[test]
+    fn inside_the_container_the_ancestor_checks_still_hold() {
+        let tmp = private_tempdir();
+        let fixture = Sealed::new(tmp.path());
+        let container = &fixture.container;
+        let library = mkdir(&container.join("Library"), 0o700);
+        let support = mkdir(&library.join("Application Support"), 0o700);
+        let data = mkdir(&support.join("org.x"), 0o775);
+
+        // Above the container nothing is the app's: a group-writable
+        // directory there is named from `/`, not from the container.
+        chmod(&fixture.apps, 0o775);
+        let above = unix::insecure_ancestor(&support, false).unwrap().unwrap();
+        assert_eq!(above.dir, fixture.apps);
+        assert_eq!(insecure_ancestor_in(&support), None);
+        chmod(&fixture.apps, 0o755);
+
+        // The container itself is checked, as `/` is.
+        chmod(container, 0o775);
+        let named = insecure_ancestor_in(&support).expect("a group-writable container");
+        assert_eq!(named.dir, *container);
+        chmod(container, 0o755);
+
+        // In it, a group-writable parent is named, and nothing below it changes.
+        chmod(&library, 0o775);
+        let named = insecure_ancestor_in(&support).expect("a group-writable Library");
+        assert_eq!(
+            (named.dir.as_path(), named.reason),
+            (library.as_path(), InsecureReason::GroupWritable)
+        );
+        unix::walk(&support, Path::new("org.x"), true).unwrap();
+        assert_eq!(
+            mode(&data),
+            0o775,
+            "another app's group could have swapped it"
+        );
+        chmod(&library, 0o700);
+        unix::walk(&support, Path::new("org.x"), true).unwrap();
+        assert_eq!(mode(&data), 0o700);
+
+        // A symlink in the app's part is followed, and nothing at or below it
+        // changes, as from `/`.
+        let elsewhere = mkdir(&container.join("Elsewhere"), 0o755);
+        symlink("../../Elsewhere", support.join("linked")).unwrap();
+        unix::walk(&support, Path::new("linked/testnet"), true).unwrap();
+        assert_eq!(mode(&elsewhere), 0o755);
+        assert_eq!(
+            mode(&elsewhere.join("testnet")),
+            0o700,
+            "created, as mkdir -p would"
+        );
+    }
+
     #[test]
     fn creates_and_restricts_an_owned_file() {
         let tmp = private_tempdir();
@@ -1268,6 +1934,59 @@ mod tests {
 
         let missing = open_owner_only(&tmp.path().join("missing")).unwrap_err();
         assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn checking_a_private_database_file_preserves_process_record_locks() {
+        use rustix::fs::{FlockOperation, fcntl_lock};
+        use rustix::io::Errno;
+        use std::fs::OpenOptions;
+        use std::process::Command;
+
+        const CHILD_FILE: &str = "DW_FS_RECORD_LOCK_TEST_FILE";
+        let open = |path: &Path| {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .unwrap()
+        };
+        let try_lock =
+            |file: &std::fs::File| fcntl_lock(file, FlockOperation::NonBlockingLockExclusive);
+        if let Some(path) = std::env::var_os(CHILD_FILE) {
+            let result = try_lock(&open(Path::new(&path)));
+            assert!(
+                matches!(result, Err(Errno::AGAIN | Errno::ACCESS)),
+                "{result:?}"
+            );
+            return;
+        }
+
+        let tmp = private_tempdir();
+        let base = tmp.path().canonicalize().unwrap();
+        for name in ["app.sqlite", "dispatch.sqlite"] {
+            let name = Path::new(name);
+            create_owned_file(&base, name).unwrap();
+            let path = base.join(name);
+            let file = open(&path);
+            try_lock(&file).unwrap();
+            create_owned_file(&base, name).unwrap();
+
+            let result = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::checking_a_private_database_file_preserves_process_record_locks",
+                    "--nocapture",
+                ])
+                .env(CHILD_FILE, &path)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{name:?}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
     }
 
     #[test]

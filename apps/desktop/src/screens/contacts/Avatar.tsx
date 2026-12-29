@@ -41,6 +41,12 @@ export function Avatar({
   const [broken, setBroken] = useState<string | null>(null);
   const picture = avatarShowsPicture(shown, broken);
   const className = size === "chip" ? "identity-chip-avatar" : `contact-avatar contact-avatar-${size}`;
+  // The toolbar chip button carries an explicit aria-label ("Wallet, {name}"). Keeping the avatar's
+  // decorative initials in CSS ::before (data-letters) prevents axe-core's WCAG 2.5.3 check from
+  // concatenating the initial with the wallet name as visible button text (#1779).
+  if (size === "chip" && !picture) {
+    return <span className={className} aria-hidden="true" data-letters={letters} />;
+  }
   return (
     <span className={className} aria-hidden="true" data-picture={picture ? "" : undefined}>
       {picture ? <img className="contact-avatar-img" src={`data:image/png;base64,${shown}`} alt="" onError={() => setBroken(shown)} /> : letters}

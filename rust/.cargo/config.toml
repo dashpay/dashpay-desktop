@@ -2,3 +2,18 @@
 # The Swift package targets macOS 14; build the Rust static library for the
 # same floor so the linker does not warn about newer object files.
 MACOSX_DEPLOYMENT_TARGET = { value = "14.0", force = false }
+# The iOS floor of the Xcode project (gen/apple/project.yml). Without it the
+# cc-built C objects (blst, ring, secp256k1, sqlite) target the SDK's version
+# while rustc links for iOS 10, and blst's ___chkstk_darwin goes unresolved.
+IPHONEOS_DEPLOYMENT_TARGET = { value = "18.0", force = false }
+# Android: wry's build script writes this into the generated RustWebView
+# (`{{class-extension}}`), which `tauri android init` and every build replace;
+# kept here it survives both. The keyboard learns nothing typed in the app
+# (tauri-plugin-dw-device, Keyboard.kt).
+WRY_RUSTWEBVIEW_CLASS_EXTENSION = { force = true, value = '''
+    override fun onCreateInputConnection(outAttrs: android.view.inputmethod.EditorInfo): android.view.inputmethod.InputConnection? {
+        val connection = super.onCreateInputConnection(outAttrs)
+        org.dash.wallet.device.Keyboard.harden(outAttrs)
+        return connection
+    }
+''' }

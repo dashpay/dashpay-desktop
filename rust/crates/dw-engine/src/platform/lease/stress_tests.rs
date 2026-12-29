@@ -1004,7 +1004,9 @@ impl Run {
 async fn stress(seed: u64, mutation: Option<Mutation>, cycles: usize) -> Result<(), String> {
     let (t, _) = table();
     let j = Arc::new(FakeJournal::default());
-    j.stall_ms.store(1, Ordering::SeqCst);
+    // Real time, in which the other tasks reach a write in flight. At 1 ms
+    // most of a run is this sleep, and no mutation is caught more often.
+    j.stall_us.store(200, Ordering::SeqCst);
     t.load_journal(
         Some(j.clone() as Arc<dyn JournalBackend>),
         Vec::new(),
@@ -1175,6 +1177,17 @@ async fn the_stress_upholds_the_invariants() {
     }
 }
 
+/// Lock cycles of a mutation run, and the most seeds a mutation gets. The
+/// check ends at the first rule broken, which for some mutations is often
+/// another than their own, and a seed does not fix the order: the journal's
+/// writes run on real threads. Most mutations break their rule in nearly
+/// every run, but `NoSentRow` in about one of three, and `CheckThenAct` and
+/// `SkipEvidence` in about one of five, so the five seeds this once had
+/// could all miss it (#2852). A run of 300 cycles takes ten times as long
+/// and does little better.
+const MUTATION_CYCLES: usize = 50;
+const MUTATION_SEEDS: u64 = 200;
+
 /// Each mutation build must fail the checker (§12 "Mutation runs"),
 /// breaking the invariant it targets, not just any.
 #[tokio::test(start_paused = true)]
@@ -1193,21 +1206,26 @@ async fn the_stress_catches_every_mutation() {
         (Mutation::NoSentRow, "I11"),
         (Mutation::EraseAll, "I11"),
     ] {
-        let mut seen = Vec::new();
-        for seed in 1..=5 {
-            if let Err(e) = stress(seed, Some(mutation), 300).await {
-                let hit = e.starts_with(&format!("{invariant}:"));
-                seen.push(e);
-                if hit {
-                    break;
-                }
+        let mut others = std::collections::BTreeMap::<String, u32>::new();
+        let mut caught = None;
+        for seed in 1..=MUTATION_SEEDS {
+            let Err(e) = stress(seed, Some(mutation), MUTATION_CYCLES).await else {
+                *others.entry("nothing".into()).or_default() += 1;
+                continue;
+            };
+            let rule = e.split(':').next().unwrap_or_default();
+            if rule == invariant {
+                caught = Some((seed, e));
+                break;
             }
+            *others.entry(rule.to_owned()).or_default() += 1;
         }
-        let e = seen
-            .iter()
-            .find(|e| e.starts_with(&format!("{invariant}:")))
-            .unwrap_or_else(|| panic!("{mutation:?} did not break {invariant}: {seen:?}"));
-        eprintln!("{mutation:?}: {e}");
+        let (seed, e) = caught.unwrap_or_else(|| {
+            panic!(
+                "{mutation:?} did not break {invariant} in {MUTATION_SEEDS} seeds, but: {others:?}"
+            )
+        });
+        eprintln!("{mutation:?}: seed {seed}: {e}");
     }
 }
 

@@ -36,10 +36,11 @@ test.describe("a Shielded address in Pay to", () => {
     await expect(page.getByTestId("pay-address")).toHaveAttribute("aria-invalid", "false");
     await expect(page.getByText(/cannot send to shielded addresses/)).toHaveCount(0);
     await expect(page.getByTestId("pay-from-shielded").getByRole("radio")).toBeChecked();
-    await expect(page.getByTestId("pay-from-shielded-balance")).toHaveText("1.25000000 tDASH");
+    await expect(page.getByTestId("pay-from-shielded-balance")).toHaveText("1.25 tDASH");
     await expect(page.getByTestId("pay-amount")).toHaveValue("0.2");
     await expect(page.getByTestId("pay-max")).toBeVisible();
     await expect(page.getByTestId("pay-shielded-memo")).toBeVisible();
+    await expect(page.getByText("Up to 32 bytes. DashPay Desktop doesn't show incoming memos.")).toBeVisible();
     // Nothing of a Core payment, and no second window or link.
     await expect(page.getByTestId("pay-add-note-toggle")).toHaveCount(0);
     await expect(page.getByTestId("pay-more-options-toggle")).toHaveCount(0);
@@ -79,15 +80,14 @@ test.describe("a Shielded address in Pay to", () => {
   test("sends the memo with the payment, and holds Review while it is too long", async ({ page }) => {
     await payTo(page, "funded", SHIELDED_ADDRESS, "0.2");
     const memo = page.getByTestId("pay-shielded-memo");
-    await memo.fill("x".repeat(37));
+    await memo.fill("x".repeat(33));
     await expect(memo).toHaveAttribute("aria-invalid", "true");
     await expect.poll(() => reasonOf(page, "pay-continue")).toBe("The memo is too long.");
     await memo.fill("Lunch");
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
     await page.getByTestId("pay-continue").click();
     await expect(page.getByTestId("shielded-quote-memo")).toHaveText("Lunch");
-    await page.getByTestId("shielded-go").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("shielded-go"));
     await expect(page.getByTestId("shielded-outcome-title")).toHaveText("Sent");
     await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.activity[0])).toMatchObject({ kind: "sent", counterparty: SHIELDED_ADDRESS, memo: "Lunch" });
     // A sent payment clears the form once its result is seen.
@@ -100,7 +100,7 @@ test.describe("a Shielded address in Pay to", () => {
     await payTo(page, "funded", DASH_ADDRESS);
     await page.getByTestId("pay-add-recipient").click();
     await page.getByTestId("pay-more-2-address").fill(SHIELDED_ADDRESS);
-    await expect(page.getByTestId("pay-more-2").locator(".field-error").first()).toHaveText("A shielded address can't be one of several recipients. Send to it on its own from your Shielded balance.");
+    await expect(page.getByTestId("pay-more-2").locator(".field-error").first()).toHaveText("A shielded address can't be one of several recipients. Send to it on its own.");
   });
 
   test("still says it cannot be paid when Shielded is not on", async ({ page }) => {
@@ -117,8 +117,8 @@ test.describe("a Shielded address in Pay to", () => {
 
   // MG: when the vault's lock or a watch-only wallet holds the account, the line names it.
   for (const [scenario, line] of [
-    ["shielded-locked", "Shielded starts syncing when you unlock the wallet. Unlock it, then try again once the sync finishes."],
-    ["shielded-mixing-only", "The wallet is unlocked for mixing only, so Shielded can't sync. Unlock it fully, then try again once the sync finishes."],
+    ["shielded-locked", "Unlock the wallet to sync Shielded, then try again."],
+    ["shielded-mixing-only", "Unlock the wallet fully to sync Shielded, then try again."],
     ["shielded-watch-only", "Shielded isn't available in a watch-only wallet."],
   ])
     test(`Review waits, and names the cause, in ${scenario}`, async ({ page }) => {
@@ -138,9 +138,8 @@ test.describe("a Dash address paid from Shielded", () => {
     await expect(page.getByTestId("pay-route-warning")).toHaveCount(0);
     await page.getByTestId("pay-continue").click();
     await expect(page.getByTestId("pay-route-confirm-to")).toHaveText(DASH_ADDRESS);
-    await page.getByTestId("pay-route-go").click();
-    await authorize(page);
-    await expect(page.getByTestId("pay-route-row")).toHaveAttribute("data-auto", "armed");
+    await authorize(page, page.getByTestId("pay-route-go"));
+    await expect(page.getByTestId("pay-route-progress")).toHaveAttribute("data-state", "sent");
     const withdrawal = await page.evaluate(() => window.__dwFixture!.world.pending.shielded!.activity[0]);
     expect(withdrawal.kind).toBe("withdrawal");
     expect(withdrawal.counterparty).not.toBe(DASH_ADDRESS);

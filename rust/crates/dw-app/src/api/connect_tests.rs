@@ -272,7 +272,11 @@ fn refused_links_get_no_sheet() {
         rejected(ConnectRejected::Unsupported)
     );
     assert_eq!(
-        take(&inbox, "dashpay://sign?v=1&n=t&st=AAAA", LinkOrigin::Os),
+        take(&inbox, "dashpay://sign?v=1&n=t&exp=1800000000&st=AAAA", LinkOrigin::Os),
+        rejected(ConnectRejected::Unsupported)
+    );
+    assert_eq!(
+        take(&inbox, "dashpay://future?v=1&n=t&st=AAAA", LinkOrigin::Os),
         rejected(ConnectRejected::NeedsNewerWallet)
     );
     assert!(matches!(
@@ -917,4 +921,167 @@ fn a_reopened_request_belongs_to_the_next_approval() {
     inbox.connect.start(&id).unwrap();
     drop(first);
     assert_eq!(super::resendable(&inbox.connect, &id).err().unwrap().code_str(), "connect.answered");
+}
+
+#[test]
+fn dashpay_sign_intake_enforces_origin_limits_and_return_link_rules() {
+    let inbox = Inbox::default();
+    let small_st = base64url_encode(&[1, 2, 3, 4]);
+    let cb = "https%3A%2F%2Fgov.dashhq.org%2Fsign%3Fid%3D7";
+    let sign_uri = format!("dashpay://sign?v=2&n=t&exp=1800000000&st={small_st}&cb={cb}");
+
+    // Entered: no return target or URL even when cb is present.
+    let entered = take(&inbox, &sign_uri, LinkOrigin::Entered);
+    let LinkRoute::AppSign { link_id: entered_id, returns_to: None } = entered else {
+        panic!("expected AppSign without returns_to, got {entered:?}");
+    };
+    assert!(inbox.sign.decline(&entered_id));
+    assert_eq!(inbox.sign.get(&entered_id).unwrap().return_url(), None);
+
+    // OS-delivered: exposes host and builds ac=<status> URL once answered.
+    let os = take(&inbox, &sign_uri, LinkOrigin::Os);
+    let LinkRoute::AppSign { link_id: os_id, returns_to } = os else {
+        panic!("expected AppSign, got {os:?}");
+    };
+    assert_eq!(returns_to.as_deref(), Some("gov.dashhq.org"));
+    assert_eq!(inbox.sign.get(&os_id).unwrap().return_url(), None);
+    inbox.sign.answer(&os_id, Status::Ok);
+    assert_eq!(
+        inbox.sign.get(&os_id).unwrap().return_url().as_deref(),
+        Some("https://gov.dashhq.org/sign?id=7&ac=ok")
+    );
+
+    // 10 KiB payload: refused when Entered (> 8 KiB), accepted when OS-delivered (<= 28 KiB).
+    let large_st = base64url_encode(&vec![0x42u8; 10 * 1024]);
+    let large_uri = format!("dashpay://sign?v=2&n=t&exp=1800000000&st={large_st}");
+    assert_eq!(
+        take(&inbox, &large_uri, LinkOrigin::Entered),
+        LinkRoute::Rejected { reason: LinkRejected::TooLong }
+    );
+    assert!(inbox.deliver(large_uri.clone()));
+    let drained = tauri::async_runtime::block_on(inbox.take(None, "testnet")).unwrap();
+    assert_eq!(drained.len(), 1);
+    assert!(matches!(drained[0], LinkRoute::AppSign { .. }), "{drained:?}");
+
+    // > 28 KiB payload is rejected even from OS.
+    let huge_st = base64url_encode(&vec![0x42u8; 25 * 1024]);
+    let huge_uri = format!("dashpay://sign?v=2&n=t&exp=1800000000&st={huge_st}");
+    assert!(inbox.deliver(huge_uri));
+    let drained_huge = tauri::async_runtime::block_on(inbox.take(None, "testnet")).unwrap();
+    assert_eq!(
+        drained_huge,
+        vec![LinkRoute::Rejected { reason: LinkRejected::TooLong }]
+    );
+
+    // Started or answered sign links are marked so app_sign_sheet refuses reopening them,
+    // and SignError::Credits does not reopen a started approval (bytes are already parked).
+    let live_route = take(&inbox, &sign_uri, LinkOrigin::Os);
+    let LinkRoute::AppSign { link_id: live_id, .. } = live_route else {
+        panic!("expected AppSign");
+    };
+    assert!(!inbox.sign.show(&live_id).unwrap().started);
+    assert!(inbox.sign.start(&live_id).is_some());
+    assert!(inbox.sign.show(&live_id).unwrap().started);
+    assert!(
+        !dw_engine::platform::SignError::Credits {
+            needed: 200,
+            available: 100,
+        }
+        .keeps_open()
+    );
+    assert!(!dw_engine::platform::SignError::BroadcastFailed.keeps_open());
+}
+
+#[test]
+fn deep_link_callback_host_dns_limits_on_connect_and_sign() {
+    let inbox = Inbox::default();
+    let r = base64url_encode(&body());
+    let st = base64url_encode(&[1, 2, 3, 4]);
+    let invalid = LinkRoute::Rejected {
+        reason: LinkRejected::Connect {
+            reason: ConnectRejected::Invalid,
+        },
+    };
+
+    let l63 = "a".repeat(63);
+    let host_253 = format!("{l63}.{l63}.{l63}.{}.example", "b".repeat(53));
+    assert_eq!(host_253.len(), 253);
+    let host_254 = format!("{l63}.{l63}.{l63}.{}.example", "b".repeat(54));
+    assert_eq!(host_254.len(), 254);
+    let label_63 = format!("{l63}.example");
+    let label_64 = format!("{}.example", "a".repeat(64));
+    let giant = format!("{}.example", "a".repeat(400));
+
+    for host in [host_253.as_str(), label_63.as_str()] {
+        let connect = format!("dashpay://connect?v=2&n=t&r={r}&cb=https%3A%2F%2F{host}%2Fconnect");
+        let route = take(&inbox, &connect, LinkOrigin::Os);
+        let LinkRoute::AppConnect { returns_to, .. } = route else {
+            panic!("expected AppConnect for {host}, got {route:?}");
+        };
+        assert_eq!(returns_to.as_deref(), Some(host));
+
+        let sign = format!("dashpay://sign?v=2&n=t&exp=1800000000&st={st}&cb=https%3A%2F%2F{host}%2Fsign");
+        let route = take(&inbox, &sign, LinkOrigin::Os);
+        let LinkRoute::AppSign { returns_to, .. } = route else {
+            panic!("expected AppSign for {host}, got {route:?}");
+        };
+        assert_eq!(returns_to.as_deref(), Some(host));
+    }
+
+    for host in [
+        host_254.as_str(),
+        label_64.as_str(),
+        giant.as_str(),
+        "a..example",
+        "yap.pr.",
+    ] {
+        let connect = format!("dashpay://connect?v=2&n=t&r={r}&cb=https%3A%2F%2F{host}%2Fconnect");
+        assert_eq!(take(&inbox, &connect, LinkOrigin::Os), invalid, "connect {host}");
+
+        let sign = format!("dashpay://sign?v=2&n=t&exp=1800000000&st={st}&cb=https%3A%2F%2F{host}%2Fsign");
+        assert_eq!(take(&inbox, &sign, LinkOrigin::Os), invalid, "sign {host}");
+    }
+}
+
+#[test]
+fn walletconnect_peer_https_host_enforces_dns_length_limits() {
+    use crate::shell::links::peer_https_host;
+
+    let l63 = "a".repeat(63);
+    let host_253 = format!("{l63}.{l63}.{l63}.{}.example", "b".repeat(53));
+    assert_eq!(host_253.len(), 253);
+    let host_254 = format!("{l63}.{l63}.{l63}.{}.example", "b".repeat(54));
+    assert_eq!(host_254.len(), 254);
+    let label_63 = format!("{l63}.example");
+    let label_64 = format!("{}.example", "a".repeat(64));
+
+    assert_eq!(
+        peer_https_host(&format!("https://{host_253}/app")).as_deref(),
+        Some(host_253.as_str())
+    );
+    assert_eq!(
+        peer_https_host(&format!("https://{label_63}/app")).as_deref(),
+        Some(label_63.as_str())
+    );
+    assert_eq!(
+        peer_https_host("https://bücher.example/app").as_deref(),
+        Some("xn--bcher-kva.example")
+    );
+    assert_eq!(
+        peer_https_host("https://xn--bcher-kva.example/app").as_deref(),
+        Some("xn--bcher-kva.example")
+    );
+
+    for bad in [
+        format!("https://{host_254}/app"),
+        format!("https://{label_64}/app"),
+        "https://.example/app".to_owned(),
+        "https://a..example/app".to_owned(),
+        "https://yap.pr./app".to_owned(),
+        "https://-a.example/app".to_owned(),
+        "https://a-.example/app".to_owned(),
+        "https://localhost/app".to_owned(),
+    ] {
+        assert_eq!(peer_https_host(&bad), None, "should refuse {bad}");
+    }
 }

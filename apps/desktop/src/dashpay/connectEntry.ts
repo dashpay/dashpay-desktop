@@ -2,6 +2,7 @@
 // through the same `openLinkText` path File ▸ Open URI uses, keeping the sheet open with an inline
 // error when the input isn't a valid App Connect request.
 
+import { Said } from "../api/errorText";
 import type { Backend } from "../api/backend";
 import { bytesToBase64 } from "../app/files";
 import { openLinkText } from "../app/shellBridge";
@@ -13,7 +14,7 @@ export type ConnectEntryApi = Pick<Backend, "routeLink" | "scanQrFile" | "scanQr
 
 export type ConnectScanPhase = "idle" | "reading" | "capturing";
 
-class TooLarge extends Error {}
+class TooLarge extends Said {}
 
 export class ConnectEntryModel extends Model {
   text = "";

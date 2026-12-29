@@ -437,6 +437,11 @@
         "collateralResolved": true,
         "currentVote": "yes",
         "voteTime": 1789000000,
+        "changeAfter": 1789003600,
+        "unsentVote": {
+          "outcome": "yes",
+          "missed": false
+        },
         "keyHolders": 1,
         "keyLastVote": null,
         "keyLastVoteTime": null
@@ -452,6 +457,8 @@
         "collateralResolved": false,
         "currentVote": null,
         "voteTime": null,
+        "changeAfter": null,
+        "unsentVote": null,
         "keyHolders": 2,
         "keyLastVote": "abstain",
         "keyLastVoteTime": 1789200000
@@ -553,7 +560,8 @@
           "current": []
         }
       ],
-      "votesAllowed": 5
+      "votesAllowed": 5,
+      "nextCursor": null
     },
     "governance_vote_name": [
       {

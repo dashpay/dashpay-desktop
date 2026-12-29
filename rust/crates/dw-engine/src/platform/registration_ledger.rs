@@ -81,12 +81,14 @@ pub(crate) enum Standing {
 pub(crate) enum Owner {
     /// Signed by the funding step of this draft, which is outstanding.
     Step(i64),
-    /// A row this build cannot read may own it (DEC-173 (2)).
+    /// A row this build cannot read may own it (DEC-173 (2)). Or a lock no
+    /// identity can be made from, short of its proof.
     Parked,
     /// It may be the lock of an `Unknown` step (I5).
     Contested,
     /// A tombstone, or signed by a step that is no longer outstanding: it
-    /// cannot land.
+    /// cannot land. Or a proved lock no step signed that no identity can be
+    /// made from ([`LockStatus::Unfit`]).
     Dead,
     Free,
 }
@@ -641,6 +643,14 @@ impl Ledger {
         if let Some(s) = signers.next() {
             return Some(Owner::Step(s.view.draft));
         }
+        // Before the rows and steps it might be of: none funds with one. The
+        // funding gate counts one short of its proof still, so a new
+        // registration waits for that.
+        match lock.status {
+            LockStatus::Unfit { proved: true } => return Some(Owner::Dead),
+            LockStatus::Unfit { proved: false } => return Some(Owner::Parked),
+            _ => {}
+        }
         if self.may_be_unreadables(lock) {
             return Some(Owner::Parked);
         }
@@ -740,6 +750,41 @@ impl Ledger {
 
     // --- §5.2 -----------------------------------------------------------
 
+    /// The registration locks out on the network that no row holds and no
+    /// step of this install signed, of an identity the wallet does not know:
+    /// one paid elsewhere from the same phrase, or by an earlier install.
+    pub(crate) fn unaccounted(&self) -> impl Iterator<Item = &LockInfo> {
+        self.locks.iter().filter(|l| {
+            let txid = l.outpoint.txid;
+            let id = b58(&identity_for(l.outpoint));
+            l.funds_registration()
+                && l.status != LockStatus::Built
+                && !self.held(txid)
+                && !self.voided(txid)
+                && !self.steps.iter().any(|s| s.view.signed.contains(&txid))
+                && !self.identities.iter().any(|(_, i)| *i == id)
+        })
+    }
+
+    pub(crate) fn identities(&self) -> &[(u32, String)] {
+        &self.identities
+    }
+
+    /// The wallet's identities that no row holds and no step of this install
+    /// paid for.
+    pub(crate) fn identities_made_elsewhere(&self) -> impl Iterator<Item = &str> {
+        let ids = self.identities.iter().map(|(_, id)| id.as_str());
+        ids.filter(|id| {
+            let signed = |t: &Txid| b58(&identity_for(self.lock_of(*t))) == *id;
+            let held = |r: &RegistrationRow| {
+                r.identity.as_deref() == Some(*id)
+                    || outpoint_of(r).is_some_and(|at| b58(&identity_for(at)) == *id)
+            };
+            !self.rows.iter().any(held)
+                && !self.steps.iter().any(|s| s.view.signed.iter().any(signed))
+        })
+    }
+
     /// `reconcile()` (§5.2): at most one write per row that isn't calling.
     /// (a) attaches consumed signed value to its open row once discovery
     /// reports the identity; (b) clears a voided outpoint and closes a
@@ -800,7 +845,8 @@ impl Ledger {
     // --- §5.3 -----------------------------------------------------------
 
     /// `pending` (§5.3): the outstanding steps no row holds a lock of, plus
-    /// the locks that are `Parked`, `Contested` or `Free`. An `Unknown` step
+    /// the locks that are `Parked`, `Contested` or `Free`, or that no identity
+    /// can be made from. An `Unknown` step
     /// and a `Contested` lock that may be its count as two.
     pub(crate) fn pending(&self) -> u32 {
         let steps = self
@@ -811,11 +857,10 @@ impl Ledger {
         let locks = self
             .locks
             .iter()
-            .filter(|l| {
-                matches!(
-                    self.owner(l),
-                    Some(Owner::Parked | Owner::Contested | Owner::Free)
-                )
+            .filter(|l| match self.owner(l) {
+                Some(Owner::Parked | Owner::Contested | Owner::Free) => true,
+                Some(Owner::Dead) => matches!(l.status, LockStatus::Unfit { .. }),
+                _ => false,
             })
             .count();
         u32::try_from(steps + locks).unwrap_or(u32::MAX)
@@ -952,6 +997,21 @@ impl Ledger {
     }
 
     // --- §5.4 gates -----------------------------------------------------
+
+    /// A row an earlier version made for a lock no identity can be made from
+    /// ([`Taker::Recovery`]; none is made now): unnamed, with no step of its
+    /// own, holding that lock. It can never finish, and says nothing the lock
+    /// does not.
+    pub(crate) fn unfinishable(&self, row: &RegistrationRow) -> bool {
+        row.label.is_empty()
+            && row.identity.is_none()
+            && !is_unsupported(row)
+            && self.steps_of(row.id).next().is_none()
+            && self.live(row).is_some_and(|o| {
+                (self.locks.iter())
+                    .any(|l| l.outpoint == o && matches!(l.status, LockStatus::Unfit { .. }))
+            })
+    }
 
     /// "In progress" (§5.4) for one row: (no failure and not Done), or
     /// retryable, or (committed and not Done). A `Cancelled` row never is;

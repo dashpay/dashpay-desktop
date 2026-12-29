@@ -1149,15 +1149,14 @@ fn d15_a_closed_signer_stays_closed_after_its_holder_is_discarded() {
 
 /// §3.2 `cancelled(S)` after the call: Repair resolves A's step after the
 /// call's permit ended and before the flow reads its ledger (Repair refuses
-/// only while the call runs). The call reports a rejection (`NotSent`),
-/// which alone would make the row retryable (H12); the flow reads the step
-/// cancelled instead, never funds again, and its next step closes A
+/// only while the call runs). The call lost its lock; the flow reads the
+/// step cancelled, never funds again, and its next step closes A
 /// `Cancelled(funding_cancelled)`.
 #[test]
 fn a_step_repaired_after_its_call_closes_the_row() {
     let f = fixture(false);
     let fake = f.fake();
-    fake.w().fund_script = Some(FundScript::Rejected);
+    fake.w().fund_script = Some(FundScript::Swept);
     fake.w().proof_arrives = false;
     lock_on_a_coin(&f, &fake);
     let a = f.insert(core_row(PLAIN));

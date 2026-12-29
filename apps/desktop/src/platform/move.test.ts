@@ -46,13 +46,13 @@ describe("a pre-check refusal of a held top-up's exit", () => {
     api.platformMoveToCore.mockImplementationOnce(() => Promise.reject(appError("credits.preflight_refused")));
     await flow.move(QUOTE);
     expect([flow.step, flow.exitOf]).toEqual(["refused", null]);
-    expect(moveErrorText(flow.error, credits, [], flow.exitOf)).toContain("nothing was sent and your balance is unchanged");
+    expect(moveErrorText(flow.error, credits, [], flow.exitOf)).toContain("so nothing was sent");
   });
 });
 
 describe("Move to Dash wallet", () => {
   it("moves everything under the quote's platformOp grant, and keeps the result while the sheet is closed", async () => {
-    const { flow, vault, calls, answer } = setup();
+    const { flow, api, vault, calls, answer } = setup();
     const settled = vi.fn();
     const stop = onMoveSettled(settled);
     flow.begin();
@@ -60,6 +60,8 @@ describe("Move to Dash wallet", () => {
     const going = flow.move(QUOTE);
     await vi.waitFor(() => expect(flow.step).toBe("running"));
     expect(vault.calls.authorize[0]).toMatchObject({ purpose: { kind: "platformOp", maxDuffs: 0, maxCredits: "40000000000" }, walletId: WALLET_A });
+    // The user's own: it goes with the sync off too.
+    expect(api.platformMoveToCore.mock.calls[0].at(-1)).toBe("own");
     // One call at a time.
     await flow.move(QUOTE);
     expect(calls).toEqual([`move all ${TO} grant-1`]);
@@ -160,14 +162,14 @@ describe("Move to Dash wallet", () => {
     const heldMove = { ...base, kind: "moveToCore", state: "failed", mayLand: true } as const;
     const heldSend = { ...base, kind: "send", state: "failed", mayLand: true } as const;
     const held = appError("credits.move_pending", { kind: "artifact", artifact: heldSend.id });
-    expect(moveErrorText(held, credits)).toBe("An earlier payment or move from Platform may still go through. Wait for it to finish, then move again.");
-    expect(moveErrorText(held, credits, [heldMove])).toBe("An earlier payment or move from Platform may still go through. Wait for it to finish, then move again.");
+    expect(moveErrorText(held, credits)).toBe("An earlier payment or move from Platform may still go through. Wait for it, then move again.");
+    expect(moveErrorText(held, credits, [heldMove])).toBe("An earlier payment or move from Platform may still go through. Wait for it, then move again.");
     // A held payment's way out is this move, from its row in Activity.
     expect(moveErrorText(held, credits, [heldSend])).toBe(
-      "An earlier payment from your Platform balance may still go through. Wait for it to finish, or open it in Activity and move the same funds to your Dash wallet instead. If the move goes through, that payment isn't made.",
+      "An earlier payment from Platform may still go through. Wait for it, or open it in Activity and move the funds to your Dash wallet instead; then that payment isn't made.",
     );
     // A cancel is no payment to move instead of.
-    expect(moveErrorText(held, credits, [{ ...heldSend, cancels: "pm-1" }])).toBe("An earlier payment or move from Platform may still go through. Wait for it to finish, then move again.");
+    expect(moveErrorText(held, credits, [{ ...heldSend, cancels: "pm-1" }])).toBe("An earlier payment or move from Platform may still go through. Wait for it, then move again.");
   });
 
   it("a cancelled passphrase ran nothing: back at the quote, nothing read again", async () => {
@@ -198,7 +200,7 @@ describe("Move to Dash wallet", () => {
     flow.begin();
     await flow.move(EXIT);
     expect([flow.step, moveCanRetry(flow.error)]).toEqual(["refused", true]);
-    expect(moveErrorText(flow.error, credits)).toBe("What you can move from your Platform addresses changed since you reviewed this move. Review it again.");
+    expect(moveErrorText(flow.error, credits)).toBe("What you can move changed. Review it again.");
   });
 
   it("a refusal keeps its error; Back only when a new quote may pass", async () => {
@@ -236,15 +238,15 @@ describe("the move's result sheet", () => {
   it("says a group's debit left for this move or another when nothing names the winner", () => {
     expect(moveOutcomeCopy({ ...OUTCOME, expectedDuffs: null, feeCredits: null, winnerKnown: false }, false, credits, amount)).toEqual({
       title: "Settled with another payment or move",
-      text: "40000000000 credits left your Platform addresses, for this move or another payment or move from the same addresses. DashPay Desktop can't tell which. If it was this move, it arrives in your Dash wallet and shows in Activity.",
+      text: "40000000000 credits left your Platform balance, for this move or another one from the same addresses. If it was this move, it shows in Activity once it arrives.",
     });
-    expect(moveOutcomeCopy({ ...OUTCOME, state: "replaced", winnerKnown: false }, false, credits, amount)).toEqual({ title: "Settled with another payment or move", text: "This move and another payment or move from the same Platform addresses couldn't both go through, and only one did. DashPay Desktop can't tell which. Check your Platform balance and Dash wallet before moving again." });
+    expect(moveOutcomeCopy({ ...OUTCOME, state: "replaced", winnerKnown: false }, false, credits, amount)).toEqual({ title: "Settled with another payment or move", text: "Only one of this move and another one from the same Platform addresses went through. Check your Platform balance and Dash wallet before moving again." });
   });
 
   it("keeps the debit-only and replaced lines when the group names its winner", () => {
-    expect(moveOutcomeCopy({ ...OUTCOME, expectedDuffs: null }, false, credits, amount)).toEqual({ title: "Moved", text: "40000000000 credits left your Platform addresses. Activity shows what arrives in your Dash wallet." });
+    expect(moveOutcomeCopy({ ...OUTCOME, expectedDuffs: null }, false, credits, amount)).toEqual({ title: "Withdrawn", text: "40000000000 credits left your Platform addresses. Activity shows what arrives in your Dash wallet." });
     expect(moveOutcomeCopy({ ...OUTCOME, state: "replaced" }, false, credits, amount)).toEqual({ title: MOVE_COPY.replaced.title, text: MOVE_COPY.replaced.text });
-    expect(moveOutcomeCopy(OUTCOME, false, credits, amount).title).toBe("Moved");
+    expect(moveOutcomeCopy(OUTCOME, false, credits, amount).title).toBe("Withdrawn");
     expect(moveOutcomeCopy({ ...OUTCOME, state: "failed" }, true, credits, amount)).toEqual({ title: MOVE_COPY.failed.title, text: MOVE_COPY.failed.text });
   });
 });
@@ -284,9 +286,9 @@ describe("moveBlock", () => {
 });
 
 describe("invalidArgumentText", () => {
-  it("shows the engine's detail as a sentence, from the reason or the message", () => {
-    expect(invalidArgumentText({ message: "m", data: { kind: "reason", reason: "Consolidate coins first" } })).toBe("Consolidate coins first.");
-    expect(invalidArgumentText({ message: "Too many coins.", data: null })).toBe("Too many coins.");
-    expect(invalidArgumentText({ message: " ", data: null })).toBe("That was not accepted.");
+  it("says what a person can mend, from the reason or the message, never the engine's words", () => {
+    expect(invalidArgumentText({ message: "invalid argument: not a username" })).toBe("This isn't a username.");
+    expect(invalidArgumentText({ message: "price overflow" })).toBe("That was not accepted.");
+    expect(invalidArgumentText({ message: " " })).toBe("That was not accepted.");
   });
 });

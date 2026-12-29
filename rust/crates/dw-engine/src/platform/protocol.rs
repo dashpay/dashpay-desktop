@@ -2,8 +2,9 @@
 //! that follow it (release 0.1: the contested-name lock, the shielded pool's
 //! gate) and for `NetworkSession::protocol_compatibility` (`startup.rs`).
 //!
-//! The SDK starts at the network's floor (`dash_sdk::sdk::min_protocol_version`,
-//! 14 on every network at the pin) or the session's
+//! The SDK starts at what mainnet and testnet run ([`public_network_version`]),
+//! on a devnet or regtest at the library's floor
+//! (`dash_sdk::sdk::min_protocol_version`, 14 at the pin), or at the session's
 //! `initial_protocol_version`, and every proof-verified response's metadata
 //! ratchets it up to at most `PlatformVersion::latest()`. [`NetworkSession::protocol_version`]
 //! reads that clamped value offline; [`NetworkSession::refresh_protocol_version`]
@@ -22,12 +23,14 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
 
 use dash_sdk::platform::fetch_current_no_parameters::FetchCurrent;
 use dash_sdk::sdk::ProtocolVersionObserver;
 use dpp::block::extended_epoch_info::ExtendedEpochInfo;
 use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0Getters;
 use dpp::version::PlatformVersion;
+use dpp::version::v15::PLATFORM_V15;
 use tokio::runtime::Handle;
 use tokio::task::JoinSet;
 
@@ -35,10 +38,27 @@ use super::errors::PlatformError;
 use super::trust;
 use crate::events::SessionHub;
 use crate::session::Manager;
-use crate::{NetworkSession, PlatformChange, WalletId};
+use crate::{DashNetwork, NetworkSession, PlatformChange, WalletId};
 
 #[cfg(test)]
 pub(crate) type TestProtocolFetch = Arc<dyn Fn() -> Result<u32, PlatformError> + Send + Sync>;
+
+/// How long one proven protocol-version refresh may take, its quorum waits
+/// included: an interactive read's budget. The SDK spends up to 10 s on one
+/// node before it asks another, so this leaves room for one dead node.
+pub(crate) const PROTOCOL_REFRESH_TIMEOUT: Duration = crate::bounded_read::READ_BUDGET;
+
+/// The protocol version mainnet and testnet run; `None` for a network that
+/// may run an older one. Raise it once both have moved on. Below it a session's
+/// first reads use the system contracts of the version before: a received
+/// contact request with a field they lack fails its whole read, and with it
+/// the DashPay bring-up.
+pub(crate) fn public_network_version(network: &DashNetwork) -> Option<&'static PlatformVersion> {
+    match network {
+        DashNetwork::Mainnet | DashNetwork::Testnet => Some(&PLATFORM_V15),
+        DashNetwork::Devnet { .. } | DashNetwork::Regtest => None,
+    }
+}
 
 type SessionReach = (Weak<Manager>, Weak<SessionHub>);
 
@@ -133,7 +153,27 @@ impl ProtocolRuntime {
     }
 
     pub(crate) async fn fetch(&self, sdk: &dash_sdk::Sdk) -> Option<u32> {
-        let (fetched, tally) = trust::scoped(self.read_network(sdk)).await;
+        self.fetch_within(sdk, PROTOCOL_REFRESH_TIMEOUT).await
+    }
+
+    pub(crate) async fn fetch_within(&self, sdk: &dash_sdk::Sdk, limit: Duration) -> Option<u32> {
+        // A quorum wait blocks its thread, so the timeout cannot end it; the
+        // read's bound does. A caller's own bound is kept.
+        let read = trust::scoped(self.read_network(sdk));
+        let read = async move {
+            match trust::WaitBound::current() {
+                Some(_) => read.await,
+                None => trust::WaitBound::scope(trust::WaitBound::new(limit), read).await,
+            }
+        };
+        let Ok((fetched, tally)) = tokio::time::timeout(limit, read).await else {
+            tracing::warn!(
+                target: "dash_sdk::protocol_version",
+                version = sdk.protocol_version_number(),
+                "proven protocol-version refresh timed out"
+            );
+            return None;
+        };
         if let Some(version) = fetched {
             self.record(version, tally.verified());
         }
@@ -281,7 +321,7 @@ pub(crate) fn platform_version(
 mod tests {
     use super::*;
     use crate::platform::ProtocolCompatibility;
-    use crate::{DashNetwork, Engine, EngineConfig, EngineEvent, EventSink, SessionOptions};
+    use crate::{Engine, EngineConfig, EngineEvent, EventSink, SessionOptions};
     use dash_sdk::SdkBuilder;
     use dash_sdk::platform::LimitQuery;
     use dash_sdk::platform::types::epoch::EpochQuery;
@@ -330,6 +370,85 @@ mod tests {
         (dir, engine, sink)
     }
 
+    /// The first read of a session, before any answer told it the network's
+    /// version: a received contact request with a field only the running
+    /// version's DashPay contract has. A devnet or regtest, which may run an
+    /// older version, starts at the library's floor.
+    #[test]
+    fn a_session_reads_a_contact_request_with_the_newest_field_from_its_start() {
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+        use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
+        use dpp::document::{Document, DocumentV0, DocumentV0Getters};
+        use dpp::platform_value::Value;
+        use dpp::prelude::Identifier;
+        use dpp::system_data_contracts::{SystemDataContract, load_system_data_contract};
+        use dpp::version::v15::PROTOCOL_VERSION_15;
+
+        const NEW_FIELD: &str = "encryptedShieldedAddress";
+        let running = &PLATFORM_V15;
+        let contract = load_system_data_contract(SystemDataContract::Dashpay, running).unwrap();
+        let requests = contract.document_type_for_name("contactRequest").unwrap();
+        let fields = [
+            ("toUserId", Value::Identifier([8; 32])),
+            ("encryptedPublicKey", Value::Bytes(vec![4; 96])),
+            ("senderKeyIndex", Value::U32(1)),
+            ("recipientKeyIndex", Value::U32(2)),
+            ("accountReference", Value::U32(3)),
+            (NEW_FIELD, Value::Bytes(vec![5; 64])),
+        ];
+        let received = Document::V0(DocumentV0 {
+            id: Identifier::new([6; 32]),
+            owner_id: Identifier::new([7; 32]),
+            properties: fields.map(|(k, v)| (k.to_owned(), v)).into(),
+            created_at: Some(1_700_000_000_123),
+            created_at_core_block_height: Some(900),
+            ..Default::default()
+        })
+        .serialize(requests, &contract, running)
+        .unwrap();
+        Document::from_bytes(&received, requests, running).expect("a request the network takes");
+
+        let (_dir, engine, _) = test_engine();
+        let floor = dash_sdk::sdk::min_protocol_version(dashcore::Network::Regtest);
+        for (network, starts_at) in [
+            (DashNetwork::Mainnet, PROTOCOL_VERSION_15),
+            (DashNetwork::Testnet, PROTOCOL_VERSION_15),
+            (DashNetwork::Regtest, floor),
+        ] {
+            let session = engine
+                .block_on(engine.open_network(
+                    network.clone(),
+                    SessionOptions {
+                        dapi_addresses: vec!["http://127.0.0.1:1".into()],
+                        quorum_url: Some("http://127.0.0.1:1".into()),
+                        spv_peers: vec!["127.0.0.1:1".into()],
+                        ..Default::default()
+                    },
+                ))
+                .unwrap();
+            let sdk = session.manager().unwrap().sdk_arc();
+            assert_eq!(sdk.protocol_version_number(), starts_at, "{network}");
+            let contract = engine
+                .block_on(sdk.fetch_system_data_contract(SystemDataContract::Dashpay.id()))
+                .unwrap()
+                .unwrap();
+            let requests = contract.document_type_for_name("contactRequest").unwrap();
+            let read = Document::from_bytes(&received, requests, sdk.version());
+            match starts_at {
+                PROTOCOL_VERSION_15 => {
+                    let read = read.unwrap();
+                    assert!(read.properties().contains_key(NEW_FIELD), "{network}");
+                }
+                _ => {
+                    let refused = read.unwrap_err().to_string();
+                    assert!(refused.contains("trailing bytes"), "{refused}");
+                }
+            }
+            drop((sdk, session));
+            engine.block_on(engine.close_network(network)).unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn fetch_reads_unclamped_epoch_version_above_supported_without_moving_sdk_past_latest() {
         let supported = PlatformVersion::latest().protocol_version;
@@ -373,6 +492,24 @@ mod tests {
         assert_eq!(runtime.fetch(&sdk).await, Some(upgraded));
         assert_eq!(runtime.observed(), None);
         assert!(sdk.protocol_version_number() <= supported);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_protocol_refresh_keeps_the_last_verified_version() {
+        let sdk = SdkBuilder::new_mock().build().unwrap();
+        let runtime = ProtocolRuntime::default();
+        let learned = PlatformVersion::latest().protocol_version;
+        *guard(&runtime.test_fetch) = Some(verified_fetch(learned));
+        assert_eq!(runtime.fetch(&sdk).await, Some(learned));
+
+        *guard(&runtime.test_fetch) = Some(verified_fetch(learned + 1));
+        *guard(&runtime.hold_fetch) = Some(Arc::new(crate::coins::TestPause::default()));
+        let watchdog = PROTOCOL_REFRESH_TIMEOUT + Duration::from_secs(1);
+        let fetched = tokio::time::timeout(watchdog, runtime.fetch(&sdk))
+            .await
+            .expect("the protocol fetch exceeded its deadline");
+        assert_eq!(fetched, None);
+        assert_eq!(runtime.observed(), Some(learned));
     }
 
     #[test]

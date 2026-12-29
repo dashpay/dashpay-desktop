@@ -154,7 +154,7 @@ for (const collapsed of [false, true]) {
     await page.getByTestId("sidebar-masternodes").click();
     await page.getByTestId("mn-facts").waitFor();
     await page.getByTestId("mn-page-more").click();
-    await page.getByRole("menuitem", { name: "Masternode keys…" }).click();
+    await page.getByRole("menuitem", { name: "Masternode keys" }).click();
     await page.getByTestId("mn-keys").waitFor();
     const sheet = page.locator("[role=dialog]");
     await expect(sheet).toHaveClass(/\bsheet-large\b/);
@@ -200,25 +200,19 @@ test("Pay's Add note and Advanced sit on the rows' edge, and open under their ro
   }
 });
 
-test("CoinJoin's session details line up with the rows of their card", async ({ page }) => {
+test("CoinJoin's session details open in a sheet, their rows and table on one edge", async ({ page }) => {
   await seedExplainerDismissed(page);
   await page.setViewportSize(SHELL_WIDTHS.default);
   await page.goto(fixtureUrl("coinjoin-mixing", "light"));
   await page.getByTestId("toolbar").waitFor();
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "coinJoin" }));
-  await page.getByTestId("coinjoin-details").locator("summary").click();
+  const more = await edges(page, "[data-testid=coinjoin-more]");
+  await page.getByTestId("coinjoin-details-open").click();
   await page.getByTestId("coinjoin-sessions").waitFor();
-  const card = await edges(page, "[data-testid=coinjoin-more]");
-  const cardContent = await page.getByTestId("coinjoin-more").evaluate((el) => {
-    const b = el.getBoundingClientRect();
-    const s = getComputedStyle(el);
-    return { left: Math.round(b.left + parseFloat(s.paddingLeft)), right: Math.round(b.right - parseFloat(s.paddingRight)) };
-  });
-  const title = await edges(page, "[data-testid=coinjoin-more] > h2");
-  expect(await edges(page, "[data-testid=coinjoin-details]"), "its hairlines span the card").toEqual(card);
-  expect((await edges(page, "[data-testid=coinjoin-details] > summary")).left, "its label on the rows' edge").toBe(title.left);
-  expect((await edges(page, "[data-testid=coinjoin-detail-progress]")).left, "its rows on the rows' edge").toBe(title.left);
-  expect(await edges(page, "[data-testid=coinjoin-sessions]"), "its table on the card's content edges").toEqual(cardContent);
+  expect(await edges(page, "[data-testid=coinjoin-more]"), "the page doesn't move").toEqual(more);
+  const body = await edges(page, "[data-testid=coinjoin-details] .coinjoin-details");
+  expect(await edges(page, ".coinjoin-details-list"), "its rows on the sheet's edges").toEqual(body);
+  expect(await edges(page, "[data-testid=coinjoin-sessions]"), "its table on the sheet's edges").toEqual(body);
 });
 
 test("the sidebar collapses to an icon rail by its button or Ctrl+B, keeps each item's name, and stays so after a restart", async ({ page }) => {

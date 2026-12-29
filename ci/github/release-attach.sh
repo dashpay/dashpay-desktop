@@ -242,7 +242,7 @@ trap cleanup EXIT
 # 0. The stable update manifest (docs/release/STABLE-UPDATES.md): the owner signed it before publication, and it goes
 # on the release with everything else (published releases are immutable). Checked here as the app checks it, before
 # anything is attached: signed by the release key or the backup key, with a signing subkey when the key has one and
-# with its primary key only when it has none (the release key signs with its subkey, the backup with its primary),
+# with its primary key only when it has none (the release key signs with its primary, the backup with its subkey),
 # as one binary SHA-2/SHA-3 signature; exact fields; this version's URLs; current; the payload hashes of the final
 # SHA256SUMS. The sizes and hashes of the attached files are checked again once they exist (step 7).
 # No minisign feed on any release from these signatures: no latest.json (0.3.0 installs trust a compromised key for it).
@@ -251,7 +251,7 @@ if [[ -e "$sigs_dir/updater" ]]; then
   die "$sigs_dir/updater on stable $version: a stable release carries no latest.json; its update manifest is stable/ (scripts/sign-stable-release.sh)"
 fi
 stable_dir="$sigs_dir/stable"
-stable_url="https://github.com/PastaPastaPasta/dashwallet-desktop/releases/download/v$version/"
+stable_url="https://github.com/dashpay/dashpay-desktop/releases/download/v$version/"
 stable_linux=dashpay-desktop-$version-linux-x86_64.AppImage
 stable_win=dashpay-desktop-$version-windows-x64-setup.exe
 stable_mac=dashpay-desktop-$version-macos-universal.app.tar.gz
@@ -321,7 +321,7 @@ else
     def t: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$");
     def entry($u; $s): type == "object" and (keys == ["sha256", "size", "url"]) and .url == ($p + $u)
       and (.sha256 | type == "string" and test("^[0-9a-f]{64}$")) and .sha256 == $s
-      and (.size | type == "number" and . == floor and . > 0 and . <= 1073741824);
+      and (.size | type == "number" and . == floor and . > 0 and . <= 536870912);
     type == "object"
     and (keys == ["channel", "expires", "platforms", "product", "released", "schema", "version"])
     and .schema == 1 and .product == "dashpay-desktop" and .channel == "stable" and .version == $v

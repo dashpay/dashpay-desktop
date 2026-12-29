@@ -36,9 +36,12 @@ describe("fixture CoinJoin", () => {
   it("answers dw-coinjoin's limits and defaults", async () => {
     expect(await cmd.coinjoinLimits()).toEqual(COINJOIN_LIMITS);
     expect(await cmd.coinjoinSettings()).toEqual(COINJOIN_LIMITS.defaults);
+    expect(COINJOIN_LIMITS.defaults.enabled).toBe(false);
+    await expect(cmd.startMixing(W)).rejects.toMatchObject({ code: "coinjoin.disabled" });
   });
 
   it("starts and stops a wallet's mixer, with the engine's signal", async () => {
+    await cmd.setCoinjoinSettings({ ...COINJOIN_LIMITS.defaults, enabled: true });
     const seen = await events();
     expect(await cmd.coinjoinStatus(W)).toMatchObject({ state: "idle", stopReason: null, unavailable: null, status: { kind: "idle" } });
     await cmd.startMixing(W);
@@ -53,7 +56,7 @@ describe("fixture CoinJoin", () => {
   });
 
   it("refuses to start with the engine's codes", async () => {
-    install("empty");
+    install("coinjoin-empty");
     await expect(cmd.startMixing(W)).rejects.toMatchObject({
       code: "coinjoin.insufficient_funds",
       data: { kind: "limit", duffs: COINJOIN_LIMITS.minMixingBalance },
@@ -134,13 +137,13 @@ function read(name: ScenarioName) {
 describe("stopped-mixing scenarios: Home's Mixing tile is there, and says Resume mixing or why not", () => {
   it.each([
     ["coinjoin-resume", "resume", null],
-    ["coinjoin-resume-syncing", "resume", "The wallet is still syncing. Mixing resumes now and takes its next step once syncing finishes."],
+    ["coinjoin-resume-syncing", "resume", "Mixing resumes once the wallet has synced."],
     ["coinjoin-resume-disabled", "settings", "CoinJoin is turned off in Settings ▸ CoinJoin."],
-    ["coinjoin-resume-too-little", "tooLittle", "CoinJoin requires at least 0.00140001 tDASH to use."],
+    ["coinjoin-resume-too-little", "tooLittle", "You need at least 0.00140001 tDASH to mix."],
     [
       "coinjoin-resume-held",
       "held",
-      "0.20000200 tDASH is still held from an earlier mixing round, and there is nothing else to mix. Return it to Core on the CoinJoin page, then resume mixing.",
+      "0.20000200 tDASH is held from an earlier round. Return it to your wallet on the CoinJoin page, then resume.",
     ],
   ] as const)("%s: %s", (name, kind, reason) => {
     const r = read(name);
@@ -162,7 +165,7 @@ describe("the Mixing card's line and percentage", () => {
   });
 
   it("a session that ended unfinished: plain words, not Core's text", () => {
-    expect(read("coinjoin-pool-problem").view.line).toBe("A mixing session ended before it finished. Mixing tries again on its own.");
+    expect(read("coinjoin-pool-problem").view.line).toBe("A mixing round ended early. Trying again.");
   });
 
   it("partly mixed coins and none fully mixed: 0 %, as the amount says, while dash-qt's completion is 14 %", () => {

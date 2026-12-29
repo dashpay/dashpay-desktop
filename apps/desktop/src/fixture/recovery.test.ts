@@ -2,9 +2,13 @@ import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as cmd from "../api/generated/commands";
 import type { AppError } from "../api/generated/commands";
+import { pinCredential } from "../app/pin";
 import { IpcBackend } from "../api/tauri";
+import { recordPhraseBackup } from "./handlers";
 import { installFixture, type FixtureHandle } from "./index";
-import { FIXTURE_PASSPHRASE, FIXTURE_WALLET_ID as W, type ScenarioName } from "./scenarios";
+import { checkPin, pinLastDestroys } from "./phone";
+import { restarted } from "./registration";
+import { FIXTURE_PASSPHRASE, FIXTURE_WALLET_ID as W, type ScenarioName, type World } from "./scenarios";
 
 const PASS = { kind: "passphrase", passphrase: FIXTURE_PASSPHRASE } as const;
 
@@ -306,4 +310,40 @@ describe("fixture unfinished transfers", () => {
     open("recovery-one");
     expect((await backend.unfinishedTransfers(W))?.locks).toHaveLength(1);
   });
+});
+
+/** dw-app keeps in memory what a full disk did not take (`phrase_backup::UNSAVED`). */
+it("a phrase backup that was not saved counts until the restart, unless a later one took it along", () => {
+  for (const later of [false, true]) {
+    const world = { phone: { recordFull: true }, phraseBackups: { a: "pending", b: "pending" }, lock: { encrypted: false }, coinjoin: {}, dashpay: {} } as unknown as World;
+    recordPhraseBackup(world, "a", "verified");
+    expect(world.phraseBackups).toEqual({ a: "verified", b: "pending" });
+    if (later) {
+      world.phone!.recordFull = false;
+      recordPhraseBackup(world, "b", "verified");
+    }
+    expect(restarted(world).phraseBackups).toEqual(later ? { a: "verified", b: "verified" } : { a: "pending", b: "pending" });
+  }
+});
+
+/** dw-app saves the check before a PIN attempt goes by it (`saved_pin_cap`). */
+it("an unsaved phrase backup destroys no PIN before it is saved, and a PIN attempt saves it", () => {
+  for (const full of [true, false]) {
+    const phone = { recordFull: true, pin: true, pinFailed: 9 };
+    const world = { phone, passphrase: pinCredential("135790"), phraseBackups: { a: "pending" }, lock: { state: "locked", encrypted: true, walletsWithSecrets: ["a"] }, coinjoin: {}, dashpay: {} } as unknown as World;
+    recordPhraseBackup(world, "a", "verified");
+    phone.recordFull = full;
+    expect(pinLastDestroys(world)).toBe(false);
+    expect(() => checkPin(world, "000000")).toThrow(expect.objectContaining({ code: full ? "app.pin_wrong" : "app.pin_destroyed" }));
+    expect(restarted(world).phraseBackups).toEqual({ a: full ? "pending" : "verified" });
+  }
+});
+
+it("a PIN attempt saves no phrase backup while another wallet's is still to be made", () => {
+  const phone = { recordFull: true, pin: true, pinFailed: 0 };
+  const world = { phone, passphrase: pinCredential("135790"), phraseBackups: { a: "pending", b: "pending" }, lock: { state: "locked", encrypted: true, walletsWithSecrets: ["a", "b"] }, coinjoin: {}, dashpay: {} } as unknown as World;
+  recordPhraseBackup(world, "a", "verified");
+  phone.recordFull = false;
+  expect(() => checkPin(world, "000000")).toThrow();
+  expect(restarted(world).phraseBackups).toEqual({ a: "pending", b: "pending" });
 });

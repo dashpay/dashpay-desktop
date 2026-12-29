@@ -1,0 +1,189 @@
+# The formats in which a wallet is stored, for ci/release/stored-formats.sh. When one of them changes between two
+# releases, users who opened the new version may not be able to go back, so the update is tested with existing wallets first
+# (docs/release/CHECKLIST.md, section 7), and the release page's record names the format.
+#
+#   PATH             a file, or a directory with everything in it
+#   PATH NAME        the constant NAME in that file
+#   phone PATH NAME  one that only the phone apps read and write: a release without phone apps does not count it
+#   PATH type:NAME   a struct or enum that is stored as it is, without a version: every change of it counts
+#   - PATH NAME      a constant with a version in its name that is not a stored format
+#
+# A new constant called SCHEMA, FORMAT, VERSION, VER or ..._V must be added here, or the Rust lint job fails. If in doubt, list
+# it as stored: that costs a line in the record, the other mistake can cost a wallet.
+
+# app.sqlite
+rust/crates/dw-appdb/migrations
+# dispatch.sqlite
+rust/crates/dw-appdb/src/dispatch.rs DISPATCH_SCHEMA
+# wallet.sqlite: the_pinned_store_schema_is_known fails until this names the schema of the pinned library
+rust/crates/dw-engine/src/store_repair.rs KNOWN_SCHEMA
+# shielded.sqlite is NOT covered: the pinned library creates and changes its tables without a version we could name here.
+# Look at its file_store.rs when the library pin changes, until a test compares its schema.
+# The vault, and what the app seals beside it
+rust/crates/dw-vault/src/file.rs FORMAT
+rust/crates/dw-vault/src/file.rs SCHEMA_VER
+rust/crates/dw-vault/src/vault.rs SEED_RECORD_VERSION
+rust/crates/dw-vault/src/vault/links.rs ENTRY_VERSION
+rust/crates/dw-vault/src/vault/compat.rs BUNDLE_VERSION
+# The PIN needs the phone's secure store: a desktop build has none (device_unlock.rs, NoDeviceStore)
+phone rust/crates/dw-app/src/pin_unlock.rs SEAL_VERSION
+phone rust/crates/dw-app/src/pin_unlock.rs SEAL_VERSION_LENGTH
+phone rust/crates/dw-app/src/pin_unlock.rs RECORD_VERSION
+rust/crates/dw-app/src/device_unlock.rs INDEX_VERSION
+rust/crates/dw-app/src/phrase_backup.rs VERSION
+# Rows and files the engine writes
+rust/crates/dw-engine/src/backup.rs FORMAT_VERSION
+rust/crates/dw-engine/src/backup.rs UTF8_TEXT_VERSION
+rust/crates/dw-engine/src/keys.rs MARKER_VERSION
+rust/crates/dw-engine/src/keys.rs NARROW_MARKER_VERSION
+rust/crates/dw-engine/src/off_chain.rs VERSION
+rust/crates/dw-engine/src/scanned_before.rs VERSION
+rust/crates/dw-engine/src/scanned_block.rs VERSION
+rust/crates/dw-engine/src/platform/registration_rows.rs FUNDING_VERSION
+rust/crates/dw-engine/src/platform/registration_rows.rs PROFILE_VERSION
+rust/crates/dw-engine/src/masternodes/aggregate.rs SHARED_PAYLOAD_VERSION
+rust/crates/dw-protx/src/shared/mod.rs CURRENT_VERSION
+rust/crates/dw-protx/src/shared/envelope.rs SIGS_VERSION
+rust/crates/dw-protx/src/shared/session/mod.rs SESSION_VERSION
+rust/crates/dw-store-upgrade/src/restore.rs FORMAT
+rust/crates/dw-store-upgrade/src/snapshot.rs MARKER_FORMAT
+rust/crates/dw-walletconnect/src/persistence.rs STORE_VERSION
+
+# Stored, but harmless when going back. Say why, so that the next person can check it
+# decode() takes no other version than its own: the contacts are scanned again
+- rust/crates/dw-engine/src/contact_coverage.rs VERSION
+# A record with another version reads as unverified until it is fetched again
+- rust/crates/dw-engine/src/platform/reverify.rs DIGEST_VERSION
+# Not listed below, as they have no version and no type: the marks of payments to Shielded addresses, beside the settings of
+# app.sqlite (earlier_payment.rs: marked:, sending:, used:, tell:). An older app doesn't read one that it doesn't know, and
+# leaves it. A newer one reads records without it as they are
+
+# Orders, sealed in app.sqlite without a version. A status the older app does not know can hide every order from it
+rust/crates/dw-app/src/api/dex/mod.rs type:DexOrder
+rust/crates/dw-app/src/api/gift_cards/store.rs type:Account
+rust/crates/dw-app/src/api/gift_cards/store.rs type:Order
+rust/crates/dw-app/src/api/gift_cards/bitrefill_commands.rs type:StoredOrder
+rust/crates/dw-app/src/api/gift_cards/cardsrelay_commands.rs type:StoredOrder
+rust/crates/dw-app/src/api/gift_cards/ctx_commands.rs type:CtxStoredOrder
+rust/crates/dw-app/src/api/gift_cards/ctx_request.rs type:PendingPayment
+rust/crates/dw-app/src/api/gift_cards/mod.rs type:BitrefillOrder
+rust/crates/dw-app/src/api/gift_cards/mod.rs type:CardsRelayNetwork
+rust/crates/dw-app/src/api/gift_cards/mod.rs type:CardsRelayOrder
+rust/crates/dw-app/src/api/gift_cards/mod.rs type:CtxOrder
+rust/crates/dw-app/src/api/dex/mod.rs type:DexDirection
+rust/crates/dw-app/src/api/dex/mod.rs type:DexOrderStatus
+rust/crates/dw-app/src/api/dex/mod.rs type:DexProvider
+rust/crates/dw-app/src/api/gift_cards/mod.rs type:GiftOrder
+rust/crates/dw-app/src/api/gift_cards/mod.rs type:GiftSignup
+rust/crates/dw-app/src/api/gift_cards/mod.rs type:BitrefillOrderStatus
+rust/crates/dw-app/src/api/gift_cards/mod.rs type:CardsRelayOrderReason
+rust/crates/dw-app/src/api/gift_cards/mod.rs type:CardsRelayOrderStatus
+rust/crates/dw-app/src/api/gift_cards/mod.rs type:CtxOrderStatus
+rust/crates/dw-app/src/api/gift_cards/mod.rs type:CtxPaymentRequest
+rust/crates/dw-app/src/api/gift_cards/mod.rs type:GiftInvoice
+
+# Records of payments, moves and shared masternodes in app.sqlite. An older app that cannot read one can lose track of money
+# on its way
+rust/crates/dw-app/src/phrase_backup.rs type:Stored
+rust/crates/dw-engine/src/masternodes/shared/dissolve.rs type:DissolveRecord
+rust/crates/dw-engine/src/masternodes/shared/key_change.rs type:Funded
+rust/crates/dw-engine/src/platform/incoming.rs type:MovePurchase
+rust/crates/dw-engine/src/platform/incoming.rs type:PurchaseLink
+rust/crates/dw-engine/src/platform/platform_moves.rs type:Baseline
+rust/crates/dw-engine/src/platform/platform_moves.rs type:FromShieldedRecord
+rust/crates/dw-engine/src/platform/platform_moves.rs type:FundRecord
+rust/crates/dw-engine/src/platform/platform_moves.rs type:MoveRecord
+rust/crates/dw-engine/src/platform/registration_shielded.rs type:CreateKeys
+rust/crates/dw-engine/src/platform/shielded_kept.rs type:PrivateDetails
+rust/crates/dw-engine/src/platform/shielded_kept.rs type:Stored
+rust/crates/dw-engine/src/platform/shielded_move.rs RECORD_V
+rust/crates/dw-engine/src/platform/shielded_move.rs type:MoveRecord
+rust/crates/dw-engine/src/platform/shielded_pool.rs type:DispatchActivity
+rust/crates/dw-engine/src/send/route.rs type:RouteRecord
+rust/crates/dw-engine/src/store_repair.rs type:DropRecord
+rust/crates/dw-engine/src/store_repair.rs type:RestoreRecord
+rust/crates/dw-engine/src/tx_actions.rs type:DropMark
+rust/crates/dw-engine/src/tx_actions.rs type:SavedLock
+rust/crates/dw-engine/src/masternodes/protx_records.rs type:RegistrationRequest
+rust/crates/dw-engine/src/masternodes/protx_records.rs type:ProTxTerms
+rust/crates/dw-engine/src/masternodes/shared_records.rs type:UpdateShareRequest
+rust/crates/dw-engine/src/masternodes/shared_records.rs type:KeyBase
+rust/crates/dw-engine/src/masternodes/shared/store.rs type:Recorded
+rust/crates/dw-engine/src/masternodes/shared/store.rs type:Approved
+rust/crates/dw-engine/src/masternodes/shared/recovery.rs type:LogEntry
+rust/crates/dw-engine/src/platform/app_connect.rs type:ConnectRecord
+rust/crates/dw-engine/src/platform/shielded.rs type:ShieldPayee
+rust/crates/dw-engine/src/governance/kept_votes.rs type:Kept
+rust/crates/dw-engine/src/masternodes/protx_records.rs type:PlatformNodeChoice
+rust/crates/dw-engine/src/governance/kept_votes.rs type:State
+rust/crates/dw-engine/src/governance/records.rs type:MasternodeType
+rust/crates/dw-engine/src/masternodes/protx_records.rs type:CollateralChoice
+rust/crates/dw-engine/src/masternodes/protx_records.rs type:CollateralKind
+rust/crates/dw-engine/src/masternodes/protx_records.rs type:EvonodeTerms
+rust/crates/dw-engine/src/masternodes/protx_records.rs type:OperatorChoice
+rust/crates/dw-engine/src/masternodes/protx_records.rs type:PayoutChoice
+rust/crates/dw-engine/src/masternodes/protx_records.rs type:PlatformFacts
+rust/crates/dw-engine/src/masternodes/protx_records.rs type:VotingChoice
+rust/crates/dw-engine/src/masternodes/records.rs type:MasternodeType
+rust/crates/dw-engine/src/masternodes/shared/store.rs type:RecordedChange
+rust/crates/dw-engine/src/masternodes/shared_records.rs type:RewardChoice
+rust/crates/dw-engine/src/masternodes/shared_records.rs type:ShareTermsView
+rust/crates/dw-engine/src/platform/app_connect.rs type:DisconnectConflictInfo
+rust/crates/dw-engine/src/platform/app_connect.rs type:PendingDisconnect
+rust/crates/dw-engine/src/platform/app_connect.rs type:RecordState
+rust/crates/dw-engine/src/platform/app_connect.rs type:ResponseDelivery
+rust/crates/dw-engine/src/platform/shielded_move.rs type:StepNote
+rust/crates/dw-app/src/phrase_backup.rs type:PhraseBackup
+rust/crates/dw-engine/src/masternodes/shared_records.rs type:DissolveRequest
+rust/crates/dw-engine/src/platform/platform_addresses.rs type:PlatformActivityState
+rust/crates/dw-engine/src/platform/platform_addresses.rs type:TopUpIntent
+rust/crates/dw-engine/src/platform/platform_moves.rs type:Claim
+rust/crates/dw-engine/src/platform/platform_moves.rs type:FromShieldedSource
+rust/crates/dw-engine/src/platform/platform_moves.rs type:GroupOutcome
+rust/crates/dw-engine/src/platform/platform_moves.rs type:MoveInput
+rust/crates/dw-engine/src/platform/platform_moves.rs type:MoveKind
+rust/crates/dw-engine/src/platform/shielded_move.rs type:MoveStep
+rust/crates/dw-engine/src/platform/shielded_move.rs type:ShieldedMoveTo
+rust/crates/dw-engine/src/platform/tips.rs type:TipBinding
+rust/crates/dw-engine/src/send/route.rs type:RouteSource
+rust/crates/dw-engine/src/send/route.rs type:RouteStep1
+rust/crates/dw-engine/src/store_repair.rs type:Cause
+rust/crates/dw-engine/src/store_repair.rs type:CoinRow
+rust/crates/dw-engine/src/store_repair.rs type:LegacyRow
+rust/crates/dw-engine/src/store_repair.rs type:State
+rust/crates/dw-engine/src/store_repair.rs type:Verdict
+rust/crates/dw-engine/src/tx_actions.rs type:DropMarkCause
+
+# The words of dp_registration.phase, which no CHECK of the table names
+rust/crates/dw-engine/src/platform/registration_rows.rs type:Phase
+
+# NOT covered: rows of app.sqlite that are plain text, whose format is only in the code that reads and writes them. Look at a
+# change there yourself. In dw-engine/src: replay_record.rs (ReplayRecord), rescan_hold.rs (RescanHold), history.rs
+# (DropOrigin, SpendNote, SweptBy), tx_actions.rs (parse_inputs), coinjoin.rs (BeatenAt, SweepOut, the settings),
+# fork_marks.rs (ForkMark), platform/contest_watch.rs (Seen)
+
+# Left out on purpose, because their types change often and no money or key is in them: settings.json, where a file that
+# cannot be read gives the default settings, auto-lock included (settings.rs, read), and network.json, where the app asks for the network again
+# (network_choice.rs, read_network_choice). network-folders.json is a map of names without a type of ours
+# (network_folders.rs, Folders): look at it when that alias changes
+
+# Not stored: network protocols, transaction and message formats, builds, old formats that are only read, caches
+- rust/crates/dw-app/src/api/gift_cards/bitrefill.rs UNKNOWN_BARCODE_FORMAT
+- rust/crates/dw-appdb/src/dispatch.rs SCHEMA_BASE
+- rust/crates/dw-coinjoin/src/messages.rs COINJOIN_REBALANCE_VERSION
+- rust/crates/dw-compat/src/bdb.rs BTREE_VERSION
+- rust/crates/dw-engine/src/platform/app_connect_plan.rs MIN_PROTOCOL_VERSION
+- rust/crates/dw-engine/src/platform/shielded.rs SHIELDED_ACTIVATION_VERSION
+- rust/crates/dw-engine/src/rates/state.rs VERSION
+- rust/crates/dw-engine/src/store_repair.rs FORK_SCHEMA
+- rust/crates/dw-engine/src/tools.rs BUILD_VERSION
+- rust/crates/dw-engine/src/tools.rs ENGINE_VERSION
+- rust/crates/dw-p2p/src/session.rs COINJOIN_PROTOCOL_VERSION
+- rust/crates/dw-p2p/src/session.rs MIN_PEER_PROTO_VERSION
+- rust/crates/dw-protx/src/shared/netinfo.rs EXT_NET_INFO_VERSION
+- rust/crates/dw-protx/src/shared/rawtx.rs SPECIAL_VERSION
+- rust/crates/dw-protx/src/shared/registration.rs PROTX_VERSION_EXT_ADDR
+- rust/crates/dw-psbt/src/psbt/map/global.rs PSBT_GLOBAL_VERSION
+- rust/crates/dw-update-manifest/src/lib.rs SCHEMA
+- rust/crates/dw-uri/src/connect.rs VERSION
+- rust/crates/dw-vault/src/vault/compat.rs LEGACY_BUNDLE_VERSION

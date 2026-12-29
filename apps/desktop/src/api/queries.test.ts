@@ -1,10 +1,10 @@
 // Platform activity is read again while a move or send is held.
 
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Backend } from "./backend";
 import type { NetworkChoiceView, Balances, PlatformActivity, ShieldedStatus } from "./generated/types";
-import { isFirstRun, keys, networkOpenAllowed, PENDING_MOVE_REFETCH_MS, platformActivityRefetchMs, poolReading, readShieldedHistory, restoredQuery, seedRestored, settledBalance, shieldedHold, shieldedReading } from "./queries";
+import { isFirstRun, keys, networkOpenAllowed, PENDING_MOVE_REFETCH_MS, platformActivityRefetchMs, poolReading, readShieldedHistory, restoredQuery, scanHeightFetcher, scanHeightsStale, seedRestored, settledBalance, shieldedHold, shieldedReading, uniqueIncoming } from "./queries";
 import { newShieldedWorld } from "../fixture/shielded";
 
 describe("readShieldedHistory", () => {
@@ -189,5 +189,53 @@ describe("what payments that may still go through hold of Shielded", () => {
     expect(shieldedHold(status("0", []))).toBeNull();
     expect(shieldedHold(status("30000000000", ["30000000000"], false))).toBeNull();
     expect(shieldedHold(null)).toBeNull();
+  });
+});
+
+describe("uniqueIncoming", () => {
+  it("keeps one entry per source record", () => {
+    const entry = (id: string, duffs: number) => ({ id, from: "platform" as const, to: "core" as const, credits: String(duffs * 1000), duffs, since: 1 });
+    expect(uniqueIncoming([entry("a", 5), entry("b", 7), entry("a", 5)]).map((t) => t.id)).toEqual(["a", "b"]);
+  });
+});
+
+describe("scanHeightFetcher trailing read (#64)", () => {
+  it("invalidates once more after settling when a sync event overlaps the in-flight read", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveHeight!: (n: number) => void;
+      const b = { walletScanHeight: vi.fn(() => new Promise<number>((r) => (resolveHeight = r))) };
+      const invalidate = vi.fn();
+      const fetch = scanHeightFetcher(b, "w1", invalidate);
+      const pending = fetch({});
+      // A sync event arrives while the first scan-height read is still out.
+      scanHeightsStale(b);
+      resolveHeight(100);
+      expect(await pending).toBe(100);
+      expect(invalidate).not.toHaveBeenCalled();
+      vi.runAllTimers();
+      expect(invalidate).toHaveBeenCalledTimes(1);
+
+      // A clean read with no overlapping event schedules no trailing invalidation.
+      invalidate.mockClear();
+      b.walletScanHeight.mockResolvedValueOnce(101);
+      expect(await fetch({})).toBe(101);
+      vi.runAllTimers();
+      expect(invalidate).not.toHaveBeenCalled();
+
+      // An aborted read schedules no trailing invalidation even if marked stale.
+      let resolveAborted!: (n: number) => void;
+      b.walletScanHeight.mockImplementationOnce(() => new Promise<number>((r) => (resolveAborted = r)));
+      const ctrl = new AbortController();
+      const aborted = fetch({ signal: ctrl.signal });
+      scanHeightsStale(b);
+      ctrl.abort();
+      resolveAborted(102);
+      await aborted;
+      vi.runAllTimers();
+      expect(invalidate).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

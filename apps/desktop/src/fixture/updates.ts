@@ -22,7 +22,7 @@ export const UPDATE_FAULTS: UpdateFault[] = ["offline", "unpublished", "signatur
 export interface UpdatesWorld {
   /** Whether this copy can update itself on any track the build reads. */
   availability: Exclude<UpdateAvailability, "noStableFeed">;
-  /** The feeds the build reads: a stable release reads the stable one, a release candidate the candidate one. */
+  /** The feeds the build reads: a stable release reads the stable one, a release candidate both. */
   feeds: { stable: boolean; candidate: boolean };
   /** The version the stable feed has; `null`: no release yet. */
   serves: string | null;
@@ -76,8 +76,8 @@ export function compareVersions(a: string, b: string): number | null {
   return p.length - q.length;
 }
 
-/** `updates::is_offered_on`: newer than the running version, without build metadata, and on the track: a
- * stable release on the stable track, a release candidate `X.Y.Z-rc.N` on the candidate track. */
+/** `updates::is_offered_on`: newer than the running version, without build metadata, and of the feed's kind: a
+ * stable release from the stable feed, a release candidate `X.Y.Z-rc.N` from the candidate feed. */
 export function isOfferedOn(channel: UpdateChannel, current: string, release: string): boolean {
   const m = SEMVER.exec(release);
   if (!m || release.includes("+")) return false;
@@ -138,12 +138,17 @@ export function updatesHandlers(): Handlers {
       const channel = activeChannel(world);
       const otherTrack = u.phase.kind === "downloaded" && u.phaseChannel !== channel;
       if (!["idle", "upToDate", "found"].includes(u.phase.kind) && !otherTrack) return status(world);
-      u.requests++;
+      const reads = (["stable", "candidate"] as const).filter((c) => u.feeds[c] && (c === "stable" || channel === "candidate"));
+      u.requests += reads.length;
       if (u.fault === "offline") throw fail("app.update_check", "the feed could not be read");
       if (u.fault === "unpublished") throw fail("app.update_not_published", "404");
-      const serves = channel === "candidate" ? u.servesCandidate : u.serves;
       const running = runningVersion(world.launch.appVersion, world.launch.buildVersion);
-      u.phase = serves !== null && isOfferedOn(channel, running, serves) ? { kind: "found", version: serves } : { kind: "upToDate" };
+      const offered = reads.flatMap((c) => {
+        const serves = c === "candidate" ? u.servesCandidate : u.serves;
+        return serves !== null && isOfferedOn(c, running, serves) ? [serves] : [];
+      });
+      const newest = offered.sort((a, b) => compareVersions(b, a) ?? 0)[0];
+      u.phase = newest !== undefined ? { kind: "found", version: newest } : { kind: "upToDate" };
       u.phaseChannel = channel;
       return status(world);
     },

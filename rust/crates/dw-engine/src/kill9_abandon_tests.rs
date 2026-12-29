@@ -212,11 +212,11 @@ fn kill9_r6a_abandon_killed_before_its_rescan_frees_the_coins_after_it() {
         assert_eq!(seen.total, whole, "{when}: {seen:?}");
     };
 
-    let pending = |seen: &Seen, when: &str| {
+    let pending = |seen: &Seen, start: u32, when: &str| {
         let replay = seen
             .replay
             .unwrap_or_else(|| panic!("{when}: no rescan: {seen:?}"));
-        assert!(replay.reached < FUNDED_AT, "{when}: {seen:?}");
+        assert_eq!(replay.reached, start, "{when}: {seen:?}");
         assert_eq!(replay.target, TIP, "{when}: {seen:?}");
         assert!(seen.synced < TIP, "{when}: {seen:?}");
     };
@@ -224,23 +224,27 @@ fn kill9_r6a_abandon_killed_before_its_rescan_frees_the_coins_after_it() {
     let (engine, session) = kill9::engine_at(dir.path(), PASS, false);
     let first = seen(&engine, &session, id, txid, &inputs);
     waiting(&first, "relaunched");
-    pending(&first, "relaunched");
+    pending(&first, FUNDED_AT - 1, "relaunched");
     assert!(
         first.synced < FUNDED_AT,
         "the rescan of the coins' block is lost: {first:?}"
     );
     let funding_tx = (session.hub.history.get(&id, &funding_txid)).unwrap().tx;
     mined(&engine, &session, id, FUNDED_AT, vec![funding_tx]);
+    kill9::eventually("the rescan's start follows it to the coins' block", || {
+        let replay = seen(&engine, &session, id, txid, &inputs).replay;
+        replay.is_some_and(|r| r.reached == FUNDED_AT)
+    });
     let rescanned = seen(&engine, &session, id, txid, &inputs);
     waiting(&rescanned, "past the coins' block");
-    pending(&rescanned, "past the coins' block");
+    pending(&rescanned, FUNDED_AT, "past the coins' block");
     assert!(rescanned.synced >= FUNDED_AT, "{rescanned:?}");
     kill9::close(engine);
 
     let (engine, session) = kill9::engine_at(dir.path(), PASS, false);
     let again = seen(&engine, &session, id, txid, &inputs);
     waiting(&again, "relaunched again");
-    pending(&again, "relaunched again");
+    pending(&again, FUNDED_AT, "relaunched again");
     mined(&engine, &session, id, TIP + 1, vec![funding(10, &[], 0)]);
     kill9::eventually("the rescan is done past the tip", || {
         let now = seen(&engine, &session, id, txid, &inputs);

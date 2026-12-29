@@ -1,0 +1,5 @@
+/* Written by apps/desktop/scripts/i18n.mjs from src/i18n/catalog/native.ts. */
+"NSCameraUsageDescription" = "يمسح DashPay رموز QR للدفع وإضافة جهات اتصال وتسجيل الدخول إلى التطبيقات.";
+"NSFaceIDUsageDescription" = "يستخدم DashPay تقنية Face ID لفتح قفل محفظتك.";
+"NSLocationWhenInUseUsageDescription" = "لعرض المتاجر القريبة منك.";
+"StoresNearby" = "لعرض المتاجر القريبة منك.";

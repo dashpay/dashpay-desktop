@@ -1,0 +1,311 @@
+/* Everyday additions: Home's editable shortcuts, the export sheet, the tax category field and the
+ * lock screen's scan to pay. Phone rules live in styles/compact-history.css. */
+
+/* ------------------------------------------------------------------ shortcut bar */
+
+.shortcut-card.is-editable {
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+}
+
+.shortcut-glyph {
+  display: grid;
+  place-items: center;
+  flex: none;
+  /* The circle sits inset in its box, as in the bar's other icons. */
+  border: 3px solid transparent;
+  border-radius: 50%;
+  background: var(--glyph-fill) padding-box;
+  color: var(--glyph-ink, var(--dw-c-white));
+}
+
+.shortcut-glyph svg {
+  width: 52%;
+  height: 52%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.shortcut-glyph.is-green {
+  --glyph-fill: var(--dw-c-green);
+}
+
+.shortcut-glyph.is-blue {
+  --glyph-fill: var(--dw-c-blue);
+}
+
+/* The light fills take dark ink, as the Transfer icon's arrows, for contrast. */
+.shortcut-glyph.is-lightBlue {
+  --glyph-fill: var(--dw-c-light-blue);
+  --glyph-ink: var(--dw-c-black);
+}
+
+.shortcut-glyph.is-orange {
+  --glyph-fill: var(--dw-c-orange);
+  --glyph-ink: var(--dw-c-black);
+}
+
+.shortcut-glyph.is-gray {
+  --glyph-fill: var(--dw-c-gray400);
+}
+
+.shortcut-item {
+  min-width: 0;
+}
+
+.shortcut-title {
+  max-width: 100%;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A window's bar has the height for a second line; a phone's tiles keep one. */
+:where(:root:not([data-layout="compact"])) .shortcut-title {
+  white-space: normal;
+}
+
+/* The Edit button: a narrow column at the bar's end, set off by a hairline. */
+.shortcut-edit {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  margin-inline-start: var(--dw-space-xxs);
+  padding: 0;
+  border: 0;
+  border-radius: var(--dw-radius-text-field);
+  background: transparent;
+  color: var(--dw-role-text-secondary);
+  transition: background-color var(--dw-motion-hover), color var(--dw-motion-hover);
+}
+
+.shortcut-edit::before {
+  position: absolute;
+  inset-block: var(--dw-space-m);
+  inset-inline-start: calc(-1 * var(--dw-space-xxs));
+  width: 1px;
+  background: var(--dw-role-separator);
+  content: "";
+}
+
+.shortcut-edit:hover {
+  background: var(--dw-role-accent-tint);
+  color: var(--dw-role-accent);
+}
+
+.shortcut-edit-glyph {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+/* ------------------------------------------------------------------ shortcut editor */
+
+.shortcut-slots {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--dw-space-xs);
+  margin: var(--dw-space-m) 0 var(--dw-space-s);
+}
+
+.shortcut-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dw-space-xs);
+  min-width: 0;
+  padding: var(--dw-space-sm) var(--dw-space-xxs);
+  border: 1px solid var(--dw-role-card-border);
+  border-radius: var(--dw-radius-text-field);
+  background: var(--dw-role-card);
+  color: var(--dw-role-text-primary);
+  transition: background-color var(--dw-motion-hover), border-color var(--dw-motion-hover);
+}
+
+.shortcut-slot:hover {
+  background: var(--dw-role-accent-tint);
+}
+
+.shortcut-slot[aria-checked="true"] {
+  border-color: var(--dw-role-accent);
+  background: var(--dw-role-accent-tint);
+  box-shadow: inset 0 0 0 1px var(--dw-role-accent);
+}
+
+.shortcut-move {
+  display: flex;
+  justify-content: center;
+  gap: var(--dw-space-s);
+}
+
+.shortcut-choices-title {
+  margin: var(--dw-space-l) 0 var(--dw-space-xs);
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-medium-size);
+  font-weight: var(--dw-type-footnote-medium-weight);
+  line-height: var(--dw-type-footnote-medium-line);
+}
+
+.shortcut-choices {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shortcut-choices > li + li {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+.shortcut-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-m);
+  width: 100%;
+  min-height: 56px;
+  padding: var(--dw-space-xs) var(--dw-space-xs);
+  border: 0;
+  border-radius: var(--dw-radius-text-field);
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  text-align: start;
+  transition: background-color var(--dw-motion-hover);
+}
+
+.shortcut-choice:hover {
+  background: var(--dw-role-accent-tint);
+}
+
+.shortcut-choice .shortcut-icon {
+  width: 36px;
+  height: 36px;
+}
+
+.shortcut-choice-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.shortcut-choice-title {
+  font-size: var(--dw-type-subhead-size);
+  font-weight: 600;
+  line-height: var(--dw-type-subhead-line);
+}
+
+.shortcut-choice-hint {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+.shortcut-choice-on {
+  flex: none;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-caption1-size);
+  line-height: var(--dw-type-caption1-line);
+}
+
+.shortcut-choice[aria-current="true"] .shortcut-choice-on {
+  color: var(--dw-role-accent);
+  font-size: var(--dw-type-subhead-size);
+  font-weight: 700;
+}
+
+/* ------------------------------------------------------------------ export sheet */
+
+.export-formats {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-xs);
+  margin: var(--dw-space-m) 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.export-format {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--dw-space-s);
+  padding: var(--dw-space-sm) var(--dw-space-m);
+  border: 1px solid var(--dw-role-card-border);
+  border-radius: var(--dw-radius-text-field);
+  cursor: pointer;
+  transition: background-color var(--dw-motion-hover), border-color var(--dw-motion-hover);
+}
+
+.export-format:has(input:checked) {
+  border-color: var(--dw-role-accent);
+  background: var(--dw-role-accent-tint);
+}
+
+.export-format[data-disabled] {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.export-format input {
+  flex: none;
+  margin: 3px 0 0;
+}
+
+.export-format-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.export-format-title {
+  font-size: var(--dw-type-subhead-size);
+  font-weight: 600;
+  line-height: var(--dw-type-subhead-line);
+}
+
+.export-format-hint {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+/* ------------------------------------------------------------------ tax category field */
+
+.tx-tax-menu {
+  grid-column: 1 / -1;
+}
+
+/* A note this device kept from before notes moved into the wallet, which the wallet did not take. */
+.tx-note-earlier {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: var(--dw-space-xs);
+  padding-top: var(--dw-space-xs);
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+.tx-note-earlier .tx-notes-head {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+.tx-note-earlier-text {
+  margin: 0;
+  max-height: 8lh;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.tx-note-earlier .dash-button {
+  justify-self: end;
+}

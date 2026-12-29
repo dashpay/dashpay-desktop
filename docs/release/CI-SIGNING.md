@@ -5,9 +5,10 @@ way to do the same job: `.github/workflows/release-sign.yml` signs the macOS app
 runner, so after the one-time setup below the signer's own part of a candidate is the Windows signature (step 2
 of "Each candidate") and two approvals. The Windows installer is still signed on the YubiKey: its key cannot
 leave it. Both ways publish the same 9
-assets through `release-publish-signed.yml`, with the same checks. A stable `vX.Y.Z` is still signed locally
-([`SIGNING.md`](SIGNING.md)): CI's key never signs a stable release, and the stable update manifest is signed by
-the owner's keys only ([`STABLE-UPDATES.md`](STABLE-UPDATES.md)).
+assets through `release-publish-signed.yml`, with the same checks. A stable `vX.Y.Z` is not signed by this workflow
+([`SIGNING.md`](SIGNING.md)): of a stable release CI signs only the macOS app, in `release.yml`'s `macos-sign` job with
+the same Apple credentials as below (unless `DW_STABLE_MACOS_LOCAL=1`); CI's PGP key never signs one, and the stable
+update manifest is signed by the owner's keys only ([`STABLE-UPDATES.md`](STABLE-UPDATES.md)).
 
 The examples use `v1.0.0-rc.2`. Substitute the real tag everywhere.
 
@@ -20,9 +21,10 @@ One dispatch, two jobs:
 | `sign` | `fetch-unsigned.sh`, `windows-verify-pinned.sh`, `sign-macos.sh`, `sign-checksums.sh` on `macos-15` | yes, through the `release-signing` environment only | no (`contents: read`) |
 | `publish` | `release-publish-signed.yml`: `release-attach.sh`, attestation, `release-publish.sh` | no (`release` environment, zero secrets) | yes |
 
-- **Nothing is built where the keys are.** `release.yml` built and attested the unsigned files on the tag push. The
-  `sign` job installs no project dependency and compiles nothing: it downloads those files, checks every
-  attestation, and signs them.
+- **Nothing from the project is built where the keys are.** `release.yml` built and attested the unsigned files on
+  the tag push. The `sign` job builds only the pinned `osslsigncode` helper with the runner's OpenSSL and uses the
+  runner's GnuPG. It installs no project dependency, downloads the unsigned files, checks every attestation, and
+  signs them.
 - **The job that can publish trusts nothing from the job that signs.** `sign` hands over only the detached
   signatures and the signed `.dmg` (the run artifact `ci-signed-v<version>`). `publish` re-attaches them to CI's own
   unsigned bytes and verifies each one against the identities pinned in this repository at the tag, exactly as it
@@ -37,12 +39,21 @@ One dispatch, two jobs:
 | macOS `.app` and `.dmg`: Developer ID, hardened runtime, notarized, stapled | Developer ID Application certificate; App Store Connect API key for the notary service | secrets `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY_P8` |
 | Windows installer: Authenticode, SHA-256, RFC 3161 timestamp | the code-signing certificate's key | on the release signer's YubiKey, never in GitHub: the signer signs, CI attaches the signature and checks it against the pinned certificate |
 | `SHA256SUMS.asc` | a PGP key of CI's own, accepted for candidates only | secrets `RELEASE_PGP_PRIVATE_KEY`, `RELEASE_PGP_PASSPHRASE` |
-| Release-candidate update feed (`latest.json`, minisign) | CI's candidate updater key `62E35E5FD661FA21`, never a stable key ([`updater.md`](updater.md#the-release-candidate-track)) | secrets `DASHPAY_DESKTOP_RC_UPDATER_KEY`, `DASHPAY_DESKTOP_RC_UPDATER_KEY_PASSWORD` |
+| Release-candidate update feed | minisign key `204CD5E2247145F9`. The `dashpay-desktop-rc-feed` job runs in `release.yml`, separately from this detached-signature workflow ([`updater.md`](updater.md)) | `release-signing` environment secrets `DASHPAY_DESKTOP_RC_UPDATER_KEY` and `DASHPAY_DESKTOP_RC_UPDATER_KEY_PASSWORD` |
+| Release-candidate Android APK (APK Signature Scheme v2 and v3) | CI's candidate Android key, the same for every candidate so that each installs over the last ([`MOBILE-CANDIDATES.md`](MOBILE-CANDIDATES.md)) | secrets `ANDROID_RC_KEYSTORE_B64`, `ANDROID_RC_KEYSTORE_PASSWORD`, `ANDROID_RC_KEY_ALIAS`, `ANDROID_RC_KEY_PASSWORD`; its certificate's SHA-256 pinned (required) in the repository variable `DW_ANDROID_RC_CERT_SHA256` |
+
+That last key is used in `release.yml`, not here: its `android-sign` job is the third job there in `release-signing`,
+beside `macos-sign` and `dashpay-desktop-rc-feed`, and like them it builds nothing. It fetches the pinned Android
+build tools and checks the APK the `android` job built before any secret is in reach. Only its `zipalign` and
+`apksigner sign` step gets the four secrets. A later step without them verifies the signature and refuses any
+certificate other than the one `DW_ANDROID_RC_CERT_SHA256` pins. Without the secrets, or without the pin, the
+candidate publishes no APK and its notes say the key is not configured. No iOS key is in CI: the candidate's IPA is
+unsigned.
 
 ## One-time setup
 
 Only the repository owner can do these. Every secret goes straight from the owner's machine into GitHub; none is
-sent to anyone, and no agent handles one. `R` below is `PastaPastaPasta/dashwallet-desktop`.
+sent to anyone, and no agent handles one. `R` below is `dashpay/dashpay-desktop`.
 
 **Run the blocks in bash.** On macOS type `bash` first. zsh, the default there, passes a `# note` after a command
 to the command as arguments, and it cuts `$NAME:e…` short. The blocks are written for bash, the macOS one
@@ -51,7 +62,7 @@ included.
 ### 1. The `release-signing` environment (3 minutes)
 
 ```sh
-R=PastaPastaPasta/dashwallet-desktop
+R=dashpay/dashpay-desktop
 gh api -X PUT "repos/$R/environments/release-signing" --input - <<JSON
 {"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
 JSON
@@ -128,7 +139,7 @@ signing the tag ([`RC-SIGNING.md`](RC-SIGNING.md) section 3) and every stable re
 export GNUPGHOME=$(mktemp -d)
 gpg --quick-generate-key "DashPay Desktop candidate signing (CI) <you@example.org>" ed25519 sign 2y   # asks for a new passphrase
 CI_FPR=$(gpg --list-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }')
-gpg --armor --export "$CI_FPR" > ci-release-key.asc && echo "$CI_FPR"          # both are public: step 5
+gpg --armor --export "$CI_FPR" > ci-release-key.asc && echo "$CI_FPR"          # both are public: step 6
 
 # Before anything is uploaded or deleted: what lets you revoke or re-install this key without GitHub.
 BACKUP=<a directory on the offline medium that holds your other signing material>
@@ -149,7 +160,33 @@ gpgconf --kill all && rm -rf "$GNUPGHOME" && unset GNUPGHOME
 Do not certify this key with your own. A certification would make gpg show CI's key as valid to everyone who
 trusts yours, and only the fingerprint would then tell a candidate's signature from a release's.
 
-### 4. Windows: the YubiKey stays where it is (10 minutes, once)
+### 4. Windows: Azure Artifact Signing for stable releases
+
+Stable signing defaults to Azure Artifact Signing in `release-sign-stable.yml`. The signing job runs from `main`, waits
+for the `stable-signing` approval, and uses GitHub's OIDC token. It stores no Azure password or certificate in GitHub.
+The production service principal has the **Artifact Signing Certificate Profile Signer** role only on the production
+profile. The dry-run service principal has that role only on the test profile.
+The exact Azure enrollment steps and the values the DCG representative must return are in the final checklist in this
+document's companion issue, #2727.
+
+The repository owner supplies the returned identifiers as GitHub variables after enrollment:
+
+- `AZURE_PROD_CLIENT_ID`, `AZURE_PROD_TENANT_ID` and `AZURE_PROD_SUBSCRIPTION_ID` in the `stable-signing` environment;
+- `AZURE_PROD_SIGNING_ENDPOINT`, `AZURE_PROD_SIGNING_ACCOUNT` and `AZURE_PROD_SIGNING_PROFILE` in the `stable-signing` environment;
+- `AZURE_TEST_CLIENT_ID`, `AZURE_TEST_TENANT_ID`, `AZURE_TEST_SUBSCRIPTION_ID`, `AZURE_TEST_SIGNING_ENDPOINT`,
+  `AZURE_TEST_SIGNING_ACCOUNT` and `AZURE_TEST_SIGNING_PROFILE` at repository scope for
+  [`windows-artifact-signing-dry-run.yml`](../../.github/workflows/windows-artifact-signing-dry-run.yml).
+
+Run the dry-run workflow on `main` with the run ID of a successful main `Release` run. It signs that run's installer with
+the test profile, verifies the Authenticode signer and timestamp, and creates no release. Do this before using Azure for
+a stable tag.
+
+Azure issues a new leaf certificate regularly. Step 4 of the stable rollout therefore waits for the first signed
+installer. Pin the organization (`O=`) and Azure identity EKU in `docs/release/signing-identities.json`, and commit the
+Microsoft Identity Verification Root Certificate Authority 2020 in `docs/release/windows-ca.pem`, in a separate pull
+request. Until that pull request is in the tag, use the YubiKey fallback below.
+
+### 5. Windows fallback: the YubiKey stays where it is (10 minutes, once)
 
 CI holds nothing for Windows. A code-signing key issued today must live in certified hardware, so the installer is
 signed on the YubiKey as in [`RC-SIGNING.md`](RC-SIGNING.md), and CI takes that signature from this repository's
@@ -157,9 +194,9 @@ branch `detached-sigs/<tag>`. Two things from that file, each done once:
 
 - the tools and the YubiKey's PKCS#11 details ([section 2](RC-SIGNING.md#2-one-time-setup-on-the-signers-mac),
   "Tools" and "YubiKey PIV");
-- the certificate's SHA-256 for step 5, the `WIN_LEAF` line of that checklist's item a.
+- the certificate's SHA-256 for step 6, the `WIN_LEAF` line of that checklist's item a.
 
-### 5. Pin the public identities (one pull request to `main`, before the tag)
+### 6. Pin the public identities (one pull request to `main`, before the tag)
 
 `release-publish-signed.yml` reads these from the tagged commit, and placeholders fail closed.
 `docs/release/signing-identities.json`:
@@ -170,27 +207,39 @@ branch `detached-sigs/<tag>`. Two things from that file, each done once:
   "pgp_fingerprint": "<your release key's, as it is today: it signs the tag and stable releases>",
   "ci_pgp_fingerprint": "<40 hex, CI's key from step 3>",
   "apple_team_id": "<10 characters, in parentheses in the Developer ID identity's name>",
-  "windows_leaf_sha256": "sha256:<64 lower-case hex, the YubiKey's certificate from step 4>"
+  "windows_signer": {
+    "organization": "<the Azure certificate's exact O= value>",
+    "eku": "<the identity-specific 1.3.6.1.4.1.311.97.... EKU>"
+  }
 }
 ```
+
+For the YubiKey fallback, use `windows_leaf_sha256` instead of `windows_signer`.
 
 - `docs/release/ci-release-key.asc`: the file from step 3. `pgp_fingerprint` and `release-key.asc` stay your own
   release key's and are not read for a candidate signed in CI; the two fingerprints must be two different keys,
   and `release-key.asc` must not carry a subkey that CI holds.
-- `docs/release/windows-ca.pem` (optional): the roots of the Windows certificate's CA. While it holds no
-  certificate, the checks use Homebrew's CA bundle.
+- `docs/release/windows-ca.pem`: the Microsoft Identity Verification Root Certificate Authority 2020 for Azure, or the
+  root and intermediate certificates for the YubiKey fallback. Azure requires this file.
+
+### 7. Android: the candidate APK key (10 minutes, optional)
+
+Without it, candidates publish no APK and say so. With it, every candidate carries an APK that testers can install
+over the previous one. Create the PKCS12 keystore and back it up offline before anything else: a lost key forces every
+tester to uninstall, which deletes their wallets. Then set the four secrets in `release-signing` and pin its
+certificate in the repository variable `DW_ANDROID_RC_CERT_SHA256` (required: without it no candidate is signed). The commands are in [`MOBILE-CANDIDATES.md`](MOBILE-CANDIDATES.md#the-candidate-android-key-owner-once).
 
 ## Each candidate
 
-1. The version bump, the notes and the pins of step 5 are on `main`, and `DW_SIGN_RC` is `1`
+1. The version bump, the notes and the pins of step 6 are on `main`, and `DW_SIGN_RC` is `1`
    ([`RC-SIGNING.md`](RC-SIGNING.md) section 1). Push the tag and wait for its Release run
    ([`RC-SIGNING.md`](RC-SIGNING.md) section 3). It ends with the notice that the tag holds unsigned binaries.
 2. Sign the Windows installer on the Mac with the YubiKey and push the signature. The PKCS#11 module and the
-   slot's ID (`%02` is slot 9c) are from [`RC-SIGNING.md`](RC-SIGNING.md) section 2; osslsigncode asks for the
+   slot's ID (`%01` is slot 9a) are from [`RC-SIGNING.md`](RC-SIGNING.md) section 2; osslsigncode asks for the
    PIV PIN:
 
    ```sh
-   export REPO=PastaPastaPasta/dashwallet-desktop TAG=v1.0.0-rc.2 VERSION=1.0.0-rc.2 PGP_FPR=<release key's 40-hex fingerprint>
+   export REPO=dashpay/dashpay-desktop TAG=v1.0.0-rc.2 VERSION=1.0.0-rc.2 PGP_FPR=<release key's 40-hex fingerprint>
    export YKCS11="$(brew --prefix yubico-piv-tool)/lib/libykcs11.dylib"
    cd ~/src/dashwallet-desktop && git fetch origin --tags && git checkout --detach "$TAG"
    export TAG_SHA=$(git rev-parse "$TAG^{commit}")
@@ -199,7 +248,7 @@ branch `detached-sigs/<tag>`. Two things from that file, each done once:
    ci/release/fetch-unsigned.sh --tag "$TAG" --tag-sha "$TAG_SHA" --run-id "$RUN_ID" --repo "$REPO" \
      --unsigned-dir "$WORK/unsigned" --sigs-dir "$WORK/sigs" &&
    ci/release/sign-windows.sh --version "$VERSION" --unsigned-dir "$WORK/unsigned" --sigs-dir "$WORK/sigs" --out-dir "$WORK/out" \
-     --pkcs11-module "$YKCS11" --pkcs11-cert "pkcs11:id=%02;type=cert" --pkcs11-key "pkcs11:id=%02;type=private" \
+     --pkcs11-module "$YKCS11" --pkcs11-cert "pkcs11:id=%01;object=X.509%20Certificate%20for%20PIV%20Authentication;type=cert" --pkcs11-key "pkcs11:id=%01;type=private" \
      --chain docs/release/windows-chain.pem --tsa "http://timestamp.digicert.com" &&
    SIGS_COMMIT=$(ci/release/push-detached-sigs.sh --tag "$TAG" --sigs-dir "$WORK/sigs" --gpg-key "$PGP_FPR") &&
      export SIGS_COMMIT && echo "$SIGS_COMMIT"
@@ -221,8 +270,7 @@ branch `detached-sigs/<tag>`. Two things from that file, each done once:
    Open the run, check it is on your tag and commit, and choose **Review deployments ▸ release-signing ▸ Approve
    and deploy**. The job attaches the Windows signature and checks it against `windows_leaf_sha256`, timestamp
    included, before it uses any key of its own. Most of its time is Apple's notary service, usually a few minutes for each of its two
-   submissions. If the `release` environment has a required reviewer too, the `publish` job asks once more; give
-   that approval within three days, while the signing job's artifact still exists. A green rehearsal ends with the
+   submissions. The `publish` job asks for nothing more: the `release` environment has no required reviewer. A green rehearsal ends with the
    notice `dry_run=true on v1.0.0-rc.2 …`.
 4. Publish: the same command without `-f dry_run=true`, and the same approval.
 5. Verify the published candidate as in [`RC-SIGNING.md`](RC-SIGNING.md) section 7, with one difference. The PGP
@@ -266,14 +314,18 @@ release-script tests use the same setup to exercise detached-signature verificat
   The saved revocation certificate has a colon in front of its `-----BEGIN` line, which the `sed` removes. The
   publish job still accepts only the pinned key. The key expires two years after it was made; replace it the same
   way before then.
+- **Android:** the candidate key cannot be replaced without every tester reinstalling. Restore it from its backup.
+  To change it on purpose, set `DW_ANDROID_RC_CERT_SHA256` to the new certificate's SHA-256, replace the four
+  secrets, and tell testers to reinstall (back up their recovery phrases first).
 - **Shutting CI signing down:** delete the `release-signing` environment, which removes every secret at once, and
-  revoke the Apple API key and CI's PGP key as above. A workflow that names a deleted environment creates it
+  revoke the Apple API key and CI's PGP key as above. Keep the Android keystore's backup: a later candidate APK must
+  still be signed with it. A workflow that names a deleted environment creates it
   again without its rules, but with nothing in it.
 
-## Appendix: a cloud-held Windows key (not set up)
+## Appendix: a cloud-held Windows key
 
-Nothing above needs this, and `release-sign.yml` has no step for it. It is here because the scripts already carry
-the parts, should the YubiKey ever stop being the place for the Windows key:
+The stable workflow uses these scripts for Azure. They also carry the parts needed for other cloud-held keys, should
+the YubiKey ever stop being the place for the Windows key:
 
 - `ci/release/sign-windows.sh --jsign-jar` signs through [jsign](https://ebourg.github.io/jsign/), which speaks to
   Azure Artifact Signing (`TRUSTEDSIGNING`), DigiCert KeyLocker (`DIGICERTONE`), SSL.com eSigner (`ESIGNER`), Azure
@@ -282,7 +334,5 @@ the parts, should the YubiKey ever stop being the place for the Windows key:
   new certificate every day, so it is pinned by `windows_signer` instead (the organization, and the EKU Microsoft
   assigns to one validated identity), under roots in `docs/release/windows-ca.pem`;
   `ci/github/windows-verify-pinned.sh` then also requires a verified timestamp.
-- What it would take: an account with the service (Azure quotes 1 to 30 business days to validate an
-  organization), a step in `release-sign.yml` that signs in and runs `sign-windows.sh`, and a first live run to
-  prove it. For Azure the sign-in would be GitHub's OIDC token, whose subject for this repository carries numeric
-  IDs: `repo:PastaPastaPasta@6443210/dashwallet-desktop@1409635492:environment:release-signing`.
+- The stable workflow's default path signs in with the repository's OIDC token, runs `sign-windows.sh` with a SHA-pinned
+  jsign release, and verifies the detached signature before the stable PGP key is imported.

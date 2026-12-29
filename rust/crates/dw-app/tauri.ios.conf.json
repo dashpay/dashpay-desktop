@@ -1,0 +1,36 @@
+{
+  "productName": "DashPay",
+  "identifier": "org.dash.wallet.mobile",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "DashPay",
+        "dragDropEnabled": false,
+        "allowLinkPreview": false
+      }
+    ]
+  },
+  "bundle": {
+    "resources": [],
+    "iOS": {
+      "minimumSystemVersion": "18.0"
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "mobile": [
+        {
+          "scheme": [
+            "dash",
+            "pay",
+            "dashwallet",
+            "dashpay",
+            "dash-key"
+          ],
+          "appLink": false
+        }
+      ]
+    }
+  }
+}

@@ -25,7 +25,7 @@ use super::errors::{NameError, PlatformError, RegistrationError};
 use super::flows::{BudgetPurpose, FlowKind};
 use super::lease::mode_b::{TrackedRow, TrackedStatus, index_trusted};
 use super::lease::{CallPermit, FundingKey, Lease, StoredLock};
-use super::names::NameOutcome;
+use super::names::{self, Lookup, NameAvailability, NameOutcome, UsernameCheck};
 use super::recovery::{BoxedFuture, MockPlatform};
 use super::registration::{
     self, InitialProfile, RegistrationFunding, RegistrationPhase, RegistrationRequest,
@@ -77,7 +77,12 @@ struct Fixture {
     wallet: WalletId,
 }
 
-fn fixture(encrypted: bool) -> Fixture {
+/// An engine over a new data folder, its regtest session open and its vault
+/// made, with no wallet; `before_sync`: before masternode sync.
+fn new_folder(
+    encrypted: bool,
+    before_sync: bool,
+) -> (tempfile::TempDir, Engine, Arc<NetworkSession>) {
     let dir = dw_testutil::private_tempdir();
     let engine = Engine::new(
         EngineConfig {
@@ -99,6 +104,7 @@ fn fixture(encrypted: bool) -> Fixture {
                 dapi_addresses: vec!["http://127.0.0.1:1".into()],
                 quorum_url: Some("http://127.0.0.1:1".into()),
                 spv_peers: vec!["127.0.0.1:1".into()],
+                before_masternode_sync: before_sync,
                 ..Default::default()
             },
         ))
@@ -107,6 +113,16 @@ fn fixture(encrypted: bool) -> Fixture {
     engine
         .block_on(session.vault_op(move |v| v.create(pass)))
         .unwrap();
+    (dir, engine, session)
+}
+
+fn fixture(encrypted: bool) -> Fixture {
+    fixture_at(encrypted, false)
+}
+
+/// [`fixture`]; `before_sync`: before masternode sync.
+fn fixture_at(encrypted: bool, before_sync: bool) -> Fixture {
+    let (dir, engine, session) = new_folder(encrypted, before_sync);
     let wallet = engine
         .block_on(session.import_wallet(
             Zeroizing::new(PHRASE.as_bytes().to_vec()),
@@ -118,15 +134,43 @@ fn fixture(encrypted: bool) -> Fixture {
             },
         ))
         .unwrap();
-    Fixture {
+    let f = Fixture {
         _dir: dir,
         engine,
         session,
         wallet,
-    }
+    };
+    // What the fake library's `fallback_address` gives.
+    f.gave(FALLBACK);
+    f
 }
 
 impl Fixture {
+    /// The wallet backed up now and restored into another data folder.
+    fn restored_elsewhere(&self) -> Self {
+        let (dir, engine, session) = new_folder(false, false);
+        let path = dir.path().join("wallet.dwbackup");
+        let pass = || Some(Zeroizing::new(b"bk".to_vec()));
+        self.engine
+            .block_on(
+                self.session
+                    .backup_wallet(self.wallet, path.clone(), pass()),
+            )
+            .unwrap();
+        let restored = engine
+            .block_on(session.restore_backup(path, pass()))
+            .unwrap();
+        assert_eq!(restored, [self.wallet]);
+        let f = Self {
+            _dir: dir,
+            engine,
+            session,
+            wallet: self.wallet,
+        };
+        f.gave(FALLBACK);
+        f
+    }
+
     fn appdb(&self) -> Arc<AppDb> {
         self.session.live().unwrap().appdb
     }
@@ -229,6 +273,23 @@ impl Fixture {
     }
 
     fn insert(&self, row: NewRegistration) -> i64 {
+        if let super::registration_rows::Decoded::Known(Funding::Shielded { fallback, .. }) =
+            Funding::decode(&row.funding)
+        {
+            self.gave(&fallback);
+        }
+        self.insert_restored(row)
+    }
+
+    /// This install gave `fallback`, as `fallback_address` records it.
+    fn gave(&self, fallback: &str) {
+        let scope = dw_appdb::local_scope(&self.wallet.to_string());
+        let key = dw_appdb::dp_registration_fallback(fallback);
+        self.appdb().set_setting(&scope, &key, Some("1")).unwrap();
+    }
+
+    /// `row` as a backup brings it back: with none of this install's records.
+    fn insert_restored(&self, row: NewRegistration) -> i64 {
         self.appdb()
             .insert_registration(&self.wallet.to_string(), &row, 1)
             .unwrap()
@@ -441,6 +502,8 @@ enum FundScript {
     Rejected,
     /// Failed before anything was tracked (coin selection).
     FailUntracked,
+    /// An input signed, then the vault locked: no lock was built.
+    LockedMidway,
     /// Tracked, then untracked as swept, with an unknown outcome.
     Swept,
     /// Failed with an unknown outcome and no tracked row (the wallet
@@ -477,8 +540,20 @@ fn platform_identity() -> String {
     flow::b58(&dpp::prelude::Identifier::from([0x51u8; 32]))
 }
 
+/// An identity index that no search reaches.
+const FAR: u32 = 25;
+
 #[derive(Default)]
 struct World {
+    /// The seed's identities on Platform that the wallet does not know; a
+    /// search reaches those below its gap.
+    elsewhere: Vec<(u32, String)>,
+    /// What asking Platform for an identity, and the search, fail with.
+    unreachable: Option<PlatformError>,
+    unsearchable: Option<PlatformError>,
+    /// What the search fails with once it has stored what it reached.
+    search_ends: Option<PlatformError>,
+    searches: u32,
     /// What a Shielded-funded registration reads.
     shielded: super::registration::ShieldedFacts,
     /// The proved balances of the Platform addresses (stored nonce: the
@@ -508,8 +583,18 @@ struct World {
     shielded_identity_key_index: Option<u32>,
     /// The session's network reads as mainnet.
     mainnet: bool,
+    /// Settings turned the registration from the Shielded balance off.
+    shielded_registration_off: bool,
+    /// What Platform says of a contested name; `None`: free, with no vote.
+    lookup: Option<Result<Lookup, PlatformError>>,
+    /// How often a registration asked, apart from its name step.
+    lookups: u32,
     /// Name lookups fail as DAPI unreachable would.
     names_offline: bool,
+    /// Each write charges the run's lease what it costs, as the library's
+    /// calls do: a Platform- or Shielded-funded create its debit or
+    /// denomination, a name `NAME_CREDITS`, a profile `PROFILE_CREDITS`.
+    charges: bool,
     locks: Vec<LockInfo>,
     identities: Vec<(u32, String)>,
     names: Vec<(String, String)>,
@@ -631,6 +716,7 @@ struct Fake {
     /// For the tap's `on_funded`, as the session wires it.
     session: std::sync::Weak<NetworkSession>,
     ready: AtomicBool,
+    no_peers: AtomicBool,
     /// The hold is the session's real bring-up outcome's, SPV counted as
     /// synced ([`flow::startup_hold`]).
     startup_hold: AtomicBool,
@@ -642,10 +728,28 @@ struct Fake {
     /// ledger read (the row `Unfunded` at a free index) and `enter_funding`.
     /// Sets `hung`.
     spendable_hold: AtomicBool,
+    /// `search_identities` waits while set. Sets `hung`.
+    search_hold: AtomicBool,
     w: Mutex<World>,
 }
 
 impl Fake {
+    /// With `World::charges`, charges `credits` to `lease`'s credits
+    /// budget as a write call's permit does.
+    fn charge(&self, lease: &Lease, credits: u64) -> Result<(), PlatformError> {
+        if !self.w().charges {
+            return Ok(());
+        }
+        let quote = super::lease::CallQuote {
+            purpose: super::flows::BudgetPurpose::Credits,
+            amount: credits,
+        };
+        lease
+            .call_permit("charged write", Some(quote))?
+            .finish(true);
+        Ok(())
+    }
+
     fn new(
         appdb: Arc<AppDb>,
         wallet: WalletId,
@@ -659,9 +763,11 @@ impl Fake {
             session,
             ready: AtomicBool::new(true),
             startup_hold: AtomicBool::new(false),
+            no_peers: AtomicBool::new(false),
             hung: AtomicBool::new(false),
             permit_hold: AtomicBool::new(false),
             spendable_hold: AtomicBool::new(false),
+            search_hold: AtomicBool::new(false),
             w: Mutex::new(World {
                 spendable: Spendable {
                     duffs: COIN,
@@ -695,7 +801,36 @@ impl Fake {
         found
     }
 
-    /// Fundings and identity creations so far.
+    /// The library's check of a lock before it registers from it
+    /// (`asset_lock/orchestration.rs` `authorize_existing_asset_lock`):
+    /// tracked, not consumed, a registration's, and at `index`.
+    /// `the_double_refuses_what_the_library_refuses` holds it to that.
+    fn library_takes(&self, outpoint: OutPoint, index: u32) -> Result<(), PlatformError> {
+        use platform_wallet::{AssetLockFundingType as Type, PlatformWalletError as E};
+        let w = self.w();
+        let Some(lock) = w.locks.iter().find(|l| l.outpoint == outpoint) else {
+            return Err(E::AssetLockNotTracked(outpoint).into());
+        };
+        if lock.status == LockStatus::Consumed {
+            return Err(E::AssetLockAlreadyConsumed(outpoint).into());
+        }
+        if lock.registration && lock.identity_index == index {
+            return Ok(());
+        }
+        let actual = match lock.registration {
+            true => Type::IdentityRegistration,
+            false => Type::IdentityTopUp,
+        };
+        Err(E::AssetLockFundingMismatch {
+            out_point: outpoint,
+            expected_funding_type: Type::IdentityRegistration,
+            expected_identity_index: index,
+            actual_funding_type: actual,
+            actual_identity_index: lock.identity_index,
+        }
+        .into())
+    }
+
     /// Platform's IdentityCreate from the lock at `outpoint`: the identity
     /// at `index`, the lock consumed. Never twice for one lock.
     fn create_identity(&self, outpoint: OutPoint, index: u32) -> String {
@@ -713,6 +848,7 @@ impl Fake {
         id
     }
 
+    /// Fundings and identity creations so far.
     fn counts(&self) -> (u32, u32) {
         let w = self.w();
         (w.funds, w.identity_creates)
@@ -763,7 +899,17 @@ fn published(profile: &ProfileRecord) -> ProfileRecord {
 
 impl RegistrationLib for Fake {
     async fn tracked_locks(&self) -> Vec<LockInfo> {
-        self.w().locks.clone()
+        // As `PwLib` reads a lock no identity can be made from.
+        let keys = super::keys_policy::registration_specs().len();
+        let version = PlatformVersion::latest();
+        let least = super::credit_costs::registration_floor_duffs(version, keys).unwrap();
+        let mut locks = self.w().locks.clone();
+        for lock in locks.iter_mut().filter(|l| l.registration) {
+            if lock.amount < least || lock.outpoint.vout != 0 {
+                lock.status = lock.status.unfit();
+            }
+        }
+        locks
     }
 
     async fn identities(&self) -> Result<Vec<(u32, String)>, PlatformError> {
@@ -782,6 +928,10 @@ impl RegistrationLib for Fake {
 
     async fn replay_refusal(&self) -> Option<PlatformError> {
         self.w().replay.clone()
+    }
+
+    fn no_peers(&self) -> bool {
+        self.no_peers.load(Ordering::SeqCst)
     }
 
     fn funding_hold(&self) -> Option<RegistrationWait> {
@@ -834,6 +984,11 @@ impl RegistrationLib for Fake {
                 return Err(FundError::NotSent(PlatformError::Internal {
                     detail: "no coins".into(),
                 }));
+            }
+            FundScript::LockedMidway => {
+                permit.note_signed([0xfe; 32]);
+                permit.signatures().note_refused();
+                return Err(FundError::NotSent(PlatformError::SignerUnavailable));
             }
             FundScript::LostUntracked => {
                 // Signed, then lost with the wallet closing under the call.
@@ -910,15 +1065,16 @@ impl RegistrationLib for Fake {
             }
             FundScript::Rejected => {
                 self.w().locks.retain(|l| l.outpoint != outpoint);
-                Err(FundError::NotSent(PlatformError::Internal {
-                    detail: "rejected".into(),
-                }))
+                Err(super::registration_flow::fund_error(
+                    platform_wallet::PlatformWalletError::TransactionBroadcast("no peers".into()),
+                ))
             }
             FundScript::Swept => {
                 self.w().locks.retain(|l| l.outpoint != outpoint);
                 Err(FundError::Failed(PlatformError::Unavailable))
             }
             FundScript::FailUntracked
+            | FundScript::LockedMidway
             | FundScript::LostUntracked
             | FundScript::RemovedBeforeSend
             | FundScript::OverInputCap => unreachable!(),
@@ -954,6 +1110,7 @@ impl RegistrationLib for Fake {
             LockStatus::ChainLocked => TrackedStatus::ChainLocked,
             LockStatus::Consumed => TrackedStatus::Consumed,
             LockStatus::RecoveredFromChain => TrackedStatus::RecoveredFromChain,
+            LockStatus::Unfit { .. } => unreachable!("read, never tracked"),
         };
         // As `fund` signs it: one input, its sighash the txid's bytes.
         Some(TrackedRow {
@@ -986,12 +1143,38 @@ impl RegistrationLib for Fake {
 
     async fn find_identity(&self, outpoint: OutPoint) -> Result<Option<String>, PlatformError> {
         let id = flow::b58(&flow::identity_for(outpoint));
-        Ok(self
-            .w()
-            .identities
-            .iter()
-            .any(|(_, i)| *i == id)
-            .then_some(id))
+        let w = self.w();
+        if let Some(e) = w.unreachable.clone() {
+            return Err(e);
+        }
+        let on_platform = w.identities.iter().chain(&w.elsewhere);
+        Ok(on_platform.map(|(_, i)| i).any(|i| *i == id).then_some(id))
+    }
+
+    async fn search_identities(&self, gap: u32) -> Result<(), PlatformError> {
+        while self.search_hold.load(Ordering::SeqCst) {
+            self.hung.store(true, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut w = self.w();
+        w.searches += 1;
+        if let Some(e) = w.unsearchable.clone() {
+            return Err(e);
+        }
+        let found = std::mem::take(&mut w.elsewhere);
+        let (near, far) = found.into_iter().partition(|(index, _)| *index < gap);
+        w.identities.extend::<Vec<_>>(near);
+        w.elsewhere = far;
+        w.search_ends.clone().map_or(Ok(()), Err)
+    }
+
+    async fn take_index(&self, outpoint: OutPoint, index: u32) -> Result<(), PlatformError> {
+        let mut w = self.w();
+        let lock = (w.locks.iter_mut()).find(|l| l.outpoint == outpoint && l.registration);
+        if let Some(lock) = lock.filter(|l| l.status.has_proof()) {
+            lock.identity_index = index;
+        }
+        Ok(())
     }
 
     async fn register_identity(
@@ -1000,6 +1183,7 @@ impl RegistrationLib for Fake {
         index: u32,
         permit: &CallPermit,
     ) -> Result<String, PlatformError> {
+        self.library_takes(outpoint, index)?;
         // The proof is signed with the lock's one-time key: the funding
         // signer, as `PwLib` asks.
         permit.identity_signer(&[index])?;
@@ -1057,6 +1241,8 @@ impl RegistrationLib for Fake {
         lease
             .available(super::flows::BudgetPurpose::Credits)
             .map_err(PlatformError::from)?;
+        self.charge(lease, NAME_CREDITS)
+            .map_err(NameError::Platform)?;
         self.maybe_hang(Call::RegisterName, When::Before).await;
         let failure = {
             let w = self.w();
@@ -1070,6 +1256,15 @@ impl RegistrationLib for Fake {
             return Err(e);
         }
         let contested = self.w().contested.contains(label);
+        let found = self.w().lookup.clone().filter(|_| contested);
+        if let Some(found) = found {
+            // As the engine's own: the contest's deadline itself, no margin.
+            let found = found?;
+            let version = self.platform_version().await;
+            let until = names::join_until(&found, &self.network(), version);
+            let me = flow::parse_identity(identity).ok();
+            names::registration_step(&found, me.as_ref(), until, found.read_at)?;
+        }
         {
             let mut w = self.w();
             let name = (identity.to_owned(), label.to_owned());
@@ -1100,6 +1295,7 @@ impl RegistrationLib for Fake {
         lease: &Lease,
     ) -> Result<(), PlatformError> {
         lease.available(super::flows::BudgetPurpose::Credits)?;
+        self.charge(lease, flow::PROFILE_CREDITS)?;
         self.maybe_hang(Call::CreateProfile, When::Before).await;
         {
             let mut w = self.w();
@@ -1153,6 +1349,21 @@ impl RegistrationLib for Fake {
         Ok(())
     }
 
+    async fn name_lookup(&self, check: &UsernameCheck) -> Result<Lookup, PlatformError> {
+        let mut w = self.w();
+        w.lookups += 1;
+        w.lookup.clone().unwrap_or_else(|| {
+            Ok(Lookup {
+                availability: NameAvailability::Available {
+                    contested: check.contested,
+                    vote_poll_ms: None,
+                },
+                contenders: Vec::new(),
+                read_at: 0,
+            })
+        })
+    }
+
     async fn name_credits(&self, _: &str) -> Result<u64, NameError> {
         if self.w().names_offline {
             return Err(NameError::Platform(PlatformError::Unavailable));
@@ -1167,6 +1378,12 @@ impl RegistrationLib for Fake {
 
     async fn credit_balance(&self, _: &str) -> Result<Option<u64>, PlatformError> {
         Ok(Some(self.w().identity_balance))
+    }
+
+    fn feature_enabled(&self, feature: crate::ExperimentalFeature) -> bool {
+        let off = feature == crate::ExperimentalFeature::ShieldedRegistration
+            && self.w().shielded_registration_off;
+        !off && feature.default_for(&self.network())
     }
 
     fn network(&self) -> DashNetwork {
@@ -1341,7 +1558,7 @@ impl RegistrationLib for Fake {
     fn platform_fund<'a>(
         &'a self,
         ask: super::platform_moves::RegisterAsk,
-        _lease: Option<&'a Lease>,
+        lease: Option<&'a Lease>,
         write_plan: super::platform_moves::PlanWriter<'a>,
     ) -> super::platform_moves::PlanFund<'a> {
         Box::pin(async move {
@@ -1354,6 +1571,11 @@ impl RegistrationLib for Fake {
             };
             if writes && ask.plan.is_none() {
                 write_plan(platform_plan_of(ask.funding_credits)).await?;
+            }
+            if let (Ok(super::platform_moves::RegisterOutcome::Registered(_)), Some(lease)) =
+                (&end, lease)
+            {
+                self.charge(lease, ask.funding_credits + ask.fee_reserve_credits)?;
             }
             end
         })
@@ -1434,6 +1656,9 @@ impl RegistrationLib for Fake {
         {
             return Ok(ShieldedOutcome::Unknown);
         }
+        if let (Ok(ShieldedOutcome::Registered(_)), Some(lease)) = (&end, lease) {
+            self.charge(lease, ask.denomination)?;
+        }
         end
     }
 
@@ -1472,6 +1697,15 @@ impl RegistrationLib for Fake {
 /// funding statuses from what is durable. With `journal`, the dispatch
 /// journal is that copy, as a crash left it.
 fn reopen_with(f: &mut Fixture, journal: Option<&std::path::Path>) {
+    reopen_on(f, journal);
+    assert!(
+        f.engine
+            .block_on(f.session.leases.refresh_funding(f.wallet))
+    );
+}
+
+/// [`reopen_with`], whatever becomes of a journal that cannot be read.
+fn reopen_on(f: &mut Fixture, journal: Option<&std::path::Path>) {
     f.engine
         .block_on(f.engine.close_network(DashNetwork::Regtest))
         .unwrap();
@@ -1496,10 +1730,16 @@ fn reopen_with(f: &mut Fixture, journal: Option<&std::path::Path>) {
             },
         ))
         .unwrap();
-    assert!(
-        f.engine
-            .block_on(f.session.leases.refresh_funding(f.wallet))
-    );
+}
+
+/// A copy of the dispatch journal as it is now.
+fn journal_now(f: &Fixture) -> std::path::PathBuf {
+    let copy = f._dir.path().join("kept-dispatch.sqlite");
+    rusqlite::Connection::open(f.session.data_dir().join("dispatch.sqlite"))
+        .unwrap()
+        .execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
+        .unwrap();
+    copy
 }
 
 /// The process dies while the run's funding call waits before its
@@ -1511,11 +1751,7 @@ fn crash_before_the_funding_signature(f: &mut Fixture) -> (Arc<Fake>, i64) {
     let draft = f.insert(core_row(PLAIN));
     f.spawn(&lib, draft, Some(f.lease()));
     eventually("the funding call runs", || lib.hung.load(Ordering::SeqCst));
-    let crashed = f._dir.path().join("crashed-dispatch.sqlite");
-    rusqlite::Connection::open(f.session.data_dir().join("dispatch.sqlite"))
-        .unwrap()
-        .execute("VACUUM INTO ?1", [crashed.to_str().unwrap()])
-        .unwrap();
+    let crashed = journal_now(f);
     f.kill(draft);
     reopen_with(f, Some(&crashed));
     let lib = f.fake();
@@ -2102,14 +2338,19 @@ fn a_funding_refused_during_a_replay_waits_for_sync() {
 /// 0.1.x-bal §1: a rescan the user stopped part way holds the funding
 /// until a rescan runs again, which nothing waits for: the step fails
 /// `rescan_interrupted` (retryable), also with held coins, and funds once
-/// the rescan has run.
+/// the rescan has run. So it does with `storage` while a repair of the wallet is
+/// not stored.
 #[test]
 fn a_funding_after_a_cancelled_rescan_fails_until_it_runs_again() {
-    for protected in [0, 1] {
+    let not_stored = PlatformError::Storage {
+        detail: "test".into(),
+    };
+    let refusals = [PlatformError::RescanInterrupted, not_stored];
+    for (refusal, protected) in refusals.iter().flat_map(|r| [(r, 0), (r, 1)]) {
         let f = fixture(false);
         let lib = f.fake();
         let draft = f.insert(core_row(PLAIN));
-        lib.w().replay = Some(PlatformError::RescanInterrupted);
+        lib.w().replay = Some(refusal.clone());
         lib.w().spendable.protected = protected;
         let g = f.grant(COIN, 10 * COIN * 1000, Credential::None);
         let lease = (f.engine)
@@ -2121,7 +2362,7 @@ fn a_funding_after_a_cancelled_rescan_fails_until_it_runs_again() {
         f.drive(&lib, draft, Some(lease), false);
         let status = f.status(&lib, draft);
         assert_eq!(status.waiting, None);
-        assert_eq!(status.failure.unwrap().code, "rescan_interrupted");
+        assert_eq!(status.failure.unwrap().code, refusal.code());
         assert_eq!(lib.w().funds, 0);
         (lib.w().replay, lib.w().spendable.protected) = (None, 0);
         let g = f.grant(COIN, 10 * COIN * 1000, Credential::None);
@@ -2316,9 +2557,22 @@ fn funding_failures_follow_the_tracked_row() {
                 f.drive(&lib, draft, Some(f.lease()), true);
                 assert_eq!(phase(&f.row(draft)), Phase::Done);
             }
-            // A lock signed, then untracked as swept or rejected: the pin
-            // cannot tell a rejection a peer may yet relay (P2b review M-2).
-            FundScript::Swept | FundScript::Rejected => {
+            // The library refused to send the lock and dropped it: the row
+            // is unfunded, and waits for the network to fund again.
+            FundScript::Rejected => {
+                assert_eq!(
+                    (phase(&row), row.error.as_deref()),
+                    (Phase::KeysPrepared, None),
+                    "{script:?}"
+                );
+                assert_eq!(row.asset_lock_outpoint, None, "{script:?}");
+                assert_eq!(funding_state(&f, draft), None, "{script:?}");
+                assert!(!status.funds_committed, "{script:?}");
+                assert!(f.session.leases.unresolved_lock_inputs(f.wallet).is_empty());
+                f.discard(&lib, draft).unwrap();
+            }
+            // A lock signed, then untracked with no refusal.
+            FundScript::Swept => {
                 // The outpoint reached the row; no tracked row is evidence
                 // of nothing: MaybeSent, waiting for the chain.
                 assert_eq!(
@@ -3390,6 +3644,105 @@ fn finish_does_not_reuse_synthetic_recovery_index_zero() {
     assert_eq!(flow::outpoint_of(&rows[0]), Some(lock));
 }
 
+impl Fixture {
+    /// The locks the background check asks Platform about, and the import
+    /// of those it proved unused.
+    fn import(&self, lib: &Fake, unused: &[OutPoint]) -> Vec<OutPoint> {
+        let unused = unused.iter().copied().collect();
+        self.engine.block_on(async {
+            let free = registration::restored_free(&self.session, self.wallet, lib)
+                .await
+                .proved;
+            registration::import_restored(&self.session, self.wallet, lib, &unused).await;
+            free
+        })
+    }
+}
+
+/// A registration an earlier install left unfinished: once Platform's proved
+/// state shows its lock unused, the wallet lists a registration to continue,
+/// and continuing it creates the identity from that lock, paying nothing.
+#[test]
+fn a_restored_registration_platform_never_took_is_listed_and_continued() {
+    let f = fixture(false);
+    let lib = f.fake();
+    let unused = lib.lock_at(0, LockStatus::RecoveredFromChain);
+    // The catch-up fetched this one's proof.
+    let unknown = lib.lock_at(1, LockStatus::ChainLocked);
+    // Another device is registering with this one.
+    lib.lock_at(2, LockStatus::Broadcast);
+    assert_eq!(f.import(&lib, &[]), [unused, unknown]);
+    assert!(f.rows().is_empty(), "not known to be unused");
+
+    f.import(&lib, &[unused]);
+    let rows = f.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(flow::outpoint_of(&rows[0]), Some(unused));
+    let status = f.status(&lib, rows[0].id);
+    assert!(status.identity_only && status.funds_committed && !status.running);
+    assert_eq!(status.waiting, Some(RegistrationWait::Authorize));
+    assert_eq!(lib.counts(), (0, 0), "nothing signed or sent");
+    // Listed: neither asked about nor imported again.
+    assert_eq!(f.import(&lib, &[unused]), [unknown]);
+    assert_eq!(f.rows().len(), 1);
+
+    let grant = f.grant(COIN, 10 * COIN * 1000, Credential::None);
+    resume(&f, &lib, rows[0].id, Some(grant));
+    f.settle(rows[0].id);
+    assert_eq!(phase(&f.row(rows[0].id)), Phase::Done);
+    assert_eq!(lib.counts(), (0, 1), "created from the lock it had");
+}
+
+/// A lock too small to pay for an identity gets no row: the row could never
+/// finish, and no other registration could start.
+#[test]
+fn a_restored_registration_too_small_for_an_identity_is_not_listed() {
+    let f = fixture(false);
+    let lib = f.fake();
+    let version = PlatformVersion::latest();
+    let keys = super::keys_policy::registration_specs().len();
+    let least = super::credit_costs::registration_floor_duffs(version, keys).unwrap();
+    assert!((200_000..flow::LOCK_DUFFS).contains(&least), "{least}");
+    let small = lib.lock_at(0, LockStatus::RecoveredFromChain);
+    let enough = lib.lock_at(1, LockStatus::RecoveredFromChain);
+    for (at, amount) in [(small, 200_000 - 1), (enough, least)] {
+        let mut w = lib.w();
+        (w.locks.iter_mut().find(|l| l.outpoint == at).unwrap()).amount = amount;
+    }
+    assert_eq!(f.import(&lib, &[small, enough]), [enough]);
+    let rows = f.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(flow::outpoint_of(&rows[0]), Some(enough));
+}
+
+/// A registration whose lock has no proof yet, one the scan saw before its
+/// ChainLock or another device's under way, is waited for, not listed.
+#[test]
+fn a_restored_registration_waits_for_its_proof() {
+    let f = fixture(false);
+    let lib = f.fake();
+    let lock = lib.lock_at(0, LockStatus::Broadcast);
+    let restored = || (f.engine).block_on(registration::restored_free(&f.session, f.wallet, &*lib));
+    assert!(restored().waiting && restored().proved.is_empty());
+    f.import(&lib, &[lock]);
+    assert!(f.rows().is_empty());
+    lib.set_status(lock, LockStatus::RecoveredFromChain);
+    assert!(!restored().waiting);
+    assert_eq!(restored().proved, [lock]);
+}
+
+/// A wallet with an identity gets no registration it did not ask for: the
+/// lock stays with "Finish transfers".
+#[test]
+fn a_restored_registration_waits_for_finish_transfers_beside_an_identity() {
+    let f = fixture(false);
+    let lib = f.fake();
+    lib.w().identities.push((0, "earlier-identity".into()));
+    let lock = lib.lock_at(0, LockStatus::RecoveredFromChain);
+    assert_eq!(f.import(&lib, &[lock]), [lock]);
+    assert!(f.rows().is_empty());
+}
+
 /// R1-04: a row this build cannot read with a lock behind it has its funds
 /// committed, and is never deleted.
 #[test]
@@ -3462,6 +3815,16 @@ fn a_replay_outranks_a_held_coin() {
         fence(),
         Err(FundError::Refused(PlatformError::RescanInterrupted))
     );
+    // A wallet whose repair is not stored: the same, whatever its scan says.
+    (f.session.hub).update_wallet_state(f.wallet, |s| s.replay_cancelled = None);
+    let live = f.session.live().unwrap();
+    (live.store.forks.followed).set_not_taken_back(f.wallet, true);
+    assert!(matches!(
+        fence(),
+        Err(FundError::Refused(PlatformError::Storage { .. }))
+    ));
+    (live.store.forks.followed).set_not_taken_back(f.wallet, false);
+    assert_eq!(fence(), Err(FundError::CoinsLocked));
 }
 
 /// R1-07: a user-locked coin is outside the funding balance, and since the
@@ -3478,6 +3841,8 @@ fn real_spendable_excludes_a_manually_locked_coin() {
     let spendable = f.engine.block_on(lib.spendable()).unwrap();
     assert_eq!((spendable.duffs, spendable.protected), (0, 1));
 
+    // No Platform here: the search before a first identity was just done.
+    f.session.platform.identity_checks.note_search(f.wallet);
     let started = f.engine.block_on(registration::start(
         &f.session,
         f.wallet,
@@ -4044,6 +4409,8 @@ fn an_untracked_locks_reservation_does_not_block_the_next_start() {
     // The library drops the lock, as a later definite rejection does.
     untrack(&f, &wallet, lock);
     assert!(!reads_reserved(&f, coin));
+    // No Platform here: the search before a first identity was just done.
+    f.session.platform.identity_checks.note_search(f.wallet);
     let grant = f.grant(COIN, 10 * COIN * 1000, Credential::None);
     let started = f.engine.block_on(registration::start(
         &f.session,
@@ -4607,16 +4974,39 @@ fn only_a_signed_lock_whose_index_is_lost_is_the_rows() {
     );
 }
 
-/// MN-2 on P2b: a lock rejected after the call signed it may still be out
-/// (P2b review M-2), so the row keeps it, waiting for the chain, and the
-/// backup taken for it still holds the funding: nothing re-arms it, and no
-/// retry funds again. (A funding P2b reads `NotSent` re-arms the backup when
-/// it unfunds the row; at the pin only a call that signed nothing is.)
+/// MN-2: a lock the library refused to send leaves the row unfunded, and
+/// re-arms the backup taken for it. The next run funds a new lock, and
+/// schedules that one's backup.
 #[test]
-fn a_rejection_after_signing_keeps_the_row_and_its_backup() {
+fn a_refused_lock_funds_again_with_a_new_backup() {
     let f = fixture(false);
     let lib = f.fake();
     lib.w().fund_script = Some(FundScript::Rejected);
+    let draft = f.insert(core_row(PLAIN));
+    f.drive(&lib, draft, Some(f.lease()), false);
+    let flows = &f.session.platform.registrations;
+    let state = flows.get((f.wallet, draft));
+    assert_eq!((state.backups, state.backed_up), (1, false));
+    lib.w().fund_script = Some(FundScript::Ok);
+    // No peer yet: nothing is signed.
+    lib.no_peers.store(true, Ordering::SeqCst);
+    f.drive(&lib, draft, Some(f.lease()), false);
+    assert_eq!(lib.counts(), (1, 0));
+    lib.no_peers.store(false, Ordering::SeqCst);
+    f.drive(&lib, draft, Some(f.lease()), true);
+    assert_eq!(phase(&f.row(draft)), Phase::Done);
+    assert_eq!(lib.counts(), (2, 1));
+    assert_eq!(flows.get((f.wallet, draft)).backups, 2);
+}
+
+/// MN-2 on P2b: a lock lost after the call signed it may be out, so the row
+/// keeps it, waiting for the chain, and the backup taken for it still holds
+/// the funding: nothing re-arms it, and no retry funds again.
+#[test]
+fn a_lock_lost_after_signing_keeps_the_row_and_its_backup() {
+    let f = fixture(false);
+    let lib = f.fake();
+    lib.w().fund_script = Some(FundScript::Swept);
     lib.w().proof_arrives = false;
     let draft = f.insert(core_row(PLAIN));
     f.drive(&lib, draft, Some(f.lease()), false);
@@ -4907,6 +5297,7 @@ mod platform;
 mod rules;
 mod shielded;
 mod step2;
+mod vote_closed;
 
 /// Review r2 R2-m3: the funding of a registration or top-up (one
 /// `PwLib::fund_lock`, `topup.rs`'s `fund` too) spends at most 50 coins. A

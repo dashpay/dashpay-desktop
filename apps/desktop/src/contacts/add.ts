@@ -5,12 +5,13 @@
 // model holds it only while `dashpay_verify_scanned` runs and, after a network failure, for Try
 // again; it never enters a query key or the shell's store.
 
-import { hasCode, isAppError, type Backend } from "../api/backend";
+import { errorMessage, Said } from "../api/errorText";
+import { hasCode, type Backend } from "../api/backend";
 import type { EligibilityName, ScannedContactInfo, UserHit, UserRelation } from "../api/generated/types";
 import { messageTable, t } from "../i18n";
 import { Model } from "../onboarding/model";
 import { bytesToBase64, fileErrorText } from "../app/files";
-import type { ContactsOwner } from "./model";
+import { publicly, shownName, type ContactsOwner } from "./model";
 
 export type AddTab = "search" | "scan" | "myQr";
 
@@ -30,8 +31,6 @@ export interface Candidate {
   username: string | null;
   displayName: string | null;
   relation: UserRelation;
-  /** Verified only through the trusted fallback. */
-  unverified: boolean;
   /** The auto-accept claim the request answers (D7); its id is no secret. */
   claim: { scan: string; expiresAt: number } | null;
   source: CandidateSource;
@@ -46,7 +45,7 @@ let reads = 0;
 export const nextRead = () => ++reads;
 
 /** A search hit's fields the card reads, with its `nextRead` number (`networkSearchQuery`). */
-export type HitFields = Pick<UserHit, "identity" | "username" | "displayName" | "relation" | "unverified"> & { readSeq: number };
+export type HitFields = Pick<UserHit, "identity" | "username" | "displayName" | "relation"> & { readSeq: number };
 
 export function candidateOfHit(hit: HitFields): Candidate {
   return { ...hitFields(hit), claim: null, source: "search", readSeq: hit.readSeq };
@@ -57,17 +56,16 @@ export function candidateOfScan(info: ScannedContactInfo, source: CandidateSourc
   return { ...hitFields(info), claim, source, readSeq };
 }
 
-const hitFields = (h: Pick<UserHit, "identity" | "displayName" | "relation" | "unverified"> & { username: string | null }) => ({
+const hitFields = (h: Pick<UserHit, "identity" | "displayName" | "relation"> & { username: string | null }) => ({
   identity: h.identity,
   username: h.username,
   displayName: h.displayName,
   relation: h.relation,
-  unverified: h.unverified,
 });
 
-/** The card's name: the display name, else `@username`, else the identity. */
+/** The card's name, as a contact's row shows it. */
 export function candidateName(c: Pick<Candidate, "displayName" | "username" | "identity">): string {
-  return c.displayName || (c.username ? `@${c.username}` : c.identity);
+  return shownName(publicly(c));
 }
 
 /** The identity's unfiltered contact list (D14): its rows and the `nextRead` number its read took
@@ -192,13 +190,20 @@ export function claimLine(line: CardLine | undefined, claim: Candidate["claim"],
   return line?.next === "send" && claimExpired(claim, now) ? { text: AddText.scanExpired, next: null } : line;
 }
 
-/** The text of a `dashpay://user` link (D13), in `DashPayUserLink::to_uri`'s form. */
+/** Whether a text pasted or typed into the search field is a code to verify rather than a name to
+ * search: a whole `dashpay://…?…` link, or a contact code (`dash:?du=…&dapk=…`, which carries a key
+ * and so must never stay in the field, D16). "dashpay" being typed is still a search. */
+export function isDashPayCode(text: string): boolean {
+  return /^\s*(?:dashpay:\/\/[a-z]+\?\S|dash:\?\S*\b(?:du|dapk)=)/i.test(text);
+}
+
 /** The `username` a `dashpay://user` link names, or `null`. */
 export function linkUsername(link: string): string | null {
   const q = link.indexOf("?");
   return q < 0 ? null : new URLSearchParams(link.slice(q + 1)).get("username");
 }
 
+/** The text of a `dashpay://user` link (D13), in `DashPayUserLink::to_uri`'s form. */
 export function userLinkText(identity: string, username: string): string {
   return `dashpay://user?id=${encodeURIComponent(identity)}&username=${encodeURIComponent(username)}`;
 }
@@ -231,11 +236,11 @@ export function verifyError(e: unknown): { text: string; retry: boolean } {
   if (hasCode(e, "contact.scan_expired")) return { text: AddText.scanExpired, retry: false };
   if (hasCode(e, "invalid_argument")) return { text: AddText.notACode, retry: false };
   if (isNetwork(e)) return { text: AddText.platformDown, retry: true };
-  return { text: message(e), retry: false };
+  return { text: errorMessage(e), retry: false };
 }
 
 /** A dropped or pasted file's refusal, said as its message. */
-class Refused extends Error {}
+class Refused extends Said {}
 
 /** An image refusal (D9): the decoder's, the screen capture's, the file's (U-05, D35). */
 export function imageError(e: unknown): string {
@@ -246,8 +251,6 @@ export function imageError(e: unknown): string {
   if (hasCode(e, "app.screen_capture")) return AddText.screenCapture;
   return fileErrorText(e);
 }
-
-const message = (e: unknown) => (isAppError(e) || e instanceof Error ? e.message : String(e));
 
 /** My QR (D12): the link, or why there is none. */
 export type MyQr = { kind: "loading" } | { kind: "link"; link: string } | { kind: "noUsername" } | { kind: "updating" } | { kind: "failed"; text: string };
@@ -264,7 +267,7 @@ export function myQr(q: { data: string | undefined; error: unknown; isError: boo
   if (!q.isError) return other && !q.isFetching ? { kind: "updating" } : { kind: "loading" };
   if (hasCode(q.error, "contact.no_username")) return { kind: "noUsername" };
   if (isNetwork(q.error)) return { kind: "updating" };
-  return { kind: "failed", text: message(q.error) };
+  return { kind: "failed", text: errorMessage(q.error) };
 }
 
 /** dw-desktop's `qr::MAX_IMAGE_BYTES`: a larger drop or paste is refused before it crosses IPC. */
@@ -319,11 +322,11 @@ export class AddContactModel extends Model {
     this.changed();
   }
 
-  /** A pasted or dropped text (D9). */
-  verifyText(text: string): Promise<void> {
+  /** A pasted or dropped text (D9); `source`: a phone's search field takes a pasted link as one. */
+  verifyText(text: string, source: CandidateSource = "scan"): Promise<void> {
     const t = text.trim();
     if (!t) return Promise.resolve();
-    return this.#verify([t], "scan", false);
+    return this.#verify([t], source, false);
   }
 
   /** A `dashpay://user` link's identity and (unverified) username (D13). */

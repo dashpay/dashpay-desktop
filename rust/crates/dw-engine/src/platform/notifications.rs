@@ -85,8 +85,7 @@ pub enum EventKind {
 
 /// Whether an unread event of `kind` is news for the OS notifier. Not our
 /// own acts: our accept (`ContactEstablished`) or a name we registered
-/// (`UsernameRegistered`, which a restore journals unread when the name's
-/// time is unknown, DEC-114 (4); iOS notifies contacts only). Not a
+/// (`UsernameRegistered`; iOS notifies contacts only). Not a
 /// payment either: its `NewTransactions` notice announces it (DASHPAY F16).
 pub(crate) fn notifies(kind: EventKind) -> bool {
     !matches!(

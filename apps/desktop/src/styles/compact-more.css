@@ -1,0 +1,1346 @@
+/* Phone rules for everything behind More: Settings, Tools, CoinJoin, Shielded, Swap, Explore,
+   WalletConnect, Masternodes and Governance. A window never matches one. */
+
+/* Cards lie flat on the page: no border or shadow. */
+[data-layout="compact"] .page-walletConnect .wc-panel,
+[data-layout="compact"] .page-masternodes :is(.mg-summary, .tx-group, .mg-group),
+[data-layout="compact"] .page-tools :is(.tool-card, .card-l1) {
+  border: 0;
+  border-radius: var(--dw-radius-standard);
+  box-shadow: none;
+}
+
+[data-layout="compact"] .verify-address-row {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+[data-layout="compact"] .verify-address-row > .dash-button {
+  justify-self: end;
+}
+
+/* ------------------------------------------------------------------ Tools ▸ Coin Selection */
+
+[data-layout="compact"] .coin-group-header {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--dw-space-s);
+  min-width: 0;
+}
+
+[data-layout="compact"] .data-list-section-header:has(.coin-group-header) {
+  padding-inline-start: 0;
+}
+
+[data-layout="compact"] .coin-group-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--dw-role-text-primary);
+}
+
+[data-layout="compact"] .coin-group-total {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------------------------ Settings: a grouped settings list */
+
+/* Each card is a group: its title a small header above the group, its rows full width with a
+   hairline between them, a checkbox a switch, a choice its value on the right, a button a row. */
+[data-layout="compact"] .page-settings .settings-card {
+  position: relative;
+  align-items: stretch;
+  gap: 0;
+  margin: calc(var(--dw-type-footnote-medium-line) + var(--dw-space-s) + var(--dw-space-xxl)) 0 0;
+  padding: var(--dw-space-xxs) var(--dw-space-l);
+  border: 0;
+  border-radius: var(--dw-radius-standard);
+  box-shadow: none;
+}
+
+[data-layout="compact"] .page-settings .tab-panel > .settings-card:first-child {
+  margin-top: calc(var(--dw-type-footnote-medium-line) + var(--dw-space-s) + var(--dw-space-xs));
+}
+
+[data-layout="compact"] .page-settings .settings-card-title {
+  position: absolute;
+  bottom: 100%;
+  inset-inline: var(--dw-space-l);
+  margin: 0 0 var(--dw-space-xs);
+  overflow: hidden;
+  font-size: var(--dw-type-footnote-medium-size);
+  font-weight: var(--dw-type-footnote-medium-weight);
+  line-height: var(--dw-type-footnote-medium-line);
+  color: var(--dw-role-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .page-settings .settings-card > :is(.settings-row, .checkbox-row, .card-actions, .dash-button, .form-field):not(.ph-item, :has(> .ph-item)) {
+  max-width: none;
+  min-height: 48px;
+  padding-block: var(--dw-space-xs);
+}
+
+/* Rows of the shared spec (`ph-item`, compact-list.css) draw their own hairline. */
+[data-layout="compact"] .page-settings .settings-card > :is(.settings-row, .checkbox-row, .card-actions, .dash-button, .form-field) ~ :is(.settings-row, .checkbox-row, .card-actions, .dash-button, .form-field):not(.ph-item, :has(> .ph-item)) {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .page-settings .settings-card :is(.settings-row, .checkbox-row) {
+  font-size: var(--dw-type-body-size);
+  line-height: var(--dw-type-body-line);
+}
+
+[data-layout="compact"] .page-settings .settings-row-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: var(--dw-type-body-weight);
+}
+
+[data-layout="compact"] .page-settings .settings-card > :is(.settings-hint, .field-hint) {
+  margin-top: calc(var(--dw-space-xxs) * -1);
+  padding-bottom: var(--dw-space-s);
+}
+
+/* A hint that opens the group (its title is drawn above the card) starts clear of the card's edge. */
+[data-layout="compact"] .page-settings .settings-card > .settings-card-title + :is(.settings-hint, .field-hint) {
+  margin-top: 0;
+  padding-top: var(--dw-space-s);
+}
+
+/* A choice shows its value at the row's end, with the platform's up-down chevron. */
+[data-layout="compact"] .page-settings .settings-row:has(> select) {
+  flex-wrap: nowrap;
+}
+
+[data-layout="compact"] .page-settings .settings-row > select,
+[data-layout="compact"] .page-settings .settings-select {
+  flex: 0 1 auto;
+  max-width: 55%;
+  min-height: var(--compact-tap);
+  padding: 0 calc(var(--dw-space-l) + var(--dw-space-xxs)) 0 0;
+  border: 0;
+  background-color: transparent;
+  background-image: linear-gradient(45deg, transparent 50%, var(--dw-role-text-tertiary) 50%), linear-gradient(135deg, var(--dw-role-text-tertiary) 50%, transparent 50%);
+  background-position: calc(100% - 9px) 50%, calc(100% - 4px) 50%;
+  background-repeat: no-repeat;
+  background-size: 5px 5px;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-body-size);
+  text-align: end;
+  text-overflow: ellipsis;
+  appearance: none;
+}
+
+[data-layout="compact"][dir="rtl"] .page-settings .settings-row > select,
+[data-layout="compact"][dir="rtl"] .page-settings .settings-select {
+  padding: 0 0 0 calc(var(--dw-space-l) + var(--dw-space-xxs));
+  background-position: 4px 50%, 9px 50%;
+}
+
+/* A segmented choice runs the width of its row, under the row's name. */
+[data-layout="compact"] .page-settings .settings-row:has(> .segmented) {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+[data-layout="compact"] .page-settings .settings-row > .segmented {
+  width: 100%;
+}
+
+[data-layout="compact"] .page-settings .settings-row > .segmented > .segment {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 36px;
+  padding-inline: var(--dw-space-xxs);
+}
+
+/* A button is a row: its name at the start, in the accent colour (red for a destructive one). */
+[data-layout="compact"] .page-settings .settings-card > .card-actions {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding-block: 0;
+}
+
+[data-layout="compact"] .page-settings .settings-card > .card-actions > .dash-button + .dash-button {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .page-settings :is(.settings-card > .dash-button, .settings-card > .card-actions > .dash-button) {
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 48px;
+  padding: var(--dw-space-xs) 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--dw-type-body-size);
+  font-weight: var(--dw-type-body-weight);
+  line-height: var(--dw-type-body-line);
+  text-align: start;
+}
+
+[data-layout="compact"] .page-settings :is(.settings-card > .dash-button, .settings-card > .card-actions > .dash-button):is(.dash-button-tintedGray, .dash-button-filledWhiteBlue, .dash-button-tintedWhite, .dash-button-filledBlue, .dash-button-tintedBlue) {
+  color: var(--dw-role-text-link);
+}
+
+[data-layout="compact"] .page-settings :is(.settings-card > .dash-button, .settings-card > .card-actions > .dash-button)[data-pressed]:not(:disabled) {
+  background: var(--dw-role-neutral-tint);
+}
+
+[data-layout="compact"] .page-settings :is(.settings-card > .dash-button, .settings-card > .card-actions > .dash-button):disabled {
+  color: var(--dw-role-text-tertiary);
+}
+
+/* Settings ▸ Wallets: each wallet's actions are rows too; its long id stays on one line. */
+[data-layout="compact"] .page-settings .settings-wallet-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+
+[data-layout="compact"] .page-settings .settings-wallet-actions > .dash-button {
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 48px;
+  padding: var(--dw-space-xs) 0;
+  border-top: 1px solid var(--dw-role-separator);
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--dw-type-body-size);
+  line-height: var(--dw-type-body-line);
+}
+
+[data-layout="compact"] .page-settings .settings-wallet-actions > .dash-button:not(.dash-button-plainRed):not(:disabled) {
+  color: var(--dw-role-text-link);
+}
+
+[data-layout="compact"] .page-settings .settings-wallet-actions > .dash-button:disabled {
+  color: var(--dw-role-text-tertiary);
+}
+
+[data-layout="compact"] .page-settings .settings-wallet > .mono {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------ CoinJoin: one hero, one action */
+
+/* What is happening now, at a glance: the state, a full-width progress bar, the mixed amount. */
+[data-layout="compact"] .page-coinJoin .coinjoin-status {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dw-space-s);
+  padding: var(--dw-space-xxl) var(--dw-space-l) var(--dw-space-xl);
+  text-align: center;
+}
+
+/* CoinJoin's cards are the app's one card: its radius, its elevation. */
+[data-layout="compact"] .page-coinJoin :is(.coinjoin-status, .coinjoin-in, .coinjoin-mix-amount, .coinjoin-move) {
+  border: 0;
+  border-radius: var(--ph-radius-card);
+  box-shadow: var(--ph-card-shadow), inset 0 0 0 1px var(--ph-card-ring);
+}
+
+/* A change under way turns in the icon's place, the title alone on the centre line. */
+[data-layout="compact"] .page-coinJoin .coinjoin-status-busy {
+  display: grid;
+  place-items: center;
+}
+
+[data-layout="compact"] .page-coinJoin .coinjoin-status-busy > .coinjoin-spinner {
+  width: 28px;
+  height: 28px;
+}
+
+/* Under the amount (CoinJoin's page and Transfer ▸ To Mixing): the line and, hidden under it, the
+   sentence for the most it can mix share one cell, as tall as the taller at any text size; a reason
+   takes the same place as the hint. Typing, or an amount refused, moves nothing. */
+[data-layout="compact"] .mix-amount-slot {
+  display: grid;
+}
+
+[data-layout="compact"] .mix-amount-slot > :is(p, .mix-amount-caveat) {
+  grid-area: 1 / 1;
+  align-self: start;
+  margin: 0;
+}
+
+[data-layout="compact"] .mix-amount-caveat p {
+  margin: 0;
+}
+
+[data-layout="compact"] .mix-amount-slot > .mix-amount-sizer {
+  visibility: hidden;
+}
+
+[data-layout="compact"] .page-coinJoin .coinjoin-status-icon {
+  width: 72px;
+  height: 72px;
+}
+
+[data-layout="compact"] .page-coinJoin .coinjoin-status .coinjoin-card-body,
+[data-layout="compact"] .page-coinJoin .coinjoin-status .coinjoin-card-live {
+  align-items: center;
+  gap: var(--dw-space-xs);
+  width: 100%;
+}
+
+[data-layout="compact"] .page-coinJoin .coinjoin-status-title {
+  justify-content: center;
+  font-size: var(--dw-type-title3-size);
+  font-weight: var(--dw-type-title3-weight);
+  line-height: var(--dw-type-title3-line);
+}
+
+[data-layout="compact"] .page-coinJoin .coinjoin-status .coinjoin-progress-row {
+  width: 100%;
+  margin-top: var(--dw-space-xs);
+  font-size: var(--dw-type-subhead-medium-size);
+}
+
+[data-layout="compact"] .page-coinJoin .coinjoin-status .coinjoin-progress {
+  flex: 1 1 auto;
+  width: auto;
+  height: 8px;
+}
+
+[data-layout="compact"] .page-coinJoin .coinjoin-status :is(.coinjoin-mixed, .coinjoin-line) {
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+[data-layout="compact"] .page-coinJoin .coinjoin-move-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+[data-layout="compact"] .page-coinJoin .coinjoin-move-actions > .dash-button {
+  min-height: var(--compact-tap);
+}
+
+/* Dash in CoinJoin, once: its figure with the way back beside it. */
+[data-layout="compact"] .page-coinJoin .coinjoin-in {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dw-space-m);
+  margin-bottom: var(--dw-space-l);
+  padding: var(--dw-space-m) var(--dw-layout-card-padding);
+}
+
+/* The figure on its line, what it is under it; the button under both where a language's does not fit beside them. */
+[data-layout="compact"] .page-coinJoin .coinjoin-in-amount {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+}
+
+[data-layout="compact"] .page-coinJoin .coinjoin-in-figure {
+  white-space: nowrap;
+  font-size: var(--dw-type-body-size);
+  font-weight: var(--dw-type-headline-weight);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--dw-type-body-line);
+}
+
+[data-layout="compact"] .page-coinJoin .coinjoin-in-label {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+[data-layout="compact"] .page-coinJoin .coinjoin-in > .dash-button {
+  flex: none;
+  max-width: 100%;
+  min-height: var(--compact-tap);
+}
+
+/* Its rows take the card's own gaps, as the progress they hold room for does. */
+[data-layout="compact"] .page-coinJoin .coinjoin-facts-room {
+  display: contents;
+  visibility: hidden;
+}
+
+/* Not running, the card holds that room (a progress row and the line under it, with their gaps):
+   the mark and the title sit centred in the card, half the room above them and half below. When a
+   mix starts they rise to their place over the progress; nothing outside the card moves. A problem
+   line under them (a stop that failed) is not moved: it stays where it is drawn, inside the card. */
+[data-layout="compact"] .page-coinJoin .coinjoin-status {
+  --coinjoin-facts-room: calc(3 * var(--dw-space-xs) + var(--dw-type-footnote-medium-line) + var(--dw-type-subhead-line));
+  overflow: clip;
+}
+
+[data-layout="compact"] .page-coinJoin .coinjoin-status-mark {
+  display: grid;
+}
+
+[data-layout="compact"] .page-coinJoin .coinjoin-status :is(.coinjoin-status-mark, .coinjoin-card-live) {
+  transition: transform var(--dw-motion-overlay) var(--compact-ease);
+}
+
+[data-layout="compact"] .page-coinJoin .coinjoin-status:has(.coinjoin-facts-room) :is(.coinjoin-status-mark, .coinjoin-card-live) {
+  transform: translateY(calc(var(--coinjoin-facts-room) / 2));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] .page-coinJoin .coinjoin-status :is(.coinjoin-status-mark, .coinjoin-card-live) {
+    transition: none;
+  }
+}
+
+/* The status hint and caveats under a pinned start or stop stay on the page, above the bar. */
+[data-layout="compact"] .page-coinJoin .action-bar .coinjoin-start-toward {
+  margin: 0;
+}
+
+/* Username marketplace: a name opens as its own page, whose top bar's back closes it. */
+[data-layout="compact"] .page-marketplace .marketplace-back,
+[data-layout="compact"] .page-marketplace .marketplace-layout:has(.marketplace-body.has-detail) > .marketplace-toolbar {
+  display: none;
+}
+
+/* Username marketplace: the reading spinner sits centred under the list, in a line that keeps its height. */
+[data-layout="compact"] .page-marketplace .marketplace-check {
+  justify-content: center;
+  min-height: var(--compact-tap);
+}
+
+/* ------------------------------------------------------------------ Explore: gift cards */
+
+/* A merchant opens as a page of its own: the list, its toolbar and the in-pane back step aside
+   (the top bar's back returns to the merchants), and the quote button pins under the thumb. */
+[data-layout="compact"] .page-explore .gift-layout:has(.gift-body.has-detail) .gift-toolbar,
+[data-layout="compact"] .page-explore .gift-body.has-detail > .gift-list-pane,
+[data-layout="compact"] .page-explore .gift-detail-pane > .gift-back {
+  display: none;
+}
+
+[data-layout="compact"] .page-explore .gift-detail-pane {
+  position: static;
+}
+
+/* The purchase pane contains a compact fixed quote bar. Move the pane's content and card surface
+   around that bar during a sheet drag so the bar stays pinned to the viewport. */
+[data-layout="compact"] .page-explore .gift-detail-pane--drag-children {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+[data-layout="compact"] .page-explore .gift-detail-pane--drag-children::before {
+  position: absolute;
+  z-index: var(--z-raised);
+  inset: 0;
+  content: "";
+  border: 0;
+  border-radius: var(--ph-radius-card);
+  background: var(--dw-role-card);
+  box-shadow: var(--ph-card-shadow), inset 0 0 0 1px var(--ph-card-ring);
+  pointer-events: none;
+  transform: translateY(var(--sheet-drag-offset, 0px));
+  transition: var(--sheet-drag-transition, none);
+}
+
+[data-layout="compact"] .page-explore .gift-detail-pane--drag-children > :not(form) {
+  position: relative;
+  z-index: var(--z-raised);
+}
+
+[data-layout="compact"] .page-explore .gift-detail-pane--drag-children > form {
+  position: relative;
+  z-index: var(--z-sticky);
+}
+
+[data-layout="compact"] .page-explore .gift-detail-pane--drag-children[data-sheet-dragging] > :not(form),
+[data-layout="compact"] .page-explore .gift-detail-pane--drag-children[data-sheet-dragging] > form > :not(.action-bar-inline) {
+  transform: translateY(var(--sheet-drag-offset, 0px));
+  transition: var(--sheet-drag-transition, none);
+}
+
+[data-layout="compact"] .page-explore .gift-detail-pane--drag-children[data-sheet-dragging] .action-bar-inline > * {
+  pointer-events: none;
+}
+
+[data-layout="compact"] .page-explore :is(.gift-chip-btn, .gift-preset-btn) {
+  min-height: 48px;
+}
+
+[data-layout="compact"] .page-explore .gift-merchant-card {
+  min-height: 72px;
+}
+
+/* ------------------------------------------------------------------ Swap */
+
+/* The steps shrink to a stepper: the current step named, the others short bars (green once done). */
+[data-layout="compact"] .page-swap .dex-panel-head:has(> .dex-steps) {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+[data-layout="compact"] .page-swap .dex-steps {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--dw-space-xxs);
+  min-width: 0;
+}
+
+[data-layout="compact"] .page-swap .dex-step.is-active {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .page-swap .dex-step:not(.is-active) {
+  flex: none;
+  width: 20px;
+  height: 6px;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--dw-role-switch-off);
+  font-size: 0;
+  color: transparent;
+}
+
+[data-layout="compact"] .page-swap .dex-step.is-done:not(.is-active) {
+  background: var(--dw-role-success);
+}
+
+/* A phone's network-setting button spans the card, as its other actions do. */
+[data-layout="compact"] .page-swap .dex-panel > [data-testid="dex-network-settings"] {
+  justify-self: stretch;
+}
+
+[data-layout="compact"] .page-swap .dex-panel-head > .dash-button {
+  flex: none;
+}
+
+/* The status picture runs the card's width. */
+[data-layout="compact"] .page-swap .dex-stage-visual {
+  width: 100%;
+  height: auto;
+  min-height: 180px;
+}
+
+[data-layout="compact"] .page-swap .dex-qr-layout {
+  justify-items: center;
+}
+
+[data-layout="compact"] .page-swap .dex-mono {
+  font-size: var(--dw-type-footnote-size);
+}
+
+/* The review's Back and Amount steps sit under the pinned Confirm. */
+[data-layout="compact"] .page-swap .action-bar .dex-actions-end {
+  display: flex;
+  gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .page-swap .action-bar .dex-actions-end > .dash-button {
+  flex: 1 1 0;
+}
+
+/* ------------------------------------------------------------------ WalletConnect */
+
+[data-layout="compact"] .page-walletConnect .wc-pair-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .page-walletConnect .wc-pair-row > .dash-button {
+  min-height: var(--compact-tap);
+}
+
+[data-layout="compact"] .page-walletConnect .wc-pair-row .form-field {
+  flex: none;
+}
+
+/* ------------------------------------------------------------------ Masternodes and Governance */
+
+/* The three tabs are one segmented control the width of the screen: nothing scrolls out of sight. */
+[data-layout="compact"] .page-masternodes .tabs {
+  display: flex;
+  width: 100%;
+  overflow: visible;
+}
+
+[data-layout="compact"] .page-masternodes .tab {
+  flex: 1 1 0;
+  min-width: max-content;
+  min-height: 40px;
+  padding: var(--dw-space-xxs);
+  text-align: center;
+  white-space: normal;
+}
+
+/* The governance clock and the budget stack: one summary, a hairline between its two halves. */
+[data-layout="compact"] .page-masternodes .mg-clock {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dw-space-l);
+  border: 0;
+  border-radius: var(--dw-radius-standard);
+  box-shadow: none;
+}
+
+[data-layout="compact"] .page-masternodes .mg-clock > [data-testid="governance-budget"] {
+  padding-top: var(--dw-space-l);
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .page-masternodes .mg-clock-title {
+  font-size: var(--dw-type-title3-size);
+  line-height: var(--dw-type-title3-line);
+}
+
+/* Search on its own line; the filter fills the width; the sort sits under it. */
+[data-layout="compact"] .page-masternodes .mg-toolbar,
+[data-layout="compact"] .page-masternodes .mg-toolbar-controls {
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+}
+
+[data-layout="compact"] .page-masternodes .mg-toolbar .segmented {
+  width: 100%;
+}
+
+[data-layout="compact"] .page-masternodes .mg-toolbar .segment {
+  flex: 1 1 0;
+  /* Thirds, but never less than its words. */
+  min-width: max-content;
+  min-height: 36px;
+  padding-inline: var(--dw-space-xxs);
+}
+
+[data-layout="compact"] .page-masternodes .mg-toolbar .filter-select {
+  justify-content: space-between;
+}
+
+/* A phone has no selected row: a row opens its pane in a sheet. */
+[data-layout="compact"] .page-masternodes .mg-row[aria-current="true"] {
+  background: transparent;
+}
+
+[data-layout="compact"] .page-masternodes .mg-row {
+  min-height: 64px;
+}
+
+/* A pane in its sheet: the sheet's title names it, the sheet is its surface. */
+[data-layout="compact"] .detail-pane-sheet .contacts-pane {
+  display: contents;
+}
+
+[data-layout="compact"] .detail-pane-sheet .mg-pane {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-layout="compact"] .detail-pane-sheet .mg-pane-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .detail-pane-sheet :is(.mg-pane-actions, .mg-actions) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .detail-pane-sheet :is(.mg-pane-actions, .mg-actions) > .dash-button {
+  flex: 1 1 auto;
+  min-height: var(--compact-tap);
+}
+
+/* The header's actions wrap as equal buttons. */
+[data-layout="compact"] .page-masternodes .top-intro-actions {
+  flex-wrap: wrap;
+}
+
+/* The registration wizard: one column; its steps a row of dots with the current one named. */
+[data-layout="compact"] .mg-wizard {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dw-space-m);
+}
+
+[data-layout="compact"] .mg-steps {
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--dw-space-xxs);
+  overflow: hidden;
+}
+
+[data-layout="compact"] .mg-steps li:not([aria-current="step"]) {
+  flex: none;
+  padding: 0;
+  font-size: 0;
+  line-height: 0;
+}
+
+[data-layout="compact"] .mg-steps li:not([aria-current="step"])::before {
+  font-size: var(--dw-type-caption2-size);
+  line-height: 1;
+}
+
+[data-layout="compact"] .mg-steps li[aria-current="step"] {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .mg-field-row:has(> .form-field + .form-field),
+[data-layout="compact"] .mg-step .form-row {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+[data-layout="compact"] .mg-sheet-footer {
+  flex-wrap: wrap;
+  padding-inline: var(--dw-space-l);
+}
+
+[data-layout="compact"] .mg-sheet-footer .mg-actions {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+}
+
+[data-layout="compact"] .mg-sheet-footer .mg-actions > .dash-button {
+  flex: 1 1 0;
+  min-height: var(--compact-tap);
+}
+
+/* Voting: Yes, No and Abstain as three wide buttons; each masternode a row, its weight and last vote
+   on the right. */
+[data-layout="compact"] .mg-outcomes {
+  width: 100%;
+}
+
+[data-layout="compact"] .mg-outcomes > .segment {
+  flex: 1 1 0;
+  min-height: var(--compact-tap);
+  font-size: var(--dw-type-callout-size);
+}
+
+[data-layout="compact"] .mg-node {
+  grid-template-columns: var(--compact-tap) minmax(0, 1fr) auto;
+  gap: 0 var(--dw-space-s);
+  padding-inline: var(--dw-space-xs) var(--dw-space-l);
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+/* A result has no checkbox: the node takes the line beside its chip. */
+[data-layout="compact"] .mg-node.mg-node-result-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: var(--dw-space-s) var(--dw-space-l);
+}
+
+[data-layout="compact"] .mg-reward-nodes.mg-reward-plain .mg-node {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding-inline: var(--dw-space-l);
+}
+
+[data-layout="compact"] .mg-node-head {
+  display: none;
+}
+
+/* Each node's weight adds up in the footer's selection line. */
+[data-layout="compact"] .mg-node > .mg-node-weight {
+  display: none;
+}
+
+[data-layout="compact"] .mg-node > .mg-node-result {
+  text-align: end;
+  font-size: var(--dw-type-footnote-size);
+}
+
+[data-layout="compact"] .mg-node > input[type="checkbox"] {
+  justify-self: center;
+  width: 22px;
+  height: 22px;
+}
+
+[data-layout="compact"] .mg-node > label {
+  padding-block: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .mg-vote-bottom {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+/* The vote's head: the proposal's full name where the title cuts it, then the ask and its standing,
+   on one line where both fit. */
+[data-layout="compact"] .mg-vote-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .mg-vote-name {
+  flex: 1 0 100%;
+  margin: 0;
+  font-weight: var(--ph-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+/* While a PIN pad shows under the form, Cancel and Vote share one row of 44 pt buttons, as at main:
+   the keys keep the room a second, taller row would take. */
+[data-layout="compact"] .mg-sheet-body:has(.mg-vote-credential .pin-pad) .mg-actions.ph-footer {
+  flex-direction: row;
+  gap: var(--dw-space-m);
+}
+
+[data-layout="compact"] .mg-sheet-body:has(.mg-vote-credential .pin-pad) .mg-actions.ph-footer > .dash-button {
+  order: 0;
+  min-height: var(--compact-tap);
+}
+
+[data-layout="compact"] .mg-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+[data-layout="compact"] .mg-vote-bottom > *,
+[data-layout="compact"] .mg-vote-credential input {
+  width: 100%;
+  max-width: none;
+}
+
+[data-layout="compact"] .mg-nodes > .mg-node-head + .mg-node {
+  border-top: 0;
+}
+
+/* ------------------------------------------------------------------ Tools */
+
+/* Long values (hashes, keys, signatures) wrap anywhere instead of running off the card. */
+[data-layout="compact"] .page-tools :is(.tool-value, .mono, .console-text, .console-json) {
+  overflow-wrap: anywhere;
+}
+
+[data-layout="compact"] .page-tools .console-json {
+  white-space: pre-wrap;
+}
+
+/* The command line pinned above the keyboard: the field takes the row, Run its end. */
+[data-layout="compact"] .page-tools .action-bar > .console-input {
+  display: flex;
+  gap: var(--dw-space-s);
+}
+
+[data-layout="compact"] .page-tools .action-bar > .console-input > input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--compact-tap);
+}
+
+[data-layout="compact"] .page-tools .action-bar > .console-input > .dash-button {
+  min-height: var(--compact-tap);
+}
+
+[data-layout="compact"] .page-tools .console-log {
+  min-height: 40dvh;
+}
+
+/* A purpose switch (Address Book, Coin Selection) runs the width of the screen. */
+[data-layout="compact"] .page-tools .tool-actions > .segmented {
+  flex: 1 0 100%;
+}
+
+[data-layout="compact"] .page-tools .tool-actions > .segmented > .segment {
+  flex: 1 1 0;
+  min-height: 36px;
+}
+
+/* ------------------------------------------------------------------ the More hub */
+
+/* The profile card heads the hub: a large avatar (or the join glyph), the username and one line. */
+[data-layout="compact"] .more-profile-group {
+  display: flex;
+  flex-direction: column;
+}
+
+[data-layout="compact"] .more-profile {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-m);
+  width: 100%;
+  min-height: 76px;
+  /* Its chevron on the list rows' line (C2-28). */
+  padding: var(--dw-space-m) var(--dw-space-l);
+  border: 0;
+  background: transparent;
+  color: var(--dw-role-text-primary);
+  font: inherit;
+  text-align: start;
+}
+
+[data-layout="compact"] .more-profile[data-pressed] {
+  background: var(--dw-role-neutral-tint);
+}
+
+[data-layout="compact"] .more-profile-join {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: var(--dw-role-accent-tint);
+  color: var(--dw-role-accent);
+}
+
+[data-layout="compact"] .more-profile-join svg {
+  width: 28px;
+  height: 28px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+[data-layout="compact"] .more-profile-title {
+  overflow: hidden;
+  font-size: var(--dw-type-title3-medium-size);
+  font-weight: var(--dw-type-title3-medium-weight);
+  line-height: var(--dw-type-title3-medium-line);
+  overflow-wrap: anywhere;
+}
+
+/* A list pushed over the hub (Settings, Tools, Help & support, Advanced) starts under the top bar. */
+[data-layout="compact"] .more-list {
+  padding-top: var(--dw-space-s);
+}
+
+/* The top bar's profile button: the avatar alone, at a tap's size. */
+[data-layout="compact"] .compact-profile .contact-avatar {
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------------ Settings: rows only a phone draws */
+
+/* A row that opens a sheet lies flat in its group, like the rest. */
+[data-layout="compact"] .page-settings .settings-card > .fold-row:not(.ph-item) {
+  min-height: 48px;
+  padding: var(--dw-space-xs) 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .page-settings .settings-card > .fold-row .fold-row-title {
+  font-weight: var(--dw-type-body-weight);
+}
+
+[data-layout="compact"] .page-settings .settings-card > .fold-row .fold-row-value {
+  color: var(--dw-role-text-secondary);
+}
+
+/* CoinJoin: each switch and its line is a row; the note under them stands clear. */
+[data-layout="compact"] .page-settings .settings-card > .coinjoin-setting + .coinjoin-setting:not(:has(> .ph-item)) {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .page-settings .coinjoin-setting > .checkbox-row:not(.ph-item) {
+  min-height: 48px;
+  padding-block: var(--dw-space-xs) 0;
+}
+
+[data-layout="compact"] .page-settings .coinjoin-setting > .settings-hint {
+  padding-bottom: var(--dw-space-s);
+}
+
+[data-layout="compact"] .page-settings .settings-card > .coinjoin-setting ~ .settings-hint {
+  margin-top: 0;
+  padding-top: var(--dw-space-s);
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+/* CoinJoin's numbers: steppers and choices in one group with hairlines, Save a row at the end. */
+[data-layout="compact"] .page-settings .coinjoin-settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+[data-layout="compact"] .page-settings .coinjoin-settings-form > .settings-row:not(.ph-item) {
+  min-height: 56px;
+  padding-block: var(--dw-space-xs);
+}
+
+[data-layout="compact"] .page-settings .coinjoin-settings-form > .settings-row + .settings-row:not(.ph-item) {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .page-settings .coinjoin-settings-form > .card-actions {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .page-settings .coinjoin-settings-form > .card-actions > .dash-button {
+  justify-content: flex-start;
+  min-height: 48px;
+  padding: var(--dw-space-xs) 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dw-role-text-link);
+  font-size: var(--dw-type-body-size);
+  font-weight: var(--dw-type-body-weight);
+}
+
+[data-layout="compact"] .page-settings .coinjoin-settings-form > .card-actions > .dash-button:disabled {
+  color: var(--dw-role-text-tertiary);
+}
+
+/* ------------------------------------------------------------------ About ▸ Licenses */
+
+[data-layout="compact"] .licenses-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-m);
+}
+
+/* The page is a flex column: a group, which clips its rows, would shrink to nothing. */
+[data-layout="compact"] .licenses-page > .ph-group {
+  flex: none;
+}
+
+[data-layout="compact"] .licenses-intro {
+  margin: 0;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+[data-layout="compact"] .licenses-text {
+  padding: var(--dw-space-l);
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-card);
+  color: var(--dw-role-text-primary);
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+[data-layout="compact"] .licenses-text > p {
+  margin: 0;
+}
+
+[data-layout="compact"] .licenses-text > p + p {
+  margin-top: var(--dw-space-m);
+}
+
+/* A choice or a stepper keeps its name and its control on one line, flush with the group's rows. */
+[data-layout="compact"] .page-settings .settings-card .choice-row:not(.ph-item),
+[data-layout="compact"] .page-settings .settings-card .stepper-row:not(.ph-item) {
+  flex-wrap: nowrap;
+  padding-inline: 0;
+}
+
+/* Decimal places for a unit with no choice of places opens nothing: no chevron, its column kept so
+   nothing moves when it enables again, and its value dimmed with its name (as Coins does, B-36). */
+[data-layout="compact"] .page-settings [data-testid="settings-decimals-row"]:disabled > .ph-item-chevron {
+  visibility: hidden;
+}
+
+[data-layout="compact"] .page-settings [data-testid="settings-decimals-row"]:disabled > .choice-row-value {
+  color: var(--dw-role-text-tertiary);
+}
+
+/* The network picker's own name repeats its group's: a phone shows the control alone. */
+[data-layout="compact"] .page-settings .network-picker .settings-row-title {
+  display: none;
+}
+
+/* CoinJoin's Save and Cancel come in once a number changes, Save in the accent colour. */
+[data-layout="compact"] .page-settings .coinjoin-settings-form > .card-actions:not(:has(.dash-button:enabled)) {
+  display: none;
+}
+
+[data-layout="compact"] .page-settings .coinjoin-settings-form > .card-actions > [data-testid="settings-coinjoin-save"]:enabled {
+  font-weight: var(--dw-type-headline-weight);
+}
+
+/* About's links lie flush with the group, like every other row. */
+[data-layout="compact"] .page-settings .settings-card > .settings-row > .dash-button-plainBlue {
+  min-height: var(--compact-tap);
+  padding-inline: 0;
+  font-size: var(--dw-type-body-size);
+  font-weight: var(--dw-type-body-weight);
+}
+
+/* ------------------------------------------------------------------ Settings: system-style rows (ActionOnPhone) */
+
+/* A group's buttons are rows with a hairline between them, like its choices and switches. */
+[data-layout="compact"] .page-settings .settings-card > .card-actions > .settings-action + .settings-action:not(.ph-item) {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .page-settings .settings-card .settings-action:not(.ph-item) {
+  min-height: 48px;
+  padding: var(--dw-space-xs) 0;
+}
+
+/* A switch with a glyph: the glyph, its name, the switch at the end. */
+[data-layout="compact"] .page-settings .checkbox-row:has(> .more-row-icon) {
+  flex-direction: row;
+  justify-content: flex-start;
+}
+
+[data-layout="compact"] .page-settings .checkbox-row:has(> .more-row-icon) > input[type="checkbox"] {
+  order: 1;
+  margin-inline-start: auto;
+}
+
+[data-layout="compact"] .page-settings .settings-row:has(> .more-row-icon) {
+  flex-wrap: nowrap;
+  gap: var(--dw-space-m);
+}
+
+/* Settings ▸ Wallets: each wallet a group of its own under its name, and its Remove a group under it. */
+[data-layout="compact"] .page-settings .settings-card[data-testid="settings-wallets"] {
+  padding: 0;
+  background: transparent;
+}
+
+[data-layout="compact"] .page-settings .settings-card[data-testid="settings-wallets"] > .settings-card-title {
+  display: none;
+}
+
+[data-layout="compact"] .page-settings .settings-wallet-list {
+  gap: var(--dw-space-xxl);
+}
+
+[data-layout="compact"] .page-settings .settings-wallet {
+  gap: 0;
+  padding: 0;
+}
+
+[data-layout="compact"] .page-settings .settings-wallet + .settings-wallet {
+  border-top: 0;
+}
+
+[data-layout="compact"] .page-settings .settings-wallet-head {
+  gap: var(--dw-space-xs);
+  min-width: 0;
+  margin: 0 0 var(--dw-space-xs);
+  padding-inline: var(--dw-space-l);
+  color: var(--dw-role-text-secondary);
+}
+
+[data-layout="compact"] .page-settings .settings-wallet-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--dw-type-footnote-medium-size);
+  font-weight: var(--dw-type-footnote-medium-weight);
+  line-height: var(--dw-type-footnote-medium-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout="compact"] .page-settings :is(.settings-wallet-actions, .settings-wallet-danger) {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: var(--dw-space-xxs) var(--dw-space-l);
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-card);
+}
+
+[data-layout="compact"] .page-settings .settings-wallet-actions:empty {
+  display: none;
+}
+
+[data-layout="compact"] .page-settings .settings-wallet-actions > .settings-action + .settings-action:not(.ph-item) {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .page-settings .settings-wallet-danger {
+  margin-top: var(--dw-space-l);
+}
+
+[data-layout="compact"] .page-settings .settings-wallet-danger > .field-hint {
+  padding-bottom: var(--dw-space-s);
+}
+
+/* About ▸ Version: the whole build on one line, its copy button beside it. */
+[data-layout="compact"] .settings-about-build .copy-value {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-xs);
+  min-width: 0;
+}
+
+[data-layout="compact"] .settings-about-build .mono {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--dw-type-body-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The wallets' groups carry their own names: the list starts a group's gap under the one above. */
+[data-layout="compact"] .page-settings .settings-card[data-testid="settings-wallets"] {
+  margin-top: var(--dw-space-xxl);
+}
+
+/* ------------------------------------------------------------------ Local currency: the platform's picker */
+
+[data-layout="compact"] .currency-picker {
+  gap: 0;
+}
+
+[data-layout="compact"] .currency-choice {
+  min-height: 60px;
+  gap: var(--dw-space-m);
+}
+
+[data-layout="compact"] .currency-flag {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  overflow: hidden;
+  border-radius: 50%;
+  font-size: 30px;
+  line-height: 1;
+}
+
+/* A currency many countries share (or any on Windows, which has no flag emoji): its symbol in the
+ * same round badge. */
+[data-layout="compact"] .currency-flag.is-symbol {
+  background: var(--dw-role-neutral-tint);
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-headline-size);
+  font-weight: var(--dw-type-headline-weight);
+}
+
+[data-layout="compact"] .currency-flag.is-symbol.is-long {
+  font-size: var(--dw-type-caption2-size);
+  letter-spacing: -0.02em;
+}
+
+[data-layout="compact"] .currency-choice-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* A long name ("Bosnia-Herzegovina Convertible Mark") takes a second line rather than losing its end. */
+[data-layout="compact"] .currency-choice-name {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: break-word;
+}
+
+[data-layout="compact"] .currency-choice-price {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-layout="compact"] .currency-choice-code {
+  flex: none;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-subhead-size);
+}
+
+/* "Common" and "All currencies": a grouped list's quiet titles, as Settings' own. */
+[data-layout="compact"] .currency-group-title {
+  margin: var(--dw-space-m) 0 var(--dw-space-xxs);
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  font-weight: var(--dw-type-footnote-weight);
+}
+
+[data-layout="compact"] .currency-choice[aria-checked="true"] .currency-choice-name {
+  color: var(--dw-role-text-link);
+}
+
+/* ------------------------------------------------------------------ Advanced ▸ Identities: rows, not pills */
+
+[data-layout="compact"] .page-settings .settings-card > .identities-actions {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  overflow: visible;
+}
+
+[data-layout="compact"] .page-settings .identities-actions > .settings-action + .settings-action:not(.ph-item) {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .page-settings .identities-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+
+/* A line between rows that are not the shared row draws the hairline the rows would. */
+[data-layout="compact"] .page-settings .identities-empty:not(:has(> .ph-item)) {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+[data-layout="compact"] .page-settings .identities-empty > p:not(.ph-item) {
+  margin: 0;
+  padding: var(--dw-space-s) 0;
+  color: var(--dw-role-text-secondary);
+}
+
+[data-layout="compact"] .page-settings .identities-empty > .settings-action:not(.ph-item) {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+/* Connected apps' loading note takes the box of the line its answer may draw ("No connected apps"):
+   the card keeps one height while the list is read, so its read moves nothing on the page. */
+[data-layout="compact"] .page-settings [data-testid="connected-apps-loading"] {
+  margin: 0;
+  padding: var(--dw-space-s) 0;
+  border-top: 1px solid var(--dw-role-separator);
+  font-size: inherit;
+  line-height: inherit;
+}
+
+/* Advanced ▸ Network: one row that names the network; the row says what its group's title would. */
+[data-layout="compact"] .page-settings .settings-card[data-testid="settings-network"] {
+  margin-top: var(--dw-space-xxl);
+}
+
+[data-layout="compact"] .page-settings .settings-card[data-testid="settings-network"] > .settings-card-title {
+  display: none;
+}

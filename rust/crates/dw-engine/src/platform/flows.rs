@@ -93,6 +93,7 @@ pub enum FlowKind {
     /// `PlatformOp` grant's `max_credits` for the purchase price or the
     /// document-transition processing fee.
     MarketplaceTrade,
+    TokenTransfer,
     /// One App Connect login under an `AppConnect` grant: the MASTER-signed
     /// IdentityUpdate adding the app's keys, then the response document,
     /// each under its own call permit. Its signers are `PlatformIdentity`
@@ -102,6 +103,10 @@ pub enum FlowKind {
     /// the MASTER-signed IdentityUpdate disabling the app's session keys.
     /// Its only signer is `PlatformIdentity`.
     AppDisconnect,
+    /// Signing one external Platform state transition (`dashpay://sign`) under
+    /// an `AppSign` grant: its only signer is `PlatformIdentity`, narrowed to
+    /// the exact approved key id.
+    AppSign,
 }
 
 impl FlowKind {
@@ -150,7 +155,11 @@ impl FlowKind {
 #[cfg(test)]
 #[test]
 fn app_approvals_and_disconnects_require_platform_funds() {
-    for flow in [FlowKind::AppConnect, FlowKind::AppDisconnect] {
+    for flow in [
+        FlowKind::AppConnect,
+        FlowKind::AppDisconnect,
+        FlowKind::AppSign,
+    ] {
         assert!(flow.moves_funds());
         assert!(flow.needs_platform());
         assert!(flow.moves_platform_funds());
@@ -341,9 +350,9 @@ impl NetworkSession {
         crate::coinjoin::test_pause(crate::coinjoin::sweep_hooks(self).flow_admitted).await;
         self.require_wallet(&wallet_id).map_err(engine)?;
         match (flow, source) {
-            // An approval or disconnect begins its own lease, under the grant
-            // its quote bound (app_connect.rs): never a host's.
-            (FlowKind::AppConnect | FlowKind::AppDisconnect, _) => {
+            // An approval, disconnect or sign begins its own lease, under the
+            // grant its sheet/quote bound: never a host's.
+            (FlowKind::AppConnect | FlowKind::AppDisconnect | FlowKind::AppSign, _) => {
                 return Err(PlatformError::GrantInvalid);
             }
             (FlowKind::AcceptAndPay, None | Some(PaymentSource::Core)) => {}

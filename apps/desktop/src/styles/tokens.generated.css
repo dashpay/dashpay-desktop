@@ -65,6 +65,12 @@
   --dw-layout-status-bar-height: 28px;
   --dw-layout-status-progress-width: 120px;
   --dw-layout-detail-label-width: 160px;
+  --dw-layout-compact-max-width: 700px;
+  --dw-layout-compact-page-padding-h: 16px;
+  --dw-layout-compact-top-bar-height: 52px;
+  --dw-layout-tab-bar-height: 56px;
+  --dw-layout-touch-target-min: 44px;
+  --dw-layout-compact-sheet-radius: 20px;
   --dw-opacity-hero-card: 0.08;
   --dw-opacity-hero-divider: 0.18;
   --dw-opacity-hero-secondary-text: 0.9;

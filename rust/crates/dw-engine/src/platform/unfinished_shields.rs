@@ -10,8 +10,8 @@
 //! lock's exact outpoint counts only when Platform's proved state says the
 //! same ([`locks::SpentRead::Consumed`], [`ShieldedLib::spent`]); then it is
 //! kept ([`Mark::Used`]): the kind takes it as finished elsewhere, as type 4
-//! does, so it leaves the card. Otherwise, and for this device's own lock
-//! (0.1's Checking, SR1, as its pending shield), the lock reads Checking.
+//! does, so it leaves the card. This device's own lock is settled by the same
+//! proof (`shield_used.rs`). Otherwise the lock reads Checking.
 //! After any signed apply Platform did not prove, the proved state is read:
 //! a lock it shows partly used (a shield refused after a penalty) is kept
 //! with what is left ([`Mark::Remaining`]); it lists Recoverable, or too
@@ -27,6 +27,7 @@ use dpp::version::PlatformVersion;
 
 use super::errors::{PlatformError, ShieldedError, ShieldedSyncWait};
 use super::flows::FlowKind;
+use super::shield_used::{self, Scan};
 use super::shielded::SHIELDED_ACTIVATION_VERSION;
 use super::shielded_pool::{self as pool, Applied, ShieldedLib};
 use super::unfinished_locks::{
@@ -249,11 +250,21 @@ impl<L: ShieldedLib> LockKind for ShieldLocks<'_, L> {
         let applied = self.lib.apply(outpoint, None, signer).await;
         (self.session.hub.pump).mark_platform(self.wallet, [PlatformChange::Shielded]);
         let taken = matches!(applied, Ok(Applied::Taken));
+        let own = (self.lib.own_locks()).is_some_and(|own| own.contains(&outpoint.txid));
         let (session, wallet, kind) = (self.session, self.wallet, LockKindId::Shielded);
         if signer.signed() && !matches!(applied, Ok(Applied::Done)) {
             // Platform's answer after the signature is unproved; its proved
             // state says whether the lock is used, or partly used (#402).
-            match read_spent(session, wallet, self.lib, outpoint).await {
+            let read = match own {
+                true => match shield_used::check(session, wallet, self.lib, outpoint, Scan::Later)
+                    .await
+                {
+                    (_, true) => return Ok(ApplyReply::Done),
+                    (read, false) => read,
+                },
+                false => read_spent(session, wallet, self.lib, outpoint).await,
+            };
+            match read {
                 SpentRead::Remaining { .. } => {}
                 SpentRead::Consumed if taken && self.restored(outpoint).await => {
                     locks::record(session, wallet, kind, Mark::Used, outpoint).await;

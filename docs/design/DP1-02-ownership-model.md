@@ -455,9 +455,9 @@ the override:
 > Finish transfers, as a separate identity, so you may have paid for two registrations. The
 > earlier registration can't be discarded.
 
-While the hour runs (`funding_unknown_recent`): "The earlier registration's payment was sent
-less than an hour ago. Try again in {minutes} minutes." With no `wait_secs` (the release time is
-unknown): "This wallet can't yet tell when the earlier registration's payment was sent. Try again
+While the hour runs (`funding_unknown_recent`): "The earlier registration's payment may still go
+through. Try again in {wait}." It names no age: after a device clock that was ahead at the release is
+corrected, only the wait is known. With no `wait_secs` (the release time is unknown): "This wallet can't yet tell when the earlier registration's payment was sent. Try again
 later." While SPV syncs (`not_synced`): "Wait until the wallet has finished syncing, then try
 again."
 

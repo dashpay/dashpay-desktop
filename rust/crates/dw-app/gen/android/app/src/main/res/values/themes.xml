@@ -1,0 +1,13 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Edge to edge (MainActivity): the bars are transparent and the web view draws under them;
+         the renderer styles their icons (device.setStatusBarStyle). -->
+    <style name="Theme.dw_app" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/dw_canvas</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/dw_canvas</item>
+        <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@mipmap/ic_launcher_foreground</item>
+    </style>
+</resources>

@@ -364,8 +364,34 @@ fn a_drain_refused_before_signing_leaves_the_same_coins_to_the_next_drain() {
     );
 }
 
-/// A drain whose lock signed and then failed (the library's floor, a
-/// rejected broadcast, no verdict) may be out, as a shield's: its step
+/// A drain whose signed lock the library refused to send frees its coins,
+/// and the next one goes through.
+#[test]
+fn a_drain_refused_for_want_of_a_peer_frees_its_coins() {
+    let fx = Fixture::new(0);
+    let lib = drainer(&fx, coins());
+    *lib.fund_end.lock().unwrap() = Some(FundEnd::Rejected);
+    let sum = total(&coins());
+    assert_eq!(
+        code(drain_with(&fx, &lib, spend_grant(&fx, sum))),
+        "platform.context_unavailable"
+    );
+    assert!(fx.s.leases.unresolved_lock_inputs(fx.wallet).is_empty());
+    *lib.fund_end.lock().unwrap() = None;
+    // No peer yet: nothing is signed.
+    lib.no_peers.store(true, Ordering::SeqCst);
+    assert_eq!(
+        code(drain_with(&fx, &lib, spend_grant(&fx, sum))),
+        "platform.context_unavailable"
+    );
+    assert!(lib.funded.lock().unwrap().is_empty());
+    lib.no_peers.store(false, Ordering::SeqCst);
+    *lib.applies.lock().unwrap() = Some(Ok(Applied::Done));
+    drain_with(&fx, &lib, spend_grant(&fx, sum)).unwrap();
+}
+
+/// A drain whose lock signed and then failed (the library's floor, no
+/// verdict) may be out, as a shield's: its step
 /// stays possibly sent, a stored lock's coins held for Repair, and the
 /// next drain is refused until the step resolves.
 #[test]
@@ -373,7 +399,6 @@ fn a_drain_failing_after_its_signatures_stays_possibly_sent() {
     use super::super::flows::DispatchState;
     for (end, error) in [
         (FundEnd::BelowFloor, "platform.broadcast_unknown"),
-        (FundEnd::Rejected, "platform.broadcast_unknown"),
         (FundEnd::Unknown, "platform.broadcast_unknown"),
     ] {
         let fx = Fixture::new(0);
@@ -407,14 +432,14 @@ fn a_drain_failing_after_its_signatures_stays_possibly_sent() {
     }
 }
 
-/// A drain the network rejected after its signatures, end to end on a
+/// A drain left without a verdict after its signatures, end to end on a
 /// session holding the CoinJoin coins: its step reads possibly sent and
 /// refuses the next drain (the grant unused) until Repair's self-spend of
 /// the lock's recorded CoinJoin inputs is ChainLocked. Then the step reads
 /// not sent, nothing stays held, and the next drain funds its own lock on
 /// the next step and applies it.
 #[test]
-fn a_drain_rejected_after_signing_is_repaired_and_the_next_drain_funds() {
+fn a_drain_of_unknown_outcome_is_repaired_and_the_next_drain_funds() {
     use super::super::flows::DispatchState;
     use crate::platform::lease::session_tests::fixture;
     use dw_vault::{Credential, GrantPurpose};
@@ -448,7 +473,7 @@ fn a_drain_rejected_after_signing_is_repaired_and_the_next_drain_funds() {
 
     assert_eq!(read_coins(), [a, b].into());
     let sum = 100_001_000 + 10_000_100;
-    *lib.fund_end.lock().unwrap() = Some(FundEnd::Rejected);
+    *lib.fund_end.lock().unwrap() = Some(FundEnd::Unknown);
     assert_eq!(code(drain(spend(sum))), "platform.broadcast_unknown");
     assert_eq!(status(STEP), Some(DispatchState::MaybeSent));
     assert_eq!(s.leases.unresolved_lock_inputs(wallet), [a, b].into());
@@ -599,10 +624,10 @@ fn the_repair_listing_holds_only_the_possibly_sent_moves() {
         .block_on(async move { pool::resume(&rs, wallet, &*rlib, &txid, &grant).await })
         .unwrap();
 
-    // A drain rejected after its signatures: listed, priced on its coins.
+    // A drain of unknown outcome after its signatures: listed, priced on its coins.
     let step = pool::shield_step(2);
     let sum = plan(&[c, d]);
-    *lib.fund_end.lock().unwrap() = Some(FundEnd::Rejected);
+    *lib.fund_end.lock().unwrap() = Some(FundEnd::Unknown);
     assert_eq!(code(drain(spend(sum))), "platform.broadcast_unknown");
     let [listed] = <[_; 1]>::try_from(stuck()).unwrap();
     assert_eq!(
@@ -619,7 +644,7 @@ fn the_repair_listing_holds_only_the_possibly_sent_moves() {
     assert_eq!(steps(), []);
 }
 
-/// A shield (not a drain) rejected after its signature is listed too. Its
+/// A shield (not a drain) of unknown outcome is listed too. Its
 /// lock spent coins the wallet does not hold, so Repair refuses it, and
 /// the listing carries that refusal in place of a price.
 #[test]
@@ -632,7 +657,7 @@ fn the_repair_listing_holds_a_possibly_sent_shield_with_repairs_refusal() {
     f.credit(9, 50_000_000);
     let lib = Arc::new(FakeShielded::default());
     *lib.funder.lock().unwrap() = Some((Arc::downgrade(&s), wallet));
-    *lib.fund_end.lock().unwrap() = Some(FundEnd::Rejected);
+    *lib.fund_end.lock().unwrap() = Some(FundEnd::Unknown);
     let grant = f.grant(
         GrantPurpose::PlatformOp {
             max_duffs: 2_000_000,
@@ -789,6 +814,7 @@ fn the_drain_reads_the_coinjoin_accounts_coins_and_what_holds_them() {
                 block_time: None,
                 chain_locked: false,
                 foreign_incoming: true,
+                own_unconfirmed: false,
                 user_locked: false,
                 dust_locked: false,
                 reserved: false,

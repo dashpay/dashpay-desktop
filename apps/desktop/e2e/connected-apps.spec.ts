@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { authorize, fixtureUrl, fontsReady, trackPageErrors, type Theme } from "./helpers";
+import { armed, authorize, fixtureUrl, fontsReady, trackPageErrors, type Theme } from "./helpers";
 import { toAdvanced } from "./identities";
 
 // Settings ▸ Advanced ▸ Connected apps & Disconnect (DashPay App Connect):
@@ -34,7 +34,7 @@ test("lists connected apps with unverified name, App ID, return host, scopes, li
   await expect(yappr.getByTestId("connected-app-approved")).not.toBeEmpty();
   await expect(yappr.getByTestId("connected-app-key")).toHaveCount(2);
   await expect(yappr.getByTestId("connected-app-key").nth(0)).toContainText("Key 6");
-  await expect(yappr.getByTestId("connected-app-key").nth(0)).toContainText("owner and admins can add contracts");
+  await expect(yappr.getByTestId("connected-app-key").nth(0)).toContainText("the app or its admins add later");
   await expect(yappr.getByTestId("connected-app-key").nth(1)).toContainText("Key 7");
   await expect(yappr.getByTestId("connected-app-key").nth(1)).toContainText("DashPay profile");
 
@@ -52,8 +52,8 @@ test("shows empty state when no apps are connected", async ({ page }) => {
   const errors = await openConnectedApps(page, "dashpay-connected-apps-empty");
   const empty = page.getByTestId("connected-apps-empty");
   await expect(empty).toBeVisible();
-  await expect(empty).toContainText("No connected apps.");
-  await expect(empty).toContainText("Apps you sign in to with DashPay Connect show here.");
+  await expect(empty).toContainText("No connected apps");
+  await expect(empty).toHaveText("No connected apps");
   await fontsReady(page);
   expect(await seriousAxeViolations(page)).toEqual([]);
   expect(errors).toEqual([]);
@@ -69,7 +69,7 @@ test("Disconnect shows the fee, requires the passphrase, and removes the app on 
   await expect(sheet).toBeVisible();
   await expect(sheet.getByRole("heading", { name: "Disconnect this app?" })).toBeVisible();
   await expect(sheet.getByTestId("disconnect-claim")).toHaveText("“Yappr” (name given by the app, not verified)");
-  await expect(sheet.getByTestId("disconnect-fee")).toContainText("Disabling these keys costs about");
+  await expect(sheet.getByTestId("disconnect-fee")).toContainText("Fee: about");
   await expect(sheet.getByTestId("disconnect-fee")).toContainText("DASH.");
 
   await sheet.getByTestId("disconnect-confirm").click();
@@ -83,7 +83,7 @@ test("Disconnect shows the fee, requires the passphrase, and removes the app on 
   await expect(grantSheet.getByTestId("grant-sheet-error")).not.toBeEmpty();
 
   // Correct passphrase disconnects and removes the row.
-  await authorize(page);
+  await authorize(page, "pending");
   await expect(page.getByTestId("disconnect-sheet")).toHaveCount(0);
   await expect(page.getByTestId("connected-apps-done")).toHaveText("Disconnected “Yappr”.");
   await expect(page.getByTestId("connected-app-row")).toHaveCount(1);
@@ -103,11 +103,10 @@ test("Disconnect failure shows a plain error and keeps the row in the list", asy
   await page.evaluate(() => {
     window.__dwFixture!.world.disconnectOutcome = "notConfirmed";
   });
-  await page.getByTestId("disconnect-confirm").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("disconnect-confirm"));
 
   await expect(page.getByTestId("disconnect-error")).toContainText(
-    "Dash Platform didn't confirm the change, so the keys may already be disabled. Try again: DashPay Desktop checks first, so you don't pay twice.",
+    "The change wasn't confirmed, so the keys may already be disabled. Try again: DashPay Desktop checks first, so you don't pay twice.",
   );
   await page.getByTestId("disconnect-cancel").click();
   await expect(page.getByTestId("disconnect-sheet")).toHaveCount(0);
@@ -122,8 +121,9 @@ test("Disconnect refuses unverified key ownership with a plain error", async ({ 
   });
   await page.getByTestId("connected-app-row").nth(0).getByTestId("connected-app-disconnect").click();
   await expect(page.getByTestId("disconnect-error")).toContainText(
-    "DashPay Desktop couldn't confirm which keys on Dash Platform belong to this app, so it didn't disable any.",
+    "Couldn't tell which keys belong to this app, so nothing was changed.",
   );
+  await armed(page.getByTestId("disconnect-confirm"));
   await expect(page.getByTestId("disconnect-confirm")).toBeDisabled();
   expect(errors).toEqual([]);
 });
@@ -136,8 +136,7 @@ test("a partial Disconnect reports the disabled keys and leaves the app reachabl
   });
   await app.getByTestId("connected-app-disconnect").click();
   await expect(page.getByTestId("disconnect-sheet").getByTestId("connected-app-key")).toHaveCount(1);
-  await page.getByTestId("disconnect-confirm").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("disconnect-confirm"));
   await expect(page.getByTestId("connected-apps-done")).toHaveText("1 of 2 keys disabled. Disconnect again to finish.");
   await expect(app.getByTestId("connected-app-key")).toHaveCount(1);
   await expect(app.getByTestId("connected-app-disconnect")).toBeEnabled();
@@ -149,8 +148,7 @@ test("Disconnect reports pending confirmation when a recorded key is unresolved"
     window.__dwFixture!.world.disconnectOutcome = "unresolvedKey";
   });
   await page.getByTestId("connected-app-row").first().getByTestId("connected-app-disconnect").click();
-  await page.getByTestId("disconnect-confirm").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("disconnect-confirm"));
   await expect(page.getByTestId("connected-apps-done")).toHaveText(
     "Disconnect pending for “Yappr”. DashPay Desktop couldn’t confirm all keys are disabled.",
   );
@@ -165,13 +163,14 @@ test("older keys require individual confirmation before Disconnect", async ({ pa
   const group = page.getByRole("group", { name: "Confirm older app keys" });
   await expect(group).toBeVisible();
   const confirm = page.getByTestId("disconnect-confirm");
+  await armed(confirm);
   await expect(confirm).toBeDisabled();
   await group.getByRole("checkbox", { name: "Key 6 belongs to this app" }).check();
+  await armed(confirm);
   await expect(confirm).toBeDisabled();
   await group.getByRole("checkbox", { name: "Key 7 belongs to this app" }).check();
   await expect(confirm).toBeEnabled();
-  await confirm.click();
-  await authorize(page);
+  await authorize(page, confirm);
   await expect(page.getByTestId("connected-apps-done")).toHaveText("Disconnected “Yappr”.");
 });
 
@@ -184,12 +183,10 @@ test("a fee increase refreshes the open Disconnect sheet to a no-fee check", asy
   await page.evaluate(() => {
     window.__dwFixture!.world.disconnectOutcome = "pendingFeeTooHigh";
   });
-  await confirm.click();
-  await authorize(page);
+  await authorize(page, confirm);
   await expect(confirm).toHaveText("Check earlier attempt");
   await expect(page.getByTestId("disconnect-fee")).toContainText("without sending an update or charging a fee");
-  await confirm.click();
-  await authorize(page);
+  await authorize(page, confirm);
   await expect(page.getByTestId("connected-apps-done")).toHaveText("Disconnected “Yappr”.");
 });
 
@@ -203,8 +200,7 @@ test("a pending Disconnect can be checked without a new fee", async ({ page }) =
   await expect(page.getByTestId("disconnect-fee")).toContainText("without sending an update or charging a fee");
   const check = page.getByTestId("disconnect-confirm");
   await expect(check).toHaveText("Check earlier attempt");
-  await check.click();
-  await authorize(page);
+  await authorize(page, check);
   await expect(page.getByTestId("connected-apps-done")).toHaveText("Disconnected “Yappr”.");
 });
 
@@ -222,8 +218,7 @@ test("lists and disconnects connected apps on mainnet", async ({ page }) => {
   await rows.nth(0).getByTestId("connected-app-disconnect").click();
   const sheet = page.getByTestId("disconnect-sheet");
   await expect(sheet.getByTestId("disconnect-fee")).toContainText("DASH.");
-  await sheet.getByTestId("disconnect-confirm").click();
-  await authorize(page);
+  await authorize(page, sheet.getByTestId("disconnect-confirm"));
   await expect(page.getByTestId("connected-apps-done")).toHaveText("Disconnected “Yappr”.");
   await expect(rows).toHaveCount(1);
   expect(errors).toEqual([]);
@@ -271,13 +266,12 @@ test("Disconnect warns when an earlier sign-in response was still in flight", as
   await page.evaluate(() => {
     window.__dwFixture!.world.disconnectOutcome = "responseInFlight";
   });
-  await page.getByTestId("disconnect-confirm").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("disconnect-confirm"));
 
   await expect(page.getByTestId("disconnect-sheet")).toHaveCount(0);
   const done = page.getByTestId("connected-apps-done");
   await expect(done).toHaveAttribute("role", "alert");
-  await expect(done).toContainText("Disconnected “Yappr”. Its session keys are disabled, but a sign-in response was still in flight, so a key may already have reached the app.");
+  await expect(done).toContainText("Disconnected “Yappr”. A key may already have reached the app.");
   await fontsReady(page);
   expect(await seriousAxeViolations(page)).toEqual([]);
   expect(errors).toEqual([]);
@@ -291,8 +285,7 @@ test("Disconnect auto-requotes after grant_exceeded and shows both error and upd
   await page.evaluate(() => {
     window.__dwFixture!.world.disconnectOutcome = "grantExceeded";
   });
-  await page.getByTestId("disconnect-confirm").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("disconnect-confirm"));
 
   await expect(page.getByTestId("disconnect-error")).toContainText("fee changed while disconnecting");
   await expect(page.getByTestId("disconnect-fee")).toContainText("DASH.");
@@ -302,8 +295,7 @@ test("Disconnect auto-requotes after grant_exceeded and shows both error and upd
   await page.evaluate(() => {
     window.__dwFixture!.world.disconnectOutcome = "ok";
   });
-  await page.getByTestId("disconnect-confirm").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("disconnect-confirm"));
   await expect(page.getByTestId("connected-apps-done")).toHaveText("Disconnected “Yappr”.");
   expect(errors).toEqual([]);
 });

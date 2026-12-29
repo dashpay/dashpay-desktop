@@ -70,6 +70,15 @@ pub struct VaultStatus {
     /// record) did not finish yet. The vault is encrypted; retirement retries
     /// after `slot_p` opens on unlock, passphrase change, recovery or destroy.
     pub os_key_retirement_pending: bool,
+    /// How many `vault.dwv.replaced-*` copies a Forgot passphrase recovery
+    /// left beside the vault: counted at open and at each recovery. They
+    /// hold the replaced vault's secrets under its passphrase, and deleting
+    /// the vault keeps them.
+    pub replaced_vault_copies: u32,
+    /// Fully unlocked with the key a backup is sealed with
+    /// ([`crate::Vault::backup_bundle`]). [`crate::Vault::unlock_quick`]
+    /// does not bring it; the passphrase does, also to an open vault.
+    pub backup_key: bool,
 }
 
 /// Credential presented to [`crate::Vault::authorize`].
@@ -79,8 +88,8 @@ pub enum Credential<'a> {
     /// mixing-only vault the unwrapped key serves the issued grant only.
     Passphrase(&'a [u8]),
     /// The 32-byte wrap key the OS biometric store released (slot B). Issues
-    /// `Spend`, `PlatformOp`, `SignMessage`, `Governance`, `MasternodeOp`
-    /// and `MasternodeWithdraw` grants whose combined value
+    /// `Spend`, `Payment`, `PlatformOp`, `ShieldPayment`, `SignMessage` and
+    /// `MasternodeWithdraw` grants whose combined value
     /// ([`GrantPurpose::quick_unlock_value`]) is within the quick-unlock
     /// spending limit, only while the passphrase was entered within
     /// [`PASSPHRASE_MAX_AGE_SECS`]. Like `Passphrase`, it does not change the
@@ -113,6 +122,13 @@ pub enum GrantPurpose {
     /// Signing a transaction that debits at most `max_duffs`.
     Spend {
         max_duffs: u64,
+    },
+    /// [`Self::Spend`] for the one payment whose terms hash to `payment`
+    /// (whom it pays and how much, dw-engine's `PaymentTerms`): the engine
+    /// signs no other under it.
+    Payment {
+        max_duffs: u64,
+        payment: [u8; 32],
     },
     RevealSecret,
     SignMessage,
@@ -187,12 +203,24 @@ pub enum GrantPurpose {
         confirmed_legacy_keys: bool,
         prior_conflict: Option<[u8; 16]>,
     },
+    /// Signing one external Platform state transition (`dashpay://sign`, DIP
+    /// pasta-app-connect): bound to the transition's owner `identity`, the
+    /// SHA-256 digest of its unsigned canonical `signable_bytes`
+    /// (`transition_hash`), and the exact unbound `key_id` the approval sheet
+    /// selected. Yields a [`crate::SignerScope::PlatformIdentity`] signer only.
+    /// Always needs a credential.
+    AppSign {
+        identity: [u8; 32],
+        transition_hash: [u8; 32],
+        key_id: u32,
+    },
 }
 
 /// [`GrantPurpose`] without its payload; what a call expects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GrantKind {
     Spend,
+    Payment,
     RevealSecret,
     SignMessage,
     ChangeCredential,
@@ -205,6 +233,7 @@ pub enum GrantKind {
     MasternodeWithdraw,
     AppConnect,
     AppDisconnect,
+    AppSign,
 }
 
 /// Platform's fixed rate: credits per duff.
@@ -214,6 +243,7 @@ impl GrantPurpose {
     pub fn kind(&self) -> GrantKind {
         match self {
             GrantPurpose::Spend { .. } => GrantKind::Spend,
+            GrantPurpose::Payment { .. } => GrantKind::Payment,
             GrantPurpose::RevealSecret => GrantKind::RevealSecret,
             GrantPurpose::SignMessage => GrantKind::SignMessage,
             GrantPurpose::ChangeCredential => GrantKind::ChangeCredential,
@@ -226,6 +256,7 @@ impl GrantPurpose {
             GrantPurpose::MasternodeWithdraw { .. } => GrantKind::MasternodeWithdraw,
             GrantPurpose::AppConnect { .. } => GrantKind::AppConnect,
             GrantPurpose::AppDisconnect { .. } => GrantKind::AppDisconnect,
+            GrantPurpose::AppSign { .. } => GrantKind::AppSign,
         }
     }
 
@@ -252,6 +283,7 @@ impl GrantPurpose {
                 | GrantPurpose::MasternodeOp { .. }
                 | GrantPurpose::AppConnect { .. }
                 | GrantPurpose::AppDisconnect { .. }
+                | GrantPurpose::AppSign { .. }
         )
     }
 
@@ -263,23 +295,25 @@ impl GrantPurpose {
     /// `MasternodeWithdraw` a single-use `MasternodeWithdrawal` signer
     /// (`Vault::masternode_withdrawal_signer`) instead.
     pub(crate) fn signs(&self) -> bool {
-        matches!(self, GrantPurpose::Spend { .. } | GrantPurpose::SignMessage)
+        matches!(
+            self,
+            GrantPurpose::Spend { .. } | GrantPurpose::Payment { .. } | GrantPurpose::SignMessage
+        )
     }
 
     /// What this grant counts against the quick-unlock spending limit, in
-    /// duffs (E0-04 design §3.7): `max_duffs` for `Spend` and
-    /// `MasternodeOp`; `max_duffs + ceil(max_credits / CREDITS_PER_DUFF)`
+    /// duffs (E0-04 design §3.7): `max_duffs` for `Spend`, `Payment` and
+    /// `ShieldPayment`; `max_duffs + ceil(max_credits / CREDITS_PER_DUFF)`
     /// for `PlatformOp`; `ceil(max_credits / CREDITS_PER_DUFF)` for
     /// `MasternodeWithdraw`, as `PlatformOp`'s credits count (MG-13 P12);
-    /// 0 for `SignMessage` and `Governance` (MG-05 D2);
-    /// `None` for a purpose quick unlock never issues, `AppConnect` and
-    /// `AppDisconnect` among them.
+    /// 0 for `SignMessage`; `None` for a purpose quick unlock never issues,
+    /// every [`Self::requires_credential`] one among them (MG-05 D2).
     /// Saturates at `u64::MAX`, which is above every spending limit.
     pub fn quick_unlock_value(&self) -> Option<u64> {
         match *self {
             GrantPurpose::Spend { max_duffs }
-            | GrantPurpose::ShieldPayment { max_duffs, .. }
-            | GrantPurpose::MasternodeOp { max_duffs } => Some(max_duffs),
+            | GrantPurpose::Payment { max_duffs, .. }
+            | GrantPurpose::ShieldPayment { max_duffs, .. } => Some(max_duffs),
             GrantPurpose::PlatformOp {
                 max_duffs,
                 max_credits,
@@ -287,8 +321,7 @@ impl GrantPurpose {
             GrantPurpose::MasternodeWithdraw { max_credits, .. } => {
                 Some(max_credits.div_ceil(CREDITS_PER_DUFF))
             }
-            GrantPurpose::AppConnect { .. } | GrantPurpose::AppDisconnect { .. } => None,
-            GrantPurpose::SignMessage | GrantPurpose::Governance => Some(0),
+            GrantPurpose::SignMessage => Some(0),
             _ => None,
         }
     }
@@ -496,6 +529,7 @@ impl GrantToken {
     pub fn max_duffs(&self) -> Option<u64> {
         match self.purpose {
             GrantPurpose::Spend { max_duffs }
+            | GrantPurpose::Payment { max_duffs, .. }
             | GrantPurpose::PlatformOp { max_duffs, .. }
             | GrantPurpose::ShieldPayment { max_duffs, .. }
             | GrantPurpose::MasternodeOp { max_duffs } => Some(max_duffs),

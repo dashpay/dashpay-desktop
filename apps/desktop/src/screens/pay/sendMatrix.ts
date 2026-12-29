@@ -50,5 +50,6 @@ export function pairNote(route: PairRoute, source: string): string | null {
 
 /** The label of the button that opens `move`. */
 export function nextMoveText(move: NonNullable<ReturnType<typeof nextMove>>): string {
+  if (move === "shieldedToCore" || move === "platformToCore") return t("pay.route.moveFirst.actionCore");
   return move === "mixedToShielded" || move === "coreToShielded" || move === "platformToShielded" ? t("pay.route.moveFirst.actionShielded") : t("pay.route.moveFirst.actionPlatform");
 }

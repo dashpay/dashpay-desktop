@@ -6,14 +6,16 @@
 
 use zeroize::Zeroizing;
 
-use dw_engine::{DashNetwork, EngineError};
+#[cfg(test)]
+use dw_engine::DashNetwork;
+use dw_engine::EngineError;
 use dw_engine::platform::WithdrawAmount;
 use crate::api::vault::GrantPurposeSpec;
 
 use crate::dto::governance::MasternodeTypeName;
 use crate::dto::masternodes::{
     AttachedKeyRoleName, DissolvePreview, DissolveRequest, EvonodeCredits, JoinSharedRequest,
-    KeyChangeRequest, KeyCheckName, ListedMasternode, MaintenanceSent, MasternodeDetail,
+    KeyChangeRequest, KeyCheckName, KeyImportLine, ListedMasternode, MaintenanceSent, MasternodeDetail,
     MasternodeKeyInfo, MasternodeKeyRoleName, MasternodeListState, MasternodeOverview,
     MasternodePayout, MnWithdrawal, MnWithdrawalMark, MnWithdrawalQuote, MnWithdrawalRequest,
     MnWithdrawalReview, MnWithdrawalTarget, ProTxOperation, RevealedMasternodeKey, SharedCapability, SharedImport,
@@ -172,6 +174,40 @@ commands! {
         Ok(masternodes.attach_key(pro_tx_hash, role.into(), key).await?.into())
     }
 
+    /// Stores many keys at once: `text` holds one a line, `key` or
+    /// `key:proTxHash` (WIF or 64 hex; `#` starts a comment). Each key goes
+    /// to the masternode it names or to every one that holds it, for the
+    /// roles it has there; the masternode is tracked first. `unlisted`: the
+    /// user says what stands beside a WIF is a ProTx hash, so one that is
+    /// no masternode the wallet knows is looked up on Platform (a
+    /// masternode that left the list); without it such a value is sent
+    /// nowhere, as it may be a key, and of two 64-hex values neither is
+    /// sent either way. Needs an unlocked vault; no grant. No key is
+    /// echoed: a row names its line.
+    #[facade("Masternodes::import_keys")]
+    fn mn_import_keys(state, text: String, unlisted: bool) -> Vec<KeyImportLine> {
+        let text = Zeroizing::new(text);
+        let rows = state.masternodes().await?.import_keys(text, unlisted).await?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    /// Shows the open dialog and imports the chosen key file as
+    /// `mn_import_keys` does; `null` when the user cancelled. The file's
+    /// text never reaches the renderer.
+    #[facade("Masternodes::import_keys")]
+    fn mn_import_keys_file(state, unlisted: bool) -> Option<Vec<KeyImportLine>> {
+        let Some(file) = crate::api::files::open(&state, FilePurpose::MasternodeKeys).await? else {
+            return Ok(None);
+        };
+        let data = Zeroizing::new(file.data);
+        let text = std::str::from_utf8(&data)
+            .map(|text| Zeroizing::new(text.to_owned()))
+            .map_err(|_| EngineError::InvalidArgument("the file is not a text file of keys".into()))?;
+        drop(data);
+        let rows = state.masternodes().await?.import_keys(text, unlisted).await?;
+        Ok(Some(rows.into_iter().map(Into::into).collect()))
+    }
+
     /// Deletes the key attached for `role`; `false` when none was.
     #[facade("Masternodes::detach_key")]
     fn mn_detach_key(state, pro_tx_hash: String, role: AttachedKeyRoleName) -> bool {
@@ -276,7 +312,7 @@ commands! {
         let wallet = parse_wallet_id(&wallet_id)?;
         let session = state.session().await?;
         let masternodes = session.masternodes();
-        if !shared_sends_allowed(session.network())
+        if !session.feature_enabled(dw_engine::ExperimentalFeature::SharedMasternodeSends)
             && masternodes
                 .operations(wallet)
                 .await?
@@ -290,7 +326,7 @@ commands! {
                         )
                 })
         {
-            require_shared_send_on(session.network())?;
+            require_shared_send_on(&session)?;
         }
         let op = masternodes.resend_operation(wallet, operation, grant).await?;
         Ok(op.into())
@@ -891,32 +927,35 @@ fn withdrawal_purpose(network: dashcore::Network, request: &MnWithdrawalRequest)
 /// maintenance starts and the abandon calls (`abandon_shared_session`,
 /// `resend_shared_abandon`, the unreadable abandon) send nothing of a share
 /// and are never gated.
+#[cfg(test)]
 pub(crate) fn shared_sends_allowed(network: &DashNetwork) -> bool {
     !matches!(network, DashNetwork::Mainnet)
 }
 
-/// [`shared_sends_allowed`] for `network`, as an error.
-fn require_shared_send_on(network: &DashNetwork) -> Result<(), AppError> {
-    if shared_sends_allowed(network) {
+/// Checks whether shared-masternode sends are allowed for `session`, honoring
+/// Settings overrides.
+fn require_shared_send_on(session: &dw_engine::NetworkSession) -> Result<(), AppError> {
+    if session.feature_enabled(dw_engine::ExperimentalFeature::SharedMasternodeSends) {
         return Ok(());
     }
-    Err(AppError::app(
-        AppCode::SharedSendOff,
-        "this version sends shared-masternode transactions on test networks only",
-    )
-    .with(ErrorData::SharedSendNetwork {
-        network: network.dir_name(),
+    let msg = if matches!(session.network(), dw_engine::DashNetwork::Mainnet) {
+        "this version sends shared-masternode transactions on test networks only"
+    } else {
+        "shared-masternode sends are disabled in Settings for this network"
+    };
+    Err(AppError::app(AppCode::SharedSendOff, msg).with(ErrorData::SharedSendNetwork {
+        network: session.network().dir_name(),
     }))
 }
 
-/// [`shared_sends_allowed`] for the open session's network, returning that
-/// session's [`dw_engine::masternodes::Masternodes`] so the check and the call
-/// use the same session.
+/// Checks whether shared-masternode sends are allowed for the open session's
+/// network, returning that session's [`dw_engine::masternodes::Masternodes`]
+/// so the check and the call use the same session.
 async fn require_shared_send(
     state: &AppState,
 ) -> Result<dw_engine::masternodes::Masternodes, AppError> {
     let session = state.session().await?;
-    require_shared_send_on(session.network())?;
+    require_shared_send_on(&session)?;
     Ok(session.masternodes())
 }
 

@@ -9,12 +9,19 @@
 //! proof used was SPV-verified, counted by `trust::scoped` around the
 //! `fetch_with_metadata` (`reverify.rs` reads the tally the same way). The
 //! `Refetcher` is not used: it drops the metadata P4 (a) and the floors
-//! need. No read uses the SDK's nonce cache.
+//! need. No read uses the SDK's nonce cache. An identity read also asks one
+//! node, unproved, which protocol version comes next: it can only refuse.
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
-use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::RequestSettings;
+use dash_sdk::dapi_client::DapiRequestExecutor;
+use dash_sdk::dapi_grpc::platform::v0::get_status_request::{self, GetStatusRequestV0};
+use dash_sdk::dapi_grpc::platform::v0::{
+    GetStatusRequest, GetStatusResponse, ResponseMetadata, get_status_response,
+};
 use dash_sdk::platform::Fetch;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::query_types::{IdentityBalance, IdentityNonceFetcher};
@@ -28,6 +35,7 @@ use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 
+use super::drive::NEWEST_PROTOCOL;
 use crate::platform::PlatformError;
 use crate::platform::trust;
 use crate::platform::withdrawal::withdrawal_query;
@@ -44,6 +52,11 @@ pub(crate) struct Proved<T> {
     pub(crate) time_ms: u64,
     /// Every quorum key the proof used was SPV-verified (P12).
     pub(crate) verified: bool,
+    /// The protocol version Platform runs: the one its quorum signed the
+    /// proof under (the `StateId`'s `app_version`), or, on an identity
+    /// read, a newer one this build has no rules for that anything else
+    /// names ([`ruling`]).
+    pub(crate) protocol: u32,
 }
 
 impl<T> Proved<T> {
@@ -54,6 +67,7 @@ impl<T> Proved<T> {
             core_height: self.core_height,
             time_ms: self.time_ms,
             verified: self.verified,
+            protocol: self.protocol,
         }
     }
 }
@@ -125,7 +139,54 @@ async fn proved<T>(
         core_height: at.core_chain_locked_height,
         time_ms: at.time_ms,
         verified: tally.verified(),
+        protocol: at.protocol_version,
     })
+}
+
+/// The protocol version to choose Drive's destination rule by: `signed`,
+/// the read's own, unless one of `others` is newer than this build's rules.
+/// The others have no SPV-verified proof, so they only ever refuse.
+fn ruling(signed: u32, others: impl IntoIterator<Item = u32>) -> u32 {
+    (others.into_iter())
+        .filter(|v| *v > NEWEST_PROTOCOL)
+        .fold(signed, u32::max)
+}
+
+/// The protocol versions of `status`: the one Platform runs, and the one it
+/// has decided on for the next epoch (0 when the node names none).
+fn announced(status: &GetStatusResponse) -> Option<[u32; 2]> {
+    let get_status_response::Version::V0(status) = status.version.as_ref()?;
+    let drive = (status.version.as_ref()?.protocol.as_ref()?.drive).as_ref()?;
+    Some([drive.current, drive.next_epoch])
+}
+
+/// How long one node has to answer with its status beside an identity read.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
+
+impl SdkMnWithdrawals {
+    /// [`announced`] by one node, unproved; `None` when it doesn't answer.
+    async fn announced(&self) -> Option<[u32; 2]> {
+        let request = GetStatusRequest {
+            version: Some(get_status_request::Version::V0(GetStatusRequestV0 {})),
+        };
+        let settings = RequestSettings {
+            timeout: Some(STATUS_TIMEOUT),
+            retries: Some(0),
+            ban_failed_address: Some(false),
+            ..RequestSettings::default()
+        };
+        // The SDK ends the attempt itself and drops a node that hangs; the
+        // longer bound here only covers a proxy that never connects.
+        let asked = tokio::time::timeout(2 * STATUS_TIMEOUT, self.0.execute(request, settings));
+        match asked.await {
+            Ok(Ok(answer)) => announced(&answer.inner),
+            Ok(Err(e)) => {
+                tracing::debug!(error = %e, "reading a node's status");
+                None
+            }
+            Err(_) => None,
+        }
+    }
 }
 
 impl MnWithdrawNet for SdkMnWithdrawals {
@@ -134,7 +195,14 @@ impl MnWithdrawNet for SdkMnWithdrawals {
     }
 
     async fn identity(&self, id: Identifier) -> Result<Proved<Option<Identity>>, PlatformError> {
-        proved(Identity::fetch_with_metadata(&self.0, id, None)).await
+        let (mut read, announced) = tokio::try_join!(
+            proved(Identity::fetch_with_metadata(&self.0, id, None)),
+            async { Ok(self.announced().await) },
+        )?;
+        let seen = self.0.protocol_version_info().verified_version;
+        let others = announced.into_iter().flatten().chain(seen);
+        read.protocol = ruling(read.protocol, others);
+        Ok(read)
     }
 
     async fn nonce_state(&self, id: Identifier) -> Result<Proved<u64>, PlatformError> {
@@ -222,12 +290,60 @@ mod tests {
                 height: 7,
                 core_chain_locked_height: 3,
                 time_ms: 9,
+                protocol_version: 15,
                 ..ResponseMetadata::default()
             };
             Ok::<_, dash_sdk::Error>((1u8, at))
         })
         .await
         .unwrap()
+    }
+
+    /// #2729: a read's own signed version decides, unless anything names one
+    /// this build has no rules for; a lower or known one never replaces it.
+    #[test]
+    fn a_read_rules_by_its_signed_version_unless_a_newer_unknown_one_is_named() {
+        let unknown = NEWEST_PROTOCOL + 1;
+        assert_eq!(ruling(15, []), 15);
+        assert_eq!(ruling(15, [0, 15, NEWEST_PROTOCOL]), 15);
+        assert_eq!(ruling(NEWEST_PROTOCOL, [15, 0]), NEWEST_PROTOCOL);
+        assert_eq!(ruling(15, [15, unknown, 0]), unknown);
+        assert_eq!(ruling(unknown, [15, NEWEST_PROTOCOL]), unknown);
+        assert_eq!(ruling(0, [NEWEST_PROTOCOL]), 0);
+    }
+
+    /// A node's status names the running version and the next epoch's; one
+    /// without Drive's part names none.
+    #[tokio::test]
+    async fn a_nodes_status_names_the_running_and_the_next_version() {
+        use dash_sdk::dapi_grpc::platform::v0::get_status_response::GetStatusResponseV0;
+        use dash_sdk::dapi_grpc::platform::v0::get_status_response::get_status_response_v0::{
+            Version, version::Protocol, version::protocol::Drive,
+        };
+        let status = |drive| GetStatusResponse {
+            version: Some(get_status_response::Version::V0(GetStatusResponseV0 {
+                version: Some(Version {
+                    protocol: Some(Protocol {
+                        drive,
+                        ..Protocol::default()
+                    }),
+                    ..Version::default()
+                }),
+                ..GetStatusResponseV0::default()
+            })),
+        };
+        let drive = Drive {
+            latest: 18,
+            current: 16,
+            next_epoch: 17,
+        };
+        assert_eq!(announced(&status(Some(drive))), Some([16, 17]));
+        assert_eq!(announced(&status(None)), None);
+        assert_eq!(announced(&GetStatusResponse::default()), None);
+        // A node that doesn't answer names none.
+        let sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        let net = SdkMnWithdrawals(Arc::new(sdk));
+        assert_eq!(net.announced().await, None);
     }
 
     /// Sol (r1): the SDK adapter's provenance is its own trust scope's
@@ -242,6 +358,7 @@ mod tests {
             (read.value, read.height, read.core_height, read.time_ms),
             (1, 7, 3, 9)
         );
+        assert_eq!(read.protocol, 15);
         assert!(!fetched(&[true, false]).await.verified);
         assert!(!fetched(&[false]).await.verified);
         assert!(!fetched(&[]).await.verified, "no quorum key: no proof");

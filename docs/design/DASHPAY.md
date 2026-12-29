@@ -42,7 +42,7 @@ Path shorthands: `PW/` = `packages/rs-platform-wallet/src/`, `PWS/` = `packages/
 | R2 | Engine API | A plain-Rust `DashPay` facade in dw-engine that knows no binding. The binding (UniFFI or Tauri commands) is a thin 1:1 wrapper added after the UI gate. | locked (§2.4) |
 | R3 | Pin | Bump to v5.0-dev head as the first DashPay PR (DEC-15), then one bump per milestone. Move to v5.1-dev at the first milestone bump where it carries v5.0-dev's fixes plus the DashPay restore fixes that target only v5.1 (§3.9), or when iOS moves, whichever is first. Until then, carry #4623 + #4997 on a branch of pasta's fork `PastaPastaPasta/platform`; no upstream PR unless pasta asks. | locked |
 | R4 | Runtime | Engine workers get 8 MiB stacks. The **engine** owns the bring-up order: host → Platform subsystems (≤ 20 s) → SPV → sync loops. It runs in a cancellable engine task, so `start_spv` returns at once. | locked; both gaps verified (§2.5) |
-| R5 | Authorization | `PlatformOp{max_duffs, max_credits}`, three signer scopes and flow leases. Contact payments keep `Spend`. | locked (§2.6) |
+| R5 | Authorization | `PlatformOp{max_duffs, max_credits}`, three signer scopes and flow leases. Contact payments take a `Payment` grant that names the payment (#2793). | locked (§2.6) |
 | R6 | Contact payments | Through our own `TxDraft`. The confirm sheet shows a same-size estimate. After Confirm, the host authorizes, and `prepare` redeems the grant and only then reserves the DIP-15 address with `reserve_payment_address`; a retry reuses that address. Broadcast follows at once. | locked (§2.3) |
 | R7 | Proof trust | 1.0 requires SPV-verified quorum keys from a layered provider; money never moves on trust that came only from the fallback. If spike E0-10a fails, 1.0 ships in a degraded mode instead: the trusted provider, cross-checked against SPV wherever SPV has the quorum, and the gap disclosed. Full enforcement follows when the desktop's graph carries the dash-spv fix: on by default since 2026-12-12, with no trusted fallback at all. | locked (§2.2) |
 | R8 | UI | One UI codebase from now on; `MacUI` and `CrossUI` are frozen. The stack is chosen at gate G-UI, a head-to-head measured on agentbox and on CI's macOS and Windows runners. Recommendation: Tauri 2 + TypeScript/React. | the manager decides from the gate data (DEC-12) |
@@ -354,7 +354,7 @@ from, and when:
    there must be no lock from an unknown outcome.
 2. `estimate()` plans the payment with a placeholder P2PKH output of the same size, so the fee is identical.
 3. The confirm sheet shows the contact, the amount, the exact fee and the total.
-4. On Confirm, the **host** authorizes `Spend{amount + fee}`. For contact payments the prompt therefore comes *after*
+4. On Confirm, the **host** authorizes a `Payment` of amount + fee, bound to this payment. For contact payments the prompt therefore comes *after*
    the sheet, while in M1 it comes before; `SendViewModel` gets a contact branch, and m1-swift is updated.
 5. `prepare(grant)`:
    1. plans with the placeholder, checks the cap and redeems the grant. A failure up to here (`grant_exceeded`,
@@ -381,7 +381,7 @@ used here:
 Broadcast still happens only on Confirm.
 
 **"Accept and pay".** Paying someone whose request is still pending needs two authorizations: `PlatformOp` for the
-accept and `Spend` for the payment.
+accept and `Payment` for the payment.
 
 - The host asks for the credential once, which creates one flow lease (§2.6) carrying both, each with its own cap.
 - The engine accepts first.
@@ -700,7 +700,15 @@ close: cancel a running bring-up → quiesce the loops → stop SPV → manager.
     afterwards (`PW/manager/startup.rs:26-36`).
   - With a locked vault they are `None`, and the snapshot says "identity unsettled". The engine runs the sequence again
     at the first unlock.
-- **Cadence.**
+- **A bring-up Platform left unanswered** (`PartialNoIdentity`, `DiscoveryFailed`, `IdentityScanIncomplete`) runs again
+  by itself: at masternode sync, then after 30 s and at growing pauses of at most 10 minutes, until it is answered. It
+  rests while a phone's app is hidden and runs when it is back; a desktop window does not tell the engine that it is
+  hidden, so there the pauses alone apply. Sync progress, Home's card and Tools ▸ Information say "Waiting for the
+  Dash network" until masternode sync, then that it tries again shortly. `SeedBindingUnverified` waits for the next
+  start.
+- **Cadence.** A phone counts as hidden while the user has left the app; a system prompt, a picker or the share sheet
+  over it does not count. Back in front, each loop runs as soon as a pass is due at the visible pace, not at every
+  return.
   - `dashpay_sync` runs every 15 s while a window is visible and every 60 s while hidden or in the tray.
   - It runs at once when Contacts or the bell opens, after an unlock, and after any DashPay write.
   - The contest watch polls every 10 minutes, and every minute in the last hour.
@@ -711,7 +719,8 @@ close: cancel a running bring-up → quiesce the loops → stop SPV → manager.
 - **Startup status values.**
   - The library's 7 `WalletStartupStatus` variants: `Ready`, `NoIdentity`, `PartialNoIdentity`, `DiscoveryFailed`,
     `PartialAccountsPending`, `SeedBindingUnverified`, `IdentityScanIncomplete`.
-  - Plus our own `NotRun` and `Starting`.
+  - Plus our own `NotRun`, `Starting`, `IdentityUnsettled` (ran without keys; the first unlock runs it again) and
+    `WaitingForNetwork` (ended unanswered before masternode sync, which runs it again; strict trust only).
 
 ### 3.3 Keys, signer scopes, grants and leases
 
@@ -720,7 +729,7 @@ close: cancel a running bring-up → quiesce the loops → stop SPV → manager.
 | `PlatformIdentity` | `m/9'/c'/5'/0'/0'/i'/k'` | state transitions: identity create/update, DPNS, documents, contactInfo |
 | `DashPayCrypto` | `m/9'/c'/15'/…` (DIP-15 receiving xpubs, DIP-14 256-bit children), `m/9'/c'/16'/…` (auto-accept xpub and export), the BIP44 account-0 xpub (seed binding), ECDH and the `accountReference` mask with the identity keys `m/9'/c'/5'/0'/0'/i'/k'`, and exactly the contactInfo children `65536'`/`65537'` under the identity-auth root; **never signs** (E0-03; see `m1-engine.md` §2.2) | drains, request send and accept |
 | `PlatformFunding{max_duffs}` | BIP44, BIP32 and DashPay-receiving inputs, plus asset-lock credit keys `m/9'/c'/5'/{1',2',3'}/…` and the top-up account xpub `m/9'/c'/5'/2'/i'`; capped | registration, top-up (invitation creation in X3) |
-| `Spend{max_duffs}` (exists) | as today | contact payments |
+| `Payment{max_duffs, payment}` | as `Spend`, for the one payment it names | contact payments |
 
 The identity scan's master key (`VaultScanKey`, the `ScanKeyResolver` of §3.2) is not a scope: `Vault::scan_key`
 releases it only under a redeemed `IdentityScan` grant, which the unattended bring-up authorizes without a prompt in
@@ -899,7 +908,7 @@ impl DashPay {
 
     // names
     pub async fn name_availability(&self, label: String) -> Result<NameAvailability, NameError>;
-        // Invalid{rules} | Available{contested} | Taken{owner} | ContestOpen{ends_at, contenders} | Locked | Unknown
+        // Invalid{rules} | Available{contested} | Taken{owner} | ContestOpen{ends_at, contenders, joinable} | Locked | Unknown
     pub async fn register_name(&self, identity: String, label: String, grant: String) -> Result<NameOutcome, NameError>;
     pub async fn contest_status(&self, identity: String, label: String) -> Result<ContestStatus, NameError>;
     pub async fn search_users(&self, prefix: String, limit: u32) -> Result<Vec<UserHit>, NameError>;  // with relation
@@ -996,7 +1005,8 @@ Notices: `PlatformTrustMismatch`, `DashPayStartupIncomplete`, and the existing `
   - decoded with `image` size limits, then re-encoded to PNG;
   - checked against the profile's `avatarHash`, or, for bytes its host re-encoded, a dHash within 4 bits of an
     informative `avatarFingerprint` (DP4-02 D32, D42); a mismatch shows the initials avatar;
-  - "Load contact pictures" is on by default and can be turned off;
+  - "Load contact pictures" is on by default and can be turned off; it loads the pictures of accepted contacts who
+    are not hidden, and everyone else shows initials (DP4-02 D44);
   - DP4-02 writes thumbnails through descriptors, never by path: `avatars_dir()` was checked once, at session open, and
     a user-chosen symlink may stand in for the directory. Open the directory `O_NOFOLLOW|O_DIRECTORY` (or through
     dw-fs) and create files with `O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600. A symlink target keeps its own mode.
@@ -1143,7 +1153,7 @@ library support and we build it.
 | F23 | DashPay sync info (IOS-114, 139) | iOS Sync Info | DashPay card in Tools ▸ Information: loops, last pass, pending crypto, scan verdict, quorum source, "Sync now" | present | 1.0 |
 | F24 | DashConnect and tokens (IOS-085, 086) | test networks only | App Connect v2 sign-ins, Connected apps and Disconnect (dips#181) in 1.0: a `dashpay://connect` link (or a pasted or scanned `dash-key:`) opens a sheet with the app's claimed name marked not verified, its App ID, the return host, the identity, each key's scope (a group's owner, admins and members as Platform proves them), the funding limit and the expiry; Approve asks for the PIN or password, adds bounded AUTHENTICATION keys and answers the app. Settings ▸ Advanced lists connected apps for the current identity (enabled keys on Platform) and Disconnect disables an app's verified session keys after showing the Platform credit fee and asking for the PIN or password. On every network in 1.0, mainnet included (owner's ruling, 11-27); tokens stay post-1.0 | present (SDK App Connect queries) + ours (vault sealing, consent) | 1.0 (sign-in, connected apps, disconnect), post-1.0 (tokens) |
 | F25 | Platform (DIP-17) addresses, advanced mode, internal transfer (IOS-045, 047, 053, 059…064) | iOS only | X1a: read-only balance and a notice; X1b: transfers, receive, advanced mode | present | X1a 1.0; X1b 1.1 (§2.10) |
-| F26 | Shielded pool (IOS-059…062) | iOS only (default on Home) | X2; preferred registration funding when ready on testnet (C-funding F18) | present behind the feature | 1.1 (§2.10) |
+| F26 | Shielded pool (IOS-059…062) | iOS only (default on Home) | X2; preferred registration funding when ready (C-funding F18) | present behind the feature | 1.1 (§2.10) |
 
 Also out: the Android identity-verify link (no contract), Google Drive avatars, iOS's `MOCK_DASHPAY` credits screen,
 `dashwallet://request=address` callbacks and `dashid:`.

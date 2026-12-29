@@ -4,14 +4,15 @@
 // when the vault needs it. One action runs at a time. After a refusal the name is read again, so
 // the screen shows what Platform holds now.
 
-import { errorMessage, hasCode, type Backend } from "../api/backend";
+import { hasCode, type Backend } from "../api/backend";
+import { errorMessage } from "../api/errorText";
 import type { AuthGrant } from "../api/generated/types";
 import type { ErrorCode } from "../api/generated/commands";
 import type { GrantAction, MarketplaceName } from "../api/generated/types";
 import { platformHoldText } from "../api/platformHold";
 import { t } from "../i18n";
 import { Model } from "../onboarding/model";
-import { PAYMENT_PROMPT, type GrantModel } from "../tools/grant";
+import { PAYMENT_PROMPT, type GrantModel, type NamedRequest } from "../tools/grant";
 
 export type TradeApi = Pick<Backend, "grantRequest" | "marketplaceNameState" | "marketplaceSetPrice" | "marketplaceDelist" | "marketplacePurchase" | "marketplaceTransfer">;
 
@@ -40,6 +41,9 @@ export function tradeError(e: unknown): string {
   if (hasCode(e, "invalid_argument")) return t("marketplace.errors.invalid");
   return errorMessage(e);
 }
+
+/** The writes that hand the username over, now or to whoever pays its price: each is asked for. */
+const HANDS_OVER: ReadonlySet<TradeKind> = new Set(["list", "transfer"]);
 
 const DONE: Record<TradeKind, (label: string) => string> = {
   buy: (label) => t("marketplace.done.bought", { name: label }),
@@ -87,10 +91,16 @@ export class MarketplaceTrade extends Model {
     );
   }
 
-  /** Lists `name` (or changes its price) at `price` credits. */
-  list(name: MarketplaceName, price: string): Promise<TradeOutcome | null> {
-    return this.#run("list", name.label, { kind: "marketplaceWrite" }, (g) =>
-      this.api.marketplaceSetPrice(this.walletId, this.identity, name.label, price, g.id),
+  /** Lists `name` (or changes its price) at `price` credits. `named`: what the press that asked
+   * named, taken before the price was read. */
+  list(name: MarketplaceName, price: string, ...said: [named?: NamedRequest]): Promise<TradeOutcome | null> {
+    return this.#run(
+      "list",
+      name.label,
+      { kind: "marketplaceWrite" },
+      (g) => this.api.marketplaceSetPrice(this.walletId, this.identity, name.label, price, g.id),
+      undefined,
+      ...said,
     );
   }
 
@@ -101,7 +111,7 @@ export class MarketplaceTrade extends Model {
   }
 
   /** Gives `name` to the identity `recipient`; it cannot be undone from this wallet. */
-  transfer(name: MarketplaceName, recipient: string): Promise<TradeOutcome | null> {
+  transfer(name: Pick<MarketplaceName, "label">, recipient: string): Promise<TradeOutcome | null> {
     return this.#run("transfer", name.label, { kind: "marketplaceWrite" }, (g) =>
       this.api.marketplaceTransfer(this.walletId, this.identity, name.label, recipient, g.id),
     );
@@ -124,7 +134,11 @@ export class MarketplaceTrade extends Model {
     write: (grant: AuthGrant) => Promise<MarketplaceName>,
     /** After a refusal: the name's state says the write landed after all, or what changed. */
     explain: () => Promise<{ landed: MarketplaceName } | { text: string } | null> = async () => null,
+    // What the press that starts this named, taken before anything is awaited; a caller that took
+    // it itself is taken at its word, even when it is nothing.
+    ...said: [named?: NamedRequest]
   ): Promise<TradeOutcome | null> {
+    const named = said.length > 0 ? said[0] : this.grants.pressed();
     if (this.busy) return null;
     this.running = kind;
     // Buying pays the seller: the passphrase prompt says so (DEC-1058 #8).
@@ -135,7 +149,7 @@ export class MarketplaceTrade extends Model {
     try {
       const since = this.grants.epoch;
       const { maxDuffs, maxCredits } = await this.api.grantRequest(this.walletId, this.identity, action);
-      const got = await this.grants.withGrant({ kind: "platformOp", maxDuffs, maxCredits }, this.walletId, write, since);
+      const got = await this.grants.withGrant({ kind: "platformOp", maxDuffs, maxCredits, handsOver: HANDS_OVER.has(kind) }, this.walletId, write, since, undefined, named);
       if (got) {
         outcome = { kind, ok: true, text: DONE[kind](label) };
         this.done(got.value);

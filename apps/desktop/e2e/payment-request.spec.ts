@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
-import { artifactPath, fixtureUrl, fontsReady, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { artifactPath, expectNoCreateUnsigned, expectWatchOnlyPayment, fixtureUrl, fontsReady, THEMES, trackPageErrors, type Theme } from "./helpers";
 
 // Send ▸ Payment request (BIP70/BIP72, IOS-049) on the fixture backend (fixture/paymentRequests.ts:
 // the request URL's host picks dw-app's answer). The request is fetched only once its screen
@@ -22,7 +22,9 @@ const openUri = async (page: Page, uri: string) => {
 
 const fetches = (page: Page) => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "bip70_open").length);
 
+/** Pays from the Dash wallet: what the merchant answers does not depend on the balance (swap-shielded.spec.ts pays from Shielded). */
 async function confirmAndSend(page: Page) {
+  await page.getByTestId("pay-from-core").click();
   await page.getByTestId("pay-request-review").click();
   const send = page.getByTestId("pay-confirm-send");
   await expect(send).toBeEnabled({ timeout: 10_000 });
@@ -35,6 +37,13 @@ async function openResultDetails(page: Page) {
   await page.getByTestId("pay-result-details-toggle").click();
   await expect(page.getByTestId("pay-result-note")).toBeVisible();
 }
+
+test("#2377 a payment request stops asking to send when the wallet becomes watch-only", async ({ page }) => {
+  await openFunded(page);
+  await openUri(page, "dash:?r=https://shop.example/pr/1042");
+  await page.getByTestId("pay-request-review").click();
+  await expectWatchOnlyPayment(page);
+});
 
 test("IOS-049 a verified payment request: merchant, memo, outputs, expiry; paid once, with the merchant's answer", async ({ page }) => {
   const errors = trackPageErrors(page);
@@ -51,7 +60,9 @@ test("IOS-049 a verified payment request: merchant, memo, outputs, expiry; paid 
   await confirmAndSend(page);
   await expect(page.getByTestId("pay-result-sent")).toBeVisible();
   await openResultDetails(page);
-  await expect(page.getByTestId("pay-result-note")).toHaveText("The merchant confirmed the payment: “Thank you! Your order is confirmed.”");
+  await expect(page.getByTestId("pay-result-note")).toHaveText("The merchant confirmed the payment.");
+  await expect(page.getByTestId("pay-result-memo")).toContainText("Message from the merchant");
+  await expect(page.getByTestId("pay-result-memo-text")).toHaveText("Thank you! Your order is confirmed.");
   await page.getByTestId("pay-result-close").click();
   // The order has its payment: no second one is offered.
   await expect(page.getByTestId("pay-request-paid")).toBeVisible();
@@ -66,7 +77,7 @@ test("IOS-049 a request with several outputs pays them all in one confirm", asyn
   await page.getByTestId("pay-request-review").click();
   await expect(page.getByTestId("pay-confirm-recipient-2")).toBeVisible();
   await expect(page.getByTestId("pay-confirm-request-merchant")).toContainText("Example Market");
-  await expect(page.getByTestId("pay-confirm-unsigned")).toHaveCount(0);
+  await expectNoCreateUnsigned(page);
 });
 
 test("IOS-049 an unsigned request is payable but says it is not verified", async ({ page }) => {
@@ -84,7 +95,7 @@ test("IOS-049 a merchant that does not acknowledge: sent, and said so", async ({
   await confirmAndSend(page);
   await expect(page.getByTestId("pay-result-sent")).toBeVisible();
   await openResultDetails(page);
-  await expect(page.getByTestId("pay-result-note")).toContainText("the merchant may not have been notified");
+  await expect(page.getByTestId("pay-result-note")).toContainText("the merchant may not have been told");
 });
 
 test("IOS-049 an already paid request, and each failure, offer no payment", async ({ page }) => {
@@ -93,11 +104,11 @@ test("IOS-049 an already paid request, and each failure, offer no payment", asyn
   await expect(page.getByTestId("pay-request-paid")).toBeVisible();
   await expect(page.getByTestId("pay-request-review")).toHaveCount(0);
   for (const [host, text] of [
-    ["badsig.example", "signature is not valid"],
-    ["untrusted.example", "certificate is not trusted"],
+    ["badsig.example", "signature isn't valid"],
+    ["untrusted.example", "certificate isn't trusted"],
     ["expired.example", "has expired"],
     ["mainnet.example", "another network (main)"],
-    ["big.example", "larger than a payment request can be"],
+    ["big.example", "is too large"],
   ] as const) {
     await openUri(page, `dash:${ADDRESS}?r=https://${host}/pr`);
     await expect(page.getByTestId("pay-request-failure")).toContainText(text);
@@ -132,6 +143,8 @@ test("IOS-049 a pasted request is offered on Send and fetched only once opened",
 
 for (const theme of THEMES) {
   test(`IOS-049 payment request states (${theme})`, async ({ page }, info) => {
+    // Thirteen requests, each photographed.
+    test.slow();
     await page.clock.setFixedTime(new Date(2026, 11, 6, 12, 0, 0));
     await openFunded(page, theme);
     const shot = async (name: string, testId = "pay-request") => {

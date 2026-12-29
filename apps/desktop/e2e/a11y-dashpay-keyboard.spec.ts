@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { IDENTITY } from "../src/fixture/dashpay";
-import { fixtureUrl, fontsReady, trackPageErrors } from "./helpers";
+import { armed, fixtureUrl, fontsReady, trackPageErrors } from "./helpers";
 import { armRecorder, expectSaid, heardBy, liveRegion, liveState } from "./liveRegion";
 
 // H-05 O5a: each DashPay task done with the keyboard alone (Tab, Shift+Tab, Enter, Space, Escape,
@@ -42,6 +42,8 @@ const rendered = (page: Page) => page.evaluate(() => new Promise((r) => requestA
 /** Presses Tab (Shift+Tab with `back`) until `target` has focus: how a keyboard user gets there. */
 async function tabTo(page: Page, target: Locator, { back = false, max = 60 } = {}) {
   await target.waitFor();
+  // A review's confirming action takes no key until it has armed (QT-059).
+  await armed(target);
   const path: string[] = [];
   for (let i = 0; i <= max; i++) {
     if (await target.evaluate((el) => el === document.activeElement)) return;
@@ -104,7 +106,15 @@ async function authorizeFrom(page: Page, opener: Locator) {
   const sheet = page.getByTestId("grant-sheet");
   const field = sheet.locator("input[type=password]");
   await expect(field).toBeFocused();
-  await checkModal(page, sheet, "Authorize");
+  // Asked from a sheet's step it is that sheet's next step, in place; from a page, a sheet of its own.
+  if ((await sheet.getAttribute("role")) === "group") {
+    await expect(sheet).toHaveAccessibleName("Authorize");
+    await expect(opener).toBeHidden();
+    await expectAxeClean(page);
+    // In a sheet, Tab stays in that sheet's dialog.
+    const host = sheet.locator("xpath=ancestor::*[@role='dialog'][1]");
+    if ((await host.count()) > 0) await expectTabTrapped(page, host);
+  } else await checkModal(page, sheet, "Authorize");
   await escapeReturnsTo(page, sheet, opener);
   await page.keyboard.press("Enter");
   await expect(field).toBeFocused();
@@ -119,20 +129,13 @@ async function toConfirmAndPay(page: Page, label: string) {
   await expect(page.getByTestId("page-joinDashPay")).toBeVisible();
   await expectAxeClean(page);
 
-  const votingInfo = page.getByTestId("join-voting-info");
-  const voting = page.getByTestId("voting-info");
-  await tabTo(page, votingInfo);
-  await page.keyboard.press("Enter");
-  await checkModal(page, voting, "What is username voting?");
-  await escapeReturnsTo(page, voting, votingInfo);
-
-  await tabTo(page, page.getByTestId("join-create"), { back: true });
+  await tabTo(page, page.getByTestId("join-create"));
   await page.keyboard.press("Enter");
   await dashWalletByKeyboard(page);
   // Step 1: the field has focus; availability is a live status as typed.
   const field = page.getByTestId("registration-name-field");
   await expect(field).toBeFocused();
-  await expect(page.getByTestId("registration-step")).toHaveText("Step 1 of 2 · Choose a username");
+  await expect(page.getByTestId("registration-step")).toHaveText("Step 1 of 2");
   await expectAxeClean(page);
   const availability = await liveRegion(page, '[data-testid="registration-availability"]');
   await page.keyboard.type(label);
@@ -140,7 +143,7 @@ async function toConfirmAndPay(page: Page, label: string) {
   await expect(field).toBeFocused();
   await page.keyboard.press("Enter");
 
-  await expect(page.getByTestId("registration-step")).toHaveText("Step 2 of 2 · Confirm");
+  await expect(page.getByTestId("registration-step")).toHaveText("Step 2 of 2");
   await expect(page.getByTestId("registration-fee")).toBeVisible();
   await expectAxeClean(page);
   const pay = page.getByTestId("registration-pay");
@@ -164,8 +167,8 @@ test("keyboard only: register a username", async ({ page }) => {
   // The network moves one step: the same region says it.
   const draft = await page.evaluate(() => window.__dwFixture!.world.dashpay.registrations.at(-1)!.draft);
   await page.evaluate((d) => window.__dwFixture!.advanceRegistration(d), draft);
-  await expect(screen.getByTestId("registration-progress-step")).toHaveText("(2/3) Creating identity");
-  await expectSaid(progress, "polite", /\(2\/3\) Creating identity/);
+  await expect(screen.getByTestId("registration-progress-step")).toHaveText("(2/3) Creating your account");
+  await expectSaid(progress, "polite", /\(2\/3\) Creating your account/);
 
   // The network finishes the run; the welcome keeps focus at its title, and its status says it.
   const announced = await liveRegion(page, '[data-testid="registration-announced"]', { empty: false });
@@ -176,7 +179,7 @@ test("keyboard only: register a username", async ({ page }) => {
   const title = screen.getByRole("heading", { level: 2 });
   await expect(title).toHaveText("Welcome to DashPay, @alice-77");
   await expect(title).toBeFocused();
-  await expectSaid(announced, "polite", /Welcome to DashPay, @alice-77\./);
+  await expectSaid(announced, "polite", /Welcome to DashPay, @alice-77$/);
   await expect(page.getByTestId("toolbar-wallet-picker")).toBeVisible();
   await expectAxeClean(page);
   expect(errors).toEqual([]);
@@ -231,7 +234,7 @@ test("keyboard only: send a contact request", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
-test("keyboard only: Show Request in Add contact moves focus to the sender's detail (#407)", async ({ page }) => {
+test("keyboard only: Show request in Add contact moves focus to the sender's detail (#407)", async ({ page }) => {
   const errors = await open(page, "dashpay-registered");
   await goTo(page, "contacts");
   await expect(page.getByTestId("page-contacts")).toBeVisible();
@@ -243,7 +246,7 @@ test("keyboard only: Show Request in Add contact moves focus to the sender's det
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("add-contact-line")).toHaveText("They sent you a contact request.");
   const show = page.getByTestId("add-contact-show");
-  await expect(show).toHaveText("Show Request");
+  await expect(show).toHaveText("Show request");
   await tabTo(page, show);
   await page.keyboard.press("Enter");
 
@@ -256,7 +259,7 @@ test("keyboard only: Show Request in Add contact moves focus to the sender's det
   expect(errors).toEqual([]);
 });
 
-test("Show Request before the contact list has loaded: the sender's detail takes focus once it shows (#407)", async ({ page }) => {
+test("Show request before the contact list has loaded: the sender's detail takes focus once it shows (#407)", async ({ page }) => {
   const errors = await open(page, "dashpay-registered");
   // The toolbar's own reads of the list (the bell's requests) are done first, so the next read
   // held is the Contacts page's.
@@ -276,7 +279,7 @@ test("Show Request before the contact list has loaded: the sender's detail takes
   });
   await page.evaluate((identity) => window.__dwFixture!.deliverLinks([{ kind: "addContact", identity, username: "grace" }]), IDENTITY.grace);
   const show = page.getByTestId("add-contact-show");
-  await expect(show).toHaveText("Show Request");
+  await expect(show).toHaveText("Show request");
   await tabTo(page, show);
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("add-contact")).toHaveCount(0);
@@ -313,7 +316,7 @@ async function toBellAccept(page: Page) {
   await openBell(page, "Space");
   const heidi = popover.getByTestId("bell-request").filter({ hasText: "heidi" });
   const accept = heidi.getByTestId("bell-accept");
-  await expect(accept).toHaveAccessibleName("Accept heidi");
+  await expect(accept).toHaveAccessibleName("Accept @heidi");
   await tabTo(page, accept);
   return { bell, popover, heidi, accept };
 }
@@ -327,7 +330,7 @@ test("keyboard only: accept a contact request from the bell", async ({ page }) =
   // Shown inline while the popover is open (that a reader hears it is the "bell" test below);
   // focus goes to the request now in heidi's place.
   const outcome = page.locator(".toast-host");
-  await expect(outcome).toHaveText("You and heidi are now contacts.");
+  await expect(outcome).toHaveText("You and @heidi are now contacts.");
   await expect(outcome).toHaveAttribute("role", "status");
   await expect(heidi).toHaveCount(0);
   await expect(popover.getByTestId("bell-request").filter({ hasText: "Grace Hopper" }).locator(".bell-row-open")).toBeFocused();
@@ -336,7 +339,7 @@ test("keyboard only: accept a contact request from the bell", async ({ page }) =
   await escapeReturnsTo(page, popover, bell);
   await goTo(page, "contacts");
   await expect(page.getByTestId("page-contacts")).toBeVisible();
-  await expect(page.getByTestId("contacts-group-contacts").locator(".contact-row-name")).toContainText(["heidi"]);
+  await expect(page.getByTestId("contacts-group-contacts").locator(".contact-row-name")).toContainText(["@heidi"]);
   await expectAxeClean(page);
   expect(errors).toEqual([]);
 });
@@ -355,7 +358,7 @@ async function toPaneAccept(page: Page) {
   const announcer = await liveRegion(page, '[data-testid="contacts-announcer"]');
   await page.keyboard.press("Enter");
   await expect(heidi).toHaveAttribute("aria-current", "true");
-  await expectSaid(announcer, "polite", "heidi, Request received");
+  await expectSaid(announcer, "polite", "@heidi, Request received");
   await expect(page.getByTestId("contact-detail-relation")).toHaveText("Request received");
   await expectAxeClean(page);
 
@@ -373,11 +376,11 @@ test("keyboard only: accept a contact request in the contacts list", async ({ pa
   // The pane shows what happened (that a reader hears it is the "contact pane" test below) and
   // takes focus at what it offers now.
   const outcome = page.locator(".toast-host");
-  await expect(outcome).toHaveText("You and heidi are now contacts.");
+  await expect(outcome).toHaveText("You and @heidi are now contacts.");
   await expect(outcome).toHaveAttribute("role", "status");
   await expect(page.getByTestId("contact-pane-actions")).toBeFocused();
   await expect(page.getByTestId("contact-detail-relation")).toHaveText("Contact");
-  await expect(page.getByTestId("contacts-group-contacts").locator(".contact-row-name")).toContainText(["heidi"]);
+  await expect(page.getByTestId("contacts-group-contacts").locator(".contact-row-name")).toContainText(["@heidi"]);
   await expectAxeClean(page);
   expect(errors).toEqual([]);
 });
@@ -446,7 +449,7 @@ test("keyboard only: edit my profile", async ({ page }) => {
   await tabTo(page, edit);
   await page.keyboard.press("Enter");
   const sheet = page.getByTestId("edit-profile-sheet");
-  await checkModal(page, sheet, "Edit Profile");
+  await checkModal(page, sheet, "Edit profile");
   await escapeReturnsTo(page, sheet, edit);
 
   await page.keyboard.press("Enter");
@@ -499,7 +502,7 @@ test("#286: after Confirm & pay's passphrase, focus moves to the registration pr
   });
   await expect(screen).toHaveAttribute("data-kind", "done");
   await expect(title).toBeFocused();
-  await expect(page.getByTestId("registration-announced")).toHaveText("Welcome to DashPay, @alice-77. Your username is ready. Friends can now find you and pay you by name.");
+  await expect(page.getByTestId("registration-announced")).toHaveText("Welcome to DashPay, @alice-77");
 });
 
 // Each passphrase-gated action of a registration's screen, pressed with Enter, its call held after
@@ -659,6 +662,7 @@ test("keyboard only: while the wedge's OK runs after its passphrase, focus stays
   await page.keyboard.press("Enter");
   await authorizeFrom(page, ok);
   await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.includes("start_registration_past_unknown_funding"))).toBe(true);
+  await armed(ok);
   await expect(ok).toBeDisabled();
   await rendered(page);
   await expect.poll(async () => ((await wedge.evaluate((el) => el === document.activeElement)) ? "the wedge sheet" : await focusName(page))).toBe("the wedge sheet");
@@ -681,7 +685,7 @@ async function dashWalletByKeyboard(page: Page) {
   const proceed = page.getByTestId("mix-dash-first-continue");
   await expect(proceed.or(page.getByTestId("registration-name-field"))).toBeVisible();
   if (await proceed.isVisible()) {
-    await checkModal(page, page.getByTestId("mix-dash-first"), "Mix Dash First");
+    await checkModal(page, page.getByTestId("mix-dash-first"), "Mix Dash first");
     await tabTo(page, proceed);
     await page.keyboard.press("Enter");
   }
@@ -719,7 +723,7 @@ const finishRegistration = (page: Page) =>
     while (window.__dwFixture!.advanceRegistration(d));
   });
 
-const WELCOME = "Welcome to DashPay, @alice-77. Your username is ready. Friends can now find you and pay you by name.";
+const WELCOME = "Welcome to DashPay, @alice-77";
 
 test("a registration that finishes behind a sheet is welcomed once the sheet closes: focus at the title (#317)", async ({ page }) => {
   const errors = await open(page, "dashpay-no-identity");
@@ -957,19 +961,19 @@ const OUTCOME_SITES: { where: string; region: string; said: string; reach: (page
   {
     where: "bell popover ▸ Accept (shared toast)",
     region: ".toast-host",
-    said: "You and heidi are now contacts.",
+    said: "You and @heidi are now contacts.",
     reach: async (page) => (await toBellAccept(page)).accept,
   },
   {
     where: "contact pane ▸ Accept (shared toast)",
     region: ".toast-host",
-    said: "You and heidi are now contacts.",
+    said: "You and @heidi are now contacts.",
     reach: toPaneAccept,
   },
   {
     where: "Notifications page ▸ Accept (shared toast)",
     region: ".toast-host",
-    said: "You and heidi are now contacts.",
+    said: "You and @heidi are now contacts.",
     reach: async (page) => {
       const { popover } = await openBell(page);
       await tabTo(page, popover.getByTestId("bell-see-all"));

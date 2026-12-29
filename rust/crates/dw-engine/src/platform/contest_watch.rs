@@ -356,7 +356,7 @@ pub(crate) fn contender_labels(
 
 /// DPNS's `domain` poll for `normalized`, as the SDK's own DPNS queries
 /// name it.
-fn dpns_poll(normalized: &str) -> ContestedDocumentResourceVotePoll {
+pub(super) fn dpns_poll(normalized: &str) -> ContestedDocumentResourceVotePoll {
     ContestedDocumentResourceVotePoll {
         contract_id: SystemDataContract::DPNS.id(),
         document_type_name: "domain".into(),
@@ -365,17 +365,26 @@ fn dpns_poll(normalized: &str) -> ContestedDocumentResourceVotePoll {
     }
 }
 
+/// The vote state of `normalized`'s contest: its first `limit` contenders with
+/// their documents and tallies, or the whole record of one that ended.
+pub(super) fn vote_state_query(
+    normalized: &str,
+    limit: u16,
+) -> ContestedDocumentVotePollDriveQuery {
+    ContestedDocumentVotePollDriveQuery {
+        vote_poll: dpns_poll(normalized),
+        result_type: ContestedDocumentVotePollDriveQueryResultType::DocumentsAndVoteTally,
+        allow_include_locked_and_abstaining_vote_tally: true,
+        start_at: None,
+        limit: Some(limit),
+        offset: None,
+    }
+}
+
 // One request each: the SDK's `get_current_dpns_contests` pages on its own.
 impl ContestNet for SdkContests {
     async fn page(&self, normalized: &str, limit: u16) -> Result<Poll, PlatformError> {
-        let query = ContestedDocumentVotePollDriveQuery {
-            vote_poll: dpns_poll(normalized),
-            result_type: ContestedDocumentVotePollDriveQueryResultType::DocumentsAndVoteTally,
-            allow_include_locked_and_abstaining_vote_tally: true,
-            start_at: None,
-            limit: Some(limit),
-            offset: None,
-        };
+        let query = vote_state_query(normalized, limit);
         let (state, tally) =
             super::trust::scoped(ContenderWithSerializedDocument::fetch_many(&self.0, query)).await;
         Ok(Poll::read(

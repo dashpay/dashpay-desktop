@@ -4,6 +4,7 @@
 // `platform_send` for the quote's single-use operation under a grant issued for that operation. One flow
 // per wallet, kept while the app runs (as move.ts), so leaving Pay while a send runs keeps its result.
 
+import { verifyTip, TipChanged, type TipRecipient } from "../dashpay/tips";
 import type { Backend } from "../api/backend";
 import { hasCode, isAppError } from "../api/backend";
 import type { AuthGrant, PlatformActivity, PlatformSendOutcome, PlatformSendQuote, WithdrawAmount } from "../api/generated/types";
@@ -14,7 +15,7 @@ import { GrantModel, PAYMENT_PROMPT } from "../tools/grant";
 import { invalidArgumentText, isHeldOp, isHeldSend, moveCanRetry, moveErrorText, onMoveSettledNotify, preflightText, stillHeld } from "./move";
 import { isAddressSendsOff } from "./mainnetOff";
 
-export type PlatformSendApi = Pick<Backend, "platformSend" | "platformSendQuote" | "authorize" | "authorizePlatformSend" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly">;
+export type PlatformSendApi = Pick<Backend, "platformSend" | "platformSendQuote" | "authorize" | "authorizePlatformSend" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly"> & Partial<Pick<Backend, "dashpayTipAddresses">>;
 
 export const SEND_COPY = {
   get title() {
@@ -50,9 +51,6 @@ export const SEND_COPY = {
     },
     get fee() {
       return t("pay.platform.rows.fee");
-    },
-    get total() {
-      return t("pay.platform.rows.total");
     },
     get feeSource() {
       return t("pay.platform.rows.feeSource");
@@ -228,6 +226,7 @@ export function recipientText(reason: string | undefined): string {
 /** A send's refusal, by code; the move's texts for the codes both share. `retryOf`: the held send this
  * one retried; while it still holds, a pre-check refusal says it may still land. */
 export function sendErrorText(e: unknown, credits: (c: string) => string, activity?: readonly PlatformActivity[] | null, retryOf?: string | null): string {
+  if (e instanceof TipChanged) return t("dashpay.tips.changed");
   if (!isAppError(e)) return failureText(e);
   switch (e.code) {
     case "credits.rules_unsupported":
@@ -251,6 +250,8 @@ export function sendErrorText(e: unknown, credits: (c: string) => string, activi
           return SEND_COPY.heldOther;
       }
     }
+    case "credits.tip_changed":
+      return t("dashpay.tips.changed");
     case "credits.quote_changed":
       return SEND_COPY.quoteChanged;
     case "platform.trust_mismatch":
@@ -404,7 +405,9 @@ export class PlatformSendFlow extends Model {
 
   /** Confirm & send: a grant issued for the quote's operation, then `platformSend` for it
    * (one call at a time). The operation is single use, so any attempt that ran spends it. */
-  async send(quote: PlatformSendQuote): Promise<void> {
+  async send(quote: PlatformSendQuote, tip?: TipRecipient): Promise<void> {
+    // What the press that starts this named, taken before anything else is awaited.
+    const named = this.grants.pressed();
     if (this.running || this.isSpent(quote.operation)) return;
     let ran = false;
     this.running = true;
@@ -412,14 +415,15 @@ export class PlatformSendFlow extends Model {
     this.error = null;
     this.changed();
     try {
-      const got = await this.grants.withGrant({ kind: "platformSend", operation: quote.operation, credits: quote.credits }, this.walletId, (g: AuthGrant) => {
+      const got = await this.grants.withGrant({ kind: "platformSend", operation: quote.operation, credits: quote.credits }, this.walletId, async (g: AuthGrant) => {
+        if (tip) await verifyTip(this.api, this.walletId, tip, quote.to);
         ran = true;
         this.retryOf = quote.retryOf;
         this.#spent.add(quote.operation);
         this.step = "running";
         this.changed();
-        return this.api.platformSend(this.walletId, quote.operation, g.id);
-      });
+        return this.api.platformSend(this.walletId, quote.operation, g.id, tip ? { identity: tip.identity, username: tip.username } : null);
+      }, undefined, undefined, named);
       if (got) {
         this.outcome = got.value;
         this.step = "done";

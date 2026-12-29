@@ -58,7 +58,7 @@ describe("display settings", () => {
 
   it("QT137_walletDefaultsAreDashQts", () => {
     // dash-qt's defaults: DASH, two digits, the fee added to the amount; auto lock off (IOS-015).
-    expect(DEFAULT_PREFS).toEqual({ theme: null, unit: "dash", decimalDigits: 2, autohideBalance: false, autoLockSecs: null, subtractFeeByDefault: false, masternodesItem: "on", masternodesTab: "myMasternodes", preReleaseNoticeDismissed: false, language: null, checkUpdatesAutomatically: false, updateChannel: "stable", giftCardsNetworks: [], ctxGiftCardsNetworks: [], bitrefillGiftCardsNetworks: [], cardsrelayGiftCardsNetworks: ["testnet"], walletConnectNetworks: [] });
+    expect(DEFAULT_PREFS).toEqual({ theme: null, unit: "dash", decimalDigits: 2, autohideBalance: false, autoLockSecs: null, subtractFeeByDefault: false, retainBlockFilters: false, masternodesItem: "on", masternodesTab: "myMasternodes", preReleaseNoticeDismissed: false, language: null, checkUpdatesAutomatically: false, updateChannel: "stable", giftCardsNetworks: [], ctxGiftCardsNetworks: [], bitrefillGiftCardsNetworks: [], cardsrelayGiftCardsNetworks: ["testnet"], walletConnectNetworks: [], experimentalOverrides: {}, homeShortcuts: {} });
   });
 
   it("themeAndLanguage", async () => {
@@ -98,6 +98,7 @@ describe("dust protection", () => {
     expect(dustThreshold("1")).toBe(1);
     expect(dustThreshold("1,000,000")).toBe(1_000_000);
     expect(dustThreshold("1000001")).toBe(OptionsText.dustThresholdInvalid);
+    for (const none of ["1000,5", "10,5", "1,0000", "0,500"]) expect(dustThreshold(none), none).toBe(OptionsText.dustThresholdInvalid);
     expect(dustThreshold("5.5")).toBe(OptionsText.dustThresholdInvalid);
     expect(dustThreshold("")).toBe(OptionsText.dustThresholdInvalid);
   });

@@ -12,6 +12,10 @@ default-run = "dashpay-desktop"
 [lib]
 name = "dw_app"
 path = "src/lib.rs"
+# An rlib only: the desktop never pays for the phone's libraries. Android's
+# libdw_app.so (cdylib) and iOS's libdw_app.a (staticlib) are built by the
+# phone builds' cargo, apps/desktop/scripts/mobile-cargo/cargo
+# (`cargo rustc --crate-type`; docs/mobile.md).
 
 [[bin]]
 name = "dashpay-desktop"
@@ -30,13 +34,11 @@ tauri-build = { version = "2.8", features = [] }
 [dependencies]
 # `tray-icon`: the tray companion (U-01, src/shell/tray.rs).
 tauri = { version = "2.13", features = ["tray-icon"] }
-# U-01: the main window's size and position, saved and restored.
-tauri-plugin-window-state = "2.5.1"
 # U-05 D2: the OS's open and save dialogs, through the Rust API only (no
 # capability grants the plugin's commands: shell/files.rs).
 tauri-plugin-dialog = "2.9"
-# PK-03: the signed update feed, registered only in a build that has one
-# (src/updates.rs); no capability grants the plugin's own commands. Without
+# PK-03: the signed update feed, registered only in a desktop build that has
+# one (src/updates.rs); no capability grants the plugin's own commands. Without
 # `zip`: the feed carries v2 artifacts only.
 tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"] }
 # The updater and PiggyCards use the same reqwest TLS stack.
@@ -50,9 +52,6 @@ base64 = { version = "0.23", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 # The default data root, as Tauri's `app_data_dir` finds it, before the app is built.
 dirs = "7"
-# `open_tx_in_explorer`: the system browser, from Rust only. The renderer has
-# no opener or shell grant, and the command builds the only URL it may open.
-open = "5"
 # Gift cards: the system time zone, for the regions PiggyCards excludes.
 iana-time-zone = "0.1.65"
 # Canonical data roots without Windows' `\\?\` prefix.
@@ -66,6 +65,8 @@ dw-console = { workspace = true }
 # QR codes in images and the screen-region picker (api/scan.rs, DP2-08).
 dw-desktop = { workspace = true }
 dw-engine = { workspace = true }
+# Explore: the merchant and ATM directory (api/explore.rs).
+dw-explore = { workspace = true }
 # create_private_dir: the data root, made before its instance lock (src/instance.rs);
 # open_owner_only: the self-test's passphrase file must be the user's alone.
 dw-fs = { workspace = true }
@@ -78,6 +79,17 @@ dw-uri = { workspace = true }
 dw-vault = { workspace = true }
 dw-walletconnect = { workspace = true }
 getrandom = "=0.2.17"
+# The app PIN's seal (src/pin_unlock.rs): the vault's own Argon2id and AES-GCM versions.
+argon2 = { version = "=0.5.3", features = ["zeroize"] }
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+# The boot clock the PIN's waits run on (src/pin_unlock.rs).
+libc = "0.2"
+# The recovery phrase's backup check (src/phrase_backup.rs): keyed word hashes, compared in constant time.
+hmac = "0.12"
+sha2 = "0.10"
+# The checksum of an Ethereum-type address (api/dex/address.rs).
+sha3 = "0.10"
+subtle = "=2.6.1"
 hex = { workspace = true }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -88,7 +100,7 @@ ts-rs = { version = "12", features = ["no-serde-warnings", "serde-json-impl"] }
 thiserror = { workspace = true }
 # `signal`: SIGTERM/SIGINT end the app through its normal exit path.
 tokio = { workspace = true, features = ["signal"] }
-# `DW_LOG` (EnvFilter syntax): engine logs on stderr, off by default (BL-162).
+# The log file (`logfile.rs`), and `DW_LOG` (EnvFilter syntax): the same on stderr (BL-162).
 # Intake logs kinds and codes, never link text (DP5-01 D14).
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
@@ -109,25 +121,59 @@ zbus = "5"
 # wry's own WebKitGTK binding.
 webkit2gtk = { version = "3.1", features = ["v2_24"] }
 
-[target.'cfg(not(target_os = "linux"))'.dependencies]
+# Desktop only (Linux, macOS, Windows); Android and iOS build without them
+# (src/shell/mobile.rs, docs/mobile.md).
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
+# U-01: the main window's size and position, saved and restored.
+tauri-plugin-window-state = "2.5.1"
+# `open_tx_in_explorer`: the system browser, from Rust only. The renderer has
+# no opener or shell grant, and the command builds the only URL it may open.
+open = "5"
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
 # The dialog of a launch the instance lock refuses (issue 399), shown before
 # the event loop: the dialog plugin's own backend, with its features.
 rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
 
-[target.'cfg(not(target_os = "macos"))'.dependencies]
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
 # U-01: a second launch hands its links to the running app and exits (not on
 # macOS, where LaunchServices keeps one instance: shell/native.rs).
 tauri-plugin-single-instance = "2.5"
 
+# Android and iOS (src/shell/mobile.rs).
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+# Links open in the system browser through the OS (an Android intent,
+# UIApplication on iOS), from Rust only: no capability grants its commands.
+tauri-plugin-opener = "2"
+# Our own OS shims (Kotlin, Swift): system chrome, share, screen protection, …
+tauri-plugin-dw-device = { workspace = true }
+# Official plugins with Kotlin and Swift halves (docs/mobile.md, "Native shell").
+tauri-plugin-haptics = "2.4"
+tauri-plugin-deep-link = "2.6"
+tauri-plugin-notification = "2.3"
+
+# Android verifies HTTPS against the bundled Mozilla roots (src/https.rs).
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-roots = "1"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# The main web view's settings Tauri's config lacks, and stdout/stderr to the
+# unified log (src/shell/ios.rs); wry's own versions.
+objc2 = "0.6"
+libc = "0.2"
+
 [dev-dependencies]
+# A paused clock for the tests of the sync's owner (sync_owner/tests.rs).
+tokio = { workspace = true, features = ["test-util"] }
 # Test certificate chains and http to a loopback stub (api/bip70_tests.rs).
 dw-bip70 = { workspace = true, features = ["test-support"] }
 # PK-03: a throwaway key pair made at test time signs the test feed entries.
 minisign = "0.10"
 tauri = { version = "2.13", features = ["test", "tray-icon"] }
 qrcode = { version = "0.15", default-features = false }
-# Cheap Argon2id parameters for test vaults (debug builds only, never mainnet/testnet).
-dw-vault = { workspace = true, features = ["insecure-test-kdf"] }
+# Cheap Argon2id parameters for test vaults (debug builds only, never mainnet/testnet); a vault
+# write that fails after its rename (device-unlock tests).
+dw-vault = { workspace = true, features = ["insecure-test-kdf", "fault-inject"] }
 # NetworkSession::quote_send_for_test: a quoted send with no network, for authorize_platform_send's tests.
 dw-engine = { workspace = true, features = ["test-support"] }
 # private_tempdir(): engine data roots that pass the storage permission check under any umask.

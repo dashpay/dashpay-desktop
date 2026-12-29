@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into the iOS app's Info.plist by the Tauri CLI. The URL schemes come from the
+     deep-link plugin's config (tauri.ios.conf.json). -->
+<plist version="1.0">
+<dict>
+	<!-- dw-app/Info.plist (the desktop's) is merged first. -->
+	<key>CFBundleName</key>
+	<string>DashPay</string>
+	<key>CFBundleDisplayName</key>
+	<string>DashPay Desktop on iOS</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<!-- ProMotion iPhones may draw the web view at 120 Hz. -->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>DashPay scans QR codes to pay, add contacts and sign in to apps.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>DashPay uses Face ID to unlock your wallet.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>To show stores near you.</string>
+	<key>NSLocationTemporaryUsageDescriptionDictionary</key>
+	<dict>
+		<key>StoresNearby</key>
+		<string>To show stores near you.</string>
+	</dict>
+	<!-- tauri-plugin-dw-device sets the status bar's style itself (device.statusBar). -->
+	<key>UIViewControllerBasedStatusBarAppearance</key>
+	<false/>
+</dict>
+</plist>

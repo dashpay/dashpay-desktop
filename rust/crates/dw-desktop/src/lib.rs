@@ -15,10 +15,13 @@
 //!   `mimeapps.list` defaults; Windows: `HKCU\Software\Classes`.
 //! - [`notify`]: transaction notifications (QT-031). Linux: `notify-send`;
 //!   Windows: a toast through PowerShell (not run yet).
+//! - [`process`]: ends this process when its normal end is stuck.
 //! - [`qr`]: every QR code in a PNG/JPEG/BMP image (IOS-043).
 //! - [`logs`]: zips the log files for a support request (IOS-112).
 //! - [`capture`]: Windows screen-capture exclusion (IOS-006).
 //! - [`screen`]: a screen region the user picks, for its QR code (IOS-043).
+//! - [`clipboard`]: a secret on the clipboard, out of its history and other
+//!   devices, taken back off on request (Windows and macOS).
 //!
 //! There is no tray icon here: a StatusNotifierItem needs a D-Bus stack
 //! (`ksni`/`zbus`) and `Shell_NotifyIcon` a Win32 message loop; neither is
@@ -28,6 +31,7 @@
 
 pub mod autostart;
 pub mod capture;
+pub mod clipboard;
 mod desktop_entry;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod device;
@@ -35,6 +39,7 @@ mod frame;
 pub mod instance;
 pub mod logs;
 pub mod notify;
+pub mod process;
 pub mod qr;
 pub mod screen;
 pub mod uri_schemes;

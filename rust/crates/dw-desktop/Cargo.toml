@@ -12,8 +12,10 @@ zeroize = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 # QR codes in images (IOS-043): rqrr finds and decodes the grids on a
-# greyscale image; `image` decodes PNG/JPEG/BMP only.
+# greyscale image; rxing reads the dense codes off a screen that rqrr misses;
+# `image` decodes PNG/JPEG/BMP only.
 rqrr = { version = "0.11", default-features = false }
+rxing = { version = "0.9", default-features = false, features = ["decoders", "qrcode", "multi_barcode_readers", "encoding_rs"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 # Log export (IOS-112): deflate through flate2's pure-Rust backend.
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }

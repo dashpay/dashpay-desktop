@@ -9,12 +9,6 @@ import { t } from "../i18n";
 import { failureText, Model } from "../onboarding/model";
 
 export const AddressBookText = {
-  get sendingHeader() {
-    return t("tools.addressBook.sendingHeader");
-  },
-  get receivingHeader() {
-    return t("tools.addressBook.receivingHeader");
-  },
   get searchPlaceholder() {
     return t("tools.addressBook.searchPlaceholder");
   },
@@ -121,10 +115,6 @@ export class AddressBookModel extends Model {
     this.purpose = purpose;
   }
 
-  get header(): string {
-    return this.purpose === "send" ? AddressBookText.sendingHeader : AddressBookText.receivingHeader;
-  }
-
   /** Export's suggested file name: only the stem is translated, without the bidi controls a
    * translation can carry, so the saved name is the one the user sees and the extension stays `.csv`. */
   get exportFileName(): string {
@@ -154,12 +144,16 @@ export class AddressBookModel extends Model {
   }
 
   async load() {
+    this.error = null;
+    await this.#refresh();
+  }
+
+  async #refresh() {
     try {
       const [send, receive] = await Promise.all([this.api.addressBook(this.walletId, "send"), this.api.addressBook(this.walletId, "receive")]);
       this.all = [...send, ...receive];
-      this.error = null;
     } catch (e) {
-      this.error = failureText(e);
+      this.error ??= failureText(e);
     }
     this.changed();
   }
@@ -196,22 +190,26 @@ export class AddressBookModel extends Model {
       const entry = known ?? (hasCode(e, "labels.duplicate_address") || hasCode(e, "labels.own_address") ? await this.#entryOf(a) : undefined);
       return this.#fail(this.#errorText(e, a, entry));
     }
-    this.error = null;
     await this.load();
     return true;
   }
 
-  async delete(address: string) {
+  /** `failed` runs when the entry did not go, before the list is read again. */
+  async delete(address: string, failed: () => void = () => {}) {
     const known = this.all?.find((e) => e.address === address);
-    if (known?.purpose === "receive") return void this.#fail(AddressBookText.receivingNotDeletable);
+    if (known?.purpose === "receive") {
+      failed();
+      return void this.#fail(AddressBookText.receivingNotDeletable);
+    }
     try {
       await this.api.deleteAddressBookEntry(this.walletId, address);
       this.error = null;
       if (this.qrEntry?.address === address) this.qrEntry = null;
     } catch (e) {
+      failed();
       this.#fail(this.#errorText(e, address, known));
     }
-    await this.load();
+    await this.#refresh();
   }
 
   /** The sending list as dash-qt exports it. */

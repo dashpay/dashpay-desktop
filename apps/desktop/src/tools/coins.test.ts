@@ -5,8 +5,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { CoinSelectionSummary, OutPoint, Utxo } from "../api/generated/types";
 import { appError, settle, WALLET_A } from "../onboarding/testWorld";
 import { failureText } from "../onboarding/model";
-import { notSelectable, outpointKey } from "../screens/pay/model";
-import { CoinSelectionModel, CoinText, coinLabel, columnTitle, copyText } from "./coins";
+import { notPayable, notSelectable, outpointKey } from "../screens/pay/model";
+import { CoinSelectionModel, CoinText, coinLabel, coinStatus, columnTitle, copyText, sortCoins } from "./coins";
 
 const txid = (n: number) => n.toString(16).padStart(64, "0");
 const key = (n: number) => `${txid(n)}:0`;
@@ -30,9 +30,11 @@ function utxo(n: number, amount: number, patch: Partial<Utxo> = {}): Utxo {
     isCoinbase: false,
     coinjoinDenominated: false,
     coinjoinRounds: null,
+    coinjoinAccount: false,
     spendable: true,
     excluded: null,
     pendingUnproven: false,
+    receivedUnconfirmed: false,
     assetLockSpendable: true,
     ...patch,
   };
@@ -52,6 +54,7 @@ const summaryOf = (coins: Utxo[], spent: Set<string>, outpoints: OutPoint[]): Co
     change: 0,
     changeToFee: false,
     insufficientFunds: false,
+    refusal: null,
     feeTolerancePerInput: 2,
     unavailable: outpoints.filter((o) => spent.has(outpointKey(o))),
   };
@@ -83,6 +86,22 @@ function selection(initial: Utxo[], locked: string[] = []) {
 }
 
 describe("Coin Selection (QT-069…074)", () => {
+  it("status sorting includes the displayed mixing-round label", () => {
+    const mixed = utxo(1, 1_000, { coinjoinRounds: 4 });
+    const plain = utxo(2, 2_000);
+    expect(coinStatus(mixed)).toBe("4 mixing rounds");
+    expect(sortCoins([mixed, plain], { column: "status", ascending: true }).map((u) => coinStatus(u))).toEqual(["", "4 mixing rounds"]);
+  });
+
+  it("status sorting goes by what a payment's list says of a coin", () => {
+    const joined = utxo(1, 1_000, { coinjoinRounds: 4, coinjoinAccount: true });
+    const change = utxo(2, 2_000, { isChange: true });
+    const locked = utxo(3, 3_000, { userLocked: true, spendable: false });
+    const order = (why?: (u: Utxo) => string | null) => sortCoins([locked, joined, change], { column: "status", ascending: true }, why).map((u) => coinStatus(u, why));
+    expect(order(notPayable)).toEqual(["Change", "CoinJoin coin", "Locked"]);
+    expect(order()).toEqual(["4 mixing rounds", "Change", "Locked"]);
+  });
+
   it("QT069_listModeDefaultSortedByAmountDescending", () => {
     const { m } = selection([utxo(1, 100_000), utxo(2, 900_000), utxo(3, 500_000)]);
     expect(m.mode).toBe("list");
@@ -106,7 +125,7 @@ describe("Coin Selection (QT-069…074)", () => {
     expect(m.groups).toHaveLength(2);
     expect(m.groups.find((g) => g.address === A1)).toMatchObject({ label: "Salary", total: 300 });
     expect(coinLabel(m.visible.find((u) => u.isChange)!)).toBe(CoinText.change);
-    expect(coinLabel(utxo(9, 1))).toBe(CoinText.noLabel);
+    expect(coinLabel(utxo(9, 1))).toBe("");
   });
 
   it("QT070_copyMenuAndLocks", async () => {
@@ -165,7 +184,7 @@ describe("Coin Selection (QT-069…074)", () => {
     const { m, api } = selection([utxo(1, 10_000_000), utxo(2, 5_000_000)]);
     m.toggleAll();
     await vi.waitFor(() => expect(m.summary).not.toBeNull());
-    expect(api.coinSelectionSummary).toHaveBeenLastCalledWith(WALLET_A, expect.any(Array), [], { kind: "recommended", targetBlocks: 6 });
+    expect(api.coinSelectionSummary).toHaveBeenLastCalledWith(WALLET_A, expect.any(Array), false, [], null, { kind: "recommended", targetBlocks: 6 });
     expect(api.coinSelectionSummary.mock.lastCall?.[1]).toHaveLength(2);
     expect(m.summary).toMatchObject({ quantity: 2, amount: 15_000_000, bytes: 340, fee: 340, afterFee: 14_999_660 });
     expect(CoinText.tolerance(m.summary!.feeTolerancePerInput)).toBe("Can vary +/- 2 duffs per input.");
@@ -209,10 +228,23 @@ describe("Coin Selection (QT-069…074)", () => {
 
   it("toggleAll picks only the selectable coins shown", () => {
     const { m } = selection([utxo(1, 1000), utxo(2, 2000, { isCoinbase: true, spendable: false }), utxo(3, 3000, { coinjoinDenominated: true })]);
+    expect(m.allSelected).toBe(false);
     m.toggleAll();
     expect(m.selected).toEqual([key(1)]);
+    expect(m.allSelected).toBe(true);
     m.toggleAll();
     expect(m.selected).toEqual([]);
+    expect(m.allSelected).toBe(false);
+  });
+
+  it("toggleAll leaves a coin not locked yet for its own tick", () => {
+    const pending = { confirmations: 0, blockHeight: null, chainLocked: false, receivedUnconfirmed: true };
+    const { m } = selection([utxo(1, 1000), utxo(2, 2000, pending)]);
+    m.toggleAll();
+    expect(m.selected).toEqual([key(1)]);
+    expect(m.allSelected).toBe(true);
+    m.toggle(key(2));
+    expect(m.selected).toEqual([key(1), key(2)]);
   });
 
   it("QT069_aTreeAddressRowTogglesOnlyItsCoins", () => {

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { authorize, fixtureUrl, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { authorize, fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 import { checkArea, PSEUDO } from "./pseudo";
 
 // Localization (MP-14): Contacts under the two pseudo-locales (./pseudo.ts): the list with
@@ -33,7 +33,7 @@ async function pickMallory(page: Page, theme: Theme, lang: string) {
 
 /** The fixture's people, their usernames, initials and identity ids. */
 const PEOPLE = [
-  /^(heidi|Grace Hopper|Bob Builder|Carol|dave|Erin|Frank|Ivan|Judy \(work\)|Mallory|mallory|Marta|mateo|Maxine|Mayumi|Priya Nair|Tom Ruiz)$/,
+  /^(Alice Liddell|@heidi|Grace Hopper|Bob Builder|Carol|@dave|Erin|Frank|Ivan|Judy \(work\)|Mallory|@mallory|Marta|@mateo|Maxine|Mayumi|Priya Nair|Tom Ruiz)$/,
   /^\p{Lu}{2}$/u,
   /^[1-9A-HJ-NP-Za-km-z]{32,}$/,
 ];
@@ -135,15 +135,14 @@ const STATES: Record<string, { open: (page: Page, theme: Theme, lang: string) =>
   "add-sent": {
     open: async (page, theme, lang) => {
       await pickMallory(page, theme, lang);
-      await page.getByTestId("add-contact-send").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("add-contact-send"));
       await expect(page.locator(".toast-host")).toBeVisible();
       await expect(page.getByTestId("add-contact-line")).toBeVisible();
     },
   },
 };
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   for (const pseudo of PSEUDO)
     for (const [name, state] of Object.entries(STATES))
       test(`Contacts ${name} shows only catalog text under ${pseudo[0]}, fits, and passes axe, ${theme}`, async ({ page }, info) => {

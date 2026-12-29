@@ -189,6 +189,46 @@ impl PkhDescriptor {
     }
 }
 
+/// A chain of a master key that importing a Dash Core wallet restores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HdChain {
+    Receive,
+    Change,
+    CoinJoin,
+}
+
+impl HdChain {
+    /// The chain `desc` describes under the master key `root`, if it
+    /// is one of them. Core writes them as `pkh`, and `migratewallet` adds
+    /// `combo` ones of the same keys. The checksum is not verified.
+    pub fn of(desc: &str, root: &str) -> Option<Self> {
+        let body = desc.split_once('#').map_or(desc, |(body, _)| body);
+        let path = body
+            .strip_prefix("pkh(")
+            .or_else(|| body.strip_prefix("combo("))?
+            .strip_prefix(root)?
+            .strip_prefix('/')?
+            .strip_suffix("/*)")?
+            .replace('\'', "h");
+        let coin = if root.starts_with('x') { "5h" } else { "1h" };
+        let (purpose, rest) = path.split_once('/')?;
+        let rest = rest.strip_prefix(coin)?.strip_prefix('/')?;
+        match (purpose, rest) {
+            ("44h", "0h/0") => Some(Self::Receive),
+            ("44h", "0h/1") => Some(Self::Change),
+            ("9h", "4h/0h/0") => Some(Self::CoinJoin),
+            _ => None,
+        }
+    }
+}
+
+/// Whether `desc` is of one key, not of a script such as a multisig.
+pub(crate) fn is_single_key(desc: &str) -> bool {
+    ["pk(", "pkh(", "combo("]
+        .iter()
+        .any(|f| desc.starts_with(f))
+}
+
 /// One entry of `listdescriptors true`.
 #[derive(Clone, Deserialize)]
 pub struct ListedDescriptor {
@@ -245,8 +285,11 @@ pub struct ListedWallet {
     pub external: PkhDescriptor,
     /// The phrase and passphrase, when the wallet was created with one.
     pub mnemonic: Option<(Zeroizing<String>, Zeroizing<String>)>,
-    /// Highest `next_index` of the active chains (addresses handed out).
-    pub next_index: u32,
+    /// `next_index` of the active receive and change chains (addresses
+    /// handed out).
+    pub issued: (u32, u32),
+    /// Descriptors of the master key that are none of its [`HdChain`]s.
+    pub other_chains: u32,
 }
 
 impl std::fmt::Debug for ListedWallet {
@@ -254,7 +297,8 @@ impl std::fmt::Debug for ListedWallet {
         f.debug_struct("ListedWallet")
             .field("external", &self.external)
             .field("has_mnemonic", &self.mnemonic.is_some())
-            .field("next_index", &self.next_index)
+            .field("issued", &self.issued)
+            .field("other_chains", &self.other_chains)
             .finish()
     }
 }
@@ -270,7 +314,7 @@ pub fn parse_listdescriptors(json: &[u8]) -> Result<ListedWallet, DescriptorErro
     };
     let mut external = None;
     let mut mnemonic = None;
-    let mut next_index = 0;
+    let mut issued = (0, 0);
     let mut keys = Vec::new();
     for d in &listed {
         let parsed = PkhDescriptor::parse(&d.desc)?;
@@ -281,7 +325,12 @@ pub fn parse_listdescriptors(json: &[u8]) -> Result<ListedWallet, DescriptorErro
         }
         keys.push(parsed.key.clone());
         if d.active {
-            next_index = next_index.max(d.next_index.unwrap_or(0));
+            let next = if d.internal == Some(true) {
+                &mut issued.1
+            } else {
+                &mut issued.0
+            };
+            *next = d.next_index.unwrap_or(0).max(*next);
         }
         if let (Some(m), true) = (&d.mnemonic, mnemonic.is_none()) {
             mnemonic = Some((
@@ -306,10 +355,15 @@ pub fn parse_listdescriptors(json: &[u8]) -> Result<ListedWallet, DescriptorErro
             "descriptors use more than one master key".into(),
         ));
     }
+    let other_chains = listed
+        .iter()
+        .filter(|d| HdChain::of(d.desc.trim(), &external.key).is_none())
+        .count() as u32;
     Ok(ListedWallet {
         external,
         mnemonic,
-        next_index,
+        issued,
+        other_chains,
     })
 }
 
@@ -419,7 +473,23 @@ mod tests {
         assert!(m.starts_with("abandon abandon"));
         assert_eq!(p.as_str(), "TREZOR");
         // dashd handed out four receive addresses and one change address.
-        assert_eq!(w.next_index, 4);
+        assert_eq!(w.issued, (4, 1));
+        assert_eq!(w.other_chains, 0);
+        let foreign = LISTED.replacen("/9h/1h/4h/0h/0/*)", "/44h/1h/1h/0/*)", 1);
+        let foreign: String = foreign
+            .lines()
+            .map(|l| match l.split_once("/44h/1h/1h/0/*)#") {
+                // Without its checksum, which is of the replaced path.
+                Some((head, tail)) => format!("{head}/44h/1h/1h/0/*){}", &tail[8..]),
+                None => l.to_owned(),
+            })
+            .collect();
+        assert_eq!(
+            parse_listdescriptors(foreign.as_bytes())
+                .unwrap()
+                .other_chains,
+            1
+        );
         let v: serde_json::Value = serde_json::from_str(LISTED).unwrap();
         let first = v["descriptors"][0]["desc"].as_str().unwrap();
         assert_eq!(w.external.to_string_with_checksum().as_str(), first);
@@ -439,6 +509,34 @@ mod tests {
         assert_eq!(d.path, "44h/1h/0h/1");
         assert!(!d.is_private());
         assert!(parse_listdescriptors(b"{}").is_err());
+    }
+
+    #[test]
+    fn hd_chains_are_told_from_other_descriptors() {
+        let of = |desc: &str| HdChain::of(desc, "tpubX");
+        assert_eq!(of("pkh(tpubX/44'/1'/0'/0/*)#x"), Some(HdChain::Receive));
+        assert_eq!(of("combo(tpubX/44h/1h/0h/1/*)"), Some(HdChain::Change));
+        assert_eq!(of("pkh(tpubX/9h/1h/4h/0h/0/*)"), Some(HdChain::CoinJoin));
+        assert_eq!(
+            HdChain::of("pkh(xpubX/44h/5h/0h/0/*)", "xpubX"),
+            Some(HdChain::Receive)
+        );
+        for other in [
+            "pkh(tpubY/44h/1h/0h/0/*)",
+            "pkh(tpubXY/44h/1h/0h/0/*)",
+            "pkh(tpubX/44h/5h/0h/0/*)",
+            "pkh(tpubX/44h/1h/1h/0/*)",
+            "pkh(tpubX/44h/1h/0h/0/7)",
+            "pkh(tpubX/0h/0/*)",
+            "combo([d34db33f]02ab)",
+            "sh(multi(1,02ab,02cd))",
+        ] {
+            assert_eq!(of(other), None, "{other}");
+        }
+        assert!(is_single_key("combo([d34db33f]02ab)#x"));
+        assert!(is_single_key("pk(02ab)"));
+        assert!(!is_single_key("sh(multi(1,02ab,02cd))"));
+        assert!(!is_single_key("addr(yX)"));
     }
 
     #[test]

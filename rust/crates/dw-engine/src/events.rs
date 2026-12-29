@@ -29,7 +29,7 @@ use platform_wallet::manager::shielded_sync::{ShieldedSyncPassSummary, WalletShi
 
 use crate::history::{ForkRestorations, HistoryStore};
 use crate::pump::{EventPump, NewTxs, PumpTarget, TxidSet};
-use crate::sync::{SyncSnapshot, SyncTracker};
+use crate::sync::{CHECK_QUIET, DataCheck, SyncSnapshot, SyncTracker};
 use crate::tools::{RescanState, better_chainlock, count_masternodes};
 use crate::{DashNetwork, WalletBalances, WalletId};
 
@@ -341,6 +341,9 @@ pub enum NoticeCode {
     /// deleted: the detail is its path, for the user to delete. Sent again
     /// at each open until a delete succeeds.
     ExportStagingNotDeleted,
+    /// The stored chain data had empty places a wallet had been scanned past
+    /// (`chain_gaps`): it is scanned again from there. Engine-side.
+    BlocksMissed,
 }
 
 impl NoticeCode {
@@ -353,6 +356,7 @@ impl NoticeCode {
                 | Self::UnscopedDispatch
                 | Self::DispatchJournalUnavailable
                 | Self::PlatformTrustMismatch
+                | Self::BlocksMissed
         )
     }
 }
@@ -439,6 +443,11 @@ pub(crate) struct WalletState {
     /// and `accounts`, read with them from the manager. An event's
     /// snapshot keeps the last one until the manager is read again.
     pub excluded: crate::withhold::Excluded,
+    /// A block at or below the processed height came again: key-wallet may
+    /// hold coins a spender it pruned spends
+    /// (`crate::withhold::spent_in_block`), so no event's snapshot is
+    /// applied until the balances are read again.
+    pub reread_due: bool,
 }
 
 impl WalletState {
@@ -497,6 +506,13 @@ impl WalletState {
     pub fn balances(&self) -> WalletBalances {
         use crate::withhold::Excluded;
         let b = Excluded::subtract(&self.balance, Some(&self.excluded.shown_out()));
+        let unproven = self.excluded.unproven_trust.min(b.confirmed());
+        let b = WalletCoreBalance::new(
+            b.confirmed() - unproven,
+            b.unconfirmed().saturating_add(unproven),
+            b.immature(),
+            b.locked(),
+        );
         // Before the CoinJoin view is computed: the CoinJoin accounts'
         // spendable balance (an upper bound of the fully mixed one).
         let coinjoin = if self.excluded.fork_restores_unknown {
@@ -506,7 +522,7 @@ impl WalletState {
                 self.accounts
                     .iter()
                     .filter(|(t, _)| matches!(t, AccountType::CoinJoin { .. }))
-                    .map(|(t, b)| Excluded::subtract(b, self.excluded.accounts.get(t)))
+                    .map(|(t, b)| Excluded::subtract(b, Some(&self.excluded.account_shown_out(t))))
                     .map(|b| b.confirmed().saturating_add(b.unconfirmed()))
                     .sum()
             })
@@ -670,6 +686,9 @@ pub(crate) struct SessionHub {
     /// Reads a wallet's balances again from the manager, after the event
     /// being applied (`update_balance`).
     balance_reread: OnceLock<Box<dyn Fn(WalletId) + Send + Sync>>,
+    /// Claims the coins of payments a fork took out of their block, and reads
+    /// the balances again.
+    replaced_claims: OnceLock<Box<dyn Fn(WalletId) + Send + Sync>>,
     /// Sweeps a redelivered payment a ChainLock defeat abandoned, before
     /// its balance is published (#1225).
     defeat_resweep: OnceLock<Box<dyn Fn(WalletId, Txid) + Send + Sync>>,
@@ -707,12 +726,16 @@ pub(crate) struct SessionHub {
     /// truncated the header chain, or Rebuild Index) checks every wallet
     /// for a truncation ([`Self::detect_truncation`]).
     header_tip: Mutex<Option<u32>>,
+    /// A scan moved on, or the sync did (`crate::scanned_block`).
+    pub(crate) scan_moved: Arc<tokio::sync::Notify>,
     /// Payments whose own block a wallet's ChainLock named, by wallet:
     /// their sent marks go at the next history flush.
     final_sends: Mutex<Vec<(WalletId, Vec<Txid>)>>,
     /// The running shielded pass's tree progress (`checked`, `total`), from
     /// its latest batch; cleared when the pass ends.
     shielded_scan: Mutex<Option<(u64, u64)>>,
+    /// The batches shielded passes committed to the tree, this session.
+    shielded_batches: std::sync::atomic::AtomicU64,
     /// The wallets a shielded pass has synced this session: the first one
     /// establishes the account, which hosts hear even when it found nothing.
     shielded_synced: Mutex<HashSet<WalletId>>,
@@ -790,6 +813,14 @@ pub(crate) struct SessionHub {
     /// Tests: holds the next wallet open before its replay is resumed.
     #[cfg(test)]
     pub(crate) pause_load: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// Tests: a comparison of a wallet's blocks waits before it notes what it
+    /// found.
+    #[cfg(test)]
+    pub(crate) pause_comparison: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// Tests: a payment stops once its coins were looked at, before the library is
+    /// entered.
+    #[cfg(test)]
+    pub(crate) pause_hand_off: Mutex<Option<Arc<crate::coins::TestPause>>>,
     /// Tests: holds the next wallet close just before the hub lets it go.
     #[cfg(test)]
     pub(crate) pause_unload: Mutex<Option<Arc<crate::coins::TestPause>>>,
@@ -844,6 +875,15 @@ pub(crate) struct SessionHub {
     pub(crate) pause_resend: Mutex<Option<Arc<crate::coins::TestPause>>>,
     #[cfg(test)]
     pub(crate) pause_rebroadcast_rearm: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// The last answer of [`crate::NetworkSession::finally_spent`] per wallet.
+    pub(crate) final_spends: Mutex<HashMap<WalletId, crate::tx_actions::FinalSpends>>,
+    /// The overtaken payments per wallet whose Abandon was refused, and at
+    /// which tip: asked again only at another (`platform/lease/unsent.rs`).
+    pub(crate) refused_abandons:
+        Mutex<HashMap<WalletId, (crate::tx_actions::ChainTip, HashSet<Txid>)>>,
+    /// Tests: how often it read the store.
+    #[cfg(test)]
+    pub(crate) final_spend_reads: std::sync::atomic::AtomicUsize,
     /// Tests: each txid an abandon stopped dash-spv rebroadcasting, with
     /// whether its abandon mark was already written then.
     #[cfg(test)]
@@ -1024,8 +1064,23 @@ impl Drop for AbandonBatch<'_> {
             done
         };
         if done {
+            self.hub.note_unheld(self.wallet);
             self.hub.mark_drops(self.wallet);
         }
+    }
+}
+
+/// [`SessionHub::checking_data`].
+pub(crate) struct CheckingData {
+    hub: Arc<SessionHub>,
+    shown: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for CheckingData {
+    fn drop(&mut self) {
+        self.shown.abort();
+        self.hub.tracker().check_ends();
+        self.hub.pump.mark_sync();
     }
 }
 
@@ -1047,6 +1102,19 @@ impl SessionHub {
                 checked: checked.min(total),
                 total,
             })
+    }
+
+    /// The batches shielded passes committed to the tree this session: a
+    /// scan made progress, which a stop throws away, when it grew.
+    pub(crate) fn shielded_batches(&self) -> u64 {
+        self.shielded_batches
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Tests: the running pass committed a batch.
+    #[cfg(test)]
+    pub(crate) fn note_shielded_batch(&self) {
+        (self.shielded_batches).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// No pass runs: its tree progress no longer reads.
@@ -1135,10 +1203,9 @@ impl SessionHub {
                 .iter()
                 .filter(|t| {
                     txs.get(*t).is_some_and(|e| {
-                        let block = e.context.block_info().map(|b| u64::from(b.timestamp()));
                         e.first_seen
                             .into_iter()
-                            .chain(block)
+                            .chain(e.block_time())
                             .min()
                             .is_none_or(|time| now.saturating_sub(time) <= STAMP_MAX_AGE)
                     })
@@ -1177,6 +1244,7 @@ impl SessionHub {
             funded: OnceLock::new(),
             peers_up: OnceLock::new(),
             balance_reread: OnceLock::new(),
+            replaced_claims: OnceLock::new(),
             defeat_resweep: OnceLock::new(),
             held_refresh: OnceLock::new(),
             held_refresh_queued: std::sync::atomic::AtomicBool::new(false),
@@ -1193,8 +1261,10 @@ impl SessionHub {
             sweep_retry: OnceLock::new(),
             headers: RwLock::new(None),
             header_tip: Mutex::new(None),
+            scan_moved: Arc::default(),
             final_sends: Mutex::new(Vec::new()),
             shielded_scan: Mutex::new(None),
+            shielded_batches: std::sync::atomic::AtomicU64::new(0),
             shielded_synced: Mutex::new(HashSet::new()),
             shielded_failed: Mutex::default(),
             shielded_ready: Mutex::new(HashSet::new()),
@@ -1224,6 +1294,10 @@ impl SessionHub {
             #[cfg(test)]
             pause_load: Mutex::new(None),
             #[cfg(test)]
+            pause_comparison: Mutex::new(None),
+            #[cfg(test)]
+            pause_hand_off: Mutex::new(None),
+            #[cfg(test)]
             pause_unload: Mutex::new(None),
             #[cfg(test)]
             on_published: Mutex::new(None),
@@ -1239,6 +1313,10 @@ impl SessionHub {
             pause_resend: Mutex::new(None),
             #[cfg(test)]
             pause_rebroadcast_rearm: Mutex::new(None),
+            final_spends: Mutex::new(HashMap::new()),
+            refused_abandons: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            final_spend_reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             stopped_rebroadcasts: Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -1353,6 +1431,51 @@ impl SessionHub {
     /// Sets what reads a wallet's balances again (once).
     pub(crate) fn attach_balance_reread(&self, run: Box<dyn Fn(WalletId) + Send + Sync>) {
         let _ = self.balance_reread.set(run);
+    }
+
+    /// Has the balances of `wallet` read again.
+    pub(crate) fn reread_balance(&self, wallet: WalletId) {
+        if let Some(reread) = self.balance_reread.get() {
+            reread(wallet);
+        }
+    }
+
+    /// The store has `spends` of `wallet`'s coins in processed blocks: a payment out of
+    /// a block that one of them names may be in that block
+    /// ([`crate::session::NetworkSession::settle_fork_marks`]). Before them it dropped
+    /// those in blocks above `cut`, which the network replaced.
+    pub(crate) fn note_block_spends(
+        &self,
+        wallet: WalletId,
+        cut: Option<u32>,
+        spends: &[platform_wallet::changeset::BlockSpend],
+    ) {
+        let (out, noted) = (self.history).with_wallet(wallet, |h| {
+            let out = cut.map_or(Vec::new(), |height| h.cut_block_spends(height));
+            (out, h.note_block_spends(spends))
+        });
+        if !out.is_empty() {
+            self.pump.mark_history(wallet, Some(&out));
+        }
+        if (noted || !out.is_empty())
+            && let Some(reread) = self.balance_reread.get()
+        {
+            reread(wallet);
+        }
+    }
+
+    /// Sets what claims the coins of payments a fork took out of their block
+    /// (once).
+    pub(crate) fn attach_replaced_claims(&self, run: Box<dyn Fn(WalletId) + Send + Sync>) {
+        let _ = self.replaced_claims.set(run);
+    }
+
+    /// The coins of `wallet`'s payments a fork took out of their block are claimed
+    /// soon.
+    pub(crate) fn claim_replaced(&self, wallet: WalletId) {
+        if let Some(claim) = self.replaced_claims.get() {
+            claim(wallet);
+        }
     }
 
     /// Sets what sweeps a redelivered ChainLock defeat again (once).
@@ -1845,6 +1968,21 @@ impl SessionHub {
         let _ = self.replay.set(Arc::downgrade(replay));
     }
 
+    /// The replay record of `wallet` may end now
+    /// ([`crate::replay_record::ReplayNote::Unheld`]).
+    fn note_unheld(&self, wallet: WalletId) {
+        if let Some(replay) = self.replay.get().and_then(std::sync::Weak::upgrade) {
+            replay.note(crate::replay_record::ReplayNote::Unheld(wallet));
+        }
+    }
+
+    /// `wallet` is open: spends no longer wait for that
+    /// ([`WalletState::loading`]).
+    pub(crate) fn note_opened(&self, wallet: WalletId) {
+        self.update_wallet_state(wallet, |s| s.loading = false);
+        self.note_unheld(wallet);
+    }
+
     /// Sets what starts a wallet's duplicate-coin reconcile (once).
     pub(crate) fn attach_reconcile(&self, start: Box<dyn Fn(WalletId) + Send + Sync>) {
         let _ = self.reconcile.set(start);
@@ -2230,6 +2368,14 @@ impl SessionHub {
             .map(|s| (s.scanned_to_tip().then(|| s.tip()), s.balance))
     }
 
+    /// Whether the wallet is still being loaded, and the height it is scanned to.
+    pub(crate) fn scan_state(&self, id: &WalletId) -> Option<(bool, u32)> {
+        (self.wallets.read())
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .map(|s| (s.loading, s.synced_height))
+    }
+
     pub(crate) fn wallet_state(&self, id: &WalletId) -> Option<WalletState> {
         self.wallets
             .read()
@@ -2520,6 +2666,36 @@ impl SessionHub {
             .unwrap_or_default()
     }
 
+    /// The stored chain data is checked until the value drops: hosts hear of
+    /// it once that takes [`CHECK_QUIET`].
+    pub(crate) fn checking_data(self: &Arc<Self>, rt: &tokio::runtime::Handle) -> CheckingData {
+        self.tracker().check_begins();
+        let hub = Arc::clone(self);
+        let shown = rt.spawn(async move {
+            tokio::time::sleep(CHECK_QUIET).await;
+            hub.pump.mark_sync();
+            // One that no longer moves says nothing by itself: the host hears
+            // for how long.
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                hub.pump.mark_sync();
+            }
+        });
+        CheckingData {
+            hub: Arc::clone(self),
+            shown,
+        }
+    }
+
+    /// Check `number` has looked through `done` of the `size` bytes of the
+    /// stored chain data.
+    pub(crate) fn data_checked(&self, number: u64, done: u64, size: u64) {
+        let percent = (done.min(size) * 100).checked_div(size).unwrap_or(100);
+        let percent = u8::try_from(percent).ok().filter(|p| *p < 100);
+        self.tracker().check_moved(number, DataCheck { percent });
+        self.pump.mark_sync();
+    }
+
     pub(crate) fn set_spv_running(&self, running: bool) {
         if let Some(trust) = self.trust.get() {
             trust.note_spv_running(running);
@@ -2675,6 +2851,7 @@ impl SessionHub {
             }
             if let Some(excluded) = excluded {
                 state.excluded = excluded;
+                state.reread_due = false;
             }
             before != state.balances()
         };
@@ -2950,6 +3127,12 @@ impl SessionHub {
         if !changed.is_empty() {
             self.pump.mark_history(id, Some(&changed));
         }
+        let replaced = (self.history).read_wallet(&id, |h| {
+            (changed.iter()).any(|t| h.fork_replaced.contains_key(t))
+        });
+        if replaced {
+            self.claim_replaced(id);
+        }
         self.mark_young(id);
         if self.update_balance(id, balance, accounts) || flipped {
             self.pump.mark_balances(id);
@@ -3034,6 +3217,10 @@ impl SessionHub {
                 let Some(mined) = entry.context.block_info().map(|b| b.height()) else {
                     continue;
                 };
+                // Key-wallet has no say in it: `HistoryStore::truncate` takes it out.
+                if h.in_a_spent_block(txid) {
+                    continue;
+                }
                 let is_final = matches!(entry.context, TransactionContext::InChainLockedBlock(_))
                     || finalized(txid);
                 let held_here = h.session_held.contains(txid) && !is_final;
@@ -3527,12 +3714,15 @@ impl SessionHub {
                 ..
             } => {
                 let truncating = self.truncating.lock().unwrap_or_else(|p| p.into_inner());
+                // Key-wallet holds no record of an earlier session, so it names none.
+                let mut removed = (self.history).read_wallet(&id, |h| h.stored_above(*height));
+                removed.extend(txids);
                 self.apply_truncation(
                     &truncating,
                     id,
                     *height,
                     Truncated {
-                        removed: txids,
+                        removed: &removed,
                         unconfirmed: unconfirmed_txids,
                         unlocked: &[],
                         restored: ForkRestorations::Reported(restored_outpoints),
@@ -3551,6 +3741,7 @@ impl SessionHub {
                 account_balances,
                 ..
             } => {
+                self.update_wallet_state(id, |s| s.reread_due |= *height <= s.processed_height);
                 let mut new = Vec::new();
                 let tip = self.tracker().network_tip();
                 let at_tip = self.scanned_to_tip(&id);
@@ -3598,8 +3789,13 @@ impl SessionHub {
                 if scanning && !self.scanning(&id) {
                     self.mark_drops(id);
                 }
-                if let Some(rescan) = self.rescan().as_mut() {
+                let back = self.rescan().as_mut().is_some_and(|rescan| {
+                    let replaying = rescan.replaying(&id);
                     rescan.note_height(&id, *height);
+                    replaying && !rescan.replaying(&id)
+                });
+                if back {
+                    self.note_unheld(id);
                 }
                 // A rescan's last height may change no balance: its holds
                 // are settled once the rescan has noted it (`crate::rescan_hold`).
@@ -3607,8 +3803,19 @@ impl SessionHub {
                 // A reader of the wallet's checkpoint is told of every advance:
                 // the last one can come after the last progress report.
                 self.pump.mark_sync();
+                self.scan_moved.notify_one();
                 self.mark_young(id);
                 self.schedule_reconcile(id);
+                // The new blocks can be of a chain that replaced the block of one, or have
+                // the header one waits for.
+                let by_spends = |h: &crate::history::WalletHistory| {
+                    !h.in_spent_blocks().is_empty() || !h.spent_in_blocks().is_empty()
+                };
+                if (self.history).read_wallet(&id, by_spends)
+                    && let Some(reread) = self.balance_reread.get()
+                {
+                    reread(id);
+                }
             }
             WalletEvent::ChainLockProcessed {
                 chain_lock,
@@ -3837,14 +4044,16 @@ impl EventHandler for SessionHub {
     }
 
     fn on_progress(&self, progress: &SyncProgress) {
-        let (changed, masternodes_synced, list_height, tip) = {
+        let (changed, headers_synced, masternodes_synced, list_height, tip) = {
             let mut tracker = self.tracker();
             #[cfg(test)]
             if self.pin_progress.load(std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
+            let were_synced = tracker.headers_synced();
             (
                 tracker.on_progress(progress),
+                !were_synced && tracker.headers_synced(),
                 // A stopped run's late progress is not this run's sync.
                 tracker.running() && tracker.masternodes_synced(),
                 tracker
@@ -3863,7 +4072,12 @@ impl EventHandler for SessionHub {
         }
         if changed {
             self.pump.mark_sync();
+            self.scan_moved.notify_one();
             self.restore.wake.notify_one();
+        }
+        // A payment can wait for the header of its block.
+        if headers_synced {
+            self.reread_loaded_balances();
         }
         if tip.is_some_and(|tip| self.header_tip_dropped(tip)) {
             let wallets: Vec<WalletId> = (self.wallets.read().unwrap_or_else(|p| p.into_inner()))
@@ -3896,9 +4110,17 @@ impl EventHandler for SessionHub {
 
     fn on_wallet_event(&self, event: &WalletEvent) {
         self.apply_wallet_event(event);
+        if let WalletEvent::BlockProcessed { height, .. } = event
+            && self.tracker().on_block_read(*height)
+        {
+            self.pump.mark_sync();
+        }
     }
 
     fn on_error(&self, error: &str) {
+        if self.tracker().set_failed() {
+            self.pump.mark_sync();
+        }
         self.emit(EngineEvent::Notice {
             network: Some(self.network.clone()),
             code: NoticeCode::SpvError,
@@ -4004,6 +4226,7 @@ impl PlatformEventHandler for SessionHub {
     /// pass's first batch tells the established wallets' hosts a pass runs
     /// (the others read their status until established).
     fn on_shielded_tree_progress(&self, leaves_committed: u64, total_target: u64) {
+        (self.shielded_batches).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let started = (lock(&self.shielded_scan))
             .replace((leaves_committed, total_target))
             .is_none();
@@ -4192,6 +4415,10 @@ impl PumpTarget for SessionPump {
             });
             self.hub.pump.mark_sync();
         }
+        let now = crate::standstill::Now::read();
+        if self.hub.tracker().look_for_a_standstill(now) {
+            self.hub.pump.mark_sync();
+        }
     }
 }
 
@@ -4346,6 +4573,8 @@ mod tests {
                     ),
                 ]),
                 in_round: WalletCoreBalance::default(),
+                unproven_trust: 0,
+                spent_in_block: BTreeMap::new(),
             };
         });
         assert_eq!(hub.wallet_state(&W).unwrap().balances().confirmed, COIN);
@@ -4637,6 +4866,29 @@ mod tests {
             height: 100,
         });
         assert!(hub.pump.sync_marked());
+    }
+
+    /// A block event of a wallet is sync progress, through the handler
+    /// dash-spv calls.
+    #[test]
+    fn a_wallets_block_event_is_sync_progress() {
+        let hub = SessionHub::new(DashNetwork::Regtest, Arc::new(NoEvents));
+        hub.tracker().set_headers_syncing(100, 200);
+        assert!(!hub.pump.take_sync_mark());
+        hub.on_wallet_event(&WalletEvent::BlockProcessed {
+            locked_outpoints: Vec::new(),
+            wallet_id: W.0,
+            height: 60,
+            chain_lock: None,
+            inserted: Vec::new(),
+            updated: Vec::new(),
+            matured: Vec::new(),
+            balance: WalletCoreBalance::new(1_000, 0, 0, 0),
+            account_balances: BTreeMap::new(),
+            addresses_derived: Vec::new(),
+        });
+        assert!(hub.pump.take_sync_mark());
+        assert_eq!(hub.tracker().blocks_read(), 1);
     }
 
     /// A wallet's block events start its duplicate-coin reconcile (`restore`)
@@ -5265,5 +5517,196 @@ mod tests {
         hub.update_wallet_state(W, |s| s.take_core(r));
         assert_eq!(target(), 900);
         assert!(!hub.wallet_state(&W).unwrap().replaying_at(900));
+    }
+
+    /// A block at or below the processed height came again (a cold start's
+    /// scan): neither its snapshot nor a later event's is applied until the
+    /// balances are read again, which may find coins a pruned spender spent.
+    #[test]
+    fn a_block_delivered_again_holds_every_snapshot_until_a_read() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        const COIN: u64 = 100_000_000;
+        let hub = SessionHub::new(DashNetwork::Regtest, Arc::new(NoEvents));
+        let rereads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&rereads);
+        hub.attach_balance_reread(Box::new(move |_| {
+            counted.fetch_add(1, SeqCst);
+        }));
+        hub.update_wallet_state(W, |s| {
+            s.processed_height = 503;
+            s.balance = WalletCoreBalance::new(2 * COIN, 0, 0, 0);
+        });
+        let block = |height, confirmed| WalletEvent::BlockProcessed {
+            locked_outpoints: Vec::new(),
+            wallet_id: W.0,
+            height,
+            chain_lock: None,
+            inserted: Vec::new(),
+            updated: Vec::new(),
+            matured: Vec::new(),
+            balance: WalletCoreBalance::new(confirmed, 0, 0, 0),
+            account_balances: BTreeMap::new(),
+            addresses_derived: Vec::new(),
+        };
+        let shown = || hub.wallet_state(&W).unwrap().balances();
+        hub.apply_wallet_event(&block(501, 4 * COIN));
+        assert_eq!(shown().confirmed, 2 * COIN);
+        assert_eq!(rereads.load(SeqCst), 1);
+        hub.apply_wallet_event(&WalletEvent::TransactionDetected {
+            locked_outpoints: Vec::new(),
+            wallet_id: W.0,
+            record: Box::new(seen(&tx(1), TransactionContext::Mempool)),
+            balance: WalletCoreBalance::new(4 * COIN, COIN, 0, 0),
+            account_balances: BTreeMap::new(),
+            addresses_derived: Vec::new(),
+        });
+        assert_eq!((shown().confirmed, shown().unconfirmed), (2 * COIN, 0));
+        assert_eq!(rereads.load(SeqCst), 2);
+        hub.write_balances(
+            W,
+            &WalletCoreBalance::new(2 * COIN, COIN, 0, 0),
+            &BTreeMap::new(),
+            Some(crate::withhold::Excluded::default()),
+            Some(crate::restore_gate::RestoreHeld::default()),
+        );
+        assert!(!hub.wallet_state(&W).unwrap().reread_due);
+        hub.apply_wallet_event(&block(504, 3 * COIN));
+        assert_eq!(shown().confirmed, 3 * COIN);
+        assert_eq!(rereads.load(SeqCst), 2);
+    }
+
+    /// Coins a transaction in a block spends leave the displayed balance and
+    /// their account's share of the CoinJoin figure.
+    #[test]
+    fn coins_spent_in_a_block_leave_the_balance_and_their_account() {
+        const COIN: u64 = 100_000_000;
+        let hub = SessionHub::new(DashNetwork::Regtest, Arc::new(NoEvents));
+        let coinjoin = AccountType::CoinJoin { index: 0 };
+        hub.update_wallet_state(W, |s| {
+            s.balance = WalletCoreBalance::new(5 * COIN, 0, 0, 0);
+            (s.accounts).insert(coinjoin, WalletCoreBalance::new(2 * COIN, 0, 0, 0));
+            s.excluded.spent_in_block.insert(
+                OutPoint::new(Txid::from_byte_array([3; 32]), 0),
+                (coinjoin, WalletCoreBalance::new(COIN, 0, 0, 0)),
+            );
+        });
+        let b = hub.wallet_state(&W).unwrap().balances();
+        assert_eq!(
+            (b.confirmed, b.total, b.coinjoin),
+            (4 * COIN, 4 * COIN, COIN)
+        );
+    }
+
+    /// A coin a restore hold keeps back that a transaction in a block also
+    /// spends is counted out of Home's Dash figure once, not twice.
+    #[test]
+    fn the_restore_gate_counts_a_coin_spent_in_a_block_out_once() {
+        use dashcore::{ScriptBuf, TxOut};
+        use key_wallet::Utxo;
+        use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+
+        const COIN: u64 = 100_000_000;
+        let wallet = key_wallet::Wallet::new_random(
+            dashcore::Network::Regtest,
+            key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+        )
+        .unwrap();
+        let mut core = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let addr = core
+            .first_bip44_managed_account_mut()
+            .unwrap()
+            .next_receive_address(None)
+            .unwrap();
+        let held_tx = Txid::from_byte_array([7; 32]);
+        let make = |outpoint: OutPoint, value: u64| {
+            let mut u = Utxo::new(
+                outpoint,
+                TxOut {
+                    value,
+                    script_pubkey: ScriptBuf::new(),
+                },
+                addr.clone(),
+                10,
+                false,
+            );
+            u.is_confirmed = true;
+            u
+        };
+        let (held, plain) = (
+            OutPoint::new(held_tx, 0),
+            OutPoint::new(Txid::from_byte_array([8; 32]), 0),
+        );
+        let acct = core.accounts.standard_bip44_accounts.get_mut(&0).unwrap();
+        acct.utxos.insert(held, make(held, 2 * COIN));
+        acct.utxos.insert(plain, make(plain, COIN / 2));
+        core.update_balance();
+
+        let hub = SessionHub::new(DashNetwork::Regtest, Arc::new(NoEvents));
+        let spender = tx(7);
+        hub.history.with_wallet(W, |h| {
+            h.load_incomplete = true;
+            h.restore_holds.insert(held_tx, BTreeSet::new());
+            h.txs.insert(
+                spender.txid(),
+                crate::history::TxEntry {
+                    tx: spender.clone(),
+                    context: TransactionContext::InBlock(BlockInfo::new(
+                        20,
+                        BlockHash::all_zeros(),
+                        0,
+                    )),
+                    instant_locked: false,
+                    first_seen: None,
+                    own_inputs: BTreeMap::new(),
+                    abandoned: false,
+                },
+            );
+        });
+        hub.apply_balance_read(W, &core);
+
+        let state = hub.wallet_state(&W).unwrap();
+        assert!(state.excluded.spent_in_block.contains_key(&held));
+        let b = state.balances();
+        assert_eq!(
+            b.confirmed + b.unconfirmed - b.restore_held,
+            COIN / 2,
+            "{b:?}"
+        );
+    }
+
+    /// After a read that kept coins spent in a block out, an event's snapshot
+    /// (which has them) is not applied: the balances are read again.
+    #[test]
+    fn an_event_withholds_its_snapshot_after_a_read_with_coins_spent_in_a_block() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        const COIN: u64 = 100_000_000;
+        let hub = SessionHub::new(DashNetwork::Regtest, Arc::new(NoEvents));
+        let rereads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&rereads);
+        hub.attach_balance_reread(Box::new(move |_| {
+            counted.fetch_add(1, SeqCst);
+        }));
+        let account = AccountType::Standard {
+            index: 0,
+            standard_account_type: StandardAccountType::BIP44Account,
+        };
+        hub.update_wallet_state(W, |s| {
+            s.balance = WalletCoreBalance::new(3 * COIN, 0, 0, 0);
+            s.excluded.spent_in_block.insert(
+                OutPoint::new(Txid::from_byte_array([3; 32]), 0),
+                (account, WalletCoreBalance::new(2 * COIN, 0, 0, 0)),
+            );
+        });
+        hub.apply_wallet_event(&WalletEvent::TransactionDetected {
+            locked_outpoints: Vec::new(),
+            wallet_id: W.0,
+            record: Box::new(seen(&tx(1), TransactionContext::Mempool)),
+            balance: WalletCoreBalance::new(3 * COIN, COIN, 0, 0),
+            account_balances: BTreeMap::new(),
+            addresses_derived: Vec::new(),
+        });
+        assert_eq!(rereads.load(SeqCst), 1);
+        let b = hub.wallet_state(&W).unwrap().balances();
+        assert_eq!((b.confirmed, b.unconfirmed), (COIN, 0));
     }
 }

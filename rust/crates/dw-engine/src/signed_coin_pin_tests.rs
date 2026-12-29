@@ -488,10 +488,12 @@ fn returning_to_core_spends_only_the_held_coins_and_waits_for_confirmation() {
             ))
             .unwrap()
     };
+    // `another` is an idle denomination: ordinary money while no session
+    // runs. The returned coin waits for its block.
     mempool(&engine, &session, id, tx);
-    assert_eq!(core(), 0);
+    assert_eq!(core(), DENOM);
     mined(&engine, &session, id, TIP + 1, vec![tx.clone()]);
-    assert_eq!(core(), returned.received);
+    assert_eq!(core(), DENOM + returned.received);
 }
 
 /// What a session asks of the real wallet before it submits or signs a
@@ -839,6 +841,8 @@ fn return_from_mixing_pays_distinct_unissued_bip44_addresses_per_chunk() {
 #[test]
 fn return_from_mixing_falls_back_to_distinct_available_addresses_at_gap_limit() {
     let (_dir, engine, session, id) = engine_wallet();
+    engine.block_on(session.store_lookahead(id, 30));
+    let session = reopen(&engine, session);
     let mut pool_scripts = std::collections::HashSet::new();
     let current = engine
         .block_on(session.current_receive_address(id))

@@ -67,7 +67,14 @@ fn the_register_quote_waits_for_the_move_lock() {
     let grant = w.f.grant(2 * DASH);
     let (moved, quoted) = w
         .call(move |net, s, wallet, id| async move {
-            let moving = move_to_core(&*net, &s, &wallet, id, (one, &to, None), &grant);
+            let moving = move_to_core(
+                &*net,
+                &s,
+                &wallet,
+                id,
+                (one, (&to, crate::platform::MovePurpose::Own), None),
+                &grant,
+            );
             let quoting = async {
                 net.read_entered.notified().await;
                 let quote = register_quote(&*net, &s, &wallet, id, FUNDING);
@@ -154,11 +161,11 @@ impl World {
     }
 
     /// The reserve the quote gives for one input, as the network's version
-    /// prices it (a quote would refuse beside a pending create).
+    /// prices it (a quote would refuse beside a pending create): the
+    /// create's fee bound (#2276).
     fn reserve(&self) -> u64 {
         let keys = crate::platform::keys_policy::registration_specs().len();
-        crate::platform::registration_platform::REGISTER_FEE_BAND
-            * crate::platform::registration_platform::register_fee(self.net.version(), 1, keys)
+        crate::platform::registration_platform::register_metered(self.net.version(), 1, keys)
     }
 
     fn registers(&self) -> Vec<MoveRecord> {
@@ -380,6 +387,7 @@ fn a_held_creates_resign_keeps_its_rule_through_a_restart() {
     stored.as_object_mut().unwrap().remove("rule");
     db.set_setting_durable(&scope, &key, Some(&stored.to_string()))
         .unwrap();
+    drop(db);
     w.reopen();
     row.lease = Some(w.register_lease(20 * DASH, true));
     assert_eq!(w.registers()[0].rule, 0);
@@ -684,7 +692,8 @@ impl World {
             None => WithdrawAmount::All,
         };
         self.call(move |net, s, w, id| async move {
-            let ask = (amount, to.as_str(), exit_of.as_deref());
+            let to = (to.as_str(), crate::platform::MovePurpose::Own);
+            let ask = (amount, to, exit_of.as_deref());
             move_to_core(&*net, &s, &w, id, ask, &grant).await
         })
     }
@@ -875,10 +884,13 @@ fn a_partial_exit_of_a_two_input_create_is_refused_at_the_quote() {
     let (a, b) = (w.address(0), w.address(1));
     let (first, second) = if a < b { (a, b) } else { (b, a) };
     let keys = crate::platform::keys_policy::registration_specs().len();
-    let reserve = crate::platform::registration_platform::REGISTER_FEE_BAND
+    // Input 0 keeps the band for two inputs; the grant covers their bound.
+    let band = crate::platform::registration_platform::REGISTER_FEE_BAND
         * crate::platform::registration_platform::register_fee(w.net.version(), 2, keys);
+    let reserve =
+        crate::platform::registration_platform::register_metered(w.net.version(), 2, keys);
     let funding = 2 * DASH;
-    w.net.fund(first, reserve + funding / 2);
+    w.net.fund(first, band + funding / 2);
     w.net.fund(second, funding);
     let mut row = w.row(1);
     (row.funding, row.reserve) = (funding, reserve);

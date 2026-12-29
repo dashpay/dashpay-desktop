@@ -3,19 +3,25 @@
 // registered identity with contacts in every relation and channel state, pending requests in
 // both directions, and a notification journal.
 
-import type { ActivityFilterName, ChannelStateName, ContactActivityItem, ContactActivityPage, ContactDetailInfo, ContactList, ContactQueryArgs, ContactSectionName, ContactSortName, ContactSummaryInfo, AvatarSourceArgs, DashPayProfile, DashPayStartupInfo, DashPayEventInfo, DashPayStatus, EventKindName, IdentitySummary, RegistrationStatus, SyncLoopStatus, SyncPassReport, AddressSync, UserHit, UserRelation } from "../api/generated/types";
+import type { TipAddresses, TipKindName, ActivityFilterName, ChannelStateName, ContactActivityItem, ContactActivityPage, ContactDetailInfo, ContactList, ContactQueryArgs, ContactSectionName, ContactSortName, ContactSummaryInfo, AvatarSourceArgs, DashPayProfile, DashPayStartupInfo, DashPayEventInfo, DashPayStatus, EventKindName, IdentitySummary, RegistrationStatus, SyncLoopStatus, SyncPassReport, AddressSync, UserHit, UserRelation } from "../api/generated/types";
 import type { IdentitiesWorld } from "./identities";
 import type { PlatformCreateOutcome, PlatformRegisterPlan, ShieldedCreateOutcome } from "./registration";
 import type { CreditsWorld } from "./topup";
 import { FIXTURE_NOW, secs } from "./wallet";
 
 export interface DashPayWorld {
+  tips?: Record<string, TipAddresses>;
+  /** The kinds whose address in an own profile is not the wallet's, by identity. */
+  unowned?: Record<string, TipKindName[]>;
+  platformTipIndex?: number;
   status: DashPayStatus;
   startup: DashPayStartupInfo;
   identities: IdentitySummary[];
   registrations: RegistrationStatus[];
   /** The main identity's contacts, every relation but `stranger` and `isSelf`. */
   contacts: ContactDetailInfo[];
+  /** The owner each username last looked up was found with (`payment_words.rs` `ProvedNames`). */
+  provedNames?: Record<string, string>;
   /** What `search_users` / `resolve_user` find: the contacts plus a stranger and the wallet's own name. */
   directory: UserHit[];
   /** Each contact's requests by contact id: their Platform `$createdAt` in ms, theirs to the
@@ -29,6 +35,13 @@ export interface DashPayWorld {
   /** User lookups fail as with DAPI unreachable (`platform.unavailable`): `search_users`,
    * `resolve_user`, `verify_scanned` and a stranger's `eligibility`. */
   searchOffline: boolean;
+  /** Voted names (`homographSafe`) whose vote has closed since: nobody new gets in. */
+  closedVotes?: string[];
+  /** Voted names (`homographSafe`) the network blocked since. */
+  blockedNames?: string[];
+  /** Voted names (`homographSafe`) another identity asked for, and when (UNIX s) the wallet stops taking them on: their
+   * vote ends as much later as the engine's margin and Platform's rule put it (`voteClosesAt`). */
+  openVotes?: Record<string, number>;
   /** `contact_activity`'s payments by contact id, in any order (DP2-09). */
   activity: Record<string, ContactActivityItem[]>;
   /** Users on the network whose identity has no DashPay keys: `eligibility` answers
@@ -48,6 +61,10 @@ export interface DashPayWorld {
   /** DP1-09 D4 reversed: the next registration's temporary name is refused (registration_flow.rs
    * logs the failure and goes on to the contest). */
   temporaryRefused?: boolean;
+  /** An identity made elsewhere from this phrase, which the next start finds; `unreachable`: it
+   * cannot tell; `outOfReach`: it exists and is not found, said once; `notFound`: another device
+   * registered it with this wallet's notes, and every start is refused (registration_look.rs). */
+  elsewhere?: IdentitySummary | "unreachable" | "outOfReach" | "notFound";
   /** C-funding F3: each Platform-funded row's stored funding and plan, by draft. */
   platformPlans?: Record<string, PlatformRegisterPlan>;
   /** C-funding F10: what each next identity create from the Platform balance comes to, first
@@ -59,6 +76,8 @@ export interface DashPayWorld {
   /** DP1-10: top-up locks, stuck fundings, the own contest's read; none until a handler or a
    * scenario sets it (topup.ts `creditsOf`). */
   credits?: CreditsWorld;
+  /** The engine's `temporary_name` pref, where the main name is another. */
+  temporaryName?: string;
   /** DP4-02: the verified thumbnails `dashpay_avatar` hands over, base64 PNG by identity; an
    * identity not here shows its initials. None unless a scenario sets them. */
   avatars?: Record<string, string>;
@@ -75,6 +94,8 @@ export interface DashPayWorld {
   lastPass?: SyncPassReport;
   /** The wallet's last Platform-address pass; absent: done. */
   addresses?: AddressSync;
+  /** The last try at the contacts' accounts got nowhere (`contactsPaused`). */
+  contactsPaused?: boolean;
   /** `dashpay_sync_status` fails (the status bar's read of it). */
   syncStatusFails?: boolean;
   /** H-09: how a contact payment's `prepare` ends for a contact whose data is `unverified`, under
@@ -392,7 +413,7 @@ const ORDERS: Record<ContactSortName, (a: ContactSummaryInfo, b: ContactSummaryI
  * four characters the start of the identity id. */
 function matches(c: ContactSummaryInfo, text: string): boolean {
   const t = text.toLowerCase();
-  return [c.username, c.displayName, c.alias].some((v) => v?.toLowerCase().includes(t)) || (text.length >= 4 && c.contact.startsWith(text));
+  return [c.username, c.displayName, c.alias].some((v) => v?.toLowerCase().includes(t.replace(/^@/, ""))) || (text.length >= 4 && c.contact.startsWith(text));
 }
 
 /** What `dashpay_contacts` answers: the sections asked for (empty = all; each once, in the query's
@@ -602,6 +623,10 @@ export function registered(unverifiedContact?: keyof typeof IDENTITY): DashPayWo
     status: { kind: "ready", main: IDENTITY.alice },
     startup: startup("ready", IDENTITY.alice),
     identities: [aliceIdentity()],
+    tips: Object.fromEntries([IDENTITY.bob, IDENTITY.mallory].map(id => [id, {
+      revision: "1", core: "y" + "b".repeat(33), platform: "tdash1kq7r3m9x2v5c8n4z6w0e2t4y6u8p0s2a4d6f8h",
+      shielded: "tdash1z" + "p".repeat(76),
+    }])),
     registrations: [],
     contacts,
     requestTimes: requestTimesById,

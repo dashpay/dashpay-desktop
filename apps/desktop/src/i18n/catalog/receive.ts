@@ -2,6 +2,13 @@ import type { Tree } from "../core";
 
 export const receive = {
   copyAddress: "Copy address",
+  /** A phone's address is a button that copies it. */
+  copyAddressOf: "Copy the address {address}",
+  copyUsernameOf: "Copy the username {username}",
+  /** The OS share sheet, on a phone. */
+  share: "Share",
+  /** A phone's one primary action on Receive: the share sheet, with the payment link. */
+  shareAddress: "Share address",
   selector: {
     label: "Receive in",
     dash: "Dash",
@@ -9,7 +16,7 @@ export const receive = {
     shielded: "Shielded",
   },
   qr: {
-    tooLong: "Resulting URI too long, try to reduce the text for label / message.",
+    tooLong: "Too much text for a QR code. Shorten the label or message.",
     failed: "Could not draw the QR code: {error}",
     ofAddress: "QR code of {address}",
   },
@@ -20,7 +27,9 @@ export const receive = {
     linkNotReady: "The payment link is not ready yet.",
     copyLink: "Copy link",
     newAddress: "New address",
-    gapLimit: "Every address inside the gap limit is in use already. Wait for a payment to one of them.",
+    /** Under a phone's code while nothing has been paid to it. */
+    watching: "Waiting for a payment",
+    gapLimit: "All your new addresses are waiting for payments. Use one of them.",
   },
   platform: {
     title: "Your Platform address",
@@ -28,7 +37,7 @@ export const receive = {
     loading: "Loading Platform address",
     loadFailed: "Could not load the Platform address: {error}",
     /** Where a build keeps the Platform addresses off, in place of the address, its QR code and Copy. */
-    mainnetOff: "This version can't receive to a Platform address on this network. To receive Dash, use your Dash wallet address.",
+    mainnetOff: "Platform addresses don't work on this network yet. Use your Dash address.",
   },
   shielded: {
     title: "Your Shielded address",
@@ -76,6 +85,16 @@ export const receive = {
     hide: "Hide viewing key",
     screenWarning: "The key hides again when this window loses focus or the wallet locks.",
   },
+  /** A payment to the code on show, said in its place on a phone. */
+  moment: {
+    title: "Payment received",
+    /** A payment seen, not yet InstantSend-locked or confirmed: the payer can still take it back. */
+    seen: "Confirming {amount}",
+    seenDiscreet: "Confirming a payment",
+    /** A payment that can no longer land: double-spent, abandoned or not accepted. */
+    dead: "{amount} not received",
+    deadDiscreet: "A payment was not received",
+  },
   request: {
     title: "Request payment",
     intro: "All fields are optional.",
@@ -84,16 +103,27 @@ export const receive = {
     label: "Label",
     amount: "Amount ({unit})",
     amountPlaceholder: "Any amount",
-    amountZero: "The amount must be larger than 0, or empty.",
+    amountZero: "Enter an amount above 0, or leave it empty.",
     message: "Message",
     includeUsername: "Include my username in this request",
     clear: "Clear",
-    loadingUsername: "Loading username preference.",
+    loadingUsername: "Loading…",
     enterAmount: "Enter an amount first.",
-    create: "Create request",
+    create: "Create",
+    /** A phone's one optional row for what the request is for (its message), and its sheet. */
+    note: "Note",
+    /** Under the phone's Note: the note travels in the request's link and code. */
+    noteHint: "The payer sees this.",
+    /** The phone's row that opens this form in a sheet. */
+    phoneTitle: "Request an amount",
   },
   sheet: {
-    title: "Request payment to {to}",
+    /** The address is the sheet's content, not its title. */
+    title: "Payment request",
+    /** A phone's one action under the request's code. */
+    share: "Share request",
+    /** A phone removes a request from its sheet. */
+    remove: "Remove request",
     qrLabel: "QR code of the payment request to {address}",
     link: "Link",
     copyLink: "Copy payment link",
@@ -108,10 +138,11 @@ export const receive = {
     username: "DashPay username",
   },
   list: {
-    title: "Requested payments",
+    title: "Requests",
     loadFailed: "Could not load the requests: {error}",
     loading: "Loading requests…",
-    empty: "Requests you create show up here.",
+    empty: "Ask for an amount with a code or a link, and see here when it's paid.",
+    /** A phone's empty list says what the feature is (W4). */
     date: "Date",
     label: "Label",
     message: "Message",
@@ -120,6 +151,8 @@ export const receive = {
     noLabel: "(no label)",
     noMessage: "(no message)",
     noAmount: "(no amount requested)",
+    /** A phone's row for a request with no label. */
+    anyAmount: "Any amount",
     show: "Show",
     removeLabel: "Remove the request {request}",
     remove: "Remove",

@@ -94,5 +94,6 @@
       "current": []
     }
   ],
-  "votes_allowed": 5
+  "votes_allowed": 5,
+  "next_cursor": null
 }

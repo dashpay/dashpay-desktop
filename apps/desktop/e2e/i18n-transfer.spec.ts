@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { authorize, fixtureUrl, openTransfer, THEMES, trackPageErrors, type Theme, type TransferRoute } from "./helpers";
+import { authorize, fixtureUrl, keepToast, openTransfer, FUNCTIONAL_THEMES, transferSourceNotOffered, trackPageErrors, type Theme, type TransferRoute } from "./helpers";
 import { checkArea, PSEUDO } from "./pseudo";
 import { hold } from "./transfer";
 
@@ -11,7 +11,7 @@ import { hold } from "./transfer";
 const SHIELDED_ADDRESS = "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2";
 
 /** Formatted Dash amounts shown as plain strings ("0.5 tDASH", "+0.001 tDASH"), and addresses. */
-const DATA = [/^\+?[\p{Nd}.,٫٬\s•*#]+ (t?DASH|mDASH|μDASH|duffs)$/u, /^[Xy][1-9A-HJ-NP-Za-km-z]{25,34}$/, /^tdash1[0-9a-z]+$/];
+const DATA = [/^\+?[\p{Nd}.,٫٬\s•*#<\u2066\u2069]+ (t?DASH|mDASH|μDASH|duffs)$/u, /^[Xy][1-9A-HJ-NP-Za-km-z]{25,34}$/, /^tdash1[0-9a-z]+$/];
 
 /** Still English, from TransferSheet.tsx's route header: the hidden " to " between the two pools
  * (needs a whole-sentence key). */
@@ -82,8 +82,8 @@ async function maxBelow(page: Page, route: "coreToShielded" | "coreToPlatform", 
 /** Confirm, the passphrase, and the route's result. */
 async function run(page: Page, route: Exclude<TransferRoute, "coreToMixing">, toast = false) {
   await confirm(page, route);
-  await page.getByTestId(GO[route]).click();
-  await authorize(page);
+  if (toast) await keepToast(page);
+  await authorize(page, page.getByTestId(GO[route]));
   if (toast) {
     await expect(page.getByTestId("toast")).toBeVisible();
     await page.mouse.move(0, 0);
@@ -144,8 +144,7 @@ const STATES: Record<string, State> = {
   "form-platform-empty": {
     scenario: "platform-empty",
     go: async (page) => {
-      await openTransfer(page, "platformToCore");
-      await expect(page.getByTestId("transfer-unavailable")).toBeVisible();
+      await transferSourceNotOffered(page, "platform");
     },
   },
   "form-shieldedToPlatform": { scenario: "funded", go: (page) => typed(page, "shieldedToPlatform", "0.5") },
@@ -189,6 +188,8 @@ const STATES: Record<string, State> = {
   "shielded-max-none": { scenario: "transfer-max-none", routeHeader: true, go: async (page) => { await openTransfer(page, "coreToShielded"); await expect(page.getByTestId("transfer-max")).toBeDisabled(); } },
   "shielded-done": { scenario: "funded", routeHeader: true, go: (page) => run(page, "coreToShielded") },
   "shielded-refused": { scenario: "transfer-shielded-refused", routeHeader: true, go: (page) => run(page, "coreToShielded") },
+  "shielded-will-be-sent": { scenario: "transfer-shielded-will-be-sent", routeHeader: true, go: (page) => run(page, "coreToShielded") },
+  "shielded-will-be-sent-step": { scenario: "transfer-shielded-will-be-sent-step", routeHeader: true, go: (page) => run(page, "coreToShielded") },
   "shielded-waiting": {
     scenario: "transfer-shield-waiting",
     roots: ["toast"],
@@ -207,8 +208,8 @@ const STATES: Record<string, State> = {
     go: async (page) => {
       await hold(page, "platform_fund");
       await confirm(page, "coreToPlatform");
-      await page.getByTestId("platform-fund-go").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("platform-fund-go"));
+      await page.getByTestId("platform-fund-details-toggle").click();
       await expect(page.getByTestId("platform-fund-progress")).toBeVisible();
     },
   },
@@ -244,13 +245,13 @@ const STATES: Record<string, State> = {
     go: async (page) => {
       await hold(page, "shield_from_core");
       await confirm(page, "coreToShielded");
-      await page.getByTestId("shielded-go").click();
-      await authorize(page);
-      await expect(page.getByTestId("shielded-progress")).toBeVisible();
+      await authorize(page, page.getByTestId("shielded-go"));
+      await expect(page.getByTestId("shielded-progress")).toHaveCount(1);
       await page.keyboard.press("Escape");
       await expect(page.getByTestId("transfer-sheet")).toHaveCount(0);
       await page.getByTestId("shortcut-transfer").click();
       await expect(page.getByTestId("transfer-body")).toHaveAttribute("data-route", "coreToShielded");
+      await page.getByTestId("shielded-details-toggle").click();
       await expect(page.getByTestId("shielded-progress")).toBeVisible();
     },
   },
@@ -286,7 +287,7 @@ const STATES: Record<string, State> = {
   },
 };
 
-for (const theme of THEMES)
+for (const theme of FUNCTIONAL_THEMES)
   for (const pseudo of PSEUDO)
     for (const [name, state] of Object.entries(STATES))
       test(`Transfer ${name} shows only catalog text under ${pseudo[0]}, fits, and passes axe, ${theme}`, async ({ page }, info) => {
@@ -380,7 +381,7 @@ test.describe("amounts keep their order under ar-XB", () => {
     await inOrder(page.getByTestId("transfer-picker-mixed").locator(".transfer-end-balance"), "the Mixed balance");
   });
 
-  test("Not enough spendable Dash: the amount comes before its unit", async ({ page }) => {
+  test("More than your Dash balance: the amount comes before its unit", async ({ page }) => {
     await open(page);
     await openTransfer(page, "coreToPlatform");
     await page.getByTestId("transfer-amount").fill("1000");

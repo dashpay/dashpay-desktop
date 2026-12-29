@@ -72,7 +72,7 @@ new prompt (D6):
 
 | Row | Binds to | Range | Parity |
 |---|---|---|---|
-| Enable CoinJoin features | `enabled`; off stops every wallet's mixing (`stopReason = disabled`) | — | QT-046 |
+| Enable CoinJoin features | `enabled` (default off); off stops every wallet's mixing (`stopReason = disabled`) | — | QT-046 |
 | Mixing level: Intermediate (4 rounds) / Advanced (8 rounds) / Custom | `rounds` (D2) | — | AND (`CoinJoinMode`) |
 | Mixing rounds | `rounds` | 2–16 | QT-046 |
 | Target balance (DASH) | `targetAmountDash` | 2–21,000,000 | QT-046 |

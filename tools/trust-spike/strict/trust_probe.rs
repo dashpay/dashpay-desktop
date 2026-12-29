@@ -100,6 +100,9 @@ impl ContextProvider for Probe {
             })
         });
         let lookup_ms = asked.elapsed().as_secs_f64() * 1000.0;
+        // Before the trusted lookup, which can take seconds: `since_start`
+        // is the row's write time.
+        let asked_at = self.log.1.elapsed().as_secs_f64();
         let trusted = tokio::task::block_in_place(|| {
             self.trusted
                 .get_quorum_public_key(quorum_type, quorum_hash, height)
@@ -119,7 +122,8 @@ impl ContextProvider for Probe {
         let mut row = json!({
             "kind": "lookup", "round": round, "read": read,
             "type": quorum_type, "hash": hex::encode(quorum_hash), "height": height,
-            "lookup_ms": lookup_ms, "header_tip": hdr_tip, "mn_height": mn_height,
+            "lookup_ms": lookup_ms, "asked_at": asked_at,
+            "header_tip": hdr_tip, "mn_height": mn_height,
             "mn_state": mn_state,
         });
         let served = match &spv_r {

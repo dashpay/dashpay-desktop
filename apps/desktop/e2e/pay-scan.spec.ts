@@ -47,7 +47,7 @@ test("IOS-043 Scan QR on Pay: an image's payment link prefills Pay; a bare addre
   await expect(page.getByTestId("pay-message")).toHaveValue("my note");
   // Scanning only fills the form: the amount stays editable, and nothing goes without Confirm.
   const amount = page.getByTestId("pay-amount");
-  await expect(amount).toHaveValue("0.25000000");
+  await expect(amount).toHaveValue("0.25");
   await expect(page.getByTestId("pay-address")).toBeFocused();
   await amount.fill("0.3");
   const sent = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "draft_prepare" || c === "draft_broadcast").length);

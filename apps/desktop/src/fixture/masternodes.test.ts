@@ -10,8 +10,18 @@ import * as cmd from "../api/generated/commands";
 import type { AppEvent } from "../api/generated/commands";
 import { installFixture } from "./index";
 import type { UpdateRegistrarRequest, MnRegistrationRequest } from "../api/generated/types";
+import { withdrawalRequest } from "../masternodes/withdraw";
+import { candidates, holdsRewards } from "../masternodes/withdrawAll";
 import {
   CLUB,
+  DEPOT,
+  EXITED,
+  KEY_EXITED_OWNER,
+  EVONODE_KEY_FILE,
+  GUILD,
+  KEY_DEPOT_OWNER,
+  KEY_DEPOT_PAYOUT,
+  rewardAddressOf,
   DISSOLVE_PENALTY,
   DUP_NODE_ID,
   DUP_OPERATOR_KEY,
@@ -72,6 +82,9 @@ const SCENARIOS: ScenarioName[] = [
   "mn-track-locked",
   "mn-track-voting",
   "mn-track-voting-locked",
+  "mn-evonodes",
+  "mn-evonodes-keys",
+  "mn-evonode-exited",
   "mn-keys",
   "reg",
   "reg-preview-changes",
@@ -346,7 +359,7 @@ describe("fixture masternodes: track and keys", () => {
         () => cmd.mnMasternode(W, CLUB),
         () => cmd.mnFind("198.51.100.21"),
         () => cmd.governanceVotingMasternodes(W, "ab".repeat(32)),
-        () => cmd.governanceContestedNames(W),
+        () => cmd.governanceContestedNames(W, null),
       ].map((read) => read().catch((e: unknown) => e)),
     );
     const text = JSON.stringify(reads).toLowerCase();
@@ -405,6 +418,143 @@ describe("fixture masternodes: track and keys", () => {
     await expect(cmd.mnEvonodeCredits(OLD)).rejects.toMatchObject({ code: "masternodes.not_found" });
     await expect(cmd.mnEvonodeCredits(SPARE)).rejects.toMatchObject({ code: "masternodes.not_evonode" });
     await expect(cmd.mnEvonodeCredits(FRIEND)).rejects.toMatchObject({ code: "masternodes.no_identity" });
+  });
+});
+
+describe("fixture masternodes: import keys and withdraw all (key_import.rs)", () => {
+  it("stores each key for the masternode its line names or Platform finds, tracking it first", async () => {
+    install("mn-evonodes");
+    const seen = await events();
+    const rows = await cmd.mnImportKeys(EVONODE_KEY_FILE, false);
+    for (const row of rows) expectShape("KeyImportLine", row);
+    expect(rows.map((r) => [r.line, r.proTxHash, r.result, r.roles, r.tracked])).toEqual([
+      [2, CLUB, "added", ["payout"], false],
+      [3, DEPOT, "added", ["owner"], true],
+      [4, DEPOT, "added", ["payout"], false],
+      [5, GUILD, "added", ["owner"], true],
+      [6, null, "invalid", [], false],
+    ]);
+    expect(seen).toEqual([{ kind: "masternodes", network: "testnet" }]);
+    expect(JSON.stringify(rows)).not.toContain(KEY_DEPOT_OWNER);
+    const tracked = (await cmd.mnList(W)).masternodes.filter((r) => r.tracked).map((r) => [r.proTxHash, r.kind]);
+    expect(tracked).toEqual([[CLUB, "evonode"], [DEPOT, "evonode"], [GUILD, "evonode"]]);
+    // The same file again stores nothing and sends no event.
+    expect((await cmd.mnImportKeys(EVONODE_KEY_FILE, false)).map((r) => r.result)).toEqual(["already_added", "already_added", "already_added", "already_added", "invalid"]);
+    expect(seen).toHaveLength(1);
+    expect((await cmd.mnImportKeysFile(false))?.map((r) => r.result)).toEqual(["already_added", "already_added", "already_added", "already_added", "invalid"]);
+  });
+
+  it("reads a hash before or after its key, and says what it could not place", async () => {
+    const f = install("mn-evonodes");
+    const unknown = "ab".repeat(32);
+    const rows = await cmd.mnImportKeys(
+      [`${DEPOT} ${KEY_DEPOT_OWNER}`, `${KEY_OTHER}:${DEPOT}`, KEY_OTHER, `${KEY_OWNER}:${unknown}`, `${unknown}:${KEY_OWNER}`, `${KEY_VOTING},${CLUB}`, `${KEY_OTHER};${CLUB};${CLUB}`].join("\r\n"),
+      false,
+    );
+    // A row names a hash only once it is a masternode's: a hex key written in its place is never repeated.
+    expect(rows.map((r) => [r.line, r.proTxHash, r.result, r.roles])).toEqual([
+      [1, DEPOT, "added", ["owner"]],
+      [2, DEPOT, "no_role", []],
+      [3, null, "not_found", []],
+      [4, null, "unknown_masternode", []],
+      [5, null, "unknown_masternode", []],
+      [6, CLUB, "added", ["voting"]],
+      [7, null, "invalid", []],
+    ]);
+    expect(JSON.stringify(rows)).not.toContain(KEY_OWNER);
+    // Another key for a role a key holds is never stored over it.
+    expect((await cmd.mnImportKeys(`${KEY_DEPOT_PAYOUT}:${DEPOT}`, false)).map((r) => r.result)).toEqual(["added"]);
+    f.world.masternodes.expected[DEPOT] = { owner: keyId(KEY_OTHER), payout: keyId(KEY_DEPOT_PAYOUT) };
+    expect((await cmd.mnImportKeys(`${KEY_OTHER}:${DEPOT}`, false)).map((r) => [r.result, r.roles])).toEqual([["key_exists", ["owner"]]]);
+  });
+
+  it("looks an unlisted hash up on Platform only on the user's word, and tracks what its owner identity proves", async () => {
+    install("mn-evonode-exited");
+    await expect(cmd.mnTrack(EXITED, null)).rejects.toMatchObject({ code: "masternodes.not_found" });
+    // Its hash is no masternode the wallet knows, and its keys were given at registration, which Platform's key
+    // index doesn't hold: nothing is read by id, and no row names the value.
+    const line = `${KEY_EXITED_OWNER}:${EXITED}`;
+    expect((await cmd.mnImportKeys(line, false)).map((r) => [r.proTxHash, r.result])).toEqual([[null, "unknown_masternode"]]);
+    expect((await cmd.mnImportKeys(KEY_EXITED_OWNER, false)).map((r) => [r.proTxHash, r.result])).toEqual([[null, "not_found"]]);
+    expect((await cmd.mnList(W)).masternodes.map((r) => r.proTxHash)).toEqual([CLUB]);
+    // Two 64-hex values: nothing tells the key from the hash, so neither is read by id, even on that word.
+    for (const text of [`${KEY_OTHER}:${EXITED}`, `${EXITED}:${KEY_OTHER}`]) expect((await cmd.mnImportKeys(text, true)).map((r) => [r.proTxHash, r.result])).toEqual([[null, "unknown_masternode"]]);
+    expect((await cmd.mnList(W)).masternodes.map((r) => r.proTxHash)).toEqual([CLUB]);
+    expect((await cmd.mnImportKeys(line, true)).map((r) => [r.proTxHash, r.result, r.roles, r.tracked])).toEqual([[EXITED, "added", ["owner"], true]]);
+    const row = (await cmd.mnList(W)).masternodes.find((r) => r.proTxHash === EXITED)!;
+    expect(row).toMatchObject({ kind: null, tracked: true, mine: false, service: null });
+    expect(holdsRewards(row)).toBe(true);
+    expect(candidates([row])).toHaveLength(1);
+    const quote = await cmd.mnWithdrawalQuote(W, EXITED);
+    expect(quote).toMatchObject({ claimableCredits: "9300000000", ownerKey: { source: { kind: "attached_owner" } }, payoutKey: null });
+    // On that word a hash Platform keeps no owner identity for is still no masternode.
+    expect((await cmd.mnImportKeys(`${KEY_EXITED_OWNER}:${"ab".repeat(32)}`, true)).map((r) => [r.proTxHash, r.result])).toEqual([[null, "unknown_masternode"]]);
+  });
+
+  it("confirms an unlisted hash by Platform's key index when the key was added after registration", async () => {
+    const f = install("mn-evonode-exited");
+    f.world.masternodes.indexed = [EXITED];
+    // Written either way round, and the key alone: the index names the masternode holding the key.
+    expect((await cmd.mnImportKeys(`${EXITED}:${KEY_EXITED_OWNER}`, false)).map((r) => [r.proTxHash, r.result, r.tracked])).toEqual([[EXITED, "added", true]]);
+    expect((await cmd.mnImportKeys(KEY_EXITED_OWNER, false)).map((r) => [r.proTxHash, r.result])).toEqual([[EXITED, "already_added"]]);
+  });
+
+  it("refuses an empty or oversized list and a locked vault, and waits for Platform", async () => {
+    const f = install("mn-evonodes");
+    for (const text of ["", "# nothing\n\n", `${KEY_OTHER}\n`.repeat(501)]) await expect(cmd.mnImportKeys(text, false)).rejects.toMatchObject({ code: "invalid_argument" });
+    f.world.masternodes.platformDown = true;
+    expect((await cmd.mnImportKeys(EVONODE_KEY_FILE, false)).map((r) => r.result)).toEqual(["unavailable", "unavailable", "unavailable", "unavailable", "invalid"]);
+    expect((await cmd.mnList(W)).masternodes.filter((r) => r.tracked).map((r) => r.proTxHash)).toEqual([CLUB]);
+    f.world.masternodes.platformDown = false;
+    f.world.masternodes.keyFile = null;
+    expect(await cmd.mnImportKeysFile(false)).toBeNull();
+    f.world.lock = { ...f.world.lock, state: "locked" };
+    await expect(cmd.mnImportKeys(EVONODE_KEY_FILE, false)).rejects.toMatchObject({ code: "vault.locked" });
+  });
+
+  it("withdraws from every imported evonode under grants of one credential check", async () => {
+    const { masternodes: m } = install("mn-evonodes-keys").world;
+    const quotes = await Promise.all([CLUB, DEPOT, GUILD].map((hash) => cmd.mnWithdrawalQuote(W, hash)));
+    expect(quotes.map((q) => [!!q.ownerKey, !!q.payoutKey])).toEqual([[false, true], [true, true], [true, false]]);
+    const requests = quotes.map((q) => withdrawalRequest(q, q.payoutKey ? "payout" : "owner", q.claimableCredits, q.payoutDestination?.kind === "fixed" ? q.payoutDestination.address : "")!);
+    const reviews = await Promise.all(requests.map((request) => cmd.mnReviewWithdrawal(request)));
+    const grants = await cmd.authorizeSet(reviews.map((r) => r.purpose), W, PASS);
+    expect(grants).toHaveLength(3);
+    // A grant signs for its own evonode only.
+    await expect(cmd.mnWithdrawCredits(W, requests[1], null, grants[0].id)).rejects.toMatchObject({ code: "platform.grant_invalid" });
+    const records = [];
+    for (const [i, request] of requests.entries()) records.push(await cmd.mnWithdrawCredits(W, request, null, grants[i].id));
+    expect(records.map((r) => [r.proTxHash, r.key, r.state, r.destination])).toEqual([
+      [CLUB, "payout", "sent", m.rewardAddress],
+      [DEPOT, "payout", "sent", rewardAddressOf(m, DEPOT)],
+      [GUILD, "owner", "sent", rewardAddressOf(m, GUILD)],
+    ]);
+    expect(new Set(records.map((r) => r.destination)).size).toBe(3);
+    await expect(cmd.mnWithdrawCredits(W, requests[0], null, grants[0].id)).rejects.toMatchObject({ code: "masternodes.withdrawal_pending" });
+  });
+
+  it("blocks an owner-key withdrawal in the fixture when the payout is known to be P2SH", async () => {
+    const { masternodes: m } = install("mn-evonodes-keys").world;
+    m.p2shPayouts = [GUILD];
+    const quote = await cmd.mnWithdrawalQuote(W, GUILD);
+    expect(quote.ownerDestination).toEqual({ kind: "checking", reason: "owner_payout_p2sh" });
+    expect(withdrawalRequest(quote, "owner", quote.claimableCredits, "")).toBeNull();
+    const staleRequest = {
+      proTxHash: GUILD, credits: quote.claimableCredits, feeCredits: quote.feeCredits,
+      target: { key: "owner" as const, reviewedAddress: rewardAddressOf(m, GUILD) },
+    };
+    const { purpose } = await cmd.mnReviewWithdrawal(staleRequest);
+    const [grant] = await cmd.authorizeSet([purpose], W, PASS);
+    await expect(cmd.mnWithdrawCredits(W, staleRequest, null, grant.id)).rejects.toMatchObject({ code: "masternodes.withdrawal_destination_checking" });
+  });
+});
+
+describe("fixture masternodes: a Platform newer than the app", () => {
+  it("holds the owner key only", async () => {
+    const { masternodes: m } = install("mn-evonodes-keys").world;
+    m.newerPlatform = true;
+    expect((await cmd.mnWithdrawalQuote(W, GUILD)).ownerDestination).toEqual({ kind: "checking", reason: "unknown_protocol" });
+    expect((await cmd.mnWithdrawalQuote(W, CLUB)).payoutDestination).toMatchObject({ kind: "fixed" });
   });
 });
 

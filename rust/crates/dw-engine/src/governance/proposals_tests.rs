@@ -115,7 +115,7 @@ fn props(mode: Mode) -> Props {
 fn props_on(f: Fixture, mode: Mode) -> Props {
     f.session.hub.tracker().set_tip_height(TIP);
     let rt = &f.session.governance;
-    rt.manual_ticks.store(true, Ordering::SeqCst);
+    f.engine.block_on(rt.only_manual_ticks());
     rt.set_enabled_flag(true);
     {
         let mut p = rt.shared.progress();
@@ -1602,8 +1602,8 @@ fn a_tick_reads_the_history_once_and_never_for_settled_proposals() {
 }
 
 /// Rows 59 and 65: a fee mined in a block a fork replaced, with no event
-/// announcing it, has no depth once the truncation is found, so its coins
-/// are an unseen fee's again.
+/// announcing it, has no depth once the truncation is found, and is an
+/// unconfirmed payment of the wallet.
 #[test]
 fn a_fee_in_a_replaced_block_has_no_depth_after_a_silent_truncation() {
     use platform_wallet::key_wallet_manager::WalletInterface;
@@ -1627,14 +1627,14 @@ fn a_fee_in_a_replaced_block_has_no_depth_after_a_silent_truncation() {
         wm.write().await.truncate_above(TIP - 10).unwrap();
     });
     let guard = f.engine.block_on(f.session.replay_guard(wallet, 0));
-    let inputs: HashSet<OutPoint> = fee.input.iter().map(|i| i.previous_output).collect();
-    let after = held(&p);
+    let after = super::fee_statuses(&f.session, &wallet, &[&fee], TIP)[0];
     eprintln!(
-        "ROW5965 fee mined at {}, silent truncation to {}: guard {guard:?}, unseen fee inputs {after:?}",
+        "ROW5965 fee mined at {}, silent truncation to {}: guard {guard:?}, fee {after:?}",
         TIP - 5,
         TIP - 10
     );
-    assert_eq!(after, inputs, "the fee keeps its depth");
+    assert_eq!(after, (Some(0), false), "the fee keeps its depth");
+    assert!(held(&p).is_empty(), "the wallet has the fee");
 }
 
 /// MG-06 D26 (issue #148): `e` is the refusal of a draft named as a
@@ -1930,4 +1930,29 @@ fn a_create_during_the_first_hand_off_is_refused_naming_it() {
     release.store(true, Ordering::SeqCst);
     assert!(p.f.engine.block_on(create).unwrap().is_err());
     assert!(p.rows().is_empty(), "a definitely unsent fee takes its row");
+}
+
+/// Pay's re-read of the figures (`preview_proposal`) against a read that
+/// never comes back (the session slot its estimate waits for is held): it
+/// ends `platform.timeout` at the read budget, not when the read would.
+#[test]
+fn the_proposal_preview_ends_at_the_read_budget_against_a_stuck_read() {
+    let p = props(Mode::Accept);
+    *p.f.session.platform.read_budget.lock().unwrap() = Some(Duration::from_millis(300));
+    let holds = Arc::new(crate::coins::GateHolds::default());
+    let stuck = Arc::new(crate::coins::TestPause::default());
+    *holds.entering.lock().unwrap() = Some(Arc::clone(&stuck));
+    let started = Instant::now();
+    let preview =
+        crate::coins::GATE_HOLDS.scope(holds, p.gov.preview_proposal(p.f.wallet, draft()));
+    let ended =
+        p.f.engine
+            .block_on(async { tokio::time::timeout(Duration::from_secs(20), preview).await });
+    let took = started.elapsed();
+    let reached = stuck.reached.load(Ordering::SeqCst);
+    stuck.release.notify_one();
+    let ended = ended.expect("the preview waited for the stuck read");
+    assert_eq!(ended.unwrap_err().code(), "platform.timeout");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(reached, "the read was stuck");
 }

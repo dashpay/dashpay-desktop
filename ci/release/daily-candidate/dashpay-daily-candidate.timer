@@ -1,0 +1,9 @@
+[Unit]
+Description=Hourly check for the day's DashPay Desktop release candidate
+
+[Timer]
+OnCalendar=*-*-* *:35:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -7,7 +7,9 @@ import { useQuery } from "@tanstack/react-query";
 import type { NetworkInfo, Recipient } from "../../api/generated/types";
 import { useBackend } from "../../api/queries";
 import { useDebounced } from "../../app/useDebounced";
+import { AmountInput } from "../../components/AmountInput";
 import { DashButton } from "../../components/basics";
+import { SwitchInput } from "../../components/adaptive";
 import { FiatSecondary, FiatToggle } from "../../fiat/entry";
 import type { useDisplay } from "../../format/display";
 import { useT } from "../../i18n";
@@ -115,21 +117,20 @@ export function MoreRecipient({
       >
         {(p) => (
           <span className="amount-entry">
-            <input
+            <AmountInput
               {...p}
               data-testid={`pay-more-${number}-amount`}
               value={fiat.value}
-              inputMode="decimal"
               autoComplete="off"
               placeholder={fiat.placeholder}
-              onChange={(e) => fiat.onChange(e.target.value)}
+              onValue={fiat.onChange}
             />
             <FiatToggle entry={fiat} shown={shown} testId={`pay-more-${number}-amount-toggle`} />
           </span>
         )}
       </FormField>
       <label className="checkbox-row">
-        <input type="checkbox" data-testid={`pay-more-${number}-subtract-fee`} checked={row.subtractFee} onChange={(e) => onSubtractFee(e.target.checked)} />
+        <SwitchInput data-testid={`pay-more-${number}-subtract-fee`} checked={row.subtractFee} onChange={(e) => onSubtractFee(e.target.checked)} />
         {t("pay.form.subtractFee")}
       </label>
       <FormField label={t("pay.toAddress.label")} hint={t("pay.toAddress.labelHint")}>

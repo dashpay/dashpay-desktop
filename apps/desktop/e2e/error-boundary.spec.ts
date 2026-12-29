@@ -5,6 +5,7 @@ import { seriousAxeViolations } from "./axe";
 import { CONNECT_LINKS, deliverConnect, quoted } from "./connect";
 import { authorize, fixtureUrl, openTransfer, THEMES, trackPageErrors } from "./helpers";
 import { PSEUDO, untranslated } from "./pseudo";
+import { holdLock } from "./paymentAtLock";
 
 // Issue #2038: a render-time error in a screen, sheet, popover or shell must show a recoverable
 // error state instead of unmounting the whole React tree into a blank window, while keeping
@@ -72,7 +73,7 @@ test.describe("React error boundaries", () => {
     const screenError = page.getByTestId("screen-error");
     await expect(screenError).toBeVisible();
     await expect(screenError).toContainText("Something went wrong on this screen");
-    await expect(screenError).toContainText("Any action already started continues in the background");
+    await expect(screenError).toContainText("Anything already started keeps running");
     await expect(screenError).not.toContainText("Your wallet and funds are not affected");
 
     // Technical details show allowlisted scope/kind/component stack only, without writable Error.stack basenames/positions, raw messages or URLs.
@@ -362,11 +363,14 @@ test.describe("React error boundaries", () => {
 
     // Once locking succeeds, Reload window locks the vault first and then reboots cleanly.
     await page.evaluate(() => window.__dwFixture!.fail("lock", null));
-    const releaseLock = await hold(page, "lock");
-    const nav = page.waitForNavigation();
+    const lock = await holdLock(page);
+    let reloaded = false;
+    const nav = page.waitForNavigation().then(() => (reloaded = true));
     await page.getByTestId("app-error-reload-window").click();
-    await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "lock").length)).toBe(2);
-    await releaseLock();
+    await lock.asked();
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 300)));
+    expect(reloaded).toBe(false);
+    await lock.release();
     await nav;
     await page.getByTestId("hero").waitFor();
     expect(errors).toEqual([]);
@@ -425,20 +429,19 @@ test.describe("React error boundaries", () => {
     await page.locator("[data-testid=connect-body]:not([data-phase=loading])").waitFor();
     await quoted(page);
 
-    await page.getByTestId("connect-approve").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("connect-approve"));
     await expect(page.getByTestId("connect-body")).toHaveAttribute("data-phase", "approving");
     await expect(page.getByTestId("connect-steps")).toBeVisible();
 
     await releaseOwner();
 
-    // While approving, the fallback cannot be closed and omits "or close this panel".
+    // While approving, the fallback cannot be closed and omits "or close it".
     const sheetError = page.getByTestId("sheet-error");
     await expect(sheetError).toBeVisible();
     await expect(page.getByTestId("sheet-error-close")).toHaveCount(0);
     await expect(sheetError.locator(".sheet-close")).toBeDisabled();
-    await expect(sheetError).toContainText("Try again to restore it.");
-    await expect(sheetError).not.toContainText("or close this panel");
+    await expect(sheetError).toContainText("Anything already started keeps running. Try again.");
+    await expect(sheetError).not.toContainText("or close it");
 
     // Pressing Escape must not dismiss the fallback while the approval is in flight.
     await page.keyboard.press("Escape");
@@ -510,8 +513,7 @@ test.describe("React error boundaries", () => {
     await page.locator("[data-testid=connect-body]:not([data-phase=loading])").waitFor();
     await quoted(page);
 
-    await page.getByTestId("connect-approve").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("connect-approve"));
     await expect(page.getByTestId("connect-send-failed")).toBeVisible();
 
     const releaseRetry = await hold(page, "app_connect_retry_send");
@@ -566,8 +568,7 @@ test.describe("React error boundaries", () => {
     await page.locator("[data-testid=connect-body]:not([data-phase=loading])").waitFor();
     await quoted(page);
 
-    await page.getByTestId("connect-approve").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("connect-approve"));
     await expect(page.getByTestId("connect-body")).toHaveAttribute("data-phase", "approving");
     await releaseOwner();
 
@@ -602,8 +603,7 @@ test.describe("React error boundaries", () => {
     await openTransfer(page, "coreToPlatform");
     await page.getByTestId("transfer-amount").fill("1");
     await page.getByTestId("transfer-continue").click();
-    await page.getByTestId("platform-fund-go").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("platform-fund-go"));
 
     // Wait until platform_fund handler has pushed the settled activity row, then corrupt `estimated`
     // (read only by PlatformFundSheet's settled Outcome, not Home's History list) so rendering the
@@ -654,8 +654,7 @@ test.describe("React error boundaries", () => {
     await openTransfer(page, "coreToPlatform");
     await page.getByTestId("transfer-amount").fill("1");
     await page.getByTestId("transfer-continue").click();
-    await page.getByTestId("platform-fund-go").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("platform-fund-go"));
 
     await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.pending.platform!.activity[0]?.id?.startsWith("fund-") ?? false)).toBe(true);
     await page.evaluate(() => {
@@ -884,7 +883,7 @@ test.describe("React error boundaries", () => {
     await page.goto(fixtureUrl("no-wallet-backup-file", "light"));
     await page.getByTestId("onboarding-welcome").waitFor();
 
-    // Make the inspected backup file's walletCount pass async importPlan() (which reads it 3 times)
+    // Make the inspected backup file's walletCount pass async importPlan() (which reads it 2 times)
     // and throw TypeError when RestoreFile renders fileKindText() inside Onboarding.
     await page.evaluate(() => {
       for (const file of Object.values(window.__dwFixture!.world.settings.files)) {
@@ -892,7 +891,7 @@ test.describe("React error boundaries", () => {
         Object.defineProperty(file.info, "walletCount", {
           configurable: true,
           get() {
-            if (++reads > 3) throw new TypeError("corrupt backup metadata");
+            if (++reads > 2) throw new TypeError("corrupt backup metadata");
             return 2;
           },
         });
@@ -905,8 +904,8 @@ test.describe("React error boundaries", () => {
     await expect(sheetError).toBeVisible();
     await expect(page.getByTestId("sheet-error-close")).toHaveCount(0);
     await expect(sheetError.locator(".sheet-close")).toBeDisabled();
-    await expect(sheetError).toContainText("Try again to restore it.");
-    await expect(sheetError).not.toContainText("or close this panel");
+    await expect(sheetError).toContainText("Anything already started keeps running. Try again.");
+    await expect(sheetError).not.toContainText("or close it");
     expect(await seriousAxeViolations(page)).toEqual([]);
 
     // Opening About over onboarding must make the onboarding error fallback inert.

@@ -679,6 +679,12 @@ impl CountingFundingSigner {
         self.cap.is_some() && self.count.abandoned() && !self.coins_changed()
     }
 
+    /// Whether the vault locked partway through the build, which leaves no
+    /// lock.
+    pub(crate) fn locked_midway(&self) -> bool {
+        self.count.locked() && self.count.incomplete()
+    }
+
     fn note<T>(&self, r: Result<T, SignerError>) -> Result<T, SignerError> {
         if let Err(e) = &r {
             self.count.observe_err(e);
@@ -704,6 +710,9 @@ impl key_wallet::Signer for CountingFundingSigner {
             return Err(SignerError::PathNotAllowed(format!(
                 "{path}: the call's build was refused for its inputs"
             )));
+        }
+        if self.count.incomplete() {
+            return Err(SignerError::Locked);
         }
         if let Some(cap) = &self.cap
             && !cap.admits(sighash)
@@ -744,13 +753,24 @@ impl key_wallet::Signer for CountingFundingSigner {
         if self.count.closed() {
             return Err(SignerError::Locked);
         }
-        let signed = self.note(self.signer.sign_ecdsa(path, sighash).await)?;
+        let signed = self.note(self.signer.sign_ecdsa(path, sighash).await);
+        if signed.is_err() {
+            self.count.note_refused();
+        }
+        let signed = signed?;
         signing.released_with(sighash);
         Ok(signed)
     }
 
+    /// The builder asks for the lock's credit key once every input is
+    /// signed, and drops the transaction when it is refused.
     async fn public_key(&self, path: &DerivationPath) -> Result<EcdsaPublicKey, SignerError> {
-        self.note(self.signer.public_key(path).await)
+        let key = self.note(self.signer.public_key(path).await);
+        match key {
+            Ok(_) => self.count.note_key(),
+            Err(_) => self.count.note_refused(),
+        }
+        key
     }
 
     async fn approve_inputs(&self, tx: &Transaction, inputs: &[Utxo]) -> Result<(), SignerError> {

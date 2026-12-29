@@ -27,7 +27,7 @@ describe("copy outside the screens", () => {
       "The link was not opened: close “Delete all wallet data?” first",
       "Could not open the link: fixture: no",
       "Could not lock: fixture: no",
-      "Explore is not available yet.",
+      "Spend & buy is not available yet.",
     ]);
     const absent = Promise.reject("command take_links not found");
     await expect(orUnavailable(absent)).rejects.toThrow(/^This is not available in this build\.$/);

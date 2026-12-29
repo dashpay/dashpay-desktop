@@ -36,7 +36,8 @@ test("a held unshield keeps its row under Today when an earlier confirmed move's
   );
   await page.getByTestId("sidebar-activity").click();
   await page.getByTestId("tx-list").waitFor();
-  await page.getByTestId("tx-date").selectOption("today");
+  await page.getByTestId("tx-date").click();
+  await page.getByTestId("tx-date-today").click();
   await expect(page.locator(`[data-txid="${PAYOUT}"]`)).toBeVisible();
   await expect(page.locator(`[data-txid="shielded:withdrawal:${HELD}:mayland"]`)).toBeVisible();
   expect(errors).toEqual([]);

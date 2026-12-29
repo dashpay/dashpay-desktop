@@ -80,7 +80,8 @@ describe("fixture Shielded → Platform", () => {
     expect(out.unresolved).not.toBeNull();
     expect([BigInt(shielded().balance), onReceive()]).toEqual([before - BigInt(q.totalCredits), was]);
     expect(shielded().activity[0]).toMatchObject({ kind: "unshield", status: "pending" });
-    expect(platform().activity.some((a) => a.kind === "fromShielded")).toBe(false);
+    // As the engine: its Platform row is written before the send, and stays pending.
+    expect(platform().activity[0]).toMatchObject({ id: out.record, kind: "fromShielded", state: "pending" });
     // The reserved credits are not spendable again: the old Max is now short.
     const max = String(before - BigInt(q.feeCredits));
     await expect(backend.unshieldToPlatformQuote(W, max, null)).rejects.toMatchObject({ code: SHIELDED_CODES.insufficientFunds });

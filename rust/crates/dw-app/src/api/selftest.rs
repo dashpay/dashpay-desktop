@@ -186,6 +186,7 @@ fn bench_rows(rows: u32) -> HistoryRows {
                     counterparty: None,
                     fiat_then: None,
                     purpose: None,
+                    own_move: None,
                 }
             })
             .collect(),

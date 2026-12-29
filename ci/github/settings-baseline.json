@@ -31,6 +31,43 @@
       "prevent_self_review": null,
       "required_reviewers": [],
       "wait_timer": 0
+    },
+    "stable-signing": {
+      "branch_policies": [
+        {
+          "name": "main",
+          "type": "branch"
+        }
+      ],
+      "can_admins_bypass": false,
+      "deployment_branch_policy": {
+        "custom_branch_policies": true,
+        "protected_branches": false
+      },
+      "prevent_self_review": true,
+      "required_reviewers": [
+        {
+          "name": "thepastaclaw",
+          "type": "User"
+        }
+      ],
+      "wait_timer": 0
+    },
+    "testflight": {
+      "branch_policies": [
+        {
+          "name": "main",
+          "type": "branch"
+        }
+      ],
+      "can_admins_bypass": true,
+      "deployment_branch_policy": {
+        "custom_branch_policies": true,
+        "protected_branches": false
+      },
+      "prevent_self_review": null,
+      "required_reviewers": [],
+      "wait_timer": 0
     }
   },
   "main": {
@@ -81,6 +118,104 @@
             "strict_required_status_checks_policy": false
           },
           "type": "required_status_checks"
+        }
+      ],
+      "target": "branch"
+    },
+    "main-reviewed": {
+      "conditions": {
+        "ref_name": {
+          "exclude": [],
+          "include": [
+            "refs/heads/main"
+          ]
+        }
+      },
+      "enforcement": "active",
+      "rules": [
+        {
+          "parameters": null,
+          "type": "deletion"
+        },
+        {
+          "parameters": null,
+          "type": "non_fast_forward"
+        },
+        {
+          "parameters": {
+            "allowed_merge_methods": [
+              "merge",
+              "squash"
+            ],
+            "dismiss_stale_reviews_on_push": true,
+            "dismissal_restriction": {
+              "allowed_actors": [],
+              "enabled": false
+            },
+            "require_code_owner_review": true,
+            "require_extra_approval_for_unattributed_changes": true,
+            "require_last_push_approval": false,
+            "required_approving_review_count": 0,
+            "required_review_thread_resolution": false,
+            "required_reviewers": []
+          },
+          "type": "pull_request"
+        },
+        {
+          "parameters": {
+            "do_not_enforce_on_create": false,
+            "required_status_checks": [
+              {
+                "context": "Rust lint (fmt, clippy)",
+                "integration_id": 15368
+              },
+              {
+                "context": "Rust tests (Linux)",
+                "integration_id": 15368
+              },
+              {
+                "context": "Tauri renderer (tokens, tsc, vitest)",
+                "integration_id": 15368
+              },
+              {
+                "context": "UI tests (Playwright, axe)",
+                "integration_id": 15368
+              },
+              {
+                "context": "What this pull request changes",
+                "integration_id": 15368
+              },
+              {
+                "context": "Funds review gate",
+                "integration_id": 15368
+              }
+            ],
+            "strict_required_status_checks_policy": false
+          },
+          "type": "required_status_checks"
+        }
+      ],
+      "target": "branch"
+    },
+    "release-branches": {
+      "conditions": {
+        "ref_name": {
+          "exclude": [],
+          "include": [
+            "refs/heads/update-feed",
+            "refs/heads/detached-sigs/**"
+          ]
+        }
+      },
+      "enforcement": "active",
+      "rules": [
+        {
+          "parameters": null,
+          "type": "deletion"
+        },
+        {
+          "parameters": null,
+          "type": "non_fast_forward"
         }
       ],
       "target": "branch"

@@ -77,7 +77,7 @@ pub fn entry(program: &Path, icon: Option<&Path>, schemes: &[&str]) -> Option<St
         .map(|p| format!("Icon={}\n", p.replace('\\', "\\\\")))
         .unwrap_or_default();
     Some(format!(
-        "[Desktop Entry]\nType=Application\nName=DashPay Desktop\nExec={exec} %u\n\
+        "[Desktop Entry]\nType=Application\nName=DashPay Desktop\nExec={exec} -- %u\n\
          {icon}StartupWMClass={WM_CLASS}\nTerminal=false\nNoDisplay=true\nMimeType={mime}\n"
     ))
 }
@@ -232,13 +232,39 @@ pub fn current(
     appdir: Option<PathBuf>,
     exe: Option<PathBuf>,
 ) -> Option<(PathBuf, PathBuf)> {
-    let (appimage, appdir, exe) = (appimage?, appdir?, exe?);
-    if !appdir.is_absolute() {
-        return None;
+    let appimage = appimage?;
+    let appdir = appdir.filter(|appdir| in_appdir(appdir, exe.as_deref()))?;
+    (appimage.is_absolute() && appimage.is_file()).then_some((appimage, appdir))
+}
+
+/// Whether the executable lies inside `appdir`, an absolute path: where the
+/// AppImage runtime mounted the image, or the extracted image's directory,
+/// which the bundle's GTK hook names.
+pub fn in_appdir(appdir: &Path, exe: Option<&Path>) -> bool {
+    let canonical = || std::fs::canonicalize(appdir).unwrap_or_else(|_| appdir.to_owned());
+    appdir.is_absolute() && exe.is_some_and(|exe| exe.starts_with(canonical()))
+}
+
+/// The arguments the user gave the AppImage. Its AppRun starts the program
+/// from the bundled entry's `Exec=dashpay-desktop -- %u`, with every argument
+/// in place of `%u`, so the program's first argument is that `--`. Dropped,
+/// `DashPay.AppImage --datadir x` sets the data directory again, and a link
+/// stays a link: the parser never reads one as an option, and the entry that
+/// opens links runs the AppImage with its own `--` before the link.
+pub fn user_args<T: AsRef<std::ffi::OsStr>>(mut args: Vec<T>, from_apprun: bool) -> Vec<T> {
+    if from_apprun && args.first().is_some_and(|a| a.as_ref() == "--") {
+        args.remove(0);
     }
-    let canonical = std::fs::canonicalize(&appdir).unwrap_or_else(|_| appdir.clone());
-    (appimage.is_absolute() && appimage.is_file() && exe.starts_with(&canonical))
-        .then_some((appimage, appdir))
+    args
+}
+
+/// The program's arguments, without what AppRun added when it runs from an
+/// AppImage ([`user_args`]).
+pub fn launch_args() -> Vec<String> {
+    let from_apprun = std::env::var_os("APPDIR").is_some_and(|appdir| {
+        in_appdir(Path::new(&appdir), std::env::current_exe().ok().as_deref())
+    });
+    user_args(std::env::args().skip(1).collect(), from_apprun)
 }
 
 /// [`register`] for this launch, off the main thread, when it runs as an
@@ -428,7 +454,7 @@ pub fn restart<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) {
     handle.cleanup_before_exit();
     close_on_exec();
     if let Err(e) = Command::new(&appimage)
-        .args(env.args_os.iter().skip(1))
+        .args(user_args(env.args_os.iter().skip(1).collect(), true))
         .env_clear()
         .envs(vars)
         .env("PWD", &dir)
@@ -452,7 +478,7 @@ mod tests {
             &["dash", "dashpay"],
         )
         .unwrap();
-        assert!(e.contains("\nExec=/home/a/Apps/dash-wallet_1.0.AppImage %u\n"));
+        assert!(e.contains("\nExec=/home/a/Apps/dash-wallet_1.0.AppImage -- %u\n"));
         assert!(e.contains("\nNoDisplay=true\n"));
         assert!(e.contains("\nName=DashPay Desktop\n"));
         assert!(e.contains("\nMimeType=x-scheme-handler/dash;x-scheme-handler/dashpay;\n"));
@@ -475,7 +501,7 @@ mod tests {
             "\nIcon=/home/a/.local/share/icons/hicolor/256x256/apps/dashpay-desktop-appimage.png\n"
         ));
         let deb = include_str!("../../linux/dashpay-desktop.desktop");
-        assert!(deb.contains("\nExec={{exec}} %u\nStartupWMClass={{exec}}\n"));
+        assert!(deb.contains("\nExec={{exec}} -- %u\nStartupWMClass={{exec}}\n"));
         let conf: serde_json::Value =
             serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
         assert_eq!(conf["mainBinaryName"], WM_CLASS);
@@ -525,7 +551,7 @@ mod tests {
         let exec = e.lines().find(|l| l.starts_with("Exec=")).unwrap();
         assert_eq!(
             exec,
-            r#"Exec="/h/my \\"\\$x\\" \\`y\\` \\\\z 100%%.AppImage" %u"#
+            r#"Exec="/h/my \\"\\$x\\" \\`y\\` \\\\z 100%%.AppImage" -- %u"#
         );
     }
 
@@ -572,6 +598,99 @@ mod tests {
         );
         assert_eq!(c(Some(dir.path()), Some(&mount), inside.clone()), None);
         assert_eq!(c(None, Some(&mount), inside), None);
+    }
+
+    #[test]
+    fn an_executable_outside_an_absolute_appdir_is_not_from_apprun() {
+        let mount = Path::new("/tmp/.mount_DashAB12");
+        let inside = mount.join("usr/bin/dashpay-desktop");
+        assert!(in_appdir(mount, Some(&inside)));
+        assert!(!in_appdir(
+            mount,
+            Some(Path::new("/usr/bin/dashpay-desktop"))
+        ));
+        assert!(!in_appdir(mount, None));
+        assert!(!in_appdir(Path::new("squashfs-root"), Some(&inside)));
+    }
+
+    /// What the program gets from AppRun for `DashPay.AppImage <args>`
+    /// (the bundled `Exec=dashpay-desktop -- %u`), and from a .deb's or
+    /// Flatpak's `<program> <args>`, as parsed at launch.
+    fn launched(args: &[&str], from_apprun: bool) -> crate::launch::ParseOutcome {
+        let mut argv = if from_apprun { vec!["--"] } else { vec![] };
+        argv.extend(args);
+        let argv = argv.into_iter().map(String::from).collect();
+        crate::launch::parse(user_args(argv, from_apprun)).unwrap()
+    }
+
+    fn options(outcome: crate::launch::ParseOutcome) -> crate::launch::LaunchOptions {
+        match outcome {
+            crate::launch::ParseOutcome::Run(o) => *o,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn options_given_to_the_appimage_are_honored() {
+        use dw_engine::DashNetwork;
+        let o = options(launched(
+            &["--datadir", "/home/a/x", "--network", "testnet"],
+            true,
+        ));
+        assert_eq!(o.data_dir, Some(PathBuf::from("/home/a/x")));
+        assert_eq!(o.network, DashNetwork::Testnet);
+        assert!(o.links.is_empty());
+        assert_eq!(
+            launched(&["--help"], true),
+            crate::launch::ParseOutcome::Help
+        );
+        assert_eq!(
+            options(launched(&[], true)),
+            crate::launch::LaunchOptions::default()
+        );
+    }
+
+    #[test]
+    fn a_link_given_to_the_appimage_is_never_an_option() {
+        // `DashPay.AppImage <link>`, and the link entry's
+        // `Exec=DashPay.AppImage -- %u` (another `--` before the link).
+        for prefix in [&[][..], &["--"][..]] {
+            for link in [
+                "dash:--help",
+                "dash:--datadir=/x",
+                "pay:--network=testnet",
+                "dashwallet:--build-facts",
+                "dashpay:--help",
+                "dash-key:--help",
+                "dash:yAddr?amount=1",
+            ] {
+                let args: Vec<&str> = prefix.iter().copied().chain([link]).collect();
+                let expected = crate::launch::LaunchOptions {
+                    links: vec![link.into()],
+                    ..Default::default()
+                };
+                assert_eq!(options(launched(&args, true)), expected, "{args:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_separator_apprun_adds_is_dropped() {
+        // `DashPay.AppImage -- --datadir x`: the user's own `--` still ends options.
+        let o = options(launched(&["--", "--datadir", "/x"], true));
+        assert_eq!(o.data_dir, None);
+        // A .deb or Flatpak launch is parsed as given.
+        let o = options(launched(&["--datadir", "/x"], false));
+        assert_eq!(o.data_dir, Some(PathBuf::from("/x")));
+        let o = options(launched(&["--", "--datadir", "/x"], false));
+        assert_eq!(o.data_dir, None);
+        let o = options(launched(&["--", "dash:--help"], false));
+        assert_eq!(o.links, ["dash:--help"]);
+        assert_eq!(launched(&[], false), launched(&[], true));
+        assert_eq!(
+            user_args(vec!["--datadir", "/x"], true),
+            ["--datadir", "/x"]
+        );
     }
 
     /// The bundle's GTK hook puts `$APPDIR/usr/share` first; the desktop

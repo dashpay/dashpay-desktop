@@ -60,8 +60,31 @@ are version 2 (§2), and version 1 bundles are still read (§5).
 Every bundle has a **backup key** of its own: 32 random bytes drawn when the bundle is written.
 It seals the records and the payload; the slot wraps only it. Nothing in a bundle unwraps the
 source vault's data key (DEK) (review H2): a backup's passphrase opens that backup only — not
-`vault.dwv`, not the vault's other wallets, not wallets added later, and a later passphrase change
-or `encrypt` is not undone by an old backup.
+`vault.dwv`, not the vault's other wallets, not wallets added later.
+
+A file the user saved keeps the passphrase it was written under. The app's automatic backups follow
+the vault's when it is changed to one the user types: once the wallets' backups under it are written, the
+slot of each older automatic one this vault wrote is rewritten for it (`reseal_backup_bundle`); the records,
+payload and header line stay byte for byte. Nothing is deleted. Rewritten is only a regular file, in a
+`backups` folder that is not a link, that is on the bytes read a whole backup with `automatic: true` of the
+wallet its name names and of this network. The new file is synced, read back and its folder synced before it
+takes the old one's place, and only while that still holds the bytes read, so a failure or a stop at any step
+leaves the one or the other, whole. What can't be told stays as it is; what could not be read or written is
+tried again after the next start. A version 1 bundle, which has no key of its own, stays as it is.
+
+After a recovery with a recovery phrase the replaced vault's automatic backups and its file
+(`vault.dwv.replaced-*`) stay and open with its passphrase. Rotation (QT-116) counts and deletes the backups
+like any other; the file has no count and stays.
+
+The vault says that copies are to follow in the write that sets the passphrase (`slot_p.copies_follow`);
+`backup.copies_followed` in `settings_kv` holds the slot's salt once they have. While the vault counts as
+opened by a device's secret (`set_device_bound`: a phone that has not yet forgotten its old one) no backup is
+written, so nothing follows until it has. A slot an earlier version wrote does not say; it counts as marked
+where the host knows that no device secret opens the vault, so copies left from before the update follow at
+the first unlock after it that brings the backup key: with the passphrase, or with Touch ID or Windows Hello on a
+computer. A phone's biometric unlock brings none, and the passphrase given later goes on. A secret nobody types
+(a PIN's or the device lock's) never has the mark, so a move to one, or a move away from one that did not finish,
+leaves the older copies as they are.
 
 The DEK is not rotated on `encrypt` or `change_passphrase`: slot B (quick unlock) wraps it under a
 key only the OS biometric store holds, automatic `vault_key` bundles and version 1 bundles are
@@ -91,8 +114,13 @@ How the backup key is recovered:
 with AAD `dw-vault/backup-vault-wrap/v2 ‖ vault_id ‖ network ‖ wallet_id`: the vault that wrote a
 bundle opens it with its own DEK, whatever the slot, also after `encrypt` and `change_passphrase`,
 but only under a `RevealSecret` grant for the bundle's wallet (review DW-E0-03 r3), so on an
-encrypted vault only with its passphrase. Passphrase attempts on a bundle's slot are not
-throttled: the file is the user's, not the vault's.
+encrypted vault only with its passphrase. Passphrase attempts on a bundle's slot do not count
+toward the vault's throttle: a mistyped one must not lock the unlock out. `restore_backup` counts
+those for bundles this vault wrote, and for any file in the network's own backup folder, by
+itself while the session is open, with the same waits (`vault.throttled`). Today's passphrase,
+on a backup whose slot takes it, starts that count anew, an earlier one leaves it as it is;
+where a secret only the device keeps opens the vault, any right one does. Another vault's file
+from elsewhere is the user's, and not throttled.
 
 A reader refuses passphrase-slot KDF parameters above m = 4 GiB, t = 64 or p = 16 as
 `backup.corrupt` (§5).
@@ -131,7 +159,8 @@ it is no longer written.
    passphrase on an unencrypted vault. On an encrypted one, the vault passphrase, and only for a
    bundle whose slot does not take the current one (`vault_key`, or a `vault_passphrase` slot made
    under an earlier passphrase); the passphrase is then checked as the vault's and counts toward
-   its throttle. Every other bundle opens through its slot alone. Without a passphrase:
+   its throttle. Not where a secret only the device keeps opens the vault (`set_device_bound`): no
+   passphrase can be it. Every other bundle opens through its slot alone. Without a passphrase:
    `backup.passphrase_required`.
 3. Check that the seed derives `wallet_id` on this network.
 4. Store the secret under this vault's DEK and register the wallet (seed-safety order, as
@@ -184,13 +213,17 @@ the asset lock is the inviter's.
 - Written when a wallet is added (create, import, restore, keys attached), and for every wallet
   once per session: when it opens, or for an encrypted vault that is locked then, in the background
   after its first unlock. A wallet that finds the vault locked again ends that run, and the next
-  unlock starts it over. A call that changes the vault's credential (encrypt, recover, passphrase
+  unlock starts it over. A phone's biometric unlock ends it too, as it does not bring the key a backup
+  is sealed with: the next unlock with the passphrase makes the backups, also one of the open vault. A call that changes the vault's credential (encrypt, recover, passphrase
   change) starts it again, now or at the next unlock: the backups before it are sealed under the
   credential it replaced. Written only if the policy keeps any and the DEK is available (vault
   unlocked or unencrypted); otherwise skipped silently, as dash-qt backs up only what it can. A
   DashPay registration that reaches `FundingSent` also triggers one (§3.1), so the newest backup
   carries its asset-lock outpoint. A user backup that succeeds triggers one for a wallet whose
-  latest automatic backup failed, before it returns.
+  latest automatic backup failed, before it returns. None is written while the vault opens with a
+  secret only the device keeps (a phone's PIN, biometric or lock,
+  `NetworkSession::set_device_bound`): it would open nowhere else. That is asked again once the file's
+  bytes are sealed, so a vault that gets such a secret meanwhile leaves none either.
 - Every backup, automatic or user, and every Dash Core export is written to a temporary file
   beside its name (`.<tag>.tmp-<pid>-<16 hex digits>`, mode 0600; the tag is the wallet id for an
   automatic backup, `dash-wallet-backup` for a user backup, `dash-wallet-export` for an export,
@@ -216,6 +249,8 @@ the asset lock is the inviter's.
   no cut of the file leaves one, and only the final newline may be missing) holding one bundle of
   that wallet and network, of a version this build reads, the file at most 1 GiB. Backups written
   by 0.3.0 meet it. Listing, rotation and the same-minute check count only complete backups.
+  Listing and rotation also skip one whose header doesn't say automatic, a file the user saved; the
+  same-minute check counts it.
   Anything but a regular file (a FIFO, a directory; a symlink is followed, and one whose target is
   missing is there, not complete) is not complete and is never opened. A file that cannot be read (other than missing) is not taken for incomplete: at
   this minute's name it fails the backup.
@@ -239,12 +274,13 @@ the asset lock is the inviter's.
   user chose, are never deleted.
 - Each automatic backup runs under the wallet lifecycle lock, after checking that the wallet is
   still registered with its keys: none is written for a wallet removed, or a restore rolled back,
-  before it. `set_backup_policy` waits for one being written, so `keep` 0 leaves none behind.
+  before it. `set_backup_policy` waits for one being written, and deletes no backup.
 - Encrypted vault: slot `vault_passphrase`; unencrypted: `vault_key`. A user backup and an
   automatic backup of the same wallet can run at the same time: neither writes anything but its
   own temporary file and the name it links it to.
 - The newest `keep` per wallet are kept (`backup_policy`, 0..=10, default 10, dw-appdb setting
-  `backup.keep`); lowering `keep` deletes the oldest at once. Newest is by header time, except that
+  `backup.keep`); lowering `keep` deletes nothing at once: a wallet's oldest go when its next
+  automatic backup is written, and with `keep` 0 none is. Newest is by header time, except that
   the backup just written always ranks first, and one whose header time is later than now
   (written while the clock was ahead) ranks after every other.
 - A failure sends `Notice{BackupFailed}` with the wallet id and cause, and records its time in the

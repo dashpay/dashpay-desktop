@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { artifactPath, authorize, fillSearch, fixtureUrl, fontsReady, selectWallet, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { artifactPath, authorize, fillSearch, fixtureUrl, fontsReady, selectWallet, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
 async function openPay(page: Page, scenario: string, theme: Theme = "light") {
   const errors = trackPageErrors(page);
@@ -60,8 +60,7 @@ test("PAY-6 a username that is no contact finds the user, who gets a contact req
   // The eligibility reads after the send fail, which keeps the last answer: the card says the
   // request went without them.
   await page.evaluate(() => window.__dwFixture!.fail("dashpay_eligibility", "none"));
-  await page.getByTestId("pay-found-send").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("pay-found-send"));
   // The line says the request went, and takes focus; no second line repeats it.
   await expect(page.getByTestId("pay-found-line")).toHaveText("Contact request sent. You can pay Marta once they accept.");
   await expect(page.getByTestId("pay-found-send")).toHaveCount(0);
@@ -145,8 +144,7 @@ test("PAY-6 a request sent from the card turns into Pay once they accept", async
   await page.getByTestId("pay-contacts").click();
   await searchFor(page, "mar");
   await networkRow(page, "Marta").click();
-  await page.getByTestId("pay-found-send").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("pay-found-send"));
   await expect(page.getByTestId("pay-found-line")).toHaveText("Contact request sent. You can pay Marta once they accept.");
   await expect(page.getByTestId("pay-found-pay")).toHaveCount(0);
   // Marta accepts on her device.
@@ -165,11 +163,10 @@ test("PAY-6 a refused Enable on the found user's card says why", async ({ page }
   await page.goto(fixtureUrl("dashpay-no-keys", "light", "&fail=dashpay_enable_keys:none"));
   await page.getByTestId("toolbar").waitFor();
   await goToPay(page);
-  await searchFor(page, "mal");
-  await networkRow(page, "Mallory").click();
+  await searchFor(page, "mar");
+  await networkRow(page, "Marta").click();
   await expect(page.getByTestId("pay-found-line")).toHaveText("Enable DashPay to send contact requests.");
-  await page.getByTestId("pay-found-enable").click();
-  await authorize(page);
+  await authorize(page, page.getByTestId("pay-found-enable"));
   await expect(page.getByTestId("pay-found-enable-outcome")).toBeVisible();
   await expect(page.getByTestId("pay-found-enable-outcome")).not.toBeEmpty();
   await expect(page.getByTestId("pay-found-enable")).toBeEnabled();
@@ -256,8 +253,8 @@ test("PAY-6 a contact or request that matches stays in the picker; strangers sho
   await expect(page.getByTestId("network-row")).toHaveCount(0);
   // A stranger whose name shares the prefix is found on the network beside the contacts.
   await searchFor(page, "ma");
-  await networkRow(page, "Mallory").click();
-  await expect(page.getByTestId("pay-found-send")).toHaveText("Send Contact Request");
+  await networkRow(page, "Marta").click();
+  await expect(page.getByTestId("pay-found-send")).toHaveText("Send contact request");
 });
 
 test("PAY-6 the username search still answers when the picker's own contacts cannot be read", async ({ page }) => {
@@ -302,8 +299,7 @@ const STATES: Record<string, { scenario: string; go: (page: Page) => Promise<unk
       await page.getByTestId("pay-contacts").click();
       await searchFor(page, "mar");
       await networkRow(page, "Marta").click();
-      await page.getByTestId("pay-found-send").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("pay-found-send"));
       await expect(page.getByTestId("pay-found-status")).toBeFocused();
     },
   },
@@ -313,8 +309,7 @@ const STATES: Record<string, { scenario: string; go: (page: Page) => Promise<unk
       await page.getByTestId("pay-contacts").click();
       await searchFor(page, "mar");
       await networkRow(page, "Marta").click();
-      await page.getByTestId("pay-found-send").click();
-      await authorize(page);
+      await authorize(page, page.getByTestId("pay-found-send"));
       await expect(page.getByTestId("pay-found-send")).toHaveCount(0);
       await page.getByTestId("pay-found-back").click();
       await expect(networkRow(page, "Marta")).toContainText("Request sent");
@@ -323,7 +318,7 @@ const STATES: Record<string, { scenario: string; go: (page: Page) => Promise<unk
   "no-match": { scenario: "dashpay-registered", go: async (page) => (await searchFor(page, "zzz"), page.getByTestId("pay-picker-none").waitFor()) },
 };
 
-for (const theme of THEMES) {
+for (const theme of FUNCTIONAL_THEMES) {
   for (const [name, { scenario, go }] of Object.entries(STATES)) {
     test(`pay-no-dead-end ${name} ${theme}: 0 serious axe issues`, async ({ page }, info) => {
       const errors = await openPay(page, scenario, theme);

@@ -22,8 +22,7 @@ test.describe("item 2: Move waits for Activity's check", () => {
     await page.evaluate(`window.__dwFixture.release("platform_activity")`);
     await page.evaluate(() => (window.__dwFixture!.world.pending.platform!.nextMove = "pending"));
     await moveFromPlatform(page);
-    await page.getByTestId("platform-move-go").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("platform-move-go"));
     await expect(page.locator(".toast")).toHaveText("Sending…");
     await expect(page.getByTestId("transfer-sheet")).toHaveCount(0);
     await page.evaluate(() => window.__dwFixture!.relaunch());
@@ -36,7 +35,7 @@ test.describe("item 2: Move waits for Activity's check", () => {
     await expect(page.getByTestId("platform-move-why")).toHaveCount(0);
     await openTransfer(page, "platformToCore");
     expect(await page.getByTestId("transfer-continue").isDisabled()).toBe(true);
-    expect(await page.getByTestId("transfer-unavailable").textContent()).toContain("Checking for an unfinished move");
+    expect(await page.getByTestId("transfer-unavailable").textContent()).toContain("Checking for a pending move");
     await page.getByTestId("transfer-cancel").click();
     await page.evaluate(`window.__dwFixture.release("platform_activity")`);
     expect(await platformMoveWhy(page)).toContain("This transfer is already in progress.");
@@ -48,19 +47,19 @@ test.describe("item 2: Move waits for Activity's check", () => {
     const platform = page.getByTestId("breakdown-platform");
     await expect(platform.locator(".amount-number")).toHaveText("0.40");
     await expect(platform.locator(".breakdown-subtitle")).toHaveText("Unverified · cached balance");
-    await expect(page.getByTestId("hero-amount")).toHaveAccessibleName("32.04698287 tDASH");
-    // The retry is an action: Unfinished transfers offers it, with no Platform card.
-    const card = page.getByTestId("unfinished-card");
-    await expect(card.getByTestId("platform-move-why")).toContainText("Could not check for an unfinished move.");
-    await expect(card.getByTestId("platform-move-check-again")).toBeVisible();
+    await expect(page.getByTestId("hero-amount")).toHaveAccessibleName("32.04 tDASH");
+    // The retry is an action: Home's line offers it, with no Platform card.
+    const card = page.getByTestId("transfer-attention");
+    await expect(card.getByTestId("platform-move-why")).toContainText("Couldn't check for a pending move.");
+    await expect(card.getByTestId("platform-move-why-action")).toBeVisible();
     await expect(page.getByTestId("platform-card")).toHaveCount(0);
     const reads = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "platform_activity").length);
     const before = await reads();
-    await card.getByTestId("platform-move-check-again").click();
+    await card.getByTestId("platform-move-why-action").click();
     await expect.poll(reads).toBeGreaterThan(before);
     await openTransfer(page, "platformToCore");
     // The form's new Activity observer can start another read after the first one failed.
-    await expect(page.getByTestId("transfer-unavailable")).toContainText("Could not check for an unfinished move.");
+    await expect(page.getByTestId("transfer-unavailable")).toContainText("Couldn't check for a pending move.");
     await expect(page.getByTestId("transfer-continue")).toBeDisabled();
   });
 
@@ -85,7 +84,7 @@ test.describe("item 2: Move waits for Activity's check", () => {
 test.describe("item 3: movable and dust, the fee actually taken", () => {
   /** Home has no pool card and says nothing of the dust: Transfer from Platform does. */
   const noPoolCards = async (page: Page) => {
-    for (const id of ["platform-card", "shielded-card", "platform-card-dust", "unfinished-card"]) await expect(page.getByTestId(id)).toHaveCount(0);
+    for (const id of ["platform-card", "shielded-card", "platform-card-dust", "transfer-attention"]) await expect(page.getByTestId(id)).toHaveCount(0);
     await expect(page.getByTestId("page-home")).not.toContainText("cannot be moved");
   };
 
@@ -114,14 +113,13 @@ test.describe("item 3: movable and dust, the fee actually taken", () => {
   test("the move's outcome names the fee the engine took", async ({ page }) => {
     await open(page);
     await moveFromPlatform(page);
-    await page.getByTestId("platform-move-go").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("platform-move-go"));
     await page.getByTestId("platform-move-details-toggle").click();
-    await expect(page.getByTestId("platform-move-details")).toContainText("Platform fee paid: 0.00002000 tDASH");
+    await expect(page.getByTestId("platform-move-details")).toContainText("Platform fee paid: 0.00002 tDASH");
   });
 });
 
-test.describe("item 7: replaced moves, an unproved arrival, the 50-coin refusal", () => {
+test.describe("item 7: replaced moves, an unproved arrival, a refusal", () => {
   test("a replaced move reads 'Replaced by a retry': no amount, and not a problem", async ({ page }) => {
     await open(page, "platform-replaced");
     await page.getByTestId("sidebar-activity").click();
@@ -145,10 +143,9 @@ test.describe("item 7: replaced moves, an unproved arrival, the 50-coin refusal"
       p.nextMove = "unproved";
     });
     await moveFromPlatform(page);
-    await page.getByTestId("platform-move-go").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("platform-move-go"));
     const text = page.getByTestId("platform-move-outcome-text");
-    await expect(text).toContainText("0.40000000 tDASH left your Platform addresses");
+    await expect(text).toContainText("0.40 tDASH left your Platform addresses");
     await expect(text).not.toContainText("on its way");
     const id = await page.evaluate(() => window.__dwFixture!.world.pending.platform!.activity[0].id);
     await page.getByTestId("platform-move-done").click();
@@ -156,16 +153,15 @@ test.describe("item 7: replaced moves, an unproved arrival, the 50-coin refusal"
     const row = page.locator(`[data-txid="platform:moveToCore:${id}"]`);
     await expect(row.locator(".tx-row-amount")).toContainText("0.4");
     await row.click();
-    await expect(page.getByTestId("source-detail-amount")).toContainText("0.40000000");
+    await expect(page.getByTestId("source-detail-amount")).toContainText("0.40");
   });
 
-  test("the 50-coin refusal shows the engine's own words", async ({ page }) => {
+  test("a refusal the app has no words for says so, not the engine's words", async ({ page }) => {
     await open(page);
-    await page.evaluate(() => (window.__dwFixture!.world.pending.platform!.nextMove = "tooManyCoins"));
+    await page.evaluate(() => (window.__dwFixture!.world.pending.platform!.nextMove = "notAccepted"));
     await moveFromPlatform(page);
-    await page.getByTestId("platform-move-go").click();
-    await authorize(page);
-    await expect(page.getByTestId("platform-move-refusal")).toHaveText("Your Platform addresses hold too many separate balances to move at once. Consolidate coins first.");
+    await authorize(page, page.getByTestId("platform-move-go"));
+    await expect(page.getByTestId("platform-move-refusal")).toHaveText("That was not accepted.");
   });
 });
 
@@ -184,43 +180,90 @@ test.describe("item 8: closing a wallet that cannot close says why", () => {
     await expect(page.getByTestId(`settings-wallet-${SECOND_WALLET_ID.slice(0, 8)}-state`)).not.toHaveText("Closed");
   });
 
-  test("a wallet still opening: the engine's detail, not 'Something went wrong'", async ({ page }) => {
+  test("closing a wallet while another opens tells the user when to retry", async ({ page }) => {
     await closeB(page, "opening");
-    await expect(page.getByTestId("settings-wallets-error")).toHaveText("A wallet is still opening; close the network once it is open.");
+    await expect(page.getByTestId("settings-wallets-error")).toHaveText("A wallet is still opening. Try again once it opens.");
   });
 });
 
 test.describe("item 9: a lock that may already be applied is 'Checking'", () => {
-  test("the card says Checking with the contract's words and offers Check again, and Add is not blocked", async ({ page }) => {
+  test("Home's one line says it can't confirm it and offers Check again, and Add is not blocked", async ({ page }) => {
     await open(page, "shielded-checking");
     const shielded = page.getByTestId("breakdown-shielded");
     await expect(shielded.locator(".amount-number")).toHaveText("1.25");
     await expect(shielded.locator(".breakdown-subtitle")).toBeEmpty();
-    await expect(page.getByTestId("hero-amount")).toHaveAccessibleName("32.04698287 tDASH");
-    const row = page.getByTestId("shielded-checking");
-    await expect(row).toContainText("Checking");
-    await expect(row).toContainText("This amount may already be in your shielded balance. Choose Check again to confirm it. If its amount wasn't added yet, Check again tries to add it. If it still shows Checking, try again later.");
-    await expect(page.getByTestId("shielded-finish")).toHaveText("Check again");
-    await expect(page.getByTestId("shielded-unfinished")).toHaveCount(0);
+    // The lock's coins have left the Dash wallet; whether Shielded holds them is what Check again finds out.
+    await expect(page.getByTestId("hero-amount")).toHaveAccessibleName("31.54 tDASH");
+    const row = page.getByTestId("pending-checking");
+    await expect(row).toContainText(/Can't confirm 0\.50\d* tDASH reached Shielded/);
+    await expect(page.getByTestId("pending-checking-action")).toHaveText("Check again");
     // It blocks no new shield.
     await openTransfer(page, "coreToShielded");
     await expect(page.getByTestId("transfer-unavailable")).toHaveCount(0);
     await page.getByTestId("transfer-amount").fill("0.001");
     await page.getByTestId("transfer-continue").click();
-    await page.getByTestId("shielded-go").click();
-    await authorize(page);
-    await expect(page.getByTestId("shielded-outcome-title")).toHaveText(/added to Shielded/i);
+    await authorize(page, page.getByTestId("shielded-go"));
+    await expect(page.getByTestId("shielded-outcome-title")).toHaveText(/^Shielded$/);
     await page.getByTestId("shielded-done").click();
     await expect(row).toBeVisible();
   });
 
   test("Check again reads the same lock and clears it once it is proved", async ({ page }) => {
     await open(page, "shielded-checking");
-    await page.getByTestId("shielded-finish").click();
-    await authorize(page);
-    await expect(page.getByTestId("shielded-outcome-title")).toHaveText(/added to Shielded/i);
+    await authorize(page, page.getByTestId("pending-checking-action"));
+    await expect(page.getByTestId("shielded-outcome-title")).toHaveText(/^Shielded$/);
     await page.getByTestId("shielded-done").click();
-    await expect(page.getByTestId("shielded-checking")).toHaveCount(0);
+    await expect(page.getByTestId("pending-checking")).toHaveCount(0);
+  });
+});
+
+test.describe("a payment whose Dash was used, with no sign that it arrived", () => {
+  test("Home says what is known and whom to ask, and Hide puts away that line alone", async ({ page }) => {
+    await open(page, "shielded-payment-unconfirmed");
+    const lines = page.getByTestId("pending-unconfirmed");
+    await expect(lines).toHaveCount(2);
+    await expect(lines.nth(0)).toContainText(/Can't confirm @bob got your 0\.50* tDASH\. The Dash was used, so don't pay again before asking @bob if it arrived\./);
+    await expect(lines.nth(1)).toContainText(/Can't confirm your payment of 0\.250* tDASH arrived\..*before asking the recipient\./);
+    const hide = page.getByTestId("pending-unconfirmed-action");
+    await expect(hide).toHaveText(["Hide", "Hide"]);
+    await hide.nth(0).click();
+    await expect(lines).toHaveCount(1);
+    await expect(lines).toContainText("your payment of");
+    await page.getByTestId("breakdown-shielded").click();
+    const rows = page.getByTestId("pending-row");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText("Payment to @bob");
+    await expect(rows.nth(0)).toContainText("Not confirmed");
+    await expect(rows.nth(0)).toContainText("before asking @bob if it arrived");
+    await expect(rows.nth(1)).toContainText("before asking the recipient if it arrived");
+    await expect(page.getByTestId("pending-finish")).toHaveCount(0);
+  });
+
+  test("its details say it too, also once Home's line is hidden", async ({ page }) => {
+    await open(page, "shielded-payment-unconfirmed");
+    await page.getByTestId("pending-unconfirmed-action").nth(0).click();
+    await expect(page.getByTestId("pending-unconfirmed")).toHaveCount(1);
+    await page.locator(`[data-txid="${"c0ffee05".repeat(8)}"]`).first().click();
+    await expect(page.getByTestId("tx-detail-unconfirmed")).toContainText(/Did @bob get your earlier payment of 0\.50* tDASH\?/);
+    await expect(page.getByTestId("tx-detail-status")).toHaveText("Not confirmed");
+    // What left the wallet, and what of it was the Shielded fee: the rest is what @bob gets, and the network fee under Details.
+    await expect(page.getByTestId("tx-detail-amount")).toHaveText(/0\.50010226/);
+    await expect(page.getByTestId("tx-detail-shielded-fee")).toHaveText(/^Shielded fee\s*0\.0001 tDASH$/);
+  });
+
+  test("where the pool's fee is not known, no amount is said to have reached them", async ({ page }) => {
+    await open(page, "shielded-payment-unconfirmed");
+    await page.evaluate(() => {
+      const f = window.__dwFixture!;
+      f.world.pending.shielded!.poolFeeUnknown = true;
+      f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
+    });
+    const lines = page.getByTestId("pending-unconfirmed");
+    await expect(lines.nth(0)).toContainText("Not confirmed The Dash was used, so don't pay again before asking @bob if it arrived.");
+    await expect(lines.nth(1)).toContainText("Not confirmed The Dash was used, so don't pay again before asking the recipient if it arrived.");
+    await page.locator(`[data-txid="${"c0ffee05".repeat(8)}"]`).first().click();
+    await expect(page.getByTestId("tx-detail-unconfirmed")).toContainText("Did @bob get your earlier payment? The app can't tell");
+    await expect(page.getByTestId("tx-detail-shielded-fee")).toHaveCount(0);
   });
 });
 
@@ -253,8 +296,7 @@ test.describe("item 10: a wallet with an unrecorded spend asks before it sends (
     await expect(page.getByTestId("shielded-unrecorded-dialog")).toHaveCount(0);
     expect(await page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "shielded_send").length)).toBe(0);
     await page.getByTestId("shielded-go").click();
-    await page.getByTestId("shielded-unrecorded-go").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("shielded-unrecorded-go"));
     await expect(page.getByTestId("shielded-outcome-title")).toHaveText("Sent");
   });
 
@@ -262,8 +304,7 @@ test.describe("item 10: a wallet with an unrecorded spend asks before it sends (
     await open(page, "shielded-unrecorded");
     await toConfirm(page, "out");
     await expect(page.getByTestId("shielded-unrecorded-go")).toHaveText("Move anyway");
-    await page.getByTestId("shielded-unrecorded-go").click();
-    await authorize(page);
+    await authorize(page, page.getByTestId("shielded-unrecorded-go"));
     await expect(page.getByTestId("shielded-outcome-title")).toHaveText("On its way");
   });
 
@@ -272,9 +313,8 @@ test.describe("item 10: a wallet with an unrecorded spend asks before it sends (
     await openTransfer(page, "coreToShielded");
     await page.getByTestId("transfer-amount").fill("0.001");
     await page.getByTestId("transfer-continue").click();
-    await page.getByTestId("shielded-go").click();
+    await authorize(page, page.getByTestId("shielded-go"));
     await expect(page.getByTestId("shielded-unrecorded-dialog")).toHaveCount(0);
-    await authorize(page);
-    await expect(page.getByTestId("shielded-outcome-title")).toHaveText(/added to Shielded/i);
+    await expect(page.getByTestId("shielded-outcome-title")).toHaveText(/^Shielded$/);
   });
 });

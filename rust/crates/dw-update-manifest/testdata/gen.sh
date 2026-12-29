@@ -41,7 +41,7 @@ for k in owner rsa other revoked expired both; do
   echo "${!k}" > "keys/$k.fpr"
 done
 
-base=https://github.com/PastaPastaPasta/dashwallet-desktop/releases/download
+base=https://github.com/dashpay/dashpay-desktop/releases/download
 good() {
   jq -n --arg v "${1:-1.0.1}" --arg base "$base" '{
     schema: 1, product: "dashpay-desktop", channel: "stable", version: $v,
@@ -78,7 +78,7 @@ variant url-other-host '.platforms["linux-x86_64-appimage"].url = "https://examp
 variant url-other-tag '.platforms["linux-x86_64-appimage"].url = "'$base'/v1.0.0/dashpay-desktop-1.0.0-linux-x86_64.AppImage"'
 variant url-subpath '.platforms["linux-x86_64-appimage"].url = "'$base'/v1.0.1/x/../dashpay-desktop-1.0.1-linux-x86_64.AppImage"'
 variant url-query '.platforms["linux-x86_64-appimage"].url = "'$base'/v1.0.1/dashpay-desktop-1.0.1-linux-x86_64.AppImage?x=1"'
-variant url-http '.platforms["linux-x86_64-appimage"].url = "http://github.com/PastaPastaPasta/dashwallet-desktop/releases/download/v1.0.1/dashpay-desktop-1.0.1-linux-x86_64.AppImage"'
+variant url-http '.platforms["linux-x86_64-appimage"].url = "http://github.com/dashpay/dashpay-desktop/releases/download/v1.0.1/dashpay-desktop-1.0.1-linux-x86_64.AppImage"'
 variant platform-missing 'del(.platforms["linux-x86_64-appimage"])'
 variant size-zero '.platforms["linux-x86_64-appimage"].size = 0'
 variant size-huge '.platforms["linux-x86_64-appimage"].size = 1073741825'

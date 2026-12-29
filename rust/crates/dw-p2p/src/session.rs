@@ -578,10 +578,14 @@ async fn read_loop(
             .bytes_received
             .fetch_add((HEADER_LEN + msg.payload.len()) as u64, Ordering::Relaxed);
         if msg.command == "ping" {
+            // The 8-byte nonce alone, as Dash Core answers.
+            let Some(nonce) = msg.payload.first_chunk::<8>() else {
+                continue;
+            };
             // Never wait here: a peer that pings but does not read our
             // writes would hold the loop outside its idle timeout.
-            let queued = codec::encode(magic, "pong", &msg.payload)
-                .is_ok_and(|pong| out.try_send(pong).is_ok());
+            let queued =
+                codec::encode(magic, "pong", nonce).is_ok_and(|pong| out.try_send(pong).is_ok());
             if !queued {
                 tracing::debug!("p2p pong not queued; closing");
                 break;

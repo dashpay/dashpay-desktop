@@ -8,8 +8,6 @@ import { formatLocale, messageTable, t } from "../i18n";
 import { numberFormat } from "../i18n/core";
 import { masternodes } from "../i18n/catalog/masternodes";
 
-/** Core's `GOVERNANCE_UPDATE_MIN`: one vote change per masternode per hour (D11). */
-const VOTE_CHANGE_SECS = 3600;
 /** The network accepts a proposal fully at 6 confirmations (MG-00 D16). */
 const FULL_CONFIRMATIONS = 6;
 /** The proposal form's choices (UX-SPEC §4.25.3). */
@@ -28,9 +26,9 @@ export const GovText = messageTable("masternodes.governance", [
   "search",
   "sortBy",
   "disabled",
-  "disabledHelp",
   "turnOn",
   "turnOnFailed",
+  "turnOffFailed",
   "superblocksFailed",
   "failed",
   "tryAgain",
@@ -44,15 +42,9 @@ export const GovText = messageTable("masternodes.governance", [
   "noVotingKey",
   "emptyMine",
   "emptyNeedsVote",
-  "mineNote",
-  "linkNote",
   "privacy",
   "voteNote",
-  "voteCounts",
   "feeAfter",
-  "firstPaymentHelp",
-  "nameHelp",
-  "linkHelp",
   "submitting",
 ]);
 
@@ -60,18 +52,20 @@ export const GovText = messageTable("masternodes.governance", [
 
 const SHORT_DATE: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
 const LONG_DATE: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", year: "numeric" };
-const HOUR: Intl.DateTimeFormatOptions = { hour: "numeric" };
 const HOUR_MINUTE: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" };
 const dateFormats = new Map<Intl.DateTimeFormatOptions, Map<string | undefined, Intl.DateTimeFormat>>();
 
 /** `secs` formatted with `options` for `locale`, with one formatter per pair: a governance render
- * formats many dates, and building a formatter is slow in WebKit. */
+ * formats many dates, and building a formatter is slow in WebKit. "—" for a time `Date` cannot hold. */
 function formatDate(secs: number, locale: string | undefined, options: Intl.DateTimeFormatOptions): string {
+  const date = new Date(secs * 1000);
+  if (Number.isNaN(date.getTime())) return "—";
+  locale ??= formatLocale(undefined);
   let byLocale = dateFormats.get(options);
   if (!byLocale) dateFormats.set(options, (byLocale = new Map()));
   let format = byLocale.get(locale);
   if (!format) byLocale.set(locale, (format = new Intl.DateTimeFormat(locale, options)));
-  return format.format(secs * 1000);
+  return format.format(date);
 }
 
 /** "Nov 4". */
@@ -82,11 +76,6 @@ export function shortDate(secs: number, locale?: string): string {
 /** "Feb 1, 2027". */
 function longDate(secs: number, locale?: string): string {
   return formatDate(secs, locale, LONG_DATE);
-}
-
-/** "3 PM" or "3:30 PM". */
-function hourOf(secs: number, locale?: string): string {
-  return formatDate(secs, locale, new Date(secs * 1000).getMinutes() === 0 ? HOUR : HOUR_MINUTE);
 }
 
 /** "Oct 31 at 2:02 PM". */
@@ -134,7 +123,7 @@ export function ago(secs: number, now: number, locale?: string): string {
 
 export interface ClockView {
   title: string;
-  sub: string;
+  sub: string | null;
   /** Percent of the cycle behind the tip, and where the estimated cutoff sits. */
   done: number;
   cutoff: number;
@@ -148,6 +137,9 @@ const clamp = (n: number) => Math.min(100, Math.max(0, n));
 /** A count, grouped for the display language. */
 const fmt = (n: number) => numberFormat(formatLocale(undefined)).format(n);
 
+/** Seconds per block on Dash's networks. */
+const NOMINAL_BLOCK_SECS = 150;
+
 /** §4.25.3's clock card, from `info` (its clock plus the cycle). Times are the engine's ETAs,
  * always "about" (MG-02 D9). */
 export function clockView(info: GovernanceInfo, now: number, locale?: string): ClockView {
@@ -155,7 +147,11 @@ export function clockView(info: GovernanceInfo, now: number, locale?: string): C
   const payout = shortDate(c.superblockEta, locale);
   const start = c.nextSuperblock - info.superblockCycle;
   const at = (height: number) => clamp(((height - start) / info.superblockCycle) * 100);
-  const spacing = (c.superblockEta - now) / Math.max(1, c.blocksToSuperblock);
+  // The blocks' pace from now to the payout's estimate. A pace under half the nominal 2.5 minutes
+  // (an estimate already past, or nearly, with blocks still to come: a tip that lags the clock) is
+  // the nominal one, so the last payout never lands on or after the next one.
+  const pace = (c.superblockEta - now) / Math.max(1, c.blocksToSuperblock);
+  const spacing = pace < NOMINAL_BLOCK_SECS / 2 ? NOMINAL_BLOCK_SECS : pace;
   const lastAt = c.superblockEta - info.superblockCycle * spacing;
   const labels: [string, string, string] = [
     c.lastSuperblock > 0 ? t("masternodes.governance.clock.lastPayout", { date: shortDate(lastAt, locale) }) : t("masternodes.governance.clock.cycleStart"),
@@ -172,15 +168,15 @@ export function clockView(info: GovernanceInfo, now: number, locale?: string): C
     const left = Math.max(0, c.votingCutoffEstimate - now);
     return {
       ...base,
-      title: t("masternodes.governance.clock.openTitle", { left: spanLong(left), payout }),
-      sub: t("masternodes.governance.clock.openSub", { payout, hour: hourOf(c.superblockEta, locale), block }),
+      title: t("masternodes.governance.clock.openTitle", { left: spanLong(left) }),
+      sub: null,
       statusBar: t("masternodes.governance.clock.statusBar", { payout, left: spanShort(left) }),
     };
   }
   return {
     ...base,
     title: t("masternodes.governance.clock.lateTitle", { payout }),
-    sub: t("masternodes.governance.clock.lateSub", { left: spanLong(c.superblockEta - now), block }),
+    sub: t("masternodes.governance.clock.lateSub", { left: spanLong(c.superblockEta - now) }),
     statusBar: null,
   };
 }
@@ -195,8 +191,8 @@ export interface BudgetView {
 }
 
 /** §4.25.3's budget card: exact budget, vote-derived figures only once synced (MG-00 D21, D45). */
-export function budgetView(info: GovernanceInfo, rows: ProposalRow[] | undefined, locale?: string): BudgetView {
-  const title = t("masternodes.governance.budget.title", { date: shortDate(info.clock.superblockEta, locale) });
+export function budgetView(info: GovernanceInfo, rows: ProposalRow[] | undefined): BudgetView {
+  const title = t("masternodes.governance.budget.title");
   const counts = info.proposals;
   if (!counts || info.allocatedEstimate === null || !rows) return { title, synced: null, budget: info.budget };
   const over = rows.filter((r) => r.status === "unfunded" && !isEnded(r));
@@ -286,21 +282,14 @@ export function statusChip(status: ProposalStatusName, closeCall = false): ChipV
 
 export const isEnded = (r: Pick<ProposalRow, "status">) => r.status === "lapsed";
 
-/** The net yes range over the votes whose weight the engine can't pin down (D10). */
-export function netRange(t: VoteTally): [number, number] {
-  return [t.yes.min - t.no.max, t.yes.max - t.no.min];
-}
-
 const signed = (n: number) => (n > 0 ? `+${fmt(n)}` : n < 0 ? `−${fmt(-n)}` : fmt(0));
 
-/** "about +414 over", "about 692 short", "about 6 short; −18 to +6" (MG-00 D45). */
-export function marginText(row: Pick<ProposalRow, "tally" | "closeCall" | "status">, threshold: number): string | null {
+/** "about +414 over", "about 692 short" (MG-00 D45); a close call says so in its chip. */
+export function marginText(row: Pick<ProposalRow, "tally" | "status">, threshold: number): string | null {
   if (!RANGED.has(row.status)) return null;
   const m = row.tally.netYesEstimate - threshold;
   const base = m >= 0 ? t("masternodes.governance.marginOver", { margin: signed(m) }) : t("masternodes.governance.marginShort", { margin: fmt(-m) });
-  if (!row.closeCall) return base;
-  const [lo, hi] = netRange(row.tally);
-  return t("masternodes.governance.marginRange", { margin: base, low: signed(lo - threshold), high: signed(hi - threshold) });
+  return base;
 }
 
 /** The vote bar's widths in percent of the voting weight, and the funding line's position. */
@@ -344,9 +333,8 @@ export function askSpan(row: Pick<ProposalRow, "paymentsRequested" | "startEpoch
   return t("masternodes.governance.askSpan", { payments: paymentsSuffix(row.paymentsRequested), from: shortDate(row.startEpoch, locale), to: shortDate(row.endEpoch, locale) });
 }
 
-/** The pane's weighted votes: the headline, the legend and the range line (MG-00 D45). */
+/** The pane's weighted votes: the headline and the legend (MG-00 D45). */
 export function votesView(tally: VoteTally, threshold: number) {
-  const [lo, hi] = netRange(tally);
   return {
     head: t("masternodes.governance.votes.head", { net: tally.netYesEstimate, threshold }),
     legend: {
@@ -354,7 +342,6 @@ export function votesView(tally: VoteTally, threshold: number) {
       no: t("masternodes.governance.votes.no", { votes: tally.no.estimate }),
       abstain: t("masternodes.governance.votes.abstain", { votes: tally.abstain.estimate }),
     },
-    range: lo === hi ? t("masternodes.governance.votes.exact") : t("masternodes.governance.votes.range", { low: lo, high: hi }),
   };
 }
 
@@ -388,6 +375,9 @@ function seenVote(n: VotingMasternode): { outcome: VoteOutcomeName; time: number
   return null;
 }
 
+/** Its vote cast here still waits for a peer. */
+const waits = (n: VotingMasternode) => n.unsentVote?.missed === false;
+
 /** "You: Yes (last seen)", "You: no vote seen", "You: 1 of 3 seen voting" (MG-00 D45); `null`
  * without a valid voting masternode. */
 export function youSummary(nodes: VotingMasternode[] | undefined): string | null {
@@ -395,7 +385,9 @@ export function youSummary(nodes: VotingMasternode[] | undefined): string | null
   if (valid.length === 0) return null;
   const seen = valid.map(seenVote).filter((v) => v !== null);
   if (seen.length === 0) return t("masternodes.governance.you.none");
-  if (valid.length === 1) return t("masternodes.governance.you.one", { outcome: outcomeText(seen[0].outcome) });
+  if (valid.length === 1) return t(waits(valid[0]) ? "masternodes.governance.you.unsent" : "masternodes.governance.you.one", { outcome: outcomeText(seen[0].outcome) });
+  const waiting = valid.filter(waits).length;
+  if (waiting > 0) return t("masternodes.governance.you.someUnsent", { count: waiting, total: valid.length });
   return t("masternodes.governance.you.some", { seen: seen.length, total: valid.length });
 }
 
@@ -407,6 +399,12 @@ export function needsMyVote(row: Pick<ProposalRow, "status">, nodes: VotingMaste
 
 /** The detail pane's "Your masternodes" line for one masternode. */
 export function lastVoteLine(n: VotingMasternode, now: number, locale?: string): string {
+  if (n.unsentVote) {
+    const outcome = outcomeText(n.unsentVote.outcome);
+    if (!n.unsentVote.missed) return t("masternodes.governance.lastVote.waiting", { outcome });
+    if (!seenVote(n)) return t("masternodes.governance.lastVote.missed", { outcome });
+    return t("masternodes.governance.lastVote.missedAfter", { outcome, seen: lastVoteLine({ ...n, unsentVote: null }, now, locale) });
+  }
   const v = seenVote(n);
   if (!v) return t("masternodes.governance.lastVote.none");
   const outcome = outcomeText(v.outcome);
@@ -434,13 +432,14 @@ export function voteRows(nodes: VotingMasternode[], now: number, locale?: string
     if (!n.valid) return { ...base, sub: t("masternodes.governance.node.banned"), eligible: false, lastSeen: "—" };
     // `vote` refuses it until the collateral is found (MG-02 D80).
     if (!n.collateralResolved) return { ...base, sub: rejectedText(COLLATERAL_UNRESOLVED), eligible: false };
-    if (v && !v.shared && v.time !== null && now - v.time < VOTE_CHANGE_SECS) {
-      const after = formatDate(v.time + VOTE_CHANGE_SECS, locale, HOUR_MINUTE);
-      return { ...base, sub: t("masternodes.governance.node.recent", { outcome: outcomeText(v.outcome), ago: ago(v.time, now, locale), time: after }), eligible: false };
+    // The hour counts from when the network took the vote, which may be long after it was cast.
+    if (v && !v.shared && v.time !== null && n.changeAfter !== null && now < n.changeAfter) {
+      const after = formatDate(n.changeAfter, locale, HOUR_MINUTE);
+      return { ...base, sub: t(waits(n) ? "masternodes.governance.node.waiting" : "masternodes.governance.node.recent", { outcome: outcomeText(v.outcome), ago: ago(v.time, now, locale), time: after }), eligible: false };
     }
     const custody = n.key.kind === "keychain" ? t("masternodes.governance.node.keychain", { index: n.key.index + 1 }) : t("masternodes.governance.node.added");
     const sub = n.keyHolders > 1 ? t("masternodes.governance.node.eligibleShared", { custody, count: n.keyHolders }) : custody;
-    return { ...base, sub, eligible: true };
+    return { ...base, sub: v && waits(n) ? t("masternodes.governance.node.stillWaiting", { custody: sub, outcome: outcomeText(v.outcome) }) : sub, eligible: true };
   });
 }
 
@@ -473,7 +472,7 @@ export function rejectedText(reason: string): string {
 export interface VoteResultView {
   title: string;
   line: string;
-  rows: { proTxHash: string; name: string; sub: string; sent: boolean }[];
+  rows: { proTxHash: string; name: string; sub: string; state: "sent" | "waiting" | "refused" }[];
 }
 
 /** §4.25.4's result: "1 of 2 votes sent", "Yes · weight 4 of 8", a line per masternode. */
@@ -484,14 +483,14 @@ export function voteResult(casts: VoteCast[], nodes: VotingMasternode[], outcome
   const total = casts.reduce((s, c) => s + weightOf(c.proTxHash), 0);
   const sentWeight = sent.reduce((s, c) => s + weightOf(c.proTxHash), 0);
   return {
-    title: t("masternodes.governance.result.title", { sent: sent.length, count: casts.length }),
+    title: t(sent.some((c) => c.peers === 0) ? "masternodes.governance.result.waitingTitle" : "masternodes.governance.result.title", { sent: sent.length, count: casts.length }),
     line: t("masternodes.governance.result.line", { outcome: outcomeText(outcome), sent: sentWeight, total }),
     rows: casts.map((c) => {
       const n = byHash.get(c.proTxHash);
       const name = n ? nodeName(n, names) : t("masternodes.governance.masternodeNamed", { hash: shortHash(c.proTxHash) });
-      if (c.rejected !== null) return { proTxHash: c.proTxHash, name, sub: rejectedText(c.rejected), sent: false };
+      if (c.rejected !== null) return { proTxHash: c.proTxHash, name, sub: rejectedText(c.rejected), state: "refused" };
       const peers = c.peers === 0 ? t("masternodes.governance.result.reconnects") : t("masternodes.governance.result.peers", { count: c.peers });
-      return { proTxHash: c.proTxHash, name, sub: t("masternodes.governance.result.sent", { weight: weightOf(c.proTxHash), peers }), sent: true };
+      return { proTxHash: c.proTxHash, name, sub: t("masternodes.governance.result.sent", { weight: weightOf(c.proTxHash), peers }), state: c.peers === 0 ? "waiting" : "sent" };
     }),
   };
 }
@@ -786,28 +785,27 @@ export function budgetNotice(info: GovernanceInfo | undefined, amount: (duffs: n
 /** The rows of Governance numbers… (MG-00 D20, §4.25.3). */
 export function numbersRows(info: GovernanceInfo, sync: GovernanceSyncState | undefined, rows: ProposalRow[] | undefined, amount: (d: number) => string, locale?: string) {
   const c = info.clock;
-  const regular = info.validMasternodes - info.validEvonodes;
   const N = "masternodes.governance.numbersSheet";
   const cycle = [
     { label: t(`${N}.lastSuperblock`), value: c.lastSuperblock > 0 ? t(`${N}.block`, { height: c.lastSuperblock }) : t(`${N}.noneYet`) },
     {
       label: t(`${N}.cutoff`),
-      value: t(`${N}.cutoffValue`, { height: c.votingCutoffHeight, date: shortDate(c.votingCutoffEstimate, locale), payout: shortDate(c.superblockEta, locale) }),
+      value: t(`${N}.cutoffValue`, { height: c.votingCutoffHeight, date: shortDate(c.votingCutoffEstimate, locale) }),
     },
     { label: t(`${N}.nextSuperblock`), value: t(`${N}.nextValue`, { height: c.nextSuperblock, date: shortDate(c.superblockEta, locale) }) },
-    { label: t(`${N}.cycleLength`), value: t(`${N}.cycleValue`, { blocks: info.superblockCycle, window: info.maturityWindow }) },
+    { label: t(`${N}.cycleLength`), value: t(`${N}.cycleValue`, { blocks: info.superblockCycle }) },
   ];
   const synced = info.proposals !== null && info.allocatedEstimate !== null;
   const open = rows?.filter((r) => !isEnded(r)).length;
   const votes = [
-    { label: t(`${N}.weight`), value: t(`${N}.weightValue`, { weight: info.validWeight, regular, evonodes: info.validEvonodes }) },
+    { label: t(`${N}.weight`), value: t(`${N}.weightValue`, { weight: info.validWeight }) },
     { label: t(`${N}.fundingLine`), value: t(`${N}.fundingLineValue`, { votes: info.passingThreshold }) },
     { label: t(`${N}.budget`), value: t(`${N}.budgetValue`, { amount: amount(info.budget) }) },
     {
       label: t(`${N}.passing`),
       value:
         synced && info.proposals
-          ? t(`${N}.passingValue`, { amount: amount(info.allocatedEstimate!), passing: info.proposals.passing, open: open ?? info.proposals.total, over: info.proposals.unfunded })
+          ? t(`${N}.passingValue`, { amount: amount(info.allocatedEstimate!), passing: info.proposals.passing, open: open ?? info.proposals.total })
           : t(`${N}.afterSync`),
     },
     {

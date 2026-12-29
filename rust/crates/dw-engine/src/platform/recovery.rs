@@ -66,7 +66,9 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
 use dpp::util::strings::convert_to_homograph_safe_chars;
-use dw_vault::{GrantKind, KeyHold, ScanKey, Vault, VaultError};
+use dw_uri::text::{profile_message, profile_name};
+use dw_vault::{Credential, GrantKind, GrantPurpose, KeyHold, ScanKey, Vault, VaultError};
+use key_wallet::bip32::ExtendedPrivKey;
 use platform_wallet::changeset::{DpnsNameSaleStatus, DpnsNameStateEntry};
 use platform_wallet::key_wallet_manager::WalletManager;
 use platform_wallet::manager::startup::DEFAULT_STARTUP_BUDGET;
@@ -163,6 +165,10 @@ pub(crate) struct Recovery {
     pub(super) names_passes: AtomicU32,
     #[cfg(test)]
     pub(super) mock: Mutex<Option<Arc<dyn MockPlatform>>>,
+    /// Tests: stands in for the read of an open identity index
+    /// ([`NetworkSession::beside_open_indexes`]).
+    #[cfg(test)]
+    pub(super) index_answers: Mutex<Option<IndexAnswers>>,
     /// Tests: holds the next `set_main_identity` between its database write
     /// and its cache update.
     #[cfg(test)]
@@ -344,10 +350,19 @@ impl Recovery {
     }
 
     #[cfg(test)]
+    fn index_answers(&self) -> Option<IndexAnswers> {
+        guard(&self.index_answers).clone()
+    }
+
+    #[cfg(test)]
     pub(super) fn mock(&self) -> Option<Arc<dyn MockPlatform>> {
         guard(&self.mock).clone()
     }
 }
+
+#[cfg(test)]
+pub(super) type IndexAnswers =
+    Arc<dyn Fn(IdentityDiscoveryOptions) -> BoxedFuture<()> + Send + Sync>;
 
 /// Stands in for the library calls of a recovery in tests, so pass
 /// counts and selection can be checked without Platform.
@@ -365,6 +380,10 @@ pub(super) trait MockPlatform: Send + Sync {
     /// answer. By default it owns none.
     fn owns_a_name(&self, _id: WalletId, _identity: String) -> BoxedFuture<Option<bool>> {
         Box::pin(async { Some(false) })
+    }
+    /// Whether that search left an index unanswered.
+    fn scan_incomplete(&self) -> bool {
+        false
     }
     /// `discover_from_master`: the number of identities found.
     fn discover(
@@ -531,8 +550,18 @@ pub(super) struct IdentityRead {
     pub(super) open_contests: HashMap<String, Vec<String>>,
 }
 
-/// The facade's form of a stored DashPay profile (an identity's own, or a
-/// contact's).
+/// The facade's form of another user's stored DashPay profile: its texts as
+/// they are shown (`dw_uri::text`).
+pub(super) fn contact_profile_of(p: &DashPayProfile) -> Profile {
+    let own = profile_of(p);
+    Profile {
+        display_name: own.display_name.as_deref().and_then(profile_name),
+        public_message: own.public_message.as_deref().and_then(profile_message),
+        ..own
+    }
+}
+
+/// The facade's form of an identity's own stored DashPay profile.
 pub(super) fn profile_of(p: &DashPayProfile) -> Profile {
     Profile {
         display_name: p.display_name.clone(),
@@ -821,9 +850,9 @@ impl NetworkSession {
 
     /// `DashPay::discover_identities`: same-seed discovery past the wallet's
     /// highest known identity index, under an `IdentityScan` grant; the
-    /// number of identities it stored. Forgets the proven-absence marker
-    /// first, so the next start's bring-up runs discovery too even if this
-    /// one finds nothing (E0-05 r1 ruling: DP6-01's "find").
+    /// number of identities it stored. The next start's bring-up runs
+    /// discovery too, even if this one finds nothing (E0-05 r1 ruling:
+    /// DP6-01's "find").
     ///
     /// The key work follows the bring-up's rules: counted by `key_work`, and
     /// dropped (`Cancelled`) if the vault locks meanwhile. The wallet's
@@ -840,6 +869,54 @@ impl NetworkSession {
         grant: String,
     ) -> Result<u32, PlatformError> {
         let _op = self.enter().await?;
+        let options = IdentityDiscoveryOptions::default();
+        let (found, _) = self.discover_with(id, Some(grant), options).await?;
+        Ok(found)
+    }
+
+    /// [`Self::discover_identities_of`] from index 0 until `gap` indexes in a
+    /// row are empty, with no grant: the vault must answer without a prompt.
+    /// One with a read unanswered, or that ended early, fails, though what it
+    /// found is stored: what it did not find may exist. Run in a
+    /// registration's call, which holds the session's admission, or in a task
+    /// that a close aborts.
+    pub(super) async fn search_identities_of(
+        self: &Arc<Self>,
+        id: WalletId,
+        gap: u32,
+    ) -> Result<u32, PlatformError> {
+        let options = IdentityDiscoveryOptions {
+            start_index: Some(0),
+            gap_limit: gap,
+        };
+        match self.discover_with(id, None, options).await? {
+            (_, Some(cut)) => Err(cut),
+            (_, None) if self.identity_scan_incomplete(id).await? => {
+                Err(PlatformError::Unavailable)
+            }
+            (found, None) => Ok(found),
+        }
+    }
+
+    /// Whether the wallet's last search left an index unanswered.
+    async fn identity_scan_incomplete(&self, id: WalletId) -> Result<bool, PlatformError> {
+        #[cfg(test)]
+        if let Some(mock) = self.platform.recovery.mock() {
+            return Ok(mock.scan_incomplete());
+        }
+        let wallet = self.wallet(&id).await?;
+        let info = crate::wallet_read::info_of(&wallet).await?;
+        Ok(info.identity_manager.identity_scan_is_incomplete(&id.0))
+    }
+
+    /// How many identities it found, and what cut it short if it stored some
+    /// first. The caller holds the session's admission, or a close aborts it.
+    async fn discover_with(
+        self: &Arc<Self>,
+        id: WalletId,
+        grant: Option<String>,
+        options: IdentityDiscoveryOptions,
+    ) -> Result<(u32, Option<PlatformError>), PlatformError> {
         // Admitted before the wallet is checked, so a removal from here on
         // waits for this call.
         let (mut ending, generation) = self
@@ -856,17 +933,28 @@ impl NetworkSession {
             biased;
             // The wallet is leaving: nothing of this call applies.
             () = until(&mut ending, |ending| *ending) => Err(PlatformError::Cancelled),
-            ended = self.discover(&manager, id, grant) => {
+            ended = self.discover(&manager, id, grant, options) => {
                 // Bound to the generation it was admitted for.
                 if !self.platform.recovery.admits(id, generation) {
                     return Err(PlatformError::Cancelled);
                 }
                 let stored = self.queue_discovered(&manager, id, &before).await;
+                if stored > 0
+                    && let Err(e) = self.forget_proven_absence(id).await
+                {
+                    tracing::warn!(wallet_id = %id, error = %e, "could not forget that the wallet has no identity");
+                }
                 match ended {
                     // Over budget, perhaps in the names enrichment after it
                     // stored what it found: that counts.
-                    Err(PlatformError::Timeout) if stored > 0 => Ok(stored),
-                    ended => ended,
+                    // So does one at an index asked again beside a scan that
+                    // got no answer.
+                    Err(
+                        cut @ (PlatformError::Timeout
+                        | PlatformError::Unavailable
+                        | PlatformError::ContextUnavailable),
+                    ) if stored > 0 => Ok((stored, Some(cut))),
+                    ended => ended.map(|found| (found.max(stored), None)),
                 }
             }
         }
@@ -877,20 +965,30 @@ impl NetworkSession {
         self: &Arc<Self>,
         manager: &Arc<Manager>,
         id: WalletId,
-        grant: String,
+        grant: Option<String>,
+        options: IdentityDiscoveryOptions,
     ) -> Result<u32, PlatformError> {
         let locks = self.platform.lock.borrow().locks;
+        let asked = grant.is_some();
         // A refused grant is the caller's answer, not failed key work.
         let (scan, _hold) = self
             .platform
             .key_work
             .run(self.vault.clone(), move |vault| {
-                Ok(scan_key_for(vault, id, &grant))
+                let grant = match grant {
+                    Some(grant) => Ok(grant),
+                    None => vault
+                        .authorize(GrantPurpose::IdentityScan, Some(&id.0), Credential::None)
+                        .map(|grant| grant.id),
+                };
+                Ok(grant.and_then(|grant| scan_key_for(vault, id, &grant)))
             })
             .await
             .ok_or(PlatformError::Cancelled)??;
         let scan = VaultScanKey::new(scan);
-        self.forget_proven_absence(id).await?;
+        if asked {
+            self.look_again(id).await?;
+        }
         let wallet = manager
             .get_wallet(&id.0)
             .await
@@ -904,12 +1002,19 @@ impl NetworkSession {
             if let Some(mock) = self.platform.recovery.mock() {
                 return Ok(mock.discover(Arc::clone(manager), id).await);
             }
-            let found = wallet
-                .identity()
-                .discover_from_master(IdentityDiscoveryOptions::default(), &master);
-            tokio::time::timeout(DISCOVERY_BUDGET, found)
-                .await
-                .map(|found| found.map(|f| f.len()).map_err(PlatformError::from))
+            // What a scan from index 0 walks anyway is not asked twice. Index
+            // 0 is left to such a scan: the library takes an answer there for
+            // one that also covered where an earlier scan was cut off.
+            let from = match options.start_index {
+                Some(0) => options.gap_limit,
+                _ => 1,
+            };
+            let found = async {
+                let found = wallet.identity().discover_from_master(options, &master);
+                found.await.map(|f| f.len()).map_err(PlatformError::from)
+            };
+            let found = self.beside_open_indexes(manager, id, from, &master, found);
+            tokio::time::timeout(DISCOVERY_BUDGET, found).await
         };
         let mut lock = self.platform.lock.subscribe();
         // The master key, the scan key and the hold drop on every return,
@@ -922,10 +1027,54 @@ impl NetworkSession {
         Ok(u32::try_from(found).unwrap_or(u32::MAX))
     }
 
+    /// `scan`, with each identity index from `from` on that an earlier scan
+    /// left unanswered asked again beside it, one read each. The library
+    /// drops such an index only once a scan covers it, and a scan ends after
+    /// a few empty ones: one left open further up would keep the seed's
+    /// identities unsettled, and the wallet's fundings held (`startup_hold`),
+    /// at every start. Each answer is on file at once; what gets none is left
+    /// to the next scan. The reads end with `scan`.
+    pub(super) async fn beside_open_indexes<T>(
+        &self,
+        manager: &Manager,
+        id: WalletId,
+        from: u32,
+        master: &ExtendedPrivKey,
+        scan: impl Future<Output = T>,
+    ) -> T {
+        let asks = async {
+            let open = open_indexes(manager, id).await;
+            let wallet = manager.get_wallet(&id.0).await;
+            let asks = (wallet.iter())
+                .flat_map(|wallet| open.iter().map(move |index| (wallet, *index)))
+                .filter(|(_, index)| *index >= from)
+                .map(|(wallet, index)| async move {
+                    let options = IdentityDiscoveryOptions {
+                        start_index: Some(index),
+                        gap_limit: 1,
+                    };
+                    #[cfg(test)]
+                    if let Some(answers) = self.platform.recovery.index_answers() {
+                        return answers(options).await;
+                    }
+                    if let Err(e) = (wallet.identity().discover_from_master(options, master)).await {
+                        tracing::debug!(wallet_id = %id, index, error = %e, "an open identity index got no answer again");
+                    }
+                });
+            futures_util::future::join_all(asks).await;
+            std::future::pending::<std::convert::Infallible>().await
+        };
+        tokio::select! {
+            biased;
+            never = asks => match never {},
+            ended = scan => ended,
+        }
+    }
+
     /// Gives the identities stored since `before` the rest of a recovery
     /// (review r1 M2: a lock or an error after the library stored them must
     /// not lose it); how many there are.
-    async fn queue_discovered(
+    pub(super) async fn queue_discovered(
         &self,
         manager: &Manager,
         id: WalletId,
@@ -991,8 +1140,27 @@ fn wallet_name_prefs(
     })
 }
 
+/// Whether the library has a scan of `id`'s identities on record as
+/// incomplete.
+pub(super) async fn scan_is_incomplete(manager: &Manager, id: WalletId) -> bool {
+    let wm = manager.wallet_manager_arc();
+    let wm = wm.read().await;
+    wm.get_wallet_info(&id.0)
+        .is_some_and(|info| info.identity_manager.identity_scan_is_incomplete(&id.0))
+}
+
+/// The identity indexes scans of `id` left unanswered, ascending.
+pub(super) async fn open_indexes(manager: &Manager, id: WalletId) -> Vec<u32> {
+    let wm = manager.wallet_manager_arc();
+    let wm = wm.read().await;
+    wm.get_wallet_info(&id.0)
+        .and_then(|info| info.identity_manager.identity_scan_state(&id.0))
+        .map(|state| state.failed_indices.clone())
+        .unwrap_or_default()
+}
+
 /// The ids of the wallet's identities.
-async fn wallet_identities(manager: &Manager, id: WalletId) -> Vec<Identifier> {
+pub(super) async fn wallet_identities(manager: &Manager, id: WalletId) -> Vec<Identifier> {
     let wm = manager.wallet_manager_arc();
     let wm = wm.read().await;
     wm.get_wallet_info(&id.0)

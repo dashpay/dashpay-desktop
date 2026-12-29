@@ -52,6 +52,10 @@ describe("the stacking scale", () => {
     expect(zIndex(".toast-stack")).toEqual(["var(--z-toast)"]);
   });
 
+  it("draws a dropdown's list on the menu level, over the sheet's own content", () => {
+    expect(zIndex(".dropdown-menu")).toEqual(["var(--z-menu)"]);
+  });
+
   it("keeps Pay's sticky footer on the page's level, under a sheet", () => {
     expect(zIndex(".pay-panel > .pay-footer")).toEqual(["var(--z-sticky)"]);
   });
@@ -61,9 +65,18 @@ describe("the stacking scale", () => {
     expect(fixed.map((r) => [r.selector, declared(r.body, "z-index")]).sort()).toEqual([
       [".lock-screen", ["var(--z-overlay)"]],
       [".onboarding", ["var(--z-overlay)"]],
+      [".scan-screen", ["var(--z-overlay)"]],
       [".sheet-scrim", ["var(--z-overlay)"]],
       [".sidebar-tooltip", ["var(--z-popover)"]],
       [".toast-stack", ["var(--z-toast)"]],
+      ['[data-layout="compact"] .action-bar', ["var(--z-sticky)"]],
+      ['[data-layout="compact"] .amount-keypad', ["var(--z-overlay)"]],
+      ['[data-layout="compact"] .compact-topbar .wallet-menu', ["var(--z-menu)"]],
+      ['[data-layout="compact"] .pushed-pane', ["var(--z-sticky)"]],
+      ['[data-layout="compact"] .wallet-menu-scrim', ["var(--z-menu)"]],
+      ['[data-layout="compact"]:is([style*="--keyboard-inset"], [data-keyboard]) .phrase-suggestions', ["var(--z-popover)"]],
+      ['[data-layout="compact"][data-os="ios"] .tab-bar', ["var(--z-sticky)"]],
+      ['[data-layout="compact"][data-os="ios"] .tab-bar-scrim', ["var(--z-sticky)"]],
     ]);
   });
 });

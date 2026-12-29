@@ -3,12 +3,14 @@
 // DP2-08 (Add Contact) and DP2-09 (the contact's pane) fill. DP2-09 adds the Enable DashPay banner
 // and a request row's Accept and Ignore. Copy follows the mobile wallets.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ContactSortName, ContactSummaryInfo, NetworkInfo } from "../../api/generated/types";
-import { errorMessage } from "../../api/backend";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { ContactSummaryInfo, NetworkInfo } from "../../api/generated/types";
+import { hasCode } from "../../api/backend";
+import { errorMessage } from "../../api/errorText";
 import { useBackend, useLockStatus } from "../../api/queries";
 import { navigate, ui, useUi, type AddContactIntent } from "../../app/ui";
 import { useDebounced } from "../../app/useDebounced";
+import { useKeysFirst } from "../../app/useKeysFirst";
 import { DashButton, Icon, VisuallyHidden } from "../../components/basics";
 import { contactsDisplay, contactsHeaderAdd, EMPTY } from "../../components/emptyStates";
 import { EmptyState, focusWhenIdle, LoadingState } from "../../components/history";
@@ -35,10 +37,13 @@ import { GrantSheet } from "../tools/common";
 import { ContactGroups, NetworkResults } from "./ContactList";
 import { AddContact } from "./AddContact";
 import { ContactPane } from "./ContactPane";
-import { dropDetailFocusUnless, useActionToast, useRefocus } from "./afterAction";
+import { MyCard } from "./MyCard";
+import { dropDetailFocusUnless, staying, useActionToast, useRefocus } from "./afterAction";
 import { RequestButtons } from "./RequestButtons";
 import { ContactActionTopUp } from "./RequestButton";
 import { useDisplay } from "../../format/display";
+import { CompactOnly, RegularOnly } from "../../components/adaptive";
+import { SelectMenu } from "../../components/SelectMenu";
 import { currentPage } from "../../app/currentPage";
 
 /** Opens Add contact's slot (D12), in place of a selection or a link's card. */
@@ -51,6 +56,14 @@ export function ContactsPage({ walletId, network }: { walletId: string; network:
   // A `dashpay://user` link shows the same Add contact section, though the button stays enabled.
   const linkOpen = useUi((s) => s.contactPrefill !== null);
   const { owner, retry } = useContactsOwner(walletId);
+  // Opened before DashPay said whether there is an identity, and there is none: what the DashPay tab opens then.
+  const early = useRef(owner.kind === "starting");
+  useLayoutEffect(() => {
+    if (!early.current || owner.kind === "starting" || owner.kind === "error") return;
+    early.current = false;
+    const { route, more, contactPrefill } = ui.get();
+    if (owner.kind !== "identity" && route === "contacts" && !more && contactPrefill === null) navigate("joinDashPay");
+  }, [owner.kind]);
   // The empty card that carries Add contact is the only reason to hide the header's button.
   const [emptyCard, setEmptyCard] = useState(false);
   // Opening Contacts asks for a DashPay pass soon (D9); a refused ask leaves the engine's schedule.
@@ -156,6 +169,7 @@ function ContactsView({ walletId, identity, network, onEmptyCard }: { walletId: 
   const searchRef = useRef<HTMLInputElement>(null);
   const [hiddenOpen, setHiddenOpen] = useState(false);
   const sort = useUi((s) => s.contactSort);
+  const sortId = useId();
   const selectedId = useUi((s) => s.contact);
   // A pending Show's focus is the selected contact's only: another selection or leaving drops it.
   useEffect(() => dropDetailFocusUnless(selectedId), [selectedId]);
@@ -178,6 +192,8 @@ function ContactsView({ walletId, identity, network, onEmptyCard }: { walletId: 
   // One actions model and passphrase prompt for the pane, the rows and the banner (DP2-09 D16).
   const actions = useContactActions(walletId, identity);
   const { banner, hasKeys } = useEnableBanner(walletId, identity);
+  const keysFirst = useKeysFirst(walletId);
+  const keysNoteId = useId();
 
   // Another wallet's Add intent is not this one's (D12).
   const add = intent?.walletId === walletId ? intent : null;
@@ -231,7 +247,7 @@ function ContactsView({ walletId, identity, network, onEmptyCard }: { walletId: 
   const pageHeading = () => currentPage()?.querySelector<HTMLElement>("h1") ?? null;
   const arm = useRefocus(
     (contact) => requests.some((c) => c.contact === contact),
-    (i) => document.querySelectorAll<HTMLElement>('[data-testid="contacts-groups"] .contact-row-item.has-actions > .contact-row')[i] ?? pageHeading(),
+    (i) => staying(document.querySelectorAll<HTMLElement>('[data-testid="contacts-groups"] .contact-row-item.has-actions > .contact-row'))[i] ?? pageHeading(),
   );
   const rowDone = (c: ContactSummaryInfo) => (o: ActionOutcome | null) => {
     toast(o, false);
@@ -296,7 +312,6 @@ function ContactsView({ walletId, identity, network, onEmptyCard }: { walletId: 
         testId="contacts-empty"
         art={EMPTY.contacts.art}
         title={EMPTY.contacts.title}
-        message={EMPTY.contacts.message}
         action={
           <DashButton variant="filledBlue" data-testid={EMPTY.contacts.action.testId} onClick={() => openAdd({ walletId, query: "", hit: null })}>
             {EMPTY.contacts.action.label}
@@ -318,7 +333,14 @@ function ContactsView({ walletId, identity, network, onEmptyCard }: { walletId: 
           onSelect={select}
           onToggleHidden={() => setHiddenOpen((o) => !o)}
           rowActions={(c) =>
-            c.relation === "pendingIncoming" && <RequestButtons contact={c} actions={actions} hasKeys={hasKeys} testPrefix="contact-row" onDone={rowDone(c)} />
+            c.relation === "pendingIncoming" && <RequestButtons contact={c} actions={actions} hasKeys={hasKeys} keysNoteId={keysNoteId} testPrefix="contact-row" onDone={rowDone(c)} />
+          }
+          requestsNote={
+            keysFirst && (
+              <p className="contacts-group-note" id={keysNoteId} data-testid="contacts-keys-first">
+                {keysFirst}
+              </p>
+            )
           }
         />
       </>
@@ -326,7 +348,7 @@ function ContactsView({ walletId, identity, network, onEmptyCard }: { walletId: 
 
   // The feedback row takes room from the first banner or hint on, never before (app.css).
   const [feedbackUsed, setFeedbackUsed] = useState(false);
-  if (!feedbackUsed && (banner || hint)) setFeedbackUsed(true);
+  if (!feedbackUsed && (banner || hint?.kind === "unlock")) setFeedbackUsed(true);
   // The list takes the page's width while the detail slot has nothing to say: no contacts yet, or
   // a search that matched none of them (its results, or its empty card, are the whole answer).
   const solo = (display.kind === "empty" || display.kind === "search") && !prefill && !add && !selected;
@@ -350,37 +372,50 @@ function ContactsView({ walletId, identity, network, onEmptyCard }: { walletId: 
               }
             }}
           />
+          {search !== "" && (
+            <CompactOnly>
+              <button
+                type="button"
+                className="search-clear"
+                data-testid="contacts-search-clear"
+                aria-label={t("contacts.clearSearch")}
+                onClick={() => {
+                  setSearch("");
+                  searchRef.current?.focus();
+                }}
+              />
+            </CompactOnly>
+          )}
         </label>
-        <label className="filter-select">
-          <span>{t("contacts.sortBy")}</span>
-          <select data-testid="contacts-sort" value={sort} onChange={(e) => ui.set({ contactSort: e.target.value as ContactSortName })}>
-            {SORTS.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.title}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="filter-select">
+          <span id={`${sortId}-label`}>{t("contacts.sortBy")}</span>
+          <SelectMenu label={t("contacts.sortBy")} labelledBy={`${sortId}-label`} testId="contacts-sort" value={sort} options={SORTS.map((s) => ({ value: s.id, label: s.title }))} onChange={(contactSort) => ui.set({ contactSort })} align="end" />
+        </div>
       </div>
       <div className={feedbackUsed ? "contacts-feedback" : "contacts-feedback is-unused"}>
         {banner && <EnableDashPay banner={banner} network={network} actions={actions} onDone={enableDone} />}
-        {hint && (
+        {hint?.kind === "unlock" && (
           <div className={`contacts-hint card-l1 is-${hint.kind}`} role="status" data-testid="contacts-setup-hint">
             <span>{hint.text}</span>
-            {hint.kind === "unlock" && (
-              <DashButton variant="tintedBlue" size="small" data-testid="contacts-setup-unlock" onClick={() => ui.set({ dialog: "unlock" })}>
-                {t("contacts.unlock")}
-              </DashButton>
-            )}
+            <DashButton variant="tintedBlue" size="small" data-testid="contacts-setup-unlock" onClick={() => ui.set({ dialog: "unlock" })}>
+              {t("contacts.unlock")}
+            </DashButton>
           </div>
         )}
       </div>
       <div className={solo ? "contacts-split is-solo" : "contacts-split"} data-testid="contacts-split">
         <div className="contacts-list" data-testid="contacts-list">
+          {shownText.current === "" && (
+            <RegularOnly>
+              <MyCard walletId={walletId} identity={identity} />
+            </RegularOnly>
+          )}
           {body}
-          {found !== "off" && !nobody && (
+          {/* Others on DashPay shows while it searches, fails or finds someone; it says nothing of finding no one. */}
+          {found !== "off" && !nobody && !(found === "done" && hits.count === 0) && (
             <NetworkResults
               state={found}
+              slow={hasCode(net.error, "platform.timeout")}
               shown={hits.shown}
               more={hits.more}
               onRetry={() => void net.refetch()}
@@ -424,18 +459,20 @@ function EnableDashPay({ banner, network, actions, onDone }: { banner: EnableBan
   useModel(actions);
   const t = useT();
   const shown = useDisplay(network);
-  const fee = banner.fee === null ? null : `${shown.compact(banner.fee)} ${shown.name}`;
+  const fee = banner.fee === null ? null : shown.withUnit(banner.fee);
+  const keysFirst = useKeysFirst(actions.walletId);
+  const textId = useId();
   return (
     <div className="contacts-hint contacts-enable card-l1" data-testid="contacts-enable-banner">
       <span className="contacts-enable-text">
         <strong>{t("contacts.enable.title")}</strong>
-        <span>
-          {fee === null
+        <span id={textId}>
+          {keysFirst ?? (fee === null
             ? t("contacts.enable.text")
-            : t.rich("contacts.enable.textWithFee", { fee, amount: (text) => <span data-testid="contacts-enable-fee">{text}</span> })}
+            : t.rich("contacts.enable.textWithFee", { fee, amount: (text) => <span data-testid="contacts-enable-fee">{text}</span> }))}
         </span>
       </span>
-      <DashButton variant="tintedBlue" size="small" data-testid="contacts-enable" disabled={actions.busy} onClick={() => void actions.enable().then(onDone)}>
+      <DashButton variant="tintedBlue" size="small" data-testid="contacts-enable" disabled={actions.busy || keysFirst !== null} why={keysFirst} whyId={textId} onClick={() => void actions.enable().then(onDone)}>
         {actions.isRunning("enable", null) ? t("contacts.enable.busy") : t("contacts.enable.button")}
       </DashButton>
     </div>

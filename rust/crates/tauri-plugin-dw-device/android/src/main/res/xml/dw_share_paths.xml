@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Files the share sheet hands out: only the cache's share/ directory, which src/lib.rs writes. -->
+<paths>
+    <cache-path name="share" path="share/" />
+</paths>

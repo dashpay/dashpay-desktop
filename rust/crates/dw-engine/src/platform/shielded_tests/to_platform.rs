@@ -114,6 +114,7 @@ fn unshield_to_platform_pays_the_receive_address_or_an_own_one() {
             lib.spent().pop().unwrap(),
             Spent {
                 operation: "unshield",
+                account: 0,
                 to: platform_text(want),
                 credits: NOTE,
                 memo: Vec::new(),
@@ -205,7 +206,7 @@ fn the_facade_passes_unshield_to_platform_on_mainnet_to_the_wallet() {
     let quote = engine.block_on(dashpay.unshield_to_platform_quote(NOTE, None));
     assert_eq!(code(quote), "wallet_not_found");
     let call =
-        engine.block_on(dashpay.unshield_to_platform(NOTE, None, "grant".into(), true, None));
+        engine.block_on(dashpay.unshield_to_platform(NOTE, None, "grant".into(), true, None, None));
     assert_eq!(code(call), "wallet_not_found");
 }
 
@@ -470,7 +471,7 @@ fn unshield_to_platform_reports_the_record_its_hook_armed() {
             (&payee_text(), NOTE / 4),
             None,
             &l,
-            false,
+            Default::default(),
         )
         .await
     });
@@ -481,4 +482,31 @@ fn unshield_to_platform_reports_the_record_its_hook_armed() {
     });
     assert!(unshield(&fx, &lib, NOTE / 4, None, &lease(&fx), false).is_err());
     assert!(fx.s.platform.unshield_intents.lock().unwrap().is_empty());
+}
+
+/// A move made for an identity top-up hands the hook that top-up with its
+/// intent, for the record it writes before the send; a plain one hands none.
+#[test]
+fn an_unshield_for_a_top_up_names_it_to_the_hook() {
+    use super::super::platform_addresses::TopUpIntent;
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeShielded::default());
+    let top_up = TopUpIntent {
+        identity: "an identity".into(),
+        credits: NOTE / 4,
+    };
+    for named in [Some(top_up), None] {
+        let (s, wallet, want) = (Arc::clone(&fx.s), fx.wallet, named.clone());
+        *lib.probe.lock().unwrap() = Some(Box::new(move || {
+            let intents = s.platform.unshield_intents.lock().unwrap();
+            intents.get(&wallet).is_some_and(|i| i.top_up == want)
+        }));
+        let l = lease(&fx);
+        run(&fx, &lib, move |s, lib| async move {
+            let to = (None, named);
+            pool::unshield_to_platform_fee(&s, wallet, &*lib, NOTE / 2, to, &l, false).await
+        })
+        .unwrap();
+    }
+    assert_eq!(lib.probed.lock().unwrap().as_slice(), [true, true]);
 }

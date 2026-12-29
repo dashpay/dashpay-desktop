@@ -21,8 +21,12 @@ vi.mock("react", async (importOriginal) => {
 afterEach(() => ui.set({ theme: null, prefs: DEFAULT_PREFS }));
 
 const W = en.onboarding.welcome;
-const RESTORE_ONLY = "DashPay Desktop couldn't read your earlier wallet data and started with a new folder. Reconnect your hardware wallet or restore a software wallet from its recovery phrase. Never enter hardware wallet recovery words here.";
-const RESTORE_ONLY_ADD = "Until the first sync finishes, reconnect your hardware wallet or restore a software wallet from its recovery phrase. Never enter hardware wallet recovery words here.";
+// What the user needs to do, not why (the owner's copy rule, wave 4; MG's earlier sentences explained the restore).
+const RESTORE_ONLY = "Restore your wallet with its recovery phrase.";
+const RESTORE_ONLY_ADD = "For now, you can add a wallet only from its recovery phrase.";
+// A computer, where a Trezor can be connected, says so too.
+const RESTORE_ONLY_HW = "Reconnect your hardware wallet or restore your wallet with its recovery phrase. Never enter hardware wallet recovery words here. If your Trezor funds weren't in account 1, choose Use a hardware wallet, then the same account number or path under Advanced options.";
+const RESTORE_ONLY_ADD_HW = "For now, reconnect your hardware wallet or add a wallet from its recovery phrase. Never enter hardware wallet recovery words here. If your Trezor funds weren't in account 1, choose Use a hardware wallet, then the same account number or path under Advanced options.";
 
 const escaped = (text: string) => text.replace(/&/g, "&amp;").replace(/'/g, "&#x27;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -36,12 +40,14 @@ function renderWelcome(restored: boolean, add: boolean): string {
 }
 
 const text = (html: string) => /data-testid="onboarding-welcome-text">([^<]*)<\/p>/.exec(html)?.[1];
-const OTHER_WAYS = ["onboarding-create", "onboarding-restore-file", "onboarding-24-words"];
+const OTHER_WAYS = ["onboarding-create", "onboarding-restore-file"];
 
 describe("the restore-only Welcome (Q107 C1)", () => {
-  it("carries MG's copy, word for word", () => {
+  it("says what to do, in one sentence each", () => {
     expect(W.restoreOnly).toBe(RESTORE_ONLY);
     expect(W.restoreOnlyAdd).toBe(RESTORE_ONLY_ADD);
+    expect(W.restoreOnlyHardware).toBe(RESTORE_ONLY_HW);
+    expect(W.restoreOnlyAddHardware).toBe(RESTORE_ONLY_ADD_HW);
     expect(W.restoreOnly).not.toContain("{folder}");
   });
 
@@ -50,7 +56,7 @@ describe("the restore-only Welcome (Q107 C1)", () => {
       it(`in ${theme}, ${add ? "Add a wallet" : "the first run"}: device or phrase while RESTORED is set`, () => {
         ui.set({ theme });
         const html = renderWelcome(true, add);
-        expect(text(html)).toBe(escaped(add ? RESTORE_ONLY_ADD : RESTORE_ONLY));
+        expect(text(html)).toBe(escaped(add ? RESTORE_ONLY_ADD_HW : RESTORE_ONLY_HW));
         expect(html).toContain('data-testid="onboarding-restore"');
         expect(html).toContain('data-testid="onboarding-trezor"');
         for (const id of OTHER_WAYS) expect(html, id).not.toContain(`data-testid="${id}"`);
@@ -59,10 +65,13 @@ describe("the restore-only Welcome (Q107 C1)", () => {
   for (const add of [false, true])
     it(`${add ? "Add a wallet" : "the first run"}: every other way to add a wallet is back once the mark is gone`, () => {
       const html = renderWelcome(false, add);
-      expect(text(html)).toBe(escaped(W.text));
+      expect(html).not.toContain('data-testid="onboarding-welcome-text"');
       for (const id of ["onboarding-restore", ...OTHER_WAYS]) expect(html, id).toContain(`data-testid="${id}"`);
-      expect(html).not.toContain(escaped(RESTORE_ONLY));
-      expect(html).not.toContain(escaped(RESTORE_ONLY_ADD));
+      if (add) expect(html).not.toContain('data-testid="onboarding-advanced"');
+      else expect(html).toContain('data-testid="onboarding-advanced"');
+      expect(html).not.toContain('data-testid="onboarding-24-words"');
+      expect(html).not.toContain(escaped(RESTORE_ONLY_HW));
+      expect(html).not.toContain(escaped(RESTORE_ONLY_ADD_HW));
     });
 
   it("a refused way in says nothing was added and why, in MG's words", () => {

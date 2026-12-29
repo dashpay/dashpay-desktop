@@ -153,6 +153,9 @@ pub(crate) struct RestoreGate {
     /// Tests: what all-Synced reads, in place of the services.
     #[cfg(test)]
     pub(crate) all_synced: Mutex<Option<bool>>,
+    /// Tests: holds the watcher's next try once it has read the mark.
+    #[cfg(test)]
+    pub(crate) pause_try: Mutex<Option<Arc<crate::coins::TestPause>>>,
     /// Tests: holds the next drop-dead pass once it started.
     #[cfg(test)]
     pub(crate) pause_pass: Mutex<Option<Arc<crate::coins::TestPause>>>,
@@ -572,7 +575,8 @@ impl crate::events::SessionHub {
     /// What the restore holds keep back in `core`, wallet `id`'s state in
     /// the manager, split by key-wallet's `update_balance` bucket
     /// (`confirmed` vs native `unconfirmed`), less those `excluded`
-    /// already keeps out of every bucket (`crate::withhold`).
+    /// already keeps out of every bucket or of the displayed balance
+    /// (`crate::withhold`).
     pub(crate) fn restore_held_in(
         &self,
         id: WalletId,
@@ -584,18 +588,21 @@ impl crate::events::SessionHub {
             return RestoreHeld::default();
         }
         let height = core.last_processed_height();
+        let tainted = (self.history).read_wallet(&id, |h| crate::coins::trust_on_unlock(&h.txs));
         let mut out = RestoreHeld::default();
         for (o, u) in
             (core.accounts.all_funding_accounts().into_iter()).flat_map(|a| a.utxos.iter())
         {
             if !(txids.contains(&o.txid) || inputs.contains(o))
                 || excluded.coins.contains_key(o)
+                || excluded.spent_in_block.contains_key(o)
                 || u.is_locked
                 || !u.is_mature(height)
             {
                 continue;
             }
-            if u.is_confirmed || u.is_instantlocked || u.is_trusted {
+            let trusted = u.is_trusted && !tainted.contains(&o.txid);
+            if u.is_confirmed || u.is_instantlocked || trusted {
                 out.confirmed = out.confirmed.saturating_add(u.txout.value);
             } else {
                 out.unconfirmed = out.unconfirmed.saturating_add(u.txout.value);
@@ -945,7 +952,9 @@ impl NetworkSession {
                             }
                         }
                         gate.clear_failed.store(failures > 0, Ordering::SeqCst);
-                        let delay = if failures == 0 && !session.any_platform_held() {
+                        // A mark gone since this try read it holds nothing, but what waited for it has yet to run.
+                        let opened = gate.opened.load(Ordering::SeqCst);
+                        let delay = if failures == 0 && opened && !session.any_platform_held() {
                             CLOSED_WALLET_RECHECK
                         } else {
                             gate.backoff(failures)
@@ -1148,6 +1157,8 @@ impl NetworkSession {
     pub(crate) async fn try_clear_restored(self: &Arc<Self>) -> Result<bool, EngineError> {
         let gate = &self.hub.restore;
         let mark = gate.is_restored();
+        #[cfg(test)]
+        crate::coins::pause_at(&gate.pause_try).await;
         if !mark && (!gate.platform_pending() || !self.platform.enabled()) {
             if !gate.opened.load(Ordering::SeqCst) {
                 self.restore_cleared()?;

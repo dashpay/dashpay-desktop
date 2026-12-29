@@ -5,7 +5,7 @@ Covers:
 * abandoning a transaction dashd never accepted releases its inputs, and resend of an
   unconfirmed transaction reaches dashd again (QT-091, IOS-034);
 * a watch-only wallet from an account xpub sees incoming funds and cannot sign or send (QT-114);
-* the fee policy is SPV's honest answer and a payment at the minimum relay fee is accepted
+* the fee policy is one fixed rate and a payment at the minimum relay fee is accepted
   (QT-057/058); the coin-control summary follows dash-qt's estimate (QT-072);
 * console commands answered from the engine with Core's shapes (QT-145);
 * first-seen transactions arrive as one batched NewTransactions event (QT-031/032).
@@ -303,17 +303,17 @@ def test_watch_only_wallet_sees_funds_and_cannot_sign(root, main, regtest_node, 
 
 
 def test_fee_policy_is_honest_and_min_relay_is_accepted(main, regtest_node, funded_miner):
-    """QT-057/058: SPV has no estimator; every dash-qt target is the minimum relay fee, and a
-    payment at that rate is accepted and mined. QT-072: dash-qt's coin-control estimate."""
+    """QT-057/058: SPV has no estimator; every dash-qt target is one fixed rate, and a
+    payment at the relay minimum is accepted and mined. QT-072: dash-qt's coin-control estimate."""
     out = main.run("fees")
     policy = fields(main.line("policy", out))
     assert policy == {
-        "source": "MinimumRelay", "min": "1000", "max_custom": "10000000",
+        "source": "Recommended", "min": "1000", "max_custom": "10000000",
         "max_fee": "10000000", "max_rate": "10000000",
     }, policy
     targets = [fields(line) for line in out if line.startswith("target ")]
     assert [int(t["blocks"]) for t in targets] == [2, 4, 6, 12, 24, 48, 144, 504, 1008]
-    assert all(t["rate"] == "1000" for t in targets)
+    assert all(t["rate"] == "100000" for t in targets)
     # dashd itself has no estimate on a fresh regtest chain either.
     assert "errors" in regtest_node.rpc.estimatesmartfee(6)
 
@@ -321,9 +321,9 @@ def test_fee_policy_is_honest_and_min_relay_is_accepted(main, regtest_node, fund
     main.sync(height)
     coin, amount, _ = max(main.utxos(), key=lambda c: c[1])
     summary = fields(main.line("summary", main.run("summary", main.wallet, "--coin", coin, "--pay", str(COIN // 10))))
-    # 148·1 + 34·(1+1) + 10 bytes at 1000 duff/kB.
-    assert summary["bytes"] == "226" and summary["fee"] == "226", summary
-    assert int(summary["change"]) == amount - COIN // 10 - 226
+    # 148·1 + 34·(1+1) + 10 bytes at 100 duffs a byte.
+    assert summary["bytes"] == "226" and summary["fee"] == "22600", summary
+    assert int(summary["change"]) == amount - COIN // 10 - 22600
 
     lines, tx = main.pay(regtest_node, height, "--to", f"{funded_miner.getnewaddress()}:{COIN // 10}", "--fee-per-kb", "1000")
     prepared = fields(main.line("prepared", lines))

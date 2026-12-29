@@ -6,7 +6,8 @@
 #   ci/github/release-build-facts.sh <dashpay-desktop binary> <expected version>
 #
 # Fails when the binary does not answer, its buildVersion is not <expected version>, or
-# shieldedSpends.mainnet or shieldedSpends.testnet is not true.
+# shieldedSpends.mainnet or shieldedSpends.testnet is not true, or when the app does not ship the
+# third-party license notice beside it (third-party-licenses.py).
 set -euo pipefail
 
 bin=${1:?usage: release-build-facts.sh <binary> <expected version>}
@@ -28,3 +29,4 @@ for p in problems:
     print("::error::" + p, file=sys.stderr)
 sys.exit(1 if problems else 0)
 ' "$facts" "$expected"
+python3 -I "$(dirname "${BASH_SOURCE[0]}")/third-party-licenses.py" "$expected" "$bin"

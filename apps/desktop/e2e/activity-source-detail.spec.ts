@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { FUNCTIONAL_THEMES, fixtureUrl, THEMES, trackPageErrors, type Theme } from "./helpers";
 
 async function activity(page: Page, scenario = "funded", theme: Theme = "light") {
   const errors = trackPageErrors(page);
@@ -66,7 +66,7 @@ test.describe("Activity: details of a Shielded or Platform-address row", () => {
     await activity(page);
     await page.locator('button[data-txid="shielded:sent:sh-2"]').click();
     await expect(page.getByTestId("source-detail-title")).toHaveText("Sent from Shielded");
-    await expect(page.getByTestId("source-detail-amount")).toContainText("-0.1");
+    await expect(page.getByTestId("source-detail-amount")).toContainText("\u22120.1");
     await expect(page.getByTestId("source-detail-counterparty")).toContainText("To");
     await expect(page.getByTestId("source-detail-counterparty")).toContainText("tdash1zxyz");
     await expect(page.getByTestId("source-detail-counterparty").getByRole("button", { name: "Copy address" })).toBeVisible();
@@ -81,21 +81,59 @@ test.describe("Activity: details of a Shielded or Platform-address row", () => {
     await expect(page.locator('button[data-txid="shielded:withdrawal:sh-paid-out"]')).toContainText("Sent from Shielded");
     await row.click();
     await expect(page.getByTestId("source-detail-title")).toHaveText("Sent to yourself");
-    await expect(page.getByTestId("source-detail-amount")).toContainText("-0.0011414");
+    await expect(page.getByTestId("source-detail-amount")).toContainText("\u22120.0011414");
     await expect(page.getByTestId("source-detail-memo")).toContainText("Rent");
     await expect(page.getByTestId("source-detail-fee")).toContainText("0.0011414");
   });
 
   for (const theme of THEMES) {
-    test(`a bounded undated Shielded send sits above the date it spent from (${theme})`, async ({ page }) => {
+    test(`a Dash wallet payment to someone else's Shielded address with no kept link lists once, as the Dash wallet's (issue 2551, ${theme})`, async ({ page }) => {
+      const errors = await activity(page, "shielded-paid-from-core", theme);
+      for (const txid of ["d1".repeat(32), "d2".repeat(32)]) await expect(page.locator(`button[data-txid="${txid}"]`)).toContainText("Sent to Shielded");
+      await expect(page.locator('button[data-txid^="shielded:sent:sh-paid-"]')).toHaveCount(0);
+      // The Shielded balance's own send to the same address, of the same amount, stays its own row.
+      await expect(page.locator('button[data-txid="shielded:sent:sh-2"]')).toContainText("Sent from Shielded");
+      await page.locator(`button[data-txid="${"d2".repeat(32)}"]`).click();
+      await expect(page.getByTestId("tx-detail-title")).toHaveText("Sent to Shielded");
+      await expect(page.getByTestId("tx-tax-select")).toHaveText("Automatic (Transfer out)");
+      await page.keyboard.press("Escape");
+      // A payment to someone else is a Transfer out, the restored one too: never Internal.
+      const payments = ["d1".repeat(32), "d2".repeat(32)].map((txid) => page.locator(`button[data-txid="${txid}"]`));
+      for (const [filter, count] of [["transferOut", 1], ["internal", 0]] as const) {
+        await page.getByTestId("tx-tax").click();
+        await page.getByTestId(`tx-tax-${filter}`).click();
+        for (const row of payments) await expect(row).toHaveCount(count);
+      }
+      await page.getByTestId("tx-tax").click();
+      await page.getByTestId("tx-tax-all").click();
+      await page.getByTestId("tx-category-shielded").click();
+      await expect(page.locator('button[data-txid="shielded:sent:sh-2"]')).toHaveCount(1);
+      await expect(page.locator('button[data-txid^="shielded:sent:sh-paid-"]')).toHaveCount(0);
+      expect(errors).toEqual([]);
+    });
+  }
+
+  for (const theme of THEMES) {
+    test(`undated Shielded rows are under Date unknown at the end, their windows in their details (${theme})`, async ({ page }) => {
       const errors = trackPageErrors(page);
       await page.goto(fixtureUrl("shielded-bounded", theme));
       await page.getByTestId("toolbar").waitFor();
-      await expect(page.getByTestId("overview-group-0")).toHaveAccessibleName("On or after October 4, 2026");
-      await expect(page.getByTestId("overview-group-0")).toContainText("Sent from Shielded");
-      await expect(page.getByTestId("overview-group-1")).toContainText("October 4, 2026");
-      await expect(page.getByTestId("overview-group-1")).toContainText("Added to Shielded");
-      await expect(page.getByTestId("overview-group-2")).toContainText("September 26, 2026");
+      await expect(page.getByTestId("overview-group-0").locator(".tx-group-day")).toHaveText("October 4");
+      await expect(page.getByTestId("overview-group-0").locator(".tx-row-title").filter({ hasText: /^Shield$/ })).not.toHaveCount(0);
+      await expect(page.getByTestId("overview-group-1").locator(".tx-group-day")).toHaveText("September 26");
+      const unknown = page.getByTestId("overview-group-2");
+      await expect(unknown).toHaveAccessibleName("Date unknown");
+      await expect(unknown).toContainText("Sent from Shielded");
+      // The spend that moved only change: its amount is not known, never "0.00".
+      const spend = page.locator('button[data-txid="shielded:spend:sh-change-spend"]');
+      await expect(spend).toContainText("Paid from Shielded");
+      await expect(spend).toContainText("Amount not known");
+      await expect(spend).not.toContainText("0.00");
+      await spend.click();
+      await expect(page.getByTestId("source-detail-amount")).toHaveCount(0);
+      await expect(page.getByTestId("source-detail-amount-unknown")).toBeVisible();
+      await expect(page.getByTestId("source-detail-when")).toContainText("Oct 5, 2026");
+      await page.keyboard.press("Escape");
 
       await page.locator('button[data-txid="shielded:sent:sh-bounded-sent"]').click();
       await expect(page.getByTestId("source-detail-title")).toHaveText("Sent from Shielded");
@@ -121,14 +159,14 @@ test.describe("Activity: details of a Shielded or Platform-address row", () => {
   test("a move to the Dash wallet shows its Core address and fee; the one it replaced has no amount", async ({ page }) => {
     await activity(page, "platform-replaced");
     await page.locator('button[data-txid="platform:moveToCore:pm-retry"]').click();
-    await expect(page.getByTestId("source-detail-title")).toHaveText("Moved to Dash wallet");
+    await expect(page.getByTestId("source-detail-title")).toHaveText("Withdraw");
     await expect(page.getByTestId("source-detail-amount")).toContainText("0.29998");
     await expect(page.getByTestId("source-detail-to")).toContainText("tdash1");
     await expect(page.getByTestId("source-detail-fee")).toContainText("0.00002");
     await page.keyboard.press("Escape");
 
     await page.locator('button[data-txid="platform:moveToCore:pm-old:replaced"]').click();
-    await expect(page.getByTestId("source-detail-title")).toHaveText("Moved to Dash wallet");
+    await expect(page.getByTestId("source-detail-title")).toHaveText("Withdraw");
     await expect(page.getByTestId("source-detail-status")).toHaveText("Replaced by a retry");
     await expect(page.getByTestId("source-detail-status")).not.toHaveClass(/is-problem/);
     await expect(page.getByTestId("source-detail-amount")).toHaveCount(0);
@@ -138,7 +176,7 @@ test.describe("Activity: details of a Shielded or Platform-address row", () => {
     test(`a group that names no winner says so on every row, its debit on the newest only (${theme})`, async ({ page }) => {
       const errors = await activity(page, "platform-settled-unknown", theme);
       const settled = "Settled with another payment or move";
-      const text = "This move and another payment or move from the same Platform addresses couldn't both go through, and only one did. DashPay Desktop can't tell which. Check your Platform balance and Dash wallet before moving again.";
+      const text = "Only one of this move and another one from the same Platform addresses went through. Check your Platform balance and Dash wallet before moving again.";
       await expect(page.locator('button[data-txid$=":unknown"]')).toHaveCount(4);
       for (const id of ["pm-exit2", "pm-exit1", "pm-move", "pm-old"]) {
         const row = page.locator(`button[data-txid="platform:moveToCore:${id}:unknown"]`);
@@ -149,7 +187,7 @@ test.describe("Activity: details of a Shielded or Platform-address row", () => {
       for (const [id, shown] of [["pm-exit2", 1], ["pm-exit1", 0], ["pm-move", 1], ["pm-old", 0]] as const)
         await expect(page.locator(`button[data-txid="platform:moveToCore:${id}:unknown"] .tx-row-amount`)).toHaveCount(shown);
       // The top-up that did not land is not part of the doubt.
-      await expect(page.locator('button[data-txid="platform:toIdentity:pt-topup"]')).toContainText("Identity balance top-up");
+      await expect(page.locator('button[data-txid="platform:toIdentity:pt-topup"]')).toContainText("Top Up");
       await page.screenshot({ path: test.info().outputPath(`${theme}-activity-settled-unknown.png`), animations: "disabled", caret: "hide" });
 
       await page.locator('button[data-txid="platform:moveToCore:pm-old:unknown"]').click();
@@ -200,16 +238,16 @@ test.describe("Activity: details of a Shielded or Platform-address row", () => {
       const held = page.locator('button[data-txid="shielded:sent:sh-2:mayland"]');
       await expect(held).toContainText("May still go through");
       await expect(held).not.toContainText("Not accepted");
-      await expect(held).toContainText("-0.1");
+      await expect(held).toContainText("\u22120.1");
       await held.click();
       const sheet = page.getByTestId("source-detail");
       await expect(page.getByTestId("source-detail-status")).toHaveText("May still go through");
       await expect(page.getByTestId("source-detail-status")).not.toHaveClass(/is-problem/);
-      await expect(page.getByTestId("source-detail-amount")).toContainText("-0.1");
-      await expect(page.getByTestId("source-detail-refusal")).toContainText("may still accept it later");
-      await expect(page.getByTestId("source-detail-refusal")).toContainText("Don't send this payment again");
-      await expect(page.getByTestId("source-detail-refusal")).toContainText("(0.10020000 tDASH)");
-      await expect(page.getByTestId("source-detail-refusal")).toContainText("the hold ends, and any of those funds that another payment hasn't spent become spendable again.");
+      await expect(page.getByTestId("source-detail-amount")).toContainText("\u22120.1");
+      await expect(page.getByTestId("source-detail-refusal")).toContainText("but still may");
+      await expect(page.getByTestId("source-detail-refusal")).toContainText("Don't send it again");
+      await expect(page.getByTestId("source-detail-refusal")).toContainText("(0.1002 tDASH)");
+      await expect(page.getByTestId("source-detail-refusal")).toContainText("stay held until it goes through or no longer can");
       await expect(page.getByTestId("source-detail-refusal")).not.toContainText("the funds become spendable again");
       await expect(sheet.getByRole("button", { name: /retry|try again|send again|pay again/i })).toHaveCount(0);
       expect(await seriousAxeViolations(page)).toEqual([]);
@@ -218,7 +256,7 @@ test.describe("Activity: details of a Shielded or Platform-address row", () => {
       await refuse("failed", "released");
       await expect(page.getByTestId("source-detail-status")).toHaveText("Not accepted");
       await expect(page.getByTestId("source-detail-status")).toHaveClass(/is-problem/);
-      await expect(page.getByTestId("source-detail-refusal")).toHaveText("Dash Platform didn't accept this payment, and it can no longer go through, so DashPay Desktop has stopped holding the Shielded funds it used. Any of those funds that another payment hasn't spent are spendable again.");
+      await expect(page.getByTestId("source-detail-refusal")).toHaveText("This payment can no longer go through. Its Shielded funds are spendable again.");
       await page.keyboard.press("Escape");
       await expect(page.locator('button[data-txid="shielded:sent:sh-2"]')).toContainText("Not accepted");
       expect(errors).toEqual([]);
@@ -237,3 +275,17 @@ test.describe("Activity: details of a Shielded or Platform-address row", () => {
     await expect(page.getByTestId("source-detail-gone")).toHaveText("This activity is no longer listed.");
   });
 });
+
+for (const theme of FUNCTIONAL_THEMES)
+  test(`a receipt worth less than a duff never reads as zero: the list says "<0.0001", and the table, Core's columns, does not list it (${theme})`, async ({ page }) => {
+    const errors = await activity(page, "fiat-testnet-home-rows", theme);
+    const listed = page.locator('.tx-row[data-txid$=":pa-dust-2"]');
+    await expect(listed.locator(".tx-row-amount")).toHaveText(/^\u2066<0\.0001\u2069/);
+    await expect(listed.locator(".tx-row-fiat")).toHaveText("\u2066< $0.01\u2069");
+    await page.getByTestId("tx-mode-table").click();
+    const table = page.getByTestId("tx-table");
+    await expect(table.locator("tbody tr").first()).toBeVisible();
+    await expect(table.locator('[data-txid$=":pa-dust-2"]')).toHaveCount(0);
+    await expect(table.locator("td.num", { hasText: /^[+−-]?0\.0+$/ })).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });

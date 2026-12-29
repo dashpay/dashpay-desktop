@@ -49,7 +49,7 @@ function setup(overrides: Partial<TradeApi> = {}) {
     await until(() => grants.pending !== null);
     expect(await grants.submit("pw")).toBe(true);
   };
-  return { api, calls, grants, trade, done, authorize };
+  return { vault, api, calls, grants, trade, done, authorize };
 }
 
 describe("MarketplaceTrade", () => {
@@ -90,6 +90,30 @@ describe("MarketplaceTrade", () => {
     expect(done.map((n) => n?.ownerId)).toEqual([ME, ME, BOB]);
   });
 
+  it("asks to give a username away or offer it, and not to buy one or take an offer down, while payments under the limit don't ask", async () => {
+    const { vault, api, calls, grants, trade, authorize } = setup();
+    vault.paymentAuthentication.mockResolvedValue(false);
+    const mine = name({ ownerId: ME });
+    expect((await trade.buy(name()))?.ok).toBe(true);
+    expect((await trade.delist(mine))?.ok).toBe(true);
+    expect(calls.authorize.map((c) => c.credential.kind)).toEqual(["unencrypted", "unencrypted"]);
+    for (const [start, write] of [
+      [() => trade.list(mine, "1"), api.marketplaceSetPrice],
+      [() => trade.transfer(mine, BOB), api.marketplaceTransfer],
+    ] as const) {
+      let r = start();
+      await until(() => grants.pending !== null);
+      expect(write).not.toHaveBeenCalled();
+      trade.cancel();
+      expect(await r).toBeNull();
+      expect(write).not.toHaveBeenCalled();
+      r = start();
+      await authorize();
+      expect((await r)?.ok).toBe(true);
+      expect(calls.authorize.at(-1)?.credential.kind).toBe("passphrase");
+    }
+  });
+
   it("IOS-084 one action at a time; a cancelled passphrase writes nothing", async () => {
     const { api, grants, trade, done } = setup();
     const first = trade.buy(name());
@@ -109,7 +133,7 @@ describe("MarketplaceTrade", () => {
     const r = trade.buy(name());
     expect(grants.prompt).toBe(PAYMENT_PROMPT);
     await authorize();
-    expect(await r).toEqual({ kind: "buy", ok: false, text: "Your identity balance is too low. Top it up and try again." });
+    expect(await r).toEqual({ kind: "buy", ok: false, text: "Your DashPay balance is too low. Top it up and try again." });
     expect(calls.revoked).toEqual(["grant-1"]);
     expect(done).toEqual([null]);
     trade.list(name({ ownerId: ME }), "1");
@@ -144,6 +168,6 @@ describe("MarketplaceTrade", () => {
     expect(tradeError(appError("platform.broadcast_unknown"))).toBe("This may have gone through. Check the username again before trying again.");
     expect(tradeError(appError("vault.locked"))).toBe("Unlock the wallet and try again.");
     expect(tradeError(appError("invalid_argument"))).toBe("Platform refused this. Check the username and try again.");
-    expect(tradeError(new Error("boom"))).toBe("boom");
+    expect(tradeError(new Error("boom"))).toBe("Something went wrong.");
   });
 });

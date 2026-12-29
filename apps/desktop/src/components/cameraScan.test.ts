@@ -3,7 +3,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { appError } from "../onboarding/testWorld";
-import { cameraFailure, CameraScanModel, cameraSupported, FRAME_INTERVAL_MS, type CameraEnv, type CameraMedia } from "./cameraScan";
+import { cameraFailure, CameraScanModel, cameraSupported, FRAME_INTERVAL_MS, PREVIEW_GIVE_UP_MS, PREVIEW_REATTACHES, PREVIEW_STALL_MS, showStream, type CameraEnv, type CameraMedia } from "./cameraScan";
 
 type FakeTrack = { stop: ReturnType<typeof vi.fn>; stopped: boolean; end: () => void; deviceId: string };
 
@@ -77,7 +77,7 @@ describe("Scan with Camera", () => {
     const { model, getUserMedia, decode: d, onCodes, tracks, waits } = setup({ decode });
     model.attach(async () => frames.shift() ?? null);
     await model.start();
-    expect(getUserMedia).toHaveBeenCalledWith({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    expect(getUserMedia).toHaveBeenCalledWith({ video: { width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
     await settle();
     expect(d.mock.calls.map((c) => c[0])).toEqual(["f1", "f2", "f3"]);
     expect(waits).toEqual([FRAME_INTERVAL_MS, FRAME_INTERVAL_MS]);
@@ -105,7 +105,7 @@ describe("Scan with Camera", () => {
     const switching = model.pick("usb");
     expect(tracks[0].stopped).toBe(true);
     await switching;
-    expect(getUserMedia).toHaveBeenLastCalledWith({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, deviceId: { exact: "usb" } }, audio: false });
+    expect(getUserMedia).toHaveBeenLastCalledWith({ video: { width: { ideal: 1920 }, height: { ideal: 1080 }, deviceId: { exact: "usb" } }, audio: false });
     expect(model.state).toMatchObject({ kind: "live", deviceId: "usb" });
     model.close();
     expect(tracks[1].stopped).toBe(true);
@@ -309,9 +309,26 @@ describe("Scan with Camera", () => {
     getUserMedia.mockRejectedValueOnce(domError("OverconstrainedError"));
     tracks.at(-1)!.end();
     await settle();
-    expect(getUserMedia.mock.calls.at(-1)![0]).toEqual({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    expect(getUserMedia.mock.calls.at(-1)![0]).toEqual({ video: { width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
     expect(model.state).toMatchObject({ kind: "live", deviceId: "front" });
     model.close();
+  });
+
+  it("a preview that never shows a frame stops the camera and says it did not start; Try Again starts it", async () => {
+    const t = setup();
+    await t.model.start();
+    expect(t.model.state.kind).toBe("live");
+    t.model.stalled();
+    expect(t.tracks[0].stopped).toBe(true);
+    expect(t.model.stream).toBeNull();
+    expect(t.model.state).toEqual({ kind: "unavailable" });
+    t.model.stalled();
+    expect(t.model.state).toEqual({ kind: "unavailable" });
+    await t.model.start();
+    expect(t.model.state.kind).toBe("live");
+    t.model.close();
+    t.model.stalled();
+    expect(t.model.state).toEqual({ kind: "closed" });
   });
 
   it("offers the camera only where the web view has getUserMedia", () => {
@@ -330,5 +347,141 @@ describe("Scan with Camera", () => {
     expect(cameraFailure(domError("AbortError"))).toBe("unavailable");
     expect(cameraFailure(new TypeError("no getUserMedia"))).toBe("unsupported");
     expect(cameraFailure("odd")).toBe("unavailable");
+  });
+});
+
+describe("showStream", () => {
+  type Track = { readyState: "live" | "ended"; muted: boolean };
+  const setup = (opts: { readyState?: number; hidden?: boolean } = {}) => {
+    const attached: (MediaStream | null)[] = [];
+    const video = {
+      readyState: opts.readyState ?? 0,
+      play: vi.fn(() => new Promise<void>(() => undefined)),
+      get srcObject() {
+        return attached.at(-1) ?? null;
+      },
+      set srcObject(s: MediaStream | null) {
+        attached.push(s);
+      },
+    };
+    const track: Track = { readyState: "live", muted: false };
+    const stream = { getVideoTracks: () => [track] } as unknown as MediaStream;
+    const timers = new Map<number, () => void>();
+    let next = 0;
+    const state = { hidden: opts.hidden ?? false };
+    const env = {
+      hidden: () => state.hidden,
+      setTimer: (run: () => void, ms: number) => {
+        expect(ms).toBe(PREVIEW_STALL_MS);
+        timers.set(++next, run);
+        return next;
+      },
+      clearTimer: (t: unknown) => void timers.delete(t as number),
+    };
+    // Runs the one pending check, as PREVIEW_STALL_MS passing would.
+    const tick = () => {
+      expect(timers.size).toBeLessThanOrEqual(1);
+      const [[id, run] = []] = [...timers];
+      if (id === undefined) return false;
+      timers.delete(id);
+      run!();
+      return true;
+    };
+    const onStalled = vi.fn();
+    const stop = showStream(video as unknown as HTMLVideoElement, stream, onStalled, env);
+    return { video, attached, track, stream, timers, tick, onStalled, stop, state };
+  };
+
+  it("gives a preview with no frame its stream again, one check at a time, until it shows one", () => {
+    const t = setup();
+    expect(t.attached).toEqual([t.stream]);
+    expect(t.video.play).toHaveBeenCalledTimes(1);
+    expect(t.tick()).toBe(true);
+    expect(t.attached).toEqual([t.stream, null, t.stream]);
+    expect(t.video.play).toHaveBeenCalledTimes(2);
+    t.video.readyState = 2;
+    expect(t.tick()).toBe(true);
+    expect(t.tick()).toBe(false);
+    expect(t.attached).toHaveLength(3);
+    expect(t.onStalled).not.toHaveBeenCalled();
+  });
+
+  // Runs the checks up to `ms` after the stream was set; the first frame arrives at `frameAt`.
+  const runTo = (t: ReturnType<typeof setup>, ms: number, frameAt = Infinity) => {
+    for (let at = PREVIEW_STALL_MS; at <= ms; at += PREVIEW_STALL_MS) {
+      if (at >= frameAt) t.video.readyState = 2;
+      if (!t.tick()) return;
+    }
+  };
+
+  for (const frameAt of [7_000, 10_000, 14_000])
+    it(`a slow camera whose first frame comes at ${frameAt / 1000} s shows it and never fails`, () => {
+      const t = setup();
+      runTo(t, 30_000, frameAt);
+      expect(t.onStalled).not.toHaveBeenCalled();
+      expect(t.timers.size).toBe(0);
+      expect(t.attached.filter((s) => s === null)).toHaveLength(PREVIEW_REATTACHES);
+    });
+
+  it(`gives the stream again only ${PREVIEW_REATTACHES} times, and with no frame by ${PREVIEW_GIVE_UP_MS / 1000} s says the camera did not start, once`, () => {
+    const t = setup();
+    runTo(t, PREVIEW_GIVE_UP_MS - PREVIEW_STALL_MS);
+    expect(t.attached.filter((s) => s === null)).toHaveLength(PREVIEW_REATTACHES);
+    expect(t.onStalled).not.toHaveBeenCalled();
+    expect(t.tick()).toBe(true);
+    expect(t.onStalled).toHaveBeenCalledTimes(1);
+    expect(t.tick()).toBe(false);
+    expect(t.attached.filter((s) => s === null)).toHaveLength(PREVIEW_REATTACHES);
+  });
+
+  it("never touches a preview that shows a frame at once", () => {
+    const t = setup({ readyState: 2 });
+    expect(t.tick()).toBe(true);
+    expect(t.tick()).toBe(false);
+    expect(t.attached).toEqual([t.stream]);
+    expect(t.video.play).toHaveBeenCalledTimes(1);
+  });
+
+  for (const [why, end] of [
+    ["the track ended (unplugged, taken, or its permission revoked)", (track: Track) => void (track.readyState = "ended")],
+    ["the track is muted", (track: Track) => void (track.muted = true)],
+  ] as const)
+    it(`stops watching when ${why}, without re-attaching or saying it stalled`, () => {
+      const t = setup();
+      end(t.track);
+      expect(t.tick()).toBe(true);
+      expect(t.tick()).toBe(false);
+      expect(t.attached).toEqual([t.stream]);
+      expect(t.onStalled).not.toHaveBeenCalled();
+    });
+
+  it("stops at once when stopped (the sheet closed or the stream changed)", () => {
+    const t = setup();
+    t.tick();
+    t.stop();
+    expect(t.timers.size).toBe(0);
+    t.stop();
+    expect(t.attached).toHaveLength(3);
+    expect(t.onStalled).not.toHaveBeenCalled();
+  });
+
+  it("counts nothing while the window is hidden, and goes on once it is back", () => {
+    const t = setup({ hidden: true });
+    for (let i = 0; i < (2 * PREVIEW_GIVE_UP_MS) / PREVIEW_STALL_MS; i++) expect(t.tick()).toBe(true);
+    expect(t.attached).toEqual([t.stream]);
+    expect(t.onStalled).not.toHaveBeenCalled();
+    t.state.hidden = false;
+    t.tick();
+    expect(t.attached).toEqual([t.stream, null, t.stream]);
+  });
+
+  it("shows no stream without watching", () => {
+    const attached: (MediaStream | null)[] = [];
+    const video = { play: vi.fn(), set srcObject(s: MediaStream | null) { attached.push(s); } };
+    const setTimer = vi.fn();
+    showStream(video as unknown as HTMLVideoElement, null, vi.fn(), { setTimer });
+    expect(attached).toEqual([null]);
+    expect(video.play).not.toHaveBeenCalled();
+    expect(setTimer).not.toHaveBeenCalled();
   });
 });

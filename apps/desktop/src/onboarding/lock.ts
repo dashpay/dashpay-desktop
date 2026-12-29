@@ -6,10 +6,12 @@
 // Show Recovery Phrase) goes through `LockModel.attempt`, as every one counts a failure (D12).
 
 import type { Backend } from "../api/backend";
-import { hasCode, retryAfterSecs } from "../api/backend";
+import { hasCode, isAppError, pinAttemptsLeft, retryAfterSecs } from "../api/backend";
 import type { LockStateName, LockStatus } from "../api/generated/types";
 import { t } from "../i18n";
+import { isPinCredential, wrongPinText } from "../app/pin";
 import { failureText, Model, tryAgainIn } from "./model";
+import { monotonicMs } from "../app/monotonic";
 
 export type LockVerdict = { kind: "allowed" } | { kind: "wait"; secs: number } | { kind: "disabled" };
 
@@ -54,17 +56,30 @@ export class LockModel extends Model {
   retryAt: number | null = null;
   /** Eight failures: only Forgot passphrase is offered. */
   disabled = false;
+  #pinGone = false;
   message: string | null = null;
+  /** The tries left a wrong PIN's `message` says, while it says them; `null` otherwise. */
+  get pinTriesLeft(): number | null {
+    return this.message !== null && this.message === this.#pinLine ? this.#pinLeft : null;
+  }
+  #pinLine: string | null = null;
+  #pinLeft: number | null = null;
+  /** The engine's code for the last refused attempt (a cancelled phone prompt reads differently). */
+  code: string | null = null;
+  /** The last attempt was an app PIN: its refusals read as the pad's (no sentence, a countdown). */
+  pin = false;
   working = false;
   /** The vault holds secrets of at least one wallet, so Forgot passphrase can recover it. */
   canRecover = false;
+  /** The vault was read and holds no wallet's secrets. */
+  empty = false;
   /** Bumped by every read and by each attempt's start and end: a read answered after a later
    * one started, or across an attempt, is stale. */
   #seq = 0;
 
   constructor(
     private readonly api: Api,
-    private readonly now: () => number = Date.now,
+    private readonly now: () => number = monotonicMs,
   ) {
     super();
   }
@@ -96,6 +111,7 @@ export class LockModel extends Model {
         // holds, which no attempt reports (D29).
         this.lockState ??= status.state;
         this.canRecover = status.encrypted && status.walletsWithSecrets.length > 0;
+        this.empty = status.encrypted && !this.canRecover;
         // The attempt judged its count without `canRecover`: with it, eight failures may be the
         // cut-off rather than a wait (review r2-Sol minor 1).
         if (!this.disabled && this.#verdict(this.failedAttempts).kind === "disabled") {
@@ -151,14 +167,17 @@ export class LockModel extends Model {
   /** One check of the vault passphrase by `check` (which throws the engine's error when it is
    * wrong), under the policy: refused while waiting or disabled, a failure counted and worded as
    * on the lock screen. `check` may return the vault's new status. `true` on success. */
-  async attempt(passphrase: string, check: (passphrase: string) => Promise<LockStatus | void>): Promise<boolean> {
+  async attempt(passphrase: string, check: (passphrase: string) => Promise<LockStatus | null | void>): Promise<boolean> {
     if (this.working) return false;
     this.refresh();
+    this.code = null;
     if (this.disabled) return this.#say(LockText.disabled);
     const wait = this.retryAfterSecs;
     if (wait !== null) return this.#say(tryAgainIn(wait));
     if (!passphrase) return this.#say(t("lock.passphraseRequired"));
     this.working = true;
+    this.code = null;
+    this.pin = isPinCredential(passphrase);
     this.#seq++;
     this.changed();
     try {
@@ -172,12 +191,35 @@ export class LockModel extends Model {
       }
       return true;
     } catch (e) {
+      this.code = isAppError(e) ? e.code : null;
       if (hasCode(e, "vault.wrong_passphrase")) {
         const failures = e.data?.kind === "wrongPassphrase" ? e.data.failedAttempts : this.failedAttempts + 1;
         this.#failed(failures, retryAfterSecs(e));
       } else if (hasCode(e, "vault.throttled")) {
         this.#wait(retryAfterSecs(e));
-        this.message = tryAgainIn(retryAfterSecs(e));
+        this.message = this.pin ? null : tryAgainIn(retryAfterSecs(e));
+      } else if (hasCode(e, "app.pin_wrong")) {
+        // The dots shake; the line says Wrong PIN, and for the last three what the last try does (docs/design/MOBILE-UNLOCK.md "App PIN").
+        const left = pinAttemptsLeft(e);
+        this.message = left === null ? null : wrongPinText(t, left);
+        this.#pinLine = this.message;
+        this.#pinLeft = left;
+      } else if (hasCode(e, "app.pin_wait")) {
+        this.#wait(retryAfterSecs(e));
+        this.message = null;
+      } else if (hasCode(e, "app.pin_destroyed")) {
+        // The PIN and its biometric are gone: only the recovery phrase opens the wallet now, and a
+        // later read of the vault (its own count says nothing of the PIN) does not undo that.
+        this.#pinGone = true;
+        this.disabled = true;
+        this.retryAt = null;
+        this.message = null;
+      } else if (hasCode(e, "app.pin_biometric_changed") || hasCode(e, "app.pin_biometric_unavailable")) {
+        this.message = null;
+      } else if (hasCode(e, "app.device_unlock_cancelled")) {
+        // The user chose not to answer the phone's prompt ("Use passphrase", Cancel): nothing to say.
+        // A prompt that timed out (the app closed it, unanswered) is said; the lock screen fades it.
+        this.message = null;
       } else {
         this.message = failureText(e);
       }
@@ -193,11 +235,15 @@ export class LockModel extends Model {
     this.lockState = status.state;
     this.failedAttempts = status.failedAttempts;
     this.canRecover = status.encrypted && status.walletsWithSecrets.length > 0;
-    this.disabled = this.#verdict(this.failedAttempts).kind === "disabled";
+    this.empty = status.encrypted && !this.canRecover;
+    this.disabled = this.#pinGone || this.#verdict(this.failedAttempts).kind === "disabled";
     // The vault's wait counts from its last failure, so it is the one to trust here.
+    const waited = this.retryAt !== null;
     this.#wait(status.retryAfterSecs ?? 0);
     if (this.disabled) this.message = LockText.disabled;
     else if (this.retryAt !== null) this.message = tryAgainIn(this.retryAfterSecs ?? 0);
+    // A wait the vault no longer has goes with its words, as `refresh` does when one runs out.
+    else if (waited) this.message = null;
     this.changed();
   }
 
