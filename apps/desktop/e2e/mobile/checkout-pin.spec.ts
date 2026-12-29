@@ -1,5 +1,5 @@
 import { expect, test } from "./base";
-import { fromMore, openGiftOnPhone, openPhone } from "./phone";
+import { fromMore, openGiftOnPhone, openPhone, settle } from "./phone";
 
 // A gift card checkout (and Swap ▸ Sell) pays through Send's Confirm sheet, not a grant: on a PIN
 // wallet its pad is the review's own, drawn under what it pays (the merchant, the address, the fee
@@ -25,6 +25,7 @@ test("a gift card checkout on a PIN phone: its pad is drawn under the merchant, 
   await page.getByTestId("gift-quote-submit").tap();
   await page.getByTestId("ctx-request-checkout").getByRole("button", { name: "Continue to Pay" }).tap();
   await expect(page.getByTestId("pay-confirm-pin-key-1")).toBeEnabled({ timeout: 20_000 });
+  await settle(page);
   await expect(page.getByTestId("pay-confirm-request-merchant")).toHaveText(/CTX/);
   await expect(page.getByTestId("pay-confirm-address")).toContainText(/^Send to\s*X/);
   await expect(page.getByTestId("pay-confirm-total")).toContainText(/Total\s*0\.\d+ DASH/);
