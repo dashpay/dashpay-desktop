@@ -52,6 +52,13 @@
         }
       ],
       "wait_timer": 0
+    },
+    "testflight": {
+      "can_admins_bypass": true,
+      "deployment_branch_policy": null,
+      "prevent_self_review": null,
+      "required_reviewers": [],
+      "wait_timer": 0
     }
   },
   "main": {
@@ -167,6 +174,10 @@
               },
               {
                 "context": "What this pull request changes",
+                "integration_id": 15368
+              },
+              {
+                "context": "Funds review gate",
                 "integration_id": 15368
               }
             ],
