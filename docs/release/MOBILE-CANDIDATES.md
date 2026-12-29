@@ -236,20 +236,16 @@ The run's summary ends with one line for the public testers. "testers have it" a
 success. Everything that keeps the build from them, for example a rejected review, is a failure with the reason.
 
 **Two builds of one version.** Apple reviews only one build of a version at a time, and the API can take a build out of
-review only by expiring it, which would take it from the internal testers too. So nothing is expired. While an older build
-of its version is in review, a newer one stays with the internal testers, and
-`.github/workflows/ios-testflight-testers.yml` submits it afterwards: every hour it takes the newest build that App Store
-Connect has and does the steps above that are still missing. It builds and uploads nothing, and has the App Store Connect
-key but no signing secret. When it fails, it opens the issue "Nightly failure: TestFlight public testers", and closes it
-when it works again. An older build is never submitted once a newer one of its version is uploaded, and
-the hourly run looks only at the newest build of all: a build that still waits when the next version arrives is skipped.
+review only by expiring it, which would take it from the internal testers too. So nothing is expired. When a release comes
+while an older build of its version is in review, the internal group gets the new build and the run fails with that reason.
+The public testers then get the next release, or this one with a manual run (below) after the review. An older build is
+never submitted once a newer one of its version is uploaded.
 
 **What to Test** is the "Highlights" section of `docs/release/X.Y.Z-notes.md` on `main`, as plain text and without the entries that
 name a desktop system, or a general sentence when there is none. The manual input `what_to_test` replaces it.
 
 **When a run failed,** run it again ("Re-run failed jobs"): an upload that App Store Connect already has is skipped, and
-the rest is done. After three days the unsigned archive is gone, so use "Re-run all jobs". The hourly run also finishes what
-an upload left open, but the tag's issue stays open until the next tag or a repeated run goes through. A repeated run uses
+the rest is done. After three days the unsigned archive is gone, so use "Re-run all jobs". A repeated run uses
 the same scripts of `main` as before. After a fix on `main`, start a new run with the tag, as above, and close the issue.
 
 A build that was uploaded before this worked, or any other that App Store Connect already has, gets to the testers with a

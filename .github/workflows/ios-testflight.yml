@@ -10,7 +10,6 @@ name: iOS TestFlight
 #          scripts it signs that archive, exports the .ipa, runs every gate and, unless it is a dry run, uploads it. A
 #          repeated run skips an upload that App Store Connect already has and does the rest.
 #   report opens the issue "Nightly failure: TestFlight upload of a release tag" when a tag's run fails, and closes it.
-# ios-testflight-testers.yml finishes what has to wait for Apple's review.
 on:
   workflow_run:
     workflows: [Release]
