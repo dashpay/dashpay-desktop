@@ -58,7 +58,7 @@ vi.mock("../onboarding/model", async (original) => ({
 }));
 
 vi.mock("../transfer/shieldArriving", () => ({ useShieldArriving: () => ({ arriving: 0, toFinish: null, finish: () => undefined }) }));
-vi.mock("../payments/coreGap", () => ({ useCoreGapText: () => null, useDashElsewhere: () => undefined }));
+vi.mock("../payments/coreGap", () => ({ useCoreGap: () => null, useCoreGapText: () => null, useDashElsewhere: () => undefined }));
 vi.mock("../dashpay/queries", async (original) => ({
   ...(await original<typeof import("../dashpay/queries")>()),
   useNameChecks: () => ({ check: mockState.check, availability: mockState.availability, pending: mockState.pending }),

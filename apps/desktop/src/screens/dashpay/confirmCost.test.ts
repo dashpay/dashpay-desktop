@@ -41,7 +41,7 @@ vi.mock("../../api/queries", async (original) => ({
 }));
 vi.mock("../../onboarding/model", async (original) => ({ ...(await original<object>()), useModel: (model: unknown) => model }));
 vi.mock("../../fiat/rates", async (original) => ({ ...(await original<object>()), useFiat: () => null, FiatLine: () => null }));
-vi.mock("../../payments/coreGap", () => ({ useCoreGapText: () => null }));
+vi.mock("../../payments/coreGap", () => ({ useCoreGap: () => null, useCoreGapText: () => null, useDashElsewhere: () => undefined }));
 // Rendering to a string cannot make this read.
 vi.mock("../../transfer/shieldArriving", () => ({ useShieldArriving: () => ({ ...mock.wait, finish: () => undefined }) }));
 vi.mock("../../dashpay/queries", async (original) => {

@@ -30,7 +30,7 @@ export function useDashElsewhere(walletId: string, network: NetworkInfo, offered
   const duffs = apart + (gap ? Object.values(gap).reduce((n, part) => n + part, 0) : 0);
   return {
     arriving: arrivingDuffs(coins),
-    mixed: (gap?.denominated ?? 0) > 0 || apart > 0,
+    mixed: (gap?.denominated ?? 0) > 0 || (gap?.coinjoin ?? 0) > 0 || apart > 0,
     held: all.length > 0 ? { duffs, text: all.map((p) => p.text).join(t("home.core.separator")) } : null,
   };
 }

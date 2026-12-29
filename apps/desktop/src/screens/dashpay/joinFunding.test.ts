@@ -190,7 +190,7 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
   it("in CoinJoin, which a window's Home shows apart from Dash", async () => {
     const app = start("empty-activity");
     app.dash([coin(10_000_100, { coinjoinDenominated: true, coinjoinRounds: 4, assetLockSpendable: false })], 10_000_100);
-    expect(await app.settled()).toContain("in CoinJoin.");
+    expect(await app.settled()).toContain("Only unmixed Dash can pay for a username");
   });
 
   it("a coin mixing holds, once on a phone: too little stays too little", async () => {

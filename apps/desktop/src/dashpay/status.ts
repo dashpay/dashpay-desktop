@@ -722,6 +722,7 @@ export function shortfallOf(i: Pick<StatusInputs, "amount" | "discreet">, costDu
   if (elsewhere.held && available + elsewhere.held.duffs >= costDuffs) {
     return { kind: "held", text: elsewhere.mixed ? JOIN_COPY.shortfallMixed : JOIN_COPY.shortfallHeld(elsewhere.held.text) };
   }
+  if (elsewhere.mixed) return { kind: "add", text: JOIN_COPY.shortfallMixed };
   if (i.discreet) return { kind: "add", text: JOIN_COPY.shortfallDiscreet(i.amount(roundedCost(costDuffs))) };
   const have = available + elsewhere.arriving;
   const missing = i.amount(roundedCost(costDuffs - have));

@@ -38,7 +38,9 @@ export const PAY_WITH_COPY = withTable(
   {
     short: (amount: string) => t("dashpay.registration.payWith.short", { amount }),
     resting: (time: string) => t("dashpay.registration.payWith.resting", { time }),
-    unmixed: t("dashpay.registration.payWith.unmixed"),
+    get unmixed() {
+      return t("dashpay.registration.payWith.unmixed");
+    },
   },
 );
 
