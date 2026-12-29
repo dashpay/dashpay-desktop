@@ -5396,6 +5396,7 @@
   "onboarding.loading": "Yükleniyor…",
   "onboarding.options.bip39Hint": "Yalnızca cüzdan BIP39 parolasıyla oluşturulduysa. Cüzdan parolanız değildir.",
   "onboarding.options.bip39Hint@mobile": "Yalnızca cüzdan bununla oluşturulduysa.",
+  "onboarding.options.birthDateBeforeGenesis": "Cüzdan oluşturma tarihi Dash'ın ilk bloğundan önce olamaz.",
   "onboarding.options.birthDateInFuture": "Cüzdan oluşturma tarihi gelecekte olamaz.",
   "onboarding.options.birthDateMissing": "Geçerli bir cüzdan oluşturma tarihi girin veya En baştan seçeneğini seçin.",
   "onboarding.options.birthDateMissing@mobile": "Cüzdanın tarihini seçin veya en baştan arayın.",

@@ -124,14 +124,19 @@ export function DateField({
   const { locale } = useBackend();
   const valueId = useId();
   const [open, setOpen] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!compact && input.current && input.current.value !== value) input.current.value = value;
+  }, [compact, value]);
   if (!compact)
     return (
       <input
         type="date"
+        ref={input}
         data-testid={testId}
         min={min}
         max={max}
-        value={value}
+        defaultValue={value}
         disabled={disabled}
         aria-labelledby={labelledBy}
         aria-label={labelledBy ? undefined : label}

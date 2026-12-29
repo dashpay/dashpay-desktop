@@ -5396,6 +5396,7 @@
   "onboarding.loading": "正在加载…",
   "onboarding.options.bip39Hint": "仅当创建钱包时使用过才填写。它不是您的钱包密码。",
   "onboarding.options.bip39Hint@mobile": "仅当创建钱包时使用过才填写。",
+  "onboarding.options.birthDateBeforeGenesis": "钱包创建日期不能早于 Dash 的第一个区块。",
   "onboarding.options.birthDateInFuture": "钱包创建日期不能是将来的日期。",
   "onboarding.options.birthDateMissing": "请输入有效的钱包创建日期，或选择“从头开始”。",
   "onboarding.options.birthDateMissing@mobile": "请选择钱包日期，或从头开始查找。",

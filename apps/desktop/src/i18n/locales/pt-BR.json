@@ -5396,6 +5396,7 @@
   "onboarding.loading": "Carregando…",
   "onboarding.options.bip39Hint": "Somente se a carteira foi criada com uma. Não é a senha da sua carteira.",
   "onboarding.options.bip39Hint@mobile": "Somente se a carteira foi criada com uma.",
+  "onboarding.options.birthDateBeforeGenesis": "A data de criação da carteira não pode ser anterior ao primeiro bloco do Dash.",
   "onboarding.options.birthDateInFuture": "A data de criação da carteira não pode estar no futuro.",
   "onboarding.options.birthDateMissing": "Digite uma data válida de criação da carteira ou escolha “O início”.",
   "onboarding.options.birthDateMissing@mobile": "Escolha a data da carteira ou procure desde o início.",

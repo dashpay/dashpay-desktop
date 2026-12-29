@@ -1288,6 +1288,7 @@ function FirstUsed({ model }: { model: OnboardingModel }) {
       <p className="form-hint" id={`${id}-hint`}>
         {t("onboarding.options.firstUsedHint")}
       </p>
+      {model.birthDateError && <p className="form-problem" role="alert">{model.birthDateError}</p>}
     </div>
   );
 }
@@ -1313,7 +1314,7 @@ function RestoreOptionsFields({ model, touched }: { model: OnboardingModel; touc
   const [dateTouched, setDateTouched] = touched;
   const { locale } = useBackend();
   const compact = useCompact();
-  const datePending = scan === "date" && model.scanDate === "" && !dateTouched;
+  const datePending = scan === "date" && ((!model.birthDateValid && !model.birthDateError) || (model.scanDate === "" && !dateTouched));
   // A phone's date is on the phrase's own screen (`FirstUsed`).
   const dated = model.phone && scan === "date" ? parseDay(model.scanDate) : null;
   return (
@@ -1350,7 +1351,17 @@ function RestoreOptionsFields({ model, touched }: { model: OnboardingModel; touc
         )}
         {scan === "date" && !model.phone && (
           // A computer's field counts as touched once left; a narrow window's opens a sheet, so only a pick does.
-          <span className="scan-date" onBlur={compact ? undefined : () => setDateTouched(true)}>
+          <span
+            className="scan-date"
+            onBlur={
+              compact
+                ? undefined
+                : () => {
+                    setDateTouched(true);
+                    model.validateScanDate();
+                  }
+            }
+          >
             <DateField
               label={t("onboarding.options.dateLabel")}
               placeholder={t("onboarding.options.dateLabel")}
@@ -1359,7 +1370,7 @@ function RestoreOptionsFields({ model, touched }: { model: OnboardingModel; touc
               max={localToday()}
               onChange={(day) => {
                 setDateTouched(true);
-                model.setScanDate(day);
+                model.setScanDate(day, compact);
               }}
             />
           </span>

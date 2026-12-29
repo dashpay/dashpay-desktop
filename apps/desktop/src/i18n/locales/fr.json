@@ -5396,6 +5396,7 @@
   "onboarding.loading": "Chargement…",
   "onboarding.options.bip39Hint": "Seulement si le portefeuille a été créé avec une. Ce n’est pas la phrase de passe de votre portefeuille.",
   "onboarding.options.bip39Hint@mobile": "Seulement si le portefeuille a été créé avec un.",
+  "onboarding.options.birthDateBeforeGenesis": "La date de création du portefeuille ne peut pas être antérieure au premier bloc de Dash.",
   "onboarding.options.birthDateInFuture": "La date de création du portefeuille ne peut pas être dans le futur.",
   "onboarding.options.birthDateMissing": "Saisissez une date de création valide ou choisissez Le début.",
   "onboarding.options.birthDateMissing@mobile": "Choisissez la date du portefeuille, ou cherchez depuis le début.",

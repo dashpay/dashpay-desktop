@@ -128,3 +128,14 @@ test("a restore from the first block warns that it is slow, and a missing date i
   await expect(slow).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test("typing a year into the date field keeps all four digits", async ({ page }) => {
+  await restoreOptions(page);
+  await page.getByTestId("restore-scan-date").check();
+  const date = page.getByTestId("restore-date");
+  await date.fill("2000-01-01");
+  const box = await date.boundingBox();
+  if (box) await page.mouse.click(box.x + 60, box.y + box.height / 2);
+  await page.keyboard.type("2018", { delay: 200 });
+  expect((await date.inputValue()).slice(0, 4)).toBe("2018");
+});

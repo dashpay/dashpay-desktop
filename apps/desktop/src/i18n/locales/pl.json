@@ -5396,6 +5396,7 @@
   "onboarding.loading": "Wczytywanie…",
   "onboarding.options.bip39Hint": "Tylko jeśli portfel utworzono z takim hasłem. To nie jest hasło portfela.",
   "onboarding.options.bip39Hint@mobile": "Tylko jeśli portfel utworzono z takim słowem.",
+  "onboarding.options.birthDateBeforeGenesis": "Data utworzenia portfela nie może być wcześniejsza niż pierwszy blok Dash.",
   "onboarding.options.birthDateInFuture": "Data utworzenia portfela nie może być w przyszłości.",
   "onboarding.options.birthDateMissing": "Wpisz prawidłową datę utworzenia portfela albo wybierz „Od początku”.",
   "onboarding.options.birthDateMissing@mobile": "Wybierz datę portfela albo szukaj od początku.",

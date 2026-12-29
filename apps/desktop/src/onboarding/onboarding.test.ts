@@ -7,7 +7,7 @@ import type { Backend } from "../api/backend";
 import { guardWhileLocked, resetWalletGate } from "../api/lockGate";
 import { effectiveDashPayStatus, isCreatedWallet, noteCreatedWallet } from "../app/createdWallet";
 import { failureText } from "./model";
-import { birthHeightFor } from "./birthHeight";
+import { birthHeightFor, checkpointTime } from "./birthHeight";
 import { OnboardingModel, OnboardingText } from "./onboarding";
 import { passphraseStrength, PassphraseText } from "./passphrase";
 import { PhraseText } from "./phraseEntry";
@@ -860,6 +860,10 @@ describe("onboarding view model: restore", () => {
     await model.startRestore();
     model.setBirthDate(new Date(world.clock + 86_400_000));
     expect(model.birthDateError).toBe(OnboardingText.birthDateInFuture);
+    const genesis = new Date(checkpointTime(0, "mainnet")! * 1000);
+    model.setBirthDate(new Date(genesis.getFullYear(), genesis.getMonth(), genesis.getDate() - 1));
+    expect(model.birthDateError).toBe(OnboardingText.birthDateBeforeGenesis);
+    expect(model.options.birthHeight).toBe(0);
     const date = new Date(1_700_000_000_000 - 86_400_000);
     model.setBirthDate(date);
     expect(model.birthDateError).toBeNull();
@@ -932,6 +936,12 @@ describe("onboarding view model: restore", () => {
     expect(model.birthDateError).toBe(OnboardingText.birthDateMissing);
     await model.finishRestore();
     expect(model.step).toBe("restorePhrase");
+
+    model.setScanDate("0002-03-03", false);
+    expect(model.birthDateError).toBeNull();
+    expect(model.canContinueRestore).toBe(false);
+    model.validateScanDate();
+    expect(model.birthDateError).toBe(OnboardingText.birthDateBeforeGenesis);
 
     model.setScanDate("2023-02-31");
     expect(model.birthDateError).toBe(OnboardingText.birthDateMissing);

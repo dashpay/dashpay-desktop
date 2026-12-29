@@ -5396,6 +5396,7 @@
   "onboarding.loading": "9e84d6d7b9",
   "onboarding.options.bip39Hint": "24ad7d3dfe",
   "onboarding.options.bip39Hint@mobile": "61afd2a30a",
+  "onboarding.options.birthDateBeforeGenesis": "34e4eb60d2",
   "onboarding.options.birthDateInFuture": "0644b1de80",
   "onboarding.options.birthDateMissing": "3602af1699",
   "onboarding.options.birthDateMissing@mobile": "f0b2c352a4",

@@ -5396,6 +5396,7 @@
   "onboarding.loading": "読み込み中…",
   "onboarding.options.bip39Hint": "BIP39パスフレーズ付きで作成したウォレットの場合のみ。ウォレットのパスフレーズとは別のものです。",
   "onboarding.options.bip39Hint@mobile": "追加の単語付きで作成したウォレットの場合のみ。",
+  "onboarding.options.birthDateBeforeGenesis": "ウォレットの作成日は Dash の最初のブロックより前にはできません。",
   "onboarding.options.birthDateInFuture": "ウォレットの作成日に未来の日付は指定できません。",
   "onboarding.options.birthDateMissing": "有効なウォレットの作成日を入力するか、「最初から」を選んでください。",
   "onboarding.options.birthDateMissing@mobile": "ウォレットの作成日を選ぶか、最初から検索してください。",
