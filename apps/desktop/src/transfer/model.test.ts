@@ -266,6 +266,28 @@ describe("Dash wallet → Mixing", () => {
     expect(mix.text).toBe("");
   });
 
+  it("leaves an open Mixing form on a usable Core destination when CoinJoin is disabled", () => {
+    const { t, mix } = model();
+    t.start("coreToMixing");
+    mix.setText("2.5");
+    t.leaveMixing(POOLS);
+    expect(t.open).toBe(true);
+    expect([t.from, t.to, t.route]).toEqual(["core", "shielded", "coreToShielded"]);
+    expect(mix.text).toBe("");
+  });
+
+  it("forgets a closed Mixing destination without reopening Transfer", () => {
+    const { t, mix } = model();
+    t.start("coreToMixing");
+    mix.setText("2.5");
+    t.close();
+    t.leaveMixing(POOLS);
+    expect(t.open).toBe(false);
+    expect(t.shown).toBe(false);
+    expect([t.from, t.to, t.route]).toEqual(["core", "shielded", "coreToShielded"]);
+    expect(mix.text).toBe("");
+  });
+
   it("on a phone offers Mixing only to a wallet that asked for CoinJoin; a window always", () => {
     expect(listedPools(POOLS, "to", "core", true, false)).not.toContain("mixing");
     expect(listedPools(POOLS, "to", "core", true, true)).toContain("mixing");

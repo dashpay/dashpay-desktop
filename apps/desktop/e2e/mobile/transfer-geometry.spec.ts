@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { LANGS } from "../languageFit";
-import { mixedBefore, openPhone, settle } from "./phone";
+import { enableCoinJoin, openPhone, settle } from "./phone";
 import { expectSameParts, partBoxes, type Box } from "./moneyGeometry";
 
 // The owner, on Transfer: "This ui needs improvements. Namely the uncentered 'to'" and "Avoid layout
@@ -192,8 +192,8 @@ for (const scale of ["1", "1.3"])
 /** Picks a pool for one end from its menu, as a finger does. */
 async function pick(page: Page, end: "from" | "to", pool: string) {
   if ((await page.getByTestId(`transfer-${end}`).getAttribute("data-pool")) === pool) return;
-  // A phone offers Mixing to a wallet that asked for CoinJoin (app/coinJoinAsked.ts).
-  if (pool === "mixing") await mixedBefore(page);
+  // A phone offers Mixing after the wallet asked for CoinJoin and its setting is enabled.
+  if (pool === "mixing") await enableCoinJoin(page);
   await page.getByTestId(`transfer-${end}`).tap();
   await page.getByTestId(`transfer-picker-${pool}`).tap();
   await expect(page.getByTestId(`transfer-${end}`)).toHaveAttribute("data-pool", pool);

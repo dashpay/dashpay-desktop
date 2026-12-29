@@ -65,6 +65,19 @@ export async function mixedBefore(page: Page) {
   await settle(page);
 }
 
+/** Enables CoinJoin for a wallet that has already asked for it, for Transfer geometry and motion
+ * tests that intentionally exercise the Mixing form while the setting is on. */
+export async function enableCoinJoin(page: Page) {
+  await mixedBefore(page);
+  await page.evaluate(() => {
+    const f = window.__dwFixture!;
+    f.world.coinjoin.settings.enabled = true;
+    f.emit({ kind: "coinJoin", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId });
+  });
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.coinjoin.settings.enabled)).toBe(true);
+  await settle(page);
+}
+
 export async function fromMore(page: Page, row: string) {
   await tab(page, "more");
   await page.getByTestId("page-more").waitFor();

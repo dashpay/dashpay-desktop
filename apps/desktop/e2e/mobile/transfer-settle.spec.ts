@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { failOnResizeLoops } from "../resizeLoops";
-import { mixedBefore, openPhone, settle } from "./phone";
+import { enableCoinJoin, openPhone, settle } from "./phone";
 
 // Transfer's sheet comes to rest at every size: as the window changes 1 px at a time (the height from 800 to 600 at
 // 375 wide, the width from 420 to 320 at 690 tall), the sheet's fits (the step, the scroll, the room round the amount,
@@ -26,8 +26,8 @@ const bars = () => (os(test.info().project.name) === "ios" ? "&safeTop=47&safeBo
 
 async function pick(page: Page, end: "from" | "to", pool: string) {
   if ((await page.getByTestId(`transfer-${end}`).getAttribute("data-pool")) === pool) return;
-  // A phone offers Mixing to a wallet that asked for CoinJoin (app/coinJoinAsked.ts).
-  if (pool === "mixing") await mixedBefore(page);
+  // A phone offers Mixing after the wallet asked for CoinJoin and its setting is enabled.
+  if (pool === "mixing") await enableCoinJoin(page);
   await page.getByTestId(`transfer-${end}`).tap();
   await page.getByTestId(`transfer-picker-${pool}`).tap();
   await expect(page.getByTestId(`transfer-${end}`)).toHaveAttribute("data-pool", pool);

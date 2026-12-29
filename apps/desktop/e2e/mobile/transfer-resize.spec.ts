@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { failOnResizeLoops, resizeLoops } from "../resizeLoops";
-import { mixedBefore, openPhone, settle } from "./phone";
+import { enableCoinJoin, openPhone, settle } from "./phone";
 
 // Transfer's sheet lays itself out tighter, and stops on a row's edge, as its room changes. It must do that before the
 // frame is painted and never from inside a ResizeObserver callback for a box another callback of the same frame was
@@ -21,8 +21,8 @@ const SHORT = { width: 412, height: 690 };
 
 async function pick(page: Page, end: "from" | "to", pool: string) {
   if ((await page.getByTestId(`transfer-${end}`).getAttribute("data-pool")) === pool) return;
-  // A phone offers Mixing to a wallet that asked for CoinJoin (app/coinJoinAsked.ts).
-  if (pool === "mixing") await mixedBefore(page);
+  // A phone offers Mixing after the wallet asked for CoinJoin and its setting is enabled.
+  if (pool === "mixing") await enableCoinJoin(page);
   await page.getByTestId(`transfer-${end}`).tap();
   await page.getByTestId(`transfer-picker-${pool}`).tap();
   await expect(page.getByTestId(`transfer-${end}`)).toHaveAttribute("data-pool", pool);

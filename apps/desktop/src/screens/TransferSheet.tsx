@@ -91,7 +91,8 @@ import { RescanHoldAction } from "./RescanHoldAction";
 export function useTransferPools(walletId: string, network: NetworkInfo, hold: ReturnType<typeof usePlatformHold>): Pools {
   const spendable = usePlainSpendable(walletId);
   const coins = useUtxos(walletId, true);
-  const coinjoinSettings = useCoinJoinSettings().data;
+  const coinjoinSettingsRead = useCoinJoinSettings();
+  const coinjoinSettings = coinjoinSettingsRead.data;
   const coinjoin = useCoinJoinStatus(walletId).data;
   const statusRead = useShieldedStatus(walletId);
   const status = statusRead.isError ? null : statusRead.data;
@@ -131,7 +132,7 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
       mixing: !!coinjoin && coinjoin.state !== "idle",
     } : undefined,
     mixing: { duffs: typeof split?.mixing === "number" ? split.mixing : 0 },
-    toMixing: coinjoinSettings === undefined ? undefined : coinjoinSettings.enabled && (!phone || asked),
+    toMixing: phone && !asked ? false : coinjoinSettingsRead.isError ? false : coinjoinSettings?.enabled === true,
     shielded: status ? { active: status.active, syncing: shieldedSyncing(status), wait: shieldedWait(status), duffs: shieldedDuffs(status), spendsOff: shieldedSpendsOff(status) } : status,
     shieldedMost: { core: mostCore.data === undefined ? undefined : shieldedMostShort(mostCore.data, false), platform: mostPlatform.data === undefined ? undefined : shieldedMostShort(mostPlatform.data, false) },
     shieldedRest: { core: shieldedMostRest(mostCore.data), platform: shieldedMostRest(mostPlatform.data) },
@@ -229,7 +230,7 @@ function End({ t, end, pools, fmt, receive = null }: { t: TransferModel; end: "f
   const shown = end === "to" && receive !== null ? `+${fmt(receive)}` : balance === null ? T.unknownBalance : fmt(balance);
   const keypad = useKeypad();
   const keepsKeypad = useKeepsKeypad();
-  const options = listedPools(pools, end, t.from, compact, pools.toMixing !== false).map((p): DropdownOption<Pool> => {
+  const options = listedPools(pools, end, t.from, compact, pools.toMixing === true).map((p): DropdownOption<Pool> => {
     const amount = endBalance(p, pools);
     return {
       value: p,
@@ -376,7 +377,7 @@ function Picker({ t, end, pools, fmt, id }: { t: TransferModel; end: "from" | "t
   useMeasure(measure, list);
   return (
     <ul ref={list} className="transfer-picker" id={id} data-testid="transfer-picker" aria-label={T.pick[end]}>
-      {listedPools(pools, end, t.from, false, pools.toMixing !== false).map((pool) => {
+      {listedPools(pools, end, t.from, false, pools.toMixing === true).map((pool) => {
         // Each balance with its amount, in both lists.
         const amount = endBalance(pool, pools);
         return (
@@ -1370,11 +1371,9 @@ export function TransferSheet({ walletId, network }: { walletId: string; network
   useEffect(() => t.setMainnet(mainnet), [t, mainnet]);
   // A remembered or direct Mixing route can outlive the setting that made it available. Once the
   // setting read is definite, leave that vanished destination before rendering its form.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (pools.toMixing !== false || t.route !== "coreToMixing" || t.flows.mix.busy) return;
-    const fallback = defaultRoute(pools);
-    t.close();
-    if (fallback !== null && fallback !== undefined && fallback !== "coreToMixing") t.start(fallback);
+    t.leaveMixing(pools);
   }, [pools, t, t.flows.mix.busy, t.route]);
   // Before the sheet is painted: with the balances read, it opens on the route's form, not the loading line.
   useLayoutEffect(() => t.settleDefault(defaultHere), [t, t.awaitingDefault, defaultHere]);
@@ -1402,7 +1401,7 @@ export function TransferSheet({ walletId, network }: { walletId: string; network
       <ReturnToCoreSheet flow={returnToCoreFor(b, walletId)} network={network} />
     </>
   );
-  const staleMixing = pools.toMixing === false && t.route === "coreToMixing" && !mixing;
+  const staleMixing = pools.toMixing !== true && t.route === "coreToMixing" && !mixing;
   if (!t.shown || staleMixing) return <>{null}{grants}{coinJoinSheets}</>;
 
   const steps = t.stepFlow();
