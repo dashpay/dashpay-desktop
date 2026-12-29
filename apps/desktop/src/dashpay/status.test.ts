@@ -498,6 +498,8 @@ describe("the voting card's instant username (D4 reversed)", () => {
   it("still offered once Platform left the vote open for good, with no word of waiting for it", () => {
     const left = { ...CONTEST, endsAt: 9_223_372_036_854_775 };
     expect(homeCard(inputs(left, { main: named(null), instant: on }))).toMatchObject({ lines: ["Voting has ended without a result."], action: { kind: "instantName" } });
+    const failed = { ...on, asked: { label: "alice2", outcome: "failed" as const, recorded: true } };
+    expect(homeCard(inputs(left, { main: named(null), instant: failed }))!.lines).toEqual(["Voting has ended without a result.", "The instant username “alice2” could not be registered."]);
   });
 
   it("no temporary name: the hint and Create instant username, voting info beside it", () => {

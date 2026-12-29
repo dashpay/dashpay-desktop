@@ -70,6 +70,30 @@ test("a vote Platform left open for good has ended, on a phone's Home too", asyn
   expect(errors).toEqual([]);
 });
 
+test("a username nothing in Shielded can pay for shows no total, and why with room round it", async ({ page }) => {
+  const errors = trackPageErrors(page);
+  await openPhone(page, "dashpay-no-identity");
+  await tab(page, "contacts");
+  await page.getByTestId("join-create").tap();
+  await page.getByTestId("registration-name-field").fill("satoshi42");
+  await page.getByTestId("registration-next").tap();
+  await expect(page.getByTestId("registration-fee")).toBeVisible();
+  await setShielded(page, { active: false });
+  const why = page.getByTestId("registration-shielded-block");
+  await expect(why).toBeVisible();
+  await expect(page.getByTestId("registration-cost").getByText(/tDASH/)).toHaveCount(0);
+  await expect(page.getByTestId("registration-pay")).toBeDisabled();
+  const room = await why.evaluate((el) => {
+    const card = el.closest('[data-testid="registration-cost"]')!.getBoundingClientRect();
+    const line = el.getBoundingClientRect();
+    return [Math.round(line.top - card.top), Math.round(card.bottom - line.bottom)];
+  });
+  expect(room[1]).toBeGreaterThanOrEqual(12);
+  expect(Math.abs(room[0] - room[1])).toBeLessThanOrEqual(8);
+  expect(await horizontalOverflow(page)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 test("the DashPay tab tapped before the wallet is known to have no username ends on Join DashPay", async ({ page }) => {
   const errors = trackPageErrors(page);
   await openPhone(page, "empty-activity", "light", "&hold=dashpay_status");

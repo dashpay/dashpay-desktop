@@ -11,7 +11,7 @@ import type { ContestStatus, CostTable, CreditLevelName, DashPayEventInfo, DashP
 import { formatLocale, messageTable, t } from "../i18n";
 import { homographSafe, INSTANT_COPY, instantOffer, nameDuringVote, temporaryForDisplay, VOTE_COPY, type InstantInputs } from "./instantOffer";
 import { REG_COPY } from "./registration";
-import { COPY, homeCard, namesState, openVotes, temporaryLine, votingLines, withTable, type CardModel, type ContestRef, type NamesState, type StatusInputs } from "./status";
+import { COPY, homeCard, leftOpen, namesState, openVotes, temporaryLine, votingLines, withTable, type CardModel, type ContestRef, type NamesState, type StatusInputs } from "./status";
 import { initials } from "../contacts/model";
 
 const pr = <K extends string>(prefix: string, keys: readonly K[]) => messageTable(prefix ? `dashpay.profile.${prefix}` : "dashpay.profile", keys);
@@ -361,7 +361,7 @@ export function requestModel(
       const temporary = nameDuringVote(fromMain, main.namesUpdating ? null : (read?.temporaryName ?? null), instant);
       const lines = votingLines(end, date, temporary && temporaryLine(temporary, label, instant?.asked));
       const offer = instantOffer(main, temporary, instant);
-      if (offer?.kind === "failed") lines.push(INSTANT_COPY.failure(offer.label));
+      if (offer?.kind === "failed") lines.push(INSTANT_COPY.failure(offer.label, leftOpen(end)));
       const short = offer?.kind === "short" || (offer?.kind === "failed" && offer.short);
       if (short) lines.push(VOTE_COPY.instantShort);
       return {

@@ -566,11 +566,11 @@ function cardFor(i: StatusInputs): CardModel | null {
         case "failed":
           // Credits short of the name: Top up first, as for a new one.
           if (offer.short)
-            return card("voting", "problem", title, [...lines, INSTANT_COPY.failure(offer.label), VOTE_COPY.instantShort], {
+            return card("voting", "problem", title, [...lines, INSTANT_COPY.failure(offer.label, leftOpen(s.endsAt)), VOTE_COPY.instantShort], {
               action: action("buyCredits", VOTE_COPY.topUp),
               secondary: info,
             });
-          return card("voting", "problem", title, [...lines, INSTANT_COPY.failure(offer.label)], {
+          return card("voting", "problem", title, [...lines, INSTANT_COPY.failure(offer.label, leftOpen(s.endsAt))], {
             action: action("instantRetry", INSTANT_COPY.retry),
             secondary: info,
             retryLabel: offer.label,

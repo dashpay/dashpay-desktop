@@ -470,6 +470,12 @@ describe("refusals of a start", () => {
     const m = screenModel(row({ phase: "contested", waiting: null, contestEndsAt: 9_223_372_036_854_775 }), I);
     expect(m).toMatchObject({ kind: "voting", title: expect.stringMatching(/^Voting – @/) });
     expect(m.lines).toContain("Voting has ended without a result.");
+    // Nor that it still runs, beside a temporary name.
+    for (const outcome of ["owned", "failed"] as const) {
+      const r = row({ phase: "contested", waiting: null, temporaryLabel: "alice2", contestEndsAt: 9_223_372_036_854_775 });
+      expect(screenModel(r, { ...I, temporary: outcome }).lines.join(" "), outcome).not.toMatch(/until then|if you win|during the vote/i);
+      expect(screenModel({ ...r, contestEndsAt: 5 }, { ...I, temporary: outcome }).lines.join(" "), outcome).toMatch(/until then|during the vote/i);
+    }
   });
 
   it("claim nothing of money: an earlier press, before a restart too, may have paid", () => {

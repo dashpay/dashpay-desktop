@@ -597,9 +597,9 @@ const instantOf = (row: RegistrationStatus, i: ScreenInputs) =>
 function votingScreen(label: string, endsAt: number | null, date: (secs: number) => string, instant: { label: string; outcome: NonNullable<TemporaryOutcome> } | null = null, existing = false): ScreenModel {
   const lines = [REG_COPY.voting.message(label), resultLine(endsAt, date)];
   const actions = [act("done", REG_COPY.voting.action), act("votingInfo", REG_COPY.voting.info)];
-  if (instant?.outcome === "owned") lines.push(INSTANT_COPY.success(instant.label, label));
+  if (instant?.outcome === "owned" && !leftOpen(endsAt)) lines.push(INSTANT_COPY.success(instant.label, label));
   if (instant?.outcome === "failed") {
-    lines.push(INSTANT_COPY.failure(instant.label, existing));
+    lines.push(INSTANT_COPY.failure(instant.label, existing || leftOpen(endsAt)));
     actions.unshift(act("instantRetry", INSTANT_COPY.retry));
   }
   return { kind: "voting", label, title: leftOpen(endsAt) ? COPY.voting.title(label) : REG_COPY.voting.title, lines, step: null, busy: false, actions };
