@@ -25,7 +25,7 @@
    environment and, like a job in one, use no action but checkout and the artifact actions and run no build or package tool.
    `again` checks out `main`, so that only main's script gets the permission.
 6. `runs-on` is one of these forms, and anything else fails (docs/ci.md, "Runners"):
-   - a GitHub-hosted label, named literally, or an input's choice between two of them, both literal. These are the only forms for a job of a release workflow, or one that is in an
+   - a GitHub-hosted label, named literally, or a choice between two of them, both literal, by an input or by another job's output. These are the only forms for a job of a release workflow, or one that is in an
      environment, names a secret or may write contents, packages, id-token or attestations: the build provenance users
      verify says so, and no key may reach our machines;
    - a literal `fromJSON('{…}')[matrix.x]` map of hosted labels;
@@ -81,7 +81,7 @@ BUILD_TOOLS = re.compile(
     re.MULTILINE,
 )
 HOSTED = re.compile(r"^(?:ubuntu-(?:latest|\d\d\.\d\d)|macos-(?:latest|\d\d(?:-intel)?)|windows-(?:latest|\d{4}))$")
-HOSTED_CHOICE = re.compile(r"^\$\{\{ inputs\.\w+ == '\w+' && '([\w.-]+)' \|\| '([\w.-]+)' \}\}$")
+HOSTED_CHOICE = re.compile(r"^\$\{\{ (?:inputs\.\w+|needs\.([\w-]+)\.outputs\.(\w+)) == '\w+' && '([\w.-]+)' \|\| '([\w.-]+)' \}\}$")
 HOSTED_MATRIX = re.compile(r"^\$\{\{ fromJSON\('(\{[^']*\})'\)\[matrix\.\w+\] \}\}$")
 RELEASE_WRITES = ("contents", "id-token", "attestations", "packages")
 HOSTED_DEFAULT = r"'ubuntu-\d\d\.\d\d'"
@@ -375,9 +375,17 @@ def hosted_matrix(runner: str) -> bool:
     return bool(m) and all(HOSTED.match(str(v)) for v in json.loads(m[1]).values())
 
 
-def hosted_choice(runner: str) -> bool:
+def hosted_choice(runner: str, job, doc) -> bool:
     m = HOSTED_CHOICE.match(runner)
-    return bool(m) and all(HOSTED.match(label) for label in m.groups())
+    if not m or not all(HOSTED.match(label) for label in m.groups()[2:]):
+        return False
+    if not m[1]:
+        return True
+    # GitHub reads an output that doesn't exist as empty, and would take the second label without a word.
+    needs = job.get("needs") or []
+    source = (doc.get("jobs") or {}).get(m[1])
+    outputs = source.get("outputs") if isinstance(source, dict) else None
+    return m[1] in ([needs] if isinstance(needs, str) else needs) and isinstance(outputs, dict) and m[2] in outputs
 
 
 def release_writes(perms) -> bool:
@@ -420,14 +428,14 @@ def runner_breaks(rel: pathlib.PurePath, doc, release: bool) -> list[str]:
         where = f"{rel}: jobs.{name}.runs-on"
         keyed = "environment" in job or release_writes(job.get("permissions", doc.get("permissions")))
         if release or keyed or SECRETS.search(yaml.safe_dump([doc.get("env"), job])):
-            if not (HOSTED.match(runner) or hosted_choice(runner)):
+            if not (HOSTED.match(runner) or hosted_choice(runner, job, doc)):
                 errors.append(f"{where}: {runner}: a release job, or one with an environment, a secret or a release write "
                               "permission, names its GitHub-hosted runner literally")
-        elif not (HOSTED.match(runner) or hosted_choice(runner) or hosted_matrix(runner) or build_runner(runner, doc)
+        elif not (HOSTED.match(runner) or hosted_choice(runner, job, doc) or hosted_matrix(runner) or build_runner(runner, doc)
                   or (FORK_SAFE_RUNNER if forks else POOL_RUNNER).match(runner)):
             errors.append(f"{where}: {runner}: name a GitHub-hosted runner, or use `vars.X || 'ubuntu-24.04'`"
                           + (", and the hosted runner for a fork's pull request" if forks else ""))
-        elif (HOSTED.match(runner) or hosted_choice(runner) or hosted_matrix(runner) or build_runner(runner, doc)) and RUNS_WHEN_CANCELLED.search(str(job.get("if") or "")):
+        elif (HOSTED.match(runner) or hosted_choice(runner, job, doc) or hosted_matrix(runner) or build_runner(runner, doc)) and RUNS_WHEN_CANCELLED.search(str(job.get("if") or "")):
             errors.append(f"{where}: {runner}: this job runs in a cancelled run too, so it takes the light pool through "
                           "a variable with a hosted default")
     return errors

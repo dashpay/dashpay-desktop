@@ -96,6 +96,22 @@ class Check(unittest.TestCase):
         self.assertIn('python3 -I ci/github/macos-rpath-check.py "$bin"', build)
         self.assertIn("ci/github/macos-rpath-check-test.py", workflow)
 
+    def test_the_release_opens_each_half_on_its_own_mac(self):
+        jobs = (ROOT / ".github/workflows/release.yml").read_text()
+        build = jobs.split("\n  macos-build:\n")[1].split("\n  macos:\n")[0]
+        self.assertIn("    runs-on: macos-latest\n", build)
+        self.assertIn("if: ${{ matrix.arch == 'arm64' }}", build)
+        self.assertIn("macos-launch-screenshot.sh launch-macos-arm64", build)
+        bundle = jobs.split("\n  macos:\n")[1].split("\n  macos-sign:\n")[0]
+        self.assertIn("    runs-on: macos-15-intel\n", bundle)
+        self.assertIn('macos-launch-screenshot.sh launch-macos "$RUNNER_TEMP/launch" 30 "$APP"', bundle)
+
+    def test_a_stable_tags_app_is_packed_where_it_is_packed_again(self):
+        jobs = (ROOT / ".github/workflows/release.yml").read_text()
+        sign = jobs.split("\n  macos-sign:\n")[1].split("\n  dashpay-desktop-rc-feed:\n")[0]
+        self.assertIn("    runs-on: ${{ needs.decide.outputs.detached == 'true' && 'macos-15' || 'macos-15-intel' }}\n", sign)
+        self.assertIn("    runs-on: macos-15\n", (ROOT / ".github/workflows/release-publish-signed.yml").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
