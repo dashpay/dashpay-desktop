@@ -951,7 +951,7 @@ export function paidAgain(p: PendingShield, duffs: number, at = Math.floor(FIXTU
 }
 
 /** The engine's check of a new payment before its grant is used (`earlier_payment.rs`). */
-function admitEarlier(s: ShieldedWorld, to: string, payee: ShieldPayee | null, accepted: string[] = [], duffs = 0) {
+function admitEarlier(s: ShieldedWorld, to: string, payee: ShieldPayee | null, accepted: string[] = []) {
   settleArrived(s, to, payee, accepted);
   const untold = s.untold?.find((p) => (p.said || accepted.includes(p.txid)) && paidThem(p, to, payee));
   if (untold) raise(SHIELDED_CODES.earlierArrived, "the earlier payment arrived", { kind: "txid", txid: untold.txid });
@@ -960,7 +960,11 @@ function admitEarlier(s: ShieldedWorld, to: string, payee: ShieldPayee | null, a
     const code = p.state === "unconfirmed" ? SHIELDED_CODES.earlierUnconfirmed : p.state === "unchecked" ? SHIELDED_CODES.earlierUnchecked : SHIELDED_CODES.earlierOpen;
     raise(code, "an earlier payment to them", { kind: "txid", txid: p.txid });
   }
-  s.pendingShields = s.pendingShields.map((p) => (paidThem(p, to, payee) ? paidAgain(p, duffs) : p));
+}
+
+/** A payment of `duffs` to that person is recorded: the open ones from before it, not its own (`txid`), have one since. */
+function paidLater(s: ShieldedWorld, to: string, payee: ShieldPayee | null, duffs: number, txid?: string) {
+  s.pendingShields = s.pendingShields.map((p) => (p.txid !== txid && paidThem(p, to, payee) ? paidAgain(p, duffs) : p));
 }
 
 function shieldedTipAddress(ctx: Ctx, walletId: string): string {
@@ -1255,13 +1259,15 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     const quote = paymentQuote(ctx, walletId, to, amountDuffs, coins);
     // The engine keeps the username beside the lock; a malformed one is refused before anything is signed.
     if (payee && (!/^[1-9A-HJ-NP-Za-km-z]{42,44}$/.test(payee.identity) || (payee.username !== null && !/^[a-zA-Z0-9][a-zA-Z0-9-]{1,61}[a-zA-Z0-9]$/.test(payee.username)))) return raise("invalid_argument", "payee is not a valid identity and username");
-    admitEarlier(ctx.world.pending.shielded!, to, payee, acceptEarlier, amountDuffs);
+    admitEarlier(ctx.world.pending.shielded!, to, payee, acceptEarlier);
     if (ctx.world.pending.shielded!.unresolved.length > 0 && ctx.world.pending.shielded!.pendingShields.some((p) => p.said && paidThem(p, to, payee))) return raise(SHIELDED_CODES.spendPending, "an earlier Shielded payment may still go through");
     const issued = checkGrant(ctx.world, grant, walletId, ["shieldPayment"]);
     if (issued?.grant.purpose.kind !== "shieldPayment" || issued.grant.purpose.maxDuffs !== quote.totalDuffs || issued.grant.purpose.plan !== quote.paymentPlan) return raise("platform.grant_invalid", "grant invalid");
     useGrant(ctx.world, grant);
     const pool = ctx.world.pending.shielded!;
-    return shieldEnd(pool, `payment${pool.activity.length + 1}`, quote.duffs, to, payee ? { identity: payee.identity, username: payee.username, displayName: null, avatarUrl: null } : undefined);
+    const outcome = shieldEnd(pool, `payment${pool.activity.length + 1}`, quote.duffs, to, payee ? { identity: payee.identity, username: payee.username, displayName: null, avatarUrl: null } : undefined);
+    paidLater(pool, to, payee, amountDuffs, outcome.txid);
+    return outcome;
   },
   shield_from_core: ({ walletId, amount, grant }: { walletId: string; amount: FundAmount; grant: string }, ctx: Ctx): ShieldOutcome => {
     refuseSpendsOff(ctx, walletId, "shield_from_core");
@@ -1359,9 +1365,10 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     if (memo !== null && new TextEncoder().encode(memo).length > 32) raise("invalid_argument", "memo too long", { kind: "reason", reason: "memo over 32 bytes" });
     const q = sendQuote(ctx, walletId, to, credits);
     const s = ctx.world.pending.shielded!;
-    admitEarlier(s, to, tip, acceptEarlier, creditsToDuffs(credits));
+    admitEarlier(s, to, tip, acceptEarlier);
     spendGrant(ctx, walletId, grant, BigInt(q.totalCredits));
     const end = endSpend(s, BigInt(q.totalCredits), { kind: "sent", direction: "out", credits, feeCredits: q.feeCredits, counterparty: to, memo, ...(tip && { contact: { ...tip, displayName: null, avatarUrl: null } }) });
+    paidLater(s, to, tip, creditsToDuffs(credits));
     return { credits, balance: s.balance, to, ...end };
   },
   unshield_quote: ({ walletId, credits }: { walletId: string; credits: string; to: string | null }, ctx: Ctx) => {
