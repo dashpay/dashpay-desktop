@@ -53,9 +53,9 @@ test("Home keeps the DashPay card and History in place across sync snapshots", a
   const original = await positions();
   const look = await appearance(join);
   await expect(note).toContainText("%");
-  for (const progress of [0.7, 0.8, 0.9]) {
+  for (const [progress, startup] of [[0.7, "noIdentity"], [0.8, "notRun"], [0.9, "starting"]] as const) {
     const previous = await note.innerText();
-    await sync(page, progress, { kind: "startupIncomplete", startup: "noIdentity" });
+    await sync(page, progress, { kind: "startupIncomplete", startup });
     await expect(note).not.toHaveText(previous);
     await expect(join).toBeEnabled();
     expect(await appearance(join)).toEqual(look);
@@ -65,7 +65,7 @@ test("Home keeps the DashPay card and History in place across sync snapshots", a
     expect(await appearance(join)).toEqual(look);
     expect(await positions()).toEqual(original);
   }
-  await sync(page, 0.95, { kind: "startupIncomplete", startup: "starting" });
+  await sync(page, 0.95, { kind: "startupIncomplete", startup: "noIdentity" });
   await sync(page, 0.96, { kind: "ready", main: "found" });
   await expect(card).toHaveCount(0);
 });
@@ -100,7 +100,7 @@ test("the first lookup after waiting for the network still shows Looking", async
   await expect(card).toHaveAttribute("data-state", "joinWaiting");
 });
 
-test("the phone Join row opens the live lookup too", async ({ page }) => {
+test("the phone Join row opens the live lookup when a reopened wallet skipped startup", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(fixtureUrl("platform-waits-for-network", "dark", "&device=ios&lang=de"));
   await expect(page.getByTestId("dashpay-card")).toHaveAttribute("data-state", "waitsForNetwork");
@@ -111,7 +111,7 @@ test("the phone Join row opens the live lookup too", async ({ page }) => {
   await sync(page, 1, { kind: "noIdentity", reason: null });
   await expect(join).toBeEnabled();
   const look = await appearance(join);
-  await sync(page, 1, { kind: "startupIncomplete", startup: "noIdentity" });
+  await sync(page, 1, { kind: "startupIncomplete", startup: "notRun" });
   await expect(join).toBeEnabled();
   expect(await appearance(join)).toEqual(look);
   await expect(page.getByTestId("home-looking-row")).toHaveCount(0);

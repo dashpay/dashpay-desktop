@@ -822,16 +822,16 @@ function HomeDashPayCard({ walletId, network }: { walletId: string; network: Net
   // leaving an empty spacer above History.
   const phone = device.info.mobile;
   const [kept] = useState(() => (phone ? readHomeCardHint(network.dirName, walletId) : null));
-  const statusPending = homeCardPending(inputs);
+  // A reopened wallet with a recent discovery result can skip startup, even on a sync snapshot.
+  const [absence, setAbsence] = useState<NoIdentityReason | null>();
+  const read = homeCard(inputs);
+  const statusPending = homeCardPending(inputs) || (absence !== undefined && inputs.syncing === true && read?.state === "notStarted");
   const [answered, setAnswered] = useState(false);
   if (!answered && !statusPending) setAnswered(true);
   const firstPending = !answered && statusPending;
-  // A sync writer can leave only a snapshot. Keep the last live absence for display alone.
-  const [absence, setAbsence] = useState<NoIdentityReason | null>();
   const checking = statusPending && inputs.status?.kind !== "ready";
   const current = !inputs.statusError && inputs.status?.kind === "noIdentity" ? inputs.status.reason : undefined;
   if (!checking && absence !== current) setAbsence(current);
-  const read = homeCard(inputs);
   let card = read;
   if (checking && absence !== undefined) {
     card = homeCard({ ...inputs, status: { kind: "noIdentity", reason: absence } });
