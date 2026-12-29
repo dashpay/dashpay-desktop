@@ -26,6 +26,7 @@ import {
   ctxPlaceholder,
   deleteOffered,
   findMerchantForOrder,
+  merchantToBuyAgain,
   formatMoney,
   FULFILLMENT_GRACE_MS,
   fulfillmentProgressPercent,
@@ -449,6 +450,7 @@ function PiggyOrderPane({
   const title = displayRawName ? cleanOrderMerchantName(displayRawName) : t("giftCards.order");
   const cents = details ? details.order.cents : preview?.cents ?? null;
   const matchedMerchant = displayRawName ? findMerchantForOrder(displayRawName, merchants) : null;
+  const buyAgainMerchant = displayRawName ? merchantToBuyAgain(displayRawName, "USD", merchants) : null;
   const expiryNow = useExpiryClock(details?.order.expiresAt);
   const isExpiredUnpaid =
     !inGraceWindow &&
@@ -558,12 +560,12 @@ function PiggyOrderPane({
               <p className="field-hint">
                 {t(isExpiredUnpaid ? "giftCards.expired" : "giftCards.invoicePending")}
               </p>
-              {isExpiredUnpaid && <OrderNextStep merchantKey={matchedMerchant?.key} label={t("giftCards.buyAgain")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />}
+              {isExpiredUnpaid && <OrderNextStep merchantKey={buyAgainMerchant?.key} label={t("giftCards.buyAgain")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />}
             </div>
           )}
           {(isExpiredUnpaid || isSafeOneClick()) && <MovedNote walletId={walletId} provider="piggy" order={orderId} />}
           {!inGraceWindow && details.order.invoice !== null && isExpiredUnpaid && (
-            <OrderNextStep merchantKey={matchedMerchant?.key} label={t("giftCards.buyAgain")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />
+            <OrderNextStep merchantKey={buyAgainMerchant?.key} label={t("giftCards.buyAgain")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />
           )}
           {details.status === "complete" &&
             (details.cards.some((c) => c.code || c.pin || c.claimHost || c.barcode || c.extras.length > 0) ? (
@@ -689,6 +691,7 @@ function CtxOrderPane({
   const title = displayRawName ? cleanOrderMerchantName(displayRawName) : t("giftCards.order");
   const cents = details ? details.order.cents : preview?.cents ?? null;
   const matchedMerchant = displayRawName ? findMerchantForOrder(displayRawName, merchants) : null;
+  const buyAgainMerchant = displayRawName ? merchantToBuyAgain(displayRawName, "USD", merchants) : null;
   const expiryNow = useExpiryClock(details?.order.expiresAt);
   const isExpiredUnpaid =
     !inGraceWindow &&
@@ -772,7 +775,7 @@ function CtxOrderPane({
               walletId={walletId}
               inGraceWindow={inGraceWindow}
               onPaymentSent={markSent}
-              merchantKey={matchedMerchant?.key}
+              merchantKey={buyAgainMerchant?.key}
               onBuyAgain={onBuyAgain}
               onOtherStore={onOtherStore}
             />
@@ -820,7 +823,7 @@ function CtxOrderPane({
                 </p>
                 {details.invoiceProblem !== null && (
                 <OrderNextStep
-                  merchantKey={details.invoiceProblem === "unreadable" ? undefined : matchedMerchant?.key}
+                  merchantKey={details.invoiceProblem === "unreadable" ? undefined : buyAgainMerchant?.key}
                   label={t("giftCards.newPrice")}
                   onBuyAgain={onBuyAgain}
                   onOtherStore={onOtherStore}
@@ -846,12 +849,12 @@ function CtxOrderPane({
             isExpiredUnpaid && (
             <div className="gift-state-card">
               <p className="field-hint">{t("giftCards.expired")}</p>
-              <OrderNextStep merchantKey={matchedMerchant?.key} label={t("giftCards.buyAgain")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />
+              <OrderNextStep merchantKey={buyAgainMerchant?.key} label={t("giftCards.buyAgain")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />
             </div>
           )}
           {(isExpiredUnpaid || isSafeOneClick()) && <MovedNote walletId={walletId} provider="ctx" order={orderId} />}
           {!inGraceWindow && (details.order.invoice !== null || details.order.request !== null) && isExpiredUnpaid && (
-            <OrderNextStep merchantKey={matchedMerchant?.key} label={t("giftCards.buyAgain")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />
+            <OrderNextStep merchantKey={buyAgainMerchant?.key} label={t("giftCards.buyAgain")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />
           )}
           {details.order.status === "fulfilled" &&
             (details.cardNumber || details.cardPin || details.redeemUrl || details.barcode || details.extras.length > 0 ? (
@@ -1298,9 +1301,10 @@ function CardsRelayOrderPane({
   const cents = details ? details.order.cents : preview?.cents ?? null;
   const merchantId = details?.order.merchantId;
   const inCurrency = merchants.filter((m) => m.currency === (details?.order.currency ?? preview?.currency));
-  const matchedMerchant =
-    inCurrency.find((m) => m.cardsrelayOffers.some((o) => o.id === merchantId)) ??
-    (displayRawName ? findMerchantForOrder(displayRawName, inCurrency) : null);
+  const listedMerchant = inCurrency.find((m) => m.cardsrelayOffers.some((o) => o.id === merchantId));
+  const matchedMerchant = listedMerchant ?? (displayRawName ? findMerchantForOrder(displayRawName, inCurrency) : null);
+  const buyAgainMerchant =
+    listedMerchant ?? (displayRawName && details ? merchantToBuyAgain(displayRawName, details.order.currency, merchants) : null);
   const delayed = matchedMerchant?.cardsrelayOffers.some((o) => o.delayed) ?? false;
   const expiryNow = useExpiryClock(details?.order.expiresAt);
   const isExpiredUnpaid =
@@ -1389,7 +1393,7 @@ function CardsRelayOrderPane({
                 <p className="field-hint">{t(details.priceChanged ? "giftCards.cardsrelay.invoiceChanged" : "giftCards.cardsrelay.invoicePending")}</p>
                 {details.priceChanged && (
                   <OrderNextStep
-                    merchantKey={matchedMerchant?.key}
+                    merchantKey={buyAgainMerchant?.key}
                     label={t("giftCards.newPrice")}
                     onBuyAgain={onBuyAgain}
                     onOtherStore={onOtherStore}
@@ -1415,18 +1419,12 @@ function CardsRelayOrderPane({
             isExpiredUnpaid && (
             <div className="gift-state-card">
               <p className="field-hint">{t("giftCards.expired")}</p>
-              {matchedMerchant && (
-                <DashButton variant="tintedBlue" size="small" onClick={() => onBuyAgain(matchedMerchant.key)}>
-                  {t("giftCards.buyAgain")}
-                </DashButton>
-              )}
+              <OrderNextStep merchantKey={buyAgainMerchant?.key} label={t("giftCards.buyAgain")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />
             </div>
           )}
           {(isExpiredUnpaid || isSafeOneClick()) && <MovedNote walletId={walletId} provider="cardsrelay" order={orderId} />}
-          {!inGraceWindow && details.order.invoice !== null && isExpiredUnpaid && matchedMerchant && (
-            <DashButton variant="tintedBlue" size="small" className="gift-cta-full" onClick={() => onBuyAgain(matchedMerchant.key)}>
-              {t("giftCards.buyAgain")}
-            </DashButton>
+          {!inGraceWindow && details.order.invoice !== null && isExpiredUnpaid && (
+            <OrderNextStep merchantKey={buyAgainMerchant?.key} label={t("giftCards.buyAgain")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />
           )}
           {details.cards.map((card, index) => (
             <CardsRelayVoucher key={index} card={card} index={index} count={details.cards.length} onOpenClaim={openClaim} />
