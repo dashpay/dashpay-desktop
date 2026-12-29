@@ -70,6 +70,11 @@ describe("CardsRelay outside the US", () => {
     expect(ids("DE")).toEqual(["global"]);
   });
 
+  it("leaves out its cards in pounds and euros", () => {
+    const cards = [listing({ id: "usd", countries: ["GLOBAL"] }), listing({ id: "gbp", currency: "GBP", countries: ["GB"] }), listing({ id: "eur", currency: "EUR", countries: ["GLOBAL"] })];
+    for (const country of ["GB", "IT", "US"]) expect(cardsrelayIn(cards, country).map((l) => l.id)).toEqual(["usd"]);
+  });
+
   it("keeps its USD card beside a card of the same name in another currency", () => {
     const euro = { id: "nord-spain", name: "Nord VPN Spain", country: "ES", currency: "EUR", inStock: true };
     const cards = [listing({ id: "a", name: "Nord VPN Global", countries: ["GLOBAL"] }), listing({ id: "b", name: "Nord VPN Global", countries: ["GLOBAL"], discountBps: 300 })];

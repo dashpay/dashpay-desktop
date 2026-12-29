@@ -227,7 +227,8 @@ jobs:
     # but not on a scheduled run or dispatch on main that decide deferred to an unfinished tag's run.
     needs: decide
     if: ${{ github.event_name != 'pull_request' && needs.decide.outputs.build == 'true' }}
-    runs-on: macos-15
+    # publish waits for it, so not macos-15, whose line is the longest. Homebrew has no OpenSSL 4 for an Intel Mac.
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -278,7 +279,7 @@ jobs:
   decide:
     name: What this run builds and publishes
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: read
@@ -296,6 +297,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          # The history alone is enough here. All the old file contents, 3.7 GB, took more than five minutes at times.
+          filter: blob:none
           persist-credentials: false
       - id: defer
         if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
@@ -370,7 +373,7 @@ jobs:
           DW_RC_UPDATER: ${{ needs.decide.outputs.rc_feed == 'true' && '1' || '0' }}
           DW_WALLETCONNECT_DEFAULT_PROJECT_ID: ${{ vars.DW_WALLETCONNECT_PROJECT_ID }}
         run: ../../ci/github/tauri-build.sh --target "$TARGET" --no-bundle
-      # No check starts the Intel half on its own machine, so a library it can't find has to show here (#3146).
+      # A library that one half can't find shows here, before it is packed (#3146).
       - name: Check the binary's architecture, and that it finds its libraries
         run: |
           bin=rust/target/$TARGET/release/dashpay-desktop
@@ -378,6 +381,24 @@ jobs:
           echo "$bin: $archs"
           [[ "$archs" == "$ARCH" ]] || { echo "::error::$bin is $archs, not $ARCH" >&2; exit 1; }
           python3 -I ci/github/macos-rpath-check.py "$bin"
+      # The macos job opens the app on an Intel Mac, so the Apple silicon half has to start here.
+      - name: The Apple silicon half starts, and spends from Shielded on mainnet and testnet
+        if: ${{ matrix.arch == 'arm64' }}
+        env:
+          DWD_SHOT_SETTLE: "15"
+        run: |
+          bin=$PWD/rust/target/$TARGET/release/dashpay-desktop
+          ci/github/release-build-facts.sh "$bin" "$VERSION"
+          data=$(mktemp -d)
+          read -ra args <<<"$LAUNCH_ARGS"
+          ci/github/macos-launch-screenshot.sh launch-macos-arm64 "$RUNNER_TEMP/launch" 30 "$bin" --datadir "$data" "${args[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && matrix.arch == 'arm64' }}
+        with:
+          name: launch-macos-arm64
+          path: ${{ runner.temp }}/launch/
+          if-no-files-found: warn
+          overwrite: true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-bin-${{ matrix.target }}
@@ -386,9 +407,10 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  # On an Intel Mac, whose line is far shorter: opening the app here is also what shows that its Intel half starts (#3146).
   macos:
     name: macOS universal .dmg
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     needs: [decide, macos-build]
     if: ${{ needs.decide.outputs.build == 'true' && github.event_name != 'pull_request' }}
     timeout-minutes: 60
@@ -520,7 +542,8 @@ jobs:
     needs: [decide, macos]
     if: ${{ needs.decide.outputs.sign_macos == 'true' && github.event_name == 'push' }}
     environment: release-signing
-    runs-on: macos-15
+    # A stable tag's app archive has to come out of release-publish-signed.yml again byte for byte, so both use macos-15.
+    runs-on: ${{ needs.decide.outputs.detached == 'true' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

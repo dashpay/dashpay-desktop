@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays, addMonths, clampDay, dayText, firstDayOfWeek, inRange, monthGrid, parseDay } from "./DateField";
+import { addDays, addMonths, clampDay, dayText, firstDayOfWeek, inRange, monthGrid, normalizeShortYear, parseDay } from "./DateField";
 
 describe("the date picker's calendar", () => {
   it("reads only real days", () => {
@@ -8,6 +8,14 @@ describe("the date picker's calendar", () => {
     expect(parseDay("2024-02-29")).toEqual({ year: 2024, month: 2, day: 29 });
     expect(parseDay("")).toBeNull();
     expect(dayText({ year: 2025, month: 3, day: 4 })).toBe("2025-03-04");
+  });
+
+  it("normalizes WebKit's short years and leaves longer years alone", () => {
+    expect(normalizeShortYear("0018-03-03")).toBe("2018-03-03");
+    expect(normalizeShortYear("0099-12-31")).toBe("2099-12-31");
+    expect(normalizeShortYear("0000-01-01")).toBe("0000-01-01");
+    expect(normalizeShortYear("2018-03-03")).toBe("2018-03-03");
+    expect(normalizeShortYear("2018-03")).toBe("2018-03");
   });
 
   it("steps days and months across their ends", () => {

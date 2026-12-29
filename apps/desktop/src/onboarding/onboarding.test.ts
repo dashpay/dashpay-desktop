@@ -7,7 +7,7 @@ import type { Backend } from "../api/backend";
 import { guardWhileLocked, resetWalletGate } from "../api/lockGate";
 import { effectiveDashPayStatus, isCreatedWallet, noteCreatedWallet } from "../app/createdWallet";
 import { failureText } from "./model";
-import { birthHeightFor } from "./birthHeight";
+import { birthHeightFor, checkpointTime } from "./birthHeight";
 import { OnboardingModel, OnboardingText } from "./onboarding";
 import { passphraseStrength, PassphraseText } from "./passphrase";
 import { PhraseText } from "./phraseEntry";
@@ -860,6 +860,12 @@ describe("onboarding view model: restore", () => {
     await model.startRestore();
     model.setBirthDate(new Date(world.clock + 86_400_000));
     expect(model.birthDateError).toBe(OnboardingText.birthDateInFuture);
+    const genesis = new Date(checkpointTime(0, "mainnet")! * 1000);
+    model.setBirthDate(new Date(genesis.getFullYear(), genesis.getMonth(), genesis.getDate() - 1));
+    expect(model.birthDateError).toBe(OnboardingText.birthDateBeforeGenesis);
+    expect(model.options.birthHeight).toBe(0);
+    model.setBirthDate(new Date(genesis.getFullYear(), genesis.getMonth(), genesis.getDate()));
+    expect(model.birthDateError).toBeNull();
     const date = new Date(1_700_000_000_000 - 86_400_000);
     model.setBirthDate(date);
     expect(model.birthDateError).toBeNull();
@@ -933,6 +939,32 @@ describe("onboarding view model: restore", () => {
     await model.finishRestore();
     expect(model.step).toBe("restorePhrase");
 
+    model.setScanDate("0018-03-03");
+    expect(model.birthDateError).toBeNull();
+    expect(model.birthDateValid).toBe(true);
+    expect(model.canContinueRestore).toBe(true);
+    expect(model.options.birthHeight).toBe(birthHeightFor(new Date(2018, 2, 3), "mainnet"));
+    model.leftScanDate();
+    expect(model.birthDateError).toBeNull();
+
+    // Typing 2018 passes 0002 and 0201, refused without a word until the field is left (0020 reads as 2020).
+    for (const typed of ["0002-03-03", "0201-03-03"]) {
+      model.setScanDate(typed);
+      expect(model.birthDateError).toBeNull();
+      expect(model.canContinueRestore).toBe(false);
+      model.leftScanDate();
+      expect(model.birthDateError).toBe(OnboardingText.birthDateBeforeGenesis);
+    }
+
+    model.setScanDate("2013-01-01");
+    expect(model.birthDateError).toBe(OnboardingText.birthDateBeforeGenesis);
+    model.setScanDate("2099-01-01");
+    expect(model.birthDateError).toBe(OnboardingText.birthDateInFuture);
+    model.setScanDate("0099-01-01");
+    expect(model.birthDateError).toBeNull();
+    model.leftScanDate();
+    expect(model.birthDateError).toBe(OnboardingText.birthDateInFuture);
+
     model.setScanDate("2023-02-31");
     expect(model.birthDateError).toBe(OnboardingText.birthDateMissing);
     expect(model.options.birthHeight).toBe(0);
@@ -944,6 +976,33 @@ describe("onboarding view model: restore", () => {
     model.setScanStart("genesis");
     expect(model.birthDateError).toBeNull();
     expect(model.options.birthHeight).toBe(0);
+  });
+
+  it("does not let a date blur restore a cleared or height-based scan", async () => {
+    const model = make(unlockedWorld(), "mainnet");
+    await model.startRestore();
+    await model.updateRestoreText(PHRASE);
+
+    model.setScanStart("date");
+    model.setScanDate("2018-03-03");
+    model.setScanStart("genesis");
+    model.leftScanDate();
+    expect(model.scanStart).toBe("genesis");
+    expect(model.options.birthHeight).toBe(0);
+    expect(model.birthDateError).toBeNull();
+
+    model.setScanStart("date");
+    model.setScanDate("");
+    model.setScanStart("genesis");
+    model.leftScanDate();
+    expect(model.options.birthHeight).toBe(0);
+    expect(model.birthDateError).toBeNull();
+
+    model.setScanStart("height");
+    model.setScanHeight("1234");
+    model.leftScanDate();
+    expect(model.options.birthHeight).toBe(1234);
+    expect(model.birthDateError).toBeNull();
   });
 
   it("birthHeightEstimateIsBelowTheRealHeight", () => {

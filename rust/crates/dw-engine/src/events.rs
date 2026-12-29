@@ -786,6 +786,9 @@ pub(crate) struct SessionHub {
     held_forks: Mutex<HashMap<WalletId, u32>>,
     /// Coins given back by a sweep while the current client's retry map exists.
     rebroadcast_holds: Mutex<Option<HashMap<WalletId, BTreeSet<dashcore::OutPoint>>>>,
+    /// The coins of each payment sent again after an abandon. platform-wallet keeps them
+    /// for a payment key-wallet does not hear of, until the wallet is loaded again.
+    sent_again: Mutex<HashMap<WalletId, HashMap<Txid, BTreeSet<dashcore::OutPoint>>>>,
     /// Held through each drop of dead transactions
     /// (`NetworkSession::drop_dead`).
     pub(crate) drop_gate: tokio::sync::Mutex<()>,
@@ -1278,6 +1281,7 @@ impl SessionHub {
             held_locks: Mutex::new(HashMap::new()),
             held_forks: Mutex::new(HashMap::new()),
             rebroadcast_holds: Mutex::new(None),
+            sent_again: Mutex::default(),
             drop_gate: tokio::sync::Mutex::new(()),
             restore: Default::default(),
             #[cfg(test)]
@@ -2484,6 +2488,7 @@ impl SessionHub {
             rescan.wallets.remove(id);
         }
         self.forget_drops(id);
+        (self.sent_again.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
         self.forget_shielded_passes(id);
         drop(unloaded);
         self.drain_drops();
@@ -2611,6 +2616,7 @@ impl SessionHub {
         // holds nothing of them.
         (self.dropped_holds.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
         (self.carried_holds.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
+        (self.sent_again.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
         (self.held_forks.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
         self.forget_shielded_passes(id);
         drop(unloaded);
@@ -2654,16 +2660,46 @@ impl SessionHub {
         }
     }
 
+    /// Holds `coins` of the payment `txid` of wallet `id` that is sent again: abandoned
+    /// once more, they are neither counted nor offered before the next start.
+    pub(crate) fn hold_sent_again(&self, id: WalletId, txid: Txid, coins: &BTreeSet<OutPoint>) {
+        let mut held = self.sent_again.lock().unwrap_or_else(|p| p.into_inner());
+        (held.entry(id).or_default().entry(txid).or_default()).extend(coins);
+    }
+
     pub(crate) fn rebroadcast_held(&self, id: &WalletId) -> BTreeSet<dashcore::OutPoint> {
+        self.rebroadcast_held_but(id, None)
+    }
+
+    /// [`Self::rebroadcast_held`] for the payment `again`, which is sent once more: the coins
+    /// only it holds are not among them, unless it was abandoned since.
+    pub(crate) fn rebroadcast_held_but(
+        &self,
+        id: &WalletId,
+        again: Option<&Txid>,
+    ) -> BTreeSet<dashcore::OutPoint> {
+        let again = again.filter(|t| {
+            (self.history).read_wallet(id, |h| h.txs.get(*t).is_some_and(|e| !e.is_abandoned()))
+        });
+        let sent_again: BTreeSet<OutPoint> = (self.sent_again.lock())
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter(|(txid, _)| Some(*txid) != again)
+            .flat_map(|(_, coins)| coins.iter().copied())
+            .collect();
         let holds = self
             .rebroadcast_holds
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        holds
-            .as_ref()
+        (holds.as_ref())
             .and_then(|wallets| wallets.get(id))
-            .cloned()
-            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(sent_again)
+            .collect()
     }
 
     /// The stored chain data is checked until the value drops: hosts hear of
@@ -2938,7 +2974,16 @@ impl SessionHub {
     /// Coins of wallet `id` that still wait for the rescan or the old
     /// SPV client to stop: neither counted nor offered.
     pub(crate) fn rescan_held(&self, id: &WalletId) -> BTreeSet<dashcore::OutPoint> {
-        let mut coins = self.rebroadcast_held(id);
+        self.rescan_held_but(id, None)
+    }
+
+    /// [`Self::rescan_held`], as [`Self::rebroadcast_held_but`].
+    pub(crate) fn rescan_held_but(
+        &self,
+        id: &WalletId,
+        again: Option<&Txid>,
+    ) -> BTreeSet<dashcore::OutPoint> {
+        let mut coins = self.rebroadcast_held_but(id, again);
         self.history
             .read_wallet(id, |h| coins.extend(h.rescan_holds.keys()));
         coins

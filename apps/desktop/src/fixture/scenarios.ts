@@ -7,8 +7,8 @@ import { PORTRAIT_AVATARS } from "./avatarFixtures";
 import type { PhoneWorld } from "./phone";
 import type { MarketplaceWorld } from "./marketplace";
 import { heldTokens, TOKEN, type TokenWorld } from "./tokens";
-import type { Bip70Failure, CtxInvoiceProblem, DexAsset } from "../api/generated/types";
-import type { AppError, AuthGrant, PaymentSyncName, CardsRelayRefund, ChosenNetwork, ContestStatus, DashPayStatus, DexOrder, DexProvider, IdentitySummary, InvitationStatus, PendingTopUp, ProtocolCompatibility, QuorumSource, DispatchStateName, FlowKindName, FlowLockReport, FlowOutcomeName, LaunchInfo, StoreLine, LinkRoute, ConnectedApp, Lease, LockOutcome, LockStatus, RecentNotice, ShellSync, SyncPassReport, SyncStatus, ThemeName, TxDropInfo, TxNote, TxRow, TxTypeName, WalletSummary, Utxo, RestoreStatus, Withdrawal, SendRouteSource, SendRouteView } from "../api/generated/types";
+import type { Bip70Failure, CtxInvoiceProblem } from "../api/generated/types";
+import type { AppError, AuthGrant, PaymentSyncName, CardsRelayOrder, CardsRelayRefund, ChosenNetwork, ContestStatus, DashPayStatus, DexAsset, DexOrder, DexProvider, IdentitySummary, InvitationStatus, PendingTopUp, ProtocolCompatibility, QuorumSource, DispatchStateName, FlowKindName, FlowLockReport, FlowOutcomeName, LaunchInfo, StoreLine, LinkRoute, ConnectedApp, Lease, LockOutcome, LockStatus, RecentNotice, ShellSync, SyncPassReport, SyncStatus, ThemeName, TxDropInfo, TxNote, TxRow, TxTypeName, WalletSummary, Utxo, RestoreStatus, Withdrawal, SendRouteSource, SendRouteView } from "../api/generated/types";
 import type { NotPrivateData, StoreRefusedData, StoreRestoreData } from "../api/storeOpen";
 import type { DisconnectFixtureOutcome, FixtureConnect } from "./connect";
 import type { EngineSignSheet, FixtureSign } from "./sign";
@@ -279,6 +279,8 @@ export interface World {
   swapOrders?: Record<string, DexOrder[]>;
   /** CardsRelay's order read asks more than the card may cost (giftCards.ts); unset: it doesn't. */
   cardsrelayPriceChanged?: boolean;
+  /** CardsRelay orders from before this launch, the account signed in (giftCards.ts). */
+  cardsrelayOrders?: CardsRelayOrder[];
   /** The listing CardsRelay orders were made from is no longer sold. */
   cardsrelayListingGone?: boolean;
   /** A CardsRelay order asks for another amount from this read on: the page's, or the engine's at Send. */

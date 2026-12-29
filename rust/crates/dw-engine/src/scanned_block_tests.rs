@@ -28,7 +28,7 @@ pub(super) fn headers(session: &NetworkSession, state: SyncState) {
     headers_up_to(session, state, TIP);
 }
 
-fn headers_up_to(session: &NetworkSession, state: SyncState, tip: u32) {
+pub(super) fn headers_up_to(session: &NetworkSession, state: SyncState, tip: u32) {
     let mut headers = BlockHeadersProgress::default();
     headers.set_state(state);
     headers.update_tip_height(tip);
