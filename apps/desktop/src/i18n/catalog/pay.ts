@@ -462,8 +462,24 @@ export const pay = {
     waitMoment: "Wait a moment before trying again.",
     checkingNetwork: "Checking the network’s requirements…",
     sending: "Sending…",
-    /** A payment another of the wallet's balances funds first: its send takes longer than a moment. */
-    sendingFunded: "Sending… This can take a minute.",
+    /** A payment the Shielded balance makes or funds takes longer than a moment: its steps, listed under a progress
+     * bar in Confirm payment while it is sent, done ones ticked. */
+    steps: {
+      /** The list's name, for a screen reader. */
+      label: "Payment steps",
+      check: "Checking the payment",
+      /** The longest step: a proof is computed on this device. */
+      prepare: "Preparing the payment",
+      /** Sent to Dash Platform, which confirms it: the last step of a payment Shielded makes itself. */
+      confirm: "Confirming on the network",
+      /** The DASH for the payment is on its way to the Dash wallet: comes before "Sending the payment". */
+      arrive: "Getting your DASH ready",
+      send: "Sending the payment",
+      /** Under the steps. */
+      usual: "Usually takes less than a minute.",
+      /** In its place after a minute. */
+      long: "This is taking longer than usual. Keep the app open.",
+    },
     /** Its Dash arrived after the authorization ran out, and only a new one signs the payment. */
     fundedAgain: "The DASH for this payment is in your Dash wallet now, and the payment needs to be confirmed again.",
     /** Send's label while a contact payment waits for the contact's data to be checked (H-09). */

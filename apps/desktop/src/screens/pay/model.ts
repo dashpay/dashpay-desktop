@@ -583,17 +583,18 @@ export interface PayFunding {
   giveUp?(): void;
   /** Moves the Dash under `grantId` and waits for it in the Dash wallet: the estimate the payment is then
    * signed against, and what a move made here cost. Rejects with a `PayFundingRefused` once Dash moved or
-   * was refused the move. */
-  run(grantId: string | null): Promise<{ estimate: TxEstimate; cost: number }>;
+   * was refused the move. `progressId`: the move's steps are told under it (payments/sendSteps.ts). */
+  run(grantId: string | null, progressId?: number): Promise<{ estimate: TxEstimate; cost: number }>;
 }
 
 /** A payment another balance sends whole, with no transaction of the Dash wallet's to sign (a gift card's
  * Shielded invoice). `grant`: its `platformOp` caps, which name no payee, so `send` takes the payment the review
  * showed (`reviewed`) and sends that or nothing. It sends under that grant and rejects when nothing
- * left the wallet, which `said` puts in words, or with `platform.broadcast_unknown` when it may have. */
+ * left the wallet, which `said` puts in words, or with `platform.broadcast_unknown` when it may have. Its steps are told
+ * under `progressId` (payments/sendSteps.ts). */
 export interface DirectPayment {
   grant: { maxDuffs: number; maxCredits: string };
-  send(grantId: string, reviewed: Recipient): Promise<{ txid: string }>;
+  send(grantId: string, reviewed: Recipient, progressId?: number): Promise<{ txid: string }>;
   said(e: unknown): string;
 }
 

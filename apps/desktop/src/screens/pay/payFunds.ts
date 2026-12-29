@@ -241,7 +241,7 @@ export function useChosenFunds<T extends DraftApi>(walletId: string, draft: T, n
           return {
             ...joint,
             giveUp: () => claim.current?.release(),
-            run: async (grantId) => {
+            run: async (grantId, progressId) => {
               claim.current?.release();
               const claims = jointClaims.get(walletId) ?? new Set();
               const mine = {};
@@ -254,7 +254,7 @@ export function useChosenFunds<T extends DraftApi>(walletId: string, draft: T, n
               const all = joining.get(walletId) ?? new Set();
               joining.set(walletId, all.add(watch.cut));
               try {
-                const ran = await joint.run(grantId);
+                const ran = await joint.run(grantId, progressId);
                 claim.current = { release };
                 return ran;
               } catch (e) {
@@ -274,7 +274,7 @@ export function useChosenFunds<T extends DraftApi>(walletId: string, draft: T, n
           cost: plan.cost,
           moved: live.current.moved,
           giveUp: () => claim.current?.release(),
-          run: (grantId) => {
+          run: (grantId, progressId) => {
             claim.current?.release();
             const watch = watchCut(live.current.draft);
             return runAlone(
@@ -287,7 +287,7 @@ export function useChosenFunds<T extends DraftApi>(walletId: string, draft: T, n
                 estimate: (s) => live.current.draft.estimate(s),
                 cut: watch.cut,
               },
-              spec, plan, grantId, until, said, live.current.moved,
+              spec, plan, grantId, until, said, live.current.moved, undefined, progressId,
             ).then((ran) => {
               claim.current = {
                 release: () => {

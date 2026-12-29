@@ -1,3 +1,4 @@
+import { watchSendSteps } from "../../payments/sendSteps";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CoinJoinStatus, PaymentSyncName, PurchaseIntent, PurchaseMove, ShieldedMoveOutcome, ShieldedSpendQuote, ShieldedStatus, SyncStatus, TxEstimate, Utxo } from "../../api/generated/types";
 import { isAppError, type Backend } from "../../api/backend";
@@ -475,8 +476,8 @@ describe("funding a payment", () => {
     const a = api();
     const estimate = vi.fn<(s: DraftSpec) => Promise<TxEstimate>>().mockRejectedValueOnce(noCoins).mockRejectedValueOnce(noCoins).mockRejectedValueOnce(feeShort(100)).mockResolvedValue(paid);
     const waits: number[] = [];
-    await expect(runFunding(a, WALLET_A, estimate, spec(), plan, "move-grant", Date.now() + 600_000, said, async (ms) => void waits.push(ms))).resolves.toEqual(went);
-    expect(a.shieldedMove).toHaveBeenCalledExactlyOnceWith(WALLET_A, "core", "12545868000", "move-grant", false, undefined, { ...JOINT, duffs: INVOICE }, "payment");
+    await expect(runFunding(a, WALLET_A, estimate, spec(), plan, "move-grant", Date.now() + 600_000, said, async (ms) => void waits.push(ms), undefined, undefined, 5)).resolves.toEqual(went);
+    expect(a.shieldedMove).toHaveBeenCalledExactlyOnceWith(WALLET_A, "core", "12545868000", "move-grant", false, 5, { ...JOINT, duffs: INVOICE }, "payment");
     // Asked once before the move, then until it can pay.
     expect(estimate).toHaveBeenCalledTimes(4);
     expect(waits).toEqual([2_000, 2_000]);
@@ -516,6 +517,35 @@ describe("funding a payment", () => {
     const late = runFunding(api(), WALLET_A, estimate, spec(), plan, "g", Date.now() + 1_000, said, noWait);
     await expect(late).rejects.toMatchObject({ text: "The payment could not be sent in time. Nothing was paid from this wallet. The DASH for this card is in your Dash wallet now, or on its way there. Pay again to buy the card." });
     expect(estimate).toHaveBeenCalledTimes(2);
+  });
+
+  it("says that it waits for the Dash, also where an earlier payment's covers it and nothing moves", async () => {
+    const a = api();
+    await expect(runFunding(a, WALLET_A, vi.fn().mockRejectedValue(noCoins), spec(), plan, "g", Date.now() + 1_000, said, noWait)).rejects.toBeInstanceOf(PayFundingRefused);
+    expect(a.shieldedMove).toHaveBeenCalledOnce();
+    const steps: string[] = [];
+    const { id, end } = watchSendSteps((step) => steps.push(step));
+    const pays = (api: Parameters<typeof runFunding>[0], shorts: number, reviewed = plan) => {
+      const estimate = vi.fn<(s: DraftSpec) => Promise<TxEstimate>>().mockResolvedValue(paid);
+      for (let i = 0; i < shorts; i++) estimate.mockRejectedValueOnce(noCoins);
+      return runFunding(api, WALLET_A, estimate, spec(), reviewed, "g", Date.now() + 600_000, said, noWait, undefined, undefined, id);
+    };
+    const reviewed = { ...plan, made: plan.arrives, counts: plan.arrives };
+    await expect(pays(a, 2, reviewed)).resolves.toEqual({ estimate: paid, cost: 0 });
+    expect(a.shieldedMove).toHaveBeenCalledOnce();
+    expect(steps).toEqual(["arrive"]);
+    // All there at Send: nothing is waited for.
+    steps.length = 0;
+    await pays(a, 0, reviewed);
+    expect(steps).toEqual([]);
+    // Its own move: only once that was handed over.
+    resetFunding();
+    const own = api();
+    const move = own.shieldedMove.getMockImplementation()!;
+    own.shieldedMove.mockImplementation((...args) => (steps.push("handed over"), move(...args)));
+    await pays(own, 2);
+    expect(steps).toEqual(["handed over", "arrive"]);
+    end();
   });
 
   it("stops waiting once the sync is off, whether it moved the Dash or an earlier payment did", async () => {

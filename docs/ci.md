@@ -38,7 +38,7 @@ Windows) unless it names another shell. Checkouts do not keep the job token (`pe
 request runs at most the phone app's checks ("The phone app") and the Linux checks: `lint`, `rust-linux` (only the changed packages' tests: below),
 `desktop-renderer` in `ci.yml` and `ui-playwright` (Chromium) in `ui.yml`, picked by its changed files (`ci/github/pr-jobs.sh`, below), and `script-tests` and `decide` in `release.yml` only when it changes
 `release.yml`, `ci/`, `packaging/` or `rust/crates/dw-app/tauri.conf.json` (pull requests run `release-publish-test.sh` with `DW_TEST_FAST=1`, skipping the exhaustive retired-`continuous` fault matrix; daily/tag runs still run the full matrix). These three `ci.yml` jobs,
-`changes` and `ui.yml`'s `ui-playwright` are the required status checks on `main`. Pushes to `main` (not docs-only) run the small or the full `ci.yml` suite (see "Main"). The hosted macOS and Windows engine suites, 3-OS deep-link tests, Playwright WebKit, and Chromium visual baselines run daily in `nightly.yml` (05:17 UTC, staggered after `release.yml`'s 02:47 UTC run) and on manual dispatch, freeing the 5-concurrent macOS runner pool during the workday. The release bundles build on a release tag, on the 02:47 UTC daily schedule (builds, never publishes) and on a
+`changes` and `ui.yml`'s `ui-playwright` are the required CI checks on `main`, beside the statuses `Funds review gate` and `drain-batch` ("Funds review gate"). Pushes to `main` (not docs-only) run the small or the full `ci.yml` suite (see "Main"). The hosted macOS and Windows engine suites, 3-OS deep-link tests, Playwright WebKit, and Chromium visual baselines run daily in `nightly.yml` (05:17 UTC, staggered after `release.yml`'s 02:47 UTC run) and on manual dispatch, freeing the 5-concurrent macOS runner pool during the workday. The release bundles build on a release tag, on the 02:47 UTC daily schedule (builds, never publishes) and on a
 dispatch, not on each merge. A release tag's run never waits for the macOS runners behind a scheduled build:
 it cancels any unfinished scheduled `release.yml` run and dispatch on `main`, and a scheduled run (or dispatch on
 `main`) that starts while a tag's run is unfinished skips its build jobs and ends green. To run everything for a branch before it
@@ -431,8 +431,11 @@ run, but the drain's check refuses on any error. A pull request into another bra
 status belongs to the commit and a stacked pull request at the same commit must not turn it green. If the head
 or base moves while it reads the file list, it reads again, up to three times. It runs the gate from the pull
 request's base branch (comment runs: the default branch), never from the pull request, and checks out no pull
-request code. The status is advisory until `main`'s branch protection requires the context `Funds review gate`
-(not the job name, whose run passes on a refusal). The PO's drain script runs the same `funds-gate.py check
+request code. `main` requires the status (ruleset `main-reviewed`; not the job, whose run passes on a refusal), and
+only one that a GitHub Actions run posted counts, not a person's token. A workflow on a branch could still post it,
+which is one reason the drain checks again. If it is missing, stuck pending or out of date, dispatch the workflow from
+`main`. `main` also requires the status `drain-batch`, which by convention only the PO's drain script posts, so a ready pull
+request shows as blocked until the drain merges it. The PO's drain script runs the same `funds-gate.py check
 --sha <head>` from origin/main before every merge and refuses on anything but a pass. That fresh check is the
 authoritative one: a change to `ci/funds-paths.txt` on main does not re-run the status on open pull requests,
 but the drain reads the new list. `lint` runs `ci/github/funds-gate-test.py`, which also checks that every

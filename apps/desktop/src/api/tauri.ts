@@ -6,7 +6,7 @@ import { runTrezorOperation, type TrezorPromptApi } from "./trezorPrompt";
 import { formatLocale, regionLocale } from "../i18n";
 import * as cmd from "./generated/commands";
 import type { AppEvent, ShellEvent } from "./generated/commands";
-import type { AddressPurposeName, AppError, ChosenNetwork, CredentialSpec, DisplayUnit, LockStatus, FeeMode, GrantPurposeSpec, OutPoint, JsonValue, SummaryRecipient } from "./generated/types";
+import type { AddressPurposeName, AppError, ChosenNetwork, CredentialSpec, DisplayUnit, LockStatus, FeeMode, GiftInvoice, GrantPurposeSpec, OutPoint, JsonValue, SummaryRecipient } from "./generated/types";
 import { device } from "../app/device";
 import { asks } from "../services/agreed";
 import { devicePrompt, engineCredential, isBiometricCredential, isDeviceCredential, isPinCredential, pinOf } from "../app/deviceUnlock";
@@ -377,7 +377,7 @@ export class IpcBackend implements Backend {
   cardsrelayGiftCardDeleteOrder = asks("cardsrelay", cmd.cardsrelayGiftCardDeleteOrder);
   cardsrelayGiftCardDraft = asks("cardsrelay", cmd.cardsrelayGiftCardDraft);
   cardsrelayGiftCardBroadcast = asks("cardsrelay", cmd.cardsrelayGiftCardBroadcast);
-  cardsrelayGiftCardPayShielded = asks("cardsrelay", cmd.cardsrelayGiftCardPayShielded);
+  cardsrelayGiftCardPayShielded = asks("cardsrelay", (walletId: string, orderId: string, invoice: GiftInvoice, grant: string, progressId?: number) => cmd.cardsrelayGiftCardPayShielded(walletId, orderId, invoice, grant, progressId ?? null));
   dexAssets = asks("swap", cmd.dexAssets);
   dexSellMax = asks("swap", cmd.dexSellMax);
   dexQuote = asks("swap", cmd.dexQuote);

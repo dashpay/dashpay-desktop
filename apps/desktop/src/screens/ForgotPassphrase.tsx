@@ -1,9 +1,10 @@
-// Forgot passphrase (IOS-014, U-02 D11): a sheet over the lock screen. The recovery unlocks the
-// vault, so the sheet stays over the shell to say what happened; closing it drops the phrase.
+// Forgot passphrase (IOS-014, U-02 D11): a sheet over the lock screen, or over Settings. The recovery
+// unlocks the vault, so the sheet stays over the shell to say what happened; closing it drops the phrase,
+// and so does a lock of the open wallet.
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { walletNamesForRecovery } from "../api/lockGate";
+import { subscribeWalletGate, walletGateClosed, walletNamesForRecovery } from "../api/lockGate";
 import { useBackend } from "../api/queries";
 import { useSecretScreen } from "../app/ui";
 import { credentialChanged, useDeviceUnlock, usePinOfferDecided } from "../app/useDeviceUnlock";
@@ -36,6 +37,16 @@ export function ForgotPassphraseSheet({ onClose }: { onClose: () => void }) {
     void model.load();
     return () => model.dispose();
   }, [model]);
+  // Opened in the open wallet, it goes with the lock, and what was typed with it. A reset under way stays, and so does what
+  // it came to: the phrase and the new credential are gone from the sheet by then.
+  useEffect(
+    () =>
+      subscribeWalletGate(() => {
+        const resetting = model.step === "working" || model.step === "done" || model.step === "failed";
+        if (walletGateClosed() && !resetting) onClose();
+      }),
+    [model, onClose],
+  );
   const [phrase, setPhrase] = useState("");
   const [bip39, setBip39] = useState("");
   // A new PIN or a passphrase, decided once for the sheet from the engine's answer: a status read
