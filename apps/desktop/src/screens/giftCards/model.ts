@@ -275,6 +275,14 @@ export function findMerchantForOrder(
   return best;
 }
 
+/** The merchant an order's card can be bought from again: the order's own, sold in the order's currency. */
+export function merchantToBuyAgain(orderName: string, currency: string, merchants: readonly UnifiedMerchant[]): UnifiedMerchant | null {
+  const own = findMerchantForOrder(orderName, merchants);
+  if (!own) return null;
+  const name = withoutBeside(own.key);
+  return merchants.find((m) => m.currency === currency && withoutBeside(m.key) === name) ?? null;
+}
+
 export function merchantMatchKey(raw: string): string {
   const cleaned = cleanMerchantName(raw)
     .normalize("NFKC")
