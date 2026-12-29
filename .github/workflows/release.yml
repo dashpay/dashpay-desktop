@@ -371,7 +371,7 @@ jobs:
           DW_RC_UPDATER: ${{ needs.decide.outputs.rc_feed == 'true' && '1' || '0' }}
           DW_WALLETCONNECT_DEFAULT_PROJECT_ID: ${{ vars.DW_WALLETCONNECT_PROJECT_ID }}
         run: ../../ci/github/tauri-build.sh --target "$TARGET" --no-bundle
-      # No check starts the Intel half on its own machine, so a library it can't find has to show here (#3146).
+      # A library that one half can't find shows here, before it is packed (#3146).
       - name: Check the binary's architecture, and that it finds its libraries
         run: |
           bin=rust/target/$TARGET/release/dashpay-desktop
@@ -390,6 +390,13 @@ jobs:
           data=$(mktemp -d)
           read -ra args <<<"$LAUNCH_ARGS"
           ci/github/macos-launch-screenshot.sh launch-macos-arm64 "$RUNNER_TEMP/launch" 30 "$bin" --datadir "$data" "${args[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && matrix.arch == 'arm64' }}
+        with:
+          name: launch-macos-arm64
+          path: ${{ runner.temp }}/launch/
+          if-no-files-found: warn
+          overwrite: true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-bin-${{ matrix.target }}

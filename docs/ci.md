@@ -712,7 +712,8 @@ The macOS job above does not publish by itself. It skips pull requests (`github.
 
 The `macos` job and a candidate's `macos-sign` run on an Intel Mac: that line is much shorter than the one for `macos-15`, and
 opening the app there shows that its Intel half starts (#3146). The Apple silicon half starts in its own `macos-build` job, before it is
-packed. A stable tag's `macos-sign` stays on `macos-15`, because `release-publish-signed.yml` packs the same archive again there and
+packed. The Release run doesn't open a candidate's signed app on Apple silicon; that takes a `macos-qa.yml` run on the published
+candidate, which somebody has to start. A stable tag's `macos-sign` stays on `macos-15`, because `release-publish-signed.yml` packs the same archive again there and
 compares the bytes. `script-tests-macos` runs on `macos-26`: `publish` waits for it, and Homebrew has no OpenSSL 4 for an Intel Mac.
 
 Before the launch, the Linux, macOS and Windows jobs run the built binary (macOS: out of the staged dmg; Windows:
