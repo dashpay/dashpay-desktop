@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import type { BitrefillMerchant } from "../../api/generated/types";
 import { giftFavoritesKey, readGiftFavorites, writeGiftFavorites } from "../../app/walletLocalState";
 import { useGiftCountry } from "./country";
-import { brandKey, cleanOrderMerchantName, merchantMatchKey, withoutBeside, type UnifiedMerchant, type UnifiedOrder } from "./model";
+import { brandKey, merchantMatchKey, merchantToBuyAgain, withoutBeside, type UnifiedMerchant, type UnifiedOrder } from "./model";
 
 // Bitrefill and PiggyCards split same-name products into separate rows. The first
 // one in stock gets the bare catalog key, so that key cannot identify either product.
@@ -54,10 +54,9 @@ export function merchantSections(
     for (const order of orders) {
       if (order.rejected) continue;
       if (order.statusHint !== "complete" && order.statusHint !== "processing" && order.statusHint !== "paymentSubmitted") continue;
-      const key = merchantMatchKey(cleanOrderMerchantName(order.merchantName));
       const merchant = order.bitrefillId
         ? merchants.find((m) => m.bitrefill?.id === order.bitrefillId)
-        : merchants.find((m) => withoutBeside(m.key) === key && m.currency === order.currency);
+        : merchantToBuyAgain(order.merchantName, order.currency, merchants);
       if (!merchant || merchant.currency !== order.currency || pinnedKeys.has(merchant.key)) continue;
       pinned.push(merchant);
       pinnedKeys.add(merchant.key);
