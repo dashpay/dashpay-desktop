@@ -23,6 +23,11 @@ ci/github/webkitgtk-*
 ci/github/webkitgtk.pin
 scripts/sign-stable-release*.sh
 
+# What builds, signs and uploads the iOS app, and what hands it to the TestFlight testers.
+.github/workflows/ios-testflight*.yml
+ci/github/ios-*
+ci/github/mobile-version.sh
+
 # The installed-app tests a release must pass to become Latest.
 .github/workflows/macos-qa.yml
 .github/workflows/rc-smoke.yml
