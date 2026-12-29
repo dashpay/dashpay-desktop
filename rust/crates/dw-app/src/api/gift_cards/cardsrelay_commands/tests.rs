@@ -1215,19 +1215,30 @@ fn a_core_order_answers_a_shielded_purchase() {
 
 #[test]
 fn a_purchase_refused_for_its_network_is_placed_as_a_core_order() {
-    let (base, server) = mock(vec![
-        listing(500),
-        (422, json!({ "code": "VALIDATION_ERROR", "fields": { "network": "not available" } }).to_string()),
-        ok(ECHO.into()),
-    ]);
+    for refusal in [
+        json!({ "code": "VALIDATION_ERROR", "fields": { "network": "not available" } }),
+        json!({ "code": "CRYPTO_UNAVAILABLE" }),
+    ] {
+        let (base, server) = mock(vec![listing(500), (422, refusal.to_string()), ok(ECHO.into())]);
+        let (demo, wallet, _) = wallet(base, false);
+        let order = buy(&demo, wallet, CardsRelayNetwork::Shielded).unwrap();
+        assert_eq!(order.network, CardsRelayNetwork::Core);
+        assert_eq!(order.invoice.unwrap().address(), REGTEST_ADDR);
+        let seen = server.join().unwrap();
+        assert_eq!(seen[1].json()["network"], "shielded");
+        assert!(seen[2].json().get("network").is_none());
+        assert_ne!(seen[1].header("idempotency-key"), seen[2].header("idempotency-key"));
+    }
+}
+
+#[test]
+fn a_purchase_refused_on_both_networks_says_so() {
+    let refused = || (422, json!({ "code": "CRYPTO_UNAVAILABLE" }).to_string());
+    let (base, server) = mock(vec![listing(500), refused(), refused()]);
     let (demo, wallet, _) = wallet(base, false);
-    let order = buy(&demo, wallet, CardsRelayNetwork::Shielded).unwrap();
-    assert_eq!(order.network, CardsRelayNetwork::Core);
-    assert_eq!(order.invoice.unwrap().address(), REGTEST_ADDR);
-    let seen = server.join().unwrap();
-    assert_eq!(seen[1].json()["network"], "shielded");
-    assert!(seen[2].json().get("network").is_none());
-    assert_ne!(seen[1].header("idempotency-key"), seen[2].header("idempotency-key"));
+    let error = buy(&demo, wallet, CardsRelayNetwork::Shielded).err().unwrap();
+    assert!(error.message.contains("can't take Dash payments right now"), "{}", error.message);
+    server.join().unwrap();
 }
 
 #[test]
