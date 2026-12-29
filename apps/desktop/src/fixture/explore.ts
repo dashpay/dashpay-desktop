@@ -491,7 +491,7 @@ export function exploreHandlers(): Handlers {
       }
       return status(e);
     },
-    explore_merchants: ({ query }, { world }) => (installedOrThrow(world), merchants(query)),
+    explore_merchants: ({ query }, { world }) => (installedOrThrow(world), merchants({ ...query, limit: Math.min(query.limit, world.explorePageSize ?? query.limit) })),
     explore_merchant: ({ merchantId, at }, { world }) => (installedOrThrow(world), merchant(merchantId, at, world.explorePlaceless?.includes(merchantId) ?? false)),
     explore_atms: ({ query }, { world }) => (installedOrThrow(world), atms(query)),
     explore_places: ({ text }, { world }) => (installedOrThrow(world), places(text)),

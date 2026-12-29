@@ -575,7 +575,9 @@ pub(super) fn parse_near_tokens(raw: Vec<Value>) -> Vec<NearToken> {
             Ok(tok)
                 if !tok.asset_id.trim().is_empty()
                     && !tok.symbol.to_ascii_uppercase().contains("DEPRECATED")
-                    && lists_coin("NEAR Intents", &tok.symbol) =>
+                    // Dash is the other side of every swap, never a coin in the list.
+                    && (tok.blockchain.eq_ignore_ascii_case("dash")
+                        || lists_coin("NEAR Intents", &tok.symbol)) =>
             {
                 out.push(tok);
             }
@@ -1014,6 +1016,21 @@ mod tests {
         .map(|t| t.symbol)
         .collect();
         assert_eq!(listed, ["USDC.e", "$WIF"]);
+    }
+
+    #[test]
+    fn near_tokens_parser_keeps_the_dash_route_whatever_its_symbol() {
+        let route = |symbol: &str| {
+            parse_near_tokens(vec![serde_json::json!({
+                "assetId": "nep141:dash.omft.near", "decimals": 8, "blockchain": "dash",
+                "symbol": symbol, "price": 37,
+            })])
+        };
+        for symbol in ["DASH", "Dash coin", ""] {
+            let tokens = route(symbol);
+            assert_eq!(tokens.len(), 1, "{symbol:?}");
+            assert_eq!(tokens[0].asset_id, "nep141:dash.omft.near");
+        }
     }
 
     #[test]

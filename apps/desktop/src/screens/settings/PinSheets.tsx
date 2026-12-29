@@ -6,12 +6,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { hasCode } from "../../api/backend";
 import { useBackend } from "../../api/queries";
 import { DEVICE_CREDENTIAL, pinOf } from "../../app/deviceUnlock";
 import { isPinCredential, PIN_LENGTH, pinCredential, pinLengthOf, type PinLength } from "../../app/pin";
 import { device } from "../../app/device";
 import { credentialChanged, useDeviceUnlock, usePinRecheck, usePinWaitUntil } from "../../app/useDeviceUnlock";
-import { NewPassphraseForm, PassphrasePrompt, PinGone } from "../../components/passphrase";
+import { ChangeUnclear, NewPassphraseForm, PassphrasePrompt, PinGone } from "../../components/passphrase";
 import { PinChoices } from "../../components/PinChoices";
 import { PinPadView, useCountdown, usePinEntry } from "../../components/PinPad";
 import { Sheet } from "../../components/sheet";
@@ -23,7 +24,7 @@ import { useLockTimer } from "../LockScreen";
 
 export type PinChange = "change" | "toPassphrase" | "fromPassphrase" | "fromDevice";
 
-type Step = "currentPin" | "currentPassphrase" | "newPin" | "confirmPin" | "newPassphrase";
+type Step = "currentPin" | "currentPassphrase" | "newPin" | "confirmPin" | "newPassphrase" | "unclear";
 
 const FIRST: Record<PinChange, Step> = { change: "currentPin", toPassphrase: "currentPin", fromPassphrase: "currentPassphrase", fromDevice: "newPin" };
 
@@ -87,6 +88,13 @@ export function PinChangeSheet({ mode, onClose }: { mode: PinChange; onClose: (s
       return true;
     } catch (e) {
       setProblem(failureText(e));
+      if (hasCode(e, "vault.change_unclear")) {
+        old.current = null;
+        // The wallet may ask for the new one from here on.
+        credentialChanged(queryClient);
+        setStep("unclear");
+        return true;
+      }
       void recheck();
       return false;
     } finally {
@@ -163,6 +171,8 @@ export function PinChangeSheet({ mode, onClose }: { mode: PinChange; onClose: (s
     <Sheet title={title} width="small" testId="settings-pin-sheet" focusKey={step} closable={!working && !lock.working} onClose={() => onClose(null)}>
       {lost || (gone && step === "currentPin") ? (
         <PinGone testId="settings-pin" closes />
+      ) : step === "unclear" ? (
+        <ChangeUnclear testId="settings-pin" text={problem ?? ""} />
       ) : step === "currentPassphrase" ? (
         <>
         <p className="field-hint" data-testid="settings-pin-keeps">

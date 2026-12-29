@@ -374,7 +374,7 @@ for (const scale of ["1", "1.3"])
     await open.tap();
     // A phone's Receive ▸ Shielded says nothing about tokens (B2-03): the picker is Send's.
     await expect(page.getByTestId("shielded-receive-address-text")).toBeVisible();
-    await expect(page.getByTestId("receive-tokens")).toHaveCount(0);
+    await expect(page.getByTestId("page-receive")).not.toContainText(/token/i);
 
     await openPhone(page, "dashpay-tokens", "light", extra, os);
     await crowd(page);

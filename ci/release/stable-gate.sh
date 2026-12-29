@@ -113,7 +113,7 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     [[ -z "$nightly_note" ]] || echo "| Nightly | $nightly_note |"
     echo "| Expedited | ${expedite:+yes: }$(tr -d '\n\r|<>\`' <<<"${expedite:-no}") |"
     echo "| Release run | $run_id |"
-    echo "| Windows signature | \`${WIN_REF:-not given}\` |"
+    echo "| Windows signature | \`${WIN_REF:-Azure Artifact Signing}\` |"
     echo "| Workflow and scripts from main at | \`${GITHUB_SHA:-unknown}\` |"
     echo
     echo "Before approving: docs/release/STABLE-SIGNING.md, \"What the approver checks\"."

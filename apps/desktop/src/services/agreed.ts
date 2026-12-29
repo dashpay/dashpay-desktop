@@ -8,7 +8,8 @@ import type { AppError } from "../api/generated/types";
 
 export type Service = "swap" | "ctx" | "piggy" | "bitrefill" | "cardsrelay";
 
-const key = (service: Service) => `dw.services.agreed.${service}`;
+/** CardsRelay is asked about again: a yes from before it was told the country (1.0.1-rc.4) didn't cover that. */
+const key = (service: Service) => `dw.services.agreed.${service}${service === "cardsrelay" ? ".country" : ""}`;
 const refusedKey = (net: string) => `dw.services.refused.${net}`;
 /** What this run knows, whether or not storage keeps it. */
 const kept = new Map<string, string>();

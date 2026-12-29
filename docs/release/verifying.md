@@ -28,8 +28,7 @@ Per-build `main` releases and the rolling `continuous` release are not release a
 built: ad-hoc signed on macOS and unsigned on Windows, with attestations only. A pull-request build is only a
 CI artifact on its Actions run. It is not signed, not notarized and never published.
 
-An attestation proves **where and from what the file was built**, not that the code is safe. For early
-releases without a completed security review, use small amounts only.
+An attestation proves **where and from what the file was built**.
 
 ## Check a file
 
@@ -180,8 +179,9 @@ a default release candidate.
 ## Check the Windows signature
 
 On signed releases (1.0 and later), the NSIS installer (`dashpay-desktop-<version>-windows-x64-setup.exe`) carries
-an Authenticode signature with an RFC 3161 timestamp made with Dash Core's code-signing certificate (following
-Dash Core's detached-signatures model, [`SIGNING.md`](SIGNING.md)).
+an Authenticode signature with an RFC 3161 timestamp. The normal stable path uses the Dash Core Group, Inc. Azure
+Artifact Signing identity. A release made during the fallback path uses the pinned YubiKey certificate. Both paths are
+verified against the identity pinned at the tag by the publish workflow.
 
 - **In File Explorer:** right-click the `.exe` ▸ **Properties** ▸ **Digital Signatures** tab ▸ select the
   signature ▸ **Details**. Confirm it says **This digital signature is OK** and shows a valid timestamp.
@@ -193,6 +193,11 @@ Get-AuthenticodeSignature .\dashpay-desktop-<version>-windows-x64-setup.exe |
 ```
 
 `Status` must be `Valid`.
+
+For an Azure-signed installer, also confirm that the signer certificate's organization is the value in
+`docs/release/signing-identities.json` under `windows_signer.organization`, and that its identity-specific EKU is the
+value under `windows_signer.eku`. The daily leaf certificate is expected to change. A YubiKey-signed installer instead
+matches `windows_leaf_sha256`.
 
 **A default release candidate has no Windows signature and no `SHA256SUMS.asc`.** Its installer is unsigned
 (`Status: NotSigned`). On first launch, Windows SmartScreen shows "Windows protected your PC"; click **More

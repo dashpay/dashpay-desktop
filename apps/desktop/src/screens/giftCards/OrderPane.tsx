@@ -1108,6 +1108,7 @@ function BitrefillOrderPane({
                     barcode={card.barcode}
                     extras={card.expires ? [{ label: t("giftCards.expires"), value: expiryText(card.expires) }, ...card.extras] : card.extras}
                     instructions={card.instructions}
+                    links={card.links}
                   />
                 </div>
               ))
@@ -1296,8 +1297,10 @@ function CardsRelayOrderPane({
   const title = displayRawName ? cleanOrderMerchantName(displayRawName) : t("giftCards.order");
   const cents = details ? details.order.cents : preview?.cents ?? null;
   const merchantId = details?.order.merchantId;
+  const inCurrency = merchants.filter((m) => m.currency === (details?.order.currency ?? preview?.currency));
   const matchedMerchant =
-    merchants.find((m) => m.cardsrelayOffers.some((o) => o.id === merchantId)) ?? (displayRawName ? findMerchantForOrder(displayRawName, merchants) : null);
+    inCurrency.find((m) => m.cardsrelayOffers.some((o) => o.id === merchantId)) ??
+    (displayRawName ? findMerchantForOrder(displayRawName, inCurrency) : null);
   const delayed = matchedMerchant?.cardsrelayOffers.some((o) => o.delayed) ?? false;
   const expiryNow = useExpiryClock(details?.order.expiresAt);
   const isExpiredUnpaid =
@@ -1349,6 +1352,7 @@ function CardsRelayOrderPane({
         merchant={matchedMerchant}
         title={title}
         cents={cents}
+        currency={details?.order.currency ?? preview?.currency}
         country={details?.order.country ?? null}
         statusLabel={statusLabel}
         statusTone={statusTone}

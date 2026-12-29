@@ -225,14 +225,19 @@ test.describe("Pay from Shielded: status reads", () => {
 
   test("re-reads the status while a pass runs, and stops once it has ended", async ({ page }) => {
     await payTo(page, "shielded-scanning");
+    // The reads are 5 s apart: each call moves the page's timers on by a second, beside the real time that passes.
+    const later = async () => {
+      await page.clock.runFor(1_000);
+      return callsOf(page, "shielded_status");
+    };
     const atStart = await callsOf(page, "shielded_status");
-    await expect.poll(() => callsOf(page, "shielded_status"), { timeout: 15_000 }).toBeGreaterThan(atStart);
+    await expect.poll(later, { timeout: 15_000 }).toBeGreaterThan(atStart);
     await page.evaluate(() => (window.__dwFixture!.world.pending.shielded!.scanning = false));
     const flipped = await callsOf(page, "shielded_status");
     // One read sees the pass ended; then the reads stop.
-    await expect.poll(() => callsOf(page, "shielded_status"), { timeout: 15_000 }).toBeGreaterThan(flipped);
+    await expect.poll(later, { timeout: 15_000 }).toBeGreaterThan(flipped);
     const reads = await callsOf(page, "shielded_status");
-    await page.waitForTimeout(6_000);
+    await page.clock.runFor(6_000);
     expect(await callsOf(page, "shielded_status")).toBe(reads);
   });
 });

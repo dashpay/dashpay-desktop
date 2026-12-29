@@ -19,7 +19,7 @@ tree() {
     "      - uses: ./.github/actions/a" > "$work/t/.github/workflows/ci.yml"
   printf '%s\n' "on: push" "jobs:" "  b:" "    steps:" "      - uses: actions/checkout@$sha" \
     "      - uses: ./.github/actions/a" "        with:" "          cache: 'false'" > "$work/t/.github/workflows/release.yml"
-  for wf in release-sign.yml release-sign-stable.yml release-publish-signed.yml; do
+  for wf in release-sign.yml release-sign-stable.yml release-publish-signed.yml ios-testflight.yml ios-testflight-testers.yml; do
     printf '%s\n' "on: push" "jobs:" "  s:" "    steps:" "      - uses: actions/checkout@$sha" \
       > "$work/t/.github/workflows/$wf"
   done
@@ -63,7 +63,7 @@ expect pass "a cache outside the release workflows" "$ci" "      - uses: actions
   "        with: {cache: pnpm}" "      - uses: Swatinem/rust-cache@$sha"
 expect fail "not YAML" "$ci" "  - : ["
 
-for wf in release.yml release-sign.yml release-sign-stable.yml release-publish-signed.yml; do
+for wf in release.yml release-sign.yml release-sign-stable.yml release-publish-signed.yml ios-testflight.yml ios-testflight-testers.yml; do
   expect fail "$wf: rust-cache" ".github/workflows/$wf" "      - uses: Swatinem/rust-cache@$sha # v2.9.2"
   expect fail "$wf: setup-node cache" ".github/workflows/$wf" "      - uses: actions/setup-node@$sha" \
     "        with:" "          cache: pnpm"
@@ -385,5 +385,43 @@ if python3 -I "$lint" --root "$work/t" > /dev/null 2> "$work/err"; then
 else
   echo "ok: nightly release-check omits invite_create_gate"
 fi
+
+# The workflows that run the released app reach no key, and nothing else uses their stand-in for github.com.
+on_app() { # on_app <pass|fail> <name> <permissions> [job line...]
+  local want=$1 name=$2 permissions=$3
+  shift 3
+  tree
+  { printf '%s\n' "on: workflow_dispatch"; [[ -z "$permissions" ]] || echo "permissions: $permissions"
+    printf '%s\n' "jobs:" "  a:" "    runs-on: ubuntu-24.04" "$@" "    steps:" "      - run: ci/update-test/start.sh"; } > "$work/t/.github/workflows/linux-smoke.yml"
+  if python3 -I "$lint" --root "$work/t" > /dev/null 2> "$work/err"; then got=pass; else got=fail; fi
+  if [[ $got != "$want" ]] || { [[ $want == fail ]] && ! grep -q "downloaded app" "$work/err"; }; then
+    echo "FAIL: $name: expected $want, got $got"; cat "$work/err"; fail=1
+  else
+    echo "ok: $name"
+  fi
+}
+read='{contents: read, actions: read}'
+on_app pass "an app test that only reads" "$read"
+on_app pass "an app test whose job reads less" "$read" "    permissions: {contents: read, actions: none}"
+on_app fail "an app test without stated permissions" ""
+on_app fail "an app test with read-all" "read-all"
+on_app fail "an app test with write-all" "write-all"
+on_app fail "an app test that may write" "{contents: read, actions: write}"
+on_app fail "an app test whose job may write" "$read" "    permissions: {id-token: write}"
+on_app fail "an app test whose job has write-all" "$read" "    permissions: write-all"
+on_app fail "an app test in an environment" "$read" "    environment: release-signing"
+on_app fail "an app test in an environment with a URL" "$read" "    environment: {name: release-signing}"
+on_app fail "an app test with a secret" "$read" "    env: {K: '\${{ secrets.K }}'}"
+on_app fail "an app test with every secret" "$read" "    env: {K: '\${{ toJSON(secrets) }}'}"
+on_app fail "an app test with a secret behind a condition" "$read" "    env: {K: '\${{ github.ref == 1 && secrets[github.ref] }}'}"
+on_app pass "an app test whose job has another value of the run" "$read" "    env: {K: '\${{ github.ref }}'}"
+on_app fail "an app test whose job hands out the token" "$read" "    env: {K: '\${{ github.token }}'}"
+on_app fail "an app test whose job hands out the token by index" "$read" "    env: {K: '\${{ github[env.X] }}'}"
+on_app fail "an app test whose job hands out the whole context" "$read" "    env: {K: '\${{ toJSON(github) }}'}"
+on_app fail "an app test that hands every step the token" "$read
+env: {K: '\${{ github.token }}'}"
+expect fail "the stand-in in another workflow" "$ci" "      - run: bash ./ci/update-test/start.sh"
+expect fail "the stand-in in a release workflow" "$rel" "      - run: ci/update-test/start.sh"
+expect fail "the stand-in in an action" "$act" "    - run: ci/update-test/start.sh" "      shell: bash"
 
 exit "$fail"

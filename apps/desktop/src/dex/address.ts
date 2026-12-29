@@ -76,6 +76,9 @@ function evmToken(chain: string, contract: string): ExternalCryptoOption | null 
   return EVM_CHOICES.find((c) => c.chain === chain && c.assetId.toUpperCase().endsWith(suffix)) ?? null;
 }
 
+/** The network of a 0x address that comes without one. */
+const ANY_EVM = "Ethereum / EVM";
+
 const BASE58 = /^[1-9A-HJ-NP-Za-km-z]+$/;
 const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const BECH32_GENERATOR = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
@@ -134,9 +137,11 @@ function isDashLike(text: string): boolean {
   return DASH_URI.test(text) || DASH_LIKE_BASE58.test(text) || DASH_LIKE_BECH32.test(text);
 }
 
+/** Names in lower case: a QR code is often all capitals (`BITCOIN:BC1…?AMOUNT=…`), which makes it smaller. */
 function parseQuery(raw: string): URLSearchParams {
   const q = raw.indexOf("?");
-  return new URLSearchParams(q >= 0 ? raw.slice(q + 1) : "");
+  const params = new URLSearchParams(q >= 0 ? raw.slice(q + 1).replace(/&amp;/gi, "&") : "");
+  return new URLSearchParams([...params].map(([key, value]) => [key.toLowerCase(), value]));
 }
 
 function stripQuery(raw: string): string {
@@ -260,31 +265,25 @@ export function linkRefusal(raw: string): string | null {
   return asksToken ? t("dex.address.unknownToken") : null;
 }
 
-function parsePositiveAmount(raw: string | null): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) return null;
-  if (!(Number(trimmed) > 0)) return null;
-  return trimmed.startsWith(".") ? `0${trimmed}` : trimmed;
-}
-
-function weiToDecimal(raw: string | null, decimals = 18): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  // EIP-681 `value` may be in scientific notation like `1e18` or plain integer wei.
-  if (/^\d+(?:\.\d+)?[eE]\+?\d+$/.test(trimmed)) {
-    const n = Number(trimmed);
-    if (!Number.isFinite(n) || n <= 0) return null;
-    const eth = n / 10 ** decimals;
-    return eth > 0 ? String(Number(eth.toPrecision(8))) : null;
-  }
-  if (!/^\d+$/.test(trimmed)) return null;
-  const padded = trimmed.padStart(decimals + 1, "0");
-  const split = padded.length - decimals;
-  const whole = padded.slice(0, split).replace(/^0+/, "") || "0";
-  const frac = padded.slice(split).replace(/0+$/, "");
+/** `raw` divided by 10^`decimals`, digit for digit: `null` unless it is a number above zero. Takes an exponent, as
+ * EIP-681 allows (`1.5e18`) and as a shop's code writes a small amount (`5e-7`). */
+function exactDecimal(raw: string, decimals = 0): string | null {
+  const m = /^(\d*)(?:\.(\d+))?(?:e([+-]?)0*(\d{1,2}))?$/i.exec(raw.trim());
+  if (!m || m[0].length > 100 || !(m[1] || m[2])) return null;
+  const digits = m[1] + (m[2] ?? "");
+  const point = m[1].length + Number(`${m[3] ?? ""}${m[4] ?? 0}`) - decimals;
+  const whole = (point > 0 ? digits.slice(0, point).padEnd(point, "0") : "").replace(/^0+/, "") || "0";
+  const frac = (point >= 0 ? digits.slice(point) : "0".repeat(-point) + digits).replace(/0+$/, "");
   const out = frac ? `${whole}.${frac}` : whole;
   return out === "0" ? null : out;
+}
+
+const parsePositiveAmount = (raw: string | null): string | null => (raw ? exactDecimal(raw) : null);
+
+/** An amount given in a coin's smallest unit, which has no fraction of its own. */
+function weiToDecimal(raw: string | null, decimals = 18): string | null {
+  const out = raw ? exactDecimal(raw, decimals) : null;
+  return out !== null && (out.split(".")[1] ?? "").length <= decimals ? out : null;
 }
 
 function makeMatch(
@@ -308,8 +307,12 @@ function makeMatch(
   };
 }
 
+/** An address all in capitals whose letter case says nothing, as a QR code holds it: in its usual small letters. */
+const CAPITALS = /^(?:(?:BC1|LTC1|ADDR1|THOR1|MAYA1|U1)[A-Z0-9]+|[QP][A-Z0-9]{41})$/;
+
 function matchBareAddress(raw: string, amount: string | null = null): ExternalCryptoMatch | null {
-  const s = raw.trim();
+  const trimmed = raw.trim();
+  const s = CAPITALS.test(trimmed) ? trimmed.toLowerCase() : trimmed;
   if (!s || isDashLike(s)) return null;
 
   // Bitcoin Bech32 / Taproot (bc1q / bc1p)
@@ -326,7 +329,7 @@ function matchBareAddress(raw: string, amount: string | null = null): ExternalCr
   }
   // EVM 20-byte hex (Ethereum, Arbitrum, Base, Optimism, Polygon, BNB, Avalanche, Gnosis)
   if (/^0x[0-9a-fA-F]{40}$/.test(s)) {
-    return makeMatch("ETH", "Ethereum / EVM", "ETH", "ETH.ETH", s, amount, true);
+    return makeMatch("ETH", ANY_EVM, "ETH", "ETH.ETH", s, amount, true);
   }
   // Litecoin Bech32 / Legacy / P2SH
   if (/^ltc1[a-z0-9]{38,59}$/i.test(s) || /^[LM][1-9A-HJ-NP-Za-km-z]{26,33}$/.test(s)) {
@@ -404,11 +407,13 @@ function readExternal(input: string): ExternalCryptoMatch | null {
     const only = (key: string) => (new Set(params.getAll(key).map((value) => value.trim().toLowerCase())).size === 1 ? params.get(key) : null);
     /** The amount, also given in the smallest unit as `key`, unless any of them differ. */
     const agreed = (key: string, decimals?: number) => {
-      const units = only(key);
-      const other = weiToDecimal(units, decimals);
-      if ((params.has(key) && units === null) || (amount !== null && other !== null && Number(amount) !== Number(other))) return null;
+      const other = weiToDecimal(only(key), decimals);
+      if ((params.has(key) && other === null) || (amount !== null && other !== null && amount !== other)) return null;
       return amount ?? other;
     };
+
+    /** TON and Sui count `amount` in the smallest unit, unless it is written with a fraction. */
+    const nano = () => (/^\d*\.\d+$/.test(params.get("amount")?.trim() ?? "") ? amount : weiToDecimal(params.get("amount"), 9));
 
     switch (scheme) {
       case "bitcoin": {
@@ -436,7 +441,7 @@ function readExternal(input: string): ExternalCryptoMatch | null {
           if (!evm) return null;
           return makeMatch(evm.chain, evm.chainName, evm.symbol, evm.assetId, recipient, val, true);
         }
-        return makeMatch("ETH", "Ethereum / EVM", "ETH", "ETH.ETH", recipient, val, true);
+        return makeMatch("ETH", ANY_EVM, "ETH", "ETH.ETH", recipient, val, true);
       }
       case "solana": {
         if (!(body.length >= 32 && body.length <= 44 && BASE58.test(body))) return null;
@@ -482,17 +487,13 @@ function readExternal(input: string): ExternalCryptoMatch | null {
       }
       case "ton": {
         const addr = body.replace(/^transfer\//i, "");
-        const rawAmt = params.get("amount")?.trim() ?? null;
-        const tonAmount = rawAmt && /^\d+$/.test(rawAmt) ? weiToDecimal(rawAmt, 9) : amount;
-        const m = matchBareAddress(addr, tonAmount);
+        const m = matchBareAddress(addr, nano());
         return m && m.chain === "TON" ? m : null;
       }
       case "sui": {
         const receivers = [...params.getAll("receiver"), ...(matchBareAddress(body)?.chain === "SUI" ? [body] : [])].map((value) => value.trim()).filter(Boolean);
         const receiver = new Set(receivers.map((value) => value.toLowerCase())).size > 1 ? "" : receivers[0] ?? body;
-        const rawAmt = params.get("amount")?.trim() ?? null;
-        const suiAmount = rawAmt && /^\d+$/.test(rawAmt) ? weiToDecimal(rawAmt, 9) : amount;
-        const m = matchBareAddress(receiver, suiAmount);
+        const m = matchBareAddress(receiver, nano());
         return m && m.chain === "SUI" ? m : null;
       }
       case "near": {
@@ -554,6 +555,10 @@ function addressesIn(text: string): string[] | null {
   const named = [...path, ...payees.filter((key) => key !== null)];
   return named.length > 0 ? named : null;
 }
+
+/** A link that leaves nothing to choose on Send: how much, of which coin, on which network. An EVM link without a
+ * chain leaves the network to the user. */
+export const asksExactly = (m: ExternalCryptoMatch): boolean => m.externalAmount !== null && m.chainName !== ANY_EVM;
 
 /** A code says which coin or how much, beyond its address. */
 const saysMore = (m: ExternalCryptoMatch) => m.externalAmount !== null || m.assetId !== matchBareAddress(m.address.replace(/^bitcoincash:/, ""))?.assetId;

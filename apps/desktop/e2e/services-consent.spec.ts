@@ -100,6 +100,7 @@ test("Stores contacts no gift card seller until the user agrees, and asks by its
   };
   await stores();
   await expect(page.getByTestId("services-names")).toHaveText("CTX, PiggyCards, Bitrefill and CardsRelay");
+  await expect(page.getByTestId("gift-services")).toContainText("Bitrefill and CardsRelay also see your country.");
   await close(page, "gift-services");
   await page.getByTestId("explore-scope-all").click();
   // The directory still lists its stores, with only its own logos.
@@ -193,13 +194,14 @@ test("a payment link's own coin amount waits for the agreement without a false e
   await expect(page.getByTestId("dex-sell-review")).toContainText("0.001");
 });
 
-test("CardsRelay, beside sellers agreed to before it, is asked about and not called before a yes", async ({ page }) => {
+test("CardsRelay, agreed to before it saw the country, is asked about again and not called before a yes", async ({ page }) => {
   const sheet = page.getByTestId("gift-services");
   const cardsrelay = async () => (await contacts(page)).filter((c) => c.startsWith("cardsrelay_"));
-  await page.addInitScript(() => ["ctx", "piggy", "bitrefill"].forEach((s) => localStorage.setItem(`dw.services.agreed.${s}`, "1")));
+  await page.addInitScript(() => ["ctx", "piggy", "bitrefill", "cardsrelay"].forEach((s) => localStorage.setItem(`dw.services.agreed.${s}`, "1")));
   await open(page, "&network=mainnet&giftCards=on");
   await page.getByTestId("sidebar-explore").click();
   await expect(page.getByTestId("services-names")).toHaveText("CTX and CardsRelay");
+  await expect(page.getByTestId("gift-services")).toContainText("CardsRelay also sees your country.");
   await close(page, "gift-services");
   await expect(page.locator('[data-testid="explore-merchant-row"][data-gift-key="hudson market"]')).toBeVisible();
   await settle(page);

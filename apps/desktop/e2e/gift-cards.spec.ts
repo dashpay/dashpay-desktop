@@ -199,6 +199,51 @@ for (const theme of FUNCTIONAL_THEMES) {
   });
 }
 
+test("a favorite leads Stores though the directory lists it on a page not loaded yet", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
+  await expect(page.getByTestId("sidebar-explore")).toBeVisible();
+  await page.evaluate(() => (window.__dwFixture!.world.explorePageSize = 1));
+  await page.getByTestId("sidebar-settings").click();
+  await ctxToggle(page).check();
+  await toStores(page);
+  const pinned = page.getByTestId("explore-pinned");
+  const hudson = giftRow(page, "hudson market");
+  await expect(page.getByTestId("explore-more")).toBeVisible();
+  await page.getByTestId("explore-search").fill("hudson");
+  await page.getByRole("button", { name: "Favorite Hudson Market" }).click();
+  await page.getByTestId("explore-search").clear();
+  await expect(pinned.locator("li")).toHaveCount(1);
+  await expect(pinned.locator(hudson)).toBeVisible();
+  await expect(page.getByTestId("explore-more")).toBeVisible();
+
+  // In a region too, where the gift card sellers' own merchants don't join.
+  await page.getByTestId("explore-filters").click();
+  await page.getByTestId("explore-filter-region").click();
+  await page.getByTestId("explore-filter-region-New York").click();
+  await page.getByTestId("explore-filter-apply").click();
+  await expect(pinned.locator(hudson)).toBeVisible();
+  await expect(page.getByTestId("explore-merchants").locator("li")).toHaveCount(1);
+
+  // Not among the places that take Dash.
+  await page.getByTestId("explore-filters").click();
+  await page.getByTestId("explore-filter-payment").getByRole("button").nth(1).click();
+  await page.getByTestId("explore-filter-apply").click();
+  await expect(page.getByTestId("explore-more")).toBeVisible();
+  await expect(pinned).toHaveCount(0);
+  await page.getByTestId("explore-filters").click();
+  await page.getByTestId("explore-filter-payment").getByRole("button").nth(0).click();
+  await page.getByTestId("explore-filter-apply").click();
+  await expect(pinned.locator(hudson)).toBeVisible();
+
+  // Every page loaded, it is still listed once.
+  const more = page.getByTestId("explore-more");
+  await expect(async () => {
+    if (await more.isVisible()) await more.click({ timeout: 500 });
+    await expect(more).toHaveCount(0, { timeout: 200 });
+  }).toPass();
+  await expect(hudson).toHaveCount(1);
+});
+
 for (const theme of FUNCTIONAL_THEMES) {
   test(`both providers' offers sit side by side, and the quote, order and confirmation name the provider paid (${theme})`, async ({ page }) => {
     await signIn(page, theme);
@@ -923,7 +968,9 @@ test("Bitrefill multi-country guest checkout works in EUR and shows provider fee
 
   // How to use the card can be read before it is paid.
   await page.getByTestId("gift-buy-how").click();
-  await expect(page.getByTestId("gift-buy-how-sheet")).toContainText("amazon.de/einloesen");
+  const opened = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "gift_card_open_link").length);
+  await page.getByTestId("gift-buy-how-sheet").getByRole("link", { name: "amazon.de/einloesen" }).click();
+  await expect.poll(opened).toBe(1);
   await page.keyboard.press("Escape");
 
   // Select €25 — shows €26.25 total (+5% provider fee) and guest receipt email field.
@@ -950,7 +997,9 @@ test("Bitrefill multi-country guest checkout works in EUR and shows provider fee
   await expect(page.getByTestId("gift-barcode-qr")).toBeVisible();
   await expect(page.getByTestId("gift-redeem-switch")).toHaveCount(0);
   await page.getByTestId("gift-redeem-how").click();
-  await expect(page.getByTestId("gift-instructions")).toContainText("amazon.de/einloesen");
+  await page.getByTestId("gift-instructions").getByRole("link", { name: "amazon.de/einloesen" }).click();
+  await expect.poll(opened).toBe(2);
+  await expect(page.getByTestId("gift-instructions").getByRole("alert")).toHaveCount(0);
   await page.getByTestId("gift-instructions").getByRole("button", { name: "Close" }).first().click();
 
   // Unified My gift cards tab displays the EUR order cleanly.
@@ -994,7 +1043,7 @@ for (const theme of FUNCTIONAL_THEMES)
     };
     const why = page.getByTestId("gift-purchase-pane").getByRole("alert");
     await refuse("Out of stock until Monday");
-    await expect(why).toHaveText("Bitrefill hat die Anfrage abgelehnt. Das Unternehmen meldet: „Out of stock until Monday“");
+    await expect(why).toHaveText("Bitrefill hat die Anfrage abgelehnt. Das Unternehmen meldet: “Out of stock until Monday”");
     await refuse("");
     await expect(why).toHaveText("Bitrefill hat die Anfrage abgelehnt. Prüfe die Angaben und versuche es erneut.");
     // The longest quotation, in one word: it wraps in its box.

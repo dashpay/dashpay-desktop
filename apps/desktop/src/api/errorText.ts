@@ -9,7 +9,7 @@ import type { ErrorCode } from "./generated/types";
 /** An error the app raises itself, `message` its own words in the user's language: shown as it is. */
 export class Said extends Error {}
 
-type Known = Key & (`errors.${string}` | `pay.error.${string}` | "masternodes.shared.error.mainnet_send_off" | "dashpay.sign.err.feeTooHigh" | "dashpay.failure.registeredElsewhereMissing" | `dashpay.registration.startError.${string}` | "dashpay.registration.availability.voteClosed");
+type Known = Key & (`errors.${string}` | `pay.error.${string}` | "masternodes.shared.error.mainnet_send_off" | "dashpay.sign.err.feeTooHigh" | "dashpay.failure.registeredElsewhereMissing" | `dashpay.registration.startError.${string}` | "dashpay.registration.availability.voteClosed" | "pay.earlier.reviewAgain" | "pay.earlier.unconfirmedAgain" | "pay.earlier.arrivedAfterAll" | "pay.earlier.unchecked");
 
 /** Codes that say what another code says, and those with nothing for a person to act on (`null`: the general
  * sentence, with the code). Every other code has a text of its own; errorWords.test.ts holds the list whole. */
@@ -135,6 +135,10 @@ export const SAME_AS: Partial<Record<ErrorCode, Known | null>> = {
   "shielded.nothing_to_move": "errors.coinjoin.nothing_to_move",
   "shielded.move_running": "errors.moveRunning",
   "shielded.coins_changed": "errors.changed",
+  "shielded.earlier_open": "pay.earlier.reviewAgain",
+  "shielded.earlier_unconfirmed": "pay.earlier.unconfirmedAgain",
+  "shielded.earlier_arrived": "pay.earlier.arrivedAfterAll",
+  "shielded.earlier_unchecked": "pay.earlier.unchecked",
   "sign.fee_too_high": "dashpay.sign.err.feeTooHigh",
   "sign.network": "errors.connect.network",
   "sign.unsupported": "errors.connect.unsupported",
@@ -301,8 +305,8 @@ export const DETAILS: readonly [RegExp, Known | "dex.address.enter" | "dex.sell.
   [/Too many wrong codes/, "errors.giftCards.codeTries"],
   [/Enter the 6-digit code/, "errors.giftCards.enterCode"],
   [/Enter a valid email address/, "errors.giftCards.email"],
-  [/The amount is below this card's minimum of (?<amount>\$[\d.]*\d)/, "errors.giftCards.minimumOf"],
-  [/The amount is above this card's maximum of (?<amount>\$[\d.]*\d)/, "errors.giftCards.maximumOf"],
+  [/The amount is below this card's minimum of (?<amount>[$£€]?[\d.]*\d)/, "errors.giftCards.minimumOf"],
+  [/The amount is above this card's maximum of (?<amount>[$£€]?[\d.]*\d)/, "errors.giftCards.maximumOf"],
   [/The amount is below this card's minimum/, "errors.giftCards.minimum"],
   [/The amount is above this card's maximum/, "errors.giftCards.maximum"],
   [/This merchant doesn't sell that amount|Choose an available gift card amount|This gift card value is unavailable/, "errors.giftCards.otherAmount"],
@@ -317,6 +321,7 @@ export const DETAILS: readonly [RegExp, Known | "dex.address.enter" | "dex.sell.
   [/CTX has not returned a payable invoice/, "errors.giftCards.invoiceNotReady"],
   [/The .+ invoice is unavailable/, "errors.giftCards.invoiceExpired"],
   [/CTX changed this order's payment request/, "errors.giftCards.invoiceChanged"],
+  [/CardsRelay changed this card's currency/, "errors.giftCards.currencyChanged"],
   [/(CTX|PiggyCards|CardsRelay) changed this order's price/, "errors.giftCards.priceChanged"],
   [/Enter an email address for your Bitrefill receipt|Sign in with Bitrefill or check out as guest with a receipt email/, "errors.giftCards.receiptEmail"],
   [/Choose a valid 2-letter country code/, "errors.giftCards.country"],

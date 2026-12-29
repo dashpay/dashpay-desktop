@@ -14,6 +14,7 @@ import { confirmSheetVisible, invoiceRecipient, paymentSent, QUERY_ROOT, showExp
 import { CardMarketPrice } from "./CardMarketPrice";
 import { ProviderIdentity, useProviderName } from "./ProviderIdentity";
 import { NotKept } from "../../app/KeptPage";
+import { EstimateNote } from "./EstimateNote";
 import { useShieldedFunding } from "./funding";
 import { useShieldedInvoice } from "./shieldedInvoice";
 
@@ -25,7 +26,7 @@ function formatRemaining(ms: number): string {
 }
 
 /** The order fields a checkout reads, shared by CTX and CardsRelay orders. */
-type CheckoutOrder = { id: string; expiresAt: number; status: string; txid: string | null; cents: number | null; network?: CardsRelayNetwork };
+type CheckoutOrder = { id: string; expiresAt: number; status: string; txid: string | null; cents: number | null; currency?: string; network?: CardsRelayNetwork };
 
 /** Pays a CTX or CardsRelay order's invoice through the ordinary Pay sheets. */
 export function CtxCheckout({
@@ -100,7 +101,7 @@ export function CtxCheckout({
     if (phase.kind === "confirm" && !payable && !inFlight) cancel();
   }, [phase.kind, payable, inFlight, cancel]);
   const spec = payable ? draftSpec(invoiceRecipient(invoice, providerName(provider), t(`giftCards.${provider}.orderNote`, { id: order.id })), DEFAULT_ADVANCED) : null;
-  const { estimate, general, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held, shown, order.id);
+  const { estimate, general, cleared, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held, shown, order.id);
   const issue = general ?? (estimate.isError ? failureText(estimate.error, shown.chain, shown.amountUnit) : null);
 
   return (
@@ -113,9 +114,8 @@ export function CtxCheckout({
             <AmountText text={shown.exact(invoice.duffs)} unitName={shown.name} glyph={drawsGlyph(shown.name)} />
             <p className="gift-quote-timer">{t("giftCards.quoteValidFor", { time: formatRemaining(remainingMs) })}</p>
             <p className="field-hint">{t(`giftCards.${provider}.beforeFee`)}</p>
-            <CardMarketPrice duffs={invoice.duffs} worth={order.cents === null ? null : BigInt(order.cents)} />
-            {issue && <p className="form-problem" role="alert">{issue}</p>}
-            {!ready && !issue && !sheets.held && <p className="field-hint" role="status">{t(`giftCards.${provider}.preparing`)}</p>}
+            <CardMarketPrice duffs={invoice.duffs} worth={order.cents === null ? null : BigInt(order.cents)} currency={order.currency} />
+            <EstimateNote issue={issue} cleared={cleared} preparing={!ready && !sheets.held ? t(`giftCards.${provider}.preparing`) : null} />
           </div>
           <DashButton ref={review} className="gift-cta-full" variant="filledBlue" size="large" disabled={!ready} onClick={() => {
             if (spec && estimate.data && ready) sheets.review(confirmedOf(spec.recipient, estimate.data, spec.change), spec);

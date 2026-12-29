@@ -148,6 +148,8 @@ export async function settle(page: Page) {
   await fontsReady(page);
   // Sheets slide up in 240 ms; let every animation end (a spinner's never does).
   await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished.catch(() => undefined))));
+  // Its PIN keys take taps a drawn frame later (src/components/sheetArrival.ts).
+  await expect(page.locator(".sheet[data-arriving]")).toHaveCount(0);
 }
 
 /** Sends from the review sheet as the wallet confirms: the phone's prompt on a device-protected

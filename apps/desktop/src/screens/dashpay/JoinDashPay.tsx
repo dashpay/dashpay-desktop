@@ -25,7 +25,7 @@ import { CLAIM_COPY, claimHasIdentity, claimRow } from "../../dashpay/claim";
 import { useNamesRead, usePlatformSource, useRegistrations, useShieldedReadiness, useStatusInputs, useUsernameQuoteRead } from "../../dashpay/queries";
 import { temporaryOutcome } from "../../dashpay/instantOffer";
 import { continuesUnsigned, foundModel, holdsIdentity, isExistingNamePair, namedModel, pendingModel, screenModel, type ScreenActionKind } from "../../dashpay/registration";
-import { COPY, isWaitingForSync, JOIN_COPY, joinModel, READINESS_FAILED, shieldedFunds, shortfallRoom, type CardActionKind, type Funds } from "../../dashpay/status";
+import { COPY, isWaitingForSync, JOIN_COPY, joinModel, READINESS_FAILED, shieldedFunds, shortfallRoom, voteOn, type CardActionKind, type Funds } from "../../dashpay/status";
 import { headerModel, PROFILE_COPY } from "../../dashpay/profile";
 import { profileAvatarKey } from "../../dashpay/profileQueries";
 import { findFriends, openEditProfile } from "../../dashpay/welcome";
@@ -414,12 +414,12 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
       </Page>
     );
   if (row) {
-    const contest = status?.kind === "contestPending" && status.label === row.label ? status : null;
+    const contest = voteOn(status, row.label);
     const screen = screenModel(row, {
       receivedName: row.identityOnly && inputs.main?.identity === row.identity && headerModel(inputs.main).shareable ? inputs.main.mainName : null,
       mainName: inputs.main?.mainName ?? null,
       hasIdentity: holdsIdentity(inputs),
-      contestPending: contest !== null,
+      contestPending: contest !== undefined,
       contestEndsAt: contest?.endsAt ?? null,
       date: inputs.date,
       amount: inputs.amount,

@@ -27,6 +27,27 @@ pub(super) const MAX_CENTS: u32 = 250_000;
 
 pub(super) const ACCESS_REFUSED: &str = "CardsRelay refused access. Sign in again.";
 pub(super) const NOT_OFFERED: &str = "This merchant doesn't sell that amount. Choose another amount.";
+pub(super) const CURRENCY_CHANGED: &str = "CardsRelay changed this card's currency. Close the card and open it again.";
+
+/// The currencies of the cards the app sells.
+const CURRENCIES: [&str; 3] = [USD, "GBP", "EUR"];
+/// The currency every payment is priced in, and of a card that names none.
+pub(super) const USD: &str = "USD";
+/// The countries whose cards are in a list of their own. Asked for any other,
+/// CardsRelay leaves out even the cards that work anywhere, which the list
+/// without a country has.
+const OWN_LIST: [&str; 2] = ["GB", "IT"];
+
+pub(super) fn card_currency(code: &str) -> Option<&'static str> {
+    CURRENCIES.into_iter().find(|c| c.eq_ignore_ascii_case(code.trim()))
+}
+
+/// A card's face value: `cents` hundredths of `currency`.
+#[derive(Clone, Copy)]
+pub(super) struct Face<'a> {
+    pub cents: u32,
+    pub currency: &'a str,
+}
 
 /// Why a CardsRelay call failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +79,17 @@ impl CrError {
             if code == "VALIDATION_ERROR" && fields.get("network").is_some())
     }
 
+    /// The refusal of an order for a card in `currency`, whose limits
+    /// CardsRelay gives without naming it.
+    fn of_card(mut self, currency: &str) -> Self {
+        if let Self::Declined { fields, .. } = &mut self
+            && let Some(fields) = fields.as_object_mut()
+        {
+            fields.insert(CARD_CURRENCY.to_owned(), json!(currency));
+        }
+        self
+    }
+
     pub fn into_app(self) -> AppError {
         let fail = |m: &'static str| AppError::invalid_argument(m);
         match self {
@@ -74,9 +106,20 @@ impl CrError {
     }
 }
 
+/// The field of a refused order that [`CrError::of_card`] adds.
+const CARD_CURRENCY: &str = "cardCurrency";
+
 fn declined(code: &str, fields: &Value, attempts_left: Option<u64>) -> AppError {
     let fail = |m: &'static str| AppError::invalid_argument(m);
     let field = |name: &str| fields.get(name).and_then(Value::as_str).and_then(fiat_cents);
+    let price = |cents: u32| {
+        let symbol = match fields.get(CARD_CURRENCY).and_then(Value::as_str) {
+            Some("GBP") => '£',
+            Some("EUR") => '€',
+            _ => '$',
+        };
+        format!("{symbol}{}", super::cents_text(cents))
+    };
     match code {
         "CODE_INVALID" => match attempts_left {
             Some(left) => AppError::invalid_argument(format!(
@@ -89,21 +132,22 @@ fn declined(code: &str, fields: &Value, attempts_left: Option<u64>) -> AppError 
         "TOO_MANY_ATTEMPTS" => fail("Too many wrong codes. Ask for a new code."),
         "VALIDATION_ERROR" if fields.get("email").is_some() => fail("Enter a valid email address."),
         "VALIDATION_ERROR" if fields.get("code").is_some() => fail("Enter the 6-digit code from the email."),
+        "VALIDATION_ERROR" if fields.get("fiatCurrency").is_some() => fail(CURRENCY_CHANGED),
         "VALIDATION_ERROR" if fields.get("refundAddress").is_some() => {
             fail("CardsRelay refused this wallet's refund address.")
         }
         "VALIDATION_ERROR" => fail("CardsRelay refused the order details."),
         "AMOUNT_BELOW_LIMIT" => match field("min") {
             Some(min) => AppError::invalid_argument(format!(
-                "The amount is below this card's minimum of ${}.",
-                super::cents_text(min)
+                "The amount is below this card's minimum of {}.",
+                price(min)
             )),
             None => fail("The amount is below this card's minimum."),
         },
         "AMOUNT_ABOVE_LIMIT" => match field("max") {
             Some(max) => AppError::invalid_argument(format!(
-                "The amount is above this card's maximum of ${}.",
-                super::cents_text(max)
+                "The amount is above this card's maximum of {}.",
+                price(max)
             )),
             None => fail("The amount is above this card's maximum."),
         },
@@ -166,6 +210,11 @@ fn long_text(value: &Value) -> Option<String> {
     Some(text)
 }
 
+/// The address of a page the catalogue points to.
+fn page(url: &Value) -> Option<String> {
+    long_text(url).filter(|url| url.starts_with("https://") && !url.contains(char::is_whitespace))
+}
+
 /// A field CardsRelay may send as `null`: read as its default.
 fn nullable<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
     Option::<T>::deserialize(d).map(Option::unwrap_or_default)
@@ -210,6 +259,8 @@ pub(super) struct CatalogEntry {
     pub terms_url: Value,
     #[serde(default)]
     pub redeem_instructions: Value,
+    #[serde(default)]
+    pub redeem_instructions_url: Value,
     #[serde(default, deserialize_with = "nullable")]
     pub enabled: bool,
     #[serde(default)]
@@ -251,22 +302,25 @@ impl CatalogEntry {
 
     /// The card's terms, else the address of a page with them.
     pub fn terms(&self) -> Option<String> {
-        let page = || long_text(&self.terms_url).filter(|url| url.starts_with("https://") && !url.contains(char::is_whitespace));
-        long_text(&self.terms).or_else(page)
+        long_text(&self.terms).or_else(|| page(&self.terms_url))
     }
 
-    /// How to redeem the card; `None` for the sentence CardsRelay gives a card
-    /// it has no steps for, which only points to the merchant.
+    /// How to redeem the card, else the address of a page that says: the
+    /// sentence CardsRelay gives a card it has no steps for only points there.
     pub fn instructions(&self) -> Option<String> {
-        long_text(&self.redeem_instructions).filter(|text| {
+        let steps = long_text(&self.redeem_instructions).filter(|text| {
             !(text.starts_with("To redeem, follow ") && text.ends_with(" redemption instructions and terms and conditions."))
-        })
+        });
+        steps.or_else(|| page(&self.redeem_instructions_url))
+    }
+
+    /// The card's currency; `None` for one the app doesn't sell cards in.
+    pub fn currency(&self) -> Option<&'static str> {
+        self.currency.as_deref().map_or(Some(USD), card_currency)
     }
 
     pub fn orderable(&self) -> bool {
-        self.enabled
-            && !self.name.trim().is_empty()
-            && self.currency.as_deref().is_none_or(|c| c.eq_ignore_ascii_case("USD"))
+        self.enabled && !self.name.trim().is_empty() && self.currency().is_some()
     }
 
     pub fn delayed(&self) -> bool {
@@ -357,6 +411,11 @@ pub(super) struct OrderResponse {
     pub payment_fiat_amount: Option<String>,
     #[serde(default)]
     pub payment_fiat_currency: Option<String>,
+    /// The same price in the card's currency, for a card that is not in USD.
+    #[serde(default)]
+    pub payment_local_amount: Option<String>,
+    #[serde(default)]
+    pub payment_local_currency: Option<String>,
     #[serde(default)]
     pub savings: Option<i64>,
     #[serde(default, deserialize_with = "nullable")]
@@ -389,17 +448,35 @@ impl OrderResponse {
         self.network.as_deref().unwrap_or("core") == network.name()
     }
 
-    pub fn states_price(&self) -> bool {
-        self.payment_fiat_amount.as_deref().is_some_and(|raw| !raw.trim().is_empty())
+    /// What the order costs in the card's `currency`, as CardsRelay writes it.
+    fn price(&self, currency: &str) -> Option<&str> {
+        let price = if currency == USD {
+            &self.payment_fiat_amount
+        } else {
+            let named = self.payment_local_currency.as_deref()?;
+            named.eq_ignore_ascii_case(currency).then_some(&self.payment_local_amount)?
+        };
+        price.as_deref().map(str::trim).filter(|raw| !raw.is_empty())
     }
 
-    /// The order costs no more than `limit_cents`. An amount CardsRelay leaves
-    /// out is not held against it; one that cannot be read is.
-    pub fn costs_at_most(&self, limit_cents: u32) -> bool {
+    pub fn price_cents(&self, currency: &str) -> Option<u32> {
+        self.price(currency).and_then(fiat_cents)
+    }
+
+    pub fn states_price(&self, currency: &str) -> bool {
+        self.price(currency).is_some()
+    }
+
+    /// The order costs no more than `limit_cents` of the card's `currency`. An
+    /// amount that cannot be read is held against it, and one CardsRelay leaves
+    /// out too, except for a card in USD.
+    pub fn costs_at_most(&self, limit_cents: u32, currency: &str) -> bool {
+        if currency != USD {
+            return self.price_cents(currency).is_some_and(|paid| paid <= limit_cents);
+        }
         let limit = f64::from(limit_cents) / 100.0 + 0.005;
-        (self.payment_fiat_amount.as_deref().map(str::trim))
-            .filter(|raw| !raw.is_empty())
-            .is_none_or(|raw| raw.parse::<f64>().is_ok_and(|paid| paid < limit))
+        self.price(currency)
+            .is_none_or(|raw| raw.parse::<f64>().is_ok_and(|paid| (0.0..limit).contains(&paid)))
     }
 
     /// The UNIX second `expiresAt` names, when it parses.
@@ -440,9 +517,14 @@ impl CardsRelay {
             .await
     }
 
-    /// The catalogue's entries that parse; one malformed entry is skipped.
-    pub async fn catalog(&self) -> Result<Vec<CatalogEntry>, CrError> {
-        let entries: Vec<Value> = self.send(Method::GET, &["catalog"], None, None, None).await?;
+    /// The entries that parse of the cards for `country`, or of the US ones for
+    /// a country without a list; one malformed entry is skipped.
+    pub async fn catalog(&self, country: &str) -> Result<Vec<CatalogEntry>, CrError> {
+        let mut url = self.url(&["catalog"])?;
+        if OWN_LIST.contains(&country) {
+            url.query_pairs_mut().append_pair("country", country);
+        }
+        let entries: Vec<Value> = self.send_to(Method::GET, url, None, None, None).await?;
         Ok(entries.into_iter().filter_map(|e| serde_json::from_value(e).ok()).collect())
     }
 
@@ -459,15 +541,15 @@ impl CardsRelay {
         access: &str,
         idempotency_key: &str,
         merchant_id: &str,
-        cents: u32,
+        face: Face<'_>,
         refund_address: &str,
         network: CardsRelayNetwork,
     ) -> Result<OrderResponse, CrError> {
         let mut body = json!({
             "merchantId": merchant_id,
-            "fiatCurrency": "USD",
+            "fiatCurrency": face.currency,
             "cryptoCurrency": "DASH",
-            "fiatAmount": super::cents_text(cents),
+            "fiatAmount": super::cents_text(face.cents),
             "refundAddress": refund_address,
         });
         if network == CardsRelayNetwork::Shielded {
@@ -475,6 +557,7 @@ impl CardsRelay {
         }
         self.send(Method::POST, &["gift-cards"], Some(access), Some(idempotency_key), Some(body))
             .await
+            .map_err(|refused: CrError| refused.of_card(face.currency))
     }
 
     pub async fn order(&self, access: &str, id: &str) -> Result<OrderResponse, CrError> {
@@ -493,11 +576,26 @@ impl CardsRelay {
         idempotency_key: Option<&str>,
         body: Option<Value>,
     ) -> Result<T, CrError> {
+        self.send_to(method, self.url(path)?, token, idempotency_key, body).await
+    }
+
+    fn url(&self, path: &[&str]) -> Result<Url, CrError> {
         let mut url = self.base.clone();
         url.path_segments_mut()
             .map_err(|_| CrError::Malformed)?
             .pop_if_empty()
             .extend(path);
+        Ok(url)
+    }
+
+    async fn send_to<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        url: Url,
+        token: Option<&str>,
+        idempotency_key: Option<&str>,
+        body: Option<Value>,
+    ) -> Result<T, CrError> {
         let mut req = self
             .client
             .request(method, url)
@@ -672,6 +770,11 @@ mod tests {
         }));
         assert_eq!(pointed.terms().as_deref(), Some("https://example.com/terms"));
         assert_eq!(pointed.instructions(), None, "a sentence that gives no steps");
+        let linked = entry(json!({
+            "redeemInstructions": "To redeem, follow Adam & Eve's redemption instructions and terms and conditions.",
+            "redeemInstructionsUrl": "https://example.com/redeem",
+        }));
+        assert_eq!(linked.instructions().as_deref(), Some("https://example.com/redeem"));
         let blank = entry(json!({ "terms": "\u{0}  \u{0}", "termsUrl": "https://example.com/terms" }));
         assert_eq!(blank.terms().as_deref(), Some("https://example.com/terms"), "a blank text gives way to the address");
         let long = entry(json!({ "terms": "a".repeat(MAX_LONG_TEXT + 1) })).terms().unwrap();
@@ -693,6 +796,7 @@ mod tests {
             terms: Value::Null,
             terms_url: Value::Null,
             redeem_instructions: Value::Null,
+            redeem_instructions_url: Value::Null,
             enabled: true,
             savings_percentage: None,
             delivery: None,

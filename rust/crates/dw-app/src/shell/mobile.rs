@@ -86,7 +86,8 @@ pub fn run() {
         let loaded = handle.clone();
         shell.on_page_loaded(Box::new(move || {
             page_loaded(&loaded);
-            show_awake();
+            let screen = screen();
+            send_awake(&loaded, screen.kept());
         }));
     }
     if let Err(e) = handle
@@ -105,6 +106,8 @@ pub fn run() {
     if let Some(picked) = picked_dir() {
         crate::api::files::forget_picks(&picked);
     }
+    #[cfg(target_os = "ios")]
+    forget_inbox(&std::env::temp_dir().join(format!("{}-Inbox", handle.config().identifier)));
     app.run(|handle, event| match event {
         RunEvent::Ready => {
             // Device-protected wallets (docs/design/MOBILE-UNLOCK.md). Only now: the
@@ -116,6 +119,13 @@ pub fn run() {
                         handle.clone(),
                     )));
             }
+            let (looks, keeps) = (handle.clone(), handle.clone());
+            tauri::async_runtime::spawn(crate::sync_owner::for_good(move || {
+                watch_connection(looks.clone())
+            }));
+            tauri::async_runtime::spawn(crate::sync_owner::for_good(move || {
+                keep_screen(keeps.clone())
+            }));
             #[cfg(target_os = "ios")]
             super::ios::install(handle);
         }
@@ -416,6 +426,7 @@ fn resumed(app: &AppHandle<Wry>) {
 /// waits while it still reads unlocked, so the renderer never shows a screen
 /// of an unlocked wallet past the limit.
 fn returned(app: &AppHandle<Wry>) {
+    look_again();
     let now = clocks();
     let limit = auto_lock_secs(app);
     // Decided and marked under way here, as the event arrives and in one step: a later return
@@ -482,7 +493,18 @@ pub(crate) fn page_loaded(app: &AppHandle<Wry>) {
 /// nothing reaches `front` past the check.
 struct Decided(());
 
-/// Whether the screen is kept on ([`super::awake`]). Held for a moment only:
+/// What the connection cost before the app left says nothing any more.
+fn look_again() {
+    CAME_BACK.store(true, Ordering::SeqCst);
+    look_soon();
+}
+
+/// Looks at the connection now, if someone wants to know.
+pub(crate) fn look_soon() {
+    LOOK.notify_one();
+}
+
+/// Whether the screen is to be kept on ([`super::awake`]). Held for a moment only:
 /// the engine's event thread takes it.
 fn keeper() -> std::sync::MutexGuard<'static, super::awake::Keeper> {
     static KEEPER: std::sync::Mutex<super::awake::Keeper> =
@@ -501,62 +523,149 @@ fn send_awake(app: &AppHandle<Wry>, on: bool) {
     }
 }
 
+/// What the screen does ([`super::awake::Screen`]).
+fn screen() -> std::sync::MutexGuard<'static, super::awake::Screen> {
+    static SCREEN: std::sync::Mutex<super::awake::Screen> =
+        std::sync::Mutex::new(super::awake::Screen::new());
+    SCREEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Wakes [`keep_screen`], as what is wanted of the screen has changed.
+static SCREEN_WANTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// Wakes [`watch_connection`] before its time.
+static LOOK: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// The app came to the front since the last look: what was found before it
+/// left says nothing any more.
+static CAME_BACK: AtomicBool = AtomicBool::new(true);
+/// How often the connection is looked at, while someone wants to know.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
+/// A phone that wakes has no network for a moment: a first look after the
+/// return that finds none, or a costly one, is made again after this long.
+const WAKES: Duration = Duration::from_secs(2);
+
 /// Changes the keeper, and shows it if that changes the screen.
 fn change_keeper(change: impl FnOnce(&mut super::awake::Keeper)) {
-    let changed = {
+    let (changed, wants) = {
         let mut keeper = keeper();
-        let was = keeper.on();
+        let (was, wanted) = (keeper.on(), keeper.wants());
         change(&mut keeper);
-        was != keeper.on()
+        (was != keeper.on(), !wanted && keeper.wants())
     };
     if changed {
-        show_awake();
+        SCREEN_WANTED.notify_one();
+    }
+    if wants {
+        LOOK.notify_one();
     }
 }
 
 /// Keeps the screen on while a long catch-up runs. Called on the engine's
 /// event thread.
 pub(crate) fn follow_sync(event: &crate::bridge::AppEvent) {
-    let (mut quiet, mut asks) = (None, None);
-    change_keeper(|keeper| {
-        quiet = keeper.hear(event);
-        asks = keeper.asks(Instant::now());
-    });
+    let mut quiet = None;
+    change_keeper(|keeper| quiet = keeper.hear(event));
     if let Some(quiet) = quiet {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(super::awake::STALL_GRACE).await;
             change_keeper(|keeper| keeper.give_up(quiet));
         });
     }
-    if let (Some(question), Some(app)) = (asks, APP.get().cloned()) {
-        tauri::async_runtime::spawn_blocking(move || {
-            let session = (app.try_state::<AppState>()).and_then(|state| state.session_for_lock());
-            // A connection that can't be told may charge.
-            let allowed = session
-                .is_some_and(|session| super::awake::locks_itself(&session, auto_lock_secs(&app)))
-                && matches!(app.dw_device().metered(), Ok(false));
-            change_keeper(|keeper| keeper.allow(question, allowed));
-        });
+}
+
+/// Looks at the connection while the sync's owner or the screen wants to know
+/// what it costs. A connection that can't be told may charge. For the sync, in
+/// the background too: it goes on there where the phone lets the app run.
+async fn watch_connection(app: AppHandle<Wry>) {
+    loop {
+        let owner = (app.try_state::<AppState>()).map(|state| Arc::clone(&state.sync));
+        let front = !in_background();
+        let screen = front && keeper().wants();
+        if screen || owner.as_ref().is_some_and(|o| o.asks_connection()) {
+            let back = front && CAME_BACK.swap(false, Ordering::SeqCst);
+            let mut seen = look(app.clone()).await;
+            if back && !seen.free {
+                tokio::time::sleep(WAKES).await;
+                seen = look(app.clone()).await;
+            }
+            // In the background the system may take the network from the app: that
+            // costs nothing, and a stop would only have the sync start again. One
+            // that charges stops it at the first look: nobody sees a short change.
+            if let Some(owner) = owner
+                && (front || !seen.none)
+            {
+                owner.looked(seen.free, back || !front);
+            }
+            if front {
+                change_keeper(|keeper| keeper.allow(seen.stays_on));
+            }
+        }
+        let _ = tokio::time::timeout(LOOK_EVERY, LOOK.notified()).await;
     }
 }
 
-/// Tells the plugin and the renderer. The plugin call waits for the main
-/// thread, so it is made on another; one at a time, each with what holds by
-/// then.
-fn show_awake() {
-    static CALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let Some(app) = APP.get().cloned() else {
-        return;
-    };
-    std::thread::spawn(move || {
-        let _one = CALL.lock().unwrap_or_else(|e| e.into_inner());
-        let on = awake();
-        tracing::info!(on, "screen kept on for the sync");
-        if let Err(e) = app.dw_device().set_keep_awake(on) {
-            tracing::warn!(error = %e, "the screen's sleep was not changed");
+#[derive(Default)]
+struct Look {
+    /// The connection charges for nothing.
+    free: bool,
+    /// There is none.
+    none: bool,
+    /// The screen may be kept on with it.
+    stays_on: bool,
+}
+
+async fn look(app: AppHandle<Wry>) -> Look {
+    let look = tauri::async_runtime::spawn_blocking(move || {
+        let connection = app.dw_device().connection().ok();
+        let free = connection.as_ref().is_some_and(|c| !c.metered);
+        let session = (app.try_state::<AppState>()).and_then(|state| state.session_for_lock());
+        let locks = session
+            .is_some_and(|session| super::awake::locks_itself(&session, auto_lock_secs(&app)));
+        Look {
+            free,
+            none: connection.is_some_and(|c| c.none),
+            stays_on: free && locks,
         }
-        send_awake(&app, on);
     });
+    look.await.unwrap_or_default()
+}
+
+/// Has the plugin do what is wanted of the screen, one call at a time, and asks
+/// again until it has answered.
+async fn keep_screen(app: AppHandle<Wry>) {
+    loop {
+        SCREEN_WANTED.notified().await;
+        loop {
+            let on = awake();
+            let asked = app.clone();
+            let kept =
+                tauri::async_runtime::spawn_blocking(move || asked.dw_device().set_keep_awake(on));
+            match kept.await {
+                Ok(Ok(kept)) => {
+                    screen_kept(&app, kept);
+                    if awake() == on {
+                        break;
+                    }
+                }
+                failed => {
+                    if let Ok(Err(e)) = failed {
+                        tracing::warn!(error = %e, on, "the screen's sleep was not changed");
+                    }
+                    let pause = screen().failed();
+                    let _ = tokio::time::timeout(pause, SCREEN_WANTED.notified()).await;
+                }
+            }
+        }
+    }
+}
+
+/// The plugin said what the screen does.
+fn screen_kept(app: &AppHandle<Wry>, kept: tauri_plugin_dw_device::ScreenKept) {
+    // Sent under its lock: the last word sent is the newest.
+    let mut screen = screen();
+    if screen.heard(kept.on, kept.change) {
+        tracing::info!(on = kept.on, "screen kept on for the sync");
+        send_awake(app, kept.on);
+    }
 }
 
 /// Tells the renderer the app is not in front.
@@ -603,6 +712,13 @@ fn presence(app: &AppHandle<Wry>) {
         // Without them Auto-Lock keeps to `Suspended`/`Resumed`.
         Ok(()) => PRESENCE_EVENTS.store(true, Ordering::SeqCst),
         Err(e) => eprintln!("dw-lifecycle: presence not followed: {e}"),
+    }
+    let handle = app.clone();
+    let heard = app
+        .dw_device()
+        .on_screen_kept(move |kept| screen_kept(&handle, kept));
+    if let Err(e) = heard {
+        eprintln!("dw-device: the screen's sleep not followed: {e}");
     }
     let handle = app.clone();
     let heard = app.dw_device().on_pasted(move |text, id| {
@@ -721,6 +837,29 @@ pub(crate) fn share_dir() -> Option<std::path::PathBuf> {
 /// folder of its own (`api::files`).
 pub(crate) fn picked_dir() -> Option<std::path::PathBuf> {
     CACHE_DIR.get().cloned().flatten().map(|c| c.join("picked"))
+}
+
+/// Deletes iOS's own copies of picked files (`tmp/<app>-Inbox/`), which stay
+/// when a run ends between the pick and [`Phone::open_document`].
+#[cfg(target_os = "ios")]
+fn forget_inbox(inbox: &std::path::Path) {
+    let copies = match std::fs::read_dir(inbox) {
+        Ok(copies) => copies,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+        Err(e) => {
+            eprintln!("dw-device: iOS's copies of picked files could not be listed: {e}");
+            return;
+        }
+    };
+    for copy in copies {
+        let gone = copy.and_then(|copy| match copy.file_type() {
+            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(copy.path()),
+            _ => std::fs::remove_file(copy.path()),
+        });
+        if let Err(e) = gone {
+            eprintln!("dw-device: iOS's copy of a picked file was not removed: {e}");
+        }
+    }
 }
 
 /// Deletes the share sheet's copies (`cache/share/`, the plugin's only
@@ -1108,6 +1247,10 @@ impl NativeDevice for Phone {
 
     fn set_screen_bright(&self, on: bool) -> DeviceResult<()> {
         self.app.dw_device().set_screen_bright(on).map_err(failed)
+    }
+
+    fn metered(&self) -> DeviceResult<bool> {
+        self.app.dw_device().metered().map_err(failed)
     }
 
     fn locate(&self, fresh: bool) -> DeviceResult<Located> {

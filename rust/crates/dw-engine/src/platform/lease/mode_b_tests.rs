@@ -1369,6 +1369,8 @@ async fn a_wallet_awaits_a_self_spend_lock_until_its_snapshot_sees_it() {
     t.request_refresh(W);
     until(|| t.funding_status(W, TOPUP) == Some(NotSent)).await;
     assert!(!t.awaits_self_spend_lock(W));
+    // Told only after the table is let go of.
+    until(|| !rec.resolved().is_empty()).await;
     assert_eq!(
         rec.resolved(),
         vec![(TOPUP.to_owned(), DispatchResolution::NotSent)]
@@ -2639,6 +2641,45 @@ async fn a_signed_locks_failing_write_is_retried_then_stops_the_process() {
     assert!(restarted.signed_lock_txids(W, REG).is_empty());
     assert!(restarted.call_step(W, REG).released.is_some());
     assert_eq!(restarted.funding_status(W, REG), Some(MaybeSent));
+}
+
+/// Payments to Shielded addresses keep the order in which they were signed
+/// through a restart, and one signed after it is later than all of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shield_payments_keep_the_order_they_were_signed_in() {
+    let (t, _, j, src) = setup().await;
+    let l = begin(&t, W, 10_000, 0, 0).await.unwrap();
+    let sign = async |t: &LeaseTable, l: &Lease, step: &str, n: u8| {
+        let p = (l.call_permit_step("funding", quote(10, 0), funding(step, u32::from(n))))
+            .await
+            .unwrap();
+        sign_lock(t, &p, W, &row(n, u32::from(n), R::Built));
+        p.finish(false);
+    };
+    let order = |t: &LeaseTable| {
+        let mut order: Vec<_> = t.shield_payment_order(W).unwrap().into_iter().collect();
+        order.sort_by_key(|(_, seq)| *seq);
+        order.into_iter().map(|(txid, _)| txid).collect::<Vec<_>>()
+    };
+    // The steps' names say nothing of the order.
+    sign(&t, &l, "shield/pay-b/funding", 9).await;
+    sign(&t, &l, "shield/0/funding", 5).await;
+    sign(&t, &l, "shield/pay-a/funding", 3).await;
+    assert_eq!(order(&t), [txid(9), txid(3)]);
+    assert!(
+        t.shield_payment_order(WalletId([0xEE; 32]))
+            .unwrap()
+            .is_empty()
+    );
+
+    let (reopened, _) = reload(&j, &src).await;
+    assert_eq!(order(&reopened), [txid(9), txid(3)]);
+    let l = begin(&reopened, W, 10_000, 0, 0).await.unwrap();
+    sign(&reopened, &l, "shield/pay-0/funding", 1).await;
+    assert_eq!(order(&reopened), [txid(9), txid(3), txid(1)]);
+
+    let (unread, _) = table();
+    assert_eq!(unread.shield_payment_order(W), None);
 }
 
 /// One lock per call (O-1): once a lock the call signed is recorded, the

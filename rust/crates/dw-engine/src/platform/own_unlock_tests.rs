@@ -34,7 +34,7 @@ fn withdrawal(to: u8) -> Awaited {
         script: script(to),
         duffs: DUFFS,
         withdrawn: true,
-        at: AT,
+        at: Some(AT),
     }
 }
 
@@ -154,4 +154,31 @@ fn moves_to_other_addresses_are_judged_apart() {
 fn an_unlock_no_move_names_is_not_own() {
     let u = unlock(1, 42, 7, AT + 60);
     assert!(own_unlocks(&[], vec![(u, Standing::Minable)]).is_empty());
+}
+
+/// A move whose payout is known by its address alone, not by the time, is held
+/// to the same: two payouts that may still settle name none, whenever they were
+/// seen, and with the real one settled no other is the wallet's own.
+#[test]
+fn a_forgery_is_not_the_payout_of_an_undated_move() {
+    let undated = [Awaited {
+        at: None,
+        ..withdrawal(7)
+    }];
+    let real = unlock(1, 42, 7, AT + 60);
+    let own = own_unlocks(&undated, vec![(real.clone(), Standing::Minable)]);
+    assert_eq!(own, txids(&[&real]));
+    for seen in [AT - 86_400, AT + 30, AT + 86_400] {
+        let forged = unlock(2, 43, 7, seen);
+        for standing in [Standing::Minable, Standing::Settled] {
+            let unlocks = vec![
+                (real.clone(), standing),
+                (forged.clone(), Standing::Minable),
+            ];
+            assert!(
+                own_unlocks(&undated, unlocks).is_empty(),
+                "{seen} {standing:?}"
+            );
+        }
+    }
 }

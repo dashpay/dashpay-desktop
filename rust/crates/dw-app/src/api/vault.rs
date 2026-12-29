@@ -143,6 +143,10 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
         "internal: the app's quit (`AppState::lock_for_quit`) and the engine's shutdown lock for the rest of the process",
     ),
     (
+        "NetworkSession::start_hangs",
+        "internal: what the app's quit does not wait for (`AppState::begin_quit`)",
+    ),
+    (
         "NetworkSession::lock_vault_unadmitted",
         "internal: the phone shell's fail-closed Auto-Lock (`shell::vault_lock`) when the engine's auto-lock fails or is held up",
     ),
@@ -227,6 +231,14 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
         "internal: `lock` goes through NetworkSession::lock_vault, which revokes the leases around the vault's own lock",
     ),
     (
+        "Vault::is_writing",
+        "internal: what the app's quit waits for (`AppState::begin_quit`)",
+    ),
+    (
+        "Vault::hold_writes_for_test",
+        "test-only (`fault-inject`): keeps a change of the vault file under way",
+    ),
+    (
         "Vault::end_unlocks",
         "internal: the quit goes through NetworkSession::lock_for_quit, which locks right after it",
     ),
@@ -273,10 +285,6 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
     (
         "Vault::grant_purpose",
         "internal: the engine reads a grant's purpose to bind it to a lease",
-    ),
-    (
-        "Vault::grant_was_asked",
-        "internal: a write that hands over a username or tokens refuses a grant the signing window issued",
     ),
     (
         "Vault::return_window_charge",
@@ -1340,7 +1348,7 @@ async fn pin_secret(
     let slot = pin_slot(state, session).await?.ok_or_else(pin_not_protected)?;
     // Its vault write failed: only a new session, which reads the vault from disk, tells whether it
     // takes this secret. Refused here it would be counted, and that write could undo the one before.
-    if state.device.is_unproven(session, &slot) {
+    if state.device.is_unproven(session, &slot) || state.device.is_untried(session, &slot) {
         settled(state, session).await?;
     }
     if !crate::pin_unlock::well_formed(&pin) {
@@ -1728,10 +1736,15 @@ async fn device_unlock_status_of(
 /// its entry kept as the only key to an earlier copy of the vault, and the
 /// wallet asks for its passphrase too: a typed passphrase the vault takes is
 /// never refused for a slot it refuses. Any other unmarked slot stays and
-/// the wallet reads as lost. The caller holds `state.device.changes()`.
+/// the wallet reads as lost. No slot goes while a vault write is in doubt: a restart
+/// tells. The caller holds `state.device.changes()`.
 async fn stale_device_slot(state: &AppState, session: &NetworkSession, slot: &Slot, e: AppError) -> AppError {
     if e.code_str() != VaultCode::WrongPassphrase.as_str() {
         return e;
+    }
+    // This session goes by the vault it holds. The file may already need the refused secret.
+    if let Err(restart) = settled(state, session).await {
+        return restart;
     }
     let dir = session.data_dir();
     let kind = SlotKind::of(&slot.label).unwrap_or(SlotKind::Device);
@@ -1788,6 +1801,31 @@ fn may_have_written(e: &AppError) -> bool {
     [EngineCode::Storage, EngineCode::Io, EngineCode::Internal]
         .iter()
         .any(|c| e.code_str() == c.as_str())
+}
+
+/// The error of a change of what opens the vault. One that stopped somewhere may be in force too, so it
+/// counts as [`dw_vault::VaultError::ChangeUnclear`]. Any other error left the vault as it was.
+fn change_error(e: EngineError) -> AppError {
+    let e = AppError::from(e);
+    if e.code_str() == EngineCode::Internal.as_str() {
+        return AppError::new(VaultCode::ChangeUnclear, e.to_string());
+    }
+    e
+}
+
+/// The change may be in force: no slot goes, old or new, and nothing changes what opens the vault again
+/// ([`crate::device_unlock::DeviceUnlock::hold_unsettled`]) until a restart reads it.
+fn change_unclear(e: &AppError) -> bool {
+    e.code_str() == VaultCode::ChangeUnclear.as_str()
+}
+
+/// A change of a typed passphrase has no slot to keep. A second one while the first is in doubt would
+/// name the wrong passphrases to keep, so it waits for the restart as well.
+fn hold_if_unclear(state: &AppState, session: &Arc<NetworkSession>, e: AppError) -> AppError {
+    if change_unclear(&e) {
+        state.device.hold_unsettled(session);
+    }
+    e
 }
 
 /// The OS invalidated the biometric key read from `slot`, or it no longer
@@ -2409,8 +2447,12 @@ commands! {
     fn encrypt_vault(state, new_passphrase: String, grant_id: String) -> LockStatus {
         let new_passphrase = self::new_passphrase(new_passphrase)?;
         let session = state.session().await?;
-        let status = session.encrypt_vault(new_passphrase, grant_id).await?;
-        Ok(status.into())
+        let _changes = state.device.changes().await;
+        settled(&state, &session).await?;
+        match session.encrypt_vault(new_passphrase, grant_id).await.map_err(change_error) {
+            Ok(status) => Ok(status.into()),
+            Err(e) => Err(hold_if_unclear(&state, &session, e)),
+        }
     }
 
     /// Re-wraps the data key under a new passphrase; the seed is unchanged
@@ -2427,8 +2469,12 @@ commands! {
         let session = state.session().await?;
         refuse_typed(&state, &session).await?;
         let _changes = state.device.changes().await;
+        settled(&state, &session).await?;
         let had_quick_unlock = session.vault().status().quick_unlock_enrolled;
-        let status = session.change_passphrase(old, new).await?;
+        let status = match session.change_passphrase(old, new).await.map_err(change_error) {
+            Ok(status) => status,
+            Err(e) => return Err(hold_if_unclear(&state, &session, e)),
+        };
         if had_quick_unlock && !status.quick_unlock_enrolled {
             forget_device(&state, &session, &[SlotKind::Biometric]).await;
         }
@@ -2946,8 +2992,8 @@ commands! {
         let status = match session.change_passphrase(old, new).await {
             Ok(status) => status,
             Err(e) => {
-                let e = AppError::from(e);
-                if may_have_written(&e) {
+                let e = change_error(e);
+                if change_unclear(&e) {
                     state.device.await_new_pin(&session, false);
                     state.device.hold_unsettled(&session);
                     return Err(e);
@@ -3378,8 +3424,8 @@ commands! {
         let mut status = match session.change_passphrase(old, new).await {
             Ok(status) => status,
             Err(e) => {
-                let e = AppError::from(e);
-                if may_have_written(&e) {
+                let e = change_error(e);
+                if change_unclear(&e) {
                     state.device.await_new_pin(&session, true);
                     state.device.hold_unsettled(&session);
                     return Err(e);
@@ -3436,9 +3482,10 @@ commands! {
         let status = match session.change_to_device_secret(old, secret.passphrase()).await {
             Ok(status) => status,
             Err(e) => {
-                let e = AppError::from(e);
-                if may_have_written(&e) {
+                let e = change_error(e);
+                if change_unclear(&e) {
                     tracing::warn!(error = %e, "the passphrase change failed; its PIN slot stays pending");
+                    state.device.hold_untried(label);
                     state.device.hold_unsettled(&session);
                 } else {
                     state.device.abandon(&dir, SlotKind::Pin, label).await;
@@ -3706,6 +3753,16 @@ pub(crate) async fn after_lock(state: &crate::state::AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A change that stopped somewhere may be in force: the user is told to keep both, as after an unclear write.
+    #[test]
+    fn a_change_that_stopped_counts_as_unclear() {
+        let code = |e: EngineError| change_error(e).code_str().to_owned();
+        let stopped = EngineError::Internal("engine task panicked".into());
+        assert_eq!(code(stopped), VaultCode::ChangeUnclear.as_str());
+        let unchanged = EngineError::from(dw_vault::VaultError::Storage("no space".into()));
+        assert_eq!(code(unchanged), EngineCode::Storage.as_str());
+    }
 
     const ABANDON_12: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 

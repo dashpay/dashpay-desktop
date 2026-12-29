@@ -18,6 +18,21 @@ pub enum NoIdentityReason {
 
 mirror_enum!(engine::NoIdentityReason => NoIdentityReason { WatchOnly, WaitingForSync });
 
+/// A username still being voted on; `endsAt` is `null` while its end is not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenContest {
+    pub label: String,
+    pub ends_at: Option<u64>,
+}
+
+impl From<engine::OpenContest> for OpenContest {
+    fn from(c: engine::OpenContest) -> Self {
+        let engine::OpenContest { label, ends_at } = c;
+        OpenContest { label, ends_at }
+    }
+}
+
 /// The banner state shared by the Home card, the identity chip and the
 /// Contacts empty state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -32,12 +47,14 @@ pub enum DashPayStatus {
     NoIdentity { reason: Option<NoIdentityReason> },
     /// A registration flow is running; `draft` is its id.
     Registering { draft: String },
-    /// The main identity's username is in a contest.
+    /// The main identity's username is in a contest. `others`: its further
+    /// open contests, if it asked for several names.
     ContestPending {
         identity: String,
         label: String,
         ends_at: Option<u64>,
         vote_poll_ms: Option<u64>,
+        others: Vec<OpenContest>,
     },
     /// `main` is the main identity.
     Ready { main: String },
@@ -58,11 +75,13 @@ impl From<engine::DashPayStatus> for DashPayStatus {
                 label,
                 ends_at,
                 vote_poll_ms,
+                others,
             } => DashPayStatus::ContestPending {
                 identity,
                 label,
                 ends_at,
                 vote_poll_ms,
+                others: others.into_iter().map(Into::into).collect(),
             },
             E::Ready { main } => DashPayStatus::Ready { main },
             E::StartupIncomplete { startup } => DashPayStatus::StartupIncomplete {
@@ -213,11 +232,16 @@ mod tests {
             label: "alice".into(),
             ends_at: Some(9),
             vote_poll_ms: Some(5_400_000),
+            others: vec![engine::OpenContest {
+                label: "bob".into(),
+                ends_at: None,
+            }],
         });
         assert_eq!(
             serde_json::to_value(s).unwrap(),
             serde_json::json!({
-                "kind": "contestPending", "identity": "id", "label": "alice", "endsAt": 9, "votePollMs": 5_400_000
+                "kind": "contestPending", "identity": "id", "label": "alice", "endsAt": 9, "votePollMs": 5_400_000,
+                "others": [{"label": "bob", "endsAt": null}]
             })
         );
         let s = DashPayStatus::from(engine::DashPayStatus::StartupIncomplete {

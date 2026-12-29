@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useBackend, usePaymentSync } from "../../api/queries";
+import { useBackend, usePaymentSync, useWalletScanned } from "../../api/queries";
 import { t } from "../../i18n";
 import { paymentSyncText } from "./paymentSync";
 
@@ -17,11 +17,11 @@ export interface SyncHold {
 }
 const FREE: SyncHold = { held: false, text: null };
 
-/** What holds a payment that waits for Dash (`waits`) in its review: it goes only once the wallet answered that it syncs.
+/** What holds a payment of `walletId` that waits for Dash (`waits`) in its review: it goes only once the wallet answered that it syncs.
  * Nothing is approved or moved meanwhile, and the review closes as ever. */
-export function usePaymentSyncHold(waits: boolean): SyncHold {
+export function usePaymentSyncHold(walletId: string, waits: boolean): SyncHold {
   const asks = useBackend().paymentSync !== undefined;
-  const { data: state, isError, errorUpdateCount } = usePaymentSync(waits);
+  const { data: state, isError, errorUpdateCount } = usePaymentSync(walletId, waits);
   // Each new try takes the last one's error back until there was an answer: it stays failed until then.
   const failed = isError || (state === undefined && errorUpdateCount > 0);
   const starting = waits && state === "starting";
@@ -49,4 +49,13 @@ export function usePaymentSyncHold(waits: boolean): SyncHold {
   if (state === undefined) return { held: true, text: null };
   const text = paymentSyncText(state, late);
   return { held: text !== null, text };
+}
+
+/** The same for Send's payment in two steps, which waits for the wallet's first scan too: the Dash its first step brings
+ * may not show before that, and the second one could not go. */
+export function useSendHold(walletId: string, waits: boolean): SyncHold {
+  const sync = usePaymentSyncHold(walletId, waits);
+  const scanned = useWalletScanned(walletId, waits);
+  if (!waits || sync.held || scanned) return sync;
+  return { held: true, text: scanned === undefined ? null : t("errors.stillSyncing") };
 }

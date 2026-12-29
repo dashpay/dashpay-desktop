@@ -255,6 +255,7 @@ fn test_QT_127_dissolve_sends_an_operation() {
         "{off:?}"
     );
 
+    assert!(f.waits_for_its_repair(0, || dissolve(COIN + 1_000)));
     let op = dissolve(COIN + 1_000).unwrap();
     assert_eq!(op.kind, ProTxOperationKind::Dissolve);
     assert_eq!(op.state, ProTxOperationState::Sent);

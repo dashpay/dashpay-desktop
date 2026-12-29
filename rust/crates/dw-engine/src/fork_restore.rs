@@ -125,6 +125,17 @@ impl ForkRestores {
             .map(|h| h.max_rescan_start)
     }
 
+    /// Tests: coins are held until a rescan from `start`; `None`: none are.
+    #[cfg(test)]
+    pub(crate) fn hold_unknown(&mut self, start: Option<u32>) {
+        self.hold = start.map(|start| Hold {
+            height: start + 1,
+            max_rescan_start: start,
+            coins: BTreeSet::new(),
+            unknown: true,
+        });
+    }
+
     pub(crate) fn holding(&self) -> bool {
         self.hold.is_some()
     }

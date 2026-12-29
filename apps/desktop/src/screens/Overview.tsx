@@ -29,7 +29,7 @@ import { EmptyState, LoadingState, TxGroups, useLogHistoryFailure, useRowContext
 import { Sheet } from "../components/sheet";
 import { useContactsOwner } from "../contacts/queries";
 import { dashpayKeys, useStatusInputs } from "../dashpay/queries";
-import { homeCard, homeCardPending, lookingCard, type CardActionKind } from "../dashpay/status";
+import { furtherVoteCards, homeCard, homeCardPending, lookingCard, type CardActionKind } from "../dashpay/status";
 import { useDisplay } from "../format/display";
 import { FiatLine, ratesNote, useFiat, type Fiat } from "../fiat/rates";
 import { coinJoinMoney, inCoinJoinText } from "../payments/coinJoinMoney";
@@ -56,11 +56,13 @@ import { ExportStagingBanner } from "./ExportStagingBanner";
 import { focusHomeAfterDismiss, focusHomeOnceGone, ProtocolAdvisoryBanner } from "./ProtocolAdvisoryBanner";
 import { RestoredBanner } from "./RestoredBanner";
 import { RestoredStatePanel } from "./RestoredStatePanel";
+import { UnsentPaymentNotice } from "./UnsentPaymentNotice";
 import { UpgradeNoticeBanner } from "./UpgradeNoticeBanner";
 import { DroppedNoticeBanner } from "./DroppedNoticeBanner";
 import { KeepFileNotice } from "./KeepFileNotice";
 import { UpgradeReplayNotice } from "./UpgradeReplayNotice";
 import { HistoryGapNotice } from "./HistoryGapNotice";
+import { WifiWaitNotice } from "./WifiWaitNotice";
 import { OwnAddressNotice } from "./OwnAddressNotice";
 import { ShieldedClosedNotice } from "./ShieldedClosedNotice";
 import { usePlatformHold } from "./PlatformMoveSheet";
@@ -849,6 +851,9 @@ function HomeDashPayCard({ walletId, network }: { walletId: string; network: Net
     <>
       {room.mark}
       <DashPayCard card={card} onAction={onAction} className={join || looking ? "regular-only" : undefined} />
+      {furtherVoteCards(inputs).map((vote) => (
+        <DashPayCard key={vote.title} card={vote} onAction={onAction} />
+      ))}
       {looking && <HomeLookingRow title={card.title} />}
       {/* Put away, it collapses where it was; gone any other way (a card, a wallet switch), at once. */}
       <LeavingNotices list={REMOVED_JOIN} rows={join && joinShown ? [{ walletId, title: card.title }] : []} keyOf={(row) => row.walletId}>
@@ -1406,10 +1411,12 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
         </div>
       </div>
       <div className="home-notices" data-testid="home-notices" onWheel={wheelPastNotices}>
+        <WifiWaitNotice />
         <RestoredBanner />
         <RestoredStatePanel />
         <UpgradeNoticeBanner />
         <HistoryGapNotice />
+        {!trezor && <UnsentPaymentNotice walletId={walletId} />}
         {!trezor && <OwnAddressNotice walletId={walletId} />}
         {!trezor && <ShieldedClosedNotice walletId={walletId} />}
         <UpgradeReplayNotice walletId={walletId} />

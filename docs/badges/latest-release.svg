@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="102" height="22" viewBox="0 0 102 22" role="img" aria-label="Latest release">
+  <title>Latest release</title>
+  <clipPath id="r"><rect width="102" height="22" rx="4"/></clipPath>
+  <g clip-path="url(#r)"><rect x="0" width="102" height="22" fill="#0b62c4"/></g>
+  <g fill="#fff" font-family="Verdana, Geneva, 'DejaVu Sans', Arial, sans-serif" font-size="12" font-weight="normal" text-anchor="middle"><text x="51" y="15.32">Latest release</text></g>
+</svg>

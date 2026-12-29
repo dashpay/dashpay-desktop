@@ -5,7 +5,7 @@ import { CREATED_12, MAIN_PHRASE, SECOND_PHRASE } from "../src/fixture/vault";
 import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 import { checkArea, PSEUDO } from "./pseudo";
 
-// Onboarding, Forgot passphrase, Show Recovery Phrase and the first-run notice under the two
+// Onboarding, Forgot passphrase and Show Recovery Phrase under the two
 // pseudo-locales (./pseudo.ts), reached as e2e/onboarding.spec.ts reaches them.
 
 /** The fixture's data: its second wallet's name and the phrases typed into the restore field. */
@@ -76,7 +76,7 @@ type State = { name: string; roots: string[]; open: (page: Page, theme: Theme, l
 const ONBOARDING = ["onboarding"];
 const FORGOT = ["forgot-passphrase"];
 const RECOVERY = ["recovery-phrase"];
-const panesOf = (roots: string[]) => [...roots.map((id) => `[data-testid="${id}"]`), ...(roots.some((id) => id === "onboarding" || id === "pre-release-notice") ? [".onboarding-panel"] : [])];
+const panesOf = (roots: string[]) => [...roots.map((id) => `[data-testid="${id}"]`), ...(roots.some((id) => id === "onboarding") ? [".onboarding-panel"] : [])];
 
 const STATES: State[] = [
   {
@@ -202,14 +202,6 @@ const STATES: State[] = [
       await page.getByTestId("recovery-passphrase-field").fill(FIXTURE_PASSPHRASE);
       await page.keyboard.press("Enter");
       await page.getByTestId("recovery-words").waitFor();
-    },
-  },
-  {
-    name: "pre-release-notice",
-    roots: ["pre-release-notice"],
-    open: async (page, theme, lang) => {
-      await page.goto(fixtureUrl("pre-release-notice", theme, `&lang=${lang}`));
-      await page.getByTestId("pre-release-notice").waitFor();
     },
   },
 ];

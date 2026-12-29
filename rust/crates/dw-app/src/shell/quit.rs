@@ -17,19 +17,20 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use crate::state::AppState;
 
-/// How long a quit waits for the engine.
+/// The longest a quit waits for the engine (`AppState::begin_quit`).
 pub const ENGINE_LIMIT: Duration = crate::state::QUIT_LIMIT;
 
 /// How much longer than the engine's close the rest of the exit may take.
 #[cfg(desktop)]
 const EXIT_GRACE: Duration = Duration::from_secs(5);
 
-/// From the exit's start: the process ends by itself, or it is ended.
+/// From the exit's start: the process ends by itself, or it is ended once the engine had `limit`. Of
+/// several calls the earliest end counts.
 /// Not for the Windows updater's shutdown (`updates::before_exit`): the app goes on when the installer
 /// does not start.
 #[cfg(desktop)]
-pub fn end_if_stuck() {
-    dw_desktop::process::end_within(ENGINE_LIMIT + EXIT_GRACE);
+pub fn end_if_stuck(limit: Duration) {
+    dw_desktop::process::end_within(limit + EXIT_GRACE);
 }
 
 /// Locks the open wallet, then flushes and releases every wallet database,

@@ -151,6 +151,24 @@ export function PinGone({ testId, closes = false }: { testId: string; closes?: b
   );
 }
 
+/** A change of what opens the wallet may or may not be in force (`vault.change_unclear`): what to keep stays
+ * said until the sheet is closed, where a form would drop it at the next key. */
+export function ChangeUnclear({ testId, text }: { testId: string; text: string }) {
+  const t = useT();
+  const closeSheet = useContext(SheetClose);
+  const id = useId();
+  return (
+    <div className="secret-form" data-testid={`${testId}-unclear`}>
+      <p className="sheet-text" role="alert" id={id}>
+        {text}
+      </p>
+      <DashButton variant="filledBlue" size="large" fill data-testid={`${testId}-unclear-close`} data-result-action aria-describedby={id} onClick={() => closeSheet?.()}>
+        {t("components.sheet.close")}
+      </DashButton>
+    </div>
+  );
+}
+
 /** A PIN wallet's credential (briefs/pin-unlock.md): its biometric when it is on and `pinOnly` is
  * not set, with the pad once the prompt is cancelled or fails; else the pad. A wait is a countdown
  * and the pad stays put; the digits never leave the pad but as the credential marker. */

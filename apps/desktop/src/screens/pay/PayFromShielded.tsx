@@ -122,8 +122,8 @@ export function useShieldedPay({
       why,
       on: maxOn,
     },
-    review: () => {
-      if (to !== null && credits !== null && q !== null && problem === null) flow.pay({ ...shieldedPayRequest(to, credits, memoText || null), tip });
+    review: (acceptEarlier: string[]) => {
+      if (to !== null && credits !== null && q !== null && problem === null) flow.pay({ ...shieldedPayRequest(to, credits, memoText || null), tip, acceptEarlier });
     },
   };
 }

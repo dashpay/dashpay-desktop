@@ -14,12 +14,18 @@
 //! file, which cut short could leave the next empty place. So too with one
 //! among the filter headers, which no scan reads. Every wallet then goes back
 //! over its last blocks ([`over_a_fork`]).
+//!
+//! What is left of such a deletion can also show no empty place: filters, and
+//! no headers at all ([`only_filters_are_left`]). They all go too.
 
 use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use dash_spv::chain::checkpoints::CHECKPOINT_HEADERS;
+use dashcore::BlockHash;
 use dw_fs::held_dir::{EntryKind, HeldDir};
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use tokio::sync::watch;
@@ -169,6 +175,88 @@ fn a_filter_file_is_missing(data_dir: &Path) -> io::Result<bool> {
     Ok(numbers.clone().zip(numbers.skip(1)).any(|(a, b)| b - a > 1))
 }
 
+/// Whether filters are stored and no block header is: what is left of a
+/// deletion that began with the headers. dash-spv would start the headers
+/// again just below the oldest open wallet, which can be above these filters,
+/// store the new filters there, and take the blocks in between for scanned
+/// ones without a payment when an older wallet is opened. It stores no filter
+/// before the headers up to it, and drops all headers only together with the
+/// filters (damage, a fork below the lowest one), so other data never looks
+/// like this, but for the first seconds of a new download.
+fn only_filters_are_left(data_dir: &Path) -> io::Result<bool> {
+    let stored = |store: &Store| {
+        let folder = hold(&data_dir.join(SPV_DIR).join(store.folder))?;
+        io::Result::Ok(match folder {
+            Some(folder) => !files(&folder)?.is_empty(),
+            None => false,
+        })
+    };
+    Ok(stored(&FILTERS)? && !stored(&HEADERS)?)
+}
+
+/// The headers dash-spv has saved on the device.
+#[derive(Debug, Default)]
+pub(crate) struct SavedHeaders {
+    /// The highest one's height.
+    pub last: Option<u32>,
+    pub hashes: BTreeMap<u32, BlockHash>,
+    pub times: BTreeMap<u32, u32>,
+}
+
+/// The last saved header, and those at `heights` that are saved. A file that
+/// does not read, or is damaged, says nothing: with the highest one unknown, so is the last. Nor
+/// do the headers dash-spv starts with, before it has fetched any.
+pub(crate) fn saved_headers(data_dir: &Path, heights: &BTreeSet<u32>) -> io::Result<SavedHeaders> {
+    let mut saved = SavedHeaders::default();
+    let Some(folder) = hold(&data_dir.join(SPV_DIR).join(HEADERS.folder))? else {
+        return Ok(saved);
+    };
+    let wanted: BTreeSet<u32> = heights.iter().map(|h| h / HEADERS.per_file).collect();
+    let files = files(&folder)?;
+    let several = files.len() > 1;
+    let known = files.into_iter().rev().filter_map(|(number, name)| {
+        let (start, _) = self::heights(&HEADERS, number)?;
+        Some((number, start, name))
+    });
+    for (place, (number, start, name)) in known.enumerate() {
+        let highest = place == 0;
+        if !highest && !wanted.contains(&number) {
+            continue;
+        }
+        let Some(bytes) = read_file(&folder, &name)? else {
+            continue;
+        };
+        let Some((places, rest)) = header_places(&bytes) else {
+            continue;
+        };
+        // dash-spv takes no header of a file with another checksum either. Files of
+        // the app's 0.x releases have none.
+        let data = &bytes[..bytes.len() - rest.len()];
+        if !rest.is_empty() && *rest != blake3::hash(data).as_bytes()[..] {
+            tracing::warn!(
+                name,
+                "a file of saved headers is damaged: its headers are not known"
+            );
+            continue;
+        }
+        let stored = (start..).zip(&places).filter(|(_, there)| **there);
+        let fetched = several || stored.clone().count() > CHECKPOINT_HEADERS;
+        for (height, _) in stored {
+            if highest && fetched {
+                saved.last = Some(height);
+            }
+            if heights.contains(&height) {
+                let header = &bytes[(height - start) as usize * 112..][..112];
+                let hash = BlockHash::from_slice(&header[80..]).expect("32 bytes");
+                saved.hashes.insert(height, hash);
+                let time = header[68..72].try_into().expect("4 bytes");
+                saved.times.insert(height, u32::from_le_bytes(time));
+            }
+        }
+    }
+    Ok(saved)
+}
+
 /// The first and the last height a file of `store` holds.
 fn heights(store: &Store, number: u32) -> Option<(u32, u32)> {
     let start = number.checked_mul(store.per_file)?;
@@ -308,6 +396,8 @@ fn over_a_fork(synced: u32, birth: u32) -> Option<u32> {
 /// each store.
 struct Look {
     folders: [(PathBuf, Option<HeldDir>); 4],
+    /// [`only_filters_are_left`].
+    left: bool,
     filters: Found,
     headers: Found,
     filter_headers: Found,
@@ -318,17 +408,28 @@ fn replaced() -> io::Error {
 }
 
 impl Look {
+    /// Reads no file of `spv` in `data_dir`.
+    fn at(data_dir: &Path) -> io::Result<Self> {
+        let spv = data_dir.join(SPV_DIR);
+        let folder = |path: PathBuf| io::Result::Ok((path.clone(), hold(&path)?));
+        Ok(Self {
+            folders: [
+                folder(spv.clone())?,
+                folder(spv.join(FILTERS.folder))?,
+                folder(spv.join(HEADERS.folder))?,
+                folder(spv.join(FILTER_HEADERS.folder))?,
+            ],
+            left: only_filters_are_left(data_dir)?,
+            filters: Found::default(),
+            headers: Found::default(),
+            filter_headers: Found::default(),
+        })
+    }
+
     /// Looks through `spv` in `data_dir`. `read` hears how many bytes of how
     /// many it has read, and can end it with an error.
     fn through(data_dir: &Path, read: &dyn Fn(u64, u64) -> io::Result<()>) -> io::Result<Self> {
-        let spv = data_dir.join(SPV_DIR);
-        let folder = |path: PathBuf| io::Result::Ok((path.clone(), hold(&path)?));
-        let folders = [
-            folder(spv.clone())?,
-            folder(spv.join(FILTERS.folder))?,
-            folder(spv.join(HEADERS.folder))?,
-            folder(spv.join(FILTER_HEADERS.folder))?,
-        ];
+        let Self { folders, left, .. } = Self::at(data_dir)?;
         let mut size = 0;
         for folder in folders[1..]
             .iter()
@@ -349,6 +450,7 @@ impl Look {
             headers: find(headers.1.as_ref(), &HEADERS, &read)?,
             filter_headers: find(filter_headers.1.as_ref(), &FILTER_HEADERS, &read)?,
             folders,
+            left,
         })
     }
 
@@ -367,8 +469,8 @@ impl Look {
         Ok(())
     }
 
-    /// Deletes what a scan could pass over again: everything with a gap among
-    /// the headers, or the filters from the lowest gap up.
+    /// Deletes what a scan could pass over again: everything without headers
+    /// or with a gap among them, or the filters from the lowest gap up.
     fn repair(self, data_dir: &Path) -> io::Result<()> {
         if self.every_file() {
             let ready = move || {
@@ -398,7 +500,7 @@ impl Look {
     }
 
     fn every_file(&self) -> bool {
-        !(self.headers.gaps.is_empty() && self.filter_headers.gaps.is_empty())
+        self.left || !(self.headers.gaps.is_empty() && self.filter_headers.gaps.is_empty())
     }
 }
 
@@ -415,8 +517,23 @@ impl NetworkSession {
         let looked = self.appdb_op(|db| db.setting(dw_appdb::GLOBAL_SCOPE, LOOKED));
         let looked = looked.await?.is_some();
         let dir = self.data_dir().to_path_buf();
-        let missing = move || a_filter_file_is_missing(&dir);
-        let missing = blocking_io(&self.rt, self.data_dir(), "chain data", missing).await??;
+        let rest = move || {
+            io::Result::Ok((
+                a_filter_file_is_missing(&dir)?,
+                only_filters_are_left(&dir)?,
+            ))
+        };
+        let (missing, left) = blocking_io(&self.rt, self.data_dir(), "chain data", rest).await??;
+        if looked && left {
+            // Every start looks for a missing file: one that is missing now went
+            // with the headers. Only an older version could scan a wallet past
+            // one and lose the headers in the same run.
+            tracing::warn!("block filters are stored without headers: all chain data goes");
+            let dir = self.data_dir().to_path_buf();
+            let look = move || Look::at(&dir);
+            let look = blocking_io(&self.rt, self.data_dir(), "chain data", look).await??;
+            return self.repair_gaps(manager, look).await;
+        }
         if looked && !missing {
             return Ok(());
         }
@@ -427,25 +544,39 @@ impl NetworkSession {
                 .await?;
         }
         let (dir, hub) = (self.data_dir().to_path_buf(), Arc::clone(&self.hub));
-        let cancel = cancel.cloned();
+        let mut cancel = cancel.cloned();
+        let cancelled = cancel.clone();
+        let check = hub.tracker().check_number();
         let look = move || {
-            // A stop of SPV, a quit too, waits for this: it ends at the next
-            // file, and the next start looks again.
+            // It ends at the next file, and the next start looks again.
             let read = |done, size| {
-                if cancel.as_ref().is_some_and(|cancel| *cancel.borrow()) {
+                if (cancelled.as_ref()).is_some_and(|cancel| *cancel.borrow()) {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
-                hub.data_checked(done, size);
+                hub.data_checked(check, done, size);
                 Ok(())
             };
             let look = Look::through(&dir, &read)?;
             look.unchanged()?;
             io::Result::Ok(look)
         };
-        let look = blocking_io(&self.rt, self.data_dir(), "chain data", look).await??;
+        let look = blocking_io(&self.rt, self.data_dir(), "chain data", look);
+        // A stop of SPV, a quit too, waits for no file: a system that never
+        // answers would hold both up. The look only reads, and nothing takes
+        // what it finds then.
+        let stopped = async {
+            match &mut cancel {
+                Some(cancel) => drop(cancel.wait_for(|cancel| *cancel).await),
+                None => std::future::pending().await,
+            }
+        };
+        let look = tokio::select! {
+            look = look => look??,
+            () = stopped => return Err(io::Error::from(io::ErrorKind::Interrupted).into()),
+        };
         let stores = [&look.filters, &look.headers, &look.filter_headers];
         let unknown = stores.iter().any(|found| found.unknown);
-        if missing || stores.iter().any(|found| !found.gaps.is_empty()) {
+        if missing || look.left || stores.iter().any(|found| !found.gaps.is_empty()) {
             self.repair_gaps(manager, look).await?;
         }
         if unknown {
@@ -663,6 +794,32 @@ pub(crate) mod tests {
             }
         }
         store(data_dir, &FILTERS, number, bytes);
+        write_genesis(data_dir);
+    }
+
+    /// The header file dash-spv stores before any filter: the first block
+    /// alone, without the checksum, unless there is one.
+    fn write_genesis(data_dir: &Path) {
+        use dash_spv::types::HashedBlockHeader;
+        let file = path(data_dir, &HEADERS, 0);
+        let folder = file.parent().unwrap();
+        std::fs::create_dir_all(folder).unwrap();
+        if std::fs::read_dir(folder).unwrap().next().is_some() {
+            return;
+        }
+        let genesis = dashcore::blockdata::constants::genesis_block(dashcore::Network::Regtest);
+        let mut bytes = dashcore::consensus::serialize(&HashedBlockHeader::from(genesis.header));
+        let none = dashcore::block::Header {
+            version: dashcore::block::Version::from_consensus(i32::MAX),
+            prev_blockhash: dashcore::BlockHash::from_byte_array([0xff; 32]),
+            merkle_root: dashcore::hashes::sha256d::Hash::from_byte_array([0xff; 32]).into(),
+            time: u32::MAX,
+            bits: dashcore::CompactTarget::from_consensus(u32::MAX),
+            nonce: u32::MAX,
+        };
+        let none = dashcore::consensus::serialize(&HashedBlockHeader::from(none));
+        bytes.extend(none.repeat(HEADERS.per_file as usize - 1));
+        std::fs::write(file, bytes).unwrap();
     }
 
     /// Full filter files `0..count` without their checksums, as an older
@@ -674,6 +831,7 @@ pub(crate) mod tests {
         for number in 0..count {
             std::fs::write(folder.join(format!("segment_{number:06}.dat")), &filters).unwrap();
         }
+        write_genesis(data_dir);
         let version = data_dir.join(SPV_DIR).join("version.json");
         std::fs::write(version, r#"{"version": 3}"#).unwrap();
     }
@@ -711,6 +869,61 @@ pub(crate) mod tests {
             }
         }
         assert!(most > 10, "{most}");
+    }
+
+    /// dash-spv's own stores, saved after each step as it saves them: a first
+    /// download, older history added below, a fork, one below the lowest header.
+    /// Filters are never there without headers. Should a later dash-spv store
+    /// them otherwise, [`only_filters_are_left`] would delete good data.
+    #[tokio::test]
+    async fn dash_spv_never_stores_filters_without_headers() {
+        use dash_spv::ClientConfig;
+        use dash_spv::test_utils::{
+            BlockHeaderStorage, DiskStorageManager, FilterStorage, StorageManager,
+        };
+        use dash_spv::types::HashedBlockHeader;
+        let dir = tempfile::tempdir().unwrap();
+        let config = ClientConfig::regtest().with_storage_path(dir.path().join(SPV_DIR));
+        let mut store = DiskStorageManager::new(&config).await.unwrap();
+        let header =
+            dashcore::blockdata::constants::genesis_block(dashcore::Network::Regtest).header;
+        let headers = |count: u32| {
+            (0..count)
+                .map(|nonce| HashedBlockHeader::from(dashcore::block::Header { nonce, ..header }))
+                .collect::<Vec<_>>()
+        };
+        let left = || only_filters_are_left(dir.path()).unwrap();
+        store
+            .store_headers_at_height(&headers(5_000), 25_000)
+            .await
+            .unwrap();
+        for height in 25_000..30_000 {
+            store.store_filter(height, &[1]).await.unwrap();
+        }
+        store.stop().await;
+        assert!(!left(), "a first download");
+        store
+            .store_headers_at_height(&headers(15_000), 10_000)
+            .await
+            .unwrap();
+        for height in (10_000..25_000).rev() {
+            store.store_filter(height, &[1]).await.unwrap();
+            assert!(!left(), "{height}");
+        }
+        store.stop().await;
+        StorageManager::truncate_above(&mut store, 12_000)
+            .await
+            .unwrap();
+        assert!(!left(), "a fork");
+        store.stop().await;
+        assert!(!left() && !numbers(dir.path()).is_empty());
+        StorageManager::truncate_above(&mut store, 5_000)
+            .await
+            .unwrap();
+        assert!(
+            !left() && numbers(dir.path()).is_empty(),
+            "a fork below them all"
+        );
     }
 
     #[test]
@@ -752,6 +965,67 @@ pub(crate) mod tests {
         store(data_dir, &HEADERS, number, bytes);
     }
 
+    #[test]
+    fn the_last_saved_header_is_known_only_from_a_highest_file_that_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let last = |heights: &[u32]| {
+            let saved = saved_headers(dir.path(), &heights.iter().copied().collect()).unwrap();
+            let there: Vec<u32> = saved.hashes.keys().copied().collect();
+            assert!(saved.times.keys().eq(&there));
+            (saved.last, there)
+        };
+        assert_eq!(last(&[5]), (None, vec![]), "no folder");
+        for start in [1, CHECKPOINT_HEADERS as u32] {
+            write_headers(dir.path(), 0, |place| (5..5 + start).contains(&place));
+            assert_eq!(
+                last(&[5]),
+                (None, vec![5]),
+                "only the {start} it starts with"
+            );
+        }
+        write_headers(dir.path(), 0, |_| true);
+        write_headers(dir.path(), 1, |place| place < 50);
+        assert_eq!(last(&[5, 10_049, 10_050]), (Some(10_049), vec![5, 10_049]));
+        let file = dir.path().join("spv/block_headers/segment_000001.dat");
+        let whole = std::fs::read(&file).unwrap();
+        let mut damaged = whole.clone();
+        damaged[49 * 112 + 80] ^= 1;
+        std::fs::write(&file, damaged).unwrap();
+        assert_eq!(last(&[5, 10_049]), (None, vec![5]), "a changed hash");
+        std::fs::write(&file, &whole[..whole.len() - CHECKSUM]).unwrap();
+        assert_eq!(last(&[10_049]), (Some(10_049), vec![10_049]), "no checksum");
+        std::fs::write(&file, b"another form").unwrap();
+        assert_eq!(last(&[5]), (None, vec![5]), "it does not read");
+        std::fs::remove_dir_all(dir.path().join("spv/block_headers")).unwrap();
+        std::fs::create_dir(dir.path().join("spv/block_headers")).unwrap();
+        assert_eq!(last(&[5]), (None, vec![]), "no file");
+    }
+
+    /// The header file with the headers of `blocks`, each by its height, hash
+    /// and time, and no others.
+    pub(crate) fn write_headers_of(data_dir: &Path, blocks: &[(u32, BlockHash, u32)]) {
+        let number = blocks[0].0 / HEADERS.per_file;
+        let mut bytes = [[0xff, 0xff, 0xff, 0x7f].as_slice(), &[0xff; 76], &[9; 32]]
+            .concat()
+            .repeat(HEADERS.per_file as usize);
+        for (height, hash, time) in blocks {
+            assert_eq!(height / HEADERS.per_file, number);
+            let header = &mut bytes[(height % HEADERS.per_file) as usize * 112..][..112];
+            header.fill(0);
+            header[68..72].copy_from_slice(&time.to_le_bytes());
+            header[80..].copy_from_slice(hash.as_ref());
+        }
+        store(data_dir, &HEADERS, number, bytes);
+    }
+
+    /// Changes the time in the saved header at `height`.
+    pub(crate) fn damage_header(data_dir: &Path, height: u32) {
+        let path = path(data_dir, &HEADERS, height / HEADERS.per_file);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[(height % HEADERS.per_file) as usize * 112 + 68] ^= 1;
+        std::fs::write(path, bytes).unwrap();
+    }
+
     /// As [`write`], a filter header file.
     pub(crate) fn write_filter_headers(data_dir: &Path, number: u32, stored: impl Fn(u32) -> bool) {
         let bytes = (0..FILTER_HEADERS.per_file).flat_map(|place| [u8::from(stored(place)); 32]);
@@ -759,7 +1033,7 @@ pub(crate) mod tests {
     }
 
     fn store(data_dir: &Path, store: &Store, number: u32, mut bytes: Vec<u8>) {
-        bytes.extend([7; CHECKSUM]);
+        bytes.extend(blake3::hash(&bytes).as_bytes());
         let path = path(data_dir, store, number);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();
@@ -942,7 +1216,7 @@ pub(crate) mod tests {
         let there = drive.path().join(SPV_DIR).join(FILTERS.folder);
         std::fs::write(there.join("notes.txt"), b"mine").unwrap();
         let folder = dir.path().join(SPV_DIR).join(FILTERS.folder);
-        std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        write_genesis(dir.path());
         symlink(&there, &folder).unwrap();
         assert_eq!(gaps(dir.path(), &FILTERS), [(2_100, 3_999)]);
 

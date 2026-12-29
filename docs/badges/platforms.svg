@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="239" height="22" viewBox="0 0 239 22" role="img" aria-label="Platforms: macOS, Windows, Linux">
+  <title>Platforms: macOS, Windows, Linux</title>
+  <clipPath id="r"><rect width="239" height="22" rx="4"/></clipPath>
+  <g clip-path="url(#r)"><rect x="0" width="75" height="22" fill="#4b5563"/><rect x="75" width="164" height="22" fill="#0b62c4"/></g>
+  <g fill="#fff" font-family="Verdana, Geneva, 'DejaVu Sans', Arial, sans-serif" font-size="12" font-weight="normal" text-anchor="middle"><text x="37.5" y="15.32">Platforms</text><text x="157" y="15.32">macOS, Windows, Linux</text></g>
+</svg>

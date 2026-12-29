@@ -85,14 +85,14 @@ describe("mergeStoreRows", () => {
     const a = dir("A", { discountBps: 800 });
     const b = dir("B", { discountBps: 600 });
     const live = [gift("a", "A", 800), gift("b", "B", 600), gift("c", "C", 700)];
-    const known = ["A", "B", "C"];
+    const known = [dir("A"), dir("B"), dir("C")];
     expect(names(mergeStoreRows([a, b], false, live, disc, known).rows)).toEqual(["A", "B"]);
     expect(names(mergeStoreRows([a, b, dir("C", { discountBps: 300 })], false, live, disc, known).rows)).toEqual(["A", "B", "C"]);
     // No live offer: no saving, and its place is among the rows without one.
     const gone = dir("Gone", { discountBps: 950 });
-    expect(names(mergeStoreRows([gone, a], false, [gift("a", "A", 800)], disc, ["A", "Gone"]).rows)).toEqual(["A"]);
+    expect(names(mergeStoreRows([gone, a], false, [gift("a", "A", 800)], disc, [dir("A"), dir("Gone")]).rows)).toEqual(["A"]);
     const dash = dir("Bean", { payment: "dash" });
-    const all = mergeStoreRows([gone, a, dash], false, [gift("a", "A", 800)], disc, ["A", "Gone"]).rows;
+    const all = mergeStoreRows([gone, a, dash], false, [gift("a", "A", 800)], disc, [dir("A"), dir("Gone")]).rows;
     expect(all.map((r) => [r.name, rowDiscount(r)])).toEqual([
       ["A", 800],
       ["Gone", 0],
@@ -104,20 +104,33 @@ describe("mergeStoreRows", () => {
     const catalog = [gift("acme", "Acme"), gift("zebra", "Zebra")];
     const partial = mergeStoreRows([dir("Bean"), dir("Moon")], false, catalog, q());
     expect(names(partial.rows)).toEqual(["Acme", "Bean", "Moon"]);
-    // Without the directory's gift card names only what is shown counts: Zebra may yet be a
+    // Without the directory's gift card stores only what is shown counts: Zebra may yet be a
     // directory merchant on a later page.
     expect(partial.count).toBe(1);
     expect(names(mergeStoreRows([dir("Bean"), dir("Moon")], true, catalog, q()).rows)).toEqual(["Acme", "Bean", "Moon", "Zebra"]);
   });
 
-  it("counts exactly from the first page once the directory's gift card names are known", () => {
+  it("counts exactly from the first page once the directory's gift card stores are known", () => {
     const catalog = [gift("acme", "Acme"), gift("zebra", "Zebra"), gift("yak", "Yak")];
     // Zebra is a directory merchant on a page not loaded yet: it is not a row of its own.
-    const first = mergeStoreRows([dir("Bean"), dir("Moon")], false, catalog, q(), ["Zebra"]);
+    const first = mergeStoreRows([dir("Bean"), dir("Moon")], false, catalog, q(), [dir("Zebra")]);
     expect(first.count).toBe(2);
-    const last = mergeStoreRows([dir("Bean"), dir("Moon"), dir("Zebra")], true, catalog, q(), ["Zebra"]);
+    const last = mergeStoreRows([dir("Bean"), dir("Moon"), dir("Zebra")], true, catalog, q(), [dir("Zebra")]);
     expect(names(last.rows)).toEqual(["Acme", "Bean", "Moon", "Yak", "Zebra"]);
     expect(last.count).toBe(2);
+  });
+
+  it("knows a gift card store on a page not loaded yet, so a favorite there still leads the list", () => {
+    const catalog = [gift("bean", "Bean"), gift("walmart", "Walmart"), gift("zebra", "Zebra")];
+    const stores = [dir("Bean"), dir("No Offer"), dir("Walmart")];
+    const first = mergeStoreRows([dir("Bean")], false, catalog, q(), stores);
+    expect(names(first.rows)).toEqual(["Bean"]);
+    expect(first.held.map((r) => r.key)).toEqual(["d:walmart", "g:zebra"]);
+    expect(first.count).toBe(1);
+    // Its page loaded, the row keeps its key and is listed once.
+    const last = mergeStoreRows([dir("Bean"), dir("Walmart")], true, catalog, q(), stores);
+    expect(last.rows.map((r) => r.key)).toEqual(["d:bean", "d:walmart", "g:zebra"]);
+    expect(last.held).toEqual([]);
   });
 
   it("shows provider-only merchants as online: not Nearby, not with Pay with Dash or a region", () => {

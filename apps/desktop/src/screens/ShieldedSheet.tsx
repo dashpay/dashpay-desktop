@@ -2,11 +2,11 @@
 // shows once Review opens a send from Shielded, and the address with its QR that Receive shows.
 
 import { tipName } from "../dashpay/tips";
-import { createContext, useContext, useId, useState } from "react";
+import { createContext, useContext, useId, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { NetworkInfo, ShieldedStatus, ShieldQuote } from "../api/generated/types";
 import { CREDITS_PER_DUFF, creditsToDuffs, SHIELDED_CODES } from "../api/pending";
-import { keys, latestSyncRead, SHIELDED_SCAN_POLL_MS, shieldedDuffs, useBackend, useShieldedBind, useRereadWhenBound, useShieldedEstimate, useShieldedQuote, useShieldedStatus, useShieldedSyncInfo, type ShieldedQuoteView } from "../api/queries";
+import { keys, latestSyncRead, SHIELDED_SCAN_POLL_MS, shieldedDuffs, useBackend, useShieldedBind, useRereadWhenBound, useShieldedEstimate, useShieldedQuote, useShieldedSyncInfo, type ShieldedQuoteView } from "../api/queries";
 import { ui, useUi } from "../app/ui";
 import { useCompact } from "../app/layout";
 import { DashButton } from "../components/basics";
@@ -14,19 +14,19 @@ import { MoveSteps } from "../components/MoveSteps";
 import { TransferOutcome } from "../components/TransferOutcome";
 import { confirmedFees, payoutFeeCredits, ReviewSummary } from "../components/ReviewSummary";
 import { usePhoneAmount } from "../components/phoneAmount";
-import { CopyValue, DetailRow } from "../components/detail";
+import { DetailRow } from "../components/detail";
 import { Sheet } from "../components/sheet";
 import { useDisplay } from "../format/display";
 import { percentText } from "../format/sync";
 import { t as translate, useT } from "../i18n";
 import { feeWarning, feeWarningText } from "../format/feeWarning";
 import { useModel } from "../onboarding/model";
-import { isCode, pendingSpendOutcome, SHIELDED_COPY as C, shieldedCanChange, shieldedErrorText, type OptimisticShieldedMove, type ShieldedFlow } from "../shielded/flow";
-import { shieldedAddressLength } from "../shielded/addressLength";
+import { isCode, pendingSpendOutcome, refusedForEarlier, SHIELDED_COPY as C, shieldedCanChange, shieldedErrorText, type OptimisticShieldedMove, type ShieldedFlow } from "../shielded/flow";
 import { SHIELDED_SPENDS_COPY, shieldedSpendsOff, spendsOffText } from "../shielded/spends";
 import { SHIELDED_SYNC_COPY, scanShare, shieldedReceiveGate, shieldedSyncing, shieldedWait, shieldedWaitText } from "../shielded/syncing";
 import { coreMaxNotes } from "../transfer/model";
 import { Qr } from "./Receive";
+import { ArrivalSeen } from "./pay/ArrivalSeen";
 import { GrantSheet } from "./tools/common";
 import { platformHoldText } from "../api/platformHold";
 
@@ -230,6 +230,8 @@ function ConfirmStep({ flow, walletId, status, fmt }: { flow: ShieldedFlow; wall
 
 /** How Pay's Shielded sheet is left by its user (Done, close, back, a drag); a Transfer's move closes its flow. */
 const ShieldedLeave = createContext<(() => void) | null>(null);
+/** Pay's: closes the sheet and shows the payment's review again. */
+const ShieldedReviewAgain = createContext<(() => void) | null>(null);
 
 function Outcome({ flow, fmt, steps }: { flow: ShieldedFlow; fmt: ReturnType<typeof useFormats>; steps: ShieldedFlow["moveSteps"] }) {
   const leave = useContext(ShieldedLeave);
@@ -362,6 +364,7 @@ export function ShieldedBody({ flow, walletId, network, status }: { flow: Shield
   const fmt = useFormats(network);
   const step = flow.displayStep;
   const steps = flow.moveSteps;
+  const reviewAgain = useContext(ShieldedReviewAgain);
   const refusal = step === "refused"
     ? shieldedErrorText(flow.error, fmt.credits, fmt.duffs, flow.kind, shieldedWait(status), flow.request?.kind === "add" && !!flow.request.all, shieldedSpendsOff(status))
     : undefined;
@@ -380,6 +383,7 @@ export function ShieldedBody({ flow, walletId, network, status }: { flow: Shield
       )}
       {step === "refused" && (
         <>
+          <ArrivalSeen walletId={walletId} error={flow.error} />
           <MoveSteps steps={steps} testId="shielded-progress" refusal={refusal === undefined ? undefined : { text: refusal, testId: "shielded-refusal" }} />
           {!steps.some((step) => step.state === "failed") && (
             <p className="form-problem" role="alert" data-testid="shielded-refusal">{refusal}</p>
@@ -390,9 +394,15 @@ export function ShieldedBody({ flow, walletId, network, status }: { flow: Shield
                 {C.confirm.back}
               </DashButton>
             )}
-            <DashButton variant="filledBlue" size="large" data-testid="shielded-close" onClick={() => flow.close()}>
-              {C.close}
-            </DashButton>
+            {reviewAgain && refusedForEarlier(flow.error) ? (
+              <DashButton variant="filledBlue" size="large" data-testid="shielded-review-again" onClick={reviewAgain}>
+                {tr("pay.form.review")}
+              </DashButton>
+            ) : (
+              <DashButton variant="filledBlue" size="large" data-testid="shielded-close" onClick={() => flow.close()}>
+                {C.close}
+              </DashButton>
+            )}
           </div>
         </>
       )}
@@ -403,7 +413,7 @@ export function ShieldedBody({ flow, walletId, network, status }: { flow: Shield
 /** Pay from Shielded: the confirm, progress and outcome of a send Pay's Review opened (the moves
  * between the wallet's own balances are Transfer's, TransferSheet.tsx). The flow's passphrase sheet
  * is always here, whichever sheet asks. */
-export function ShieldedSheet({ flow, walletId, network, status, onSentDone }: { flow: ShieldedFlow; walletId: string; network: NetworkInfo; status: ShieldedStatus | null; onSentDone?: () => void }) {
+export function ShieldedSheet({ flow, walletId, network, status, onSentDone, onReviewAgain }: { flow: ShieldedFlow; walletId: string; network: NetworkInfo; status: ShieldedStatus | null; onSentDone?: () => void; onReviewAgain?: () => void }) {
   const t = useT();
   useModel(flow);
   // `onSentDone` only when the user leaves a payment shown as sent (Done, the close button, back, a drag): never
@@ -418,7 +428,9 @@ export function ShieldedSheet({ flow, walletId, network, status, onSentDone }: {
     <>
       <Sheet title={t("pay.shielded.title")} width="small" testId="shielded-sheet" stepKey={flow.displayStep === "confirmedRefreshing" ? "done" : flow.displayStep} stepHolds={flow.displayStep === "running"} grants={flow.grants} onClose={leave}>
         <ShieldedLeave.Provider value={leave}>
-          <ShieldedBody flow={flow} walletId={walletId} network={network} status={status} />
+          <ShieldedReviewAgain.Provider value={onReviewAgain ? () => (flow.close(), onReviewAgain()) : null}>
+            <ShieldedBody flow={flow} walletId={walletId} network={network} status={status} />
+          </ShieldedReviewAgain.Provider>
         </ShieldedLeave.Provider>
       </Sheet>
       <GrantSheet grants={flow.grants} />
@@ -452,6 +464,29 @@ export function useShieldedReceiveContent(walletId: string, network: NetworkInfo
     </p>
   ) : null;
   const waiting = address.isError && isCode(address.error, SHIELDED_CODES.notSynced);
+  // "New address" gives another address of the same balance; it is shown until the page closes, as Dash's.
+  const [fresh, setFresh] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const issuing = useRef(false);
+  const newAddress = async () => {
+    if (issuing.current) return;
+    issuing.current = true;
+    setProblem(null);
+    try {
+      setFresh((await b.shieldedNewAddress(walletId)).address);
+    } catch (e) {
+      setProblem(platformHoldText(e, false) ?? shieldedErrorText(e, fmt.credits, fmt.duffs));
+    } finally {
+      issuing.current = false;
+    }
+  };
+  const shown = !spendsOff && gate === "address" && !address.isError && address.data ? (fresh ?? address.data.address) : null;
+  const link = useQuery({
+    queryKey: ["receiveUri", shown ?? "", null] as const,
+    queryFn: () => b.buildPaymentUri(shown!, null, null, null, null),
+    enabled: !!shown,
+    staleTime: Infinity,
+  });
   const loading = (
     <p className="sheet-text" role="status">
       {C.receive.loading}
@@ -489,10 +524,9 @@ export function useShieldedReceiveContent(walletId: string, network: NetworkInfo
           {platformHoldText(address.error, false) ?? shieldedErrorText(address.error, fmt.credits, fmt.duffs)}
         </p>
       );
-    if (address.data) return <Qr text={address.data.address} label={tr("transfer.shielded.receive.qr", { address: address.data.address })} testId="shielded-receive-qr" />;
+    if (shown) return <Qr text={shown} label={tr("transfer.shielded.receive.qr", { address: shown })} testId="shielded-receive-qr" />;
     return loading;
   })();
-  const shown = !spendsOff && gate === "address" && !address.isError && address.data;
   useQuery({
     queryKey: ["shieldedReceiveCheck", walletId],
     queryFn: () => status?.syncing ? null : b.shieldedReceiveCheck(),
@@ -502,68 +536,32 @@ export function useShieldedReceiveContent(walletId: string, network: NetworkInfo
     retry: false,
   });
   return {
-    /** The address on show, for a screen that draws it its own way (a phone's Receive). */
-    address: shown ? address.data.address : null,
-    ready: !!shown,
+    /** The address on show, the wallet's or a new one; `null` while there is none to show. */
+    address: shown,
+    /** Its payment link, once built. */
+    link: link.data,
+    newAddress,
+    /** Why the last New address gave none. */
+    problem,
     /** The address is being read, with no other wait (a bind, a sync, a refusal) before it. */
     loading: !spendsOff && gate === "address" && !address.isError && !address.data,
     loadingLabel: C.receive.loading,
-    /** While it is read: the address line and scan lines to come, with filler of the address's length in its place. */
-    addressRoom: (
-      <>
-        <p className="withdraw-to">
-          <CopyValue value={"0".repeat(shieldedAddressLength(network.kind))} action={tr("transfer.shielded.receive.copyAddress")} mono line />
-        </p>
-        {scanning && (
-          <div className="shielded-receive-scan">
-            <p className="field-hint">{SHIELDED_SYNC_COPY.progress(percent === null ? null : percentText(percent))}</p>
-            <p className="field-hint">{C.receive.early}</p>
-          </div>
-        )}
-      </>
-    ),
-    text: <p className="sheet-text">{C.receive.text}</p>,
     before,
-    after: shown ? (
-      <>
-        <p className="withdraw-to" data-testid="shielded-receive-address">
-          <CopyValue value={address.data.address} action={tr("transfer.shielded.receive.copyAddress")} mono line />
-        </p>
-        {scanning && (
-          <div className="shielded-receive-scan" data-testid="shielded-receive-scan">
-            {progress}
-            <p className="field-hint">{C.receive.early}</p>
-          </div>
-        )}
-      </>
+    /** Under the address while the first scan runs. */
+    scan: scanning ? (
+      <div className="shielded-receive-scan" data-testid="shielded-receive-scan">
+        {progress}
+        <p className="field-hint">{C.receive.early}</p>
+      </div>
+    ) : null,
+    /** The same while the address is read, hidden: no test id or live region twice. */
+    scanRoom: scanning ? (
+      <div className="shielded-receive-scan">
+        <p className="field-hint">{SHIELDED_SYNC_COPY.progress(percent === null ? null : percentText(percent))}</p>
+        <p className="field-hint">{C.receive.early}</p>
+      </div>
     ) : null,
   };
-}
-
-export function ShieldedReceiveBody({ walletId, network }: { walletId: string; network: NetworkInfo }) {
-  const content = useShieldedReceiveContent(walletId, network);
-  return <>{content.text}<div className="receive-body" data-testid="shielded-receive">{content.before}{content.after}</div></>;
-}
-
-/** Receive in Shielded (Receive's page): collapsed like Receive on Platform; open, the Shielded address
- * and its QR, or why there is none yet. There while Shielded is active on this network. */
-export function ShieldedReceiveCard({ walletId, network }: { walletId: string; network: NetworkInfo }) {
-  const status = useShieldedStatus(walletId).data ?? null;
-  const [open, setOpen] = useState(false);
-  const id = useId();
-  if (!status?.active) return null;
-  return (
-    <section className="disclosure card-l1 platform-receive" data-testid="shielded-receive-section" aria-labelledby={`${id}-toggle`}>
-      <button type="button" id={`${id}-toggle`} className="disclosure-toggle" data-testid="shielded-receive-open" aria-expanded={open} aria-controls={`${id}-body`} onClick={() => setOpen(!open)}>
-        {C.titles.receive}
-      </button>
-      {open && (
-        <div className="platform-receive-body" id={`${id}-body`} data-testid="shielded-receive-body">
-          <ShieldedReceiveBody walletId={walletId} network={network} />
-        </div>
-      )}
-    </section>
-  );
 }
 
 /** Why Pay can't send from Shielded now: syncing, a call running, another kind's result not yet seen

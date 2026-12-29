@@ -170,6 +170,33 @@ for (const theme of THEMES) {
       await expect(page.getByTestId("tx-abandon-confirm")).toBeVisible();
     });
 
+    test("tx detail: an Abandon that has to wait says what to do, and leaves the payment as it is", async ({ page }) => {
+      await openPhone(page, "abandon-rescan-first", theme);
+      await openActivity(page);
+      const row = page.locator(`button.tx-row[data-txid="${"5e".repeat(32)}"]`);
+      const before = await row.innerText();
+      await row.tap();
+      await page.getByTestId("tx-detail-technical").tap();
+      const details = page.getByTestId("tx-detail-technical-sheet");
+      await details.getByTestId("tx-abandon").tap();
+      await expect(details).toContainText("Abandon this transaction?");
+      await details.getByTestId("tx-abandon-confirm").tap();
+      const note = details.getByTestId("tx-action-note");
+      await expect(note).toHaveText("Restart DashPay, run Rescan from the wallet's birth, then try Abandon again.");
+      await note.scrollIntoViewIfNeeded();
+      await expect(note).toBeInViewport({ ratio: 1 });
+      expect(await horizontalOverflow(page)).toEqual([]);
+      await expect(details.getByTestId("tx-abandon-confirm")).toBeEnabled();
+      await details.getByRole("button", { name: "Close", exact: true }).tap();
+      await expect(details).toHaveCount(0);
+      await page.getByTestId("tx-detail").getByRole("button", { name: "Close", exact: true }).tap();
+      await expect(page.getByTestId("tx-detail")).toHaveCount(0);
+      expect(await row.innerText()).toBe(before);
+      await row.tap();
+      await page.getByTestId("tx-detail-technical").tap();
+      await expect(page.getByTestId("tx-abandon")).toBeEnabled();
+    });
+
     test("welcome: one brand mark; the network a quiet choice under Advanced options", async ({ page }, info) => {
       await openPhone(page, "no-wallet", theme);
       await page.getByTestId("onboarding-welcome").waitFor();

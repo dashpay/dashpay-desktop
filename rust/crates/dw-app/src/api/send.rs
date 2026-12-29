@@ -128,6 +128,7 @@ pub(super) fn parse_psbt(psbt: &str) -> Result<dw_psbt::PartiallySignedTransacti
 fn draft_psbt_error(error: EngineError) -> AppError {
     match error {
         EngineError::Psbt(PsbtFailure::Invalid(_) | PsbtFailure::FeeRateTooHigh { .. } | PsbtFailure::FeeUnknown)
+        | EngineError::Send(SendFailure::OutpointUnavailable(_))
         | EngineError::Storage(_)
         | EngineError::WalletNotFound(_)
         | EngineError::Restored
@@ -254,6 +255,22 @@ commands! {
         let d = state.sends.for_payment(draft, None)?;
         let tx = prepared_of(&state, draft, prepared)?;
         Ok(broadcast(&state, d, tx, prepared, None).await?.into())
+    }
+
+    /// The draft's payment waits for Dash on its way to the Dash wallet, from
+    /// before that Dash is moved: no wait for Wi-Fi stops the sync until the
+    /// payment is sent, can't be prepared, or the draft is closed, for eleven
+    /// minutes at most once that Dash was moved. `platform.sync_not_ready` where its Dash could not be
+    /// moved now. `waits` false: it is not going to be sent.
+    #[facade("TxDraft::waits", "TxDraft::waits_no_more")]
+    fn draft_waits(state, draft: u64, waits: bool) -> () {
+        let d = draft_of(&state, draft)?;
+        if waits {
+            d.waits().await?;
+        } else {
+            d.waits_no_more();
+        }
+        Ok(())
     }
 
     /// Discards a prepared transaction and releases its reserved inputs;
@@ -470,6 +487,7 @@ fn draft_psbt_errors_distinguish_local_refusals_from_lost_receipts() {
         EngineError::WalletNotFound("payer".into()),
         EngineError::Restored,
         EngineError::NetworkNotOpen("testnet".into()),
+        EngineError::Send(SendFailure::OutpointUnavailable(Default::default())),
     ] {
         assert_eq!(draft_psbt_error(error).data, Some(ErrorData::NotDispatched));
     }

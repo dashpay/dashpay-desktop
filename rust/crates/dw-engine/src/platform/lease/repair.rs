@@ -300,11 +300,11 @@ impl NetworkSession {
                 if !resolve {
                     return Err(StuckFundingRefusal::OwnLockUnconfirmed(lock).into());
                 }
-                // Refused under the write lock (it settled meanwhile, or
-                // something else of the wallet spends it): wait as for any
-                // unsettled spend.
+                // Refused under the write lock (it settled meanwhile, its
+                // blocks are scanned again, or something else of the wallet
+                // spends it): wait as for any unsettled spend.
                 match this.abandon_own_locks(wallet_id, &locks, &own).await {
-                    Err(EngineError::TxActionRefused(_)) => {
+                    Err(EngineError::TxActionRefused(_) | EngineError::RescanInProgress) => {
                         return Err(StuckFundingRefusal::SpendUnsettled(lock).into());
                     }
                     other => other?,

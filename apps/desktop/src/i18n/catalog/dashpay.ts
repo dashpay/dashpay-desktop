@@ -18,8 +18,6 @@ export const dashpay = {
     /** Send to a username: `balance` is the balance that pays them ("Shielded balance", "Dash wallet"). */
     payFrom: "This username is paid from your {balance}. Move funds there first.",
     spendPending: "An earlier Shielded payment may still go through. Wait for it to settle before paying this username again.",
-    /** The same, once the earlier payment's Dash was used and nothing shows that it arrived. */
-    paymentUnconfirmed: "Your earlier payment to this username isn't confirmed, so this one can't be sent. Ask them if it arrived.",
     changed: "Could not confirm where this username receives payments. Choose the recipient again.",
     /** Under Send to, once a username is the recipient: where they receive it. */
     receives: {

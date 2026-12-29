@@ -209,6 +209,25 @@ pub fn hold_close_fence(
     }
 }
 
+/// SPV of `session` looks as if dash-spv had read the stored blocks for as
+/// long as a start may take.
+pub fn hang_start(session: &NetworkSession) {
+    let mut tracker = session.hub.tracker();
+    tracker.check_begins();
+    tracker.check_opens(crate::sync::Opening::Read);
+    tracker.checking_since(crate::sync::CHECK_STUCK);
+}
+
+/// Every lease of `session`, ended ones too, has `calls` library calls
+/// running.
+pub fn set_lease_calls(session: &NetworkSession, calls: u32) {
+    (session.leases).with_j(|inner, _| {
+        for lease in inner.leases.values_mut() {
+            lease.calls = calls;
+        }
+    });
+}
+
 /// Marks `wallet` mixing (or not) without starting its loop.
 pub fn set_mixing(session: &NetworkSession, wallet: crate::WalletId, mixing: bool) {
     session.coinjoin.set_mixing_for_test(wallet, mixing);

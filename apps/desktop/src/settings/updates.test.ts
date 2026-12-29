@@ -8,7 +8,7 @@ import { IpcBackend } from "../api/tauri";
 import { DEFAULT_PREFS } from "../app/ui";
 import { installFixture, type FixtureHandle } from "../fixture";
 import { compareVersions, isOffered, isOfferedOn, runningVersion } from "../fixture/updates";
-import { automaticCheck, channelLocked, installClosesApp, unavailableText, updateFailureText, UpdatesModel, updatesView } from "./updates";
+import { AUTO_CHECK_EVERY_MS, automaticCheck, channelLocked, installClosesApp, unavailableText, updateFailureText, UpdatesModel, updatesView } from "./updates";
 
 let fixture: FixtureHandle;
 let b: IpcBackend;
@@ -20,6 +20,7 @@ function install(updates?: Options["updates"], updateServes?: string, more: Part
 const feedReads = () => fixture.world.updates.requests;
 const updateCalls = () => fixture.calls.filter((c) => /update/.test(c));
 const ON = { checkUpdatesAutomatically: true };
+const HOUR = 60 * 60 * 1000;
 const WINDOWS = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
 const LINUX = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15";
 
@@ -29,6 +30,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   clearMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -102,12 +104,47 @@ describe("available", () => {
     expect(await automaticCheck(model, ON)).toBe("0.3.0");
     expect(model.view).toEqual({ kind: "found", version: "0.3.0" });
     expect(feedReads()).toBe(1);
+    model.checkedAt! -= AUTO_CHECK_EVERY_MS.stable;
     expect(await automaticCheck(model, ON)).toBeNull();
     expect(feedReads()).toBe(2);
     // Shown only: nothing installed, nothing restarted.
     expect(fixture.world.updates.phase).toEqual({ kind: "found", version: "0.3.0" });
     expect(fixture.calls).not.toContain("install_update");
     expect(fixture.calls).not.toContain("restart_to_update");
+  });
+
+  it("checks once a day, counted from the last check, the user's own too", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    install("available", "0.3.0");
+    const model = new UpdatesModel(b);
+    await model.check();
+    const start = Date.now();
+    vi.setSystemTime(start + 24 * HOUR - 1);
+    await automaticCheck(model, ON);
+    expect(feedReads()).toBe(1);
+    vi.setSystemTime(start + 24 * HOUR);
+    await automaticCheck(model, ON);
+    expect(feedReads()).toBe(2);
+  });
+
+  it("a clock set back does not put the next check off", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    install("available", "0.3.0");
+    const model = new UpdatesModel(b);
+    await automaticCheck(model, ON);
+    vi.setSystemTime(Date.now() - 48 * HOUR);
+    await automaticCheck(model, ON);
+    expect(feedReads()).toBe(2);
+  });
+
+  it("a failed check waits as long as any other", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    install("available", "0.3.0");
+    fixture.world.updates.fault = "offline";
+    const model = new UpdatesModel(b);
+    await automaticCheck(model, ON);
+    await automaticCheck(model, ON);
+    expect(feedReads()).toBe(1);
   });
 
   it("off, checks only when the user presses Check for updates", async () => {
@@ -416,6 +453,33 @@ describe("the release-candidate track", () => {
     await model.check();
     expect(model.view).toEqual({ kind: "upToDate" });
     await expect(b.installUpdate("0.1.0-rc.2")).rejects.toMatchObject({ code: "app.update_state" });
+  });
+
+  it("checks every 6 hours on the track, and once a day again off it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    candidateBuild("0.1.0-rc.2");
+    const model = new UpdatesModel(b);
+    const reads = async () => {
+      const before = feedReads();
+      await automaticCheck(model, ON);
+      return feedReads() > before;
+    };
+    expect(await reads()).toBe(true);
+    const start = Date.now();
+    vi.setSystemTime(start + 6 * HOUR);
+    expect(await reads()).toBe(false);
+    await choose("candidate");
+    await model.load();
+    vi.setSystemTime(start + 6 * HOUR - 1);
+    expect(await reads()).toBe(false);
+    vi.setSystemTime(start + 6 * HOUR);
+    expect(await reads()).toBe(true);
+    await choose("stable");
+    await model.load();
+    vi.setSystemTime(start + 12 * HOUR);
+    expect(await reads()).toBe(false);
+    vi.setSystemTime(start + 30 * HOUR);
+    expect(await reads()).toBe(true);
   });
 
   it("a found update belongs to its track", async () => {

@@ -47,10 +47,21 @@ describe("a registration's alert", () => {
       title: "Your username is ready",
       body: "@satoshi42 is yours. Friends can now find you and pay you by name.",
     });
-    expect(registrationAlert("satoshi", { kind: "contestPending", identity: "id", label: "satoshi", endsAt: null, votePollMs: null }, undefined)).toEqual({
+    expect(registrationAlert("satoshi", { kind: "contestPending", identity: "id", label: "satoshi", endsAt: null, votePollMs: null, others: [] }, undefined)).toEqual({
       title: "Your username request is in",
       body: "The network is now voting on @satoshi.",
     });
+  });
+
+  it("names the armed username's own vote among several, and waits where only others are out for a vote", () => {
+    const status: DashPayStatus = { kind: "contestPending", identity: "id", label: "alice", endsAt: 5, votePollMs: null, others: [{ label: "wonder", endsAt: 6 }] };
+    expect(registrationAlert("wonder", status, undefined)?.body).toBe("The network is now voting on @wonder.");
+    expect(registrationAlert("alice", status, undefined)?.body).toBe("The network is now voting on @alice.");
+    expect(registrationAlert("satoshi", status, undefined)).toBeUndefined();
+    expect(registrationAlert("satoshi", status, ["bob"])).toBeUndefined();
+    // It still ends: with its own result while the others run on, or once no vote is open.
+    expect(registrationAlert("satoshi", status, ["satoshi"])?.title).toBe("Your username is ready");
+    expect(registrationAlert("satoshi", ready, ["bob"])?.title).toBe("Your username wasn't created");
   });
 
   it("says the name was not created when the identity is ready without it, or none came", () => {

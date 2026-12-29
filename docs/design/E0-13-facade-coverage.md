@@ -8,6 +8,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 |---|---|---|
 | `DashPay::accept_request` | dw-engine/src/platform/contacts.rs | `dashpay_accept_request` |
 | `DashPay::add_token` | dw-engine/src/platform/tokens.rs | `token_add` |
+| `DashPay::answer_earlier_payment` | dw-engine/src/platform/shielded.rs | `answer_earlier_payment` |
 | `DashPay::app_connect_approve` | dw-engine/src/platform/app_connect.rs | `app_connect_approve` |
 | `DashPay::app_connect_disconnect` | dw-engine/src/platform/app_connect.rs | `app_connect_disconnect` |
 | `DashPay::app_connect_disconnect_quote` | dw-engine/src/platform/app_connect.rs | `app_connect_disconnect_quote` |
@@ -32,6 +33,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `DashPay::discard_registration` | dw-engine/src/platform/registration.rs | `discard_registration` |
 | `DashPay::discover_identities` | dw-engine/src/platform/identity.rs | `discover_identities` |
 | `DashPay::dispatch_status` | dw-engine/src/platform/flows.rs | `dispatch_status` |
+| `DashPay::earlier_payments` | dw-engine/src/platform/shielded.rs | `earlier_payments` |
 | `DashPay::eligibility` | dw-engine/src/platform/contacts.rs | `dashpay_eligibility` |
 | `DashPay::enable_dashpay_keys` | dw-engine/src/platform/contacts.rs | `dashpay_enable_keys` |
 | `DashPay::events` | dw-engine/src/platform/notifications.rs | `dashpay_events` |
@@ -117,6 +119,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `DashPay::shielded_move_finish` | dw-engine/src/platform/shielded.rs | `shielded_move_finish` |
 | `DashPay::shielded_move_quote` | dw-engine/src/platform/shielded.rs | `shielded_move_quote` |
 | `DashPay::shielded_moves` | dw-engine/src/platform/shielded.rs | `shielded_moves` |
+| `DashPay::shielded_new_address` | dw-engine/src/platform/shielded.rs | `shielded_new_address` |
 | `DashPay::shielded_receive_address` | dw-engine/src/platform/shielded.rs | `shielded_receive_address` |
 | `DashPay::shielded_send` | dw-engine/src/platform/shielded.rs | `cardsrelay_gift_card_pay_shielded`, `shielded_send` |
 | `DashPay::shielded_send_quote` | dw-engine/src/platform/shielded.rs | `shielded_send_quote` |
@@ -281,6 +284,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::backups` | dw-engine/src/backup.rs | `backups` |
 | `NetworkSession::balances` | dw-engine/src/wallets.rs | `balance` |
 | `NetworkSession::begin_flow` | dw-engine/src/platform/flows.rs | `begin_flow` |
+| `NetworkSession::blocks_to_scan` | dw-engine/src/platform/registration_flow.rs | excluded (network): internal: the owner of the sync reads it (sync_owner) |
 | `NetworkSession::broadcast_psbt` | dw-engine/src/send/psbt.rs | `broadcast_psbt` |
 | `NetworkSession::cancel_rescan` | dw-engine/src/tools.rs | `cancel_rescan` |
 | `NetworkSession::change_lost_passphrase` | dw-engine/src/platform/lease/session.rs | `replace_lost_pin` |
@@ -329,6 +333,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::has_earlier_backup` | dw-engine/src/backup.rs | excluded (backup): internal: `device_unlock_status` says it while a wallet's key is lost |
 | `NetworkSession::history_gap` | dw-engine/src/tools.rs | `history_gap` |
 | `NetworkSession::history_page` | dw-engine/src/history_ops.rs | `dex_orders`, `dex_refresh_order`, `history_page`, `history_page_timed` |
+| `NetworkSession::hold_sync` | dw-engine/src/platform/payment_sync.rs | excluded (network): internal: the owner of the sync stops it so (sync_owner) |
 | `NetworkSession::hold_wallet_adds_for_test` | dw-engine/src/keys.rs | excluded (wallets): test-only (`test-support`): stops a wallet being added before its seed is stored |
 | `NetworkSession::home_pools` | dw-engine/src/home_pools.rs | `home_pools` |
 | `NetworkSession::import_dump_wallet` | dw-engine/src/compat.rs | `import_dump_wallet` |
@@ -363,9 +368,13 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::network` | dw-engine/src/session.rs | excluded (network): internal: `open_network` returns it |
 | `NetworkSession::new_tx_draft` | dw-engine/src/send/mod.rs | `bip70_draft`, `bitrefill_gift_card_draft`, `cardsrelay_gift_card_draft`, `ctx_gift_card_draft`, `dex_prepare_sell_draft`, `dex_sell_max`, `gift_card_create_order`, `gift_card_details`, `gift_card_draft`, `new_tx_draft` |
 | `NetworkSession::next_receive_address` | dw-engine/src/receive.rs | `bip70_broadcast`, `cardsrelay_gift_card_purchase`, `ctx_gift_card_request_broadcast`, `next_receive_address` |
+| `NetworkSession::no_draft_waits` | dw-engine/src/platform/payment_sync.rs | excluded (network): internal: a page load says it |
 | `NetworkSession::node_info` | dw-engine/src/tools.rs | `node_info` |
 | `NetworkSession::payment_authentication` | dw-engine/src/keys.rs | `payment_authentication` |
+| `NetworkSession::payment_is_waiting` | dw-engine/src/platform/payment_sync.rs | excluded (network): internal: the owner of the sync reads it (sync_owner) |
 | `NetworkSession::payment_sync` | dw-engine/src/platform/payment_sync.rs | `payment_sync`, `send_route_start` |
+| `NetworkSession::payment_waits` | dw-engine/src/platform/payment_sync.rs | excluded (network): internal: `draft_waits` and `send_route_start` say it |
+| `NetworkSession::payment_waits_no_more` | dw-engine/src/platform/payment_sync.rs | excluded (network): internal: `draft_waits` and `send_route_start` say it |
 | `NetworkSession::peers` | dw-engine/src/sync.rs | `peers` |
 | `NetworkSession::pending_invitations` | dw-engine/src/platform/invitations.rs | `pending_invitations` |
 | `NetworkSession::platform_context_ready` | dw-engine/src/session.rs | excluded (network): internal: `warnings` reports it (`platformContextUnavailable`), with the engine's notice |
@@ -428,11 +437,13 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::set_platform_cadence` | dw-engine/src/platform/runtime.rs | `set_platform_cadence` |
 | `NetworkSession::set_retain_block_filters` | dw-engine/src/session.rs | `set_ui_settings` |
 | `NetworkSession::set_spend_unconfirmed_change` | dw-engine/src/coins.rs | `set_spend_unconfirmed_change` |
+| `NetworkSession::set_sync_on_hold` | dw-engine/src/platform/payment_sync.rs | excluded (network): internal: the owner of the sync says it (sync_owner) |
 | `NetworkSession::set_trusted_quorums_only` | dw-engine/src/platform/trust.rs | `set_trusted_quorums_only` |
 | `NetworkSession::set_tx_label` | dw-engine/src/labels.rs | `set_tx_label` |
 | `NetworkSession::set_tx_note` | dw-engine/src/labels.rs | `set_tx_note` |
 | `NetworkSession::set_tx_tax_category` | dw-engine/src/labels.rs | `set_tx_tax_category` |
 | `NetworkSession::set_username_in_requests` | dw-engine/src/receive.rs | `set_username_in_requests` |
+| `NetworkSession::shielded_call_runs` | dw-engine/src/platform/runtime.rs | excluded (network): internal: the owner of the sync reads it (sync_owner) |
 | `NetworkSession::shielded_receive_check` | dw-engine/src/platform/runtime.rs | `shielded_receive_check` |
 | `NetworkSession::sign_message` | dw-engine/src/keys.rs | `sign_message` |
 | `NetworkSession::sign_psbt` | dw-engine/src/send/psbt.rs | `sign_psbt` |
@@ -440,6 +451,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::spend_unconfirmed_change` | dw-engine/src/coins.rs | `spend_unconfirmed_change` |
 | `NetworkSession::spv_running` | dw-engine/src/platform/runtime.rs | `spv_running` |
 | `NetworkSession::spv_state` | dw-engine/src/platform/runtime.rs | `spv_state` |
+| `NetworkSession::start_hangs` | dw-engine/src/sync.rs | excluded (vault): internal: what the app's quit does not wait for (`AppState::begin_quit`) |
 | `NetworkSession::start_mixing` | dw-engine/src/coinjoin.rs | `start_mixing` |
 | `NetworkSession::start_over` | dw-engine/src/keys.rs | `start_over_with_pin` |
 | `NetworkSession::start_spv` | dw-engine/src/platform/bringup.rs | `start_spv` |
@@ -474,7 +486,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::vault_op` | dw-engine/src/keys.rs | `authorize`, `authorize_platform_send`, `authorize_set`, `create_vault`, `create_vault_with_device`, `create_vault_with_pin`, `device_to_pin`, `enroll_biometric_unlock`, `enroll_quick_unlock`, `quick_unlock`, `quick_unlock_provider`, `remove_biometric_unlock`, `remove_quick_unlock`, `reset_pin_with_biometric`, `reveal_lost_phrase`, `reveal_mnemonic`, `selftest_unlock`, `set_quick_unlock_spend_limit`, `unlock`, `unlock_for`, `unlock_mixing_only`, `unlock_with_biometrics`, `unlock_with_device`, `unlock_with_pin` |
 | `NetworkSession::wallet_info` | dw-engine/src/wallets.rs | `wallet_info` |
 | `NetworkSession::wallet_infos` | dw-engine/src/wallets.rs | `list_wallets`, `wallet_names`, `walletconnect_approve_proposal` |
-| `NetworkSession::wallet_load_states` | dw-engine/src/multiwallet.rs | `wallet_load_states` |
+| `NetworkSession::wallet_load_states` | dw-engine/src/multiwallet.rs | `answer_wifi`, `wallet_load_states` |
 | `NetworkSession::wallet_scan_height` | dw-engine/src/wallets.rs | `wallet_scan_height` |
 | `NetworkSession::warnings` | dw-engine/src/tools.rs | `warnings` |
 | `NetworkSession::write_dex_rows` | dw-engine/src/dex_rows.rs | `dex_orders`, `dex_quote`, `dex_refresh_order`, `dex_sell_broadcast` |
@@ -506,6 +518,8 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `TxDraft::small_change_to_fee` | dw-engine/src/send/mod.rs | `bip70_draft`, `bitrefill_gift_card_draft`, `cardsrelay_gift_card_draft`, `ctx_gift_card_draft`, `dex_prepare_sell_draft`, `gift_card_draft` |
 | `TxDraft::spends_chosen_coins` | dw-engine/src/send/mod.rs | `draft_prepare` |
 | `TxDraft::terms` | dw-engine/src/send/approval.rs | `authorize` |
+| `TxDraft::waits` | dw-engine/src/send/mod.rs | `draft_waits` |
+| `TxDraft::waits_no_more` | dw-engine/src/send/mod.rs | `draft_waits` |
 | `TxDraft::wallet_id` | dw-engine/src/send/mod.rs | `bitrefill_gift_card_broadcast`, `cardsrelay_gift_card_broadcast`, `ctx_gift_card_broadcast`, `draft_wallet_id`, `gift_card_broadcast` |
 | `Vault::apply_passphrase_change` | dw-vault/src/vault.rs | `add_passphrase`, `change_passphrase`, `passphrase_to_pin`, `pin_to_passphrase`, `replace_lost_pin` |
 | `Vault::attach_policy_commitments` | dw-vault/src/vault.rs | excluded (vault): internal: the engine attaches the app database's policy commitments when it opens a session |
@@ -538,12 +552,14 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `Vault::grant_holds_key` | dw-vault/src/vault.rs | excluded (vault): internal: a Shielded move reads whether its grant holds its own key to set its ceiling of transitions |
 | `Vault::grant_identity_key_matches` | dw-vault/src/vault.rs | excluded (vault): internal: the engine's contact-request writes ask it before they redeem a grant (DP2-02); the UI sees the refusal |
 | `Vault::grant_purpose` | dw-vault/src/vault.rs | excluded (vault): internal: the engine reads a grant's purpose to bind it to a lease |
-| `Vault::grant_was_asked` | dw-vault/src/vault.rs | excluded (vault): internal: a write that hands over a username or tokens refuses a grant the signing window issued |
+| `Vault::grant_was_asked` | dw-vault/src/vault.rs | `send_route_start` |
 | `Vault::has_wallet_mnemonic` | dw-vault/src/vault/compat.rs | excluded (vault): internal: `WalletSummary.hasMnemonic` reports it |
 | `Vault::has_wallet_secret` | dw-vault/src/vault.rs | excluded (vault): internal: `WalletSummary.watchOnly` and `LockStatus.walletsWithSecrets` report it |
 | `Vault::hold_key` | dw-vault/src/vault.rs | excluded (vault): internal: key holds back the lease table's grants |
 | `Vault::hold_stashed_link` | dw-vault/src/vault/links.rs | excluded (vault): internal: the engine holds an open claim's link against the stash's expiry and eviction (DP5-03 D12); never a host's |
+| `Vault::hold_writes_for_test` | dw-vault/src/vault.rs | excluded (vault): test-only (`fault-inject`): keeps a change of the vault file under way |
 | `Vault::holds_nothing` | dw-vault/src/vault.rs | excluded (vault): internal: whether an open vault whose key the phone lost takes a new PIN; `device_unlock_status` reports that as `newPinDue` |
+| `Vault::is_writing` | dw-vault/src/vault.rs | excluded (vault): internal: what the app's quit waits for (`AppState::begin_quit`) |
 | `Vault::keep_signing_window_until_locked` | dw-vault/src/vault.rs | excluded (vault): internal: a phone's app keeps the window until the lock for every vault it opens (shell::vault_lock::window_lasts) |
 | `Vault::lock` | dw-vault/src/vault.rs | excluded (vault): internal: `lock` goes through NetworkSession::lock_vault, which revokes the leases around the vault's own lock |
 | `Vault::lock_for_mixing` | dw-vault/src/vault.rs | excluded (vault): internal: `autoLock` goes through NetworkSession::auto_lock_vault, which revokes the leases around it |

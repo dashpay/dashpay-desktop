@@ -2,11 +2,12 @@
 // filled in, its review following at once when the code names an amount; a contact link opens the
 // contact; an invitation, App Connect or WalletConnect link opens its flow, as the same link opened
 // from outside the app would (shellBridge.applyLink). A bare Dash or Platform address, or another
-// chain's, opens Send with it. Nothing is sent: the review and its confirm still run.
+// chain's, opens Send with it; another chain's link that names an amount goes on to its swap's review.
+// Nothing is sent: the review and its confirm still run.
 
 import type { Backend } from "../api/backend";
 import { errorMessage } from "../api/errorText";
-import { detectExternalCrypto, linkRefusal, payableAmong } from "../dex/address";
+import { asksExactly, detectExternalCrypto, linkRefusal, payableAmong } from "../dex/address";
 import { t } from "../i18n";
 import { applyLink, linkProblem } from "./shellBridge";
 import { openPayForm } from "./ui";
@@ -28,7 +29,8 @@ export async function routeScanned(api: ScanRouteApi, network: string, texts: re
     }
     const link = ANY_LINK.test(code);
     try {
-      if (link && !detectExternalCrypto(code)) {
+      const external = detectExternalCrypto(code);
+      if (link && !external) {
         const route = await api.routeLink(network, code);
         const why = linkProblem(route);
         if (why !== null) {
@@ -43,7 +45,7 @@ export async function routeScanned(api: ScanRouteApi, network: string, texts: re
       }
       const kind = link ? null : (await api.classifyAddress(network, code)).kind;
       if (kind === "core" || kind === "platform" || payableAmong(texts, code)) {
-        openPayForm({ payPrefill: { address: code, amount: null, label: null, message: null, username: null, memo: null } });
+        openPayForm({ payPrefill: { address: code, amount: null, label: null, message: null, username: null, memo: null }, payReview: external !== null && asksExactly(external) });
         return null;
       }
     } catch (e) {

@@ -1,6 +1,14 @@
 {
  "source": "regtest dashd /Dash Core:24.0.0/",
  "generator": "testdata/oracle/dashd/gen_compat_vectors.py",
+ "p2pk_wallet": {
+  "source": "Dash Core 24.0.0 on regtest, legacy HD wallet, keypool=1",
+  "ordinary": "walletdat/bdb_core24_p2pk_ordinary.dat",
+  "unspent": "walletdat/bdb_core24_p2pk_unspent.dat",
+  "spent": "walletdat/bdb_core24_p2pk_spent.dat",
+  "unspent_duffs": 50000000000,
+  "procedure": "Send 1 DASH to the wallet’s HD receive address and mine it. Use backupwallet for the ordinary snapshot. Mine one block to pk(pubkey) for the same key and 101 more blocks to the miner. Take the unspent snapshot. Send the entire balance to the miner with subtractfeefromamount, mine it, and take the spent snapshot."
+ },
  "wallets": [
   {
    "file": "walletdat/desc_plain.dat",

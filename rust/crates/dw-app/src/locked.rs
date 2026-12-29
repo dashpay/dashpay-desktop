@@ -97,8 +97,8 @@ pub(crate) const ALLOWED: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "sync goes on: a chain reset under way starts it again even if the wallet locked meanwhile",
-        &["start_spv"],
+        "sync goes on: a chain reset under way starts it again, and a restore's answer about its download holds or is taken back, even if the wallet locked meanwhile",
+        &["start_spv", "sync_wait", "answer_wifi", "wifi_import_ended"],
     ),
     (
         "links and the menus: a link is held until the unlock",
@@ -115,9 +115,10 @@ pub(crate) const ALLOWED: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "the device's own functions, Scan to pay's camera among them, which answer nothing of a wallet: a shared log goes to the phone's share sheet",
+        "the device's own functions, Scan to pay's camera and what the connection costs among them, which answer nothing of a wallet: a shared log goes to the phone's share sheet",
         &[
             "device_info",
+            "device_metered",
             "device_haptic",
             "device_share",
             "device_set_status_bar",
@@ -274,27 +275,91 @@ pub(crate) fn judge(state: &AppState, session: &Arc<NetworkSession>) -> Option<R
     first.ok().flatten().map(|first| Refusal { first })
 }
 
-/// An event for the page. Its amounts and its news go only to the window whose wallet it is about, open
-/// and not locked: any other learns that something changed, and the page reads it after the unlock.
-pub(crate) fn event<R: Runtime>(app: &impl Manager<R>, mut event: AppEvent) -> AppEvent {
-    let (AppEvent::Balances { network, .. } | AppEvent::DashPayNews { network, .. }) = &event
-    else {
-        return event;
+pub(crate) fn wallet_events_open<R: Runtime>(app: &impl Manager<R>, network: &str) -> bool {
+    app.try_state::<AppState>().is_some_and(|state| {
+        state.session_for_lock().is_some_and(|session| {
+            session.is_open()
+                && session.network().dir_name() == network
+                && !locked(&state, &session)
+        })
+    })
+}
+
+pub(crate) fn take_held_transactions(
+    state: &AppState,
+    session: &NetworkSession,
+) -> Result<Vec<crate::bridge::HeldTransaction>, AppError> {
+    if !session.is_open() || locked(state, session) {
+        return Err(refused());
+    }
+    Ok(state
+        .memory
+        .take_held_transactions(&session.network().dir_name()))
+}
+
+pub(crate) fn event<R: Runtime>(app: &impl Manager<R>, event: AppEvent) -> Option<AppEvent> {
+    use AppEvent::*;
+
+    let network = match &event {
+        SessionOpened { .. }
+        | SessionClosed { .. }
+        | SpvStateChanged { .. }
+        | Sync { .. }
+        | EventsOverflowed
+        | VaultLockState { .. }
+        | LockProgress { .. }
+        | ReceiveAddressChanged { .. }
+        | LockReconcileChanged { .. }
+        | HeldTransactionsReady { .. }
+        | WalletsChanged { .. }
+        | Rates => return Some(event),
+        Notice { network, .. } => network.as_deref(),
+        WalletCreated { network, .. }
+        | WalletRemoved { network, .. }
+        | WalletLoadChanged { network, .. }
+        | Balances { network, .. }
+        | HistoryChanged { network, .. }
+        | NewTransactions { network, .. }
+        | CoinJoin { network, .. }
+        | Platform { network, .. }
+        | Masternodes { network, .. }
+        | LeaseChanged { network, .. }
+        | MoveProgress { network, .. }
+        | AppConnectProgress { network, .. }
+        | DispatchResolved { network, .. }
+        | DashPayNews { network, .. }
+        | Governance { network, .. }
+        | Backups { network, .. } => Some(network.as_str()),
     };
-    let open = app.try_state::<AppState>().is_some_and(|state| {
-        let session = state.session_for_lock();
-        session.is_some_and(|s| s.network().dir_name() == *network && !locked(&state, &s))
+    let state = app.try_state::<AppState>();
+    let session = state.as_ref().and_then(|state| state.session_for_lock());
+    let current = session.as_ref().filter(|session| {
+        session.is_open() && network.is_none_or(|network| session.network().dir_name() == network)
     });
-    if open {
-        return event;
+    if let (Some(state), Some(session)) = (&state, current)
+        && !locked(state, session)
+    {
+        return Some(event);
     }
-    match &mut event {
-        AppEvent::Balances { balances, .. } => *balances = None,
-        AppEvent::DashPayNews { events, more, .. } => {
-            *more = more.saturating_add(u32::try_from(events.len()).unwrap_or(u32::MAX));
-            events.clear();
+    match event {
+        Notice { network, code, .. } => Some(Notice {
+            network,
+            code,
+            detail: String::new(),
+        }),
+        HistoryChanged { network, .. } if current.is_some() => {
+            Some(ReceiveAddressChanged { network })
         }
-        _ => {}
+        LeaseChanged { network, .. } | DispatchResolved { network, .. } if current.is_some() => {
+            Some(LockReconcileChanged { network })
+        }
+        WalletCreated { network, .. }
+        | WalletRemoved { network, .. }
+        | WalletLoadChanged { network, .. }
+            if current.is_none() =>
+        {
+            Some(WalletsChanged { network })
+        }
+        _ => None,
     }
-    event
 }

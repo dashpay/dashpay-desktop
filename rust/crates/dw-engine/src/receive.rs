@@ -691,7 +691,7 @@ impl NetworkSession {
             ReceivePool::Shielded => {
                 let address = self
                     .dashpay(wallet)
-                    .shielded_receive_address()
+                    .shielded_new_address()
                     .await
                     .map_err(|error| EngineError::Wallet(error.to_string()))?;
                 (Some(address.address), Some(false))
@@ -1055,7 +1055,9 @@ mod tests {
                 ))
                 .unwrap();
             assert_eq!(request.pool, pool);
-            assert_eq!(request.address, address);
+            // A Shielded request takes an address of its own, as a Dash one does.
+            assert_eq!(request.address == address, pool == ReceivePool::Platform);
+            let address = request.address.clone();
             assert_eq!(
                 request.include_username,
                 Some(pool == ReceivePool::Platform)

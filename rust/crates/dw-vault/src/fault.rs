@@ -29,7 +29,8 @@ pub enum Fault {
 
 static ARMED: Mutex<Vec<(PathBuf, Fault)>> = Mutex::new(Vec::new());
 
-/// Makes the next write of the vault in `dir` fail at `fault`, once.
+/// Makes the next write of the vault in `dir` fail at `fault`, once. Several for one
+/// vault strike in the order they were armed.
 pub fn arm(dir: &Path, fault: Fault) {
     ARMED
         .lock()
@@ -40,11 +41,11 @@ pub fn arm(dir: &Path, fault: Fault) {
 /// Whether `fault` was armed for `dir`; disarms it.
 pub(crate) fn take(dir: &Path, fault: Fault) -> bool {
     let mut armed = ARMED.lock().unwrap_or_else(|p| p.into_inner());
-    match armed.iter().position(|(d, f)| d == dir && *f == fault) {
-        Some(i) => {
+    match armed.iter().position(|(d, _)| d == dir) {
+        Some(i) if armed[i].1 == fault => {
             armed.remove(i);
             true
         }
-        None => false,
+        _ => false,
     }
 }

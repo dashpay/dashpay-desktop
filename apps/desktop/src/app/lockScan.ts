@@ -4,16 +4,20 @@
 // filled in, and Review and Confirm run as for any payment.
 //
 // Only a code that can be a payment is read: a `dash:` or `pay:` link (through the link router,
-// which parses it and touches no wallet) or a bare Core or Platform address (classified, as typed).
+// which parses it and touches no wallet), a bare Core or Platform address (classified, as typed), or another
+// chain's link or address, which Pay takes to a swap (read here, asking no service).
 // Any other code (an invitation, a contact, a web link) is not routed at all, so nothing is stashed
 // or opened while locked, and the lock screen says it was not a payment request.
 
 import type { Backend } from "../api/backend";
 import type { PaymentRequestLink } from "../api/generated/types";
+import { payableAmong } from "../dex/address";
 import type { PayPrefill } from "./ui";
 
 const PAY_LINK = /^(dash|pay):/i;
 const ANY_LINK = /^[a-z][a-z0-9+.-]*:/i;
+
+const bare = (address: string): LockScanResult => ({ kind: "pay", prefill: { address, amount: null, label: null, message: null, username: null, memo: null } });
 
 export type LockScanResult = { kind: "pay"; prefill: PayPrefill } | { kind: "request"; request: PaymentRequestLink } | { kind: "none" };
 
@@ -32,8 +36,8 @@ export async function paymentOf(b: Pick<Backend, "routeLink" | "classifyAddress"
         if (route.kind === "paymentRequest") return { kind: "request", request: route.request };
       } else if (!ANY_LINK.test(code)) {
         const kind = (await b.classifyAddress(network, code)).kind;
-        if (kind === "core" || kind === "platform") return { kind: "pay", prefill: { address: code, amount: null, label: null, message: null, username: null, memo: null } };
-      }
+        if (kind === "core" || kind === "platform" || payableAmong(texts, code)) return bare(code);
+      } else if (payableAmong(texts, code)) return bare(code);
     } catch {
       // Not readable as a payment: the next code, else "not a payment request".
     }

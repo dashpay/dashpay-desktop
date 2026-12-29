@@ -83,6 +83,7 @@ codes! {
         WalletSecretExists = "vault.wallet_secret_exists",
         OsStoreUnavailable = "vault.os_store_unavailable",
         Corrupt = "vault.corrupt",
+        ChangeUnclear = "vault.change_unclear",
     }
 }
 
@@ -133,6 +134,7 @@ impl From<VaultError> for AppError {
             V::Corrupt(_) => (VaultCode::Corrupt.into(), None),
             V::InvalidArgument(_) => (EngineCode::InvalidArgument.into(), None),
             V::Storage(_) => (EngineCode::Storage.into(), None),
+            V::ChangeUnclear(_) => (VaultCode::ChangeUnclear.into(), None),
             V::NotImplemented(_) => (EngineCode::NotImplemented.into(), None),
             V::Internal(_) => (EngineCode::Internal.into(), None),
         };

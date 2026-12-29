@@ -4937,6 +4937,7 @@ async fn mixing_loop(
     mut stop: watch::Receiver<bool>,
 ) {
     use dw_coinjoin::denoms::{AUTO_TIMEOUT_MAX, AUTO_TIMEOUT_MIN};
+    let mut failed = None;
     let mut next_run = AUTO_TIMEOUT_MIN;
     let mut tick = 0u64;
     loop {
@@ -4981,8 +4982,13 @@ async fn mixing_loop(
             .unwrap_or_else(|p| p.into_inner())
             .expire(now_secs() as i64);
         if tick >= next_run {
-            if let Err(e) = this.auto_denominate(wallet_id).await {
-                tracing::warn!(%wallet_id, error = %e, "CoinJoin step failed");
+            let step = this.auto_denominate(wallet_id).await;
+            // Tried again every few seconds: a reason that goes on is told once.
+            let told = std::mem::replace(&mut failed, step.as_ref().err().map(|e| e.to_string()));
+            if let Err(e) = step {
+                if told != failed {
+                    tracing::warn!(%wallet_id, error = %e, "CoinJoin step failed");
+                }
                 if matches!(e, EngineError::CoinJoin(CoinJoinFailure::VaultLocked)) {
                     this.halt_mixing(wallet_id, StopReason::VaultLocked);
                     this.refresh_coinjoin_status(wallet_id).await;
@@ -5446,7 +5452,7 @@ mod tests {
     }
 
     #[test]
-    fn late_verified_lock_restores_a_forked_out_coinjoins_rounds() {
+    fn a_forked_out_coinjoin_keeps_its_rounds() {
         use crate::history::ForkRestorations;
         use key_wallet::transaction_checking::BlockInfo;
 
@@ -5508,10 +5514,7 @@ mod tests {
                     .rounds
             };
             let mark = session.hub.coin_mark(&f.wallet);
-            assert_eq!(
-                rounds_of(session.read_mix_view(f.wallet).await.unwrap()),
-                rounds::ROUNDS_UNKNOWN_TX,
-            );
+            assert_eq!(rounds_of(session.read_mix_view(f.wallet).await.unwrap()), 0);
             let (restored, _) =
                 history.note_instant_lock(&coin.txid, Some(&[previous]), |_| false, |_| false);
             assert_eq!(restored, vec![f.wallet]);

@@ -131,7 +131,7 @@ const SYNCING: SyncStatus = {
   tipTime: 1_700_000_000,
   chainlockHeight: 1000,
   connectedPeers: 8,
-  secondsSinceProgress: 0,
+  secondsSinceProgress: 0, stuck: false,
 };
 
 const UNLOCKED = {

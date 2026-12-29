@@ -148,7 +148,7 @@ test("from the lock event on, before the status says locked, the window holds an
   expect(errors).toEqual([]);
 });
 
-test("a payment that arrives between the lock event and the status read is looked up only after the unlock", async ({ page }) => {
+test("a payment event already in transit at lock is looked up only after the unlock", async ({ page }) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("locked", "light"));
   await unlock(page);
@@ -364,7 +364,7 @@ for (const gate of ["pending", "refused"] as const) {
   });
 }
 
-test("a payment's lookup that answers after the vault locked again is read again at the next unlock", async ({ page }) => {
+test("an in-transit payment's lookup that answers after a second lock is read again at unlock", async ({ page }) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("locked", "light"));
   await page.getByTestId("lock-field").waitFor();
@@ -372,7 +372,13 @@ test("a payment's lookup that answers after the vault locked again is read again
   await unlock(page);
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "lock" }));
   await page.getByTestId("lock-field").waitFor();
-  const paidTo = await page.evaluate(() => window.__dwFixture!.receivePayment(123_456_789));
+  const paidTo = await page.evaluate(() => {
+    const f = window.__dwFixture!;
+    const address = f.receivePayment(123_456_789);
+    const wallet = f.world.wallets[0];
+    f.emit({ kind: "newTransactions", network: f.world.launch.network.dirName, walletId: wallet.summary.walletId, txids: [wallet.rows[0].txid], live: [true], count: 1, catchUp: false });
+    return address;
+  });
   const release = await page.evaluateHandle(() => window.__dwFixture!.hold("tx_notices"));
   await unlock(page);
   await expect.poll(async () => (await calls(page)).filter((c) => c === "tx_notices")).toEqual(["tx_notices"]);

@@ -222,8 +222,8 @@ test.describe("a payment whose Dash was used, with no sign that it arrived", () 
     await open(page, "shielded-payment-unconfirmed");
     const lines = page.getByTestId("pending-unconfirmed");
     await expect(lines).toHaveCount(2);
-    await expect(lines.nth(0)).toContainText(/Can't confirm @bob got your 0\.50\d* tDASH\. The Dash was used, so don't pay again before asking @bob if it arrived\./);
-    await expect(lines.nth(1)).toContainText(/Can't confirm your payment of 0\.25\d* tDASH arrived\..*before asking the recipient\./);
+    await expect(lines.nth(0)).toContainText(/Can't confirm @bob got your 0\.50* tDASH\. The Dash was used, so don't pay again before asking @bob if it arrived\./);
+    await expect(lines.nth(1)).toContainText(/Can't confirm your payment of 0\.250* tDASH arrived\..*before asking the recipient\./);
     const hide = page.getByTestId("pending-unconfirmed-action");
     await expect(hide).toHaveText(["Hide", "Hide"]);
     await hide.nth(0).click();
@@ -244,8 +244,26 @@ test.describe("a payment whose Dash was used, with no sign that it arrived", () 
     await page.getByTestId("pending-unconfirmed-action").nth(0).click();
     await expect(page.getByTestId("pending-unconfirmed")).toHaveCount(1);
     await page.locator(`[data-txid="${"c0ffee05".repeat(8)}"]`).first().click();
-    await expect(page.getByTestId("tx-detail-unconfirmed")).toHaveText("The Dash was used, so don't pay again before asking @bob if it arrived.");
+    await expect(page.getByTestId("tx-detail-unconfirmed")).toContainText(/Did @bob get your earlier payment of 0\.50* tDASH\?/);
     await expect(page.getByTestId("tx-detail-status")).toHaveText("Not confirmed");
+    // What left the wallet, and what of it was the Shielded fee: the rest is what @bob gets, and the network fee under Details.
+    await expect(page.getByTestId("tx-detail-amount")).toHaveText(/0\.50010226/);
+    await expect(page.getByTestId("tx-detail-shielded-fee")).toHaveText(/^Shielded fee\s*0\.0001 tDASH$/);
+  });
+
+  test("where the pool's fee is not known, no amount is said to have reached them", async ({ page }) => {
+    await open(page, "shielded-payment-unconfirmed");
+    await page.evaluate(() => {
+      const f = window.__dwFixture!;
+      f.world.pending.shielded!.poolFeeUnknown = true;
+      f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
+    });
+    const lines = page.getByTestId("pending-unconfirmed");
+    await expect(lines.nth(0)).toContainText("Not confirmed The Dash was used, so don't pay again before asking @bob if it arrived.");
+    await expect(lines.nth(1)).toContainText("Not confirmed The Dash was used, so don't pay again before asking the recipient if it arrived.");
+    await page.locator(`[data-txid="${"c0ffee05".repeat(8)}"]`).first().click();
+    await expect(page.getByTestId("tx-detail-unconfirmed")).toContainText("Did @bob get your earlier payment? The app can't tell");
+    await expect(page.getByTestId("tx-detail-shielded-fee")).toHaveCount(0);
   });
 });
 

@@ -101,7 +101,7 @@ use serde::{Deserialize, Serialize};
 
 use super::errors::{PlatformError, ShieldedError};
 use super::flows::{BudgetPurpose, FlowKind};
-use super::incoming::{HandedStep, MovePurchase, PurchaseLink};
+use super::incoming::{HandedStep, MovePurchase, PurchaseLink, still_stops};
 use super::lease::{Lease, LeaseError};
 use super::payment_sync::MovePurpose;
 use super::registration::grant_cap;
@@ -111,7 +111,7 @@ use super::shielded::{
     UnresolvedSpend, UnshieldToPlatformOutcome,
 };
 use super::shielded_bound as bound;
-use super::shielded_pool::{self as pool, MEMO_BYTES, MIN_ACTIONS, Quoting, ShieldedLib, To};
+use super::shielded_pool::{self as pool, MEMO_BYTES, MIN_ACTIONS, ShieldedLib, To};
 use super::withdrawal::{Rules, expected_duffs};
 use crate::{EngineError, NetworkSession, WalletId};
 
@@ -171,13 +171,6 @@ impl ShieldedMoveTo {
         match self {
             Self::Core => ShieldedFeeKind::Withdrawal,
             Self::Platform => ShieldedFeeKind::Unshield,
-        }
-    }
-
-    fn quoting(self, purpose: MovePurpose) -> Quoting<'static> {
-        match self {
-            Self::Core => Quoting::Withdraw(Some(purpose)),
-            Self::Platform => Quoting::Unshield,
         }
     }
 }
@@ -1272,9 +1265,73 @@ fn purchases_of(rows: Vec<(String, Option<String>)>) -> HashMap<String, MovePurc
         .collect()
 }
 
+/// The transitions handed to the library of every move made for a payment, as
+/// [`made_for`] names those of one. A record that does not read names none.
+pub(super) async fn made_for_any(
+    session: &NetworkSession,
+    wallet: WalletId,
+) -> Result<Vec<HandedStep>, ShieldedError> {
+    let scope = scope(wallet);
+    let (mut purchases, rows, forged) = session
+        .appdb_op(move |db| {
+            let purchases = purchases_of(db.settings_with_prefix_lossy(&scope, PURCHASE_PREFIX)?);
+            if purchases.is_empty() {
+                return Ok(Default::default());
+            }
+            let rows = db.settings_with_prefix_lossy(&scope, MOVE_PREFIX)?;
+            let forged = db.settings_with_prefix_lossy(&scope, FORGED_PREFIX)?;
+            Ok((purchases, rows, forged))
+        })
+        .await
+        .map_err(engine)?;
+    let forged: HashSet<&str> = (forged.iter())
+        .map(|(key, _)| &key[FORGED_PREFIX.len()..])
+        .collect();
+    let network = session.vault().network();
+    Ok((rows.into_iter())
+        .filter_map(|(key, raw)| {
+            let id = &key[MOVE_PREFIX.len()..];
+            let purchase = purchases.remove(id)?;
+            let stored = readable(id, raw?, forged.contains(id)).ok()?;
+            handed_steps(network, &stored.record, &purchase).ok()
+        })
+        .flatten()
+        .collect())
+}
+
+/// `record`'s transitions handed to the library, as made for `purchase`. One
+/// noted planned again took no notes: a later spend of them is another's.
+fn handed_steps(
+    network: dashcore::Network,
+    record: &MoveRecord,
+    purchase: &MovePurchase,
+) -> Result<Vec<HandedStep>, ShieldedError> {
+    let script = pool::core_address(network, &record.address)?.script_pubkey();
+    let sent = |step: &MoveStep| match step.noted {
+        StepNote::Done | StepNote::Pending => Some(true),
+        StepNote::Sending => Some(false),
+        StepNote::Planned | StepNote::Refused { .. } => None,
+    };
+    Ok((record.steps.iter())
+        .filter_map(|step| {
+            Some(HandedStep {
+                sent: sent(step)?,
+                link: PurchaseLink::of_step(
+                    purchase.clone(),
+                    &script,
+                    step.credits,
+                    record.created_at,
+                ),
+                notes: step.notes.iter().filter_map(|n| id_of(n)).collect(),
+                activity: step.activity.as_deref().and_then(id_of),
+            })
+        })
+        .collect())
+}
+
 /// The transitions handed to the library of the moves made for the gift card
-/// order hashed `order`. One noted planned again took no notes: a later spend
-/// of them is another's. A record of theirs that does not read fails the call.
+/// order hashed `order` ([`handed_steps`]). A record of theirs that does not
+/// read fails the call, for a day ([`still_stops`]).
 pub(super) async fn made_for(
     session: &NetworkSession,
     wallet: WalletId,
@@ -1290,32 +1347,19 @@ pub(super) async fn made_for(
         return Ok(Vec::new());
     }
     let all = records(session, wallet).await?;
-    if all.other.iter().any(|o| ids.contains_key(&o.id)) {
+    let now = crate::coins::now_secs();
+    let stops = |o: &Other| still_stops(o.created_at, now);
+    if (all.other.iter()).any(|o| ids.contains_key(&o.id) && stops(o)) {
         return Err(PlatformError::Storage {
-            detail: "an unreadable record of a gift card order's move".into(),
+            detail: "an unreadable record of a payment's move".into(),
         }
         .into());
     }
+    let network = session.vault().network();
     let mut out = Vec::new();
     for record in all.known.into_iter().map(|s| s.record) {
-        let Some(purchase) = ids.get(&record.id) else {
-            continue;
-        };
-        let script =
-            pool::core_address(session.vault().network(), &record.address)?.script_pubkey();
-        for step in &record.steps {
-            let sent = match step.noted {
-                StepNote::Done | StepNote::Pending => true,
-                StepNote::Sending => false,
-                StepNote::Planned | StepNote::Refused { .. } => continue,
-            };
-            let at = record.created_at;
-            out.push(HandedStep {
-                link: PurchaseLink::of_step(purchase.clone(), &script, step.credits, at),
-                notes: step.notes.iter().filter_map(|n| id_of(n)).collect(),
-                activity: step.activity.as_deref().and_then(id_of),
-                sent,
-            });
+        if let Some(purchase) = ids.get(&record.id) {
+            out.extend(handed_steps(network, &record, purchase)?);
         }
     }
     Ok(out)
@@ -1526,12 +1570,13 @@ enum NotOwn {
 async fn destination(
     lib: &impl ShieldedLib,
     record: &MoveRecord,
+    purpose: MovePurpose,
 ) -> Result<Result<To, NotOwn>, ShieldedError> {
     Ok(match record.to {
         ShieldedMoveTo::Core => match pool::core_address(lib.network(), &record.address) {
             Err(_) => Err(NotOwn::Never),
             Ok(address) if lib.owns_core_address(&address).await? => {
-                Ok(To::Core(address, record.purchase.clone()))
+                Ok(To::Core(address, Some(purpose), record.purchase.clone()))
             }
             Ok(_) => Err(NotOwn::Unresolved),
         },
@@ -1552,6 +1597,14 @@ fn noted(record: &MoveRecord, i: usize, note: StepNote, activity: Option<String>
         after.steps[i].activity = activity;
     }
     after
+}
+
+/// The sync or a rescan refused it: nothing of it left the wallet.
+pub(super) fn held_back(e: &ShieldedError) -> bool {
+    matches!(
+        e,
+        ShieldedError::Platform(PlatformError::SyncNotReady { .. })
+    )
 }
 
 /// Whether a refusal may still go through ([`pool::send_armed`]): such a
@@ -1748,13 +1801,13 @@ async fn run(
     )
     .await;
     if let Some(lease) = held {
-        let unsent = ran.as_ref().ok().map(|r| unsent(&r.record));
-        give_back(
-            session,
-            &lease,
-            vault_grant.then_some(grant.as_str()),
-            unsent,
-        );
+        if vault_grant && ran.as_ref().is_err_and(held_back) {
+            session.give_back_unused(&lease, &grant);
+        } else {
+            let unsent = ran.as_ref().ok().map(|r| unsent(&r.record));
+            let grant = vault_grant.then_some(grant.as_str());
+            give_back(session, &lease, grant, unsent);
+        }
     }
     ran
 }
@@ -1852,7 +1905,10 @@ async fn run_steps(
             }
         };
         let kind = record.to.kind();
-        let to = match destination(lib, &record).await {
+        // Asked with the first transition alone: a move cut after it would leave
+        // the payment short even once the sync runs again.
+        let purpose = if first { purpose } else { MovePurpose::Own };
+        let to = match destination(lib, &record, purpose).await {
             Ok(Ok(to)) => to,
             Ok(Err(why)) => {
                 // Stopped for good only for an address that is never the
@@ -1903,14 +1959,11 @@ async fn run_steps(
                 _ => Err(ShieldedError::CoinsChanged),
             }
         };
-        // Asked with the first transition alone: a move cut after it would leave
-        // the payment short even once the sync runs again.
-        let purpose = if first { purpose } else { MovePurpose::Own };
         let armed = pool::arm_checked(
             session,
             wallet,
             lib,
-            (step.credits, record.to.quoting(purpose)),
+            (step.credits, to.quoting()),
             &grant,
             FlowKind::ShieldedSpend,
             Some((step.account, check)),
@@ -2183,7 +2236,7 @@ pub(crate) async fn start(
     (confirmed, purpose): (bool, MovePurpose),
 ) -> Result<ShieldedMoveOutcome, ShieldedError> {
     if to == ShieldedMoveTo::Core {
-        session.check_move(purpose)?;
+        session.check_move(wallet, purpose).await?;
     }
     pool::unhooked(lib).await?;
     let ceiling = grant_ceiling(session, wallet, grant).await;
@@ -2292,7 +2345,7 @@ pub(crate) async fn finish(
     if view.state != ShieldedMoveState::Unfinished {
         return outcome(lib, Ran::of(stored.record)).await;
     }
-    match destination(lib, &stored.record).await? {
+    match destination(lib, &stored.record, MovePurpose::Own).await? {
         Ok(_) => {}
         Err(why) => {
             if why == NotOwn::Never {
@@ -2523,7 +2576,7 @@ pub(crate) async fn views(
         // whose address could not be read keeps its Finish, which reads it
         // again.
         let (own, resolving) = if unfinished {
-            match destination(lib, &r).await {
+            match destination(lib, &r, MovePurpose::Own).await {
                 Ok(Ok(_)) | Err(_) => (true, false),
                 Ok(Err(NotOwn::Never)) => {
                     r.dismissed = true;

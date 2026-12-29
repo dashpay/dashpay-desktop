@@ -41,7 +41,6 @@ export const receive = {
   },
   shielded: {
     title: "Your Shielded address",
-    tokenHint: "Share this address to receive Shielded tokens. Add the token by ID so your wallet can find it.",
   },
   /** A payment to the code on show, said in its place on a phone. */
   moment: {

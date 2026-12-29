@@ -74,7 +74,7 @@ changed)
   old=$(git rev-parse --verify "${2:?OLD}^{commit}") new=$(git rev-parse --verify "${3:?NEW}^{commit}")
   [[ -z "${4:-}" || "$4" == --phones ]] || { echo "unknown option: $4" >&2; exit 2; }
   # A constant can have moved since: the lists of both versions count, and the one here. Where they disagree, "stored" wins
-  # over "phone", and that over "-": no single line in one of them can switch the wait off.
+  # over "phone", and that over "-": no single line in one of them can hide a change.
   here=$(entries < "$list") || die "cannot read $list"
   [[ -n "$here" ]] || die "$list is empty"
   has "$new" "$list" || die "$3 has no $list, so nothing says what it stores"

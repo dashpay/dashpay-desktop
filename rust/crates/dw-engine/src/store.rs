@@ -298,6 +298,7 @@ impl PlatformWalletPersistence for WalletStore {
                 && let Some(replay) = replay()
             {
                 replay.note_store_failed(WalletId(wallet_id));
+                self.forks.followed.forget(WalletId(wallet_id));
             }
             return Err(PersistenceError::LockPoisoned);
         }
@@ -367,6 +368,7 @@ impl PlatformWalletPersistence for WalletStore {
             tracing::error!(wallet = %WalletId(wallet_id), error = %e, "a batch with a fork is not stored: the records the fork replaced could not be marked");
             if let Some(replay) = replay() {
                 replay.note_store_failed(WalletId(wallet_id));
+                self.forks.followed.forget(WalletId(wallet_id));
             }
             return Err(PersistenceError::backend(e));
         }
@@ -376,6 +378,7 @@ impl PlatformWalletPersistence for WalletStore {
         {
             tracing::error!(wallet = %WalletId(wallet_id), error = %e, "a batch is not stored: the replay's start could not be lowered to it");
             replay.note_store_failed(WalletId(wallet_id));
+            self.forks.followed.forget(WalletId(wallet_id));
             return Err(PersistenceError::backend(e));
         }
         // Stored with the rewind it vouches for, before that is told as done.
@@ -396,9 +399,12 @@ impl PlatformWalletPersistence for WalletStore {
             }
         }
         let mined = crate::fork_marks::mined_again(&changeset);
+        let fork = (changeset.core.as_ref()).and_then(|c| c.block_spends_truncated_above);
+        let height = (changeset.core.as_ref()).and_then(|c| c.synced_height);
         let spends = (changeset.core.as_ref()).is_some_and(|c| {
             !c.block_spends.is_empty() || c.block_spends_truncated_above.is_some()
         });
+        let block_spends = (changeset.core.as_ref()).map_or(Vec::new(), |c| c.block_spends.clone());
         // A claim sweep's note lands before the sweep itself (#797): a stop
         // after the sweep is saved still has the note, and a note written
         // for a sweep that then fails names a parent the store still holds.
@@ -406,6 +412,7 @@ impl PlatformWalletPersistence for WalletStore {
         if let Err(e) = self.inner.store(wallet_id, changeset) {
             if core && let Some(replay) = replay() {
                 replay.note_store_failed(WalletId(wallet_id));
+                self.forks.followed.forget(WalletId(wallet_id));
             }
             return Err(e);
         }
@@ -416,6 +423,10 @@ impl PlatformWalletPersistence for WalletStore {
         #[cfg(test)]
         hold_lock(LockHold::Stored);
         self.forks.after_store(wallet_id, mined);
+        self.forks.note_block_spends(wallet_id, fork, &block_spends);
+        let highest = replay().and_then(|r| r.highest_commit(WalletId(wallet_id)));
+        self.forks
+            .follow(wallet_id, fork, committed, highest.max(height));
         if swept && let Some(notify) = self.sweep_committed.get() {
             notify(WalletId(wallet_id), &released);
         }

@@ -62,7 +62,7 @@ export function UpdatesCard() {
           >
             {t("settings.updates.auto")}
           </SwitchRow>
-          <Hint>{t("settings.updates.autoHint")}</Hint>
+          <Hint>{t(status?.channel === "candidate" ? "settings.updates.autoHintCandidates" : "settings.updates.autoHint")}</Hint>
           {(view.kind === "idle" || view.kind === "checking" || view.kind === "upToDate" || view.kind === "found") && (
             <div className="settings-row">
               <DashButton variant="tintedBlue" size="small" data-testid="settings-updates-check" disabled={model.busy} onClick={() => void model.check()}>

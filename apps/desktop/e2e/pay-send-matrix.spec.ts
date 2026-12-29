@@ -563,6 +563,44 @@ for (const theme of FUNCTIONAL_THEMES) {
     }
   });
 
+  for (const from of ["core", "platform"] as const)
+    test(`SEND-MATRIX a payment whose figures were refused behind its review is worked out again once the review is closed, from ${from} (${theme})`, async ({ page }) => {
+      const [quote, pay] = from === "core" ? (["shield_payment_quote", "shield_payment"] as const) : (["send_route_quote", "send_route_start"] as const);
+      const asked = () => page.evaluate((quote) => window.__dwFixture!.calls.filter((c) => c === quote).length, quote);
+      await payTo(page, "shielded-empty", theme, from === "core" ? ADDRESSES.shielded : ADDRESSES.core, "0.1");
+      await page.getByTestId(`pay-from-${from}`).getByRole("radio").check();
+      const review = page.getByTestId("pay-continue");
+      const sheet = page.getByTestId("pay-route-sheet");
+      await expect(review).toBeEnabled();
+      const before = await asked();
+      const refuse = async (cls: "feature" | "budget") => {
+        await review.click();
+        await page.evaluate(([pay, cls]) => window.__dwFixture!.fail(pay, cls), [pay, cls] as const);
+        await authorize(page, page.getByTestId("pay-route-go"));
+        await expect(page.getByTestId("pay-route-refused")).toBeVisible();
+        expect(await asked()).toBe(before);
+      };
+      // Closed without a payment, or refused for another reason: the figures still hold, and the payment can be tried again.
+      for (const act of [() => review.click(), () => refuse("feature")]) {
+        await act();
+        await page.getByTestId("pay-route-back").click();
+        await expect(sheet).toHaveCount(0);
+        await expect(review).toBeEnabled();
+        await page.waitForTimeout(400);
+        expect(await asked()).toBe(before);
+      }
+      await refuse("budget");
+      const release = await page.evaluateHandle((quote) => window.__dwFixture!.hold(quote, undefined, true), quote);
+      await page.getByTestId("pay-route-back").click();
+      await expect(sheet).toHaveCount(0);
+      await expect(review).toBeDisabled();
+      await expect.poll(asked).toBe(before + 1);
+      await release.evaluate((r) => r());
+      await expect(review).toBeEnabled();
+      await page.waitForTimeout(400);
+      expect(await asked()).toBe(before + 1);
+    });
+
   test(`SEND-MATRIX chosen coins that cannot pay a Shielded address say why, and the choice changes in place (${theme})`, async ({ page }) => {
     // Chosen for a payment that takes both. The one still unconfirmed cannot fund the lock.
     await chooseCoins(page, theme, ["0.19698287", "0.2"]);

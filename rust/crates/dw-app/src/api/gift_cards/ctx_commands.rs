@@ -809,9 +809,7 @@ pub(super) async fn ctx_order_details(
         None
     };
     let redeem_url = if matches!(status, CtxOrderStatus::Fulfilled) {
-        data.redeem_url
-            .as_deref()
-            .and_then(super::claim_url)
+        super::redeem_page(data.redeem_url.as_deref(), data.card_number.as_deref())
             .and_then(|u| u.domain().map(str::to_owned))
     } else {
         None
@@ -888,10 +886,7 @@ pub(super) async fn ctx_open_claim(
     if !matches!(ctx_order_status(&data.status), CtxOrderStatus::Fulfilled) {
         return Err(fail("CTX has not completed this gift card."));
     }
-    let url = data
-        .redeem_url
-        .as_deref()
-        .and_then(super::claim_url)
+    let url = super::redeem_page(data.redeem_url.as_deref(), data.card_number.as_deref())
         .filter(|url| url.domain() == Some(host.as_str()))
         .ok_or_else(|| {
             fail("The redemption link changed or is unavailable. Refresh the order.")

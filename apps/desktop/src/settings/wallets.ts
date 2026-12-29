@@ -382,6 +382,11 @@ export class WatchOnlyModel extends Model {
     super();
   }
 
+  /** Shows why it did not begin. */
+  refuse(message: string) {
+    this.#fail(message);
+  }
+
   async add(xpub: string, nameText: string) {
     if (this.working) return;
     const name = optionalName(nameText);

@@ -36,7 +36,7 @@ test("capture the README product tour", async ({ page }) => {
   await open(page, "dashpay-registered", "dark");
   await page.getByTestId("sidebar-pay").click();
   await expect(page.getByTestId("page-pay")).toBeVisible();
-  await capture(page, "pay-dark");
+  await capture(page, "send-dark");
 
   await open(page, "dashpay-registered", "dark");
   await page.getByTestId("sidebar-contacts").click();
@@ -71,12 +71,13 @@ test("capture the README product tour", async ({ page }) => {
   await page.getByTestId("explore-scope-all").click();
   await page.getByTestId("explore-my-cards").click();
   await page.getByTestId("gift-accounts-toggle").click();
-  await page.getByLabel("Email", { exact: true }).fill("alice@example.invalid");
-  await page.getByLabel("I accept the PiggyCards terms and conditions").check();
-  await page.getByRole("button", { name: "Send email code" }).click();
-  await page.getByLabel("Email code", { exact: true }).fill("123456");
-  await page.getByRole("button", { name: "Verify email" }).click();
-  await page.getByTestId("piggy-account-panel").getByRole("button", { name: "Sign out" }).waitFor();
+  const piggy = page.getByTestId("piggy-account-panel");
+  await piggy.getByLabel("Email", { exact: true }).fill("alice@example.invalid");
+  await piggy.getByLabel("I accept the PiggyCards terms and conditions").check();
+  await piggy.getByRole("button", { name: "Send email code" }).click();
+  await piggy.getByLabel("Email code", { exact: true }).fill("123456");
+  await piggy.getByRole("button", { name: "Verify email" }).click();
+  await piggy.getByRole("button", { name: "Sign out" }).waitFor();
   await page.getByTestId("gift-accounts-drawer").getByRole("button", { name: "Close", exact: true }).click();
   await page.getByTestId("explore-my-cards-back").click();
   const hudson = page.locator('[data-testid="explore-merchant-row"][data-gift-key="hudson market"]');
@@ -85,6 +86,10 @@ test("capture the README product tour", async ({ page }) => {
   await page.getByTestId("gift-mode-fixed").click();
   await page.getByTestId("gift-amount-2500").click();
   await expect(page.getByTestId("gift-summary")).toBeVisible();
+  await page.getByRole("button", { name: "Continue to payment" }).evaluate((button) => {
+    button.style.scrollMarginBottom = "8px";
+    button.scrollIntoView({ block: "end" });
+  });
   await capture(page, "gift-cards-dark");
 
   await open(page, "coinjoin-mixing", "dark");
@@ -100,6 +105,7 @@ test("capture the README product tour", async ({ page }) => {
   await capture(page, "masternodes-dark");
 
   await open(page, "dashpay-two-wallets", "dark");
+  await expect(page.getByTestId("hero")).toBeVisible();
   await page.getByTestId("toolbar-wallet-picker").click();
   await expect(page.getByTestId("toolbar-wallet-menu")).toBeVisible();
   await capture(page, "multi-wallet-dark");

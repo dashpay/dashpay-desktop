@@ -29,6 +29,7 @@ import { DashButton } from "./basics";
 import { splitLastWords } from "./sheetTitle";
 import { lastSheetOpened, sheetCovered, sheetOpened, watchSheets } from "./sheetOrder";
 import { appAway, giveWay, leaveBehind } from "./sheetExit";
+import { holdPinKeys } from "./sheetArrival";
 import { leavePlace, morphInto, stepTravels, takePlace } from "./sheetMorph";
 import { markAt, markSays, type StepSummary } from "./stepSummary";
 
@@ -588,7 +589,7 @@ export function Sheet({
   /** A flow of steps (a wizard): on a phone the sheet takes one height, the screen's, from its first
    * step to its last, and each step scrolls inside it. */
   stepped?: boolean;
-  /** Another sheet (for example the pre-release notice or About) covers this one: no focus, hidden from assistive tech. */
+  /** Another sheet covers this one: no focus, hidden from assistive tech. */
   inert?: boolean;
   /** Where focus goes on close, instead of the element focused at open (gone, or `<body>`
    * when one sheet replaced another). */
@@ -697,8 +698,10 @@ export function Sheet({
     took.current ??= compact && takesPlaceOf ? takePlace(takesPlaceOf) : null;
     giveWay();
     const endTravel = el && took.current !== null ? morphInto(el, took.current) : undefined;
+    const endHold = el && compact ? holdPinKeys(el) : undefined;
     return () => {
       endTravel?.();
+      endHold?.();
       if (el) dropSelectionIn(el, el.ownerDocument.getSelection());
       if (el && leaves.current && !appAway()) leavePlace(testId, el);
       // On a phone a copy slides it back down, if it opted in (sheetExit.ts).
