@@ -18,14 +18,16 @@ child_pids=()
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
-  for pid in "${child_pids[@]}"; do
-    if kill -0 "$pid" 2>/dev/null; then
-      kill "$pid" 2>/dev/null || true
-    fi
-  done
-  for pid in "${child_pids[@]}"; do
-    wait "$pid" 2>/dev/null || true
-  done
+  if ((${#child_pids[@]})); then
+    for pid in "${child_pids[@]}"; do
+      if kill -0 "$pid" 2>/dev/null; then
+        kill "$pid" 2>/dev/null || true
+      fi
+    done
+    for pid in "${child_pids[@]}"; do
+      wait "$pid" 2>/dev/null || true
+    done
+  fi
   rm -rf "$work"
   exit "$status"
 }
@@ -3747,9 +3749,11 @@ check "stable-gate.sh: its own tests pass" '"$here/../release/stable-gate-test.s
 # These suites each use their own throwaway repository and fake GitHub state. Start them together so the long
 # promotion and ship checks share this job's runner instead of holding the other up.
 "$here/../release/promotion-test.sh" > "$work/promotion-test.out" 2>&1 & promotion_pid=$!
+child_pids[${#child_pids[@]}]=$promotion_pid
 "$here/../release/signed-files-test.sh" > "$work/signed-files-test.out" 2>&1 & signed_files_pid=$!
+child_pids[${#child_pids[@]}]=$signed_files_pid
 "$here/../release/ship-test.sh" > "$work/ship-test.out" 2>&1 & ship_pid=$!
-child_pids=("$promotion_pid" "$signed_files_pid" "$ship_pid")
+child_pids[${#child_pids[@]}]=$ship_pid
 if wait "$promotion_pid"; then promotion_status=0; else promotion_status=$?; fi
 if wait "$signed_files_pid"; then signed_files_status=0; else signed_files_status=$?; fi
 if wait "$ship_pid"; then ship_status=0; else ship_status=$?; fi
