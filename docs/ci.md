@@ -521,7 +521,7 @@ shards. A pull request that changes no UI passes without running them. Main runs
 dispatches call the full four-shard suite, and the four-hourly main schedule keeps post-merge coverage when no merge
 follows. WebKit
 and visual baselines remain nightly coverage.
-In `nightly.yml`, `ui-playwright-webkit` runs the WebKit suite in two shards (`--project=webkit`), plus the
+In `nightly.yml`, `ui-playwright-webkit` runs the WebKit suite in three shards (`--project=webkit`), plus the
 Chromium visual baselines (`DW_VISUAL=1 e2e/visual.spec.ts`, blocking) and `scripts/guard-negative-control.sh`
 on shard 1.
 
@@ -612,7 +612,7 @@ So, trimming only (no new runners):
 | Platform fee bounds (#2687) | `ci/github/fee-bounds.sh`: the ten `dw-engine` tests behind the `fee-meter` feature, built with Drive's own storage. Nine meter what Platform charges and fail when it exceeds the fee the app authorizes; one compares where Drive pays an owner-key withdrawal with the app's copy of that rule (#2729). Each is checked by name, so a renamed or skipped test fails the job. The feature builds RocksDB, so no other build has it. |
 | Fuzz the untrusted-input parsers (H-02) | `scripts/fuzz.sh .fuzz 900`: every libFuzzer target of `rust/fuzz` for 15 minutes, four at a time (`DW_FUZZ_JOBS`), Linux only, never on pull requests (see "Fuzzing" below). The corpus carries over from night to night in the Actions cache (`fuzz-corpus-*`); findings and logs are uploaded as `fuzz-findings`. |
 | Kill -9 matrix (H-03), shielded prover warm-up (E0-12) | `cargo test -p dw-engine --lib --locked kill9 -- --ignored --skip kill9_finding`: each row runs a wallet operation in a child process (the test binary again), kills it with SIGKILL at a named point, opens the same data folder again and checks what it finds (`rust/crates/dw-engine/src/kill9/mod.rs`). A `kill9_finding_<issue>` row reproduces an open issue and is skipped until its fix; run one by hand with `cargo test -p dw-engine --lib kill9_finding_<issue> -- --ignored`. Then, from the same build of dw-engine: the `shielded_warmup` example (`cargo run -p dw-engine --example shielded_warmup --locked`), a cold process: it builds the Halo 2 proving key (no network). The shielded pool (`platform-wallet/shielded`, `platform-wallet-storage/shielded`: halo2, orchard) is on in every build since 0.1, so PR CI builds, lints and tests it. Cost: [`docs/research/shielded-cost.md`](research/shielded-cost.md). |
-| UI tests (Playwright WebKit, visual) | Two shards of `--project=webkit` inside the pinned Playwright image, plus Chromium visual baselines (`DW_VISUAL=1 e2e/visual.spec.ts`, blocking) and `scripts/guard-negative-control.sh` on shard 1. |
+| UI tests (Playwright WebKit, visual) | Three shards of `--project=webkit` inside the pinned Playwright image, plus Chromium visual baselines (`DW_VISUAL=1 e2e/visual.spec.ts`, blocking) and `scripts/guard-negative-control.sh` on shard 1. |
 | Phone UI tests | `phone-ui.yml` with all three projects of `playwright.mobile.config.ts`, in 18 shards, six at a time. |
 | Deep links (linux, macos, windows) | U-01: debug `--features selftest` bundle per OS (deb, app, NSIS) tested with `ci/github/deep-links.sh` (scheme registration, OS-opened links, and cold start with a saved `network.json`). |
 | macOS (engine) | `cargo test --workspace --locked -j2` on `macos-latest` (`CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`), saving the `ci-macOS` Rust cache on `main`. |
