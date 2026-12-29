@@ -1888,6 +1888,112 @@ fn a_way_back_that_is_not_stored_is_owed_to_the_next_start() {
     assert_eq!(reached(&engine, &session, id), Some(at - 100));
 }
 
+/// A payment counts only in a block the headers have, sent or received, after a start and
+/// after the wallet was closed. An abandoned one without a block stays abandoned.
+#[test]
+fn a_payment_counts_only_in_a_block_the_headers_have() {
+    counts_only_in_a_block_of_the_headers(false);
+}
+
+/// So it is in a wallet that counted it before.
+#[test]
+fn a_wallet_that_counted_such_a_payment_before_is_put_right() {
+    counts_only_in_a_block_of_the_headers(true);
+}
+
+fn counts_only_in_a_block_of_the_headers(counted_before: bool) {
+    use super::own_spend_disk_tests::{abandon, send, spendable};
+    use crate::history::TxStatusKind;
+    for (closed, sent) in [(false, true), (false, false), (true, true), (true, false)] {
+        let case = format!("sent {sent}, closed {closed}");
+        let (_dir, engine, session, id) = engine_wallet();
+        let to = fresh_address(&engine, &session, id);
+        let kept = funding(7, &[to.clone(), fresh_address(&engine, &session, id)], COIN);
+        let coins = [0, 1].map(|n| dashcore::OutPoint::new(kept.txid(), n));
+        let pay = |coin| {
+            let source = crate::send::CoinSource::Outpoints(vec![coin]);
+            send(&engine, &session, id, source, COIN / 2, false)
+        };
+        let before = |session: &NetworkSession| {
+            mined(&engine, session, id, FUNDED_AT, vec![kept.clone()]);
+            mined(&engine, session, id, TIP, vec![foreign()]);
+        };
+        before(&session);
+        let p = match sent {
+            true => pay(coins[0]),
+            false => funding(8, std::slice::from_ref(&to), COIN / 2),
+        };
+        let received = funding(9, std::slice::from_ref(&to), COIN / 4);
+        let never = [received, pay(coins[1])];
+        for tx in std::iter::once(&p).chain(&never) {
+            super::mempool(&engine, &session, id, tx);
+            wait_stored(&session, id, &[tx.txid()]);
+            abandon(&engine, &session, id, tx.txid());
+        }
+        before(&session);
+        mined(&engine, &session, id, TIP + 1, vec![p.clone()]);
+        wait_stored(&session, id, &[p.txid()]);
+        let first = super::block_with(vec![p.clone()]).block_hash();
+        let next = super::block_with(vec![foreign()]).block_hash();
+        let mut chain = vec![(TIP + 1, first)];
+        if counted_before {
+            mined(&engine, &session, id, TIP + 2, vec![foreign()]);
+            chain.push((TIP + 2, next));
+        }
+        session.hub.settle_rereads();
+        header_chain(&session, &chain);
+        let tip = chain.last().unwrap().0;
+        headers_up_to(&session, SyncState::Synced, tip);
+        engine.block_on(session.write_scanned_blocks());
+        engine.block_on(session.note_replaced_blocks());
+        let session = reopen(&engine, session);
+        if counted_before {
+            let compared = Block {
+                height: tip,
+                hash: next,
+            };
+            let appdb = Arc::clone(&session.live().unwrap().appdb);
+            let scope = dw_appdb::local_scope(&id.to_string());
+            let key = crate::off_chain::KEY;
+            let note = crate::off_chain::Note {
+                compared: Some(compared),
+                ..Default::default()
+            };
+            let note = serde_json::to_string(&(crate::off_chain::VERSION, note)).unwrap();
+            (appdb.set_setting(&scope, key, Some(&note))).unwrap();
+        }
+        let status = |tx: &dashcore::Transaction| {
+            (super::rows(&engine, &session, id).into_iter())
+                .find(|r| r.0 == tx.txid().to_string())
+                .map(|r| r.1)
+        };
+        if closed {
+            engine.block_on(session.unload_wallet(id)).unwrap();
+            let only = |place| place == TIP + 1;
+            crate::chain_gaps::tests::write_headers(session.data_dir(), 0, only);
+            engine.block_on(session.load_wallet(id)).unwrap();
+            // Without a header for the block it was scanned to nothing is known yet.
+            if !counted_before {
+                assert_eq!(status(&p), Some(TxStatusKind::Unconfirmed), "{case}: open");
+            }
+        }
+        chain[0].1 = hash(SAVED);
+        header_chain(&session, &chain);
+        headers_up_to(&session, SyncState::Synced, tip);
+        engine.block_on(session.note_replaced_blocks());
+        session.hub.settle_rereads();
+        assert_eq!(status(&p), Some(TxStatusKind::Unconfirmed), "{case}");
+        for tx in &never {
+            assert_eq!(status(tx), Some(TxStatusKind::Abandoned), "{case}");
+        }
+        let left = if sent { COIN } else { 2 * COIN };
+        assert_eq!(balances(&session, id).total, left, "{case}");
+        // A wallet taken back offers nothing before its scan.
+        let offered = spendable(&engine, &session, id, coins[1]);
+        assert_eq!(offered, counted_before || !closed, "{case}");
+    }
+}
+
 /// The repair of a Platform funding asks the same as Activity: it abandons no
 /// payment whose blocks are scanned again, and none in a block of the stored chain.
 #[test]
@@ -1936,6 +2042,11 @@ fn the_repair_of_a_platform_funding_leaves_a_payment_that_may_be_in_a_block() {
     appdb.set_settings_durable(&id.to_string(), &old).unwrap();
     drop(appdb);
     header_chain(&session, &[(height, hash(SAVED))]);
+    let refused = repair(&session);
+    assert!(
+        matches!(refused, Err(crate::EngineError::TxActionRefused(Confirmed))),
+        "not compared yet: {refused:?}"
+    );
     engine.block_on(session.note_replaced_blocks());
     session.hub.settle_rereads();
     assert!(repair(&session).unwrap().contains(&txid));
@@ -1946,11 +2057,19 @@ fn the_repair_of_a_platform_funding_leaves_a_payment_that_may_be_in_a_block() {
 #[test]
 fn a_payment_that_leaves_its_block_again_is_pending_after_a_restart() {
     for (leaves_again, already_back) in [(true, false), (true, true), (false, false)] {
-        put_back(leaves_again, already_back);
+        put_back(leaves_again, already_back, false);
     }
 }
 
-fn put_back(leaves_again: bool, already_back: bool) {
+/// So does one of which a comparison finds that meanwhile.
+#[test]
+fn a_payment_compared_while_it_is_put_back_is_pending_after_a_restart() {
+    for already_back in [false, true] {
+        put_back(true, already_back, true);
+    }
+}
+
+fn put_back(leaves_again: bool, already_back: bool, compared: bool) {
     use platform_wallet::changeset::{CoreChangeSet, PlatformWalletChangeSet};
     let (_dir, engine, session, id, txid) = left_over();
     let session = reopen(&engine, session);
@@ -1975,6 +2094,11 @@ fn put_back(leaves_again: bool, already_back: bool) {
     };
     assert!(marked(&session));
     let leave = |session: &NetworkSession| {
+        if compared {
+            header_chain(session, &[(height, hash(SAVED))]);
+            engine.block_on(session.note_replaced_blocks());
+            return;
+        }
         let core = CoreChangeSet {
             block_spends_truncated_above: Some(height - 1),
             ..Default::default()
@@ -2017,8 +2141,193 @@ fn put_back(leaves_again: bool, already_back: bool) {
     assert_eq!(marked(&session), leaves_again);
     let session = reopen(&engine, session);
     let left = (!leaves_again).then_some(height);
-    let case = format!("leaves again {leaves_again}, already back {already_back}");
+    let case =
+        format!("leaves again {leaves_again}, already back {already_back}, compared {compared}");
     assert_eq!(block(&session), left, "{case}");
+}
+
+/// A wallet of an earlier version that went on showing a payment as confirmed which isn't any
+/// more.
+struct WronglyConfirmed {
+    _dir: tempfile::TempDir,
+    engine: Engine,
+    session: Arc<NetworkSession>,
+    id: WalletId,
+    txid: dashcore::Txid,
+    height: u32,
+    /// The block the payment shows in.
+    stored: BlockHash,
+    /// The headers there are now.
+    chain: Vec<(u32, BlockHash)>,
+}
+
+impl WronglyConfirmed {
+    fn new() -> Self {
+        let (dir, engine, session, id, txid) = left_over();
+        let session = reopen(&engine, session);
+        for height in FUNDED_AT..=TIP + 1 {
+            mined(&engine, &session, id, height, vec![foreign()]);
+        }
+        super::own_spend_disk_tests::eventually("the scan is back", || {
+            reached(&engine, &session, id).is_none()
+        });
+        headers(&session, SyncState::Synced);
+        let demoted = (session.hub.history).read_wallet(&id, |h| h.fork_demoted_blocks());
+        let [(_, height, stored)] = demoted[..] else {
+            panic!("{demoted:?}");
+        };
+        header_chain(&session, &[(height, stored)]);
+        engine.block_on(session.reread_balances(id));
+        super::own_spend_disk_tests::eventually("its mark is cleared", || {
+            let appdb = Arc::clone(&session.live().unwrap().appdb);
+            crate::fork_marks::load(&appdb, id).unwrap().is_empty()
+        });
+        // The session does not compare on its own from here on.
+        headers(&session, SyncState::Syncing);
+        drop(engine.block_on(session.scanned_blocks.lock()));
+        session.hub.settle_rereads();
+        // It compared up to a block of the new chain.
+        let tip = Block {
+            height: height + 4,
+            hash: hash(77),
+        };
+        let note = crate::off_chain::Note {
+            compared: Some(tip),
+            ..Default::default()
+        };
+        let note = serde_json::to_string(&(crate::off_chain::VERSION, note)).unwrap();
+        let note = note.replace("compared_all", "compared");
+        let appdb = Arc::clone(&session.live().unwrap().appdb);
+        let scope = dw_appdb::local_scope(&id.to_string());
+        (appdb.set_setting(&scope, crate::off_chain::KEY, Some(&note))).unwrap();
+        drop(appdb);
+        let mut chain: Vec<(u32, BlockHash)> = session.hub.history.read(&id, |txs| {
+            (txs.iter().filter(|(t, _)| **t != txid))
+                .filter_map(|(_, e)| e.context.block_info())
+                .map(|b| (b.height(), b.block_hash()))
+                .collect()
+        });
+        chain.extend([(height, hash(SAVED)), (tip.height, tip.hash)]);
+        let wallet = Self {
+            _dir: dir,
+            engine,
+            session,
+            id,
+            txid,
+            height,
+            stored,
+            chain,
+        };
+        assert!(wallet.is_as_before());
+        wallet
+    }
+
+    /// The payment was put right once, and shows as confirmed again since.
+    fn was_put_right_before(&self) {
+        let appdb = Arc::clone(&self.session.live().unwrap().appdb);
+        let scope = dw_appdb::local_scope(&self.id.to_string());
+        let note = appdb.setting(&scope, crate::off_chain::KEY).unwrap();
+        let (version, mut note): (u32, crate::off_chain::Note) =
+            serde_json::from_str(&note.unwrap()).unwrap();
+        note.done.insert(Block {
+            height: self.height,
+            hash: self.stored,
+        });
+        let note = serde_json::to_string(&(version, note)).unwrap();
+        (appdb.set_setting(&scope, crate::off_chain::KEY, Some(&note))).unwrap();
+    }
+
+    fn restart(self) -> Self {
+        let session = reopen(&self.engine, self.session);
+        headers(&session, SyncState::Synced);
+        Self { session, ..self }
+    }
+
+    fn compare(&self, chain: &[(u32, BlockHash)]) {
+        header_chain(&self.session, chain);
+        self.engine.block_on(self.session.note_replaced_blocks());
+        self.session.hub.settle_rereads();
+    }
+
+    /// The payment shows as before, and all is still to be compared.
+    fn is_as_before(&self) -> bool {
+        let entry = (self.session.hub.history).get(&self.id, &self.txid);
+        let block = entry.unwrap().context.block_info().map(|b| b.height());
+        block == Some(self.height) && !self.is_compared()
+    }
+
+    fn is_compared(&self) -> bool {
+        let appdb = Arc::clone(&self.session.live().unwrap().appdb);
+        let scope = dw_appdb::local_scope(&self.id.to_string());
+        let note = appdb.setting(&scope, crate::off_chain::KEY).unwrap();
+        let note = note.unwrap_or_default();
+        note.contains("compared_all") && !note.contains(r#""compared_all":null"#)
+    }
+
+    fn assert_put_right(&self) {
+        let entry = (self.session.hub.history).get(&self.id, &self.txid);
+        assert_eq!(entry.unwrap().context.block_info(), None);
+        assert!(self.is_compared());
+    }
+
+    fn is_marked(&self) -> bool {
+        let appdb = Arc::clone(&self.session.live().unwrap().appdb);
+        (crate::fork_marks::load(&appdb, self.id).unwrap()).contains_key(&self.txid)
+    }
+}
+
+/// A payment that isn't confirmed any more shows as Pending, also where an earlier version went
+/// on showing it as confirmed.
+#[test]
+fn a_payment_an_earlier_version_went_on_showing_as_confirmed_is_put_right() {
+    let mut wallet = WronglyConfirmed::new();
+    for when in ["at once", "a start", "another start"] {
+        wallet.compare(&wallet.chain);
+        wallet.assert_put_right();
+        assert!(wallet.is_marked(), "{when}");
+        wallet = wallet.restart();
+    }
+}
+
+/// A closed wallet with such a payment is not done before it is open.
+#[test]
+fn a_payment_of_a_closed_wallet_is_put_right_once_it_is_open() {
+    let wallet = WronglyConfirmed::new();
+    let (engine, session, id) = (&wallet.engine, &wallet.session, wallet.id);
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    wallet.was_put_right_before();
+    wallet.compare(&wallet.chain);
+    assert!(!wallet.is_compared(), "closed");
+    engine.block_on(session.load_wallet(id)).unwrap();
+    wallet.compare(&wallet.chain);
+    wallet.assert_put_right();
+}
+
+/// Until all is compared nothing changes: not while a header is not there, nor when the app
+/// ends before. The next start begins again.
+#[test]
+fn a_comparison_that_did_not_end_changes_nothing_and_begins_again() {
+    let wallet = WronglyConfirmed::new();
+    let known: Vec<_> = (wallet.chain.iter().copied())
+        .filter(|(height, _)| *height != wallet.height)
+        .collect();
+    wallet.compare(&known);
+    assert!(wallet.is_as_before(), "a header is not there");
+    let pause = Arc::new(crate::coins::TestPause::default());
+    let _release = crate::held_writes::ReleaseOnDrop(Arc::clone(&pause));
+    *wallet.session.hub.pause_comparison.lock().unwrap() = Some(Arc::clone(&pause));
+    header_chain(&wallet.session, &wallet.chain);
+    let session = Arc::clone(&wallet.session);
+    let compares = (wallet.session.rt).spawn(async move { session.note_replaced_blocks().await });
+    assert!(pause.wait_reached(std::time::Duration::from_secs(20)));
+    assert!(wallet.is_as_before(), "before it is stored");
+    compares.abort();
+    let _ = wallet.engine.block_on(compares);
+    assert!(wallet.is_as_before(), "cut off");
+    let wallet = wallet.restart();
+    assert!(wallet.is_as_before(), "a start later");
+    wallet.compare(&wallet.chain);
+    wallet.assert_put_right();
 }
 
 /// When a session compares a wallet's blocks once those above [`FORK`] were

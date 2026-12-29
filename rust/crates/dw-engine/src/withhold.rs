@@ -103,7 +103,8 @@ impl SentAgain<'_> {
         if self.origins {
             its.extend(replaced_origins(h, self.tx));
         }
-        its.retain(|t| h.fork_replaced.contains_key(t));
+        let shares = |t: &Txid| h.shared_coins.iter().any(|(_, other)| other == t);
+        its.retain(|t| h.fork_replaced.contains_key(t) || shares(t));
         its
     }
 }
@@ -586,6 +587,7 @@ impl SessionHub {
                             || !h.fork_kept_ancestor_inputs.is_empty()
                             || !h.uncertain_fork_spends.is_empty()
                             || !h.restored_fork_inputs.is_empty()
+                            || !h.shared_coins.is_empty()
                             || h.fork_restores.holding()
                             || !h.lock_inputs.is_empty()
                             || (histories.values())
@@ -824,6 +826,7 @@ fn fork_kept_inputs(
         && h.fork_kept_ancestor_inputs.is_empty()
         && h.uncertain_fork_spends.is_empty()
         && h.restored_fork_inputs.is_empty()
+        && h.shared_coins.is_empty()
         && !h.fork_restores.holding()
         && h.session_locks.is_empty()
         && locks.spends.is_empty()
@@ -851,6 +854,14 @@ fn fork_kept_inputs(
         .filter_map(|t| h.txs.get(t))
         .filter(|e| e.context.block_info().is_none() && !e.is_abandoned())
         .map(inputs);
+    // Only one payment claims a coin that several spend.
+    let waits = |t: &Txid| {
+        let open = |e: &TxEntry| e.context.block_info().is_none() && !e.is_abandoned();
+        !without.contains(t) && !recorded(t) && h.txs.get(t).is_none_or(open)
+    };
+    let shared = (h.shared_coins.iter())
+        .filter(|(_, t)| waits(t))
+        .map(|(coin, _)| *coin);
     let locked = (h.session_locks.iter())
         .filter(|t| !recorded(t))
         .filter_map(|t| h.txs.get(t))
@@ -888,6 +899,7 @@ fn fork_kept_inputs(
             .chain(h.fork_kept_ancestor_inputs.values().flatten().copied())
             .chain(h.uncertain_fork_spends.values().flatten().copied())
             .chain(h.restored_fork_inputs.iter().copied())
+            .chain(shared)
             .chain(h.fork_restores.held())
             .filter(unspent)
             .collect(),
@@ -1205,9 +1217,9 @@ mod tests {
     }
 
     /// The balance is read again while a payment is out of its block, also one that
-    /// spends no coin of the wallet.
+    /// spends no coin of the wallet, and while two payments share a coin.
     #[test]
-    fn a_payment_out_of_its_block_can_withhold() {
+    fn a_payment_out_of_its_block_and_a_shared_coin_can_withhold() {
         struct NoEvents;
         impl crate::EventSink for NoEvents {
             fn emit(&self, _event: crate::EngineEvent) {}
@@ -1224,5 +1236,11 @@ mod tests {
             h.fork_replaced.insert(Txid::from_byte_array([2; 32]), mark);
         });
         assert!(hub.may_withhold(&id));
+        let other = WalletId([2; 32]);
+        assert!(!hub.may_withhold(&other));
+        (hub.history).with_wallet(other, |h| {
+            (h.shared_coins).insert((OutPoint::null(), Txid::from_byte_array([2; 32])));
+        });
+        assert!(hub.may_withhold(&other));
     }
 }

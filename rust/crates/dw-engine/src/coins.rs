@@ -1316,13 +1316,13 @@ impl NetworkSession {
     pub(crate) fn attach_replaced_claims(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         let rt = self.rt.clone();
-        self.hub.attach_replaced_claims(Box::new(move |id| {
+        self.hub.attach_replaced_claims(Box::new(move |id, above| {
             let weak = weak.clone();
             #[cfg(test)]
             let running = weak.upgrade().map(|s| s.hub.reread_started());
             rt.spawn(async move {
                 if let Some(session) = weak.upgrade() {
-                    session.claim_replaced(id).await;
+                    session.claim_replaced(id, above).await;
                 }
                 #[cfg(test)]
                 drop(running);
