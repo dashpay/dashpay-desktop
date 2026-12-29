@@ -5871,10 +5871,10 @@ yoke 0.8.3
     Unicode-3.0; https://crates.io/crates/yoke/0.8.3
 yoke-derive 0.8.2
     Unicode-3.0; https://crates.io/crates/yoke-derive/0.8.2
-zbus 5.19.0
-    MIT; https://crates.io/crates/zbus/5.19.0
-zbus_macros 5.19.0
-    MIT; https://crates.io/crates/zbus_macros/5.19.0
+zbus 5.19.2
+    MIT; https://crates.io/crates/zbus/5.19.2
+zbus_macros 5.19.2
+    MIT; https://crates.io/crates/zbus_macros/5.19.2
 zbus_names 4.3.4
     MIT; https://crates.io/crates/zbus_names/4.3.4
 zcash_note_encryption 0.4.1
@@ -5915,12 +5915,12 @@ zune-core 0.5.1
     MIT OR Apache-2.0 OR Zlib; https://crates.io/crates/zune-core/0.5.1
 zune-jpeg 0.5.15
     MIT OR Apache-2.0 OR Zlib; https://crates.io/crates/zune-jpeg/0.5.15
-zvariant 5.15.0
-    MIT; https://crates.io/crates/zvariant/5.15.0
+zvariant 5.15.2
+    MIT; https://crates.io/crates/zvariant/5.15.2
 zvariant_derive 5.15.0
     MIT; https://crates.io/crates/zvariant_derive/5.15.0
-zvariant_utils 4.2.0
-    MIT; https://crates.io/crates/zvariant_utils/4.2.0
+zvariant_utils 4.2.1
+    MIT; https://crates.io/crates/zvariant_utils/4.2.1
 
 ==============================================================================
 License of: adler2 2.0.1, cargo-platform 0.3.3, home 0.5.12, proc-macro-crate
@@ -6176,7 +6176,7 @@ License of: adler2 2.0.1, anyhow 1.0.105, async-channel 2.5.0, async-executor
   2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, tinyvec 1.11.0,
   typed-path 0.13.0, typeid 1.0.3, unicode-ident 1.0.27, utf-8 0.7.6,
   utf8-zero 0.8.1, winnow 1.0.3, x11 2.21.0, x11-dl 2.21.0, zip32 0.2.1, zmij
-  1.0.21, zvariant_utils 4.2.0
+  1.0.21, zvariant_utils 4.2.1
 ------------------------------------------------------------------------------
 
 Permission is hereby granted, free of charge, to any
@@ -31434,8 +31434,8 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-License of: zbus 5.19.0, zbus_macros 5.19.0, zbus_names 4.3.4, zvariant
-  5.15.0, zvariant_derive 5.15.0
+License of: zbus 5.19.2, zbus_macros 5.19.2, zbus_names 4.3.4, zvariant
+  5.15.2, zvariant_derive 5.15.0
 ------------------------------------------------------------------------------
 
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors

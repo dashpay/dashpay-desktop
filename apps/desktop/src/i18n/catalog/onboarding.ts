@@ -306,6 +306,8 @@ export const onboarding = {
     startsAtFirst: "The scan starts at the first block.",
     finish: "Restore wallet",
     birthDateInFuture: "The wallet creation date cannot be in the future.",
+    /** Shown beside the desktop and phone restore date fields. */
+    birthDateBeforeGenesis: "The wallet creation date cannot be before Dash's first block.",
     birthDateMissing: "Enter a valid wallet creation date, or choose The beginning.",
     "birthDateMissing@mobile": "Pick the wallet's date, or look from the beginning.",
     /** Before the date field is touched: nothing is wrong yet. */
