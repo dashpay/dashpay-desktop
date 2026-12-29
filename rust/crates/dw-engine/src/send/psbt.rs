@@ -5,7 +5,7 @@
 //! knows (which scripts are its own, their derivation paths, the previous
 //! transactions) and the grant and broadcast rules of the send flow.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use rand::seq::SliceRandom;
@@ -86,11 +86,10 @@ impl Marked {
 /// the one build exempt ([`crate::coins::WalletCoin::self_spend_selectable`]).
 /// A transaction spending one would leave the self-spend no input of the
 /// lock to take, and the step `MaybeSent` for good.
-fn held_lock_input(tx: &Transaction, held: &HashSet<OutPoint>) -> Result<(), PsbtFailure> {
-    match tx.input.iter().find(|i| held.contains(&i.previous_output)) {
-        Some(i) => Err(PsbtFailure::Invalid(format!(
-            "input {} is held: an asset lock spends it, unresolved (Resolve stuck funding)",
-            i.previous_output
+fn held_lock_input(coins: &[OutPoint], held: &HashSet<OutPoint>) -> Result<(), PsbtFailure> {
+    match coins.iter().find(|coin| held.contains(coin)) {
+        Some(coin) => Err(PsbtFailure::CoinHeld(format!(
+            "input {coin} is held: an asset lock spends it, unresolved (Resolve stuck funding)"
         ))),
         None => Ok(()),
     }
@@ -184,32 +183,149 @@ fn held_input_reason(
     None
 }
 
-/// Refuses `tx` when any of its inputs is held by the wallet (unresolved asset
+/// The coins `tx` spends.
+fn coins_of(tx: &Transaction) -> Vec<OutPoint> {
+    tx.input.iter().map(|i| i.previous_output).collect()
+}
+
+/// Refuses when any of `coins` is held by the wallet (unresolved asset
 /// lock, fork/rescan/unproven exclusion, CoinJoin hand-off, active mixing
 /// session, awaiting history, a masternode's hold, or another reservation).
 fn check_held_inputs(
-    tx: &Transaction,
+    coins: &[OutPoint],
     snapshot: &crate::coins::CoinSnapshot,
     recovery_excluded: &crate::withhold::Exclusions,
     unresolved_locks: &HashSet<OutPoint>,
 ) -> Result<(), PsbtFailure> {
-    for input in &tx.input {
-        if let Some(reason) = held_input_reason(
-            input.previous_output,
-            snapshot,
-            recovery_excluded,
-            unresolved_locks,
-        ) {
-            return Err(PsbtFailure::Invalid(reason));
+    for coin in coins {
+        if let Some(reason) =
+            held_input_reason(*coin, snapshot, recovery_excluded, unresolved_locks)
+        {
+            return Err(PsbtFailure::CoinHeld(reason));
         }
     }
     Ok(())
+}
+
+/// Coins that unconfirmed payments of a wallet spend, none abandoned, each with its payment.
+#[derive(Default)]
+struct InUse {
+    /// By one that the history lists.
+    listed: Vec<(OutPoint, Txid)>,
+    /// By one that the app sent and the history does not list, as right after it was sent.
+    sent: Vec<(OutPoint, Txid)>,
+}
+
+impl NetworkSession {
+    /// Of `coins`, which the transaction `txid` spends, those that unconfirmed payments of
+    /// wallet `id` spend. An error when another transaction spent one for good: in a block of
+    /// the current headers, or with a certain InstantSend lock, unless Activity offers to
+    /// abandon it all the same.
+    async fn coins_in_use(
+        &self,
+        manager: &crate::session::Manager,
+        id: WalletId,
+        txid: Txid,
+        coins: BTreeSet<OutPoint>,
+    ) -> Result<InUse, EngineError> {
+        use platform_wallet::changeset::PlatformWalletPersistence;
+        let (marks, read) = (self.appdb_op(move |db| {
+            let (mut marks, read) = crate::tx_actions::read_sent(db, id);
+            // One of a payment that is over can be left.
+            let abandoned = crate::tx_actions::abandoned_txids(db, id)?;
+            let (dropped, _) = crate::tx_actions::load_dropped(db, id);
+            marks.retain(|t, _| !abandoned.contains(t) && !dropped.contains_key(t));
+            Ok((marks, read))
+        }))
+        .await?;
+        // One that does not read back is passed over; a failed query can miss any.
+        if read != crate::tx_actions::SentRead::Complete {
+            return Err(EngineError::Storage("the sent payments do not read".into()));
+        }
+        let mut mined = Vec::new();
+        let mut in_use = InUse::default();
+        let (mut locked, mut spent) = (Vec::new(), None);
+        let known: HashSet<Txid> = self.hub.history.read_wallet(&id, |h| {
+            let others = h.txs.iter().filter(|(t, _)| **t != txid);
+            for (t, e) in others {
+                let spent = e.tx.input.iter().map(|i| i.previous_output);
+                for coin in spent.filter(|coin| coins.contains(coin)) {
+                    if let Some(block) = e.context.block_info() {
+                        mined.push((coin, block.height(), block.block_hash(), Some(*t)));
+                    } else if !e.is_abandoned() {
+                        match h.lock_refuses_abandon(t, e) {
+                            true => locked.push((coin, *t)),
+                            false => in_use.listed.push((coin, *t)),
+                        }
+                    }
+                }
+            }
+            let unlisted = |t: &Txid| *t != txid && !h.txs.contains_key(t) && !h.swept.contains(t);
+            for (t, mark) in marks.iter().filter(|(t, mark)| mark.kept && unlisted(t)) {
+                for coin in mark.coins.intersection(&coins) {
+                    match h.session_locks.contains(t) {
+                        true => spent = Some(*coin),
+                        false => in_use.sent.push((*coin, *t)),
+                    }
+                }
+            }
+            h.txs.keys().copied().collect()
+        });
+        // One that pays nothing to the wallet can be missing from the history. Of the
+        // others the history knows better whether they are in a block.
+        let persister = Arc::clone(&self.live()?.persister);
+        let stored = tokio::task::spawn_blocking(move || {
+            persister.flush(id.0).map_err(|e| e.to_string())?;
+            (persister.block_spent_outpoints(&id.0)).map_err(|e| e.to_string())
+        });
+        match stored.await? {
+            Ok(stored) => mined.extend(
+                (stored.into_iter())
+                    .filter(|(coin, s)| {
+                        coins.contains(coin)
+                            && s.spender_txid != txid
+                            && !known.contains(&s.spender_txid)
+                    })
+                    .map(|(coin, s)| (coin, s.height, s.block_hash, None)),
+            ),
+            Err(error) => {
+                tracing::warn!(wallet = %id, error, "could not read which coins blocks spent");
+            }
+        }
+        for (coin, height, hash, by) in mined {
+            if (self.hub.header_hash(height).await).is_none_or(|current| current == hash) {
+                return Err(PsbtFailure::CoinSpent(coin).into());
+            }
+            in_use.listed.extend(by.map(|by| (coin, by)));
+        }
+        for (coin, by) in locked {
+            match self.abandon_offered(manager, id, by).await? {
+                true => in_use.listed.push((coin, by)),
+                false => spent = Some(coin),
+            }
+        }
+        match spent {
+            Some(coin) => Err(PsbtFailure::CoinSpent(coin).into()),
+            None => Ok(in_use),
+        }
+    }
 }
 
 /// Why a PSBT call failed (`psbt.*` codes).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PsbtFailure {
     Invalid(String),
+    /// The wallet holds a coin of it; why, and what frees it.
+    CoinHeld(String),
+    /// Another transaction spends this coin of it in a block, or has an InstantSend lock.
+    CoinSpent(OutPoint),
+    /// The unconfirmed payment `by` spends its coin `coin`. Abandoning that one frees it,
+    /// where Activity offers to (`can_abandon`).
+    CoinInUse {
+        coin: OutPoint,
+        by: Txid,
+        can_abandon: bool,
+    },
     TooLarge(u64),
     NotComplete,
     FeeRateTooHigh {
@@ -241,6 +357,11 @@ impl std::fmt::Display for PsbtFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invalid(d) => write!(f, "invalid psbt: {d}"),
+            Self::CoinHeld(why) => f.write_str(why),
+            Self::CoinSpent(coin) => write!(f, "input {coin} is spent by another transaction"),
+            Self::CoinInUse { coin, by, .. } => {
+                write!(f, "input {coin} is spent by the unconfirmed payment {by}")
+            }
             Self::TooLarge(n) => write!(f, "psbt too large: {n} bytes"),
             Self::NotComplete => f.write_str("psbt not complete"),
             Self::FeeRateTooHigh { duffs_per_kb } => {
@@ -705,7 +826,7 @@ impl NetworkSession {
     /// `broadcast_psbt`'s rate check. Any input held by the wallet (unresolved
     /// asset lock, fork/rescan/unproven exclusion, CoinJoin hand-off, active
     /// mixing session, awaiting history, a masternode's hold, or another
-    /// reservation) is refused (`Invalid`, [`check_held_inputs`]), and so is
+    /// reservation) is refused (`CoinHeld`, [`check_held_inputs`]), and so is
     /// a special transaction ([`dw_psbt::is_special`]).
     pub async fn sign_psbt(
         self: &Arc<Self>,
@@ -754,7 +875,7 @@ impl NetworkSession {
             };
             let unresolved = this.leases.unresolved_lock_inputs(wallet_id);
             check_held_inputs(
-                &psbt.unsigned_tx,
+                &coins_of(&psbt.unsigned_tx),
                 &snapshot,
                 &recovery_excluded,
                 &unresolved,
@@ -789,7 +910,7 @@ impl NetworkSession {
     /// refuses any input held by an owning wallet (unresolved asset lock,
     /// fork/rescan/unproven exclusion, CoinJoin hand-off, active mixing
     /// session, awaiting history, a masternode's hold, or another
-    /// reservation) or by any wallet's unresolved asset lock (`Invalid`,
+    /// reservation) or by any wallet's unresolved asset lock (`CoinHeld`,
     /// [`check_held_inputs`] / [`held_lock_input`]) and a special
     /// transaction spending an owning wallet's coin, then writes each owning
     /// wallet's durable sent mark (`sent:`, `senttx:`, `sentin:`) before
@@ -891,22 +1012,69 @@ impl NetworkSession {
             // A hardware wallet's claim on this payment's coins does not
             // hold back the payment itself.
             let claim = hardware::device_claim(&psbt);
+            // The coins first: a payment that is handed over meanwhile holds its coin there, or
+            // has its sent mark by the next read.
+            let mut read = Vec::with_capacity(owning.len());
             for (id, w, _, fence) in &owning {
                 let snapshot = (this.coin_snapshot_exempt(fence, w, Some(claim), Some(&tx))).await?;
-                let (recovery_excluded, taken) = {
-                    let state = crate::wallet_read::info_of(w).await?;
-                    let core = &state.core_wallet;
-                    let again = crate::withhold::SentAgain { tx: &tx, origins: false };
-                    let excluded = this.hub.recovery_exclusions_again(*id, core, again);
-                    (excluded, this.hub.input_gone(*id, core, &tx))
+                let state = crate::wallet_read::info_of(w).await?;
+                let core = &state.core_wallet;
+                let again = crate::withhold::SentAgain { tx: &tx, origins: false };
+                let excluded = this.hub.recovery_exclusions_again(*id, core, again);
+                read.push((snapshot, excluded, this.hub.inputs_gone(*id, core, &tx)));
+            }
+            #[cfg(test)]
+            crate::coins::pause_at(&this.coin_fences.pause_psbt_check).await;
+            // For every wallet what no wait changes, before anything else is said.
+            let mut in_use = Vec::with_capacity(owning.len());
+            for (id, ..) in &owning {
+                // What becomes of a coin is for each wallet to say that owns it.
+                let coins = {
+                    let owns = |wallet: &WalletId, coin: &OutPoint| {
+                        (owning.iter().filter(|(owner, ..)| owner == wallet))
+                            .any(|(_, _, inputs, _)| inputs.iter().any(|(own, ..)| own == coin))
+                    };
+                    let by_another = |coin: &OutPoint| {
+                        (owning.iter()).any(|(other, ..)| other != id && owns(other, coin))
+                    };
+                    (coins_of(&tx).into_iter())
+                        .filter(|coin| owns(id, coin) || !by_another(coin))
+                        .collect()
                 };
-                if let Some(coin) = taken {
-                    return Err(super::SendFailure::OutpointUnavailable(coin).into());
+                in_use.push(this.coins_in_use(&manager, *id, tx.txid(), coins).await?);
+            }
+            // To abandon another payment helps only where nothing else holds a coin back.
+            let mut others = coins_of(&tx);
+            let (mut held, mut used) = (None, None);
+            let wallets = owning.iter().map(|(id, ..)| id);
+            for (id, ((snapshot, excluded, gone), in_use)) in wallets.zip(read.iter().zip(in_use)) {
+                let free = |coin: &OutPoint| {
+                    (snapshot.coins.iter()).any(|c| c.utxo.outpoint == *coin && !c.reserved)
+                };
+                let listed = in_use.listed.into_iter().filter(|(coin, _)| !free(coin));
+                for (coin, by) in listed.chain(in_use.sent) {
+                    others.retain(|other| *other != coin);
+                    if !matches!(used, Some(PsbtFailure::CoinInUse { can_abandon: false, .. })) {
+                        let can_abandon = this.abandon_offered(&manager, *id, by).await?;
+                        used = Some(PsbtFailure::CoinInUse { coin, by, can_abandon });
+                    }
+                }
+                if let Some(coin) = gone.iter().find(|coin| others.contains(coin)) {
+                    held = Some(PsbtFailure::CoinHeld(format!(
+                        "input {coin} is held: a payment it comes from is out of its block"
+                    )));
                 }
                 let unresolved = this.leases.unresolved_lock_inputs(*id);
-                check_held_inputs(&tx, &snapshot, &recovery_excluded, &unresolved)?;
+                let checked = check_held_inputs(&others, snapshot, excluded, &unresolved);
+                held = held.or(checked.err());
             }
-            held_lock_input(&tx, &this.leases.unresolved_lock_inputs_of_any())?;
+            if matches!(used, Some(PsbtFailure::CoinInUse { can_abandon: true, .. })) {
+                others = coins_of(&tx);
+            }
+            let checked = held_lock_input(&others, &this.leases.unresolved_lock_inputs_of_any());
+            if let Some(refused) = held.or(checked.err()).or(used) {
+                return Err(refused.into());
+            }
             if seam.is_none() && !started {
                 return Err(PsbtFailure::NoPeers.into());
             }
