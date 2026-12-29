@@ -395,24 +395,66 @@ async function stopAfter(page: Page, act: () => Promise<void>) {
   return stopFrames(page);
 }
 
-/** Hides the balances, holds each leaving figure's fade mid-way, then cancels it by `how`. Every painted
- * frame is read just before paint (a ResizeObserver on a marker resized in each frame): from the moment
- * the cancel takes effect, the opacity of each leaving copy on screen; and how long each copy stays
- * after its cancel. Null: the fallback removed the copies before the cancel reached them. */
-async function cancelMidFade(page: Page, how: "script" | "reduced motion" | "a hidden ancestor") {
-  type Result = { from: number | null; seen: number[]; cancels: { at: number; gone?: number }[] };
-  await page.evaluate(() => {
-    const w = window as unknown as { __r: Result; __run: boolean };
-    type Result = { from: number | null; seen: number[]; cancels: { at: number; gone?: number }[] };
-    w.__r = { from: null, seen: [], cancels: [] };
+/** The time after which a leaving copy goes by itself (`useClosing`, src/components/sheetExit.ts). */
+const FALLBACK_MS = 300;
+
+declare global {
+  interface Window {
+    /** Presses the eye, holds the fallback and keeps each leaving copy mid-fade; the copies. */
+    hideHeld?: () => Promise<HTMLElement[]>;
+    /** The fallback runs again for the copies that leave from now on. */
+    letFallback?: () => void;
+  }
+}
+
+/** Gives the page `hideHeld`. A leaving copy goes at its fade's end or at the fallback, and a page that draws few
+ * frames may reach either before a test has cancelled the fade: held, neither comes, however long a frame takes. */
+async function holdHides(page: Page) {
+  await page.evaluate((fallback) => {
+    const timeout = window.setTimeout;
+    window.letFallback = () => (window.setTimeout = timeout);
+    window.hideHeld = async () => {
+      let held = 0;
+      window.setTimeout = ((run: () => void, ms?: number, ...rest: unknown[]) => (ms === fallback ? (held++, 0) : timeout(run, ms, ...rest))) as typeof window.setTimeout;
+      document.querySelector<HTMLButtonElement>('[data-testid="compact-discreet"]')!.click();
+      // The press renders in a microtask at the latest; reading a copy's style starts its fade.
+      await Promise.resolve();
+      const copies = [...document.querySelectorAll<HTMLElement>('[data-testid="hide-leaving"]')];
+      const fades = copies.flatMap((copy) => (getComputedStyle(copy).opacity, copy.getAnimations().filter((a) => (a as CSSAnimation).animationName === "hide-layer-out")));
+      for (const fade of fades) {
+        fade.pause();
+        fade.currentTime = 60;
+      }
+      if (!copies.length || fades.length !== copies.length) throw new Error(`${copies.length} copies leave, ${fades.length} fade`);
+      // A fade no frame has drawn sends no cancel.
+      for (let i = 0; i < 2; i++) await new Promise((done) => requestAnimationFrame(done));
+      if (held < copies.length) throw new Error(`${copies.length} copies leave, ${held} fallbacks were held: are they still 300 ms?`);
+      return copies;
+    };
+  }, FALLBACK_MS);
+}
+
+type Cancelled = { from: number | null; seen: number[]; cancels: number; copies: number; stayed: number };
+
+/** Hides the balances and cancels each leaving figure's fade mid-way by `how`. Every painted frame is read just before
+ * paint (a ResizeObserver on a marker resized in each frame): from the moment the cancel takes effect, the opacity of
+ * each leaving copy on screen, and in how many frames one is still there once all are cancelled. The copies go, although
+ * the fallback never comes. A hidden ancestor shows again in the dispatch of the cancel, before the copy has gone. */
+async function cancelMidFade(page: Page, how: "script" | "reduced motion" | "a hidden ancestor"): Promise<Cancelled> {
+  type Kept = { __r: Cancelled; __run: boolean };
+  await holdHides(page);
+  await page.evaluate(async (how) => {
+    const w = window as unknown as Kept;
+    w.__r = { from: null, seen: [], cancels: 0, copies: 0, stayed: 0 };
     w.__run = true;
     const marker = document.createElement("div");
     marker.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none;opacity:0";
     document.body.appendChild(marker);
     new ResizeObserver(() => {
       if (!w.__run || w.__r.from === null) return;
-      for (const layer of document.querySelectorAll<HTMLElement>('[data-testid="hide-leaving"]'))
-        if (layer.getClientRects().length) w.__r.seen.push(Number(getComputedStyle(layer).opacity));
+      const left = document.querySelectorAll<HTMLElement>('[data-testid="hide-leaving"]');
+      for (const layer of left) if (layer.getClientRects().length) w.__r.seen.push(Number(getComputedStyle(layer).opacity));
+      if (left.length && w.__r.cancels === w.__r.copies) w.__r.stayed++;
     }).observe(marker);
     let flip = false;
     const tick = () => {
@@ -421,61 +463,37 @@ async function cancelMidFade(page: Page, how: "script" | "reduced motion" | "a h
       if (w.__run) requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
-    const times = new Map<Element, { at: number; gone?: number }>();
-    new MutationObserver((records) => {
-      for (const layer of document.querySelectorAll<HTMLElement>('[data-testid="hide-leaving"]')) {
-        if (layer.dataset.watched) continue;
-        layer.dataset.watched = "1";
-        layer.addEventListener("animationcancel", (e) => {
-          if (e.target !== layer || times.has(layer)) return;
-          // A cancel that reaches a copy already gone (a starved frame let the fallback come first).
-          const record: { at: number; gone?: number } = { at: performance.now(), ...(layer.isConnected ? {} : { gone: 0 }) };
-          times.set(layer, record);
-          w.__r.cancels.push(record);
-        });
-      }
-      // A copy may go with its parent: gone is when it is no longer in the page.
-      if (records.some((r) => r.removedNodes.length))
-        for (const [layer, record] of times) if (record.gone === undefined && !layer.isConnected) record.gone = performance.now() - record.at;
-    }).observe(document.body, { subtree: true, childList: true, attributes: true });
     matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", (e) => {
       if (e.matches && w.__r.from === null) w.__r.from = performance.now();
     });
-  });
-  await page.evaluate(async (how) => {
-    const w = window as unknown as { __r: Result };
-    document.querySelector<HTMLButtonElement>('[data-testid="compact-discreet"]')!.click();
-    // Held once running: a fade cancelled before it starts sends no cancel (Chromium), and that copy is
-    // already invisible by its own opacity.
-    const fades = () => document.getAnimations().filter((a) => (a as CSSAnimation).animationName === "hide-layer-out");
-    for (let i = 0; i < 6; i++) {
-      await new Promise((done) => requestAnimationFrame(done));
-      if (fades().length && fades().every((a) => Number(a.currentTime) > 0)) break;
-    }
-    const leaving = [...document.querySelectorAll<HTMLElement>('[data-testid="hide-leaving"]')];
-    for (const a of fades()) a.pause();
+    const leaving = await window.hideHeld!();
+    w.__r.copies = leaving.length;
+    const card = document.querySelector<HTMLElement>('[data-testid="hero"]')!;
+    for (const layer of leaving)
+      layer.addEventListener("animationcancel", (e) => {
+        if (e.target !== layer) return;
+        w.__r.cancels++;
+        if (how !== "a hidden ancestor") return;
+        card.style.display = "";
+        w.__r.from ??= performance.now();
+      });
     if (how === "script") {
       for (const layer of leaving) layer.style.animation = "none";
       w.__r.from = performance.now();
     }
-    if (how === "a hidden ancestor") {
-      const card = document.querySelector<HTMLElement>('[data-testid="hero"]')!;
-      card.style.display = "none";
-      await new Promise((done) => requestAnimationFrame(done));
-      await new Promise((done) => requestAnimationFrame(done));
-      card.style.display = "";
-      w.__r.from = performance.now();
-    }
+    if (how === "a hidden ancestor") card.style.display = "none";
   }, how);
   if (how === "reduced motion") await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.waitForTimeout(500);
-  const result = await page.evaluate(() => {
-    const w = window as unknown as { __r: Result; __run: boolean };
+  await expect(page.locator('[data-testid="hide-leaving"]')).toHaveCount(0);
+  const result = await page.evaluate(async () => {
+    const w = window as unknown as Kept;
+    for (let i = 0; i < 2; i++) await new Promise((done) => requestAnimationFrame(done));
     w.__run = false;
+    window.letFallback!();
     return w.__r;
   });
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  return result.cancels.length ? result : null;
+  return result;
 }
 
 for (const how of ["script", "reduced motion", "a hidden ancestor"] as const)
@@ -483,23 +501,12 @@ for (const how of ["script", "reduced motion", "a hidden ancestor"] as const)
     await openPhone(page, "shielded-syncing-pending");
     await ready(page);
     const figures = await shownFigures(page);
-    let result = null;
-    for (let attempt = 0; attempt < 5 && !result; attempt++) {
-      if (attempt > 0) {
-        await eye(page).tap();
-        await expect(page.locator('[data-testid="hide-leaving"]')).toHaveCount(0);
-      }
-      result = await cancelMidFade(page, how);
-    }
+    const result = await cancelMidFade(page, how);
     const say = JSON.stringify(result);
-    expect(result, "a cancel reached a leaving copy").not.toBeNull();
-    expect(result!.from, say).not.toBeNull();
-    expect(result!.seen.filter((o) => o > 0), `${how}: a painted frame with a leaving copy above opacity 0 ${say}`).toEqual([]);
-    for (const c of result!.cancels) {
-      expect(c.gone, say).toBeDefined();
-      expect(c.gone!, say).toBeLessThanOrEqual(50);
-    }
-    await expect(page.locator('[data-testid="hide-leaving"]')).toHaveCount(0);
+    expect(result.cancels, `every leaving copy's fade was cancelled ${say}`).toBe(result.copies);
+    expect(result.from, say).not.toBeNull();
+    expect(result.stayed, `it goes at once ${say}`).toBeLessThanOrEqual(3);
+    expect(result.seen.filter((o) => o > 0), `${how}: a painted frame with a leaving copy above opacity 0 ${say}`).toEqual([]);
     await noFigures(page, figures);
   });
 
@@ -663,26 +670,24 @@ for (const first of ["hide", "show"] as const)
 test("a copy whose fade was cancelled and that is shown again in that frame fades out from 1 on the next hide", async ({ page }) => {
   await openPhone(page, "shielded-syncing-pending");
   await ready(page);
+  await holdHides(page);
   const reused = await page.evaluate(async () => {
     const amount = document.querySelector<HTMLElement>('[data-testid="hero-amount"]')!;
     const button = document.querySelector<HTMLButtonElement>('[data-testid="compact-discreet"]')!;
-    const fades = () => document.getAnimations().filter((a) => (a as CSSAnimation).animationName === "hide-layer-out");
-    button.click();
-    for (let i = 0; i < 6; i++) {
-      await new Promise((done) => requestAnimationFrame(done));
-      if (fades().length && fades().every((a) => Number(a.currentTime) > 0)) break;
-    }
-    const figures = amount.querySelector<HTMLElement>('[data-testid="hide-leaving"]')!;
+    const copies = await window.hideHeld!();
+    const figures = copies.find((copy) => amount.contains(copy))!;
     // The press to show comes in the dispatch of the cancel, so both land in one render.
     const pressed = new Promise<void>((done) =>
       figures.addEventListener("animationcancel", () => {
+        window.letFallback!();
         button.click();
         done();
       }, { once: true }),
     );
-    for (const a of fades()) a.cancel();
+    for (const copy of copies) for (const fade of copy.getAnimations()) fade.cancel();
     await pressed;
-    await new Promise((done) => setTimeout(done, 600));
+    // Shown again, with nothing leaving any more.
+    while (document.querySelector('[data-testid="hide-leaving"]')) await new Promise((done) => requestAnimationFrame(done));
     const same = amount.querySelector<HTMLElement>(".hide-layer") === figures;
     // Hide again: each frame of the figures' fade, read just before paint.
     const frames: number[] = [];

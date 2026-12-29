@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# The TestFlight workflows: one open issue, "Nightly failure: <source>", for as long as the source fails.
+# ios-testflight.yml (report): one open issue, "Nightly failure: <source>", for as long as the source fails.
 #
 #   ios-testflight-issue.sh RESULT SOURCE SUBJECT RUN_URL
 #
-# RESULT is the job's result. An issue that is open already gets no further comment: the testers' run is hourly.
+# RESULT is the job's result. An issue that is open already gets no further comment.
 # Needs gh (GH_TOKEN with issues: write), jq and GH_REPO.
 set -euo pipefail
 result=${1:?job result}

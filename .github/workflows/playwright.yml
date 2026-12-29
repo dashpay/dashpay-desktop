@@ -1,5 +1,5 @@
-# The Chromium Playwright suite on the fixture backend, light and dark, with axe. Full runs use four size-balanced
-# file shards, while pull requests can select one smoke or targeted-spec shard. Each shard writes a blob report and one
+# The Chromium Playwright suite on the fixture backend, light and dark, with axe. Full runs use four
+# file shards of about equal time, while pull requests can select one smoke or targeted-spec shard. Each shard writes a blob report and one
 # job merges them into the one HTML report. ci.yml calls the full suite on main and on a dispatch, ui.yml on pull
 # requests. Each has the job "UI tests (Playwright, axe)", which passes only when this workflow did. WebKit and the
 # visual baselines run in nightly.yml (docs/ci.md, "UI tests").
