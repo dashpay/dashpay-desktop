@@ -5,6 +5,7 @@ import { seriousAxeViolations } from "./axe";
 import { CONNECT_LINKS, deliverConnect, quoted } from "./connect";
 import { authorize, fixtureUrl, openTransfer, THEMES, trackPageErrors } from "./helpers";
 import { PSEUDO, untranslated } from "./pseudo";
+import { holdLock } from "./paymentAtLock";
 
 // Issue #2038: a render-time error in a screen, sheet, popover or shell must show a recoverable
 // error state instead of unmounting the whole React tree into a blank window, while keeping
@@ -362,11 +363,14 @@ test.describe("React error boundaries", () => {
 
     // Once locking succeeds, Reload window locks the vault first and then reboots cleanly.
     await page.evaluate(() => window.__dwFixture!.fail("lock", null));
-    const releaseLock = await hold(page, "lock");
-    const nav = page.waitForNavigation();
+    const lock = await holdLock(page);
+    let reloaded = false;
+    const nav = page.waitForNavigation().then(() => (reloaded = true));
     await page.getByTestId("app-error-reload-window").click();
-    await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "lock").length)).toBe(2);
-    await releaseLock();
+    await lock.asked();
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 300)));
+    expect(reloaded).toBe(false);
+    await lock.release();
     await nav;
     await page.getByTestId("hero").waitFor();
     expect(errors).toEqual([]);

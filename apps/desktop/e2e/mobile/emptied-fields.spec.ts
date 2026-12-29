@@ -5,6 +5,9 @@ import { enterPin, FIXTURE_PIN_DIGITS as PIN } from "./pin";
 
 // Fields for a recovery phrase or a key are emptied when the app locks.
 
+// These tests can't run with a recording.
+test.use({ trace: "off" });
+
 const PHRASE = "zebra wrestle yard wreck zone wrap zero write youth wrist young wrong";
 const lock = (page: Page) => page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "lock" }));
 

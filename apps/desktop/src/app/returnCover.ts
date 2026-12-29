@@ -3,7 +3,7 @@
 // as it was before leaving never shows again. The shell decides Auto-Lock before it says `front`
 // (dw-app shell/mobile.rs), so the lock status read then is the one to draw: locked, the cover goes
 // once the wallet gate has closed (the wallet's views are gone, the lock screen is up); otherwise
-// at once. A gate a lock closed while away (not a lost event queue's provisional close, which a
+// at once. A gate a lock closed while away (not one closed until the status is read, which a
 // read begun before the return could still reopen) lifts it without that read.
 
 import { useEffect, useSyncExternalStore } from "react";
@@ -11,7 +11,7 @@ import type { Backend } from "../api/backend";
 import { lockUnconfirmed, subscribeWalletGate, walletGateClosed } from "../api/lockGate";
 import { device } from "./device";
 
-/** `unconfirmed`: the gate is closed only provisionally, for a lost event queue (`lockUnconfirmed`). */
+/** `unconfirmed`: the gate is closed only until the status is read (`lockUnconfirmed`). */
 type Gate = { closed(): boolean; subscribe(listener: () => void): () => void; unconfirmed?(): boolean };
 /** Where the shell can see a return (the root's `data-dw-return`): "away" until this page hears
  * `front`, "pending" while it draws it, no mark once drawn. Each shell lifts its cover by itself

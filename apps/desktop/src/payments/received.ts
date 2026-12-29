@@ -7,6 +7,7 @@
 import { useSyncExternalStore } from "react";
 import type { Backend } from "../api/backend";
 import type { TxNoticeRow } from "../api/generated/types";
+import { refusedWhileLocked } from "../api/lockGate";
 
 export interface ReceivedPayment {
   /** `txid:recordIndex`. */
@@ -84,14 +85,15 @@ export const lookupPending = (walletId: string): boolean => lookups.has(walletId
  * says so, so a screen does not take the lack of a payment for proof (Receive's rotation). A failed read
  * says nothing: Activity still shows the payment. A lookup slower than `timeoutMs` stops being waited
  * for, and is recorded all the same if it answers later, unless the vault locked since it began:
- * then nothing is recorded and it says `stale`, so the caller asks again after the next unlock. */
+ * then nothing is recorded and it says `stale`, or `refused` when the engine answers that it is
+ * locked, so the caller asks again after the next unlock. */
 export async function announceReceived(
   backend: Pick<Backend, "txNotices">,
   walletId: string,
   txids: string[],
   timeoutMs: number = LOOKUP_TIMEOUT_MS,
   announce = true,
-): Promise<"recorded" | "stale" | "failed"> {
+): Promise<"recorded" | "stale" | "refused" | "failed"> {
   const began = generation;
   let open = true;
   const end = () => {
@@ -108,6 +110,7 @@ export async function announceReceived(
     return "recorded";
   } catch (e) {
     if (began !== generation) return "stale";
+    if (refusedWhileLocked(e)) return "refused";
     console.warn("could not read the notices of new transactions", e);
     return "failed";
   } finally {
@@ -191,8 +194,11 @@ export function sealReceived(): { walletId: string; txid: string }[] {
  * kept of them. */
 export function forgetReceived(walletId?: string) {
   for (const k of [...sealed.keys()]) if (walletId === undefined || k.startsWith(`${walletId}:`)) sealed.delete(k);
-  if (walletId === undefined) byWallet.clear();
-  else byWallet.delete(walletId);
+  if (walletId === undefined) {
+    byWallet.clear();
+    // A lookup under way records nothing.
+    generation++;
+  } else byWallet.delete(walletId);
   const kept = walletId === undefined ? [] : list.filter((p) => p.walletId !== walletId);
   if (kept.length !== list.length) {
     list = kept;

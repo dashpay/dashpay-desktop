@@ -6,7 +6,8 @@ import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ShellEvent } from "../api/generated/commands";
 import type { LockOutcome, LockStatus } from "../api/generated/types";
-import { closeWalletGate, confirmLockState, disposeConfirm, followLockStatus, lockGeneration, resetWalletGate, seedLockStatus, walletGateClosed } from "../api/lockGate";
+import { closeWalletGate, confirmLockState, disposeConfirm, followLockStatus, guardWhileLocked, LOCK_ANSWER_MS, lockAsked, lockGeneration, resetWalletGate, seedLockStatus, subscribeLockEnd, walletGateClosed } from "../api/lockGate";
+import type { Backend } from "../api/backend";
 import { keys } from "../api/queries";
 import type { AutoLockClock } from "../settings/autoLock";
 import { DEFAULT_PREFS, ui } from "./ui";
@@ -16,12 +17,13 @@ import { deviceUnlockKey } from "./useDeviceUnlock";
 import { startVaultLockGuard } from "./vaultLockGuard";
 import { lockedBy, promptMayStart, promptWaitsForTap } from "./lockPromptWait";
 import { overOwnSurface, ownSurfaceUntilReturn } from "./appPresence";
-import { showShellToast } from "../components/toast";
+import { dropShellToast, showShellToast } from "../components/toast";
 import { SecurityText } from "../settings/security";
 
 vi.mock("../components/toast", async (original) => ({
   ...(await original<typeof import("../components/toast")>()),
   showShellToast: vi.fn(),
+  dropShellToast: vi.fn(),
 }));
 
 const initialUi = ui.get();
@@ -228,6 +230,283 @@ describe("VaultLockGuard", () => {
     expect(await guard.beforeRecover()).toBe(false);
     expect(walletGateClosed()).toBe(false);
     guard.dispose();
+  });
+
+  it("Reload with the state unread asks for a lock that ends, and once the wallet reads open every lock reaches the engine", async () => {
+    vi.useFakeTimers();
+    let asked = 0;
+    const engine = guardWhileLocked({ lock: () => (asked++, new Promise(() => undefined)) } as unknown as Backend);
+    const { client, guard } = setup({ autoLockSecs: null, followGate: true, lockImpl: () => engine.lock() });
+    let state: LockStatus | null = null;
+    confirmLockState(client, async () => state ?? Promise.reject(new Error("unreadable")));
+    guard.onRootCrash();
+    const reload = guard.beforeReload();
+    await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS);
+    expect(await reload).toBe(false);
+    state = unlockedStatus();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(walletGateClosed()).toBe(false);
+    expect(asked).toBe(1);
+    void guard.lockNow("manual");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(asked).toBe(2);
+    guard.dispose();
+  });
+
+  it("an expired Auto-Lock without an answer is no longer due once the wallet is known to have locked, and the next countdown runs", async () => {
+    vi.useFakeTimers();
+    const engine = guardWhileLocked({ autoLock: () => new Promise(() => undefined) } as unknown as Backend);
+    const { client, clock, guard } = setup({ autoLockSecs: 60, followGate: true, autoLockImpl: () => engine.autoLock() });
+    clock.advance(60_000);
+    await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS);
+    expect(guard.armed).toBe(false);
+    confirmLockState(client, () => Promise.reject(new Error("unreadable")));
+    closeWalletGate(client, undefined, true);
+    seedLockStatus(client, unlockedStatus(), lockGeneration());
+    expect(walletGateClosed()).toBe(false);
+    expect(guard.armed).toBe(true);
+    guard.dispose();
+  });
+
+  it("the message that a lock failed goes with the next lock, not while the status is only read again", async () => {
+    let fail = true;
+    const { client, guard } = setup({ autoLockSecs: null, followGate: true, lockImpl: () => (fail ? Promise.reject(new Error("no")) : Promise.resolve(lockOutcome())) });
+    vi.mocked(dropShellToast).mockClear();
+    await guard.lockNow("manual");
+    expect(guard.lockError).not.toBeNull();
+    seedLockStatus(client, unlockedStatus(), lockGeneration());
+    confirmLockState(client, async () => unlockedStatus());
+    await flushMicrotasks();
+    expect(walletGateClosed()).toBe(false);
+    expect(dropShellToast).not.toHaveBeenCalled();
+    fail = false;
+    await guard.lockNow("manual");
+    expect(walletGateClosed()).toBe(true);
+    expect(dropShellToast).toHaveBeenCalledWith("Could not lock the wallet. Try locking again before continuing.");
+    guard.dispose();
+  });
+
+  describe.each(["manual", "auto"] as const)("a lock the engine has confirmed (%s)", (source) => {
+    const message = "Could not lock the wallet. Try locking again before continuing.";
+    /** A guard whose locks answer by hand; `asked` is every one that reached the engine. */
+    const byHand = () => {
+      const asked: { answer: (mixingContinues?: boolean) => void; fail: () => void }[] = [];
+      const ask = () =>
+        new Promise<LockOutcome>((settle, fail) =>
+          asked.push({ answer: (mixingContinues = false) => settle({ ...lockOutcome(), status: { ...lockedStatus(), mixingContinues } }), fail: () => fail(new Error("no")) }),
+        );
+      const engine = guardWhileLocked({ lock: ask, autoLock: ask } as unknown as Backend);
+      const all = setup({ autoLockSecs: null, followGate: true, lockImpl: () => new Promise(() => undefined) });
+      all.backend.lock.mockImplementation(() => engine.lock());
+      all.backend.autoLock.mockImplementation(() => engine.autoLock());
+      vi.mocked(showShellToast).mockClear();
+      const said = () => vi.mocked(showShellToast).mock.calls.map(([text]) => text);
+      const confirmed = () => closeWalletGate(all.client, undefined, true);
+      const unlock = () => seedLockStatus(all.client, unlockedStatus(), lockGeneration());
+      return { ...all, asked, said, confirmed, unlock };
+    };
+
+    it("is heard without its answer, and the next lock reaches the engine", async () => {
+      const g = byHand();
+      const heard = g.guard.lockNow(source);
+      await flushMicrotasks();
+      g.confirmed();
+      expect(await heard).toBe(true);
+      for (const next of ["manual", "auto"] as const) {
+        g.unlock();
+        expect(walletGateClosed()).toBe(false);
+        const before = g.asked.length;
+        const again = g.guard.lockNow(next);
+        await flushMicrotasks();
+        expect(g.asked).toHaveLength(before + 1);
+        g.confirmed();
+        expect(await again).toBe(true);
+      }
+      expect(g.guard.lockError).toBeNull();
+      g.guard.dispose();
+    });
+
+    it("answers after the unlock: nothing is said, the wallet stays open, and the lock asked for since is not over", async () => {
+      const g = byHand();
+      void g.guard.lockNow(source);
+      await flushMicrotasks();
+      g.confirmed();
+      g.unlock();
+      let over = false;
+      const next = g.guard.lockNow("manual").then((ok) => ((over = true), ok));
+      await flushMicrotasks();
+      g.asked[0].answer();
+      await flushMicrotasks();
+      expect([over, walletGateClosed(), lockAsked(), g.said()]).toEqual([false, false, true, []]);
+      g.asked[1].answer();
+      expect(await next).toBe(true);
+      expect(walletGateClosed()).toBe(true);
+      g.guard.dispose();
+    });
+
+    it("answers late with an error: locking is not said to have failed, before the unlock or after it", async () => {
+      for (const unlockFirst of [false, true]) {
+        const g = byHand();
+        const heard = g.guard.lockNow(source);
+        await flushMicrotasks();
+        g.confirmed();
+        if (unlockFirst) g.unlock();
+        g.asked[0].fail();
+        await flushMicrotasks();
+        expect(await heard).toBe(true);
+        expect(g.said()).not.toContain(message);
+        expect(g.guard.lockError).toBeNull();
+        expect(walletGateClosed()).toBe(!unlockFirst);
+        g.guard.dispose();
+      }
+    });
+
+    it("is asked for once by two presses, also when the engine has confirmed it and not answered", async () => {
+      const g = byHand();
+      const first = g.guard.lockNow(source);
+      const second = g.guard.lockNow("manual");
+      await flushMicrotasks();
+      g.confirmed();
+      expect([await first, await second]).toEqual([true, true]);
+      expect([await g.guard.lockNow("manual"), await g.guard.lockNow("auto")]).toEqual([true, true]);
+      expect(g.asked).toHaveLength(1);
+      g.guard.dispose();
+    });
+
+    it("is not under way after the unlock: every way to lock reaches the engine", async () => {
+      const ways: [string, (g: ReturnType<typeof byHand>) => unknown][] = [
+        ["the button", (g) => g.guard.lockNow("manual")],
+        ["the menu", (g) => g.emitShell({ kind: "command", command: { kind: "lock" } })],
+        ["the shortcut", (g) => g.target.emit("keydown", { key: "l", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false })],
+        ["Auto-Lock", (g) => (ui.set({ prefs: { ...ui.get().prefs, autoLockSecs: 60 } }), g.clock.advance(60_000))],
+        ["Try again after a crash", (g) => (ui.set({ prefs: { ...ui.get().prefs, autoLockSecs: 60 } }), g.guard.onRootCrash(), g.clock.jumpWithoutFiring(60_000), g.guard.beforeRecover())],
+        ["Reload after a crash", (g) => (g.guard.onRootCrash(), g.guard.beforeReload())],
+      ];
+      for (const [name, lock] of ways) {
+        const g = byHand();
+        void g.guard.lockNow(source);
+        await flushMicrotasks();
+        g.confirmed();
+        g.unlock();
+        void lock(g);
+        await flushMicrotasks();
+        expect(g.asked, name).toHaveLength(2);
+        g.guard.dispose();
+      }
+    });
+
+    it("answers after the unlock, or fails: an expired Auto-Lock stays due, its countdown and the prompt stay as they are", async () => {
+      for (const late of ["answer", "fail"] as const) {
+        const g = byHand();
+        ui.set({ prefs: { ...ui.get().prefs, autoLockSecs: 60 } });
+        void g.guard.lockNow(source);
+        await flushMicrotasks();
+        g.confirmed();
+        g.unlock();
+        // The countdown of the open wallet runs on, not from the start.
+        g.clock.advance(50_000);
+        lockedBy("manual");
+        expect(promptWaitsForTap()).toBe(true);
+        g.asked[0][late]();
+        await flushMicrotasks();
+        expect([promptWaitsForTap(), g.guard.armed, g.said()], late).toEqual([true, true, []]);
+        expect(g.client.getQueryData<LockStatus>(keys.lockStatus)?.state).toBe("unlocked");
+        g.clock.advance(10_000);
+        await flushMicrotasks();
+        expect(g.asked, late).toHaveLength(2);
+        // Expired, and that lock fails: still due, whatever comes of the first.
+        g.asked[1].fail();
+        await flushMicrotasks();
+        expect(g.guard.lockError, late).toBe(message);
+        expect(g.guard.armed, late).toBe(false);
+        void g.guard.beforeRecover();
+        await flushMicrotasks();
+        expect(g.asked, late).toHaveLength(3);
+        promptMayStart();
+        g.guard.dispose();
+      }
+    });
+
+    it("answers after the unlock, or fails: the guard still knows the wallet as open, also without the cached status", async () => {
+      for (const late of ["answer", "fail"] as const) {
+        const g = byHand();
+        void g.guard.lockNow(source);
+        await flushMicrotasks();
+        g.confirmed();
+        g.unlock();
+        g.asked[0][late]();
+        await flushMicrotasks();
+        g.client.removeQueries({ queryKey: keys.lockStatus });
+        void g.guard.lockNow("manual");
+        await flushMicrotasks();
+        expect(g.asked, late).toHaveLength(2);
+        g.guard.dispose();
+      }
+    });
+
+    it("answers while an expired Auto-Lock is due: it does not make up for it, and no recovery or reload goes on because of it", async () => {
+      for (const go of ["beforeRecover", "beforeReload"] as const) {
+        const g = byHand();
+        ui.set({ prefs: { ...ui.get().prefs, autoLockSecs: 60 } });
+        void g.guard.lockNow(source);
+        await flushMicrotasks();
+        g.confirmed();
+        g.unlock();
+        g.clock.advance(60_000);
+        await flushMicrotasks();
+        expect(g.asked).toHaveLength(2);
+        let went: boolean | null = null;
+        void g.guard[go]().then((ok) => (went = ok));
+        g.asked[0].answer();
+        await flushMicrotasks();
+        expect([went, g.guard.armed], go).toEqual([null, false]);
+        g.asked[1].fail();
+        await flushMicrotasks();
+        expect(went, go).toBe(false);
+        void g.guard[go]();
+        await flushMicrotasks();
+        expect(g.asked, go).toHaveLength(3);
+        g.guard.dispose();
+      }
+    });
+
+    it("still says what its answer brings while the wallet is locked", async () => {
+      const g = byHand();
+      void g.guard.lockNow(source);
+      await flushMicrotasks();
+      g.confirmed();
+      expect(g.said()).toEqual([]);
+      g.asked[0].answer(true);
+      await flushMicrotasks();
+      expect(g.said()).toEqual(source === "auto" ? [SecurityText.lockedMixingContinues] : []);
+      g.guard.dispose();
+    });
+  });
+
+  it("a lock that does not answer is said to have failed only once the status says the wallet is open", async () => {
+    vi.useFakeTimers();
+    for (const [state, error] of [["unlocked", "Could not lock the wallet. Try locking again before continuing."], ["locked", null]] as const) {
+      const silent = guardWhileLocked({ lock: () => new Promise(() => undefined) } as unknown as Backend);
+      const { client, guard } = setup({ autoLockSecs: null, lockImpl: () => silent.lock() });
+      vi.mocked(showShellToast).mockClear();
+      const stop = subscribeLockEnd((how) => how === "unknown" && confirmLockState(client, async () => ({ ...unlockedStatus(), state })));
+      const done = guard.lockNow("manual");
+      await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS);
+      expect(await done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(walletGateClosed()).toBe(state === "locked");
+      if (state === "locked") {
+        seedLockStatus(client, unlockedStatus(), lockGeneration());
+        const unfollow = followLockStatus(client);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(walletGateClosed()).toBe(false);
+        unfollow();
+      }
+      expect(vi.mocked(showShellToast).mock.calls.map(([text]) => text)).toEqual(error === null ? [] : [error]);
+      expect(guard.lockError).toBe(error);
+      stop();
+      guard.dispose();
+    }
   });
 
   it("keeps Auto-Lock armed across a root crash and locks when idle time expires", async () => {

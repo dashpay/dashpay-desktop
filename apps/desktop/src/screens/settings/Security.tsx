@@ -25,6 +25,7 @@ import { useT } from "../../i18n";
 import { LockModel } from "../../onboarding/lock";
 import { failureText, useModel } from "../../onboarding/model";
 import { acceptsPhrase, autoLockChoices, ChangePassphraseModel, DEFAULT_SPEND_LIMIT, EncryptModel, PaymentAuthModel, SecurityText, SpendLimitModel, WipeModel, spendLimitLabel, spendLimits } from "../../settings/security";
+import { firstPassphrasePending, useFirstPassphrase } from "../../settings/firstPassphrase";
 import { needsItsKeys } from "../../app/needsItsKeys";
 import { biometricLabel, biometricTitle, useLockTimer } from "../LockScreen";
 import { useSavePrefs } from "./savePrefs";
@@ -195,7 +196,7 @@ export function SecurityTab({ walletId = null, network }: { walletId?: string | 
   const backups = useStayingBackups();
   const earlierBackups = backups ? backups.length > 0 : null;
   const { prefs, save, problem } = useSavePrefs();
-  const [sheet, setSheet] = useState<SecuritySheet>(() => (wipeAcrossLock ? "wipe" : null));
+  const [sheet, setSheet] = useState<SecuritySheet>(() => (wipeAcrossLock ? "wipe" : firstPassphrasePending(lock.data?.encrypted === true) ? "encrypt" : null));
   const [notice, setNotice] = useState<string | null>(null);
   const id = useId();
   const status = lock.data;
@@ -613,14 +614,18 @@ function PaymentAuthCard({ encrypted, known, deviceLock, pinWallet, chain }: { e
 function EncryptSheet({ onClose }: { onClose: (done: boolean) => void }) {
   const t = useT();
   const backend = useBackend();
-  const [model] = useState(() => new EncryptModel(backend));
+  const model = useFirstPassphrase(() => new EncryptModel(backend));
   useModel(model);
   // The engine locks the vault once it is encrypted: the lock screen replaces this sheet.
   useEffect(() => {
     if (model.step === "done") onClose(true);
   }, [model.step, onClose]);
+  const close = () => {
+    model.read = true;
+    onClose(false);
+  };
   return (
-    <Sheet title={t("settings.security.encryptTitle")} width="medium" testId="settings-encrypt-sheet" focusKey={model.step} closable={model.step !== "working"} onClose={() => onClose(false)}>
+    <Sheet title={t("settings.security.encryptTitle")} width="medium" testId="settings-encrypt-sheet" focusKey={model.step} closable={model.step !== "working"} onClose={close}>
       {model.step === "working" ? (
         <p className="sheet-text" role="status">
           {t("settings.security.encrypting")}
