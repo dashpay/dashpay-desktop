@@ -1859,7 +1859,7 @@ export function Pay({
         />
       )}
       {warned && warningStands && (
-        <EarlierWarning warns={earlier.warns} tip={tip} amount={earlierAmount} onGo={warned.go} onClose={() => setWarned(null)} />
+        <EarlierWarning warns={earlier.warns} to={earlier.to} walletId={walletId} network={network} tip={tip} amount={earlierAmount} onGo={warned.go} onClose={() => setWarned(null)} />
       )}
       {duplicateAsk !== null && (
         <QuestionSheet

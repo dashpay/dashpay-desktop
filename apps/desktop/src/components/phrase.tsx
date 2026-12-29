@@ -14,6 +14,7 @@ import { t as tNow, useT } from "../i18n";
 import { DashButton, EyeIcon } from "./basics";
 import { WalletName } from "./walletName";
 import { PasteButton } from "./PasteButton";
+import { useEmptied } from "../app/emptiedField";
 
 export const ProtectionText = {
   get preparing() {
@@ -233,6 +234,7 @@ export function PhraseInput({
   }, [text, marked]);
   // The whole phrase at once, from the clipboard: one word per space, as the engine reads it.
   const field = useRef<HTMLTextAreaElement>(null);
+  const emptied = useEmptied(text, field);
   // A phrase pasted in leaves the clipboard: writing over it asks for no permission anywhere.
   const clearClipboard = () => void navigator.clipboard?.writeText("").catch(() => undefined);
   const paste = (clip: string | null) => {
@@ -259,7 +261,7 @@ export function PhraseInput({
         </span>
         <div className="phrase-field">
         <textarea
-          ref={field}
+          ref={emptied}
           id={id}
           className="phrase-textarea"
           data-testid={`${testId}-input`}
@@ -371,8 +373,10 @@ export function Bip39Field({
   const id = useId();
   const [shown, setShown] = useState(false);
   const visible = revealable && shown;
+  const emptied = useEmptied<HTMLInputElement>(value);
   const input = (
     <input
+      ref={emptied}
       id={id}
       type={visible ? "text" : "password"}
       autoComplete="off"

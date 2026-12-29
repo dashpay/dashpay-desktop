@@ -93,6 +93,7 @@ import type { DraftApi, DraftSpec, UnsignedPayment } from "./useDraft";
 import { psbtErrorText } from "../../tools/psbt";
 import "./paymentRequest.css";
 import { monotonicMs } from "../../app/monotonic";
+import { useEmptied } from "../../app/emptiedField";
 
 const USING: Readonly<Record<Advanced["coins"], string>> = messageTable("pay.confirm.using", ["any", "mixed", "selected"]);
 
@@ -367,6 +368,7 @@ export function ConfirmSheet({
   const unsignedFailed = useRef(false);
   // The field was disabled while `authorize` ran: after a refusal, focus goes back to it.
   const field = useRef<HTMLInputElement>(null);
+  const emptied = useEmptied(passphrase, field);
   useEffect(() => {
     if (!busy && error && !unsignedFailed.current) focusReview(field);
   }, [busy, error]);
@@ -1314,7 +1316,7 @@ export function ConfirmSheet({
               <CaptureGuard />
               <label htmlFor={fieldId}>{t(hardware ? "pay.confirm.trezor.passphrase" : "pay.confirm.passphrase")}</label>
               <input
-                ref={field}
+                ref={emptied}
                 id={fieldId}
                 type="password"
                 data-testid="pay-confirm-passphrase"

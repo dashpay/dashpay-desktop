@@ -140,6 +140,8 @@ for (const theme of FUNCTIONAL_THEMES) {
       await expect(page.getByTestId("pay-continue")).toBeDisabled();
       await page.getByTestId("earlier-not-arrived").click();
       await expect(page.getByTestId("earlier-payment")).toHaveCount(0);
+      if (look) await expect(page.getByTestId("earlier-shown")).toHaveText("Your earlier payment arrived.");
+      else await expect(page.getByTestId("earlier-shown")).toHaveCount(0);
       await expect(page.getByTestId("pay-continue")).toBeEnabled();
       await expect(page.getByTestId("pay-continue")).toBeFocused();
     });

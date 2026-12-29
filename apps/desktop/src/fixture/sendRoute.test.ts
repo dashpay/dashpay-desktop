@@ -217,6 +217,9 @@ describe("fixture coin control to a Shielded address", () => {
     await expect(pay({ ...alice, username: "a".repeat(64) })).rejects.toMatchObject({ code: "invalid_argument" });
     await expect(pay({ ...alice, identity: "not an identity" })).rejects.toMatchObject({ code: "invalid_argument" });
     pool.shield = "applied";
+    // A username waits for the Finish of the last one to them.
+    await expect(pay(alice)).rejects.toMatchObject({ code: "shielded.earlier_open" });
+    pool.pendingShields = [];
     expect((await pay(alice)).state.kind).toBe("applied");
     const row = (await backend.shieldedHistory(W, 0, 50))?.find((r) => r.paidFromCore && r.contact);
     expect(row).toMatchObject({ kind: "sent", paidFromCore: true, counterparty: TO, contact: named });

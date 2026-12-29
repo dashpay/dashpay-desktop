@@ -442,6 +442,11 @@ pub struct ShieldOutcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pending_dispatch: Option<PendingDispatch>,
+    /// Nothing was sent, and the approval was not used: its Dash had been used
+    /// before (`state` says what that showed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub used_before: Option<bool>,
 }
 
 impl From<engine::ShieldOutcome> for ShieldOutcome {
@@ -450,11 +455,13 @@ impl From<engine::ShieldOutcome> for ShieldOutcome {
             txid,
             state,
             pending_dispatch,
+            used_before,
         } = o;
         ShieldOutcome {
             txid,
             state: state.into(),
             pending_dispatch: pending_dispatch.map(Into::into),
+            used_before: used_before.then_some(true),
         }
     }
 }
@@ -745,6 +752,80 @@ pub struct PendingShield {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub said: Option<PaymentAnswer>,
+    /// `recipient` was paid again after it, or may have been: its Finish shows
+    /// that first and always needs an approval, which `paymentPlan` ties to
+    /// those payments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub paid_since: Option<PaidSince>,
+}
+
+/// What this device paid a payment's recipient after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PaidSince {
+    /// When the first payment was made (UNIX seconds).
+    pub made_at: u64,
+    pub count: u64,
+    /// The last of them; `null` where none is known.
+    pub last: Option<LaterPayment>,
+    /// The details of another payment are missing. It may have gone to them
+    /// too.
+    pub unnamed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LaterPayment {
+    /// `null` where the wallet has no record of its amount.
+    pub duffs: Option<u64>,
+    /// UNIX seconds.
+    pub at: u64,
+}
+
+/// What the user is to approve before a payment is finished, as the refused
+/// Finish read it: its status may not have come to it in time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishReviewData {
+    pub txid: String,
+    /// [`PendingShield::delivers`].
+    pub delivers: Option<u64>,
+    /// `null`: `recipient` was not paid again, as far as the wallet knows now.
+    pub paid_since: Option<PaidSince>,
+    /// What the next approval has to be of.
+    pub payment_plan: String,
+}
+
+impl From<engine::FinishReview> for FinishReviewData {
+    fn from(r: engine::FinishReview) -> Self {
+        FinishReviewData {
+            txid: r.txid,
+            delivers: r.delivers,
+            paid_since: r.paid_since.map(Into::into),
+            payment_plan: hex::encode(r.payment_plan),
+        }
+    }
+}
+
+impl From<engine::PaidSince> for PaidSince {
+    fn from(p: engine::PaidSince) -> Self {
+        let engine::PaidSince {
+            made_at,
+            count,
+            last,
+            unnamed,
+        } = p;
+        PaidSince {
+            made_at,
+            count,
+            last: last.map(|l| LaterPayment {
+                duffs: l.duffs,
+                at: l.at,
+            }),
+            unnamed,
+        }
+    }
 }
 
 impl From<engine::PendingShield> for PendingShield {
@@ -762,6 +843,7 @@ impl From<engine::PendingShield> for PendingShield {
             consumption_unknown,
             used,
             said,
+            paid_since,
         } = p;
         PendingShield {
             payment_plan: payment_plan.map(hex::encode),
@@ -779,6 +861,7 @@ impl From<engine::PendingShield> for PendingShield {
                 arrived: s.arrived,
                 at: s.at,
             }),
+            paid_since: paid_since.map(Into::into),
         }
     }
 }

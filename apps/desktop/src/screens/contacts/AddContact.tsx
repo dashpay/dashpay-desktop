@@ -49,6 +49,7 @@ import { dropDetailFocusUnless, focusDetailWhenShown, focusInView, useActionToas
 import { Avatar } from "./Avatar";
 import { Row } from "./ContactList";
 import { EnableButton, SendRequestButton } from "./RequestButton";
+import { useEmptied } from "../../app/emptiedField";
 
 /** What Add Contact acts for: the wallet, whose contacts (BL-153's status), the identity's actions
  * (`null` without one) and its unfiltered contacts (D14; `undefined` while unread). */
@@ -528,6 +529,7 @@ function ScanTab({ model, result }: { model: AddContactModel; result: ReactNode 
   const mode = useScreenScanMode();
   const [over, setOver] = useState(false);
   const [typed, setTyped] = useState("");
+  const typedField = useEmptied<HTMLInputElement>(typed);
   const scan = model.scan;
   const busy = scan.kind === "reading" || scan.kind === "capturing" || scan.kind === "verifying";
   const take = ({ file, text }: { file: File | null; text: string }) => (file ? model.imageFile(file) : model.verifyText(text));
@@ -579,6 +581,7 @@ function ScanTab({ model, result }: { model: AddContactModel; result: ReactNode 
       <label className="form-field">
         {t("contacts.addContact.paste")}
         <input
+          ref={typedField}
           type="text"
           className="verbatim"
           data-testid="add-contact-paste"

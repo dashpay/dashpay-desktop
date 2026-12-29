@@ -6,6 +6,7 @@ import type { Route } from "../src/api/generated/types";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
 import { seedExplainerDismissed } from "./coinjoin";
 import { EARLIER_STATES, saidNotArrived } from "./earlierPayment";
+import { FINISH_STATES } from "./finishReview";
 import { authorize, dashArrived, fixtureUrl, sendFromDash } from "./helpers";
 import { JOIN_STATES } from "./joinStates";
 import { expectLanguagesFit } from "./languageFit";
@@ -120,7 +121,7 @@ const STATES: Record<string, State> = {
       await page.getByTestId("mn-withdraw-all").getByText("Update DashPay Desktop to use the owner key").waitFor();
     },
   },
-  ...Object.fromEntries(Object.entries(EARLIER_STATES).map(([name, go]): [string, State] => [name, { scenario: "dashpay-registered", go }])),
+  ...Object.fromEntries(Object.entries({ ...EARLIER_STATES, ...FINISH_STATES }).map(([name, go]): [string, State] => [name, { scenario: "dashpay-registered", go }])),
   ...NAME_STATES,
   ...Object.fromEntries(
     Object.entries(OLD_IDENTITY_STEPS).map(([step, go]): [string, State] => [

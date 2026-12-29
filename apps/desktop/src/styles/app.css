@@ -4718,6 +4718,16 @@ select.verbatim,
   justify-content: center;
 }
 
+/* In the review before a payment is finished: the address it goes to stands out from the words around it. */
+.sheet .finish-address {
+  color: var(--dw-role-text-primary);
+}
+
+/* A payment's day and time in the review before its Finish stay together. */
+.finish-when {
+  white-space: nowrap;
+}
+
 .pay-footer {
   display: flex;
   align-items: center;

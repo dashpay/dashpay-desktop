@@ -13,6 +13,7 @@ import { walletDisplayName } from "../../format/walletName";
 import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
 import { FONT_SIZES, holdsSecret, type ConsoleModel } from "../../tools/console";
+import { useEmptied } from "../../app/emptiedField";
 
 /** The nearest box around `el` that scrolls up and down. */
 function scrollingParent(el: HTMLElement): HTMLElement | null {
@@ -26,6 +27,7 @@ export function ConsoleTab({ model, wallets }: { model: ConsoleModel; wallets: W
   const t = useT();
   useModel(model);
   const [line, setLine] = useState("");
+  const lineField = useEmptied<HTMLInputElement>(line);
   const log = useRef<HTMLDivElement>(null);
   const id = useId();
   // The command names once; the wallets whenever the list changes.
@@ -138,6 +140,7 @@ export function ConsoleTab({ model, wallets }: { model: ConsoleModel; wallets: W
           {t("tools.console.command")}
         </label>
         <input
+          ref={lineField}
           id={id}
           data-testid="console-line"
           className={secret ? `mono ${mask}` : "mono"}

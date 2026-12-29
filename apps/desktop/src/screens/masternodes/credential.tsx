@@ -29,6 +29,7 @@ import { lineForGrant, NO_PLACE, NO_STEP_LINE, PinStepLine, reviewAtAction, Shee
 import { NO_SUMMARY, PinStepSummary, reviewHolds, summaryText, useNoteUnnamed, useReviewHeld, type StepSummary } from "../../components/stepSummary";
 import { useBackHandler } from "../../app/navigation";
 import { CaptureGuard } from "../../app/ui";
+import { useEmptied } from "../../app/emptiedField";
 
 /** What the PIN step answers `authorize` with. `verdict(false)`: the PIN was refused (the dots shake). */
 export type StepAnswer = { kind: "pin"; marker: string; verdict: (ok: boolean) => void } | { kind: "biometric" } | null;
@@ -567,6 +568,7 @@ export function CredentialField({ c, busy, testId, className }: { c: Credential;
   const t = useT();
   const id = useId();
   const field = useRef<HTMLInputElement>(null);
+  const emptied = useEmptied(c.passphrase, field);
   const anchor = useRef<HTMLDivElement>(null);
   // Read as `authorize` is called, before the step is drawn into the sheet.
   const [self] = useState<StepField>(() => ({
@@ -622,7 +624,7 @@ export function CredentialField({ c, busy, testId, className }: { c: Credential;
           <CaptureGuard />
           <label htmlFor={id}>{t("masternodes.governance.credential.passphrase")}</label>
           <input
-            ref={field}
+            ref={emptied}
             id={id}
             type="password"
             data-testid={`${testId}-passphrase`}

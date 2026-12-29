@@ -468,7 +468,10 @@ fn kill9_a_shield_killed_at_its_apply_finishes_with_the_same_lock() {
             let (s, wallet, lib) = (Arc::clone(&at.s), at.wallet, Arc::clone(lib));
             (at.engine).block_on(async move {
                 let status = pool::status(&*lib).await.unwrap();
-                (pool::marked_status(&s, wallet, status).await.unwrap()).pending_shields
+                (pool::marked_status(&s, wallet, &*lib, status)
+                    .await
+                    .unwrap())
+                .pending_shields
             })
         };
         let listed = pending(&lib);
@@ -642,9 +645,12 @@ fn kill9_an_answer_stands_and_sends_nothing_by_itself() {
         assert_eq!(locks, [lock], "{point}: no second payment was signed");
         assert!(at.s.vault.grant_was_asked(grant).is_err(), "{point}");
         let (s, wallet, run) = (Arc::clone(&at.s), at.wallet, Arc::clone(&lib));
+        let looks = Arc::clone(&lib);
         let (said, open, free) = at.engine.block_on(async move {
             let status = pool::status(&*run).await.unwrap();
-            let status = pool::marked_status(&s, wallet, status).await.unwrap();
+            let status = pool::marked_status(&s, wallet, &*looks, status)
+                .await
+                .unwrap();
             let said = status.pending_shields[0].said;
             let to = stranger().to_bech32m_string(Network::Regtest);
             let open = standing(&s, wallet, &*run, &to, None).await.unwrap();

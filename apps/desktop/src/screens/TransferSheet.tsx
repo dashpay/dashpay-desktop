@@ -1272,6 +1272,9 @@ function Steps({ t, route, walletId, network, status, block }: { t: TransferMode
   }
 }
 
+/** The Shielded flow asks before it finishes a payment whose recipient was paid again since. */
+const finishReviewed = ({ flows: { shielded } }: TransferModel) => shielded.step === "confirm" && shielded.request?.kind === "resume";
+
 function TransferSheetDialog({
   t,
   pools,
@@ -1301,7 +1304,7 @@ function TransferSheetDialog({
 }) {
   const tr = useT();
   return (
-    <Sheet title={steps ? T.routeNames[steps] : T.title} width="small" testId="transfer-sheet" grants={[t.flows.fund.grants, t.flows.move.grants, t.flows.platformShield.grants, t.flows.shielded.grants]} onClose={() => t.close()} focusKey={useFocusKey(t, here, stepName)}>
+    <Sheet title={finishReviewed(t) ? tr("pay.finish.title") : steps ? T.routeNames[steps] : T.title} width="small" testId="transfer-sheet" grants={[t.flows.fund.grants, t.flows.move.grants, t.flows.platformShield.grants, t.flows.shielded.grants]} onClose={() => t.close()} focusKey={useFocusKey(t, here, stepName)}>
       <div ref={body} className="transfer" data-testid="transfer-body" data-route={here ?? route ?? ""} data-view={steps ? "steps" : "form"}>
         {!steps && !mixing && <RunningLines t={t} here={here} />}
         {mixing ? <p role="status" className="sheet-text">{tr("coinjoin.starting")}</p> : steps ? (

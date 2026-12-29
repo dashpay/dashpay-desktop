@@ -14,6 +14,7 @@ import { ConnectEntryModel } from "../../dashpay/connectEntry";
 import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
 import { PasteButton } from "../../components/PasteButton";
+import { useEmptied } from "../../app/emptiedField";
 
 export const imageOf = (data: DataTransfer | null) => [...(data?.files ?? [])].find((f) => f.type.startsWith("image/"));
 export const holdsImage = (data: DataTransfer) => [...data.items].some((i) => i.kind === "file" && i.type.startsWith("image/"));
@@ -31,9 +32,10 @@ export function ConnectAppSheet({
   const backend = useBackend();
   const scanMode = useScreenScanMode();
   const id = useId();
-  const inputRef = useRef<HTMLInputElement>(null);
   const [model] = useState(() => new ConnectEntryModel(backend, network, onClose));
   useModel(model);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const emptied = useEmptied(model.text, inputRef);
   useEffect(() => () => model.dispose(), [model]);
   useEffect(() => {
     const input = inputRef.current;
@@ -85,7 +87,7 @@ export function ConnectAppSheet({
           <div className="connect-entry-row">
             <input
               id={id}
-              ref={inputRef}
+              ref={emptied}
               type="text"
               className="mono"
               data-testid="connect-app-input"
