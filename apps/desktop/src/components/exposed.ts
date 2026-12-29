@@ -26,24 +26,3 @@ export function useExposed(el: HTMLElement | null): boolean {
   }, [el]);
   return exposed;
 }
-
-/** Whether `el` is in the visible part of the window now, not scrolled away. */
-export function inView(el: Element): boolean {
-  const r = el.getBoundingClientRect();
-  return r.bottom > 0 && r.right > 0 && r.top < window.innerHeight && r.left < window.innerWidth;
-}
-
-/** [inView], following `el` as it is scrolled. */
-export function useInView(el: Element | null): boolean {
-  const [seen, setSeen] = useState(false);
-  useEffect(() => {
-    if (!el) {
-      setSeen(false);
-      return;
-    }
-    const watch = new IntersectionObserver((entries) => setSeen(entries.at(-1)!.isIntersecting));
-    watch.observe(el);
-    return () => watch.disconnect();
-  }, [el]);
-  return seen;
-}
