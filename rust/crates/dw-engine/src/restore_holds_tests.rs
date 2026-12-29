@@ -1517,7 +1517,14 @@ fn a_finish_without_platform_holds_platform_funds_until_platform_is_checked() {
             .err()
             .map(|e| e.code()),
         engine
-            .block_on(dp.shielded_send("x".into(), 1000, None, g2.clone(), Default::default(), None))
+            .block_on(dp.shielded_send(
+                "x".into(),
+                1000,
+                None,
+                g2.clone(),
+                Default::default(),
+                None,
+            ))
             .err()
             .map(|e| e.code()),
         engine

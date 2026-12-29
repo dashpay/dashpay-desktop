@@ -5373,7 +5373,7 @@ export function cardsrelayGiftCardBroadcast(orderId: string, draft: number, prep
  * Pays a CardsRelay order's Shielded invoice, once, under a
  * `platformOp` grant of its quote. `invoice` is the one the user
  * reviewed: refused, the grant unused, unless the order still asks for it.
- * `progressId`: the payment's steps are told as `moveProgress` events.
+ * `progress_id`: the payment's steps are told as `moveProgress` events.
  */
 export function cardsrelayGiftCardPayShielded(walletId: string, orderId: string, invoice: GiftInvoice, grant: string, progressId: number | null): Promise<BroadcastOutcome> {
   return invoke<BroadcastOutcome>("cardsrelay_gift_card_pay_shielded", { walletId, orderId, invoice, grant, progressId });
