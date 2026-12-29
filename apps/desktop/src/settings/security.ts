@@ -5,6 +5,7 @@
 
 import { LOCK_ON_LEAVE_SECS } from "./autoLock";
 import { hasCode, type Backend } from "../api/backend";
+import { lockUnanswered } from "../api/lockGate";
 import { forgetWalletLocalState } from "../app/walletLocalState";
 import type { CredentialSpec, LockStatus, WalletLoadStatus } from "../api/generated/types";
 import { isolated, unitName, type Chain } from "../format/amount";
@@ -131,6 +132,10 @@ export class EncryptModel extends Model {
   /** `unclear`: it failed, and the new passphrase may be in force all the same. */
   step: "form" | "working" | "done" | "unclear" = "form";
   error: string | null = null;
+  /** The person closed the sheet with what it says now. */
+  read = false;
+  /** The engine was asked: what the sheet says is its answer, not a slip in the form. */
+  asked = false;
 
   constructor(private readonly api: Pick<Backend, "authorize" | "encryptVault" | "revokeGrant">) {
     super();
@@ -143,9 +148,12 @@ export class EncryptModel extends Model {
 
   async encrypt(text: string, confirmation: string) {
     if (this.step !== "form") return;
+    this.asked = false;
     const problem = passphraseProblem(text, confirmation);
     if (problem) return this.#fail(problem);
     this.error = null;
+    this.read = false;
+    this.asked = true;
     this.step = "working";
     this.changed();
     let grant: string | null = null;
@@ -156,7 +164,7 @@ export class EncryptModel extends Model {
       this.changed();
     } catch (e) {
       if (grant) this.api.revokeGrant(grant).catch(() => {});
-      this.step = hasCode(e, "vault.change_unclear") ? "unclear" : "form";
+      this.step = hasCode(e, "vault.change_unclear") || lockUnanswered(e) ? "unclear" : "form";
       // There is no old passphrase to keep.
       this.#fail(this.step === "unclear" ? SecurityText.encryptUnclear : failureText(e));
     }

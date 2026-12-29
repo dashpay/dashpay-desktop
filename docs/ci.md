@@ -5,7 +5,9 @@ DEC-13 and roadmap task T-03. `main` is pushed to
 public, so the hosted Linux, macOS and Windows runners cost nothing, but the whole organization shares 20 hosted jobs
 at a time (5 on macOS); the small jobs run on our own runners instead (see "Runners"). No workflow needs a secret, and every
 job's `GITHUB_TOKEN` is read-only (`contents: read`) except release publishing and the jobs that open the
-failure issues (`issues: write`: the nightly's and `ios-testflight.yml`'s `report`, `main-result.yml` and `phone-candidate.yml`).
+failure issues (`issues: write`: the nightly's and `ios-testflight.yml`'s `report`, `main-result.yml`, `phone-candidate.yml` and
+`ios-testflight-again.yml`). Two jobs may repeat a dropped TestFlight upload (`actions: write`: `again` in `ios-testflight.yml` and in
+`ios-testflight-again.yml`).
 
 | Workflow | Triggers | What it runs |
 |---|---|---|
@@ -18,6 +20,7 @@ failure issues (`issues: write`: the nightly's and `ios-testflight.yml`'s `repor
 | [`release.yml`](../.github/workflows/release.yml) | release tags `v*`, 02:47 UTC daily, manual; path-gated `script-tests` on pull requests | unsigned/signed desktop and mobile release bundles, SBOMs, SHA256SUMS, and release script tests |
 | [`phone-ui.yml`](../.github/workflows/phone-ui.yml) | called by `ci.yml` (`main` and dispatches) and `nightly.yml`; manual | the phone layout's Playwright suite, in shards (see "The phone app") |
 | [`ios-testflight.yml`](../.github/workflows/ios-testflight.yml) | `release.yml` starting on a release tag `vX.Y.Z` or `vX.Y.Z-rc.N`, manual (a dry run by default); always runs from `main` | builds, signs and uploads the iOS app and hands it to the TestFlight testers ([`MOBILE-CANDIDATES.md`](release/MOBILE-CANDIDATES.md#testflight)) |
+| [`ios-testflight-again.yml`](../.github/workflows/ios-testflight-again.yml) | started by `ios-testflight.yml` | repeats a TestFlight job that GitHub dropped because it had no free machine, up to five attempts |
 | [`ios-testflight-testers.yml`](../.github/workflows/ios-testflight-testers.yml) | manual | hands a build that App Store Connect already has to the TestFlight testers |
 | [`phone-candidate.yml`](../.github/workflows/phone-candidate.yml) | a release candidate's `release.yml` run finishing | opens, updates or closes the issue for a candidate that lost a phone app |
 
@@ -38,7 +41,7 @@ Windows) unless it names another shell. Checkouts do not keep the job token (`pe
 request runs at most the phone app's checks ("The phone app") and the Linux checks: `lint`, `rust-linux` (only the changed packages' tests: below),
 `desktop-renderer` in `ci.yml` and `ui-playwright` (Chromium) in `ui.yml`, picked by its changed files (`ci/github/pr-jobs.sh`, below), and `script-tests` and `decide` in `release.yml` only when it changes
 `release.yml`, `ci/`, `packaging/` or `rust/crates/dw-app/tauri.conf.json` (pull requests run `release-publish-test.sh` with `DW_TEST_FAST=1`, skipping the exhaustive retired-`continuous` fault matrix; daily/tag runs still run the full matrix). These three `ci.yml` jobs,
-`changes` and `ui.yml`'s `ui-playwright` are the required status checks on `main`. Pushes to `main` (not docs-only) run the small or the full `ci.yml` suite (see "Main"). The hosted macOS and Windows engine suites, 3-OS deep-link tests, Playwright WebKit, and Chromium visual baselines run daily in `nightly.yml` (05:17 UTC, staggered after `release.yml`'s 02:47 UTC run) and on manual dispatch, freeing the 5-concurrent macOS runner pool during the workday. The release bundles build on a release tag, on the 02:47 UTC daily schedule (builds, never publishes) and on a
+`changes` and `ui.yml`'s `ui-playwright` are the required CI checks on `main`, beside the statuses `Funds review gate` and `drain-batch` ("Funds review gate"). Pushes to `main` (not docs-only) run the small or the full `ci.yml` suite (see "Main"). The hosted macOS and Windows engine suites, 3-OS deep-link tests, Playwright WebKit, and Chromium visual baselines run daily in `nightly.yml` (05:17 UTC, staggered after `release.yml`'s 02:47 UTC run) and on manual dispatch, freeing the 5-concurrent macOS runner pool during the workday. The release bundles build on a release tag, on the 02:47 UTC daily schedule (builds, never publishes) and on a
 dispatch, not on each merge. A release tag's run never waits for the macOS runners behind a scheduled build:
 it cancels any unfinished scheduled `release.yml` run and dispatch on `main`, and a scheduled run (or dispatch on
 `main`) that starts while a tag's run is unfinished skips its build jobs and ends green. To run everything for a branch before it
@@ -85,8 +88,9 @@ organization variable `DASH_LIGHT_RUNNER`, with `ubuntu-24.04` as the default.
   the run's token only to single steps, and no other workflow or action may name `ci/update-test/`
   (`ci/github/workflow-lint.py`, rule 7). The lint reads the workflows and actions, not the scripts they call.
 - Every job of the release, signing and publishing workflows, and every job in an environment, with a secret (the admin
-  half of `settings-drift.yml`) or with a release write permission, names its GitHub-hosted runner literally.
-- `ci/github/workflow-lint.py` (rule 6) accepts only a known hosted label, a literal matrix map of them, a variable
+  half of `settings-drift.yml`) or with a release write permission, names its GitHub-hosted runner literally, or an
+  input's choice between two hosted labels, both literal.
+- `ci/github/workflow-lint.py` (rule 6) accepts only a known hosted label, an input's choice between two of them, a literal matrix map of them, a variable
   with a hosted default (with the fork check in a workflow that runs on `pull_request` or `workflow_call`), or the build
   pool's checked expression (below), and refuses any other `runs-on` and any reusable workflow from another repository. It reads the workflow files only: which
   runners carry a label, and what a variable holds, are settings it cannot see. Nor does it bind a fork, whose pull
@@ -431,8 +435,11 @@ run, but the drain's check refuses on any error. A pull request into another bra
 status belongs to the commit and a stacked pull request at the same commit must not turn it green. If the head
 or base moves while it reads the file list, it reads again, up to three times. It runs the gate from the pull
 request's base branch (comment runs: the default branch), never from the pull request, and checks out no pull
-request code. The status is advisory until `main`'s branch protection requires the context `Funds review gate`
-(not the job name, whose run passes on a refusal). The PO's drain script runs the same `funds-gate.py check
+request code. `main` requires the status (ruleset `main-reviewed`; not the job, whose run passes on a refusal), and
+only one that a GitHub Actions run posted counts, not a person's token. A workflow on a branch could still post it,
+which is one reason the drain checks again. If it is missing, stuck pending or out of date, dispatch the workflow from
+`main`. `main` also requires the status `drain-batch`, which by convention only the PO's drain script posts, so a ready pull
+request shows as blocked until the drain merges it. The PO's drain script runs the same `funds-gate.py check
 --sha <head>` from origin/main before every merge and refuses on anything but a pass. That fresh check is the
 authoritative one: a change to `ci/funds-paths.txt` on main does not re-run the status on open pull requests,
 but the drain reads the new list. `lint` runs `ci/github/funds-gate-test.py`, which also checks that every

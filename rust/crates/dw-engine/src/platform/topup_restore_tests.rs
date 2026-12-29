@@ -14,6 +14,7 @@ use dashcore::{Address, BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut
 use dpp::identity::Identity;
 use dpp::identity::v0::IdentityV0;
 use key_wallet::account::AccountType;
+use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::ManagedWalletInfo;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::{Mnemonic, Network, Wallet};
@@ -25,12 +26,14 @@ use platform_wallet::manager::startup::{WalletStartupOutcome, WalletStartupStatu
 use platform_wallet::{AssetLockFundingType, AssetLockStatus, TrackedAssetLock};
 
 use super::errors::PlatformError;
+use super::flows::FlowKind;
+use super::lease::{FundingKey, Lease};
 use super::recovery::{BoxedFuture, MockPlatform};
-use super::registration_flow::{LockStatus, PwLib, RegistrationLib};
+use super::registration_flow::{FundError, LockStatus, PwLib, RegistrationLib};
 use super::restored_locks;
 use super::runtime::guard;
 use super::startup::StartupStatus;
-use super::topup::TopUpLib;
+use super::topup::{TopUpLib, top_up_step};
 use super::topup_tests::{Fixture, PASS, PHRASE, fixture};
 use crate::mempool_sync_tests::{deliver, mined};
 use crate::session::Manager;
@@ -190,6 +193,14 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) -> bool {
 }
 
 impl Fixture {
+    fn has_account(&self, index: u32) -> bool {
+        self.engine.block_on(async {
+            let wallet = self.session.wallet(&self.wallet).await.unwrap();
+            let state = wallet.state().await;
+            (state.core_wallet.accounts.identity_topup).contains_key(&index)
+        })
+    }
+
     /// The restore's bring-up, which finds the identity at `index`.
     fn bring_up(&self, index: u32) {
         self.bring_up_to(index, &[StartupStatus::Ready]);
@@ -367,6 +378,184 @@ fn a_cut_off_top_up_past_the_first_keys_is_found() {
     f.stopped();
 }
 
+/// Top-ups that were built and never sent used keys no block shows: a lock
+/// further on than the window is found, and the next top-up still takes the
+/// first free key.
+#[test]
+fn a_cut_off_top_up_after_unsent_ones_is_found() {
+    let mut f = fixture(false);
+    let coin = pays(f.receive_script(), 1);
+    mined(&f.engine, &f.session, f.wallet, COIN_AT - 1, vec![coin]);
+    let account = top_up_account(3);
+    let far = [2, 20, 45];
+    let locks = far.map(|k| f.scan_at(COIN_AT + 10 * k, &credit_address(account, k)));
+    f.bring_up(3);
+    for lock in &locks {
+        assert!(f.finds(lock, AssetLockFundingType::IdentityTopUp, 3));
+    }
+    let used = |f: &Fixture| -> Vec<usize> {
+        let keys = f.keys(3).into_iter().enumerate();
+        keys.filter_map(|(k, used)| used.then_some(k)).collect()
+    };
+    let _ = f.engine.block_on(f.session.stop_spv());
+    f.reopen(None);
+    assert_eq!(used(&f), [2, 20, 45], "stored");
+    let funded = f.fund(3, false);
+    assert!(not_sent(&funded), "{funded:?}");
+    assert_eq!(used(&f), [0, 2, 20, 45]);
+    f.stopped();
+}
+
+impl Fixture {
+    /// The keys of identity `index`'s top-up account in order: whether each
+    /// is used.
+    fn keys(&self, index: u32) -> Vec<bool> {
+        self.engine.block_on(async {
+            let wallet = self.session.wallet(&self.wallet).await.unwrap();
+            let state = wallet.state().await;
+            let account = &state.core_wallet.accounts.identity_topup[&index];
+            let pools = account.managed_account_type().address_pools();
+            let keys = pools[0].addresses().values();
+            keys.map(|k| k.is_used()).collect()
+        })
+    }
+
+    /// A lease for `duffs` of top-ups, and the real library.
+    async fn top_up_lease(&self, duffs: u64) -> (Lease, PwLib) {
+        let grant = self.grant(duffs + COIN);
+        let lease = (self.session)
+            .begin_lease(self.wallet, FlowKind::TopUp, &[grant])
+            .await
+            .unwrap();
+        let (_, lib) = PwLib::open(&self.session, self.wallet).await.unwrap();
+        (lease, lib)
+    }
+
+    /// The real library funds a top-up of identity `index`, as an `earlier`
+    /// version of the app did or as this one. No peer is there: one that is
+    /// built is refused at its broadcast.
+    fn fund(&self, index: u32, earlier: bool) -> Result<OutPoint, FundError> {
+        self.engine.block_on(async {
+            let (lease, lib) = self.top_up_lease(DUFFS).await;
+            let key = FundingKey {
+                funding_type: AssetLockFundingType::IdentityTopUp,
+                identity_index: index,
+                account: 0,
+            };
+            let step = top_up_step(index, 0);
+            let permit = TopUpLib::funding_permit(&lib, &lease, step, key, DUFFS)
+                .await
+                .unwrap();
+            let funded = match earlier {
+                true => lib.fund_lock(key.funding_type, DUFFS, index, &permit).await,
+                false => TopUpLib::fund(&lib, DUFFS, index, &permit).await,
+            };
+            permit.finish_funded(&funded).await;
+            funded
+        })
+    }
+}
+
+/// Built, and refused at the broadcast for want of a peer.
+fn not_sent(funded: &Result<OutPoint, FundError>) -> bool {
+    matches!(
+        funded,
+        Err(FundError::Rejected(PlatformError::ContextUnavailable))
+    )
+}
+
+/// The library starts a top-up account with five keys and adds none for the
+/// top-ups it built, so the app does before each, also for a wallet an
+/// earlier version left without a key. With no peer each of these ends at its
+/// broadcast, its key used.
+#[test]
+fn a_seventh_top_up_of_an_identity_finds_a_key() {
+    for earlier in [false, true] {
+        let mut f = fixture(false);
+        let coin = pays(f.receive_script(), 1);
+        mined(&f.engine, &f.session, f.wallet, COIN_AT, vec![coin]);
+        f.bring_up(3);
+        assert!(eventually("the account", || f.has_account(3)));
+        for used in 1..=5 {
+            let funded = f.fund(3, earlier);
+            assert!(not_sent(&funded), "top-up {used}: {funded:?}");
+        }
+        if earlier {
+            let stuck = f.fund(3, earlier);
+            assert!(matches!(stuck, Err(FundError::NotSent(_))), "{stuck:?}");
+        }
+        let _ = f.engine.block_on(f.session.stop_spv());
+        f.reopen(None);
+
+        let store = f.session.live().unwrap().store;
+        *store.fail_store.lock().unwrap() = Some(Box::new(|c| !c.account_address_pools.is_empty()));
+        let before = f.keys(3);
+        let refused = f.fund(3, false);
+        assert!(
+            matches!(
+                refused,
+                Err(FundError::Refused(PlatformError::Storage { .. }))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(f.keys(3), before, "a failed store adds no key");
+        *store.fail_store.lock().unwrap() = None;
+        drop(store);
+        for used in 6..=7 {
+            let funded = f.fund(3, false);
+            assert!(not_sent(&funded), "top-up {used}: {funded:?}");
+            let keys = f.keys(3);
+            assert!(keys[..used].iter().all(|used| *used), "the next key each");
+            assert!(!keys[used..].contains(&true), "{keys:?}");
+        }
+        let _ = f.engine.block_on(f.session.stop_spv());
+        f.reopen(None);
+        let used = f.keys(3).iter().filter(|used| **used).count();
+        assert_eq!(used, 7, "the added keys were stored");
+        f.stopped();
+    }
+}
+
+/// The library picks a key and marks it under one lock, so two top-ups at
+/// once that both need a new key get one each. In the app the second waits
+/// for the first one's permit already; here they run without one.
+#[test]
+fn two_top_ups_at_once_take_two_keys() {
+    let f = fixture(false);
+    let coins = (1..=2).map(|n| pays(f.receive_script(), n)).collect();
+    mined(&f.engine, &f.session, f.wallet, COIN_AT, coins);
+    f.bring_up(3);
+    assert!(eventually("the account", || f.has_account(3)));
+    for _ in 0..5 {
+        assert!(not_sent(&f.fund(3, true)));
+    }
+    assert_eq!(f.keys(3), [true; 5]);
+    let (lease, lib) = f.engine.block_on(f.top_up_lease(2 * DUFFS));
+    let signer = lease.uncounted_funding_signer().unwrap();
+    let (engine, session, id) = (&f.engine, &f.session, f.wallet);
+    let start = std::sync::Barrier::new(2);
+    let refused = || {
+        start.wait();
+        engine.block_on(async {
+            restored_locks::add_keys(session, id, 3).await.unwrap();
+            let top_up = AssetLockFundingType::IdentityTopUp;
+            (lib.wallet.asset_locks())
+                .create_funded_asset_lock_proof(DUFFS, 0, top_up, 3, &signer)
+                .await
+                .is_err()
+        })
+    };
+    let (a, b) = std::thread::scope(|t| {
+        let other = t.spawn(refused);
+        (refused(), other.join().unwrap())
+    });
+    assert!(a && b, "no peer");
+    drop(lib);
+    let used = f.keys(3).iter().filter(|used| **used).count();
+    assert_eq!(used, 7);
+    f.stopped();
+}
+
 /// What a restore found is stored: a restart has the account and the lock
 /// with no look at the chain, and no key.
 #[test]
@@ -482,8 +671,10 @@ fn a_store_that_fails_leaves_nothing_half_added() {
     assert!(!look(), "no account");
     adopt();
     fails(|c| c.asset_locks.is_some());
+    let before = f.keys(3);
     assert!(!look());
     assert!(f.tracked().is_empty());
+    assert_eq!(f.keys(3), before);
     works();
     assert!(look());
     assert!(f.finds(&sent, AssetLockFundingType::IdentityTopUp, 3));
