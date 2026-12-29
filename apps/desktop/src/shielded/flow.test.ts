@@ -804,7 +804,7 @@ describe("finishing a payment whose recipient was paid again since", () => {
   });
 
   it("claims nothing of a later payment where the refusal brings no other review", async () => {
-    for (const refusal of [again(SINCE, "plan1"), again(null), appError("shielded.paid_since")]) {
+    for (const refusal of [again(SINCE, "plan1"), again(null, "plan1"), appError("shielded.paid_since")]) {
       const { flow, api } = setup();
       api.resumeShield.mockRejectedValueOnce(refusal);
       const going = flow.resume("lock1", TO, "plan1", undefined, payment(1));
@@ -812,6 +812,26 @@ describe("finishing a payment whose recipient was paid again since", () => {
       await going;
       expect([flow.step, api.resumeShield.mock.calls.length]).toEqual(["refused", 1]);
       expect(shieldedErrorText(flow.error, credits, duffs)).toBe("Couldn't check whether you paid them again. Try again.");
+    }
+  });
+
+  it("asks for a new approval, with no review, once nothing counts as paid since any more; a change after that is caught too", async () => {
+    for (const more of [false, true]) {
+      const { flow, api, calls } = setup();
+      const asked = vi.spyOn(flow.grants, "withGrant");
+      api.resumeShield.mockRejectedValueOnce(again(null));
+      if (more) api.resumeShield.mockRejectedValueOnce(again(SINCE, "plan3"));
+      const going = flow.resume("lock1", TO, "plan1", undefined, payment(1));
+      flow.decideFinish(true);
+      if (more) {
+        await vi.waitFor(() => expect(flow.request).toMatchObject({ paymentPlan: "plan3", review: { since: SINCE, changed: false } }));
+        flow.decideFinish(true);
+      }
+      await going;
+      const plans = ["plan1", "plan2", ...(more ? ["plan3"] : [])];
+      expect(asked.mock.calls.map(([purpose]) => purpose)).toMatchObject(plans.map((plan) => ({ kind: "shieldPayment", plan })));
+      expect([flow.step, calls]).toEqual(["done", [`resume lock1 grant-${plans.length}`]]);
+      expect(flow.request?.kind === "resume" && !!flow.request.review).toBe(more);
     }
   });
 

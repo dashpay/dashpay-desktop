@@ -842,16 +842,17 @@ export class ShieldedFlow extends Model {
       await this.run({ maxDuffs: 1, maxCredits: "0" });
       const step = (): ShieldedStep => this.step;
       if (!payment || step() !== "refused" || !isCode(this.error, SHIELDED_CODES.paidSince)) return;
-      // What came after the payment has changed: it is reviewed again.
+      // What came after the payment has changed: it is reviewed again, or, with nothing left to show, approved again.
       const now = refusedFor(this.error);
-      if (!this.open || !now?.paidSince || now.paymentPlan === plan) {
+      if (!this.open || !now || now.paymentPlan === plan) {
         this.step = this.open ? "refused" : "form";
         this.error = this.open ? { ...(this.error as object), code: SHIELDED_CODES.paidSinceUnread } : null;
         return this.changed();
       }
       // One whose details were missing may be the one that is known now: then nothing was paid since the review.
-      seen = reviewed(now.delivers, now.paidSince, !!seen && !seen.since.unnamed && now.paidSince.count > seen.since.count);
+      seen = reviewed(now.delivers, now.paidSince ?? undefined, !!seen && !seen.since.unnamed && !!now.paidSince && now.paidSince.count > seen.since.count);
       plan = now.paymentPlan;
+      if (!seen) this.grants.name(payment.named);
     }
   }
 
