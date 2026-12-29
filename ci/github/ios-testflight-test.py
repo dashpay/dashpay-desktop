@@ -219,18 +219,18 @@ class Testers(Case):
         self.assertIn("testers have it", self.post(10003001))
         self.assertEqual((self.submissions(), build["external"]), (0, "IN_BETA_TESTING"))
 
-    def test_the_hourly_run_sends_a_lost_notice(self):
+    def test_a_repeated_run_sends_a_lost_notice(self):
         build = self.apple.add(10003001, external="BETA_APPROVED")
         self.apple.settle = lambda _: None
         self.apple.faults = {("POST", "/v1/buildBetaNotifications"): [(503, False)]}
         self.assertIn("-> 503", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003001"))
-        self.assertIn("testers have it", self.asc("latest", KEEP_NOTES="true"))
+        self.assertIn("testers have it", self.post(10003001, KEEP_NOTES="true"))
         self.assertEqual(build["external"], "IN_BETA_TESTING")
 
     def test_approved_and_never_started_fails(self):
         self.apple.add(10003001, external="BETA_APPROVED", groups={"int", "ext"}, notify=True)
         self.apple.faults = {("POST", "/v1/buildBetaNotifications"): [(409, False)]}
-        self.assertIn("did not start the test", self.asc("latest", ok=False))
+        self.assertIn("did not start the test", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003001"))
 
     def test_a_refused_text_does_not_hold_the_build(self):
         build = self.apple.add(10003001, notes="")
@@ -244,27 +244,25 @@ class Testers(Case):
             with self.subTest(state):
                 self.apple.builds, self.apple.writes = [], []
                 self.apple.add(10003001, external=state, groups={"int", "ext"}, notify=True, notes="Kept")
-                self.assertIn(words, self.asc("latest", KEEP_NOTES="true"))
+                self.assertIn(words, self.post(10003001, KEEP_NOTES="true"))
                 self.assertEqual(self.apple.writes, [])
 
     def test_another_build_of_the_version_is_in_review(self):
         older = self.apple.add(10003001, external="IN_BETA_REVIEW", groups={"int", "ext"}, notify=True)
         newer = self.apple.add(10003002)
-        out = self.post(10003002)
-        self.assertIn("waiting for Apple's review of build 10003001", out)
+        out = self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002")
+        self.assertIn("still reviewing build 10003001 of 1.0.3", out)
         self.assertEqual((self.submissions(), newer["groups"], older["expired"]), (0, {"int"}, False))
-        self.asc("latest", KEEP_NOTES="true")
-        self.assertEqual(self.submissions(), 0)
         self.apple.approve(older)
         self.apple.review = "BETA_APPROVED"
-        self.assertIn("testers have it", self.asc("latest", KEEP_NOTES="true"))
+        self.assertIn("testers have it", self.post(10003002))
         self.assertEqual((newer["external"], older["external"], older["expired"]), ("IN_BETA_TESTING", "IN_BETA_TESTING", False))
 
     def test_another_review_starts_in_between(self):
         self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
         self.apple.add(10003002)
         self.apple.hide_reviews = True
-        self.assertIn("the newest build is submitted next, by itself", self.post(10003002))
+        self.assertIn("still reviewing build before this one", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002"))
 
     def test_a_review_of_another_version_does_not_hold_it(self):
         self.apple.add(10002999, version="1.0.2", external="IN_BETA_REVIEW")
@@ -295,7 +293,7 @@ class Testers(Case):
             with self.subTest(state):
                 self.apple.builds = []
                 self.apple.add(10003001, external=state)
-                self.assertIn(f"Apple says {state}", self.asc("latest", ok=False))
+                self.assertIn(f"Apple says {state}", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003001"))
         self.apple.builds = []
         self.apple.add(10003001, processing="INVALID")
         self.assertIn("finished processing as INVALID", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003001"))
@@ -330,14 +328,6 @@ class Testers(Case):
         self.apple.add(10003001)
         self.apple.faults = {("POST", "/v1/betaAppReviewSubmissions"): [(422, False)]}
         self.assertIn("-> 422 Try later", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003001"))
-
-    def test_latest_takes_the_highest_number(self):
-        self.apple.add(10003001)
-        self.apple.add(10002999, version="1.0.2")
-        self.apple.add(10004001, version="1.0.4", expired=True)
-        self.assertIn("Build number: `10003001`", self.asc("latest"))
-        self.apple.add(10003002, processing="PROCESSING")
-        self.assertIn("still processing build 10003002", self.asc("latest"))
 
     def test_preflight_changes_nothing(self):
         self.apple.add(10002001, version="1.0.2", external="IN_BETA_TESTING", groups={"ext"})
@@ -481,9 +471,13 @@ class Workflow(Case):
         self.assertEqual(" ".join(doc["jobs"]["report"]["if"].split()), "${{ always() && github.event_name == 'workflow_run' "
                          "&& (needs.check.result == 'failure' || needs.check.outputs.go == 'true') }}")
 
+    def test_nothing_runs_on_a_timer(self):
+        for workflow, job in (("ios-testflight.yml", "sign"), ("ios-testflight-testers.yml", "testers")):
+            self.assertNotIn("schedule", steps(workflow, job)[0]["on"])
+
     def test_names_never_go_straight_into_a_script(self):
-        for workflow in ("ios-testflight.yml", "ios-testflight-testers.yml"):
-            doc, _ = steps(workflow, "report")
+        for workflow, job in (("ios-testflight.yml", "report"), ("ios-testflight-testers.yml", "testers")):
+            doc, _ = steps(workflow, job)
             for job in doc["jobs"].values():
                 for step in job["steps"]:
                     self.assertNotIn("${{", step.get("run", ""))
