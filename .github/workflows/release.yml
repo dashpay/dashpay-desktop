@@ -134,6 +134,7 @@ on:
       - .github/workflows/windows-artifact-signing-dry-run.yml
       - .github/workflows/ios-testflight*.yml
       - ci/**
+      - docs/release/MOBILE-CANDIDATES.md
       - docs/release/*-notes.md
       - scripts/sign-stable-release*.sh
       - packaging/**

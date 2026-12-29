@@ -14,7 +14,24 @@ set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+child_pids=()
+cleanup() {
+  local status=$?
+  trap - EXIT INT TERM
+  for pid in "${child_pids[@]}"; do
+    if kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+    fi
+  done
+  for pid in "${child_pids[@]}"; do
+    wait "$pid" 2>/dev/null || true
+  done
+  rm -rf "$work"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null PYTHONDONTWRITEBYTECODE=1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 
@@ -3732,6 +3749,7 @@ check "stable-gate.sh: its own tests pass" '"$here/../release/stable-gate-test.s
 "$here/../release/promotion-test.sh" > "$work/promotion-test.out" 2>&1 & promotion_pid=$!
 "$here/../release/signed-files-test.sh" > "$work/signed-files-test.out" 2>&1 & signed_files_pid=$!
 "$here/../release/ship-test.sh" > "$work/ship-test.out" 2>&1 & ship_pid=$!
+child_pids=("$promotion_pid" "$signed_files_pid" "$ship_pid")
 if wait "$promotion_pid"; then promotion_status=0; else promotion_status=$?; fi
 if wait "$signed_files_pid"; then signed_files_status=0; else signed_files_status=$?; fi
 if wait "$ship_pid"; then ship_status=0; else ship_status=$?; fi
