@@ -10,7 +10,7 @@
 # - kill9: dw-engine's kill -9 matrix (H-03), each row a child process killed with SIGKILL and
 #   the data folder opened again; a `kill9_finding_<issue>` row reproduces an open issue and is
 #   skipped until its fix; then the Orchard prover warm-up in a cold process (E0-12);
-# - ui-playwright-webkit: Playwright WebKit (2 shards) plus Chromium visual baselines (e2e/visual.spec.ts)
+# - ui-playwright-webkit: Playwright WebKit (3 shards) plus Chromium visual baselines (e2e/visual.spec.ts)
 #   and the fixture guard negative control;
 # - phone-ui: the phone layout's Playwright suite, all three projects (phone-ui.yml);
 # - deep-links: on Linux, macOS and Windows, the packaged app registers dash:, pay:, dashwallet:,
@@ -408,7 +408,7 @@ jobs:
   # WebKit Playwright suite (Chromium runs in ci.yml and ui.yml), plus Chromium visual baselines and the
   # fixture guard negative control.
   ui-playwright-webkit:
-    name: UI tests (Playwright WebKit, visual), shard ${{ matrix.shard }} of 2
+    name: UI tests (Playwright WebKit, visual), shard ${{ matrix.shard }} of 3
     needs: decide
     if: ${{ needs.decide.outputs.run == 'true' }}
     runs-on: ubuntu-24.04
@@ -416,7 +416,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     container:
       image: mcr.microsoft.com/playwright:v1.65.2-noble
       options: --ipc=host --init
@@ -444,7 +444,7 @@ jobs:
           CI: "1"
           SHARD: ${{ matrix.shard }}
         run: |
-          pnpm exec playwright test --project=webkit --shard="$SHARD/2" --reporter=list --output "test-results/webkit"
+          pnpm exec playwright test --project=webkit --shard="$SHARD/3" --reporter=list --output "test-results/webkit"
       - name: Visual baselines (Chromium)
         if: ${{ !cancelled() && matrix.shard == 1 && steps.setup.outcome == 'success' }}
         timeout-minutes: 20
