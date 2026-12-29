@@ -338,6 +338,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
     clearTimeout(reconcile);
     reconcile = undefined;
   };
+  const readKeptAddressAgain = () => void client.invalidateQueries({ queryKey: [keys.receiveAddress("")[0]], predicate: (q) => keptWhileLocked(q.queryKey) });
   const readAllAgain = () => {
     scanHeightsStale(backend);
     stopReconcile();
@@ -365,6 +366,8 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
         if (duringLock.size === 0) locksBefore = lockCount();
         if (txids.length > 0) duringLock.hold(event.walletId, txids);
       }
+      // The lock keeps the receiving address, and one that was paid is not offered again.
+      if (event.kind === "historyChanged") readKeptAddressAgain();
       return;
     }
     // The lock is the engine's word: the gate closes before anything below reads again, and no
@@ -439,9 +442,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
     }
     // A contact request that arrives while the app runs is an OS notification on a phone.
     if (event.kind === "dashPayNews" && !walletGateClosed()) void alertDashPayNews(backend, event);
-    if (event.kind === "receiveAddressChanged") {
-      void client.invalidateQueries({ queryKey: [keys.receiveAddress("")[0]], predicate: (q) => keptWhileLocked(q.queryKey) });
-    }
+    if (event.kind === "receiveAddressChanged") readKeptAddressAgain();
     if (event.kind === "historyChanged" || (event.kind === "platform" && rereadsHistory(event.change.domain))) {
       // Refetch only the first page of each list: every history_page call re-reads the whole
       // history in the engine, and during sync events arrive up to 4 times a second (contacts

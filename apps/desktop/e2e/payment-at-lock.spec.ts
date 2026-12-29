@@ -88,3 +88,35 @@ test("a payment seen before Lock that is confirmed while the lock is under way g
   await expectSaidOnce(page, "toolbar-bell", 0);
   expect(errors).toEqual([]);
 });
+
+test("the lock screen's Receive offers the next address when a payment came in while the app was locking", async ({ page }) => {
+  const errors = await openWallet(page);
+  await page.getByTestId("sidebar-receive").click();
+  const current = () => page.evaluate(() => window.__dwFixture!.world.wallets[0].receive.firstUnused);
+  await expect.poll(async () => (await calls(page)).includes("current_receive_address")).toBe(true);
+  const before = await current();
+  const lock = await holdLock(page);
+  await page.getByTestId("toolbar-lock").click();
+  await lock.asked();
+  const paid = await page.evaluate(() => window.__dwFixture!.receivePayment(123_456_789));
+  expect(await current()).toBeGreaterThan(before);
+  // The addresses the lock screen makes a code for.
+  const offered = await page.evaluateHandle(() => {
+    const tauri = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, ...rest: unknown[]) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    const seen: string[] = [];
+    tauri.invoke = (cmd, ...rest) => {
+      if (cmd === "build_payment_uri") seen.push(JSON.stringify(rest));
+      return invoke(cmd, ...rest);
+    };
+    return seen;
+  });
+  await lock.release();
+  await page.getByTestId("lock-field").waitFor();
+  await page.getByTestId("lock-quick-receive").click();
+  await page.getByTestId("quick-receive-qr").waitFor();
+  const codes = await offered.jsonValue();
+  expect(codes.length).toBeGreaterThan(0);
+  expect(codes.join()).not.toContain(paid);
+  expect(errors).toEqual([]);
+});

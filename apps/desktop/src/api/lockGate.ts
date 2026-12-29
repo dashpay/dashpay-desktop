@@ -279,7 +279,7 @@ export function disposeConfirm() {
   endConfirm();
 }
 
-/** Whether a lost event queue's status is still to be read. */
+/** Whether the status is still to be read, after lost events, a lock without an answer or a lookup refused as locked. */
 export const lockUnconfirmed = (): boolean => confirmation !== null;
 
 /** Keeps the gate on the cached lock status: it opens only once a status read in the current

@@ -1119,6 +1119,22 @@ describe("a payment while the app locks", () => {
     expect(p.client.getQueryData(keys.payoutUnlocks("w"))).toBe("after");
   });
 
+  it("the receiving address is read again when a payment comes in while the app locks, and stays for the lock screen", async () => {
+    const p = await page();
+    let address = "paid";
+    const observer = new QueryObserver(p.client, { queryKey: keys.receiveAddress("w"), queryFn: async () => address, staleTime: Infinity, retry: false });
+    bridges.push(observer.subscribe(() => undefined));
+    await soon();
+    expect(p.client.getQueryData(keys.receiveAddress("w"))).toBe("paid");
+    p.lock();
+    address = "next";
+    p.moved();
+    p.locks();
+    await soon();
+    expect(walletGateClosed()).toBe(true);
+    expect(p.client.getQueryData(keys.receiveAddress("w"))).toBe("next");
+  });
+
   it("with two locks asked for, one that fails says nothing while the other is under way", async () => {
     const p = await page();
     p.lock();
