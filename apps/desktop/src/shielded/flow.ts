@@ -905,7 +905,7 @@ export class ShieldedFlow extends Model {
         this.error = null;
         this.changed();
         const looked = await this.lookUp(txid, payment.user, recipient);
-        if (looked !== "dropped") receives = looked === "same" ? undefined : looked;
+        receives = looked === "same" ? undefined : looked === "dropped" ? "unread" : looked;
         if (this.request !== asked || step() !== "running") return;
       }
       if (!this.open || !now || now.paymentPlan === plan) {

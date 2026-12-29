@@ -3271,8 +3271,9 @@ export function shieldPayment(walletId: string, to: string, amountDuffs: number,
  * The earlier payments of the Dash wallet to the person at the Shielded
  * address `to` (`payee`: the username it belongs to) that stand between
  * them and a new payment, oldest first; empty where none does. For one
- * whose result is not known it asks Platform and scans, 30 seconds at
- * most.
+ * whose result is not known it asks Platform and scans. That takes 30
+ * seconds at most, once another Shielded payment of the wallet that
+ * runs has ended.
  */
 export function earlierPayments(walletId: string, to: string, payee: ShieldPayee | null): Promise<Array<EarlierPayment>> {
   return invoke<Array<EarlierPayment>>("earlier_payments", { walletId, to, payee });

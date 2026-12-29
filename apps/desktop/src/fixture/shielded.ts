@@ -922,12 +922,12 @@ function shieldEnd(s: ShieldedWorld, txid: string, duffs: number, recipient?: st
 const paidThem = (p: PendingShield, to: string, payee: ShieldPayee | null) => !p.recipientUnavailable && (p.recipient === to || (!!payee && p.recipientUser?.identity === payee.identity));
 
 /** Any look settles an answered payment whose note is there; one the user said had not arrived is still to be told of. */
-function settleArrived(s: ShieldedWorld, to: string, payee: ShieldPayee | null) {
-  const came = s.look === "arrived" ? s.pendingShields.find((p) => p.said && paidThem(p, to, payee)) : undefined;
+function settleArrived(s: ShieldedWorld, to: string, payee: ShieldPayee | null, accepted: string[] = []) {
+  const came = s.look === "arrived" ? s.pendingShields.find((p) => (p.said || accepted.includes(p.txid)) && paidThem(p, to, payee)) : undefined;
   if (!came) return;
   s.look = undefined;
   s.pendingShields = s.pendingShields.filter((p) => p !== came);
-  if (!came.said!.arrived) s.untold = [...(s.untold ?? []), came];
+  if (!came.said?.arrived) s.untold = [...(s.untold ?? []), came];
 }
 
 /** `earlier_payments`: the open payments to the person at `to` that stand between them and a new one. */
@@ -936,7 +936,8 @@ function earlierOf(s: ShieldedWorld, to: string, payee: ShieldPayee | null): Ear
   const same = s.pendingShields.filter((p) => paidThem(p, to, payee));
   return same.flatMap((p): EarlierPayment[] => {
     if (p.said) return [];
-    const finishes = p.recipient === to && !p.paidSince?.count;
+    // The oldest is the first: one with a later payment to them waits for no Finish.
+    const finishes = p.recipient === to && !p.paidSince && p === same[same.length - 1];
     const open = payee ? (finishes ? "finish" : "warn") : p.consumptionUnknown ? "warn" : null;
     const state = s.earlier?.[p.txid] ?? (p.used ? "unconfirmed" : open);
     return state === null ? [] : [{ txid: p.txid, duffs: s.unlisted?.includes(p.txid) ? null : (delivers(s, p) ?? null), state }];
@@ -951,8 +952,8 @@ export function paidAgain(p: PendingShield, duffs: number, at = Math.floor(FIXTU
 
 /** The engine's check of a new payment before its grant is used (`earlier_payment.rs`). */
 function admitEarlier(s: ShieldedWorld, to: string, payee: ShieldPayee | null, accepted: string[] = [], duffs = 0) {
-  settleArrived(s, to, payee);
-  const untold = s.untold?.find((p) => paidThem(p, to, payee));
+  settleArrived(s, to, payee, accepted);
+  const untold = s.untold?.find((p) => (p.said || accepted.includes(p.txid)) && paidThem(p, to, payee));
   if (untold) raise(SHIELDED_CODES.earlierArrived, "the earlier payment arrived", { kind: "txid", txid: untold.txid });
   for (const p of earlierOf(s, to, payee)) {
     if (p.state === "warn" && accepted.includes(p.txid)) continue;

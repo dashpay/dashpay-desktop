@@ -197,6 +197,17 @@ describe("fixture coin control to a Shielded address", () => {
     expect((await backend.shieldPayment(W, TO, AMOUNT, await grant(), [first.outpoint], null)).state.kind).toBe("applied");
   });
 
+  it("offers a username the Finish of the last open payment to them alone, and warns of the ones before", async () => {
+    install("shielded-empty");
+    const alice = { identity: "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF", username: "alice" };
+    const open = (txid: string) => ({ txid, duffs: AMOUNT, proved: true, consumptionUnknown: true, recipient: TO, paymentPlan: `resume:${txid}`, recipientUser: { ...alice, displayName: null, avatarUrl: null } });
+    fixture.world.pending.shielded!.pendingShields = [open("a1"), open("b2")];
+    const states = async () => (await backend.earlierPayments(W, TO, alice)).map((p) => [p.txid, p.state]);
+    expect(await states()).toEqual([["a1", "warn"], ["b2", "finish"]]);
+    fixture.world.pending.shielded!.pendingShields = [open("a1")];
+    expect(await states()).toEqual([["a1", "finish"]]);
+  });
+
   it("keeps the username a payment was sent to beside its pending lock and on its finished row, and refuses a malformed one", async () => {
     install("shielded-empty");
     const alice = { identity: "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF", username: "alice" };

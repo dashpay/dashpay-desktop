@@ -551,6 +551,72 @@ fn an_answer_that_does_not_read_is_asked_again() {
     assert_eq!(standing(&fx, &lib, false), []);
 }
 
+/// Said that it did not arrive, and then its note is found: what is kept of
+/// the answers is replaced by `kept` where that is given.
+fn arrived_after_all(
+    fx: &Fixture,
+    lib: &Arc<FakeShielded>,
+    kept: Option<&'static str>,
+) -> OutPoint {
+    let at = unanswered(fx, lib, false, SpentRead::Consumed);
+    assert_eq!(answer(fx, lib, at, false), Ok(PaymentArrival::Said));
+    if let Some(kept) = kept {
+        let (s, scope) = (Arc::clone(&fx.s), format!("shield-dispatch:{}", fx.wallet));
+        fx.engine
+            .block_on(async move {
+                let key = format!("said:{}", at.txid);
+                s.appdb_op(move |db| db.set_setting_durable(&scope, &key, Some(kept)))
+                    .await
+            })
+            .unwrap();
+    }
+    let note = delivered(lib, at, 1);
+    lib.sent.lock().unwrap().push(note);
+    at
+}
+
+/// That it arrived is proved, so it is told also where the answers do not
+/// read: it is kept over them first.
+#[test]
+fn an_arrival_is_kept_over_an_answer_that_does_not_read() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = arrived_after_all(&fx, &lib, Some("{"));
+    assert_eq!(answer(&fx, &lib, at, false), Ok(PaymentArrival::Shown));
+    assert!((kept(&fx, at).unwrap()).starts_with(r#"[{"arrived":true,"#));
+    for by in BOTH {
+        pay(&fx, &lib, by, false, &[]).unwrap();
+    }
+}
+
+/// Nor does a write that fails keep it from being told. The next payment is
+/// stopped by it once more, and goes once that was seen.
+#[test]
+fn an_arrival_that_can_not_be_kept_is_told_and_stops_a_payment_once_more() {
+    for by in BOTH {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let at = arrived_after_all(&fx, &lib, None);
+        let sql = |sql: &str| {
+            let path = fx.s.data_dir().join(dw_appdb::APP_DB_FILE);
+            rusqlite::Connection::open(path)
+                .unwrap()
+                .execute_batch(sql)
+                .unwrap();
+        };
+        sql("CREATE TRIGGER no_answer BEFORE INSERT ON settings_kv
+             WHEN NEW.key LIKE 'said:%' BEGIN SELECT RAISE(ABORT, 'injected'); END");
+        let said = kept(&fx, at);
+        assert_eq!(answer(&fx, &lib, at, false), Ok(PaymentArrival::Shown));
+        assert_eq!(kept(&fx, at), said, "nothing was written");
+        sql("DROP TRIGGER no_answer");
+        let refused = Err("shielded.earlier_arrived");
+        assert_eq!(pay(&fx, &lib, by, false, &[]), refused, "{by:?}");
+        assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+        pay(&fx, &lib, by, false, &[]).unwrap();
+    }
+}
+
 /// An answer takes no payment out of the count: one new note is not enough
 /// for two, whatever was said of one of them.
 #[test]
