@@ -72,6 +72,28 @@ function positions(html: string, markers: string[]): number[] {
 }
 
 describe("Swap step 1", () => {
+  it("fixture refuses the provider-rejected address during dry estimates", async () => {
+    const { assets } = await setup();
+    const asset = usdc(assets);
+    const backend = new IpcBackend("fixture");
+    const address = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb";
+    await expect(backend.dexQuote(walletId, {
+      direction: "buy",
+      assetId: asset.id,
+      amount: "1",
+      address,
+      dry: true,
+    })).rejects.toMatchObject({ message: "That Bitcoin address has a typo. Check it and try again." });
+    await expect(backend.dexQuote(walletId, {
+      direction: "sell",
+      assetId: asset.id,
+      amount: "1",
+      address,
+      dry: true,
+      exactOutput: false,
+    })).rejects.toMatchObject({ message: "That Bitcoin address has a typo. Check it and try again." });
+  });
+
   it("Buy: token picker, then the amount named by the chosen token, then the estimate and route", async () => {
     const { assets, render } = await setup();
     const asset = usdc(assets);

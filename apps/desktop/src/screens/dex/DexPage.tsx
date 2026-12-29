@@ -1348,8 +1348,8 @@ export function SellFlow({
 
   const selectAsset = (id: string) => {
     resetMax();
-    setRefusedDestination(null);
     if (!sameAssetId(asset?.id ?? assetId, id)) {
+      setRefusedDestination(null);
       switcher.reset();
       setMaxInput(null);
       if (exactOutput) {
@@ -1817,7 +1817,7 @@ export function BuyFlow({
   const buyEstimateError = normalizedBuyAmount !== null && dryQuote.isError;
 
   const selectAsset = (id: string) => {
-    setRefusedRefund(null);
+    if (!sameAssetId(asset?.id ?? assetId, id)) setRefusedRefund(null);
     setCreateError(null);
     setAmountText(amountAfterAssetChange("buy", asset?.id ?? assetId, id, amountText));
     setAssetId(id);

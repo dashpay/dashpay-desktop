@@ -350,7 +350,7 @@ function quoteWith(world: World, state: DexState, walletId: string, request: Dex
 
   if (request.direction === "buy") {
     if (!asset.supportsBuy) throw fail("Buying Dash with this asset is not supported (Maya-only asset).");
-    if (!request.dry && request.address === REFUSED_ADDRESS) throw fail("That Bitcoin address has a typo. Check it and try again.");
+    if (request.address === REFUSED_ADDRESS) throw fail("That Bitcoin address has a typo. Check it and try again.");
     const minimum = NEAR_BUY_MINIMUMS[asset.id];
     if (minimum !== undefined && amt < minimum) {
       throw fail(`The minimum for this swap is ${fmtAmount(minimum, asset.decimals)} ${asset.symbol}.`);
@@ -415,7 +415,7 @@ function quoteWith(world: World, state: DexState, walletId: string, request: Dex
   }
 
   // Sell DASH -> external asset
-  if (!request.dry && request.address === REFUSED_ADDRESS) throw fail("That Bitcoin address has a typo. Check it and try again.");
+  if (request.address === REFUSED_ADDRESS) throw fail("That Bitcoin address has a typo. Check it and try again.");
   if (!request.dry || request.address?.trim()) {
     const err = validateDexAddress(asset.chain, request.address ?? "");
     if (err) throw fail(err);
