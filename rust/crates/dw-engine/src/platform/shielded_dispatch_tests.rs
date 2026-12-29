@@ -5504,6 +5504,40 @@ fn a_tip_accounts_hold_and_rows_read_as_account_0s() {
     assert_eq!(read(), (false, true, false, false), "released");
 }
 
+/// The fundraising count is what account 0's viewing key shows: a tip
+/// account's notes, whose key is another one, are not in it.
+#[test]
+fn the_fundraising_count_leaves_out_a_tip_accounts_notes() {
+    let mut h = Hooked::new();
+    super::add_identity(&h.f, h.f.wallet, 0);
+    assert!(
+        bound_address(&h.f.engine, &h.f.session, h.f.wallet)
+            .0
+            .is_bound()
+    );
+    h.hold_notes(&[3]);
+    let main = h.subwallet();
+    h.account = platform_wallet::SHIELDED_IDENTITY_ACCOUNT_BASE;
+    h.hold_notes(&[1, 2]);
+    let (coordinator, tip, wallet) = (Arc::clone(&h.coordinator), h.subwallet(), h.f.wallet);
+    let session = Arc::clone(&h.f.session);
+    let (all, counted) = h.f.engine.block_on(async move {
+        {
+            let mut store = coordinator.store().write().await;
+            store.set_last_synced_note_index(main, 4).unwrap();
+            store.set_last_synced_note_index(tip, 4).unwrap();
+        }
+        let lib = pool::PwShielded::open(&session, wallet).await.unwrap();
+        (
+            lib.all_notes().await.unwrap().len(),
+            super::super::shielded_fundraising::received_notes(&lib)
+                .await
+                .unwrap(),
+        )
+    });
+    assert_eq!((all, counted), (3, Some(1)));
+}
+
 /// #2688: a move to the Dash wallet made for a gift card payment.
 mod purchase_links {
     use super::super::super::incoming::{

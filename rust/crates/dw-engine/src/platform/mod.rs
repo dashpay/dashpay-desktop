@@ -132,6 +132,7 @@ mod shielded;
 mod shielded_bound;
 #[cfg(test)]
 mod shielded_close_tests;
+mod shielded_fundraising;
 #[cfg(test)]
 mod shielded_import_tests;
 pub(crate) mod shielded_invoice;
@@ -254,10 +255,11 @@ pub use shielded::{
     PaidSince, PaymentAnswer, PaymentArrival, PendingShield, SHIELDED_ACTIVATION_VERSION,
     ShieldOutcome, ShieldPayee, ShieldQuote, ShieldRepairCost, ShieldState, ShieldedAccount,
     ShieldedActivity, ShieldedActivityKind, ShieldedActivityStatus, ShieldedAddress,
-    ShieldedDirection, ShieldedInvoice, ShieldedPendingReason, ShieldedRefusal,
-    ShieldedScanProgress, ShieldedSendOptions, ShieldedSpendOutcome, ShieldedSpendQuote,
-    ShieldedSpendState, ShieldedStatus, ShieldedStoreClosed, ShieldedSyncInfo, ShieldedSyncWait,
-    StuckShieldFunding, UnrecordedSpend, UnresolvedSpend, UnshieldToPlatformOutcome,
+    ShieldedDirection, ShieldedFundraising, ShieldedInvoice, ShieldedPendingReason,
+    ShieldedRefusal, ShieldedScanProgress, ShieldedSendOptions, ShieldedSpendOutcome,
+    ShieldedSpendQuote, ShieldedSpendState, ShieldedStatus, ShieldedStoreClosed, ShieldedSyncInfo,
+    ShieldedSyncWait, ShieldedViewingKey, StuckShieldFunding, UnrecordedSpend, UnresolvedSpend,
+    UnshieldToPlatformOutcome,
 };
 pub use shielded_move::{
     MAX_TRANSITIONS, MAX_TRANSITIONS_OWN_KEY, ShieldedMost, ShieldedMoveOutcome, ShieldedMoveState,
