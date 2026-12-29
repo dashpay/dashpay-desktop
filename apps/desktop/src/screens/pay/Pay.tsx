@@ -1295,7 +1295,7 @@ export function Pay({
   const sendRows: FromRow<SendChoice>[] = choice === "auto" || shieldedPays ? [anyRow, ...rows] : rows;
   // A balance picked is never switched from: too small, it says so, with the way back to the wallet's choice beside it.
   const pickedRow = rows.find((r) => r.source === choice);
-  const offersAny = choice !== "auto" && shieldedPays === true && entered !== null
+  const offersAny = choice !== "auto" && !onlyOne && shieldedPays === true && entered !== null
     && (tooMuch || (shared && pastHolds) || pickedRow?.duffs === 0 || (!!pickedRow && pickedRow.reason !== null) || [directRefusal, routeQuote.error, shielded.refused, balance.refused].some((e) => mostOf(e, entered) !== null));
   // The engine found more than a review had shown: it is shown again, once the earlier payments were looked at anew,
   // and only while the form still says what was refused.
