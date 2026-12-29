@@ -987,3 +987,38 @@ fn a_payment_sent_again_after_remove_unconfirmed_waits() {
         }
     }
 }
+
+/// `maybe_paid` of a payment that is sent again: true, also after a start, unless it was not
+/// handed over.
+#[test]
+fn a_payment_sent_again_may_have_been_sent() {
+    use super::spend_unconfirmed_tests::{keep_payments_move, payments_moves};
+    for ends in [Handed::Over, Handed::Maybe, Handed::Not] {
+        let wallet = Wallet::new();
+        let to = fresh_address(&wallet.engine, &wallet.session(), wallet.id);
+        keep_payments_move(&wallet.session(), wallet.id, &to, COIN / 2);
+        let read = |when: &str, waits: Option<&Transaction>| {
+            let session = wallet.session();
+            session.hub.settle_rereads();
+            let made = payments_moves(&wallet.engine, &session, wallet.id);
+            assert_eq!(made.len(), 1, "{ends:?}: {when}");
+            assert_eq!(made[0].maybe_paid, waits.is_some(), "{ends:?}: {when}");
+            for coin in wallet.coins {
+                let free = !waits.is_some_and(|tx| wallet.uses(tx, coin));
+                let offered = spendable(&wallet.engine, &session, wallet.id, coin);
+                assert_eq!(offered, free, "{ends:?}: {when}: {coin}");
+            }
+        };
+        read("nothing sent", None);
+        let first = wallet.abandoned(CoinSource::Any, COIN / 2, false, None);
+        read("abandoned", None);
+        wallet.restart();
+        read("abandoned, after a start", None);
+        let (_, seen) = wallet.send(CoinSource::Any, COIN / 2, false, ends, None);
+        assert_eq!(seen[0].0.txid(), first.txid(), "{ends:?}: the same payment");
+        let waits = (ends != Handed::Not).then_some(&first);
+        read("sent again", waits);
+        wallet.restart();
+        read("sent again, after a start", waits);
+    }
+}
