@@ -683,9 +683,9 @@ test("an unpaid CTX order still offers Continue to Pay after a relaunch", async 
   await page.getByTestId("ctx-new-price").click();
   await expect(page.getByTestId("gift-purchase-pane")).toBeVisible();
 
-  // The same problem on a merchant the catalog no longer has.
+  // The same problem on a merchant the catalog no longer has, though it has one whose name starts the same.
   await page.evaluate(() => {
-    window.__dwFixture!.world.ctxGiftCards!.orders[0].merchantName = "Closed Bakery";
+    window.__dwFixture!.world.ctxGiftCards!.orders[0].merchantName = "Hudson Market Bakery";
   });
   await page.getByTestId("gift-purchase-pane").locator(".gift-close").click();
   await expect(page.getByTestId("gift-cards")).toBeVisible();
@@ -1023,6 +1023,13 @@ test("a Bitrefill order whose payment request contradicts its quote says so and 
   const state = page.getByTestId("bitrefill-invoice-unverifiable");
   await expect(state).toContainText("Bitrefill's payment request doesn't match this price.");
   await expect(page.getByRole("button", { name: "Continue to Pay" })).toHaveCount(0);
+  // The product is sold in another currency by now: not a card for this order.
+  await page.evaluate(() => void (window.__dwFixture!.world.bitrefillOrderCurrency = "EUR"));
+  await page.getByRole("button", { name: "Refresh order" }).click();
+  await expect(state.getByTestId("gift-other-store")).toHaveText("Choose another store");
+  await expect(state.getByRole("button", { name: "Get a new price" })).toHaveCount(0);
+  await page.evaluate(() => void (window.__dwFixture!.world.bitrefillOrderCurrency = undefined));
+  await page.getByRole("button", { name: "Refresh order" }).click();
   await state.getByRole("button", { name: "Get a new price" }).click();
   await expect(page.getByTestId("gift-purchase-pane")).toBeVisible();
 });
