@@ -1414,8 +1414,13 @@ test("a gift card asked for from its payment asks for the sign-in over a purchas
 });
 
 test("a no to another seller keeps the gift card asked for from its payment", async ({ page }) => {
-  await page.addInitScript(() => ["ctx", "piggy", "bitrefill"].forEach((s) => localStorage.setItem(`dw.services.agreed.${s}`, "1")));
+  await page.addInitScript(() => localStorage.setItem("dw.services.agreed.ctx", "1"));
   await boughtFromCtx(page, "light", { extra: "&services=ask" });
+  // Turned on in Settings, not agreed to yet.
+  await page.keyboard.press("Escape");
+  await page.getByTestId("sidebar-settings").click();
+  await bitrefillToggle(page).check({ timeout: 3000 });
+  await openPayment(page);
   const late = await page.evaluateHandle(() => window.__dwFixture!.hold("ctx_gift_card_account"));
   await showCard(page);
   await page.getByTestId("gift-services").getByRole("button", { name: "Close", exact: true }).click();
