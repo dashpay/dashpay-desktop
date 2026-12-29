@@ -656,6 +656,8 @@ jobs:
     env:
       # rs-x11-hash includes <unistd.h>, which MSVC lacks (ci/windows/unistd-shim/unistd.h).
       CFLAGS_x86_64_pc_windows_msvc: -I${{ github.workspace }}/ci/windows/unistd-shim
+      # dw-app's test programs do not load without it (rust/crates/dw-app/build.rs).
+      DW_WINDOWS_TEST_MANIFEST: "1"
     steps:
       - name: Git for Windows settings
         run: |

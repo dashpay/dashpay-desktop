@@ -871,8 +871,10 @@ each write. Nothing is signed by hand and no PGP key is involved before 1.0; see
    The shim is on the include path of every C file the Windows jobs compile, not only rs-x11-hash's.
 6. **Closed: `dw-app`'s tests were left out on Windows (#3148).** Tauri's Windows binaries need the Common Controls v6
    manifest, and `tauri_build` embeds it into the app's bins only, so test binaries that link Tauri failed to
-   load (STATUS_ENTRYPOINT_NOT_FOUND, tauri#13419). `rust/crates/dw-app/build.rs` has the linker embed the same
-   manifest (`windows/app.manifest`) in every target of the crate instead. A test that cannot run on Windows says why
+   load (STATUS_ENTRYPOINT_NOT_FOUND, tauri#13419). With `DW_WINDOWS_TEST_MANIFEST` set, as in
+   the Windows job, `rust/crates/dw-app/build.rs` has the linker embed one (`windows/test.manifest`) in every target of
+   the crate. No other build sets it, so the app that ships keeps `tauri_build`'s. To run the tests on a Windows machine:
+   `DW_WINDOWS_TEST_MANIFEST=1 cargo test -p dw-app`. A test that cannot run on Windows says why
    beside it (`cfg_attr(windows, ignore = "…")`): the saved WalletConnect sessions, the logo cache on disk and the
    AppImage's data folders.
 7. **Closed: the nightly SwiftCrossUI AT-SPI demo.** Retired with the Swift apps; the Tauri app's Linux
