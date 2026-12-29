@@ -934,30 +934,49 @@ fn a_wallet_added_again_checks_before_a_finish() {
 }
 
 /// Whom a send paid by username is still known once the wallet was removed and
-/// added again, also where they receive somewhere else by then.
+/// added again, also where they receive somewhere else by then, and also where
+/// a version up to 1.0.2 kept it.
 #[test]
 fn a_wallet_added_again_knows_whom_it_paid_by_username() {
-    let fx = Fixture::new(0);
-    let lib = real_rows(&fx);
-    let at = unanswered(&fx, &lib, true, SpentRead::Unspent);
-    journaled(&fx, 1, ArtifactKind::Transfer, ArtifactStatus::Executed);
-    let wallet = fx.wallet;
-    run(&fx, &lib, move |s, _| async move {
-        let _slot = pool::PayeeSlot::set(&s, wallet, alice());
-        pool::keep_payee(&s, wallet, [1; 32]).await;
-    });
-    let lock = fx.engine.block_on(lib.row(at)).unwrap();
-    remove_and_add_again(&fx);
-    let again = unscanned(&fx);
-    fx.engine.block_on(again.track(lock, true));
-    (again.spent_reads.lock().unwrap()).insert(at, SpentRead::Unspent);
-    found(&again, 1, another(), NOTE);
-    *again.scan_ledger.lock().unwrap() = Some(Ledger {
-        spendable: 0,
-        synced_index: Some(1),
-    });
-    let since = listed(&fx, &again, at).paid_since;
-    assert_eq!(said(since), (1, false));
+    for as_before in [false, true] {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let at = unanswered(&fx, &lib, true, SpentRead::Unspent);
+        journaled(&fx, 1, ArtifactKind::Transfer, ArtifactStatus::Executed);
+        let wallet = fx.wallet;
+        run(&fx, &lib, move |s, _| async move {
+            let _slot = pool::PayeeSlot::set(&s, wallet, alice());
+            pool::keep_payee(&s, wallet, [1; 32]).await;
+            if !as_before {
+                return;
+            }
+            s.appdb_op(move |db| {
+                let id = wallet.to_string();
+                let (now, old) = (dw_appdb::dispatch_scope(&id), dw_appdb::local_scope(&id));
+                let prefix = dw_appdb::SHIELDED_PAYEE_PREFIX;
+                let kept = db.settings_with_prefix(&now, prefix)?;
+                let [(key, value)] = &kept[..] else {
+                    panic!("one send");
+                };
+                db.set_setting_durable(&old, key, Some(value))?;
+                db.set_setting_durable(&now, key, None)
+            })
+            .await
+            .unwrap();
+        });
+        let lock = fx.engine.block_on(lib.row(at)).unwrap();
+        remove_and_add_again(&fx);
+        let again = unscanned(&fx);
+        fx.engine.block_on(again.track(lock, true));
+        (again.spent_reads.lock().unwrap()).insert(at, SpentRead::Unspent);
+        found(&again, 1, another(), NOTE);
+        *again.scan_ledger.lock().unwrap() = Some(Ledger {
+            spendable: 0,
+            synced_index: Some(1),
+        });
+        let since = listed(&fx, &again, at).paid_since;
+        assert_eq!(said(since), (1, false), "as before: {as_before}");
+    }
 }
 
 /// A send with a row, a record in the journal and a mark is one payment, also

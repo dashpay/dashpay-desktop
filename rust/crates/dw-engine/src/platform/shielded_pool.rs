@@ -2172,7 +2172,7 @@ impl Drop for PayeeSlot<'_> {
     }
 }
 
-const PAYEE_PREFIX: &str = "shielded_payee/";
+const PAYEE_PREFIX: &str = dw_appdb::SHIELDED_PAYEE_PREFIX;
 
 /// Keeps who the send of `activity` pays, sealed as its recipient is, beside
 /// the wallet's dispatch marks: like the journal's record of the send it is
@@ -2191,7 +2191,7 @@ pub(super) async fn keep_payee(session: &NetworkSession, wallet: WalletId, activ
         .appdb_op(move |db| {
             let key = format!("{PAYEE_PREFIX}{}", hex::encode(activity));
             let value = super::shielded_metadata::seal(&vault, &id, &key, &payee)?;
-            db.set_setting_durable(&format!("shield-dispatch:{id}"), &key, Some(&value))
+            db.set_setting_durable(&dw_appdb::dispatch_scope(&id), &key, Some(&value))
         })
         .await;
     if let Err(e) = kept {
@@ -2215,7 +2215,7 @@ pub(super) async fn kept_payees(
         .appdb_op(move |db| {
             // Up to 1.0.2 they were kept in the wallet's own settings.
             let mut kept = db.settings_with_prefix(&dw_appdb::local_scope(&id), PAYEE_PREFIX)?;
-            kept.extend(db.settings_with_prefix(&format!("shield-dispatch:{id}"), PAYEE_PREFIX)?);
+            kept.extend(db.settings_with_prefix(&dw_appdb::dispatch_scope(&id), PAYEE_PREFIX)?);
             let mut all_opened = true;
             let payees = (kept.into_iter())
                 .filter_map(|(key, value)| {
