@@ -57,12 +57,19 @@ jobs:
       code: ${{ steps.version.outputs.code }}
     steps:
       - name: Ref guard
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] && exit 0
           [[ "$GITHUB_REF" == refs/heads/main && "$UPLOAD" == false ]] && exit 0
-          echo "::error::an upload runs from a release tag (vX.Y.Z or vX.Y.Z-rc.N); main takes dry runs only"
-          exit 1
+          [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || {
+            echo "::error::an upload runs from a release tag (vX.Y.Z or vX.Y.Z-rc.N); main takes dry runs only"; exit 1;
+          }
+          # As release.yml: a tag counts only on a commit that main contains.
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)"
+          [[ "$status" == behind || "$status" == identical ]] || {
+            echo "::error::$GITHUB_REF_NAME is on a commit that is not on main ($status)"; exit 1;
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -312,6 +319,8 @@ jobs:
             echo '- App Store Connect already has this build; nothing was uploaded.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          # A build that Apple refused earlier under this number is not the result of this upload.
+          echo "REFUSED_BUILD_ID=${known#false}" >> "$GITHUB_ENV"
           if ! API_PRIVATE_KEYS_DIR="$ASC_KEYS_DIR" xcrun altool --upload-app --type ios --file "$IPA" \
             --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" --output-format normal; then
             # A build shows up minutes after its upload, so an earlier attempt's can be there by now.

@@ -51,7 +51,8 @@ class Apple:
 
     def add(self, number, version="1.0.3", external="READY_FOR_BETA_SUBMISSION", processing="VALID", groups=(), notes=None,
             notify=False, internal="READY_FOR_BETA_TESTING", expired=False):
-        build = {"id": f"b{number}", "number": str(number), "version": version, "external": external, "notes": notes,
+        same = sum(b["number"] == str(number) for b in self.builds)
+        build = {"id": f"b{number}" + "x" * same, "number": str(number), "version": version, "external": external, "notes": notes,
                  "processing": processing, "groups": set(groups), "notify": notify, "internal": internal, "expired": expired}
         self.builds.append(build)
         return build
@@ -102,7 +103,8 @@ class Apple:
             return 200, {"data": {"type": "buildBetaDetails", "id": build["id"], "attributes": {
                 "autoNotifyEnabled": build["notify"], "externalBuildState": build["external"], "internalBuildState": build["internal"]}}}
         if path.endswith("/betaBuildLocalizations"):
-            return 200, {"data": [{"id": build["id"], "attributes": {"locale": "en-US", "whatsNew": build["notes"]}}]}
+            texts = [{"id": build["id"], "attributes": {"locale": "en-US", "whatsNew": build["notes"]}}]
+            return 200, {"data": [] if build["notes"] is None else texts}
         raise AssertionError(path)
 
     def write(self, method, path, body):
@@ -122,6 +124,11 @@ class Apple:
                 self.by_id(item["id"])["groups"].add(path.split("/")[3])
                 self.settle(self.by_id(item["id"]))
             return 204, None
+        if path == "/v1/betaBuildLocalizations":
+            if data["type"] != "betaBuildLocalizations" or data["attributes"]["locale"] != "en-US":
+                return 409, {"errors": [{"code": "ENTITY_ERROR", "title": "Wrong", "detail": "type or locale"}]}
+            self.by_id(data["relationships"]["build"]["data"]["id"])["notes"] = data["attributes"]["whatsNew"]
+            return 201, {}
         if path.startswith("/v1/betaBuildLocalizations/"):
             self.by_id(data["id"])["notes"] = data["attributes"]["whatsNew"]
             return 200, {}
@@ -226,7 +233,7 @@ class Testers(Case):
         self.assertEqual(build["external"], "IN_BETA_TESTING")
 
     def test_a_refused_text_does_not_hold_the_build(self):
-        build = self.apple.add(10003001)
+        build = self.apple.add(10003001, notes="")
         self.apple.faults = {("PATCH", "/v1/betaBuildLocalizations/b10003001"): [(409, False)]}
         self.assertIn("**FAILED:** What to Test: PATCH", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003001"))
         self.assertEqual((build["groups"], build["external"]), ({"int", "ext"}, "WAITING_FOR_BETA_REVIEW"))
@@ -293,6 +300,19 @@ class Testers(Case):
         self.apple.add(10003001, processing="INVALID")
         self.assertIn("finished processing as INVALID", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003001"))
 
+    def test_a_refused_build_does_not_answer_for_the_next_upload(self):
+        refused = self.apple.add(10003001, processing="INVALID")
+        named = {"APP_VERSION": "1.0.3", "BUILD_NUMBER": "10003001", "REFUSED_BUILD_ID": refused["id"]}
+        self.assertEqual(self.asc("uploaded", **named), f"false{refused['id']}\n")
+        self.assertIn("still missing", self.asc("post", ok=False, **named))
+        threading.Timer(0.7, lambda: self.apple.add(10003001)).start()
+        self.assertIn("testers get it once Apple approves it", self.asc("post", **named))
+        # A repeated run finds the accepted build, uploads nothing and remembers nothing.
+        self.assertEqual(self.asc("uploaded", APP_VERSION="1.0.3", BUILD_NUMBER="10003001"), "true\n")
+        self.assertIn("waiting for Apple's review", self.post(10003001))
+        self.apple.builds = [refused, self.apple.add(10003001, processing="INVALID")]
+        self.assertIn("finished processing as INVALID", self.asc("post", ok=False, **named))
+
     def test_apple_is_busy(self):
         group = "/v1/betaGroups/ext/relationships/builds"
         self.apple.add(10003001)
@@ -350,11 +370,36 @@ class Notes(Case):
     def test_a_version_without_highlights(self):
         self.assertRegex(self.notes("99.0.0"), r"^Version 99\.0\.0 has fixes and improvements\.")
 
+    def test_the_text_is_created_once_and_then_changed(self):
+        build = self.apple.add(10003001)
+        self.post(10003001, WHAT_TO_TEST="First")
+        self.assertEqual((build["notes"], self.apple.writes[0]), ("First", "POST /v1/betaBuildLocalizations"))
+        self.apple.writes = []
+        self.post(10003001, KEEP_NOTES="true")
+        self.assertEqual((build["notes"], self.apple.writes), ("First", []))
+        self.post(10003001, WHAT_TO_TEST="Second")
+        self.assertEqual((build["notes"], self.apple.writes), ("Second", ["PATCH /v1/betaBuildLocalizations/b10003001"]))
+
     def test_a_given_text_wins(self):
         self.assertEqual(self.notes("1.0.2", WHAT_TO_TEST="Try this"), "Try this")
 
 
 class Workflow(Case):
+    def guard(self, named, ref, upload, compared):
+        with tempfile.TemporaryDirectory() as temp:
+            gh = Path(temp) / "gh"
+            gh.write_text(f"#!/bin/sh\n[ \"$2\" = repos/o/r/compare/main...abc ] && echo {compared}\n")
+            gh.chmod(0o755)
+            return subprocess.run(["bash", "-c", named["Ref guard"]["run"]], capture_output=True, env={
+                "PATH": f"{temp}:{os.environ['PATH']}", "GITHUB_REF": ref, "GITHUB_REF_NAME": ref, "UPLOAD": upload,
+                "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": "abc"}).returncode == 0
+
+    def test_a_tag_must_be_on_main(self):
+        _, named = steps("ios-testflight.yml", "build")
+        for compared, want in (("behind", True), ("identical", True), ("ahead", False), ("diverged", False), ("", False)):
+            with self.subTest(compared):
+                self.assertEqual(self.guard(named, "refs/tags/v1.0.3", "true", compared), want)
+
     def test_only_release_tags_upload(self):
         doc, named = steps("ios-testflight.yml", "build")
         globs = [re.compile(g.replace(".", r"\.")) for g in doc["on"]["push"]["tags"]]
@@ -366,9 +411,7 @@ class Workflow(Case):
             ("refs/tags/v1.0.3-rc.", "true", False), ("refs/tags/xv1.0.3", "true", False), ("refs/tags/continuous", "true", False),
         ):
             with self.subTest(ref=ref, upload=upload):
-                guard = subprocess.run(["bash", "-c", named["Ref guard"]["run"]], capture_output=True,
-                                       env={"PATH": os.environ["PATH"], "GITHUB_REF": ref, "UPLOAD": upload})
-                self.assertEqual(guard.returncode == 0, want)
+                self.assertEqual(self.guard(named, ref, upload, "behind"), want)
                 if ref.startswith("refs/tags/"):
                     self.assertEqual(any(g.fullmatch(ref.removeprefix("refs/tags/")) for g in globs), want)
 
@@ -400,7 +443,11 @@ class Workflow(Case):
             (temp / "xcrun").chmod(0o755)
             done = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True, timeout=60, env=self.env(
                 PATH=f"{temp}:{os.environ['PATH']}", SHORT_VERSION="1.0.3", BUILD_NUMBER="10003001", IPA="x.ipa",
-                ASC_KEYS_DIR=str(temp), GITHUB_STEP_SUMMARY=str(temp / "summary")))
+                ASC_KEYS_DIR=str(temp), GITHUB_STEP_SUMMARY=str(temp / "summary"), GITHUB_ENV=str(temp / "env")))
+            if (temp / "calls").exists():
+                refused = self.apple.builds[0] if self.apple.builds else None
+                known = refused["id"] if refused and refused["processing"] == "INVALID" and refused["version"] == "1.0.3" else ""
+                self.assertEqual((temp / "env").read_text(), f"REFUSED_BUILD_ID={known}\n")
             self.assertEqual(done.returncode == 0, ok, done.stdout + done.stderr)
             return (temp / "calls").exists(), done.stdout + done.stderr
 
@@ -410,7 +457,10 @@ class Workflow(Case):
         self.assertFalse(self.upload("exit 1")[0])
         build["processing"] = "VALID"
         self.assertFalse(self.upload("exit 1")[0])
-        build["processing"] = "INVALID"
+        build["expired"] = True
+        self.assertFalse(self.upload("exit 1")[0])
+        self.assertIn("the build of a new release tag", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003001"))
+        build["processing"], build["expired"] = "INVALID", False
         self.assertTrue(self.upload("exit 0")[0])
         build["processing"], build["version"] = "VALID", "1.0.2"
         self.assertTrue(self.upload("exit 0")[0])

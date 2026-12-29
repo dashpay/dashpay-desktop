@@ -2,8 +2,10 @@
 // App Store Connect for the TestFlight workflows (docs/release/MOBILE-CANDIDATES.md, "TestFlight").
 //
 //   preflight   reads the app, the certificate and the public testers' state; changes nothing
-//   uploaded    prints true or false: App Store Connect has the build APP_VERSION (BUILD_NUMBER)
-//   post        brings that build to the internal group and to the external group behind PUBLIC_LINK
+//   uploaded    prints true when App Store Connect has the build APP_VERSION (BUILD_NUMBER), else false and, right after
+//               it, the id of a build that Apple refused under this number
+//   post        brings that build to the internal group and to the external group behind PUBLIC_LINK; it waits while
+//               REFUSED_BUILD_ID is all there is
 //   latest      the same for the newest build App Store Connect has
 //
 // Every step looks at Apple's state first, so a run can be repeated.
@@ -156,7 +158,8 @@ async function builds(appId, filters, limit = 200) {
     external: related(build, 'buildBetaDetail')?.externalBuildState,
   }));
 }
-const usable = (build) => ['PROCESSING', 'VALID'].includes(build.attributes.processingState) && !build.attributes.expired;
+const accepted = (build) => ['PROCESSING', 'VALID'].includes(build.attributes.processingState);
+const usable = (build) => accepted(build) && !build.attributes.expired;
 const newestFirst = (a, b) => Number(b.attributes.version) - Number(a.attributes.version);
 async function listBuilds(label, appId, filters) {
   const found = (await builds(appId, filters, 5)).map((build) => `${build.marketing} (${build.attributes.version}): ${build.external}`);
@@ -169,7 +172,8 @@ const findBuild = async (appId, version, buildNumber) =>
 async function waitForBuild(appId, version, buildNumber) {
   const deadline = Date.now() + Number(process.env.PROCESSING_TIMEOUT_MINUTES || 45) * 60_000;
   for (;;) {
-    const build = await findBuild(appId, version, buildNumber);
+    const found = await findBuild(appId, version, buildNumber);
+    const build = found?.id === process.env.REFUSED_BUILD_ID ? undefined : found;
     const state = build?.attributes.processingState;
     console.error(`build ${version} (${buildNumber}): ${state ?? 'not visible yet'}`);
     if (build && state !== 'PROCESSING') return build;
@@ -178,14 +182,14 @@ async function waitForBuild(appId, version, buildNumber) {
   }
 }
 
-// A build Apple refused (INVALID, FAILED) does not count: its number can be uploaded again.
+// A build Apple refused (INVALID, FAILED) does not count: its number can be uploaded again. An expired one does.
 async function uploaded() {
   const app = await findApp();
   const deadline = Date.now() + Number(process.env.WAIT_MINUTES || 0) * 60_000;
   for (;;) {
     const build = await findBuild(app.id, required('APP_VERSION'), required('BUILD_NUMBER'));
-    if (build && usable(build)) return true;
-    if (Date.now() >= deadline) return false;
+    if (build && accepted(build)) return 'true';
+    if (Date.now() >= deadline) return `false${build?.id ?? ''}`;
     await sleep(pollMs);
   }
 }
@@ -385,7 +389,7 @@ async function finish(app, build, version) {
   field('Build number', build.attributes.version);
   field('Processing state', build.attributes.processingState);
   if (build.attributes.processingState !== 'VALID') throw new Error(`the build finished processing as ${build.attributes.processingState}`);
-  if (build.attributes.expired) throw new Error('the build has expired');
+  if (build.attributes.expired) throw new Error('the build has expired, and Apple takes its number only once: testers need the build of a new release tag');
   await exportCompliance(build);
   try {
     await setNotes(build, version);
@@ -415,7 +419,7 @@ async function latest() {
 }
 
 try {
-  if (mode === 'uploaded') output(String(await uploaded()));
+  if (mode === 'uploaded') output(await uploaded());
   else await { preflight, post, latest }[mode]();
 } catch (error) {
   fail(error.message);

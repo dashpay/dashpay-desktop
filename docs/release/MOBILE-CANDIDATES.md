@@ -212,7 +212,7 @@ The gates check the organization, team, bundle id, version, build number, App St
 
 **Which ref.** An upload runs from a release tag, `vX.Y.Z` or `vX.Y.Z-rc.N`: `mobile-version.sh` makes the tag's number
 the build number, and App Store Connect refuses a number twice. Every build from `main` has the same number, so `main`
-takes dry runs only. The tag must contain the workflow.
+takes dry runs only. The tag must contain the workflow, and its commit must be on `main`.
 
 **The testers.** The build goes to two groups:
 
