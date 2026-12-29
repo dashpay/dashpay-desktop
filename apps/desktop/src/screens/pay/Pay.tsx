@@ -643,6 +643,8 @@ export function Pay({
   const suggested: SourceChoice<PaySource> | null = fundedRow ? { source: fundedRow.source, by: "funded" } : suggestedBy;
   // Which published address a payment to the username starts on, once the balances that decide it are read.
   const shieldedRead = shieldedStatusRead.data !== undefined || shieldedStatusRead.isError;
+  // An earlier payment from Shielded may still go through: the same one, from the Dash wallet, could pay them twice.
+  const mayStillPay = shieldedRoute !== null && earlierPayment(shieldedRoute);
   useEffect(() => {
     if (!found || !payable || !shieldedRead) return;
     // Left to the wallet: their Shielded address, from Shielded, or for an amount that can't pay their Dash one.
@@ -658,7 +660,7 @@ export function Pay({
     // Again when the address picked is no longer published.
     if (tip) return;
     const duffsOf = (r: PoolReading) => (typeof r === "number" ? r : r === "loading" ? undefined : 0);
-    const kind = (explicit !== null ? kindFrom(explicit, payable) : null) ?? startKind(payable, {
+    const kind = (explicit !== null ? kindFrom(explicit, payable) : mayStillPay && payable.shielded ? "shielded" : null) ?? startKind(payable, {
       // Coins the user chose pay it, whatever they hold now: their figure decides nothing, so nothing waits for it.
       core: advanced.coins === "selected" ? 1 : coreRowFigure === undefined || !mixedRead ? (walletBalanceRead.isError ? 0 : undefined) : coreRowFigure + (mixedAvailable ?? 0),
       // A Shielded balance still being scanned cannot pay yet: the start does not wait for it.
@@ -683,7 +685,7 @@ export function Pay({
     if (autoStart) return setStartedOn({ key: pickKey, choice: { source: "auto", by: "fallback" } });
     if (recipientPool) {
       if (!suggested || memo) return;
-      const unsettled = pools.shieldedEstimating || pools.shieldedHold || shieldedRoute?.pendingShields.length || shieldedFlow.running || shieldedFlow.unseen;
+      const unsettled = pools.shieldedEstimating || pools.shieldedHold || (mayStillPay && !tip) || shieldedRoute?.pendingShields.length || shieldedFlow.running || shieldedFlow.unseen;
       const keepShielded = recipientPool === "shielded" && suggested.by === "funded" && unsettled;
       setStartedOn({ key: pickKey, choice: keepShielded ? { source: "shielded", by: "recipient" } : suggested });
       return;
@@ -702,8 +704,6 @@ export function Pay({
   const entered = amount.settled && !amount.fiat.error && typeof duffs === "number" && duffs > 0 ? duffs : null;
   const shieldedHolds = shieldedRoute?.ready ? creditsToDuffs(shieldedRoute.balance) : null;
   // Stands for that amount and any larger one, until Shielded holds something else.
-  // An earlier payment from Shielded may still go through: the same one, from the Dash wallet, could pay them twice.
-  const mayStillPay = shieldedRoute !== null && earlierPayment(shieldedRoute);
   const pastNow = pastShielded !== null && !mayStillPay && pastShielded.identity === found?.identity && pastShielded.holds === shieldedHolds
     && (entered === null ? amount.text.trim() !== "" : entered >= pastShielded.duffs);
   // One form for a Dash address or a contact, whether the wallet picks the balance or the user picked Shielded.

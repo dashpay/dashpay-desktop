@@ -207,3 +207,23 @@ test("a contact refused after the missing part moved: the result says where that
   await expect(page.getByTestId("pay-result")).toContainText("What moved from your Shielded balance is in your Dash wallet now", { timeout: REACHED });
   expect(await made(page, PAID)).toEqual(["unshield_to_core"]);
 });
+
+for (const [who, to] of [["a Shielded address", SHIELDED], ["a username that also publishes a Dash address", `dashpay://user?id=${IDENTITY.mallory}&username=mallory`]] as const)
+  test(`the earlier payment took all that Shielded held: ${who} is still not paid from the Dash wallet by itself`, async ({ page }) => {
+    await page.goto(fixtureUrl("dashpay-registered", "light"));
+    await page.getByTestId("hero").waitFor();
+    await dashWalletHolds(page, 500_000_000);
+    await page.evaluate(() => {
+      const f = window.__dwFixture!;
+      f.world.pending.shielded!.balance = "0";
+      f.world.pending.shielded!.unresolved.push({ activityId: "earlier", transition: "a".repeat(64), attempts: 1 });
+      f.emit({ kind: "platform", network: "testnet", walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
+    });
+    await page.getByTestId("shortcut-send").click();
+    await expect(page.getByTestId("pay-from-shielded-balance")).toHaveText("0.00 tDASH");
+    await page.getByRole("combobox", { name: "Send to" }).fill(to);
+    await page.getByTestId("pay-amount").fill("0.5");
+    await expect(page.getByTestId("pay-problem")).toBeVisible();
+    await expect(review(page)).toBeDisabled();
+    if (to !== SHIELDED) await expect(page.getByTestId("pay-recipient-note")).toContainText("privately in Shielded");
+  });
