@@ -138,7 +138,7 @@ export function confirmedFees(owner: object, key: unknown): FeeLineData | null {
  * moves: Escape (wherever focus is), a press outside or focus leaving closes it, and Escape gives focus back
  * to the line. A phone opens it as its own sheet. */
 export function FeeLine({ line, duffs, testId }: { line: FeeLineData; duffs: (duffs: number) => string; testId: string }) {
-  const phone = usePhoneAmount(true);
+  const phone = usePhoneAmount();
   return phone ? <PhoneFeeLine line={line} phone={phone} testId={testId} /> : <WindowFeeLine line={line} duffs={duffs} testId={testId} />;
 }
 
@@ -280,7 +280,7 @@ export function ReviewSummary({
   action?: ReviewAction;
 }) {
   const t = useT();
-  const phone = usePhoneAmount(true);
+  const phone = usePhoneAmount();
   const d = reviewDuffs(taken, fees.map((f) => f.credits), received, takenFrom);
   const shown = (v: bigint) => duffs(Number(v));
   // A phone shows a review's money exactly too, trailing zeros trimmed; its caption bounds what arrives.

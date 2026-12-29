@@ -53,7 +53,7 @@ export function PlatformMoveReview({ quote: q, amount, remember, balance }: { qu
   );
 }
 
-function ConfirmStep({ flow, walletId, credits, amount, block }: { flow: PlatformMoveFlow; walletId: string; credits: (c: string) => string; amount: (duffs: number) => string; block: MoveBlock | null }) {
+function ConfirmStep({ flow, walletId, credits, balanceCredits, amount, block }: { flow: PlatformMoveFlow; walletId: string; credits: (c: string) => string; balanceCredits: (c: string) => string; amount: (duffs: number) => string; block: MoveBlock | null }) {
   useT();
   const quote = usePlatformMoveQuote(walletId, true);
   const activity = usePlatformActivity(walletId);
@@ -91,7 +91,7 @@ function ConfirmStep({ flow, walletId, credits, amount, block }: { flow: Platfor
       )}
       {quote.isError ? (
         <p className="form-problem" role="alert" data-testid="platform-move-quote-error">
-          {platformHoldText(quote.error, false) ?? moveErrorText(quote.error, credits, activity.data)}
+          {platformHoldText(quote.error, false) ?? moveErrorText(quote.error, balanceCredits, activity.data)}
         </p>
       ) : !q ? (
         <p className="sheet-text" role="status">
@@ -118,7 +118,7 @@ function ConfirmStep({ flow, walletId, credits, amount, block }: { flow: Platfor
             variant="filledBlue"
             size="large"
             data-testid="platform-move-go" arm
-            why={unresolved ? exitCheck : block === "checking" ? C.check.loading : block === "failed" ? C.check.failed : quote.isError ? (platformHoldText(quote.error, false) ?? moveErrorText(quote.error, credits, activity.data)) : flow.running ? C.running.title : C.quoting}
+            why={unresolved ? exitCheck : block === "checking" ? C.check.loading : block === "failed" ? C.check.failed : quote.isError ? (platformHoldText(quote.error, false) ?? moveErrorText(quote.error, balanceCredits, activity.data)) : flow.running ? C.running.title : C.quoting}
             whyId={unresolved ? checkingId : undefined}
             disabled={block !== null || !q || quote.isError || quote.isFetching || flow.running || unresolved}
             onClick={() => block === null && q && void flow.move(q)}
@@ -144,7 +144,7 @@ export function MoveBody({ flow, walletId, network, block, soleClose = true }: {
   const credits = (c: string) => amount(creditsToDuffs(c));
   const balanceCredits = (c: string) => balance(creditsToDuffs(c));
   // "About" a figure: a phone's short one, not eight decimals.
-  const phone = usePhoneAmount(true);
+  const phone = usePhoneAmount();
   const row = activity.data?.find((a) => a.id === flow.outcome?.id);
   // Activity's final answer replaces what the move returned: done, replaced, or failed and unable to land.
   const final = row && (row.state === "done" || row.state === "replaced" || (row.state === "failed" && !row.mayLand));
@@ -168,7 +168,7 @@ export function MoveBody({ flow, walletId, network, block, soleClose = true }: {
   const line = confirmedFees(flow, flow);
   return (
     <div className="move-body" data-testid="platform-move-body" data-step={step}>
-      {step === "confirm" && <ConfirmStep flow={flow} walletId={walletId} credits={credits} amount={amount} block={block} />}
+      {step === "confirm" && <ConfirmStep flow={flow} walletId={walletId} credits={credits} balanceCredits={balanceCredits} amount={amount} block={block} />}
       {(step === "running" || (step === "done" && outcome?.state === "done" && outcome.winnerKnown !== false && outcome.expectedDuffs !== null)) && (
         <TransferOutcome
           kind={network.kind} prefix="platform-move"

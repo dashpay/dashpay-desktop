@@ -46,7 +46,7 @@ function Row({ label, value, testId, total }: { label: string; value: string; te
 export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network: NetworkInfo }) {
   const t = useT();
   // As the review decides a phone: its Details sheet then says these rows too.
-  const phone = usePhoneAmount(true);
+  const phone = usePhoneAmount();
   useModel(flow);
   const shieldedStatus = useShieldedStatus(flow.walletId).data;
   const display = useDisplay(network);
@@ -64,7 +64,7 @@ export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network
         : result && flow.combined
           ? { ...combineResultText(result, exact), combined: true }
           : result
-            ? resultText(result, exact)
+            ? resultText(result, exact, balance)
             : null;
   const shield = flow.shielded;
   const shieldApplied = shield?.state.kind === "applied" ? shield.state : null;

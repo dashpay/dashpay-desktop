@@ -67,8 +67,8 @@ import { OwnAddressNotice } from "./OwnAddressNotice";
 import { ShieldedClosedNotice } from "./ShieldedClosedNotice";
 import { usePlatformHold } from "./PlatformMoveSheet";
 import { TransferSheet, useTransferPools } from "./TransferSheet";
-import { PendingTransfersPart, TransferAttention, usePendingAmounts } from "./UnfinishedTransfersCard";
-import { RouteFinishPart, RouteSheet, useRouteHistory } from "./RoutePending";
+import { PendingTransfersPart, TransferAttention, usePendingAmounts, usePendingListed } from "./UnfinishedTransfersCard";
+import { RouteFinishPart, RouteSheet, useRouteFinishListed, useRouteHistory } from "./RoutePending";
 import { LeavingNotices, NoticeRow, offerWaits } from "./HomeNotice";
 import { markRemoved, type LeavingProps } from "../components/leavingRows";
 import { withoutRouteLegs, withRoutes } from "../transfer/routePending";
@@ -398,20 +398,22 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
   const roomLeft = band ? band.room : 0;
   const fiat = useFiat();
   const [infoPool, setInfoPool] = useState<"core" | "mixing" | "mixed" | "shielded" | "platform" | null>(null);
+  // With balances hidden, a balance's sheet has no figure to say: it opens only for what the user can do in it.
+  const pendingListed = usePendingListed(walletId);
+  const routeListed = useRouteFinishListed(walletId);
+  const opens = (pool: Pool) => !discreet || (pool === "core" ? routeListed : pool === "mixing" ? !!home && home.pools.mixing !== "absent" : pool === "mixed" ? false : pendingListed[pool]);
+  const openPool = (pool: Pool) => (opens(pool) ? () => setInfoPool(pool) : undefined);
+  const closed = infoPool !== null && !opens(infoPool);
   useEffect(() => {
-    if (discreet) setInfoPool(null);
-  }, [discreet]);
+    if (closed) setInfoPool(null);
+  }, [closed]);
   const info = infoPool ? POOL_INFO[infoPool] : null;
   const asked = useUi((s) => s.poolSheet);
   useEffect(() => {
     if (asked === null) return;
-    if (discreet) {
-      ui.set({ poolSheet: null });
-      return;
-    }
     setInfoPool(asked);
     ui.set({ poolSheet: null });
-  }, [asked, discreet]);
+  }, [asked]);
   const syncLine = heroSyncLine(balances, hero) || (provisional ? HERO_SYNC.syncing : "");
   // A row's caption and the details behind it, in `f`'s amounts: Home's short ones, or the sheet's exact ones.
   const describe = (pool: Pool, f: (duffs: number) => string, hide = hideCaptions) => {
@@ -475,7 +477,7 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
     return (
       <>
         {home && heroShown && <HeroFiat fiat={fiat} duffs={heroShown.duffs} hidden={masked} settling={settling} />}
-        {pending && (discreet ? (
+        {pending && (!opens(lone) ? (
           <span className="hero-pending" data-testid="hero-pending">
             <AmountWords text={pending} unitName={unit} />
           </span>
@@ -516,7 +518,7 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
           title={toggleLabel}
           aria-description={exactTotal === null ? undefined : `${exactTotal}. ${toggleLabel}`}
           onPointerDown={(e) => {
-            if (!shown.shortens || e.pointerType === "mouse") return;
+            if (!shown.shortens || !opens(lone) || e.pointerType === "mouse") return;
             const state = { fired: false, timer: setTimeout(() => {
               state.fired = true;
               device.haptic("light");
@@ -587,7 +589,7 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
                     icon={POOL_ICON[row.pool]}
                     fiat={figure !== null && <FiatLine fiat={fiat} duffs={shown.shownDuffs(figure)} hidden={discreet && !fades} className="breakdown-fiat" testId={`breakdown-${row.pool}-fiat`} orZero />}
                     masked={fades ? { hidden: discreet, amount: figure !== null ? shown.masked() : slot.kind === "failed" ? null : undefined, subtitle: "" } : undefined}
-                    onOpen={discreet ? undefined : () => setInfoPool(row.pool)}
+                    onOpen={openPool(row.pool)}
                   />
                 </Fragment>
               );
@@ -617,7 +619,7 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
                   provisional={reread && !uncounted}
                   fiat={part && part.duffs > 0 && <FiatLine fiat={fiat} duffs={part.duffs} hidden={discreet && !fades} className="breakdown-fiat" testId={`breakdown-${row.pool}-fiat`} />}
                   masked={fades ? { hidden: discreet, amount: figureOf(true), subtitle: captionOf(true) } : undefined}
-                  onOpen={discreet ? undefined : () => setInfoPool(row.pool)}
+                  onOpen={openPool(row.pool)}
                   action={row.pool === "mixing" && resume.resume ? <ResumeTileAction r={resume} onRefused={() => setInfoPool("mixing")} /> : undefined}
                 />
               </Fragment>
@@ -636,12 +638,12 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
         </div>
       )}
       {held && balances && <HeldLine text={held} unitName={unit} walletId={walletId} awaiting={balances.heldAwaiting} />}
-      {!discreet && infoPool && info && (
-        <Sheet title={home && shown.phone ? tr("home.poolInfo.balances") : info.title} width="small" testId="balance-info-sheet" slideOut onClose={() => setInfoPool(null)}>
-          {home && shown.phone && <ExactBalances {...exactBalances(infoPool)} />}
-          {home && !shown.phone && (
+      {infoPool && !closed && info && (
+        <Sheet title={home && shown.phone && !discreet ? tr("home.poolInfo.balances") : info.title} width="small" testId="balance-info-sheet" slideOut onClose={() => setInfoPool(null)}>
+          {home && shown.phone && !discreet && <ExactBalances {...exactBalances(infoPool)} />}
+          {home && !shown.phone && !discreet && (
             <p className="field-hint" data-testid="balance-info-exact">
-              {tr("home.poolInfo.exact", { amount: discreet ? shown.masked() : known(home.pools[infoPool]) ? shown.withUnit(home.pools[infoPool] as number) : "—" })}
+              {tr("home.poolInfo.exact", { amount: known(home.pools[infoPool]) ? shown.withUnit(home.pools[infoPool] as number) : "—" })}
             </p>
           )}
           {infoPool === "mixing" && home && home.pools.mixing !== "absent" && <ResumeSheetPart r={resume} />}

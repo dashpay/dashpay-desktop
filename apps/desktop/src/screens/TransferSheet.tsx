@@ -408,9 +408,10 @@ function Picker({ t, end, pools, fmt, id }: { t: TransferModel; end: "from" | "t
 
 export function TransferEndpoints({ t, pools, fmt, transactionFmt = fmt, maskedTransactionFmt = transactionFmt, discreet = false, receive }: { t: TransferModel; pools: Pools; fmt: (d: number) => string; transactionFmt?: (d: number) => string; maskedTransactionFmt?: (d: number) => string; discreet?: boolean; receive: number | null }) {
   useModel(t);
+  const mix = useModel(t.flows.mix);
   const route = t.route;
   const amountRoute = route !== null && route !== "unsupported" && route !== "platformToCore" && route !== "coreToMixing" ? route as AmountRouteId : null;
-  const maxHidden = discreet && route !== null && route !== "unsupported" && (route === "platformToCore" || (amountRoute !== null && t.maskedMax[amountRoute] === true));
+  const maxHidden = discreet && route !== null && route !== "unsupported" && (route === "platformToCore" || (route === "coreToMixing" && mix.text !== "" && mix.maxText === mix.text) || (amountRoute !== null && t.maskText[amountRoute] !== undefined));
   const shownTransactionFmt = maxHidden ? maskedTransactionFmt : transactionFmt;
   return (
     <div className="transfer-ends">
@@ -856,7 +857,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
             aria-describedby={why ? `${id}-why ${id}-fee` : `${id}-fee`}
             onFocus={(e) => hidden && e.target.select()}
             onValue={(next) => {
-              if (line.maxing) line.set(null);
+              if (line.maxing || hidden) line.set(null);
               line.clearWholeRefusal();
               t.edited(route);
               flow.setText(hidden ? next.split(mask).join("") : next);

@@ -40,7 +40,7 @@ export function TransferOutcome({
   // as its own sheet.
   const phone = useCompact();
   const paid = success && fees ? fees : null;
-  const trimmed = usePhoneAmount(true);
+  const trimmed = usePhoneAmount();
 
   return (
     <section className="transfer-outcome" data-result-success={success || undefined}>

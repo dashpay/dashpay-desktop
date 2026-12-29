@@ -300,7 +300,7 @@ function ShieldedTransferOutcome({ flow, fmt, network }: {
   const progress = steps.length > 0 && <MoveSteps steps={steps} testId="shielded-progress" />;
   const line = confirmedFees(flow, flow.request);
   // "About" a figure: a phone's short one (`usePhoneAmount`), not eight decimals.
-  const phone = usePhoneAmount(true);
+  const phone = usePhoneAmount();
   const common = { kind: network.kind, prefix: "shielded", details: progress, fees: line && { line, duffs: fmt.duffs } };
   if (flow.request?.kind === "resume" && flow.request.recipient) {
     const { recipientName, amountDuffs, txid } = flow.request;

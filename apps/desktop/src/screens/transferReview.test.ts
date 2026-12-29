@@ -15,6 +15,7 @@ import { PlatformMoveFlow } from "../platform/move";
 import { MoveMixedSheet } from "./coinjoin/MoveMixedSheet";
 import { ReturnToCoreSheet } from "./coinjoin/ReturnToCoreSheet";
 import { FundBody } from "./PlatformFundSheet";
+import { ui } from "../app/ui";
 import { MoveBody } from "./PlatformMoveSheet";
 import { ShieldedReview, slowText } from "./ShieldedSheet";
 import { PlatformShieldFlow } from "../platform/shield";
@@ -116,6 +117,26 @@ it("keeps the wallet's own address short under its pool name", () => {
   const q: MoveToCoreQuote = { credits: "40000000000", expectedDuffs: 39_997_800, feeCredits: "2000000", withdrawalCredits: "39998000000", to, exitOf: null, grant: { maxDuffs: 0, maxCredits: "40000000000" } };
   const html = renderWith(b, createElement(MoveBody, { flow, walletId, network, block: null }), (c) => c.setQueryData(keys.platformMoveQuote(walletId), q));
   expect(html).toContain(`<span aria-hidden="true">${to.slice(0, 8)}…${to.slice(-7)}</span>`);
+});
+
+it("says no balance in a withdrawal quote's refusal while balances are hidden", () => {
+  const flow = new PlatformMoveFlow(b, walletId);
+  flow.begin();
+  const refused = (discreet: boolean) => {
+    ui.set({ discreet });
+    return renderWith(b, createElement(MoveBody, { flow, walletId, network, block: null }), (c) => {
+      c.setDefaultOptions({ queries: { retry: false, retryOnMount: false } });
+      const error = { code: "platform.insufficient_credits", message: "", data: { kind: "credits", needed: "50000000000", available: "77700000000" } } as unknown as Error;
+      c.getQueryCache().build(c, { queryKey: keys.platformMoveQuote(walletId) }).setState({ status: "error", error, fetchStatus: "idle", errorUpdatedAt: 1, errorUpdateCount: 1, fetchFailureCount: 1 });
+    });
+  };
+  try {
+    expect(refused(true)).toContain('data-testid="platform-move-quote-error"');
+    expect(refused(true)).not.toContain("0.777");
+    expect(refused(false)).toContain("0.777");
+  } finally {
+    ui.set({ discreet: false });
+  }
 });
 
 it("shows the Platform debit and Core payout from the withdrawal quote", () => {

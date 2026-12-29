@@ -238,7 +238,7 @@ function useLookUpEnds(shielded: ShieldedFlow) {
 export function useFinishPayment(walletId: string, network: NetworkInfo) {
   const { shielded, fund, finisher, transfers } = usePending(walletId);
   useLookUpEnds(shielded);
-  const fmt = useFormats(network);
+  const clear = useFormats(network, "exact", true);
   const syncing = shieldedWaitText(useShieldedStatus(walletId).data);
   const keyless = useKeyless(walletId);
   const of = (txid: string) => transfers.find((p) => p.kind === "shielded" && p.txid === txid);
@@ -250,9 +250,20 @@ export function useFinishPayment(walletId: string, network: NetworkInfo) {
     /** `opens`: its sheet opens now. */
     run: (txid: string, opens?: () => void) => {
       const p = of(txid);
-      if (p) void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, { shielded, fund, finisher }, (now) => pendingWords(now, fmt.duffs), opens));
+      if (p) void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, { shielded, fund, finisher }, (now) => pendingWords(now, clear.duffs), opens));
     },
   };
+}
+
+/** One the user said arrived is listed no more, unless they correct that in its details. */
+const listedToFinish = (p: PendingTransfer) => !asksAttention(p) && !p.said?.arrived;
+
+/** Whether `PendingTransfersPart` lists something for each balance. */
+export function usePendingListed(walletId: string): Record<Pool, boolean> {
+  const { transfers, restored } = usePending(walletId);
+  const model = useModel(recoveryFor(useBackend(), walletId));
+  const listed = (pool: Pool) => transfers.some((p) => p.kind === pool && listedToFinish(p)) || pendingView(restored, model.state, pool, () => "") !== null;
+  return { shielded: listed("shielded"), platform: listed("platform") };
 }
 
 /** A balance's sheet: what is on its way to it, with Finish where only the user can finish it. */
@@ -265,19 +276,19 @@ export function PendingTransfersPart({ walletId, network, pool, onFinishing }: {
   useModel(model);
   useRecoveryWords(model, network);
   const fmt = useFormats(network);
+  const clear = useFormats(network, "exact", true);
   const status = useShieldedStatus(walletId);
   const errorText = (e: unknown) => shieldedErrorText(e, fmt.credits, fmt.duffs, undefined, shieldedWait(status.data));
   const syncing = shieldedWaitText(status.data);
   const keyless = useKeyless(walletId);
   const [details, setDetails] = useState(false);
   const [review, setReview] = useState<UnfinishedLock[] | null>(null);
-  // One the user said arrived is listed no more, unless they correct that in its details.
-  const own = transfers.filter((p) => p.kind === pool && !asksAttention(p) && !p.said?.arrived);
+  const own = transfers.filter((p) => p.kind === pool && listedToFinish(p));
   const view = pendingView(restored, model.state, pool, errorText);
   if (own.length === 0 && !view) return null;
   // A restore's lock with a recovery plan pays its leftover to this wallet: the user confirms that first.
   const reviewed = (locks: UnfinishedLock[], go: () => void) => (locks.some((l) => l.recoveryPlan) ? setReview(locks) : go());
-  const finishOwn = (p: PendingTransfer) => void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, { shielded, fund, finisher }, (now) => pendingWords(now, fmt.duffs), onFinishing));
+  const finishOwn = (p: PendingTransfer) => void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, { shielded, fund, finisher }, (now) => pendingWords(now, clear.duffs), onFinishing));
   const run: Partial<Record<CardAction, () => void>> = {
     finish: () => view?.lock && reviewed([view.lock], () => view.lock && void model.finish(view.lock).then(() => model.state.kind === "idle" && device.haptic("success"))),
     finishAll: () => {
@@ -362,7 +373,7 @@ export function PendingTransfersPart({ walletId, network, pool, onFinishing }: {
         </div>
       )}
       {details && <PendingTransfersSheet model={model} walletId={walletId} network={network} onClose={() => setDetails(false)} />}
-      {review && <RestoreDestination locks={review} model={model} format={fmt.duffs} close={() => setReview(null)} />}
+      {review && <RestoreDestination locks={review} model={model} format={clear.duffs} close={() => setReview(null)} />}
     </div>
   );
 }
@@ -427,6 +438,7 @@ export function TransferAttention({ walletId, network }: { walletId: string; net
   useRecoveryWords(model, network);
   const brief = useFormats(network, "brief");
   const fmt = useFormats(network);
+  const clear = useFormats(network, "exact", true);
   const [details, setDetails] = useState(false);
   const [, setHidden] = useState(0);
   const [review, setReview] = useState<UnfinishedLock[] | null>(null);
@@ -483,7 +495,7 @@ export function TransferAttention({ walletId, network }: { walletId: string; net
       busy,
       disabled: busy || why !== null || p.recipientUnavailable === true,
       why: p.recipientUnavailable ? t("pay.route.recipientUnavailable") : why,
-      run: () => void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, { shielded, fund, finisher }, (now) => pendingWords(now, fmt.duffs))),
+      run: () => void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, { shielded, fund, finisher }, (now) => pendingWords(now, clear.duffs))),
     });
   }
   const prefs = useUi((s) => s.prefs);
@@ -555,8 +567,8 @@ export function TransferAttention({ walletId, network }: { walletId: string; net
         </section>
       )}
       {details && <PendingTransfersSheet model={model} walletId={walletId} network={network} onClose={() => setDetails(false)} />}
-      {review && <RestoreDestination locks={review} model={model} format={fmt.duffs} close={() => setReview(null)} />}
-      <RecoverConfirmSheet model={model} format={fmt.duffs} />
+      {review && <RestoreDestination locks={review} model={model} format={clear.duffs} close={() => setReview(null)} />}
+      <RecoverConfirmSheet model={model} format={clear.duffs} />
     </>
   );
 }
@@ -569,6 +581,7 @@ export function PendingTransfersSheet({ model, walletId, network, onClose }: { m
   const query = useUnfinishedTransfers(walletId);
   const keyless = useKeyless(walletId);
   const fmt = useFormats(network);
+  const clear = useFormats(network, "exact", true);
   const status = useShieldedStatus(walletId);
   const errorText = (e: unknown) => shieldedErrorText(e, fmt.credits, fmt.duffs, undefined, shieldedWait(status.data));
   const prefs = useUi((s) => s.prefs);
@@ -582,7 +595,7 @@ export function PendingTransfersSheet({ model, walletId, network, onClose }: { m
   );
   return (
     <Sheet title={C.sheet.title} width="medium" testId="unfinished-sheet" grants={model.grants} onClose={onClose}>
-      {review && <RestoreDestination locks={review} model={model} format={fmt.duffs} close={() => setReview(null)} />}
+      {review && <RestoreDestination locks={review} model={model} format={clear.duffs} close={() => setReview(null)} />}
       {copy.intros.map((l) => (
         <p key={l.kind} className="sheet-text" data-testid="unfinished-intro-recover">
           {l.text}

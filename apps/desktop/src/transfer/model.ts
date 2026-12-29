@@ -770,8 +770,6 @@ export class TransferModel extends Model {
   /** The text Max last filled on each route until the user edits the amount. Discreet mode keeps this
    * balance-derived figure masked even if a later balance read turns Max off. */
   readonly maskText: Partial<Record<AmountRouteId, string>> = {};
-  /** A balance-derived Max remains masked until the user edits the field. */
-  readonly maskedMax: Partial<Record<AmountRouteId, boolean>> = {};
   readonly lines: Lines;
 
   constructor(
@@ -846,7 +844,6 @@ export class TransferModel extends Model {
   edited(route: AmountRouteId) {
     this.forgetMax(route);
     delete this.maskText[route];
-    delete this.maskedMax[route];
   }
 
   /** What Max would fill on `route` changed: keep the selected balance masked until the user edits it. */
@@ -1159,7 +1156,6 @@ export class TransferModel extends Model {
     if (got === null) return;
     if (text) {
       this.maxText[route] = this.maskText[route] = text(got);
-      this.maskedMax[route] = true;
       this.changed();
     }
     this.maxAt[route] = { duffs: got, basis: probe, bound };
