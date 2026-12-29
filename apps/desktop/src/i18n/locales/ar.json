@@ -5397,6 +5397,7 @@
   "onboarding.loading": "جارٍ التحميل…",
   "onboarding.options.bip39Hint": "فقط إذا أُنشئت المحفظة بها. وهي ليست عبارة مرور محفظتك.",
   "onboarding.options.bip39Hint@mobile": "فقط إذا أُنشئت المحفظة بها.",
+  "onboarding.options.birthDateBeforeGenesis": "لا يمكن أن يكون تاريخ إنشاء المحفظة قبل الكتلة الأولى في شبكة Dash.",
   "onboarding.options.birthDateInFuture": "لا يمكن أن يكون تاريخ إنشاء المحفظة في المستقبل.",
   "onboarding.options.birthDateMissing": "أدخل تاريخ إنشاء صالحًا للمحفظة، أو اختر «البداية».",
   "onboarding.options.birthDateMissing@mobile": "اختر تاريخ المحفظة، أو ابحث من البداية.",

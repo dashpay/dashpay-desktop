@@ -12,9 +12,10 @@ import { noteBip39Restore } from "../app/bip39Restore";
 import { forgetCreatedWallet, noteCreatedWallet } from "../app/createdWallet";
 import type { CoreP2pkOmission, LockStateName, NetworkInfo, PhraseCheck, TrezorAccount } from "../api/generated/types";
 import { t } from "../i18n";
+import { normalizeShortYear } from "../components/date";
 import { ImportFileModel, p2pkOmissionLine, type ImportApi } from "../settings/files";
 import { AnswerNotKept, downloadFailureText, LARGE_DOWNLOAD, type Download } from "../app/downloadAnswer";
-import { birthHeightFor, scanDownload } from "./birthHeight";
+import { birthHeightFor, checkpointTime, scanDownload } from "./birthHeight";
 import { LockModel } from "./lock";
 import { failureText, Model } from "./model";
 import { passphraseProblem } from "./passphrase";
@@ -67,6 +68,9 @@ export const OnboardingText = {
   get birthDateMissing() {
     return t("onboarding.options.birthDateMissing");
   },
+  get birthDateBeforeGenesis() {
+    return t("onboarding.options.birthDateBeforeGenesis");
+  },
 };
 
 type Api = Pick<Backend, "lockStatus" | "unlock" | "unlockMixingOnly" | "createVault" | "generateMnemonic" | "checkMnemonic" | "importWallet"> &
@@ -114,6 +118,7 @@ export class OnboardingModel extends Model {
   scanDate = "";
   scanHeight = "";
   birthDateError: string | null = null;
+  birthDateValid = false;
   options: RestoreOptions = { birthHeight: null, coreCompat: false };
   /** The user said a phrase that passes only Dash Core's weak checksum came from Dash Core. */
   coreConfirmed = false;
@@ -452,6 +457,7 @@ export class OnboardingModel extends Model {
       this.scanDate = "";
       this.scanHeight = "";
       this.birthDateError = null;
+      this.birthDateValid = false;
       if (!(await this.#readVault())) return;
       if (this.#needsUnlock()) await this.#askUnlock("restore");
       else this.#go("restorePhrase");
@@ -508,7 +514,7 @@ export class OnboardingModel extends Model {
   }
 
   get canContinueRestore(): boolean {
-    return this.entry.valid && (!this.entry.coreOnly || this.coreConfirmed) && this.birthDateError === null;
+    return this.entry.valid && (!this.entry.coreOnly || this.coreConfirmed) && this.birthDateError === null && (this.scanStart !== "date" || this.birthDateValid);
   }
 
   /** Whether Advanced holds a choice; a phone asks the wallet's date on the phrase's own screen. */
@@ -542,17 +548,25 @@ export class OnboardingModel extends Model {
 
   /** The date field's text (`YYYY-MM-DD`), read as a local date, so today is never in the
    * future (an input's `valueAsDate` is UTC midnight). A field left empty, or a day the month
-   * does not have, is refused: it would scan from the first block without saying so. */
-  setScanDate(text: string) {
+   * does not have, is refused: it would scan from the first block without saying so. A year that
+   * starts with 0 may still be being typed: its refusal says why only once the field is `left`. */
+  setScanDate(text: string, left = false) {
     this.scanDate = text;
-    const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+    const validate = left || !text.startsWith("0");
+    const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(normalizeShortYear(text));
     const date = ymd ? new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3])) : null;
-    if (date && date.getMonth() === Number(ymd![2]) - 1 && date.getDate() === Number(ymd![3])) this.setBirthDate(date);
+    if (date && date.getMonth() === Number(ymd![2]) - 1 && date.getDate() === Number(ymd![3])) this.setBirthDate(date, validate);
     else {
       this.options = { ...this.options, birthHeight: 0 };
-      this.birthDateError = OnboardingText.birthDateMissing;
+      this.birthDateValid = false;
+      this.birthDateError = validate ? OnboardingText.birthDateMissing : null;
       this.changed();
     }
+  }
+
+  /** The date field was left. A date that is not the scan's start (cleared, or a height chosen since) stays unused. */
+  leftScanDate() {
+    if (this.scanStart === "date") this.setScanDate(this.scanDate, true);
   }
 
   /** The height field's text; anything but a whole, non-negative number scans from genesis
@@ -563,11 +577,25 @@ export class OnboardingModel extends Model {
   }
 
   /** Scan start from the wallet's creation date; `null` scans from genesis. */
-  setBirthDate(date: Date | null) {
+  setBirthDate(date: Date | null, validate = true) {
     this.birthDateError = null;
+    this.birthDateValid = false;
     if (!date || Number.isNaN(date.getTime())) this.options = { ...this.options, birthHeight: 0 };
-    else if (date > this.#now()) this.birthDateError = OnboardingText.birthDateInFuture;
-    else this.options = { ...this.options, birthHeight: birthHeightFor(date, this.network) };
+    else if (date > this.#now()) {
+      this.options = { ...this.options, birthHeight: 0 };
+      if (validate) this.birthDateError = OnboardingText.birthDateInFuture;
+    } else {
+      const genesisTime = checkpointTime(0, this.network);
+      const genesis = genesisTime === null ? null : new Date(genesisTime * 1000);
+      const genesisDay = genesis && new Date(genesis.getFullYear(), genesis.getMonth(), genesis.getDate());
+      if (genesisDay && date < genesisDay) {
+        this.options = { ...this.options, birthHeight: 0 };
+        if (validate) this.birthDateError = OnboardingText.birthDateBeforeGenesis;
+      } else {
+        this.birthDateValid = true;
+        this.options = { ...this.options, birthHeight: birthHeightFor(date, this.network) };
+      }
+    }
     this.changed();
   }
 
@@ -575,6 +603,7 @@ export class OnboardingModel extends Model {
    * NaN would cross IPC as `null`, which starts at the tip. */
   setBirthHeight(height: number | null) {
     this.birthDateError = null;
+    this.birthDateValid = true;
     const valid = height !== null && Number.isSafeInteger(height) && height >= 0;
     this.options = { ...this.options, birthHeight: valid ? height : 0 };
     this.changed();

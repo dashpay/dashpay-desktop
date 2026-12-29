@@ -5397,6 +5397,7 @@
   "onboarding.loading": "Wird geladen…",
   "onboarding.options.bip39Hint": "Nur, wenn die Wallet mit einer erstellt wurde. Es ist nicht deine Wallet-Passphrase.",
   "onboarding.options.bip39Hint@mobile": "Nur, wenn die Wallet mit einer erstellt wurde.",
+  "onboarding.options.birthDateBeforeGenesis": "Das Erstellungsdatum der Wallet darf nicht vor dem ersten Block von Dash liegen.",
   "onboarding.options.birthDateInFuture": "Das Erstellungsdatum der Wallet darf nicht in der Zukunft liegen.",
   "onboarding.options.birthDateMissing": "Gib ein gültiges Erstellungsdatum ein oder wähle „Der Anfang“.",
   "onboarding.options.birthDateMissing@mobile": "Wähle das Datum der Wallet oder suche ab dem Anfang.",
