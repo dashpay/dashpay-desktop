@@ -23,7 +23,7 @@ use crate::session::NetworkSession;
 use crate::{EngineError, WalletId};
 
 pub(crate) const KEY: &str = "off_chain";
-const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 1;
 
 /// What is known of a wallet's blocks, one setting of the wallet.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,12 +337,13 @@ struct Named {
 }
 
 /// The blocks `wallet`'s records and spent coins are in, as `wallet.sqlite`
-/// holds them (read-only) `above` a height, but those of records that `left_out`
-/// names.
+/// holds them (read-only) `above` a height, and those of the records `always` names at
+/// any, but those of records that `left_out` names.
 fn named(
     db_path: &Path,
     wallet: WalletId,
     above: u32,
+    always: &HashSet<Txid>,
     left_out: impl Fn(&Txid, &BlockHash) -> bool,
 ) -> Result<Named, rusqlite::Error> {
     let (scanned, birth) = crate::store::stored_heights(db_path, &wallet.0)?;
@@ -369,6 +370,18 @@ fn named(
         };
         if !left_out(&txid, &block.1) {
             blocks.insert(block);
+        }
+    }
+    let mut record = conn.prepare(
+        "SELECT height, block_hash FROM core_transactions \
+         WHERE wallet_id = ?1 AND txid = ?2 AND block_hash IS NOT NULL",
+    )?;
+    for txid in always {
+        let id: &[u8] = txid.as_ref();
+        let mut rows = record.query(rusqlite::params![&wallet.0[..], id])?;
+        while let Some(row) = rows.next()? {
+            let hash: Vec<u8> = row.get(1)?;
+            blocks.extend(block(row.get(0)?, &hash).filter(|b| !left_out(txid, &b.1)));
         }
     }
     let mut spends = conn.prepare(
@@ -605,10 +618,8 @@ impl Closed<'_> {
                 && chain != last.block.hash
             {
                 let from = back_to(&last, stored, false, birth);
-                let left_out = |txid: &Txid, block: &BlockHash| {
-                    abandoned.contains(txid) || marked.get(txid) == Some(block)
-                };
-                let mut named = named(&path, wallet, from, left_out)
+                let left_out = |txid: &Txid, block: &BlockHash| marked.get(txid) == Some(block);
+                let mut named = named(&path, wallet, from, &abandoned, left_out)
                     .map_err(|e| EngineError::Storage(format!("the blocks of its records: {e}")))?;
                 (named.blocks)
                     .retain(|&(height, hash)| !note.done.contains(&Block { height, hash }));
@@ -910,11 +921,12 @@ impl NetworkSession {
                 .collect()
         });
         let left_out = move |txid: &Txid, block: &BlockHash| {
-            abandoned.contains(txid)
-                || own.as_ref().is_some_and(|own| !own.contains(txid))
+            own.as_ref().is_some_and(|own| !own.contains(txid))
                 || (marks.get(txid)).is_some_and(|mark| mark.block == Some(*block))
         };
-        let mut named = tokio::task::spawn_blocking(move || named(&path, wallet, above, left_out))
+        // These are compared at any height.
+        let named = move || named(&path, wallet, above, &abandoned, left_out);
+        let mut named = tokio::task::spawn_blocking(named)
             .await?
             .map_err(|e| EngineError::Storage(format!("the blocks of its records: {e}")))?;
         let heights = (named.blocks.iter().map(|b| b.0))
@@ -1039,7 +1051,7 @@ impl NetworkSession {
         (live.store.forks).note_marked(wallet.0, txids.into_iter());
         let out = history.with_wallet(wallet, |h| h.take_out_stored(&records, &locked));
         self.hub.pump.mark_history(wallet, Some(&out));
-        self.hub.claim_replaced(wallet);
+        self.hub.claim_replaced(wallet, None);
         Ok(())
     }
 

@@ -1888,6 +1888,108 @@ fn a_way_back_that_is_not_stored_is_owed_to_the_next_start() {
     assert_eq!(reached(&engine, &session, id), Some(at - 100));
 }
 
+/// A payment counts only in a block the headers have, sent or received, after a start and
+/// after the wallet was closed. An abandoned one without a block stays abandoned.
+#[test]
+fn a_payment_counts_only_in_a_block_the_headers_have() {
+    counts_only_in_a_block_of_the_headers(false);
+}
+
+/// So it is in a wallet that counted it before.
+#[test]
+fn a_wallet_that_counted_such_a_payment_before_is_put_right() {
+    counts_only_in_a_block_of_the_headers(true);
+}
+
+fn counts_only_in_a_block_of_the_headers(counted_before: bool) {
+    use super::own_spend_disk_tests::{abandon, send, spendable};
+    use crate::history::TxStatusKind;
+    for (closed, sent) in [(false, true), (false, false), (true, true), (true, false)] {
+        let case = format!("sent {sent}, closed {closed}");
+        let (_dir, engine, session, id) = engine_wallet();
+        let to = fresh_address(&engine, &session, id);
+        let kept = funding(7, &[to.clone(), fresh_address(&engine, &session, id)], COIN);
+        let coins = [0, 1].map(|n| dashcore::OutPoint::new(kept.txid(), n));
+        let pay = |coin| {
+            let source = crate::send::CoinSource::Outpoints(vec![coin]);
+            send(&engine, &session, id, source, COIN / 2, false)
+        };
+        let before = |session: &NetworkSession| {
+            mined(&engine, session, id, FUNDED_AT, vec![kept.clone()]);
+            mined(&engine, session, id, TIP, vec![foreign()]);
+        };
+        before(&session);
+        let p = match sent {
+            true => pay(coins[0]),
+            false => funding(8, std::slice::from_ref(&to), COIN / 2),
+        };
+        let received = funding(9, std::slice::from_ref(&to), COIN / 4);
+        let never = [received, pay(coins[1])];
+        for tx in std::iter::once(&p).chain(&never) {
+            super::mempool(&engine, &session, id, tx);
+            wait_stored(&session, id, &[tx.txid()]);
+            abandon(&engine, &session, id, tx.txid());
+        }
+        before(&session);
+        mined(&engine, &session, id, TIP + 1, vec![p.clone()]);
+        wait_stored(&session, id, &[p.txid()]);
+        let first = super::block_with(vec![p.clone()]).block_hash();
+        let next = super::block_with(vec![foreign()]).block_hash();
+        let mut chain = vec![(TIP + 1, first)];
+        if counted_before {
+            mined(&engine, &session, id, TIP + 2, vec![foreign()]);
+            chain.push((TIP + 2, next));
+        }
+        session.hub.settle_rereads();
+        header_chain(&session, &chain);
+        let tip = chain.last().unwrap().0;
+        headers_up_to(&session, SyncState::Synced, tip);
+        engine.block_on(session.write_scanned_blocks());
+        engine.block_on(session.note_replaced_blocks());
+        let session = reopen(&engine, session);
+        if counted_before {
+            let compared = Block {
+                height: tip,
+                hash: next,
+            };
+            let appdb = Arc::clone(&session.live().unwrap().appdb);
+            let scope = dw_appdb::local_scope(&id.to_string());
+            let key = crate::off_chain::KEY;
+            let note = crate::off_chain::Note {
+                compared: Some(compared),
+                ..Default::default()
+            };
+            let note = serde_json::to_string(&(crate::off_chain::VERSION, note)).unwrap();
+            (appdb.set_setting(&scope, key, Some(&note))).unwrap();
+        }
+        if closed {
+            engine.block_on(session.unload_wallet(id)).unwrap();
+            let only = |place| place == TIP + 1;
+            crate::chain_gaps::tests::write_headers(session.data_dir(), 0, only);
+            engine.block_on(session.load_wallet(id)).unwrap();
+        }
+        chain[0].1 = hash(SAVED);
+        header_chain(&session, &chain);
+        headers_up_to(&session, SyncState::Synced, tip);
+        engine.block_on(session.note_replaced_blocks());
+        session.hub.settle_rereads();
+        let status = |tx: &dashcore::Transaction| {
+            (super::rows(&engine, &session, id).into_iter())
+                .find(|r| r.0 == tx.txid().to_string())
+                .map(|r| r.1)
+        };
+        assert_eq!(status(&p), Some(TxStatusKind::Unconfirmed), "{case}");
+        for tx in &never {
+            assert_eq!(status(tx), Some(TxStatusKind::Abandoned), "{case}");
+        }
+        let left = if sent { COIN } else { 2 * COIN };
+        assert_eq!(balances(&session, id).total, left, "{case}");
+        // A wallet taken back offers nothing before its scan.
+        let offered = spendable(&engine, &session, id, coins[1]);
+        assert_eq!(offered, counted_before || !closed, "{case}");
+    }
+}
+
 /// The repair of a Platform funding asks the same as Activity: it abandons no
 /// payment whose blocks are scanned again, and none in a block of the stored chain.
 #[test]
@@ -1930,6 +2032,11 @@ fn the_repair_of_a_platform_funding_leaves_a_payment_that_may_be_in_a_block() {
     // The payment is in its block while the headers have it.
     engine.block_on(session.reread_balances(id));
     header_chain(&session, &[(height, hash(SAVED))]);
+    let refused = repair(&session);
+    assert!(
+        matches!(refused, Err(crate::EngineError::TxActionRefused(Confirmed))),
+        "not compared yet: {refused:?}"
+    );
     engine.block_on(session.note_replaced_blocks());
     session.hub.settle_rereads();
     assert!(repair(&session).unwrap().contains(&txid));

@@ -1936,6 +1936,9 @@ pub(crate) struct WalletHistory {
     /// The spend claims restored this session, by coin, with the payment
     /// each names.
     pub claimed: HashMap<OutPoint, Txid>,
+    /// Coins of [`Self::claimed`] with each other payment that spends them: held while one
+    /// of those waits (`crate::withhold`).
+    pub(crate) shared_coins: BTreeSet<(OutPoint, Txid)>,
     /// A ProRegTx, or an output one names as its collateral, was merged
     /// since the masternode follower last locked this wallet's collaterals
     /// (MG-00 D9).
@@ -2229,6 +2232,11 @@ impl WalletHistory {
         self.claims_mined.contains(txid) && self.replaced(txid).is_some()
     }
 
+    /// Whether the history has the block that spent `coin`.
+    pub(crate) fn knows_spend(&self, coin: &OutPoint) -> bool {
+        self.block_spends.contains_key(coin)
+    }
+
     /// The transactions in a block above `height` only read from storage.
     pub(crate) fn stored_above(&self, height: u32) -> Vec<Txid> {
         (self.txs.iter())
@@ -2350,6 +2358,7 @@ impl WalletHistory {
         self.fork_kept_ancestor_inputs.remove(txid);
         self.in_spent_blocks.remove(txid);
         self.fork_replaced.remove(txid);
+        self.shared_coins.retain(|(_, other)| other != txid);
     }
 
     /// The ProRegTxs kept out of sight that the history has no own entry

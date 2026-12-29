@@ -16,10 +16,10 @@ use dw_psbt::PartiallySignedTransaction;
 use dw_vault::{Credential, GrantPurpose};
 use platform_wallet::broadcaster::BroadcastError;
 
-use super::own_spend_balance_tests::funded_wallet_and_funding;
+use super::own_spend_balance_tests::{funded_wallet_and_funding, next_start};
 use super::own_spend_disk_tests::{
-    COIN, FUNDED_AT, TIP, abandon, assert_holds, change_of, eventually, foreign, own_scripts, send,
-    spendable, wait_stored, wallet_funded_unmined,
+    COIN, FUNDED_AT, TIP, abandon, assert_holds, change_of, eventually, foreign, header_chain,
+    own_scripts, send, spendable, wait_stored, wallet_funded_unmined,
 };
 use super::{balances, elsewhere, mempool, mined, reopen, rows, spend_of};
 use crate::history::TxStatusKind;
@@ -544,6 +544,128 @@ fn a_payment_out_of_its_block_goes_out_again_from_the_same_psbt() {
     as_before("sent again");
     mempool(&engine, &session, id, &p);
     as_before("heard again");
+}
+
+/// Two payments of one coin, both unconfirmed: the coin is held while one of them waits, and
+/// counts again once both are abandoned, in the same session and after a restart. The one
+/// that waits can be sent again.
+#[test]
+fn a_coin_two_payments_share_comes_back_once_both_are_abandoned() {
+    for (replaced, restarted, first) in [
+        (true, false, 0),
+        (true, true, 0),
+        (false, true, 0),
+        (true, true, 1),
+        (false, true, 1),
+    ] {
+        let case = format!("replaced {replaced}, restarted {restarted}, first {first}");
+        let (_dir, engine, mut session, id, paid) = funded_wallet_and_funding();
+        let coin = OutPoint::new(paid.txid(), 0);
+        let mut signed =
+            [1_000, 2_000].map(|fee| signed_by(&engine, &session, &[(id, &paid, 0)], COIN - fee));
+        signed.sort_by_key(|(_, p)| p.txid());
+        for (psbt, p) in &signed {
+            match replaced {
+                true => out_of_their_block(&engine, &session, &[id], std::slice::from_ref(p)),
+                false => assert!(goes(&engine, &session, psbt), "{case}"),
+            }
+            session.hub.settle_rereads();
+        }
+        let last = signed[1 - first].0.clone();
+        let payments = signed.map(|s| s.1);
+        if restarted {
+            session = reopen(&engine, session);
+        }
+        let shows = |session: &Arc<NetworkSession>| {
+            payments.each_ref().map(|p| listed(&engine, session, id, p))
+        };
+        let scan = |session: &Arc<NetworkSession>| {
+            mined(&engine, session, id, FUNDED_AT, vec![paid.clone()]);
+            for height in FUNDED_AT + 1..=TIP + 2 {
+                mined(&engine, session, id, height, vec![foreign()]);
+            }
+            session.hub.settle_rereads();
+        };
+        use TxStatusKind::{Abandoned, Unconfirmed};
+        assert_eq!(shows(&session), [[Unconfirmed], [Unconfirmed]], "{case}");
+        for (n, other) in [(first, [Unconfirmed]), (1 - first, [Abandoned])] {
+            let p = &payments[n];
+            assert_eq!(balances(&session, id).total, 11 * COIN, "{case}");
+            assert!(!spendable(&engine, &session, id, coin), "{case}");
+            abandon(&engine, &session, id, p.txid());
+            scan(&session);
+            let mut shown = shows(&session);
+            shown.swap(0, first);
+            assert_eq!(shown, [[Abandoned], other], "{case}");
+            if other == [Unconfirmed] {
+                assert!(goes(&engine, &session, &last), "{case}: sent again");
+            }
+        }
+        assert_eq!(balances(&session, id).total, 12 * COIN, "{case}");
+        assert!(spendable(&engine, &session, id, coin), "{case}");
+    }
+}
+
+/// Two payments of one coin, both out of their block, after a start: one claims the coin.
+/// The first is the one that does.
+fn two_that_share(
+    engine: &Engine,
+    session: Arc<NetworkSession>,
+    id: WalletId,
+    paid: &Transaction,
+) -> (Arc<NetworkSession>, [Transaction; 2]) {
+    let mut payments =
+        [1_000, 2_000].map(|fee| signed_by(engine, &session, &[(id, paid, 0)], COIN - fee).1);
+    payments.sort_by_key(|p| p.txid());
+    for p in &payments {
+        out_of_their_block(engine, &session, &[id], std::slice::from_ref(p));
+        session.hub.settle_rereads();
+    }
+    (reopen(engine, session), payments)
+}
+
+/// Once a block has one of the two, the coin is spent and no amount counts it.
+#[test]
+fn a_coin_two_payments_share_is_spent_once_a_block_has_one() {
+    for which in [0, 1] {
+        let (_dir, engine, session, id, paid) = funded_wallet_and_funding();
+        let coin = OutPoint::new(paid.txid(), 0);
+        let (session, payments) = two_that_share(&engine, session, id, &paid);
+        session.hub.settle_rereads();
+        assert_eq!(balances(&session, id).total, 11 * COIN, "payment {which}");
+        let txs = vec![payments[which].clone()];
+        let headers = [(TIP + 1, super::block_with(txs.clone()).block_hash())];
+        header_chain(&session, &headers);
+        mined(&engine, &session, id, TIP + 1, txs);
+        let right = |session: &Arc<NetworkSession>| {
+            eventually("it is in its block", || {
+                listed(&engine, session, id, &payments[which]) == [TxStatusKind::Confirming]
+            });
+            assert_eq!(balances(session, id).total, 11 * COIN, "payment {which}");
+            assert!(!spendable(&engine, session, id, coin), "payment {which}");
+        };
+        right(&session);
+        right(&next_start(&engine, session, id, &headers));
+    }
+}
+
+/// A payment the wallet forgets holds no shared coin any more.
+#[test]
+fn a_forgotten_payment_holds_no_shared_coin() {
+    let (_dir, engine, session, id, paid) = funded_wallet_and_funding();
+    let coin = OutPoint::new(paid.txid(), 0);
+    let (session, [first, other]) = two_that_share(&engine, session, id, &paid);
+    let shares = |h: &crate::history::WalletHistory| h.shared_coins.contains(&(coin, other.txid()));
+    assert!(session.hub.history.read_wallet(&id, shares));
+    (session.hub.history).with_wallet(id, |h| h.forget(&other.txid()));
+    abandon(&engine, &session, id, first.txid());
+    mined(&engine, &session, id, FUNDED_AT, vec![paid.clone()]);
+    for height in FUNDED_AT + 1..=TIP + 2 {
+        mined(&engine, &session, id, height, vec![foreign()]);
+    }
+    session.hub.settle_rereads();
+    assert_eq!(balances(&session, id).total, 12 * COIN);
+    assert!(spendable(&engine, &session, id, coin));
 }
 
 /// Nor once the network locked another payment of its coin.

@@ -632,6 +632,33 @@ fn with_replaced(
     all
 }
 
+/// Coins, each with the payment that claims it.
+type Claims = Vec<(OutPoint, Txid)>;
+
+/// Of `claims`, those to restore, and those of payments that share a coin with one of
+/// them. A payment with a coin that a block spent (`spent`) claims nothing. Of payments that
+/// share a coin only one claims it, the one that does already (`claimed`): key-wallet never
+/// gives back a coin two claim.
+fn one_claimant(
+    mut claims: Claims,
+    spent: impl Fn(&OutPoint, &Txid) -> bool,
+    claimed: impl Fn(&OutPoint) -> Option<Txid>,
+) -> (Claims, Claims) {
+    let beaten: BTreeSet<Txid> = (claims.iter())
+        .filter(|(coin, t)| spent(coin, t))
+        .map(|(_, t)| *t)
+        .collect();
+    claims.retain(|(_, t)| !beaten.contains(t));
+    let mut claimant: HashMap<OutPoint, Txid> = HashMap::new();
+    for (coin, txid) in &claims {
+        let one = (claimant.entry(*coin)).or_insert_with(|| claimed(coin).unwrap_or(*txid));
+        if claimed(coin).is_none() && txid < one {
+            *one = *txid;
+        }
+    }
+    (claims.into_iter()).partition(|(coin, t)| claimant[coin] == *t)
+}
+
 /// The claims of the payments of `h` a fork took out of their block, and which of
 /// those payments are locked. One key-wallet holds a record of (`recorded`), or
 /// swept, is left to it. So is a coin it holds (`held`): the history keeps that one
@@ -1860,21 +1887,45 @@ impl NetworkSession {
 
     /// Claims the coins of the payments a fork took out of their block in this
     /// session, as a load does ([`Self::restore_unmined_spends`]): key-wallet gave
-    /// them back.
-    pub(crate) async fn claim_replaced(&self, wallet: WalletId) {
+    /// them back. A block that spent one is scanned again where the history does not know
+    /// by whom, and so are those above `above`, the height a fork left the blocks to, where
+    /// a ChainLock had key-wallet forget what they spent.
+    pub(crate) async fn claim_replaced(&self, wallet: WalletId, above: Option<u32>) {
         let Ok(live) = self.live() else { return };
         let history = &self.hub.history;
         let heights = history.read(&wallet, crate::history::rival_heights);
+        let mut scan_from = None;
         self.apply_spend_claims(&live.manager, wallet, heights, |core, proves_final| {
             let accounts = core.accounts.all_accounts();
             let recorded = |t: &Txid| accounts.iter().any(|a| a.has_transaction(t));
             let funding = core.accounts.all_funding_accounts();
             let held = |o: &OutPoint| funding.iter().any(|a| a.utxos.contains_key(o));
+            let observed = core.observed_spent_outpoints();
+            let applied = core.metadata.last_applied_chain_lock.as_ref();
+            let chain_lock = (applied.map(|cl| cl.block_height))
+                .max(self.hub.best_chainlock().map(|(height, _)| height));
+            let forgotten = above
+                .filter(|above| core.synced_height() > *above && chain_lock > Some(*above))
+                .map(|above| above + 1);
             history.read_wallet(&wallet, |h| {
-                replaced_claims(h, recorded, held, proves_final)
+                let (claims, mut locked) = replaced_claims(h, recorded, held, proves_final);
+                for (coin, txid) in claims.iter().filter(|(coin, _)| !h.knows_spend(coin)) {
+                    let at = observed.get(coin).copied();
+                    if at.is_some() {
+                        locked.insert(*txid);
+                    }
+                    scan_from = (scan_from.into_iter().chain(at.or(forgotten))).min();
+                }
+                (claims, locked)
             })
         })
         .await;
+        if let Some(at) = scan_from {
+            let scanned = at.saturating_sub(1);
+            if let Err(e) = self.rewind_recorded(&live.manager, wallet, scanned).await {
+                tracing::warn!(%wallet, error = %e, "could not scan a block again");
+            }
+        }
         self.reread_balances(wallet).await;
     }
 
@@ -2076,22 +2127,25 @@ impl NetworkSession {
         };
         let core = &mut info.core_wallet;
         let (claims, locked) = select(core, &proves_final);
-        let claims = claims.as_slice();
         if claims.is_empty() && holds.is_empty() {
             return BTreeSet::new();
         }
-        (self.hub.history).with_wallet(wallet, |h| {
-            h.claimed_at_load.extend(claims.iter().map(|c| c.1))
-        });
         // Observations carry only a height. A lock needs the rival's
         // proven block hash, which the claim choice already checked.
         let observed = core.observed_spent_outpoints();
-        let beaten: BTreeSet<Txid> = (claims.iter())
-            .filter(|(o, t)| observed.contains_key(o) && !locked.contains(t))
-            .map(|(_, t)| *t)
-            .collect();
+        let claims = (self.hub.history).with_wallet(wallet, |h| {
+            h.claimed_at_load.extend(claims.iter().map(|c| c.1));
+            let spent =
+                |coin: &OutPoint, t: &Txid| observed.contains_key(coin) && !locked.contains(t);
+            let claimed = |coin: &OutPoint| {
+                let live = |t: &&Txid| h.txs.get(*t).is_some_and(|e| !e.is_abandoned());
+                h.claimed.get(coin).filter(live).copied()
+            };
+            let (claims, others) = one_claimant(claims, spent, claimed);
+            h.shared_coins.extend(others);
+            claims
+        });
         let restore: Vec<(OutPoint, Option<Txid>)> = (claims.iter())
-            .filter(|(_, t)| !beaten.contains(t))
             .map(|(o, t)| (*o, Some(*t)))
             .chain(holds.iter().map(|o| (*o, None)))
             .collect();
@@ -3077,5 +3131,41 @@ mod replaced_claims_tests {
             of(&[0, 1, 3]),
             "one of the like ones is abandoned"
         );
+    }
+
+    /// One payment claims a coin that several spend: the one that does already.
+    #[test]
+    fn one_payment_claims_a_shared_coin() {
+        let [first, second] = [1, 2].map(|n| Txid::from_byte_array([n; 32]));
+        let all = vec![(coin(1), second), (coin(1), first), (coin(2), second)];
+        let of = |claimant: Option<Txid>, spent: Option<OutPoint>| {
+            let claimed = |c: &OutPoint| claimant.filter(|_| *c == coin(1));
+            let (mut claims, mut others) =
+                one_claimant(all.clone(), |c, _| spent == Some(*c), claimed);
+            claims.sort_unstable();
+            others.sort_unstable();
+            (claims, others)
+        };
+        let of_first = (
+            vec![(coin(1), first), (coin(2), second)],
+            vec![(coin(1), second)],
+        );
+        assert_eq!(of(None, None), of_first);
+        assert_eq!(of(Some(first), None), of_first);
+        let of_second = (
+            vec![(coin(1), second), (coin(2), second)],
+            vec![(coin(1), first)],
+        );
+        assert_eq!(of(Some(second), None), of_second);
+        // One that claims it and is not among them, as a beaten one that is not abandoned.
+        let of_another = (
+            vec![(coin(2), second)],
+            vec![(coin(1), first), (coin(1), second)],
+        );
+        let another = Txid::from_byte_array([9; 32]);
+        assert_eq!(of(Some(another), None), of_another);
+        assert_eq!(of(None, Some(coin(1))), (vec![], vec![]), "both are beaten");
+        let left = (vec![(coin(1), first)], vec![]);
+        assert_eq!(of(None, Some(coin(2))), left, "one of them is beaten");
     }
 }

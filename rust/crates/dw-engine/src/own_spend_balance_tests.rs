@@ -5792,7 +5792,7 @@ fn payment_not_mined_yet(
 }
 
 /// The next start, with `headers` as the stored chain.
-fn next_start(
+pub(super) fn next_start(
     engine: &Engine,
     session: Arc<NetworkSession>,
     id: WalletId,
@@ -6042,6 +6042,115 @@ fn a_stored_payment_without_change_is_known_when_the_next_block_has_it() {
         assert!(!spendable(&engine, &session, id, a), "{case}");
         assert_eq!(balances(&session, id).total, 11 * COIN, "{case}");
     }
+}
+
+/// So it is where the history learns from a second scan who spent its coin, also once a
+/// ChainLock made that block final. A block with another spend of that coin does not confirm
+/// it.
+#[test]
+fn a_stored_payment_without_change_is_known_after_a_second_scan() {
+    for (its_own, final_block) in [(true, false), (false, false), (true, true)] {
+        let (_dir, engine, session, id, paid, p) = payment_not_mined_yet(true, false);
+        let a = OutPoint::new(paid.txid(), 0);
+        mined(&engine, &session, id, TIP + 1, vec![p.clone()]);
+        wait_stored(&session, id, &[p.txid()]);
+        let session = next_start(&engine, session, id, &[(TIP + 1, block_of(&p))]);
+        header_chain(&session, &[]);
+        session.hub.settle_rereads();
+        let pause = Arc::new(crate::coins::TestPause::default());
+        let _release = crate::held_writes::ReleaseOnDrop(Arc::clone(&pause));
+        *session.hub.pause_spend_claims.lock().unwrap() = Some(Arc::clone(&pause));
+        replaced_above_unsettled(&engine, &session, id, TIP);
+        assert!(pause.wait_reached(std::time::Duration::from_secs(20)));
+        let spend = match its_own {
+            true => p.clone(),
+            false => super::spend_of(a, vec![(super::elsewhere(), COIN / 2)]),
+        };
+        let txs = vec![foreign(), spend];
+        let again = txs.clone();
+        let next = super::block_with(txs.clone()).block_hash();
+        header_chain(&session, &[(TIP + 1, next)]);
+        unsettled(&engine, &session, id, move |wm| {
+            Box::pin(async move {
+                let block = super::block_with(txs);
+                let ids = std::collections::BTreeSet::from([id.0]);
+                wm.process_block_for_wallets(&block, block.block_hash(), TIP + 1, &ids)
+                    .await;
+                if final_block {
+                    wm.apply_chain_lock(dashcore::ChainLock {
+                        block_height: TIP + 1,
+                        block_hash: block.block_hash(),
+                        signature: dashcore::bls_sig_utils::BLSSignature::from([0; 96]),
+                    });
+                }
+                wm.update_wallet_synced_height(&id.0, TIP + 1);
+            })
+        });
+        pause.release.notify_one();
+        let synced = |session: &NetworkSession| {
+            use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+            let manager = session.manager().unwrap();
+            let wm = manager.wallet_manager_arc();
+            let read = engine.block_on(async { wm.read().await });
+            read.get_wallet_info(&id.0)
+                .unwrap()
+                .core_wallet
+                .synced_height()
+        };
+        eventually("the block is scanned again", || synced(&session) == TIP);
+        session.hub.settle_rereads();
+        mined(&engine, &session, id, TIP + 1, again);
+        session.hub.settle_rereads();
+        let status = |session: &Arc<NetworkSession>| shown(&engine, session, id, p.txid()).0;
+        let right = |session: &Arc<NetworkSession>, when: &str| {
+            let is = |s| matches!(s, Some(TxStatusKind::Confirming | TxStatusKind::Confirmed));
+            match its_own {
+                true => eventually(when, || is(status(session))),
+                false => assert_eq!(status(session), Some(TxStatusKind::Unconfirmed), "{when}"),
+            }
+        };
+        right(&session, "in the session");
+        assert!(!spendable(&engine, &session, id, a));
+        let session = next_start(&engine, session, id, &[(TIP + 1, next)]);
+        right(&session, "a restart");
+        assert!(!spendable(&engine, &session, id, a));
+    }
+}
+
+/// [`super::deliver`] that does not wait for what the events started.
+fn unsettled<F>(engine: &Engine, session: &NetworkSession, id: WalletId, op: F)
+where
+    F: for<'a> FnOnce(
+            &'a mut platform_wallet::key_wallet_manager::WalletManager<
+                platform_wallet::PlatformWalletInfo,
+            >,
+        ) -> futures_util::future::BoxFuture<'a, ()>
+        + Send
+        + 'static,
+{
+    use dash_spv::EventHandler;
+    use platform_wallet::changeset::PlatformWalletPersistence;
+    let manager = session.manager().unwrap();
+    let events: Vec<platform_wallet::events::WalletEvent> = engine.block_on(async move {
+        let wm = manager.wallet_manager_arc();
+        let mut wm = wm.write().await;
+        let mut rx = wm.subscribe_events();
+        op(&mut wm).await;
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    });
+    for event in &events {
+        session.hub.on_wallet_event(event);
+    }
+    session.live().unwrap().persister.flush(id.0).unwrap();
+}
+
+fn replaced_above_unsettled(engine: &Engine, session: &NetworkSession, id: WalletId, height: u32) {
+    unsettled(engine, session, id, move |wm| {
+        Box::pin(async move {
+            use platform_wallet::key_wallet_manager::WalletInterface;
+            wm.truncate_above(height).unwrap();
+        })
+    });
 }
 
 /// The new chain can be as long as the old one before the wallet is read again.
