@@ -1036,10 +1036,16 @@ pub(crate) async fn marked_status(
     mut status: ShieldedStatus,
 ) -> Result<ShieldedStatus, ShieldedError> {
     use super::earlier_payment::{Doubt, GLANCE, note_doubt, payments};
-    // Unread here, a finish reads them itself, and refuses.
-    let paid = match status.pending_shields.is_empty() {
-        true => None,
-        false => payments(session, wallet, lib, GLANCE).await,
+    // Unread here, a finish reads them itself, and refuses. Only a payment to
+    // someone has any.
+    let to_someone = (session.leases.shield_payment_txids(wallet)).is_some_and(|txids| {
+        let open = status.pending_shields.iter();
+        open.filter_map(|p| p.txid.parse::<Txid>().ok())
+            .any(|txid| txids.contains(&txid))
+    });
+    let paid = match to_someone {
+        true => payments(session, wallet, lib, GLANCE).await,
+        false => None,
     };
     for pending in &mut status.pending_shields {
         let txid = pending.txid.parse::<Txid>().map_err(internal)?;
@@ -2205,13 +2211,22 @@ pub(super) async fn keep_payee(session: &NetworkSession, wallet: WalletId, activ
     }
 }
 
-/// Whom each send of the wallet's from the pool paid by username
-/// ([`keep_payee`]), by its activity id, and whether each that was kept could
-/// be opened now. An error while the wallet may not show private details.
+/// Whom the wallet's sends from the pool paid by username ([`keep_payee`]), by
+/// activity id.
+#[derive(Default)]
+pub(super) struct KeptPayees {
+    pub(super) named: HashMap<String, super::payments::Counterparty>,
+    /// Those that paid one, but whose record never opens again.
+    pub(super) lost: HashSet<String>,
+    /// Whether every other one could be opened now.
+    pub(super) all_opened: bool,
+}
+
+/// [`KeptPayees`]. An error while the wallet may not show private details.
 pub(super) async fn kept_payees(
     session: &NetworkSession,
     wallet: WalletId,
-) -> Result<(HashMap<String, super::payments::Counterparty>, bool), PlatformError> {
+) -> Result<KeptPayees, PlatformError> {
     if !super::shielded_metadata::can_show(session.vault()) {
         return Err(PlatformError::Unavailable);
     }
@@ -2222,17 +2237,23 @@ pub(super) async fn kept_payees(
             // Up to 1.0.2 they were kept in the wallet's own settings.
             let mut kept = db.settings_with_prefix(&dw_appdb::local_scope(&id), PAYEE_PREFIX)?;
             kept.extend(db.settings_with_prefix(&dw_appdb::dispatch_scope(&id), PAYEE_PREFIX)?);
-            let mut all_opened = true;
-            let payees = (kept.into_iter())
-                .filter_map(|(key, value)| {
-                    let opened = super::shielded_metadata::try_open(&vault, &id, &key, &value);
-                    all_opened &= opened.is_ok();
-                    let payee: ShieldPayee = opened.ok()??;
-                    let activity = key[PAYEE_PREFIX.len()..].to_owned();
-                    payee.valid().then(|| (activity, payee.counterparty()))
-                })
-                .collect();
-            Ok((payees, all_opened))
+            let mut payees = KeptPayees {
+                all_opened: true,
+                ..KeptPayees::default()
+            };
+            for (key, value) in kept {
+                let activity = key[PAYEE_PREFIX.len()..].to_owned();
+                match super::shielded_metadata::try_open::<ShieldPayee>(&vault, &id, &key, &value) {
+                    Ok(Some(payee)) if payee.valid() => {
+                        payees.named.insert(activity, payee.counterparty());
+                    }
+                    Ok(_) => {
+                        payees.lost.insert(activity);
+                    }
+                    Err(_) => payees.all_opened = false,
+                }
+            }
+            Ok(payees)
         })
         .await
         .map_err(PlatformError::from)
@@ -2250,12 +2271,12 @@ pub(super) async fn name_sends(
     if !super::shielded_metadata::can_show(session.vault()) || !rows.iter().any(unnamed) {
         return;
     }
-    let (kept, _) = kept_payees(session, wallet).await.unwrap_or_else(|e| {
+    let kept = kept_payees(session, wallet).await.unwrap_or_else(|e| {
         tracing::warn!(wallet_id = %wallet, error = %e, "could not read who shielded sends paid");
         Default::default()
     });
     for row in rows.iter_mut().filter(|r| unnamed(r)) {
-        row.contact = kept.get(&row.id).cloned();
+        row.contact = kept.named.get(&row.id).cloned();
     }
 }
 
@@ -4114,7 +4135,34 @@ pub(super) async fn apply(
 /// says enough (`shield_used.rs`), and is never signed for again. Platform's
 /// "already consumed" and a failure after signing prove nothing and leave it
 /// pending, `consumption_unknown` (SR1).
+///
+/// A Finish that failed says so, and nothing of an earlier try that may have
+/// been sent: that doubt is noted here, for every way it can fail. One that is
+/// only to be reviewed again (`PaidSince`) did not.
 pub(crate) async fn resume(
+    session: &Arc<NetworkSession>,
+    wallet: WalletId,
+    lib: &impl ShieldedLib,
+    txid: &str,
+    grant: &str,
+) -> Result<ShieldOutcome, ShieldedError> {
+    use super::earlier_payment::{Doubt, note_doubt, was_sent};
+    let ended = resume_lock(session, wallet, lib, txid, grant).await;
+    let failed = match &ended {
+        Ok(outcome) => matches!(outcome.state, ShieldState::NotApplied { .. }),
+        Err(error) => !matches!(error, ShieldedError::PaidSince(_)),
+    };
+    if failed
+        && let Ok(txid) = txid.trim().parse()
+        && was_sent(session, wallet, txid).await
+    {
+        note_doubt(session, wallet, txid, Doubt::Unconfirmed).await;
+    }
+    ended
+}
+
+/// [`resume`], without that note.
+async fn resume_lock(
     session: &Arc<NetworkSession>,
     wallet: WalletId,
     lib: &impl ShieldedLib,

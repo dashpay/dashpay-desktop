@@ -994,6 +994,27 @@ fn a_payment_on_its_way_raises_no_doubt() {
     }
 }
 
+/// A Finish that only opens its review again has not failed: it says nothing
+/// new of the payment, and notes nothing.
+#[test]
+fn a_finish_to_be_reviewed_again_notes_no_doubt() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = unanswered(&fx, &lib, false, SpentRead::Unspent);
+    let grant = payment_grant(&fx.s, fx.wallet, 1, listed(&fx, &lib, at).payment_plan);
+    pay(&fx, &lib, By::Dash, false, &[at]).unwrap();
+    assert_eq!(tells(&fx), []);
+    let wallet = fx.wallet;
+    let ended = run(&fx, &lib, move |s, lib| async move {
+        pool::resume(&s, wallet, &*lib, &at.txid.to_string(), &grant).await
+    });
+    assert!(
+        matches!(ended, Err(ShieldedError::PaidSince(_))),
+        "{ended:?}"
+    );
+    assert_eq!(tells(&fx), []);
+}
+
 /// A payment to one of the wallet's own Shielded addresses is never said to
 /// have arrived after all: it stops no other to that address, whatever was
 /// said of its result.
@@ -1012,6 +1033,91 @@ fn a_payment_to_the_wallet_itself_stops_no_other() {
             assert!(lib.settles.lock().unwrap().contains(&at.txid));
         }
         used_payment_to(&fx, &lib, own);
+    }
+}
+
+/// A Finish that fails before it signs says "Couldn't add", and nothing of an
+/// earlier try. If that arrived, it is told before the next payment. Of a
+/// payment that no earlier try can have sent nothing is noted.
+#[test]
+fn an_arrival_after_a_finish_that_failed_is_told_before_the_next_payment() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Fails {
+        /// What was paid since can't be read.
+        Reading,
+        /// Before it is marked as being sent again.
+        Unmarked,
+        Marked,
+    }
+    for (by, sent, fails) in [
+        (By::Dash, true, Fails::Reading),
+        (By::Shielded, true, Fails::Unmarked),
+        (By::Dash, true, Fails::Marked),
+        (By::Dash, false, Fails::Reading),
+        (By::Dash, false, Fails::Unmarked),
+        (By::Dash, false, Fails::Marked),
+    ] {
+        let case = format!("{by:?}, sent: {sent}, {fails:?}");
+        let mut fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let hold = Arc::new(crate::coins::TestPause::default());
+        *lib.row_after.lock().unwrap() = RowAfter::InstantSend;
+        *lib.apply_hold.lock().unwrap() = Some(Arc::clone(&hold));
+        let (s, wallet, paying) = (Arc::clone(&fx.s), fx.wallet, Arc::clone(&lib));
+        let task = fx.s.rt.spawn(async move {
+            let to = stranger().to_bech32m_string(Network::Regtest);
+            pay_from_core(&s, wallet, &paying, &to).await
+        });
+        assert!(hold.wait_reached(Duration::from_secs(30)));
+        task.abort();
+        let _ = fx.engine.block_on(task);
+        reopen(&mut fx, &lib);
+        let at = lib.funded.lock().unwrap()[0].outpoint;
+        let read = |read| {
+            lib.spent_reads.lock().unwrap().insert(at, read);
+        };
+        read(SpentRead::Unspent);
+        if !sent {
+            let s = Arc::clone(&fx.s);
+            fx.engine
+                .block_on(async move { earlier::note_sent(&s, wallet, at.txid).await });
+        }
+        *lib.applies.lock().unwrap() = Some(Err(PlatformError::Unavailable));
+        let grant = payment_grant(&fx.s, wallet, 1, listed(&fx, &lib, at).payment_plan);
+        assert_eq!(tells(&fx), [], "{case}");
+        let turn = match fails {
+            Fails::Reading => Some(&lib.history_hangs),
+            Fails::Unmarked => Some(&lib.owner_unread),
+            Fails::Marked => None,
+        };
+        let set = |on| turn.map_or((), |turn| turn.store(on, Ordering::SeqCst));
+        set(true);
+        let failed = run(&fx, &lib, move |s, lib| async move {
+            pool::resume(&s, wallet, &*lib, &at.txid.to_string(), &grant).await
+        });
+        set(false);
+        match failed {
+            Ok(outcome) => {
+                let unapplied = matches!(outcome.state, ShieldState::NotApplied { .. });
+                assert!(unapplied && fails != Fails::Reading, "{case}");
+            }
+            Err(error) => {
+                assert_eq!(error.code(), "shielded.paid_since_unread", "{case}");
+                assert_eq!(fails, Fails::Reading, "{case}");
+            }
+        }
+        if !sent {
+            assert_eq!(tells(&fx), [], "{case}");
+            continue;
+        }
+        assert_eq!(tells(&fx), [at.txid], "{case}");
+        read(SpentRead::Consumed);
+        let note = delivered(&lib, at, 1);
+        lib.sent.lock().unwrap().push(note);
+        found(&fx, &lib, Finds::Check, at);
+        assert_eq!(pay(&fx, &lib, by, false, &[]), ARRIVED, "{case}");
+        assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+        pay(&fx, &lib, by, false, &[]).unwrap();
     }
 }
 
@@ -1317,6 +1423,31 @@ fn what_is_said_after_send_anyway_notes_the_doubt_again() {
         }
         assert_eq!(tells(&fx), [at.txid], "{says}");
     }
+}
+
+/// A Finish ends with no result, and the check after it proves the payment
+/// refused: there is no arrival to tell of, so nothing is noted.
+#[test]
+fn a_finish_that_was_refused_notes_no_doubt() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = unanswered(&fx, &lib, false, SpentRead::Unspent);
+    let hold = Arc::new(crate::coins::TestPause::default());
+    *lib.apply_hold.lock().unwrap() = Some(Arc::clone(&hold));
+    *lib.applies.lock().unwrap() = Some(Ok(Applied::Unknown));
+    let grant = payment_grant(&fx.s, fx.wallet, 1, listed(&fx, &lib, at).payment_plan);
+    untell(&fx, at);
+    let (s, wallet, paying) = (Arc::clone(&fx.s), fx.wallet, Arc::clone(&lib));
+    let finishing = (fx.s.rt).spawn(async move {
+        pool::resume(&s, wallet, &*paying, &at.txid.to_string(), &grant).await
+    });
+    assert!(hold.wait_reached(Duration::from_secs(30)));
+    let refused = SpentRead::Remaining { credits: 5_000_000 };
+    lib.spent_reads.lock().unwrap().insert(at, refused);
+    hold.release.notify_one();
+    let finished = fx.engine.block_on(finishing).unwrap().unwrap();
+    assert_eq!(finished.state, ShieldState::ConsumptionUnknown);
+    assert_eq!(tells(&fx), []);
 }
 
 /// Finish says "Not confirmed" of a payment whose Dash was used also where the
@@ -2508,6 +2639,38 @@ fn a_look_before_the_first_scan_scans() {
         assert_eq!(standing(&fx, &lib, true), [(at.txid, then)], "{now:?}");
         assert_eq!(standing(&fx, &lib, true), [(at.txid, then)], "{now:?}");
         assert_eq!(lib.syncs.load(Ordering::SeqCst), syncs + 1, "once");
+    }
+}
+
+/// The first scan takes the whole look: "Couldn't check" is said of the payment
+/// all the same, and noted.
+#[test]
+fn a_first_scan_that_takes_the_whole_look_notes_the_doubt() {
+    for by in ["the page", "a refusal"] {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let at = unanswered(&fx, &lib, false, SpentRead::Unspent);
+        lib.syncs.fetch_add(1, Ordering::SeqCst);
+        lib.ledger_missing_after_scan.store(true, Ordering::SeqCst);
+        lib.scan_hangs.store(true, Ordering::SeqCst);
+        let unchecked = if by == "the page" {
+            let wallet = fx.wallet;
+            let found = run(&fx, &lib, move |s, lib| async move {
+                let to = stranger().to_bech32m_string(Network::Regtest);
+                earlier::standing(&s, wallet, &*lib, &to, None).await
+            });
+            // In time to say which one it is.
+            let found = found.map(drop);
+            assert!(
+                matches!(&found, Err(ShieldedError::EarlierUnchecked { txid }) if *txid == at.txid.to_string()),
+                "{found:?}"
+            );
+            found.map_err(|e| e.code())
+        } else {
+            pay(&fx, &lib, By::Dash, false, &[])
+        };
+        assert_eq!(unchecked, Err("shielded.earlier_unchecked"), "{by}");
+        assert_eq!(tells(&fx), [at.txid], "{by}");
     }
 }
 

@@ -100,7 +100,7 @@ pub(super) fn marked_key(step: &str) -> String {
 /// ([`TELL`]), whatever becomes of the question and the look. It answers
 /// nothing. It ends with an answer that is kept, and once they saw that it
 /// arrived. Past "Send anyway" it reads [`TOLD`]: only "Not confirmed" and a
-/// Finish with no result ask for it again.
+/// Finish that failed or has no result ask for it again.
 fn tell_key(txid: Txid) -> String {
     format!("tell:{txid}")
 }
@@ -215,6 +215,15 @@ pub(super) async fn note_sending(
         .map_err(PlatformError::from)
 }
 
+/// Whether a try of the payment by lock `txid` may have been sent, whose result
+/// is not known ([`note_sending`]); true where that does not read.
+pub(super) async fn was_sent(session: &NetworkSession, wallet: WalletId, txid: Txid) -> bool {
+    let mark = session
+        .appdb_op(move |db| db.setting(&scope(wallet), &sending_key(txid)))
+        .await;
+    !matches!(mark, Ok(None))
+}
+
 /// Its result is known, or nothing of it was sent.
 pub(super) async fn note_sent(session: &NetworkSession, wallet: WalletId, txid: Txid) {
     let cleared = session
@@ -248,6 +257,12 @@ impl Person {
     fn is(&self, address: Option<&OrchardAddress>, payee: Option<&Counterparty>) -> bool {
         address == Some(&self.address)
             || (self.identity.as_deref()).is_some_and(|id| payee.is_some_and(|p| p.identity == id))
+    }
+
+    /// Whether a payment to some username, whose record of which is lost, may
+    /// have been to them: an address alone is known by the address only.
+    fn may_be_lost(&self, payee_lost: bool) -> bool {
+        payee_lost && self.identity.is_some()
     }
 }
 
@@ -387,8 +402,9 @@ async fn earlier(
     if let Some((open, ..)) = found.iter().rfind(|(e, ..)| asks(e)) {
         // Without a scan since the app started, no note says anything.
         if !shield_used::scanned_yet(lib).await? {
+            // Ends before the look does: what comes of it is noted below.
             let left = until.saturating_duration_since(Instant::now());
-            lib.sync_within(left).await;
+            lib.sync_within(left.saturating_sub(GLANCE)).await;
             if !shield_used::scanned_yet(lib).await? {
                 // The page or a refusal says so of it.
                 if open.sent {
@@ -400,7 +416,9 @@ async fn earlier(
         }
         let history = history(session, wallet, lib).await?;
         let mut sends = sends(session, wallet, &history).await?;
-        sends.retain(|later| later.is_to(person) || later.is_nameless());
+        sends.retain(|later| {
+            later.is_to(person) || later.is_nameless() || person.may_be_lost(later.payee_lost)
+        });
         let shown = shown_sends(lib, &history, person).await?;
         for (e, p, there_before) in &mut found {
             e.paid_since |= (sends.iter()).any(|later| later.is_after(p.seq, p.at))
@@ -497,7 +515,8 @@ async fn shown_sends(
             continue;
         }
         let to = row.counterparty.as_deref().and_then(address);
-        let payee = history.payees.get(&hex::encode(row.id));
+        let id = hex::encode(row.id);
+        let payee = history.payees.named.get(&id);
         let theirs = person.is(to.as_ref(), payee);
         let named = to.is_some() || payee.is_some();
         let at = (row.created_at_ms != 0).then_some(row.created_at_ms / 1_000);
@@ -548,7 +567,7 @@ fn address(raw: &[u8]) -> Option<OrchardAddress> {
 /// What the wallet knows of its sends from the Shielded balance, read once.
 struct History {
     /// Whom they paid by username, by activity id ([`pool::kept_payees`]).
-    payees: HashMap<String, Counterparty>,
+    payees: pool::KeptPayees,
     known: pool::KnownHistory,
 }
 
@@ -558,8 +577,8 @@ async fn history(
     wallet: WalletId,
     lib: &impl ShieldedLib,
 ) -> Result<History, PlatformError> {
-    let (payees, all_opened) = pool::kept_payees(session, wallet).await?;
-    if !all_opened {
+    let payees = pool::kept_payees(session, wallet).await?;
+    if !payees.all_opened {
         return Err(PlatformError::Unavailable);
     }
     let known = lib.known_history().await?;
@@ -628,6 +647,8 @@ struct Paid {
     /// Whom it paid, as far as this install's records still say.
     address: Option<OrchardAddress>,
     payee: Option<Counterparty>,
+    /// It paid a username, and the record of which is lost.
+    payee_lost: bool,
     /// What its recipient gets; `None` where that is not known.
     duffs: Option<u64>,
     /// When it was made (UNIX seconds).
@@ -675,6 +696,7 @@ fn locks(
                 seq: Some(p.seq),
                 address,
                 payee,
+                payee_lost: false,
                 duffs: lock.and_then(|l| shield_used::delivers(lib, l.amount)),
                 at: p.at,
                 refused: refused(p, rows, left, marks),
@@ -705,7 +727,8 @@ async fn sends(
         let paid = Paid {
             seq: None,
             address: None,
-            payee: history.payees.get(&name).cloned(),
+            payee: history.payees.named.get(&name).cloned(),
+            payee_lost: history.payees.lost.contains(&name),
             duffs: None,
             at,
             id: name,
@@ -834,7 +857,10 @@ impl Payments {
         // One that lost its details may have gone to them too: to an address
         // alone whatever username is known, to a username where none is.
         let unnamed: Vec<_> = (others.into_iter())
-            .filter(|p| p.address.is_none() && (person.identity.is_none() || p.payee.is_none()))
+            .filter(|p| {
+                (p.address.is_none() && (person.identity.is_none() || p.payee.is_none()))
+                    || person.may_be_lost(p.payee_lost)
+            })
             .collect();
         let shown = PaidSince {
             made_at: open.at,
