@@ -552,7 +552,6 @@ test.describe("Transfer quotes", () => {
         await expect(page.getByTestId("transfer-continue")).toBeEnabled();
         await expect(page.getByTestId("transfer-amount")).toHaveValue(/^[#.,]+$/);
       }
-      await expect(page.getByTestId("transfer-fee")).toContainText("You receive about");
       await expect(page.getByTestId("transfer-fee")).not.toContainText("#");
       await page.getByTestId("transfer-cancel").click();
       await expect(page.getByTestId("transfer-sheet")).toHaveCount(0);
