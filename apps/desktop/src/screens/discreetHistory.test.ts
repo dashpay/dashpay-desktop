@@ -9,6 +9,7 @@ import type { Backend } from "../api/backend";
 import type { NetworkInfo, ShieldedActivity, TxDetails, TxRow } from "../api/generated/types";
 import { BackendContext, keys } from "../api/queries";
 import { ui } from "../app/ui";
+import { withoutNames } from "../format/tx";
 import { TxGroups, TxTable, type RowContext } from "../components/history";
 import { display } from "../format/display";
 import { SourceDetailSheet } from "./SourceDetailSheet";
@@ -91,10 +92,10 @@ describe("discreet mode in Activity and details sheets (#720)", () => {
     expect(maskedList).not.toContain("1.25");
     expect(maskedList).toContain("#.##");
 
-    const redactedHome = wrap(createElement(TxGroups, { rows: [SAMPLE_ROW], ctx: makeCtx(true), onOpen: () => {}, testIdPrefix: "overview", redacted: true }));
-    expect(redactedHome).toContain("Received");
-    expect(redactedHome).not.toContain("Coffee refund");
-    expect(redactedHome).not.toContain(SAMPLE_ROW.address!);
+    const nameless = wrap(createElement(TxGroups, { rows: [withoutNames(SAMPLE_ROW)], ctx: makeCtx(true), onOpen: () => {}, testIdPrefix: "overview" }));
+    expect(nameless).toContain("Received");
+    expect(nameless).not.toContain("Coffee refund");
+    expect(nameless).not.toContain(SAMPLE_ROW.address!);
 
     const clearTable = wrap(createElement(TxTable, { rows: [SAMPLE_ROW], ctx: makeCtx(false), onOpen: () => {}, sort: "newestFirst", onSort: () => {} }));
     expect(clearTable).toContain("+1.25");

@@ -1,31 +1,21 @@
-import { expect, test, type Page } from "@playwright/test";
-import { fixtureUrl, fontsReady } from "../helpers";
+import { expect, test } from "./base";
+import { giveAways, openHome, places, SCENARIOS } from "../hiddenHistory";
 
-async function open(page: Page) {
-  await page.goto(fixtureUrl("dashpay-history-contacts", "light"));
-  await page.getByTestId("hero").waitFor();
-  await fontsReady(page);
-}
+for (const scenario of SCENARIOS)
+  test(`hidden balances: a phone's Home lists the same payments in place, without an amount or a name (${scenario})`, async ({ page }) => {
+    await openHome(page, scenario);
+    const shown = await places(page);
+    expect(await giveAways(page)).not.toEqual([]);
+    await page.getByTestId("compact-discreet").tap();
+    await expect(page.getByTestId("hero-amount")).toContainText("••••");
+    expect(await giveAways(page)).toEqual([]);
+    expect(await places(page)).toEqual(shown);
+  });
 
-test("phone Home discreet history keeps rows, amounts masked and geometry stable", async ({ page }) => {
-  await open(page);
-  const rows = page.getByTestId("page-home").locator("button.tx-row");
-  const count = await rows.count();
-  const before = await rows.evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return [r.top, r.height]; }));
+test("hidden balances: a row on a phone opens its own details, amounts hidden", async ({ page }) => {
+  await openHome(page, "dashpay-history-contacts");
   await page.getByTestId("compact-discreet").tap();
-  await expect(page.getByTestId("overview-group-0")).toBeVisible();
-  await expect(rows).toHaveCount(count);
-  const after = await rows.evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return [r.top, r.height]; }));
-  expect(after).toEqual(before);
-  await expect(rows.locator(".tx-row-amount")).toHaveText(Array(count).fill("#.##"));
-  await expect(page.getByTestId("home-frequent")).toHaveCount(0);
-  await rows.first().tap();
-  await expect(page.getByTestId("tx-detail")).toBeVisible();
-});
-
-test("phone Home discreet history keeps See all usable", async ({ page }) => {
-  await open(page);
-  await page.getByTestId("compact-discreet").tap();
-  await page.getByTestId("history-see-all").tap();
-  await expect(page.getByTestId("page-activity")).toBeVisible();
+  await page.locator(".page-overview button.tx-row").first().tap();
+  await expect(page.getByTestId("tx-detail-contact")).toContainText("Marta");
+  await expect(page.getByTestId("tx-detail-amount")).toContainText("••••");
 });

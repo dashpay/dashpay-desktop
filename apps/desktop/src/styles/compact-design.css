@@ -1521,10 +1521,6 @@
 /* At a large text size a history row grows rather than breaking: its title takes the room and wraps
    at a word to a second line before it is cut short (inside a word only for one longer than the line,
    an address), the time stays one line (a chip beside it moves under it), and the amount never wraps. */
-[data-layout="compact"] .tx-row[data-redacted] > .tx-row-text > .tx-row-title {
-  min-height: calc(2 * var(--dw-type-footnote-medium-line));
-}
-
 [data-layout="compact"] .tx-row-text > .tx-row-title {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -2700,7 +2696,6 @@
   display: grid;
   padding: var(--dw-space-l);
 }
-
 
 [data-layout="compact"] .page-overview .history-empty-line {
   display: flex;

@@ -1,47 +1,34 @@
-import { expect, test, type Page } from "@playwright/test";
-import { fixtureUrl, fontsReady } from "./helpers";
+import { expect, test } from "@playwright/test";
+import { giveAways, openHome, places, SCENARIOS } from "./hiddenHistory";
 
-async function open(page: Page) {
-  await page.goto(fixtureUrl("dashpay-history-contacts", "light"));
-  await page.getByTestId("hero").waitFor();
-  await fontsReady(page);
-}
+for (const scenario of SCENARIOS)
+  test(`hidden balances: Home lists the same payments in place, without an amount or a name (${scenario})`, async ({ page }) => {
+    const errors = await openHome(page, scenario);
+    const shown = await places(page);
+    expect(shown.length).toBeGreaterThan(0);
+    expect(await giveAways(page)).not.toEqual([]);
+    await page.getByTestId("toolbar-discreet").click();
+    await expect(page.getByTestId("hero-amount")).toContainText("#.##");
+    expect(await giveAways(page)).toEqual([]);
+    expect(await places(page)).toEqual(shown);
+    expect(errors).toEqual([]);
+  });
 
-async function toggleHidden(page: Page) {
-  await page.getByTestId("hero-amount").click();
-  await expect(page.getByTestId("hero-amount")).toContainText("#.##");
-  await expect(page.getByTestId("overview-group-0")).toBeVisible();
-}
-
-test("Home discreet history keeps rows and geometry while removing sensitive content", async ({ page }) => {
-  await open(page);
-  const rows = page.getByTestId("page-home").locator("button.tx-row");
-  const count = await rows.count();
-  const before = await rows.evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return [r.top, r.height]; }));
-  const clear = await page.getByTestId("page-home").innerText();
-  await toggleHidden(page);
-  await expect(rows).toHaveCount(count);
-  const after = await rows.evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return [r.top, r.height]; }));
-  expect(after).toEqual(before);
-  for (const value of ["Bob Builder", "@bob", "Coffee refund", "Marta", "@marta"]) {
-    if (clear.includes(value)) expect(await page.getByTestId("page-home").innerText()).not.toContain(value);
-  }
-  for (const row of await rows.all()) {
-    await expect(row).toHaveAttribute("data-txid");
-    await expect(row.locator(".tx-row-amount")).toHaveText("#.##");
-  }
-  await expect(page.getByTestId("home-frequent")).toHaveCount(0);
+test("hidden balances: a row says what kind of payment it is and opens its own details", async ({ page }) => {
+  await openHome(page, "dashpay-history-contacts");
+  await page.getByTestId("toolbar-discreet").click();
+  const row = page.locator(".page-overview button.tx-row").first();
+  await expect(row.locator(".tx-row-title")).toHaveText("Received");
+  await row.click();
+  await expect(page.getByTestId("tx-detail-contact")).toContainText("Marta");
+  await expect(page.getByTestId("tx-detail-amount")).toContainText("#.##");
 });
 
-test("Home discreet history keeps filter, See all and row activation usable", async ({ page }) => {
-  await open(page);
-  await toggleHidden(page);
-  await page.getByTestId("history-see-all").click();
+test("hidden balances: See all leads to Activity, and the strip of frequent contacts stays away", async ({ page }) => {
+  await openHome(page, "dashpay-history-contacts");
+  await expect(page.getByTestId("home-frequent")).toBeVisible();
+  await page.getByTestId("toolbar-discreet").click();
+  await expect(page.getByTestId("home-frequent")).toHaveCount(0);
+  await page.getByTestId("see-all").getByRole("button").click();
   await expect(page.getByTestId("page-activity")).toBeVisible();
-  await page.getByTestId("sidebar-home").click();
-  await page.getByTestId("overview-group-0").waitFor();
-  await page.getByRole("button", { name: "Filter", exact: true }).click();
-  await expect(page.getByTestId("tx-filter-bar")).toBeVisible();
-  await page.getByTestId("overview-group-0").locator(".tx-row").first().click();
-  await expect(page.getByTestId("tx-detail")).toBeVisible();
 });
