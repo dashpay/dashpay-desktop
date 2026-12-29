@@ -264,7 +264,10 @@ pub fn facade_methods() -> BTreeMap<String, String> {
             let src = std::fs::read_to_string(&file).unwrap_or_default();
             for m in methods_of(&src, ty) {
                 let rel = file.strip_prefix(&root).unwrap_or(&file);
-                out.insert(format!("{ty}::{m}"), rel.display().to_string().replace('\\', "/"));
+                out.insert(
+                    format!("{ty}::{m}"),
+                    rel.display().to_string().replace('\\', "/"),
+                );
             }
         }
     }

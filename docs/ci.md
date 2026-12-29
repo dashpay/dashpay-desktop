@@ -381,9 +381,8 @@ succeeds, except `ci-Windows`, which is saved after a failed or timed-out clippy
 used caches, so a branch whose workflows still save their own caches can push `main`'s out. On 12-01 the main caches
 were `ci-Linux` 5.0 GB, `ci-macOS` 1.8 GB, `ci-Windows` 3.1 GB when last saved, and about 0.4 GB of node, apt and
 pinned-source caches: with `ci-mingw-Linux` (1.6 GB) as well they did not fit, and `ci-Windows` was evicted.
-Without it they come to about 10.3 GB at the old `ci-Windows` size, which the smaller Windows cache (no
-`cargo build --workspace` units) brings under the limit, though with little headroom. The Windows deep-link job builds `dw-app` from `ci-Windows` too. On 12-29 the caches
-came to 11.6 GB, no `ci-Windows` was among them, and the nightly's Windows jobs compiled everything.
+Without it they came to about 10.3 GB. On 12-29 they came to 11.6 GB, no `ci-Windows` was among them, and the
+nightly's Windows jobs (the deep-link job restores `ci-Windows` too) compiled everything.
 
 **Disk.** The hosted runners have less free disk than agentbox, so the workflows set
 `DWD_MIN_FREE_GB=5` for `scripts/disk-guard.sh`. The nightly and release jobs and `ci.yml`'s Tauri E2E
