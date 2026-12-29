@@ -322,7 +322,11 @@ fn sell_quote_error(err: AppError) -> AppError {
         .map(|duffs| ErrorData::DexSellLimit { duffs, minimum: true })
         .or_else(|| bound("try at most ")
             .map(|duffs| ErrorData::DexSellLimit { duffs, minimum: false }));
-    let mut err = explain_near_quote_error(err, 8, "DASH");
+    let mut err = if err.message.starts_with("NEAR Intents declined") {
+        explain_near_quote_error(err, 8, "DASH")
+    } else {
+        err
+    };
     if let Some(limit) = limit {
         err.data = Some(limit);
     }
@@ -2545,6 +2549,10 @@ mod tests {
         declined("NEAR Intents declined the request.", said.into())
     }
 
+    fn maya(said: &str) -> AppError {
+        declined("Maya Protocol declined the request.", said.into())
+    }
+
     #[test]
     fn sell_quote_limits_are_reported_in_input_duffs() {
         assert_eq!(
@@ -2602,6 +2610,13 @@ mod tests {
             explain_near_quote_error(near(" failed to get quote. "), 8, "BTC").message,
             "NEAR Intents can't quote this swap right now. Try another amount or coin."
         );
+    }
+
+    #[test]
+    fn maya_unusable_quote_reasons_keep_maya_attribution() {
+        let err = sell_quote_error(maya("No liquidity available"));
+        assert_eq!(err.message, "Maya Protocol declined the request.");
+        assert_eq!(provider_said(&err), "No liquidity available");
     }
 
     #[test]
