@@ -230,12 +230,10 @@ test("discreet balance rows are not buttons and cannot open exact balance detail
   await page.getByTestId("toolbar-discreet").click();
   await expect(core).not.toHaveAttribute("role");
   await expect(core).not.toHaveAttribute("tabindex");
-  await core.focus();
-  await page.keyboard.press("Enter");
+  for (const key of ["Enter", " "]) await core.dispatchEvent("keydown", { key });
+  await core.click();
   await expect(page.getByTestId("balance-info-sheet")).toHaveCount(0);
-  await page.keyboard.press("Space");
-  await expect(page.getByTestId("balance-info-sheet")).toHaveCount(0);
-  await page.getByTestId("toolbar-discreet").click();
+  await expect(core).toContainText("#.##");
 });
 
 test("Home keeps Core alone while it has funds pending, masks them in discreet mode, and drops the strip when they clear", async ({ page }) => {

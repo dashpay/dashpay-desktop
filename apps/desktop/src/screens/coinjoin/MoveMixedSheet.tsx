@@ -262,7 +262,7 @@ export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network
           {step === "refused" && (
             <>
               <p className="form-problem" role="alert" data-testid="move-mixed-refusal">
-                {refusalText(flow, exact, shieldedWait(shieldedStatus))}
+                {refusalText(flow, balance, shieldedWait(shieldedStatus))}
               </p>
               <div className="sheet-actions">
                 {canRetry(flow.error) && (

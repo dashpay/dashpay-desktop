@@ -187,7 +187,8 @@ function RouteSheetBody({ view: v, flow, walletId, network }: { view: SendRouteV
   const [asking, setAsking] = useState(false);
   const keyless = useKeyless(walletId);
   const encrypted = useLockStatus().data?.encrypted !== false;
-  const format = { credits: fmt.credits, duffs: fmt.duffs, chain: fmt.shown.chain, unit: fmt.shown.amountUnit };
+  const masked = useFormats(network);
+  const format = { credits: masked.credits, duffs: masked.duffs, chain: fmt.shown.chain, unit: fmt.shown.amountUnit };
   // A refusal of this payment's last call, or of the engine's own step 2; a stale one beside a sent
   // payment only where Home says so too.
   const attention = routeAttention(v, useBackend().now().getTime(), flow.error?.call === "finish" && flow.error.id === v.id && isAppError(flow.error.error) ? flow.error.error.code : null);

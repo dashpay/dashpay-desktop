@@ -67,7 +67,7 @@ function ConfirmStep({ flow, walletId, fmt, masked }: { flow: PlatformFundFlow; 
   const request = flow.request?.kind === "add" ? flow.request : null;
   const quote = usePlatformFundQuote(walletId, request ? fundAmount(request) : null);
   const q = quote.data;
-  const { duffs, credits } = fmt;
+  const { duffs } = fmt;
   const notes = q && request?.all ? coreMaxNotes(q.max, masked.duffs) : [];
   // The fees (the lock's and Platform's) against what is added.
   const warning = q ? feeWarning(BigInt(q.feeDuffs) * CREDITS_PER_DUFF + BigInt(q.feeCredits), BigInt(q.duffs) * CREDITS_PER_DUFF) : null;
@@ -75,7 +75,7 @@ function ConfirmStep({ flow, walletId, fmt, masked }: { flow: PlatformFundFlow; 
     <>
       {quote.isError ? (
         <p className="form-problem" role="alert" data-testid="platform-fund-quote-error">
-          {platformHoldText(quote.error, false) ?? fundErrorText(quote.error, credits, duffs, { request })}
+          {platformHoldText(quote.error, false) ?? fundErrorText(quote.error, masked.credits, masked.duffs, { request })}
         </p>
       ) : !q ? (
         <p className="sheet-text" role="status">

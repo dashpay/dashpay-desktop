@@ -442,7 +442,7 @@ function PlatformConfirmStep({ flow, walletId, name, amount, discreet }: { flow:
 }
 
 /** Shielded top-up step 1: quote the unshield to Platform, show the quote, Confirm & pay. */
-export function ShieldedConfirmStep({ flow, walletId, name, amount }: { flow: TopUpFlow; walletId: string; name: string; amount: (duffs: number) => string }) {
+export function ShieldedConfirmStep({ flow, walletId, name, amount, balanceAmount }: { flow: TopUpFlow; walletId: string; name: string; amount: (duffs: number) => string; balanceAmount: (duffs: number) => string }) {
   const t = useT();
   const b = useBackend();
   const status = useShieldedStatus(walletId).data;
@@ -465,7 +465,7 @@ export function ShieldedConfirmStep({ flow, walletId, name, amount }: { flow: To
     <>
       {quote.isError ? (
         <p className="form-problem" role="alert" data-testid="topup-quote-error">
-          {shieldedErrorText(quote.error, creditsAmount, amount, "toPlatform")}
+          {shieldedErrorText(quote.error, (c) => balanceAmount(creditsToDuffs(c)), balanceAmount, "toPlatform")}
         </p>
       ) : !q ? (
         <p className="sheet-text" role="status">
@@ -535,12 +535,13 @@ export function TopUpSheet({ flow, walletId, network, costs, name, inline }: { f
   if (!flow.open) return <GrantSheet grants={flow.grants} />;
   const { step } = flow;
   const balance = (credits: string) => creditBalance(credits, costs, discreet, amount, shown.masked());
+  const balanceAmount = (duffs: number) => (discreet ? shown.masked() : amount(duffs));
   // A top-up from Platform answered `pending` may since have failed by height: Activity says.
   const fromPlatform = step === "done" && flow.platformOutcome ? platformOutcomeText(liveOutcome(flow.platformOutcome, activity.data), balance, amount) : null;
   const done = fromPlatform ?? (step === "done" && outcome ? outcomeText(outcome, balance, amount) : null);
   // Done is the only action once nothing still loading can add Finish or Move to Dash wallet beside it.
   const soleDone = !row && !fromPlatform?.move && !(finishable && pending.isPending) && !(flow.platformOutcome && activity.data === undefined);
-  const errorText = flow.source === "platform" || flow.shieldedPhase === "platformTopUp" ? fromPlatformErrorText : flow.source === "shielded" ? (e: unknown, a: (d: number) => string, _discreet?: boolean) => shieldedErrorText(e, (c: string) => a(creditsToDuffs(c)), a, "toPlatform") : topUpErrorText;
+  const errorText = flow.source === "platform" || flow.shieldedPhase === "platformTopUp" ? fromPlatformErrorText : flow.source === "shielded" ? (e: unknown) => shieldedErrorText(e, (c) => balanceAmount(creditsToDuffs(c)), balanceAmount, "toPlatform") : topUpErrorText;
   const shieldedUnshield = flow.source === "shielded" && flow.shieldedPhase !== "platformTopUp";
   const shieldedPlatform = flow.source === "shielded" && flow.shieldedPhase === "platformTopUp";
   return (
@@ -556,7 +557,7 @@ export function TopUpSheet({ flow, walletId, network, costs, name, inline }: { f
       >
         <div className="move-body" data-testid="topup-body" data-step={step} data-source={flow.source} data-phase={flow.shieldedPhase ?? undefined} data-outcome={flow.platformOutcome?.state ?? outcome?.state.kind}>
           {step === "amount" && <AmountStep flow={flow} walletId={walletId} costs={costs} network={network} amount={amount} discreet={discreet} />}
-          {step === "confirm" && shieldedUnshield && <ShieldedConfirmStep flow={flow} walletId={walletId} name={name} amount={amount} />}
+          {step === "confirm" && shieldedUnshield && <ShieldedConfirmStep flow={flow} walletId={walletId} name={name} amount={amount} balanceAmount={balanceAmount} />}
           {step === "confirm" && (flow.source === "platform" || shieldedPlatform) && <PlatformConfirmStep flow={flow} walletId={walletId} name={name} amount={amount} discreet={discreet} />}
           {step === "confirm" && flow.source === "core" && <ConfirmStep flow={flow} walletId={walletId} costs={costs} amount={amount} discreet={discreet} inline={inline} />}
           {step === "running" && (

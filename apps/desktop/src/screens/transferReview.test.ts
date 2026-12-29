@@ -119,21 +119,28 @@ it("keeps the wallet's own address short under its pool name", () => {
   expect(html).toContain(`<span aria-hidden="true">${to.slice(0, 8)}…${to.slice(-7)}</span>`);
 });
 
-it("says no balance in a withdrawal quote's refusal while balances are hidden", () => {
-  const flow = new PlatformMoveFlow(b, walletId);
-  flow.begin();
-  const refused = (discreet: boolean) => {
+it("says no balance in a refused quote on the review while balances are hidden", () => {
+  const move = new PlatformMoveFlow(b, walletId);
+  move.begin();
+  const fund = new PlatformFundFlow(b, walletId);
+  fund.next(5_000_000);
+  const views = [
+    { id: "platform-move-quote-error", view: createElement(MoveBody, { flow: move, walletId, network, block: null }), queryKey: keys.platformMoveQuote(walletId), error: { code: "platform.insufficient_credits", message: "", data: { kind: "credits", needed: "50000000000", available: "77700000000" } } },
+    { id: "platform-fund-quote-error", view: createElement(FundBody, { flow: fund, walletId, network }), queryKey: keys.platformFundQuote(walletId, { kind: "duffs", duffs: 5_000_000 }), error: { code: "credits.funding_insufficient", message: "", data: { kind: "duffs", needed: 100_000_000, available: 77_700_000 } } },
+  ];
+  const refused = ({ view, queryKey, error }: (typeof views)[number], discreet: boolean) => {
     ui.set({ discreet });
-    return renderWith(b, createElement(MoveBody, { flow, walletId, network, block: null }), (c) => {
+    return renderWith(b, view, (c) => {
       c.setDefaultOptions({ queries: { retry: false, retryOnMount: false } });
-      const error = { code: "platform.insufficient_credits", message: "", data: { kind: "credits", needed: "50000000000", available: "77700000000" } } as unknown as Error;
-      c.getQueryCache().build(c, { queryKey: keys.platformMoveQuote(walletId) }).setState({ status: "error", error, fetchStatus: "idle", errorUpdatedAt: 1, errorUpdateCount: 1, fetchFailureCount: 1 });
+      c.getQueryCache().build(c, { queryKey }).setState({ status: "error", error: error as unknown as Error, fetchStatus: "idle", errorUpdatedAt: 1, errorUpdateCount: 1, fetchFailureCount: 1 });
     });
   };
   try {
-    expect(refused(true)).toContain('data-testid="platform-move-quote-error"');
-    expect(refused(true)).not.toContain("0.777");
-    expect(refused(false)).toContain("0.777");
+    for (const v of views) {
+      expect(refused(v, true)).toContain(`data-testid="${v.id}"`);
+      expect(refused(v, true), v.id).not.toContain("0.777");
+      expect(refused(v, false), v.id).toContain("0.777");
+    }
   } finally {
     ui.set({ discreet: false });
   }
