@@ -27,6 +27,7 @@ import {
   quotedShortfall,
   fulfillmentProgressPercent,
   merchantMatchKey,
+  merchantToBuyAgain,
   matchesMerchantSearch,
   mergeMerchants,
   parseCents,
@@ -82,7 +83,23 @@ describe("gift card merchant normalization & merging", () => {
     expect(storesSearched(albertsons, "albert")).toEqual([]);
     expect(storesSearched(albertsons, " ")).toEqual([]);
     expect(storesSearched(regal, "shaws")).toEqual([]);
+    // The start of the store's name, and never what the row already shows.
+    expect(storesSearched(albertsons, "market")).toEqual([]);
+    expect(storesSearched(albertsons, "safeway", "Albertson's/Safeway")).toEqual([]);
     expect(alsoAt(albertsons)).not.toContain("Lucky");
+  });
+
+  it.each([
+    ["Kentucky Fried Chicken (KFC) 25 USD", "KFC"],
+    ["NFLShop.com 25 USD", "NFL Shop"],
+    ["Regal Cinemas eGift $25", "Regal"],
+    ["Wayfair.com E-Gift Card - $25", "Wayfair"],
+    ["Dunkin' Donuts Physical Gift Card", "Dunkin"],
+    ["Albertson's/Safeway Voucher", "Albertsons"],
+  ])("buys %s again from %s's row", (order, brand) => {
+    const catalog = mergeMerchants([], [], [], [], [relay("cr", brand), relay("other", "Another Shop")]);
+    expect(merchantToBuyAgain(order, "USD", catalog)?.name).toBe(brand);
+    expect(findMerchantForOrder(order, catalog)?.name).toBe(brand);
   });
 
   it("merges CTX and PiggyCards merchants and keeps the higher discount", () => {

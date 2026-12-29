@@ -23,6 +23,22 @@ async function relaunchToMyCards(page: Page) {
   await page.getByTestId("explore-my-cards").tap();
 }
 
+// A phone opens Stores on Nearby, where a merchant only a seller lists is left out for want of a place.
+test("a phone's Nearby finds the brand whose card pays at the store searched for", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("dw.giftCards.decided.mainnet", "1"));
+  await openPhone(page, "funded", "light", "&network=mainnet&giftCards=on");
+  await page.evaluate(() => void (window.__dwFixture!.world.ctxMerchantNames = { "ctx-2": "Albertsons" }));
+  await fromMore(page, "explore-spend");
+  await page.getByTestId("explore-scope-nearby").tap();
+  await page.getByTestId("explore-location").tap();
+  await page.getByTestId("explore-place-input").fill("Hobo");
+  await page.getByTestId("explore-place-results").getByRole("button", { name: "Hoboken, New Jersey" }).tap();
+  await expect(page.getByTestId("explore-merchant-row").first()).toBeVisible();
+  await page.getByTestId("explore-search").fill("shaw");
+  await expect(page.getByTestId("explore-merchant-row")).toHaveCount(1);
+  await expect(page.getByTestId("explore-merchant-row")).toContainText("Card works at Shaw's");
+});
+
 test("Stores names My gift cards on a phone, a row of a tap's size", async ({ page }) => {
   await ctxStores(page);
   const row = page.getByTestId("explore-my-cards");

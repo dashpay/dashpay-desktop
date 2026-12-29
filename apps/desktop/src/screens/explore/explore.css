@@ -112,7 +112,7 @@
 }
 
 /* A narrow list keeps the search its room: the icon alone, still named. */
-@container (max-width: 400px) {
+@container (max-width: 520px) {
   .explore-my-cards > span {
     display: none;
   }

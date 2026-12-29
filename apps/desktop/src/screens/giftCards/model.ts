@@ -302,8 +302,7 @@ export function findMerchantForOrder(
   orderName: string,
   merchants: readonly UnifiedMerchant[],
 ): UnifiedMerchant | null {
-  const cleaned = cleanOrderMerchantName(orderName);
-  const key = merchantMatchKey(cleaned);
+  const key = orderMatchKey(cleanOrderMerchantName(orderName));
   if (!key) return null;
   let best: UnifiedMerchant | null = null;
   let bestName = "";
@@ -336,7 +335,7 @@ export function merchantToBuyAgain(orderName: string, currency: string, merchant
   if (!found) return null;
   const name = withoutBeside(found.key);
   // The amount can be the brand's own: "Forever 21 USD" at Forever 21.
-  const ordered = [withoutNamedAmount(orderName), orderName].map((n) => merchantMatchKey(cleanOrderMerchantName(n))).find((k) => k === name || k.startsWith(`${name} `));
+  const ordered = [withoutNamedAmount(orderName), orderName].map((n) => orderMatchKey(cleanOrderMerchantName(n))).find((k) => k === name || k.startsWith(`${name} `));
   const added = ordered?.slice(name.length);
   if (added === undefined || (added && !CARD_WORDS_RE.test(added))) return null;
   return merchants.find((m) => m.currency === currency && withoutBeside(m.key) === name) ?? null;
@@ -353,6 +352,13 @@ export function merchantMatchKey(raw: string): string {
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
   return brandKey(cleaned);
+}
+
+/** An order's match key: a seller's own name for the brand counts with more words after it, too ("Regal Cinemas eGift $25"). */
+function orderMatchKey(raw: string): string {
+  const key = merchantMatchKey(raw);
+  const named = Object.keys(MANUAL_ALIASES).filter((name) => key.startsWith(`${name} `)).sort((a, b) => b.length - a.length)[0];
+  return named ? MANUAL_ALIASES[named] + key.slice(named.length) : key;
 }
 
 function foldForSearch(text: string): string {
@@ -379,14 +385,14 @@ export function findsMerchant(merchant: UnifiedMerchant, query: string): boolean
     merchant.piggy?.brand.name,
     merchant.bitrefill?.name,
     ...merchant.cardsrelayOffers.map((o) => o.name),
-    ...alsoAt(merchant),
-  ].some((name) => name !== undefined && matchesMerchantSearch(name, query));
+  ].some((name) => name !== undefined && matchesMerchantSearch(name, query)) || storesSearched(merchant, query).length > 0;
 }
 
-/** The stores a search names that `merchant`'s card also pays at, when it does not name the merchant itself. */
-export function storesSearched(merchant: UnifiedMerchant, query: string): string[] {
-  if (!query.trim() || matchesMerchantSearch(merchant.name, query)) return [];
-  return alsoAt(merchant).filter((name) => matchesMerchantSearch(name, query));
+/** The stores whose name a search begins and `merchant`'s card also pays at, when it does not find the row by the name it shows (`shown`). */
+export function storesSearched(merchant: UnifiedMerchant, query: string, shown = merchant.name): string[] {
+  const key = merchantSearchKey(query);
+  if (!key || matchesMerchantSearch(shown, query)) return [];
+  return alsoAt(merchant).filter((name) => merchantSearchKey(name).startsWith(key));
 }
 
 export function merchantInitials(name: string): string {
