@@ -349,6 +349,15 @@ describe("a move that waits for the user's Finish is told apart from what arrive
     expect(both([])[1]).toBeNull();
   });
 
+  it("listed beside a send that has not named its lock, is that send's: once", () => {
+    const ended = shieldSending(W, GAIN);
+    expect(both([asks()])).toEqual([GAIN, null]);
+    shieldFinishing(W, { txid: OTHER, duffs: 2_000_000, waits: true, checking: false })(null);
+    expect(both([asks()])).toEqual([GAIN, null]);
+    ended(outcome("proofWaiting", OTHER));
+    expect(both([asks()])).toEqual([null, GAIN]);
+  });
+
   it("late too, however long ago it was sent, where one that does not ask is waited for no more", () => {
     shieldSending(W, GAIN)(outcome("proofWaiting", OTHER));
     vi.setSystemTime(T0 + ARRIVING_MS);

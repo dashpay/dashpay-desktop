@@ -19,8 +19,7 @@ export function useShieldArriving(walletId: string, identityOnly = false): { arr
   const arrivals = useSyncExternalStore(onShieldArrivals, () => shieldArrivals(walletId));
   // A read that failed keeps the list it had.
   const status = useShieldedStatus(walletId).data ?? null;
-  const asking = finisher.shieldsToFinish;
-  const open = (status?.pendingShields ?? []).filter((s) => !paysOther(s)).map((s) => ({ txid: s.txid, duffs: s.duffs, ...finisher.shieldWaits(s), asks: asking.some((a) => a.txid === s.txid) }));
+  const open = (status?.pendingShields ?? []).filter((s) => !paysOther(s)).map((s) => ({ txid: s.txid, duffs: s.duffs, ...finisher.shieldWaits(s) }));
   const quoteAt = client.getQueryData<ReadinessRead>(shieldedReadinessKey(walletId, identityOnly))?.takenAt ?? 0;
   const { duffs, toFinish, until, unread } = arrivingShields(arrivals, open, { now: Date.now(), quoteAt, shown: shieldedDuffs(status) });
   const [, wake] = useReducer((n: number) => n + 1, 0);

@@ -259,8 +259,9 @@ export async function shieldAsksForFinish(page: Page) {
   await shieldedEvent(page);
 }
 
-/** The scan goes on: what landed in Shielded is not found there yet. */
-export const stillUnfound = (page: Page) => page.evaluate(() => void (window.__dwFixture!.world.pending.shielded!.refreshUntil = Date.now() + 3_600_000));
+/** The pass after a move into Shielded failed: what landed is not found there yet, and no pass runs. */
+export const passFailed = (page: Page) =>
+  page.evaluate(() => void Object.assign(window.__dwFixture!.world.pending.shielded!, { refreshUntil: undefined, lastPassFailed: true, balance: "0", notes: undefined }));
 
 /** What Platform names as the end of a vote whose winner it could not settle, in seconds (i64::MAX ms). */
 export const LEFT_OPEN = 9_223_372_036_854_775;

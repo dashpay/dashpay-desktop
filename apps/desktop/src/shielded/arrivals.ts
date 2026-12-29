@@ -170,19 +170,21 @@ export function arrivingShields(
     until = Math.min(until, end);
   };
   const named = moves.every((m) => m.txid !== null);
+  // A lock listed beside a send still out may be that send's: only the send is counted.
+  const maybeSent = (m: ShieldMove) => m.fromList && moves.some((o) => o.txid === null && o.id < m.id);
   let asked: number | null = null;
   const asking = new Set<string>();
   for (const l of open) {
     if (!l.asks) continue;
     const m = moves.find((o) => o.txid === l.txid);
     // One the user is finishing now, or that landed, is on its way: counted below.
-    if (m ? m.state === "running" || m.state === "landed" : !named) continue;
+    if (m ? m.state === "running" || m.state === "landed" || maybeSent(m) : !named) continue;
     asking.add(l.txid);
     asked = (asked ?? 0) + (m?.duffs ?? gainOf(l.duffs));
   }
   for (const m of moves) {
     if (m.txid !== null && asking.has(m.txid)) continue;
-    if (m.fromList && moves.some((o) => o.txid === null && o.id < m.id)) continue;
+    if (maybeSent(m)) continue;
     const end = m.at + ARRIVING_MS;
     if (m.state === "refused" || now >= end) continue;
     const listed = m.state === "sent" ? open.find((l) => l.txid === m.txid) : undefined;

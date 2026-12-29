@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { LANGUAGES } from "../src/i18n";
 import { seriousAxeViolations } from "./axe";
-import { andRead, continueWithoutMixing, IDENTITY_ONLY_CREDITS, lockFinishesAndIsFound, payFrom, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, stillUnfound, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "./dashpay";
+import { andRead, continueWithoutMixing, IDENTITY_ONLY_CREDITS, lockFinishesAndIsFound, passFailed, payFrom, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "./dashpay";
 import { armed, fixtureUrl, fontsReady, trackPageErrors } from "./helpers";
 import { overflow } from "./pseudo";
 
@@ -448,8 +448,12 @@ test("beside an earlier move that will do by itself, the one that waits for Fini
   const move = await shieldForUsername(page, "applied", (id) => page.getByTestId(id).click());
   await page.keyboard.press("Escape");
   await andRead(page, ["shielded_status"], move.finish);
-  await stillUnfound(page);
-  await shieldAsksForFinish(page);
+  await passFailed(page);
+  await andRead(page, ["shielded_status"], () => shieldAsksForFinish(page));
+  // The second move has shown that it takes the user.
+  await page.getByTestId("breakdown-shielded").click();
+  await expect(page.getByTestId("pending-finish")).toBeVisible();
+  await page.keyboard.press("Escape");
   await joinPage(page);
   await expect(create(page)).toBeEnabled();
   await expect(page.getByTestId("join-finish")).toHaveCount(0);
