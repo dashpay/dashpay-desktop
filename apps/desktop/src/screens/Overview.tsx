@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject, type WheelEvent } from "react";
 import { flushSync } from "react-dom";
 import { setHomeMini, setHomeTotal } from "../app/homeTop";
-import type { CoinJoinStatus, Balances, NetworkInfo, TxRow } from "../api/generated/types";
+import type { CoinJoinStatus, Balances, NetworkInfo, NoIdentityReason, TxRow } from "../api/generated/types";
 import { device } from "../app/device";
 import { launchReady, mark } from "../app/startup";
 import { useHomeReady } from "../app/unlockCover";
@@ -821,15 +821,24 @@ function HomeDashPayCard({ walletId, network }: { walletId: string; network: Net
   // rather than arriving; if the first read resolves to nothing, the Looking row clears without
   // leaving an empty spacer above History.
   const phone = device.info.mobile;
-  const kept = useHomeCardHintOnce(phone, network.dirName, walletId);
-  const read = homeCard(inputs);
-  const unread = inputs.status === undefined && !inputs.statusError;
+  const [kept] = useState(() => (phone ? readHomeCardHint(network.dirName, walletId) : null));
   const statusPending = homeCardPending(inputs);
   const [answered, setAnswered] = useState(false);
   if (!answered && !statusPending) setAnswered(true);
   const firstPending = !answered && statusPending;
-  const hint = firstPending ? kept : null;
-  const card = !phone ? read : hint === "none" ? null : (read ?? (unread || firstPending ? lookingCard() : null));
+  // A sync writer can leave only a snapshot. Keep the last live absence for display alone.
+  const [absence, setAbsence] = useState<NoIdentityReason | null>();
+  const checking = statusPending && inputs.status?.kind !== "ready";
+  const current = !inputs.statusError && inputs.status?.kind === "noIdentity" ? inputs.status.reason : undefined;
+  if (!checking && absence !== current) setAbsence(current);
+  const read = homeCard(inputs);
+  let card = read;
+  if (checking && answered) {
+    card = absence === undefined ? null : homeCard({ ...inputs, status: { kind: "noIdentity", reason: absence } });
+    if (card?.action) card.action.disabled = true;
+  } else if (phone && firstPending) {
+    card = kept === "none" ? null : (read ?? lookingCard());
+  }
   const room = useKeptRoom(phone, card !== null && (!firstPending || card.state !== "looking"), card !== null);
   // DP1-10 D8: "Buy credits" (and the voting card's Top up) opens My Profile with the top-up sheet.
   const onAction = (kind: CardActionKind) => {
@@ -868,6 +877,7 @@ function HomeDashPayCard({ walletId, network }: { walletId: string; network: Net
           leave={leave}
           onNotice={gone}
           title={row.title}
+          disabled={checking}
           onOpen={() => onAction("join")}
           onDismiss={() => {
             markRemoved(REMOVED_JOIN, walletId);
@@ -882,17 +892,6 @@ function HomeDashPayCard({ walletId, network }: { walletId: string; network: Net
       </LeavingNotices>
     </>
   );
-}
-
-/** The hint as Home found it when it drew for this wallet: what the read writes later is for the next visit. */
-function useHomeCardHintOnce(on: boolean, network: string, walletId: string): HomeCardHint | null {
-  const [kept, setKept] = useState(() => ({ network, walletId, hint: on ? readHomeCardHint(network, walletId) : null }));
-  if (kept.network !== network || kept.walletId !== walletId) {
-    const next = { network, walletId, hint: on ? readHomeCardHint(network, walletId) : null };
-    setKept(next);
-    return next.hint;
-  }
-  return kept.hint;
 }
 
 /** Holds History where it was while Home is on screen once the DashPay card above it goes (a state
@@ -954,7 +953,7 @@ function HomeLookingRow({ title }: { title: string }) {
   );
 }
 
-function HomeJoinRow({ title, onOpen, onDismiss, leave, onNotice }: { title: string; onOpen: () => void; onDismiss: () => void; leave?: LeavingProps; onNotice?: () => void }) {
+function HomeJoinRow({ title, disabled, onOpen, onDismiss, leave, onNotice }: { title: string; disabled: boolean; onOpen: () => void; onDismiss: () => void; leave?: LeavingProps; onNotice?: () => void }) {
   const tr = useT();
   const collapsing = leave?.["data-collapsing"] === true;
   // Put away, it is gone once a notice comes into Home's tray: one hides it at once, even before a frame is drawn,
@@ -971,7 +970,7 @@ function HomeJoinRow({ title, onOpen, onDismiss, leave, onNotice }: { title: str
   }, [collapsing]);
   return (
     <div className="compact-only home-join-row card-l1" data-testid="home-join-row" {...leave}>
-      <button type="button" className="home-join-open" data-testid="home-join-open" onClick={onOpen}>
+      <button type="button" className="home-join-open" data-testid="home-join-open" disabled={disabled} onClick={onOpen}>
         <VectorBadge name="person" look="tint" tone="accent" size={32} />
         <span className="home-join-title">{title}</span>
         <VectorIcon name="chevronRight" size={18} className="home-join-chevron" />
@@ -1364,7 +1363,7 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
             much clear, so nothing in the hero is ever under the card, whatever the card's height. */}
         {compact && shortcuts}
         <div className="page-column">
-          {!trezor && <HomeDashPayCard walletId={walletId} network={network} />}
+          {!trezor && <HomeDashPayCard key={`${network.dirName}:${walletId}`} walletId={walletId} network={network} />}
           {!trezor && <TransferSheet walletId={walletId} network={network} />}
           {/* Who the wallet pays most is payment history: discreet mode hides it too (D8). */}
           {!trezor && !discreet && <HomeFrequent walletId={walletId} />}
