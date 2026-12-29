@@ -1028,7 +1028,7 @@ export class TransferModel extends Model {
     this.reviewed = false;
     this.begun = null;
     this.mixingView = null;
-    this.flows.mix.reset();
+    if (this.flows.mix.problem === null) this.flows.mix.reset();
     this.changed();
   }
 

@@ -806,6 +806,19 @@ test("Transfer does not offer Mixing while CoinJoin is disabled", async ({ page 
   expect(await callsOf(page, "start_mixing")).toBe(0);
 });
 
+test("turning CoinJoin off while Transfer is on Mixing moves to Shielded", async ({ page }) => {
+  await open(page, "coinjoin-enabled");
+  await openTransfer(page, "coreToMixing");
+  await expect(page.getByTestId("mix-amount-amount")).toBeVisible();
+  await page.evaluate(() => {
+    const f = window.__dwFixture!;
+    f.world.coinjoin.settings.enabled = false;
+    f.emit({ kind: "coinJoin", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId });
+  });
+  await expect(page.getByTestId("transfer-body")).toHaveAttribute("data-route", "coreToShielded");
+  await expect(page.getByTestId("transfer-sheet")).toBeVisible();
+});
+
 test("Transfer mixes an amount: Dash wallet to Mixing sets the default target to the amount and starts mixing", async ({ page }) => {
   const errors = await open(page, "coinjoin-enabled");
   expect(await page.evaluate(() => window.__dwFixture!.world.coinjoin.settings.targetAmountDash)).toBe(1000);

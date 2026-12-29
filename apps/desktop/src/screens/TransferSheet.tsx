@@ -92,7 +92,6 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
   const spendable = usePlainSpendable(walletId);
   const coins = useUtxos(walletId, true);
   const coinjoinSettingsRead = useCoinJoinSettings();
-  const coinjoinSettings = coinjoinSettingsRead.data;
   const coinjoin = useCoinJoinStatus(walletId).data;
   const statusRead = useShieldedStatus(walletId);
   const status = statusRead.isError ? null : statusRead.data;
@@ -132,7 +131,7 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
       mixing: !!coinjoin && coinjoin.state !== "idle",
     } : undefined,
     mixing: { duffs: typeof split?.mixing === "number" ? split.mixing : 0 },
-    toMixing: phone && !asked ? false : coinjoinSettingsRead.isError ? false : coinjoinSettings?.enabled === true,
+    toMixing: transferToMixing(phone, asked, coinjoinSettingsRead),
     shielded: status ? { active: status.active, syncing: shieldedSyncing(status), wait: shieldedWait(status), duffs: shieldedDuffs(status), spendsOff: shieldedSpendsOff(status) } : status,
     shieldedMost: { core: mostCore.data === undefined ? undefined : shieldedMostShort(mostCore.data, false), platform: mostPlatform.data === undefined ? undefined : shieldedMostShort(mostPlatform.data, false) },
     shieldedRest: { core: shieldedMostRest(mostCore.data), platform: shieldedMostRest(mostPlatform.data) },
@@ -152,6 +151,12 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
     coreSyncing: sync !== undefined && isSyncing(sync),
     rescanHold,
   };
+}
+
+export function transferToMixing(phone: boolean, asked: boolean, read: { data?: { enabled: boolean }; isError: boolean }): boolean | undefined {
+  if (phone && !asked) return false;
+  if (read.data) return read.data.enabled;
+  return read.isError ? false : undefined;
 }
 
 /** An amount in the display unit to the duff, masked in discreet mode. */
@@ -1401,8 +1406,7 @@ export function TransferSheet({ walletId, network }: { walletId: string; network
       <ReturnToCoreSheet flow={returnToCoreFor(b, walletId)} network={network} />
     </>
   );
-  const staleMixing = pools.toMixing !== true && t.route === "coreToMixing" && !mixing;
-  if (!t.shown || staleMixing) return <>{null}{grants}{coinJoinSheets}</>;
+  if (!t.shown) return <>{null}{grants}{coinJoinSheets}</>;
 
   const steps = t.stepFlow();
   const route = t.route;

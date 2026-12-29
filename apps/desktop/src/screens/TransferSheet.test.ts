@@ -16,7 +16,7 @@ import { PlatformMoveFlow, resetPlatformMoves, type PlatformMoveApi } from "../p
 import { PlatformShieldFlow, resetPlatformShields, type PlatformShieldApi } from "../platform/shield";
 import { resetShielded, ShieldedFlow, type ShieldedApi } from "../shielded/flow";
 import { resetTransfers, TransferModel, type Pools, type TransferApi } from "../transfer/model";
-import { sourceBound, TransferEndpoints } from "./TransferSheet";
+import { sourceBound, transferToMixing, TransferEndpoints } from "./TransferSheet";
 
 const initialUi = ui.get();
 
@@ -176,6 +176,21 @@ describe("Transfer endpoints", () => {
     transfer.togglePicker("to");
     expect(picker(transfer)).not.toContain('data-testid="transfer-picker-shielded"');
     expect(picker(transfer)).toMatch(/data-testid="transfer-picker-core" aria-pressed="true"/);
+  });
+});
+
+describe("Transfer CoinJoin destination availability", () => {
+  const settings = { enabled: true, targetAmountDash: 10, rounds: 4, multisession: false, denomsGoal: 50, denomsHardCap: 300 };
+
+  it.each([
+    ["phone never asked", true, false, undefined, false, false],
+    ["enabled", false, true, settings, false, true],
+    ["disabled", false, true, { ...settings, enabled: false }, false, false],
+    ["pending", false, true, undefined, false, undefined],
+    ["failed without cached data", false, true, undefined, true, false],
+    ["failed with cached enabled data", false, true, settings, true, true],
+  ] as const)("handles %s settings", (_name, phone, asked, data, isError, expected) => {
+    expect(transferToMixing(phone, asked, { data, isError })).toBe(expected);
   });
 });
 

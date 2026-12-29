@@ -69,12 +69,26 @@ export async function mixedBefore(page: Page) {
  * tests that intentionally exercise the Mixing form while the setting is on. */
 export async function enableCoinJoin(page: Page) {
   await mixedBefore(page);
-  await page.evaluate(() => {
+  const reads = await page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "coinjoin_settings").length);
+  await page.evaluate(async () => {
     const f = window.__dwFixture!;
-    f.world.coinjoin.settings.enabled = true;
-    f.emit({ kind: "coinJoin", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId });
+    const walletId = f.world.wallets[0].summary.walletId;
+    f.world.coinjoin.settings = { ...f.world.coinjoin.settings, enabled: true, targetAmountDash: 1000 };
+    f.world.coinjoin.mixers[walletId] = {
+      state: "mixing",
+      stopReason: null,
+      status: { kind: "mixingInProgress" },
+      progress: { overallPercent: 40, denominatedPercent: 0, partiallyMixedPercent: 0, mixedPercent: 0, averageRounds: 1.5 },
+      sessions: [],
+      queueSize: 0,
+    } as never;
+    const w = window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, args: unknown) => Promise<unknown> } };
+    await w.__TAURI_INTERNALS__.invoke("set_coinjoin_settings", { settings: f.world.coinjoin.settings });
+    f.emit({ kind: "eventsOverflowed" });
   });
   await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.coinjoin.settings.enabled)).toBe(true);
+  await expect.poll(() => page.evaluate(() => Object.values(window.__dwFixture!.world.coinjoin.mixers).some((m) => m.state === "mixing"))).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "coinjoin_settings").length)).toBeGreaterThan(reads);
   await settle(page);
 }
 

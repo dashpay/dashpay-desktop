@@ -65,5 +65,6 @@ test("on a phone, Transfer does not offer Mixing while CoinJoin is off", async (
   await mixedBefore(page);
   await page.getByTestId("shortcut-transfer").tap();
   await page.getByTestId("transfer-to").tap();
+  await expect(page.getByTestId("transfer-picker")).toBeVisible();
   await expect(page.getByTestId("transfer-picker-mixing")).toHaveCount(0);
 });

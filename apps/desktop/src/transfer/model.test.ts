@@ -288,7 +288,16 @@ describe("Dash wallet → Mixing", () => {
     expect(mix.text).toBe("");
   });
 
-  it("on a phone offers Mixing only to a wallet that asked for CoinJoin; a window always", () => {
+  it("keeps a failed Mixing start available after leaving a closed form", () => {
+    const { t, mix } = model();
+    t.start("coreToMixing");
+    t.close();
+    mix.problem = "Mixing could not start";
+    t.leaveMixing(POOLS);
+    expect(mix.problem).toBe("Mixing could not start");
+  });
+
+  it("lists Mixing only when the destination is available", () => {
     expect(listedPools(POOLS, "to", "core", true, false)).not.toContain("mixing");
     expect(listedPools(POOLS, "to", "core", true, true)).toContain("mixing");
     expect(listedPools(POOLS, "to", "core", false)).toContain("mixing");
