@@ -167,6 +167,7 @@ describe("a username's address the wallet chose, as the payment to it is authori
     for (const over of [
       { earlier: async () => [{ txid: "c0", duffs: 1, state: "warn" }] },
       { status: async () => ({ ...status, held: "1" }) },
+      { status: async () => ({ ...status, account: "binding" }) },
       { status: async () => ({ ...status, pendingShields: [open] }) },
     ]) await expect(verifyTip(api(over), "w", tip, "yDash")).rejects.toBeInstanceOf(TipPending);
   });

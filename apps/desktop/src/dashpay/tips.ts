@@ -33,7 +33,7 @@ async function noneOpen(api: Partial<Pick<Backend, "shieldedStatus" | "earlierPa
   try {
     const status = await api.shieldedStatus?.(walletId);
     if (!status?.active) return true;
-    if (earlierPayment(status) || mayStandInTheWay(status, shielded, tip)) return false;
+    if (spendsUnread(status) || earlierPayment(status) || mayStandInTheWay(status, shielded, tip)) return false;
     return (await api.earlierPayments!(walletId, shielded, { identity: tip.identity, username: tip.username })).length === 0;
   } catch {
     return false;
@@ -48,6 +48,9 @@ export const lostRecipient = (s: Pick<ShieldedStatus, "pendingShields">): boolea
  * username itself are the engine's (`earlierPayments`). */
 export const earlierPayment = (s: Earlier): boolean =>
   BigInt(s.held) !== 0n || s.unresolvedSpends.length > 0 || s.unrecordedSpends.length > 0 || lostRecipient(s);
+
+/** The status doesn't know its account's spends yet, so not whether one is open. */
+export const spendsUnread = (s: Pick<ShieldedStatus, "account">): boolean => s.account === "binding";
 
 /** Whether an open payment of the Dash wallet may stand between them and a new one: `earlierPayments` is waited for. */
 export const mayStandInTheWay = (s: Pick<ShieldedStatus, "pendingShields">, address: string, tip?: Pick<TipRecipient, "identity">): boolean =>

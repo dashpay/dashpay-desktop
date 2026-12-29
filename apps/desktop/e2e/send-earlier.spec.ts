@@ -241,3 +241,124 @@ test("while the two-step payments can't be read, the Dash wallet doesn't step in
   await page.evaluate(() => window.__dwFixture!.fail("send_routes", null));
   await expect(review(page)).toBeEnabled({ timeout: 40_000 });
 });
+
+/** News of the Shielded pool, once `change` was made to it. */
+const poolNews = (page: Page, change: { balance?: string; account?: "binding" | "bound"; ready?: boolean; own?: boolean }) =>
+  page.evaluate(({ balance, account, ready, own }) => {
+    const f = window.__dwFixture!;
+    const s = f.world.pending.shielded!;
+    if (balance !== undefined) s.balance = balance;
+    if (account !== undefined) s.account = account;
+    if (ready !== undefined) s.ready = ready;
+    // The wallet's own move into Shielded, to nobody.
+    if (own) s.pendingShields.push({ txid: "0a".repeat(32), duffs: 1_000_000, proved: false, consumptionUnknown: true });
+    f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
+  }, change);
+
+for (const how of ["Shielded empty", "a fee rate of the user's"] as const)
+  test(`a two-step payment under way to the same address holds the Dash wallet too, with ${how}`, async ({ page }) => {
+    await page.goto(fixtureUrl("two-step-moving", "light"));
+    await page.getByTestId("hero").waitFor();
+    if (how === "Shielded empty") await poolNews(page, { balance: "0" });
+    await page.getByTestId("shortcut-send").click();
+    await page.getByTestId("pay-address").fill(PAYEE);
+    await openPaySection(page, "pay-more-options");
+    if (how !== "Shielded empty") await page.getByTestId("fee-custom").check();
+    await amount(page, "0.5");
+    await expect(page.getByTestId("pay-problem")).toHaveText("Another payment is pending. Wait for it to finish or cancel it first.");
+    await expect(review(page)).toBeDisabled();
+    await page.getByTestId("pay-advanced-psbt").locator("summary").click();
+    await expect(page.getByTestId("pay-create-psbt")).toBeDisabled();
+    await page.getByTestId("pay-address").fill("yTsGq4wV8WySdQTYgGqmiUKMxb8RBr6wc6");
+    await expect(page.getByText("Another payment is pending.")).toHaveCount(0);
+  });
+
+for (const shielded of ["empty", "funded"] as const)
+  test(`another transfer's news moves no address once none is open to them (Shielded ${shielded})`, async ({ page }) => {
+    await open(page);
+    if (shielded === "empty") await poolNews(page, { balance: "0" });
+    await toMallory(page);
+    await amount(page, "1.5");
+    await expect(note(page)).toContainText(PUBLIC);
+    await expect(review(page)).toBeEnabled();
+    await note(page).evaluate((el) => {
+      const seen = ((window as unknown as { __notes: string[] }).__notes = [] as string[]);
+      new MutationObserver(() => seen.push(document.querySelector("[data-testid=pay-recipient-note]")?.textContent ?? "")).observe(el.closest("main")!, { subtree: true, childList: true, characterData: true });
+    });
+    await poolNews(page, { own: true });
+    await page.waitForTimeout(1_500);
+    await expect(review(page)).toBeEnabled();
+    await expect(note(page)).toContainText(PUBLIC);
+    expect((await page.evaluate(() => (window as unknown as { __notes: string[] }).__notes)).filter((n) => n.includes("privately"))).toEqual([]);
+  });
+
+test("while the Shielded account's own spends aren't read yet, no address is chosen", async ({ page }) => {
+  await open(page);
+  await poolNews(page, { account: "binding", ready: false });
+  await page.getByTestId("shortcut-send").click();
+  await page.getByRole("combobox", { name: "Send to" }).fill(MALLORY);
+  await page.waitForTimeout(1_500);
+  await expect(note(page)).toHaveCount(0);
+  await poolNews(page, { account: "bound", ready: true });
+  await expect(note(page)).toContainText(PRIVATE);
+});
+
+test("coins chosen before the recipient pay their Shielded address while an earlier payment is open", async ({ page }) => {
+  await open(page);
+  await poolNews(page, { balance: "0" });
+  await seedEarlier(page, { used: true });
+  await page.getByTestId("shortcut-send").click();
+  await openPaySection(page, "pay-more-options");
+  await page.getByTestId("coin-choice-selected").check();
+  await expect(page.getByTestId("coins-sheet")).toBeVisible();
+  await page.getByTestId("coin-table").locator("tbody input:enabled").first().check();
+  await page.getByTestId("coins-done").click();
+  await page.getByRole("combobox", { name: "Send to" }).fill(MALLORY);
+  await amount(page, "0.5");
+  await expect(question(page)).toBeVisible();
+  await expect(note(page)).toContainText(PRIVATE);
+  await expect(review(page)).toBeDisabled();
+});
+
+/** A payment of both balances to them whose own move has no result though its Dash arrives. */
+async function moveUnknown(page: Page) {
+  await open(page, 100_000_000);
+  await toMallory(page);
+  await amount(page, "2");
+  await expect(note(page)).toContainText(PUBLIC);
+  await review(page).and(page.locator(":enabled")).click();
+  await page.getByTestId("pay-confirm-passphrase").fill("demo");
+  await page.evaluate(() => void (window.__dwFixture!.world.pending.shielded!.next = "unknown"));
+  await page.getByTestId("pay-confirm-send").click();
+  await expect.poll(() => made(page, PAID)).toEqual(["unshield_to_core"]);
+  await landed(page);
+  await expect(page.getByTestId("pay-result")).toContainText("What moved from your Shielded balance is in your Dash wallet now, or on its way there.", { timeout: REACHED });
+}
+
+test("the payment's own move stays without a result though its Dash arrived: nothing is paid, and the result says where the Dash is", async ({ page }) => {
+  await moveUnknown(page);
+  expect(await made(page, PAID)).toEqual(["unshield_to_core"]);
+});
+
+test("once the payment's own move is settled, Send goes on by itself with the Dash it brought, and moves none again", async ({ page }) => {
+  await moveUnknown(page);
+  await page.getByTestId("pay-result").getByRole("button").last().click();
+  await expect(page.getByTestId("pay-result")).toHaveCount(0);
+  await expect(page.getByTestId("pay-amount")).toHaveValue("2");
+  await page.waitForTimeout(700);
+  await expect(review(page)).toBeDisabled();
+  await expect(note(page)).toContainText(PRIVATE);
+  await page.evaluate(() => {
+    const f = window.__dwFixture!;
+    const s = f.world.pending.shielded!;
+    s.unresolved = [];
+    s.activity[0].status = "confirmed";
+    f.emit({ kind: "platform", network: "testnet", walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
+  });
+  await expect(note(page)).toContainText(PUBLIC);
+  await review(page).and(page.locator(":enabled")).click();
+  await page.getByTestId("pay-confirm-passphrase").fill("demo");
+  await page.getByTestId("pay-confirm-send").click();
+  await expect(page.getByTestId("pay-result-sent")).toBeVisible({ timeout: REACHED });
+  expect(await made(page, PAID)).toEqual(["unshield_to_core", "draft_broadcast"]);
+});
