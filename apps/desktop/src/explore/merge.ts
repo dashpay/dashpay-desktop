@@ -10,7 +10,7 @@
 // whole-word start of exactly one provider's name ("Domino's" and "Domino's Pizza") matches too.
 
 import type { ExploreSort, MerchantScope, MerchantSummary, PaymentFilter } from "../api/generated/types";
-import { matchesMerchantSearch, merchantMatchKey, type UnifiedMerchant } from "../screens/giftCards/model";
+import { findsMerchant, merchantMatchKey, type UnifiedMerchant } from "../screens/giftCards/model";
 
 export interface StoreRow {
   key: string;
@@ -129,7 +129,7 @@ export function offerFor(d: Pick<MerchantSummary, "name" | "payment">, offers: O
 export function giftOnly(catalog: readonly UnifiedMerchant[], matched: ReadonlySet<string>, q: MergeQuery): UnifiedMerchant[] {
   if (q.scope === "nearby" || q.bounded || q.payment === "dash" || q.territory) return [];
   const text = q.text.trim();
-  return catalog.filter((m) => !(m.key === baseKey(m.key) && matched.has(m.key)) && (!text || matchesMerchantSearch(m.name, text)));
+  return catalog.filter((m) => !(m.key === baseKey(m.key) && matched.has(m.key)) && (!text || findsMerchant(m, text)));
 }
 
 /** The directory's loaded rows with their offers, and the provider-only merchants placed among

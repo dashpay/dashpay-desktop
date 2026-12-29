@@ -51,6 +51,12 @@ describe("mergeStoreRows", () => {
     expect(count).toBe(1);
   });
 
+  it("lists the brand whose card pays at the store searched for, when the directory has no such store", () => {
+    const albertsons = gift("albertsons", "Albertsons");
+    expect(mergeStoreRows([], true, [albertsons, gift("safeway", "Safeway")], q({ text: "Shaw's" })).rows.map((r) => r.key)).toEqual(["g:albertsons"]);
+    expect(mergeStoreRows([dir("Albertson's/Safeway")], true, [albertsons], q({ text: "safeway" })).rows.map((r) => r.gift?.key)).toEqual(["albertsons"]);
+  });
+
   it("matches a name that is the whole-word start of exactly one provider's name, and nothing looser", () => {
     const one = mergeStoreRows([dir("Starlight")], true, [gift("starlight cinemas", "Starlight Cinemas")], q());
     expect(one.rows.map((r) => r.key)).toEqual(["d:starlight"]);

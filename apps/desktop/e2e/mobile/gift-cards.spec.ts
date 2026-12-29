@@ -23,6 +23,15 @@ async function relaunchToMyCards(page: Page) {
   await page.getByTestId("explore-my-cards").tap();
 }
 
+test("Stores names My gift cards on a phone, a row of a tap's size", async ({ page }) => {
+  await ctxStores(page);
+  const row = page.getByTestId("explore-my-cards");
+  await expect(row).toHaveText("My gift cards");
+  expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await row.tap();
+  await expect(page.getByTestId("gift-cards")).toBeVisible();
+});
+
 /** A purchase asked for while signed out of CTX: signs in on the way and asks again. */
 async function signInToCtx(page: Page) {
   await page.getByTestId("ctx-account-panel").getByLabel("Email", { exact: true }).fill("ctx@example.invalid");
