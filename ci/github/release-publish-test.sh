@@ -3727,9 +3727,20 @@ check "release-sign-stable.yml: main only, one keyed job, everything verified be
   '[[ $stable_rc -eq 0 ]]'
 if [[ $stable_rc -ne 0 ]]; then cat "$work/sign-stable.out" >&2; fi
 check "stable-gate.sh: its own tests pass" '"$here/../release/stable-gate-test.sh" > "$work/gate-test.out" 2>&1 || { cat "$work/gate-test.out" >&2; false; }'
-check "from the signed files to Latest and back: promotion-test.sh passes" '"$here/../release/promotion-test.sh" > "$work/promotion-test.out" 2>&1 || { cat "$work/promotion-test.out" >&2; false; }'
-check "the build's and the signed files, and the stand-in for github.com: signed-files-test.sh passes" '"$here/../release/signed-files-test.sh" > "$work/signed-files-test.out" 2>&1 || { cat "$work/signed-files-test.out" >&2; false; }'
-check "ship.sh: its own tests pass" '"$here/../release/ship-test.sh" > "$work/ship-test.out" 2>&1 || { cat "$work/ship-test.out" >&2; false; }'
+# These suites each use their own throwaway repository and fake GitHub state. Start them together so the long
+# promotion and ship checks share this job's runner instead of holding the other up.
+"$here/../release/promotion-test.sh" > "$work/promotion-test.out" 2>&1 & promotion_pid=$!
+"$here/../release/signed-files-test.sh" > "$work/signed-files-test.out" 2>&1 & signed_files_pid=$!
+"$here/../release/ship-test.sh" > "$work/ship-test.out" 2>&1 & ship_pid=$!
+if wait "$promotion_pid"; then promotion_status=0; else promotion_status=$?; fi
+if wait "$signed_files_pid"; then signed_files_status=0; else signed_files_status=$?; fi
+if wait "$ship_pid"; then ship_status=0; else ship_status=$?; fi
+check "from the signed files to Latest and back: promotion-test.sh passes" \
+  '[[ $promotion_status -eq 0 ]] || { cat "$work/promotion-test.out" >&2; false; }'
+check "the build's and the signed files, and the stand-in for github.com: signed-files-test.sh passes" \
+  '[[ $signed_files_status -eq 0 ]] || { cat "$work/signed-files-test.out" >&2; false; }'
+check "ship.sh: its own tests pass" \
+  '[[ $ship_status -eq 0 ]] || { cat "$work/ship-test.out" >&2; false; }'
 cat > "$work/flaky" <<'SH'
 #!/usr/bin/env bash
 echo x >> "$1"; [[ $(wc -l < "$1") -ge $2 ]] || exit 7
