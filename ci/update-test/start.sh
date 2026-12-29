@@ -17,7 +17,7 @@ die() { echo "::error::update-test: $*" >&2; exit 1; }
 [[ -s "$dir/stable-update.json" ]] || die "$dir has no update manifest"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$RUNNER_TEMP/update-test
-mkdir -m 700 "$work" || die "there is a stand-in already"
+[[ ! -e "$work" ]] || die "there is a stand-in already"
 sudo=sudo hosts=/etc/hosts curl=(curl) python=python3
 [[ $EUID -ne 0 ]] || sudo=
 windows=
@@ -26,6 +26,9 @@ if [[ $(uname) == MINGW* ]]; then
   windows=1 sudo='' hosts=$(cygpath -u "$SYSTEMROOT")/System32/drivers/etc/hosts python=python
   curl=("$(cygpath -u "$SYSTEMROOT")/System32/curl.exe" --ssl-no-revoke)
 fi
+
+# Git Bash cannot set the mode of a directory there, and the runner has no other user.
+if [[ -n "$windows" ]]; then mkdir "$work"; else mkdir -m 700 "$work"; fi
 
 "$here/certificate.sh" "$work"
 if [[ $(uname) == Darwin ]]; then

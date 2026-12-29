@@ -30,6 +30,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 Add-Type -Namespace RcSmoke -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int cmd);
 [DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr after, int x, int y, int cx, int cy, uint flags);
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -187,13 +188,19 @@ function SetText([string] $spec, [string] $text) {
     $f = Field $spec
     $escaped = [regex]::Replace($text, '[+^%~(){}\[\]]', '{$0}')
     for ($i = 0; $i -lt 3; $i++) {
-        Front
-        $f.SetFocus()
-        Start-Sleep -Milliseconds 200
+        # Keys go to whatever has the focus, and what a secure field got cannot be read back.
+        $ready = $false
+        for ($j = 0; $j -lt 25 -and -not $ready; $j++) {
+            Front
+            $f.SetFocus()
+            Start-Sleep -Milliseconds 200
+            $ready = [RcSmoke.Native]::GetForegroundWindow() -eq $script:hwnd -and $f.Current.HasKeyboardFocus
+        }
+        if (-not $ready) { throw "$spec does not get the keyboard focus" }
         [System.Windows.Forms.SendKeys]::SendWait('^a{BACKSPACE}')
         [System.Windows.Forms.SendKeys]::SendWait($escaped)
         Start-Sleep -Milliseconds 400
-        if ($f.Current.IsPassword) { break }
+        if ($f.Current.IsPassword) { if ($f.Current.HasKeyboardFocus -and [RcSmoke.Native]::GetForegroundWindow() -eq $script:hwnd) { break } else { continue } }
         $v = Value $f
         if ($null -ne $v -and $v.Length -eq $text.Length) { break }
     }

@@ -190,6 +190,7 @@ jobs:
           if ($reserve -lt 8388608) { Write-Host "::error::the installed exe reserves $reserve bytes of main-thread stack, less than 8388608"; exit 1 }
 
       - name: The newer version's checksum
+        id: newer
         if: ${{ inputs.update_to }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -213,7 +214,7 @@ jobs:
 
       # Runs after a failed stack check too, so the job shows how such a build behaves.
       - name: Create, restore, exit, relaunch, About and Information on the installed app (UI Automation)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.newer.outcome != 'failure' }}
         timeout-minutes: 70
         shell: powershell
         env:
