@@ -20,7 +20,8 @@ import { CredentialPlace, focusIsLost, Sheet, useLayeredSheet } from "../../comp
 import { useBackend, usePoolBalances } from "../../api/queries";
 import { creditsToDuffs, creditsToDuffsUp } from "../../api/pending";
 import { useCoreGapText, useDashElsewhere } from "../../payments/coreGap";
-import { useShieldArriving } from "../../transfer/shieldArriving";
+import { SHIELDED_COPY } from "../../shielded/flow";
+import { useShieldArriving, useShieldToFinish } from "../../transfer/shieldArriving";
 import { PAY_WITH_COPY, payWithRows, PRIVACY_COPY, privacyHeading, privacyStep, shieldedReason, type PaySource, type PaySourceRow, type PayWithInputs, type PrivacyStep as SourceStep } from "../../dashpay/payWith";
 import { FiatLine, timeText, useFiat } from "../../fiat/rates";
 import { useCompact } from "../../app/layout";
@@ -918,6 +919,7 @@ function usePaySources(walletId: string, inputs: StatusInputs, network: NetworkI
       ? undefined
       : new Set<PaySource>(["core", ...(platformOn ? ["platform" as const] : []), ...(shieldedOn ? ["shielded" as const] : [])]);
   const shieldedArriving = useShieldArriving(walletId, identityOnly);
+  const toFinish = useShieldToFinish(walletId);
   const pay: PayWithInputs = {
     identityOnly,
     core,
@@ -928,6 +930,7 @@ function usePaySources(walletId: string, inputs: StatusInputs, network: NetworkI
     shieldedClosed,
     shieldedHold: pools.shieldedHold,
     shieldedArriving,
+    shieldedToFinish: toFinish.duffs,
     amount: inputs.amount,
     clock: (secs) => timeText(secs, b.locale),
     discreet: inputs.discreet,
@@ -945,7 +948,7 @@ function usePaySources(walletId: string, inputs: StatusInputs, network: NetworkI
     step.kind === "sources"
       ? { ...step, rows: step.rows.map(brief), platform: step.platform && brief(step.platform) }
       : { ...step, platform: step.platform && brief(step.platform) };
-  return { step: briefStep, rows: payWithRows(pay).map(brief), coreState, shieldedState, core, platform, readiness };
+  return { step: briefStep, rows: payWithRows(pay).map(brief), coreState, shieldedState, core, platform, readiness, finish: toFinish.finish };
 }
 
 /** A phone does not ask where a new username is paid from (owner: no user action needed for it):
@@ -986,7 +989,7 @@ function PrivacyStep({ wiz, walletId, inputs, network, onCore }: { wiz: Registra
   const compact = useCompact();
   const [advanced, setAdvanced] = useState(false);
   const [slow, setSlow] = useState(false);
-  const { step, rows, coreState, shieldedState, core, platform, readiness } = usePaySources(walletId, inputs, network, wiz.identityOnly, slow);
+  const { step, rows, coreState, shieldedState, core, platform, readiness, finish } = usePaySources(walletId, inputs, network, wiz.identityOnly, slow);
   // Only a source step after the name is about one.
   const { closed } = useStepVote(wiz, walletId, network, wiz.sourceDeferred ? wiz.label : "");
   const shown = useDisplay(network);
@@ -1133,7 +1136,11 @@ function PrivacyStep({ wiz, walletId, inputs, network, onCore }: { wiz: Registra
                   {REG_COPY.name.next}
                 </DashButton>
               )}
-              {step.corePays && (
+              {step.tip.kind === "finish" ? (
+                <DashButton variant="filledBlue" data-testid="privacy-finish" onClick={() => { wiz.close(); finish(); }}>
+                  {SHIELDED_COPY.card.finish}
+                </DashButton>
+              ) : step.corePays && (
                 <DashButton variant="filledBlue" data-testid="privacy-shield-first" disabled={waitingForSync || !step.shieldFirst} onClick={shieldFirst}>
                   {PRIVACY_COPY.shieldFirst}
                 </DashButton>

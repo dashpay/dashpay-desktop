@@ -15,7 +15,7 @@ import { messageTable, t } from "../i18n";
 import { listed } from "../network/choice";
 import { INSTANT_COPY, type TemporaryOutcome } from "./instantOffer";
 import { PAY_WITH_COPY } from "./payWith";
-import { awaitsContinue, checksAgain, COPY, failureText, heldWithBoth, stepOf, waitLine, withTable, type CardStep, type StatusInputs } from "./status";
+import { awaitsContinue, checksAgain, COPY, failureText, heldWithBoth, stepOf, resultLine, waitLine, withTable, type CardStep, type StatusInputs } from "./status";
 import { platformHoldText } from "../api/platformHold";
 import { progressOffer } from "./alerts";
 
@@ -593,7 +593,7 @@ const instantOf = (row: RegistrationStatus, i: ScreenInputs) =>
 /** R11: the vote on `label` began. With a temporary name beside it, iOS's success line, or its
  * failure line with Try again. */
 function votingScreen(label: string, endsAt: number | null, date: (secs: number) => string, instant: { label: string; outcome: NonNullable<TemporaryOutcome> } | null = null, existing = false): ScreenModel {
-  const lines = [REG_COPY.voting.message(label), endsAt === null ? COPY.voting.notify : COPY.voting.endsOn(date(endsAt))];
+  const lines = [REG_COPY.voting.message(label), resultLine(endsAt, date)];
   const actions = [act("done", REG_COPY.voting.action), act("votingInfo", REG_COPY.voting.info)];
   if (instant?.outcome === "owned") lines.push(INSTANT_COPY.success(instant.label, label));
   if (instant?.outcome === "failed") {

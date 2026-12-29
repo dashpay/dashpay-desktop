@@ -43,7 +43,7 @@ vi.mock("../../onboarding/model", async (original) => ({ ...(await original<obje
 vi.mock("../../fiat/rates", async (original) => ({ ...(await original<object>()), useFiat: () => null, FiatLine: () => null }));
 vi.mock("../../payments/coreGap", () => ({ useCoreGapText: () => null }));
 // Rendering to a string cannot make this read.
-vi.mock("../../transfer/shieldArriving", () => ({ useShieldArriving: () => null }));
+vi.mock("../../transfer/shieldArriving", () => ({ useShieldArriving: () => null, useShieldToFinish: () => ({ duffs: null, finish: () => undefined }) }));
 vi.mock("../../dashpay/queries", async (original) => {
   const read = () => ({ data: mock.quote, dataUpdatedAt: Date.now(), isError: mock.quoteError !== null, isSuccess: mock.quote !== undefined && mock.quoteError === null, error: mock.quoteError, refetch: () => undefined });
   return {

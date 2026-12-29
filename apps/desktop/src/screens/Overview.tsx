@@ -397,6 +397,12 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
   const fiat = useFiat();
   const [infoPool, setInfoPool] = useState<"core" | "mixing" | "mixed" | "shielded" | "platform" | null>(null);
   const info = infoPool ? POOL_INFO[infoPool] : null;
+  const asked = useUi((s) => s.poolSheet);
+  useEffect(() => {
+    if (asked === null) return;
+    setInfoPool(asked);
+    ui.set({ poolSheet: null });
+  }, [asked]);
   const syncLine = heroSyncLine(balances, hero) || (provisional ? HERO_SYNC.syncing : "");
   // A row's caption and the details behind it, in `f`'s amounts: Home's short ones, or the sheet's exact ones.
   const describe = (pool: Pool, f: (duffs: number) => string, hide = hideCaptions) => {

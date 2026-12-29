@@ -253,6 +253,7 @@ describe("the request card (IOS-068, AND-071)", () => {
     const noEnd = requestModel("al", null, undefined, false, alice({ mainName: null, names: [] }), date, ON);
     expect(noEnd).toMatchObject({ tally: null, temporary: null, instant: true });
     expect(noEnd.lines).toEqual([PROFILE_COPY.request.deciding, PROFILE_COPY.request.notify]);
+    expect(requestModel("al", 9_223_372_036_854_775, undefined, false, alice({ mainName: null, names: [] }), date).lines).toEqual(["Voting has ended without a result."]);
     // The contest reads the last temporary name registered, also one from an earlier vote: the main name goes first.
     const other = requestModel("al", 5, contest({ temporaryName: "al2025" }), false, alice({ names: ["al2025", "alice"] }), date, ON);
     expect(other).toMatchObject({ temporary: "alice", instant: false });

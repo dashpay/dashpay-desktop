@@ -56,6 +56,13 @@ export function ContactsPage({ walletId, network }: { walletId: string; network:
   // A `dashpay://user` link shows the same Add contact section, though the button stays enabled.
   const linkOpen = useUi((s) => s.contactPrefill !== null);
   const { owner, retry } = useContactsOwner(walletId);
+  // Opened before DashPay said whether there is an identity, and there is none: what the DashPay tab opens then.
+  const early = useRef(owner.kind === "starting");
+  const joins = early.current && !linkOpen && (owner.kind === "join" || owner.kind === "registering");
+  useLayoutEffect(() => {
+    const { route, more } = ui.get();
+    if (joins && route === "contacts" && !more) navigate("joinDashPay");
+  }, [joins]);
   // The empty card that carries Add contact is the only reason to hide the header's button.
   const [emptyCard, setEmptyCard] = useState(false);
   // Opening Contacts asks for a DashPay pass soon (D9); a refused ask leaves the engine's schedule.

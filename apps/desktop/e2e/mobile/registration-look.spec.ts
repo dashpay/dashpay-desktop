@@ -34,7 +34,7 @@ for (const theme of ["light", "dark"] as const)
       window.__dwFixture!.world.dashpay.elsewhere = "unreachable";
     });
     await payFor(page, "satoshi42");
-    await expect(page.getByTestId("registration-error")).toContainText("Nothing was paid. Try again.");
+    await expect(page.getByTestId("registration-error")).toHaveText("Couldn't check whether this wallet already has a DashPay identity. Try again.");
     expect(await horizontalOverflow(page)).toEqual([]);
     await shoot("look-unchecked");
     await page.evaluate(() => {
@@ -49,7 +49,8 @@ for (const theme of ["light", "dark"] as const)
     const result = page.getByTestId("registration-screen");
     await expect(result).toHaveAttribute("data-kind", "found");
     await expect(result).toContainText("Your username is @alice-phone.");
-    await expect(result).toContainText("Nothing was paid.");
+    await expect(result).toContainText("It was created in another app or before this wallet was restored.");
+    await expect(result).not.toContainText("Nothing was paid");
     expect(await horizontalOverflow(page)).toEqual([]);
     expect(await locks(page)).toBe(0);
     await shoot("look-found");
@@ -66,7 +67,7 @@ test("a registration confirmed with no network fails then, and does not start wh
   });
   await network(page, false);
   await payFor(page, "satoshi42");
-  await expect(page.getByTestId("registration-error")).toContainText("Nothing was paid. Try again.");
+  await expect(page.getByTestId("registration-error")).toHaveText("Couldn't check whether this wallet already has a DashPay identity. Try again.");
   expect(await starts()).toBe(1);
   await page.evaluate(() => {
     window.__dwFixture!.world.dashpay.elsewhere = undefined;

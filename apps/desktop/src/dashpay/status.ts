@@ -153,6 +153,9 @@ export const COPY = {
     get notify() {
       return t("dashpay.card.voting.notify");
     },
+    get noResult() {
+      return t("dashpay.card.voting.noResult");
+    },
     temporary: (name: string) => t("dashpay.card.voting.temporary", { username: `@${name}` }),
     get action() {
       return t("dashpay.card.voting.action");
@@ -447,7 +450,18 @@ export const openVotes = (status: DashPayStatus | undefined): ContestRef[] =>
 export const voteOn = (status: DashPayStatus | undefined, label: string): ContestRef | undefined =>
   openVotes(status).find((v) => homographSafe(v.label) === homographSafe(label));
 
-const resultLine = (endsAt: number | null, date: StatusInputs["date"]) => (endsAt === null ? COPY.voting.notify : COPY.voting.endsOn(date(endsAt)));
+/** The last second a date can say. Platform leaves a vote whose winner it could not settle open until a time beyond it. */
+const LAST_DATE_SECS = 8_640_000_000_000;
+
+export const leftOpen = (endsAt: number | null) => endsAt !== null && endsAt > LAST_DATE_SECS;
+
+/** When a vote is decided; one Platform left open for good has ended without a result. */
+export const resultLine = (endsAt: number | null, date: StatusInputs["date"]) =>
+  endsAt === null ? COPY.voting.notify : leftOpen(endsAt) ? COPY.voting.noResult : COPY.voting.endsOn(date(endsAt));
+
+/** What is said of an open vote: who decides, when, and the name `until` then. Of one left open for good, that it ended. */
+export const votingLines = (endsAt: number | null, date: StatusInputs["date"], until: string | null): string[] =>
+  leftOpen(endsAt) ? [resultLine(endsAt, date)] : [COPY.voting.deciding, resultLine(endsAt, date), ...(until ? [until] : [])];
 
 /** What the main identity's names say (D23): it has a name; they are not known yet (unread, a
  * sync pass holds them, or the engine's names pass has not ended); they could not be fetched; or
@@ -537,17 +551,16 @@ function cardFor(i: StatusInputs): CardModel | null {
     case "registering":
       return registeringCard(i.registration?.draft === s.draft ? i.registration : undefined, i);
     case "contestPending": {
-      const lines: string[] = [COPY.voting.deciding, resultLine(s.endsAt, i.date)];
       // The temporary name shows on a live read only (DASHPAY F5).
       const candidate = i.main && !i.main.namesUpdating && i.main.mainName !== s.label ? i.main.mainName : null;
       const temporary = nameDuringVote(candidate, null, i.instant);
-      if (temporary) lines.push(temporaryLine(temporary, s.label, i.instant?.asked));
+      const lines = votingLines(s.endsAt, i.date, temporary && temporaryLine(temporary, s.label, i.instant?.asked));
       const title = COPY.voting.title(s.label);
       const info = action("votingInfo", COPY.voting.action);
       const offer = instantOffer(i.main, temporary, i.instant);
       switch (offer?.kind) {
         case "create":
-          return card("voting", "pending", title, [...lines, VOTE_COPY.instantHint(s.label)], { action: action("instantName", VOTE_COPY.instantAction), secondary: info });
+          return card("voting", "pending", title, leftOpen(s.endsAt) ? lines : [...lines, VOTE_COPY.instantHint(s.label)], { action: action("instantName", VOTE_COPY.instantAction), secondary: info });
         case "short":
           return card("voting", "pending", title, [...lines, VOTE_COPY.instantShort], { action: action("buyCredits", VOTE_COPY.topUp), secondary: info });
         case "failed":
@@ -614,6 +627,9 @@ export const JOIN_COPY = withTable(messageTable("dashpay.join", ["headline", "cr
   get shortfallArriving() {
     return t("dashpay.join.shortfallArriving");
   },
+  get shortfallFinish() {
+    return t("dashpay.registration.payWith.finish");
+  },
   get waiting() {
     return COPY.joinWaiting.note;
   },
@@ -639,8 +655,9 @@ export type JoinModel =
   | { kind: "joined"; username: string | null };
 
 /** Whether a balance has what the registration takes: `unread` while its first read is out,
- * `unknown` when the read failed or the balance may still turn out to have it. */
-export type Funds = "yes" | "no" | "unread" | "unknown";
+ * `unknown` when the read failed or the balance may still turn out to have it, `finish` when it will
+ * once the user finishes their move into it. */
+export type Funds = "yes" | "no" | "unread" | "unknown" | "finish";
 
 /** Dash of the wallet its funding cannot spend now (payments/coreGap.ts). */
 export interface DashElsewhere {
@@ -651,9 +668,9 @@ export interface DashElsewhere {
 }
 
 /** What a wallet with no balance that can pay is told: to add Dash, that what is arriving will do,
- * or where the Dash it has is. */
+ * where the Dash it has is, or to finish its move into Shielded. */
 export interface Shortfall {
-  kind: "add" | "arriving" | "held";
+  kind: "add" | "arriving" | "held" | "finish";
   text: string;
 }
 
@@ -668,13 +685,15 @@ export const SHIELDED_NOT_OFFERED: ShieldedReadiness = { denomination: null, che
 export const READINESS_FAILED: ShieldedReadiness = { ...SHIELDED_NOT_OFFERED };
 
 /** Why a Shielded balance that reads too small may still have enough: an earlier payment's hold
- * covers the rest, Dash on its way there does (`arrivingDuffs`), the first scan has not found its
- * notes yet, or a spend of unknown size is still being checked. `null` when it is too small. */
-export function shieldedWaits(readiness: ShieldedReadiness, hold: ShieldedHold | null, balanceDuffs: number | null, arrivingDuffs: number | null = null): "held" | "arriving" | "syncing" | "unsettled" | null {
+ * covers the rest, Dash on its way there does (`arrivingDuffs`), or would once the user finishes their
+ * move (`toFinishDuffs`), the first scan has not found its notes yet, or a spend of unknown size is still
+ * being checked. `null` when it is too small. */
+export function shieldedWaits(readiness: ShieldedReadiness, hold: ShieldedHold | null, balanceDuffs: number | null, arrivingDuffs: number | null = null, toFinishDuffs: number | null = null): "held" | "finish" | "arriving" | "syncing" | "unsettled" | null {
   const failed = (check: ShieldedCheckName) => readiness.checks.some((c) => c.check === check && !c.ready);
   if (readiness.denomination === null || !failed("balance")) return null;
   const short = BigInt(readiness.denomination) - BigInt(balanceDuffs ?? 0) * CREDITS_PER_DUFF - BigInt(hold?.credits ?? 0);
   if (hold !== null && short <= 0n) return "held";
+  if (toFinishDuffs !== null && short <= BigInt(Math.max(toFinishDuffs, arrivingDuffs ?? 0)) * CREDITS_PER_DUFF) return "finish";
   if (arrivingDuffs !== null && short <= BigInt(arrivingDuffs) * CREDITS_PER_DUFF) return "arriving";
   if (failed("synced")) return "syncing";
   return hold === null && failed("noUnsettledSpend") ? "unsettled" : null;
@@ -682,12 +701,13 @@ export function shieldedWaits(readiness: ShieldedReadiness, hold: ShieldedHold |
 
 /** The Shielded balance as the Join page's shortfall reads it: enough when a member of the
  * network's set fits and the notes cover it, whether or not they may be spent yet. */
-export function shieldedFunds(readiness: ShieldedReadiness | null, hold: ShieldedHold | null = null, balanceDuffs: number | null = null, arrivingDuffs: number | null = null): Funds {
+export function shieldedFunds(readiness: ShieldedReadiness | null, hold: ShieldedHold | null = null, balanceDuffs: number | null = null, arrivingDuffs: number | null = null, toFinishDuffs: number | null = null): Funds {
   if (readiness === null) return "unread";
   if (readiness === READINESS_FAILED) return "unknown";
   if (readiness.denomination === null || readiness.checks.some((c) => !c.ready && NOT_OFFERED.includes(c.check))) return "no";
   if (readiness.checks.some((c) => c.check === "balance" && c.ready)) return "yes";
-  return shieldedWaits(readiness, hold, balanceDuffs, arrivingDuffs) === null ? "no" : "unknown";
+  const wait = shieldedWaits(readiness, hold, balanceDuffs, arrivingDuffs, toFinishDuffs);
+  return wait === null ? "no" : wait === "finish" ? "finish" : "unknown";
 }
 
 /** The Join page's line. Discreet mode shows the price alone. */
@@ -703,7 +723,7 @@ export function shortfallOf(i: Pick<StatusInputs, "amount" | "discreet">, costDu
 /** Every wording the line may change between while the page is open: it keeps the longest one's room. */
 export function shortfallRoom(i: Pick<StatusInputs, "amount" | "discreet">, costDuffs: number): string[] {
   const price = i.amount(roundedCost(costDuffs));
-  return [...(i.discreet ? [JOIN_COPY.shortfallDiscreet(price)] : [JOIN_COPY.shortfall(price), JOIN_COPY.shortfallMore(price)]), JOIN_COPY.shortfallArriving, JOIN_COPY.shortfallHeld(t("home.core.gap.locked", { amount: price }))];
+  return [...(i.discreet ? [JOIN_COPY.shortfallDiscreet(price)] : [JOIN_COPY.shortfall(price), JOIN_COPY.shortfallMore(price)]), JOIN_COPY.shortfallArriving, JOIN_COPY.shortfallFinish, JOIN_COPY.shortfallHeld(t("home.core.gap.locked", { amount: price }))];
 }
 
 export function joinModel(
@@ -731,7 +751,8 @@ export function joinModel(
     if (costDuffs === null || available === null) return join(null, quoteRead ? null : "reading");
     const { shielded, platform } = others;
     if (available >= costDuffs || shielded === "yes" || platform === "yes") return join(null);
-    if (shielded === "unread" || (shielded === "no" && platform === "unread")) return join(null, "reading");
+    if (shielded === "unread" || ((shielded === "no" || shielded === "finish") && platform === "unread")) return join(null, "reading");
+    if (shielded === "finish") return join({ kind: "finish", text: JOIN_COPY.shortfallFinish });
     if (shielded === "unknown" || platform === "unknown") return join(null, "unknown");
     if (elsewhere === undefined) return join(null, "reading");
     return join(shortfallOf(i, costDuffs, available, elsewhere));

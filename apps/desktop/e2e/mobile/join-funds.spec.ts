@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { LANGUAGES } from "../../src/i18n";
-import { andRead, IDENTITY_ONLY_CREDITS, lockFinishesAndIsFound, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "../dashpay";
+import { andRead, IDENTITY_ONLY_CREDITS, lockFinishesAndIsFound, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "../dashpay";
 import { fontsReady, trackPageErrors } from "../helpers";
 import { horizontalOverflow, openPhone, settle, tab } from "./phone";
 
@@ -45,6 +45,41 @@ test("with no Dash: what to add and Receive Dash; Dash that arrives moves nothin
   await page.getByTestId("join-create").tap();
   await expect(page.getByTestId("registration-name-field")).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("a move into Shielded that waits for the user's Finish is said, in the room there was, and its button leads to that Finish", async ({ page }) => {
+  const errors = await open(page);
+  await expect(page.getByTestId("join-shortfall")).toBeVisible();
+  const before = await places(page);
+  await shieldAsksForFinish(page);
+  await expect(page.getByTestId("join-shortfall")).toHaveText("Finish your move to Shielded. You can pay with it a few hours later.");
+  expect((await places(page)).slice(0, 3)).toEqual(before.slice(0, 3));
+  await expect(page.getByTestId("join-create")).toHaveCount(0);
+  await page.getByTestId("join-finish").tap();
+  await expect(page.getByTestId("balance-info-sheet").getByTestId("pending-finish")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("the DashPay tab tapped before the wallet is known to have no username ends on Join DashPay", async ({ page }) => {
+  const errors = trackPageErrors(page);
+  await openPhone(page, "empty-activity", "light", "&hold=dashpay_status");
+  await page.getByTestId("tab-contacts").tap();
+  await expect(page.getByTestId("contacts-starting")).toBeVisible();
+  await page.evaluate(() => window.__dwFixture!.release("dashpay_status"));
+  await expect(page.getByTestId("join-intro")).toBeVisible();
+  await expect(page.getByTestId("tab-contacts")).toHaveAttribute("aria-current", "page");
+  // A tab's own page: no way back to the Contacts it stood in for.
+  expect(await page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "dashpay_contacts").length)).toBe(0);
+  await expect(page.getByTestId("page-contacts")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("the DashPay tab tapped as early by someone with a username stays on Contacts", async ({ page }) => {
+  await openPhone(page, "dashpay-registered", "light", "&hold=dashpay_status");
+  await page.getByTestId("tab-contacts").tap();
+  await expect(page.getByTestId("contacts-starting")).toBeVisible();
+  await page.evaluate(() => window.__dwFixture!.release("dashpay_status"));
+  await expect(page.getByTestId("contact-row").first()).toBeVisible();
 });
 
 for (const [what, change, why] of [
