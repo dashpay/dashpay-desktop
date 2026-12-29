@@ -41,7 +41,7 @@ import { t, useT } from "../i18n";
 import { explorerUrl } from "../format/explorer";
 import { fiatText } from "../format/fiat";
 import { Avatar } from "./contacts/Avatar";
-import { contactHandle, contactLetters, contactName, detailDate, detailWhat, detailWhatNode, detailWho, figureType, isProblem, lockArrived, rowDate, shortAddress, shownAmount, txIcon, typeTitle } from "../format/tx";
+import { contactHandle, contactLetters, contactName, detailDate, detailWhat, detailWhatNode, detailWho, figureType, isProblem, lockArrived, rowDate, shortAddress, shownAmount, txIcon } from "../format/tx";
 import { DETAIL_ICON } from "../components/txDetailIcon";
 import { currentPage } from "../app/currentPage";
 
@@ -812,17 +812,12 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
   const unit = display.name;
   // The DashPay contact of the record whose title and address the sheet shows (DP3-02 D24).
   const contact = contactName(row?.counterparty);
-  const privateTypeTitle = row ? typeTitle(row.txType, row.category, amount) : t("activity.detail.untitled");
-  const what = discreet
-    ? privateTypeTitle
-    : fund && !isProblem(d.status) && !d.status.dropped
-      ? t(fund.state === "done" ? "transfer.outcome.movedToPlatform" : "transfer.routeNames.coreToPlatform")
-      : dexOrder ? dexOrderRowTitle(dexOrder) : named ? detailWhat({ ...named, amount }) : t("activity.detail.untitled");
-  const whatNode = discreet
+  const what = fund && !isProblem(d.status) && !d.status.dropped
+    ? t(fund.state === "done" ? "transfer.outcome.movedToPlatform" : "transfer.routeNames.coreToPlatform")
+    : dexOrder ? dexOrderRowTitle(dexOrder) : named ? detailWhat({ ...named, amount }) : t("activity.detail.untitled");
+  const whatNode = fund && !isProblem(d.status) && !d.status.dropped
     ? what
-    : fund && !isProblem(d.status) && !d.status.dropped
-      ? what
-      : dexOrder ? what : named ? detailWhatNode({ ...named, amount }) : what;
+    : dexOrder ? what : named ? detailWhatNode({ ...named, amount }) : what;
   const who = row ? detailWho({ ...row, address: counterparty }) : null;
   const sub = contact && who === contact ? contactHandle(row?.counterparty) : null;
   const fiat = useFiat();
@@ -872,7 +867,7 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
             {unconfirmed ? t("transfer.pending.unconfirmed.status") : pendingFund ? t("activity.sourceDetail.status.pending") : compact ? phoneStatus(d.status).text : statusText(d.status)}
           </span>
         </div>
-        {d.status.dropped && !discreet && (
+        {d.status.dropped && (
           <p className="tx-detail-dropped" data-testid="tx-detail-dropped">
             {invalidSourceDetail(d.status.dropped) && recipient && amount < 0
               ? t("activity.invalidSource.detail", { recipient })
@@ -896,12 +891,12 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
             <AmountText text={discreet ? display.masked() : display.exact(unconfirmed.duffs - unconfirmed.delivers)} unitName={unit} glyph={display.phone} />
           </DetailRow>
         )}
-        {fund?.address && !discreet && (
+        {fund?.address && (
           <DetailRow label={t("activity.sourceDetail.platformAddress")}>
             <CopyValue value={fund.address} action={t("activity.sourceDetail.copyAddress")} mono truncate />
           </DetailRow>
         )}
-        {dexOrder && !discreet && (
+        {dexOrder && (
           <DetailRow label={t("dex.history.rowLabel")} testId="tx-detail-swap">
             <span className="tx-detail-contact">
               <AssetIcon symbol={dexOrder.symbol} chain={dexOrder.chain} size={24} />
@@ -922,8 +917,8 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
             </span>
           </DetailRow>
         )}
-        {contact && row?.counterparty && !discreet && <ContactFact walletId={walletId} counterparty={row.counterparty} name={contact} sent={amount < 0} onView={onViewContact} />}
-        {counterparty && !discreet && (
+        {contact && row?.counterparty && <ContactFact walletId={walletId} counterparty={row.counterparty} name={contact} sent={amount < 0} onView={onViewContact} />}
+        {counterparty && (
           <DetailRow label={amount < 0 ? t("activity.detail.to") : t("activity.detail.receivedWith")}>
             <CopyValue value={counterparty} action={t("activity.sourceDetail.copyAddress")} truncate />
             {/* Money in comes to an own address anyway: a phone says it only for a payment to yourself. */}
@@ -935,15 +930,13 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
             <FiatLine fiat={fiat} duffs={shown.duffs} testId="tx-detail-value-now-text" />
           </DetailRow>
         )}
-        {d.message && !discreet && <DetailRow label={t("activity.detail.message")}>{d.message}</DetailRow>}
+        {d.message && <DetailRow label={t("activity.detail.message")}>{d.message}</DetailRow>}
       </dl>
-      {!discreet && (
-        <div className="tx-notes card-l1">
-          <LabelEditor key={`label-${d.txid}`} walletId={walletId} txid={d.txid} label={d.label} />
-          {row && <TaxCategoryField key={`tax-${d.txid}`} walletId={walletId} txid={d.txid} row={{ txType: row.txType, amount }} />}
-          <NoteEditor key={`note-${d.txid}`} walletId={walletId} txid={d.txid} />
-        </div>
-      )}
+      <div className="tx-notes card-l1">
+        <LabelEditor key={`label-${d.txid}`} walletId={walletId} txid={d.txid} label={d.label} />
+        {row && <TaxCategoryField key={`tax-${d.txid}`} walletId={walletId} txid={d.txid} row={{ txType: row.txType, amount }} />}
+        <NoteEditor key={`note-${d.txid}`} walletId={walletId} txid={d.txid} />
+      </div>
       {compact ? (
         // A phone's links and Details are rows of one card, one row style (A-23).
         <DetailLinks txid={d.txid} kind={network.kind}>
@@ -1021,22 +1014,20 @@ export function TxTechnical({ d, network, walletId }: { d: TxDetails; network: N
           )}
           {confirmations && <DetailRow label={t("activity.detail.confirmations")}>{confirmations}</DetailRow>}
           {d.blockHeight !== null && <DetailRow label={t("activity.detail.block")}>{d.blockHeight.toLocaleString(backend.locale)}</DetailRow>}
-          {!discreet && (
-            <DetailRow label={t("activity.detail.transactionId")} testId="tx-detail-txid">
-              <CopyValue value={d.txid} action={t("activity.detail.copyTransactionId")} mono truncate />
-            </DetailRow>
-          )}
+          <DetailRow label={t("activity.detail.transactionId")} testId="tx-detail-txid">
+            <CopyValue value={d.txid} action={t("activity.detail.copyTransactionId")} mono truncate />
+          </DetailRow>
           <DetailRow label={t("activity.detail.size")}>{t("activity.detail.bytes", { count: d.sizeBytes })}</DetailRow>
-          {d.rawHex && !discreet && <RawTransactionRow key={d.txid} rawHex={d.rawHex} />}
+          {d.rawHex && <RawTransactionRow key={d.txid} rawHex={d.rawHex} />}
         </dl>
         <p className="io-heading">{t("activity.detail.inputs", { number: d.inputs.length })}</p>
         <ul role="list" className="io-list" data-testid="tx-detail-inputs">
           {d.inputs.map((i) => (
             <li key={`${i.previousTxid}:${i.previousVout}`} className="io-row">
               <span className="mono io-ref">
-                {discreet ? "—" : <CopyValue value={i.previousTxid} suffix={`:${i.previousVout}`} action={t("activity.detail.copyTransactionId")} mono truncate />}
+                <CopyValue value={i.previousTxid} suffix={`:${i.previousVout}`} action={t("activity.detail.copyTransactionId")} mono truncate />
               </span>
-              <span>{!discreet && i.address ? <CopyValue value={i.address} action={t("activity.sourceDetail.copyAddress")} truncate /> : "—"}</span>
+              <span>{i.address ? <CopyValue value={i.address} action={t("activity.sourceDetail.copyAddress")} truncate /> : "—"}</span>
               {i.amount !== null ? <AmountText text={discreet ? display.masked() : display.exact(i.amount)} unitName={unit} glyph={display.phone} /> : compact ? null : <span title={t("activity.detail.foreignInput")}>—</span>}
             </li>
           ))}
@@ -1048,12 +1039,12 @@ export function TxTechnical({ d, network, walletId }: { d: TxDetails; network: N
               <span className="mono io-ref">#{o.vout}</span>
               {compact ? (
                 <span className="io-address">
-                  {!discreet && o.address ? <CopyValue value={o.address} action={t("activity.sourceDetail.copyAddress")} truncate /> : "—"}
+                  {o.address ? <CopyValue value={o.address} action={t("activity.sourceDetail.copyAddress")} truncate /> : "—"}
                   {(o.isChange || o.isMine) && <span className="io-own">{o.isChange ? t("activity.detail.changeChip") : t("activity.detail.ownChip")}</span>}
                 </span>
               ) : (
                 <span>
-                  {!discreet && o.address ? <CopyValue value={o.address} action={t("activity.sourceDetail.copyAddress")} truncate /> : "—"}
+                  {o.address ? <CopyValue value={o.address} action={t("activity.sourceDetail.copyAddress")} truncate /> : "—"}
                   {o.isChange ? ` ${t("activity.detail.changeAddress")}` : o.isMine ? ` ${t("activity.detail.ownAddress")}` : ""}
                 </span>
               )}

@@ -120,7 +120,7 @@ function TxRowView({ row, ctx, onOpen, decorate, redacted }: { row: TxRow; ctx: 
   const name = redacted ? null : contactName(row.counterparty);
   // A label takes the title: who it was with is still said under it.
   const handle = redacted ? null : decor?.title ? (decor.handle ?? null) : (contactHandle(row.counterparty) ?? (title === name ? null : name));
-  const chip = decor?.note ?? (compact ? phoneChip(txChip(row.status)) : txChip(row.status));
+  const chip = redacted ? (compact ? phoneChip(txChip(row.status)) : txChip(row.status)) : decor?.note ?? (compact ? phoneChip(txChip(row.status)) : txChip(row.status));
   const status = trailingStatus(row.status);
   const trailing = compact ? null : status;
   const date = rowDate(row);
@@ -158,7 +158,7 @@ function TxRowView({ row, ctx, onOpen, decorate, redacted }: { row: TxRow; ctx: 
           {noteLine && <span className="tx-row-note">{noteLine}</span>}
           {(party || handle || noteLine) && date && <Dot />}
           {date && <span className="tx-row-time">{timeOfDay(date, ctx.locale)}</span>}
-          {decor?.tag && <Chip tone="info">{decor.tag}</Chip>}
+          {!redacted && decor?.tag && <Chip tone="info">{decor.tag}</Chip>}
           {chip && (
             <Chip tone={isProblem(row.status) ? "danger" : "info"} quiet={chip === TxTitle.chipInstantSend}>
               {chip}
@@ -176,7 +176,7 @@ function TxRowView({ row, ctx, onOpen, decorate, redacted }: { row: TxRow; ctx: 
   );
   return (
     <li className="tx-row-item">
-      <button type="button" className="tx-row" data-testid={rowTestId(row)} data-txid={redacted ? undefined : row.txid} data-icon={decor?.leading || letters !== null ? undefined : icon} onClick={() => onOpen(row)}>
+      <button type="button" className="tx-row" data-testid={rowTestId(row)} data-txid={row.txid} data-redacted={redacted || undefined} data-icon={redacted ? icon : decor?.leading || letters !== null ? undefined : icon} onClick={() => onOpen(row)}>
         {body}
       </button>
     </li>

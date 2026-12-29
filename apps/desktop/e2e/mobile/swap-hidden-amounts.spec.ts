@@ -44,7 +44,7 @@ test("hidden balances hide a swap's amount on Home, in Activity and in its trans
   await expect(row).toBeVisible();
   expect(await amountsOn(page)).toEqual([]);
   await row.tap();
-  await expect(page.getByTestId("tx-detail-swap")).toHaveCount(0);
-  await expect(page.getByTestId("tx-detail-title")).toHaveText("Sent");
+  await expect(page.getByTestId("tx-detail-swap")).toContainText(`${MASK} DASH → ${MASK} BTC`);
+  await expect(page.getByTestId("tx-detail-title")).toHaveText(`Swap DASH → ${MASK} BTC`);
   expect(await amountsOn(page)).toEqual([]);
 });
