@@ -475,11 +475,15 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
     return (
       <>
         {home && heroShown && <HeroFiat fiat={fiat} duffs={heroShown.duffs} hidden={masked} settling={settling} />}
-        {pending && (
+        {pending && (discreet ? (
+          <span className="hero-pending" data-testid="hero-pending">
+            <AmountWords text={pending} unitName={unit} />
+          </span>
+        ) : (
           <button type="button" className="hero-pending" data-testid="hero-pending" onClick={() => setInfoPool(lone)}>
             <AmountWords text={pending} unitName={unit} />
           </button>
-        )}
+        ))}
       </>
     );
   };
@@ -583,7 +587,7 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
                     icon={POOL_ICON[row.pool]}
                     fiat={figure !== null && <FiatLine fiat={fiat} duffs={shown.shownDuffs(figure)} hidden={discreet && !fades} className="breakdown-fiat" testId={`breakdown-${row.pool}-fiat`} orZero />}
                     masked={fades ? { hidden: discreet, amount: figure !== null ? shown.masked() : slot.kind === "failed" ? null : undefined, subtitle: "" } : undefined}
-                    onOpen={() => setInfoPool(row.pool)}
+                    onOpen={discreet ? undefined : () => setInfoPool(row.pool)}
                   />
                 </Fragment>
               );
