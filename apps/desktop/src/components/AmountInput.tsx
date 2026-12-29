@@ -409,14 +409,17 @@ function Keypad({ host, onKey }: { host: HTMLElement; onKey: (key: string) => vo
           onPointerCancel={release}
           onClick={() => onKey(key)}
         >
-          {key === "delete" ? (
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M9 5h10.5A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5H9l-6-7 6-7Z" />
-              <path d="m12.5 9.5 5 5m0-5-5 5" />
-            </svg>
-          ) : (
-            key
-          )}
+          {/* What slides in: the key itself is in its place from the start, so an early tap gives its digit. */}
+          <span className="amount-key-face">
+            {key === "delete" ? (
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 5h10.5A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5H9l-6-7 6-7Z" />
+                <path d="m12.5 9.5 5 5m0-5-5 5" />
+              </svg>
+            ) : (
+              key
+            )}
+          </span>
         </button>
       ))}
     </div>,
