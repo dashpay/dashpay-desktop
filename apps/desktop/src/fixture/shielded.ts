@@ -4,7 +4,7 @@
 // with their quotes and grants, and the activity rows. A scenario switches the network off
 // (`active`), makes the next spend end unknown or refused, or the pool too small to withdraw from.
 
-import type { AppError, EarlierPayment, EarlierState, PaymentArrival, MovePurposeName, OutPoint, PurchaseIntent, PurchaseMove, TopUpIntent, UnshieldToPlatformOutcome, ContactPayQuoteInfo, PayoutStateName, TxCounterparty, PendingShield, ShieldedActivity, ShieldedSyncInfo, ShieldedAccount, ShieldedAddress, ShieldedScanProgress, ShieldedPendingReason, ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState, ShieldedStatus, UnrecordedSpend, UnresolvedSpend, HeldSpend, ShieldOutcome, ShieldPayee, FundAmount, ShieldQuote, MixedShieldQuote, Utxo, ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind } from "../api/generated/types";
+import type { AppError, EarlierPayment, EarlierState, PaymentArrival, MovePurposeName, OutPoint, PurchaseIntent, PurchaseMove, TopUpIntent, UnshieldToPlatformOutcome, ContactPayQuoteInfo, PayoutStateName, TxCounterparty, PendingShield, ShieldedActivity, ShieldedSyncInfo, ShieldedAccount, ShieldedAddress, ShieldedFundraising, ShieldedViewingKey, ShieldedScanProgress, ShieldedPendingReason, ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState, ShieldedStatus, UnrecordedSpend, UnresolvedSpend, HeldSpend, ShieldOutcome, ShieldPayee, FundAmount, ShieldQuote, MixedShieldQuote, Utxo, ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind } from "../api/generated/types";
 import { creditsToDuffs, SHIELDED_CODES, withoutPrivateDetails } from "../api/pending";
 import { EXP, experimentalOverride } from "../settings/experimental";
 import { coinJoinAccount, DRAIN_STEP, isCoinJoinCoin, mixerBusy, SHIELD_LOCK_INPUTS, SWEEP_MAX_INPUTS } from "./coinjoin";
@@ -73,6 +73,10 @@ export interface ShieldedWorld {
   /** The notes the balance is made of (credits): a spend is then priced per action, as the engine's
    * note selection prices it. Unset: one flat fee. */
   notes?: string[];
+  /** The notes the account has received, spent ones and change included (the fundraising count).
+   * Unset: one per Activity row that did not fail (a payment in or a shield brings a note, a payment
+   * out its change). Unknown while not `ready`. */
+  receivedNotes?: number;
   /** The notes of an identity's tip account, which a spend takes from after account 0's (credits each);
    * part of `balance`. */
   tipNotes?: string[];
@@ -189,6 +193,11 @@ export interface FixtureMove {
   /** The move's address is not the wallet's yet (a sync resolves it): a finish would refuse. */
   resolving?: boolean;
 }
+
+/** Dashfund's public test vector (`dashfund-view`): a testnet incoming viewing key and its address at
+ * diversifier index 1, the fundraising address (pinned in dw-engine `shielded_fundraising.rs`). */
+export const FUNDRAISING_KEY = "tdashivk1vx46806p6t3sswj6pqvykdys6v8xenq2gwuv8v4kue0gdqtvg3evvxmp09j5sdeesgurvk8uqy2p26cnw239hfxdjazdtpnf0sgwggcdshq3q";
+export const FUNDRAISING_ADDRESS = "tdash1zzutgzpgyatzyf0whmp70tc9p5nxsq762hh6wljwanqa3kenhn0kkkm2q39t4jkcjq7dxxqe4u7vt";
 
 /** The step of the shield `shieldUnknown` leaves possibly sent. */
 export const SHIELD_STEP = "shield/1/funding";
@@ -1229,6 +1238,18 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     // The viewing key's address: it reads once bound, before the first scan ends.
     if ((s.account ?? "bound") !== "bound") raise(SHIELDED_CODES.notSynced, "the fixture account's viewing key is not bound");
     return { address: s.address, account: 0 };
+  },
+  // The receive address's refusals, then the address at index 1 and the notes the key would show.
+  shielded_fundraising: ({ walletId }: { walletId: string }, ctx: Ctx): ShieldedFundraising => {
+    (SHIELDED_HANDLERS.shielded_receive_address as (a: { walletId: string }, c: Ctx) => ShieldedAddress)({ walletId }, ctx);
+    const s = ctx.world.pending.shielded!;
+    const receivedNotes = s.ready ? (s.receivedNotes ?? s.activity.filter((r) => r.status !== "failed").length) : null;
+    return { address: FUNDRAISING_ADDRESS, account: 0, diversifierIndex: 1, receivedNotes };
+  },
+  reveal_shielded_viewing_key: ({ walletId, grant }: { walletId: string; grant: string }, ctx: Ctx): ShieldedViewingKey => {
+    if (!checkGrant(ctx.world, grant, walletId, ["revealSecret"])) raise("platform.grant_invalid", "grant invalid");
+    useGrant(ctx.world, grant);
+    return { key: FUNDRAISING_KEY };
   },
   shielded_new_address: ({ walletId }: { walletId: string }, ctx: Ctx): ShieldedAddress => {
     refuseSpendsOff(ctx, walletId, "shielded_new_address");

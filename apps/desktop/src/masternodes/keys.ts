@@ -5,9 +5,9 @@
 
 import type { Backend } from "../api/backend";
 import type { MasternodeDetail, MasternodeKeyInfo, MasternodeKeyRoleName, RevealedMasternodeKey } from "../api/generated/types";
-import { LockModel } from "../onboarding/lock";
+import { GrantRevealModel, type RevealApi } from "../onboarding/grantReveal";
 import { isAppError } from "../api/backend";
-import { failureText, Model } from "../onboarding/model";
+import { failureText } from "../onboarding/model";
 import { mnErrorText } from "./model";
 
 export const KEY_ROLES: readonly MasternodeKeyRoleName[] = ["owner", "voting", "operator", "platform_node"];
@@ -70,10 +70,6 @@ export function knownMatches<L, D>(list: ReadState<L>, details: readonly ReadSta
   return { details: details.map((d) => d.data!), state: "done" };
 }
 
-type Api = Pick<Backend, "lockStatus" | "unlock" | "unlockMixingOnly" | "authorize" | "mnRevealKey" | "revokeGrant">;
-
-export type RevealStep = "loading" | "failed" | "hidden" | "working" | "shown";
-
 /** A keys call's error as a catalogued sentence: the masternodes table, else the shared one. */
 export function keysErrorText(e: unknown): string {
   if (!isAppError(e)) return failureText(e);
@@ -85,113 +81,13 @@ export function keysErrorText(e: unknown): string {
 }
 
 /** The one keypair whose secret may show. Dropped on hide, on another keypair, and on dispose. */
-export class KeyRevealModel extends Model {
-  step: RevealStep = "loading";
-  /** A passphrase is needed (encrypted vault). */
-  encrypted = true;
-  readonly lock: LockModel;
-  error: string | null = null;
-  secret: RevealedMasternodeKey | null = null;
-  #epoch = 0;
-  /** A grant issued and not yet known to be redeemed: dispose revokes it. */
-  #grant: string | null = null;
-
+export class KeyRevealModel extends GrantRevealModel<RevealedMasternodeKey> {
   constructor(
-    private readonly api: Api,
-    readonly walletId: string,
+    api: RevealApi & Pick<Backend, "mnRevealKey">,
+    walletId: string,
     readonly role: MasternodeKeyRoleName,
     readonly index: number,
   ) {
-    super();
-    this.lock = new LockModel(api);
-  }
-
-  async load() {
-    // Without the vault's state and its throttle, Reveal stays off (the lock policy is unknown).
-    try {
-      this.encrypted = (await this.api.lockStatus()).encrypted;
-      if (this.encrypted) await this.lock.load();
-    } catch (e) {
-      this.error = keysErrorText(e);
-      return this.#go("failed");
-    }
-    // The lock model keeps its own read's failure as a message rather than throwing.
-    if (this.encrypted && this.lock.lockState === null) {
-      this.error = this.lock.message ?? keysErrorText(null);
-      return this.#go("failed");
-    }
-    this.#go("hidden");
-  }
-
-  /** Checks the passphrase (ignored on an unencrypted vault) and shows the secret. */
-  async reveal(passphrase: string) {
-    if (this.step !== "hidden" || this.lock.working) return;
-    const epoch = this.#epoch;
-    this.error = null;
-    let grant: string | null = null;
-    const authorize = async (p: string) => {
-      const credential = this.encrypted ? ({ kind: "passphrase", passphrase: p } as const) : ({ kind: "unencrypted" } as const);
-      grant = (await this.api.authorize({ kind: "revealSecret" }, this.walletId, credential)).id;
-    };
-    let authorized: boolean;
-    if (this.encrypted) authorized = await this.lock.attempt(passphrase, authorize);
-    else {
-      this.#go("working");
-      authorized = await authorize("").then(
-        () => true,
-        (e) => {
-          // A reveal that Hide dropped leaves a newer one's state alone.
-          if (epoch === this.#epoch) this.error = keysErrorText(e);
-          return false;
-        },
-      );
-      if (!authorized && epoch === this.#epoch) this.#go("hidden");
-    }
-    if (!authorized || !grant) return this.changed();
-    if (epoch !== this.#epoch) return this.#revoke(grant);
-    this.#grant = grant;
-    this.#go("working");
-    try {
-      const secret = await this.api.mnRevealKey(this.walletId, this.role, this.index, grant);
-      // A newer reveal may hold the slot now; only this reveal's own grant is cleared.
-      if (this.#grant === grant) this.#grant = null;
-      if (epoch !== this.#epoch) return;
-      this.secret = secret;
-      this.#go("shown");
-    } catch (e) {
-      if (this.#grant === grant) this.#grant = null;
-      this.#revoke(grant);
-      if (epoch !== this.#epoch) return;
-      this.error = keysErrorText(e);
-      this.#go("hidden");
-    }
-  }
-
-  hide() {
-    this.#epoch++;
-    this.secret = null;
-    // A reveal still in flight is dropped, and its grant with it.
-    if (this.#grant) this.#revoke(this.#grant);
-    this.#grant = null;
-    // A failed load stays failed: hiding never turns Reveal on.
-    if (this.step !== "loading" && this.step !== "failed") this.#go("hidden");
-  }
-
-  /** The keypair closed, the sheet closed or the wallet changed: a reveal in flight is dropped. */
-  dispose() {
-    this.#epoch++;
-    this.secret = null;
-    // A reveal still in flight: its grant is revoked now, whether or not the call redeems it first.
-    if (this.#grant) this.#revoke(this.#grant);
-    this.#grant = null;
-  }
-
-  #revoke(grant: string) {
-    this.api.revokeGrant(grant).catch(() => {});
-  }
-
-  #go(step: RevealStep) {
-    this.step = step;
-    this.changed();
+    super(api, walletId, (grant) => api.mnRevealKey(walletId, role, index, grant), keysErrorText);
   }
 }

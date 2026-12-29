@@ -76,6 +76,7 @@ jobs:
           mapfile -t files <<< "$selected"
           ((${#files[@]} > 0)) || { echo "::error::no Playwright files selected for $MODE shard $SHARD/$SHARDS"; exit 1; }
           printf 'files=%s\n' "${files[*]}" >> "$GITHUB_OUTPUT"
+      # One worker per CPU: Playwright's default is half of them.
       - name: playwright test (Chromium, light and dark, axe, errors, lock report, security)
         env:
           CI: "1"
@@ -84,7 +85,7 @@ jobs:
         run: |
           read -r -a files <<< "$FILES"
           PLAYWRIGHT_BLOB_OUTPUT_DIR="blob-report/chromium" PLAYWRIGHT_BLOB_OUTPUT_NAME="report-chromium-$SHARD.zip" \
-            pnpm exec playwright test --project=chromium "${files[@]}" --reporter=list,blob --output "test-results/chromium"
+            pnpm exec playwright test --project=chromium --workers=100% "${files[@]}" --reporter=list,blob --output "test-results/chromium"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

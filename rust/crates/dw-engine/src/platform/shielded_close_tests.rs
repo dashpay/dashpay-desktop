@@ -1882,6 +1882,9 @@ mod status_lock_tests;
 #[path = "shielded_history_restart_tests.rs"]
 mod history_restart_tests;
 
+#[path = "shielded_fundraising_tests.rs"]
+mod fundraising_tests;
+
 #[path = "shielded_quit_tests.rs"]
 mod quit_tests;
 
