@@ -2412,8 +2412,9 @@ impl WalletHistory {
                 .insert(input.index, (input.value, input.address.clone()));
         }
         if record.context.block_info().is_some() {
-            let its = self.claimed.iter().filter(|(_, t)| **t == record.txid);
-            self.claims_ended.extend(its.map(|(coin, _)| *coin));
+            let its = (record.transaction.input.iter().map(|i| i.previous_output))
+                .filter(|coin| self.claimed.get(coin) == Some(&record.txid));
+            self.claims_ended.extend(its);
         }
         let outputs = self.own_outputs.entry(record.txid).or_default();
         for o in &record.output_details {
@@ -6052,6 +6053,33 @@ mod tests {
         // Mined again on the new chain.
         let again = merge_context(&h.txs[&locked].context, &in_block(9, 4));
         assert_eq!(again, in_block(9, 4));
+    }
+
+    /// Of a payment of two coins one is enough: a restart gives that one back.
+    #[test]
+    fn a_payments_claims_are_over_where_one_of_its_coins_comes_back() {
+        let coins = [1, 2].map(|n| OutPoint::new(Txid::from_byte_array([n; 32]), 0));
+        let inputs = coins.iter().map(|coin| input(coin.txid, 0)).collect();
+        let payment = tx(inputs, vec![out(5, &hash_addr(1))]);
+        let txid = payment.txid();
+        let mut h = WalletHistory {
+            loaded: true,
+            ..Default::default()
+        };
+        (h.txs).insert(txid, entry(payment.clone(), TransactionContext::Mempool));
+        h.claimed.extend(coins.map(|coin| (coin, txid)));
+        h.upsert(&record(&payment, bip44(), Vec::new(), 0), None);
+        h.take_out(&txid, false);
+        let by_another = |outpoint| BlockSpend {
+            outpoint,
+            height: 21,
+            block_hash: BlockHash::from_byte_array([3; 32]),
+            spender_txid: Txid::from_byte_array([9; 32]),
+        };
+        h.note_block_spends(&[by_another(coins[1])]);
+        assert!(h.claims_are_over(&txid), "the first one comes back");
+        h.note_block_spends(&[by_another(coins[0])]);
+        assert!(!h.claims_are_over(&txid), "another payment has both");
     }
 
     /// A payment back in its block keeps a lock that was heard while it was out of it.

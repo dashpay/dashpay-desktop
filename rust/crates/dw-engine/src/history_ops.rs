@@ -932,6 +932,9 @@ impl NetworkSession {
         let (persister, appdb) = (Arc::clone(&live.persister), Arc::clone(&live.appdb));
         let wallet_ids = ids.clone();
         let network = self.network.core_network();
+        let marks: HashMap<WalletId, _> = (ids.iter())
+            .map(|id| (*id, live.store.forks.seen(id.0)))
+            .collect();
         let loaded = tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             let mut fault = fault;
@@ -1317,9 +1320,10 @@ impl NetworkSession {
                 stale
             });
             if !stale_forks.is_empty() {
-                let appdb = Arc::clone(&live.appdb);
+                let (appdb, forks) = (Arc::clone(&live.appdb), Arc::clone(&live.store.forks));
+                let marks = marks.get(&wallet).cloned().unwrap_or_default();
                 tokio::task::spawn_blocking(move || {
-                    crate::fork_marks::clear(&appdb, wallet, &stale_forks)
+                    forks.clear(&appdb, wallet.0, &stale_forks, &marks)
                 });
             }
             sends.push((
@@ -1926,7 +1930,9 @@ impl NetworkSession {
     /// there. Returns whether any changed.
     pub(crate) async fn settle_fork_marks(&self, wallet: WalletId) -> bool {
         let mut changed: Vec<Txid> = Vec::new();
-        let mut held = loop {
+        let (held, marks) = loop {
+            // Before the history and the headers: a mark written from here on stays.
+            let marks = (self.live()).map(|live| live.store.forks.seen(wallet.0));
             let (replacements, in_blocks, demoted, spent) =
                 (self.hub.history).read_wallet(&wallet, |h| {
                     let candidates = (h.fork_demoted_blocks(), h.spent_in_blocks());
@@ -1938,7 +1944,7 @@ impl NetworkSession {
                     )
                 });
             if in_blocks.is_empty() && demoted.is_empty() && spent.is_empty() {
-                break Vec::new();
+                break (Vec::new(), marks);
             }
             let mut replaced = Vec::new();
             for block in in_blocks {
@@ -1974,21 +1980,21 @@ impl NetworkSession {
                 true
             });
             if settled {
-                break demoted.iter().map(|b| b.0).collect::<Vec<Txid>>();
+                break (demoted.iter().map(|b| b.0).collect::<Vec<Txid>>(), marks);
             }
         };
         if changed.is_empty() {
             return false;
         }
         self.hub.pump.mark_history(wallet, Some(&changed));
-        if let Ok(appdb) = self.live().map(|live| Arc::clone(&live.appdb)) {
-            // One that left its block again meanwhile has a new mark.
-            let _marks = self.fork_marks.lock().await;
-            (self.hub.history).read(&wallet, |txs| {
-                held.retain(|t| (txs.get(t)).is_some_and(|e| e.context.block_info().is_some()));
-            });
-            let clear = move || crate::fork_marks::clear(&appdb, wallet, &held);
-            if let Err(error) = tokio::task::spawn_blocking(clear).await {
+        if let (Ok(marks), Ok(live)) = (marks, self.live()) {
+            let (appdb, forks) = (Arc::clone(&live.appdb), Arc::clone(&live.store.forks));
+            drop(live);
+            let clear = move |db: &AppDb| {
+                forks.clear(db, wallet.0, &held, &marks);
+                Ok(())
+            };
+            if let Err(error) = crate::coins::appdb_job(appdb, clear).await {
                 tracing::warn!(%wallet, %error, "the marks of records back in their block stay");
             }
         }

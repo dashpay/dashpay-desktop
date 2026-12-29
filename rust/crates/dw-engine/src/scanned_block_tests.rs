@@ -1941,6 +1941,68 @@ fn the_repair_of_a_platform_funding_leaves_a_payment_that_may_be_in_a_block() {
     assert!(repair(&session).unwrap().contains(&txid));
 }
 
+/// A payment that leaves its block again while it is being put back shows as Pending after a
+/// restart; one that stays does not.
+#[test]
+fn a_payment_that_leaves_its_block_again_is_pending_after_a_restart() {
+    for leaves_again in [true, false] {
+        put_back(leaves_again);
+    }
+}
+
+fn put_back(leaves_again: bool) {
+    use platform_wallet::changeset::{CoreChangeSet, PlatformWalletChangeSet};
+    let (_dir, engine, session, id, txid) = left_over();
+    let session = reopen(&engine, session);
+    for height in FUNDED_AT..=TIP + 1 {
+        mined(&engine, &session, id, height, vec![foreign()]);
+    }
+    super::own_spend_disk_tests::eventually("the scan is back", || {
+        reached(&engine, &session, id).is_none()
+    });
+    headers(&session, SyncState::Synced);
+    let demoted = (session.hub.history).read_wallet(&id, |h| h.fork_demoted_blocks());
+    let [(_, height, stored)] = demoted[..] else {
+        panic!("{demoted:?}");
+    };
+    let marked = |session: &NetworkSession| {
+        let appdb = Arc::clone(&session.live().unwrap().appdb);
+        (crate::fork_marks::load(&appdb, id).unwrap()).contains_key(&txid)
+    };
+    let block = |session: &NetworkSession| {
+        let entry = session.hub.history.get(&id, &txid).unwrap();
+        entry.context.block_info().map(|b| b.height())
+    };
+    assert!(marked(&session));
+    header_chain(&session, &[(height, stored)]);
+    let pause = Arc::new(crate::coins::TestPause::default());
+    let _release = crate::held_writes::ReleaseOnDrop(Arc::clone(&pause));
+    let s = Arc::clone(&session);
+    let settles = async move { s.settle_fork_marks(id).await };
+    let settles =
+        (session.rt).spawn(crate::coins::HOLD_APPDB_JOB.scope(Arc::clone(&pause), settles));
+    assert!(pause.wait_reached(std::time::Duration::from_secs(20)));
+    assert_eq!(block(&session), Some(height), "it is back");
+    if leaves_again {
+        let core = CoreChangeSet {
+            block_spends_truncated_above: Some(height - 1),
+            ..Default::default()
+        };
+        let cut = PlatformWalletChangeSet {
+            core: Some(core),
+            ..Default::default()
+        };
+        let live = session.live().unwrap();
+        live.store.forks.before_store(id.0, &cut).unwrap();
+    }
+    pause.release.notify_one();
+    assert!(engine.block_on(settles).unwrap());
+    assert_eq!(marked(&session), leaves_again);
+    let session = reopen(&engine, session);
+    let left = (!leaves_again).then_some(height);
+    assert_eq!(block(&session), left, "leaves again {leaves_again}");
+}
+
 /// When a session compares a wallet's blocks once those above [`FORK`] were
 /// replaced: before anything but the new headers tells of dash-spv's step back,
 /// between that and the new blocks, while they are being stored, or after them.

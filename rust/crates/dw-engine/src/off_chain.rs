@@ -715,12 +715,14 @@ impl Closed<'_> {
         if holds.iter().any(|e| Some(e.block()) == scanned) {
             more.push((local, crate::scanned_block::KEY.into(), None));
         }
+        // Before and after: the marks go with the rest of what is stored here.
+        (self.forks).note_marked(wallet.0, records.iter().map(|r| r.0));
         (self.replay)
             .go_back(wallet, from, known.stored, more)
             .await?;
+        (self.forks).note_marked(wallet.0, records.iter().map(|r| r.0));
         *found = false;
         crate::chain_files::cut(self.data_dir, "off_chain.stored")?;
-        (self.forks).note_marked(wallet.0, records.iter().map(|r| r.0));
         Ok(settled)
     }
 }
@@ -1036,15 +1038,9 @@ impl NetworkSession {
         let known = appdb_job(Arc::clone(&live.appdb), known).await?;
         locked.extend(known.iter().filter(|(_, m)| m.locked).map(|(t, _)| *t));
         let marks = crate::fork_marks::writes(&records, &locked);
-        let _marks = self.fork_marks.lock().await;
-        let write = move |db: &AppDb| {
-            let marks: Vec<_> = (marks.iter())
-                .map(|(key, value)| (key.as_str(), value.as_deref()))
-                .collect();
-            db.set_settings_durable(&wallet.to_string(), &marks)
-        };
+        let forks = Arc::clone(&live.store.forks);
+        let write = move |db: &AppDb| forks.mark(db, wallet.0, &marks, txids.into_iter());
         appdb_job(Arc::clone(&live.appdb), write).await?;
-        (live.store.forks).note_marked(wallet.0, txids.into_iter());
         let out = history.with_wallet(wallet, |h| h.take_out_stored(&records, &locked));
         self.hub.pump.mark_history(wallet, Some(&out));
         self.hub.claim_replaced(wallet);

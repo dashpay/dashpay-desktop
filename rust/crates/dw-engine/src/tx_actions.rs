@@ -3478,6 +3478,7 @@ impl NetworkSession {
                             &proof,
                             core,
                             &settled,
+                            |_| false,
                         ))
                         .await,
                     )
@@ -3978,6 +3979,8 @@ impl NetworkSession {
             }) {
                 return Err(EngineError::TxActionRefused(refusal));
             }
+            // A drop's are dead: the network refuses a resume's send of one.
+            let to_choose = dead_drop.is_none();
             let (planned, overridden) = self
                 .plan_abandon(
                     wallet,
@@ -3986,6 +3989,7 @@ impl NetworkSession {
                     &proof,
                     &info.core_wallet,
                     &settled,
+                    |planned| to_choose && funds_a_pending_lock(&locks, |t| planned.contains(t)),
                 )
                 .await?;
             let taken_along = |t: &Txid| *t == root || planned.contains(t);
@@ -4002,8 +4006,7 @@ impl NetworkSession {
                     TxActionRefusal::PlatformFunding,
                 ));
             }
-            // A drop's are dead: the network refuses a resume's send of one.
-            if dead_drop.is_none() && funds_a_pending_lock(&locks, |t| planned.contains(t)) {
+            if to_choose && funds_a_pending_lock(&locks, |t| planned.contains(t)) {
                 return Err(EngineError::TxActionRefused(
                     TxActionRefusal::PlatformFunding,
                 ));
@@ -6136,6 +6139,7 @@ impl NetworkSession {
     /// txids key-wallet would abandon, and the coins the ChainLock
     /// exception releases (`None` without it). Refuses as the abandon
     /// would.
+    #[expect(clippy::too_many_arguments, reason = "one plan's evidence")]
     async fn plan_abandon(
         &self,
         wallet: WalletId,
@@ -6144,6 +6148,7 @@ impl NetworkSession {
         proof: &ChainProof,
         core: &ManagedWalletInfo,
         settled: &Settled,
+        funds_a_lock: impl Fn(&BTreeSet<Txid>) -> bool,
     ) -> Result<(BTreeSet<Txid>, Option<Vec<OutPoint>>), EngineError> {
         let mut trial = core.clone();
         let planned = abandon_with(&mut trial, root, descendants);
@@ -6223,9 +6228,12 @@ impl NetworkSession {
                 ));
             }
         }
-        // Last: a restart lifts none of the others.
+        // Last: a restart lifts none of the others, nor a Platform funding.
         if over {
-            return Err(EngineError::TxActionRefused(TxActionRefusal::RescanFirst));
+            return Err(EngineError::TxActionRefused(match funds_a_lock(&planned) {
+                true => TxActionRefusal::PlatformFunding,
+                false => TxActionRefusal::RescanFirst,
+            }));
         }
         Ok((planned, overridden))
     }

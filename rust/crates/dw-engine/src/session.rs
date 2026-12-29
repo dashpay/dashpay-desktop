@@ -641,10 +641,6 @@ pub struct NetworkSession {
     /// (`crate::scanned_block`, `crate::off_chain`): the loop, a close and an
     /// open would undo each other's.
     pub(crate) scanned_blocks: tokio::sync::Mutex<()>,
-    /// Held while a comparison marks the payments a fork took out of their block, and the
-    /// history with them, and while the marks of those back in theirs are cleared
-    /// (`crate::fork_marks`).
-    pub(crate) fork_marks: tokio::sync::Mutex<()>,
     /// Tests: how often SPV was started again by itself.
     #[cfg(test)]
     pub(crate) spv_revived: AtomicU64,
@@ -1334,7 +1330,6 @@ impl NetworkSession {
             #[cfg(test)]
             spv_ended: std::sync::atomic::AtomicBool::new(false),
             scanned_blocks: tokio::sync::Mutex::default(),
-            fork_marks: tokio::sync::Mutex::new(()),
             #[cfg(test)]
             spv_revived: AtomicU64::new(0),
             #[cfg(test)]
