@@ -30,14 +30,34 @@ export type ShieldedApi = Pick<
   "shieldFromCore" | "resumeShield" | "shieldedSend" | "unshieldToCore" | "unshieldToPlatform" | "shieldedMove" | "shieldedMoveFinish" | "shieldedMoveDismiss" | "platformAddressesSync" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly"
 > & Partial<Pick<Backend, "dashpayTipAddresses" | "shieldedStatus">>;
 
-/** What the user sees before a payment is finished whose recipient was paid again since, or may have been. */
+/** Where a username receives, seen from the address an open payment to them goes to: at `another` one, `nowhere` in
+ * Shielded any more, or `unread`, not known. */
+export type ReceivesNow = "another" | "nowhere" | "unread";
+
+/** How long a Finish waits for where its recipient receives now. */
+export const LOOK_UP_MS = 5_000;
+
+/** What the user sees before a payment is finished whose recipient was paid again since, or may have been, or no longer
+ * receives at its address, or may not. */
 export interface FinishReview {
   /** What its recipient gets; `null` where that is not known. */
   duffs: number | null;
-  since: PaidSince;
+  since: PaidSince | null;
+  /** Unset for an address they still receive at, and for a payment to an address alone. */
+  receives?: ReceivesNow;
   /** They were paid again after the last review; one with missing details may have gone elsewhere. */
   changed: boolean;
   /** What the approval's own step says of it. */
+  named: NamedRequest;
+}
+
+/** The payment a Finish pays, as its button's list has it. */
+export interface FinishedPayment {
+  duffs: number | null;
+  since?: PaidSince;
+  /** The username it was made to, and what the lookup said of them. */
+  user?: Pick<TipRecipient, "identity" | "username">;
+  receives?: ReceivesNow;
   named: NamedRequest;
 }
 
@@ -822,14 +842,49 @@ export class ShieldedFlow extends Model {
     this.changed();
   }
 
+  /** The open payment whose Finish looks up where its recipient receives now: its button is busy meanwhile. */
+  looking: string | null = null;
+
+  /** Where the user a payment to `address` was made to receives now: `same`, or what its review says of it. `dropped`
+   * once nobody waits for it any more (`stopLooking`). */
+  async lookUp(txid: string, user: Pick<TipRecipient, "identity" | "username">, address: string): Promise<ReceivesNow | "same" | "dropped"> {
+    const look = (this.#look = {});
+    this.looking = txid;
+    this.changed();
+    let timer!: ReturnType<typeof setTimeout>;
+    const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), LOOK_UP_MS)));
+    const published = Promise.resolve(this.api.dashpayTipAddresses?.(this.walletId, user.identity, user.username)).catch(() => undefined);
+    const now = await Promise.race([published, late]);
+    clearTimeout(timer);
+    if (this.#look !== look) return "dropped";
+    this.stopLooking();
+    if (!now) return "unread";
+    if (now.shielded === address) return "same";
+    return now.shielded ? "another" : "nowhere";
+  }
+
+  #look: object | null = null;
+
+  /** The sheet or page that asked is left, or the flow is used for something else: the answer is not waited for. */
+  stopLooking() {
+    if (this.#look === null) return;
+    this.#look = null;
+    this.looking = null;
+    this.changed();
+  }
+
   /** Finishes the lock `txid` that was not applied: a grant of one duff (its one-time key), no confirm.
    * `recipientName`: the username a payment to `recipient` was sent to, which its result names. */
-  async resume(txid: string, recipient?: string, paymentPlan?: string, recipientName?: string, payment?: { duffs: number | null; since?: PaidSince; named: NamedRequest }): Promise<void> {
+  async resume(txid: string, recipient?: string, paymentPlan?: string, recipientName?: string, payment?: FinishedPayment): Promise<void> {
     if (!!recipient !== !!paymentPlan) return;
     this.decideFinish(false);
     this.open = true;
     if (this.running) return this.changed();
-    const reviewed = (duffs: number | null, since: PaidSince | undefined, changed: boolean) => since && { duffs, since, changed, named: payment!.named };
+    let receives = payment?.receives;
+    const reviewed = (duffs: number | null, since: PaidSince | undefined, changed: boolean): FinishReview | undefined => {
+      const { named } = payment!;
+      return since || receives ? { duffs, since: since ?? null, ...(receives && { receives }), changed, named } : undefined;
+    };
     let [seen, plan] = [payment && reviewed(payment.duffs, payment.since, false), paymentPlan];
     for (;;) {
       this.kind = "resume";
@@ -842,15 +897,25 @@ export class ShieldedFlow extends Model {
       await this.run({ maxDuffs: 1, maxCredits: "0" });
       const step = (): ShieldedStep => this.step;
       if (!payment || step() !== "refused" || !isCode(this.error, SHIELDED_CODES.paidSince)) return;
-      // What came after the payment has changed: it is reviewed again, or, with nothing left to show, approved again.
-      const now = refusedFor(this.error);
+      // What came after the payment has changed: it is reviewed again, with where they receive by now, or, with nothing left
+      // to show, approved again. Until that is known nothing is said of it.
+      const [asked, refusal, now] = [this.request, this.error as object, refusedFor(this.error)];
+      if (payment.user && recipient && this.open && now && now.paymentPlan !== plan) {
+        this.step = "running";
+        this.error = null;
+        this.changed();
+        const looked = await this.lookUp(txid, payment.user, recipient);
+        receives = looked === "same" ? undefined : looked === "dropped" ? "unread" : looked;
+        if (this.request !== asked || step() !== "running") return;
+      }
       if (!this.open || !now || now.paymentPlan === plan) {
         this.step = this.open ? "refused" : "form";
-        this.error = this.open ? { ...(this.error as object), code: SHIELDED_CODES.paidSinceUnread } : null;
+        this.error = this.open ? { ...refusal, code: SHIELDED_CODES.paidSinceUnread } : null;
         return this.changed();
       }
-      // One whose details were missing may be the one that is known now: then nothing was paid since the review.
-      seen = reviewed(now.delivers, now.paidSince ?? undefined, !!seen && !seen.since.unnamed && !!now.paidSince && now.paidSince.count > seen.since.count);
+      // One whose details were missing may be the one that is known now, and a review that said nothing of later ones may
+      // not have known them: then nothing was paid since the review.
+      seen = reviewed(now.delivers, now.paidSince ?? undefined, !!seen?.since && !seen.since.unnamed && !!now.paidSince && now.paidSince.count > seen.since.count);
       plan = now.paymentPlan;
       if (!seen) this.grants.name(payment.named);
     }
@@ -861,6 +926,7 @@ export class ShieldedFlow extends Model {
 
   /** The review's "Finish payment", or its "Go back" (closing it is the same). */
   decideFinish(go: boolean) {
+    this.stopLooking();
     const decide = this.#decide;
     this.#decide = null;
     if (!decide) return;

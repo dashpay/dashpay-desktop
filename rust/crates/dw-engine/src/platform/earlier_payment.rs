@@ -124,11 +124,15 @@ pub(super) async fn note_sent(session: &NetworkSession, wallet: WalletId, txid: 
 
 /// The answers `kept` under a [`said_key`]; none where that does not read.
 fn read_said(kept: Option<&str>) -> Vec<PaymentAnswer> {
-    let read = kept.map(serde_json::from_str).transpose();
+    let read = try_said(kept);
     if let Err(error) = &read {
         tracing::warn!(%error, "what the user said of a payment does not read");
     }
-    read.ok().flatten().unwrap_or_default()
+    read.unwrap_or_default()
+}
+
+fn try_said(kept: Option<&str>) -> Result<Vec<PaymentAnswer>, serde_json::Error> {
+    Ok((kept.map(serde_json::from_str).transpose()?).unwrap_or_default())
 }
 
 /// Whom a payment is to.
@@ -949,7 +953,7 @@ pub(super) async fn answer(
         return Err(pool::journal_unread(session));
     }
     if lib.recorded_settled().await?.contains(&txid) {
-        return shown(session, wallet, txid).await;
+        return Ok(shown(session, wallet, txid).await);
     }
     let address = pool::payment_recipient(session, wallet, txid)
         .await?
@@ -968,7 +972,7 @@ pub(super) async fn answer(
     .collect();
     match look(session, wallet, lib, &open, true, until).await.first() {
         // Without one: its note was linked, and only the settling is missing.
-        Some(Found::Arrived) | None => return shown(session, wallet, txid).await,
+        Some(Found::Arrived) | None => return Ok(shown(session, wallet, txid).await),
         Some(Found::Used) => {}
         Some(Found::Unused | Found::Refused) => {
             return Err(ShieldedError::EarlierOpen {
@@ -986,16 +990,19 @@ pub(super) async fn answer(
     Ok(PaymentArrival::Said)
 }
 
-/// The payment by lock `txid` arrived: an answer that it didn't is corrected.
-async fn shown(
-    session: &NetworkSession,
-    wallet: WalletId,
-    txid: Txid,
-) -> Result<PaymentArrival, ShieldedError> {
-    if (said_of(session, wallet, txid).await).is_some_and(|said| !said.arrived) {
-        keep(session, wallet, txid, true).await?;
+/// The payment by lock `txid` arrived, and that is proved: it is always told.
+/// An answer that it didn't is corrected, and one that can't be read is
+/// written over. Where that fails too, a later payment may say it once more.
+async fn shown(session: &NetworkSession, wallet: WalletId, txid: Txid) -> PaymentArrival {
+    let kept = session
+        .appdb_op(move |db| db.setting(&scope(wallet), &said_key(txid)))
+        .await;
+    let stands = (kept.ok()).and_then(|kept| try_said(kept.as_deref()).ok());
+    let stands = stands.is_some_and(|said| said.last().is_none_or(|said| said.arrived));
+    if !stands && let Err(error) = keep(session, wallet, txid, true).await {
+        tracing::warn!(%txid, %error, "that a payment arrived could not be kept");
     }
-    Ok(PaymentArrival::Shown)
+    PaymentArrival::Shown
 }
 
 /// Adds an answer to those kept of the payment by lock `txid`.

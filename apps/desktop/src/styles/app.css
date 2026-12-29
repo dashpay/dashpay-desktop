@@ -8849,17 +8849,17 @@ button.bell-row-open:focus-visible {
 }
 
 /* A button that asks the network before it goes on: its spinner stands over its label, so its box stays. */
-.registration-asks[data-busy] {
+.asks-network[data-busy] {
   position: relative;
 }
 
-.registration-asks[data-busy] > .dash-button-spinner {
+.asks-network[data-busy] > .dash-button-spinner {
   position: absolute;
   inset: 0;
   margin: auto;
 }
 
-.registration-asks[data-busy] > :not(.dash-button-spinner) {
+.asks-network[data-busy] > :not(.dash-button-spinner) {
   opacity: 0;
 }
 

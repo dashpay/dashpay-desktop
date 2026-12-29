@@ -16,6 +16,8 @@ async function seed(page: Page, username = LONG, checking = false) {
     ([address, txid, identity, username, checking]) => {
       const f = window.__dwFixture!;
       const s = f.world.pending.shielded!;
+      // They still receive at the address it goes to: nothing more is asked before it is finished.
+      f.world.dashpay.tips![identity] = { ...f.world.dashpay.tips![identity], shielded: address };
       const user = { identity, username, displayName: null, avatarUrl: null };
       s.pendingShields.push({ txid, duffs: 1_000_000, recipient: address, paymentPlan: `resume:${txid}:${address}:1000000`, proved: true, consumptionUnknown: checking, recipientUser: user });
       s.activity = [{ id: "paid-user", kind: "sent", direction: "out", credits: "99000000000", feeCredits: "1000000000", counterparty: address, memo: null, blockHeight: 1_200_200, status: "confirmed", createdAt: Math.floor(Date.now() / 1000), paidFromCore: true, contact: user }, ...s.activity];

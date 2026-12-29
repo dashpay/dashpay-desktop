@@ -92,7 +92,7 @@ export type NoticeRowProps = {
   details?: { title: string; testId: string; body: (close: () => void) => ReactNode; onClose?: () => void };
   /** An action that may sign or send at once: its own button, and the row itself opens nothing. While it
    * is off, why is said on the row's second line, in the caption's place. */
-  action?: { label: string; testId: string; run: () => void; disabled?: boolean; why?: string | null };
+  action?: { label: string; testId: string; run: () => void; busy?: boolean; disabled?: boolean; why?: string | null };
   onDismiss?: (event: MouseEvent<HTMLButtonElement>) => void;
   dismissTestId?: string;
   dismissLabel?: string;
@@ -144,15 +144,16 @@ export function NoticeRow({ testId, icon, tone, title, titleTestId, caption, onO
         <DashButton
           variant="tintedBlue"
           size="small"
-          className="home-notice-action"
+          className="home-notice-action asks-network"
           data-testid={action.testId}
+          busy={action.busy}
           disabled={action.disabled}
           why={why}
           whyId={why ? `${titleId} ${whyId}` : undefined}
           aria-describedby={caption ? `${titleId} ${captionId}` : titleId}
           onClick={action.run}
         >
-          {action.label}
+          <span>{action.label}</span>
         </DashButton>
       )}
     </>

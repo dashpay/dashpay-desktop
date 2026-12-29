@@ -1215,43 +1215,51 @@ fn a_core_order_answers_a_shielded_purchase() {
 
 #[test]
 fn a_purchase_refused_for_its_network_is_placed_as_a_core_order() {
-    let (base, server) = mock(vec![
-        listing(500),
-        (422, json!({ "code": "VALIDATION_ERROR", "fields": { "network": "not available" } }).to_string()),
-        ok(ECHO.into()),
-    ]);
-    let (demo, wallet, _) = wallet(base, false);
-    let order = buy(&demo, wallet, CardsRelayNetwork::Shielded).unwrap();
-    assert_eq!(order.network, CardsRelayNetwork::Core);
-    assert_eq!(order.invoice.unwrap().address(), REGTEST_ADDR);
-    let seen = server.join().unwrap();
-    assert_eq!(seen[1].json()["network"], "shielded");
-    assert!(seen[2].json().get("network").is_none());
-    assert_ne!(seen[1].header("idempotency-key"), seen[2].header("idempotency-key"));
+    for refusal in [
+        json!({ "code": "VALIDATION_ERROR", "fields": { "network": "not available" } }),
+        json!({ "code": "CRYPTO_UNAVAILABLE" }),
+    ] {
+        let (base, server) = mock(vec![listing(500), (422, refusal.to_string()), ok(ECHO.into())]);
+        let (demo, wallet, _) = wallet(base, false);
+        let order = buy(&demo, wallet, CardsRelayNetwork::Shielded).unwrap();
+        assert_eq!(order.network, CardsRelayNetwork::Core);
+        assert_eq!(order.invoice.unwrap().address(), REGTEST_ADDR);
+        let seen = server.join().unwrap();
+        assert_eq!(seen[1].json()["network"], "shielded");
+        assert!(seen[2].json().get("network").is_none());
+        assert_ne!(seen[1].header("idempotency-key"), seen[2].header("idempotency-key"));
+    }
 }
 
-/// `SHIELDED_ON_MAINNET` alone decides both what a purchase there asks for
-/// and what the page is told of a listing.
 #[test]
-fn an_order_on_mainnet_is_paid_from_shielded_only_where_the_switch_is_on() {
-    let on = SHIELDED_ON_MAINNET;
-    let created = if on {
-        json!({ "network": "shielded", "paymentUrls": { "DASH.SHIELDED": format!("dash:{MAINNET_SHIELDED}?amount=0.12345678") } })
-    } else {
-        json!({ "network": "core", "paymentUrls": { "DASH.DASH": "dash:Xs6DNcUzKPYSvDDxpwFdDpGk4kNqhnUQ1T?amount=0.12345678" } })
-    };
+fn a_purchase_refused_on_both_networks_says_so() {
+    let refused = || (422, json!({ "code": "CRYPTO_UNAVAILABLE" }).to_string());
+    let (base, server) = mock(vec![listing(500), refused(), refused()]);
+    let (demo, wallet, _) = wallet(base, false);
+    let error = buy(&demo, wallet, CardsRelayNetwork::Shielded).err().unwrap();
+    assert!(error.message.contains("can't take Dash payments right now"), "{}", error.message);
+    server.join().unwrap();
+}
+
+#[test]
+fn an_order_on_mainnet_is_paid_from_shielded() {
+    let created = json!({
+        "network": "shielded",
+        "paymentUrls": { "DASH.SHIELDED": format!("dash:{MAINNET_SHIELDED}?amount=0.12345678") },
+    });
     let (base, server) = mock(vec![listing(500), listing(500), ok(format!("{ECHO}{created}"))]);
     let demo = launched_on_mainnet();
     demo.ok("open_network", json!({}));
     let (demo, wallet, _) = wallet_in(demo, base, false, now());
     let listed = block(cardsrelay_merchant(&demo.state(), MERCHANT.into(), "Mock".into())).unwrap();
-    assert_eq!(listed.shielded, on);
+    assert!(listed.shielded);
     let current = receive_address(&demo, wallet);
     let order = buy(&demo, wallet, CardsRelayNetwork::Shielded).unwrap();
-    assert_eq!(order.network == CardsRelayNetwork::Shielded, on);
-    assert_eq!(order.refund_address.as_deref() != Some(current.as_str()), on);
+    assert_eq!(order.network, CardsRelayNetwork::Shielded);
+    assert_eq!(order.invoice.unwrap().address(), MAINNET_SHIELDED);
+    assert_ne!(order.refund_address.as_deref(), Some(current.as_str()));
     let seen = server.join().unwrap();
-    assert_eq!(seen[2].json().get("network").is_some_and(|n| n == "shielded"), on);
+    assert_eq!(seen[2].json()["network"], "shielded");
 }
 
 #[test]

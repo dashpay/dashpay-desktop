@@ -44,7 +44,7 @@ import {
   type CardAction,
   type RecoveryModel,
 } from "../recovery/model";
-import { SHIELDED_COPY as S, shieldedErrorText, shieldedFor, type ShieldedFlow } from "../shielded/flow";
+import { SHIELDED_COPY as S, shieldedErrorText, shieldedFor, type ReceivesNow, type ShieldedFlow } from "../shielded/flow";
 import { shieldedSyncing, shieldedWait, shieldedWaitText } from "../shielded/syncing";
 import { hidePaymentLine, paymentLineHidden } from "../transfer/hiddenPayments";
 import { amountNamed, inFlightDuffs, LATE_MS, paysOther, pendingFinisherFor, type PendingKind, type PendingTransfer, type UserFinish } from "../transfer/pendingFinish";
@@ -176,10 +176,11 @@ export function usePendingAmounts(walletId: string): { amounts: Record<Pool, num
 
 /** Why a Finish the user taps can't run now: the wallet's keys are not here, the flow runs another call, holds a result not seen yet
  * (a finish would replace it), or Shielded is still syncing. `null` when it can. */
-function finishWhy(kind: PendingKind, shielded: ShieldedFlow, fund: PlatformFundFlow, syncing: string | null, keyless: boolean): string | null {
+function finishWhy({ kind, txid }: Pick<PendingTransfer, "kind" | "txid">, shielded: ShieldedFlow, fund: PlatformFundFlow, syncing: string | null, keyless: boolean): string | null {
   if (keyless) return t("home.keysFirst");
   const flow = kind === "shielded" ? shielded : fund;
-  if (flow.running || flow.quietRunning) return kind === "shielded" ? S.card.why.busy : F.card.busy;
+  const looksUpAnother = kind === "shielded" && shielded.looking !== null && shielded.looking !== txid;
+  if (flow.running || flow.quietRunning || looksUpAnother) return kind === "shielded" ? S.card.why.busy : F.card.busy;
   if (flow.unseen) return kind === "shielded" ? S.unseen : F.unseen;
   return kind === "shielded" ? syncing : null;
 }
@@ -197,13 +198,26 @@ const pendingWords = (p: PendingTransfer, exact: (duffs: number) => string): Ste
   };
 };
 
-async function visibleFinish(p: PendingTransfer, shielded: ShieldedFlow, fund: PlatformFundFlow, said: StepSummary): Promise<UserFinish | null> {
-  const { kind, txid } = p;
+async function visibleFinish(pressed: PendingTransfer, { shielded, fund, finisher }: ReturnType<typeof useFlows>, words: (p: PendingTransfer) => StepSummary, opens?: () => void): Promise<UserFinish | null> {
+  const { kind, txid } = pressed;
   const flow = kind === "shielded" ? shielded : fund;
   if (flow.running) return null;
+  shielded.stopLooking();
+  let receives: ReceivesNow | undefined;
+  if (kind === "shielded" && pressed.recipient && pressed.recipientUser) {
+    const now = await shielded.lookUp(txid, pressed.recipientUser, pressed.recipient);
+    if (now === "dropped" || flow.running) return null;
+    if (now !== "same") receives = now;
+  }
+  // As it is listed now: another payment to them may have been made meanwhile.
+  const p = finisher.transfers.find((x) => x.kind === kind && x.txid === txid) ?? pressed;
+  // Whom it pays can't be read any more: its row says so.
+  if (p.recipient !== pressed.recipient) return null;
+  opens?.();
+  const said = words(p);
   // Pressed on a row of another sheet (a balance's, Home's): the request names that row's transfer.
   flow.grants.name(namedElsewhere(said));
-  if (kind === "shielded") await shielded.resume(txid, p.recipient ?? undefined, p.paymentPlan ?? undefined, recipientName(p), { duffs: amountNamed(p) ?? null, since: p.paidSince, named: namedElsewhere(said) });
+  if (kind === "shielded") await shielded.resume(txid, p.recipient ?? undefined, p.paymentPlan ?? undefined, recipientName(p), { duffs: amountNamed(p) ?? null, since: p.paidSince, ...(p.recipientUser && { user: p.recipientUser }), receives, named: namedElsewhere(said) });
   else await fund.resume(txid);
   if (flow.step === "refused") return { kind: "refused", error: flow.error, ran: true };
   if (flow.step !== "done") return null;
@@ -211,10 +225,16 @@ async function visibleFinish(p: PendingTransfer, shielded: ShieldedFlow, fund: P
   return fund.outcome ? { kind: "ran", outcome: fund.outcome } : null;
 }
 
+/** A Finish still looking up where its recipient receives ends with the sheet or page it was pressed in. */
+function useLookUpEnds(shielded: ShieldedFlow) {
+  useEffect(() => () => shielded.stopLooking(), [shielded]);
+}
+
 /** The user's Finish of the open payment `txid` from another screen that hosts the Shielded sheet, and why it
  * can't run now. */
 export function useFinishPayment(walletId: string, network: NetworkInfo) {
   const { shielded, fund, finisher, transfers } = usePending(walletId);
+  useLookUpEnds(shielded);
   const fmt = useFormats(network);
   const syncing = shieldedWaitText(useShieldedStatus(walletId).data);
   const keyless = useKeyless(walletId);
@@ -222,10 +242,12 @@ export function useFinishPayment(walletId: string, network: NetworkInfo) {
   return {
     /** Its Finish first shows that the recipient was paid again since, and pays the address `to`. */
     reviews: (txid: string, to: string | null) => !!of(txid)?.paidSince && of(txid)?.recipient === to,
-    why: (txid: string) => (of(txid) ? finishWhy("shielded", shielded, fund, syncing, keyless) : t("pay.earlier.checking")),
-    run: (txid: string) => {
+    why: (txid: string) => (of(txid) ? finishWhy({ kind: "shielded", txid }, shielded, fund, syncing, keyless) : t("pay.earlier.checking")),
+    busy: (txid: string) => shielded.looking === txid,
+    /** `opens`: its sheet opens now. */
+    run: (txid: string, opens?: () => void) => {
       const p = of(txid);
-      if (p) void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, shielded, fund, pendingWords(p, fmt.duffs)));
+      if (p) void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, { shielded, fund, finisher }, (now) => pendingWords(now, fmt.duffs), opens));
     },
   };
 }
@@ -235,6 +257,7 @@ export function PendingTransfersPart({ walletId, network, pool, onFinishing }: {
   const compact = useCompact();
   const tr = useT();
   const { shielded, fund, finisher, transfers, restored } = usePending(walletId);
+  useLookUpEnds(shielded);
   const model = recoveryFor(useBackend(), walletId);
   useModel(model);
   useRecoveryWords(model, network);
@@ -251,10 +274,7 @@ export function PendingTransfersPart({ walletId, network, pool, onFinishing }: {
   if (own.length === 0 && !view) return null;
   // A restore's lock with a recovery plan pays its leftover to this wallet: the user confirms that first.
   const reviewed = (locks: UnfinishedLock[], go: () => void) => (locks.some((l) => l.recoveryPlan) ? setReview(locks) : go());
-  const finishOwn = (p: PendingTransfer) => {
-    onFinishing();
-    void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, shielded, fund, pendingWords(p, fmt.duffs)));
-  };
+  const finishOwn = (p: PendingTransfer) => void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, { shielded, fund, finisher }, (now) => pendingWords(now, fmt.duffs), onFinishing));
   const run: Partial<Record<CardAction, () => void>> = {
     finish: () => view?.lock && reviewed([view.lock], () => view.lock && void model.finish(view.lock).then(() => model.state.kind === "idle" && device.haptic("success"))),
     finishAll: () => {
@@ -271,7 +291,8 @@ export function PendingTransfersPart({ walletId, network, pool, onFinishing }: {
   return (
     <div className="pending-transfers" data-testid={`pending-${pool}`}>
       {own.map((p) => {
-        const why = finishWhy(p.kind, shielded, fund, syncing, keyless);
+        const why = finishWhy(p, shielded, fund, syncing, keyless);
+        const busy = shielded.looking === p.txid;
         return (
           <p
             key={p.txid}
@@ -294,8 +315,8 @@ export function PendingTransfersPart({ walletId, network, pool, onFinishing }: {
               </bdi>
             )}
             {(p.state === "needsUser" || (p.recipient && p.state === "pending")) && !p.recipientUnavailable && (
-              <DashButton variant="tintedBlue" size="small" data-testid="pending-finish" arm disabled={why !== null} why={why} onClick={() => finishOwn(p)}>
-                {p.recipient ? t("pay.route.card.finish") : S.card.finish}
+              <DashButton variant="tintedBlue" size="small" className="asks-network" data-testid="pending-finish" arm busy={busy} disabled={busy || why !== null} why={why} onClick={() => finishOwn(p)}>
+                <span>{p.recipient ? t("pay.route.card.finish") : S.card.finish}</span>
               </DashButton>
             )}
             {p.state === "unconfirmed" && (
@@ -351,6 +372,7 @@ interface AttentionLine {
   action: string;
   disabled?: boolean;
   why?: string | null;
+  busy?: boolean;
   run: () => void;
 }
 
@@ -395,6 +417,7 @@ export function TransferAttention({ walletId, network }: { walletId: string; net
   const amountOf = useNoticeAmount(network);
   const backend = useBackend();
   const { shielded, fund, finisher, transfers, restored } = usePending(walletId);
+  useLookUpEnds(shielded);
   const keyless = useKeyless(walletId);
   const model = recoveryFor(backend, walletId);
   useModel(model);
@@ -446,16 +469,18 @@ export function TransferAttention({ walletId, network }: { walletId: string; net
       });
     }
     if (!asksAttention(p)) continue;
-    const why = finishWhy(p.kind, shielded, fund, syncing, keyless);
+    const why = finishWhy(p, shielded, fund, syncing, keyless);
+    const busy = shielded.looking === p.txid;
     const named = amountNamed(p);
     lines.push({
       key: `${p.kind}:${p.txid}`,
       id: `pending-${p.state}`,
       text: named === undefined ? tr("transfer.shielded.unrecorded.title") : tr.rich(ATTENTION[p.state](p.kind), { amount: amountOf(named) }),
       action: p.state === "failed" ? t("transfer.pending.tryAgain") : p.state === "checking" ? S.card.checkAgain : S.card.finish,
-      disabled: why !== null || p.recipientUnavailable === true,
+      busy,
+      disabled: busy || why !== null || p.recipientUnavailable === true,
       why: p.recipientUnavailable ? t("pay.route.recipientUnavailable") : why,
-      run: () => void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, shielded, fund, pendingWords(p, fmt.duffs))),
+      run: () => void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, { shielded, fund, finisher }, (now) => pendingWords(now, fmt.duffs))),
     });
   }
   const prefs = useUi((s) => s.prefs);
@@ -510,7 +535,7 @@ export function TransferAttention({ walletId, network }: { walletId: string; net
             icon={CALM_LINES.has(l.id) ? "transfer" : "warning"}
             tone={CALM_LINES.has(l.id) ? "accent" : "reward"}
             title={l.text}
-            action={{ label: l.action, testId: `${l.id}-action`, run: l.run, disabled: l.disabled, why: l.why }}
+            action={{ label: l.action, testId: `${l.id}-action`, run: l.run, busy: l.busy, disabled: l.disabled, why: l.why }}
             transferAttention
           />
         ))}
@@ -519,8 +544,8 @@ export function TransferAttention({ walletId, network }: { walletId: string; net
           {lines.map((l) => (
             <p key={l.key} className="platform-card-text transfer-attention-line" data-testid={l.id} role="status">
               <span className="transfer-attention-text">{l.text}</span>
-              <DashButton variant="tintedBlue" size="small" data-testid={`${l.id}-action`} disabled={l.disabled} why={l.why ?? null} onClick={l.run}>
-                {l.action}
+              <DashButton variant="tintedBlue" size="small" className="asks-network" data-testid={`${l.id}-action`} busy={l.busy} disabled={l.disabled} why={l.why ?? null} onClick={l.run}>
+                <span>{l.action}</span>
               </DashButton>
             </p>
           ))}

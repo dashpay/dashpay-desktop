@@ -155,13 +155,14 @@ export function EarlierNotice({ earlier, walletId, network, tip, amount, next, r
     }
   };
   const why = asks.state === "finish" ? finish.why(asks.txid) : null;
+  const finishing = finish.busy(asks.txid);
   return (
     <div className="earlier-payment" role="group" aria-labelledby={EARLIER_TEXT} data-testid="earlier-payment" data-state={asks.state}>
       <p className="earlier-text" id={EARLIER_TEXT} data-testid="earlier-text">{text()}</p>
       {asks.state === "unconfirmed" && <AnswerButtons key={asks.txid} txid={asks.txid} answer={answer} waits={answered === asks.txid && again.busy} focus={moved || focus} />}
       {asks.state === "finish" && (
-        <DashButton variant="tintedBlue" size="small" data-testid="earlier-finish" arm disabled={why !== null} why={why} onClick={() => finish.run(asks.txid)}>
-          {t("pay.earlier.finishGo")}
+        <DashButton variant="tintedBlue" size="small" className="asks-network" data-testid="earlier-finish" arm busy={finishing} disabled={finishing || why !== null} why={why} onClick={() => finish.run(asks.txid)}>
+          <span>{t("pay.earlier.finishGo")}</span>
         </DashButton>
       )}
       {(asks.state === "unchecked" || asks.state === "syncing") && (
@@ -214,6 +215,7 @@ export function EarlierWarning({ warns, to, walletId, network, tip, amount, onGo
   // say which one.
   const finishes = !!tip && warns.length === 1 && finish.reviews(first.txid, to);
   const why = finishes ? finish.why(first.txid) : null;
+  const finishing = finish.busy(first.txid);
   const of = warns.length === 1 && first.duffs !== null ? amount(first.duffs) : null;
   const text = (): ReactNode => {
     if (warns.length > 1) return name ? t.rich("pay.earlier.warnSeveral", { count: warns.length, name }) : t("pay.earlier.warnSeveralAddress", { count: warns.length });
@@ -230,15 +232,14 @@ export function EarlierWarning({ warns, to, walletId, network, tip, amount, onGo
         {finishes && (
           <DashButton
             variant="tintedBlue"
+            className="asks-network"
             data-testid="earlier-warning-finish"
-            disabled={why !== null}
+            busy={finishing}
+            disabled={finishing || why !== null}
             why={why}
-            onClick={() => {
-              onClose();
-              finish.run(first.txid);
-            }}
+            onClick={() => finish.run(first.txid, onClose)}
           >
-            {t("pay.earlier.finishGo")}
+            <span>{t("pay.earlier.finishGo")}</span>
           </DashButton>
         )}
         <DashButton
