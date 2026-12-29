@@ -30,7 +30,7 @@ manifest=${MANIFEST:-} update_to=${UPDATE_TO:-} check=${CHECK:-app}
 [[ -z "$update_to" || "$update_to" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "update_to must be X.Y.Z"
 [[ "$check" =~ ^(app|start)$ ]] || die "check must be app or start"
 [[ "$check" == app || "$system" == windows ]] || die "only the Windows workflow has a start test"
-[[ -z "$update_to$manifest" || "$system" != windows ]] || die "the Windows workflow has no update test"
+[[ -z "$manifest" || "$system" != windows ]] || die "the Windows update test takes update_sums, not manifest"
 
 if [[ -n "$build$files" ]]; then
   [[ -n "$build" && -n "$files" ]] || die "build and files go together"
@@ -44,7 +44,7 @@ elif [[ "$check" == start ]]; then
   [[ "$tag" != *-* ]] || die "the start test is for the signed installer of a stable version"
   kind=signed
 else
-  [[ -z "$signing" ]] || die "signing goes with manifest, or with check=start"
+  [[ -z "$signing" || "$system$update_to" == windows?* ]] || die "signing goes with manifest, or with check=start"
   [[ -z "$sums" || -z "$update_to" ]] || die "with update_to the later steps test the newer version, so the run is no app test of sums"
   kind=release
 fi

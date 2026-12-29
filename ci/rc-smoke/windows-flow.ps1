@@ -19,7 +19,12 @@ param(
     [ValidateSet('light', 'dark')] [string] $Theme = 'light',
     [string] $Tag = '',
     [string] $Sha = '',
-    [switch] $StartOnly
+    [switch] $StartOnly,
+    [string] $UpdateTo = '',
+    [string] $UpdateSha = '',
+    [string] $UpdateSetupSha = '',
+    # With the stand-in for github.com: also a kill in the download, a first start without network and a kill in the sync.
+    [string] $SlowFile = ''
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
@@ -395,6 +400,179 @@ function Show([string] $re, [int] $seconds = 30) {
     Start-Sleep -Milliseconds 400
     return (@(Texts $e | Where-Object { [regex]::IsMatch($_, $re) }) + @(Texts $e))[0]
 }
+# Outgoing connections of the installed app only; the stand-in on this machine is not affected.
+function Block-Network {
+    Set-NetFirewallProfile -All -Enabled True
+    New-NetFirewallRule -DisplayName 'dw update test' -Direction Outbound -Program $Exe -Action Block | Out-Null
+}
+function Allow-Network { Remove-NetFirewallRule -DisplayName 'dw update test' }
+$balanceRe = '^(0[.,]0*[1-9]|[1-9])[0-9]*([.,][0-9]+)? t?DASH'
+function Figures {
+    [void](WaitFor '^(Up to date|Synced)$' 900)
+    [void](WaitFor $balanceRe 300)
+    Start-Sleep -Seconds 20
+    $wallet = @(Elements | Where-Object { $_.Current.Name -match '\bWallet \d+\b' } | ForEach-Object { [regex]::Match($_.Current.Name, 'Wallet \d+').Value })[0]
+    $all = @(Elements | ForEach-Object { Texts $_ } | Where-Object { $_ -match '\d[.,]\d+ t?DASH' } | ForEach-Object { $_ -replace '\s+', ' ' } | Select-Object -Unique -First 12)
+    $shown = [regex]::Match(@($all | Where-Object { $_ -match $balanceRe })[0], '^[\d.,]+').Value
+    $exact = @($all | Where-Object { $_.StartsWith($shown) -and $_ -match $balanceRe } | Sort-Object Length -Descending)[0]
+    "$wallet; $([regex]::Match($exact, '^[\d.,]+').Value) tDASH"
+    $all | ForEach-Object { Write-Host "figure: $_" }
+}
+# The history rows Home shows, to a file and the log.
+function Write-Rows([string] $name) {
+    $rows = @(Elements | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.Name -match '^(?!Dash |Shielded \d|\d).*\d[.,]\d+ t?DASH' } | ForEach-Object { $_.Current.Name -replace '\s+', ' ' })
+    $days = @(TextsMatching '^(Today|Yesterday|Date unknown|[A-Z][a-z]+ \d+.*)$')
+    @("days: $($days -join ', ')") + $rows | Set-Content (Join-Path $Out "history-$name.txt") -Encoding utf8
+    Write-Host "history ${name}: days $($days -join ', ')"
+    $rows | ForEach-Object { Write-Host "history ${name}: $_" }
+    "$($rows.Count) rows, $(@($rows | Where-Object { $_ -match 'Pending' }).Count) pending"
+}
+Step 'synced-before' {
+    Press '^Home$' 30
+    $script:before = @(Figures)[0]
+    "$($script:before); $(Write-Rows 'before')"
+}
+# Opt-in (-UpdateTo, on an older release): take the update the app offers from the live feed and
+# check the installer, the installed version, the restart and the wallet. The later steps then run
+# on the updated app.
+if ($UpdateTo) {
+    Step 'update-offer' {
+        Press '^Settings$' 30
+        Press '^About$' 30
+        Press '^Check for updates$' 60 'ControlType.Button'
+        Show "^DashPay Desktop $([regex]::Escape($UpdateTo)) is available\.$" 120
+    }
+    # The served installer trickles while $SlowFile exists (ci/update-test/serve-as-latest.py).
+    if ($SlowFile) {
+        Step 'update-killed' {
+            New-Item -ItemType File -Force -Path $SlowFile | Out-Null
+            Press '^Install and restart$' 30 'ControlType.Button'
+            $seen = Poll 60 { $m = @(TextsMatching '^Downloading DashPay.*[1-9]\d?%$'); if ($m.Count) { $m[-1] } else { $null } }
+            if ($null -eq $seen) { throw 'no progress of the download was shown within 60 s' }
+            Stop-Process -Id $script:proc.Id -Force
+            $script:proc.WaitForExit()
+            $script:proc = $null
+            Remove-Item -Force $SlowFile
+            Start-Sleep -Seconds 5
+            $left = @(Get-Process | Where-Object { $_.ProcessName -match 'dashpay-desktop' })
+            if ($left.Count) { throw "still running after the kill: $($left.ProcessName -join ', ')" }
+            $file = (Get-Item $Exe).VersionInfo.ProductVersion
+            if ($file -ne $Tag.TrimStart('v')) { throw "after a kill in the download the installed exe is $file" }
+            [void](Launch)
+            Unlock
+            [void](WaitFor '^Receive$' 120)
+            $after = @(Figures)[0]
+            if ($after -ne $script:before) { throw "before the kill: $($script:before); after: $after" }
+            "ended at '$seen'; still $file, same wallet and balance: $after; $(Write-Rows 'killed')"
+        }
+        Step 'update-offer-again' {
+            Press '^Settings$' 30
+            Press '^About$' 30
+            Press '^Check for updates$' 60 'ControlType.Button'
+            Show "^DashPay Desktop $([regex]::Escape($UpdateTo)) is available\.$" 120
+        }
+    }
+    Step 'update-install' {
+        $old = $script:proc
+        $oldPid = $old.Id
+        $t0 = Get-Date
+        Press '^Install and restart$' 30 'ControlType.Button'
+        $script:proc = $null
+        $until = (Get-Date).AddSeconds(600)
+        $lastText = ''
+        while (-not $old.HasExited) {
+            if ((Get-Date) -gt $until) { $script:proc = $old; throw "the app did not close to install within 600 s; it shows: $lastText" }
+            try {
+                $lastText = @(TextsMatching '^(Downloading|Installing) DashPay|^The update|^DashPay Desktop')[-1]
+            } catch {}
+            if ($lastText -match '^The update (could|did)') { $script:proc = $old; throw $lastText }
+            Start-Sleep -Milliseconds 300
+        }
+        if ($SlowFile) { Block-Network }
+        Write-Host "old app (pid $oldPid) closed with code $($old.ExitCode) after $([int]((Get-Date) - $t0).TotalSeconds) s; last text: $lastText"
+        $setup = @(Get-ChildItem -Path $env:TEMP -Directory -Filter '*-updater-*' | Get-ChildItem -Recurse -Filter '*.exe')
+        if (-not $setup.Count) { throw "no downloaded installer in $env:TEMP" }
+        $sig = Get-AuthenticodeSignature $setup[0].FullName
+        $leaf = "sha256:$($sig.SignerCertificate.GetCertHashString('SHA256').ToLower())"
+        $hash = (Get-FileHash -Algorithm SHA256 $setup[0].FullName).Hash.ToLower()
+        "installer $($setup[0].Name)`nsha256 $hash`nsignature $($sig.Status)`nsigner $($sig.SignerCertificate.Subject)`nleaf $leaf" | Tee-Object -FilePath (Join-Path $Out 'update-installer.txt') | Write-Host
+        $pins = Get-Content -Raw (Join-Path $PSScriptRoot '..\..\docs\release\signing-identities.json') | ConvertFrom-Json
+        if ($sig.Status -ne 'Valid') { throw "the installer's signature is $($sig.Status)" }
+        if ($leaf -ne $pins.windows_leaf_sha256) { throw "the installer is signed by $leaf" }
+        if ($UpdateSetupSha -and $hash -ne $UpdateSetupSha) { throw "the installer's sha256 is $hash, not $UpdateSetupSha" }
+        $new = Poll 300 {
+            $m = @(Get-CimInstance Win32_Process -Filter "Name = 'dashpay-desktop.exe'" | Where-Object { $_.ProcessId -ne $oldPid -and $_.CommandLine })
+            if ($m.Count) { $m[0] } else { $null }
+        }
+        if ($null -eq $new) { throw 'the app did not open again within 300 s after the update' }
+        Write-Host "reopened: pid $($new.ProcessId), $($new.CommandLine)"
+        if ($new.ExecutablePath -ne $Exe) { throw "the app opened from $($new.ExecutablePath), not $Exe" }
+        if (-not $new.CommandLine.Contains($data)) { throw 'the app opened without its data folder argument' }
+        $script:proc = Get-Process -Id $new.ProcessId
+        $null = $script:proc.Handle
+        $byPid = New-Object System.Windows.Automation.PropertyCondition($AE::ProcessIdProperty, $script:proc.Id)
+        $w = Poll 180 {
+            $m = @($AE::RootElement.FindAll($TS::Children, $byPid) | Where-Object { $_.Current.Name -like 'DashPay Desktop*' -and $_.Current.BoundingRectangle.Width -gt 400 })
+            if ($m.Count) { $m[0] } else { $null }
+        }
+        if ($null -eq $w) { throw 'the reopened app shows no window after 180 s' }
+        $script:root = $w
+        $script:hwnd = [IntPtr]$w.Current.NativeWindowHandle
+        Front
+        $file = (Get-Item $Exe).VersionInfo.ProductVersion
+        $reg = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'DashPay Desktop*' } | ForEach-Object { $_.DisplayVersion }) -join ','
+        Write-Host "installed exe $file, Windows lists $reg, exe signature $((Get-AuthenticodeSignature $Exe).Status)"
+        if ($file -ne $UpdateTo) { throw "the installed exe is $file" }
+        if ($reg -ne $UpdateTo) { throw "Windows lists version '$reg'" }
+        "installer signature valid, pinned signer; exe $file; Windows lists $reg; reopened by itself with the same data folder, $([int]((Get-Date) - $t0).TotalSeconds) s after the press"
+    }
+    Step 'updated-unlock' {
+        Unlock
+        [void](WaitFor '^Receive$' 120)
+        Hold '^Receive$' 10
+        'unlocked with the same passphrase to Home'
+    }
+    if ($SlowFile) {
+        Step 'updated-offline' {
+            $shown = (WaitFor $balanceRe 120).Current.Name
+            for ($i = 0; $i -lt 40; $i++) {
+                Start-Sleep -Seconds 1
+                if (Present '^(Up to date|Synced)$') { throw 'the app says it is up to date without a network: the block does not work' }
+            }
+            $rows = Write-Rows 'offline'
+            Allow-Network
+            "first start of $UpdateTo without network: opened, balance shown ($($shown -replace '\s+', ' ')), $rows"
+        }
+    }
+    Step 'updated-balance' {
+        $after = @(Figures)[0]
+        if ($after -ne $script:before) { throw "before the update: $($script:before); after: $after" }
+        "same wallet and balance: $after; $(Write-Rows 'updated')"
+    }
+    if ($SlowFile) {
+        Step 'updated-killed' {
+            foreach ($after in 0, 4) {
+                Stop-Process -Id $script:proc.Id -Force
+                $script:proc.WaitForExit()
+                $script:proc = $null
+                Start-Sleep -Seconds 3
+                [void](Launch)
+                Unlock
+                [void](WaitFor '^Receive$' 120)
+                Start-Sleep -Seconds $after
+            }
+            $after = @(Figures)[0]
+            if ($after -ne $script:before) { throw "before the update: $($script:before); after two kills: $after" }
+            "ended twice, once in the start sync: same wallet and balance: $after; $(Write-Rows 'updated-killed')"
+        }
+    }
+    Step 'updated-later' {
+        Hold '^Receive$' 150
+        Write-Rows 'updated-later'
+    }
+    $Tag = "v$UpdateTo"
+    $Sha = $UpdateSha
+}
 # Ends the app as a user does: File > Exit, else its shortcut Ctrl+Q, else the window's close
 # button (the app has no other window, so closing it quits). The app ends with exit code 0.
 Step 'exit' {
@@ -427,6 +605,13 @@ Step 'relaunch-unlock' {
     [void](WaitFor '^Receive$' 120)
     Hold '^Receive$' 10
     "$w; unlocked to Home"
+}
+
+Step 'history-relaunched' {
+    [void](@(Figures)[0])
+    $first = Write-Rows 'relaunched'
+    Hold '^Receive$' 90
+    "$first; 90 s later: $(Write-Rows 'relaunched-later')"
 }
 
 Step 'about' {
