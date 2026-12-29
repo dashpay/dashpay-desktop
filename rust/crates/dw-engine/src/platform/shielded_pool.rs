@@ -1055,6 +1055,7 @@ pub(crate) async fn marked_status(
                 pending.used = super::shield_used::is_used(session, wallet, txid).await;
                 if pending.used {
                     pending.said = super::earlier_payment::said_of(session, wallet, txid).await;
+                    super::earlier_payment::note_unconfirmed(session, wallet, txid).await;
                 }
             }
             Ok(None) => {}
@@ -4150,7 +4151,14 @@ pub(crate) async fn resume(
                 balance: refresh_balance(lib).await,
             }));
         }
-        (SpentRead::Consumed | SpentRead::Remaining { .. }, false) => {
+        (read @ (SpentRead::Consumed | SpentRead::Remaining { .. }), false) => {
+            // The user is told that it isn't confirmed, whatever the check
+            // could read. A refused one did not arrive.
+            if read == SpentRead::Consumed
+                && payment_recipient(session, wallet, txid).await?.is_some()
+            {
+                super::earlier_payment::note_unconfirmed(session, wallet, txid).await;
+            }
             lib.mark_unknown(txid).await;
             return Ok(used_before(ShieldState::ConsumptionUnknown));
         }

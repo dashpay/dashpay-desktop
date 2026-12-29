@@ -927,6 +927,80 @@ fn an_arrival_after_not_confirmed_is_told_before_the_next_payment() {
     }
 }
 
+/// Finish says "Not confirmed" of a payment whose Dash was used also where the
+/// scan that would show its arrival can't run: once that shows, it is told
+/// before the next payment. One that Platform refused is not.
+#[test]
+fn an_arrival_after_an_unread_finish_is_told_before_the_next_payment() {
+    for by in BOTH {
+        for refused in [false, true] {
+            let case = format!("{by:?}, refused: {refused}");
+            let fx = Fixture::new(0);
+            let lib = real_rows(&fx);
+            let at = unanswered(&fx, &lib, false, SpentRead::Unspent);
+            let read = |read| {
+                lib.spent_reads.lock().unwrap().insert(at, read);
+            };
+            read(match refused {
+                true => SpentRead::Remaining { credits: 5_000_000 },
+                false => SpentRead::Consumed,
+            });
+            lib.sync_success.store(false, Ordering::SeqCst);
+            let wallet = fx.wallet;
+            let outcome = run(&fx, &lib, move |s, lib| async move {
+                let status = pool::status(&*lib).await.unwrap();
+                let status = pool::marked_status(&s, wallet, &*lib, status);
+                let plan = status.await.unwrap().pending_shields[0].payment_plan;
+                let grant = payment_grant(&s, wallet, 1, plan);
+                pool::resume(&s, wallet, &*lib, &at.txid.to_string(), &grant).await
+            })
+            .unwrap();
+            assert!(outcome.used_before, "{case}");
+            assert_eq!(outcome.state, ShieldState::ConsumptionUnknown, "{case}");
+            lib.sync_success.store(true, Ordering::SeqCst);
+            if refused {
+                assert_eq!(tells(&fx), [], "{case}");
+                pay(&fx, &lib, by, false, &[]).unwrap();
+                continue;
+            }
+            assert_eq!(tells(&fx), [at.txid], "{case}");
+            let note = delivered(&lib, at, 1);
+            lib.sent.lock().unwrap().push(note);
+            found(&fx, &lib, Finds::Check, at);
+            for by in BOTH {
+                assert_eq!(pay(&fx, &lib, by, false, &[]), ARRIVED, "{case}");
+            }
+            assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+            pay(&fx, &lib, by, false, &[]).unwrap();
+        }
+    }
+}
+
+/// A payment that the status lists as "Not confirmed" is noted as it is read,
+/// if it wasn't yet: that is what Home and the details show.
+#[test]
+fn a_status_that_says_not_confirmed_notes_the_doubt() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = unanswered(&fx, &lib, false, SpentRead::Consumed);
+    checked_open(&fx, &lib, &Arc::default());
+    untell(&fx, at);
+    let wallet = fx.wallet;
+    let status = || {
+        run(&fx, &lib, move |s, lib| async move {
+            let status = pool::status(&*lib).await.unwrap();
+            pool::marked_status(&s, wallet, &*lib, status)
+                .await
+                .unwrap()
+        })
+    };
+    assert!(status().pending_shields[0].used);
+    assert_eq!(tells(&fx), [at.txid]);
+    assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Said));
+    assert!(status().pending_shields[0].said.unwrap().arrived);
+    assert_eq!(tells(&fx), []);
+}
+
 /// "Not confirmed" is said also where the doubt can't be noted, which is tried
 /// again at the next look. It is noted once: not at every look, and not again
 /// after an answer.

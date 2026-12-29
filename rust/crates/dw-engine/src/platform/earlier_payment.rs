@@ -904,8 +904,7 @@ fn hold(
 }
 
 /// What stands between the user and a payment to `to` by [`admit`]'s rule,
-/// oldest first; settles what the look finds arrived, and notes what the user
-/// is asked about ([`tell_key`]).
+/// oldest first; settles what the look finds arrived.
 pub(super) async fn standing(
     session: &NetworkSession,
     wallet: WalletId,
@@ -919,9 +918,6 @@ pub(super) async fn standing(
     let found = looked(session, wallet, lib, &person, &[]).await?;
     if found.iter().any(|(_, found)| *found == Found::Arrived) {
         (session.hub.pump).mark_platform(wallet, [PlatformChange::Shielded]);
-    }
-    for (e, _) in found.iter().filter(|(_, found)| *found == Found::Used) {
-        note_unconfirmed(session, wallet, e.at.txid).await;
     }
     Ok((found.iter())
         .filter_map(|(e, found)| {
@@ -943,7 +939,7 @@ pub(super) async fn standing(
 
 /// The unsettled payments to `person` that concern a new one, and what a look
 /// finds of each: one never sent holds only a username, as only the user's
-/// Finish sends it.
+/// Finish sends it. What the user is asked about is noted ([`tell_key`]).
 async fn looked(
     session: &NetworkSession,
     wallet: WalletId,
@@ -958,6 +954,10 @@ async fn looked(
     .await?;
     open.retain(|e| e.sent || person.identity.is_some());
     let found = look(session, wallet, lib, &open, false, until).await;
+    // The question, or a refusal that asks it.
+    for (e, _) in (open.iter().zip(&found)).filter(|(_, found)| **found == Found::Used) {
+        note_unconfirmed(session, wallet, e.at.txid).await;
+    }
     Ok(open.into_iter().zip(found).collect())
 }
 
