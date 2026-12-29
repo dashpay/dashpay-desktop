@@ -1,12 +1,13 @@
-name: iOS TestFlight again
+name: Repeat a dropped run
 
-# Repeats a run of ios-testflight.yml when GitHub had no free machine for one of its jobs (ci/github/ios-testflight-again.sh).
+# Repeats a run of ios-testflight.yml, or a release tag's run of release.yml, when GitHub had no free machine for one of its
+# jobs (ci/github/ios-testflight-again.sh).
 # That run starts this one, as a run can only be repeated once it has ended. Nothing runs on a timer.
 on:
   workflow_dispatch:
     inputs:
       run:
-        description: Id of the iOS TestFlight run
+        description: Id of the run
         type: string
         required: true
       attempt:
@@ -14,15 +15,15 @@ on:
         type: string
         required: true
       subject:
-        description: What it uploads, for the issue when this fails
+        description: What it uploads or releases, for the issue when this fails
         type: string
         required: true
       event:
-        description: What started that run; only a release tag's run (workflow_run) gets an issue
+        description: What started that run; only a release tag's TestFlight run (workflow_run) gets an issue
         type: string
         required: true
 
-run-name: iOS TestFlight again ${{ inputs.subject }} (after attempt ${{ inputs.attempt }})
+run-name: Repeat ${{ inputs.event == 'push' && 'Release' || 'iOS TestFlight' }} ${{ inputs.subject }} (after attempt ${{ inputs.attempt }})
 
 permissions:
   contents: read

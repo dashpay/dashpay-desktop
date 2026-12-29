@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject, type WheelEvent } from "react";
 import { flushSync } from "react-dom";
 import { setHomeMini, setHomeTotal } from "../app/homeTop";
-import type { CoinJoinStatus, Balances, NetworkInfo, TxRow } from "../api/generated/types";
+import type { CoinJoinStatus, Balances, NetworkInfo, NoIdentityReason, TxRow } from "../api/generated/types";
 import { device } from "../app/device";
 import { launchReady, mark } from "../app/startup";
 import { useHomeReady } from "../app/unlockCover";
@@ -397,6 +397,12 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
   const fiat = useFiat();
   const [infoPool, setInfoPool] = useState<"core" | "mixing" | "mixed" | "shielded" | "platform" | null>(null);
   const info = infoPool ? POOL_INFO[infoPool] : null;
+  const asked = useUi((s) => s.poolSheet);
+  useEffect(() => {
+    if (asked === null) return;
+    setInfoPool(asked);
+    ui.set({ poolSheet: null });
+  }, [asked]);
   const syncLine = heroSyncLine(balances, hero) || (provisional ? HERO_SYNC.syncing : "");
   // A row's caption and the details behind it, in `f`'s amounts: Home's short ones, or the sheet's exact ones.
   const describe = (pool: Pool, f: (duffs: number) => string, hide = hideCaptions) => {
@@ -815,15 +821,23 @@ function HomeDashPayCard({ walletId, network }: { walletId: string; network: Net
   // rather than arriving; if the first read resolves to nothing, the Looking row clears without
   // leaving an empty spacer above History.
   const phone = device.info.mobile;
-  const kept = useHomeCardHintOnce(phone, network.dirName, walletId);
+  const [kept] = useState(() => (phone ? readHomeCardHint(network.dirName, walletId) : null));
+  // A reopened wallet with a recent discovery result can skip startup, even on a sync snapshot.
+  const [absence, setAbsence] = useState<NoIdentityReason | null>();
   const read = homeCard(inputs);
-  const unread = inputs.status === undefined && !inputs.statusError;
-  const statusPending = homeCardPending(inputs);
+  const statusPending = homeCardPending(inputs) || (absence !== undefined && inputs.syncing === true && read?.state === "notStarted");
   const [answered, setAnswered] = useState(false);
   if (!answered && !statusPending) setAnswered(true);
   const firstPending = !answered && statusPending;
-  const hint = firstPending ? kept : null;
-  const card = !phone ? read : hint === "none" ? null : (read ?? (unread || firstPending ? lookingCard() : null));
+  const checking = statusPending && inputs.status?.kind !== "ready";
+  const current = !inputs.statusError && inputs.status?.kind === "noIdentity" ? inputs.status.reason : undefined;
+  if (!checking && absence !== current) setAbsence(current);
+  let card = read;
+  if (checking && absence !== undefined) {
+    card = homeCard({ ...inputs, status: { kind: "noIdentity", reason: absence } });
+  } else if (phone && (firstPending || checking)) {
+    card = firstPending && kept === "none" ? null : (read ?? lookingCard());
+  }
   const room = useKeptRoom(phone, card !== null && (!firstPending || card.state !== "looking"), card !== null);
   // DP1-10 D8: "Buy credits" (and the voting card's Top up) opens My Profile with the top-up sheet.
   const onAction = (kind: CardActionKind) => {
@@ -876,17 +890,6 @@ function HomeDashPayCard({ walletId, network }: { walletId: string; network: Net
       </LeavingNotices>
     </>
   );
-}
-
-/** The hint as Home found it when it drew for this wallet: what the read writes later is for the next visit. */
-function useHomeCardHintOnce(on: boolean, network: string, walletId: string): HomeCardHint | null {
-  const [kept, setKept] = useState(() => ({ network, walletId, hint: on ? readHomeCardHint(network, walletId) : null }));
-  if (kept.network !== network || kept.walletId !== walletId) {
-    const next = { network, walletId, hint: on ? readHomeCardHint(network, walletId) : null };
-    setKept(next);
-    return next.hint;
-  }
-  return kept.hint;
 }
 
 /** Holds History where it was while Home is on screen once the DashPay card above it goes (a state
@@ -1358,7 +1361,7 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
             much clear, so nothing in the hero is ever under the card, whatever the card's height. */}
         {compact && shortcuts}
         <div className="page-column">
-          {!trezor && <HomeDashPayCard walletId={walletId} network={network} />}
+          {!trezor && <HomeDashPayCard key={`${network.dirName}:${walletId}`} walletId={walletId} network={network} />}
           {!trezor && <TransferSheet walletId={walletId} network={network} />}
           {/* Who the wallet pays most is payment history: discreet mode hides it too (D8). */}
           {!trezor && !discreet && <HomeFrequent walletId={walletId} />}

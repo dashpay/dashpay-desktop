@@ -208,6 +208,11 @@ describe("C-funding F20: Confirm from the Shielded balance", () => {
     expect(confirmModel(shielded("0"), amount, 3_000_000).lines[2]).toBe("This uses your whole Shielded balance.");
   });
 
+  it("a quote nothing can pay has no total: never 0", () => {
+    const q = { ...shielded(null), readiness: { ...readiness(null), denomination: null } };
+    expect(confirmModel(q, amount)).toEqual({ cost: null, label: "Total", lines: [], shortfall: null });
+  });
+
   it("discreet mode tells nothing of the Shielded balance: no change line, no whole-balance line", () => {
     expect(confirmModel(shielded("7000000000"), amount, 10_000_000, true).lines).toHaveLength(2);
     expect(confirmModel(shielded("0"), amount, 3_000_000, true).lines).toHaveLength(2);
@@ -322,7 +327,7 @@ describe("IOS-068 the progress and result screens (R1–R11)", () => {
 
   it("R7, R8: failed for good: another username if nothing is committed, else the recovery copy and Repair", () => {
     // The wallet's own identity was found: it is shown, and no new one is offered.
-    expect(foundModel("alice")).toMatchObject({ lines: ["Your username is @alice.", expect.stringMatching(/Nothing was paid\.$/)], actions: [{ kind: "profile" }] });
+    expect(foundModel("alice")).toMatchObject({ lines: ["Your username is @alice.", "It was created in another app or before this wallet was restored."], actions: [{ kind: "profile" }] });
     expect(foundModel(null).lines).toHaveLength(1);
     expect(kinds(row({ phase: "failed", waiting: null, fundsCommitted: false, failure: failure("registration.identity_found", { retryable: false }) }))).toEqual(["found", "profile"]);
     expect(kinds(row({ phase: "failed", waiting: null, fundsCommitted: false, failure: failure("registration.unsupported", { retryable: false }) }))).toEqual([
@@ -451,14 +456,38 @@ describe("refusals of a start", () => {
     );
     expect(startErrorText(appError("registration.funding_unknown_recent", { kind: "draftWait", draft: "d", waitSecs: null }), amount)).toMatch(/can't yet tell/);
     expect(startErrorText(appError("name.taken"), amount)).toBe("Username taken. Choose another one.");
-    expect(startErrorText(appError("registration.identity_found"), amount)).toMatch(/already has a DashPay identity.*Nothing was paid\.$/);
+    expect(startErrorText(appError("registration.identity_found"), amount)).toBe("This wallet already has a DashPay identity, created in another app or before it was restored.");
     expect(startErrorText(appError("registration.identity_out_of_reach"), amount)).toMatch(/can't be opened here.*you'll pay again\.$/);
     expect(kinds(row({ phase: "failed", waiting: null, fundsCommitted: false, failure: failure("registration.identity_out_of_reach", { retryable: true }) }))).toEqual(["retry", "continue", "another"]);
     const claim = row({ phase: "failed", waiting: null, fundsCommitted: false, invitation: { linkId: "l1", inviter: null, requestFailure: null }, failure: failure("registration.identity_out_of_reach", { retryable: true }) });
     expect(screenModel(claim, I).lines.join(" ")).toMatch(/use the invitation to create a new one\./);
     expect(startErrorText(appError("registration.registered_elsewhere"), amount)).toBe(t("dashpay.failure.registeredElsewhereMissing"));
-    expect(startErrorText(appError("registration.identity_unchecked"), amount)).toMatch(/couldn't check.*Nothing was paid\. Try again\.$/);
+    expect(startErrorText(appError("registration.identity_unchecked"), amount)).toBe("Couldn't check whether this wallet already has a DashPay identity. Try again.");
     expect(startErrorText(new Error("boom"), amount)).toBe("Something went wrong.");
+  });
+
+  it("a request whose vote was left open for good is not said to have begun", () => {
+    const m = screenModel(row({ phase: "contested", waiting: null, contestEndsAt: 9_223_372_036_854_775 }), I);
+    expect(m).toMatchObject({ kind: "voting", title: expect.stringMatching(/^Voting – @/) });
+    expect(m.lines).toContain("Voting has ended without a result.");
+    // Nor that it still runs, beside a temporary name.
+    for (const outcome of ["owned", "failed"] as const) {
+      const r = row({ phase: "contested", waiting: null, temporaryLabel: "alice2", contestEndsAt: 9_223_372_036_854_775 });
+      expect(screenModel(r, { ...I, temporary: outcome }).lines.join(" "), outcome).not.toMatch(/until then|if you win|during the vote/i);
+      expect(screenModel({ ...r, contestEndsAt: 5 }, { ...I, temporary: outcome }).lines.join(" "), outcome).toMatch(/until then|during the vote/i);
+    }
+  });
+
+  it("claim nothing of money: an earlier press, before a restart too, may have paid", () => {
+    const refusals = [
+      "registration.coins_locked", "registration.not_synced", "registration.quote_changed", "registration.shielded_not_ready", "registration.funding_unknown_recent",
+      "registration.already_has_username", "registration.identity_found", "registration.identity_out_of_reach", "registration.identity_unchecked", "registration.in_progress",
+      "platform.grant_exceeded", "platform.insufficient_credits", "platform.unavailable", "name.taken", "name.locked", "name.contest_open",
+    ] as const;
+    for (const code of refusals)
+      for (const fromPlatform of [false, true])
+        for (const identityOnly of [false, true]) expect(startErrorText(appError(code), amount, false, fromPlatform, identityOnly), code).not.toMatch(/nothing (was|has been) (paid|spent)/i);
+    expect(foundModel("alice").lines.join(" ")).not.toMatch(/paid/);
   });
 
   it("from the Platform balance, its own refusals say what the balance lacks or what holds it", () => {
@@ -467,7 +496,7 @@ describe("refusals of a start", () => {
     expect(startErrorText(short, amount)).toBe("The DashPay balance does not cover this username.");
     expect(startErrorText(appError("credits.move_pending", { kind: "artifact", artifact: "m" }), amount, false, true)).toBe(PAY_WITH_COPY.movePending);
     expect(startErrorText(appError("platform.feature_off", { kind: "feature", feature: "platform_registration" }), amount, false, true)).toBe(PAY_WITH_COPY.notOffered);
-    expect(startErrorText(appError("registration.quote_changed"), amount, false, true)).toBe("The fee changed. Review it and confirm again. Nothing was paid.");
+    expect(startErrorText(appError("registration.quote_changed"), amount, false, true)).toBe("The fee changed. Review it and confirm again.");
     expect(startErrorText(appError("name.taken"), amount, false, true)).toBe("Username taken. Choose another one.");
     expect(platformRefusalText(appError("platform.unavailable"), amount)).toBeNull();
   });

@@ -20,11 +20,12 @@
    hands secrets to a reusable workflow (`secrets:`, `inherit` included); such a job
    uses no action but checkout and the artifact actions, and runs no build or package tool (cargo, rustup, pnpm, npm,
    node, gradle, tauri, xcodebuild, make, pip, apt-get, brew, …); and only the `publish` job may grant a write
-   permission. The one exception is `preempt`, which may grant `actions: write` and no other write, to cancel scheduled
-   builds a release tag's run would wait behind; it is in no environment and, like a job in one, uses no action but
-   checkout and the artifact actions and runs no build or package tool.
+   permission. The two exceptions may grant `actions: write` and no other write: `preempt`, to cancel scheduled builds a
+   release tag's run would wait behind, and `again`, to repeat a run when GitHub dropped one of its jobs. They are in no
+   environment and, like a job in one, use no action but checkout and the artifact actions and run no build or package tool.
+   `again` checks out `main`, so that only main's script gets the permission.
 6. `runs-on` is one of these forms, and anything else fails (docs/ci.md, "Runners"):
-   - a GitHub-hosted label, named literally, or an input's choice between two of them, both literal. It is the only form for a job of a release workflow, or one that is in an
+   - a GitHub-hosted label, named literally, or a choice between two of them, both literal, by an input or by another job's output. These are the only forms for a job of a release workflow, or one that is in an
      environment, names a secret or may write contents, packages, id-token or attestations: the build provenance users
      verify says so, and no key may reach our machines;
    - a literal `fromJSON('{…}')[matrix.x]` map of hosted labels;
@@ -80,7 +81,7 @@ BUILD_TOOLS = re.compile(
     re.MULTILINE,
 )
 HOSTED = re.compile(r"^(?:ubuntu-(?:latest|\d\d\.\d\d)|macos-(?:latest|\d\d(?:-intel)?)|windows-(?:latest|\d{4}))$")
-HOSTED_CHOICE = re.compile(r"^\$\{\{ inputs\.\w+ == '\w+' && '([\w.-]+)' \|\| '([\w.-]+)' \}\}$")
+HOSTED_CHOICE = re.compile(r"^\$\{\{ (?:inputs\.\w+|needs\.([\w-]+)\.outputs\.(\w+)) == '\w+' && '([\w.-]+)' \|\| '([\w.-]+)' \}\}$")
 HOSTED_MATRIX = re.compile(r"^\$\{\{ fromJSON\('(\{[^']*\})'\)\[matrix\.\w+\] \}\}$")
 RELEASE_WRITES = ("contents", "id-token", "attestations", "packages")
 HOSTED_DEFAULT = r"'ubuntu-\d\d\.\d\d'"
@@ -333,13 +334,14 @@ def key_job_breaks(rel: pathlib.PurePath, doc) -> list[str]:
         if not isinstance(job, dict):
             continue
         perms = job.get("permissions")
-        if writes(perms) and name != "publish" and not (name == "preempt" and writes_only_actions(perms)):
+        runs_writer = name in ("preempt", "again")
+        if writes(perms) and name != "publish" and not (runs_writer and writes_only_actions(perms)):
             errors.append(f"{rel}: jobs.{name}: grants a write permission; only the publish job may "
-                          "(and preempt only actions: write)")
+                          "(and preempt and again only actions: write)")
         keyed = "environment" in job
-        restricted = keyed or name == "preempt"
-        if name == "preempt" and keyed:
-            errors.append(f"{rel}: jobs.preempt: holds actions: write, so it runs in no environment")
+        restricted = keyed or runs_writer
+        if runs_writer and keyed:
+            errors.append(f"{rel}: jobs.{name}: holds actions: write, so it runs in no environment")
         if "secrets" in job:  # a reusable-workflow call: `secrets: inherit` or a mapping hands the callee secrets
             errors.append(f"{rel}: jobs.{name}.secrets: hands secrets to a reusable workflow; only a step's env in a "
                           "job in an environment may name one")
@@ -358,10 +360,12 @@ def key_job_breaks(rel: pathlib.PurePath, doc) -> list[str]:
             if "uses" in step:
                 action = str(step["uses"]).split("@", 1)[0].rstrip("/").lower()
                 if action not in KEY_JOB_ACTIONS:
-                    errors.append(f"{where}: {step['uses']}: a job in an environment, or preempt, uses only checkout and "
+                    errors.append(f"{where}: {step['uses']}: a job in an environment, preempt or again uses only checkout and "
                                   "the artifact actions")
+                if name == "again" and action == "actions/checkout" and (step.get("with") or {}).get("ref") != "main":
+                    errors.append(f"{where}: again checks out main, so that only main's script gets its write permission")
             if "run" in step and BUILD_TOOLS.search(str(step["run"]).replace("\\\n", " ")):
-                errors.append(f"{where}: a job in an environment, or preempt, builds nothing: "
+                errors.append(f"{where}: a job in an environment, preempt or again builds nothing: "
                               f"{BUILD_TOOLS.search(str(step['run'])).group(0).strip()}")
     return errors
 
@@ -371,9 +375,17 @@ def hosted_matrix(runner: str) -> bool:
     return bool(m) and all(HOSTED.match(str(v)) for v in json.loads(m[1]).values())
 
 
-def hosted_choice(runner: str) -> bool:
+def hosted_choice(runner: str, job, doc) -> bool:
     m = HOSTED_CHOICE.match(runner)
-    return bool(m) and all(HOSTED.match(label) for label in m.groups())
+    if not m or not all(HOSTED.match(label) for label in m.groups()[2:]):
+        return False
+    if not m[1]:
+        return True
+    # GitHub reads an output that doesn't exist as empty, and would take the second label without a word.
+    needs = job.get("needs") or []
+    source = (doc.get("jobs") or {}).get(m[1])
+    outputs = source.get("outputs") if isinstance(source, dict) else None
+    return m[1] in ([needs] if isinstance(needs, str) else needs) and isinstance(outputs, dict) and m[2] in outputs
 
 
 def release_writes(perms) -> bool:
@@ -416,14 +428,14 @@ def runner_breaks(rel: pathlib.PurePath, doc, release: bool) -> list[str]:
         where = f"{rel}: jobs.{name}.runs-on"
         keyed = "environment" in job or release_writes(job.get("permissions", doc.get("permissions")))
         if release or keyed or SECRETS.search(yaml.safe_dump([doc.get("env"), job])):
-            if not (HOSTED.match(runner) or hosted_choice(runner)):
+            if not (HOSTED.match(runner) or hosted_choice(runner, job, doc)):
                 errors.append(f"{where}: {runner}: a release job, or one with an environment, a secret or a release write "
                               "permission, names its GitHub-hosted runner literally")
-        elif not (HOSTED.match(runner) or hosted_matrix(runner) or build_runner(runner, doc)
+        elif not (HOSTED.match(runner) or hosted_choice(runner, job, doc) or hosted_matrix(runner) or build_runner(runner, doc)
                   or (FORK_SAFE_RUNNER if forks else POOL_RUNNER).match(runner)):
             errors.append(f"{where}: {runner}: name a GitHub-hosted runner, or use `vars.X || 'ubuntu-24.04'`"
                           + (", and the hosted runner for a fork's pull request" if forks else ""))
-        elif (HOSTED.match(runner) or hosted_matrix(runner) or build_runner(runner, doc)) and RUNS_WHEN_CANCELLED.search(str(job.get("if") or "")):
+        elif (HOSTED.match(runner) or hosted_choice(runner, job, doc) or hosted_matrix(runner) or build_runner(runner, doc)) and RUNS_WHEN_CANCELLED.search(str(job.get("if") or "")):
             errors.append(f"{where}: {runner}: this job runs in a cancelled run too, so it takes the light pool through "
                           "a variable with a hosted default")
     return errors

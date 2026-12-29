@@ -696,6 +696,8 @@ export const masternodes = {
       title: "Import masternode keys",
       intro: "Add the owner, voting or payout keys of many masternodes at once. Each masternode joins My masternodes.",
       input: "Private keys, one per line",
+      /** How many keys the masked box holds: dots alone can't be counted. */
+      count: { one: "{count} key", other: "{count} keys" },
       inputHelp:
         "Compressed WIF or 64 hex characters. If a key isn't found, add its masternode's ProTx hash after it: key:ProTx hash. Lines that start with # are skipped. Every wallet on this computer can use these keys. Backups don't include them: keep your own copy.",
       "inputHelp@mobile":

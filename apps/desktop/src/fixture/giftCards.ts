@@ -848,7 +848,7 @@ export function giftCardsHandlers(send: Handlers): Handlers {
       if (!order) throw fail("Bitrefill order unavailable.");
       refuseBitrefill(world);
       return {
-        order,
+        order: { ...order, currency: world.bitrefillOrderCurrency ?? order.currency },
         invoiceVerifiable: order.status === "unpaid" && order.invoice !== null && !world.giftCardQuoteUnconfirmed,
         finished: order.status === "complete" || order.status === "failed",
         cards: order.paid
@@ -952,7 +952,8 @@ function cardsrelayState(world: World): CardsRelayState {
   }
   let state = cardsrelayStates.get(world);
   if (!state) {
-    state = { account: { kind: "signedOut" }, pendingEmail: null, orders: [], drafts: new Map(), nextOrderId: 1 };
+    const orders = (world.cardsrelayOrders ?? []).map((o) => ({ ...o, walletId: world.wallets[0].summary.walletId, paid: o.status === "fulfilled" }));
+    state = { account: orders.length > 0 ? { kind: "signedIn", email: "buyer@example.invalid" } : { kind: "signedOut" }, pendingEmail: null, orders, drafts: new Map(), nextOrderId: orders.length + 1 };
     cardsrelayStates.set(world, state);
   }
   return state;

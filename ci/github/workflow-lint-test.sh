@@ -247,6 +247,16 @@ expect fail "preempt runs cargo" "$rel" "${pre[@]}" "      - run: cargo build --
 expect fail "preempt with another action" "$rel" "${pre[@]}" "      - uses: actions/setup-node@$sha"
 expect fail "preempt in an environment" "$rel" "  preempt:" "    environment: release-signing" "    permissions:" "      actions: write"
 expect fail "a secret in preempt" "$rel" "${pre[@]}" "      - run: x" "        env:" "          K: \${{ secrets.K }}"
+again=("  again:" "    permissions:" "      actions: write" "      checks: read" "    steps:" "      - uses: actions/checkout@$sha")
+from_main=("${again[@]}" "        with:" "          ref: main")
+expect pass "again repeats a run with actions: write" "$rel" "${from_main[@]}" "      - run: ci/github/ios-testflight-again.sh check"
+expect fail "again with the tag's script" "$rel" "${again[@]}"
+expect fail "again with another branch's script" "$rel" "${again[@]}" "        with:" "          ref: \${{ github.ref }}"
+expect fail "again writes contents too" "$rel" "  again:" "    permissions:" "      actions: write" "      contents: write"
+expect fail "again runs cargo" "$rel" "${from_main[@]}" "      - run: cargo build --release"
+expect fail "again with another action" "$rel" "${from_main[@]}" "      - uses: actions/setup-node@$sha"
+expect fail "again in an environment" "$rel" "  again:" "    environment: release-signing" "    permissions:" "      actions: write"
+expect fail "a secret in again" "$rel" "${from_main[@]}" "      - run: x" "        env:" "          K: \${{ secrets.K }}"
 
 # release.yml publish gate: script-tests-macos must gate publish when defined.
 macos_tests=("  script-tests-macos:" "    runs-on: macos-15" "    steps:" "      - uses: actions/checkout@$sha")
@@ -286,7 +296,19 @@ choice() { echo "    runs-on: \${{ inputs.mac == 'intel' && '$1' || '$2' }}"; }
 expect pass "a choice between two hosted Macs in a signing workflow" .github/workflows/ios-testflight.yml "$(choice macos-26-intel macos-26)"
 expect fail "a choice with a self-hosted Mac" .github/workflows/ios-testflight.yml "$(choice macos-studio macos-26)"
 expect fail "a choice that falls back to a self-hosted Mac" .github/workflows/ios-testflight.yml "$(choice macos-26-intel macos-studio)"
+by_output() { echo "    runs-on: \${{ needs.decide.outputs.detached == 'true' && '$1' || '$2' }}"; }
+decide=("    needs: decide" "  decide:" "    runs-on: ubuntu-24.04" "    outputs:" "      detached: x")
+expect pass "another job's choice between two hosted Macs in the release workflow" "$rel" "$(by_output macos-15 macos-15-intel)" "${decide[@]}"
+expect fail "another job's choice with a self-hosted Mac" "$rel" "$(by_output macos-studio macos-15-intel)" "${decide[@]}"
+expect fail "another job's choice that falls back to a self-hosted Mac" "$rel" "$(by_output macos-15 macos-studio)" "${decide[@]}"
+expect fail "a choice by a job that is not in needs" "$rel" "$(by_output macos-15 macos-15-intel)" "${decide[@]:1}"
+expect fail "a choice by a job that does not exist" "$rel" "$(by_output macos-15 macos-15-intel)" "${decide[0]}"
+expect fail "a choice by an output that does not exist" "$rel" "$(by_output macos-15 macos-15-intel)" "${decide[@]:0:4}" "      signed: x"
+expect fail "another job's output as the runner" "$rel" "    runs-on: \${{ needs.decide.outputs.detached }}"
 expect fail "an input as the runner" .github/workflows/ios-testflight.yml "    runs-on: \${{ inputs.mac }}"
+expect pass "a choice between two hosted Macs in another workflow" "$ci" "$(choice macos-15-intel macos-latest)"
+expect fail "a choice with a self-hosted Mac in another workflow" "$ci" "$(choice macos-studio macos-latest)"
+expect fail "an always() job on a choice between two hosted Macs" "$ci" "$(choice macos-15-intel macos-latest)" "    if: always()"
 expect fail "a self-hosted macos- label in a signing workflow" .github/workflows/release-sign.yml "    runs-on: macos-studio"
 expect fail "a self-hosted windows- label in a job in an environment" "$ci" "    runs-on: windows-build" "    environment: settings-audit"
 expect fail "a remote reusable workflow in a release workflow" "$rel" "  c:" "    uses: owner/repo/.github/workflows/x.yml@$sha"
