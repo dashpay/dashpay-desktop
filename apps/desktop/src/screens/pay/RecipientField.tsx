@@ -589,8 +589,11 @@ export function RecipientField({
                   variant="tintedBlue"
                   size="small"
                   data-testid={moreFailed ? "contacts-network-more-retry" : "contacts-network-more"}
-                  disabled={remote.isFetching}
-                  onClick={() => void (moreFailed ? remote.refetch() : loadMore())}
+                  aria-disabled={remote.isFetching || undefined}
+                  onClick={() => {
+                    if (remote.isFetching) return;
+                    void (moreFailed ? remote.refetch() : loadMore());
+                  }}
                 >
                   {remote.isFetching ? t("contacts.activity.loadingMore") : moreFailed ? t("pay.contact.retry") : t("contacts.network.more")}
                 </DashButton>

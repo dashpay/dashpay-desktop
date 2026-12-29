@@ -60,11 +60,11 @@ test("Pay loads more username results in place and keeps the form focused", asyn
   await amount.fill("0.01");
   await field.fill("ma");
   await expect(page.getByTestId("contacts-network-more")).toBeVisible();
-  await expect(page.getByTestId("pay-picker-row")).toHaveCount(3);
+  await expect(page.getByTestId("network-row")).toHaveCount(3);
 
   await page.getByTestId("contacts-network-more").click();
 
-  await expect(page.getByTestId("pay-picker-row")).toHaveCount(4);
+  await expect(page.getByTestId("network-row")).toHaveCount(5);
   await expect(page.getByTestId("contacts-network-more")).toHaveCount(0);
   await expect(field).toHaveValue("ma");
   await expect(amount).toHaveValue("0.01");
