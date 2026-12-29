@@ -3,7 +3,8 @@
 # it ran, and nothing starts it again. A run can only be repeated once it has ended, so this takes two workflows:
 #
 #   ios-testflight-again.sh check                 ios-testflight.yml (again): writes dropped and again to $GITHUB_OUTPUT.
-#                                                 again=true: it has started ios-testflight-again.yml for this run.
+#                                                 again=true: it has started ios-testflight-again.yml for this run;
+#                                                 if it could not, the report still says that the job was dropped.
 #   ios-testflight-again.sh rerun RUN ATTEMPT     ios-testflight-again.yml: waits for the run's end and repeats its failed jobs
 #
 # Only a run whose every unsuccessful job was dropped is repeated, and only up to TRIES attempts in all. A job that ran and
@@ -45,13 +46,14 @@ check)
   run=${GITHUB_RUN_ID:?} attempt=${GITHUB_RUN_ATTEMPT:?} dropped=false again=false
   if dropped "$run" "$attempt"; then
     dropped=true
-    if ((attempt < TRIES)); then
-      gh workflow run ios-testflight-again.yml -R "$GITHUB_REPOSITORY" --ref main \
-        -f run="$run" -f attempt="$attempt" -f subject="${SUBJECT:?}" -f event="${GITHUB_EVENT_NAME:?}"
+    if ((attempt >= TRIES)); then
+      echo "- GitHub had no free machine for a job, $TRIES times. It is not started again." >> "$GITHUB_STEP_SUMMARY"
+    elif gh workflow run ios-testflight-again.yml -R "$GITHUB_REPOSITORY" --ref main \
+      -f run="$run" -f attempt="$attempt" -f subject="${SUBJECT:?}" -f event="${GITHUB_EVENT_NAME:?}"; then
       again=true
       echo "- GitHub had no free machine for a job (attempt $attempt of $TRIES). It is started again." >> "$GITHUB_STEP_SUMMARY"
     else
-      echo "- GitHub had no free machine for a job, $TRIES times. It is not started again." >> "$GITHUB_STEP_SUMMARY"
+      echo "::error::GitHub had no free machine for a job, and ios-testflight-again.yml could not be started"
     fi
   fi
   printf '%s\n' "dropped=$dropped" "again=$again" >> "$GITHUB_OUTPUT"

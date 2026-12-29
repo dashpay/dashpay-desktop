@@ -650,13 +650,19 @@ esac
         for broken in ("attempts/1/jobs", "annotations"):
             with self.subTest(broken):
                 self.assertEqual(self.run_script("check", ok=False, broken=broken), ([], []))
-        self.assertEqual(self.run_script("check", ok=False, broken="workflow run"), ([], []))
+
+    def test_a_repeat_that_cannot_start_still_reports_the_drop(self):
+        self.assertEqual(self.run_script("check", broken="workflow run"), (["dropped=true", "again=false"], []))
+        doc, named = steps("ios-testflight-again.yml", "report")
+        self.assertIn("ios-testflight-issue.sh dropped", named["Open the issue"]["run"])
+        self.assertIn("actions/runs/${{ inputs.run }}", named["Open the issue"]["env"]["RUN"])
 
     def test_the_workflows_use_it(self):
         doc, _ = steps("ios-testflight.yml", "again")
         again, report = doc["jobs"]["again"], doc["jobs"]["report"]
         # GitHub calls a dropped job "abandoned" here, so the conditions ask for anything but a success.
-        self.assertEqual(" ".join(again["if"].split()), "${{ always() && needs.sign.result != 'success' && (needs.check.outputs.go "
+        self.assertEqual(" ".join(again["if"].split()), "${{ always() && github.ref == 'refs/heads/main' && "
+                         "needs.sign.result != 'success' && (needs.check.outputs.go "
                          "== 'true' || (needs.check.result != 'success' && needs.check.result != 'skipped')) }}")
         self.assertEqual(set(again["needs"]), {"check", "build", "sign"})
         self.assertIn("again", report["needs"])

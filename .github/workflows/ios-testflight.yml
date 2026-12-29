@@ -394,8 +394,9 @@ jobs:
     name: Did GitHub drop a job?
     needs: [check, build, sign]
     # GitHub calls a dropped job "abandoned" here, also when it is `check`, which then says nothing about the tag.
+    # Only main's script gets the write permission: a manual run on another branch ends in `check`.
     if: >-
-      ${{ always() && needs.sign.result != 'success' && (needs.check.outputs.go == 'true'
+      ${{ always() && github.ref == 'refs/heads/main' && needs.sign.result != 'success' && (needs.check.outputs.go == 'true'
       || (needs.check.result != 'success' && needs.check.result != 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10

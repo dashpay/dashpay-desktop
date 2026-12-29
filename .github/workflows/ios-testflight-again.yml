@@ -70,5 +70,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           SUBJECT: ${{ inputs.subject }}
-          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: ci/github/ios-testflight-issue.sh failure "TestFlight upload of a release tag" "$SUBJECT" "$RUN"
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ inputs.run }}
+        run: ci/github/ios-testflight-issue.sh dropped "TestFlight upload of a release tag" "$SUBJECT" "$RUN"

@@ -88,8 +88,9 @@ organization variable `DASH_LIGHT_RUNNER`, with `ubuntu-24.04` as the default.
   the run's token only to single steps, and no other workflow or action may name `ci/update-test/`
   (`ci/github/workflow-lint.py`, rule 7). The lint reads the workflows and actions, not the scripts they call.
 - Every job of the release, signing and publishing workflows, and every job in an environment, with a secret (the admin
-  half of `settings-drift.yml`) or with a release write permission, names its GitHub-hosted runner literally.
-- `ci/github/workflow-lint.py` (rule 6) accepts only a known hosted label, a literal matrix map of them, a variable
+  half of `settings-drift.yml`) or with a release write permission, names its GitHub-hosted runner literally, or an
+  input's choice between two hosted labels, both literal.
+- `ci/github/workflow-lint.py` (rule 6) accepts only a known hosted label, an input's choice between two of them, a literal matrix map of them, a variable
   with a hosted default (with the fork check in a workflow that runs on `pull_request` or `workflow_call`), or the build
   pool's checked expression (below), and refuses any other `runs-on` and any reusable workflow from another repository. It reads the workflow files only: which
   runners carry a label, and what a variable holds, are settings it cannot see. Nor does it bind a fork, whose pull
