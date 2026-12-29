@@ -7,7 +7,7 @@ import type { World } from "./scenarios";
 
 const fail = (message: string, data: AppError["data"] = null): AppError => ({ code: "invalid_argument", message, data });
 const refusedAddress = (role: DexAddressRole) =>
-  fail("That Bitcoin address has a typo. Check it and try again.", { kind: "dexAddressRefused", role });
+  fail("That Bitcoin address has a typo. Check it and try again.", { kind: "dexAddressRefused", role, permanent: true });
 
 const DASH_PRICE_USD = 32.5;
 const NEAR_DASH_DEPOSIT = "Xs6DNcUzKPYSvDDxpwFdDpGk4kNqhnUQ1T";
@@ -342,8 +342,12 @@ function reconcileFixtureBuyOrders(orders: DexOrder[], walletId: string, world: 
 }
 
 function quoteWith(world: World, state: DexState, walletId: string, request: DexQuoteRequest): DexQuote {
-  const asset = FIXTURE_ASSETS.find((a) => a.id.toUpperCase() === request.assetId.toUpperCase());
+  const asset = (world.dexAssets ?? FIXTURE_ASSETS).find((a) => a.id.toUpperCase() === request.assetId.toUpperCase());
   if (!asset) throw fail("Selected swap asset is not available.");
+  if (world.dexAddressRefusal && request.address) {
+    const role = request.direction === "buy" ? "refund" : "destination";
+    throw fail(world.dexAddressRefusal, { kind: "dexAddressRefused", role, permanent: false });
+  }
   const amt = Number(request.amount);
   if (!Number.isFinite(amt) || amt <= 0) throw fail("Enter a positive amount.");
 
@@ -500,7 +504,7 @@ export function dexHandlers(send: Handlers): Handlers {
     dex_assets: (_, { world }): DexCatalog => {
       dexState(world);
       return {
-        assets: FIXTURE_ASSETS,
+        assets: world.dexAssets ?? FIXTURE_ASSETS,
         dashPriceUsd: DASH_PRICE_USD,
         mayaGlobalHalt: false,
         nearError: null,

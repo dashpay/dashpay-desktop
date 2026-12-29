@@ -1747,7 +1747,7 @@ startOverDue?: boolean,
 earlierBackup?: EarlierBackup, };
 
 /**
- * Which address field a swap provider refused.
+ * Which swap address failed validation or a quote.
  */
 export type DexAddressRole = "destination" | "refund";
 
@@ -1943,7 +1943,7 @@ export type ErrorCode = AppCode | EngineCode | VaultCode | SignerCode | SendCode
  * Fields some codes carry. Credit amounts are decimal strings (see
  * `dto::credits`); duff amounts are numbers.
  */
-export type ErrorData = { "kind": "lockGate" } | { "kind": "notDispatched" } | { "kind": "hardware", reason: HardwareReason, } | { "kind": "dexSellLimit", duffs: number, minimum: boolean, } | { "kind": "dexAddressRefused", role: DexAddressRole, } | { "kind": "retryAfter", secs: number, } | { "kind": "networkBusy",
+export type ErrorData = { "kind": "lockGate" } | { "kind": "notDispatched" } | { "kind": "hardware", reason: HardwareReason, } | { "kind": "dexSellLimit", duffs: number, minimum: boolean, } | { "kind": "dexAddressRefused", role: DexAddressRole, permanent: boolean, } | { "kind": "retryAfter", secs: number, } | { "kind": "networkBusy",
 /**
  * The Platform flows holding a lease.
  */

@@ -12,7 +12,7 @@ import { sellMaxError } from "../../dex/max";
 import { installFixture } from "../../fixture";
 import { FIXTURE_WALLET_ID as walletId } from "../../fixture/scenarios";
 import { t } from "../../i18n";
-import { AssetList, BuyFlow, dryDexAddress, providerRefusedAddress, SellFlow, sellSpec } from "./DexPage";
+import { AssetList, BuyFlow, dryDexAddress, addressRefusal, SellFlow, sellSpec } from "./DexPage";
 
 vi.mock("react", async (original) => {
   const react = await original<typeof import("react")>();
@@ -45,13 +45,14 @@ it("keeps a provider-refused address out of the amount estimate", () => {
 it("recognizes the engine's address typo refusal", () => {
   vi.stubGlobal("window", globalThis);
   const error = { code: "invalid_argument", message: "That Bitcoin address has a typo. Check it and try again.", data: null };
-  const destination = { ...error, data: { kind: "dexAddressRefused", role: "destination" } };
-  expect(providerRefusedAddress(destination, "destination")).toBe(true);
-  expect(providerRefusedAddress(destination, "refund")).toBe(false);
-  expect(providerRefusedAddress(error, "destination")).toBe(false);
+  const destination = { ...error, data: { kind: "dexAddressRefused", role: "destination", permanent: true } };
+  expect(addressRefusal(destination, "destination", "btc")).toMatchObject({ address: "btc", permanent: true });
+  expect(addressRefusal(destination, "refund", "btc")).toBeNull();
+  expect(addressRefusal(error, "destination", "btc")).toBeNull();
   expect(sellMaxError(destination, String)).toBe(error.message);
-  expect(providerRefusedAddress({ ...error, data: { kind: "dexAddressRefused", role: "refund" } }, "refund")).toBe(true);
-  expect(providerRefusedAddress({ ...error, message: "No liquidity available" }, "destination")).toBe(false);
+  const refund = { ...error, data: { kind: "dexAddressRefused", role: "refund", permanent: false } };
+  expect(addressRefusal(refund, "refund", "btc")).toMatchObject({ address: "btc", permanent: false });
+  expect(addressRefusal({ ...error, message: "No liquidity available" }, "destination", "btc")).toBeNull();
 });
 
 async function setup() {
@@ -77,28 +78,6 @@ function positions(html: string, markers: string[]): number[] {
 }
 
 describe("Swap step 1", () => {
-  it("fixture refuses the provider-rejected address during dry estimates", async () => {
-    const { assets } = await setup();
-    const asset = assets.find((a) => a.id === "BTC.BTC")!;
-    const backend = new IpcBackend("fixture");
-    const address = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb";
-    await expect(backend.dexQuote(walletId, {
-      direction: "buy",
-      assetId: asset.id,
-      amount: "1",
-      address,
-      dry: true,
-    })).rejects.toMatchObject({ data: { kind: "dexAddressRefused", role: "refund" } });
-    await expect(backend.dexQuote(walletId, {
-      direction: "sell",
-      assetId: asset.id,
-      amount: "1",
-      address,
-      dry: true,
-      exactOutput: false,
-    })).rejects.toMatchObject({ data: { kind: "dexAddressRefused", role: "destination" } });
-  });
-
   it("Buy: token picker, then the amount named by the chosen token, then the estimate and route", async () => {
     const { assets, render } = await setup();
     const asset = usdc(assets);

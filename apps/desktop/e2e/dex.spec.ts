@@ -835,11 +835,106 @@ for (const side of ["sell", "buy"] as const) {
       await next.click();
       await expect(page.getByText(bitcoinTypo, { exact: true })).toBeVisible();
       await expect(submitAddress).toBeDisabled();
+      if (refusal === "Max") {
+        await back.click();
+        await expect(estimate).toContainText("≈");
+        await expect(page.getByText(bitcoinTypo)).toHaveCount(0);
+        await next.click();
+      }
       await address.fill("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
       await expect(submitAddress).toBeEnabled();
+      await address.fill(refusedBitcoin);
+      await expect(submitAddress).toBeEnabled();
+      await submitAddress.click();
+      await expect(page.getByText(bitcoinTypo, { exact: true })).toBeVisible();
+      if (sell) await back.click();
+      await expect(submitAddress).toBeDisabled();
     });
   }
 }
+
+for (const chain of ["XRP", "STELLAR"] as const) {
+  test(`A ${chain} destination can get a fresh quote without retyping`, async ({ page }) => {
+    const xrp = chain === "XRP";
+    const address = xrp ? "rEb8TK3gBgk5auZkwc6sHnwrGVJH8DuaLh" : "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ";
+    const reason = xrp ? "No quote for this XRP address. It may need a destination tag, which swaps can't send."
+      : "This Stellar address can't receive USDC yet. Add USDC in its wallet first.";
+    const warning = page.getByText(xrp ? "This XRP address may need a destination tag, which swaps can't send." : reason, { exact: true });
+    await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
+    await expect(page.getByTestId("sidebar-swap")).toBeVisible();
+    if (!xrp) await page.evaluate((exampleAddress) => {
+      window.__dwFixture!.world.dexAssets = [{
+        id: "STELLAR.USDC", chain: "STELLAR", chainName: "Stellar", symbol: "USDC", name: "USDC",
+        decimals: 7, priceUsd: 1, nearAssetId: "nep141:stellar-usdc.near", mayaAssetId: null,
+        supportsBuy: true, supportsSell: true, halted: false, exampleAddress,
+      }];
+    }, address);
+    await page.getByTestId("sidebar-swap").click();
+    await page.getByTestId("dex-start-sell").click();
+    await chooseCoin(page, xrp ? "dex-asset-XRP.XRP" : "dex-asset-STELLAR.USDC");
+    const next = page.getByTestId("dex-sell-next-dest");
+    const review = page.getByTestId("dex-sell-next-review");
+    const back = page.getByTestId("dex-sell-flow").getByRole("button", { name: "Back", exact: true });
+    const estimate = page.getByTestId("dex-sell-dry-quote");
+    await page.getByTestId("dex-sell-amount").fill("1.5");
+    await expect(estimate).toContainText("≈");
+    await next.click();
+    await page.getByTestId("dex-sell-address").fill(address);
+    await page.evaluate((text) => { window.__dwFixture!.world.dexAddressRefusal = text; }, reason);
+    if (xrp) {
+      await back.click();
+      await expect(estimate).toContainText("≈");
+      await next.click();
+    } else {
+      await review.click();
+      await expect(warning).toBeVisible();
+      await back.click();
+    }
+    await expect(warning).toBeVisible();
+    await expect(review).toBeEnabled();
+    await page.evaluate(() => { delete window.__dwFixture!.world.dexAddressRefusal; });
+    await review.click();
+    await expect(page.getByTestId("dex-sell-summary-line")).toBeVisible();
+    await back.click();
+    await expect(page.getByTestId("dex-sell-address")).toHaveValue(address);
+    await expect(warning).toHaveCount(0);
+  });
+}
+
+test("Buy retries the same refund address and clears its refusal on a coin change", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
+  await page.getByTestId("sidebar-swap").click();
+  await page.getByTestId("dex-start-buy").click();
+  await chooseCoin(page, ETH_USDC, "usdc");
+  const address = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045";
+  const create = page.getByTestId("dex-buy-create-order");
+  const next = page.getByTestId("dex-buy-next-refund");
+  const warning = page.getByText("The refund address isn't a valid Ethereum address. Check it and try again.", { exact: true });
+  await page.getByTestId("dex-buy-amount").fill("5");
+  await next.click();
+  await page.getByTestId("dex-buy-refund").fill(address);
+  await page.evaluate(() => {
+    window.__dwFixture!.world.dexAddressRefusal = "That refund address isn't a valid Ethereum address. Check it and try again.";
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const calls = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "dex_quote").length);
+    const before = await calls();
+    await create.click();
+    await expect.poll(calls).toBe(before + 1);
+    await expect(warning).toBeVisible();
+    await expect(create).toBeEnabled();
+  }
+  await page.getByTestId("dex-buy-flow").getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page.getByTestId("dex-buy-dry-quote")).toContainText("≈");
+  await page.evaluate(() => { delete window.__dwFixture!.world.dexAddressRefusal; });
+  await chooseCoin(page, ARB_USDC, "usdc");
+  await page.getByTestId("dex-buy-amount").fill("5");
+  await next.click();
+  await expect(page.getByTestId("dex-buy-refund")).toHaveValue(address);
+  await expect(warning).toHaveCount(0);
+  await create.click();
+  await expect(page.getByTestId("dex-buy-deposit")).toBeVisible();
+});
 
 for (const theme of FUNCTIONAL_THEMES) {
   test(`A failed status refresh clears once a later status check succeeds (${theme})`, async ({ page }) => {

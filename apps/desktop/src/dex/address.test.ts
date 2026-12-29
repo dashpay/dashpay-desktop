@@ -179,7 +179,6 @@ describe("a tag or memo a swap cannot send", () => {
   it.each([
     ["an XRP destination tag", `ripple:${XRP}?amount=100&dt=104398712`],
     ["an xrp-scheme destination tag", `xrp:${XRP}?amount=5&dt=77`],
-    ["an XRP tag after a colon", `${XRP}:12345`],
     ["an XRP tag of 0", `ripple:${XRP}?dt=0`],
     ["an XRP tag in capitals", `XRPL:${XRP}?DT=104398712`],
     ["an XRP tag after the bare address", `${XRP}?dt=104398712`],
@@ -211,11 +210,22 @@ describe("a tag or memo a swap cannot send", () => {
     expect(validateDexAddress("XRP", link)).toBe("Swaps can't send a tag or memo. Use an address that needs none.");
   });
 
+  it.each(["", "xrp:", "ripple:", "xrpl:", "XRP:", "RIPPLE:", "XRPL:"].flatMap((scheme) =>
+    [`${scheme}${XRP}:12345`, `${scheme}${XRP}:12345?amount=5`],
+  ))("blocks a typed or scanned XRP colon tag in %s", (link) => {
+    expect(carriesMemo(link)).toBe(true);
+    expect(validateDexAddress("XRP", link)).toBe("Swaps can't send a tag or memo. Use an address that needs none.");
+    expect(detectExternalCrypto(link)).toBeNull();
+    expect(payableAmong([link, XRP], XRP)).toBe(false);
+    expect(payableAmong([XRP, link], XRP)).toBe(false);
+    const other = "rEb8TK3gBgk5auZkwc6sHnwrGVJH8DuaLh";
+    expect(payableAmong([link, other], other)).toBe(true);
+  });
+
   it("still reads links with no tag, an empty one, or a note for the payer", () => {
     expect(detectExternalCrypto(`ripple:${XRP}?amount=100`)).toMatchObject({ chain: "XRP", address: XRP, externalAmount: "100" });
     expect(detectExternalCrypto(`ripple:${XRP}?amount=100&dt=`)).toMatchObject({ chain: "XRP", externalAmount: "100" });
     expect(detectExternalCrypto(`xrp:${XRP}?amount=5`)).toMatchObject({ chain: "XRP", address: XRP, externalAmount: "5" });
-    expect(payableAmong([`${XRP}:12345`], XRP)).toBe(false);
     expect(detectExternalCrypto(`solana:${SOL}?amount=1&label=Shop&message=Thanks`)).toMatchObject({ chain: "SOL", externalAmount: "1" });
     expect(detectExternalCrypto(`ton://transfer/${TON}?amount=1500000000`)).toMatchObject({ chain: "TON", externalAmount: "1.5" });
     expect(detectExternalCrypto("ethereum:0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045@1?value=500000000000000000&nonce=5&data=0x")).toMatchObject({ chain: "ETH", externalAmount: "0.5" });

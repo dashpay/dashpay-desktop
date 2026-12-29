@@ -391,8 +391,11 @@ pub enum ErrorData {
     Hardware { reason: HardwareReason },
     /// The provider's input-amount bound for a DASH sell quote.
     DexSellLimit { duffs: u64, minimum: bool },
-    /// A swap provider refused the destination or refund address.
-    DexAddressRefused { role: DexAddressRole },
+    /// Only a local validation error requires editing the address before retrying.
+    DexAddressRefused {
+        role: DexAddressRole,
+        permanent: bool,
+    },
     /// `vault.throttled`: when to allow the next try.
     RetryAfter { secs: u64 },
     /// `app.network_busy`: what runs on the network the window would leave.
@@ -727,7 +730,7 @@ pub enum ErrorData {
     Io { retryable: bool },
 }
 
-/// Which address field a swap provider refused.
+/// Which swap address failed validation or a quote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum DexAddressRole {
