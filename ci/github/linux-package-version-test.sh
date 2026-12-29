@@ -16,7 +16,15 @@ printf '{\n  "version": "1.0.0",\n}\n' > "$work/repo/rust/crates/dw-app/tauri.co
 printf 'import sys\nassert sys.argv[1] in sys.argv[2] and len(sys.argv) == 3\n' > "$scripts/third-party-licenses.py"
 cat > "$work/bin/pnpm" <<'SH'
 #!/usr/bin/env bash
+set -euo pipefail
 printf '%s\n' "$@" > "$TAURI_TEST_ARGS"
+if [[ -n "${TAURI_TEST_METAINFO_COPY:-}" ]]; then
+  key=/usr/share/metainfo/org.dash.wallet.desktop.metainfo.xml
+  deb_src=$(jq -Rrs --arg k "$key" '[split("\n")[] | select(startswith("{")) | fromjson | .bundle.linux.deb.files[$k] // empty] | first // empty' "$TAURI_TEST_ARGS")
+  rpm_src=$(jq -Rrs --arg k "$key" '[split("\n")[] | select(startswith("{")) | fromjson | .bundle.linux.rpm.files[$k] // empty] | first // empty' "$TAURI_TEST_ARGS")
+  [[ -n "$deb_src" && "$deb_src" == "$rpm_src" && -f "$deb_src" ]]
+  cp "$deb_src" "$TAURI_TEST_METAINFO_COPY"
+fi
 SH
 chmod +x "$work/bin/pnpm"
 
@@ -53,10 +61,22 @@ EOF
   [[ "$appimage" == *-"$version"-linux-x86_64.AppImage ]]
   cmp "$source_appimage" "$appimage"
 
-  env PATH="$work/bin:$PATH" TAURI_TEST_ARGS="$work/tauri-args" DW_BUILD_VERSION="$version" \
+  env PATH="$work/bin:$PATH" TAURI_TEST_ARGS="$work/tauri-args" \
+    TAURI_TEST_METAINFO_COPY="$work/deb-metainfo-$version.xml" DW_BUILD_VERSION="$version" \
     DW_ENABLE_UPDATER=0 TAURI_SIGNING_PRIVATE_KEY= "$here/tauri-build.sh" --bundles rpm
-  rpm_release=$(jq -Rrs '[split("\n")[] | select(startswith("{")) | fromjson | .bundle.linux.rpm.release] | first // "1"' "$work/tauri-args")
+  rpm_release=$(jq -Rrs '[split("\n")[] | select(startswith("{")) | fromjson | .bundle.linux.rpm.release // empty] | first // "1"' "$work/tauri-args")
   rpm_versions+=("1.0.0-$rpm_release")
+  metainfo_tmp=$(jq -Rrs --arg k /usr/share/metainfo/org.dash.wallet.desktop.metainfo.xml \
+    '[split("\n")[] | select(startswith("{")) | fromjson | .bundle.linux.deb.files[$k] // empty] | first // empty' "$work/tauri-args")
+  [[ -n "$metainfo_tmp" && ! -e "$metainfo_tmp" ]]
+  commit_date=$(git -C "$here" log -1 --format=%cs)
+  deb_metainfo="$here/../../rust/crates/dw-app/linux/deb/org.dash.wallet.desktop.metainfo.xml"
+  [[ $(grep -c '<release ' "$work/deb-metainfo-$version.xml") == 1 ]]
+  grep -qxF "    <release version=\"$version\" date=\"$commit_date\"/>" "$work/deb-metainfo-$version.xml"
+  diff <(grep -v '<release ' "$deb_metainfo") <(grep -v '<release ' "$work/deb-metainfo-$version.xml")
+  if command -v appstreamcli >/dev/null; then
+    appstreamcli validate --no-net --pedantic "$work/deb-metainfo-$version.xml" >/dev/null
+  fi
 done
 
 [[ "${deb_versions[*]}" == '1.0.0~rc.3 1.0.0~rc.4 1.0.0' ]]
@@ -84,15 +104,22 @@ for i in "${!packages[@]}"; do
 done
 printf 'Debian install and upgrades: %s -> %s -> %s\n' "${deb_versions[@]}"
 
-metainfo="$here/../../rust/crates/dw-app/linux/org.dash.wallet.desktop.metainfo.xml"
-for version in "${versions[@]}" 1.0.0-dev.57.g1a2b3c4; do
-  "$here/flatpak-metainfo.sh" "$metainfo" "$version" 2026-12-03 > "$work/metainfo.xml"
-  [[ $(grep -c '<release ' "$work/metainfo.xml") == 1 ]]
-  grep -qxF "    <release version=\"$version\" date=\"2026-12-03\"/>" "$work/metainfo.xml"
-  diff <(grep -v '<release ' "$metainfo") <(grep -v '<release ' "$work/metainfo.xml")
+for metainfo in \
+  "$here/../../rust/crates/dw-app/linux/org.dash.wallet.desktop.metainfo.xml" \
+  "$here/../../rust/crates/dw-app/linux/deb/org.dash.wallet.desktop.metainfo.xml"; do
+  for version in "${versions[@]}" 1.0.0-dev.57.g1a2b3c4; do
+    "$here/flatpak-metainfo.sh" "$metainfo" "$version" 2026-12-03 > "$work/metainfo.xml"
+    [[ $(grep -c '<release ' "$work/metainfo.xml") == 1 ]]
+    grep -qxF "    <release version=\"$version\" date=\"2026-12-03\"/>" "$work/metainfo.xml"
+    diff <(grep -v '<release ' "$metainfo") <(grep -v '<release ' "$work/metainfo.xml")
+    if command -v appstreamcli >/dev/null; then
+      appstreamcli validate --no-net --pedantic "$work/metainfo.xml" >/dev/null
+    fi
+  done
 done
+metainfo="$here/../../rust/crates/dw-app/linux/org.dash.wallet.desktop.metainfo.xml"
 refused() { ! "$here/flatpak-metainfo.sh" "$@" > /dev/null 2>&1 || { echo "flatpak-metainfo.sh accepted $*" >&2; exit 1; }; }
 for bad in '1.0.0"/>' 'v1.0.0' ''; do refused "$metainfo" "$bad" 2026-12-03; done
 refused "$metainfo" 1.0.0 '2026-12-03"'
 refused "$here/flatpak-bundle.sh" 1.0.0 2026-12-03
-echo "Flatpak metainfo: one <release> per version: ${versions[*]} 1.0.0-dev.57.g1a2b3c4"
+echo "AppStream metainfo (Flatpak and deb/rpm): one <release> per version: ${versions[*]} 1.0.0-dev.57.g1a2b3c4"

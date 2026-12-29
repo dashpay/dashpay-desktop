@@ -296,6 +296,15 @@ choice() { echo "    runs-on: \${{ inputs.mac == 'intel' && '$1' || '$2' }}"; }
 expect pass "a choice between two hosted Macs in a signing workflow" .github/workflows/ios-testflight.yml "$(choice macos-26-intel macos-26)"
 expect fail "a choice with a self-hosted Mac" .github/workflows/ios-testflight.yml "$(choice macos-studio macos-26)"
 expect fail "a choice that falls back to a self-hosted Mac" .github/workflows/ios-testflight.yml "$(choice macos-26-intel macos-studio)"
+by_output() { echo "    runs-on: \${{ needs.decide.outputs.detached == 'true' && '$1' || '$2' }}"; }
+decide=("    needs: decide" "  decide:" "    runs-on: ubuntu-24.04" "    outputs:" "      detached: x")
+expect pass "another job's choice between two hosted Macs in the release workflow" "$rel" "$(by_output macos-15 macos-15-intel)" "${decide[@]}"
+expect fail "another job's choice with a self-hosted Mac" "$rel" "$(by_output macos-studio macos-15-intel)" "${decide[@]}"
+expect fail "another job's choice that falls back to a self-hosted Mac" "$rel" "$(by_output macos-15 macos-studio)" "${decide[@]}"
+expect fail "a choice by a job that is not in needs" "$rel" "$(by_output macos-15 macos-15-intel)" "${decide[@]:1}"
+expect fail "a choice by a job that does not exist" "$rel" "$(by_output macos-15 macos-15-intel)" "${decide[0]}"
+expect fail "a choice by an output that does not exist" "$rel" "$(by_output macos-15 macos-15-intel)" "${decide[@]:0:4}" "      signed: x"
+expect fail "another job's output as the runner" "$rel" "    runs-on: \${{ needs.decide.outputs.detached }}"
 expect fail "an input as the runner" .github/workflows/ios-testflight.yml "    runs-on: \${{ inputs.mac }}"
 expect pass "a choice between two hosted Macs in another workflow" "$ci" "$(choice macos-15-intel macos-latest)"
 expect fail "a choice with a self-hosted Mac in another workflow" "$ci" "$(choice macos-studio macos-latest)"
