@@ -33,6 +33,7 @@ import { InfoTip } from "../../components/InfoTip";
 import { isPinWallet } from "../../app/pin";
 import { phraseNotBackedUp, usePhraseBackups } from "../../app/phraseBackup";
 import { PinChangeSheet, type PinChange } from "./PinSheets";
+import { useEmptied } from "../../app/emptiedField";
 
 /** A phone's Face ID or fingerprint unlock of a passphrase wallet (docs/design/MOBILE-UNLOCK.md):
  * the vault's own biometric key, kept by the phone behind a strong biometric. The passphrase is
@@ -657,6 +658,9 @@ function ChangePassphraseSheet({ device, onClose }: { device: boolean; onClose: 
   const [current, setCurrent] = useState("");
   const [text, setText] = useState("");
   const [confirmation, setConfirmation] = useState("");
+  const currentField = useEmptied<HTMLInputElement>(current);
+  const newField = useEmptied<HTMLInputElement>(text);
+  const repeatField = useEmptied<HTMLInputElement>(confirmation);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const [c, t, r] = [device ? DEVICE_CREDENTIAL : current, text, confirmation];
@@ -695,6 +699,7 @@ function ChangePassphraseSheet({ device, onClose }: { device: boolean; onClose: 
         <div className="form-field">
           <label htmlFor={`${id}-current`}>{t("settings.security.current")}</label>
           <input
+            ref={currentField}
             id={`${id}-current`}
             type="password"
             autoComplete="current-password"
@@ -708,11 +713,12 @@ function ChangePassphraseSheet({ device, onClose }: { device: boolean; onClose: 
         )}
         <div className="form-field">
           <label htmlFor={`${id}-new`}>{t("settings.security.new")}</label>
-          <input id={`${id}-new`} type="password" autoComplete="new-password" data-testid="settings-change-new" data-autofocus={device || undefined} value={text} onChange={edit(setText)} />
+          <input ref={newField} id={`${id}-new`} type="password" autoComplete="new-password" data-testid="settings-change-new" data-autofocus={device || undefined} value={text} onChange={edit(setText)} />
         </div>
         <div className="form-field">
           <label htmlFor={`${id}-repeat`}>{t("settings.security.repeat")}</label>
           <input
+            ref={repeatField}
             id={`${id}-repeat`}
             type="password"
             autoComplete="new-password"
