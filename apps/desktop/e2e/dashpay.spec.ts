@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_WALLET_ID } from "../src/fixture/scenarios";
 import { seriousAxeViolations } from "./axe";
-import { CARDS, payFromDashWallet } from "./dashpay";
+import { CARDS, payFromDashWallet, voteLeftOpen } from "./dashpay";
 import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
 // DP1-08: the DashPay status card on Home, the identity chip, the Join DashPay page, the voting
@@ -155,6 +155,16 @@ test("IOS-065 the card's lines: a running step, a paused registration's reason, 
   await open(page, "dashpay-waiting-for-sync");
   await expect(card(page).getByTestId("dashpay-card-note")).toHaveText(/^Available after sync finishes · \d+%$/);
   await expect(card(page).getByTestId("dashpay-card-action")).toBeEnabled();
+});
+
+test("a vote Platform left open for good has ended, on Home and in My profile", async ({ page }) => {
+  await open(page, "dashpay-contest-pending");
+  await voteLeftOpen(page);
+  const lines = card(page).getByTestId("dashpay-card-lines");
+  await expect(lines).toHaveText("Voting has ended without a result.");
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "profile" }));
+  await expect(page.getByTestId("page-profile")).toContainText("Voting has ended without a result.");
+  await expect(page.getByTestId("page-profile")).not.toContainText("Invalid Date");
 });
 
 test("several votes: Home has a card for each", async ({ page }) => {

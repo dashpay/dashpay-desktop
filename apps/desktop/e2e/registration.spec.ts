@@ -546,7 +546,8 @@ test("an identity made in another app is shown instead of a second one being pai
   await payToTheEnd(page);
   await expect(screen(page)).toHaveAttribute("data-kind", "found");
   await expect(screen(page)).toContainText("Your username is @alice-phone.");
-  await expect(screen(page)).toContainText("Nothing was paid.");
+  await expect(screen(page)).toContainText("It was created in another app or before this wallet was restored.");
+  await expect(screen(page)).not.toContainText("Nothing was paid");
   await expect(page.getByTestId("registration-another")).toHaveCount(0);
   expect(await assetLocks(page)).toBe(0);
   expect(await page.evaluate(() => window.__dwFixture!.world.dashpay.registrations.length)).toBe(0);
@@ -564,7 +565,7 @@ test("a start that cannot check for an identity pays nothing, says so, and can b
     window.__dwFixture!.world.dashpay.elsewhere = "unreachable";
   });
   await payToTheEnd(page);
-  await expect(page.getByTestId("registration-error")).toContainText("Nothing was paid. Try again.");
+  await expect(page.getByTestId("registration-error")).toHaveText("Couldn't check whether this wallet already has a DashPay identity. Try again.");
   await expect(page.getByTestId("registration-pay")).toBeEnabled();
   expect(await assetLocks(page)).toBe(0);
   await page.evaluate(() => {
@@ -589,7 +590,7 @@ test("a registration confirmed with no network fails then in its own words, and 
     window.__dwFixture!.world.dashpay.elsewhere = "unreachable";
   });
   await authorize(page, page.getByTestId("registration-pay"));
-  await expect(page.getByTestId("registration-error")).toContainText("Nothing was paid. Try again.");
+  await expect(page.getByTestId("registration-error")).toHaveText("Couldn't check whether this wallet already has a DashPay identity. Try again.");
   expect(await starts()).toBe(1);
   await page.evaluate(() => {
     window.__dwFixture!.world.dashpay.elsewhere = undefined;
@@ -1115,7 +1116,7 @@ test("C-funding F4: a start refused for a changed cost writes nothing, and Pay w
     ];
   });
   await authorize(page, page.getByTestId("registration-pay"));
-  await expect(page.getByTestId("registration-error")).toHaveText("The fee changed. Review it and confirm again. Nothing was paid.");
+  await expect(page.getByTestId("registration-error")).toHaveText("The fee changed. Review it and confirm again.");
   // The new cost, read after the refusal, is the one Pay pays.
   await expect(await openDetails(page)).toContainText(
     "Up to 0.02513 tDASH leaves your Platform balance, including a fee of up to 0.00513 tDASH. Your DashPay balance starts at 0.02 tDASH.",

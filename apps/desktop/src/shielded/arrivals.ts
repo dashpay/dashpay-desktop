@@ -47,7 +47,7 @@ export const ARRIVING_MS = 20 * 60_000;
 
 /** Kept out of a lock whose fee this session did not quote: above the pool's flat fee (0.0021 DASH). */
 export const UNKNOWN_FEE_DUFFS = 300_000;
-const gainOf = (lockDuffs: number) => Math.max(0, lockDuffs - UNKNOWN_FEE_DUFFS);
+export const gainOf = (lockDuffs: number) => Math.max(0, lockDuffs - UNKNOWN_FEE_DUFFS);
 
 let started = 0;
 const NONE: ShieldArrivals = { balance: null, moves: [] };
