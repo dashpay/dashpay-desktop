@@ -680,7 +680,7 @@ export function ConfirmSheet({
   const follow = (steps: readonly SendStep[]) => {
     const at = (step: SendStep) => setSending((s) => s && reached(s, step));
     setSending({ steps, at: steps[0] });
-    return { ...watchSendSteps(steps, at), at };
+    return { ...watchSendSteps(at), at };
   };
   /** What a refusal says of this payment: a gift card order's can come after it was paid. */
   const paymentRefused = (e: unknown): Extract<Outcome, { kind: "failed" }> => (receivesChanged(e, confirmed) ? { kind: "failed", text: t("pay.result.changed"), review: true } : giftOrder ? orderNotSentOutcome(e, chain, amountUnit) : notSentOutcome(e, () => failureText(e, chain, amountUnit)));

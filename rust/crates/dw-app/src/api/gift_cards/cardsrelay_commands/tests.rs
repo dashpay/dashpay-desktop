@@ -1107,7 +1107,7 @@ fn shield_order(demo: &Demo, wallet: WalletId) {
 
 fn pay_reviewed(demo: &Demo, wallet: WalletId, address: &str, duffs: u64) -> Result<super::super::BroadcastOutcome, AppError> {
     let reviewed = GiftInvoice { address: address.into(), duffs };
-    block(cardsrelay_pay_shielded(&demo.state(), &wallet.to_string(), ORDER_ID.into(), &reviewed, "no-grant".into(), None))
+    block(cardsrelay_pay_shielded(&demo.state(), &wallet.to_string(), ORDER_ID.into(), &reviewed, "no-grant".into(), Some(7)))
 }
 
 fn pay(demo: &Demo, wallet: WalletId) -> Result<super::super::BroadcastOutcome, AppError> {
@@ -1347,14 +1347,24 @@ fn a_shielded_payment_is_refused_unless_it_is_the_one_reviewed() {
     let (base, server) = mock(vec![ok(order_json("unpaid", shielded_fields()))]);
     let (demo, wallet, key) = wallet(base, true);
     shield_order(&demo, wallet);
+    let events = demo.events();
+    let told = || events.lock().unwrap().iter().any(|e| e.contains("moveProgress") && e.contains(r#""progressId":7"#));
     for (address, duffs) in [(SHIELDED, 12_345_677), (SHIELDED, 12_345_679), (REGTEST_ADDR, 12_345_678)] {
         let err = pay_reviewed(&demo, wallet, address, duffs).err().unwrap();
         assert!(err.message.contains("invoice changed"), "{address} {duffs}: {}", err.message);
         assert!(!demo.state().gift_cards.cardsrelay_paying(&key));
     }
-    // The one reviewed gets as far as the engine, which has no shielded pool here.
+    assert!(!told());
+    // The one reviewed gets as far as the engine, which has no shielded pool here and tells its steps under the page's id.
     let err = pay(&demo, wallet).err().unwrap();
     assert!(!err.message.contains("invoice changed"), "{}", err.message);
+    for _ in 0..500 {
+        if told() {
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(told());
     assert_eq!(server.join().unwrap().len(), 1);
 }
 

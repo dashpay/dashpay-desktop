@@ -11,6 +11,7 @@ import type { AppError, OutPoint, PurchaseMove, TxEstimate, Utxo } from "../../a
 import { creditsToDuffs } from "../../api/pending";
 import { onWalletRemoved } from "../../api/walletRemoved";
 import { t } from "../../i18n";
+import { waitsForDash } from "../../payments/sendSteps";
 import { moveSpend, outsideShieldedSpend, ShieldedMoveStopped, shieldedSettled } from "../../shielded/flow";
 import {
   ARRIVAL_LIMIT_MS, ARRIVAL_POLL_MS, bringsMore, coinsPay, FEE_ROOM, feeBeyondRoom, fundableAmount, fundedEstimate, isFinal, MAX_INPUTS, memoFee, MOVE_ROUNDS, paymentShortfall, refuseUnscanned, sizeLanding, spendsFrom, unchecked,
@@ -276,6 +277,7 @@ export async function runAlone(
       const off = await syncStopped(api, walletId);
       if (off) throw new PayFundingRefused(stoppedAfterMove(!addresses.every((a) => whole.has(a)) && landed < expected, false, off), true);
       if (Date.now() + ARRIVAL_POLL_MS >= end) throw new PayFundingRefused(`${t("giftCards.funding.late")} ${moved}`, true);
+      waitsForDash(progressId);
       await wait(ARRIVAL_POLL_MS);
     }
   } catch (e) {

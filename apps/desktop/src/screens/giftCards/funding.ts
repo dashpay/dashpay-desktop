@@ -21,6 +21,7 @@ import { keys, useBackend, useShieldedMost, useShieldedStatus, useWalletScanned 
 import { readScanned } from "../../api/walletScanned";
 import { t } from "../../i18n";
 import { moveSpend, outsideShieldedSpend, shieldedErrorText, ShieldedMoveStopped, shieldedSettled } from "../../shielded/flow";
+import { waitsForDash } from "../../payments/sendSteps";
 import { shieldedSpendsOff } from "../../shielded/spends";
 import { failureText, isContact, movedNote, notSentOutcome, orderNotSent, orderNotSentOutcome, PayFundingRefused, PayFundingUnread, paysGiftOrder, type PayFunding } from "../pay/model";
 import { asKept, JOINT, movesOf, sharesMoves } from "../pay/paymentMoves";
@@ -516,6 +517,7 @@ export async function runFunding(
     const off = await syncStopped(api, walletId);
     if (off) throw new PayFundingRefused(stoppedAfterMove(onTheWay.get(who)?.unknown ?? true, card, off), true);
     if (Date.now() + ARRIVAL_POLL_MS >= end) throw new PayFundingRefused(`${t("giftCards.funding.late")} ${moved}`, true);
+    waitsForDash(progressId);
     await wait(ARRIVAL_POLL_MS);
   }
 }

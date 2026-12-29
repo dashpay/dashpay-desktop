@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import type { MoveStage } from "../api/generated/types";
-import { DIRECT_STEPS, FUNDED_STEPS, reached, recordSendProgress, span, WAITING_STEPS, watchSendSteps, type SendStep } from "./sendSteps";
+import { DIRECT_STEPS, FUNDED_STEPS, reached, recordSendProgress, span, WAITING_STEPS, waitsForDash, watchSendSteps, type SendStep } from "./sendSteps";
 
 const told = (progressId: number, stage: MoveStage) => recordSendProgress({ kind: "moveProgress", network: "testnet", walletId: "w", progressId, stage, status: { kind: "running" } });
 
@@ -11,20 +11,27 @@ test("a payment never goes back a step, nor to one it does not have", () => {
   expect(reached(at, "arrive")).toBe(at);
 });
 
-test("the engine's stages are the steps of the payment they were asked for, until it ends", () => {
-  for (const [steps, last] of [[DIRECT_STEPS, "confirm"], [FUNDED_STEPS, "arrive"]] as const) {
-    const onStep = vi.fn<(step: SendStep) => void>();
-    const { id, end } = watchSendSteps(steps, onStep);
-    told(id, "checkTransfer");
-    told(id, "shieldedProof");
-    told(id + 1, "platformSubmission");
-    expect(onStep.mock.calls.flat()).toEqual(["check", "prepare"]);
-    told(id, "platformSubmission");
-    expect(onStep).toHaveBeenLastCalledWith(last);
-    end();
-    told(id, "platformSubmission");
-    expect(onStep).toHaveBeenCalledTimes(3);
-  }
+test("a send is told its own steps, until it ends", () => {
+  const onStep = vi.fn<(step: SendStep) => void>();
+  const { id, end } = watchSendSteps(onStep);
+  told(id, "checkTransfer");
+  told(id, "shieldedProof");
+  told(id + 1, "platformSubmission");
+  waitsForDash(undefined);
+  expect(onStep.mock.calls.flat()).toEqual(["check", "prepare"]);
+  told(id, "platformSubmission");
+  waitsForDash(id);
+  expect(onStep.mock.calls.flat()).toEqual(["check", "prepare", "confirm", "arrive"]);
+  end();
+  told(id, "platformSubmission");
+  waitsForDash(id);
+  expect(onStep).toHaveBeenCalledTimes(4);
+});
+
+test("a move handed over is not yet Dash waited for", () => {
+  const at = { steps: FUNDED_STEPS, at: "prepare" as const };
+  expect(reached(at, "confirm")).toBe(at);
+  expect(reached(at, "arrive").at).toBe("arrive");
 });
 
 test("the steps' parts follow each other and fill the bar", () => {

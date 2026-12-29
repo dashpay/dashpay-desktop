@@ -33,25 +33,24 @@ export function span({ steps, at }: SendProgress): { from: number; to: number } 
   return { from: secs(steps.slice(0, i)) / secs(steps), to: secs(steps.slice(0, i + 1)) / secs(steps) };
 }
 
-/** The steps an engine stage may be: which one is the payment's own to say. */
-const STAGES: Partial<Record<MoveStage, readonly SendStep[]>> = {
-  checkTransfer: ["check"],
-  shieldedProof: ["prepare"],
-  platformSubmission: ["confirm", "arrive"],
-};
+/** The step each engine stage is. `reached` leaves out one the payment does not have. */
+const STAGES: Partial<Record<MoveStage, SendStep>> = { checkTransfer: "check", shieldedProof: "prepare", platformSubmission: "confirm" };
 
-const watched = new Map<number, (stage: MoveStage) => void>();
+const watched = new Map<number, (step: SendStep) => void>();
 
-/** Calls `onStep` as the engine reaches a step of `steps`, for the send given `id`, until `end`. */
-export function watchSendSteps(steps: readonly SendStep[], onStep: (step: SendStep) => void): { id: number; end: () => void } {
+/** Calls `onStep` with each step told of the send given `id`, until `end`. */
+export function watchSendSteps(onStep: (step: SendStep) => void): { id: number; end: () => void } {
   const id = crypto.getRandomValues(new Uint32Array(1))[0];
-  watched.set(id, (stage) => {
-    const step = STAGES[stage]?.find((s) => steps.includes(s));
-    if (step) onStep(step);
-  });
+  watched.set(id, onStep);
   return { id, end: () => void watched.delete(id) };
 }
 
-export function recordSendProgress(event: Extract<AppEvent, { kind: "moveProgress" }>) {
-  watched.get(event.progressId)?.(event.stage);
+/** The payment whose move was given `id` starts to wait for Dash that is not there yet, moved for it or before it. */
+export function waitsForDash(id: number | undefined) {
+  if (id !== undefined) watched.get(id)?.("arrive");
+}
+
+export function recordSendProgress({ progressId, stage }: Extract<AppEvent, { kind: "moveProgress" }>) {
+  const step = STAGES[stage];
+  if (step) watched.get(progressId)?.(step);
 }

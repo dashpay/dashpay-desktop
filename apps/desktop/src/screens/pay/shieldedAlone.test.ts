@@ -1,3 +1,4 @@
+import { watchSendSteps } from "../../payments/sendSteps";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OutPoint, PurchaseIntent, PurchaseMove, ShieldedMoveOutcome, ShieldedSpendQuote, ShieldedStatus, SyncStatus, TxEstimate, Utxo } from "../../api/generated/types";
 import { appError, WALLET_A } from "../../onboarding/testWorld";
@@ -310,6 +311,31 @@ describe("paying from Shielded alone", () => {
     expect(next.draft.spendOnly).toHaveBeenCalledWith([landed.outpoint]);
     // Paid: its coin is gone, and the next payment moves again.
     expect((await estimateAlone(world().api, WALLET_A, spec))?.fundedBy?.credits).not.toBeNull();
+  });
+
+  it("says that it waits only while its Dash is not there: after its own move, and for an earlier one's", async () => {
+    const landed = coin(0, AMOUNT + FEE_ROOM);
+    const steps: string[] = [];
+    const { id, end } = watchSendSteps((step) => steps.push(step));
+    const pays = (w: ReturnType<typeof world>) => runAlone(w.api, WALLET_A, w.draft, spec, plan, "g", Date.now() + 600_000, said, "Dash moved.", noWait, id);
+    const own = world([[], [], [landed]]);
+    own.api.shieldedMove.mockImplementationOnce(async (...args) => {
+      steps.push("handed over");
+      return own.api.shieldedMove.getMockImplementation()!(...args);
+    });
+    (await pays(own)).release();
+    expect(steps[0]).toBe("handed over");
+    expect(steps).toContain("arrive");
+    // Reviewed as a move, and at Send the earlier one's Dash covers it: all there, then not all there yet.
+    steps.length = 0;
+    const there = world([[landed]]);
+    (await pays(there)).release();
+    expect(steps).toEqual([]);
+    const coming = world([[landed], [], [landed]]);
+    (await pays(coming)).release();
+    expect(new Set(steps)).toEqual(new Set(["arrive"]));
+    expect([there.api.shieldedMove.mock.calls, coming.api.shieldedMove.mock.calls]).toEqual([[], []]);
+    end();
   });
 
   it("whose move got no answer: the next one waits for that Dash and moves nothing", async () => {
