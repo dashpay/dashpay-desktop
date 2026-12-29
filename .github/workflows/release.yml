@@ -170,8 +170,12 @@ env:
   LAUNCH_ARGS: --network regtest --no-platform --dapi https://127.0.0.1:1 --window-size 960x640
 
 jobs:
-  script-tests:
-    name: Release scripts (publish logic, versions)
+  script-tests-shard:
+    name: Release scripts / ${{ matrix.group }}
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [publish, promotion, ship, packaging, workflow, mobile]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -179,6 +183,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install tools for detached-signature and package version tests
+        if: ${{ matrix.group == 'publish' }}
         # osslsigncode is in the Ubuntu archive; packages.microsoft.com, a source the image adds, can
         # answer 403 and fail the update (ci/github/linux-host-deps.sh drops it the same way).
         run: |
@@ -189,37 +194,73 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends osslsigncode rpm
           osslsigncode --version
       - name: Check Linux package version ordering and Debian upgrades
+        if: ${{ matrix.group == 'publish' }}
         run: ci/github/linux-package-version-test.sh
       - name: Check the Windows installer version of a release candidate
+        if: ${{ matrix.group == 'publish' }}
         run: ci/github/windows-package-version-test.sh
       - name: Release publish and decide tests
+        if: ${{ matrix.group == 'publish' }}
         # Pull requests skip the exhaustive continuous-release fault-injection matrix (DW_TEST_FAST=1,
         # ~25 s instead of ~13 min); daily scheduled runs and release tags still run the full matrix.
         env:
           DW_TEST_FAST: ${{ github.event_name == 'pull_request' && '1' || '' }}
+          # Promotion and ship tests run as their own shards below. Keep the default local invocation complete.
+          DW_TEST_SKIP_SLOW: "1"
         run: ci/github/release-publish-test.sh
-      - run: ci/github/android-sign-test.sh
-      - run: scripts/sign-stable-release-test.sh
-      - run: ci/github/workflow-lint-test.sh
-      - run: ci/github/windows-artifact-signing-test.sh
-      - run: ci/github/linux-host-deps-test.sh
-      - run: ci/github/linux-glibc-floor-test.sh
-      - run: ci/github/webkitgtk-build-test.sh
-      - run: ci/github/release-webkitgtk-cache-test.sh
-      - run: ci/github/nightly-decide-test.sh
-      - run: python3 -I ci/github/download-retries-test.py
-      - run: ci/github/tauri-bundler-tools-test.sh
-      - run: python3 -I ci/github/appimage-runtime-test.py
-      - run: python3 -I ci/github/macos-rpath-check-test.py
-      - run: ci/github/release-build-facts-test.sh
-      - run: ci/github/release-preempt-test.sh
-      - run: python3 -I ci/github/android-registrar-check-test.py
-      - run: python3 -I ci/github/ios-release-build-test.py
-      - run: python3 -I ci/github/ios-swift-pins-test.py
-      - run: python3 -I ci/github/ios-testflight-test.py
-      - run: python3 -I ci/github/release-checksums-test.py
-      - run: ci/github/phone-candidate-issue-test.sh
-      - run: ci/release/cut-candidate-test.sh
+      - name: Promotion tests
+        if: ${{ matrix.group == 'promotion' }}
+        run: ci/release/promotion-test.sh
+      - name: Ship tests
+        if: ${{ matrix.group == 'ship' }}
+        run: ci/release/ship-test.sh
+      - name: Packaging and signing checks
+        if: ${{ matrix.group == 'packaging' }}
+        run: |
+          ci/github/android-sign-test.sh
+          scripts/sign-stable-release-test.sh
+          ci/github/windows-artifact-signing-test.sh
+          ci/github/linux-host-deps-test.sh
+          ci/github/linux-glibc-floor-test.sh
+          ci/github/webkitgtk-build-test.sh
+          ci/github/release-webkitgtk-cache-test.sh
+          ci/github/tauri-bundler-tools-test.sh
+          python3 -I ci/github/appimage-runtime-test.py
+          python3 -I ci/github/macos-rpath-check-test.py
+      - name: Workflow and release-state checks
+        if: ${{ matrix.group == 'workflow' }}
+        run: |
+          ci/github/workflow-lint-test.sh
+          ci/github/nightly-decide-test.sh
+          ci/github/release-build-facts-test.sh
+          ci/github/release-preempt-test.sh
+          python3 -I ci/github/release-checksums-test.py
+          ci/github/phone-candidate-issue-test.sh
+      - name: Mobile and candidate checks
+        if: ${{ matrix.group == 'mobile' }}
+        run: |
+          python3 -I ci/github/download-retries-test.py
+          python3 -I ci/github/android-registrar-check-test.py
+          python3 -I ci/github/ios-release-build-test.py
+          python3 -I ci/github/ios-swift-pins-test.py
+          python3 -I ci/github/ios-testflight-test.py
+          ci/release/cut-candidate-test.sh
+
+  script-tests:
+    name: Release scripts (publish logic, versions)
+    needs: script-tests-shard
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: All release-script groups passed
+        env:
+          SHARDS: ${{ needs.script-tests-shard.result }}
+        run: |
+          [[ "$SHARDS" == success ]] || {
+            echo "::error::release-script groups ended '$SHARDS', not success"
+            exit 1
+          }
 
   script-tests-macos:
     name: Release scripts (macOS Bash 3.2, Python, osslsigncode)
