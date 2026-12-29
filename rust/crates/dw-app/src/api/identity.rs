@@ -1327,8 +1327,9 @@ commands! {
     /// The earlier payments of the Dash wallet to the person at the Shielded
     /// address `to` (`payee`: the username it belongs to) that stand between
     /// them and a new payment, oldest first; empty where none does. For one
-    /// whose result is not known it asks Platform and scans, 30 seconds at
-    /// most.
+    /// whose result is not known it asks Platform and scans. That takes 30
+    /// seconds at most, once another Shielded payment of the wallet that
+    /// runs has ended.
     #[facade("DashPay::earlier_payments")]
     fn earlier_payments(
         state,
@@ -1433,7 +1434,7 @@ commands! {
         let dashpay = state.dashpay(&wallet_id).await?;
         let credits = shielded::parse_credits(&credits)?;
         Ok(dashpay
-            .shielded_send(to, credits, memo, grant, dw_engine::platform::ShieldedSendOptions { confirm_unrecorded, tip: tip.map(Into::into), invoice: None, accept_earlier })
+            .shielded_send(to, credits, memo, grant, dw_engine::platform::ShieldedSendOptions { confirm_unrecorded, tip: tip.map(Into::into), invoice: None, accept_earlier }, None)
             .await?
             .into())
     }

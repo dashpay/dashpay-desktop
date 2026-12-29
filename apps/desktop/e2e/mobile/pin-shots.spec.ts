@@ -66,7 +66,7 @@ const SHOTS: Shot[] = [
     go: async (p) => {
       await create(p);
       await enterPin(p, "onboarding-pin", FIXTURE_PIN_DIGITS);
-      await p.getByText("Confirm PIN").waitFor();
+      await p.getByRole("heading", { name: "Confirm PIN" }).waitFor();
     },
   },
   {

@@ -38,6 +38,8 @@ import { feeWarningText, payFeeWarning } from "../../format/feeWarning";
 import { messageTable, t as tr, useT } from "../../i18n";
 import { exact } from "../../format/amount";
 import { swapQuoteRefused } from "../../dex/expiry";
+import { SendingSteps } from "../../components/SendingSteps";
+import { DIRECT_STEPS, FUNDED_STEPS, reached, WAITING_STEPS, watchSendSteps, type SendProgress, type SendStep } from "../../payments/sendSteps";
 import type { FundedEstimate } from "../giftCards/funding";
 import { expiryText, paymentRequestRefused, requestErrorText, requestLive, requestUnconfirmed, type RequestFacts } from "./paymentRequest";
 import { Avatar } from "../contacts/Avatar";
@@ -230,8 +232,11 @@ export function ConfirmSheet({
   const pinRefused = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  /** Another balance funds this send first: it takes longer, and its status line says so. */
-  const [funded, setFunded] = useState(false);
+  /** Shielded makes this payment or funds it, which takes longer: how far it is. */
+  const [sending, setSending] = useState<SendProgress | null>(null);
+  /** The room, in px, the actions had, and all that asks for the approval, for what takes their place while it sends. */
+  const room = useRef({ actions: 0, all: 0 });
+  const actionsRow = useRef<HTMLDivElement>(null);
   // Send takes no press for a moment after the sheet opens (QT-059: a double click or a held Enter
   // that opened the review must not also send). It looks ready all along: no number, no other label.
   // The same again once Details closes: the second click of a double click beside it lands here.
@@ -574,8 +579,7 @@ export function ConfirmSheet({
   }, [padShown]);
   const aheadEntry = usePinEntry({ length: pinLength, disabled: true, active: false, onComplete: async () => false });
   const busyText = creatingUnsigned ? t("pay.confirm.creatingUnsigned") : checkingContact ? t("pay.confirm.checkingContact") : t("pay.confirm.sending");
-  // The status line of a payment another balance funds says it takes longer; the buttons keep their words.
-  const statusText = funded && !creatingUnsigned && !checkingContact ? t("pay.confirm.sendingFunded") : busyText;
+  const statusText = sending ? t(`pay.confirm.steps.${sending.at}`) : busyText;
   const pinBlocked = busy || syncHeld || !opened || retryAt !== null || !waitKnown || requestExpired || shortfall !== null || rechecking;
   // Total must have been on screen before hardware-keyboard PIN digits are accepted (#2486).
   const seenTotal = useRef(false);
@@ -672,12 +676,23 @@ export function ConfirmSheet({
       release?.();
     }
   };
+  const measureRoom = () => {
+    const block = compact ? credential.current : credential.current?.closest<HTMLElement>(".sheet-foot");
+    room.current = { actions: actionsRow.current?.offsetHeight ?? 0, all: contentHeight(block) };
+  };
+  /** Shows `steps` in the sheet from here on, each as the engine reaches it. */
+  const follow = (steps: readonly SendStep[]) => {
+    const at = (step: SendStep) => setSending((s) => s && reached(s, step));
+    setSending({ steps, at: steps[0] });
+    return { ...watchSendSteps(at), at };
+  };
   /** What a refusal says of this payment: a gift card order's can come after it was paid. */
   const paymentRefused = (e: unknown): Extract<Outcome, { kind: "failed" }> => (receivesChanged(e, confirmed) ? { kind: "failed", text: t("pay.result.changed"), review: true } : giftOrder ? orderNotSentOutcome(e, chain, amountUnit) : notSentOutcome(e, () => failureText(e, chain, amountUnit)));
   const sendOnce = async (attempt: PayAttempt, withDevice: boolean, signal?: AbortSignal) => {
     holdFocus();
+    measureRoom();
     setCreatingUnsigned(false);
-    setFunded(false);
+    setSending(null);
     setBusy(true);
     setError(null);
     const secret = pinWallet ? (pinSecret.current ?? BIOMETRIC_CREDENTIAL) : deviceLock ? DEVICE_CREDENTIAL : passphrase;
@@ -901,10 +916,10 @@ export function ConfirmSheet({
     }
     if (direct && grant && !isContact(confirmed.recipient)) {
       const sent = { amount: estimate.totalSent, fee: estimate.fee };
-      setFunded(true);
+      const steps = follow(DIRECT_STEPS);
       attempt.broadcasting(sent);
       try {
-        const { txid } = await direct.send(grant.id, confirmed.recipient);
+        const { txid } = await direct.send(grant.id, confirmed.recipient, steps.id);
         attempt.outcome({ kind: "sent", txid, ...sent });
       } catch (e) {
         if (hasCode(e, "platform.broadcast_unknown")) attempt.outcome({ kind: "unknown", text: t("pay.error.broadcastUnknown"), retry: false, txid: "", ...sent });
@@ -913,6 +928,7 @@ export function ConfirmSheet({
           notSent(o.text, o.error);
         }
       } finally {
+        steps.end();
         void b.revokeGrant(grant.id).catch(() => null);
       }
       return;
@@ -923,7 +939,7 @@ export function ConfirmSheet({
     let moveCost = 0;
     if (funding && grant) {
       const waiting = pays?.kind === "draft" ? pays.draft : null;
-      setFunded(true);
+      const steps = follow(funding.grant ? FUNDED_STEPS : WAITING_STEPS);
       try {
         // From here until it is sent, a phone that loses its Wi-Fi goes on syncing for this payment.
         if (waiting !== null) {
@@ -931,7 +947,7 @@ export function ConfirmSheet({
             throw new PayFundingRefused(syncRefusalText(e) ?? t("pay.sync.unread"));
           });
         }
-        const fresh = await funding.run(moveGrant?.id ?? null);
+        const fresh = await funding.run(moveGrant?.id ?? null, steps.id);
         moveCost = fresh.cost;
         moved = funding.moved;
         // They may publish another address by now.
@@ -953,6 +969,7 @@ export function ConfirmSheet({
           if (!grant) throw new PayFundingRefused(t("pay.confirm.fundedAgain"));
           authId = grant.id;
         }
+        steps.at("send");
       } catch (e) {
         if (waiting !== null) void b.draftWaits(waiting, false).catch(() => null);
         funding.giveUp?.();
@@ -964,6 +981,7 @@ export function ConfirmSheet({
         }
         return;
       } finally {
+        steps.end();
         if (moveGrant) void b.revokeGrant(moveGrant.id).catch(() => null);
       }
     }
@@ -1278,6 +1296,7 @@ export function ConfirmSheet({
         )}
         {/* How the payment is authorised, as one block (a phone draws it apart from the facts). */}
         <div ref={credential} className="confirm-credential" data-testid="pay-confirm-credential">
+        {sending ? <SendingSteps progress={sending} room={room.current.all} /> : <>
         {pinGone && prompt === "passphrase" && actions.send && <PinGone testId="pay-confirm-pin" />}
         {padAhead && (
           // The pad's room, held while the policy is read: an unseen pad of the real one's size, and
@@ -1357,6 +1376,7 @@ export function ConfirmSheet({
             {error ? t("pay.confirm.waitAfterError", { secs: String(waitSecs) }) : t("pay.confirm.wait", { secs: String(waitSecs) })}
           </p>
         )}
+        </>}
         </div>
         {walletUnknown && !unsigned && (
           <p className="placeholder-note" role="status" data-testid="pay-confirm-wallet-unknown">
@@ -1383,15 +1403,16 @@ export function ConfirmSheet({
         )}
         {/* A phone, while it sends: the actions keep their place and the one at work says so with a
             spinner (B-03); the words are said here for a screen reader, and a PIN step's pad heading
-            says them. The window keeps its one status line in place of the actions (DEC-1058). */}
+            says them. The window keeps its one status line in place of the actions (DEC-1058), in all their room
+            where the payment's steps come next, and then says each step to a screen reader. */}
         {compact ? (
           <VisuallyHidden>
             <span role="status">{busy && !stage ? statusText : ""}</span>
           </VisuallyHidden>
         ) : (
-          busy && !stage && <p className="sheet-text" role="status">{statusText}</p>
+          busy && !stage && <p className={sending ? "sr-only" : "sheet-text"} role="status" style={!sending && (direct || funding) ? { minHeight: room.current.actions } : undefined}>{statusText}</p>
         )}
-        <div className="sheet-actions sheet-actions-fit" style={(busy && !compact) || stage ? { display: "none" } : undefined}>
+        <div ref={actionsRow} className="sheet-actions sheet-actions-fit" style={(busy && !compact) || stage ? { display: "none" } : undefined}>
           <DashButton key="cancel" ref={cancel} variant="tintedGray" size="large" data-testid="pay-confirm-cancel" disabled={busy} onClick={close}>
             {t("common.cancel")}
           </DashButton>
@@ -1442,6 +1463,13 @@ export function ConfirmSheet({
       )}
     </Sheet>
   );
+}
+
+/** The height of what is in `el`, without its padding, in px. */
+function contentHeight(el: HTMLElement | null | undefined): number {
+  if (!el) return 0;
+  const { paddingTop, paddingBottom } = getComputedStyle(el);
+  return Math.max(0, el.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom));
 }
 
 /** Create unsigned as Details offers it: Details closes first, and the review says how it went. */

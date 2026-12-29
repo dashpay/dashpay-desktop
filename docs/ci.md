@@ -38,7 +38,7 @@ Windows) unless it names another shell. Checkouts do not keep the job token (`pe
 request runs at most the phone app's checks ("The phone app") and the Linux checks: `lint`, `rust-linux` (only the changed packages' tests: below),
 `desktop-renderer` in `ci.yml` and `ui-playwright` (Chromium) in `ui.yml`, picked by its changed files (`ci/github/pr-jobs.sh`, below), and `script-tests` and `decide` in `release.yml` only when it changes
 `release.yml`, `ci/`, `packaging/` or `rust/crates/dw-app/tauri.conf.json` (pull requests run `release-publish-test.sh` with `DW_TEST_FAST=1`, skipping the exhaustive retired-`continuous` fault matrix; daily/tag runs still run the full matrix). These three `ci.yml` jobs,
-`changes` and `ui.yml`'s `ui-playwright` are the required status checks on `main`. Pushes to `main` (not docs-only) run the small or the full `ci.yml` suite (see "Main"). The hosted macOS and Windows engine suites, 3-OS deep-link tests, Playwright WebKit, and Chromium visual baselines run daily in `nightly.yml` (05:17 UTC, staggered after `release.yml`'s 02:47 UTC run) and on manual dispatch, freeing the 5-concurrent macOS runner pool during the workday. The release bundles build on a release tag, on the 02:47 UTC daily schedule (builds, never publishes) and on a
+`changes` and `ui.yml`'s `ui-playwright` are the required CI checks on `main`, beside the statuses `Funds review gate` and `drain-batch` ("Funds review gate"). Pushes to `main` (not docs-only) run the small or the full `ci.yml` suite (see "Main"). The hosted macOS and Windows engine suites, 3-OS deep-link tests, Playwright WebKit, and Chromium visual baselines run daily in `nightly.yml` (05:17 UTC, staggered after `release.yml`'s 02:47 UTC run) and on manual dispatch, freeing the 5-concurrent macOS runner pool during the workday. The release bundles build on a release tag, on the 02:47 UTC daily schedule (builds, never publishes) and on a
 dispatch, not on each merge. A release tag's run never waits for the macOS runners behind a scheduled build:
 it cancels any unfinished scheduled `release.yml` run and dispatch on `main`, and a scheduled run (or dispatch on
 `main`) that starts while a tag's run is unfinished skips its build jobs and ends green. To run everything for a branch before it
@@ -431,8 +431,11 @@ run, but the drain's check refuses on any error. A pull request into another bra
 status belongs to the commit and a stacked pull request at the same commit must not turn it green. If the head
 or base moves while it reads the file list, it reads again, up to three times. It runs the gate from the pull
 request's base branch (comment runs: the default branch), never from the pull request, and checks out no pull
-request code. The status is advisory until `main`'s branch protection requires the context `Funds review gate`
-(not the job name, whose run passes on a refusal). The PO's drain script runs the same `funds-gate.py check
+request code. `main` requires the status (ruleset `main-reviewed`; not the job, whose run passes on a refusal), and
+only one that a GitHub Actions run posted counts, not a person's token. A workflow on a branch could still post it,
+which is one reason the drain checks again. If it is missing, stuck pending or out of date, dispatch the workflow from
+`main`. `main` also requires the status `drain-batch`, which by convention only the PO's drain script posts, so a ready pull
+request shows as blocked until the drain merges it. The PO's drain script runs the same `funds-gate.py check
 --sha <head>` from origin/main before every merge and refuses on anything but a pass. That fresh check is the
 authoritative one: a change to `ci/funds-paths.txt` on main does not re-run the status on open pull requests,
 but the drain reads the new list. `lint` runs `ci/github/funds-gate-test.py`, which also checks that every
@@ -521,7 +524,7 @@ shards. A pull request that changes no UI passes without running them. Main runs
 dispatches call the full four-shard suite, and the four-hourly main schedule keeps post-merge coverage when no merge
 follows. WebKit
 and visual baselines remain nightly coverage.
-In `nightly.yml`, `ui-playwright-webkit` runs the WebKit suite in two shards (`--project=webkit`), plus the
+In `nightly.yml`, `ui-playwright-webkit` runs the WebKit suite in three shards (`--project=webkit`), plus the
 Chromium visual baselines (`DW_VISUAL=1 e2e/visual.spec.ts`, blocking) and `scripts/guard-negative-control.sh`
 on shard 1.
 
@@ -612,7 +615,7 @@ So, trimming only (no new runners):
 | Platform fee bounds (#2687) | `ci/github/fee-bounds.sh`: the ten `dw-engine` tests behind the `fee-meter` feature, built with Drive's own storage. Nine meter what Platform charges and fail when it exceeds the fee the app authorizes; one compares where Drive pays an owner-key withdrawal with the app's copy of that rule (#2729). Each is checked by name, so a renamed or skipped test fails the job. The feature builds RocksDB, so no other build has it. |
 | Fuzz the untrusted-input parsers (H-02) | `scripts/fuzz.sh .fuzz 900`: every libFuzzer target of `rust/fuzz` for 15 minutes, four at a time (`DW_FUZZ_JOBS`), Linux only, never on pull requests (see "Fuzzing" below). The corpus carries over from night to night in the Actions cache (`fuzz-corpus-*`); findings and logs are uploaded as `fuzz-findings`. |
 | Kill -9 matrix (H-03), shielded prover warm-up (E0-12) | `cargo test -p dw-engine --lib --locked kill9 -- --ignored --skip kill9_finding`: each row runs a wallet operation in a child process (the test binary again), kills it with SIGKILL at a named point, opens the same data folder again and checks what it finds (`rust/crates/dw-engine/src/kill9/mod.rs`). A `kill9_finding_<issue>` row reproduces an open issue and is skipped until its fix; run one by hand with `cargo test -p dw-engine --lib kill9_finding_<issue> -- --ignored`. Then, from the same build of dw-engine: the `shielded_warmup` example (`cargo run -p dw-engine --example shielded_warmup --locked`), a cold process: it builds the Halo 2 proving key (no network). The shielded pool (`platform-wallet/shielded`, `platform-wallet-storage/shielded`: halo2, orchard) is on in every build since 0.1, so PR CI builds, lints and tests it. Cost: [`docs/research/shielded-cost.md`](research/shielded-cost.md). |
-| UI tests (Playwright WebKit, visual) | Two shards of `--project=webkit` inside the pinned Playwright image, plus Chromium visual baselines (`DW_VISUAL=1 e2e/visual.spec.ts`, blocking) and `scripts/guard-negative-control.sh` on shard 1. |
+| UI tests (Playwright WebKit, visual) | Three shards of `--project=webkit` inside the pinned Playwright image, plus Chromium visual baselines (`DW_VISUAL=1 e2e/visual.spec.ts`, blocking) and `scripts/guard-negative-control.sh` on shard 1. |
 | Phone UI tests | `phone-ui.yml` with all three projects of `playwright.mobile.config.ts`, in 18 shards, six at a time. |
 | Deep links (linux, macos, windows) | U-01: debug `--features selftest` bundle per OS (deb, app, NSIS) tested with `ci/github/deep-links.sh` (scheme registration, OS-opened links, and cold start with a saved `network.json`). |
 | macOS (engine) | `cargo test --workspace --locked -j2` on `macos-latest` (`CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`), saving the `ci-macOS` Rust cache on `main`. |

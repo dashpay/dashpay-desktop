@@ -924,6 +924,7 @@ export class TransferModel extends Model {
   /** Opens the sheet at `route` (`null`: where it was, or nowhere when nothing can be moved;
    * `undefined`: the default route is not known yet, `settleDefault` picks it). */
   start(route: RouteId | null | undefined) {
+    this.flows.shielded.stopLooking();
     if (this.flows.mixed?.running) {
       this.flows.mixed.begin();
       return;
@@ -943,6 +944,7 @@ export class TransferModel extends Model {
 
   /** Opens the sheet on a pair of pools, for a move that has no route of its own (Mixed to Shielded). */
   startAt(from: Pool, to: Pool) {
+    this.flows.shielded.stopLooking();
     this.open = true;
     this.picking = null;
     this.awaitingDefault = false;

@@ -340,7 +340,7 @@ export interface Backend {
   cardsrelayGiftCardDeleteOrder(walletId: string, orderId: string): Promise<null>;
   cardsrelayGiftCardDraft(walletId: string, orderId: string): Promise<number>;
   cardsrelayGiftCardBroadcast(orderId: string, draft: number, prepared: number): Promise<BroadcastOutcome>;
-  cardsrelayGiftCardPayShielded(walletId: string, orderId: string, invoice: GiftInvoice, grant: string): Promise<BroadcastOutcome>;
+  cardsrelayGiftCardPayShielded(walletId: string, orderId: string, invoice: GiftInvoice, grant: string, progressId?: number): Promise<BroadcastOutcome>;
   dexAssets(walletId: string): Promise<DexCatalog>;
   dexSellMax(walletId: string, assetId: string, address: string | null, limit: number | null, moved: number | null, alone: boolean): Promise<DexQuote | null>;
   dexQuote(walletId: string, request: DexQuoteRequest): Promise<DexQuote>;

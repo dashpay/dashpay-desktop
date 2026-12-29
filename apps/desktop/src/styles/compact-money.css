@@ -1263,6 +1263,11 @@
   display: none;
 }
 
+/* Brought into view above the action, which is stuck over the sheet's end. */
+[data-layout="compact"] .sending-steps {
+  scroll-margin-bottom: calc(84px + var(--safe-bottom));
+}
+
 [data-layout="compact"] .confirm .sheet-actions {
   position: sticky;
   bottom: calc(-1 * (var(--dw-space-l) + var(--safe-bottom)));

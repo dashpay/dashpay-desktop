@@ -1005,8 +1005,9 @@ impl DashPay {
     /// The earlier payments of the Dash wallet to the person `to` and `payee`
     /// name that stand between them and a new payment, oldest first; empty
     /// where nothing does. Only for one whose result is not known it asks
-    /// Platform and scans the pool, 30 seconds at most in all. One it finds
-    /// arrived is settled.
+    /// Platform and scans the pool. That takes 30 seconds at most, once
+    /// another Shielded payment of the wallet that runs has ended. One it
+    /// finds arrived is settled.
     pub async fn earlier_payments(
         &self,
         to: String,
@@ -1167,11 +1168,12 @@ impl DashPay {
         memo: Option<String>,
         grant: String,
         options: ShieldedSendOptions,
+        progress_id: Option<u32>,
     ) -> Result<ShieldedSpendOutcome, ShieldedError> {
         valid_payee(options.tip.as_ref())?;
         let wallet = self.wallet_id;
         let invoice = options.invoice;
-        on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
+        let call = on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
             let sent = pool::send(
                 &session,
                 wallet,
@@ -1186,6 +1188,9 @@ impl DashPay {
                 super::shielded_invoice::settle_failed(&session, wallet, invoice.key).await;
             }
             sent
+        });
+        move_progress::report(&self.session, wallet, progress_id, call, |outcome| {
+            move_progress::spend_outcome(outcome.state)
         })
         .await
     }
