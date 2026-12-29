@@ -47,16 +47,16 @@ export function useEarlier(walletId: string, to: string | null, tip: TipRecipien
     arrived: arrived !== null,
     looking,
     holds: looking || asks !== null,
-    /** A look runs that was asked for again: what the last one said stands meanwhile. */
-    again: { run: () => void read.refetch({ cancelRefetch: false }), busy: read.isFetching },
+    /** A look runs that was asked for again: what the last one said stands meanwhile. `at`: when that one ended (ms). */
+    again: { run: () => void read.refetch({ cancelRefetch: false }), busy: read.isFetching, at: read.isPlaceholderData ? 0 : Math.max(read.dataUpdatedAt, read.errorUpdatedAt) },
   };
 }
 
 export type Earlier = ReturnType<typeof useEarlier>;
 
 /** The answers' buttons, and what giving one came to. `after`: it was kept, or the payment turned out to
- * have arrived (`shown`). */
-export function useAnswer(walletId: string, after?: (shown: boolean) => void) {
+ * have arrived (`shown`), `at` which time (ms). */
+export function useAnswer(walletId: string, after?: (shown: boolean, at: number) => void) {
   const b = useBackend();
   const client = useQueryClient();
   const [busy, setBusy] = useState<boolean | null>(null);
@@ -65,18 +65,23 @@ export function useAnswer(walletId: string, after?: (shown: boolean) => void) {
     setBusy(arrived);
     setFailed(null);
     const open = () => openPayments(client.getQueryData<ShieldedStatus | null>(keys.shieldedStatus(walletId)));
-    const before = open();
+    let before = "";
     let came: PaymentArrival | null = null;
+    let at = 0;
     try {
       came = await b.answerEarlierPayment(walletId, txid, arrived);
+      // The next look begins now: one that already runs may not know the answer.
+      void client.cancelQueries({ queryKey: keys.earlierPaymentsOf(walletId) });
+      before = open();
+      at = Date.now();
     } catch (e) {
       setFailed({ txid, says: say(isCode(e, SHIELDED_CODES.earlierOpen) ? "pay.earlier.reviewAgain" : "pay.earlier.unchecked") });
     }
     await client.invalidateQueries({ queryKey: keys.shieldedAll });
-    // Of a payment the status does not list, nothing there says that it was answered.
+    // The status says nothing new, as of a payment it does not list: the look is asked for.
     if (came && open() === before) void client.invalidateQueries({ queryKey: keys.earlierPaymentsOf(walletId) });
     setBusy(null);
-    if (came) after?.(came === "shown");
+    if (came) after?.(came === "shown", at);
   };
   return { give, busy, failed };
 }
@@ -98,7 +103,7 @@ export function AnswerButtons({ txid, answer, waits = false, focus = false }: {
     <>
       <div className="earlier-actions">
         {[true, false].map((arrived) => (
-          <DashButton key={String(arrived)} ref={arrived ? first : undefined} variant="tintedBlue" size="small" data-testid={arrived ? "earlier-arrived" : "earlier-not-arrived"} disabled={answer.busy !== null || waits} aria-busy={answer.busy === arrived || undefined} onClick={() => void answer.give(txid, arrived)}>
+          <DashButton key={String(arrived)} ref={arrived ? first : undefined} variant="tintedBlue" size="small" arm data-testid={arrived ? "earlier-arrived" : "earlier-not-arrived"} disabled={answer.busy !== null || waits} aria-busy={answer.busy === arrived || undefined} onClick={() => void answer.give(txid, arrived)}>
             {t(arrived ? "pay.earlier.arrived" : "pay.earlier.notArrived")}
           </DashButton>
         ))}
@@ -121,12 +126,14 @@ export function EarlierNotice({ earlier, walletId, network, tip, amount, next, r
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tells?.txid]);
   // The answered payment, until what it left behind has the focus: Review, or the next question.
-  const [answered, setAnswered] = useState<string | null>(null);
-  const answer = useAnswer(walletId, (shown) => {
+  const [answered, setAnswered] = useState<{ txid: string; at: number } | null>(null);
+  const answer = useAnswer(walletId, (shown, at) => {
     if (shown && asks) setCame({ txid: asks.txid, to: earlier.to, duffs: asks.duffs });
-    setAnswered(asks?.txid ?? null);
+    setAnswered(asks && { txid: asks.txid, at });
   });
-  const moved = answered !== null && asks?.txid !== answered && !again.busy && answer.busy === null;
+  const moved = answered !== null && asks?.txid !== answered.txid && !again.busy && answer.busy === null;
+  // Until a look that began after the answer has ended: its question is no longer one, though it still stands.
+  const waits = answered !== null && asks?.txid === answered.txid && (again.busy || again.at < answered.at);
   const tryAgain = useRef<HTMLButtonElement>(null);
   // A look that failed: the next one shows the answered question again while it runs.
   const failed = asks?.txid === "";
@@ -173,7 +180,7 @@ export function EarlierNotice({ earlier, walletId, network, tip, amount, next, r
   return (
     <div className="earlier-payment" role="group" aria-labelledby={EARLIER_TEXT} data-testid="earlier-payment" data-state={asks.state}>
       <p className="earlier-text" id={EARLIER_TEXT} data-testid="earlier-text">{text()}</p>
-      {asks.state === "unconfirmed" && <AnswerButtons key={asks.txid} txid={asks.txid} answer={answer} waits={answered === asks.txid && again.busy} focus={moved || focus} />}
+      {asks.state === "unconfirmed" && <AnswerButtons key={asks.txid} txid={asks.txid} answer={answer} waits={waits} focus={moved || focus} />}
       {asks.state === "finish" && (
         <DashButton variant="tintedBlue" size="small" className="asks-network" data-testid="earlier-finish" arm busy={finishing} disabled={finishing || why !== null} why={why} onClick={() => finish.run(asks.txid)}>
           <span>{t("pay.earlier.finishGo")}</span>
@@ -191,20 +198,24 @@ export function EarlierNotice({ earlier, walletId, network, tip, amount, next, r
 /** A payment's details, under "Not confirmed": the question, or the user's answer, which they can change. */
 export function EarlierAnswer({ walletId, payment, amount }: { walletId: string; payment: PendingShield; amount: (duffs: number) => ReactNode }) {
   const t = useT();
+  const client = useQueryClient();
   const [changing, setChanging] = useState(false);
   const [answered, setAnswered] = useState(false);
   const change = useRef<HTMLButtonElement>(null);
   const answer = useAnswer(walletId, () => (setChanging(false), setAnswered(true)));
-  const said = !!payment.said && !changing;
+  // The sheet hears of an answer a moment after this does: what it was drawn with is still the question.
+  const now = client.getQueryData<ShieldedStatus | null>(keys.shieldedStatus(walletId))?.pendingShields.find((p) => p.txid === payment.txid);
+  const kept = (now ?? payment).said;
+  const said = !!kept && !changing;
   useEffect(() => {
     if (said && answered) change.current?.focus();
   }, [said, answered]);
   const name = payment.recipientUser ? nameIn(tipName(payment.recipientUser)) : null;
   const of = payment.delivers === undefined ? null : amount(payment.delivers);
-  if (payment.said && said) {
+  if (kept && said) {
     return (
       <p className="tx-detail-note earlier-said" data-testid="tx-detail-said">
-        {t(payment.said.arrived ? "pay.earlier.saidArrived" : "pay.earlier.saidNotArrived")}{" "}
+        {t(kept.arrived ? "pay.earlier.saidArrived" : "pay.earlier.saidNotArrived")}{" "}
         <DashButton ref={change} variant="tintedGray" size="small" data-testid="earlier-change" onClick={() => setChanging(true)}>
           {t("pay.earlier.change")}
         </DashButton>
@@ -214,7 +225,7 @@ export function EarlierAnswer({ walletId, payment, amount }: { walletId: string;
   return (
     <div className="tx-detail-note earlier-payment" role="group" aria-labelledby="earlier-detail-text" data-testid="tx-detail-unconfirmed">
       <p id="earlier-detail-text">{askArrived(t, name, of)}</p>
-      <AnswerButtons txid={payment.txid} answer={answer} focus={changing} />
+      <AnswerButtons txid={payment.txid} answer={answer} waits={answered && !now} focus={changing} />
     </div>
   );
 }

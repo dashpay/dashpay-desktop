@@ -561,8 +561,8 @@ class Again(unittest.TestCase):
 
     DROPPED = "The job was not acquired by Runner of type hosted even after multiple attempts"
 
-    def job(self, ident, conclusion="success", runner=5, steps=9, status="completed"):
-        return {"id": ident, "status": status, "conclusion": conclusion, "runner_id": runner, "steps": [{}] * steps}
+    def job(self, ident, conclusion="success", runner=5, steps=9, status="completed", name="A job"):
+        return {"id": ident, "name": name, "status": status, "conclusion": conclusion, "runner_id": runner, "steps": [{}] * steps}
 
     def dropped_job(self, ident=2):
         return self.job(ident, "cancelled", 0, 0)
@@ -610,7 +610,7 @@ esac
         self.assertEqual(self.run_script("check", attempt="5"), (["dropped=true", "again=false"], []))
         self.assertEqual(self.run_script("rerun", "77", "5", ok=False, runs=[".github/workflows/ios-testflight.yml 5 completed"])[1], [])
 
-    FAILED = {"id": 2, "status": "completed", "conclusion": "failure", "runner_id": 5, "steps": [{}]}
+    FAILED = {"id": 2, "name": "A job", "status": "completed", "conclusion": "failure", "runner_id": 5, "steps": [{}]}
     OTHER_ENDS = {
         "a failure inside the job": {"jobs": [FAILED]},
         "a failure beside a dropped job": {"jobs": [FAILED, {**FAILED, "id": 3, "conclusion": "cancelled", "runner_id": 0, "steps": []}],
@@ -642,9 +642,36 @@ esac
         self.assertEqual(self.run_script("rerun", "77", "1", jobs=jobs, broken="rerun-failed-jobs", now="2")[1], [])
         self.run_script("rerun", "77", "1", jobs=jobs, broken="rerun-failed-jobs", ok=False)
 
-    def test_only_this_workflow_can_be_repeated(self):
-        self.assertEqual(self.run_script("rerun", "77", "1", ok=False, runs=[".github/workflows/release.yml 1 completed"])[1], [])
+    def test_only_these_two_workflows_can_be_repeated(self):
+        for path in ("ci.yml", "release-sign.yml", "ios-testflight-testers.yml", "releaseXyml"):
+            with self.subTest(path):
+                self.assertEqual(self.run_script("rerun", "77", "1", ok=False, runs=[f".github/workflows/{path} 1 completed"])[1], [])
         self.assertEqual(self.run_script("rerun", "77/x", "1", ok=False)[1], [])
+
+    PUBLISH = "Publish (releases, continuous, attestations)"
+
+    def test_a_release_run_is_repeated_until_it_has_published(self):
+        release = {"runs": [".github/workflows/release.yml 1 completed"]}
+        rerun = ["rerun api -X POST repos/o/r/actions/runs/77/rerun-failed-jobs --silent"]
+        waiting = [self.job(1), self.dropped_job(), self.job(3, "skipped", 0, 0, name=self.PUBLISH)]
+        self.assertEqual(self.run_script("rerun", "77", "1", jobs=waiting, **release)[1], rerun)
+        dropped_itself = [self.job(1), {**self.dropped_job(), "name": self.PUBLISH}]
+        self.assertEqual(self.run_script("rerun", "77", "1", jobs=dropped_itself, **release)[1], rerun)
+        published = [self.job(1), self.dropped_job(), self.job(3, name=self.PUBLISH)]
+        self.assertEqual(self.run_script("rerun", "77", "1", jobs=published, ok=False, **release)[1], [])
+        self.assertEqual(self.run_script("check", jobs=published), (["dropped=false", "again=false"], []))
+
+    def test_release_uses_it(self):
+        doc, _ = steps("release.yml", "again")
+        again, publish = doc["jobs"]["again"], doc["jobs"]["publish"]
+        self.assertEqual(set(again["needs"]), set(doc["jobs"]) - {"again"})
+        self.assertEqual(again["if"], "${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') "
+                         "&& needs.publish.result != 'success' }}")
+        self.assertEqual(publish["name"], self.PUBLISH)
+        self.assertEqual([step.get("with", {}).get("ref") for step in again["steps"] if "uses" in step], ["main"])
+        self.assertEqual(again["steps"][-1]["run"], "ci/github/ios-testflight-again.sh check")
+        self.assertEqual(again["steps"][-1]["env"]["SUBJECT"], "${{ github.ref_name }}")
+        self.assertNotIn("outputs", again)
 
     def test_no_answer_from_github_is_a_failure(self):
         for broken in ("attempts/1/jobs", "annotations"):
