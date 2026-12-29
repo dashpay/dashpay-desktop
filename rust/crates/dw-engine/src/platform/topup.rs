@@ -1015,6 +1015,9 @@ impl TopUpLib for PwLib {
         identity_index: u32,
         permit: &CallPermit,
     ) -> Result<OutPoint, FundError> {
+        restored_locks::add_keys(&self.session, self.wallet_id, identity_index)
+            .await
+            .map_err(FundError::Refused)?;
         self.fund_lock(
             AssetLockFundingType::IdentityTopUp,
             duffs,

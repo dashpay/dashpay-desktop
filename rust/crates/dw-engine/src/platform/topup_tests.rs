@@ -177,7 +177,7 @@ fn b58(id: Identifier) -> String {
 }
 
 impl Fixture {
-    fn grant(&self, max_duffs: u64) -> String {
+    pub(super) fn grant(&self, max_duffs: u64) -> String {
         let credential = match self.encrypted {
             true => Credential::Passphrase(PASS),
             false => Credential::None,
