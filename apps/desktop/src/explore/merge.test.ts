@@ -51,6 +51,20 @@ describe("mergeStoreRows", () => {
     expect(count).toBe(1);
   });
 
+  it("lists the brand whose card pays at the store searched for, when the directory has no such store", () => {
+    const albertsons = gift("albertsons", "Albertsons");
+    expect(mergeStoreRows([], true, [albertsons, gift("safeway", "Safeway")], q({ text: "Shaw's" })).rows.map((r) => r.key)).toEqual(["g:albertsons"]);
+    // Nearby and in a map's area too: the card pays in stores, though the directory has no place for them.
+    for (const over of [{ scope: "nearby" }, { scope: "all", bounded: true }] as const) {
+      expect(names(mergeStoreRows([], true, [albertsons, gift("shawsheen", "Shawsheen Books")], q({ text: "shaws", ...over })).rows)).toEqual(["Albertsons"]);
+      expect(mergeStoreRows([], true, [albertsons], q(over)).rows).toEqual([]);
+    }
+    expect(mergeStoreRows([], true, [albertsons], q({ text: "shaws", payment: "dash" })).rows).toEqual([]);
+    // After what the search names itself.
+    expect(names(mergeStoreRows([dir("Starlight")], true, [albertsons, gift("starbucks", "Starbucks")], q({ text: "star" })).rows)).toEqual(["Starbucks", "Starlight", "Albertsons"]);
+    expect(mergeStoreRows([dir("Albertson's/Safeway")], true, [albertsons], q({ text: "safeway" })).rows.map((r) => r.gift?.key)).toEqual(["albertsons"]);
+  });
+
   it("matches a name that is the whole-word start of exactly one provider's name, and nothing looser", () => {
     const one = mergeStoreRows([dir("Starlight")], true, [gift("starlight cinemas", "Starlight Cinemas")], q());
     expect(one.rows.map((r) => r.key)).toEqual(["d:starlight"]);
