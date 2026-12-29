@@ -142,7 +142,7 @@ test("a refused wallet date says why: at once when complete, else when the field
   await expect(alert).toHaveText("The wallet creation date cannot be in the future.");
   await expect(finish).toBeDisabled();
 
-  // 2018 is 0002, 0020 and 0201 on the way.
+  // 2018 passes 0002 while it is typed: no error before the field is left.
   await date.fill("0002-03-03");
   await expect(page.getByTestId("restore-date-hint")).toBeVisible();
   await expect(alert).toHaveCount(0);

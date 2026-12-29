@@ -947,7 +947,7 @@ describe("onboarding view model: restore", () => {
     model.leftScanDate();
     expect(model.birthDateError).toBeNull();
 
-    // Typing 2018 passes 0002, 0020 and 0201: none says anything until the field is left.
+    // Typing 2018 passes 0002 and 0201, refused without a word until the field is left (0020 reads as 2020).
     for (const typed of ["0002-03-03", "0201-03-03"]) {
       model.setScanDate(typed);
       expect(model.birthDateError).toBeNull();
