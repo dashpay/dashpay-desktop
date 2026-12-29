@@ -5396,7 +5396,7 @@
   "onboarding.loading": "Загрузка…",
   "onboarding.options.bip39Hint": "Только если кошелёк создавался с ней. Это не парольная фраза вашего кошелька.",
   "onboarding.options.bip39Hint@mobile": "Только если кошелёк создавался с ним.",
-  "onboarding.options.birthDateBeforeGenesis": "Дата создания кошелька не может быть раньше первого блока Dash.",
+  "onboarding.options.birthDateBeforeGenesis": "Дата создания кошелька не может быть раньше первого блока в сети Dash.",
   "onboarding.options.birthDateInFuture": "Дата создания кошелька не может быть в будущем.",
   "onboarding.options.birthDateMissing": "Введите действительную дату создания кошелька или выберите «С самого начала».",
   "onboarding.options.birthDateMissing@mobile": "Выберите дату кошелька или ищите с самого начала.",

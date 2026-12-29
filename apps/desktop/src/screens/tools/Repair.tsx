@@ -15,7 +15,6 @@ import { unreadText } from "../../dashpay/registration";
 import { ChoiceOnPhone } from "../../components/adaptive";
 import { DashButton } from "../../components/basics";
 import { DateField } from "../../components/DateField";
-import { normalizeShortYear } from "../../components/date";
 import { Sheet } from "../../components/sheet";
 import { useDisplay } from "../../format/display";
 import { formatLocale, useT } from "../../i18n";
@@ -294,9 +293,7 @@ const DAY_MS = 24 * 3600 * 1000;
 
 /** A `YYYY-MM-DD` field's day, read as a local date; `null` for an empty or impossible one. */
 function localDate(text: string): Date | null {
-  const normalized = normalizeShortYear(text);
-  if (normalized > today()) return null;
-  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(normalized);
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
   if (!ymd) return null;
   const date = new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
   return date.getMonth() === Number(ymd[2]) - 1 && date.getDate() === Number(ymd[3]) ? date : null;

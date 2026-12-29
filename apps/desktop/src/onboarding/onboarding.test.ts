@@ -944,12 +944,25 @@ describe("onboarding view model: restore", () => {
     expect(model.birthDateValid).toBe(true);
     expect(model.canContinueRestore).toBe(true);
     expect(model.options.birthHeight).toBe(birthHeightFor(new Date(2018, 2, 3), "mainnet"));
-    model.validateScanDate();
+    model.leftScanDate();
     expect(model.birthDateError).toBeNull();
+
+    // Typing 2018 passes 0002, 0020 and 0201: none says anything until the field is left.
+    for (const typed of ["0002-03-03", "0201-03-03"]) {
+      model.setScanDate(typed);
+      expect(model.birthDateError).toBeNull();
+      expect(model.canContinueRestore).toBe(false);
+      model.leftScanDate();
+      expect(model.birthDateError).toBe(OnboardingText.birthDateBeforeGenesis);
+    }
 
     model.setScanDate("2013-01-01");
     expect(model.birthDateError).toBe(OnboardingText.birthDateBeforeGenesis);
-    model.setScanDate("0027-01-01");
+    model.setScanDate("2099-01-01");
+    expect(model.birthDateError).toBe(OnboardingText.birthDateInFuture);
+    model.setScanDate("0099-01-01");
+    expect(model.birthDateError).toBeNull();
+    model.leftScanDate();
     expect(model.birthDateError).toBe(OnboardingText.birthDateInFuture);
 
     model.setScanDate("2023-02-31");
@@ -973,7 +986,7 @@ describe("onboarding view model: restore", () => {
     model.setScanStart("date");
     model.setScanDate("2018-03-03");
     model.setScanStart("genesis");
-    model.validateScanDate();
+    model.leftScanDate();
     expect(model.scanStart).toBe("genesis");
     expect(model.options.birthHeight).toBe(0);
     expect(model.birthDateError).toBeNull();
@@ -981,13 +994,13 @@ describe("onboarding view model: restore", () => {
     model.setScanStart("date");
     model.setScanDate("");
     model.setScanStart("genesis");
-    model.validateScanDate();
+    model.leftScanDate();
     expect(model.options.birthHeight).toBe(0);
     expect(model.birthDateError).toBeNull();
 
     model.setScanStart("height");
     model.setScanHeight("1234");
-    model.validateScanDate();
+    model.leftScanDate();
     expect(model.options.birthHeight).toBe(1234);
     expect(model.birthDateError).toBeNull();
   });

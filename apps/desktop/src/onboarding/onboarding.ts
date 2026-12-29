@@ -539,33 +539,34 @@ export class OnboardingModel extends Model {
     this.changed();
   }
 
-  setScanStart(start: ScanStart, validate = true) {
+  setScanStart(start: ScanStart) {
     this.scanStart = start;
     if (start === "genesis") this.setBirthHeight(null);
-    else if (start === "date") this.setScanDate(this.scanDate, validate);
+    else if (start === "date") this.setScanDate(this.scanDate);
     else this.setScanHeight(this.scanHeight);
   }
 
   /** The date field's text (`YYYY-MM-DD`), read as a local date, so today is never in the
    * future (an input's `valueAsDate` is UTC midnight). A field left empty, or a day the month
-   * does not have, is refused: it would scan from the first block without saying so. */
-  setScanDate(text: string, validate = true) {
+   * does not have, is refused: it would scan from the first block without saying so. A year that
+   * starts with 0 may still be being typed: its refusal says why only once the field is `left`. */
+  setScanDate(text: string, left = false) {
     this.scanDate = text;
-    const normalized = normalizeShortYear(text);
-    const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(normalized);
+    const validate = left || !text.startsWith("0");
+    const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(normalizeShortYear(text));
     const date = ymd ? new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3])) : null;
     if (date && date.getMonth() === Number(ymd![2]) - 1 && date.getDate() === Number(ymd![3])) this.setBirthDate(date, validate);
     else {
       this.options = { ...this.options, birthHeight: 0 };
       this.birthDateValid = false;
-      this.birthDateError = validate && !text.startsWith("0") ? OnboardingText.birthDateMissing : null;
+      this.birthDateError = validate ? OnboardingText.birthDateMissing : null;
       this.changed();
     }
   }
 
-  validateScanDate() {
-    if (this.scanStart !== "date") return;
-    this.setScanDate(this.scanDate);
+  /** The date field was left. A date that is not the scan's start (cleared, or a height chosen since) stays unused. */
+  leftScanDate() {
+    if (this.scanStart === "date") this.setScanDate(this.scanDate, true);
   }
 
   /** The height field's text; anything but a whole, non-negative number scans from genesis

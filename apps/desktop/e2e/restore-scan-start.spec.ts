@@ -129,36 +129,47 @@ test("a restore from the first block warns that it is slow, and a missing date i
   expect(errors).toEqual([]);
 });
 
-test("normalizes short years when the date field is left", async ({ page }) => {
+test("a refused wallet date says why: at once when complete, else when the field is left", async ({ page }) => {
   await restoreOptions(page);
   await page.getByTestId("restore-scan-date").check();
   const date = page.getByTestId("restore-date");
-  await date.fill("0018-03-03");
-  await date.blur();
-  await expect(date).toHaveValue("2018-03-03");
-  await expect(page.getByTestId("restore-scan-start")).toHaveText("The scan starts at the first block.");
-  await expect(page.getByTestId("restore-finish")).toBeEnabled();
-
+  const finish = page.getByTestId("restore-finish");
+  const alert = page.getByRole("alert");
   await date.fill("2013-01-01");
-  await date.blur();
-  await expect(date).toHaveValue("2013-01-01");
-  await expect(page.getByRole("alert")).toHaveText("The wallet creation date cannot be before Dash's first block.");
-  await expect(page.getByTestId("restore-finish")).toBeDisabled();
+  await expect(alert).toHaveText("The wallet creation date cannot be before Dash's first block.");
+  await expect(finish).toBeDisabled();
+  await date.fill("2099-01-01");
+  await expect(alert).toHaveText("The wallet creation date cannot be in the future.");
+  await expect(finish).toBeDisabled();
 
-  await date.fill("0027-01-01");
+  // 2018 is 0002, 0020 and 0201 on the way.
+  await date.fill("0002-03-03");
+  await expect(page.getByTestId("restore-date-hint")).toBeVisible();
+  await expect(alert).toHaveCount(0);
+  await expect(finish).toBeDisabled();
   await date.blur();
-  await expect(date).toHaveValue("0027-01-01");
-  await expect(page.getByRole("alert")).toHaveText("The wallet creation date cannot be in the future.");
-  await expect(page.getByTestId("restore-finish")).toBeDisabled();
+  await expect(alert).toHaveText("The wallet creation date cannot be before Dash's first block.");
 });
 
-test("a short year enables Continue before the date field is left", async ({ page }) => {
+// On a Mac the system's date field starts the year over after a short pause in typing: 2018 ends as 0018.
+test("a year that ended as 0018 is 2018, also for a click on Continue straight from the field", async ({ page }) => {
   await restoreOptions(page, "no-wallet-mainnet");
   await page.getByTestId("restore-scan-date").check();
   const date = page.getByTestId("restore-date");
+  const start = page.getByTestId("restore-scan-start");
   await date.fill("0018-03-03");
-  await expect(page.getByTestId("restore-scan-start")).toHaveText("The scan starts at block 800,000.");
-  await expect(page.getByTestId("restore-finish")).toBeEnabled();
+  await expect(start).toHaveText("The scan starts at block 800,000.");
+  await date.blur();
+  await expect(date).toHaveValue("2018-03-03");
+  await expect(start).toHaveText("The scan starts at block 800,000.");
+
+  await date.fill("0018-03-03");
+  await page.getByTestId("restore-scan-genesis").check();
+  await expect(start).toHaveText("The scan starts at the first block.");
+  await page.getByTestId("restore-scan-date").check();
+  await expect(date).toHaveValue("2018-03-03");
+
+  await date.fill("0018-03-03");
   await page.getByTestId("restore-finish").click();
   await expect(page.getByTestId("onboarding-passphrase-form").or(page.getByTestId("restore-download"))).toBeVisible();
 });

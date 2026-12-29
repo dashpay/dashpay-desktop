@@ -1265,7 +1265,7 @@ function FirstUsed({ model }: { model: OnboardingModel }) {
   return (
     <div className="form-field first-used">
       <span id={id}>{t("onboarding.options.firstUsed")}</span>
-      <span className="first-used-field" onBlur={compact ? undefined : () => model.validateScanDate()}>
+      <span className="first-used-field" onBlur={compact ? undefined : () => model.leftScanDate()}>
         <DateField
           label={t("onboarding.options.firstUsed")}
           labelledBy={id}
@@ -1277,8 +1277,8 @@ function FirstUsed({ model }: { model: OnboardingModel }) {
           onChange={(picked) => {
             // A tablet's own field can be emptied: that is "I don't know" again.
             if (picked === "") return model.setScanStart("genesis");
-            model.setScanStart("date", false);
             model.setScanDate(picked);
+            model.setScanStart("date");
           }}
         />
         {/* Its place is kept: the field does not change width with a date in it. */}
@@ -1359,7 +1359,7 @@ function RestoreOptionsFields({ model, touched }: { model: OnboardingModel; touc
                 ? undefined
                 : () => {
                     setDateTouched(true);
-                    model.validateScanDate();
+                    model.leftScanDate();
                   }
             }
           >
