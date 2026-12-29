@@ -138,6 +138,13 @@ describe("CardsRelay cards in pounds and euros", () => {
     const rows = mergeMerchants([], [], [], [], [pounds, listing({ id: "mock", name: "Mock", countries: ["GLOBAL"] })]);
     expect(rows.map((r) => [r.key, r.currency])).toEqual([["mock dual", "GBP"], ["mock", "USD"]]);
     expect(merchantToBuyAgain("Mock Dual", "USD", rows)).toBeNull();
+    for (const other of ["Mock Lunch", "Mock Lunch Gift Card $25", "Mock Gift Shop", "Mock 21", "Mock 21 Gift Card $25"]) {
+      expect(findMerchantForOrder(other, rows)?.key).toBe("mock");
+      expect(merchantToBuyAgain(other, "USD", rows)).toBeNull();
+    }
+    for (const own of ["Mock", "Mock eGift Card $25", "Mock digital gift card 5 USD (Instant Delivery)", "Mock Gift Card £10", "Mock e-Gift Card 5 USD Instant"]) {
+      expect(merchantToBuyAgain(own, "USD", rows)?.key, own).toBe("mock");
+    }
   });
 
   it("are a row each beside the same name in dollars, whichever comes first, with a star each that lasts", () => {

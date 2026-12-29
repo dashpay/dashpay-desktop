@@ -275,11 +275,16 @@ export function findMerchantForOrder(
   return best;
 }
 
-/** The merchant an order's card can be bought from again: the order's own, sold in the order's currency. */
+/** What sellers add to a brand's name for a card of it, as `merchantMatchKey` writes it: "digital gift card 5 usd". A bare number may be part of the name: "Forever 21". */
+const CARD_WORDS_RE = /^(?! \d)(?: (?:e|egift|gift|digital|physical|cards?|vouchers?|usa?|uk|usd|gbp|eur|instant|delivery|\d+))+$/;
+
+/** The merchant an order's card can be bought from again: the order's own brand, sold in the order's currency. */
 export function merchantToBuyAgain(orderName: string, currency: string, merchants: readonly UnifiedMerchant[]): UnifiedMerchant | null {
-  const own = findMerchantForOrder(orderName, merchants);
-  if (!own) return null;
-  const name = withoutBeside(own.key);
+  const found = findMerchantForOrder(orderName, merchants);
+  if (!found) return null;
+  const name = withoutBeside(found.key);
+  const added = merchantMatchKey(cleanOrderMerchantName(orderName)).slice(name.length);
+  if (added && !CARD_WORDS_RE.test(added)) return null;
   return merchants.find((m) => m.currency === currency && withoutBeside(m.key) === name) ?? null;
 }
 
