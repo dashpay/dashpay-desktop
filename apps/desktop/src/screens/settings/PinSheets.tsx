@@ -14,7 +14,7 @@ import { device } from "../../app/device";
 import { credentialChanged, useDeviceUnlock, usePinRecheck, usePinWaitUntil } from "../../app/useDeviceUnlock";
 import { ChangeUnclear, NewPassphraseForm, PassphrasePrompt, PinGone } from "../../components/passphrase";
 import { PinChoices } from "../../components/PinChoices";
-import { PinPadView, useCountdown, usePinEntry } from "../../components/PinPad";
+import { PinAsked, PinPadView, useCountdown, usePinEntry } from "../../components/PinPad";
 import { Sheet } from "../../components/sheet";
 import { useT } from "../../i18n";
 import { LockModel } from "../../onboarding/lock";
@@ -208,8 +208,10 @@ export function PinChangeSheet({ mode, onClose }: { mode: PinChange; onClose: (s
         />
       ) : (
         <>
+          <PinAsked>{padTitle}</PinAsked>
           <PinPadView
             key={step}
+            asks
             // The sheet's title already says "Set a PIN": the pad does not say it again.
             title={padTitle === title ? undefined : padTitle}
             testId="settings-pin"

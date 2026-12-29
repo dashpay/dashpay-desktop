@@ -36,6 +36,7 @@ import { ScanToPay, scanPrompt, type ScanToPayState } from "./LockScanToPay";
 import { PhoneLock } from "./lock/PhoneLock";
 import { monotonicMs } from "../app/monotonic";
 import { CaptureGuard, useCaptured } from "../app/ui";
+import { useEmptied } from "../app/emptiedField";
 
 const PIN_REFUSALS: ReadonlySet<string> = new Set(["app.pin_wrong", "app.pin_wait", "app.pin_destroyed"]);
 
@@ -231,6 +232,7 @@ export function LockScreen({ network, walletId: walletRead, covered = false, ope
   const action = quick ? t("settings.security.deviceUse", { provider: quick }) : t(working ? "lock.unlocking" : "lock.unlock");
   const root = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
+  const emptied = useEmptied(passphrase, field);
   useEffect(() => {
     if (covered || working || root.current?.querySelector('[aria-modal="true"]')) return;
     if (!blocked && !keyboardWaits) field.current?.focus();
@@ -452,7 +454,7 @@ export function LockScreen({ network, walletId: walletRead, covered = false, ope
           deviceLock, keyLost, biometric, fieldShown, blocked, working,
           glyph: <MethodGlyph method={deviceLock ? unlockMethod(deviceUnlock) : biometricMethod()} />,
           label: deviceLock ? unlockLabel : biometricLabel(t), promptUnlock, typePassphrase,
-          field, passphrase, setPassphrase, shown, setShown, submit,
+          field: emptied, passphrase, setPassphrase, shown, setShown, submit,
           mixing: (
             <label className="check-row lock-check">
               <input type="checkbox" data-testid="lock-mixing-only" checked={mixingOnly} disabled={blocked || (deviceLock ? keyLost : model.working)} onChange={(e) => setMixingOnly(e.target.checked)} />
@@ -631,7 +633,7 @@ export function LockScreen({ network, walletId: walletRead, covered = false, ope
             <>
               <CaptureGuard />
               <input
-                ref={field}
+                ref={emptied}
                 className="lock-field"
                 data-testid="lock-field"
                 type="password"

@@ -13,6 +13,7 @@ import { Sheet } from "../../components/sheet";
 import { checkErrorText, mayHaveMoved, moveErrorText, readMovedNames, refusalText, type FoundOldIdentity } from "../../dashpay/oldIdentity";
 import { PROFILE_COPY } from "../../dashpay/profile";
 import { useT } from "../../i18n";
+import { useEmptied } from "../../app/emptiedField";
 
 const P = "dashpay.oldIdentity";
 
@@ -41,6 +42,7 @@ export function OldIdentitySheet({ walletId, identity, returnFocus, onClose }: {
   const id = useId();
   const open = useStillOpen();
   const [key, setKey] = useState("");
+  const keyField = useEmptied<HTMLInputElement>(key);
   const [found, setFound] = useState<FoundOldIdentity | null>(null);
   const [name, setName] = useState<string | null>(null);
   const [moved, setMoved] = useState<string | null>(null);
@@ -195,6 +197,7 @@ export function OldIdentitySheet({ walletId, identity, returnFocus, onClose }: {
             <CaptureGuard />
             <label htmlFor={`${id}-key`}>{t(`${P}.key.field`)}</label>
             <input
+              ref={keyField}
               id={`${id}-key`}
               className="mono"
               type="password"

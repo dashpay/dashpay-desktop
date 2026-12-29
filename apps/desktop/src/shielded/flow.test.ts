@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installDeviceBridge, webDeviceInfo } from "../app/device";
-import type { ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendOutcome, ShieldOutcome, FundAmount, ShieldState } from "../api/generated/types";
+import type { PaidSince, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendOutcome, ShieldOutcome, FundAmount, ShieldState } from "../api/generated/types";
 import { appError, WALLET_A } from "../onboarding/testWorld";
 import { handOverEstimate, keys, latestSyncRead, moveRefreshEndedAt, takenRead } from "../api/queries";
 import { QueryClient } from "@tanstack/react-query";
@@ -13,6 +13,7 @@ import { bridgeEvents } from "../api/events";
 import type { AppEvent } from "../api/generated/commands";
 import { lockGeneration, resetWalletGate, seedLockStatus } from "../api/lockGate";
 import { fakeVault } from "../tools/testApi";
+import { namedElsewhere } from "../tools/grant";
 import { nextMillisecond } from "./testClock";
 import { moveThrough, moveView } from "./testNotes";
 import { forgetShieldMoves, shieldArrivals, shieldedRead, shieldSending } from "./arrivals";
@@ -763,6 +764,89 @@ describe("a move ends on Platform's confirmation; the balance refreshes after it
     stop();
   });
 
+});
+
+describe("finishing a payment whose recipient was paid again since", () => {
+  const SINCE = { madeAt: 1, count: 1, last: null, unnamed: false };
+  const payment = (duffs: number) => ({ duffs, since: SINCE, named: namedElsewhere({ head: "Finish this payment?", tail: "" }) });
+  /** The engine's refusal for a changed review, which it brings. */
+  const again = (paidSince: PaidSince | null = { ...SINCE, count: 2 }, paymentPlan = "plan2") =>
+    appError("shielded.paid_since", { kind: "finishReview", txid: "lock1", delivers: 1, paidSince, paymentPlan });
+
+  it("a second Finish ends the review of the first, which sends nothing", async () => {
+    const { flow, calls } = setup();
+    const first = flow.resume("lock1", TO, "plan1", undefined, payment(1));
+    const second = flow.resume("lock2", TO, "plan2", undefined, payment(2));
+    await first;
+    expect([flow.open, flow.step, flow.request]).toMatchObject([true, "confirm", { txid: "lock2" }]);
+    flow.decideFinish(true);
+    await second;
+    expect(calls).toEqual(["resume lock2 grant-1"]);
+  });
+
+  it("shows the review the refusal brings, and says that they were paid again only where one had not said it", async () => {
+    for (const [reviewed, now, changed] of [
+      [SINCE, { ...SINCE, count: 2 }, true],
+      [SINCE, { ...SINCE, unnamed: true }, false],
+      [{ ...SINCE, count: 0, unnamed: true }, SINCE, false],
+      [undefined, SINCE, false],
+    ] as const) {
+      const { flow, api, calls } = setup();
+      api.resumeShield.mockRejectedValueOnce(again(now));
+      const going = flow.resume("lock1", TO, "plan1", undefined, { ...payment(5), since: reviewed });
+      if (reviewed) flow.decideFinish(true);
+      await vi.waitFor(() => expect(flow.request).toMatchObject({ paymentPlan: "plan2", review: { duffs: 1, changed, since: now } }));
+      expect([flow.step, flow.error]).toEqual(["confirm", null]);
+      flow.decideFinish(true);
+      await going;
+      expect([flow.step, calls]).toEqual(["done", ["resume lock1 grant-2"]]);
+    }
+  });
+
+  it("claims nothing of a later payment where the refusal brings no other review", async () => {
+    for (const refusal of [again(SINCE, "plan1"), again(null, "plan1"), appError("shielded.paid_since")]) {
+      const { flow, api } = setup();
+      api.resumeShield.mockRejectedValueOnce(refusal);
+      const going = flow.resume("lock1", TO, "plan1", undefined, payment(1));
+      flow.decideFinish(true);
+      await going;
+      expect([flow.step, api.resumeShield.mock.calls.length]).toEqual(["refused", 1]);
+      expect(shieldedErrorText(flow.error, credits, duffs)).toBe("Couldn't check whether you paid them again. Try again.");
+    }
+  });
+
+  it("asks for a new approval, with no review, once nothing counts as paid since any more; a change after that is caught too", async () => {
+    for (const more of [false, true]) {
+      const { flow, api, calls } = setup();
+      const asked = vi.spyOn(flow.grants, "withGrant");
+      api.resumeShield.mockRejectedValueOnce(again(null));
+      if (more) api.resumeShield.mockRejectedValueOnce(again(SINCE, "plan3"));
+      const going = flow.resume("lock1", TO, "plan1", undefined, payment(1));
+      flow.decideFinish(true);
+      if (more) {
+        await vi.waitFor(() => expect(flow.request).toMatchObject({ paymentPlan: "plan3", review: { since: SINCE, changed: false } }));
+        flow.decideFinish(true);
+      }
+      await going;
+      const plans = ["plan1", "plan2", ...(more ? ["plan3"] : [])];
+      expect(asked.mock.calls.map(([purpose]) => purpose)).toMatchObject(plans.map((plan) => ({ kind: "shieldPayment", plan })));
+      expect([flow.step, calls]).toEqual(["done", [`resume lock1 grant-${plans.length}`]]);
+      expect(flow.request?.kind === "resume" && !!flow.request.review).toBe(more);
+    }
+  });
+
+  it("shows no changed review once the sheet was closed", async () => {
+    const { flow, api, calls } = setup();
+    let refuse!: () => void;
+    api.resumeShield.mockImplementationOnce(() => new Promise((_, reject) => (refuse = () => reject(again()))));
+    const going = flow.resume("lock1", TO, "plan1", undefined, payment(1));
+    flow.decideFinish(true);
+    await vi.waitFor(() => expect(api.resumeShield).toHaveBeenCalled());
+    flow.close();
+    refuse();
+    await going;
+    expect([flow.open, flow.step, calls]).toEqual([false, "form", []]);
+  });
 });
 
 describe("the wallet's own finish of a lock (finishQuietly)", () => {

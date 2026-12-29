@@ -176,12 +176,12 @@ use super::restore_hold::JournalHolds;
 use super::runtime::guard;
 use super::shield_drain::DrainCoin;
 use super::shielded::{
-    HeldSpend, PendingShield, SHIELDED_ACTIVATION_VERSION, ShieldOutcome, ShieldPayee, ShieldQuote,
-    ShieldState, ShieldedAccount, ShieldedActivity, ShieldedActivityKind, ShieldedActivityStatus,
-    ShieldedAddress, ShieldedDirection, ShieldedPendingReason, ShieldedRefusal,
-    ShieldedScanProgress, ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState,
-    ShieldedStatus, ShieldedSyncInfo, UnrecordedSpend, UnresolvedSpend, UnshieldToPlatformOutcome,
-    move_progress,
+    FinishReview, HeldSpend, PendingShield, SHIELDED_ACTIVATION_VERSION, ShieldOutcome,
+    ShieldPayee, ShieldQuote, ShieldState, ShieldedAccount, ShieldedActivity, ShieldedActivityKind,
+    ShieldedActivityStatus, ShieldedAddress, ShieldedDirection, ShieldedPendingReason,
+    ShieldedRefusal, ShieldedScanProgress, ShieldedSpendOutcome, ShieldedSpendQuote,
+    ShieldedSpendState, ShieldedStatus, ShieldedSyncInfo, UnrecordedSpend, UnresolvedSpend,
+    UnshieldToPlatformOutcome, move_progress,
 };
 use super::shielded_bound as bound;
 use super::shielded_restored::{
@@ -581,13 +581,10 @@ pub(crate) trait ShieldedLib: Send + Sync {
     fn sent_notes(
         &self,
     ) -> impl Future<Output = Result<Vec<ShieldedOutgoingNote>, PlatformError>> + Send;
-    /// The history as this install knows it, kept rows included, and every
-    /// note the pool holds of a spend its journal has: whatever became of the
-    /// spend's row.
-    fn known_history(
-        &self,
-    ) -> impl Future<Output = Result<(Vec<ShieldedActivityEntry>, HashSet<[u8; 32]>), PlatformError>>
-    + Send;
+    /// The history as this install knows it, kept rows included, and what the
+    /// pool holds of each spend its journal has, by the spend's activity id:
+    /// whatever became of the spend's row.
+    fn known_history(&self) -> impl Future<Output = Result<KnownHistory, PlatformError>> + Send;
     /// The payments from the Dash wallet whose row in the history is known,
     /// by lock, with the row's id.
     fn linked_payments(
@@ -1035,14 +1032,24 @@ pub(crate) async fn sync(
 pub(crate) async fn marked_status(
     session: &NetworkSession,
     wallet: WalletId,
+    lib: &impl ShieldedLib,
     mut status: ShieldedStatus,
 ) -> Result<ShieldedStatus, ShieldedError> {
+    use super::earlier_payment::{GLANCE, payments};
+    // Unread here, a finish reads them itself, and refuses.
+    let paid = match status.pending_shields.is_empty() {
+        true => None,
+        false => payments(session, wallet, lib, GLANCE).await,
+    };
     for pending in &mut status.pending_shields {
         let txid = pending.txid.parse::<Txid>().map_err(internal)?;
         match payment_recipient(session, wallet, txid).await {
             Ok(Some(address)) => {
                 let to = address.to_bech32m_string(session.vault.network());
-                pending.payment_plan = Some(resume_plan(session, wallet, txid, pending.duffs, &to));
+                let since = paid.as_ref().and_then(|paid| paid.since(txid)?);
+                let plan = resume_plan(session, wallet, txid, pending.duffs, &to, since.as_ref());
+                pending.payment_plan = Some(plan);
+                pending.paid_since = since.map(|s| s.shown);
                 pending.recipient = Some(to);
                 pending.recipient_user = payment_payee(session, wallet, txid).await;
                 pending.used = super::shield_used::is_used(session, wallet, txid).await;
@@ -2165,10 +2172,12 @@ impl Drop for PayeeSlot<'_> {
     }
 }
 
-const PAYEE_PREFIX: &str = "shielded_payee/";
+const PAYEE_PREFIX: &str = dw_appdb::SHIELDED_PAYEE_PREFIX;
 
-/// Keeps who the send of `activity` pays, sealed as its recipient is. Display
-/// only, so a failure never refuses the send.
+/// Keeps who the send of `activity` pays, sealed as its recipient is, beside
+/// the wallet's dispatch marks: like the journal's record of the send it is
+/// there again when a removed wallet is added back. A failure never refuses the
+/// send.
 pub(super) async fn keep_payee(session: &NetworkSession, wallet: WalletId, activity: [u8; 32]) {
     let Some(payee) = guard(&session.platform.shielded_payees)
         .get(&wallet)
@@ -2182,7 +2191,7 @@ pub(super) async fn keep_payee(session: &NetworkSession, wallet: WalletId, activ
         .appdb_op(move |db| {
             let key = format!("{PAYEE_PREFIX}{}", hex::encode(activity));
             let value = super::shielded_metadata::seal(&vault, &id, &key, &payee)?;
-            db.set_setting_durable(&dw_appdb::local_scope(&id), &key, Some(&value))
+            db.set_setting_durable(&dw_appdb::dispatch_scope(&id), &key, Some(&value))
         })
         .await;
     if let Err(e) = kept {
@@ -2204,7 +2213,9 @@ pub(super) async fn kept_payees(
     let id = wallet.to_string();
     session
         .appdb_op(move |db| {
-            let kept = db.settings_with_prefix(&dw_appdb::local_scope(&id), PAYEE_PREFIX)?;
+            // Up to 1.0.2 they were kept in the wallet's own settings.
+            let mut kept = db.settings_with_prefix(&dw_appdb::local_scope(&id), PAYEE_PREFIX)?;
+            kept.extend(db.settings_with_prefix(&dw_appdb::dispatch_scope(&id), PAYEE_PREFIX)?);
             let mut all_opened = true;
             let payees = (kept.into_iter())
                 .filter_map(|(key, value)| {
@@ -3053,6 +3064,7 @@ async fn pending_shields(lib: &impl ShieldedLib) -> Result<Vec<PendingShield>, S
             recipient: None,
             recipient_user: None,
             said: None,
+            paid_since: None,
             txid: o.lock.outpoint.txid.to_string(),
             duffs: o.lock.amount,
             delivers: super::shield_used::delivers(lib, o.lock.amount),
@@ -3460,18 +3472,23 @@ pub(super) async fn payment_payee(
     }
 }
 
+/// What an approval to finish a payment covers: the payment, and all its review
+/// says of what was paid to its recipient after it (`since`).
 fn resume_plan(
     session: &NetworkSession,
     wallet: WalletId,
     txid: Txid,
     duffs: u64,
     to: &str,
+    since: Option<&super::earlier_payment::Since>,
 ) -> [u8; 32] {
     let network = session.vault.network();
-    dashcore::hashes::sha256::Hash::hash(
-        format!("resume-shield:{network}:{wallet}:{txid}:{duffs}:{to}").as_bytes(),
-    )
-    .to_byte_array()
+    let mut plan = format!("resume-shield:{network}:{wallet}:{txid}:{duffs}:{to}");
+    if let Some(since) = since {
+        plan.push_str(":since:");
+        plan.push_str(&since.review);
+    }
+    dashcore::hashes::sha256::Hash::hash(plan.as_bytes()).to_byte_array()
 }
 
 pub(crate) async fn payment_quote(
@@ -3922,6 +3939,7 @@ pub(super) async fn finish_lock(
             pending_dispatch: Some(super::flows::PendingDispatch::from_broadcast_evidence(
                 funded.as_ref().is_ok_and(|at| *at == lock.outpoint),
             )),
+            used_before: false,
         });
     }
     let state = apply(session, wallet, lib, lease, signer, lock.outpoint).await;
@@ -3930,6 +3948,7 @@ pub(super) async fn finish_lock(
         pending_dispatch: matches!(state, ShieldState::ProofWaiting)
             .then_some(super::flows::PendingDispatch::Broadcast),
         state,
+        used_before: false,
     })
 }
 
@@ -4092,16 +4111,21 @@ pub(crate) async fn resume(
     }
     let lock = wallet_lock(session, wallet);
     let _shielding = lock.lock().await;
-    let pending = (open_shields(lib).await?.into_iter())
-        .map(|o| o.lock)
-        .find(|l| l.outpoint.txid == txid)
-        .ok_or_else(|| invalid("no pending shield has that txid"))?;
+    let open = open_shields(lib).await?.into_iter().map(|o| o.lock);
+    let Some(pending) = open.into_iter().find(|l| l.outpoint.txid == txid) else {
+        return closed_meanwhile(lib, txid).await;
+    };
     let outcome = |state| ShieldOutcome {
         txid: txid.to_string(),
         pending_dispatch: matches!(state, ShieldState::ProofWaiting).then(|| {
             super::flows::PendingDispatch::from_broadcast_evidence(pending.status.has_proof())
         }),
         state,
+        used_before: false,
+    };
+    let used_before = |state| ShieldOutcome {
+        used_before: true,
+        ..outcome(state)
     };
     if !pending.status.has_proof()
         && !session
@@ -4115,20 +4139,45 @@ pub(crate) async fn resume(
     use super::unfinished_locks::SpentRead;
     match check(session, wallet, lib, pending.outpoint, Scan::Now).await {
         (_, true) => {
-            return Ok(outcome(ShieldState::Applied {
+            return Ok(used_before(ShieldState::Applied {
                 balance: refresh_balance(lib).await,
             }));
         }
         (SpentRead::Consumed | SpentRead::Remaining { .. }, false) => {
             lib.mark_unknown(txid).await;
-            return Ok(outcome(ShieldState::ConsumptionUnknown));
+            return Ok(used_before(ShieldState::ConsumptionUnknown));
         }
         (SpentRead::Unspent | SpentRead::Unread, false) => {}
     }
     let lease = match payment_recipient(session, wallet, txid).await? {
         Some(address) => {
             let to = address.to_bech32m_string(session.vault.network());
-            let plan = resume_plan(session, wallet, txid, pending.amount, &to);
+            // Under the lock that every payment to a Shielded address holds
+            // from before its first record: none can come in between here and
+            // the hand-over.
+            use super::earlier_payment::{LOOK, payments};
+            let paid = payments(session, wallet, lib, LOOK).await;
+            let since = (paid.and_then(|paid| paid.since(txid))).ok_or_else(|| {
+                let txid = txid.to_string();
+                ShieldedError::PaidSinceUnread { txid }
+            })?;
+            let plan = resume_plan(session, wallet, txid, pending.amount, &to, since.as_ref());
+            use dw_vault::{GrantKind, GrantPurpose};
+            let given =
+                (session.vault).grant_purpose(grant, GrantKind::ShieldPayment, Some(&wallet.0));
+            if let Ok(GrantPurpose::ShieldPayment { plan: given, .. }) = given
+                && given != plan
+            {
+                return Err(ShieldedError::PaidSince(Box::new(FinishReview {
+                    txid: txid.to_string(),
+                    delivers: super::shield_used::delivers(lib, pending.amount),
+                    paid_since: since.map(|s| s.shown),
+                    payment_plan: plan,
+                })));
+            }
+            if since.is_some() {
+                session.require_asked(grant).map_err(PlatformError::from)?;
+            }
             session
                 .shield_payment_lease(wallet, grant, 1, plan)
                 .await
@@ -4141,6 +4190,32 @@ pub(crate) async fn resume(
         .map_err(PlatformError::from)?;
     let state = apply(session, wallet, lib, &lease, &signer, pending.outpoint).await;
     Ok(outcome(state))
+}
+
+/// What a [`resume`] of this install's lock `txid` says once it is no longer
+/// open: a look, or the background check, closed it since it was listed. One
+/// with a rest delivered nothing, also where that was recovered and the lock
+/// is settled for it.
+async fn closed_meanwhile(
+    lib: &impl ShieldedLib,
+    txid: Txid,
+) -> Result<ShieldOutcome, ShieldedError> {
+    let ours = lib.own_locks().is_some_and(|own| own.contains(&txid));
+    let state = if ours && lib.partly_used().await?.iter().any(|at| at.txid == txid) {
+        ShieldState::ConsumptionUnknown
+    } else if ours && lib.recorded_settled().await?.contains(&txid) {
+        ShieldState::Applied {
+            balance: refresh_balance(lib).await,
+        }
+    } else {
+        return Err(invalid("no pending shield has that txid").into());
+    };
+    Ok(ShieldOutcome {
+        txid: txid.to_string(),
+        pending_dispatch: None,
+        state,
+        used_before: true,
+    })
 }
 
 pub(super) fn invalid(detail: &str) -> PlatformError {
@@ -6985,9 +7060,7 @@ impl ShieldedLib for PwShielded {
         (store.get_outgoing_notes(self.subwallet())).map_err(store_error)
     }
 
-    async fn known_history(
-        &self,
-    ) -> Result<(Vec<ShieldedActivityEntry>, HashSet<[u8; 32]>), PlatformError> {
+    async fn known_history(&self) -> Result<KnownHistory, PlatformError> {
         let wallet = self.pw.wallet_id;
         let vault = self.pw.session.vault().clone();
         let kept = self
@@ -6998,14 +7071,14 @@ impl ShieldedLib for PwShielded {
         let executed = super::shielded_kept::executed(&artifacts);
         let live = self.activity(0, u32::MAX).await?;
         let rows = super::shielded_kept::merge(live, kept, &executed);
-        let mut spent = HashSet::new();
+        let mut spends = Vec::new();
         let store = self.coordinator.store().read().await;
         for artifact in &artifacts {
             let account = SubwalletId::new(wallet.0, artifact.source_account);
             let outputs = scanned_outputs(&*store, account, artifact).map_err(store_error)?;
-            spent.extend(outputs.into_iter().flat_map(|(cmxs, _)| cmxs));
+            spends.extend(outputs.map(|outputs| (artifact.activity, outputs)));
         }
-        Ok((rows, spent))
+        Ok((rows, spends))
     }
 
     async fn linked_payments(&self) -> Result<Vec<(Txid, [u8; 32])>, PlatformError> {
@@ -7848,7 +7921,10 @@ fn left_pool<S: ShieldedStore>(
 }
 
 /// The commitments of a spend's outputs, and the note it sent, if any.
-type ScannedOutputs = (Vec<[u8; 32]>, Option<ShieldedOutgoingNote>);
+pub(super) type ScannedOutputs = (Vec<[u8; 32]>, Option<ShieldedOutgoingNote>);
+
+/// What [`ShieldedLib::known_history`] reads.
+pub(super) type KnownHistory = (Vec<ShieldedActivityEntry>, Vec<([u8; 32], ScannedOutputs)>);
 
 /// The outputs of the spend of `artifact` among the store's notes, which
 /// only a proved scan adds: its activity id is the hash of the commitments

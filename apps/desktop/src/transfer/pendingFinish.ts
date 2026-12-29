@@ -8,7 +8,7 @@
 // `LATE_MS` after this device first saw it, across restarts).
 
 import { isAppError } from "../api/backend";
-import type { PaymentAnswer, PendingPlatformFund, PendingShield, PlatformFundOutcome, ShieldOutcome, TxCounterparty } from "../api/generated/types";
+import type { PaidSince, PaymentAnswer, PendingPlatformFund, PendingShield, PlatformFundOutcome, ShieldOutcome, TxCounterparty } from "../api/generated/types";
 import { SHIELDED_CODES } from "../api/pending";
 import { Model } from "../onboarding/model";
 import { shieldFinishing, type FinishedAs } from "../shielded/arrivals";
@@ -38,6 +38,8 @@ export interface PendingTransfer {
   recipientUser?: TxCounterparty | null;
   /** What the user said of an `unconfirmed` payment (`answerEarlierPayment`). */
   said?: PaymentAnswer;
+  /** What this device paid the recipient after it: its Finish shows that first. */
+  paidSince?: PaidSince;
 }
 
 /** A Shielded payment to someone else: its amount is on its way to them, not to a balance of this wallet. */
@@ -164,7 +166,7 @@ export class PendingFinisher extends Model {
     const now = this.now();
     const out: PendingTransfer[] = [];
     for (const s of this.#inputs.shields ?? [])
-      out.push({ ...this.#view("shielded", s.txid, s.duffs, s.consumptionUnknown, s.proved, now), ...(s.used && { state: "unconfirmed" as const }), recipient: s.recipient ?? null, paymentPlan: s.paymentPlan ?? null, delivers: s.delivers, recipientUnavailable: s.recipientUnavailable === true, ...(s.said && { said: s.said }), recipientUser: s.recipientUser ?? null });
+      out.push({ ...this.#view("shielded", s.txid, s.duffs, s.consumptionUnknown, s.proved, now), ...(s.used && { state: "unconfirmed" as const }), recipient: s.recipient ?? null, paymentPlan: s.paymentPlan ?? null, delivers: s.delivers, recipientUnavailable: s.recipientUnavailable === true, ...(s.said && { said: s.said }), ...(s.paidSince && { paidSince: s.paidSince }), recipientUser: s.recipientUser ?? null });
     for (const f of finishableFunds(this.#inputs.funds)) out.push(this.#view("platform", f.txid, f.duffs, f.consumptionUnknown, f.proved, now));
     return out;
   }
