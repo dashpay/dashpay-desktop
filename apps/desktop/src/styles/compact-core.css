@@ -1560,75 +1560,44 @@
   background: var(--dw-role-card-raised);
 }
 
-/* Inputs and outputs: the reference on its own line, then the address and the amount. */
+/* Inputs and outputs use two lines. The second line reserves a fixed amount column and lets the
+   address value shrink around its own copy control and any marker. */
 [data-layout="compact"] [data-testid="tx-detail"] .io-row {
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  grid-template-rows: auto auto;
   row-gap: var(--dw-space-xxxs);
 }
 
 [data-layout="compact"] [data-testid="tx-detail"] .io-row > .io-ref {
   grid-column: 1 / -1;
+  grid-row: 1;
   color: var(--dw-role-text-secondary);
-}
-
-[data-layout="compact"] [data-testid="tx-detail"] .io-row .copy-value {
-  display: inline-flex;
-  align-items: center;
-  min-width: 0;
-  max-width: 100%;
-}
-
-/* Every line of an input or output is one line, its copy button at the row's end, and an output's
-   "Yours" a chip after its address, never words that wrap (A-26, A-27). */
-[data-layout="compact"] .io-row > .io-ref.mono {
   font-family: inherit;
 }
 
-[data-layout="compact"] .io-row .copy-value {
-  display: flex;
-  justify-content: space-between;
-  width: 100%;
-}
-
-/* The reference and the amount share the first line; the address has the second to itself. */
-[data-layout="compact"] [data-testid="tx-detail"] .io-row > .io-ref {
+[data-layout="compact"] [data-testid="tx-detail"] .io-row > .io-address {
   grid-column: 1;
-  grid-row: 1;
-}
-
-/* An input with no amount: its reference has the line to itself, its copy at the row's end. */
-[data-layout="compact"] [data-testid="tx-detail"] .io-row:not(:has(> :nth-child(3))) > .io-ref {
-  grid-column: 1 / -1;
-}
-
-[data-layout="compact"] [data-testid="tx-detail"] .io-row > :nth-child(3) {
-  grid-column: 2;
-  grid-row: 1;
-}
-
-[data-layout="compact"] [data-testid="tx-detail"] .io-row > :nth-child(2) {
-  grid-column: 1 / -1;
   grid-row: 2;
-}
-
-[data-layout="compact"] .io-row > .io-address {
-  display: flex;
-  align-items: center;
   gap: var(--dw-space-xs);
-  min-width: 0;
 }
 
-[data-layout="compact"] .io-row > .io-address > .copy-value {
-  display: contents;
+[data-layout="compact"] [data-testid="tx-detail"] .io-row:not(:has(> :nth-child(3))) > .io-address {
+  grid-column: 1 / -1;
 }
 
-[data-layout="compact"] .io-row > .io-address .address-line {
+[data-layout="compact"] [data-testid="tx-detail"] .io-row > .io-address > .copy-value {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+}
+
+[data-layout="compact"] [data-testid="tx-detail"] .io-row > .io-address .address-line {
   flex: 0 1 auto;
 }
 
-[data-layout="compact"] .io-row > .io-address .copy-button {
-  order: 2;
-  margin-inline-start: auto;
+[data-layout="compact"] [data-testid="tx-detail"] .io-row > .amount {
+  grid-column: 2;
+  grid-row: 2;
 }
 
 [data-layout="compact"] .io-own {

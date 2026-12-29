@@ -1027,7 +1027,7 @@ export function TxTechnical({ d, network, walletId }: { d: TxDetails; network: N
               <span className="mono io-ref">
                 <CopyValue value={i.previousTxid} suffix={`:${i.previousVout}`} action={t("activity.detail.copyTransactionId")} mono truncate />
               </span>
-              <span>{i.address ? <CopyValue value={i.address} action={t("activity.sourceDetail.copyAddress")} truncate /> : "—"}</span>
+              <span className="io-address">{i.address ? <CopyValue value={i.address} action={t("activity.sourceDetail.copyAddress")} truncate /> : "—"}</span>
               {i.amount !== null ? <AmountText text={discreet ? display.masked() : display.exact(i.amount)} unitName={unit} glyph={display.phone} /> : compact ? null : <span title={t("activity.detail.foreignInput")}>—</span>}
             </li>
           ))}
@@ -1043,7 +1043,7 @@ export function TxTechnical({ d, network, walletId }: { d: TxDetails; network: N
                   {(o.isChange || o.isMine) && <span className="io-own">{o.isChange ? t("activity.detail.changeChip") : t("activity.detail.ownChip")}</span>}
                 </span>
               ) : (
-                <span>
+                <span className="io-address">
                   {o.address ? <CopyValue value={o.address} action={t("activity.sourceDetail.copyAddress")} truncate /> : "—"}
                   {o.isChange ? ` ${t("activity.detail.changeAddress")}` : o.isMine ? ` ${t("activity.detail.ownAddress")}` : ""}
                 </span>
