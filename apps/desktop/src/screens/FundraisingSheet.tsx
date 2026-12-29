@@ -1,27 +1,28 @@
-// Fundraising (Dashfund): the Shielded balance's address at diversifier index 1, with its QR, and the
-// balance's incoming viewing key. A fundraiser site publishes both, so any browser can total what the
-// address receives. The key shows every payment the wallet's Shielded balance receives, so it stays
-// hidden until the user has read what publishing it does, and then comes behind a single-use
-// `revealSecret` grant, as the recovery phrase does. It hides on blur, on lock and on close.
+// A public fundraiser page (another site) shows what its address received. It needs a Shielded address
+// of its own, not the one the wallet's change goes to, and the Shielded balance's incoming viewing key.
+// The key shows every payment the balance receives, so the steps are: which wallet (a used one's past
+// becomes public too), what the key shows, the passphrase, then both values. The key comes behind a
+// single-use `revealSecret` grant, as the recovery phrase does, and is dropped on lock and on close.
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { isAppError } from "../api/backend";
+import { hasCode, isAppError } from "../api/backend";
 import type { NetworkInfo, ShieldedViewingKey } from "../api/generated/types";
+import { SHIELDED_CODES } from "../api/pending";
 import { platformHoldText } from "../api/platformHold";
 import { keys, SHIELDED_SCAN_POLL_MS, useBackend, useLockStatus } from "../api/queries";
-import { type Protection, retryProtection, ui, useSecretScreen, useUi } from "../app/ui";
+import { ui, useSecretScreen } from "../app/ui";
 import { DashButton } from "../components/basics";
-import { CopyValue } from "../components/detail";
+import { CopyDashButton } from "../components/copy";
+import { VectorIcon, type VectorName } from "../components/icons/vector";
 import { PassphrasePrompt } from "../components/passphrase";
-import { CaptureUnavailableNotice, ProtectionPending } from "../components/phrase";
+import { ProtectionPending } from "../components/phrase";
 import { Sheet } from "../components/sheet";
 import { useT } from "../i18n";
 import { GrantRevealModel } from "../onboarding/grantReveal";
 import { failureText, useModel } from "../onboarding/model";
 import { shieldedErrorText } from "../shielded/flow";
 import { useLockTimer } from "./LockScreen";
-import { Qr } from "./Receive";
 import { useFormats } from "./ShieldedSheet";
 
 const P = "receive.fundraising";
@@ -33,300 +34,190 @@ export function viewingKeyErrorText(e: unknown): string {
   return failureText(e);
 }
 
+const TERMS = [
+  ["receives", "eye"],
+  ["spends", "send"],
+  ["addresses", "person"],
+  ["private", "security"],
+  ["forever", "warning"],
+] as const satisfies readonly (readonly [string, VectorName])[];
+
+type Step = "wallet" | "terms" | "reveal";
+
 export function FundraisingSheet({ walletId, network, onClose }: { walletId: string; network: NetworkInfo; onClose: () => void }) {
   const t = useT();
-  const b = useBackend();
-  const fmt = useFormats(network);
-  // Until a scan has completed since launch the count is unknown: read again as the status bar does.
-  const read = useQuery({
-    queryKey: keys.shieldedFundraising(walletId),
-    queryFn: () => b.shieldedFundraising(walletId),
-    retry: false,
-    refetchInterval: (q) => (q.state.data?.receivedNotes === null ? SHIELDED_SCAN_POLL_MS : false),
-  });
-  const viewingKey = useViewingKey(walletId);
-  const id = useId();
-  return (
-    <Sheet title={t(`${P}.title`)} width="medium" testId="fundraising" focusKey={viewingKey.focusKey} onClose={onClose}>
-      <p className="sheet-text">{t(`${P}.intro`)}</p>
-      {/* A failed re-read while checking keeps what the sheet shows, the reveal in progress included. */}
-      {!read.data ? (
-        read.isError ? (
-          <p className="form-problem" role="alert" data-testid="fundraising-error">
-            {platformHoldText(read.error, false) ?? shieldedErrorText(read.error, fmt.credits, fmt.duffs)}
-          </p>
-        ) : (
-          <p className="sheet-text" role="status">
-            {t(`${P}.loading`)}
-          </p>
-        )
-      ) : (
-        <>
-          <section className="fundraising-part" aria-labelledby={`${id}-address`}>
-            <h3 id={`${id}-address`} className="card-title">
-              {t(`${P}.address`)}
-            </h3>
-            <Qr text={read.data.address} label={t(`${P}.qr`, { address: read.data.address })} testId="fundraising-qr" />
-            <p className="withdraw-to" data-testid="fundraising-address">
-              <CopyValue value={read.data.address} action={t(`${P}.copyAddress`)} mono />
-            </p>
-            <p className="field-hint">{t(`${P}.addressNote`)}</p>
-          </section>
-          <ViewingKey state={viewingKey} received={read.data.receivedNotes} labelId={`${id}-key`} onClose={onClose} />
-        </>
-      )}
-    </Sheet>
-  );
-}
-
-function useViewingKey(walletId: string) {
   const backend = useBackend();
+  const fmt = useFormats(network);
+  const [step, setStep] = useState<Step>("wallet");
   const [model] = useState(() => new GrantRevealModel<ShieldedViewingKey>(backend, walletId, (grant) => backend.revealShieldedViewingKey(walletId, grant), viewingKeyErrorText));
-  const [asking, setAsking] = useState(false);
-  const [understood, setUnderstood] = useState(false);
-  const [returned, setReturned] = useState(false);
   useModel(model);
   useLockTimer(model.lock);
   useEffect(() => {
     void model.load();
     return () => model.dispose();
   }, [model]);
-  const reset = useCallback(() => {
-    model.hide();
-    setAsking(false);
-    setUnderstood(false);
-    setReturned(true);
-  }, [model]);
-  // A vault lock resets the section in every state. A window blur hides a shown key and drops a reveal in flight, the passphrase check included, and leaves the confirmation form as it is.
   const lock = useLockStatus();
   const locked = lock.data?.state === "locked" || lock.data?.state === "unlockedMixingOnly";
   useEffect(() => {
-    if (locked) reset();
-  }, [locked, reset]);
-  useEffect(() => {
-    const onBlur = () => {
-      if (model.step === "shown") reset();
-      else model.hide();
-    };
-    window.addEventListener("blur", onBlur);
-    return () => window.removeEventListener("blur", onBlur);
-  }, [model, reset]);
-  const protection = useUi((s) => (s.secrets > 0 ? s.protection : "pending"));
-  const shown = model.step === "shown" && model.secret !== null;
-  const focusKey = shown ? `shown ${protection}` : asking ? "asking" : "hidden";
-  return { model, asking, setAsking, understood, setUnderstood, returned, reset, focusKey };
-}
+    if (!locked) return;
+    model.hide();
+    setStep("wallet");
+  }, [locked, model]);
+  // A wallet just made has no Shielded account yet, and until a scan has completed the count is unknown.
+  const read = useQuery({
+    queryKey: keys.shieldedFundraising(walletId),
+    queryFn: () => backend.shieldedFundraising(walletId),
+    retry: false,
+    refetchInterval: (q) => (q.state.data?.receivedNotes == null ? SHIELDED_SCAN_POLL_MS : false),
+  });
+  const protection = useSecretScreen(step === "reveal");
+  const guarded = protection === "on" || protection === "unavailable";
+  const key = model.step === "shown" ? model.secret : null;
+  const working = model.lock.working || model.step === "working";
+  const back = () => {
+    model.hide();
+    setStep("terms");
+  };
 
-/** `received`: the notes the key would show today, change included; `null` while the wallet is still checking. */
-function ViewingKey({ state, received, labelId, onClose }: { state: ReturnType<typeof useViewingKey>; received: number | null; labelId: string; onClose: () => void }) {
-  const t = useT();
-  const { model, asking, setAsking, returned } = state;
+  const address = read.data?.address;
+  const failed = read.isError && !address && !hasCode(read.error, SHIELDED_CODES.notSynced);
+  const title = t(step === "terms" ? `${P}.terms.title` : `${P}.title`);
   return (
-    <section className="fundraising-part" aria-labelledby={labelId} data-testid="fundraising-key">
-      <h3 id={labelId} className="card-title">
-        {t(`${P}.key`)}
-      </h3>
-      {asking || (model.step === "shown" && model.secret) ? (
-        <KeySteps state={state} received={received} onClose={onClose} />
+    <Sheet title={title} width="medium" testId="fundraising" focusKey={`${step} ${protection} ${key ? "shown" : ""}`} onClose={onClose}>
+      {step === "wallet" ? (
+        <WalletStep
+          received={read.data?.receivedNotes ?? null}
+          problem={failed ? (platformHoldText(read.error, false) ?? shieldedErrorText(read.error, fmt.credits, fmt.duffs)) : null}
+          ready={!!address}
+          onNext={() => setStep("terms")}
+        />
+      ) : step === "terms" ? (
+        <>
+          <ul className="fundraising-terms" data-testid="fundraising-terms">
+            {TERMS.map(([term, icon]) => (
+              <li key={term}>
+                <VectorIcon name={icon} size={20} />
+                <span>
+                  <strong>{t(`${P}.terms.${term}`)}</strong>
+                  <span>{t(`${P}.terms.${term}Text`)}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+          <div className="sheet-actions">
+            <DashButton variant="tintedGray" data-testid="fundraising-back" onClick={() => setStep("wallet")}>
+              {t("onboarding.back")}
+            </DashButton>
+            <DashButton variant="filledBlue" data-autofocus data-testid="fundraising-continue" onClick={() => setStep("reveal")}>
+              {t("onboarding.continue")}
+            </DashButton>
+          </div>
+        </>
+      ) : !guarded ? (
+        <ProtectionPending protection={protection} onCancel={back} failedText={t(`${P}.protectionFailed`)} />
+      ) : key && address ? (
+        <Ready address={address} viewingKey={key.key} onDone={onClose} />
       ) : (
         <>
-          <p className="sheet-text" data-testid="fundraising-key-hidden">
-            {t(`${P}.hidden`)}
-          </p>
-          {model.error && (
+          {model.step === "failed" ? (
             <p className="form-problem" role="alert" data-testid="fundraising-key-error">
               {model.error}
             </p>
+          ) : model.encrypted ? (
+            <>
+              <p className="sheet-text">{t(`${P}.confirm`)}</p>
+              <PassphrasePrompt testId="fundraising-passphrase" pinOnly error={model.lock.message ?? model.error} busy={working} disabled={model.lock.blocked} submitLabel={t(`${P}.show`)} onSubmit={(p) => model.reveal(p)} />
+            </>
+          ) : (
+            <>
+              {model.error && (
+                <p className="form-problem" role="alert" data-testid="fundraising-key-error">
+                  {model.error}
+                </p>
+              )}
+              <DashButton variant="filledBlue" size="large" fill data-autofocus data-testid="fundraising-reveal" disabled={working} onClick={() => void model.reveal("")}>
+                {t(working ? `${P}.showing` : `${P}.show`)}
+              </DashButton>
+            </>
           )}
-          <DashButton variant="tintedBlue" size="small" data-autofocus={returned || undefined} data-testid="fundraising-show-key" disabled={model.step === "loading" || model.step === "failed"} onClick={() => setAsking(true)}>
-            {t(`${P}.show`)}
+          <DashButton variant="tintedGray" size="large" fill data-testid="fundraising-back" onClick={back}>
+            {t("onboarding.back")}
           </DashButton>
         </>
       )}
-    </section>
+    </Sheet>
   );
 }
 
-/** The confirmation and the shown key. The window's capture protection is asked for when the
- * confirmation opens, so whether it is available is known before the key is. */
-function KeySteps({ state, received, onClose }: { state: ReturnType<typeof useViewingKey>; received: number | null; onClose: () => void }) {
-  const protection = useSecretScreen();
-  const { model, reset } = state;
-  if (model.step === "shown" && model.secret) return <ShownKey value={model.secret.key} protection={protection} onHide={reset} />;
-  return <Confirm state={state} received={received} protection={protection} onClose={onClose} />;
-}
-
-function Confirm({ state, received, protection, onClose }: { state: ReturnType<typeof useViewingKey>; received: number | null; protection: Protection; onClose: () => void }) {
+/** `received`: the notes the key would show today, change included; `null` while the wallet still checks. */
+function WalletStep({ received, problem, ready, onNext }: { received: number | null; problem: string | null; ready: boolean; onNext: () => void }) {
   const t = useT();
-  const { model, understood, setUnderstood, reset } = state;
-  const statementId = useId();
-  const noticeId = useId();
-  const understand = useRef<HTMLInputElement>(null);
-  const working = model.lock.working || model.step === "working";
-  const blocked = !understood || !(protection === "on" || protection === "unavailable");
+  const unused = received === 0;
+  const checking = t(`${P}.checking`);
   return (
-    <div className="fundraising-confirm" data-testid="fundraising-confirm">
-      <p className="sheet-text">
-        <strong>{t(`${P}.statementTitle`)}</strong>
-      </p>
-      <ul id={statementId} className="fundraising-statement" data-testid="fundraising-statement">
-        <li>{t(`${P}.statement.sees`)}</li>
-        <li>{t(`${P}.statement.tokens`)}</li>
-        <li>{t(`${P}.statement.addresses`)}</li>
-        <li>{t(`${P}.statement.final`)}</li>
-        <li>{t(`${P}.statement.limits`)}</li>
-        <li>{t(`${P}.statement.change`)}</li>
-        <li>{t(`${P}.statement.public`)}</li>
-      </ul>
-      <div className="fundraising-stack">
-        <div aria-live="polite">
-          {received === null ? (
-            <p id={noticeId} className="sheet-warning" role="note" data-testid="fundraising-checking">
-              {t(`${P}.checking`)}
-            </p>
-          ) : received > 0 ? (
-            <p id={noticeId} className="sheet-warning" role="note" data-testid="fundraising-history">
-              {t(`${P}.received`, { count: received })}
-            </p>
-          ) : (
-            <p className="field-hint" data-testid="fundraising-separate">
-              {t(`${P}.separate`)}
-            </p>
-          )}
+    <>
+      <p className="sheet-text">{t(`${P}.intro`)}</p>
+      {problem ? (
+        <p className="form-problem" role="alert" data-testid="fundraising-error">
+          {problem}
+        </p>
+      ) : (
+        // The longest answer keeps its room, so the buttons stay where they are when it comes.
+        <div className="fundraising-stack">
+          <p className={received ? "sheet-warning" : "fundraising-note"} role="status" data-testid="fundraising-wallet" data-state={received === null ? "checking" : unused ? "unused" : "used"}>
+            {received === null ? checking : unused ? t(`${P}.unused`) : t(`${P}.used`, { count: received })}
+          </p>
+          <p className="sheet-warning fundraising-sizer" aria-hidden="true">
+            {t(`${P}.used`, { count: 999 })}
+          </p>
+          <p className="fundraising-note fundraising-sizer" aria-hidden="true">
+            {checking}
+          </p>
         </div>
-        <p className="sheet-warning fundraising-sizer" aria-hidden="true">
-          {t(`${P}.checking`)}
-        </p>
-        <p className="sheet-warning fundraising-sizer" aria-hidden="true">
-          {t(`${P}.received`, { count: 999 })}
-        </p>
-        <p className="sheet-warning fundraising-sizer" aria-hidden="true">
-          {t(`${P}.received`, { count: 1 })}
-        </p>
-        <p className="field-hint fundraising-sizer" aria-hidden="true">
-          {t(`${P}.separate`)}
-        </p>
-      </div>
-      <div>
+      )}
+      <div className="sheet-actions">
+        <DashButton variant={unused ? "filledBlue" : "tintedGray"} data-testid="fundraising-use-wallet" disabled={!ready} why={problem ?? t(`${P}.loading`)} onClick={onNext}>
+          {t(`${P}.useThis`)}
+        </DashButton>
         <DashButton
-          variant="tintedBlue"
-          size="small"
+          variant={unused ? "tintedGray" : "filledBlue"}
           data-testid="fundraising-create-wallet"
-          onClick={() => {
-            onClose();
-            ui.set({ onboarding: true });
-          }}
+          onClick={() => ui.set({ fundraiser: "adding", onboarding: true })}
         >
           {t(`${P}.createWallet`)}
         </DashButton>
       </div>
-      <label className="check-row">
-        <input
-          ref={understand}
-          type="checkbox"
-          data-autofocus
-          aria-describedby={received === null || received > 0 ? `${statementId} ${noticeId}` : statementId}
-          data-testid="fundraising-understand" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
-        {t(`${P}.understand`)}
-      </label>
-      <ProtectionSlot
-        protection={protection}
-        onRetry={() => {
-          understand.current?.focus();
-          retryProtection();
-        }}
-      />
-      {model.encrypted ? (
-        <>
-          <p className="field-hint">{t(`${P}.needsPassphrase`)}</p>
-          <PassphrasePrompt testId="fundraising-passphrase" error={model.lock.message ?? model.error} busy={working} disabled={blocked || model.lock.blocked} submitLabel={t(`${P}.showKey`)} onSubmit={(p) => model.reveal(p)} />
-        </>
-      ) : (
-        <>
-          {model.error && (
-            <p className="form-problem" role="alert" data-testid="fundraising-key-error">
-              {model.error}
-            </p>
-          )}
-          <div>
-            <DashButton variant="filledBlue" size="small" data-testid="fundraising-reveal" disabled={blocked || working} onClick={() => void model.reveal("")}>
-              {working ? t(`${P}.showing`) : t(`${P}.showKey`)}
-            </DashButton>
-          </div>
-        </>
-      )}
-      <div>
-        <DashButton variant="tintedGray" size="small" data-testid="fundraising-cancel" onClick={reset}>
-          {t("common.cancel")}
-        </DashButton>
-      </div>
-    </div>
+    </>
   );
 }
 
-/** Whether the window is kept out of screen captures, said before the key can be shown, in a space
- * sized for every answer so the form below does not move when the answer arrives. */
-function ProtectionSlot({ protection, onRetry }: { protection: Protection; onRetry: () => void }) {
+function Ready({ address, viewingKey, onDone }: { address: string; viewingKey: string; onDone: () => void }) {
   const t = useT();
   return (
-    <div className="fundraising-stack" data-testid="fundraising-protection">
-      <div aria-live="polite">
-        {protection === "unavailable" ? (
-          <CaptureUnavailableNotice />
-        ) : protection === "failed" ? (
-          <div className="fundraising-confirm">
-            <p className="form-problem" role="note" data-testid="fundraising-protection-failed">
-              {t(`${P}.protection.failed`)}
-            </p>
-            <div>
-              <DashButton variant="tintedBlue" size="small" data-testid="fundraising-protection-retry" onClick={onRetry}>
-                {t("components.phrase.tryAgain")}
-              </DashButton>
-            </div>
-          </div>
-        ) : (
-          <p className="field-hint" data-testid={protection === "on" ? "fundraising-protection-on" : "fundraising-protection-checking"}>
-            {t(protection === "on" ? `${P}.protection.on` : `${P}.protection.checking`)}
-          </p>
-        )}
-      </div>
-      <p className="form-problem fundraising-sizer" aria-hidden="true">
-        {t("components.phrase.unavailable")}
-      </p>
-      <div className="fundraising-confirm fundraising-sizer" aria-hidden="true">
-        <p className="form-problem">{t(`${P}.protection.failed`)}</p>
-        <div>
-          <DashButton variant="tintedBlue" size="small" tabIndex={-1} disabled>
-            {t("components.phrase.tryAgain")}
-          </DashButton>
-        </div>
-      </div>
-      <p className="field-hint fundraising-sizer" aria-hidden="true">
-        {t(`${P}.protection.on`)}
-      </p>
-      <p className="field-hint fundraising-sizer" aria-hidden="true">
-        {t(`${P}.protection.checking`)}
-      </p>
-    </div>
-  );
-}
-
-/** The key, once the window is kept out of screen captures. */
-function ShownKey({ value, protection, onHide }: { value: string; protection: Protection; onHide: () => void }) {
-  const t = useT();
-  if (protection !== "on" && protection !== "unavailable") return <ProtectionPending protection={protection} onCancel={onHide} failedText={t(`${P}.protection.failed`)} />;
-  return (
-    <div className="fundraising-confirm" data-testid="fundraising-key-shown">
-      {protection === "unavailable" && <CaptureUnavailableNotice />}
-      <p className="withdraw-to" data-testid="fundraising-key-value">
-        <CopyValue value={value} action={t(`${P}.copyKey`)} mono />
-      </p>
-      <p className="field-hint">{t(`${P}.screenWarning`)}</p>
-      <div>
-        <DashButton variant="tintedGray" size="small" data-autofocus data-testid="fundraising-hide-key" onClick={onHide}>
-          {t(`${P}.hide`)}
-        </DashButton>
-      </div>
-    </div>
+    <>
+      <p className="sheet-text">{t(`${P}.ready`)}</p>
+      <section className="fundraising-value card-l1">
+        <h3>{t(`${P}.address`)}</h3>
+        <p className="mono" translate="no" data-testid="fundraising-address">
+          {address}
+        </p>
+        <CopyDashButton variant="tintedBlue" size="small" data-autofocus data-testid="fundraising-copy-address" text={address}>
+          {t(`${P}.copyAddress`)}
+        </CopyDashButton>
+      </section>
+      <section className="fundraising-value card-l1">
+        <h3>{t(`${P}.key`)}</h3>
+        <p className="mono" translate="no" data-testid="fundraising-key-value">
+          {viewingKey}
+        </p>
+        <CopyDashButton variant="tintedBlue" size="small" secret data-testid="fundraising-copy-key" text={viewingKey}>
+          {t(`${P}.copyKey`)}
+        </CopyDashButton>
+      </section>
+      <p className="field-hint">{t(`${P}.again`)}</p>
+      <DashButton variant="filledBlue" size="large" fill data-testid="fundraising-done" onClick={onDone}>
+        {t("onboarding.done")}
+      </DashButton>
+    </>
   );
 }

@@ -103,7 +103,7 @@ import { LostPinSheet } from "../screens/settings/LostPinSheet";
 import { useCtxPaymentRetry } from "../screens/giftCards/useCtxPaymentRetry";
 
 const closeDialog = () => ui.set({ dialog: null, recoveryWallet: null, recoveryBackup: false, mnKeysRole: null });
-const closeOnboarding = () => ui.set({ onboarding: false });
+const closeOnboarding = () => ui.set({ onboarding: false, fundraiser: null });
 const closeForgot = () => ui.set({ forgotPassphrase: false });
 const closeStartOver = () => ui.set({ startOver: false });
 const closeConnect = () => {
@@ -653,7 +653,7 @@ function Shell() {
   useEffect(() => {
     // Onboarding takes the place of a start over that left no wallet: nothing is left to say after it.
     if (noWallet) ui.set({ onboarding: true, startOver: false });
-    else if (locked && addWallet) ui.set({ onboarding: false });
+    else if (locked && addWallet) closeOnboarding();
   }, [noWallet, locked, addWallet]);
   // A first run's Welcome action goes on only at Welcome: a network that has a wallet drops it.
   const walletListed = (wallets.data?.length ?? 0) > 0;
@@ -666,8 +666,10 @@ function Shell() {
   const finishOnboarding = async (id: string | null) => {
     const result = await wallets.refetch();
     if (!walletReadyToOpen(id, result.data)) return;
+    const fundraiser = !!id && ui.get().fundraiser === "adding";
     ui.set({ onboarding: false, ...(id ? { walletId: id } : {}) });
-    navigate("home");
+    if (fundraiser) navigate("receive", { fundraiser: "open" });
+    else navigate("home");
     savedLinks.trigger();
   };
 

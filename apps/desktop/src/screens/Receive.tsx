@@ -15,7 +15,7 @@ import { withoutUsername } from "../api/username";
 import { useDebounced } from "../app/useDebounced";
 import { PoolIcon } from "../components/ReceivePoolIcon";
 import { device } from "../app/device";
-import { ActionOnPhone, FoldOnPhone, CompactOnly, RegularOnly, RowIcon, SwitchInput } from "../components/adaptive";
+import { ActionOnPhone, Chevron, FoldOnPhone, CompactOnly, RegularOnly, RowIcon, SwitchInput } from "../components/adaptive";
 import { InsetGroup } from "../components/InsetGroup";
 import { useCompact } from "../app/layout";
 import { AmountInput } from "../components/AmountInput";
@@ -24,7 +24,7 @@ import { CopyValue, DetailRow } from "../components/detail";
 import { MarkedQrCode, QrCode, QrPlaceholder } from "../components/qr";
 import { Sheet } from "../components/sheet";
 import { CopyDashButton, useCopy } from "../components/copy";
-import { useUi } from "../app/ui";
+import { ui, useUi } from "../app/ui";
 import { ENTRY_TEXT, FiatSecondary, FiatToggle, useFiatEntry } from "../fiat/entry";
 import { OneLineRefusal, phonePlaceholder } from "./pay/form";
 import { FiatLine, useFiat } from "../fiat/rates";
@@ -1035,9 +1035,12 @@ const RECEIVE_KINDS = ["dash", "shielded", "platform"] as const;
 export function ReceivePage({ walletId, network }: { walletId: string; network: NetworkInfo }) {
   const t = useT();
   const [shown, setShown] = useState<ReceiveRequest | null>(null);
-  const [fundraising, setFundraising] = useState(false);
   const trezor = useIsTrezor(walletId);
-  const [selection, setPool] = useState<ReceivePool>("dash");
+  const fundraiser = useUi((s) => s.fundraiser === "open");
+  const [selection, setPool] = useState<ReceivePool>(fundraiser ? "shielded" : "dash");
+  useEffect(() => {
+    if (fundraiser) setPool("shielded");
+  }, [fundraiser]);
   const pool = trezor ? "dash" : selection;
   const platform = usePlatformAddresses(walletId);
   const shielded = useShieldedSyncInfo(walletId);
@@ -1157,9 +1160,27 @@ export function ReceivePage({ walletId, network }: { walletId: string; network: 
         </div>
       </div>
       <RequestList walletId={walletId} network={network} onShow={setShown} />
+      {pool === "shielded" && shieldedAddress && <FundraiserRow />}
       {shown && <RequestSheet walletId={walletId} request={shown} network={network} onClose={() => setShown(null)} />}
-      {fundraising && <FundraisingSheet walletId={walletId} network={network} onClose={() => setFundraising(false)} />}
+      {fundraiser && !trezor && <FundraisingSheet key={walletId} walletId={walletId} network={network} onClose={() => ui.set({ fundraiser: null })} />}
     </Page>
+  );
+}
+
+/** The way to a public fundraiser page, under everything else of the Shielded kind. */
+function FundraiserRow() {
+  const t = useT();
+  return (
+    <InsetGroup className="ph-group">
+      <button type="button" className="fold-row ph-item ph-row receive-fundraiser card-l1" data-testid="fundraising-open" aria-haspopup="dialog" onClick={() => ui.set({ fundraiser: "open" })}>
+        <RowIcon name="flag" />
+        <span className="fold-row-text ph-item-title ph-stack">
+          <span className="fold-row-title">{t("receive.fundraising.title")}</span>
+          <span className="fold-row-note ph-item-note">{t("receive.fundraising.note")}</span>
+        </span>
+        <Chevron className="fold-row-chevron ph-item-chevron" />
+      </button>
+    </InsetGroup>
   );
 }
 

@@ -5766,30 +5766,66 @@ select.verbatim,
   font: inherit;
 }
 
-.receive-card .fundraising-entry {
+.receive-card .qr,
+.receive-card .qr-placeholder,
+.receive-card .qr-problem {
+  align-self: center;
+}
+
+/* The way to a public fundraiser page: a quiet row under the requests (a phone draws it as its other rows). */
+:where(:root:not([data-layout="compact"])) .receive-fundraiser {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: var(--dw-space-s);
-  padding-top: var(--dw-space-m);
-  border-top: 1px solid var(--dw-role-separator);
+  gap: var(--dw-space-m);
+  width: 100%;
+  margin-top: var(--dw-layout-section-gap);
+  padding: var(--dw-space-m);
+  border-radius: var(--dw-radius-card);
+  color: var(--dw-role-text-primary);
+  font: inherit;
+  text-align: start;
 }
 
-/* Fundraising (Receive ▸ Shielded): the address with its QR, then the viewing key behind what
- * publishing it does. */
-.fundraising-part {
+:where(:root:not([data-layout="compact"])) .receive-fundraiser:hover {
+  background: var(--dw-role-card-raised);
+}
+
+:where(:root:not([data-layout="compact"])) .receive-fundraiser > .more-row-icon {
+  display: grid;
+  color: var(--dw-role-accent);
+}
+
+:where(:root:not([data-layout="compact"])) .receive-fundraiser > .fold-row-text {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  gap: var(--dw-space-s);
-  margin-top: var(--dw-space-l);
+  min-width: 0;
 }
 
-.fundraising-part > :is(h3, p),
-.fundraising-confirm > p,
-.fundraising-stack p {
-  margin: 0;
+:where(:root:not([data-layout="compact"])) .receive-fundraiser .fold-row-title {
+  font-size: var(--dw-type-subhead-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+  line-height: var(--dw-type-subhead-line);
 }
 
+:where(:root:not([data-layout="compact"])) .receive-fundraiser .fold-row-note {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+:where(:root:not([data-layout="compact"])) .receive-fundraiser > .fold-row-chevron {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--dw-role-text-tertiary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* The fundraiser sheet (FundraisingSheet.tsx). */
 .fundraising-stack {
   display: grid;
   align-items: start;
@@ -5797,6 +5833,7 @@ select.verbatim,
 
 .fundraising-stack > * {
   grid-area: 1 / 1;
+  margin: 0;
 }
 
 .fundraising-sizer {
@@ -5804,31 +5841,72 @@ select.verbatim,
   pointer-events: none;
 }
 
-.fundraising-part :is(.qr, .qr-placeholder, .qr-problem) {
-  align-self: center;
+.fundraising-note {
+  padding: var(--dw-space-sm) var(--dw-space-m);
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-card-raised);
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
 }
 
-.fundraising-confirm {
+.fundraising-terms {
   display: flex;
   flex-direction: column;
   gap: var(--dw-space-m);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.fundraising-statement {
+.fundraising-terms > li {
   display: flex;
-  flex-direction: column;
-  gap: var(--dw-space-xs);
-  margin: 0;
-  padding-inline-start: var(--dw-space-l);
-  color: var(--dw-role-text-primary);
+  gap: var(--dw-space-m);
   font-size: var(--dw-type-subhead-size);
   line-height: var(--dw-type-subhead-line);
 }
 
-.receive-card .qr,
-.receive-card .qr-placeholder,
-.receive-card .qr-problem {
-  align-self: center;
+.fundraising-terms > li > svg {
+  flex: none;
+  color: var(--dw-role-accent);
+}
+
+.fundraising-terms > li > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.fundraising-terms > li > span > span {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+.fundraising-value {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--dw-space-s);
+  padding: var(--dw-space-m);
+  border-radius: var(--dw-radius-standard);
+}
+
+.fundraising-value > :is(h3, p) {
+  margin: 0;
+}
+
+.fundraising-value > h3 {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+  line-height: var(--dw-type-footnote-line);
+}
+
+.fundraising-value > .mono {
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+  overflow-wrap: anywhere;
 }
 
 /* The address and its actions sit centred under the centred QR code. */
@@ -9444,7 +9522,9 @@ button.bell-row-open:focus-visible {
    (compact-design.css): in a window it draws its stroke here, as there. */
 .sending-mark .vicon,
 .transfer-attention-dismiss .vicon,
-.notice-dismiss .vicon {
+.notice-dismiss .vicon,
+.receive-fundraiser .vicon,
+.fundraising-terms .vicon {
   display: inline-block;
   flex: none;
   vertical-align: middle;
