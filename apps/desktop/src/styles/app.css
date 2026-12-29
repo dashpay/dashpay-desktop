@@ -4026,16 +4026,20 @@ select.verbatim,
   list-style: none;
 }
 
-:root:not([data-layout="compact"]) .io-row {
+.io-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content;
-  grid-template-rows: auto auto;
+  grid-template-columns: minmax(140px, auto) minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--dw-space-m);
   padding: var(--dw-space-xs) 0;
   font-size: var(--dw-type-footnote-size);
   line-height: var(--dw-type-footnote-line);
   overflow-wrap: anywhere;
+}
+
+:root:not([data-layout="compact"]) .io-row {
+  grid-template-columns: minmax(0, 1fr) max-content;
+  grid-template-rows: auto auto;
 }
 
 :root:not([data-layout="compact"]) .io-row > .io-ref {
