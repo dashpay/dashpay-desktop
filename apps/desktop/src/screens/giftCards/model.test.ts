@@ -96,10 +96,12 @@ describe("gift card merchant normalization & merging", () => {
     ["Wayfair.com E-Gift Card - $25", "Wayfair"],
     ["Dunkin' Donuts Physical Gift Card", "Dunkin"],
     ["Albertson's/Safeway Voucher", "Albertsons"],
+    ["Carnival Cruise Lines", "Carnival Cruise"],
+    ["Carnival Cruise 25 USD", "Carnival Cruise Lines USA"],
   ])("buys %s again from %s's row", (order, brand) => {
     const catalog = mergeMerchants([], [], [], [], [relay("cr", brand), relay("other", "Another Shop")]);
-    expect(merchantToBuyAgain(order, "USD", catalog)?.name).toBe(brand);
-    expect(findMerchantForOrder(order, catalog)?.name).toBe(brand);
+    expect(merchantToBuyAgain(order, "USD", catalog)).toBe(catalog[0]);
+    expect(findMerchantForOrder(order, catalog)).toBe(catalog[0]);
   });
 
   it("merges CTX and PiggyCards merchants and keeps the higher discount", () => {
