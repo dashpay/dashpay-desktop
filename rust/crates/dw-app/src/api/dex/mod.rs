@@ -805,7 +805,8 @@ async fn quote_swap(
         }
 
         DexDirection::Sell => {
-            let dest_addr = match request.address.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let destination = request.address.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let dest_addr = match destination {
                 Some(addr) => {
                     check_swap_address(&asset.chain, addr, DexAddressRole::Destination)?;
                     addr.to_owned()
@@ -951,7 +952,7 @@ async fn quote_swap(
             }
 
             let explain = |e| {
-                let e = if request.address.is_some() { explain_unpayable_destination(e, &asset.chain, &asset.symbol) } else { e };
+                let e = if destination.is_some() { explain_unpayable_destination(e, &asset.chain, &asset.symbol) } else { e };
                 explain_quote_refusal(e, DexDirection::Sell, &asset.chain)
             };
             let SellAmount::Dash(duffs) = amount else {
