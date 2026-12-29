@@ -131,6 +131,17 @@ describe.each([{ layout: "window", compact: false }, { layout: "phone", compact:
     expect(html.indexOf(`>${lost}<`) < html.indexOf(`>${total}<`)).toBe(compact);
   });
 
+  it("a Shielded quote nothing can pay: why, with no total and nothing to approve", () => {
+    mock.quote = { ...QUOTE, lockDuffs: 0, feeDuffs: 0, totalDuffs: 0, availableDuffs: 0, readiness: { denomination: null, checks: [{ check: "denomination", ready: false }], readyAt: null, poolNotes: null, poolRequired: 250, change: null } };
+    for (const identityOnly of [false, true]) {
+      const html = confirm({ kind: "core", identityOnly }, "shielded");
+      expect(html).toMatch(/data-testid="registration-shielded-block"[^>]*>Not available on this network yet\.</);
+      for (const gone of [">0 tDASH<", "for 0 tDASH", ">Total<", "registration-fee-amount", "registration-cost-details"]) expect(html, gone).not.toContain(gone);
+      expect(html).toContain(">Shielded<");
+      expect(html).toMatch(/data-testid="registration-pay"[^>]*disabled/);
+    }
+  });
+
   it.each(["shielded", "platform"] as const)("an identity without a username from %s has Details before the quote", (source) => {
     const html = confirm({ kind: "core", identityOnly: true }, source);
     expect(html).toContain(`data-testid="registration-cost-details"`);

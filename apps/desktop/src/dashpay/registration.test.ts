@@ -208,6 +208,11 @@ describe("C-funding F20: Confirm from the Shielded balance", () => {
     expect(confirmModel(shielded("0"), amount, 3_000_000).lines[2]).toBe("This uses your whole Shielded balance.");
   });
 
+  it("a quote nothing can pay has no total: never 0", () => {
+    const q = { ...shielded(null), readiness: { ...readiness(null), denomination: null } };
+    expect(confirmModel(q, amount)).toEqual({ cost: null, label: "Total", lines: [], shortfall: null });
+  });
+
   it("discreet mode tells nothing of the Shielded balance: no change line, no whole-balance line", () => {
     expect(confirmModel(shielded("7000000000"), amount, 10_000_000, true).lines).toHaveLength(2);
     expect(confirmModel(shielded("0"), amount, 3_000_000, true).lines).toHaveLength(2);

@@ -564,9 +564,10 @@ function CostLines({
   return (
     <>
       {/* What a PIN step for this registration approves: its cost and the name. */}
-      {model && <span hidden {...summaryMark(t("components.pinStep.register", { amount: model.cost }), wiz.identityOnly ? "" : wiz.label, model.cap)} />}
+      {model && model.cost !== null && <span hidden {...summaryMark(t("components.pinStep.register", { amount: model.cost }), wiz.identityOnly ? "" : wiz.label, model.cap)} />}
       <CostSummary
         label={label}
+        unpriced={model?.cost === null}
         duffs={duffs}
         from={PAY_WITH_COPY[wiz.source ?? "core"]}
         vote={contested ? REG_COPY.confirm.vote(voteFor) : null}
@@ -588,7 +589,7 @@ function CostLines({
       />
       {model?.shortfall && (
         <p className="registration-line registration-problem" data-testid="registration-shortfall">
-          {wiz.identityOnly ? t("dashpay.identityOnly.short", { amount: model.cost }) : model.shortfall}
+          {wiz.identityOnly && model.cost !== null ? t("dashpay.identityOnly.short", { amount: model.cost }) : model.shortfall}
         </p>
       )}
       {block !== null && (
@@ -602,14 +603,16 @@ function CostLines({
 
 /** Confirm's cost, one shape for every way of paying, kept while the figure is read (`duffs` is
  * `null`): the total, what pays in a window (a phone's From row says it), a voted name's one line
- * (first on a phone, where the actions could cover it), and the rest behind Details. */
-function CostSummary({ label, duffs, from, vote, details, inputs }: { label: string; duffs: number | null; from: string; vote: string | null; details: ReactNode; inputs: StatusInputs }) {
+ * (first on a phone, where the actions could cover it), and the rest behind Details. `unpriced`: nothing can
+ * pay it, so there is no total and nothing to detail. */
+function CostSummary({ label, unpriced = false, duffs, from, vote, details, inputs }: { label: string; unpriced?: boolean; duffs: number | null; from: string; vote: string | null; details: ReactNode; inputs: StatusInputs }) {
   useT();
   const compact = useCompact();
   const amount = duffs === null ? REG_COPY.confirm.quoting : inputs.amount(duffs);
   const testId = duffs === null ? undefined : "registration-fee";
   const body = details && <div className="registration-cost-details">{details}</div>;
   const voteLine = vote && <VoteLine text={vote} />;
+  if (compact && unpriced) return voteLine && <div className="registration-offer">{voteLine}</div>;
   if (compact)
     return (
       <div className="registration-offer" data-testid="registration-offer">
@@ -634,7 +637,7 @@ function CostSummary({ label, duffs, from, vote, details, inputs }: { label: str
     );
   return (
     <>
-      <p className="registration-fee">
+      {!unpriced && <p className="registration-fee">
         <span>
           {label}
           {body && (
@@ -646,7 +649,7 @@ function CostSummary({ label, duffs, from, vote, details, inputs }: { label: str
         <span className="registration-fee-amount" data-testid={testId}>
           {amount}
         </span>
-      </p>
+      </p>}
       <p className="registration-fee">
         <span>{PAY_WITH_COPY.title}</span>
         <span data-testid="registration-from">{from}</span>

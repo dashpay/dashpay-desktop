@@ -217,7 +217,7 @@ export function canChoose(check: UsernameCheck | undefined, availability: NameAv
 export interface ConfirmModel {
   /** The total: the quote's total (lock and fee); from the Platform balance, what the grant
    * binds (the funding and the fee bound), rounded up to the duff. */
-  cost: string;
+  cost: string | null;
   /** "Total", or from the Platform balance "Total, up to". */
   label: string;
   /** What a PIN step for this registration repeats as the grant's cap ("Total, up to"): the cost of a
@@ -278,7 +278,8 @@ const homeActions = (newIdentity: boolean) => (progressOffer(newIdentity) === "o
  * Platform balance (C-funding F9), what leaves it, the identity's funding and the fee; from the
  * Shielded balance (F20), its denomination, and in discreet mode nothing that tells the balance
  * (its change, or that it is all spent). Neither balance quote has a shortfall: one the Platform
- * balance cannot pay is refused, and a Shielded one says why in its readiness. */
+ * balance cannot pay is refused, and a Shielded one says why in its readiness: with no denomination
+ * that fits it has no cost at all, and its duffs read 0. */
 export function confirmModel(
   quote: RegistrationQuote,
   amount: (duffs: number) => string,
@@ -286,7 +287,8 @@ export function confirmModel(
   discreet = false,
 ): ConfirmModel {
   const r = quote.readiness;
-  if (r !== null && r.denomination !== null) {
+  if (r?.denomination === null) return { cost: null, label: REG_COPY.confirm.offer.total, lines: [], shortfall: null };
+  if (r) {
     const lines = shieldedLines(quote, r.denomination, r.change, amount, shieldedDuffs, discreet);
     return { cost: amount(creditsToDuffs(r.denomination)), label: REG_COPY.confirm.offer.total, lines, shortfall: null };
   }
