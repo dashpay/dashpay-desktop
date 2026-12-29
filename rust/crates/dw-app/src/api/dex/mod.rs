@@ -342,8 +342,11 @@ fn explain_near_quote_error(err: AppError, decimals: u8, symbol: &str) -> AppErr
             "The maximum for this swap is {} {symbol}.",
             base_units_to_human(digits, decimals)
         ))
-    } else if said.trim().trim_end_matches('.').eq_ignore_ascii_case("failed to get quote") {
-        fail("NEAR Intents could not quote this amount. Try a larger amount.")
+    } else if matches!(
+        said.trim().trim_end_matches('.').to_ascii_lowercase().as_str(),
+        "failed to get quote" | "no liquidity available" | "no route available"
+    ) {
+        fail("NEAR Intents can't quote this swap right now. Try another amount or coin.")
     } else {
         err
     }
@@ -2588,14 +2591,16 @@ mod tests {
     }
 
     #[test]
-    fn near_failed_quote_asks_for_a_larger_amount() {
-        assert_eq!(
-            explain_near_quote_error(near("Failed to get quote"), 8, "BTC").message,
-            "NEAR Intents could not quote this amount. Try a larger amount."
-        );
+    fn near_unusable_quote_reasons_say_to_try_another_amount_or_coin() {
+        for said in ["Failed to get quote", "No liquidity available", "No route available"] {
+            assert_eq!(
+                explain_near_quote_error(near(said), 8, "BTC").message,
+                "NEAR Intents can't quote this swap right now. Try another amount or coin."
+            );
+        }
         assert_eq!(
             explain_near_quote_error(near(" failed to get quote. "), 8, "BTC").message,
-            "NEAR Intents could not quote this amount. Try a larger amount."
+            "NEAR Intents can't quote this swap right now. Try another amount or coin."
         );
     }
 

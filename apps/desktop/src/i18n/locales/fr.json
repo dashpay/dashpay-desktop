@@ -2499,7 +2499,7 @@
   "errors.swap.mainnetOnly": "Les échanges sont disponibles uniquement sur le réseau principal.",
   "errors.swap.markets": "Impossible de charger les cryptomonnaies à échanger. Vérifiez votre connexion et réessayez.",
   "errors.swap.minimum": "Le minimum pour cet échange est de {amount} {symbol}.",
-  "errors.swap.noQuote": "Ce montant ne peut pas être échangé. Essayez un montant plus élevé.",
+  "errors.swap.noQuote": "NEAR Intents ne peut pas établir de devis pour cet échange pour le moment. Essayez un autre montant ou une autre crypto.",
   "errors.swap.noRoute": "Ce montant ne peut pas être échangé pour le moment.",
   "errors.swap.notSaved": "Impossible de lire ou d’enregistrer les échanges.",
   "errors.swap.poorQuote": "Ce devis est très éloigné de la valeur des pièces. Actualisez-le ou réessayez plus tard.",

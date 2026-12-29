@@ -2499,7 +2499,7 @@
   "errors.swap.mainnetOnly": "Takas yalnızca Ana ağda kullanılabilir.",
   "errors.swap.markets": "Takas edilecek coinler yüklenemedi. Bağlantınızı kontrol edip tekrar deneyin.",
   "errors.swap.minimum": "Bu takas için en az tutar: {amount} {symbol}.",
-  "errors.swap.noQuote": "Bu tutar takas edilemiyor. Daha büyük bir tutar deneyin.",
+  "errors.swap.noQuote": "NEAR Intents şu anda bu takas için fiyat teklifi veremiyor. Başka bir tutar veya coin deneyin.",
   "errors.swap.noRoute": "Bu tutar şu anda takas edilemiyor.",
   "errors.swap.notSaved": "Takaslar okunamadı veya kaydedilemedi.",
   "errors.swap.poorQuote": "Bu teklif, coinlerin gerçek değerinden çok uzak. Yenileyin veya daha sonra tekrar deneyin.",
