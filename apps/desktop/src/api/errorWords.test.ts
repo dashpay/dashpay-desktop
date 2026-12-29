@@ -17,6 +17,14 @@ describe("what an error says", () => {
     expect(undecided, "Give each a sentence in i18n/catalog/errors.ts, or say in api/errorText.ts whose it shares.").toEqual([]);
   });
 
+  it("keeps provider outages separate from an unquotable amount", () => {
+    for (const provider of ["Maya Protocol", "NEAR Intents"]) {
+      expect(detailText(`${provider} is unavailable right now. Try again later.`)).toBe(t("errors.provider.unavailable", { provider }));
+    }
+    expect(detailText("NEAR Intents can't quote this swap right now. Try another amount or coin.")).toBe(t("errors.swap.noQuote"));
+    expect(detailText("NEAR Intents could not quote this amount. Try a larger amount.")).toBeNull();
+  });
+
   it("is never the engine's own words, in any language", () => {
     for (const tag of ["en", "en-XA"]) {
       ui.set({ prefs: { ...ui.get().prefs, language: tag } });

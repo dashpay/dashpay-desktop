@@ -331,13 +331,16 @@ fn sell_quote_error(err: AppError) -> AppError {
 
 fn explain_quote_refusal(err: AppError, direction: DexDirection, chain: &str) -> AppError {
     let err = explain_address_refusal(err, direction, chain);
-    if !err.message.starts_with("NEAR Intents declined the request") {
+    let maya = err.message.starts_with("Maya Protocol declined the request");
+    if !maya && !err.message.starts_with("NEAR Intents declined the request") {
         return err;
     }
     match provider_said(&err).trim().trim_end_matches('.').to_ascii_lowercase().as_str() {
         "no route available" => fail("No swap route is currently available for this amount."),
         "amount is too low" | "amount is too low for bridge" => fail("The amount is below the swap minimum."),
         "amount is too high" | "amount is too high for bridge" => fail("Amount is too large."),
+        _ if maya => fail(providers::MAYA_UNAVAILABLE),
+        "internal server error" | "deadline is not valid" => fail(providers::NEAR_UNAVAILABLE),
         _ => fail("NEAR Intents can't quote this swap right now. Try another amount or coin."),
     }
 }
@@ -371,7 +374,7 @@ fn check_swap_address(chain: &str, address: &str, role: DexAddressRole) -> Resul
 /// A generic server error on XRP can mean the account requires a tag.
 fn explain_unpayable_destination(err: AppError, chain: &str, symbol: &str) -> AppError {
     let said = provider_said(&err).to_ascii_lowercase();
-    if chain == "XRP" && said.trim() == "internal server error" {
+    if chain == "XRP" && err.message == "NEAR Intents declined the request." && said.trim() == "internal server error" {
         provider_address_refusal(DexAddressRole::Destination, "No quote for this XRP address. It may need a destination tag, which swaps can't send.")
     } else if chain == "STELLAR" && said.contains("withdraw to exchange") {
         provider_address_refusal(DexAddressRole::Destination, "Swaps can't send to an exchange's Stellar address.")
@@ -2634,10 +2637,18 @@ mod tests {
     }
 
     #[test]
-    fn maya_unusable_quote_reasons_keep_maya_attribution() {
-        let err = explain_quote_refusal(sell_quote_error(maya("No liquidity available")), DexDirection::Sell, "BTC");
-        assert_eq!(err.message, "Maya Protocol declined the request.");
-        assert_eq!(provider_said(&err), "No liquidity available");
+    fn maya_quote_refusals_keep_actionable_reasons_and_never_ask_to_check_missing_details() {
+        let explain = |err| explain_quote_refusal(sell_quote_error(err), DexDirection::Sell, "BTC");
+        for err in [
+            maya("trading is halted, can't process swap"),
+            maya("No liquidity available"),
+            fail("Maya Protocol declined the request (HTTP 400)."),
+        ] {
+            assert_eq!(explain(err).message, providers::MAYA_UNAVAILABLE);
+        }
+        assert_eq!(explain(maya("try at least 20000")).message, "The minimum for this swap is 0.0002 DASH.");
+        assert_eq!(explain(maya("bad destination address")).message, "That destination address isn't a valid Bitcoin address. Check it and try again.");
+        assert_eq!(explain(maya("No route available")).message, "No swap route is currently available for this amount.");
     }
 
     #[test]
