@@ -283,6 +283,8 @@ export interface World {
   cardsrelayRepriceAt?: "details" | "pay";
   /** CardsRelay's listings now save this much less, in basis points, than when Stores read them (giftCards.ts). */
   cardsrelayDearerBps?: number;
+  /** CardsRelay orders can't ask to be paid from Shielded, as in a build that turns that off. */
+  cardsrelayCoreOnly?: boolean;
   /** Why CTX's order read gives no payable invoice (giftCards.ts); unset: it gives one. */
   ctxInvoiceProblem?: CtxInvoiceProblem;
   /** CTX's new orders ask to be paid through a payment request (BIP70, not signed), as live CTX

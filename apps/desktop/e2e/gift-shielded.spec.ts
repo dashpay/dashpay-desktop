@@ -287,8 +287,18 @@ test("a card that takes both balances is still a Core order, funded from Shielde
   await expect(page.getByTestId("pay-confirm-fee-mode")).toBeVisible();
 });
 
-test("on mainnet a card Shielded could pay whole is a Core order, funded from Shielded", async ({ page }) => {
-  await cardsrelayOrder(page, "light", 0, "200", "mainnet");
+test("on mainnet a card Shielded can pay whole is paid by one Shielded send too", async ({ page }) => {
+  await cardsrelayOrder(page, "light", 0, "200", { network: "mainnet" });
+  await expect(page.getByTestId("cardsrelay-refund-address")).toContainText("less the network fee");
+  await page.getByRole("button", { name: "Continue to Pay" }).click();
+  await expect(page.getByTestId("pay-confirm-address")).toContainText(/(^|[^t])dash1z/);
+  await confirm(page);
+  await expect(page.getByText("TEST-6A3A-36D8-F87E")).toBeVisible({ timeout: 15_000 });
+  expect(await made(page, [...AUTH, "unshield_to_core", "cardsrelay_gift_card_draft", "cardsrelay_gift_card_pay_shielded"])).toEqual(["authorize", "cardsrelay_gift_card_pay_shielded"]);
+});
+
+test("a card whose orders can't be paid from Shielded is a Core order, funded from Shielded", async ({ page }) => {
+  await cardsrelayOrder(page, "light", 0, "200", { network: "mainnet", coreOnly: true });
   await expect(page.getByTestId("cardsrelay-refund-address")).not.toContainText("less the network fee");
   await page.getByRole("button", { name: "Continue to Pay" }).click();
   await expect(page.getByTestId("pay-confirm-address")).not.toContainText("dash1z");
