@@ -3256,6 +3256,12 @@ select.verbatim,
 }
 
 .empty-state-title {
+  max-width: min(100%, var(--dw-layout-form-max-width));
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
   font-size: var(--dw-type-headline-size);
   font-weight: var(--dw-type-headline-weight);
   line-height: var(--dw-type-headline-line);

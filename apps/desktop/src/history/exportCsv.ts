@@ -27,7 +27,7 @@ export function csvFileName(now: Date): string {
 export const utcOffsetSecs = (now: Date): number => -now.getTimezoneOffset() * 60;
 
 /** Exports the records `filter` selects, in its order. The saved path; `null` when the user
- * cancelled the dialog. */
+ * cancelled the dialog or the engine refuses the filter. */
 export async function exportHistory(
   b: Pick<Backend, "exportHistoryCsv" | "saveFileAs">,
   walletId: string,
