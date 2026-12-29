@@ -2995,8 +2995,6 @@
   "home.history.bip39Restored": "Esta billetera se restauró con una frase de contraseña BIP39. Si está vacía y no debería estarlo, quítala y vuelve a restaurarla con la frase de contraseña exacta.",
   "home.history.failed": "No se pudieron cargar las transacciones",
   "home.history.filter": "Filtrar",
-  "home.history.hidden": "Las transacciones recientes están ocultas en el modo discreto",
-  "home.history.hiddenShort": "El historial está oculto",
   "home.history.loading": "Cargando transacciones",
   "home.history.none": "Aún no hay pagos",
   "home.history.seeAll": "Ver todas las transacciones",

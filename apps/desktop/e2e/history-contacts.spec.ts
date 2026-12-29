@@ -172,11 +172,29 @@ test("DP3-07 discreet mode hides the strip with the history (D8); no identity, n
   await open(page);
   await expect(page.getByTestId("home-frequent")).toBeVisible();
   await page.getByTestId("hero-amount").click();
-  await expect(page.getByTestId("history-hidden")).toBeVisible();
+  await expect(page.getByTestId("overview-group-0")).toBeVisible();
   await expect(page.getByTestId("home-frequent")).toHaveCount(0);
   await open(page, "funded");
   await page.getByTestId("overview-group-0").waitFor();
   await expect(page.getByTestId("home-frequent")).toHaveCount(0);
+});
+
+test("DP3-07 discreet Home keeps rows while redacting money and identity data (D8)", async ({ page }) => {
+  await open(page);
+  const homeRows = page.getByTestId("page-home").locator(".tx-row");
+  const count = await homeRows.count();
+  await page.getByTestId("hero-amount").click();
+  await expect(homeRows).toHaveCount(count);
+  await expect(page.getByTestId("home-frequent")).toHaveCount(0);
+  const homeText = await page.getByTestId("page-home").innerText();
+  for (const sensitive of ["Bob Builder", "@bob", "Coffee refund", "Marta", "@marta"]) expect(homeText).not.toContain(sensitive);
+  await expect(homeRows.locator(".tx-row-amount")).toHaveText(["#.##", "#.##", "#.##", "#.##", "#.##"]);
+  await homeRows.first().click();
+  await expect(page.getByTestId("tx-detail-title")).toHaveText(/Received|Sent/);
+  await expect(page.getByTestId("tx-detail-contact")).toHaveCount(0);
+  await expect(page.getByTestId("tx-detail-who")).toHaveCount(0);
+  await expect(page.getByTestId("tx-detail-note")).toHaveCount(0);
+  await expect(page.getByTestId("tx-detail-platform-credit")).toHaveCount(0);
 });
 
 test("DP3-07 locking takes Home's strip down with the page, and the unlock brings it back (D8)", async ({ page }) => {

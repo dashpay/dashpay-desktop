@@ -37,14 +37,14 @@ test("hidden balances hide a swap's amount on Home, in Activity and in its trans
   await open(page);
   await expect(page.locator("button.tx-row", { hasText: TO[0] })).toBeVisible();
   await page.getByTestId("compact-discreet").tap();
-  await expect(page.getByTestId("history-hidden")).toBeVisible();
+  await expect(page.getByTestId("overview-group-0")).toBeVisible();
   await expect.poll(() => amountsOn(page)).toEqual([]);
   await page.getByTestId("tab-activity").tap();
   const row = page.locator("button.tx-row", { hasText: `Swap DASH → ${MASK} BTC` });
   await expect(row).toBeVisible();
   expect(await amountsOn(page)).toEqual([]);
   await row.tap();
-  await expect(page.getByTestId("tx-detail-swap")).toContainText(`${MASK} DASH → ${MASK} BTC`);
-  await expect(page.getByTestId("tx-detail-title")).toHaveText(`Swap DASH → ${MASK} BTC`);
+  await expect(page.getByTestId("tx-detail-swap")).toHaveCount(0);
+  await expect(page.getByTestId("tx-detail-title")).toHaveText("Sent");
   expect(await amountsOn(page)).toEqual([]);
 });

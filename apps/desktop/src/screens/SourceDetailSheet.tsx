@@ -15,7 +15,7 @@ import { CopyValue, DetailRow } from "../components/detail";
 import { LoadingState } from "../components/history";
 import { Sheet } from "../components/sheet";
 import { useDisplay } from "../format/display";
-import { contactLine, detailBoundDate, detailDate, figureType, isProblem, rowDate, shownAmount, txIcon } from "../format/tx";
+import { contactLine, detailBoundDate, detailDate, figureType, isProblem, rowDate, shownAmount, txIcon, typeTitle } from "../format/tx";
 import { DETAIL_ICON } from "../components/txDetailIcon";
 import { useModel } from "../onboarding/model";
 import { cancelFor, cancelResult, cancelResultText, CANCEL_COPY, recipientOf, type CancelKind, type PlatformCancelFlow } from "../platform/cancel";
@@ -191,7 +191,7 @@ function Body({ found, network, walletId }: { found: SourceRecord; network: Netw
   const hasFacts =
     fee !== null ||
     row.blockHeight !== null ||
-    (found.source === "shielded" ? !!found.record.memo || !!found.record.counterparty : !!found.record.address || !!found.record.to);
+    (!discreet && (found.source === "shielded" ? !!found.record.memo || !!found.record.counterparty : !!found.record.address || !!found.record.to));
   const refusal = found.source === "shielded" ? found.record.refusal : undefined;
   const paidUser = found.source === "shielded" ? paidUserOf(found.record) : undefined;
   const refusalText =
@@ -202,6 +202,7 @@ function Body({ found, network, walletId }: { found: SourceRecord; network: Netw
       : refusal === "released"
         ? t("activity.sourceDetail.refusal.released")
         : null;
+  const title = discreet ? typeTitle(row.txType, row.category, row.amount) : activityRowTitle(row);
   const pendingShieldedSpend =
     found.source === "shielded" &&
     !refusal &&
@@ -215,8 +216,8 @@ function Body({ found, network, walletId }: { found: SourceRecord; network: Netw
       <div className="tx-detail-summary" data-testid="source-detail-summary" data-icon={iconKind}>
         <Icon id={DETAIL_ICON[iconKind]} size={50} />
         <div className="tx-detail-heading">
-          <h3 className="tx-detail-title" title={activityRowTitle(row)} data-testid="source-detail-title">
-            {activityRowTitle(row)}
+          <h3 className="tx-detail-title" title={title} data-testid="source-detail-title">
+            {title}
           </h3>
         </div>
         {!replaced && !(unknown && row.amount === 0) && !row.amountUnknown && <AmountText className="tx-detail-amount" testId="source-detail-amount" text={discreet ? display.masked() : rowFigure(row, display.exact).text} unitName={unit} glyphFactor={0.8} />}
@@ -250,12 +251,12 @@ function Body({ found, network, walletId }: { found: SourceRecord; network: Netw
         <dl className="detail-list card-l1" data-testid="source-detail-facts">
           {found.source === "shielded" ? (
             <>
-              {found.record.memo && (
+              {found.record.memo && !discreet && (
                 <DetailRow label={t("activity.sourceDetail.memo")} testId="source-detail-memo">
                   <bdi>{found.record.memo}</bdi>
                 </DetailRow>
               )}
-              {found.record.counterparty && (
+              {found.record.counterparty && !discreet && (
                 <DetailRow label={t(found.record.direction === "in" ? "activity.sourceDetail.from" : "activity.sourceDetail.to")} testId="source-detail-counterparty">
                   {/* A payment to a username names them, never the address. */}
                   {paidUser ? <bdi className="verbatim" dir="ltr">{tipName(paidUser)}</bdi> : <Address value={found.record.counterparty} />}
@@ -264,12 +265,12 @@ function Body({ found, network, walletId }: { found: SourceRecord; network: Netw
             </>
           ) : (
             <>
-              {found.record.address && (
+              {found.record.address && !discreet && (
                 <DetailRow label={t("activity.sourceDetail.platformAddress")} testId="source-detail-address">
                   <Address value={found.record.address} />
                 </DetailRow>
               )}
-              {found.record.to && (
+              {found.record.to && !discreet && (
                 <DetailRow label={t("activity.sourceDetail.to")} testId="source-detail-to">
                   <Address value={found.record.to} />
                 </DetailRow>

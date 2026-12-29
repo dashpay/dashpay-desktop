@@ -2995,8 +2995,6 @@
   "home.history.bip39Restored": "Questo portafoglio è stato ripristinato con una passphrase BIP39. Se è vuoto ma non dovrebbe esserlo, rimuovilo e ripristinalo di nuovo con la passphrase esatta.",
   "home.history.failed": "Impossibile caricare le transazioni",
   "home.history.filter": "Filtra",
-  "home.history.hidden": "Le transazioni recenti sono nascoste in modalità riservata",
-  "home.history.hiddenShort": "La cronologia è nascosta",
   "home.history.loading": "Caricamento delle transazioni",
   "home.history.none": "Ancora nessun pagamento",
   "home.history.seeAll": "Vedi tutte le transazioni",

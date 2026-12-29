@@ -33,6 +33,7 @@ import {
   figureType,
   shownAmount,
   tableTypeTitle,
+  typeTitle,
   timeOfDay,
   trailingStatus,
   phoneChip,
@@ -108,29 +109,29 @@ const Dot = () => (
   </span>
 );
 
-function TxRowView({ row, ctx, onOpen, decorate }: { row: TxRow; ctx: RowContext; onOpen: (row: TxRow) => void; decorate?: (row: TxRow) => RowDecor }) {
+function TxRowView({ row, ctx, onOpen, decorate, redacted }: { row: TxRow; ctx: RowContext; onOpen: (row: TxRow) => void; decorate?: (row: TxRow) => RowDecor; redacted?: boolean }) {
   useT();
   const decor = decorate?.(row);
   const compact = useCompact();
-  const title = decor?.title ?? txTitle(row, compact);
-  const titleNode = decor?.titleNode ?? (decor?.title ?? txTitleNode(row, compact));
-  const noteLine = compact && !decor?.title ? txNoteLine(row) : null;
-  const party = decor?.party ?? null;
-  const name = contactName(row.counterparty);
+  const title = redacted ? typeTitle(row.txType, row.category, row.amount) : decor?.title ?? txTitle(row, compact);
+  const titleNode = redacted ? title : decor?.titleNode ?? (decor?.title ?? txTitleNode(row, compact));
+  const noteLine = redacted ? null : compact && !decor?.title ? txNoteLine(row) : null;
+  const party = redacted ? null : decor?.party ?? null;
+  const name = redacted ? null : contactName(row.counterparty);
   // A label takes the title: who it was with is still said under it.
-  const handle = decor?.title ? (decor.handle ?? null) : (contactHandle(row.counterparty) ?? (title === name ? null : name));
+  const handle = redacted ? null : decor?.title ? (decor.handle ?? null) : (contactHandle(row.counterparty) ?? (title === name ? null : name));
   const chip = decor?.note ?? (compact ? phoneChip(txChip(row.status)) : txChip(row.status));
   const status = trailingStatus(row.status);
   const trailing = compact ? null : status;
   const date = rowDate(row);
   const type = figureType(row);
   const figure = rowFigure(row, ctx.display.brief);
-  const letters = contactLetters(row.counterparty);
+  const letters = redacted ? null : contactLetters(row.counterparty);
   const icon = txIcon(type, row.status, row.amount, row.purpose);
   const sent = row.amount < 0;
-  const aside = party ? null : contactAsideNode(row, title);
+  const aside = redacted || party ? null : contactAsideNode(row, title);
   const leading =
-    decor?.leading ??
+    redacted ? <Icon id={TX_ICON[icon]} size={30} className="tx-row-icon" /> : decor?.leading ??
     (letters !== null ? <Avatar letters={letters} identity={row.counterparty?.identity} /> : <Icon id={TX_ICON[icon]} size={30} className="tx-row-icon" />);
   const body = (
     <>
@@ -175,14 +176,14 @@ function TxRowView({ row, ctx, onOpen, decorate }: { row: TxRow; ctx: RowContext
   );
   return (
     <li className="tx-row-item">
-      <button type="button" className="tx-row" data-testid={rowTestId(row)} data-txid={row.txid} data-icon={decor?.leading || letters !== null ? undefined : icon} onClick={() => onOpen(row)}>
+      <button type="button" className="tx-row" data-testid={rowTestId(row)} data-txid={redacted ? undefined : row.txid} data-icon={decor?.leading || letters !== null ? undefined : icon} onClick={() => onOpen(row)}>
         {body}
       </button>
     </li>
   );
 }
 
-function MixingGroupView({ group, ctx, onOpen, decorate }: { group: MixingGroup; ctx: RowContext; onOpen: (row: TxRow) => void; decorate?: (row: TxRow) => RowDecor }) {
+function MixingGroupView({ group, ctx, onOpen, decorate, redacted }: { group: MixingGroup; ctx: RowContext; onOpen: (row: TxRow) => void; decorate?: (row: TxRow) => RowDecor; redacted?: boolean }) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
   const membersId = useId();
@@ -224,7 +225,7 @@ function MixingGroupView({ group, ctx, onOpen, decorate }: { group: MixingGroup;
         <li className="tx-mixing-members">
           <ul id={membersId} className="tx-mixing-members-list" role="list">
             {group.rows.map((row) => (
-              <TxRowView key={`${row.txid}:${row.recordIndex}`} row={row} ctx={ctx} onOpen={onOpen} decorate={decorate} />
+              <TxRowView key={`${row.txid}:${row.recordIndex}`} row={row} ctx={ctx} onOpen={onOpen} decorate={decorate} redacted={redacted} />
             ))}
           </ul>
         </li>
@@ -239,12 +240,14 @@ export function TxGroups({
   onOpen,
   testIdPrefix,
   decorate,
+  redacted,
 }: {
   rows: (TxRow & TimeBounded)[];
   ctx: RowContext;
   onOpen: (row: TxRow) => void;
   testIdPrefix: string;
   decorate?: (row: TxRow) => RowDecor;
+  redacted?: boolean;
 }) {
   const groups = groupHistoryRows(rows, ctx.now);
   return (
@@ -256,6 +259,7 @@ export function TxGroups({
           ctx={ctx}
           onOpen={onOpen}
           decorate={decorate}
+          redacted={redacted}
           testId={`${testIdPrefix}-group-${i}`}
         />
       ))}
@@ -270,12 +274,14 @@ function TxGroup({
   ctx,
   onOpen,
   decorate,
+  redacted,
   testId,
 }: {
   bucket: HistoryBucket<TxRow>;
   ctx: RowContext;
   onOpen: (row: TxRow) => void;
   decorate?: (row: TxRow) => RowDecor;
+  redacted?: boolean;
   testId: string;
 }) {
   const titleId = useId();
@@ -292,9 +298,9 @@ function TxGroup({
       <ul className="tx-group-rows" role="list">
         {grouped.map((item) =>
           "kind" in item ? (
-            <MixingGroupView key={`mixing:${item.rows[item.rows.length - 1].txid}:${item.rows[item.rows.length - 1].recordIndex}`} group={item} ctx={ctx} onOpen={onOpen} decorate={decorate} />
+            <MixingGroupView key={`mixing:${item.rows[item.rows.length - 1].txid}:${item.rows[item.rows.length - 1].recordIndex}`} group={item} ctx={ctx} onOpen={onOpen} decorate={decorate} redacted={redacted} />
           ) : (
-            <TxRowView key={`${item.txid}:${item.recordIndex}`} row={item} ctx={ctx} onOpen={onOpen} decorate={decorate} />
+            <TxRowView key={`${item.txid}:${item.recordIndex}`} row={item} ctx={ctx} onOpen={onOpen} decorate={decorate} redacted={redacted} />
           ),
         )}
       </ul>

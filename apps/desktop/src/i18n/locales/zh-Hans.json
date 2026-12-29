@@ -2995,8 +2995,6 @@
   "home.history.bip39Restored": "此钱包是用 BIP39 密码短语恢复的。如果它是空的但本不该为空，请移除它，并用完全一致的密码短语重新恢复。",
   "home.history.failed": "无法加载交易",
   "home.history.filter": "筛选",
-  "home.history.hidden": "隐私模式下不显示最近的交易",
-  "home.history.hiddenShort": "历史记录已隐藏",
   "home.history.loading": "正在加载交易",
   "home.history.none": "还没有付款记录",
   "home.history.seeAll": "查看所有交易",

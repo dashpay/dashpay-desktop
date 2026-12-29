@@ -91,6 +91,11 @@ describe("discreet mode in Activity and details sheets (#720)", () => {
     expect(maskedList).not.toContain("1.25");
     expect(maskedList).toContain("#.##");
 
+    const redactedHome = wrap(createElement(TxGroups, { rows: [SAMPLE_ROW], ctx: makeCtx(true), onOpen: () => {}, testIdPrefix: "overview", redacted: true }));
+    expect(redactedHome).toContain("Received");
+    expect(redactedHome).not.toContain("Coffee refund");
+    expect(redactedHome).not.toContain(SAMPLE_ROW.address!);
+
     const clearTable = wrap(createElement(TxTable, { rows: [SAMPLE_ROW], ctx: makeCtx(false), onOpen: () => {}, sort: "newestFirst", onSort: () => {} }));
     expect(clearTable).toContain("+1.25");
 

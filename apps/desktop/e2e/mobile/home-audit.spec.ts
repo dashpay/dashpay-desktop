@@ -16,7 +16,7 @@ async function home(page: Page, scenario: string, extra = "", theme: "light" | "
   await expect(page.getByTestId("page-home")).not.toHaveAttribute("data-kept-pending");
   await expect(page.getByTestId("hero-amount")).not.toHaveAttribute("data-settling");
   await expect(page.getByTestId("shortcut-card")).toBeVisible();
-  await page.locator('.page-overview :is(.tx-row, [data-testid="history-syncing"], [data-testid="history-empty"], [data-testid="history-hidden"])').first().waitFor();
+  await page.locator('.page-overview :is(.tx-row, [data-testid="history-syncing"], [data-testid="history-empty"], [data-testid="overview-group-0"])').first().waitFor();
   await expect(page.getByTestId("home-looking-row")).toHaveCount(0);
   await settle(page);
 }
@@ -225,7 +225,7 @@ test("A-12, A-52: History's waiting, loading, empty and hidden states are one bo
     await box("empty-syncing", "", "history-syncing"),
     await box("empty-activity", "", "history-empty"),
     await box("funded", "&hold=history_page", "history-loading"),
-    await box("funded", "", "history-hidden", () => page.getByTestId("compact-discreet").tap()),
+    await box("funded", "", "overview-group-0", () => page.getByTestId("compact-discreet").tap()),
   ];
   for (const s of states) expect(s).toEqual(states[0]);
 });

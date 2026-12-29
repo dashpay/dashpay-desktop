@@ -1297,7 +1297,7 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
     arrival,
     extras: optional.map((x) => x.source),
   });
-  useHomeReady("history", discreet || historyList.kind !== "arriving" || historyList.why !== "pending");
+  useHomeReady("history", historyList.kind !== "arriving" || historyList.why !== "pending");
   const coreSource: ListSource = { pending: recent.isPending, failed: recent.isError, hasSnapshot: recent.data !== undefined, rowCount: coreRows.length };
   const gaps: Retryable[] = [...(sourceGap(coreSource) ? [recent] : []), ...optional.filter((x) => sourceGap(x.source)).map((x) => x.query)];
   // The log says what the error state shows, and with the balance hidden it shows no message.
@@ -1395,40 +1395,36 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
               </button>}
             </span>
           </div>
-          {discreet ? (
-            <EmptyState testId="history-hidden" title={compact ? tr("home.history.hiddenShort") : tr("home.history.hidden")} />
-          ) : (
-            <>
-              {gaps.length > 0 && (
-                <EmptyState
-                  testId="history-error"
-                  art={compact ? "error" : undefined}
-                  title={tr("home.history.failed")}
-                  action={
-                    <DashButton variant="tintedBlue" data-testid="history-retry" onClick={retryGaps}>
-                      {tr("home.history.tryAgain")}
-                    </DashButton>
-                  }
-                />
-              )}
-              {historyList.kind === "failed" ? null : historyList.kind === "arriving" && historyList.why === "pending" ? (
-                <LoadingState testId="history-loading" text={tr("home.history.loading")} />
-              ) : historyList.kind === "arriving" && historyList.why !== "pending" ? (
-                <HistoryEmpty arrival={historyList.why} recheck={recheck} />
-              ) : historyList.kind === "empty" ? (
-                <HistoryEmpty arrival="settled" recheck={recheck} bip39Hint={bip39Hint} />
-              ) : (
-                <>
-                  <TxGroups rows={rows} ctx={ctx} onOpen={openRow} testIdPrefix="overview" decorate={decorate} />
-                  <div className="see-all" data-testid="see-all">
-                    <DashButton variant="tintedBlue" size="medium" onClick={() => openActivity()}>
-                      {tr("home.history.seeAll")}
-                    </DashButton>
-                  </div>
-                </>
-              )}
-            </>
-          )}
+          <>
+            {gaps.length > 0 && (
+              <EmptyState
+                testId="history-error"
+                art={compact ? "error" : undefined}
+                title={tr("home.history.failed")}
+                action={
+                  <DashButton variant="tintedBlue" data-testid="history-retry" onClick={retryGaps}>
+                    {tr("home.history.tryAgain")}
+                  </DashButton>
+                }
+              />
+            )}
+            {historyList.kind === "failed" ? null : historyList.kind === "arriving" && historyList.why === "pending" ? (
+              <LoadingState testId="history-loading" text={tr("home.history.loading")} />
+            ) : historyList.kind === "arriving" && historyList.why !== "pending" ? (
+              <HistoryEmpty arrival={historyList.why} recheck={recheck} />
+            ) : historyList.kind === "empty" ? (
+              <HistoryEmpty arrival="settled" recheck={recheck} bip39Hint={bip39Hint} />
+            ) : (
+              <>
+                <TxGroups rows={rows} ctx={ctx} onOpen={openRow} testIdPrefix="overview" decorate={decorate} redacted={discreet} />
+                <div className="see-all" data-testid="see-all">
+                  <DashButton variant="tintedBlue" size="medium" onClick={() => openActivity()}>
+                    {tr("home.history.seeAll")}
+                  </DashButton>
+                </div>
+              </>
+            )}
+          </>
         </div>
       </div>
       <div className="home-notices" data-testid="home-notices" onWheel={wheelPastNotices}>
