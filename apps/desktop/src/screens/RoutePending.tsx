@@ -176,7 +176,7 @@ function RouteSheetBody({ view: v, flow, walletId, network }: { view: SendRouteV
   const compact = useCompact();
   const tr = useT();
   const client = useQueryClient();
-  const fmt = useFormats(network);
+  const fmt = useFormats(network, "exact", true);
   const [asking, setAsking] = useState(false);
   const keyless = useKeyless(walletId);
   const encrypted = useLockStatus().data?.encrypted !== false;

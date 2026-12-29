@@ -178,7 +178,9 @@ export function MixAmountForm({
     ? MIX_AMOUNT_COPY.start
     : phone || amount == null || !plan
       ? MIX_AMOUNT_COPY.mix
-      : text === ""
+      : hidden
+        ? MIX_AMOUNT_COPY.mix
+        : text === ""
         ? MIX_AMOUNT_COPY.mixUpTo(capText(plan.maxCoreDuffs))
       : MIX_AMOUNT_COPY.mixAmount(`${shown.brief(amount)} ${shown.name}`);
   const Actions = onCancel ? PlainActions : ActionBar;
@@ -233,7 +235,7 @@ export function MixAmountForm({
             }}
           />
         </label>
-        <DashButton
+        {!discreet && <DashButton
             {...keepsKeypad}
             variant="tintedBlue"
             size="medium"
@@ -246,7 +248,7 @@ export function MixAmountForm({
             onClick={fillMax}
           >
             {T.max}
-          </DashButton>
+          </DashButton>}
         {phone && <FiatLine fiat={fiat} duffs={typed ?? 0} hidden={hidden} className="ph-amount-sub" testId="mix-amount-fiat" />}
       </div>
       {phone ? (

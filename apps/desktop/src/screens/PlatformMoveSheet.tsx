@@ -13,6 +13,7 @@ import { confirmedFees, payoutFeeCredits, ReviewSummary } from "../components/Re
 import { MoveSteps } from "../components/MoveSteps";
 import { usePhoneAmount } from "../components/phoneAmount";
 import { useDisplay } from "../format/display";
+import { useUi } from "../app/ui";
 import { feeWarning, feeWarningText } from "../format/feeWarning";
 import { useModel } from "../onboarding/model";
 import { exitUnresolved, hasUnansweredOp, moveBlock, moveExit, moveExitLine, sendHolds, moveCanRetry, moveErrorText, moveOutcomeCopy, MOVE_COPY as C, type MoveBlock, type PlatformMoveFlow } from "../platform/move";
@@ -138,9 +139,12 @@ export function MoveBody({ flow, walletId, network, block, soleClose = true }: {
   const shown = useDisplay(network);
   const activity = usePlatformActivity(walletId);
   const amount = (duffs: number) => `${shown.exact(duffs)} ${shown.name}`;
+  const discreet = useUi((s) => s.discreet);
+  const balance = (duffs: number) => (discreet ? shown.masked() : `${shown.exact(duffs)} ${shown.name}`);
   const credits = (c: string) => amount(creditsToDuffs(c));
+  const balanceCredits = (c: string) => balance(creditsToDuffs(c));
   // "About" a figure: a phone's short one, not eight decimals.
-  const phone = usePhoneAmount();
+  const phone = usePhoneAmount(true);
   const row = activity.data?.find((a) => a.id === flow.outcome?.id);
   // Activity's final answer replaces what the move returned: done, replaced, or failed and unable to land.
   const final = row && (row.state === "done" || row.state === "replaced" || (row.state === "failed" && !row.mayLand));
@@ -159,7 +163,7 @@ export function MoveBody({ flow, walletId, network, block, soleClose = true }: {
   const steps = flow.moveSteps(settledStage);
   const stage = steps.find((item) => item.state === "current")?.stage;
   const failedStage = steps.some((stage) => stage.state === "failed");
-  const refusal = step === "refused" ? moveErrorText(flow.error, credits, activity.data, flow.exitOf) : "";
+  const refusal = step === "refused" ? moveErrorText(flow.error, balanceCredits, activity.data, flow.exitOf) : "";
   const outcomeId = useId();
   const line = confirmedFees(flow, flow);
   return (

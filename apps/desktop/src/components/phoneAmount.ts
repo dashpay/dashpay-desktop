@@ -10,7 +10,7 @@ import { display } from "../format/display";
 
 export type PhoneAmount = (duffs: number) => { text: string; exact: boolean; whole: string };
 
-export function usePhoneAmount(): PhoneAmount | null {
+export function usePhoneAmount(clear = false): PhoneAmount | null {
   const compact = useCompact();
   const network = useContext(LaunchContext)?.network ?? null;
   const unit = useUi((s) => s.prefs.unit);
@@ -20,10 +20,10 @@ export function usePhoneAmount(): PhoneAmount | null {
     if (!compact || !network) return null;
     const shown = display({ unit, decimalDigits }, network);
     return (duffs: number) => {
-      if (discreet) return { text: shown.masked(), exact: true, whole: shown.masked() };
+      if (discreet && !clear) return { text: shown.masked(), exact: true, whole: shown.masked() };
       const short = shown.brief(duffs);
       const whole = shown.exact(duffs);
       return { text: `${short} ${shown.name}`, exact: short === whole, whole: `${whole} ${shown.name}` };
     };
-  }, [compact, network, unit, decimalDigits, discreet]);
+  }, [compact, network, unit, decimalDigits, discreet, clear]);
 }

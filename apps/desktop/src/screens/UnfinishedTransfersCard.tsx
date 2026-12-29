@@ -402,7 +402,7 @@ const lockDuffs = (l: UnfinishedLock) => (l.remainingCredits !== null ? creditsT
  * credits its question showed. One lock per request, so each PIN step names its own amount. */
 function useRecoveryWords(model: RecoveryModel, network: NetworkInfo) {
   const tr = useT();
-  const exact = useFormats(network);
+  const exact = useFormats(network, "exact", true);
   model.describe = (ask) =>
     ask.kind === "all"
       ? { head: tr("components.pinStep.finishTransfers", { amount: exact.duffs(Number(grantCapDuffs([{ kind: "platformOp", ...ask.cap }]))) }), tail: "" }

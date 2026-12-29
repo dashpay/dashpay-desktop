@@ -25,6 +25,7 @@ import {
   type MoveMixedFlow,
 } from "../../coinjoin/move";
 import { useDisplay } from "../../format/display";
+import { useUi } from "../../app/ui";
 import { useT } from "../../i18n";
 import { useShieldedStatus } from "../../api/queries";
 import { shieldedWait } from "../../shielded/syncing";
@@ -45,11 +46,13 @@ function Row({ label, value, testId, total }: { label: string; value: string; te
 export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network: NetworkInfo }) {
   const t = useT();
   // As the review decides a phone: its Details sheet then says these rows too.
-  const phone = usePhoneAmount();
+  const phone = usePhoneAmount(true);
   useModel(flow);
   const shieldedStatus = useShieldedStatus(flow.walletId).data;
   const display = useDisplay(network);
+  const discreet = useUi((s) => s.discreet);
   const exact = (duffs: number) => display.withUnit(duffs);
+  const balance = (duffs: number) => (discreet ? display.masked() : exact(duffs));
   const credits = (c: string) => exact(creditsToDuffs(c));
   const outcomeId = useId();
   if (!flow.open) return <GrantSheet grants={flow.grants} />;
@@ -219,7 +222,7 @@ export function MoveMixedSheet({ flow, network }: { flow: MoveMixedFlow; network
               title={swept ? t("transfer.outcome.sentToWallet") : step === "done" ? outcome?.title : MOVE_COPY.running.title}
               text={swept ? t.rich("transfer.outcome.toWallet", { amount: <bdi dir="ltr">{exact(swept.received)}</bdi> }) : step === "done" ? outcome?.text : MOVE_COPY.running.text}
               fees={swept ? { line: paidFee(t("transfer.review.networkFee"), swept.fee, "move-mixed-outcome-fee"), duffs: exact } : shieldLine && { line: shieldLine, duffs: exact }}
-              balance={shieldApplied ? credits(shieldApplied.balance) : undefined}
+              balance={shieldApplied ? balance(creditsToDuffs(shieldApplied.balance)) : undefined}
               identifiers={swept ? swept.txids.map((value) => ({ value, transaction: true })) : shield ? [{ value: shield.txid, transaction: true }] : undefined}
               doneId="move-mixed-close" onDone={step === "done" ? () => flow.close() : undefined}
             />

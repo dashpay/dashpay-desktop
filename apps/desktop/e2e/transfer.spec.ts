@@ -541,10 +541,28 @@ test.describe("Transfer quotes", () => {
     expect(await callsOf(page, "platform_fund_quote")).toBe(1);
   });
 
-  test("discreet mode: no amount shows in clear on any route, Max's fill and the whole balance included", async ({ page }) => {
+  test("discreet mode keeps typed amounts and fees readable, but masks Max until review", async ({ page }) => {
     await open(page, "funded");
     await page.getByTestId("toolbar-discreet").click();
-    for (const route of ["coreToShielded", "coreToPlatform", "shieldedToCore", "platformToShielded", "platformToCore"] as const) {
+
+    await openTransfer(page, "coreToShielded");
+    await page.getByTestId("transfer-amount").fill("0.01");
+    await expect(page.getByTestId("transfer-amount")).toHaveValue("0.01");
+    await expect(page.getByTestId("transfer-fee")).not.toContainText("#");
+    await expect(page.getByTestId("transfer-to")).toContainText("+0.00");
+    await page.getByTestId("transfer-amount").clear();
+    await page.getByTestId("transfer-max").click();
+    await expect(page.getByTestId("transfer-amount")).toHaveValue(/^[#.,]+$/);
+    await expect(page.getByTestId("transfer-fee")).toHaveText(/Fee about [^#]+ · You receive about #\.##/);
+    await expect(page.getByTestId("transfer-to")).toContainText("+#.##");
+    await page.getByTestId("transfer-continue").click();
+    await expect(page.getByTestId("shielded-quote")).toContainText(/\d[.,]\d/);
+    await expect(page.getByTestId("shielded-quote")).not.toContainText("#.##");
+    await page.getByTestId("shielded-back").click();
+    await page.getByTestId("transfer-cancel").click();
+    await expect(page.getByTestId("transfer-sheet")).toHaveCount(0);
+
+    for (const route of ["coreToPlatform", "shieldedToCore", "platformToShielded", "platformToCore"] as const) {
       await openTransfer(page, route);
       if (route === "platformToCore") await expect(page.getByTestId("transfer-fee")).toHaveText(/^Fee about /);
       else {
@@ -552,7 +570,7 @@ test.describe("Transfer quotes", () => {
         await expect(page.getByTestId("transfer-continue")).toBeEnabled();
         await expect(page.getByTestId("transfer-amount")).toHaveValue(/^[#.,]+$/);
       }
-      await expect(page.getByTestId("transfer-fee")).not.toContainText("#");
+      await expect(page.getByTestId("transfer-fee")).toHaveText(route === "platformToCore" ? /^Fee about / : /^(?:Fee shown on the next step|Fee (?:about|up to) [^#]+(?: · You receive about #\.##)?)/);
       await page.getByTestId("transfer-cancel").click();
       await expect(page.getByTestId("transfer-sheet")).toHaveCount(0);
     }

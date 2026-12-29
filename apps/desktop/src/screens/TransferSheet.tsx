@@ -163,7 +163,7 @@ function useAmount(network: NetworkInfo) {
  * amount, fee and result of an action remain visible for its confirmation. */
 function useTransactionAmount(network: NetworkInfo) {
   const shown = useDisplay(network);
-  return (duffs: number) => `${shown.exact(duffs)} ${shown.name}`;
+  return (duffs: number) => shown.briefWithUnit(duffs);
 }
 
 /** The ends' balances, in the short form, as Home shows them. */
@@ -406,14 +406,19 @@ function Picker({ t, end, pools, fmt, id }: { t: TransferModel; end: "from" | "t
   );
 }
 
-export function TransferEndpoints({ t, pools, fmt, transactionFmt = fmt, receive }: { t: TransferModel; pools: Pools; fmt: (d: number) => string; transactionFmt?: (d: number) => string; receive: number | null }) {
+export function TransferEndpoints({ t, pools, fmt, transactionFmt = fmt, maskedTransactionFmt = transactionFmt, discreet = false, receive }: { t: TransferModel; pools: Pools; fmt: (d: number) => string; transactionFmt?: (d: number) => string; maskedTransactionFmt?: (d: number) => string; discreet?: boolean; receive: number | null }) {
+  useModel(t);
+  const route = t.route;
+  const amountRoute = route !== null && route !== "unsupported" && route !== "platformToCore" && route !== "coreToMixing" ? route as AmountRouteId : null;
+  const maxHidden = discreet && route !== null && route !== "unsupported" && (route === "platformToCore" || (amountRoute !== null && t.maskedMax[amountRoute] === true));
+  const shownTransactionFmt = maxHidden ? maskedTransactionFmt : transactionFmt;
   return (
     <div className="transfer-ends">
-      <End t={t} end="from" pools={pools} fmt={fmt} transactionFmt={transactionFmt} />
+      <End t={t} end="from" pools={pools} fmt={fmt} transactionFmt={shownTransactionFmt} />
       <button type="button" className="transfer-swap" data-testid="transfer-swap" aria-label={T.swap} title={T.swap} disabled={!canSwap(t.from, t.to, t.mainnet) || !offeredAsSource(t.to, pools)} onClick={() => t.swap()}>
         <Icon id="transfer" size={20} />
       </button>
-      <End t={t} end="to" pools={pools} fmt={fmt} transactionFmt={transactionFmt} receive={receive} />
+      <End t={t} end="to" pools={pools} fmt={fmt} transactionFmt={shownTransactionFmt} receive={receive} />
     </div>
   );
 }
@@ -764,8 +769,9 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
     : shown.phone
       ? feeText(route, line.state, transactionFmt, (duffs) =>
         route === "platformToShielded" ? phoneFeeAtMost(duffs, shown) : phoneFee(duffs, shown, fiat.text),
+        hidden ? () => mask : transactionFmt,
       )
-      : feeText(route, line.state, transactionFmt);
+      : feeText(route, line.state, transactionFmt, undefined, hidden ? () => mask : transactionFmt);
   // A refusal of this very amount: Continue would only meet it again.
   const refusedHere = line.state.kind === "refused" && line.state.amount === amount;
   const ready = !blocked && amount != null && amountProblem === null && mixedProblem === null && !refusedHere;
@@ -931,20 +937,21 @@ function WholeBalanceForm({ t, pools, why, network, walletId }: { t: TransferMod
   const id = useId();
   const shown = useDisplay(network);
   const fmt = useTransactionAmount(network);
+  const balanceFmt = useBalanceAmount(network);
   const move = useModel(t.flows.move);
   const discreet = useUi((s) => s.discreet);
   const activity = usePlatformActivity(walletId);
   const blocked = why !== null || move.running;
   const quote = usePlatformMoveQuote(walletId, !blocked);
   const q = quote.data;
-  const credits = (c: string) => fmt(creditsToDuffs(c));
+  const credits = (c: string) => balanceFmt(creditsToDuffs(c));
   const fiat = useFiat();
   // A fee reserve above the estimate counts in full, as the confirmation does, so the fee and what arrives add
   // up to what leaves. A phone says only the fee, in money, as the amount routes do: To says what arrives.
   const moveFeeLine = (quoted: NonNullable<typeof q>) => {
     const fees = BigInt(quoted.credits) - BigInt(quoted.withdrawalCredits) > BigInt(quoted.feeCredits) ? moveReviewRows(quoted).fees : moveFeeEstimate(quoted);
     if (shown.phone) return T.feePhone(phoneFee(creditsToDuffs(fees), shown, fiat.text));
-    return T.fee(fmt(creditsToDuffs(fees)), fmt(quoted.expectedDuffs));
+    return T.fee(fmt(creditsToDuffs(fees)), discreet ? shown.masked() : fmt(quoted.expectedDuffs));
   };
   const movable = pools.platform?.duffs ?? null;
   const refusal = quote.isError ? (platformHoldText(quote.error, false) ?? moveErrorText(quote.error, credits, activity.data)) : null;
@@ -952,7 +959,7 @@ function WholeBalanceForm({ t, pools, why, network, walletId }: { t: TransferMod
   const p = pools.platform;
   // A move Platform has not confirmed holds this route: Activity shows it.
   const waiting = why !== null && (move.pending || p?.block === "pending");
-  const rest = p?.mainnet?.held && q ? heldExitRest(p.mainnet, q.credits, fmt) : null;
+  const rest = p?.mainnet?.held && q ? heldExitRest(p.mainnet, q.credits, discreet ? () => shown.masked() : fmt) : null;
   return (
     <form
       className="topup-form"
@@ -1049,6 +1056,8 @@ function useTransferReceive(t: TransferModel, route: RouteId | "unsupported" | n
 function TransferForm({ t, pools, network, walletId, status }: { t: TransferModel; pools: Pools; network: NetworkInfo; walletId: string; status: ShieldedStatus | null }) {
   const balanceFmt = useBalanceAmount(network);
   const transactionFmt = useTransactionAmount(network);
+  const shown = useDisplay(network);
+  const discreet = useUi((s) => s.discreet);
   const compact = useCompact();
   const tr = useT();
   const keyless = useKeyless(walletId);
@@ -1089,7 +1098,7 @@ function TransferForm({ t, pools, network, walletId, status }: { t: TransferMode
   const shownPools = route && route !== "unsupported" && isCoreRoute(route) ? withMixedPools(pools, t.includeMixed) : pools;
   return (
     <>
-      <TransferEndpoints t={t} pools={shownPools} fmt={balanceFmt} transactionFmt={transactionFmt} receive={receive} />
+      <TransferEndpoints t={t} pools={shownPools} fmt={balanceFmt} transactionFmt={transactionFmt} maskedTransactionFmt={() => shown.masked()} discreet={discreet} receive={receive} />
       {/* What is in CoinJoin, beside the action that frees it in place (free coins: From becomes Mixed). */}
       {compact && t.from === "core" && shownPools.coreGapCoinJoin && <CoinJoinFree text={shownPools.coreGapCoinJoin} onFree={keyless ? null : free.run} testId="transfer-coinjoin-free" />}
       {t.from === "mixed" ? (
