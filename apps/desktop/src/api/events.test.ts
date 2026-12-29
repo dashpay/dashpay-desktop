@@ -966,7 +966,7 @@ describe("a payment while the app locks", () => {
     resetReceived();
     const client = new QueryClient();
     seedLockStatus(client, { ...LOCK, state: "unlocked" }, lockGeneration());
-    const engine: { locked: boolean; emit: (e: AppEvent) => void; asked: string[]; notices: number; reads: number; status: () => Promise<LockStatus>; answer: () => void; fail: () => void; encrypt: () => Promise<LockStatus> } = {
+    const engine: { locked: boolean; emit: (e: AppEvent) => void; asked: string[]; notices: number; reads: number; status: () => Promise<LockStatus>; answer: () => void; fail: () => void; encrypt: () => Promise<LockStatus>; restart: () => Promise<null>; lookup: () => Promise<void> } = {
       locked: false,
       emit: () => undefined,
       asked: [],
@@ -976,16 +976,20 @@ describe("a payment while the app locks", () => {
       answer: () => undefined,
       fail: () => undefined,
       encrypt: () => new Promise(() => undefined),
+      restart: async () => null,
+      lookup: async () => undefined,
     };
     const backend = guardWhileLocked({
       onEvent: async (l: (e: AppEvent) => void) => ((engine.emit = l), () => undefined),
       lockStatus: () => (engine.reads++, engine.status()),
       lock: () => new Promise((settle, fail) => ((engine.answer = () => settle(REPORT)), (engine.fail = () => fail({ code: "internal", message: "", data: null })))),
       encryptVault: () => engine.encrypt(),
+      restartToUpdate: () => engine.restart(),
       recentNotices: async () => (engine.notices++, []),
       txNotices: async (_w: string, txids: string[]) => {
         engine.asked.push(...txids);
         if (engine.locked) throw REFUSED;
+        await engine.lookup();
         return txids.map((txid) => ({ ...NOTICE, txid }));
       },
     } as unknown as Backend);
@@ -1064,7 +1068,7 @@ describe("a payment while the app locks", () => {
     expect(p.client.getQueryData(keys.balance("w"))).toBeUndefined();
     p.unlock();
     await soon();
-    expect([...p.bell()].sort()).toEqual(["after", "before", "during"]);
+    expect(p.bell()).toEqual(["after", "during", "before"]);
     expect(p.toasts).toEqual(["before"]);
   });
 
@@ -1094,7 +1098,7 @@ describe("a payment while the app locks", () => {
     p.engine.fail();
     await soon();
     expect(lockAsked()).toBe(false);
-    expect([...p.bell()].sort()).toEqual(["a", "b", "before"]);
+    expect(p.bell()).toEqual(["b", "a", "before"]);
     expect([...p.toasts].sort()).toEqual(["a", "b", "before"]);
     expect(p.balanceReads()).toBe(reads + 1);
     expect(p.engine.reads).toBe(0);
@@ -1164,7 +1168,7 @@ describe("a payment while the app locks", () => {
     p.paid("b");
     p.engine.fail();
     await soon();
-    expect([...p.bell()].sort()).toEqual(["a", "b"]);
+    expect(p.bell()).toEqual(["b", "a"]);
     expect([...p.toasts].sort()).toEqual(["a", "b"]);
   });
 
@@ -1263,6 +1267,198 @@ describe("a payment while the app locks", () => {
     expect(p.toasts).toEqual([]);
   });
 
+  it("are in the bell newest first when a lock fails, across wallets and however slowly each is looked up", async () => {
+    const p = await page();
+    const answers: (() => void)[] = [];
+    p.engine.lookup = () => new Promise<void>((done) => answers.push(done));
+    p.lock();
+    p.paid("a");
+    p.event({ kind: "newTransactions", walletId: "v", txids: ["b"], catchUp: false });
+    p.paid("c", "d");
+    p.engine.fail();
+    await soon();
+    expect(p.engine.asked).toEqual(["a"]);
+    for (let i = 0; i < 3; i++) {
+      answers[i]();
+      await soon();
+    }
+    expect(p.bell()).toEqual(["d", "c", "b", "a"]);
+    expect([...p.toasts].sort()).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("keep that order when a new one comes in, or the app locks, partway through", async () => {
+    for (const how of ["new", "locks", "asks"] as const) {
+      const p = await page();
+      const answers: (() => void)[] = [];
+      p.engine.lookup = () => new Promise<void>((done) => answers.push(done));
+      p.lock();
+      p.paid("a");
+      p.event({ kind: "newTransactions", walletId: "v", txids: ["b"], catchUp: false });
+      p.paid("c");
+      p.engine.fail();
+      await soon();
+      answers[0]();
+      await soon();
+      expect(p.bell()).toEqual(["a"]);
+      if (how === "asks") p.lock();
+      if (how === "locks") p.locks();
+      p.paid("d");
+      p.engine.lookup = async () => undefined;
+      answers[1]();
+      await soon();
+      if (how === "asks") p.locks();
+      if (how !== "new") p.unlock();
+      await soon();
+      expect(p.bell(), how).toEqual(["d", "c", "b", "a"]);
+      bridges.splice(0).forEach((stop) => stop());
+      resetWalletGate();
+    }
+  });
+
+  it("come after the bell's own when a lock has no answer and the wallet is open, however slowly those are read again", async () => {
+    const p = await page();
+    p.paid("before");
+    await soon();
+    const answers: (() => void)[] = [];
+    p.engine.lookup = () => new Promise<void>((done) => answers.push(done));
+    vi.useFakeTimers();
+    p.lock();
+    p.paid("a");
+    p.paid("b");
+    await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS + 20);
+    expect(walletGateClosed()).toBe(false);
+    p.engine.lookup = async () => undefined;
+    expect(p.engine.asked).toEqual(["before", "before"]);
+    answers[0]();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(p.bell()).toEqual(["b", "a", "before"]);
+    expect([...p.toasts].sort()).toEqual(["a", "b", "before"]);
+  });
+
+  it("stay newer than the bell's own when the app closes only to read its state, whether that says locked or open", async () => {
+    for (const [why, state] of [["no answer", "locked"], ["no answer", "unlocked"], ["lost events", "locked"], ["lost events", "unlocked"]] as const) {
+      const p = await page();
+      p.paid("before");
+      await soon();
+      vi.useFakeTimers();
+      let read: (status: LockStatus) => void = () => undefined;
+      p.engine.status = () => new Promise((done) => (read = done));
+      p.lock();
+      p.paid("a");
+      if (why === "lost events") p.event({ kind: "eventsOverflowed" });
+      else await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS);
+      expect(walletGateClosed()).toBe(true);
+      p.paid("b");
+      p.engine.locked = state === "locked";
+      read({ ...LOCK, state });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(walletGateClosed()).toBe(state === "locked");
+      if (state === "locked") {
+        p.paid("c");
+        p.unlock();
+      } else {
+        if (why === "lost events") p.engine.fail();
+        await vi.advanceTimersByTimeAsync(20);
+        p.paid("c");
+      }
+      await vi.advanceTimersByTimeAsync(20);
+      expect(p.bell(), `${why}, ${state}`).toEqual(["c", "b", "a", "before"]);
+      expect([...p.toasts].sort(), `${why}, ${state}`).toEqual(state === "locked" ? ["before"] : ["a", "b", "before", "c"]);
+      vi.useRealTimers();
+      bridges.splice(0).forEach((stop) => stop());
+      resetWalletGate();
+    }
+  });
+
+  it("stay newer than the bell's own when the app locks after a failed lock, partway through them", async () => {
+    const p = await page();
+    p.paid("before");
+    await soon();
+    const answers: (() => void)[] = [];
+    p.engine.lookup = () => new Promise<void>((done) => answers.push(done));
+    p.lock();
+    p.paid("a");
+    p.event({ kind: "newTransactions", walletId: "v", txids: ["b"], catchUp: false });
+    p.paid("c");
+    p.engine.fail();
+    await soon();
+    answers[0]();
+    await soon();
+    expect(p.bell()).toEqual(["a", "before"]);
+    p.engine.lookup = async () => undefined;
+    p.locks();
+    p.paid("d");
+    p.unlock();
+    await soon();
+    expect(p.bell()).toEqual(["d", "c", "b", "a", "before"]);
+    expect(p.toasts).toEqual(["before", "a"]);
+  });
+
+  it("go with their wallet when it is removed while they are looked up", async () => {
+    const p = await page();
+    const answers: (() => void)[] = [];
+    p.engine.lookup = () => new Promise<void>((done) => answers.push(done));
+    p.lock();
+    p.paid("a");
+    p.event({ kind: "newTransactions", walletId: "v", txids: ["b"], catchUp: false });
+    p.paid("c");
+    p.engine.fail();
+    await soon();
+    p.event({ kind: "walletRemoved", walletId: "v" });
+    answers[0]();
+    await soon();
+    answers[1]();
+    await soon();
+    expect(p.engine.asked).toEqual(["a", "c"]);
+    expect(p.bell()).toEqual(["c", "a"]);
+  });
+
+  it("wait for the unlock when the app locks while they are looked up after a failed lock, and go with the session", async () => {
+    for (const how of ["locks", "asks", "closes"] as const) {
+      const p = await page();
+      const answers: (() => void)[] = [];
+      p.engine.lookup = () => new Promise<void>((done) => answers.push(done));
+      p.lock();
+      p.paid("a");
+      p.event({ kind: "newTransactions", walletId: "v", txids: ["b"], catchUp: false });
+      p.paid("c");
+      p.engine.fail();
+      await soon();
+      if (how === "locks") p.locks();
+      if (how === "asks") p.lock();
+      if (how === "closes") p.event({ kind: "sessionClosed" });
+      answers[0]();
+      await soon();
+      expect(p.engine.asked).toEqual(["a"]);
+      p.engine.lookup = async () => undefined;
+      if (how === "asks") p.locks();
+      if (how !== "closes") p.unlock();
+      await soon();
+      expect(p.bell(), how).toEqual(how === "closes" ? [] : ["c", "b", "a"]);
+      expect(p.toasts, how).toEqual(how === "asks" ? ["a"] : []);
+      bridges.splice(0).forEach((stop) => stop());
+      resetWalletGate();
+    }
+  });
+
+  it("are announced when a restart was asked for and the app stays open, with an answer or without one", async () => {
+    for (const how of ["refused", "answered", "silent"] as const) {
+      const p = await page();
+      vi.useFakeTimers();
+      p.engine.restart = how === "refused" ? async () => Promise.reject(new Error("busy")) : how === "answered" ? async () => null : () => new Promise(() => undefined);
+      void p.backend.restartToUpdate().catch(() => undefined);
+      p.paid("a");
+      p.paid("b");
+      await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS + 20);
+      expect([lockAsked(), walletGateClosed()], how).toEqual([false, false]);
+      expect(p.bell(), how).toEqual(["b", "a"]);
+      expect([...p.toasts].sort(), how).toEqual(["a", "b"]);
+      vi.useRealTimers();
+      bridges.splice(0).forEach((stop) => stop());
+      resetWalletGate();
+    }
+  });
+
   it("a first passphrase that fails after 15 seconds closes nothing meanwhile; one that never answers ends as a lock without an answer", async () => {
     const p = await page();
     vi.useFakeTimers();
@@ -1288,7 +1484,7 @@ describe("a payment while the app locks", () => {
     expect(p.engine.reads).toBe(1);
     expect(lockAsked()).toBe(false);
     expect(walletGateClosed()).toBe(false);
-    expect([...p.bell()].sort()).toEqual(["a", "b"]);
+    expect(p.bell()).toEqual(["b", "a"]);
     expect(p.toasts).toEqual(["a", "b"]);
   });
 
@@ -1314,7 +1510,7 @@ describe("a payment while the app locks", () => {
     await vi.advanceTimersByTimeAsync(CONFIRM_DEADLINE_MS + CONFIRM_RETRY_MAX_MS);
     expect(p.engine.reads).toBe(reads + 1);
     expect(walletGateClosed()).toBe(false);
-    expect([...p.bell()].sort()).toEqual(["a", "b"]);
+    expect(p.bell()).toEqual(["b", "a"]);
     expect([...p.toasts].sort()).toEqual(["a", "b"]);
   });
 });

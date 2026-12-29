@@ -194,8 +194,11 @@ export function sealReceived(): { walletId: string; txid: string }[] {
  * kept of them. */
 export function forgetReceived(walletId?: string) {
   for (const k of [...sealed.keys()]) if (walletId === undefined || k.startsWith(`${walletId}:`)) sealed.delete(k);
-  if (walletId === undefined) byWallet.clear();
-  else byWallet.delete(walletId);
+  if (walletId === undefined) {
+    byWallet.clear();
+    // A lookup under way records nothing.
+    generation++;
+  } else byWallet.delete(walletId);
   const kept = walletId === undefined ? [] : list.filter((p) => p.walletId !== walletId);
   if (kept.length !== list.length) {
     list = kept;

@@ -226,6 +226,8 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
   // else for the bell after the unlock, as above.
   const duringLock = new HeldNews();
   let locksBefore = 0;
+  /** The bell's own payments since the gate closed, the oldest first: read again after the unlock, before any other. */
+  let own: { walletId: string; txid: string }[] = [];
   /** A lock ended unknown and the status is being read. */
   let lockUnknown = false;
   const locking = () => lockAsked() || (lockUnknown && lockUnconfirmed());
@@ -241,18 +243,60 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
   const lockedAlready = () => {
     if (!walletGateClosed()) confirmLockState(client, () => backend.lockStatus());
   };
+  /** Sorts what came during a lock: for the bell alone if the wallet locked, else to be announced. */
   const settleDuringLock = () => {
     if (walletGateClosed() || lockAsked()) return;
     lockUnknown = false;
     const { runs } = duringLock.take();
     if (lockCount() !== locksBefore) heldNews.holdOlder(oldestFirst(runs));
-    else for (const { walletId, txids } of runs) void announceOrHold(walletId, [...txids].reverse());
+    else left.push(...runs);
+  };
+  /** Payments to announce after a failed lock, the oldest first, and the ones that came since. They are looked up one after
+   * the other, so the bell ends newest first. */
+  let left: HeldRun[] = [];
+  let announcing = false;
+  const announceLeft = async () => {
+    if (announcing) return;
+    announcing = true;
+    try {
+      while (!disposed && left.length > 0) {
+        if (lockAsked()) return keepLeft();
+        // The bell's own from before a lock are older.
+        if (!walletGateClosed() && (draining || heldNews.size > 0)) {
+          await drain();
+          continue;
+        }
+        const run = left[0];
+        const answer = await announceReceived(backend, run.walletId, run.txids);
+        // A lock, a closed session or a removed wallet took it meanwhile.
+        if (left[0] !== run) continue;
+        if (answer === "refused") {
+          heldNews.holdOlder(oldestFirst(left));
+          left = [];
+          return lockedAlready();
+        }
+        left.shift();
+      }
+    } finally {
+      announcing = false;
+    }
+  };
+  /** What is left waits for the end of a lock asked for or under way, before what comes during it. */
+  const keepLeft = () => {
+    if (left.length === 0) return;
+    if (duringLock.size === 0) locksBefore = lockCount();
+    duringLock.holdOlder(oldestFirst(left));
+    left = [];
   };
   let disposed = false;
   let sessionVersion = 0;
   let draining = false;
-  const drain = async () => {
-    if (draining) return;
+  let drained = Promise.resolve();
+  const drain = () => {
+    if (!draining) drained = drainHeld();
+    return drained;
+  };
+  const drainHeld = async () => {
     draining = true;
     try {
       while (!disposed && !walletGateClosed() && heldNews.size > 0) {
@@ -308,12 +352,17 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
   const stopGateEffects = subscribeWalletGate(() => {
     if (walletGateClosed()) {
       moveEventsOverflowed();
+      keepLeft();
+      own = [...own, ...sealReceived()];
       // It locked: what came meanwhile is newer than the bell's own.
-      if (!lockUnconfirmed()) heldNews.holdOlder(oldestFirst(duringLock.take().runs));
-      heldNews.holdOlder(sealReceived());
+      if (!lockUnconfirmed()) own.push(...oldestFirst(duringLock.take().runs));
     } else {
       settleDuringLock();
+      // The oldest of all: put in front last.
+      heldNews.holdOlder(own);
+      own = [];
       void drain();
+      void announceLeft();
       void pullHeld();
       void readNotices().catch(() => undefined);
     }
@@ -327,6 +376,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
     }
     if (walletGateClosed() || lockAsked()) return;
     settleDuringLock();
+    void announceLeft();
     void readNotices().catch(() => undefined);
     // A first read still out may predate what came meanwhile: it is cancelled, not joined.
     void client.cancelQueries({ predicate: (q) => q.state.fetchStatus === "fetching" && NOT_JOINED(q.queryKey) }).then(readAllAgain);
@@ -395,6 +445,8 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
       if (pulling) removedDuringPull.add(event.walletId);
       heldNews.drop(event.walletId);
       duringLock.drop(event.walletId);
+      left = left.filter((run) => run.walletId !== event.walletId);
+      own = own.filter((payment) => payment.walletId !== event.walletId);
       forgetReceived(event.walletId);
       forgetUnsent(event.walletId);
       forgetScanned(event.walletId);
@@ -412,6 +464,8 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
       forgetFirstPassphrase();
       heldNews.clear();
       duringLock.clear();
+      left = [];
+      own = [];
       forgetReceived();
       forgetUnsent();
       forgetScanned();
@@ -437,6 +491,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
       const txids = toAnnounce(event, event.catchUp && announceable(backend));
       if (txids.length > 0) {
         if (walletGateClosed()) heldNews.hold(event.walletId, txids);
+        else if (left.length > 0) left.push({ walletId: event.walletId, txids });
         else void announceOrHold(event.walletId, txids);
       }
     }
