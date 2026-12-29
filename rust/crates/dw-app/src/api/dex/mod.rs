@@ -349,16 +349,24 @@ fn explain_near_quote_error(err: AppError, decimals: u8, symbol: &str) -> AppErr
     }
 }
 
+fn address_refusal(role: DexAddressRole, message: impl Into<String>) -> AppError {
+    fail(message).with(ErrorData::DexAddressRefused { role })
+}
+
+fn check_swap_address(chain: &str, address: &str, role: DexAddressRole) -> Result<(), AppError> {
+    validate_external_address(chain, address).map_err(|message| address_refusal(role, message))
+}
+
 /// What NEAR Intents says about a destination it does not pay, in words. It
 /// answers an XRP account that requires a destination tag with a bare error.
 fn explain_unpayable_destination(err: AppError, chain: &str, symbol: &str) -> AppError {
     let said = provider_said(&err).to_ascii_lowercase();
     if chain == "XRP" && said.trim() == "internal server error" {
-        fail("No quote for this XRP address. It may need a destination tag, which swaps can't send.")
+        address_refusal(DexAddressRole::Destination, "No quote for this XRP address. It may need a destination tag, which swaps can't send.")
     } else if chain == "STELLAR" && said.contains("withdraw to exchange") {
-        fail("Swaps can't send to an exchange's Stellar address.")
+        address_refusal(DexAddressRole::Destination, "Swaps can't send to an exchange's Stellar address.")
     } else if chain == "STELLAR" && said.contains("does not have a trustline") {
-        fail(format!("This Stellar address can't receive {symbol} yet. Add {symbol} in its wallet first."))
+        address_refusal(DexAddressRole::Destination, format!("This Stellar address can't receive {symbol} yet. Add {symbol} in its wallet first."))
     } else {
         err
     }
@@ -366,23 +374,17 @@ fn explain_unpayable_destination(err: AppError, chain: &str, symbol: &str) -> Ap
 
 fn explain_address_refusal(err: AppError, direction: DexDirection, chain: &str) -> AppError {
     let message = provider_said(&err).to_ascii_lowercase();
-    let (refused, role) = match direction {
-        DexDirection::Buy => (message.contains("refundto is not valid"), "refund"),
-        DexDirection::Sell => (
-            message.contains("recipient is not valid")
-                || message.contains("bad destination address"),
-            "destination",
-        ),
+    let (role, field) = match direction {
+        DexDirection::Buy if message.contains("refundto is not valid") => (DexAddressRole::Refund, "refund"),
+        DexDirection::Sell if message.contains("recipient is not valid") || message.contains("bad destination address") => {
+            (DexAddressRole::Destination, "destination")
+        }
+        _ => return err,
     };
-    if !refused {
-        return err;
-    }
-    fail(format!(
-        "That {role} address isn't a valid {} address. Check it and try again.",
+    address_refusal(role, format!(
+        "That {field} address isn't a valid {} address. Check it and try again.",
         chain_display_name(chain)
-    )).with(ErrorData::DexAddressRefused {
-        role: if role == "refund" { DexAddressRole::Refund } else { DexAddressRole::Destination },
-    })
+    ))
 }
 
 fn now_secs() -> u64 {
@@ -675,7 +677,7 @@ async fn quote_swap(
                 .ok_or_else(|| fail("DASH is temporarily unavailable on NEAR Intents."))?;
             let refund_addr = match request.address.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(addr) => {
-                    validate_external_address(&asset.chain, addr).map_err(fail)?;
+                    check_swap_address(&asset.chain, addr, DexAddressRole::Refund)?;
                     addr.to_owned()
                 }
                 None if request.dry => asset
@@ -792,7 +794,7 @@ async fn quote_swap(
         DexDirection::Sell => {
             let dest_addr = match request.address.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(addr) => {
-                    validate_external_address(&asset.chain, addr).map_err(fail)?;
+                    check_swap_address(&asset.chain, addr, DexAddressRole::Destination)?;
                     addr.to_owned()
                 }
                 None if request.dry => asset
@@ -3274,6 +3276,27 @@ mod tests {
         ]);
         let chains: Vec<&str> = folded.assets.values().map(|a| a.chain.as_str()).collect();
         assert_eq!(chains, ["PLASMA"]);
+    }
+
+    #[test]
+    fn swap_address_refusals_identify_the_field_even_for_a_checksum_typo() {
+        for (direction, role, reason) in [
+            (DexDirection::Buy, DexAddressRole::Refund, "refundTo is not valid"),
+            (DexDirection::Sell, DexAddressRole::Destination, "recipient is not valid"),
+        ] {
+            let typo = check_swap_address("BTC", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb", role).unwrap_err();
+            assert_eq!(typo.message, "That Bitcoin address has a typo. Check it and try again.");
+            assert_eq!(typo.data, Some(ErrorData::DexAddressRefused { role }));
+            assert_eq!(explain_address_refusal(near(reason), direction, "BTC").data, typo.data);
+        }
+        for (chain, reason) in [
+            ("XRP", "Internal server error"),
+            ("STELLAR", "Cant withdraw to exchange on stellar"),
+            ("STELLAR", "Destination address does not have a trustline for this asset."),
+        ] {
+            let err = explain_unpayable_destination(near(reason), chain, "USDC");
+            assert_eq!(err.data, Some(ErrorData::DexAddressRefused { role: DexAddressRole::Destination }));
+        }
     }
 
     #[test]

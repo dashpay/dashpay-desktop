@@ -1,15 +1,13 @@
 // dw-fixture-module: never in a production build (vite.config.ts, noFixtureModules).
 import { SMALL_CHANGE } from "./send";
-import type { AppError, DexAsset, DexCatalog, DexOrder, DexQuote, DexQuoteRequest } from "../api/generated/types";
+import type { AppError, DexAddressRole, DexAsset, DexCatalog, DexOrder, DexQuote, DexQuoteRequest } from "../api/generated/types";
 import { detectExternalCrypto, EVM_CHOICES, LINK_TOKENS, validateDexAddress } from "../dex/address";
 import type { Handlers } from "./handlers";
 import type { World } from "./scenarios";
 
 const fail = (message: string, data: AppError["data"] = null): AppError => ({ code: "invalid_argument", message, data });
-const refusedAddress = (role: "destination" | "refund") => ({
-  kind: "dexAddressRefused",
-  role,
-} as AppError["data"]);
+const refusedAddress = (role: DexAddressRole) =>
+  fail("That Bitcoin address has a typo. Check it and try again.", { kind: "dexAddressRefused", role });
 
 const DASH_PRICE_USD = 32.5;
 const NEAR_DASH_DEPOSIT = "Xs6DNcUzKPYSvDDxpwFdDpGk4kNqhnUQ1T";
@@ -354,7 +352,7 @@ function quoteWith(world: World, state: DexState, walletId: string, request: Dex
 
   if (request.direction === "buy") {
     if (!asset.supportsBuy) throw fail("Buying Dash with this asset is not supported (Maya-only asset).");
-    if (request.address === REFUSED_ADDRESS) throw fail("That Bitcoin address has a typo. Check it and try again.", refusedAddress("refund"));
+    if (asset.chain === "BTC" && request.address === REFUSED_ADDRESS) throw refusedAddress("refund");
     const minimum = NEAR_BUY_MINIMUMS[asset.id];
     if (minimum !== undefined && amt < minimum) {
       throw fail(`The minimum for this swap is ${fmtAmount(minimum, asset.decimals)} ${asset.symbol}.`);
@@ -419,7 +417,7 @@ function quoteWith(world: World, state: DexState, walletId: string, request: Dex
   }
 
   // Sell DASH -> external asset
-  if (request.address === REFUSED_ADDRESS) throw fail("That Bitcoin address has a typo. Check it and try again.", refusedAddress("destination"));
+  if (asset.chain === "BTC" && request.address === REFUSED_ADDRESS) throw refusedAddress("destination");
   if (!request.dry || request.address?.trim()) {
     const err = validateDexAddress(asset.chain, request.address ?? "");
     if (err) throw fail(err);

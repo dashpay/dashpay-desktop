@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { errorMessage } from "../../api/errorText";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
 import { hasCode, type Backend } from "../../api/backend";
-import type { DexAsset, DexOrder, DexQuote, NetworkInfo, OutPoint, WalletSummary } from "../../api/generated/types";
+import type { DexAddressRole, DexAsset, DexOrder, DexQuote, NetworkInfo, OutPoint, WalletSummary } from "../../api/generated/types";
 import { lockGeneration } from "../../api/lockGate";
 import { BackendContext, keys, useBackend, useDexAssets, useKeyless, useLockStatus, usePaymentPending, usePlainSpendable, useSellEstimate } from "../../api/queries";
 import { closeSendDraft } from "../../api/send";
@@ -74,15 +74,8 @@ export function dryDexAddress(address: string, localError: string | null, refuse
   return localError === null && trimmed !== "" && trimmed !== refusedAddress ? trimmed : null;
 }
 
-export const providerRefusedAddress = (e: unknown, role: "destination" | "refund"): boolean => {
-  if (!hasCode(e, "invalid_argument")) return false;
-  if (typeof e !== "object" || e === null) return false;
-  const data = "data" in e && typeof e.data === "object" && e.data !== null ? e.data : null;
-  if (data && "kind" in data && data.kind === "dexAddressRefused" && "role" in data) {
-    return data.role === role;
-  }
-  return false;
-};
+export const providerRefusedAddress = (e: unknown, role: DexAddressRole): boolean =>
+  hasCode(e, "invalid_argument") && e.data?.kind === "dexAddressRefused" && e.data.role === role;
 
 function amountProblemText(t: Translate, text: string, symbol: string, decimals: number): string | null {
   switch (dexAmountProblem(text, decimals)) {
@@ -1210,11 +1203,10 @@ export function SellFlow({
 
   const dryQuote = useSellEstimate(walletId, asset?.id, step === "amount" ? dryAmount : null, dryAddress, exactOutput);
   useEffect(() => {
-    if (step === "amount" && dryQuote.isError && destination && addrError === null
-      && refusedDestination?.address !== destination && providerRefusedAddress(dryQuote.error, "destination")) {
-      setRefusedDestination({ address: destination, error: errorMessage(dryQuote.error, t("dex.sell.quoteError")) });
+    if (dryAddress && dryQuote.isError && providerRefusedAddress(dryQuote.error, "destination")) {
+      setRefusedDestination({ address: dryAddress, error: errorMessage(dryQuote.error, t("dex.sell.quoteError")) });
     }
-  }, [addrError, destination, dryQuote.error, dryQuote.isError, refusedDestination?.address, step, t]);
+  }, [dryAddress, dryQuote.error, dryQuote.isError, t]);
   const dryQuoting = canEstimate && (dryAmount === null || dryQuote.isFetching);
   const dryEstimate = dryQuote.isFetching || dryQuote.isError ? undefined : dryQuote.data;
   const estimatedDuffs = exactOutput ? dashStringToDuffs(dryEstimate?.fromAmount ?? "") : duffs;
@@ -1347,7 +1339,7 @@ export function SellFlow({
     }
   }, { page: true });
   const maxProblem = max.isError
-    ? providerRefusedAddress(max.error, "destination") ? errorMessage(max.error, t("dex.sell.quoteError")) : sellMaxError(max.error, shown.withUnit)
+    ? sellMaxError(max.error, shown.withUnit)
     : max.isSuccess && max.data === null ? noMax : null;
 
   const selectAsset = (id: string) => {
@@ -1817,12 +1809,10 @@ export function BuyFlow({
     staleTime: 15_000,
   });
   useEffect(() => {
-    const address = refundAddress.trim();
-    if (step === "amount" && dryQuote.isError && address && refundError === null
-      && refusedRefund?.address !== address && providerRefusedAddress(dryQuote.error, "refund")) {
-      setRefusedRefund({ address, error: errorMessage(dryQuote.error, t("dex.sell.quoteError")) });
+    if (dryRefundAddress && dryQuote.isError && providerRefusedAddress(dryQuote.error, "refund")) {
+      setRefusedRefund({ address: dryRefundAddress, error: errorMessage(dryQuote.error, t("dex.sell.quoteError")) });
     }
-  }, [dryQuote.error, dryQuote.isError, refundAddress, refundError, refusedRefund?.address, step, t]);
+  }, [dryQuote.error, dryQuote.isError, dryRefundAddress, t]);
 
   // An emptied or unreadable amount shows no estimate, not one cached for an earlier amount.
   const buyEstimate = normalizedBuyAmount !== null ? dryQuote.data : undefined;
@@ -1851,8 +1841,7 @@ export function BuyFlow({
       if (q.orderId) onOrderCreated(q.orderId);
       else setStep("deposit");
     } catch (e) {
-      const refused = refundError === null && refundAddress.trim() && providerRefusedAddress(e, "refund");
-      if (refused) {
+      if (providerRefusedAddress(e, "refund")) {
         setRefusedRefund({ address: refundAddress.trim(), error: errorMessage(e, t("dex.sell.quoteError")) });
       } else {
         setCreateError(errorMessage(e, t("dex.sell.quoteError")));

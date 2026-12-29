@@ -1746,6 +1746,11 @@ startOverDue?: boolean,
  */
 earlierBackup?: EarlierBackup, };
 
+/**
+ * Which address field a swap provider refused.
+ */
+export type DexAddressRole = "destination" | "refund";
+
 export type DexAsset = {
 /**
  * Canonical identifier, e.g. `"BTC.BTC"`, `"ARB.USDC-0xaf88..."`, `"THOR.RUNE"`.
@@ -1763,8 +1768,6 @@ export type DexCatalog = { assets: Array<DexAsset>, dashPriceUsd: number, mayaGl
 nearError: string | null, };
 
 export type DexDirection = "sell" | "buy";
-
-export type DexAddressRole = "destination" | "refund";
 
 export type DexOrder = { id: string, direction: DexDirection, provider: DexProvider, assetId: string, symbol: string, chain: string, fromAmount: string, expectedToAmount: string, actualToAmount: string | null, toAddress: string, refundAddress: string | null, depositAddress: string, depositMemo: string | null, dashTxid: string | null, outboundTxHash: string | null, explorerUrl: string | null, refundReason: string | null, status: DexOrderStatus, createdAt: number, expiresAt: number | null, updatedAt: number, };
 

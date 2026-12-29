@@ -789,36 +789,51 @@ for (const theme of FUNCTIONAL_THEMES) {
   });
 }
 
-for (const theme of FUNCTIONAL_THEMES) {
-  test(`A refused Sell address is excluded after returning to amount (${theme})`, async ({ page }) => {
-    await page.goto(fixtureUrl("funded", theme, "&network=mainnet"));
-    await page.getByTestId("sidebar-swap").click();
-    await page.getByTestId("dex-start-sell").click();
-    await page.getByTestId("dex-sell-amount").fill("1.5");
-    await page.getByTestId("dex-sell-next-dest").click();
-    await page.getByTestId("dex-sell-address").fill("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb");
-    await page.getByTestId("dex-sell-next-review").click();
-    await expect(page.getByTestId("dex-sell-review").getByRole("alert")).toHaveText("That Bitcoin address has a typo. Check it and try again.");
-    await page.getByTestId("dex-sell-review").getByRole("button", { name: "Back", exact: true }).click();
-    await page.getByTestId("dex-sell-flow").getByRole("button", { name: "Back", exact: true }).click();
-    await expect(page.getByTestId("dex-sell-dry-quote")).toBeVisible();
-    await expect(page.getByTestId("dex-sell-next-dest")).toBeEnabled();
-  });
+const refusedBitcoin = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb";
+const bitcoinTypo = "That Bitcoin address has a typo. Check it and try again.";
 
-  test(`A refused Buy refund address is excluded after returning to amount (${theme})`, async ({ page }) => {
-    await page.goto(fixtureUrl("funded", theme, "&network=mainnet"));
-    await page.getByTestId("sidebar-swap").click();
-    await page.getByTestId("dex-start-buy").click();
-    await chooseCoin(page, "dex-asset-BTC.BTC", "btc");
-    await page.getByTestId("dex-buy-amount").fill("0.0001");
-    await page.getByTestId("dex-buy-next-refund").click();
-    await page.getByTestId("dex-buy-refund").fill("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb");
-    await page.getByTestId("dex-buy-create-order").click();
-    await expect(page.getByText("That Bitcoin address has a typo. Check it and try again.").first()).toBeVisible();
-    await page.getByTestId("dex-buy-flow").getByRole("button", { name: "Back", exact: true }).click();
-    await expect(page.getByTestId("dex-buy-dry-quote")).toBeVisible();
-    await expect(page.getByTestId("dex-buy-next-refund")).toBeEnabled();
-  });
+for (const side of ["sell", "buy"] as const) {
+  for (const submit of [true, false]) {
+    test(`A refused ${side} address is excluded after returning to amount ${submit ? "after" : "before"} submission`, async ({ page }) => {
+      await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
+      await page.getByTestId("sidebar-swap").click();
+      await page.getByTestId(`dex-start-${side}`).click();
+      const sell = side === "sell";
+      if (!sell) await chooseCoin(page, "dex-asset-BTC.BTC", "btc");
+      const next = page.getByTestId(sell ? "dex-sell-next-dest" : "dex-buy-next-refund");
+      const address = page.getByTestId(sell ? "dex-sell-address" : "dex-buy-refund");
+      const submitAddress = page.getByTestId(sell ? "dex-sell-next-review" : "dex-buy-create-order");
+      const back = page.getByTestId(`dex-${side}-flow`).getByRole("button", { name: "Back", exact: true });
+      const estimate = page.getByTestId(`dex-${side}-dry-quote`);
+      await page.getByTestId(`dex-${side}-amount`).fill(sell ? "1.5" : "0.0001");
+      await expect(estimate).toContainText("≈");
+      await next.click();
+      await address.fill(refusedBitcoin);
+      if (submit) {
+        await submitAddress.click();
+        await expect(page.getByText(bitcoinTypo, { exact: true })).toBeVisible();
+        if (sell) await back.click();
+        await expect(submitAddress).toBeDisabled();
+        await back.click();
+      } else {
+        const calls = () => page.evaluate(() => window.__dwFixture!.calls.filter((call) => call === "dex_quote").length);
+        const before = await calls();
+        const release = await page.evaluateHandle(() => window.__dwFixture!.hold("dex_quote"));
+        await back.click();
+        await expect.poll(calls).toBe(before + 1);
+        await release.evaluate((done) => done());
+        await release.dispose();
+      }
+      await expect(estimate).toContainText("≈");
+      await expect(estimate).not.toHaveClass(/is-loading/);
+      await expect(next).toBeEnabled();
+      await next.click();
+      await expect(page.getByText(bitcoinTypo, { exact: true })).toBeVisible();
+      await expect(submitAddress).toBeDisabled();
+      await address.fill("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
+      await expect(submitAddress).toBeEnabled();
+    });
+  }
 }
 
 for (const theme of FUNCTIONAL_THEMES) {
