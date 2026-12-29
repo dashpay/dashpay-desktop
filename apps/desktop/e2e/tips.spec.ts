@@ -918,14 +918,17 @@ test.describe("a username paid from chosen coins", () => {
 
   // Only chosen coins say which address: Mixed can be the form's own pick, and a payment never moves to a
   // public address by itself.
-  test("with Mixed chosen the Shielded balance that holds funds pays their Shielded address", async ({ page }) => {
+  test("with Mixed chosen no other balance pays them, until the user goes back to any balance: then Shielded does", async ({ page }) => {
     await start(page, ["core", "shielded"], "funded");
     await page.getByTestId("coin-choice-mixed").check();
     await toMallory(page);
-    await expect(page.getByTestId("pay-recipient-note")).toHaveText(new RegExp(`^@mallory receives this ${RECEIVES.shielded}`));
-    await expect(page.getByTestId("pay-from-auto").getByRole("radio")).toBeChecked();
     await page.getByTestId("pay-amount").fill("0.01");
+    await expect(page.getByTestId("pay-from-mixed").getByRole("radio")).toBeChecked();
+    await expect(page.getByTestId("pay-continue")).toBeDisabled();
+    await page.getByTestId("pay-from-use-any").click();
+    await expect(page.getByTestId("pay-from-auto").getByRole("radio")).toBeChecked();
     await expect(page.getByTestId("pay-from-auto-detail")).toHaveText("Comes from your Shielded balance.");
+    await expect(page.getByTestId("pay-recipient-note")).toHaveText(new RegExp(`^@mallory receives this ${RECEIVES.shielded}`));
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
   });
 
