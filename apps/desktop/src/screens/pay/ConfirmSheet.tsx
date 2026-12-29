@@ -1380,13 +1380,13 @@ export function ConfirmSheet({
         {/* A phone, while it sends: the actions keep their place and the one at work says so with a
             spinner (B-03); the words are said here for a screen reader, and a PIN step's pad heading
             says them. The window keeps its one status line in place of the actions (DEC-1058), in all their room
-            where the payment's steps come next. */}
-        {compact || sending ? (
+            where the payment's steps come next, and then says each step to a screen reader. */}
+        {compact ? (
           <VisuallyHidden>
             <span role="status">{busy && !stage ? statusText : ""}</span>
           </VisuallyHidden>
         ) : (
-          busy && !stage && <p className="sheet-text" role="status" style={direct || funding ? { minHeight: room.current.actions } : undefined}>{statusText}</p>
+          busy && !stage && <p className={sending ? "sr-only" : "sheet-text"} role="status" style={!sending && (direct || funding) ? { minHeight: room.current.actions } : undefined}>{statusText}</p>
         )}
         <div ref={actionsRow} className="sheet-actions sheet-actions-fit" style={(busy && !compact) || stage ? { display: "none" } : undefined}>
           <DashButton key="cancel" ref={cancel} variant="tintedGray" size="large" data-testid="pay-confirm-cancel" disabled={busy} onClick={close}>

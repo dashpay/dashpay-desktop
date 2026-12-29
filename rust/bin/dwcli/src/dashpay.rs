@@ -1896,6 +1896,7 @@ fn shielded_cmd(ctx: &Ctx, cmd: ShieldedCmd) -> Result<Value, CliError> {
                     invoice: None,
                     accept_earlier: Vec::new(),
                 },
+                None,
             ))?;
             Ok(json!({"quote": quote, "outcome": outcome}))
         }

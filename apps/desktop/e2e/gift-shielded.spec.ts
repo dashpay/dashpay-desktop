@@ -94,7 +94,7 @@ for (const theme of FUNCTIONAL_THEMES) {
 
     // One authorization for both, then the move, with the review saying the send takes a while.
     await expect.poll(() => made(page, ["unshield_to_core", ...AUTH])).toEqual(["authorize_set", "unshield_to_core"]);
-    await expect(page.getByTestId("pay-sending")).toContainText("Usually takes less than a minute.");
+    await expect(page.getByTestId("pay-sending-steps")).toContainText("Usually takes less than a minute.");
     await noMoveSheet(page);
     expect(await calls(page)).not.toContain("cardsrelay_gift_card_broadcast");
 
@@ -138,10 +138,10 @@ for (const theme of FUNCTIONAL_THEMES) {
   });
 }
 
-const steps = (page: Page) => page.getByTestId("pay-sending").getByRole("listitem").evaluateAll((all) => all.map((li) => `${li.dataset.step} ${li.dataset.state}`));
+const steps = (page: Page) => page.getByTestId("pay-sending-steps").getByRole("listitem").evaluateAll((all) => all.map((li) => `${li.dataset.step} ${li.dataset.state}`));
 
 /** How far the bar is filled, from 0 to 1. */
-const filled = (page: Page) => page.getByTestId("pay-sending").locator(".sending-bar-fill").evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a);
+const filled = (page: Page) => page.getByTestId("pay-sending-steps").locator(".sending-bar-fill").evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a);
 
 for (const { at, says, price, stage, done, expected } of [
   { at: "its proof", says: "Preparing the payment", price: "200", stage: "shieldedProof", done: 2 / 19, expected: ["check done", "prepare current", "confirm upcoming"] },
@@ -167,7 +167,7 @@ for (const { at, says, price, stage, done, expected } of [
     await expect.poll(() => filled(page)).toBeGreaterThan(done);
     const was = await filled(page);
     await expect.poll(() => filled(page)).toBeGreaterThan(was);
-    await page.getByTestId("pay-sending").locator(".sending-bar-fill").evaluate((el) => el.getAnimations().forEach((a) => a.finish()));
+    await page.getByTestId("pay-sending-steps").locator(".sending-bar-fill").evaluate((el) => el.getAnimations().forEach((a) => a.finish()));
     expect(await filled(page)).toBeLessThan(1);
     expect(await seriousAxeViolations(page)).toEqual([]);
     await expectLanguagesFit(page);
@@ -615,7 +615,7 @@ test("a payment whose Dash came too late is not sent, and the next one waits for
   await page.getByRole("button", { name: "Continue to Pay" }).click();
   await expect(page.getByTestId("pay-confirm-fee")).toContainText("0.002");
   await confirm(page);
-  await expect(page.getByTestId("pay-sending")).toContainText("Usually takes less than a minute.");
+  await expect(page.getByTestId("pay-sending-steps")).toContainText("Usually takes less than a minute.");
   await reaches(page, 12_545_678);
   await page.clock.fastForward(3_000);
   await expect(page.getByText("TEST-6A3A-36D8-F87E")).toBeVisible({ timeout: 15_000 });
@@ -722,7 +722,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     // The payment's own fee alone: the move is made and paid for.
     await expect(page.getByTestId("pay-confirm-fee")).toContainText(/0\.002\s*DASH/);
     await confirm(page);
-    await expect(page.getByTestId("pay-sending")).toContainText("Usually takes less than a minute.");
+    await expect(page.getByTestId("pay-sending-steps")).toContainText("Usually takes less than a minute.");
     await reaches(page, 12_545_678);
     await expect.poll(async () => (await made(page, ["ctx_gift_card_broadcast"])).length, { timeout: 15_000 }).toBe(1);
     expect(await movesMade(page)).toBe(1);
@@ -808,7 +808,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     await page.getByRole("button", { name: "Continue to Pay" }).click();
     await expect(page.getByTestId("pay-confirm-fee")).toContainText("0.002192");
     await confirm(page);
-    await expect(page.getByTestId("pay-sending")).toContainText("Usually takes less than a minute.");
+    await expect(page.getByTestId("pay-sending-steps")).toContainText("Usually takes less than a minute.");
     expect(await movesMade(page)).toBe(1);
     await reaches(page, more);
     await expect.poll(async () => (await made(page, ["ctx_gift_card_broadcast"])).length, { timeout: 15_000 }).toBe(1);

@@ -16,7 +16,9 @@ export function SendingSteps({ progress, room }: { progress: SendProgress; room:
   const t = useT();
   const { steps, at } = progress;
   const now = steps.indexOf(at);
+  const block = useRef<HTMLDivElement>(null);
   const fill = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => block.current?.scrollIntoView({ block: "nearest" }), []);
   useLayoutEffect(() => {
     const bar = fill.current;
     if (!bar) return;
@@ -41,7 +43,7 @@ export function SendingSteps({ progress, room }: { progress: SendProgress; room:
     return () => window.clearTimeout(timer);
   }, []);
   return (
-    <div className="sending-steps" style={{ minHeight: room || undefined }} data-testid="pay-sending">
+    <div ref={block} className="sending-steps" style={{ minHeight: room || undefined }} data-testid="pay-sending-steps">
       <div className="sending-bar" aria-hidden="true">
         <div ref={fill} className="sending-bar-fill" />
       </div>

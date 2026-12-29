@@ -475,8 +475,8 @@ describe("funding a payment", () => {
     const a = api();
     const estimate = vi.fn<(s: DraftSpec) => Promise<TxEstimate>>().mockRejectedValueOnce(noCoins).mockRejectedValueOnce(noCoins).mockRejectedValueOnce(feeShort(100)).mockResolvedValue(paid);
     const waits: number[] = [];
-    await expect(runFunding(a, WALLET_A, estimate, spec(), plan, "move-grant", Date.now() + 600_000, said, async (ms) => void waits.push(ms))).resolves.toEqual(went);
-    expect(a.shieldedMove).toHaveBeenCalledExactlyOnceWith(WALLET_A, "core", "12545868000", "move-grant", false, undefined, { ...JOINT, duffs: INVOICE }, "payment");
+    await expect(runFunding(a, WALLET_A, estimate, spec(), plan, "move-grant", Date.now() + 600_000, said, async (ms) => void waits.push(ms), undefined, undefined, 5)).resolves.toEqual(went);
+    expect(a.shieldedMove).toHaveBeenCalledExactlyOnceWith(WALLET_A, "core", "12545868000", "move-grant", false, 5, { ...JOINT, duffs: INVOICE }, "payment");
     // Asked once before the move, then until it can pay.
     expect(estimate).toHaveBeenCalledTimes(4);
     expect(waits).toEqual([2_000, 2_000]);

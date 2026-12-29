@@ -350,7 +350,8 @@ test("a Shielded-only wallet buys a CTX card on a phone through the ordinary rev
   await send.tap();
 
   await expect(page.getByTestId("pay-confirm").getByRole("status").filter({ hasText: "Getting your DASH ready" })).toHaveCount(1);
-  await expect(page.getByTestId("pay-sending")).toContainText("Usually takes less than a minute.");
+  await expect(page.getByTestId("pay-sending-steps")).toContainText("Usually takes less than a minute.");
+  await expect(page.getByTestId("pay-sending-steps")).toBeInViewport({ ratio: 1 });
   await expect(send).toHaveText("Sending…");
   expect(await send.boundingBox()).toEqual(before);
   await expect(page.getByTestId("transfer-body")).toHaveCount(0);
