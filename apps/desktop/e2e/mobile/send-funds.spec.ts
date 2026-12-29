@@ -56,3 +56,20 @@ test("a picked balance that is too small moves nothing on the form, and Use any 
   await settle(page);
   expect(await tops()).toEqual(before);
 });
+
+test("who pays is written whole in From's row, in the longest languages too", async ({ page }, info) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  for (const lang of ["en", "de", "fr", "ru", "uk"]) {
+    await openPhone(page, "funded", "light", `&textScale=1.3&lang=${lang}`, os(info.project.name));
+    await page.getByTestId("hero").waitFor();
+    await dashWalletHolds(page, 100_000_000);
+    await page.getByTestId("shortcut-send").tap();
+    await page.getByTestId("pay-address").fill(ADDRESS);
+    await expect(page.getByTestId("amount-keypad")).toBeVisible();
+    await page.getByTestId("amount-key-2").tap();
+    const names = page.getByTestId("pay-from-value").locator(".pay-from-value-detail");
+    await expect(names).toContainText("+");
+    expect(await names.evaluate((e) => e.scrollWidth <= e.clientWidth + 1 && e.scrollHeight <= e.clientHeight + 1), lang).toBe(true);
+    expect(await horizontalOverflow(page), lang).toEqual([]);
+  }
+});

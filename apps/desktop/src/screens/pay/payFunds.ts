@@ -143,6 +143,10 @@ const FROM_TEXT: Record<PaidFrom, () => string> = {
 /** What pays, as said beside a choice left to the wallet. */
 export const paidByText = (from: PaidFrom | null): { detail?: string } => (from === null ? {} : { detail: FROM_TEXT[from]() });
 
+/** The same on a phone, whose row has room for the names alone. */
+export const payerNames = (from: PaidFrom | null): { detail?: string } =>
+  (from === null ? {} : { detail: (from === "both" ? (["shielded", "core"] as const) : [from]).map(sourceLabel).join(" + ") });
+
 /** From's tiles: the choice, Shielded and the Dash wallet (`core`, as the form shows it), or that row alone where
  * Shielded is not offered. `duffs`: the payment, once known: the choice left to the wallet says what pays it. */
 export function fundsRows(funds: PayFunds, core: Omit<FromRow, "source">, amount: (duffs: number) => string | null, duffs: number | null): FromRow<FundsChoice>[] {
@@ -161,11 +165,14 @@ const coinsRefused = (e: unknown, amount: number) => paymentShortfall(e, amount)
 
 const sumOf = (spec: DraftSpec) => [spec.recipient, ...spec.more].reduce((sum, r) => sum + r.amount, 0);
 
+/** Dash Core's dust limit for an ordinary payment: less is not relayed, which must show before anything moves. */
+const LEAST = 546;
+
 /** `spec` paying `total` in all, the difference out of recipient `at`'s amount, and no fee out of any; `null` where
  * nothing is left for that one. `subtract` keeps the fee out of it still. */
 function totalling(spec: DraftSpec, at: number, total: number, subtract = false): DraftSpec | null {
   const amount = [spec.recipient, ...spec.more][at].amount - (sumOf(spec) - total);
-  if (amount <= 0) return null;
+  if (amount < LEAST) return null;
   const recipient = "contact" in spec.recipient
     ? { ...spec.recipient, amount, subtractFee: subtract }
     : at === 0 ? { ...spec.recipient, amount, subtractFeeFromAmount: subtract } : spec.recipient;
@@ -300,7 +307,7 @@ export function useChosenFunds<T extends DraftApi>(walletId: string, draft: T, n
         );
         if (joint?.fundedBy) return joint;
         // The Dash wallet pays what is left by itself: it pays all it holds then, which is more.
-        const whole = joint && totalling(spec, [spec.recipient, ...spec.more].findIndex(subtractsFee), Number(available), true);
+        const whole = joint && totalling(spec, joint.feeFrom!, Number(available), true);
         if (!whole) throw own.refusal;
         const all: FundedEstimate = { ...(await estimate(whole)), reviewed: whole };
         return all;

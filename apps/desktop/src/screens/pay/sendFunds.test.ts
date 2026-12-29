@@ -15,7 +15,7 @@ describe("how Shielded pays", () => {
   });
 
   it("left to the wallet, whatever Shielded refuses goes on to the payment that may take the Dash wallet", () => {
-    const auto = { way: "route", choice: "auto", short: false, refused: null } as const;
+    const auto = { way: "route", choice: "auto", short: false, refused: null, asked: 1_000_000 } as const;
     expect(payerOf(auto)).toBe("direct");
     expect(payerOf({ ...auto, short: true })).toBe("draft");
     expect(payerOf({ ...auto, refused: short })).toBe("draft");
@@ -24,11 +24,13 @@ describe("how Shielded pays", () => {
   });
 
   it("picked, Shielded's refusal stands; only more notes than one transition carries are moved in several", () => {
-    const picked = { way: "route", choice: "shielded", short: false, refused: null } as const;
+    const picked = { way: "route", choice: "shielded", short: false, refused: null, asked: 1_000_000 } as const;
     expect(payerOf({ ...picked, refused: short })).toBe("direct");
     expect(payerOf({ ...picked, refused: new Error("offline") })).toBe("direct");
     expect(payerOf({ ...picked, refused: tooMany })).toBe("draft");
     expect(payerOf({ ...picked, short: true })).toBe("draft");
+    // 1,000,000 duffs are there in all, but this account holds less than was asked.
+    expect(payerOf({ ...picked, refused: short, asked: 1_000_001 })).toBe("draft");
   });
 
   it("tells a refusal for what Shielded holds from one for the network", () => {

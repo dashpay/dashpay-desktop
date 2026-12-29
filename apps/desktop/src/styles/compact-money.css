@@ -927,6 +927,13 @@
   white-space: nowrap;
 }
 
+/* Who pays is never cut: two long names take a second line. */
+[data-layout="compact"] .pay-from-value-detail.is-payers {
+  text-align: end;
+  text-overflow: clip;
+  white-space: normal;
+}
+
 /* In the From sheet the balances are one list, a row each. */
 [data-layout="compact"] .fold-sheet .pay-from-list {
   display: flex;

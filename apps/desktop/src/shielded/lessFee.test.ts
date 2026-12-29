@@ -31,4 +31,10 @@ describe("a payment from Shielded with its fee taken out of the amount", () => {
     await expect(quoteLessFee(1_000, vi.fn().mockRejectedValue(new Error("offline")), leaves)).rejects.toThrow("offline");
     await expect(quoteLessFee(30, quotes(5_000, () => 40), leaves)).rejects.toThrow("the fee takes all of the amount");
   });
+
+  it("does not shrink an amount that one account can't pay whatever the fee: another way may pay all of it", async () => {
+    const quote = quotes(6_000, () => 6);
+    await expect(quoteLessFee(9_000, quote, leaves)).rejects.toMatchObject({ code: SHIELDED_CODES.insufficientFunds });
+    expect(quote).toHaveBeenCalledTimes(1);
+  });
 });

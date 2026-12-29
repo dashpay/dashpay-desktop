@@ -136,6 +136,8 @@ async function result(page: Page, project: string, broadcast: string | null) {
   await openSend(page, project);
   if (broadcast) await page.evaluate(`window.__dwFixture.world.send.broadcast=${JSON.stringify(broadcast)}`);
   await page.getByTestId("pay-address").fill(ADDRESS);
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").tap();
@@ -277,6 +279,8 @@ test("B-03: Send with Face ID → sending: the sheet and its button keep their b
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill(ADDRESS);
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").tap();
@@ -299,11 +303,13 @@ test("B-03: Send with Face ID → sending: the sheet and its button keep their b
   expect(colours[1], "footer surface").toBe(colours[0]);
 });
 
-test("B-09: From alone on the Shielded route keeps its four corners", async ({ page }, info) => {
+test("B-09: From alone on the Platform route keeps its four corners", async ({ page }, info) => {
   await openSend(page, info.project.name);
+  await page.getByTestId("pay-address").fill(ADDRESS);
+  await page.getByTestId("compact-title").tap();
   await page.getByTestId("pay-from-fold").tap();
   await page.getByTestId("pay-from-fold-sheet").waitFor();
-  await page.getByText("Shielded balance", { exact: true }).first().tap();
+  await page.getByText("Platform balance", { exact: true }).first().tap();
   await expect(page.getByTestId("pay-options")).toHaveCount(0);
   await settle(page);
   const radii = await page.getByTestId("pay-from-fold").evaluate((e) => {
@@ -464,6 +470,8 @@ test("B-19, B-03: a PIN wallet's review keeps one height from opening to the PIN
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill("XNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();
   // Every frame from Review on, once the sheet's opening slide has ended: the review sheet's height.
@@ -496,6 +504,8 @@ for (const height of [740, 640])
     await page.getByTestId("tab-money").tap();
     await page.getByTestId("money-send").tap();
     await page.getByTestId("pay-address").fill("XNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+    await sendFromDash(page);
+    await page.getByTestId("pay-amount").tap();
     for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
     await page.getByTestId("pay-fee-line").waitFor();
     await page.getByTestId("pay-continue").tap();

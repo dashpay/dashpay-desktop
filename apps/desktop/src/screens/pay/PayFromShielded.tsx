@@ -27,8 +27,8 @@ export function shieldedPayRequest(to: ShieldedPayTo, credits: string, memo: str
   return { kind: "send", to: to.address, credits, memo };
 }
 
-/** A send from Shielded in Pay's address form: its quote while the fields are settled, what holds
- * Review back, Max, and Review. `active`: From is Shielded; `blocked`: why that row cannot pay. */
+/** A send from Shielded in Pay's form: its quote while the fields are settled, what holds
+ * Review back, Max, and Review. `active`: Shielded may pay, picked or left to the wallet; `blocked`: why that row cannot pay. */
 export function useShieldedPay({
   walletId, network, tip, active, to, coreRecipient, contact, text, duffs, settled, memo, blocked, setAmount,
 }: {

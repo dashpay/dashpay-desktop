@@ -967,7 +967,8 @@ export function ConfirmSheet({
       // Refused until the contacts are re-checked (H-09): a notice on the form, not a result.
       const syncing = shownSync(b)?.caughtUp !== true;
       const notice = contactsUpdatingNotice(e, toContact, accepted, syncing);
-      if (notice) attempt.notice(notice);
+      if (notice && moved === "") attempt.notice(notice);
+      else if (notice) notSent(`${notice.text}${movedNote(e, moved, notice.text)}`);
       else {
         // A contact payment's prepare sends nothing whatever failed: a refusal with no words of its own says so.
         const o = giftOrder

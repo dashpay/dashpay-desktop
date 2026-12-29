@@ -417,7 +417,11 @@ export async function sendFromDash(page: Page) {
   if ((await from.count()) === 0 || (await from.getAttribute("data-source")) !== "auto") return;
   const fold = page.getByTestId("pay-from-fold");
   const folded = (await fold.count()) > 0;
-  if (folded) await fold.click();
+  // A tap that puts the keypad away can miss the row, which moves with it.
+  if (folded) await expect(async () => {
+    if ((await page.getByTestId("pay-from-fold-sheet").count()) === 0) await fold.click();
+    await expect(page.getByTestId("pay-from-core")).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
   await page.getByTestId("pay-from-core").click();
   await expect(from).toHaveAttribute("data-source", "core");
   if (folded) await expect(page.getByTestId("pay-from-fold-sheet")).toHaveCount(0);

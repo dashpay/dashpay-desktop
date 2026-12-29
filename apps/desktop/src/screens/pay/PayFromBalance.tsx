@@ -193,7 +193,7 @@ function FromValue({ row, id }: { row: FromRow<string>; id: string }) {
         </span>
       )}
       {detail && (
-        <span className="pay-from-value-detail" id={id} data-testid={`pay-from-${row.source}-detail`} title={detail}>
+        <span className={`pay-from-value-detail${row.source === "auto" ? " is-payers" : ""}`} id={id} data-testid={`pay-from-${row.source}-detail`} title={detail}>
           {detail}
         </span>
       )}

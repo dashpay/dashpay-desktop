@@ -89,6 +89,7 @@ test("a balance picked pays alone, says that it is short, and leads back to any 
   await expect(page.getByTestId("pay-from-shielded").locator("input")).toBeChecked();
   await page.getByTestId("pay-from-use-any").click();
   await expect(page.getByTestId("pay-from-auto").locator("input")).toBeChecked();
+  await expect(page.getByTestId("pay-from-auto").locator("input")).toBeFocused();
   await expect(review(page)).toBeEnabled();
 });
 

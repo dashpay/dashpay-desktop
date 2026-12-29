@@ -9,9 +9,11 @@
 // Shielded address are paid from Shielded directly.
 
 import { isAppError, type Backend } from "../../api/backend";
-import { creditsToDuffs, SHIELDED_CODES } from "../../api/pending";
+import { creditsToDuffs, creditsToDuffsUp, SHIELDED_CODES } from "../../api/pending";
 import { useShieldedStatus, useWalletScanned } from "../../api/queries";
 import { t } from "../../i18n";
+import { isCode } from "../../shielded/flow";
+import { lacksAmount } from "../../shielded/lessFee";
 import { spendsFrom } from "../giftCards/funding";
 import type { PaySource } from "./fromBalance";
 
@@ -38,15 +40,13 @@ export const directWay = (to: "contact" | "core", bare: boolean): DirectWay => (
 
 /** Who pays an entered amount: Shielded directly (`direct`: also while its quote is read), or the payment signed here
  * (`draft`), whose own estimate says which balances. `short`: Shielded holds less, or can't pay now, which takes no
- * quote. `refused`: the quote's answer, if it was none. */
-export function payerOf(i: { way: DirectWay; choice: "auto" | "shielded"; short: boolean; refused: unknown }): "direct" | "draft" {
+ * quote. `refused`: the quote's answer for `asked` duffs, if it was none. */
+export function payerOf(i: { way: DirectWay; choice: "auto" | "shielded"; short: boolean; refused: unknown; asked: number }): "direct" | "draft" {
   if (i.way === null || i.short) return "draft";
-  // Picked, Shielded's refusal stands, unless it is only that one transition can't carry so many notes.
-  if (i.choice === "shielded") return isCode(i.refused, SHIELDED_CODES.tooManyNotes) ? "draft" : "direct";
+  // Picked, Shielded's refusal stands, unless it is only that one payment can't take so many notes, or those of two accounts.
+  if (i.choice === "shielded") return isCode(i.refused, SHIELDED_CODES.tooManyNotes) || lacksAmount(i.refused, i.asked) ? "draft" : "direct";
   return i.refused != null ? "draft" : "direct";
 }
-
-const isCode = (e: unknown, code: string) => isAppError(e) && e.code === code;
 
 /** Shielded refused for what it holds or carries, not for the network or an earlier payment. */
 export const forItsBalance = (e: unknown): boolean =>
@@ -57,7 +57,7 @@ export function mostOf(e: unknown, asked: number): number | null {
   if (!isAppError(e)) return null;
   const d = e.data;
   const short = d?.kind === "credits" ? BigInt(d.needed) - BigInt(d.available) : d?.kind === "duffs" && d.needed !== null ? (BigInt(d.needed) - BigInt(d.available)) * 1000n : null;
-  return short === null ? null : Math.max(0, asked - Number((short + 999n) / 1000n));
+  return short === null ? null : Math.max(0, asked - creditsToDuffsUp(short));
 }
 
 /** The most the Dash wallet, which can spend `own`, pays to the Shielded address `to`: its quote's refusal says what the

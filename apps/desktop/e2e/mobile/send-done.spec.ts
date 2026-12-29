@@ -79,8 +79,7 @@ test("paid to a shielded address from Shielded, Done returns to Home", async ({ 
   await page.getByTestId("pay-address").fill(SHIELDED);
   await page.getByTestId("compact-title").tap();
   await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
-  await expect(page.getByTestId("pay-from-fold")).toContainText("Shielded");
-  await sendFromDash(page);
+  await expect(page.getByTestId("pay-from-fold")).toContainText("Any balance");
   await page.getByTestId("pay-amount").tap();
   for (const k of "0.2") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-continue").tap();
@@ -97,8 +96,7 @@ async function shieldedSent(page: Page) {
   await page.getByTestId("pay-address").fill(SHIELDED);
   await page.getByTestId("compact-title").tap();
   await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
-  await expect(page.getByTestId("pay-from-fold")).toContainText("Shielded");
-  await sendFromDash(page);
+  await expect(page.getByTestId("pay-from-fold")).toContainText("Any balance");
   await page.getByTestId("pay-amount").tap();
   for (const k of "0.2") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-continue").tap();
