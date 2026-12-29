@@ -215,6 +215,13 @@ export function ofOtherNetwork(event: AppEvent, network: string): boolean {
   return tagged != null && tagged !== network;
 }
 
+/** What `lookup` answers, or "late" once it is no longer waited for: one without an answer does not hold up the next. */
+const inTime = async <T,>(lookup: Promise<T>): Promise<T | "late"> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"late">((r) => (timer = setTimeout(() => r("late"), LOOKUP_TIMEOUT_MS)));
+  return Promise.race([lookup, late]).finally(() => clearTimeout(timer));
+};
+
 const oldestFirst = (runs: HeldRun[]) => runs.flatMap((r) => [...r.txids].reverse().map((txid) => ({ walletId: r.walletId, txid })));
 
 /** Subscribes the query client to the backend's events of the window's `network` (its directory
@@ -233,7 +240,11 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
   const locking = () => lockAsked() || (lockUnknown && lockUnconfirmed());
   const announceOrHold = async (walletId: string, txids: string[]) => {
     const session = sessionVersion;
-    const answer = await announceReceived(backend, walletId, txids);
+    await holdRefused({ walletId, txids }, session, announceReceived(backend, walletId, txids));
+  };
+  /** A payment whose lookup did not count waits for the next unlock, or is looked up again if the wallet is open. */
+  const holdRefused = async ({ walletId, txids }: HeldRun, session: number, lookup: ReturnType<typeof announceReceived>) => {
+    const answer = await lookup;
     if (disposed || session !== sessionVersion || (answer !== "stale" && answer !== "refused")) return;
     heldNews.hold(walletId, txids);
     if (answer === "refused") lockedAlready();
@@ -267,15 +278,19 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
           continue;
         }
         const run = left[0];
-        const answer = await announceReceived(backend, run.walletId, run.txids);
+        const session = sessionVersion;
+        const lookup = announceReceived(backend, run.walletId, run.txids);
+        const answer = await inTime(lookup);
         // A lock, a closed session or a removed wallet took it meanwhile.
-        if (left[0] !== run) continue;
+        if (disposed || left[0] !== run) continue;
         if (answer === "refused") {
-          heldNews.holdOlder(oldestFirst(left));
+          if (lockAsked()) keepLeft();
+          else heldNews.holdOlder(oldestFirst(left));
           left = [];
           return lockedAlready();
         }
         left.shift();
+        if (answer === "late") void holdRefused(run, session, lookup);
       }
     } finally {
       announcing = false;
@@ -303,9 +318,14 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
         const session = sessionVersion;
         const { runs, overflowed } = heldNews.take();
         for (const [i, run] of runs.entries()) {
-          const answer = walletGateClosed() ? "stale" : await announceReceived(backend, run.walletId, run.txids, LOOKUP_TIMEOUT_MS, false);
+          const lookup = walletGateClosed() ? Promise.resolve("stale" as const) : announceReceived(backend, run.walletId, run.txids, LOOKUP_TIMEOUT_MS, false);
+          const answer = await inTime(lookup);
           if (disposed || session !== sessionVersion) break;
-          if (answer !== "stale" && answer !== "refused") continue;
+          if (answer === "recorded" || answer === "failed") continue;
+          if (answer === "late" && !walletGateClosed()) {
+            void holdRefused(run, session, lookup);
+            continue;
+          }
           // Locked again: what is left waits for the next unlock.
           heldNews.holdOlder(oldestFirst(runs.slice(i)));
           if (answer === "refused") lockedAlready();
