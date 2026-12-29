@@ -36,7 +36,9 @@ const INCOMING_TYPES: ReadonlySet<string> = new Set(["recvWithAddress", "recvFro
 /** Whether a notice row is money somebody paid the wallet. */
 export const isReceivedPayment = (row: TxNoticeRow): boolean => row.amount > 0 && !row.coinjoinInternal && INCOMING_TYPES.has(row.txType);
 
-let list: readonly ReceivedPayment[] = [];
+let list: readonly (ReceivedPayment & { order: number })[] = [];
+let lookupOrder = 0;
+export const nextLookupOrder = () => lookupOrder++;
 /** Bumped by each lock (`sealReceived`): a lookup begun before it records nothing. */
 let generation = 0;
 /** What the bell knew of a payment when the vault locked, by `walletId:id`: not its amount or
@@ -49,7 +51,7 @@ const changed = () => listeners.forEach((l) => l());
 
 /** Keeps the payments among `rows` that are new, newest first, and tells `onReceived` listeners
  * unless `announce` is false (payments that came while the wallet was locked). */
-export function recordReceived(walletId: string, rows: readonly TxNoticeRow[], now: number = Date.now(), announce = true): ReceivedPayment[] {
+export function recordReceived(walletId: string, rows: readonly TxNoticeRow[], now: number = Date.now(), announce = true, order = nextLookupOrder()): ReceivedPayment[] {
   const fresh = rows
     .filter(isReceivedPayment)
     .map((r): ReceivedPayment => {
@@ -60,7 +62,8 @@ export function recordReceived(walletId: string, rows: readonly TxNoticeRow[], n
     .filter((p) => !list.some((q) => q.walletId === walletId && q.id === p.id));
   for (const p of fresh) sealed.delete(`${walletId}:${p.id}`);
   if (fresh.length === 0) return [];
-  list = [...fresh, ...list].slice(0, MAX_KEPT);
+  const batch = fresh.map((p) => ({ ...p, order }));
+  list = [...batch, ...list].sort((a, b) => b.order - a.order).slice(0, MAX_KEPT);
   changed();
   if (announce) for (const f of announced) f(fresh);
   return fresh;
@@ -94,6 +97,7 @@ export async function announceReceived(
   txids: string[],
   timeoutMs: number = LOOKUP_TIMEOUT_MS,
   announce = true,
+  order = nextLookupOrder(),
 ): Promise<"recorded" | "stale" | "refused" | "failed"> {
   const began = generation;
   let open = true;
@@ -107,7 +111,7 @@ export async function announceReceived(
   try {
     const rows = await backend.txNotices(walletId, txids);
     if (began !== generation) return "stale";
-    recordReceived(walletId, rows, Date.now(), announce);
+    recordReceived(walletId, rows, Date.now(), announce, order);
     return "recorded";
   } catch (e) {
     if (began !== generation) return "stale";
