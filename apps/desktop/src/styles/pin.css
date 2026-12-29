@@ -151,8 +151,8 @@
   direction: ltr;
 }
 
-/* Its sheet still slides in (components/sheetArrival.ts): no key is where a finger expects it. */
-.sheet[data-arriving] .pin-key {
+/* Its sheet still slides in, or goes back after a drag (components/sheetArrival.ts): no key is where a finger expects it. */
+.sheet[data-arriving] :is(.pin-key, .amount-key) {
   pointer-events: none;
 }
 
