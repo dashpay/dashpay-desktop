@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { LANGUAGES } from "../../src/i18n";
-import { andRead, IDENTITY_ONLY_CREDITS, lockFinishesAndIsFound, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "../dashpay";
+import { andRead, IDENTITY_ONLY_CREDITS, lockFinishesAndIsFound, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, voteLeftOpen, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "../dashpay";
 import { fontsReady, trackPageErrors } from "../helpers";
 import { horizontalOverflow, openPhone, settle, tab } from "./phone";
 
@@ -57,6 +57,16 @@ test("a move into Shielded that waits for the user's Finish is said, in the room
   await expect(page.getByTestId("join-create")).toHaveCount(0);
   await page.getByTestId("join-finish").tap();
   await expect(page.getByTestId("balance-info-sheet").getByTestId("pending-finish")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("a vote Platform left open for good has ended, on a phone's Home too", async ({ page }) => {
+  const errors = trackPageErrors(page);
+  await openPhone(page, "dashpay-contest-pending");
+  await voteLeftOpen(page);
+  await expect(page.getByText("Voting has ended without a result.", { exact: true }).first()).toBeVisible();
+  for (const wrong of ["Invalid Date", "are deciding"]) await expect(page.getByText(wrong)).toHaveCount(0);
+  expect(await horizontalOverflow(page)).toEqual([]);
   expect(errors).toEqual([]);
 });
 
