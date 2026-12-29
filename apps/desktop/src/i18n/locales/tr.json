@@ -3912,6 +3912,7 @@
   "masternodes.myMasternodes.importKeys.added": {"one":"{count} anadüğüm için anahtarlar eklendi.","other":"{count} anadüğüm için anahtarlar eklendi."},
   "masternodes.myMasternodes.importKeys.already": {"one":"{count} anahtar zaten eklenmişti.","other":"{count} anahtar zaten eklenmişti."},
   "masternodes.myMasternodes.importKeys.busy": "Her anahtar denetleniyor…",
+  "masternodes.myMasternodes.importKeys.count": {"one":"{count} anahtar","other":"{count} anahtar"},
   "masternodes.myMasternodes.importKeys.done": "Bitti",
   "masternodes.myMasternodes.importKeys.empty": "En az bir özel anahtar yapıştırın.",
   "masternodes.myMasternodes.importKeys.file": "Dosya seç",

@@ -61,13 +61,14 @@ function psbt(lock: Partial<LockStatus> = { encrypted: false }, walletId: string
 }
 
 describe("PSBT (QT-076…079)", () => {
-  it("says that the wallet is catching up when signing is refused during a rescan", async () => {
-    for (const [code, text] of [
-      ["rescan_in_progress", "The wallet is catching up with the network. Try again once it has finished."],
-      ["rescan_interrupted", "A rescan was interrupted. Run it again first."],
+  it("explains why a rescan blocks signing and allows a retry", async () => {
+    for (const [error, text] of [
+      [appError("rescan_in_progress"), "The wallet is catching up with the network. Try again once it has finished."],
+      [appError("rescan_interrupted"), "A rescan was interrupted. Run it again first."],
+      [appError("tx_action_refused", { kind: "txAction", refusal: "rescanFirst", walletId: null }), "Your Dash is held until a check finishes. Run Rescan from the wallet's birth in Repair."],
     ] as const) {
       const { m, api } = psbt();
-      api.signPsbt.mockRejectedValueOnce(appError(code));
+      api.signPsbt.mockRejectedValueOnce(error);
       await m.loadText(UNSIGNED);
       await m.sign();
       expect(m.error).toBe(text);

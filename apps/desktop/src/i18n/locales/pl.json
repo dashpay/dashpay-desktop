@@ -3912,6 +3912,7 @@
   "masternodes.myMasternodes.importKeys.added": {"one":"Dodano klucze {count} masternoda.","few":"Dodano klucze {count} masternodów.","many":"Dodano klucze {count} masternodów.","other":"Dodano klucze {count} masternoda."},
   "masternodes.myMasternodes.importKeys.already": {"one":"{count} klucz był już dodany.","few":"{count} klucze były już dodane.","many":"{count} kluczy było już dodanych.","other":"{count} klucza było już dodane."},
   "masternodes.myMasternodes.importKeys.busy": "Sprawdzanie każdego klucza…",
+  "masternodes.myMasternodes.importKeys.count": {"one":"{count} klucz","few":"{count} klucze","many":"{count} kluczy","other":"{count} klucza"},
   "masternodes.myMasternodes.importKeys.done": "Gotowe",
   "masternodes.myMasternodes.importKeys.empty": "Wklej co najmniej jeden klucz prywatny.",
   "masternodes.myMasternodes.importKeys.file": "Wybierz plik",
