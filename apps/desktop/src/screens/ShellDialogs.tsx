@@ -8,6 +8,7 @@ import { ui, useClearTextGuard } from "../app/ui";
 import { DashButton } from "../components/basics";
 import { Sheet } from "../components/sheet";
 import { useT } from "../i18n";
+import { useEmptied } from "../app/emptiedField";
 
 const close = () => ui.set({ dialog: null });
 
@@ -20,6 +21,7 @@ export function OpenUriSheet({ network }: { network: string }) {
   const [problem, setProblem] = useState<string | null>(null);
   // An invitation link carries its key.
   const mask = useClearTextGuard(text !== "");
+  const field = useEmptied<HTMLInputElement>(text);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const why = await openLinkText(backend, network, text);
@@ -31,6 +33,7 @@ export function OpenUriSheet({ network }: { network: string }) {
         <div className="form-field">
           <label htmlFor={id}>{tr("app.openUri.field")}</label>
           <input
+            ref={field}
             id={id}
             className={`mono ${mask}`}
             data-testid="open-uri-input"
