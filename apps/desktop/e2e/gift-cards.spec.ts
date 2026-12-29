@@ -1397,3 +1397,28 @@ test("a gift card asked for from its payment opens over a purchase left open, an
   await showCard(page);
   await cardShown(page);
 });
+
+test("a gift card asked for from its payment asks for the sign-in over a purchase left open", async ({ page }) => {
+  await boughtFromCtx(page, "light");
+  await page.evaluate(() => void Object.assign(window.__dwFixture!.world.ctxGiftCards!.orders[1], { status: "unpaid", txid: null, paid: false }));
+  await showCard(page);
+  await cardShown(page);
+  await page.getByTestId("gift-order-ctx-order-2").click();
+  await page.getByRole("button", { name: "Buy again" }).click();
+  await expect(page.getByTestId("gift-purchase-pane")).toBeVisible();
+  await openPayment(page);
+  await page.evaluate(() => void (window.__dwFixture!.world.ctxGiftCards!.account = { kind: "signedOut" }));
+  await showCard(page);
+  await expect(page.getByTestId("gift-purchase-pane")).toHaveCount(0);
+  await expect(page.getByTestId("ctx-account-panel")).toBeVisible();
+});
+
+test("a no to another seller keeps the gift card asked for from its payment", async ({ page }) => {
+  await page.addInitScript(() => ["ctx", "piggy", "bitrefill"].forEach((s) => localStorage.setItem(`dw.services.agreed.${s}`, "1")));
+  await boughtFromCtx(page, "light", { extra: "&services=ask" });
+  const late = await page.evaluateHandle(() => window.__dwFixture!.hold("ctx_gift_card_account"));
+  await showCard(page);
+  await page.getByTestId("gift-services").getByRole("button", { name: "Close", exact: true }).click();
+  await late.evaluate((release) => release());
+  await cardShown(page);
+});

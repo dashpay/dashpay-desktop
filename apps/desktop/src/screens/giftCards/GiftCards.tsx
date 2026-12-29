@@ -486,14 +486,16 @@ export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet:
   const asked = useUi((s) => s.giftOrder);
   const askedOrder = asked && c.orders.find((o) => o.provider === asked.seller && o.id === asked.id);
   const step = asked && askedCard(!!askedOrder, c.asked[asked.seller]);
+  const unagreed = asked !== null && !c.asked[asked.seller].agreed;
   useEffect(() => {
-    if (asked) setRefused(false);
-  }, [asked]);
+    if (!asked) return;
+    setAgain(null);
+    if (unagreed) setRefused(false);
+  }, [asked]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (step === "signIn") setAccounts(true);
     if (step === "open" && askedOrder) {
       setAccounts(false);
-      setAgain(null);
       setActive(activeOrder(askedOrder));
     }
     if (step === "open" || step === "gone") forgetAsked();
@@ -518,7 +520,7 @@ export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet:
       sellers={sellers}
       onAgreed={() => undefined}
       onClose={() => {
-        forgetAsked();
+        if (unagreed) forgetAsked();
         if (none) onBack();
         else setRefused(true);
       }}
@@ -590,7 +592,10 @@ export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet:
                       className={`gift-order-row${selected ? " is-selected" : ""}`}
                       aria-pressed={selected}
                       data-testid={`gift-order-${order.id}`}
-                      onClick={() => setActive(activeOrder(order))}
+                      onClick={() => {
+                        forgetAsked();
+                        setActive(activeOrder(order));
+                      }}
                     >
                       {matched ? (
                         <MerchantLogo walletId={walletId} networkDir={network.dirName} merchant={matched} piggySignedIn={c.piggySignedIn} piggyCatalogReady={c.piggyCatalogReady} />

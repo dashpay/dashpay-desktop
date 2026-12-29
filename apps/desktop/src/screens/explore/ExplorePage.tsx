@@ -86,7 +86,7 @@ export function ExplorePage({ wallet, network }: { wallet: WalletSummary; networ
           onBack={closeMyCards}
           onOtherStore={() => {
             setReopen((r) => ({ run: (r?.run ?? 0) + 1, everything: true }));
-            setMyCards(false);
+            closeMyCards();
             setTab("spend");
           }}
         />
