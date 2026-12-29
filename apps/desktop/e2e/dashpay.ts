@@ -259,6 +259,9 @@ export async function shieldAsksForFinish(page: Page) {
   await shieldedEvent(page);
 }
 
+/** The scan goes on: what landed in Shielded is not found there yet. */
+export const stillUnfound = (page: Page) => page.evaluate(() => void (window.__dwFixture!.world.pending.shielded!.refreshUntil = Date.now() + 3_600_000));
+
 /** What Platform names as the end of a vote whose winner it could not settle, in seconds (i64::MAX ms). */
 export const LEFT_OPEN = 9_223_372_036_854_775;
 
