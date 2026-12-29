@@ -571,12 +571,18 @@ async fn notify(
     let Some((url, body)) = payment_body(session, open, wallet, transaction).await else {
         return Bip70Ack::NoPaymentUrl;
     };
-    let Ok(Some(post)) = session.hand_to_seller(wallet, txid).await else {
+    let Some(post) = handed_to_seller(session, wallet, txid).await else {
         return Bip70Ack::NotAcknowledged;
     };
     let ack = post_payment(state.bip70.transport(), &url, body).await;
     post.end(matches!(ack, Bip70Ack::Acknowledged { .. })).await;
     ack
+}
+
+/// [`NetworkSession::hand_to_seller`]; none also when that fails, which is logged.
+pub(crate) async fn handed_to_seller(session: &Arc<NetworkSession>, wallet: dw_engine::WalletId, txid: &str) -> Option<dw_engine::SellerPost> {
+    let post = session.hand_to_seller(wallet, txid).await;
+    post.inspect_err(|error| tracing::warn!(%wallet, txid, %error, "a payment is not handed to its seller")).ok()?
 }
 
 /// The `Payment` for a broadcast transaction (it, the merchant data and a

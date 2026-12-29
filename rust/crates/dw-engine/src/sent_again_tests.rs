@@ -102,7 +102,7 @@ fn lock_heard(session: &NetworkSession, tx: &Transaction) {
 }
 
 /// Whether the app has `txid` stored as sent, and as abandoned.
-fn marks(session: &NetworkSession, id: WalletId, txid: Txid) -> (bool, bool) {
+pub(super) fn marks(session: &NetworkSession, id: WalletId, txid: Txid) -> (bool, bool) {
     let appdb = &session.live().unwrap().appdb;
     let sent = crate::tx_actions::load_sent(appdb, id)
         .0

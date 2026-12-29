@@ -444,7 +444,7 @@ pub(super) async fn post_pending(state: &AppState, wallet_id: &str, order_id: &s
         if recorded != pending.txid {
             return None;
         }
-        let post = context.session.hand_to_seller(parse_wallet_id(wallet_id).ok()?, &recorded).await.ok()??;
+        let post = bip70::handed_to_seller(&context.session, parse_wallet_id(wallet_id).ok()?, &recorded).await?;
         let claimed = PendingPayment {
             posts: pending.posts + 1,
             next_at: super::super::now() + wait(pending.posts),

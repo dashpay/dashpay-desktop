@@ -7,8 +7,10 @@ use dashcore::Transaction;
 use dw_vault::{Credential, GrantPurpose};
 
 use super::mempool;
-use super::own_spend_disk_tests::{COIN, change_of, own_scripts, start_offline_spv, wait_stored};
-use super::sent_again_tests::{Handed, Wallet};
+use super::own_spend_disk_tests::{
+    COIN, change_of, eventually, own_scripts, start_offline_spv, wait_stored,
+};
+use super::sent_again_tests::{Handed, Wallet, marks};
 use crate::history::TxStatusKind::{Abandoned, Unconfirmed};
 use crate::send::CoinSource;
 use crate::tx_actions::TxActionRefusal;
@@ -126,6 +128,83 @@ fn a_late_confirmation_ends_the_abandon() {
     drop(session);
     for when in ["confirmed", "a start", "another start"] {
         wallet.assert_waits(&tx, when);
+        wallet.restart();
+    }
+}
+
+/// An abandon chosen while a late confirmation is being stored comes after it, and stays.
+#[test]
+fn an_abandon_beside_a_late_confirmation_comes_after_it() {
+    let wallet = wallet();
+    let (engine, id) = (&wallet.engine, wallet.id);
+    let tx = wallet.waiting(0);
+    let post = wallet.post(&tx).unwrap();
+    let session = wallet.session();
+    // The app waits for this seller no longer.
+    engine.block_on(session.sellers_answer([(id, tx.txid())].iter()));
+    let pause = Arc::new(crate::coins::TestPause::default());
+    let _release = crate::held_writes::ReleaseOnDrop(Arc::clone(&pause));
+    let confirmed =
+        (session.rt).spawn(crate::coins::HOLD_APPDB_JOB.scope(Arc::clone(&pause), post.end(true)));
+    assert!(pause.wait_reached(Duration::from_secs(20)));
+    let waits = session.abandon_gate(id).try_read_owned().is_err();
+    let (s, txid) = (Arc::clone(&session), tx.txid());
+    let mut abandon = (session.rt).spawn(async move { s.abandon_transaction(id, txid).await });
+    if !waits {
+        let done = engine.block_on(&mut abandon).unwrap();
+        assert!(done.is_ok(), "{done:?}");
+    }
+    pause.release.notify_one();
+    engine.block_on(confirmed).unwrap();
+    if waits {
+        let done = engine.block_on(&mut abandon).unwrap();
+        assert!(done.is_ok(), "{done:?}");
+    }
+    assert!(marks(&session, id, txid).1, "stored as abandoned");
+    drop(session);
+    wallet.scan();
+    wallet.assert_abandoned(&tx, "after the confirmation");
+    wallet.restart();
+    wallet.assert_abandoned(&tx, "a start later");
+}
+
+/// An abandon of the payment before it, chosen meanwhile, finds the confirmed one waiting
+/// again, and takes both.
+#[test]
+fn an_abandon_of_the_payment_before_a_late_confirmed_one_takes_both() {
+    let wallet = wallet();
+    let (engine, id) = (&wallet.engine, wallet.id);
+    let (first, later) = with_a_later_payment(&wallet);
+    let later = later();
+    let post = wallet.post(&later).unwrap();
+    let session = wallet.session();
+    // It waits as long as the app does for this seller, and goes through.
+    let abandon = session.abandon_transaction(id, later.txid());
+    engine.block_on(abandon).unwrap();
+    assert_eq!(wallet.row(&first), Some(Unconfirmed));
+    let pause = Arc::new(crate::coins::TestPause::default());
+    let _release = crate::held_writes::ReleaseOnDrop(Arc::clone(&pause));
+    let confirmed =
+        (session.rt).spawn(crate::coins::HOLD_APPDB_JOB.scope(Arc::clone(&pause), post.end(true)));
+    assert!(pause.wait_reached(Duration::from_secs(20)));
+    let gate = session.abandon_gate(id);
+    let before = Arc::strong_count(&gate);
+    let (s, txid) = (Arc::clone(&session), first.txid());
+    let abandon = (session.rt).spawn(async move { s.abandon_transaction(id, txid).await });
+    eventually("the abandon waits for the gate", || {
+        Arc::strong_count(&gate) > before
+    });
+    pause.release.notify_one();
+    engine.block_on(confirmed).unwrap();
+    engine.block_on(abandon).unwrap().unwrap();
+    drop(session);
+    wallet.scan();
+    for when in ["now", "a start later"] {
+        for tx in [&first, &later] {
+            assert_eq!(wallet.row(tx), Some(Abandoned), "{when}");
+            assert!(marks(&wallet.session(), id, tx.txid()).1, "{when}: stored");
+        }
+        wallet.assert_free_but(&[], 0, when);
         wallet.restart();
     }
 }

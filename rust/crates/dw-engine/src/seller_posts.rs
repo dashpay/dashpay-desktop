@@ -186,9 +186,10 @@ impl NetworkSession {
     }
 
     /// The seller confirmed the payment `txid` after an abandon no longer waited for that: it
-    /// waits again if it is abandoned, or once that abandon has it.
+    /// waits again if it is abandoned, or once that abandon has it. No other abandon begins
+    /// before the payment is stored and shows so.
     async fn seller_has(self: &Arc<Self>, (wallet, txid): Payment) {
-        drop(self.abandon_gate(wallet).write_owned().await);
+        let _abandon = self.abandon_gate(wallet).write_owned().await;
         match self.ends_its_abandon(wallet, txid).await {
             Ok(Some(again)) => self.waits_again(wallet, again).await,
             Ok(None) => {}
