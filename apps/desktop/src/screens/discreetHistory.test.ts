@@ -90,6 +90,7 @@ describe("Home's rows while balances are hidden (DP3-07 D8)", () => {
     ["a send labelled as an unshield is", { txType: "sendToAddress", category: "sent", amount: -5_000_000, label: "Unshield" }, "Sent"],
     ["a username's registration", { txType: "assetLock", category: "platform", amount: -5_000_000, label: null, purpose: { kind: "usernameRegistration", username: "alice" } }, "Identity created"],
     ["a move to Shielded", { txType: "assetLock", category: "platform", amount: -5_000_000, label: null, purpose: { kind: "shield" } }, "Shield"],
+    ["a username paid from Platform", { txid: `platform:toIdentity:register-42-${TO}`, address: null, label: null, txType: "sendToOther", category: "platform", amount: -5_000_000 }, "Top Up"],
     ["what Platform saw arrive", { txid: `platform:incoming:seen-1200000-${TO}`, address: TO, label: null }, "Received"],
   ];
   it.each(rows)("%s: says what it is, and nothing of whom, where or how much", (_, over, title) => {
