@@ -213,7 +213,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     const amountRow = page.getByTestId("topup-quote").locator(".detail-row").first().locator(".detail-value");
     await expect(amountRow).toHaveText(/^\d[\d.]* tDASH$/);
     const amount = (await amountRow.innerText()).trim();
-    await expect(page.getByTestId("topup-quote")).toHaveAttribute("data-step-summary", `Top up ${amount}`);
+    await expect(page.getByTestId("topup-quote")).toHaveAttribute("data-step-summary", `Top Up ${amount}`);
     await expect(page.getByTestId("topup-platform-message")).toContainText(`with ${amount} from Platform?`);
     await expect(sheet(page)).not.toContainText("#.##");
     expect(errors).toEqual([]);
