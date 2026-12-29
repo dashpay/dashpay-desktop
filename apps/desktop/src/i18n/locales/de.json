@@ -1723,7 +1723,7 @@
   "dashpay.registration.startError.fundingUnknownWaitLong": "Die Zahlung der früheren Registrierung kann noch durchgehen. Versuche es in {wait} erneut.",
   "dashpay.registration.startError.grantExceeded": "Die Gebühr lag über dem, was du genehmigt hast. Versuche es erneut.",
   "dashpay.registration.startError.hasUsername": "Diese Wallet hat bereits einen Benutzernamen.",
-  "dashpay.registration.startError.identityFound": "Diese Wallet hat bereits eine DashPay-Identität, erstellt in einer anderen App oder vor der Wiederherstellung der Wallet.",
+  "dashpay.registration.startError.identityFound": "Diese Wallet hat bereits eine DashPay-Identität, die in einer anderen App oder vor der Wiederherstellung der Wallet erstellt wurde.",
   "dashpay.registration.startError.identityOutOfReach": "Mit dieser Wiederherstellungsphrase wurde schon eine DashPay-Identität bezahlt, die sich hier nicht öffnen lässt. Du kannst trotzdem eine neue erstellen, zahlst dann aber erneut.",
   "dashpay.registration.startError.identityOutOfReachClaim": "Zu dieser Wiederherstellungsphrase gibt es bereits eine DashPay-Identität, die sich hier nicht öffnen lässt. Du kannst die Einladung trotzdem nutzen, um eine neue zu erstellen.",
   "dashpay.registration.startError.identityUnchecked": "Es konnte nicht geprüft werden, ob diese Wallet bereits eine DashPay-Identität hat. Versuche es erneut.",

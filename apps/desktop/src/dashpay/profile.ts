@@ -70,12 +70,6 @@ export const PROFILE_COPY = withTable(
     }),
     request: withTable(pr("request", ["instantLine", "readFailed", "retry", "votingLink", "votesFor", "others", "block", "abstain"]), {
       title: (label: string) => COPY.voting.title(label),
-      get deciding() {
-        return COPY.voting.deciding;
-      },
-      get notify() {
-        return COPY.voting.notify;
-      },
       temporary: (name: string) => COPY.voting.temporary(name),
       get instant() {
         return REG_COPY.name.instantTitle;

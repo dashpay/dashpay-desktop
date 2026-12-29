@@ -237,12 +237,10 @@ export function privacyStep(i: PayWithInputs): PrivacyStep {
     const rows = funds === "yes" ? [platform] : funds === "unknown" ? [core, platform] : [core];
     return { kind: "sources", rows: [...unread, ...rows], preselect: null, platform: null };
   }
-  const coreAlone = corePays && i.core !== null ? "core" : null;
-  if (!shieldedLive) return { kind: "sources", rows: [core], preselect: coreAlone, platform: advanced };
   if (tip) return { kind: "tip", tip, corePays, shieldFirst: tip.kind !== "resting" && tip.kind !== "arriving" && tip.kind !== "finish" && tip.kind !== "pool", platform: advanced };
   const canPay = shielded.reason === null;
   const rows = canPay ? [shielded, core] : [...unread, core];
-  return { kind: "sources", rows, preselect: canPay ? "shielded" : rows.length === 1 ? coreAlone : null, platform: advanced };
+  return { kind: "sources", rows, preselect: canPay ? "shielded" : rows.length === 1 && i.core !== null ? "core" : null, platform: advanced };
 }
 
 /** Heading and lead line for `PrivacyStep`: when Shielded is not offered at all, drop the privacy pitch. */
