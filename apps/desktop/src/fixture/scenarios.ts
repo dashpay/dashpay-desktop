@@ -311,6 +311,8 @@ export interface World {
   bitrefillNoBarcode?: boolean;
   /** Bitrefill refuses an order and reading one, with these words of its own (empty: none). */
   bitrefillRefusal?: string;
+  /** The currency Bitrefill orders were made in, when the product has another one by now (giftCards.ts). */
+  bitrefillOrderCurrency?: string;
   /** PiggyCards refuses the stored password (giftCards.ts), so signing in emails a new code. */
   giftCardPasswordRefused?: boolean;
   /** A paid PiggyCards card carries a code and PIN as long as some issuers' (a window shows them whole). */
