@@ -13,6 +13,7 @@
 # - ui-playwright-webkit: Playwright WebKit (3 shards) plus Chromium visual baselines (e2e/visual.spec.ts)
 #   and the fixture guard negative control;
 # - phone-ui: the phone layout's Playwright suite, all three projects (phone-ui.yml);
+# - tauri-regtest: the real app under Xvfb against a dashd regtest node: onboarding, Settings and Tools;
 # - deep-links: on Linux, macOS and Windows, the packaged app registers dash:, pay:, dashwallet:,
 #   dashpay: and dash-key:, and OS-opened links reach the running app and route (ci/github/deep-links.sh);
 # - macos: engine tests (`cargo test --workspace`) on macos-latest;
@@ -478,6 +479,99 @@ jobs:
       projects: iphone-webkit android-chromium iphone-chromium
       shards: '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]'
 
+  tauri-regtest:
+    name: Tauri E2E against dashd (onboarding, settings, tools)
+    needs: decide
+    if: ${{ needs.decide.outputs.run == 'true' }}
+    runs-on: ubuntu-24.04
+    # About 40 minutes, 27 of them the build; the three flows take 3 to 4 together.
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        working-directory: .
+        run: ci/github/linux-free-disk.sh
+      - name: Linux packages (WebKitGTK, its WebDriver, Xvfb, xdotool)
+        uses: ./.github/actions/linux-host-deps
+      # Only that toolchain, as in the regtest job, whose cache this one restores too.
+      - name: Rust toolchain (rust-toolchain.toml)
+        working-directory: rust
+        run: ../ci/github/rust-toolchain-only.sh
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: rust -> target
+          shared-key: ci-${{ runner.os }}
+          save-if: false
+      - uses: ./.github/actions/pinned-sources
+      # Saved by ci.yml's e2e-tauri-linux.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/tauri-driver
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+          key: tauri-driver-${{ runner.os }}-${{ runner.arch }}-2.1.0
+      - name: tauri-driver
+        run: env -u CARGO_TARGET_DIR cargo install tauri-driver --version 2.1.0 --locked
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      # Saved by the regtest job.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/dwd-dashcore
+          key: dashcore-${{ runner.os }}-${{ hashFiles('regtest/scripts/fetch-dashcore.sh') }}
+      - name: Dash Core release (verified) and the regtest image
+        working-directory: .
+        run: |
+          sh regtest/scripts/fetch-dashcore.sh "$DASHCORE_DIR"
+          docker compose -f regtest/docker-compose.yml build dashd
+      - name: Build the app and dwcli once
+        id: setup
+        run: |
+          pnpm tauri build --debug --no-bundle
+          cd ../../rust && cargo build -p dwcli --locked
+      - name: Onboarding, lock and recovery
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          DW_E2E_SKIP_BUILD: "1"
+          DW_E2E_OUT: ${{ github.workspace }}/tauri-regtest-out/onboarding
+        run: xvfb-run -a -s "-screen 0 1280x800x24" pnpm e2e:tauri:onboarding
+      - name: Settings
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          DW_E2E_SKIP_BUILD: "1"
+          DW_E2E_OUT: ${{ github.workspace }}/tauri-regtest-out/settings
+        run: xvfb-run -a -s "-screen 0 1280x800x24" pnpm e2e:tauri:settings
+      - name: Tools (Coin Selection, PSBT, Sign/Verify, Repair)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          DW_E2E_SKIP_BUILD: "1"
+          DW_E2E_OUT: ${{ github.workspace }}/tauri-regtest-out/tools
+          DASHD: ${{ github.workspace }}/.dashcore/bin/dashd
+        run: xvfb-run -a -s "-screen 0 1280x800x24" pnpm e2e:tauri:tools
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: tauri-regtest
+          path: tauri-regtest-out/
+          if-no-files-found: warn
+
   deep-links:
     name: Deep links (${{ matrix.os }})
     needs: decide
@@ -712,7 +806,7 @@ jobs:
   report:
     name: Report the nightly's result
     if: ${{ always() && github.event_name == 'schedule' }}
-    needs: [decide, regtest, release-check, fee-bounds, fuzz, kill9, ui-playwright-webkit, phone-ui, deep-links, macos, windows]
+    needs: [decide, regtest, release-check, fee-bounds, fuzz, kill9, ui-playwright-webkit, phone-ui, tauri-regtest, deep-links, macos, windows]
     runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
