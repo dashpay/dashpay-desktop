@@ -185,6 +185,8 @@ const IMPLEMENTED: &[&str] = &[
     "DashPay.shielded_sync_info",
     "DashPay.shielded_sync",
     "DashPay.shielded_receive_address",
+    "DashPay.shielded_fundraising",
+    "DashPay.reveal_shielded_viewing_key",
     "DashPay.shielded_new_address",
     "DashPay.shield_quote",
     "DashPay.shield_payment_quote",
@@ -309,7 +311,8 @@ const FACADE: &[&str] = &[
 /// with their tests (0.2 recovery), the input-0 planner with its tests
 /// (1.0 C1a-1), the credit transfer to an own Platform address with its
 /// tests (1.0 C6a-1), the Shielded-funded identity create (1.0 C4b-2),
-/// the parsers dw-fuzz drives (H-02, `fuzzing` feature), the kill -9
+/// the Shielded balance's fundraising address and viewing key with their
+/// tests, the parsers dw-fuzz drives (H-02, `fuzzing` feature), the kill -9
 /// rows' test folders (H-03), and App Connect's network seam, rules and
 /// tests (1.0 F24).
 const NOT_FACADE: &[&str] = &[
@@ -432,6 +435,9 @@ const NOT_FACADE: &[&str] = &[
     "shielded_dispatch_tests.rs",
     "shielded_disposition_tests.rs",
     "shielded_executed_tests.rs",
+    "shielded_fundraising.rs",
+    "shielded_fundraising_tests.rs",
+    "shielded_fundraising_vector_tests.rs",
     "shielded_history_restart_tests.rs",
     "shielded_import_tests.rs",
     "shielded_invoice.rs",

@@ -42,6 +42,51 @@ export const receive = {
   shielded: {
     title: "Your Shielded address",
   },
+  /** Receive ▸ Shielded: sets up a public fundraiser page (another site), which needs an address and the viewing key. */
+  fundraising: {
+    title: "Set up a fundraiser",
+    /** Under the title on the row that opens it. */
+    note: "Show what you raised, not who gave",
+    intro: "A public fundraiser page shows how much has come in. For that it needs a viewing key, which lets anyone see what this wallet's Shielded balance receives.",
+    loading: "Getting the fundraiser's address",
+    /** No scan has completed since the app started: whether the wallet was used is not known yet. */
+    checking: "Checking whether this wallet's Shielded balance has been used before. If it has, its past payments will be public too.",
+    /** The last scan failed; the wallet tries again by itself. */
+    unchecked: "Couldn't check whether this wallet's Shielded balance has been used before. If it has, its past payments will be public too. The wallet keeps trying.",
+    /** Dash only: past token payments are not known here, and the next step says that they show. */
+    unused: "No Dash has come into this wallet's Shielded balance before. Keep the wallet for the fundraiser only.",
+    /** "Change": what a payment out of Shielded brings back to the wallet. */
+    used: {
+      one: "This wallet's Shielded balance has been used before. {count} past payment would be public too, so a separate wallet is better.",
+      other: "This wallet's Shielded balance has been used before. {count} past payments, change included, would be public too, so a separate wallet is better.",
+    },
+    createWallet: "Create a separate wallet",
+    useThis: "Use this wallet",
+    terms: {
+      title: "What the viewing key shows",
+      receives: "Everything you receive",
+      receivesText: "The amount, time and message of every payment and token that reaches this wallet's Shielded balance, at any of its addresses, past and future.",
+      spends: "When you spend",
+      spendsText: "People see the change each payment out of Shielded leaves you, which can show how much you sent. Moves between Shielded and your other balances or a regular Dash address are public and can be tied to you.",
+      addresses: "Which addresses are yours",
+      addressesText: "Anyone who has another of this wallet's Shielded addresses can tell the fundraiser is yours.",
+      private: "Not who gave",
+      privateText: "Donors who pay from a Shielded balance stay anonymous, and so do the Shielded addresses you pay. Nobody can spend your money with the key.",
+      forever: "You can't take it back",
+      foreverText: "Once the key is public, it shows all of this for good.",
+    },
+    confirm: "Confirm it's you to see the address and the viewing key.",
+    show: "Show address and key",
+    showing: "Opening…",
+    protectionFailed: "DashPay Desktop could not keep this window out of screenshots and screen sharing, so it will not show the viewing key until it can.",
+    "protectionFailed@mobile": "DashPay Desktop could not keep this screen out of screenshots and screen sharing, so it will not show the viewing key until it can.",
+    ready: "Copy both to your fundraiser page. What people give arrives in this wallet's Shielded balance.",
+    address: "Fundraiser address",
+    copyAddress: "Copy address",
+    key: "Viewing key",
+    copyKey: "Copy viewing key",
+    again: "You can open this again at any time. The address and the key stay the same.",
+  },
   /** A payment to the code on show, said in its place on a phone. */
   moment: {
     title: "Payment received",

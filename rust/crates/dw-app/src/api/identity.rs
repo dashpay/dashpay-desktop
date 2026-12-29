@@ -47,9 +47,9 @@ use self::send_route::{SendRouteQuote, SendRouteSource, SendRouteView};
 pub(crate) use self::shielded::FinishReviewData;
 use self::shielded::{
     EarlierPayment, FundAmount, MixedShieldQuote, MovePurposeName, PaymentArrival, ShieldOutcome, ShieldPayee, ShieldQuote, ShieldedActivity,
-    ShieldedAddress,
+    ShieldedAddress, ShieldedFundraising,
     ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind,
-    ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedStatus, ShieldedSyncInfo, StuckShieldFunding,
+    ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedStatus, ShieldedSyncInfo, ShieldedViewingKey, StuckShieldFunding,
     UnshieldToPlatformOutcome,
 };
 use self::startup::{
@@ -1270,6 +1270,26 @@ commands! {
     fn shielded_receive_address(state, wallet_id: String) -> ShieldedAddress {
         let dashpay = state.dashpay(&wallet_id).await?;
         Ok(dashpay.shielded_receive_address().await?.into())
+    }
+
+    /// The Shielded balance's fundraising address (diversifier index 1)
+    /// and how many notes the balance has received (`null` while checking).
+    #[facade("DashPay::shielded_fundraising")]
+    fn shielded_fundraising(state, wallet_id: String) -> ShieldedFundraising {
+        let dashpay = state.dashpay(&wallet_id).await?;
+        Ok(dashpay.shielded_fundraising().await?.into())
+    }
+
+    /// The Shielded balance's incoming viewing key. Needs a `revealSecret`
+    /// grant, which the call consumes. The result is secret.
+    #[facade("DashPay::reveal_shielded_viewing_key", "Vault::reveal_shielded_viewing_key")]
+    fn reveal_shielded_viewing_key(
+        state,
+        wallet_id: String,
+        grant: String,
+    ) -> ShieldedViewingKey {
+        let dashpay = state.dashpay(&wallet_id).await?;
+        Ok(dashpay.reveal_shielded_viewing_key(grant).await?.into())
     }
 
     /// Another address of the same Shielded balance, for Receive's New address.
