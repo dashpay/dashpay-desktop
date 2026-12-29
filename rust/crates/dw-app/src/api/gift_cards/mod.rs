@@ -2459,9 +2459,10 @@ commands! {
     /// Pays a CardsRelay order's Shielded invoice, once, under a
     /// `platformOp` grant of its quote. `invoice` is the one the user
     /// reviewed: refused, the grant unused, unless the order still asks for it.
+    /// `progress_id`: the payment's steps are told as `moveProgress` events.
     #[facade("NetworkSession::vault", "Vault::status", "NetworkSession::gift_card_rows", "Vault::open_wallet_data", "NetworkSession::write_gift_card_rows", "Vault::seal_wallet_data", "NetworkSession::invoice_payment", "DashPay::shielded_send", "Engine::rates", "Rates::currencies")]
-    fn cardsrelay_gift_card_pay_shielded(state, wallet_id: String, order_id: String, invoice: GiftInvoice, grant: String) -> BroadcastOutcome {
-        cardsrelay_commands::cardsrelay_pay_shielded(&state, &wallet_id, order_id, &invoice, grant).await
+    fn cardsrelay_gift_card_pay_shielded(state, wallet_id: String, order_id: String, invoice: GiftInvoice, grant: String, progress_id: Option<u32>) -> BroadcastOutcome {
+        cardsrelay_commands::cardsrelay_pay_shielded(&state, &wallet_id, order_id, &invoice, grant, progress_id).await
     }
 
     // --- Bitrefill gift card commands ---

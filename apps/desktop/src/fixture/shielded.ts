@@ -1345,6 +1345,8 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     const s = ctx.world.pending.shielded!;
     admitEarlier(s, to, tip, acceptEarlier);
     spendGrant(ctx, walletId, grant, BigInt(q.totalCredits));
+    ctx.moveStage?.("shieldedProof");
+    ctx.moveStage?.("platformSubmission");
     const end = endSpend(s, BigInt(q.totalCredits), { kind: "sent", direction: "out", credits, feeCredits: q.feeCredits, counterparty: to, memo, ...(tip && { contact: { ...tip, displayName: null, avatarUrl: null } }) });
     return { credits, balance: s.balance, to, ...end };
   },

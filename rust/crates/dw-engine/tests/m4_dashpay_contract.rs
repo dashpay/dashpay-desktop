@@ -1959,7 +1959,7 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
             dp.stuck_shield_fundings().await.map(drop),
             dp.shield_mixed_coins(s()).await.map(drop),
             dp.shielded_send_quote(s(), 1).await.map(drop),
-            dp.shielded_send(s(), 1, None, s(), Default::default())
+            dp.shielded_send(s(), 1, None, s(), Default::default(), None)
                 .await
                 .map(drop),
             dp.unshield_quote(1, None).await.map(drop),

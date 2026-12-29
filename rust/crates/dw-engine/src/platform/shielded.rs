@@ -1117,11 +1117,12 @@ impl DashPay {
         memo: Option<String>,
         grant: String,
         options: ShieldedSendOptions,
+        progress_id: Option<u32>,
     ) -> Result<ShieldedSpendOutcome, ShieldedError> {
         valid_payee(options.tip.as_ref())?;
         let wallet = self.wallet_id;
         let invoice = options.invoice;
-        on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
+        let call = on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
             let sent = pool::send(
                 &session,
                 wallet,
@@ -1136,6 +1137,9 @@ impl DashPay {
                 super::shielded_invoice::settle_failed(&session, wallet, invoice.key).await;
             }
             sent
+        });
+        move_progress::report(&self.session, wallet, progress_id, call, |outcome| {
+            move_progress::spend_outcome(outcome.state)
         })
         .await
     }

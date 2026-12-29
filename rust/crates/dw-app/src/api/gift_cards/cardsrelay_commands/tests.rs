@@ -1107,7 +1107,7 @@ fn shield_order(demo: &Demo, wallet: WalletId) {
 
 fn pay_reviewed(demo: &Demo, wallet: WalletId, address: &str, duffs: u64) -> Result<super::super::BroadcastOutcome, AppError> {
     let reviewed = GiftInvoice { address: address.into(), duffs };
-    block(cardsrelay_pay_shielded(&demo.state(), &wallet.to_string(), ORDER_ID.into(), &reviewed, "no-grant".into()))
+    block(cardsrelay_pay_shielded(&demo.state(), &wallet.to_string(), ORDER_ID.into(), &reviewed, "no-grant".into(), None))
 }
 
 fn pay(demo: &Demo, wallet: WalletId) -> Result<super::super::BroadcastOutcome, AppError> {
