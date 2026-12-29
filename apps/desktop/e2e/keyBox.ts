@@ -24,20 +24,11 @@ export async function copyOutside(page: Page, text: string) {
 /** How many rows the box draws its text in, wrapped ones too. */
 export const drawnRows = (page: Page) =>
   page.getByTestId(KEY_BOX).evaluate((el) => {
-    const field = el as HTMLTextAreaElement;
-    const one = field.cloneNode() as HTMLTextAreaElement;
-    one.removeAttribute("id");
-    one.value = "x";
-    field.after(one);
-    const height = (f: HTMLTextAreaElement) => {
-      const { cssText } = f.style;
-      f.style.cssText = "height: 0; min-height: 0; flex: none";
-      const { paddingTop, paddingBottom } = getComputedStyle(f);
-      const text = f.scrollHeight - parseFloat(paddingTop) - parseFloat(paddingBottom);
-      f.style.cssText = cssText;
-      return text;
-    };
-    const rows = height(field) / height(one);
-    one.remove();
+    const { style } = el as HTMLElement;
+    const { cssText } = style;
+    // A row of dots and an empty one can differ in height, as their fonts do.
+    style.cssText = `${cssText}; height: 0; min-height: 0; flex: none; padding-block: 0; line-height: 20px`;
+    const rows = el.scrollHeight / 20;
+    style.cssText = cssText;
     return Math.round(rows);
   });

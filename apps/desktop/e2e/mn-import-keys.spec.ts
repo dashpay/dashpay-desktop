@@ -147,6 +147,10 @@ test("deleting from an empty line into the last one takes only what is selected"
   await page.keyboard.press("Backspace");
   await expect(box(page)).toHaveValue("K1\nK3");
   await expect(count(page)).toHaveText("2 keys");
+  await page.keyboard.press("ControlOrMeta+Z");
+  await expect(box(page)).toHaveValue("K1\n\nK2\nK3");
+  await page.keyboard.press("Backspace");
+  await expect(box(page)).toHaveValue("K1\nK3");
   await page.keyboard.type("z");
   await expect(box(page)).toHaveValue("K1\nzK3");
 });

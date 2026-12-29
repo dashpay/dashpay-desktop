@@ -7,7 +7,7 @@
 // - a deletion from an empty line into the last line takes the rest of that line too.
 
 /** WebKit lays the whole box out again for each line: more lines than this would stall the app. */
-const MAX_LAID_OUT = 200;
+const MAX_LAID_OUT = 100;
 
 const linesOf = (text: string) => text.split(/\r\n?|\n/);
 
@@ -33,7 +33,10 @@ export function keepLines(field: HTMLTextAreaElement): () => void {
     const pasted = "clipboardData" in e ? linesOf(e.clipboardData?.getData("text/plain") ?? "") : [];
     // WebKit's own paste is right, and shows line by line, at the end of the box and with no blank line.
     const pastesWell = pasted.length > MAX_LAID_OUT && field.selectionEnd === field.value.length && !pasted.slice(0, -1).includes("");
-    if (pastesWell) return;
+    if (pastesWell) {
+      if (isAll()) asText = false;
+      return show();
+    }
     field.style.whiteSpace = "pre-wrap";
     setTimeout(show);
   };
@@ -49,26 +52,26 @@ export function keepLines(field: HTMLTextAreaElement): () => void {
     const into = inputType === "insertFromPaste" || inputType === "insertFromDrop";
     const lines = into && data !== null ? linesOf(data).length : 1;
     const { value, selectionStart: from, selectionEnd: to } = field;
-    const swallows = to > from && to < value.length && value[from] === "\n" && (from === 0 || value[from - 1] === "\n") && !value.includes("\n", to);
-    if (swallows) {
-      e.preventDefault();
-      show();
-      // The empty line gets a character that goes with the rest.
-      field.setSelectionRange(from, from);
-      put("-");
-      field.setSelectionRange(from, to + 1);
-      inserting = true;
-      document.execCommand("delete");
-      if (inputType === "insertLineBreak" || inputType === "insertParagraph") document.execCommand("insertLineBreak");
-      inserting = false;
-      if (data) put(data);
-      return;
-    }
+    const swallows = e.cancelable && to > from && to < value.length && value[from] === "\n" && (from === 0 || value[from - 1] === "\n") && !value.includes("\n", to);
     if (lines > MAX_LAID_OUT) asText = heldText = true;
     show();
-    if (lines === 1 || asText) return;
+    if (!swallows && (lines === 1 || asText)) return;
     e.preventDefault();
-    put(data!);
+    if (swallows) {
+      let text = from;
+      while (text < to && value[text] === "\n") text++;
+      inserting = true;
+      field.setSelectionRange(text, to);
+      if (text < to) document.execCommand("delete");
+      for (; text > from; text--) document.execCommand("delete");
+      if (inputType === "insertLineBreak" || inputType === "insertParagraph") document.execCommand("insertLineBreak");
+      inserting = false;
+    }
+    if (!data) return;
+    if (lines === 1 || !asText) return put(data);
+    // Undo loses this one, which is better than a stalled app.
+    field.setRangeText(data, field.selectionStart, field.selectionEnd, "end");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
   };
 
   field.addEventListener("paste", before);
