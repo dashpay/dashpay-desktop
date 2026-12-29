@@ -3,7 +3,7 @@
 // files as they are (type stripping); no other dependency.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { closeSync, openSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { assertCaptureAllowed } from "./flow-secrets.ts";
 
@@ -32,6 +32,29 @@ export async function poll<T>(ms: number, what: string, probe: () => Promise<T |
 }
 
 export const tid = (id: string) => `[data-testid="${id}"]`;
+
+/** `APP`'s processes on this run's session bus. */
+function appProcesses(): string[] {
+  const bus = `DBUS_SESSION_BUS_ADDRESS=${process.env.DBUS_SESSION_BUS_ADDRESS ?? ""}`;
+  return readdirSync("/proc").filter((pid) => {
+    if (!/^\d+$/.test(pid)) return false;
+    try {
+      return readlinkSync(`/proc/${pid}/exe`) === APP && readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(bus);
+    } catch {
+      return false; // another user's, or gone
+    }
+  });
+}
+
+/** Whether `pid` still holds its files and its place on the bus: a zombie no longer does. */
+function running(pid: string): boolean {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return !["Z", "X"].includes(stat.slice(stat.lastIndexOf(")") + 2)[0]!);
+  } catch {
+    return false;
+  }
+}
 
 // ------------------------------------------------------------------ W3C WebDriver client
 
@@ -113,7 +136,13 @@ export class WebDriver {
     writeFileSync(join(this.out, `${name}.png`), Buffer.from(png, "base64"));
   }
 
-  end = () => this.call<null>("DELETE", this.s(""));
+  /** Ends the session and waits for the app's process to end. WebKitWebDriver kills the app and answers without waiting,
+   * and a launch that meets the dying one hands its arguments to it and exits too ("could not start"). */
+  async end(): Promise<void> {
+    const apps = appProcesses();
+    await this.call<null>("DELETE", this.s(""));
+    await poll(TIMEOUT_MS, "the app's process to end", async () => (apps.some(running) ? undefined : true));
+  }
 }
 
 // ------------------------------------------------------------------ secrets into the app

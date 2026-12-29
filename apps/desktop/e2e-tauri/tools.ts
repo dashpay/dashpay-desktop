@@ -207,7 +207,7 @@ async function main() {
     await wd.press(tid("pay-confirm-unsigned"));
     await wd.waitFor(tid("psbt-lines"), "the unsigned PSBT in Tools ▸ PSBT");
     evidence.unsigned = await textOf(tid("psbt-lines"));
-    if (!new RegExp(`Sends ${PAYMENT.replace(".", "\\.")}0+ \\S+ to ${payee}`).test(String(evidence.unsigned))) throw new Error(`the PSBT reads ${evidence.unsigned}`);
+    if (!new RegExp(`Sends ${PAYMENT.replace(".", "\\.")} \\S+ to ${payee}`).test(String(evidence.unsigned))) throw new Error(`the PSBT reads ${evidence.unsigned}`);
     await wd.screenshot("7-psbt-unsigned");
     step(`Pay with these coins → the book's address, ${PAYMENT} DASH → Create Unsigned → PSBT: ${evidence.unsigned}`);
 
