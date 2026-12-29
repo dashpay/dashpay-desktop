@@ -37,6 +37,8 @@ test("a phone's Nearby finds the brand whose card pays at the store searched for
   await page.getByTestId("explore-search").fill("shaw");
   await expect(page.getByTestId("explore-merchant-row")).toHaveCount(1);
   await expect(page.getByTestId("explore-merchant-row")).toContainText("Card works at Shaw's");
+  // Its places are not known: none is counted.
+  await expect(page.getByTestId("explore-location")).not.toContainText("location");
 });
 
 test("Stores names My gift cards on a phone, a row of a tap's size", async ({ page }) => {

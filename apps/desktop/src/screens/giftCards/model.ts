@@ -206,13 +206,14 @@ export interface UnifiedOrder {
 }
 
 /** One brand's card under the names different sellers and the directory give it (read from their US lists on
- * 2026-12-29): the card is the same one, so its sellers share a row. */
+ * 2026-12-29): the card is the same one, so its sellers share a row. No name is the start of the one it stands for:
+ * an order's longer name would be read twice (`orderMatchKey`). */
 const MANUAL_ALIASES: Record<string, string> = {
   "albertsons safeway": "albertsons",
   "amazon com": "amazon",
   "baby gap": "babygap",
   "brinker international": "brinker",
-  "carnival cruise": "carnival cruise lines",
+  "carnival cruise lines": "carnival cruise",
   charitychoice: "charity choice",
   "cracker barrel old country store": "cracker barrel",
   "dominos pizza": "dominos",

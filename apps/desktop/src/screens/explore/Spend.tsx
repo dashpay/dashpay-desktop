@@ -147,6 +147,8 @@ export function SpendTab({
   // later page.
   const sellersJoin = scope !== "nearby" && !activeBounds && filters.payment !== "dash" && !filters.territory;
   const providerRows = catalog.merchants.length > 0 && sellersJoin;
+  // A search anywhere may find a seller's card by the stores it pays at.
+  const sellersListed = sellersJoin || (filters.payment !== "dash" && query.trim() !== "");
   const { favorites } = useGiftFavorites(wallet.walletId, network.dirName);
   const pins = catalog.merchants.length > 0 && filters.payment !== "dash" && !query.trim() && (favorites.size > 0 || catalog.orders.length > 0);
   const stores = useGiftCardStores(net, q, !needsPlace && (providerRows || pins) && storesSellCards);
@@ -168,7 +170,8 @@ export function SpendTab({
   // rows and the count wait for them (a later search keeps the last stores meanwhile).
   const storesPending = providerRows && storesSellCards && stores.isPending;
   const rows = needsPlace ? [] : storesPending ? merged.rows.filter((r) => r.directory) : merged.rows;
-  const total = (list.data?.pages[0]?.total ?? 0) + merged.count;
+  // Listing places, a card known to pay at a chain's stores has none to count.
+  const total = (list.data?.pages[0]?.total ?? 0) + (perLocation ? 0 : merged.count);
   const catalogWait = filters.sort === "discount" && ((catalog.loading && onlineManager.isOnline()) || storesPending);
   const starved = rows.length === 0 && !needsPlace && !catalogWait && !list.isError && list.hasNextPage && !list.isFetching;
   useEffect(() => {
@@ -363,8 +366,8 @@ export function SpendTab({
         </DashButton>
       </div>
     );
-  else if (list.isPending || catalogWait || (rows.length === 0 && (list.hasNextPage || (sellersJoin && catalog.loading && onlineManager.isOnline())))) body = <SkeletonRows />;
-  else if (rows.length === 0 && sellersJoin && catalog.failed.length > 0)
+  else if (list.isPending || catalogWait || (rows.length === 0 && (list.hasNextPage || (sellersListed && catalog.loading && onlineManager.isOnline())))) body = <SkeletonRows />;
+  else if (rows.length === 0 && sellersListed && catalog.failed.length > 0)
     // Without a seller's list, "no matches" would not be known.
     body = (
       <div className="explore-empty card-l1" role="alert" data-testid="explore-sellers-failed">
