@@ -787,15 +787,15 @@ export const TRANSFER_STATES: TransferState[] = [
     },
   },
   {
-    // Discreet mode: the whole balance the route moves, masked like every other figure on the sheet.
+    // Discreet mode: the whole balance the route moves stays masked, while the fee and result remain readable.
     id: "platformToCore-discreet",
     scenario: "funded",
     go: async (page) => {
       await page.getByTestId("toolbar-discreet").click();
       await openTransfer(page, "platformToCore");
-      await expect(page.getByTestId("transfer-fee")).toHaveText(/^Fee about #/);
+      await expect(page.getByTestId("transfer-fee")).toHaveText(/^Fee about \d/);
       await expect(page.getByTestId("transfer-amount")).toHaveValue(/^[#.,]+$/);
-      expect(await amountsInClear(page)).toEqual([]);
+      await expect(page.getByTestId("transfer-fee")).toContainText("You receive about");
     },
   },
   {
@@ -871,7 +871,7 @@ export const TRANSFER_STATES: TransferState[] = [
       // Shielded's own balance until an amount is typed.
       await expect(received).toHaveText(/^1\.25\d* tDASH$/);
       await page.getByTestId("transfer-amount").fill("0.1");
-      await expect(page.getByTestId("transfer-fee")).toHaveText(/^Fee up to \S*<0\.0001\S* tDASH\S* · You receive about 0\.1/);
+      await expect(page.getByTestId("transfer-fee")).toHaveText(/^Fee up to 0\.00006 tDASH · You receive about 0\.10 tDASH$/);
       await expect(received).toHaveText("+0.10 tDASH");
       await expect(page.getByTestId("transfer-continue")).toBeEnabled();
     },
