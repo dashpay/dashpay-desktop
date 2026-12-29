@@ -431,8 +431,9 @@ status belongs to the commit and a stacked pull request at the same commit must 
 or base moves while it reads the file list, it reads again, up to three times. It runs the gate from the pull
 request's base branch (comment runs: the default branch), never from the pull request, and checks out no pull
 request code. `main` requires the status (ruleset `main-reviewed`; not the job, whose run passes on a refusal), and
-only one that GitHub Actions posted counts, so nobody can set it by hand. If an error left it pending, dispatch the
-workflow again. `main` also requires the status `drain-batch`, which only the PO's drain script posts, so a ready pull
+only one that a GitHub Actions run posted counts, not a person's token. A workflow on a branch could still post it,
+which is one reason the drain checks again. If it is missing, stuck pending or out of date, dispatch the workflow from
+`main`. `main` also requires the status `drain-batch`, which only the PO's drain script posts, so a ready pull
 request shows as blocked until the drain merges it. The PO's drain script runs the same `funds-gate.py check
 --sha <head>` from origin/main before every merge and refuses on anything but a pass. That fresh check is the
 authoritative one: a change to `ci/funds-paths.txt` on main does not re-run the status on open pull requests,
