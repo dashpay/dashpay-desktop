@@ -1427,6 +1427,24 @@ describe("a payment while the app locks", () => {
     }
   });
 
+  it.each(["first", "last"])("keeps live payments above the unlock backlog when the live lookup answers %s", async (when) => {
+    const p = await page();
+    const answers = new Map<string, () => void>();
+    p.engine.lookup = (txid) => new Promise<void>((done) => answers.set(txid, done));
+    p.locks();
+    p.paid("a");
+    p.event({ kind: "newTransactions", walletId: "v", txids: ["b"], catchUp: false });
+    p.unlock();
+    await soon();
+    p.paid("c");
+    for (const txid of when === "first" ? ["c", "a", "b"] : ["a", "b", "c"]) {
+      answers.get(txid)!();
+      await soon();
+    }
+    expect(p.bell()).toEqual(["c", "b", "a"]);
+    expect(p.toasts).toEqual(["c"]);
+  });
+
   it("keeps the bell newest first when three failed-lock lookups finish in reverse order", async () => {
     const p = await page();
     vi.useFakeTimers();
