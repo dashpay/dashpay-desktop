@@ -5397,6 +5397,7 @@
   "onboarding.loading": "불러오는 중…",
   "onboarding.options.bip39Hint": "지갑을 만들 때 사용한 경우에만 입력하세요. 지갑 암호 문구가 아닙니다.",
   "onboarding.options.bip39Hint@mobile": "지갑을 만들 때 사용한 경우에만 입력하세요.",
+  "onboarding.options.birthDateBeforeGenesis": "지갑 생성 날짜는 Dash의 첫 번째 블록보다 이전일 수 없습니다.",
   "onboarding.options.birthDateInFuture": "지갑 생성 날짜는 미래일 수 없습니다.",
   "onboarding.options.birthDateMissing": "유효한 지갑 생성 날짜를 입력하거나 “처음부터”를 선택하세요.",
   "onboarding.options.birthDateMissing@mobile": "지갑의 날짜를 선택하거나 처음부터 검색하세요.",

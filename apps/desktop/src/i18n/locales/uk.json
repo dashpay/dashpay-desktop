@@ -5397,6 +5397,7 @@
   "onboarding.loading": "Завантаження…",
   "onboarding.options.bip39Hint": "Лише якщо гаманець створено з ним. Це не парольна фраза гаманця.",
   "onboarding.options.bip39Hint@mobile": "Лише якщо гаманець створено з ним.",
+  "onboarding.options.birthDateBeforeGenesis": "Дата створення гаманця не може бути раніше першого блоку в мережі Dash.",
   "onboarding.options.birthDateInFuture": "Дата створення гаманця не може бути в майбутньому.",
   "onboarding.options.birthDateMissing": "Введіть дійсну дату створення гаманця або виберіть «З самого початку».",
   "onboarding.options.birthDateMissing@mobile": "Вкажіть дату гаманця або шукайте з самого початку.",
