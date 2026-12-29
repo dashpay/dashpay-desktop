@@ -5,39 +5,23 @@ import { shieldedReadinessKey, type ReadinessRead } from "../dashpay/queries";
 import { navigate } from "../app/ui";
 import { useModel } from "../onboarding/model";
 import { fundFor } from "../platform/fund";
-import { arrivingShields, gainOf, onShieldArrivals, shieldArrivals } from "../shielded/arrivals";
+import { arrivingShields, onShieldArrivals, shieldArrivals } from "../shielded/arrivals";
 import { shieldedFor } from "../shielded/flow";
 import { paysOther, pendingFinisherFor } from "./pendingFinish";
 
-const useFinisher = (walletId: string) => {
+/** The wallet's Dash on its way into Shielded that its Shielded balance lacks (duffs), `null` when there is none:
+ * `arriving` by itself, `toFinish` with the moves that wait for the user's Finish, `null` when none does; `finish` leads
+ * to where Home offers it. `identityOnly`: for the quote of an identity without a username, read on its own. */
+export function useShieldArriving(walletId: string, identityOnly = false): { arriving: number | null; toFinish: number | null; finish: () => void } {
   const b = useBackend();
-  return useModel(pendingFinisherFor(walletId, { shielded: shieldedFor(b, walletId), platform: fundFor(b, walletId) }));
-};
-
-/** What the wallet's moves into Shielded that wait for the user's Finish would bring it (duffs), `null` when none
- * waits; `finish` leads to where Home offers it. */
-export function useShieldToFinish(walletId: string): { duffs: number | null; finish: () => void } {
-  const finisher = useFinisher(walletId);
-  const { moves } = useSyncExternalStore(onShieldArrivals, () => shieldArrivals(walletId));
-  const open = finisher.shieldsToFinish;
-  return {
-    duffs: open.length === 0 ? null : open.reduce((n, s) => n + (moves.find((m) => m.txid === s.txid)?.duffs ?? gainOf(s.duffs)), 0),
-    // A late one is a line of Home's own; until then its Finish is in the balance's sheet.
-    finish: () => navigate("home", { poolSheet: finisher.transfers.some((p) => p.kind === "shielded" && p.state === "needsUser" && !paysOther(p)) ? "shielded" : null }),
-  };
-}
-
-/** The wallet's Dash on its way into Shielded that its Shielded balance lacks (duffs), `null` when there
- * is none. `identityOnly`: for the quote of an identity without a username, read on its own. */
-export function useShieldArriving(walletId: string, identityOnly = false): number | null {
   const client = useQueryClient();
-  const finisher = useFinisher(walletId);
+  const finisher = useModel(pendingFinisherFor(walletId, { shielded: shieldedFor(b, walletId), platform: fundFor(b, walletId) }));
   const arrivals = useSyncExternalStore(onShieldArrivals, () => shieldArrivals(walletId));
   // A read that failed keeps the list it had.
   const status = useShieldedStatus(walletId).data ?? null;
   const open = (status?.pendingShields ?? []).filter((s) => !paysOther(s)).map((s) => ({ txid: s.txid, duffs: s.duffs, ...finisher.shieldWaits(s) }));
   const quoteAt = client.getQueryData<ReadinessRead>(shieldedReadinessKey(walletId, identityOnly))?.takenAt ?? 0;
-  const { duffs, until, unread } = arrivingShields(arrivals, open, { now: Date.now(), quoteAt, shown: shieldedDuffs(status) });
+  const { duffs, toFinish, until, unread } = arrivingShields(arrivals, open, { now: Date.now(), quoteAt, shown: shieldedDuffs(status) });
   const [, wake] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
     if (!Number.isFinite(until)) return;
@@ -47,5 +31,10 @@ export function useShieldArriving(walletId: string, identityOnly = false): numbe
   useEffect(() => {
     if (unread) void client.invalidateQueries({ queryKey: keys.shieldedStatus(walletId) });
   }, [client, walletId, unread]);
-  return duffs;
+  return {
+    arriving: duffs,
+    toFinish,
+    // A late one is a line of Home's own; until then its Finish is in the balance's sheet.
+    finish: () => navigate("home", { poolSheet: finisher.transfers.some((p) => p.kind === "shielded" && p.state === "needsUser" && !paysOther(p)) ? "shielded" : null }),
+  };
 }

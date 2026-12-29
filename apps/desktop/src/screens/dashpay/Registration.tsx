@@ -21,7 +21,7 @@ import { useBackend, usePoolBalances } from "../../api/queries";
 import { creditsToDuffs, creditsToDuffsUp } from "../../api/pending";
 import { useCoreGapText, useDashElsewhere } from "../../payments/coreGap";
 import { SHIELDED_COPY } from "../../shielded/flow";
-import { useShieldArriving, useShieldToFinish } from "../../transfer/shieldArriving";
+import { useShieldedWait } from "../../dashpay/shieldedWait";
 import { PAY_WITH_COPY, payWithRows, PRIVACY_COPY, privacyHeading, privacyStep, shieldedReason, type PaySource, type PaySourceRow, type PayWithInputs, type PrivacyStep as SourceStep } from "../../dashpay/payWith";
 import { FiatLine, timeText, useFiat } from "../../fiat/rates";
 import { useCompact } from "../../app/layout";
@@ -500,10 +500,11 @@ function WedgeSheet({ wiz, quote, inputs }: { wiz: RegistrationWizard; quote: Re
 
 /** Why a Shielded quote cannot be paid now (C-funding F16), its first failing check; `null` for
  * another source's quote or one that can. */
-function useShieldedBlock(wiz: RegistrationWizard, quote: RegistrationQuote | undefined, inputs: StatusInputs): string | null {
+function useShieldedBlock(wiz: RegistrationWizard, walletId: string, quote: RegistrationQuote | undefined, inputs: StatusInputs): string | null {
   const b = useBackend();
+  const wait = useShieldedWait(walletId, wiz.identityOnly);
   if (!wiz.fromShielded || !quote) return null;
-  return shieldedReason(quote.readiness, inputs.amount, (secs) => timeText(secs, b.locale));
+  return shieldedReason(quote.readiness, inputs.amount, (secs) => timeText(secs, b.locale), wait.hold, wait.balance, wait.arriving, false, wait.toFinish);
 }
 
 /** Step 2's cost: the quote in Dash (D2) from the Dash wallet or the Platform balance (C-funding
@@ -529,7 +530,7 @@ function CostLines({
   const quote = useLabelQuote(wiz);
   const credits = useNameCredits(walletId, pair ? null : identity, wiz.label);
   const pools = usePoolBalances(walletId);
-  const block = useShieldedBlock(wiz, quote.data, inputs);
+  const block = useShieldedBlock(wiz, walletId, quote.data, inputs);
   // Either read failing says so (review r2 L1); a balance quote's refusal says why.
   const failed = identity !== null && !pair ? credits : quote;
   if (failed.isError) {
@@ -761,7 +762,7 @@ function ConfirmStep({ wiz, walletId, inputs, network }: { wiz: RegistrationWiza
   const check = useUsernameCheck(wiz.label);
   const contested = !wiz.identityOnly && ((identity === null ? quote.data?.contested : undefined) ?? check.data?.contested ?? false);
   const { voteFor, closed } = useStepVote(wiz, walletId, network);
-  const block = useShieldedBlock(wiz, quote.data, inputs);
+  const block = useShieldedBlock(wiz, walletId, quote.data, inputs);
   const waitingForSync = isWaitingForSync(inputs.status);
   // A refetch that fails keeps the last quote: Pay waits for one that stands, and a Shielded one
   // for every readiness check.
@@ -915,32 +916,30 @@ function usePaySources(walletId: string, inputs: StatusInputs, network: NetworkI
   const readiness = hangs ? read.readiness ?? READINESS_FAILED : read.readiness;
   const shieldedClosed = useShieldedClosed(walletId, shieldedOn);
   const platform = usePlatformSource(walletId, platformOn, identityOnly);
-  const shieldedDuffs = known(pools.shielded) ? pools.shielded : null;
   const platformDuffs = known(pools.platform) ? pools.platform : null;
   const live =
     platformOn && shieldedOn
       ? undefined
       : new Set<PaySource>(["core", ...(platformOn ? ["platform" as const] : []), ...(shieldedOn ? ["shielded" as const] : [])]);
-  const shieldedArriving = useShieldArriving(walletId, identityOnly);
-  const toFinish = useShieldToFinish(walletId);
+  const wait = useShieldedWait(walletId, identityOnly);
   const pay: PayWithInputs = {
     identityOnly,
     core,
     platformDuffs,
     platform,
-    shieldedDuffs,
+    shieldedDuffs: wait.balance,
     readiness,
     shieldedClosed,
-    shieldedHold: pools.shieldedHold,
-    shieldedArriving,
-    shieldedToFinish: toFinish.duffs,
+    shieldedHold: wait.hold,
+    shieldedArriving: wait.arriving,
+    shieldedToFinish: wait.toFinish,
     amount: inputs.amount,
     clock: (secs) => timeText(secs, b.locale),
     discreet: inputs.discreet,
     live,
   };
   // A balance reads as everywhere else on the device (a phone's two decimals); what a source needs stays exact.
-  const held: Record<PaySource, number | null> = { core: core?.availableDuffs ?? null, platform: platformDuffs, shielded: shieldedDuffs };
+  const held: Record<PaySource, number | null> = { core: core?.availableDuffs ?? null, platform: platformDuffs, shielded: wait.balance };
   const coreGap = useCoreGapText(walletId, network, core?.availableDuffs ?? null);
   const brief = (r: PaySourceRow): PaySourceRow => {
     const said = r.source === "core" && coreGap ? { ...r, detail: coreGap } : r;
@@ -951,7 +950,7 @@ function usePaySources(walletId: string, inputs: StatusInputs, network: NetworkI
     step.kind === "sources"
       ? { ...step, rows: step.rows.map(brief), platform: step.platform && brief(step.platform) }
       : { ...step, platform: step.platform && brief(step.platform) };
-  return { step: briefStep, rows: payWithRows(pay).map(brief), coreState, shieldedState, core, platform, readiness, finish: toFinish.finish };
+  return { step: briefStep, rows: payWithRows(pay).map(brief), coreState, shieldedState, core, platform, readiness, finish: wait.finish };
 }
 
 /** A phone does not ask where a new username is paid from (owner: no user action needed for it):

@@ -685,16 +685,16 @@ export const SHIELDED_NOT_OFFERED: ShieldedReadiness = { denomination: null, che
 export const READINESS_FAILED: ShieldedReadiness = { ...SHIELDED_NOT_OFFERED };
 
 /** Why a Shielded balance that reads too small may still have enough: an earlier payment's hold
- * covers the rest, Dash on its way there does (`arrivingDuffs`), or would once the user finishes their
- * move (`toFinishDuffs`), the first scan has not found its notes yet, or a spend of unknown size is still
+ * covers the rest, Dash on its way there does by itself (`arrivingDuffs`), or does together with a move the
+ * user has to finish (`toFinishDuffs`, both), the first scan has not found its notes yet, or a spend of unknown size is still
  * being checked. `null` when it is too small. */
 export function shieldedWaits(readiness: ShieldedReadiness, hold: ShieldedHold | null, balanceDuffs: number | null, arrivingDuffs: number | null = null, toFinishDuffs: number | null = null): "held" | "finish" | "arriving" | "syncing" | "unsettled" | null {
   const failed = (check: ShieldedCheckName) => readiness.checks.some((c) => c.check === check && !c.ready);
   if (readiness.denomination === null || !failed("balance")) return null;
   const short = BigInt(readiness.denomination) - BigInt(balanceDuffs ?? 0) * CREDITS_PER_DUFF - BigInt(hold?.credits ?? 0);
   if (hold !== null && short <= 0n) return "held";
-  if (toFinishDuffs !== null && short <= BigInt(Math.max(toFinishDuffs, arrivingDuffs ?? 0)) * CREDITS_PER_DUFF) return "finish";
   if (arrivingDuffs !== null && short <= BigInt(arrivingDuffs) * CREDITS_PER_DUFF) return "arriving";
+  if (toFinishDuffs !== null && short <= BigInt(toFinishDuffs) * CREDITS_PER_DUFF) return "finish";
   if (failed("synced")) return "syncing";
   return hold === null && failed("noUnsettledSpend") ? "unsettled" : null;
 }
@@ -752,8 +752,8 @@ export function joinModel(
     const { shielded, platform } = others;
     if (available >= costDuffs || shielded === "yes" || platform === "yes") return join(null);
     if (shielded === "unread" || ((shielded === "no" || shielded === "finish") && platform === "unread")) return join(null, "reading");
-    if (shielded === "finish") return join({ kind: "finish", text: JOIN_COPY.shortfallFinish });
     if (shielded === "unknown" || platform === "unknown") return join(null, "unknown");
+    if (shielded === "finish") return join({ kind: "finish", text: JOIN_COPY.shortfallFinish });
     if (elsewhere === undefined) return join(null, "reading");
     return join(shortfallOf(i, costDuffs, available, elsewhere));
   }

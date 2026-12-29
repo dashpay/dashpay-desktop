@@ -34,7 +34,7 @@ vi.mock("../../api/queries", async (original) => ({
   usePoolBalances: () => state.pools,
   useWallets: () => ({ data: [{ walletId: "w", trezor: state.trezor }] }),
 }));
-vi.mock("../../transfer/shieldArriving", () => ({ useShieldArriving: () => 0, useShieldToFinish: () => ({ duffs: null, finish: () => undefined }) }));
+vi.mock("../../transfer/shieldArriving", () => ({ useShieldArriving: () => ({ arriving: 0, toFinish: null, finish: () => undefined }) }));
 vi.mock("../../payments/coreGap", () => ({ useDashElsewhere: (_w: string, _n: unknown, offered: number | null) => (offered === null ? undefined : { arriving: state.pending, held: null }) }));
 vi.mock("../../coinjoin/queries", async (original) => ({
   ...(await original<typeof import("../../coinjoin/queries")>()),

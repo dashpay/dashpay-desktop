@@ -70,6 +70,22 @@ test("a vote Platform left open for good has ended, on a phone's Home too", asyn
   expect(errors).toEqual([]);
 });
 
+test("Confirm says to finish the move too, once the Shielded balance that was to pay is gone", async ({ page }) => {
+  const errors = trackPageErrors(page);
+  await openPhone(page, "dashpay-no-identity");
+  await tab(page, "contacts");
+  await page.getByTestId("join-create").tap();
+  await page.getByTestId("registration-name-field").fill("satoshi42");
+  await page.getByTestId("registration-next").tap();
+  await expect(page.getByTestId("registration-pay")).toBeEnabled();
+  await setShielded(page, { balance: "0", notes: undefined });
+  await shieldAsksForFinish(page);
+  await expect(page.getByTestId("registration-shielded-block")).toHaveText("Finish your move to Shielded. You can pay with it a few hours later.");
+  await expect(page.getByTestId("registration-pay")).toBeDisabled();
+  expect(await horizontalOverflow(page)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 test("a username nothing in Shielded can pay for shows no total, and why with room round it", async ({ page }) => {
   const errors = trackPageErrors(page);
   await openPhone(page, "dashpay-no-identity");

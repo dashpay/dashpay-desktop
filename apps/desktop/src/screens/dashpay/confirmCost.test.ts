@@ -31,7 +31,7 @@ const PLATFORM: RegistrationQuote = {
   platform: { fundingCredits: "22000000000", feeCredits: "41500000", feeReserveCredits: "481500000", debitCredits: "22481500000" },
 };
 
-const mock = vi.hoisted(() => ({ compact: false, contested: true, quote: undefined as unknown, voteFor: "2 weeks" as string | null, quoteError: null as unknown, voteClosed: null as string | null }));
+const mock = vi.hoisted(() => ({ compact: false, contested: true, quote: undefined as unknown, voteFor: "2 weeks" as string | null, quoteError: null as unknown, voteClosed: null as string | null, wait: { arriving: null, toFinish: null } as { arriving: number | null; toFinish: number | null } }));
 
 vi.mock("../../app/layout", async (original) => ({ ...(await original<object>()), useCompact: () => mock.compact }));
 vi.mock("../../api/queries", async (original) => ({
@@ -43,7 +43,7 @@ vi.mock("../../onboarding/model", async (original) => ({ ...(await original<obje
 vi.mock("../../fiat/rates", async (original) => ({ ...(await original<object>()), useFiat: () => null, FiatLine: () => null }));
 vi.mock("../../payments/coreGap", () => ({ useCoreGapText: () => null }));
 // Rendering to a string cannot make this read.
-vi.mock("../../transfer/shieldArriving", () => ({ useShieldArriving: () => null, useShieldToFinish: () => ({ duffs: null, finish: () => undefined }) }));
+vi.mock("../../transfer/shieldArriving", () => ({ useShieldArriving: () => ({ ...mock.wait, finish: () => undefined }) }));
 vi.mock("../../dashpay/queries", async (original) => {
   const read = () => ({ data: mock.quote, dataUpdatedAt: Date.now(), isError: mock.quoteError !== null, isSuccess: mock.quote !== undefined && mock.quoteError === null, error: mock.quoteError, refetch: () => undefined });
   return {
@@ -95,7 +95,7 @@ const CASES = [
 ] as const;
 
 describe.each([{ layout: "window", compact: false }, { layout: "phone", compact: true }])("Confirm on a $layout", ({ compact }) => {
-  beforeEach(() => Object.assign(mock, { compact, contested: true, quote: undefined, voteFor: "2 weeks", quoteError: null, voteClosed: null }));
+  beforeEach(() => Object.assign(mock, { compact, contested: true, quote: undefined, voteFor: "2 weeks", quoteError: null, voteClosed: null, wait: { arriving: null, toFinish: null } }));
 
   it.each(CASES)("$who: name, total, what pays and the no-refund line, with Details closed", ({ mode, source, quote, total, label, from, lost }) => {
     mock.quote = quote;
@@ -129,6 +129,20 @@ describe.each([{ layout: "window", compact: false }, { layout: "phone", compact:
     mock.quote = quote;
     const html = confirm(mode, source);
     expect(html.indexOf(`>${lost}<`) < html.indexOf(`>${total}<`)).toBe(compact);
+  });
+
+  it("a Shielded balance too small says what the payment step says of it, and Pay stays off", () => {
+    mock.quote = { ...SHIELDED, readiness: { ...SHIELDED.readiness!, checks: [{ check: "balance", ready: false }] } };
+    for (const [wait, says] of [
+      [{ arriving: null, toFinish: 25_000_000 }, "Finish your move to Shielded. You can pay with it a few hours later."],
+      [{ arriving: 25_000_000, toFinish: 30_000_000 }, "Your Dash is on its way to Shielded. You can pay with it a few hours after it arrives."],
+      [{ arriving: null, toFinish: null }, "Not enough here. You need at least 0.25 tDASH."],
+    ] as const) {
+      mock.wait = wait;
+      const html = confirm({ kind: "core" }, "shielded");
+      expect(html).toContain(`data-testid="registration-shielded-block">${says}<`);
+      expect(html).toMatch(/data-testid="registration-pay"[^>]*disabled/);
+    }
   });
 
   it("a Shielded quote nothing can pay: why, with no total and nothing to approve", () => {

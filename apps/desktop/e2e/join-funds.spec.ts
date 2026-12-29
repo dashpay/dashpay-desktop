@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { LANGUAGES } from "../src/i18n";
 import { seriousAxeViolations } from "./axe";
-import { andRead, continueWithoutMixing, IDENTITY_ONLY_CREDITS, lockFinishesAndIsFound, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "./dashpay";
+import { andRead, continueWithoutMixing, IDENTITY_ONLY_CREDITS, lockFinishesAndIsFound, passFailed, payFrom, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "./dashpay";
 import { armed, fixtureUrl, fontsReady, trackPageErrors } from "./helpers";
 import { overflow } from "./pseudo";
 
@@ -160,6 +160,23 @@ test("the payment step says the same of a move that turns out to wait for Finish
   expect(await seriousAxeViolations(page)).toEqual([]);
   await page.getByTestId("privacy-finish").click();
   await expect(page.getByTestId("balance-info-sheet").getByTestId("pending-finish")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("Confirm says to finish the move too, once the Shielded balance that was to pay is gone", async ({ page }) => {
+  const errors = await open(page, "dashpay-no-identity");
+  await create(page).click();
+  await payFrom(page, "shielded");
+  await page.getByTestId("registration-name-field").fill("satoshi42");
+  await page.getByTestId("registration-next").click();
+  await expect(page.getByTestId("registration-pay")).toBeEnabled();
+  await setShielded(page, NO_SHIELDED);
+  const why = page.getByTestId("registration-shielded-block");
+  await expect(why).toHaveText("Not enough here. You need at least 0.03 tDASH.");
+  await shieldAsksForFinish(page);
+  await expect(why).toHaveText("Finish your move to Shielded. You can pay with it a few hours later.");
+  await expect(page.getByTestId("registration-pay")).toBeDisabled();
+  expect(await seriousAxeViolations(page)).toEqual([]);
   expect(errors).toEqual([]);
 });
 
@@ -422,6 +439,29 @@ test("Dash moving into Shielded is waited for until it is found there, and then 
   await expect(page.getByTestId("privacy-tip")).toHaveText(new RegExp(MOVING));
   await shieldedPassEnds(page);
   await expect(page.getByTestId("pay-with-shielded").getByRole("radio")).toBeChecked();
+  expect(errors).toEqual([]);
+});
+
+test("beside an earlier move that will do by itself, the one that waits for Finish holds nothing up", async ({ page }) => {
+  const errors = await open(page, "empty-activity");
+  await home(page);
+  const move = await shieldForUsername(page, "applied", (id) => page.getByTestId(id).click());
+  await page.keyboard.press("Escape");
+  await andRead(page, ["shielded_status"], move.finish);
+  await page.getByTestId("shielded-unseen-action").click();
+  await page.getByTestId("shielded-done").click();
+  await passFailed(page);
+  await andRead(page, ["shielded_status"], () => shieldAsksForFinish(page));
+  // The second move has shown that it takes the user.
+  await page.getByTestId("breakdown-shielded").click();
+  await expect(page.getByTestId("pending-finish")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await joinPage(page);
+  await expect(create(page)).toBeEnabled();
+  await expect(page.getByTestId("join-finish")).toHaveCount(0);
+  await create(page).click();
+  await expect(page.getByTestId("privacy-tip")).toHaveText(new RegExp(MOVING));
+  await expect(page.getByTestId("privacy-finish")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
