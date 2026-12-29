@@ -56,9 +56,22 @@ test("a second wallet starts with its own lookup", async ({ page }) => {
   await expect(page.getByTestId("dashpay-card-action")).toHaveCount(0);
 });
 
+test("the first lookup after waiting for the network still shows Looking", async ({ page }) => {
+  await page.goto(fixtureUrl("platform-waits-for-network", "light"));
+  const card = page.getByTestId("dashpay-card");
+  await expect(card).toHaveAttribute("data-state", "waitsForNetwork");
+  await sync(page, 0.7, { kind: "startupIncomplete", startup: "starting" });
+  await expect(card).toHaveAttribute("data-state", "looking");
+  await expect(page.getByTestId("dashpay-card-action")).toHaveCount(0);
+  await sync(page, 0.8, { kind: "noIdentity", reason: "waitingForSync" });
+  await expect(card).toHaveAttribute("data-state", "joinWaiting");
+});
+
 test("the phone Join row waits for a live answer too", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(fixtureUrl("dashpay-starting", "dark", "&device=ios&lang=de"));
+  await page.goto(fixtureUrl("platform-waits-for-network", "dark", "&device=ios&lang=de"));
+  await expect(page.getByTestId("dashpay-card")).toHaveAttribute("data-state", "waitsForNetwork");
+  await sync(page, 0.7, { kind: "startupIncomplete", startup: "starting" });
   await expect(page.getByTestId("home-looking-row")).toBeVisible();
   const join = page.getByTestId("home-join-open");
   await expect(join).toHaveCount(0);

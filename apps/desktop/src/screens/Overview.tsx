@@ -833,11 +833,11 @@ function HomeDashPayCard({ walletId, network }: { walletId: string; network: Net
   if (!checking && absence !== current) setAbsence(current);
   const read = homeCard(inputs);
   let card = read;
-  if (checking && answered) {
-    card = absence === undefined ? null : homeCard({ ...inputs, status: { kind: "noIdentity", reason: absence } });
+  if (checking && absence !== undefined) {
+    card = homeCard({ ...inputs, status: { kind: "noIdentity", reason: absence } });
     if (card?.action) card.action.disabled = true;
-  } else if (phone && firstPending) {
-    card = kept === "none" ? null : (read ?? lookingCard());
+  } else if (phone && (firstPending || checking)) {
+    card = firstPending && kept === "none" ? null : (read ?? lookingCard());
   }
   const room = useKeptRoom(phone, card !== null && (!firstPending || card.state !== "looking"), card !== null);
   // DP1-10 D8: "Buy credits" (and the voting card's Top up) opens My Profile with the top-up sheet.
