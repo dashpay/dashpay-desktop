@@ -70,6 +70,82 @@ for (const narrow of [false, true])
     expect(await calls(page)).toEqual([]);
   });
 
+test("an arrival is said before the next payment to them, also after Send was closed", async ({ page }) => {
+  await opened(page, { used: true, look: "arrived" });
+  await sendAgain(page, "shielded", null);
+  const release = await page.evaluateHandle(() => window.__dwFixture!.hold("answer_earlier_payment"));
+  await page.getByTestId("earlier-not-arrived").tap();
+  await expect(page.getByTestId("earlier-answer-status")).not.toBeEmpty();
+  await page.getByTestId("compact-back").tap();
+  await expect(page.getByTestId("pay-address-form")).toHaveCount(0);
+  await release.evaluate((go) => go());
+  await sendAgain(page, "shielded", null);
+  await expect(page.getByTestId("earlier-shown")).toHaveCount(0);
+  await page.getByTestId("pay-continue").tap();
+  await authorize(page, page.getByTestId("shielded-go"));
+  await expect(page.getByTestId("shielded-refusal")).toHaveText(/Your earlier payment arrived after all, so this one wasn't sent\./);
+  await page.getByTestId("shielded-review-again").tap();
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.untold)).toEqual([]);
+  await authorize(page, page.getByTestId("shielded-go"));
+  await expect(page.getByTestId("shielded-done")).toBeVisible();
+});
+
+for (const then of ["a lock", "the return"] as const)
+  test(`an arrival under the return's cover is ${then === "a lock" ? "said again after a lock" : "seen once the user goes on without it"}`, async ({ page }) => {
+    const presence = (state: "away" | "front") => page.evaluate((s) => window.__dwFixture!.shellEvent({ kind: "presence", state: s }), state);
+    const uncovered = () => page.evaluate(() => (window as unknown as { __dwUncovered?: number }).__dwUncovered ?? 0);
+    const untold = () => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.untold ?? []);
+    await openPhone(page, "dashpay-registered", "light", "&covers=1");
+    await presence("front");
+    await expect.poll(uncovered).toBe(1);
+    await seedEarlier(page, { used: true, look: "arrived" });
+    await sendAgain(page, "shielded", null);
+    const release = await page.evaluateHandle(() => window.__dwFixture!.hold("answer_earlier_payment"));
+    await page.getByTestId("earlier-not-arrived").tap();
+    await expect(page.getByTestId("earlier-answer-status")).not.toBeEmpty();
+    await presence("away");
+    await release.evaluate((go) => go());
+    await expect(page.getByTestId("earlier-shown")).toBeAttached();
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(300);
+    expect(await untold()).toHaveLength(1);
+    if (then === "a lock") {
+      await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "lock" }));
+      await presence("front");
+      await expect(page.getByTestId("lock-screen")).toBeVisible();
+      await expect(page.getByTestId("earlier-shown")).toHaveCount(0);
+      expect(await untold()).toHaveLength(1);
+      return;
+    }
+    await presence("front");
+    await expect.poll(uncovered).toBe(2);
+    await page.getByTestId("earlier-shown").tap();
+    await expect.poll(untold).toEqual([]);
+  });
+
+test("an arrival under anything that lies over it is seen only once the user goes on without that", async ({ page }) => {
+  const untold = () => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.untold ?? []);
+  await opened(page, { used: true, look: "arrived" });
+  await sendAgain(page, "shielded", null);
+  await page.getByTestId("earlier-not-arrived").tap();
+  await expect(page.getByTestId("earlier-shown")).toBeVisible();
+  // No part of the app: nothing marks it as a cover.
+  const cover = (on: boolean) =>
+    page.evaluate((on) => {
+      if (!on) return document.getElementById("over")!.remove();
+      document.body.append(Object.assign(document.createElement("div"), { id: "over", style: "position:fixed;inset:0;z-index:9999;background:#fff" }));
+    }, on);
+  await cover(true);
+  await page.keyboard.press("ArrowDown");
+  await page.touchscreen.tap(100, 100);
+  await page.locator("#over").dispatchEvent("click");
+  await page.waitForTimeout(300);
+  expect(await untold()).toHaveLength(1);
+  await cover(false);
+  await page.getByTestId("earlier-shown").tap();
+  await expect.poll(untold).toEqual([]);
+});
+
 test("an unused payment to a username waits for its Finish, whose approval names them", async ({ page }) => {
   await opened(page, {});
   await sendAgain(page, "shielded", null);

@@ -50,6 +50,7 @@ class Paths(unittest.TestCase):
             "ci/github/retry.sh",
             ".github/workflows/ios-testflight.yml",
             ".github/workflows/ios-testflight-testers.yml",
+            ".github/workflows/ios-testflight-again.yml",
             "ci/github/ios-sign-archive.sh",
             "ci/github/ios-testflight-asc.mjs",
             "ci/github/stable-feed.sh",

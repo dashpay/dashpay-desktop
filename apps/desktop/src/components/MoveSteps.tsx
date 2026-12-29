@@ -1,10 +1,11 @@
+import type { ReactNode } from "react";
 import { useT } from "../i18n";
 import type { MoveStep } from "../transfer/progress";
 import { VisuallyHidden } from "./basics";
 
 const marks = { done: "✓", current: "●", upcoming: "○", waiting: "…", failed: "×" };
 
-export function MoveSteps({ steps, testId, refusal }: { steps: readonly MoveStep[]; testId: string; refusal?: { text: string; testId: string; id?: string } }) {
+export function MoveSteps({ steps, testId, refusal }: { steps: readonly MoveStep[]; testId: string; refusal?: { text: ReactNode; testId: string; id?: string } }) {
   const tr = useT();
   if (!steps.length) return null;
   return (
