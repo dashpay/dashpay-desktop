@@ -6301,7 +6301,7 @@
   "receive.fundraising.terms.title": "Co pokazuje klucz podglądu",
   "receive.fundraising.title": "Załóż zbiórkę",
   "receive.fundraising.unchecked": "Nie udało się sprawdzić, czy saldo osłonięte tego portfela było już używane. Jeśli tak, dawne płatności też staną się publiczne. Portfel próbuje dalej.",
-  "receive.fundraising.unused": "Na saldo osłonięte tego portfela nie wpłynęły jeszcze żadne Dash. Przeznacz ten portfel tylko na zbiórkę.",
+  "receive.fundraising.unused": "Na saldo osłonięte tego portfela nie wpłynęły jeszcze żadne środki w Dash. Przeznacz ten portfel tylko na zbiórkę.",
   "receive.fundraising.useThis": "Użyj tego portfela",
   "receive.fundraising.used": {"one":"Saldo osłonięte tego portfela było już używane. {count} dawna płatność też byłaby publiczna, więc lepszy będzie osobny portfel.","few":"Saldo osłonięte tego portfela było już używane. {count} dawne płatności, wraz z resztą, też byłyby publiczne, więc lepszy będzie osobny portfel.","many":"Saldo osłonięte tego portfela było już używane. {count} dawnych płatności, wraz z resztą, też byłoby publicznych, więc lepszy będzie osobny portfel.","other":"Saldo osłonięte tego portfela było już używane. {count} dawnej płatności, wraz z resztą, też byłoby publiczne, więc lepszy będzie osobny portfel."},
   "receive.list.actions": "Działania",

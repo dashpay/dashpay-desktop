@@ -10,9 +10,9 @@ import { CREATED_12 } from "../src/fixture/vault";
 // address counted and spent) is tested in Rust (dw-engine `shielded_fundraising*.rs`).
 
 /** Runs on the page once the wallet is up, before Receive opens. */
-async function openSheet(page: Page, theme: (typeof THEMES)[number] = "light", prepare?: () => void) {
+async function openSheet(page: Page, theme: (typeof THEMES)[number] = "light", prepare?: () => void, scenario = "funded") {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("funded", theme));
+  await page.goto(fixtureUrl(scenario, theme));
   await page.getByTestId("hero").waitFor();
   if (prepare) await page.evaluate(prepare);
   await page.getByTestId("sidebar-receive").click();
@@ -180,9 +180,7 @@ test("an unused wallet is ready to use, and the buttons stay put when that is kn
 });
 
 test("a check that failed says so, and the answer still comes", async ({ page }) => {
-  const { errors, sheet } = await openSheet(page, "light", () => {
-    Object.assign(window.__dwFixture!.world.pending.shielded!, { ready: false, lastPassFailed: true });
-  });
+  const { errors, sheet } = await openSheet(page, "light", () => void (window.__dwFixture!.world.pending.shielded!.ready = false), "shielded-pass-failed");
   const wallet = sheet.getByTestId("fundraising-wallet");
   await expect(wallet).toHaveAttribute("data-state", "unchecked");
   await expect(wallet).toContainText("The wallet keeps trying.");
