@@ -264,7 +264,7 @@ export const pay = {
     },
     /** The payments' rows; `last`: the last of several. */
     row: { first: "This payment", again: "Paid again", last: "Last payment" },
-    /** A row's value; `when`: a day with its time. */
+    /** A row's value. `amount`: the amount with its unit, or the mask while balances are hidden; `when`: a day with its time. */
     amountWhen: "{amount}, {when}",
     /** The engine refused it: another payment to them came after the review. */
     changed: "You paid them again since you opened this payment. Check it before finishing.",

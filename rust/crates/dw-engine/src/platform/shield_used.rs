@@ -32,6 +32,7 @@ use platform_wallet::wallet::shielded::{
     ShieldedDirection as Direction, ShieldedNote, ShieldedOutgoingNote, compute_activity_id,
 };
 
+use super::earlier_payment::{Doubt, note_doubt};
 use super::errors::PlatformError;
 use super::registration_flow::LockInfo;
 use super::shielded_pool::{self as pool, PassOutcome, Recipient, ShieldedLib};
@@ -236,6 +237,9 @@ async fn settled(
         if let Err(error) = mark {
             tracing::warn!(%at, %error, "a payment's used lock could not be marked");
         }
+        // From here on the app says that it isn't confirmed, whatever comes of
+        // this.
+        note_doubt(session, wallet, at.txid, Doubt::Unconfirmed).await;
         return Settled::No;
     }
     if let Err(error) = lib.settle(at.txid).await {

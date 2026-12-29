@@ -26,7 +26,7 @@ import { SHIELDED_SPENDS_COPY, shieldedSpendsOff, spendsOffText } from "../shiel
 import { SHIELDED_SYNC_COPY, scanShare, shieldedReceiveGate, shieldedSyncing, shieldedWait, shieldedWaitText } from "../shielded/syncing";
 import { coreMaxNotes } from "../transfer/model";
 import { Qr } from "./Receive";
-import { ArrivalSeen } from "./pay/ArrivalSeen";
+import { ArrivalSeen, arrivedAfterAll } from "./pay/ArrivalSeen";
 import { FinishReview } from "./pay/FinishReview";
 import { GrantSheet } from "./tools/common";
 import { platformHoldText } from "../api/platformHold";
@@ -304,7 +304,7 @@ function ShieldedTransferOutcome({ flow, fmt, network }: {
   const phone = usePhoneAmount();
   const common = { kind: network.kind, prefix: "shielded", details: progress, fees: line && { line, duffs: fmt.duffs } };
   if (flow.request?.kind === "resume" && flow.request.recipient) {
-    const { recipientName, amountDuffs } = flow.request;
+    const { recipientName, amountDuffs, txid } = flow.request;
     const sent = result?.kind === "shield" && result.outcome.state.kind === "applied";
     // Its Dash had been used before: nothing was sent now, and this is what that showed.
     if (!running && amountDuffs !== undefined && result?.kind === "shield" && result.outcome.usedBefore) {
@@ -314,9 +314,10 @@ function ShieldedTransferOutcome({ flow, fmt, network }: {
         if (dash) return name ? t.rich("transfer.pending.unconfirmed.line", { name, amount: dash }) : t.rich("transfer.pending.unconfirmed.lineAddress", { amount: dash });
         return name ? t.rich("transfer.pending.unconfirmed.advice", { name }) : t("transfer.pending.unconfirmed.adviceAddress");
       };
+      const arrived = <>{dash ? t.rich("pay.earlier.shown", { amount: dash }) : t("pay.earlier.shownNoAmount")}<ArrivalSeen walletId={flow.walletId} txid={txid} /></>;
       return <TransferOutcome kind={network.kind} prefix="shielded" success={sent}
         title={sent ? t("pay.result.title.sent") : t("transfer.pending.unconfirmed.status")}
-        text={!sent ? unconfirmed() : dash ? t.rich("pay.earlier.shown", { amount: dash }) : t("pay.earlier.shownNoAmount")}
+        text={sent ? arrived : unconfirmed()}
         onDone={close} />;
     }
     return <TransferOutcome kind={network.kind} prefix="shielded" success={sent}
@@ -383,6 +384,7 @@ export function ShieldedBody({ flow, walletId, network, status }: { flow: Shield
   const refusal = step === "refused"
     ? shieldedErrorText(flow.error, fmt.credits, fmt.duffs, flow.kind, shieldedWait(status), flow.request?.kind === "add" && !!flow.request.all, shieldedSpendsOff(status))
     : undefined;
+  const said = <>{refusal}<ArrivalSeen walletId={walletId} txid={arrivedAfterAll(flow.error)} /></>;
   return (
     <div className="move-body" data-testid="shielded-body" data-step={step} data-kind={flow.kind}>
       {step === "confirm" && flow.request?.kind === "resume" && <FinishReview flow={flow} network={network} />}
@@ -399,10 +401,9 @@ export function ShieldedBody({ flow, walletId, network, status }: { flow: Shield
       )}
       {step === "refused" && (
         <>
-          <ArrivalSeen walletId={walletId} error={flow.error} />
-          <MoveSteps steps={steps} testId="shielded-progress" refusal={refusal === undefined ? undefined : { text: refusal, testId: "shielded-refusal" }} />
+          <MoveSteps steps={steps} testId="shielded-progress" refusal={refusal === undefined ? undefined : { text: said, testId: "shielded-refusal" }} />
           {!steps.some((step) => step.state === "failed") && (
-            <p className="form-problem" role="alert" data-testid="shielded-refusal">{refusal}</p>
+            <p className="form-problem" role="alert" data-testid="shielded-refusal">{said}</p>
           )}
           <div className="sheet-actions">
             {shieldedCanChange(flow.error) && flow.request?.kind !== "resume" && (

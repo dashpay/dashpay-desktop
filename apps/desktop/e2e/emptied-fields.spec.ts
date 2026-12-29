@@ -5,6 +5,9 @@ import { codesOf, pageHas, TYPE } from "./pageText";
 
 // Fields for a recovery phrase or a key are emptied when the app locks.
 
+// These tests can't run with a recording.
+test.use({ trace: "off" });
+
 const PHRASE = "zebra wrestle yard wreck zone wrap zero write youth wrist young wrong";
 const KEY = "c0ffee5eed".repeat(6) + "0bad";
 
@@ -38,6 +41,7 @@ const FIELDS: { name: string; scenario?: string; text: string; field: string; op
   { name: "the console's line", text: KEY, field: "console-line", open: (p) => command(p, { kind: "tools", tab: "console" }) },
   { name: "a new wallet's BIP39 passphrase", text: PHRASE, field: "create-bip39-new", open: async (p) => (await command(p, { kind: "addWallet" }), await p.getByTestId("onboarding-create").click(), await p.getByTestId("create-advanced").click()) },
   { name: "a link", text: KEY, field: "open-uri-input", open: (p) => command(p, { kind: "openUri" }) },
+  { name: "a watch-only wallet's public key", text: KEY, field: "settings-watch-only-xpub", open: async (p) => (await command(p, { kind: "navigate", route: "settings" }), await p.getByTestId("settings-tabs-wallets").click(), await p.getByTestId("settings-add-watch-only").click()) },
   { name: "a PSBT", text: KEY, field: "psbt-paste", open: (p) => command(p, { kind: "tools", tab: "psbt" }) },
 ];
 

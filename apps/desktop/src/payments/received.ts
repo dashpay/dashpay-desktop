@@ -5,8 +5,10 @@
 // missed while the app was closed is not announced again.
 
 import { useSyncExternalStore } from "react";
+import { exposedNow } from "../components/exposed";
 import type { Backend } from "../api/backend";
 import type { TxNoticeRow } from "../api/generated/types";
+import { refusedWhileLocked } from "../api/lockGate";
 
 export interface ReceivedPayment {
   /** `txid:recordIndex`. */
@@ -84,14 +86,15 @@ export const lookupPending = (walletId: string): boolean => lookups.has(walletId
  * says so, so a screen does not take the lack of a payment for proof (Receive's rotation). A failed read
  * says nothing: Activity still shows the payment. A lookup slower than `timeoutMs` stops being waited
  * for, and is recorded all the same if it answers later, unless the vault locked since it began:
- * then nothing is recorded and it says `stale`, so the caller asks again after the next unlock. */
+ * then nothing is recorded and it says `stale`, or `refused` when the engine answers that it is
+ * locked, so the caller asks again after the next unlock. */
 export async function announceReceived(
   backend: Pick<Backend, "txNotices">,
   walletId: string,
   txids: string[],
   timeoutMs: number = LOOKUP_TIMEOUT_MS,
   announce = true,
-): Promise<"recorded" | "stale" | "failed"> {
+): Promise<"recorded" | "stale" | "refused" | "failed"> {
   const began = generation;
   let open = true;
   const end = () => {
@@ -108,6 +111,7 @@ export async function announceReceived(
     return "recorded";
   } catch (e) {
     if (began !== generation) return "stale";
+    if (refusedWhileLocked(e)) return "refused";
     console.warn("could not read the notices of new transactions", e);
     return "failed";
   } finally {
@@ -152,14 +156,6 @@ export function onReceived(f: (batch: ReceivedPayment[]) => void): () => void {
 }
 
 /** Marks the payments `ids` of `walletId` as seen: the rows a view showed, not the ones it left out. */
-/** Whether `el` is on screen for someone right now: connected, with no `inert` ancestor (the shell is
- * inert behind a sheet, a dialog, onboarding; a lock unmounts it). Read from the DOM at the moment of
- * asking, never from a state an observer updates later: a row and a covering sheet can commit in one
- * React batch, before the observer has run. */
-export function exposedNow(el: Pick<Element, "isConnected" | "closest"> | null): boolean {
-  return el !== null && el.isConnected && el.closest("[inert]") === null;
-}
-
 export function markReceivedRead(walletId: string, ids: readonly string[]) {
   const mark = new Set(ids);
   if (!list.some((p) => p.walletId === walletId && !p.read && mark.has(p.id))) return;
@@ -191,8 +187,11 @@ export function sealReceived(): { walletId: string; txid: string }[] {
  * kept of them. */
 export function forgetReceived(walletId?: string) {
   for (const k of [...sealed.keys()]) if (walletId === undefined || k.startsWith(`${walletId}:`)) sealed.delete(k);
-  if (walletId === undefined) byWallet.clear();
-  else byWallet.delete(walletId);
+  if (walletId === undefined) {
+    byWallet.clear();
+    // A lookup under way records nothing.
+    generation++;
+  } else byWallet.delete(walletId);
   const kept = walletId === undefined ? [] : list.filter((p) => p.walletId !== walletId);
   if (kept.length !== list.length) {
     list = kept;

@@ -539,6 +539,9 @@ impl NetworkSession {
                     .map_err(|e| EngineError::Storage(e.to_string()))
             })
             .await;
+            if matches!(deleted, Ok(Ok(()))) {
+                crate::platform::forget_earlier_payments(&this, id);
+            }
             if let Some(mut list) = startup {
                 // A listed wallet still in the store stays listed, beside
                 // the next one: the next start loads it and the removal can

@@ -9,6 +9,7 @@ import { mayStandInTheWay, tipName, type TipRecipient } from "../../dashpay/tips
 import { t as say, useT } from "../../i18n";
 import { isCode } from "../../shielded/flow";
 import { nameIn, useFinishPayment } from "../UnfinishedTransfersCard";
+import { ArrivalSeen } from "./ArrivalSeen";
 
 /** Whether an earlier payment arrived, asked of the user: to `name`, or to an address, and `of` what they get where
  * that is known. */
@@ -106,12 +107,12 @@ export function AnswerButtons({ txid, answer, waits = false, focus = false }: {
 export function EarlierNotice({ earlier, walletId, network, tip, amount, next, ready, focus }: { earlier: Earlier; walletId: string; network: NetworkInfo; tip: TipRecipient | undefined; amount: (duffs: number) => ReactNode; /** Takes the focus once an answer took its buttons away. */ next: RefObject<HTMLButtonElement | null>; /** Review waits for nothing else. */ ready: boolean; /** The user came back to it from a refusal. */ focus: boolean }) {
   const t = useT();
   // The payment an answer found to have arrived, for whom: said until the form pays someone else.
-  const [came, setCame] = useState<{ to: string | null; duffs: number | null } | null>(null);
+  const [came, setCame] = useState<{ txid: string; to: string | null; duffs: number | null } | null>(null);
   const { asks, looking, holds, again } = earlier;
   // The answered payment, until what it left behind has the focus: Review, or the next question.
   const [answered, setAnswered] = useState<string | null>(null);
   const answer = useAnswer(walletId, (shown) => {
-    if (shown) setCame({ to: earlier.to, duffs: asks?.duffs ?? null });
+    if (shown && asks) setCame({ txid: asks.txid, to: earlier.to, duffs: asks.duffs });
     setAnswered(asks?.txid ?? null);
   });
   const moved = answered !== null && asks?.txid !== answered && !again.busy && answer.busy === null;
@@ -135,6 +136,7 @@ export function EarlierNotice({ earlier, walletId, network, tip, amount, next, r
     return came && came.to === earlier.to ? (
       <p className="earlier-payment field-hint" role="status" data-testid="earlier-shown">
         <span>{came.duffs === null ? t("pay.earlier.shownNoAmount") : t.rich("pay.earlier.shown", { amount: amount(came.duffs) })}</span>
+        <ArrivalSeen walletId={walletId} txid={came.txid} />
       </p>
     ) : null;
   }
@@ -208,9 +210,18 @@ export function EarlierAnswer({ walletId, payment, amount }: { walletId: string;
 /** After Review, before the payment's own: the earlier payments that may still go through. */
 export function EarlierWarning({ warns, to, walletId, network, tip, amount, onGo, onClose }: { warns: readonly EarlierPayment[]; /** The address the new payment goes to. */ to: string | null; walletId: string; network: NetworkInfo; tip: TipRecipient | undefined; amount: (duffs: number) => ReactNode; onGo: () => void; onClose: () => void }) {
   const t = useT();
+  const b = useBackend();
   const finish = useFinishPayment(walletId, network);
   const name = tip ? nameIn(tipName(tip)) : null;
   const [first] = warns;
+  // Read here, whatever is chosen next: if one arrives, the engine says so before the next payment to them. The
+  // warning waits for nothing, and the next one says it again.
+  const shown = warns.map((p) => p.txid).join();
+  const identity = tip?.identity ?? null;
+  const username = tip?.username ?? null;
+  useEffect(() => {
+    if (to !== null) void b.earlierWarned(walletId, to, identity === null ? null : { identity, username }, shown.split(",")).catch(() => undefined);
+  }, [b, walletId, to, identity, username, shown]);
   // A username paid again since: finishing the first one is offered too, behind its own review. Of several it couldn't
   // say which one.
   const finishes = !!tip && warns.length === 1 && finish.reviews(first.txid, to);

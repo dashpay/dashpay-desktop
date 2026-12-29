@@ -16,13 +16,18 @@ import {
   freshLockStatus,
   guardWhileLocked,
   keptWhileLocked,
+  ENCRYPT_ANSWER_MS,
+  LOCK_ANSWER_MS,
+  lockAsked,
   lockGeneration,
   lockStateChanged,
+  lockUnanswered,
   lockUnconfirmed,
   LOCKED_COMMANDS,
   refusedWhileLocked,
   resetWalletGate,
   seedLockStatus,
+  subscribeLockEnd,
   subscribeWalletGate,
   walletGateClosed,
   walletIdsPastLock,
@@ -195,6 +200,71 @@ describe("the lock gate", () => {
     expect(await backend.quitApp()).toBeNull();
     expect(await backend.restartApp()).toBeNull();
     expect(asked).toEqual(["quitApp", "restartApp"]);
+  });
+
+  it("knows from just before each call that locks the wallet that a lock is under way, and from no other call", async () => {
+    const during: [string, boolean][] = [];
+    const ask = (name: string) => () => (during.push([name, lockAsked()]), new Promise(() => undefined));
+    for (const [name, ...args] of [["lock"], ["autoLock"], ["quitApp"], ["restartApp"], ["restartToUpdate"], ["encryptVault", "p", "g"], ["consoleExecute", "w", " walletlock"], ["consoleExecute", "w", "getbalance"], ["balance", "w"]] as const) {
+      const client = new QueryClient();
+      const backend = guardWhileLocked({ [name]: ask(name) } as unknown as Backend) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+      expect(lockAsked()).toBe(false);
+      void backend[name](...args).catch(() => undefined);
+      closeWalletGate(client);
+      expect(lockAsked()).toBe(false);
+      resetWalletGate();
+    }
+    expect(during).toEqual([["lock", true], ["autoLock", true], ["quitApp", true], ["restartApp", true], ["restartToUpdate", true], ["encryptVault", true], ["consoleExecute", true], ["consoleExecute", false], ["balance", false]]);
+  });
+
+  it("a lock without an answer fails after a while, a first passphrase after longer, a restart never, and all end unknown", async () => {
+    vi.useFakeTimers();
+    const ends: string[] = [];
+    const stop = subscribeLockEnd((how) => ends.push(how));
+    try {
+      const said: string[] = [];
+      const backend = guardWhileLocked({ lock: () => new Promise(() => undefined), restartToUpdate: () => new Promise(() => undefined), encryptVault: () => new Promise(() => undefined) } as unknown as Backend);
+      backend.encryptVault("p", "g").catch((e) => said.push(lockUnanswered(e) ? "passphrase unanswered" : "other"));
+      backend.lock().catch((e) => said.push(lockUnanswered(e) ? "unanswered" : "other"));
+      backend.restartToUpdate().catch(() => said.push("restart"));
+      await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS - 1);
+      expect(said).toEqual([]);
+      expect(lockAsked()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(said).toEqual(["unanswered"]);
+      expect(ends).toEqual(["unknown", "unknown"]);
+      await vi.advanceTimersByTimeAsync(ENCRYPT_ANSWER_MS - LOCK_ANSWER_MS - 1);
+      expect(ends).toHaveLength(2);
+      expect(lockAsked()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(said).toEqual(["unanswered", "passphrase unanswered"]);
+      expect(ends).toEqual(["unknown", "unknown", "unknown"]);
+      expect(lockAsked()).toBe(false);
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("a lock asked for while the status is only being read has its time limit too", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new QueryClient();
+      confirmLockState(client, () => new Promise(() => undefined));
+      const asked: string[] = [];
+      const ask = (name: string) => () => (asked.push(name), new Promise(() => undefined));
+      const backend = guardWhileLocked({ lock: ask("lock"), autoLock: ask("autoLock"), balance: ask("balance") } as unknown as Backend);
+      const said: boolean[] = [];
+      backend.lock().catch((e) => said.push(lockUnanswered(e)));
+      backend.autoLock().catch((e) => said.push(lockUnanswered(e)));
+      await expect(backend.balance("w")).rejects.toMatchObject({ code: "vault.locked" });
+      expect([asked, lockAsked()]).toEqual([["lock", "autoLock"], true]);
+      await vi.advanceTimersByTimeAsync(LOCK_ANSWER_MS);
+      expect([said, lockAsked()]).toEqual([[true, true], false]);
+    } finally {
+      disposeConfirm();
+      vi.useRealTimers();
+    }
   });
 
   it("lets the refused open's restore and recover calls and Report a problem through a gate that never opened", async () => {
