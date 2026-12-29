@@ -3912,6 +3912,7 @@
   "masternodes.myMasternodes.importKeys.added": {"other":"已为 {count} 个主节点添加密钥。"},
   "masternodes.myMasternodes.importKeys.already": {"other":"{count} 个密钥此前已添加。"},
   "masternodes.myMasternodes.importKeys.busy": "正在检查每个密钥…",
+  "masternodes.myMasternodes.importKeys.count": {"other":"{count} 个密钥"},
   "masternodes.myMasternodes.importKeys.done": "完成",
   "masternodes.myMasternodes.importKeys.empty": "请粘贴至少一个私钥。",
   "masternodes.myMasternodes.importKeys.file": "选择文件",

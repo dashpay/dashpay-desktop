@@ -11,6 +11,7 @@ import { DashButton } from "../../components/basics";
 import { Sheet } from "../../components/sheet";
 import { useT } from "../../i18n";
 import { importSummary, keyLines, MAX_KEYS } from "../../masternodes/keyImport";
+import { pasteKeys } from "../../masternodes/keyPaste";
 import { canAttach, isVaultLocked, MnText, mnErrorText } from "../../masternodes/model";
 import { useKeysChanged } from "../../masternodes/queries";
 import { SheetFooter } from "./tracking";
@@ -122,7 +123,12 @@ export function ImportKeysSheet({ onClose, onUnlock, onShow, onWithdraw }: Props
           <p className="mg-muted mg-small mg-flush">{t(`${P}.intro`)}</p>
           <div className={`form-field ${error ? "has-error" : ""}`}>
             <CaptureGuard />
-            <label htmlFor={`${id}-keys`}>{t(`${P}.input`)}</label>
+            <span className="mg-secret-head">
+              <label htmlFor={`${id}-keys`}>{t(`${P}.input`)}</label>
+              <span className="mg-secret-count" id={`${id}-count`} role="status" data-testid="mn-import-keys-count">
+                {count > 0 && t(`${P}.count`, { count })}
+              </span>
+            </span>
             <textarea
               ref={field}
               id={`${id}-keys`}
@@ -132,11 +138,13 @@ export function ImportKeysSheet({ onClose, onUnlock, onShow, onWithdraw }: Props
               value={text}
               autoComplete="off"
               autoCapitalize="off"
+              autoCorrect="off"
               spellCheck={false}
               data-autofocus
               aria-invalid={!!error}
-              aria-describedby={`${id}-help ${id}-error`}
+              aria-describedby={`${id}-count ${id}-help ${id}-error`}
               disabled={busy}
+              onPaste={pasteKeys}
               onChange={(e) => {
                 setText(e.target.value);
                 setError(null);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { KeyImportLine } from "../api/generated/types";
 import { importSummary, keyLines } from "./keyImport";
+import { blankLined } from "./keyPaste";
 
 const A = "a1".repeat(32);
 const B = "b2".repeat(32);
@@ -41,5 +42,14 @@ describe("the keys in a pasted text", () => {
     expect(keyLines("")).toBe(0);
     expect(keyLines("# a\n\n  \n")).toBe(0);
     expect(keyLines("k1\r\n# c\r\n  k2:hash  \n\nk3")).toBe(3);
+  });
+});
+
+describe("a pasted list", () => {
+  it("is put in by the app only where it has blank lines, with plain line ends", () => {
+    for (const text of ["", "k1", "k1\nk2", "k1\r\nk2\r\n", "k1\n \nk2"]) expect(blankLined(text), JSON.stringify(text)).toBeNull();
+    expect(blankLined("k1\r\n\r\nk2\r\n")).toBe("k1\n\nk2\n");
+    expect(blankLined("\rk1")).toBe("\nk1");
+    expect(blankLined("k1\n\n")).toBe("k1\n\n");
   });
 });

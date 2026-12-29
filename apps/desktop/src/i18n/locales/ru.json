@@ -3912,6 +3912,7 @@
   "masternodes.myMasternodes.importKeys.added": {"one":"Ключи добавлены для {count} мастерноды.","few":"Ключи добавлены для {count} мастернод.","many":"Ключи добавлены для {count} мастернод.","other":"Ключи добавлены для {count} мастерноды."},
   "masternodes.myMasternodes.importKeys.already": {"one":"{count} ключ уже был добавлен.","few":"{count} ключа уже были добавлены.","many":"{count} ключей уже было добавлено.","other":"{count} ключа уже было добавлено."},
   "masternodes.myMasternodes.importKeys.busy": "Проверка ключей…",
+  "masternodes.myMasternodes.importKeys.count": {"one":"{count} ключ","few":"{count} ключа","many":"{count} ключей","other":"{count} ключа"},
   "masternodes.myMasternodes.importKeys.done": "Готово",
   "masternodes.myMasternodes.importKeys.empty": "Вставьте хотя бы один приватный ключ.",
   "masternodes.myMasternodes.importKeys.file": "Выбрать файл",
