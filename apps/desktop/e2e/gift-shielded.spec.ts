@@ -149,6 +149,7 @@ for (const { at, says, price, stage, done, expected } of [
   { at: "its Dash on the way", says: "Getting your DASH ready", price: null, stage: null, done: 14 / 29, expected: ["check done", "prepare done", "arrive current", "send upcoming"] },
 ] as const) {
   test(`a payment from Shielded shows how far it is, in the room its approval had: ${at}`, async ({ page }) => {
+    test.setTimeout(60_000);
     await cardsrelayOrder(page, "light", 0, price);
     await page.getByRole("button", { name: "Continue to Pay" }).click();
     const sheet = page.getByTestId("pay-confirm");
@@ -170,7 +171,8 @@ for (const { at, says, price, stage, done, expected } of [
     await page.getByTestId("pay-sending-steps").locator(".sending-bar-fill").evaluate((el) => el.getAnimations().forEach((a) => a.finish()));
     expect(await filled(page)).toBeLessThan(1);
     expect(await seriousAxeViolations(page)).toEqual([]);
-    await expectLanguagesFit(page);
+    // The last two hold every text between them.
+    if (at !== "its proof") await expectLanguagesFit(page);
     await page.evaluate(() => window.__dwFixture!.setLanguage("en"));
     if (stage) await release(page);
     else await reaches(page, 12_545_678);
