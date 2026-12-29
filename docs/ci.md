@@ -5,7 +5,9 @@ DEC-13 and roadmap task T-03. `main` is pushed to
 public, so the hosted Linux, macOS and Windows runners cost nothing, but the whole organization shares 20 hosted jobs
 at a time (5 on macOS); the small jobs run on our own runners instead (see "Runners"). No workflow needs a secret, and every
 job's `GITHUB_TOKEN` is read-only (`contents: read`) except release publishing and the jobs that open the
-failure issues (`issues: write`: the nightly's and `ios-testflight.yml`'s `report`, `main-result.yml` and `phone-candidate.yml`).
+failure issues (`issues: write`: the nightly's and `ios-testflight.yml`'s `report`, `main-result.yml`, `phone-candidate.yml` and
+`ios-testflight-again.yml`). Two jobs may repeat a dropped TestFlight upload (`actions: write`: `again` in `ios-testflight.yml` and in
+`ios-testflight-again.yml`).
 
 | Workflow | Triggers | What it runs |
 |---|---|---|
@@ -18,6 +20,7 @@ failure issues (`issues: write`: the nightly's and `ios-testflight.yml`'s `repor
 | [`release.yml`](../.github/workflows/release.yml) | release tags `v*`, 02:47 UTC daily, manual; path-gated `script-tests` on pull requests | unsigned/signed desktop and mobile release bundles, SBOMs, SHA256SUMS, and release script tests |
 | [`phone-ui.yml`](../.github/workflows/phone-ui.yml) | called by `ci.yml` (`main` and dispatches) and `nightly.yml`; manual | the phone layout's Playwright suite, in shards (see "The phone app") |
 | [`ios-testflight.yml`](../.github/workflows/ios-testflight.yml) | `release.yml` starting on a release tag `vX.Y.Z` or `vX.Y.Z-rc.N`, manual (a dry run by default); always runs from `main` | builds, signs and uploads the iOS app and hands it to the TestFlight testers ([`MOBILE-CANDIDATES.md`](release/MOBILE-CANDIDATES.md#testflight)) |
+| [`ios-testflight-again.yml`](../.github/workflows/ios-testflight-again.yml) | started by `ios-testflight.yml` | repeats a TestFlight job that GitHub dropped because it had no free machine, up to five attempts |
 | [`ios-testflight-testers.yml`](../.github/workflows/ios-testflight-testers.yml) | manual | hands a build that App Store Connect already has to the TestFlight testers |
 | [`phone-candidate.yml`](../.github/workflows/phone-candidate.yml) | a release candidate's `release.yml` run finishing | opens, updates or closes the issue for a candidate that lost a phone app |
 
@@ -85,8 +88,9 @@ organization variable `DASH_LIGHT_RUNNER`, with `ubuntu-24.04` as the default.
   the run's token only to single steps, and no other workflow or action may name `ci/update-test/`
   (`ci/github/workflow-lint.py`, rule 7). The lint reads the workflows and actions, not the scripts they call.
 - Every job of the release, signing and publishing workflows, and every job in an environment, with a secret (the admin
-  half of `settings-drift.yml`) or with a release write permission, names its GitHub-hosted runner literally.
-- `ci/github/workflow-lint.py` (rule 6) accepts only a known hosted label, a literal matrix map of them, a variable
+  half of `settings-drift.yml`) or with a release write permission, names its GitHub-hosted runner literally, or an
+  input's choice between two hosted labels, both literal.
+- `ci/github/workflow-lint.py` (rule 6) accepts only a known hosted label, an input's choice between two of them, a literal matrix map of them, a variable
   with a hosted default (with the fork check in a workflow that runs on `pull_request` or `workflow_call`), or the build
   pool's checked expression (below), and refuses any other `runs-on` and any reusable workflow from another repository. It reads the workflow files only: which
   runners carry a label, and what a variable holds, are settings it cannot see. Nor does it bind a fork, whose pull
