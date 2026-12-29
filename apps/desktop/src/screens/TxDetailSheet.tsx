@@ -441,7 +441,7 @@ export function actionOffer(applies: boolean, walletRestored: boolean | undefine
 }
 
 /** What a failed Abandon or Resend says: the engine's message, but the steps of a `rescanFirst`
- * refusal, why a `settledDescendant` or `platformFunding` one can't be abandoned, which open wallet (of `wallets`)
+ * refusal, why a `settledDescendant`, `platformFunding`, `withSeller` or `changed` one wasn't abandoned, which open wallet (of `wallets`)
  * a `recordUnreadable` one names, and that an Abandon refused while the wallet catches up can be
  * tried once it has, from the catalog. */
 export function actionProblem(e: unknown, what: "abandon" | "resend", wallets: readonly WalletSummary[] = []): string {
@@ -453,6 +453,8 @@ export function actionProblem(e: unknown, what: "abandon" | "resend", wallets: r
     if (e.data.refusal === "settledDescendant") return t("activity.abandon.settledChild");
     if (e.data.refusal === "platformFunding") return t("activity.abandon.platformFunding");
     if (e.data.refusal === "restored") return t("activity.abandon.restoredGate");
+    if (e.data.refusal === "withSeller") return t("pay.request.ack.acknowledged");
+    if (e.data.refusal === "changed") return t("errors.changed");
   }
   return errorMessage(e);
 }
@@ -497,8 +499,13 @@ export function Actions({ walletId, txid, problem = false }: { walletId: string;
   const extras = useTxDetailExtras(walletId, txid);
   const [confirming, setConfirming] = useState<"abandon" | "sweep" | null>(null);
   const [note, setNote] = useState<{ text: string; problem: boolean } | null>(null);
+  const noteLine = useRef<HTMLParagraphElement>(null);
   const [busy, setBusy] = useState(false);
   const x = extras.data;
+  // It comes in under the buttons, often below the sheet's edge.
+  useEffect(() => {
+    noteLine.current?.scrollIntoView({ block: "nearest" });
+  }, [note]);
   const walletRestored = useRestoredGate();
   const compact = useCompact();
   // A phone does not offer Abandon on money coming in that is simply on its way (live, nothing of
@@ -583,7 +590,8 @@ export function Actions({ walletId, txid, problem = false }: { walletId: string;
             <DashButton variant="tintedGray" size="large" disabled={busy} onClick={() => setConfirming(null)}>
               {t("activity.detail.keep")}
             </DashButton>
-            <DashButton variant="plainRed" size="large" data-testid="tx-abandon-confirm" disabled={busy} onClick={() => void run("abandon")}>
+            <DashButton variant="plainRed" size="large" data-testid="tx-abandon-confirm" disabled={busy} aria-busy={busy} onClick={() => void run("abandon")}>
+              {busy && <span className="spinner" aria-hidden="true" />}
               {t("activity.detail.abandon")}
             </DashButton>
           </div>
@@ -605,7 +613,7 @@ export function Actions({ walletId, txid, problem = false }: { walletId: string;
         )
       )}
       {note && (
-        <p className={note.problem ? "form-problem" : "placeholder-note"} role={note.problem ? "alert" : "status"} data-testid="tx-action-note">
+        <p ref={noteLine} className={note.problem ? "form-problem" : "placeholder-note"} role={note.problem ? "alert" : "status"} data-testid="tx-action-note">
           {note.text}
         </p>
       )}

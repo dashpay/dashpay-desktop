@@ -22,7 +22,7 @@ use crate::{Engine, EngineError, WalletId};
 
 /// How handing a payment to the network ends.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Handed {
+pub(super) enum Handed {
     Over,
     /// It never left.
     Not,
@@ -31,7 +31,7 @@ enum Handed {
 }
 
 /// A payment handed over, and whether it was stored as sent and as abandoned then.
-type Seen = (Transaction, bool, bool);
+pub(super) type Seen = (Transaction, bool, bool);
 
 /// Hands payments over as told, and keeps them with the marks they had then.
 struct Net {
@@ -112,19 +112,19 @@ fn marks(session: &NetworkSession, id: WalletId, txid: Txid) -> (bool, bool) {
 }
 
 /// A wallet with three coins of one Dash.
-struct Wallet {
+pub(super) struct Wallet {
     _dir: tempfile::TempDir,
-    engine: Engine,
+    pub(super) engine: Engine,
     session: RefCell<Option<Arc<NetworkSession>>>,
-    id: WalletId,
-    coins: [OutPoint; 3],
+    pub(super) id: WalletId,
+    pub(super) coins: [OutPoint; 3],
     funded: Transaction,
     tip: Cell<u32>,
     mined: RefCell<Vec<(u32, Transaction)>>,
 }
 
 impl Wallet {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let (dir, engine, session, id) = engine_wallet();
         let to = [(); 3].map(|()| fresh_address(&engine, &session, id));
         let funded = funding(7, &to, COIN);
@@ -144,7 +144,7 @@ impl Wallet {
         wallet
     }
 
-    fn session(&self) -> Arc<NetworkSession> {
+    pub(super) fn session(&self) -> Arc<NetworkSession> {
         Arc::clone(self.session.borrow().as_ref().unwrap())
     }
 
@@ -161,7 +161,7 @@ impl Wallet {
     }
 
     /// The scan goes on to the tip, with the headers up to there.
-    fn scan(&self) {
+    pub(super) fn scan(&self) {
         let session = self.session();
         let chain: Vec<_> = (FUNDED_AT..=self.tip.get())
             .map(|height| (height, super::block_with(self.block(height)).block_hash()))
@@ -175,7 +175,7 @@ impl Wallet {
         session.hub.settle_rereads();
     }
 
-    fn restart(&self) {
+    pub(super) fn restart(&self) {
         let session = self.session.take().unwrap();
         *self.session.borrow_mut() = Some(reopen(&self.engine, session));
         self.scan();
@@ -219,7 +219,7 @@ impl Wallet {
     }
 
     /// Sends `amount` from `source`; what was handed over, with its marks then.
-    fn send(
+    pub(super) fn send(
         &self,
         source: CoinSource,
         amount: u64,
@@ -319,7 +319,7 @@ impl Wallet {
         sent.unwrap().txid
     }
 
-    fn row(&self, tx: &Transaction) -> Option<crate::history::TxStatusKind> {
+    pub(super) fn row(&self, tx: &Transaction) -> Option<crate::history::TxStatusKind> {
         let rows = rows(&self.engine, &self.session(), self.id);
         rows.into_iter()
             .find(|r| r.0 == tx.txid().to_string())
@@ -331,7 +331,7 @@ impl Wallet {
     }
 
     /// The coins but those of `spent` are offered and counted, with `more` Dash.
-    fn assert_free_but(&self, spent: &[&Transaction], more: u64, when: &str) {
+    pub(super) fn assert_free_but(&self, spent: &[&Transaction], more: u64, when: &str) {
         let session = self.session();
         session.hub.settle_rereads();
         let mut free = 0;
@@ -351,7 +351,7 @@ impl Wallet {
         );
     }
 
-    fn assert_abandoned(&self, tx: &Transaction, when: &str) {
+    pub(super) fn assert_abandoned(&self, tx: &Transaction, when: &str) {
         assert_eq!(self.row(tx), Some(Abandoned), "{when}");
         self.assert_free_but(&[], 0, when);
         let session = self.session();
@@ -361,7 +361,7 @@ impl Wallet {
         assert!(!extras.checking_spent_coins, "{when}: {extras:?}");
     }
 
-    fn assert_waits(&self, tx: &Transaction, when: &str) {
+    pub(super) fn assert_waits(&self, tx: &Transaction, when: &str) {
         assert_eq!(self.row(tx), Some(Unconfirmed), "{when}");
         self.assert_free_but(&[tx], 0, when);
         let session = self.session();

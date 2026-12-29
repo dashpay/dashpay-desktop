@@ -6349,7 +6349,7 @@ export type TrezorPrompt = { "kind": "pin", promptId: string, } | { "kind": "pas
 /**
  * Why `abandon_transaction` or `resend_transaction` refused (QT-105).
  */
-export type TxActionRefusalName = "confirmed" | "instantLocked" | "alreadyAbandoned" | "coinbase" | "inMempool" | "notSentByWallet" | "rescanFirst" | "settledDescendant" | "recordUnreadable" | "platformFunding" | "restored";
+export type TxActionRefusalName = "confirmed" | "instantLocked" | "alreadyAbandoned" | "coinbase" | "inMempool" | "notSentByWallet" | "rescanFirst" | "settledDescendant" | "recordUnreadable" | "platformFunding" | "restored" | "withSeller" | "changed";
 
 /**
  * iOS history filter categories (IOS-028).

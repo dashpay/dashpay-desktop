@@ -565,12 +565,18 @@ async fn notify(
     session: &Arc<NetworkSession>,
     open: &OpenRequest,
     wallet: dw_engine::WalletId,
+    txid: &str,
     transaction: Vec<u8>,
 ) -> Bip70Ack {
-    match payment_body(session, open, wallet, transaction).await {
-        Some((url, body)) => post_payment(state.bip70.transport(), &url, body).await,
-        None => Bip70Ack::NoPaymentUrl,
-    }
+    let Some((url, body)) = payment_body(session, open, wallet, transaction).await else {
+        return Bip70Ack::NoPaymentUrl;
+    };
+    let Ok(Some(post)) = session.hand_to_seller(wallet, txid).await else {
+        return Bip70Ack::NotAcknowledged;
+    };
+    let ack = post_payment(state.bip70.transport(), &url, body).await;
+    post.end(matches!(ack, Bip70Ack::Acknowledged { .. })).await;
+    ack
 }
 
 /// The `Payment` for a broadcast transaction (it, the merchant data and a
@@ -809,7 +815,8 @@ crate::ipc::commands! {
         "NetworkSession::invoice_payment",
         "TxDraft::broadcast_invoice_before",
         "TxDraft::broadcast_invoice",
-        "NetworkSession::next_receive_address"
+        "NetworkSession::next_receive_address",
+        "NetworkSession::hand_to_seller"
     )]
     fn bip70_broadcast(state, request_id: String, draft: u64, prepared: u64) -> Bip70Payment {
         let open = state.bip70.get(&request_id)?;
@@ -817,7 +824,7 @@ crate::ipc::commands! {
             return Err(changed());
         }
         let sent = broadcast_request(&state, &open, &request_id, draft, prepared, None).await?;
-        let ack = notify(&state, &sent.session, &open, sent.wallet, sent.transaction).await;
+        let ack = notify(&state, &sent.session, &open, sent.wallet, &sent.outcome.txid, sent.transaction).await;
         Ok(Bip70Payment { outcome: sent.outcome, ack })
     }
 }

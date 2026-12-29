@@ -2308,7 +2308,7 @@ commands! {
     }
 
     /// Checks the status and fulfillment of a CTX order.
-    #[facade("NetworkSession::vault", "Vault::status", "NetworkSession::gift_card_rows", "Vault::open_wallet_data", "NetworkSession::write_gift_card_rows", "Vault::seal_wallet_data", "NetworkSession::invoice_payment", "Engine::rates", "Rates::currencies")]
+    #[facade("NetworkSession::vault", "Vault::status", "NetworkSession::gift_card_rows", "Vault::open_wallet_data", "NetworkSession::write_gift_card_rows", "Vault::seal_wallet_data", "NetworkSession::invoice_payment", "Engine::rates", "Rates::currencies", "NetworkSession::hand_to_seller")]
     fn ctx_gift_card_details(state, wallet_id: String, order_id: String) -> CtxOrderDetails {
         ctx_commands::ctx_order_details(&state, &wallet_id, order_id).await
     }
@@ -2325,7 +2325,7 @@ commands! {
     /// read from CTX first, as Order Details does (a paid, fulfilled or
     /// refunded order forgets it), then goes to its payment URL. One run per
     /// wallet at a time; another call meanwhile does nothing.
-    #[facade("NetworkSession::vault", "Vault::status", "NetworkSession::gift_card_rows", "Vault::open_wallet_data", "NetworkSession::write_gift_card_rows", "Vault::seal_wallet_data", "NetworkSession::invoice_payment")]
+    #[facade("NetworkSession::vault", "Vault::status", "NetworkSession::gift_card_rows", "Vault::open_wallet_data", "NetworkSession::write_gift_card_rows", "Vault::seal_wallet_data", "NetworkSession::invoice_payment", "NetworkSession::hand_to_seller", "NetworkSession::abandoned_payments")]
     fn ctx_gift_card_post_due(state, wallet_id: String) -> CtxPaymentRetry {
         ctx_commands::ctx_post_due(&state, &wallet_id).await
     }
@@ -2351,7 +2351,7 @@ commands! {
     /// unpaid, same price), at most one transaction per order and inside the
     /// order's quote window, then posts the `Payment`; one CTX did not
     /// acknowledge is kept with the order and posted again on later reads.
-    #[facade("NetworkSession::vault", "Vault::status", "NetworkSession::gift_card_rows", "Vault::open_wallet_data", "NetworkSession::write_gift_card_rows", "Vault::seal_wallet_data", "PreparedTx::summary", "NetworkSession::invoice_payment", "TxDraft::broadcast_invoice", "TxDraft::broadcast_invoice_before", "NetworkSession::next_receive_address")]
+    #[facade("NetworkSession::vault", "Vault::status", "NetworkSession::gift_card_rows", "Vault::open_wallet_data", "NetworkSession::write_gift_card_rows", "Vault::seal_wallet_data", "PreparedTx::summary", "NetworkSession::invoice_payment", "TxDraft::broadcast_invoice", "TxDraft::broadcast_invoice_before", "NetworkSession::next_receive_address", "NetworkSession::hand_to_seller")]
     fn ctx_gift_card_request_broadcast(state, order_id: String, request_id: String, draft: u64, prepared: u64) -> crate::api::bip70::Bip70Payment {
         ctx_commands::ctx_request_broadcast(&state, order_id, request_id, draft, prepared).await
     }

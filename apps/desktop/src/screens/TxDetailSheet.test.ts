@@ -119,6 +119,14 @@ describe("a refused abandon", () => {
     );
   });
 
+  it("says why a payment its seller confirmed meanwhile wasn't abandoned, from the catalog", () => {
+    expect(actionProblem(refused("withSeller", "engine text"), "abandon")).toBe("The merchant confirmed the payment.");
+  });
+
+  it("says that a later payment was made while an Abandon waited, from the catalog", () => {
+    expect(actionProblem(refused("changed", "engine text"), "abandon")).toBe("Something changed since you reviewed this. Review it again.");
+  });
+
   it("names the wallet whose saved transaction doesn't read, and what to do, from the catalog", () => {
     const unreadable = { ...refused("recordUnreadable", "engine text"), data: { kind: "txAction", refusal: "recordUnreadable", walletId: WALLET_A } };
     const savings = summary(WALLET_A, "Savings");

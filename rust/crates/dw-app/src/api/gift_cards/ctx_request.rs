@@ -31,9 +31,9 @@
 //! after a restart, and the order is as before. It is posted only for the
 //! transaction the engine recorded for the order, right after the broadcast
 //! and again on later reads of the order or the order list, at growing
-//! intervals, until CTX acknowledges it or shows the order paid; after the
-//! last post an order CTX still shows unpaid (or gave up on) says to contact
-//! CTX with the order and the transaction.
+//! intervals, until CTX acknowledges it, shows the order paid, or the payment
+//! is abandoned; after the last post an order CTX still shows unpaid (or gave
+//! up on) says to contact CTX with the order and the transaction.
 
 use std::sync::Arc;
 
@@ -424,14 +424,15 @@ pub(in super::super) async fn ctx_request_broadcast(
 }
 
 /// Posts the order's pending `Payment` once when it is due and the engine
-/// recorded its transaction for the order, outside the order lock. The post
+/// recorded its transaction for the order and it isn't abandoned, outside the
+/// order lock; an abandon waits for the answer. The post
 /// is claimed and counted, and the next one scheduled, before it is sent, so
 /// a post still running is not due to another caller and one cut short
 /// still counts. An acknowledged one is then forgotten. The answer and the
 /// posts made so far; none when nothing was due.
 pub(super) async fn post_pending(state: &AppState, wallet_id: &str, order_id: &str) -> Option<(Bip70Ack, u32)> {
     let wait = |posts: u32| RETRY_AFTER[(posts as usize).min(RETRY_AFTER.len() - 1)];
-    let pending = {
+    let (pending, post) = {
         let context = CtxContext::open(state, wallet_id).await.ok()?;
         let orders = context.read_ctx_orders().await.ok()?;
         let mut stored = orders.into_iter().find(|o| o.view.id == order_id)?;
@@ -443,6 +444,7 @@ pub(super) async fn post_pending(state: &AppState, wallet_id: &str, order_id: &s
         if recorded != pending.txid {
             return None;
         }
+        let post = context.session.hand_to_seller(parse_wallet_id(wallet_id).ok()?, &recorded).await.ok()??;
         let claimed = PendingPayment {
             posts: pending.posts + 1,
             next_at: super::super::now() + wait(pending.posts),
@@ -450,13 +452,15 @@ pub(super) async fn post_pending(state: &AppState, wallet_id: &str, order_id: &s
         };
         stored.pending_payment = Some(claimed.clone());
         context.save_ctx_order(&stored).await.ok()?;
-        claimed
+        (claimed, post)
     };
     let (Ok(url), Ok(body)) = (Url::parse(&pending.url), hex::decode(&pending.body)) else {
         return None;
     };
     let ack = bip70::post_payment(transport(state), &url, body).await;
-    if matches!(ack, Bip70Ack::Acknowledged { .. }) {
+    let confirmed = matches!(ack, Bip70Ack::Acknowledged { .. });
+    post.end(confirmed).await;
+    if confirmed {
         let context = CtxContext::open(state, wallet_id).await.ok()?;
         let orders = context.read_ctx_orders().await.ok()?;
         let mut stored = orders.into_iter().find(|o| o.view.id == order_id)?;

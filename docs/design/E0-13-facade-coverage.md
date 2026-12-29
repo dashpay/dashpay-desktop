@@ -266,6 +266,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `Masternodes::withdrawal_quote` | dw-engine/src/masternodes/withdrawals.rs | `mn_withdrawal_quote` |
 | `Masternodes::withdrawals` | dw-engine/src/masternodes/withdrawals.rs | `mn_withdrawals` |
 | `NetworkSession::abandon_transaction` | dw-engine/src/tx_actions.rs | `abandon_transaction` |
+| `NetworkSession::abandoned_payments` | dw-engine/src/seller_posts.rs | `ctx_gift_card_post_due` |
 | `NetworkSession::account_xpub` | dw-engine/src/multiwallet.rs | `account_xpub` |
 | `NetworkSession::address_book` | dw-engine/src/labels.rs | `address_book` |
 | `NetworkSession::address_terms` | dw-engine/src/send/approval.rs | `authorize` |
@@ -331,6 +332,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::generate_coinjoin_salt` | dw-engine/src/coinjoin.rs | `generate_coinjoin_salt` |
 | `NetworkSession::gift_card_rows` | dw-engine/src/gift_card_rows.rs | `bitrefill_gift_card_account`, `bitrefill_gift_card_broadcast`, `bitrefill_gift_card_delete_order`, `bitrefill_gift_card_details`, `bitrefill_gift_card_draft`, `bitrefill_gift_card_merchant`, `bitrefill_gift_card_merchants`, `bitrefill_gift_card_open_claim`, `bitrefill_gift_card_orders`, `bitrefill_gift_card_purchase`, `bitrefill_gift_card_resume`, `bitrefill_gift_card_sign_in`, `bitrefill_gift_card_sign_out`, `cardsrelay_gift_card_account`, `cardsrelay_gift_card_broadcast`, `cardsrelay_gift_card_delete_order`, `cardsrelay_gift_card_details`, `cardsrelay_gift_card_draft`, `cardsrelay_gift_card_open_claim`, `cardsrelay_gift_card_orders`, `cardsrelay_gift_card_pay_shielded`, `cardsrelay_gift_card_purchase`, `cardsrelay_gift_card_sign_in`, `ctx_gift_card_account`, `ctx_gift_card_broadcast`, `ctx_gift_card_delete_order`, `ctx_gift_card_details`, `ctx_gift_card_draft`, `ctx_gift_card_merchant`, `ctx_gift_card_open_claim`, `ctx_gift_card_open_request`, `ctx_gift_card_orders`, `ctx_gift_card_post_due`, `ctx_gift_card_purchase`, `ctx_gift_card_request_broadcast`, `ctx_gift_card_sign_in`, `gift_card_account`, `gift_card_accounts`, `gift_card_delete_order`, `gift_card_orders` |
 | `NetworkSession::governance` | dw-engine/src/governance/mod.rs | excluded (governance): internal: every governance command obtains it via state.governance |
+| `NetworkSession::hand_to_seller` | dw-engine/src/seller_posts.rs | `bip70_broadcast`, `ctx_gift_card_details`, `ctx_gift_card_post_due`, `ctx_gift_card_request_broadcast` |
 | `NetworkSession::has_earlier_backup` | dw-engine/src/backup.rs | excluded (backup): internal: `device_unlock_status` says it while a wallet's key is lost |
 | `NetworkSession::history_gap` | dw-engine/src/tools.rs | `history_gap` |
 | `NetworkSession::history_page` | dw-engine/src/history_ops.rs | `dex_orders`, `dex_refresh_order`, `history_page`, `history_page_timed` |
