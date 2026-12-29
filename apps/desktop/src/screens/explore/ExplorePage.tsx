@@ -34,7 +34,11 @@ export function ExplorePage({ wallet, network }: { wallet: WalletSummary; networ
   const compact = useCompact();
   const requested = useUi((s) => s.exploreTab);
   const [tab, setTabState] = useState<ExploreTabId>(() => (lastTab = requested ?? lastTab ?? "spend"));
-  const [myCards, setMyCards] = useState(false);
+  const asked = useUi((s) => s.giftOrder !== null);
+  const [myCards, setMyCards] = useState(asked);
+  useEffect(() => {
+    if (asked) setMyCards(true);
+  }, [asked]);
   // "Choose another store" from an order: Stores opens again showing every merchant (once).
   const [reopen, setReopen] = useState<{ run: number; everything: boolean } | null>(null);
   const giftOn = useUi((s) => giftCardsOn(s.prefs, network.dirName) || (CARDSRELAY_NETWORKS.includes(network.kind) && s.prefs.cardsrelayGiftCardsNetworks.includes(network.dirName)));

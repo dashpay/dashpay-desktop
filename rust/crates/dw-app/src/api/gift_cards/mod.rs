@@ -8,6 +8,7 @@ mod ctx_commands;
 mod legacy;
 mod links;
 pub(crate) mod logo;
+mod payments;
 mod piggy;
 mod store;
 
@@ -718,6 +719,32 @@ impl GiftInvoice {
         }
         Ok(())
     }
+}
+
+/// A company gift cards are bought from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum GiftCardSeller {
+    Piggy,
+    Ctx,
+    Bitrefill,
+    Cardsrelay,
+}
+
+/// A payment of the wallet that bought a gift card.
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GiftCardPayment {
+    /// The payment: a Core txid, or a Shielded send's Platform transition.
+    pub txid: String,
+    pub seller: GiftCardSeller,
+    pub order_id: String,
+    pub merchant_name: String,
+    /// The card's face value, in hundredths of `currency`.
+    pub minor: Option<u32>,
+    pub currency: String,
+    /// The merchant's logo as a PNG `data:` URL, when this computer has it.
+    pub logo: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize, TS)]
@@ -1609,7 +1636,7 @@ impl<'a> Context<'a> {
             expires_at: created_at + INVOICE_WINDOW_SECS, invoice, txid: None,
             payment_unknown: false,
         };
-        let order = Order { view: view.clone(), account: account.key(), created_at };
+        let order = Order { view: view.clone(), account: account.key(), created_at, brand: Some(brand.to_owned()) };
         self.store.write(&[Change::Order(&order)]).await?;
         state.gift_cards.start_quote(order.key());
         Ok(view)
@@ -2116,6 +2143,14 @@ commands! {
         let piggy = ctx.piggy;
         let brand = brand.as_str();
         ctx.read_with_access(|access| async move { piggy.products(brand, &access).await }).await
+    }
+
+    /// The wallet's payments that bought a gift card, from every seller, read
+    /// from the orders the wallet keeps: nothing is contacted, and an order
+    /// shows whether or not its seller is still turned on or signed in to.
+    #[facade("NetworkSession::vault", "Vault::status", "NetworkSession::gift_card_rows", "Vault::open_wallet_data", "NetworkSession::invoice_payments")]
+    fn gift_card_payments(state, wallet_id: String) -> Vec<GiftCardPayment> {
+        payments::gift_card_payments(&state, &wallet_id).await
     }
 
     /// The wallet's gift card orders, of every account it stores, newest first.

@@ -1313,3 +1313,37 @@ for (const theme of FUNCTIONAL_THEMES) {
     await expect(page.getByTestId("ctx-account-panel").getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
   });
 }
+
+// The code to scan was only under Stores ▸ My gift cards: a card is found again from its payment, too.
+for (const theme of THEMES)
+  test(`a gift card's payment in Activity names the merchant and opens the card with its code (${theme})`, async ({ page }) => {
+    await page.goto(fixtureUrl("funded", theme, "&network=mainnet&giftCards=on"));
+    await expect(page.getByTestId("sidebar-activity")).toBeVisible();
+    // The fixture sends without a new Activity row: the card is one a payment of its sample history bought.
+    await page.evaluate(() => {
+      const { world } = window.__dwFixture!;
+      const [{ rows, summary }] = world.wallets;
+      const paid = rows.find((r) => r.label === "Alice")!;
+      paid.label = null;
+      const order = { id: "ctx-order-1", walletId: summary.walletId, merchantName: "Hudson Market", cents: 2500, status: "fulfilled" as const, invoice: null, request: null, txid: paid.txid, paymentUnknown: false, createdAt: 1, expiresAt: 0, paid: true, redeemHost: null };
+      const saved = (world.ctxGiftCards ??= { account: { kind: "signedOut" }, pendingEmail: null, orders: [], nextOrderId: 1 });
+      saved.account = { kind: "signedIn", email: "ctx@example.invalid" };
+      saved.orders.push(order);
+    });
+    await page.getByTestId("sidebar-activity").click();
+    const row = page.locator("button.tx-row", { hasText: "Hudson Market" });
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText("Gift card");
+    await expect(row.locator("img.tx-gift-logo")).toBeVisible();
+    await row.click();
+    const fact = page.getByTestId("tx-detail-gift-card");
+    await expect(fact).toContainText("Hudson Market");
+    await expect(fact).toContainText("$25.00 · CTX");
+    await page.getByTestId("tx-detail-view-gift-card").click();
+    await expect(page.getByTestId("gift-redeem-code")).toBeVisible();
+    // Taken once: Stores opens as it always does afterwards.
+    await page.getByTestId("explore-my-cards-back").click();
+    await page.getByTestId("sidebar-home").click();
+    await page.getByTestId("sidebar-explore").click();
+    await expect(page.getByTestId("explore-scope")).toBeVisible();
+  });

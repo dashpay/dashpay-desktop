@@ -2918,6 +2918,7 @@
   "giftCards.sentPending": "支払いは送金された可能性があり、これからPiggyCardsに届くこともあります。履歴を確認するか、注文{id}を添えてsupport@piggy.cardsに問い合わせてください。",
   "giftCards.shopTab": "加盟店",
   "giftCards.showAllAmounts": "すべての金額（{count}件）を表示",
+  "giftCards.showCard": "ギフトカードを表示",
   "giftCards.signIn": "PiggyCardsにログイン",
   "giftCards.signInAs": "{email}でログイン",
   "giftCards.signInPrompt": "{provider}からこのギフトカードを購入するには、メールアドレスで一度ログインしてください。",

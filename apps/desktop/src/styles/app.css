@@ -5385,6 +5385,14 @@ select.verbatim,
   white-space: nowrap;
 }
 
+/* A bought gift card's merchant, on a payment's row and its details. */
+.tx-gift-logo {
+  flex: none;
+  border-radius: 25%;
+  background: var(--dw-c-button-filled-white-background);
+  object-fit: contain;
+}
+
 /* What goes with a wallet that has an unfinished swap, and the button that copies it (Remove wallet, Wipe). */
 .unfinished-swaps {
   display: flex;
@@ -5394,7 +5402,7 @@ select.verbatim,
 }
 
 /* A swap's amounts are never cut: they wrap, each with its unit. */
-[data-testid="tx-detail-swap"] .tx-detail-contact-name {
+:is([data-testid="tx-detail-swap"], [data-testid="tx-detail-gift-card"]) .tx-detail-contact-name {
   overflow: visible;
   white-space: normal;
   overflow-wrap: anywhere;

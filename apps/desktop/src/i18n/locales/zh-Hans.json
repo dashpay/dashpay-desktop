@@ -2918,6 +2918,7 @@
   "giftCards.sentPending": "您的付款可能已发送，仍可能到达 PiggyCards。请查看“活动”，或联系 support@piggy.cards 并提供订单号 {id}。",
   "giftCards.shopTab": "商户",
   "giftCards.showAllAmounts": "显示全部 {count} 个金额",
+  "giftCards.showCard": "显示礼品卡",
   "giftCards.signIn": "登录 PiggyCards",
   "giftCards.signInAs": "以 {email} 登录",
   "giftCards.signInPrompt": "用邮箱登录一次，即可从 {provider} 购买此礼品卡。",

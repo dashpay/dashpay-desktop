@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { HistorySortName, NetworkInfo, TxCategoryName, TxNote, TxRow } from "../api/generated/types";
-import { useBackend, useDexOrders, useHistory, usePendingPlatformFunds, usePlatformActivity, useShieldedHistory, useShieldedStatus, useWalletCatchUp, type HistoryFilter } from "../api/queries";
+import { useBackend, useDexOrders, useGiftCardPayments, useHistory, usePendingPlatformFunds, usePlatformActivity, useShieldedHistory, useShieldedStatus, useWalletCatchUp, type HistoryFilter } from "../api/queries";
 import { fileErrorText } from "../app/files";
 import { useLocalDay } from "../app/localDay";
 import { navigate, ui, useUi, type ActivityFilter } from "../app/ui";
@@ -114,6 +114,7 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
     const routed = routeFilter ? all.filter(keepRow(routeFilter)) : all;
     return tax === "all" ? routed : routed.filter((r) => keepTax(r));
   }, [shieldedOnly, history.data, routeFilter, shielded.data, shieldedStatus.data, payouts.data, tax, notes.data]);
+  const giftCards = useGiftCardPayments(walletId);
   const dexOrdersQuery = useDexOrders(walletId, network.kind === "mainnet");
   const amountMask = useUi((s) => s.discreet) ? shown.masked() : null;
   const dexOrders = useMemo(() => dexOrdersByTxid(dexOrdersQuery.data?.map((o) => orderShown(o, amountMask))), [dexOrdersQuery.data, amountMask]);
@@ -125,7 +126,7 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
   const pendingFunds = useMemo(() => pendingFundTxids(fundsRead.data, fundsRead.isError), [fundsRead.data, fundsRead.isError]);
   // A two-step payment still on its way is one pending row; its step 1 move is part of it.
   const routes = useRouteHistory(walletId);
-  const decorate = (row: TxRow): RowDecor => routes.decorate(row) ?? decorateActivityRow(row, pendingShields, dexOrders, pendingFunds);
+  const decorate = (row: TxRow): RowDecor => routes.decorate(row) ?? decorateActivityRow(row, pendingShields, dexOrders, pendingFunds, giftCards);
   const openRow = (row: TxRow) => routes.open(row) || onOpen(row);
   // The filters only the renderer applies, over the loaded pages while the rest keep loading.
   const localFilter = routeFilter !== null || tax !== "all";

@@ -19,10 +19,12 @@ use super::bitrefill::{
     ApiError, Bitrefill, InvoiceOrderCard, InvoiceStatusData, PkceFlow, TokenError,
     await_loopback_callback,
 };
+use super::payments::Bought;
 use super::store::{AccessToken, WalletScope, WalletStore};
 use super::{
     BitrefillAccount, BitrefillCardSecret, BitrefillMerchant, BitrefillMerchantDetails,
     BitrefillOrder, BitrefillOrderDetails, BitrefillOrderStatus, BitrefillPurchase, GiftInvoice,
+    GiftCardSeller,
     checked_id, claim_url, fail, logo_cache_dir, now, redeem_page,
 };
 use crate::error::AppError;
@@ -65,6 +67,21 @@ impl StoredOrder {
     fn invoice_key(&self) -> [u8; 32] {
         bitrefill_invoice_key(&self.view.id)
     }
+}
+
+/// The order in the row `key`, when it is one of Bitrefill's.
+pub(super) fn bought(store: &WalletStore, key: &str, value: &str) -> Option<Bought> {
+    let order: StoredOrder = key.starts_with(BITREFILL_ORDER).then(|| store.open_ctx(BITREFILL_ORDER_PURPOSE, value).ok()).flatten()?;
+    Some(Bought {
+        seller: GiftCardSeller::Bitrefill,
+        key: order.invoice_key(),
+        order_id: order.view.id,
+        merchant_name: order.view.merchant_name,
+        merchant_id: Some(order.view.merchant_id),
+        minor: Some(order.view.face_minor),
+        currency: order.view.currency,
+        txid: order.view.txid,
+    })
 }
 
 pub(in crate::api) struct CachedCatalog {

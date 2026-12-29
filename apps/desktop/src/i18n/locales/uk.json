@@ -2918,6 +2918,7 @@
   "giftCards.sentPending": "Платіж, можливо, відправлено, і він ще може дійти до PiggyCards. Перевірте «Активність» або напишіть на support@piggy.cards, указавши замовлення {id}.",
   "giftCards.shopTab": "Продавці",
   "giftCards.showAllAmounts": "Показати всі суми ({count})",
+  "giftCards.showCard": "Показати подарункову картку",
   "giftCards.signIn": "Увійти в PiggyCards",
   "giftCards.signInAs": "Увійти як {email}",
   "giftCards.signInPrompt": "Один раз увійдіть за ел. поштою, щоб купити цю подарункову картку в {provider}.",

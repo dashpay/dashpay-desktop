@@ -2918,6 +2918,7 @@
   "giftCards.sentPending": "Twoja płatność mogła zostać wysłana i może jeszcze dotrzeć do PiggyCards. Sprawdź Aktywność albo napisz do support@piggy.cards, podając zamówienie {id}.",
   "giftCards.shopTab": "Sprzedawcy",
   "giftCards.showAllAmounts": "Pokaż wszystkie kwoty ({count})",
+  "giftCards.showCard": "Pokaż kartę podarunkową",
   "giftCards.signIn": "Zaloguj się do PiggyCards",
   "giftCards.signInAs": "Zaloguj się jako {email}",
   "giftCards.signInPrompt": "Zaloguj się raz e-mailem, aby kupić tę kartę podarunkową w {provider}.",

@@ -2918,6 +2918,7 @@
   "giftCards.sentPending": "결제가 전송되었을 수 있으며 PiggyCards에 아직 도착할 수 있습니다. 활동을 확인하거나 주문 {id} 정보를 알려 support@piggy.cards에 문의하세요.",
   "giftCards.shopTab": "가맹점",
   "giftCards.showAllAmounts": "금액 {count}개 모두 보기",
+  "giftCards.showCard": "기프트 카드 보기",
   "giftCards.signIn": "PiggyCards 로그인",
   "giftCards.signInAs": "{email} 계정으로 로그인",
   "giftCards.signInPrompt": "{provider}에서 이 기프트 카드를 사려면 이메일로 한 번 로그인하세요.",

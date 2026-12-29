@@ -9,7 +9,7 @@ vi.mock("../onboarding/model", async (importOriginal) => {
   return { ...actual, useModel: <M,>(model: M) => model };
 });
 import type { Backend } from "../api/backend";
-import type { NetworkInfo, TxPurpose, TxRow, PlatformActivity, ShieldedActivity, ShieldedStatus } from "../api/generated/types";
+import type { GiftCardPayment, NetworkInfo, TxPurpose, TxRow, PlatformActivity, ShieldedActivity, ShieldedStatus } from "../api/generated/types";
 import { BackendContext, keys } from "../api/queries";
 import { namesAnyPayout, namesFrom } from "./payoutNames";
 import { SourceDetailSheet } from "../screens/SourceDetailSheet";
@@ -100,6 +100,19 @@ describe("pending transfer labels", () => {
     expect(decorateActivityRow(platformRow(act("i")), none)).not.toHaveProperty("tag");
     expect(decorateActivityRow(platformRow(act("m", { kind: "moveToCore" })), none)).toMatchObject({ title: "Withdraw" });
     expect(decorateActivityRow(platformRow(act("m", { kind: "moveToCore" })), none)).not.toHaveProperty("tag");
+  });
+
+  it("names a payment that bought a gift card by its merchant, under the label the user gave it", () => {
+    const paid = core("abc123", -100);
+    const card = { txid: "abc123", seller: "bitrefill" as const, orderId: "o1", merchantName: "Albertsons", minor: 2500, currency: "USD", logo: "data:image/png;base64,AA==" };
+    const decorate = (row: TxRow, of: GiftCardPayment = card) => decorateActivityRow(row, new Map(), undefined, undefined, new Map([[of.txid, of]]));
+    expect(decorate(paid)).toMatchObject({ title: "Albertsons", tag: "Gift card" });
+    expect(decorate(paid).leading).toBeDefined();
+    expect(decorate({ ...paid, label: "Groceries" })).not.toHaveProperty("title");
+    expect(decorate(paid, { ...card, logo: null })).not.toHaveProperty("leading");
+    // A failed payment keeps its problem icon.
+    expect(decorate({ ...paid, status: { ...paid.status, kind: "notAccepted" } })).not.toHaveProperty("leading");
+    expect(decorate(core("other", -100))).not.toHaveProperty("title");
   });
 
   it("decorates Core assetLock rows from pendingShields and ignores stale locks when the status read erred", () => {

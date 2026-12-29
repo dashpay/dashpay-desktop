@@ -2918,6 +2918,7 @@
   "giftCards.sentPending": "ربما أُرسلت دفعتك وقد تصل رغم ذلك إلى PiggyCards. تحقق من «النشاط» أو راسل support@piggy.cards مع ذكر الطلب {id}.",
   "giftCards.shopTab": "التجار",
   "giftCards.showAllAmounts": "عرض كل المبالغ ({count})",
+  "giftCards.showCard": "عرض بطاقة الهدية",
   "giftCards.signIn": "تسجيل الدخول إلى PiggyCards",
   "giftCards.signInAs": "تسجيل الدخول باسم {email}",
   "giftCards.signInPrompt": "سجّل الدخول مرة واحدة ببريدك الإلكتروني لشراء بطاقة الهدية هذه من {provider}.",

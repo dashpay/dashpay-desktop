@@ -1,5 +1,5 @@
 // dw-fixture-module: never in a production build (vite.config.ts, noFixtureModules).
-import type { AppError, BitrefillAccount, BitrefillMerchant, BitrefillMerchantDetails, BitrefillOrder, CardsRelayAccount, CardsRelayCard, CardsRelayMerchant, CardsRelayOrder, CtxAccount, CtxMerchant, CtxOrder, GiftAccount, GiftOrder, GiftStoredAccount, ShieldedMost, ShieldedSpendOutcome } from "../api/generated/types";
+import type { GiftCardPayment, GiftCardSeller, AppError, BitrefillAccount, BitrefillMerchant, BitrefillMerchantDetails, BitrefillOrder, CardsRelayAccount, CardsRelayCard, CardsRelayMerchant, CardsRelayOrder, CtxAccount, CtxMerchant, CtxOrder, GiftAccount, GiftOrder, GiftStoredAccount, ShieldedMost, ShieldedSpendOutcome } from "../api/generated/types";
 import { CARDSRELAY_CURRENCY_CHANGED, CARDSRELAY_PRICE_CHANGED } from "../screens/giftCards/model";
 import { HUDSON_MARKET_LOGO } from "./explore";
 import type { Ctx, Handlers } from "./handlers";
@@ -329,6 +329,11 @@ export function giftCardsHandlers(send: Handlers): Handlers {
       return brand === IN_STOCK.id
         ? [{ id: 21, name: IN_STOCK.name, values: VALUES, min: null, max: null, discountBps: 350, instantDelivery: true }]
         : [];
+    },
+    gift_card_payments: ({ walletId }, { world }) => {
+      const bought = (seller: GiftCardSeller, orders: readonly { id: string; walletId: string; txid: string | null; merchantName?: string; name?: string; cents?: number | null; faceMinor?: number; currency?: string }[]) =>
+        orders.flatMap((o): GiftCardPayment[] => (o.txid && o.walletId === walletId ? [{ txid: o.txid, seller, orderId: o.id, merchantName: o.merchantName ?? o.name ?? "", minor: o.faceMinor ?? o.cents ?? null, currency: o.currency ?? "USD", logo: (o.merchantName ?? o.name)?.startsWith("Hudson Market") ? LOGOS.hudson : null }] : []));
+      return [...bought("piggy", states.get(world)?.orders ?? []), ...bought("ctx", (world.ctxGiftCards as CtxState | undefined)?.orders ?? []), ...bought("bitrefill", bitrefillStates.get(world)?.orders ?? []), ...bought("cardsrelay", cardsrelayStates.get(world)?.orders ?? [])];
     },
     gift_card_orders: ({ walletId }, { world }) =>
       signedIn(world, walletId).orders.filter((order) => order.walletId === walletId).map((order) => ({ ...order })).reverse(),

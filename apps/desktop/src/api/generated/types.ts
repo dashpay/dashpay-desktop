@@ -2224,6 +2224,13 @@ extras: Array<GiftCardField>, };
 
 export type GiftInvoice = { address: string, duffs: number, };
 
+/**
+ * A payment of the wallet that bought a gift card.
+ */
+export type GiftCardPayment = { txid: string, seller: GiftCardSeller, orderId: string, merchantName: string, minor: number | null, currency: string, logo: string | null, };
+
+export type GiftCardSeller = "piggy" | "ctx" | "bitrefill" | "cardsrelay";
+
 export type GiftOrder = { id: string, name: string, cents: number, expiresAt: number, invoice: GiftInvoice | null, txid: string | null, paymentUnknown: boolean, };
 
 export type GiftOrderDetails = { order: GiftOrder, invoiceVerifiable: boolean, status: GiftOrderStatus, cards: Array<GiftCardSecret>, };

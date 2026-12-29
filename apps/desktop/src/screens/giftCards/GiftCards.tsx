@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { BitrefillOrder, CardsRelayOrder, CtxOrder, GiftOrder, NetworkInfo, WalletSummary } from "../../api/generated/types";
 import { useBackend, useKeyless } from "../../api/queries";
 import { WAITS_FOR_NETWORK } from "../../api/queryDefaults";
-import { useUi } from "../../app/ui";
+import { ui, useUi } from "../../app/ui";
 import { GiftServicesSheet } from "../services/ServicesSheet";
 import { openGiftCardSettings, useAgreedSellers, useGiftSellers } from "./sellers";
 import { giftFavoritesKey } from "../../app/walletLocalState";
@@ -22,7 +22,7 @@ import { useT } from "../../i18n";
 import { BitrefillAccountPanel, CardsRelayAccountPanel, CtxAccountPanel, PiggyAccountPanel } from "./AccountForms";
 import { migrateGiftFavorites } from "./favorites";
 import { MerchantLogo } from "./MerchantLogo";
-import { CARDSRELAY_NETWORKS, cardsrelayIn, combineOrders, findMerchantForOrder, forgetSignedOutOrders, formatMoney, merchantInitials, mergeMerchants, QUERY_ROOT, type ProviderId, type UnifiedMerchant } from "./model";
+import { CARDSRELAY_NETWORKS, cardsrelayIn, combineOrders, findMerchantForOrder, forgetSignedOutOrders, formatMoney, merchantInitials, mergeMerchants, QUERY_ROOT, type ProviderId, type UnifiedMerchant, type UnifiedOrder } from "./model";
 import { OrderPane } from "./OrderPane";
 import { ProviderIdentity } from "./ProviderIdentity";
 import { PurchasePane } from "./PurchasePane";
@@ -204,6 +204,12 @@ export function useGiftCatalog(wallet: WalletSummary, network: NetworkInfo) {
 }
 
 export type GiftCatalog = ReturnType<typeof useGiftCatalog>;
+
+const activeOrder = (order: UnifiedOrder): ActiveOrder => ({
+  provider: order.provider,
+  id: order.id,
+  preview: { merchantName: order.merchantName, cents: order.cents, currency: order.currency },
+});
 
 /** The order open in a pane, dropped (with its cached voucher) when its provider signs out or
  * switches accounts. */
@@ -462,6 +468,15 @@ export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet:
   const compact = useCompact();
   const { walletId } = wallet;
   const c = catalog;
+  // A payment in Activity asks for the card it bought: it opens once the orders are read. One whose seller is signed
+  // out of is not among them, and the list stays.
+  const asked = useUi((s) => s.giftOrder);
+  useEffect(() => {
+    if (!asked || (c.on && !none && c.ordersLoading)) return;
+    const order = c.orders.find((o) => o.provider === asked.seller && o.id === asked.id);
+    if (order) setActive(activeOrder(order));
+    ui.set({ giftOrder: null });
+  }, [asked, c.on, none, c.ordersLoading, c.orders, setActive]);
   // Shown again (after an order, say): the CTX `Payment` retry runs once, so a report that is due
   // goes now and a sent order moves on without waiting out the retry's timer.
   useEffect(() => kickCtxPaymentRetry(walletId, network.dirName), [walletId, network.dirName]);
@@ -544,7 +559,7 @@ export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet:
                       className={`gift-order-row${selected ? " is-selected" : ""}`}
                       aria-pressed={selected}
                       data-testid={`gift-order-${order.id}`}
-                      onClick={() => setActive({ provider: order.provider, id: order.id, preview: { merchantName: order.merchantName, cents: order.cents, currency: order.currency } })}
+                      onClick={() => setActive(activeOrder(order))}
                     >
                       {matched ? (
                         <MerchantLogo walletId={walletId} networkDir={network.dirName} merchant={matched} piggySignedIn={c.piggySignedIn} piggyCatalogReady={c.piggyCatalogReady} />

@@ -2918,6 +2918,7 @@
   "giftCards.sentPending": "Ödemeniz gönderilmiş olabilir ve PiggyCards’a hâlâ ulaşabilir. Etkinlik’i kontrol edin veya {id} sipariş numarasıyla support@piggy.cards adresine yazın.",
   "giftCards.shopTab": "Satıcılar",
   "giftCards.showAllAmounts": "Tüm tutarları göster ({count})",
+  "giftCards.showCard": "Hediye kartını göster",
   "giftCards.signIn": "PiggyCards’a giriş yap",
   "giftCards.signInAs": "{email} ile giriş yap",
   "giftCards.signInPrompt": "Bu hediye kartını {provider} üzerinden almak için e-posta adresinizle bir kez giriş yapın.",

@@ -385,3 +385,26 @@ fn ctx_logo_host_allows_only_https_s3_bucket() {
     assert!(CTX.parse("http://ctx-spend.s3.us-west-2.amazonaws.com/0/abc123").is_none());
     assert!(CTX.parse("https://evil.example/0/abc123").is_none());
 }
+
+#[tokio::test]
+async fn a_bought_merchants_logo_stays_on_disk_without_a_catalog_or_the_network() {
+    let root = dw_testutil::private_tempdir();
+    let cache_dir = root.path().join("gift-card-logos");
+    let body = picture(48, 48, ImageFormat::Png);
+    let server = serve(png_head(body.len()), body);
+    let url = Url::parse(&format!("{}/image/45.png", server.base)).unwrap();
+
+    let first_run = Logos::new(server.host);
+    assert_eq!(first_run.kept("45", &cache_dir).await, None);
+    first_run.remember(HashMap::from([("45".to_owned(), url)]));
+    assert_eq!(first_run.kept("45", &cache_dir).await, None, "not downloaded yet, and never from here");
+    assert_eq!(server.hits.load(Ordering::SeqCst), 0);
+    let shown = first_run.logo_cached(&client(), "45", Some(&cache_dir), || true).await;
+    assert!(shown.is_some());
+    assert_eq!(first_run.kept("45", &cache_dir).await, shown);
+
+    let after_restart = Logos::new(server.host);
+    assert_eq!(after_restart.kept("45", &cache_dir).await, shown);
+    assert_eq!(after_restart.kept("46", &cache_dir).await, None);
+    assert_eq!(server.hits.load(Ordering::SeqCst), 1);
+}

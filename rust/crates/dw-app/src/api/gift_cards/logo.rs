@@ -334,6 +334,27 @@ impl Logos {
         *loaded = Sources::Loaded;
     }
 
+    /// The logo of a merchant a card was bought from, from this computer only.
+    /// The disk cache finds a logo by its address, which only a loaded catalog
+    /// gives: a bought one is kept under its merchant's id too, so it shows
+    /// after a restart without asking the seller.
+    pub(crate) async fn kept(&self, brand: &str, dir: &Path) -> Option<String> {
+        let kept = Url::parse(&format!("logo:{}/{brand}", self.host.host)).ok()?;
+        let source = self.sources.lock().unwrap_or_else(|p| p.into_inner()).get(brand).cloned();
+        let dir = dir.to_owned();
+        tauri::async_runtime::spawn_blocking(move || {
+            read_disk_cache(&dir, &kept).or_else(|| {
+                let logo = read_disk_cache(&dir, &source?)?;
+                let png = STANDARD.decode(logo.strip_prefix(PREFIX)?).ok()?;
+                write_disk_cache(&dir, &kept, &png);
+                Some(logo)
+            })
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     /// Merges additional brand logo sources without discarding earlier countries.
     pub(crate) async fn merge_sources(&self, mut sources: HashMap<String, Url>) {
         sources.retain(|_, url| self.host.allows(url));

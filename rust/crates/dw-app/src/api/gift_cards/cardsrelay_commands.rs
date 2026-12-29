@@ -16,10 +16,12 @@ use zeroize::Zeroizing;
 use super::cardsrelay::{
     self, ACCESS_REFUSED, CURRENCY_CHANGED, CardsRelay, CrError, Face, NOT_OFFERED, OrderResponse, TokenPair,
 };
+use super::payments::Bought;
 use super::store::{AccessToken, WalletStore};
 use super::{
     CardsRelayAccount, CardsRelayCard, CardsRelayMerchant, CardsRelayNetwork, CardsRelayOrder, CardsRelayOrderDetails,
     CardsRelayOrderReason, CardsRelayOrderStatus, CardsRelayRefund, CardsRelaySaving, GiftInvoice, checked_id,
+    GiftCardSeller,
     fail, logo_cache_dir, now, redeem_page, refuse_if_paid,
 };
 use crate::error::AppError;
@@ -148,6 +150,21 @@ impl StoredOrder {
     pub fn invoice_key(&self) -> [u8; 32] {
         cardsrelay_invoice_key(&self.view.id)
     }
+}
+
+/// The order in the row `key`, when it is one of CardsRelay's.
+pub(super) fn bought(store: &WalletStore, key: &str, value: &str) -> Option<Bought> {
+    let order: StoredOrder = key.starts_with(ORDER).then(|| store.open_ctx(ORDER_PURPOSE, value).ok()).flatten()?;
+    Some(Bought {
+        seller: GiftCardSeller::Cardsrelay,
+        key: order.invoice_key(),
+        order_id: order.view.id,
+        merchant_name: order.view.merchant_name,
+        merchant_id: Some(order.view.merchant_id),
+        minor: Some(order.view.cents),
+        currency: order.view.currency,
+        txid: order.view.txid,
+    })
 }
 
 pub(super) struct CardsRelayContext<'a> {
