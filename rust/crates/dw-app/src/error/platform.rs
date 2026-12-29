@@ -177,6 +177,10 @@ codes! {
         TooManyNotes = "shielded.too_many_notes",
         UnrecordedSpend = "shielded.unrecorded_spend",
         TipPending = "shielded.tip_pending",
+        EarlierOpen = "shielded.earlier_open",
+        EarlierUnconfirmed = "shielded.earlier_unconfirmed",
+        EarlierArrived = "shielded.earlier_arrived",
+        EarlierUnchecked = "shielded.earlier_unchecked",
         SpendPending = "shielded.spend_pending",
         SpendRefused = "shielded.spend_refused",
         MixingActive = "shielded.mixing_active",
@@ -243,6 +247,18 @@ impl From<ShieldedError> for AppError {
             S::ShieldPending { txid } => {
                 (ShieldedCode::ShieldPending, Some(ErrorData::Txid { txid }))
             }
+            S::EarlierOpen { txid } => (ShieldedCode::EarlierOpen, Some(ErrorData::Txid { txid })),
+            S::EarlierUnconfirmed { txid } => (
+                ShieldedCode::EarlierUnconfirmed,
+                Some(ErrorData::Txid { txid }),
+            ),
+            S::EarlierArrived { txid } => {
+                (ShieldedCode::EarlierArrived, Some(ErrorData::Txid { txid }))
+            }
+            S::EarlierUnchecked { txid } => (
+                ShieldedCode::EarlierUnchecked,
+                Some(ErrorData::Txid { txid }),
+            ),
             S::PoolTooSmall { notes, required } => (
                 ShieldedCode::PoolTooSmall,
                 Some(ErrorData::PoolNotes { notes, required }),

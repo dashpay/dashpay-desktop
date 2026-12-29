@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { earlierPayment, earlierUsed, kindFrom, openPaymentTo, publishedKinds, startKind, tipName, TipChanged, TipPending, verifyNoEarlier, type Published } from "./tips";
+import { earlierPayment, kindFrom, lostRecipient, mayStandInTheWay, publishedKinds, startKind, tipName, TipChanged, TipPending, verifyNoEarlier, type Published } from "./tips";
 
 const all: Published = { core: "yCore", platform: "tdash1platform", shielded: "tdash1zshielded" };
 const none: Published = { core: null, platform: null, shielded: null };
@@ -94,7 +94,7 @@ describe("which published address a payment to a username pays", () => {
   });
 });
 
-describe("an earlier payment that may still go through", () => {
+describe("what holds a payment to a username beside the engine's own check", () => {
   const to = "tdash1zalice";
   const none = { active: true, held: "0", unresolvedSpends: [], unrecordedSpends: [], pendingShields: [] };
   const lock = { txid: "ab".repeat(32), duffs: 1000, proved: false, consumptionUnknown: true };
@@ -102,55 +102,43 @@ describe("an earlier payment that may still go through", () => {
     "a held Shielded spend": { ...none, held: "5" },
     "an unresolved Shielded spend": { ...none, unresolvedSpends: [{ activityId: "a", transition: "b", attempts: 1 }] },
     "a Shielded spend whose record was lost": { ...none, unrecordedSpends: [{ activityId: "a", since: 1 }] },
-    "a Dash wallet payment to that address of unknown result": { ...none, pendingShields: [{ ...lock, recipient: to }] },
     "an open Dash wallet payment whose recipient cannot be read": { ...none, pendingShields: [{ ...lock, recipientUnavailable: true }] },
   };
+  const read = (status: unknown) => ({ shieldedStatus: async () => status as never });
 
-  it("holds a payment to that address", () => {
-    for (const status of Object.values(cases)) expect(earlierPayment(status, to)).toBe(true);
+  it("holds a payment from the Dash wallet for each of them, and for no payment the engine asks about", () => {
+    for (const [name, status] of Object.entries(cases)) expect(earlierPayment(status), name).toBe(true);
+    expect(earlierPayment(none)).toBe(false);
+    expect(earlierPayment({ ...none, pendingShields: [lock, { ...lock, recipient: to, used: true }] })).toBe(false);
   });
 
-  it("does not hold it for nothing pending, an add to this wallet's own Shielded balance or a payment to someone else", () => {
-    expect(earlierPayment(none, to)).toBe(false);
-    expect(earlierPayment({ ...none, pendingShields: [lock] }, to)).toBe(false);
-    expect(earlierPayment({ ...none, pendingShields: [{ ...lock, recipient: "tdash1zbob" }] }, to)).toBe(false);
-  });
-
-  it("holds a payment from the Shielded balance only for an open Dash wallet payment: its own spends are the engine's to refuse", async () => {
-    const read = (status: unknown) => ({ shieldedStatus: async () => status as never });
+  it("holds a payment from the Shielded balance only for a recipient that cannot be read: its own spends are the engine's to refuse", async () => {
     for (const [name, status] of Object.entries(cases)) {
-      const open = name.includes("Dash wallet");
-      expect(openPaymentTo(status, to)).toBe(open);
-      const checked = verifyNoEarlier(read(status), "wallet", to, openPaymentTo);
-      if (open) await expect(checked).rejects.toBeInstanceOf(TipPending);
+      const lost = name.includes("cannot be read");
+      expect(lostRecipient(status), name).toBe(lost);
+      const checked = verifyNoEarlier(read(status), "wallet", lostRecipient);
+      if (lost) await expect(checked).rejects.toBeInstanceOf(TipPending);
       else await expect(checked).resolves.toBeUndefined();
     }
   });
 
   it("is checked on the status as it reads now, and a status that cannot be read refuses", async () => {
-    const read = (status: unknown) => ({ shieldedStatus: async () => status as never });
-    await expect(verifyNoEarlier(read(none), "wallet", to)).resolves.toBeUndefined();
-    for (const status of Object.values(cases)) await expect(verifyNoEarlier(read(status), "wallet", to)).rejects.toBeInstanceOf(TipPending);
-    await expect(verifyNoEarlier(read(null), "wallet", to)).rejects.toBeInstanceOf(TipChanged);
-    await expect(verifyNoEarlier(read({ ...none, active: false }), "wallet", to)).rejects.toBeInstanceOf(TipChanged);
-    await expect(verifyNoEarlier({ shieldedStatus: async () => Promise.reject(new Error("offline")) }, "wallet", to)).rejects.toBeInstanceOf(TipChanged);
-    await expect(verifyNoEarlier({}, "wallet", to)).rejects.toBeInstanceOf(TipChanged);
+    await expect(verifyNoEarlier(read(none), "wallet")).resolves.toBeUndefined();
+    for (const status of Object.values(cases)) await expect(verifyNoEarlier(read(status), "wallet")).rejects.toBeInstanceOf(TipPending);
+    await expect(verifyNoEarlier(read(null), "wallet")).rejects.toBeInstanceOf(TipChanged);
+    await expect(verifyNoEarlier(read({ ...none, active: false }), "wallet")).rejects.toBeInstanceOf(TipChanged);
+    await expect(verifyNoEarlier({ shieldedStatus: async () => Promise.reject(new Error("offline")) }, "wallet")).rejects.toBeInstanceOf(TipChanged);
+    await expect(verifyNoEarlier({}, "wallet")).rejects.toBeInstanceOf(TipChanged);
   });
 
-  it("says a payment can no longer go through only when that holds for each one that waits", async () => {
-    const used = { ...lock, recipient: to, used: true };
-    const other = { ...lock, recipient: "tdash1zbob" };
-    const thrown = (status: unknown) => verifyNoEarlier({ shieldedStatus: async () => status as never }, "wallet", to).then(() => null, (e: unknown) => (e as TipPending).used);
-    for (const pendingShields of [[used], [used, used], [used, other, lock]]) {
-      expect(earlierPayment({ ...none, pendingShields }, to)).toBe(true);
-      expect(earlierUsed({ ...none, pendingShields }, to)).toBe(true);
-      expect(await thrown({ ...none, pendingShields })).toBe(true);
-    }
-    for (const [name, status] of Object.entries(cases)) {
-      const both = { ...status, pendingShields: [used, ...status.pendingShields] };
-      expect(earlierUsed(both, to), name).toBe(false);
-      expect(await thrown(both), name).toBe(false);
-    }
-    expect(earlierUsed(none, to)).toBe(false);
+  it("waits for the engine's word only on an open payment to the same address or username that was not answered for", () => {
+    const status = (p: object) => ({ pendingShields: [{ ...lock, ...p }] });
+    const user = { identity: "alice", username: "alice", displayName: null, avatarUrl: null };
+    expect(mayStandInTheWay(status({ recipient: to }), to)).toBe(true);
+    expect(mayStandInTheWay(status({ recipient: "tdash1zold", recipientUser: user }), to, { identity: "alice" })).toBe(true);
+    expect(mayStandInTheWay(status({ recipient: "tdash1zold", recipientUser: user }), to)).toBe(false);
+    expect(mayStandInTheWay(status({ recipient: "tdash1zbob" }), to, { identity: "alice" })).toBe(false);
+    expect(mayStandInTheWay(status({ recipient: to, used: true, said: { arrived: false, at: 1 } }), to)).toBe(false);
+    expect(mayStandInTheWay({ pendingShields: [lock] }, to)).toBe(false);
   });
 });

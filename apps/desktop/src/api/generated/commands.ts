@@ -104,6 +104,7 @@ import type {
   DissolvePreview,
   DissolveRequest,
   DroppedNoticeRow,
+  EarlierPayment,
   EligibilityName,
   ErrorCode,
   EvonodeCredits,
@@ -210,6 +211,7 @@ import type {
   OutPoint,
   PasteHint,
   PastePlace,
+  PaymentArrival,
   PaymentLockInfo,
   PaymentSourceName,
   PaymentSyncName,
@@ -3258,10 +3260,31 @@ export function shieldPaymentQuote(walletId: string, to: string, amountDuffs: nu
  * Pays the Shielded address `to` from the Dash wallet under `grant`,
  * with `coins` from those coins alone, as quoted. `payee`: the username
  * whose published address `to` is; the pending payment and its history
- * name them.
+ * name them. `acceptEarlier`: the `warn` payments of `earlierPayments`
+ * the user was warned of.
  */
-export function shieldPayment(walletId: string, to: string, amountDuffs: number, grant: string, coins: Array<OutPoint> | null, payee: ShieldPayee | null): Promise<ShieldOutcome> {
-  return invoke<ShieldOutcome>("shield_payment", { walletId, to, amountDuffs, grant, coins, payee });
+export function shieldPayment(walletId: string, to: string, amountDuffs: number, grant: string, coins: Array<OutPoint> | null, payee: ShieldPayee | null, acceptEarlier: Array<string>): Promise<ShieldOutcome> {
+  return invoke<ShieldOutcome>("shield_payment", { walletId, to, amountDuffs, grant, coins, payee, acceptEarlier });
+}
+
+/**
+ * The earlier payments of the Dash wallet to the person at the Shielded
+ * address `to` (`payee`: the username it belongs to) that stand between
+ * them and a new payment, oldest first; empty where none does. For one
+ * whose result is not known it asks Platform and scans, 30 seconds at
+ * most.
+ */
+export function earlierPayments(walletId: string, to: string, payee: ShieldPayee | null): Promise<Array<EarlierPayment>> {
+  return invoke<Array<EarlierPayment>>("earlier_payments", { walletId, to, payee });
+}
+
+/**
+ * Keeps whether the user says that the payment by lock `txid` arrived,
+ * once it is proved used with no sign of its arrival. Sends and settles
+ * nothing; a later answer corrects it.
+ */
+export function answerEarlierPayment(walletId: string, txid: string, arrived: boolean): Promise<PaymentArrival> {
+  return invoke<PaymentArrival>("answer_earlier_payment", { walletId, txid, arrived });
 }
 
 /**
@@ -3315,10 +3338,11 @@ export function shieldedSendQuote(walletId: string, to: string, credits: string)
 
 /**
  * Shielded → Shielded: sends `credits` to `to` under `grant`. `tip`: the
- * username whose published address `to` is.
+ * username whose published address `to` is. `acceptEarlier` as for
+ * `shieldPayment`.
  */
-export function shieldedSend(walletId: string, to: string, credits: string, memo: string | null, grant: string, confirmUnrecorded: boolean, tip: ShieldPayee | null): Promise<ShieldedSpendOutcome> {
-  return invoke<ShieldedSpendOutcome>("shielded_send", { walletId, to, credits, memo, grant, confirmUnrecorded, tip });
+export function shieldedSend(walletId: string, to: string, credits: string, memo: string | null, grant: string, confirmUnrecorded: boolean, tip: ShieldPayee | null, acceptEarlier: Array<string>): Promise<ShieldedSpendOutcome> {
+  return invoke<ShieldedSpendOutcome>("shielded_send", { walletId, to, credits, memo, grant, confirmUnrecorded, tip, acceptEarlier });
 }
 
 /**
@@ -6192,14 +6216,16 @@ export type CommandArgs = {
   shielded_new_address: { walletId: string };
   shield_quote: { walletId: string; amount: FundAmount };
   shield_payment_quote: { walletId: string; to: string; amountDuffs: number; coins: Array<OutPoint> | null };
-  shield_payment: { walletId: string; to: string; amountDuffs: number; grant: string; coins: Array<OutPoint> | null; payee: ShieldPayee | null };
+  shield_payment: { walletId: string; to: string; amountDuffs: number; grant: string; coins: Array<OutPoint> | null; payee: ShieldPayee | null; acceptEarlier: Array<string> };
+  earlier_payments: { walletId: string; to: string; payee: ShieldPayee | null };
+  answer_earlier_payment: { walletId: string; txid: string; arrived: boolean };
   shield_from_core: { walletId: string; amount: FundAmount; grant: string; progressId: number | null };
   shield_mixed_quote: { walletId: string };
   stuck_shield_fundings: { walletId: string };
   shield_mixed_coins: { walletId: string; grant: string };
   resume_shield: { walletId: string; txid: string; grant: string };
   shielded_send_quote: { walletId: string; to: string; credits: string };
-  shielded_send: { walletId: string; to: string; credits: string; memo: string | null; grant: string; confirmUnrecorded: boolean; tip: ShieldPayee | null };
+  shielded_send: { walletId: string; to: string; credits: string; memo: string | null; grant: string; confirmUnrecorded: boolean; tip: ShieldPayee | null; acceptEarlier: Array<string> };
   unshield_quote: { walletId: string; credits: string; to: string | null };
   unshield_to_core: { walletId: string; credits: string; to: string | null; grant: string; confirmUnrecorded: boolean; progressId: number | null; purpose: MovePurposeName | null };
   unshield_to_platform_quote: { walletId: string; credits: string; to: string | null };
@@ -6851,6 +6877,8 @@ export type CommandResults = {
   shield_quote: ShieldQuote;
   shield_payment_quote: ShieldQuote;
   shield_payment: ShieldOutcome;
+  earlier_payments: Array<EarlierPayment>;
+  answer_earlier_payment: PaymentArrival;
   shield_from_core: ShieldOutcome;
   shield_mixed_quote: MixedShieldQuote;
   stuck_shield_fundings: Array<StuckShieldFunding>;
@@ -7511,6 +7539,8 @@ export const COMMANDS: Record<CommandName, string> = {
   shield_quote: "identity",
   shield_payment_quote: "identity",
   shield_payment: "identity",
+  earlier_payments: "identity",
+  answer_earlier_payment: "identity",
   shield_from_core: "identity",
   shield_mixed_quote: "identity",
   stuck_shield_fundings: "identity",
@@ -8190,6 +8220,10 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "shielded.too_many_notes",
   "shielded.unrecorded_spend",
   "shielded.tip_pending",
+  "shielded.earlier_open",
+  "shielded.earlier_unconfirmed",
+  "shielded.earlier_arrived",
+  "shielded.earlier_unchecked",
   "shielded.spend_pending",
   "shielded.spend_refused",
   "shielded.mixing_active",

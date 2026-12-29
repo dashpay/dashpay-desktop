@@ -5,6 +5,7 @@ import { test, type Page } from "@playwright/test";
 import type { Route } from "../src/api/generated/types";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
 import { seedExplainerDismissed } from "./coinjoin";
+import { EARLIER_STATES, saidNotArrived } from "./earlierPayment";
 import { authorize, dashArrived, fixtureUrl } from "./helpers";
 import { JOIN_STATES } from "./joinStates";
 import { expectLanguagesFit } from "./languageFit";
@@ -90,6 +91,7 @@ const STATES: Record<string, State> = {
   "payment-unconfirmed-home": unconfirmed((page) => page.getByTestId("pending-unconfirmed").first().waitFor()),
   "payment-unconfirmed-list": unconfirmed(async (page) => (await page.getByTestId("breakdown-shielded").click(), await page.getByTestId("pending-unconfirmed-note").first().waitFor())),
   "payment-unconfirmed-details": unconfirmed(async (page) => (await page.locator(UNCONFIRMED_ROW).first().click(), await page.getByTestId("tx-detail-unconfirmed").waitFor())),
+  "payment-unconfirmed-said": unconfirmed(async (page) => (await page.locator(UNCONFIRMED_ROW).first().click(), await saidNotArrived(page))),
   "sheet-swap-services": { scenario: "funded", extra: "&network=mainnet&services=ask", go: async (page) => (await navigate(page, "swap"), await page.getByTestId("dex-start-buy").click(), await page.getByTestId("swap-services").waitFor()) },
   "sheet-gift-services": { scenario: "funded", extra: "&network=mainnet&services=ask", go: async (page) => (await page.getByTestId("sidebar-explore").click(), await page.getByTestId("gift-services").waitFor()) },
   // The status bar's title, DashPay's card and each reason in Sync progress.
@@ -117,6 +119,7 @@ const STATES: Record<string, State> = {
       await page.getByTestId("mn-withdraw-all").getByText("Update DashPay Desktop to use the owner key").waitFor();
     },
   },
+  ...Object.fromEntries(Object.entries(EARLIER_STATES).map(([name, go]): [string, State] => [name, { scenario: "dashpay-registered", go }])),
   ...NAME_STATES,
   ...Object.fromEntries(
     Object.entries(OLD_IDENTITY_STEPS).map(([step, go]): [string, State] => [

@@ -8,6 +8,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 |---|---|---|
 | `DashPay::accept_request` | dw-engine/src/platform/contacts.rs | `dashpay_accept_request` |
 | `DashPay::add_token` | dw-engine/src/platform/tokens.rs | `token_add` |
+| `DashPay::answer_earlier_payment` | dw-engine/src/platform/shielded.rs | `answer_earlier_payment` |
 | `DashPay::app_connect_approve` | dw-engine/src/platform/app_connect.rs | `app_connect_approve` |
 | `DashPay::app_connect_disconnect` | dw-engine/src/platform/app_connect.rs | `app_connect_disconnect` |
 | `DashPay::app_connect_disconnect_quote` | dw-engine/src/platform/app_connect.rs | `app_connect_disconnect_quote` |
@@ -32,6 +33,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `DashPay::discard_registration` | dw-engine/src/platform/registration.rs | `discard_registration` |
 | `DashPay::discover_identities` | dw-engine/src/platform/identity.rs | `discover_identities` |
 | `DashPay::dispatch_status` | dw-engine/src/platform/flows.rs | `dispatch_status` |
+| `DashPay::earlier_payments` | dw-engine/src/platform/shielded.rs | `earlier_payments` |
 | `DashPay::eligibility` | dw-engine/src/platform/contacts.rs | `dashpay_eligibility` |
 | `DashPay::enable_dashpay_keys` | dw-engine/src/platform/contacts.rs | `dashpay_enable_keys` |
 | `DashPay::events` | dw-engine/src/platform/notifications.rs | `dashpay_events` |

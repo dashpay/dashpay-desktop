@@ -226,11 +226,11 @@ describe("SendRouteFlow", () => {
     expect(dashpayTipAddresses).toHaveBeenCalledWith("wallet", "alice", "alice");
     expect(order).toEqual(["read", "status", "pay"]);
     // The engine keeps who the payment pays beside its lock, so a payment that does not finish at once still names them.
-    expect(shieldPayment).toHaveBeenCalledWith("wallet", recipient, 1000, expect.any(String), null, { identity: "alice", username: "alice" });
+    expect(shieldPayment).toHaveBeenCalledWith("wallet", recipient, 1000, expect.any(String), null, { identity: "alice", username: "alice" }, []);
   });
 
   it("does not pay a username while an earlier payment may still go through, as the status reads when it is authorized", async () => {
-    const lock = { txid: "ef".repeat(32), duffs: 1000, proved: false, consumptionUnknown: true, recipient };
+    const lock = { txid: "ef".repeat(32), duffs: 1000, proved: false, consumptionUnknown: true, recipientUnavailable: true };
     const earlier = [{ ...settled, unresolvedSpends: [{ activityId: "a", transition: "b", attempts: 1 }] }, { ...settled, unrecordedSpends: [{ activityId: "a", since: 1 }] }, { ...settled, held: "7" }, { ...settled, pendingShields: [lock] }, null];
     for (const status of earlier) {
       const { api, calls } = fakeVault({ encrypted: false });
@@ -241,6 +241,23 @@ describe("SendRouteFlow", () => {
       expect(routeErrorText(flow.error?.error, "start", fmt)).toBe(status === null ? "Could not confirm where this username receives payments. Choose the recipient again." : "An earlier Shielded payment may still go through. Wait for it to settle before paying this username again.");
       expect(shieldPayment).not.toHaveBeenCalled();
       expect(calls.revoked).toHaveLength(1);
+    }
+  });
+
+  it("names the earlier payments the user was warned of, and says why the engine refused one", async () => {
+    for (const [code, text] of [
+      ["earlier_open", "An earlier payment may still go through. Review this payment again before sending."],
+      ["earlier_unconfirmed", "The app can't tell if an earlier payment arrived. Review this payment again before sending."],
+      ["earlier_arrived", "Your earlier payment arrived after all, so this one wasn't sent."],
+      ["earlier_unchecked", "Couldn't check the earlier payment just now. Try again."],
+    ]) {
+      const { api, calls } = fakeVault({ encrypted: false });
+      const shieldPayment = vi.fn().mockRejectedValue({ code: `shielded.${code}`, message: "refused", data: { kind: "txid", txid: "ef".repeat(32) } });
+      const flow = new SendRouteFlow({ ...api, shieldPayment } as unknown as SendRouteApi, "wallet");
+      expect(await flow.start(coreQuote, false, undefined, ["ef".repeat(32)])).toBeNull();
+      expect(shieldPayment).toHaveBeenCalledWith("wallet", recipient, 1000, expect.any(String), null, null, ["ef".repeat(32)]);
+      expect(routeErrorText(flow.error?.error, "start", fmt, "core")).toBe(text);
+      expect(calls.revoked, "the approval is given back").toHaveLength(1);
     }
   });
 
@@ -285,7 +302,7 @@ describe("SendRouteFlow", () => {
       const shieldPayment = vi.fn().mockResolvedValue({ txid: "cd".repeat(32), state: { kind: "applied", balance: "0" } });
       const flow = new SendRouteFlow({ ...api, shieldPayment } as unknown as SendRouteApi, "wallet");
       await flow.start({ source: "core", recipient: "tdash1z...", amountDuffs: 1000, totalDuffs: 2000, paymentPlan: "ab".repeat(32), grant: { maxDuffs: 2000, maxCredits: "0" }, coins: chosen });
-      expect(shieldPayment).toHaveBeenCalledWith("wallet", "tdash1z...", 1000, "grant-1", chosen, null);
+      expect(shieldPayment).toHaveBeenCalledWith("wallet", "tdash1z...", 1000, "grant-1", chosen, null, []);
     }
   });
 

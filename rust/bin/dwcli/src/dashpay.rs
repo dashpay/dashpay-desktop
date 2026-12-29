@@ -1071,7 +1071,11 @@ fn shielded_params(e: &ShieldedError) -> Value {
             json!({"needed": needed, "available": available})
         }
         ShieldedError::BelowMinimum { min, .. } => json!({"min": min}),
-        ShieldedError::ShieldPending { txid } => json!({"txid": txid}),
+        ShieldedError::ShieldPending { txid }
+        | ShieldedError::EarlierOpen { txid }
+        | ShieldedError::EarlierUnconfirmed { txid }
+        | ShieldedError::EarlierArrived { txid }
+        | ShieldedError::EarlierUnchecked { txid } => json!({"txid": txid}),
         ShieldedError::PoolTooSmall { notes, required } => {
             json!({"notes": notes, "required": required})
         }
@@ -1890,6 +1894,7 @@ fn shielded_cmd(ctx: &Ctx, cmd: ShieldedCmd) -> Result<Value, CliError> {
                     confirm_unrecorded,
                     tip: None,
                     invoice: None,
+                    accept_earlier: Vec::new(),
                 },
             ))?;
             Ok(json!({"quote": quote, "outcome": outcome}))

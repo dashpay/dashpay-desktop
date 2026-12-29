@@ -4,7 +4,7 @@
 // with their quotes and grants, and the activity rows. A scenario switches the network off
 // (`active`), makes the next spend end unknown or refused, or the pool too small to withdraw from.
 
-import type { AppError, MovePurposeName, OutPoint, PurchaseIntent, PurchaseMove, TopUpIntent, UnshieldToPlatformOutcome, ContactPayQuoteInfo, PayoutStateName, TxCounterparty, PendingShield, ShieldedActivity, ShieldedSyncInfo, ShieldedAccount, ShieldedAddress, ShieldedScanProgress, ShieldedPendingReason, ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState, ShieldedStatus, UnrecordedSpend, UnresolvedSpend, HeldSpend, ShieldOutcome, ShieldPayee, FundAmount, ShieldQuote, MixedShieldQuote, Utxo, ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind } from "../api/generated/types";
+import type { AppError, EarlierPayment, EarlierState, PaymentArrival, MovePurposeName, OutPoint, PurchaseIntent, PurchaseMove, TopUpIntent, UnshieldToPlatformOutcome, ContactPayQuoteInfo, PayoutStateName, TxCounterparty, PendingShield, ShieldedActivity, ShieldedSyncInfo, ShieldedAccount, ShieldedAddress, ShieldedScanProgress, ShieldedPendingReason, ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState, ShieldedStatus, UnrecordedSpend, UnresolvedSpend, HeldSpend, ShieldOutcome, ShieldPayee, FundAmount, ShieldQuote, MixedShieldQuote, Utxo, ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind } from "../api/generated/types";
 import { SHIELDED_CODES, withoutPrivateDetails } from "../api/pending";
 import { EXP, experimentalOverride } from "../settings/experimental";
 import { coinJoinAccount, DRAIN_STEP, isCoinJoinCoin, mixerBusy, SHIELD_LOCK_INPUTS, SWEEP_MAX_INPUTS } from "./coinjoin";
@@ -85,6 +85,18 @@ export interface ShieldedWorld {
   /** How many times New address was asked for one. */
   newAddresses?: number;
   pendingShields: PendingShield[];
+  /** Payments the wallet has no record of the lock of: the status does not list them (their txids). */
+  unlisted?: string[];
+  /** The pool's fee is not known, so neither is what an open payment delivers. */
+  poolFeeUnknown?: boolean;
+  /** What `earlier_payments` says of an open payment, by its lock's txid; unset: by its state. */
+  earlier?: Partial<Record<string, EarlierState>>;
+  /** What the next look at an earlier payment comes to: its arrival, or no answer. */
+  look?: "arrived" | "unchecked";
+  /** Payments that arrived after the user had said that they didn't, until they were shown that. */
+  untold?: PendingShield[];
+  /** The recipients paid since their open payment (`warn`, never its Finish). */
+  paidSince?: string[];
   activity: ShieldedActivity[];
   next: SpendResult;
   /** The next gift card's Shielded payment goes out and its record can't be read. */
@@ -254,6 +266,9 @@ function effectiveSpendsAvailable(world: World, s: ShieldedWorld): boolean {
   return s.spendsAvailable ?? true;
 }
 
+/** What a lock delivers: its value less the pool's fee. */
+const delivers = (s: ShieldedWorld, p: Pick<PendingShield, "duffs">): number | undefined => (s.poolFeeUnknown ? undefined : p.duffs - Number(POOL_FEE_CREDITS / CREDITS_PER_DUFF));
+
 function status(world: World, s: ShieldedWorld): ShieldedStatus {
   landProofs(s);
   const spendsAvailable = effectiveSpendsAvailable(world, s);
@@ -262,7 +277,7 @@ function status(world: World, s: ShieldedWorld): ShieldedStatus {
   const account = s.account ?? "bound";
   const established = s.ready && account === "bound";
   const syncing = account === "bound" && ((s.scanning ?? (!established && !s.lastPassFailed)) || refreshing(s));
-  return { active: true, protocolVersion: 13, activationVersion: 12, ready: established, balance: ledgerBalance(s), pending: String(pending), pendingShields: s.pendingShields, unresolvedSpends: s.unresolved, heldSpends: s.held ?? [], held: s.heldCredits ?? "0", unrecordedSpends: s.unrecorded, syncedIndex: established ? 4096 : null, lastSyncAt: established ? (s.lastSyncAt ?? NOW - 20) : null, syncing, proverReady: s.proverReady, spendsAvailable, account, scan: syncing ? (s.scan ?? null) : null, lastPassFailed: !!s.lastPassFailed };
+  return { active: true, protocolVersion: 13, activationVersion: 12, ready: established, balance: ledgerBalance(s), pending: String(pending), pendingShields: s.pendingShields.filter((p) => !s.unlisted?.includes(p.txid)).map((p) => ({ ...p, delivers: delivers(s, p) })), unresolvedSpends: s.unresolved, heldSpends: s.held ?? [], held: s.heldCredits ?? "0", unrecordedSpends: s.unrecorded, syncedIndex: established ? 4096 : null, lastSyncAt: established ? (s.lastSyncAt ?? NOW - 20) : null, syncing, proverReady: s.proverReady, spendsAvailable, account, scan: syncing ? (s.scan ?? null) : null, lastPassFailed: !!s.lastPassFailed };
 }
 
 const ready = (s: ShieldedWorld) => {
@@ -904,6 +919,43 @@ function shieldEnd(s: ShieldedWorld, txid: string, duffs: number, recipient?: st
   return { txid, state: { kind: "applied", balance: s.balance } };
 }
 
+const paidThem = (p: PendingShield, to: string, payee: ShieldPayee | null) => !p.recipientUnavailable && (p.recipient === to || (!!payee && p.recipientUser?.identity === payee.identity));
+
+/** Any look settles an answered payment whose note is there; one the user said had not arrived is still to be told of. */
+function settleArrived(s: ShieldedWorld, to: string, payee: ShieldPayee | null) {
+  const came = s.look === "arrived" ? s.pendingShields.find((p) => p.said && paidThem(p, to, payee)) : undefined;
+  if (!came) return;
+  s.look = undefined;
+  s.pendingShields = s.pendingShields.filter((p) => p !== came);
+  if (!came.said!.arrived) s.untold = [...(s.untold ?? []), came];
+}
+
+/** `earlier_payments`: the open payments to the person at `to` that stand between them and a new one. */
+function earlierOf(s: ShieldedWorld, to: string, payee: ShieldPayee | null): EarlierPayment[] {
+  settleArrived(s, to, payee);
+  const same = s.pendingShields.filter((p) => paidThem(p, to, payee));
+  return same.flatMap((p): EarlierPayment[] => {
+    if (p.said) return [];
+    const finishes = p.recipient === to && !s.paidSince?.includes(to);
+    const open = payee ? (finishes ? "finish" : "warn") : p.consumptionUnknown ? "warn" : null;
+    const state = s.earlier?.[p.txid] ?? (p.used ? "unconfirmed" : open);
+    return state === null ? [] : [{ txid: p.txid, duffs: s.unlisted?.includes(p.txid) ? null : (delivers(s, p) ?? null), state }];
+  });
+}
+
+/** The engine's check of a new payment before its grant is used (`earlier_payment.rs`). */
+function admitEarlier(s: ShieldedWorld, to: string, payee: ShieldPayee | null, accepted: string[] = []) {
+  settleArrived(s, to, payee);
+  const untold = s.untold?.find((p) => paidThem(p, to, payee));
+  if (untold) raise(SHIELDED_CODES.earlierArrived, "the earlier payment arrived", { kind: "txid", txid: untold.txid });
+  for (const p of earlierOf(s, to, payee)) {
+    if (p.state === "warn" && accepted.includes(p.txid)) continue;
+    const code = p.state === "unconfirmed" ? SHIELDED_CODES.earlierUnconfirmed : p.state === "unchecked" ? SHIELDED_CODES.earlierUnchecked : SHIELDED_CODES.earlierOpen;
+    raise(code, "an earlier payment to them", { kind: "txid", txid: p.txid });
+  }
+  if (s.pendingShields.some((p) => p.recipient === to)) s.paidSince = [...(s.paidSince ?? []), to];
+}
+
 function shieldedTipAddress(ctx: Ctx, walletId: string): string {
   refuseSpendsOff(ctx, walletId, "dashpay_preview_tip_address");
   ready(shieldedOf(ctx, walletId, "dashpay_preview_tip_address"));
@@ -1172,8 +1224,30 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     return shieldQuoteOf(ctx, walletId, amount);
   },
   shield_payment_quote: ({ walletId, to, amountDuffs, coins }: { walletId: string; to: string; amountDuffs: number; coins: OutPoint[] | null }, ctx: Ctx) => paymentQuote(ctx, walletId, to, amountDuffs, coins),
-  shield_payment: ({ walletId, to, amountDuffs, grant, coins, payee }: { walletId: string; to: string; amountDuffs: number; grant: string; coins: OutPoint[] | null; payee: ShieldPayee | null }, ctx: Ctx) => {
+  earlier_payments: ({ walletId, to, payee }: { walletId: string; to: string; payee: ShieldPayee | null }, ctx: Ctx) => earlierOf(shieldedOf(ctx, walletId, "earlier_payments"), to, payee),
+  answer_earlier_payment: ({ walletId, txid, arrived }: { walletId: string; txid: string; arrived: boolean }, ctx: Ctx): PaymentArrival => {
+    const s = shieldedOf(ctx, walletId, "answer_earlier_payment");
+    if (s.untold?.some((x) => x.txid === txid)) {
+      s.untold = s.untold.filter((x) => x.txid !== txid);
+      return "shown";
+    }
+    const p = s.pendingShields.find((x) => x.txid === txid);
+    if (!p?.recipient) return raise("invalid_argument", "no payment of the wallet has that txid");
+    if (!p.used) return raise(SHIELDED_CODES.earlierOpen, "it may still go through", { kind: "txid", txid });
+    const look = s.look;
+    s.look = undefined;
+    if (look === "unchecked") return raise(SHIELDED_CODES.earlierUnchecked, "no proved answer", { kind: "txid", txid });
+    if (look === "arrived") {
+      s.pendingShields = s.pendingShields.filter((x) => x !== p);
+      return "shown";
+    }
+    s.pendingShields = s.pendingShields.map((x) => (x === p ? { ...x, said: { arrived, at: Math.floor(FIXTURE_NOW.getTime() / 1000) } } : x));
+    return "said";
+  },
+  shield_payment: ({ walletId, to, amountDuffs, grant, coins, payee, acceptEarlier }: { walletId: string; to: string; amountDuffs: number; grant: string; coins: OutPoint[] | null; payee: ShieldPayee | null; acceptEarlier?: string[] }, ctx: Ctx) => {
     const quote = paymentQuote(ctx, walletId, to, amountDuffs, coins);
+    admitEarlier(ctx.world.pending.shielded!, to, payee, acceptEarlier);
+    if (ctx.world.pending.shielded!.unresolved.length > 0 && ctx.world.pending.shielded!.pendingShields.some((p) => p.said && paidThem(p, to, payee))) return raise(SHIELDED_CODES.spendPending, "an earlier Shielded payment may still go through");
     const issued = checkGrant(ctx.world, grant, walletId, ["shieldPayment"]);
     if (issued?.grant.purpose.kind !== "shieldPayment" || issued.grant.purpose.maxDuffs !== quote.totalDuffs || issued.grant.purpose.plan !== quote.paymentPlan) return raise("platform.grant_invalid", "grant invalid");
     useGrant(ctx.world, grant);
@@ -1262,13 +1336,14 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     refuseSpendsOff(ctx, walletId, "shielded_send_quote");
     return sendQuote(ctx, walletId, to, credits);
   },
-  shielded_send: ({ walletId, to, credits, memo, grant, confirmUnrecorded, tip }: { tip: ShieldPayee | null; walletId: string; to: string; credits: string; memo: string | null; grant: string; confirmUnrecorded: boolean }, ctx: Ctx): ShieldedSpendOutcome => {
+  shielded_send: ({ walletId, to, credits, memo, grant, confirmUnrecorded, tip, acceptEarlier }: { tip: ShieldPayee | null; walletId: string; to: string; credits: string; memo: string | null; grant: string; confirmUnrecorded: boolean; acceptEarlier?: string[] }, ctx: Ctx): ShieldedSpendOutcome => {
     refuseSpendsOff(ctx, walletId, "shielded_send");
     gateUnrecorded(ctx, walletId, "shielded_send", confirmUnrecorded);
     if (tip && ctx.world.pending.shielded?.unresolved.length) raise(SHIELDED_CODES.tipPending, "earlier payment pending");
     if (memo !== null && new TextEncoder().encode(memo).length > 32) raise("invalid_argument", "memo too long", { kind: "reason", reason: "memo over 32 bytes" });
     const q = sendQuote(ctx, walletId, to, credits);
     const s = ctx.world.pending.shielded!;
+    admitEarlier(s, to, tip, acceptEarlier);
     spendGrant(ctx, walletId, grant, BigInt(q.totalCredits));
     const end = endSpend(s, BigInt(q.totalCredits), { kind: "sent", direction: "out", credits, feeCredits: q.feeCredits, counterparty: to, memo, ...(tip && { contact: { ...tip, displayName: null, avatarUrl: null } }) });
     return { credits, balance: s.balance, to, ...end };

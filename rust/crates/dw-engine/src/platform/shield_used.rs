@@ -34,7 +34,7 @@ use platform_wallet::wallet::shielded::{
 
 use super::errors::PlatformError;
 use super::registration_flow::LockInfo;
-use super::shielded_pool::{self as pool, PassOutcome, ShieldedLib};
+use super::shielded_pool::{self as pool, PassOutcome, Recipient, ShieldedLib};
 use super::unfinished_auto::{KindChecks, PACE};
 use super::unfinished_locks::{LockKindId, Mark, SpentRead, record, remaining_of};
 use super::unfinished_shields::read_spent;
@@ -47,9 +47,16 @@ const BEFORE_WAIT: Duration = Duration::from_secs(2);
 /// How long a check waits for the wallet's notes.
 const NOTES_WAIT: Duration = Duration::from_secs(5);
 
+/// How long a check waits, in all, for what Platform says of the payments
+/// like the one looked at.
+pub(super) const RESTS_WAIT: Duration = match cfg!(test) {
+    true => Duration::from_millis(500),
+    false => Duration::from_secs(5),
+};
+
 /// The mark, in the wallet's shield dispatch scope, of a payment whose lock
 /// Platform proved used and whose recipient is not known to be paid.
-fn used_key(txid: Txid) -> String {
+pub(super) fn used_key(txid: Txid) -> String {
     format!("used:{txid}")
 }
 
@@ -57,6 +64,15 @@ fn used_key(txid: Txid) -> String {
 /// the wallet had sent before it ([`sent_before`]).
 pub(super) fn before_key(step: &str) -> String {
     format!("before:{step}")
+}
+
+/// Whether the wallet's notes were scanned for since the app started. The
+/// library keeps them in memory only, so till then it has none to show.
+pub(super) async fn scanned_yet(lib: &impl ShieldedLib) -> Result<bool, PlatformError> {
+    Ok(lib
+        .ledger()
+        .await?
+        .is_some_and(|l| l.synced_index.is_some()))
 }
 
 /// The notes to `to` the wallet knows it sent, as [`before_key`] keeps them,
@@ -69,10 +85,9 @@ pub(super) async fn sent_before(lib: &impl ShieldedLib, to: &[u8; 43]) -> Option
         return None;
     }
     let sent = tokio::time::timeout(BEFORE_WAIT, async {
-        let scanned = matches!(lib.ledger().await, Ok(Some(l)) if l.synced_index.is_some());
-        match scanned {
-            true => lib.sent_notes().await.ok(),
-            false => None,
+        match scanned_yet(lib).await {
+            Ok(true) => lib.sent_notes().await.ok(),
+            _ => None,
         }
     });
     let sent = sent.await.ok()??;
@@ -137,7 +152,8 @@ pub(super) async fn check(
     scan: Scan,
 ) -> (SpentRead, bool) {
     let read = read_spent(session, wallet, lib, at).await;
-    let settled = read == SpentRead::Consumed && settle(session, wallet, lib, at, scan).await;
+    let settled =
+        read == SpentRead::Consumed && settle(session, wallet, lib, at, scan).await == Settled::Yes;
     (read, settled)
 }
 
@@ -159,17 +175,29 @@ async fn payee(
     }
 }
 
-/// Settles the lock at `at`, which Platform proved used; whether it is
-/// settled now.
-async fn settle(
+/// Whether a used lock is settled now ([`settle`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Settled {
+    Yes,
+    /// A whole scan since shows no arrival of its payment.
+    No,
+    /// The wallet has no record of the lock, so of what amount its payment's
+    /// note is: nothing it has can show the arrival.
+    NoRecord,
+    /// That could not be told now.
+    Unread,
+}
+
+/// Settles the lock at `at`, which Platform proved used.
+pub(super) async fn settle(
     session: &NetworkSession,
     wallet: WalletId,
     lib: &impl ShieldedLib,
     at: OutPoint,
     scan: Scan,
-) -> bool {
+) -> Settled {
     let settled = settled(session, wallet, lib, at, scan).await;
-    if !settled {
+    if settled != Settled::Yes {
         lib.mark_unknown(at.txid).await;
     }
     settled
@@ -181,7 +209,7 @@ async fn settled(
     lib: &impl ShieldedLib,
     at: OutPoint,
     scan: Scan,
-) -> bool {
+) -> Settled {
     let shown = match payee(session, wallet, lib, at).await {
         Ok(None) => Ok(Shown::Arrived),
         Ok(Some(to)) => payment(session, wallet, lib, at, to, scan).await,
@@ -192,7 +220,10 @@ async fn settled(
         Shown::Unscanned
     });
     if shown == Shown::Unscanned {
-        return false;
+        return Settled::Unread;
+    }
+    if shown == Shown::NoRecord {
+        return Settled::NoRecord;
     }
     if shown == Shown::Nothing {
         tracing::warn!(%at, "a payment's lock is used, and nothing shows its recipient was paid");
@@ -205,15 +236,15 @@ async fn settled(
         if let Err(error) = mark {
             tracing::warn!(%at, %error, "a payment's used lock could not be marked");
         }
-        return false;
+        return Settled::No;
     }
     if let Err(error) = lib.settle(at.txid).await {
         tracing::warn!(%at, %error, "could not record a used shield lock settled");
-        return false;
+        return Settled::Unread;
     }
     record(session, wallet, LockKindId::Shielded, Mark::Settled, at).await;
     tracing::info!(%at, "a shield lock Platform proved used is settled");
-    true
+    Settled::Yes
 }
 
 /// What a scan of the pool shows of a used lock's payment.
@@ -223,8 +254,18 @@ enum Shown {
     Arrived,
     /// A whole scan after the use has no sign that it did.
     Nothing,
+    /// [`Settled::NoRecord`].
+    NoRecord,
     /// The pool could not be scanned or read: nothing can be told.
     Unscanned,
+}
+
+/// What the payment by a lock of `duffs` delivers, in duffs: the lock less the
+/// pool's fee, which was on top of the amount. `None` where that fee is not
+/// known.
+pub(super) fn delivers(lib: &impl ShieldedLib, duffs: u64) -> Option<u64> {
+    let note = (duffs.saturating_mul(CREDITS_PER_DUFF)).checked_sub(lib.shield_fee().ok()?)?;
+    Some(note / CREDITS_PER_DUFF)
 }
 
 /// What the pool shows of the payment to `to` by the lock at `at`, used:
@@ -250,16 +291,20 @@ async fn payment(
     if !scanned {
         return Ok(Shown::Unscanned);
     }
-    let settled = lib.settled_locks().await;
+    let settled = lib.recorded_settled().await?;
     let order = (session.leases.shield_payment_order(wallet)).ok_or(PlatformError::Unavailable)?;
     let locks = lib.shield_locks().await;
     let Some(own) = locks.iter().find(|l| l.outpoint == at) else {
-        return Ok(Shown::Unscanned);
+        return Ok(Shown::NoRecord);
     };
     let amount = own.amount;
+    // Whether something that counts could not be read: then a note that is
+    // not found may still be there.
+    let mut unread = false;
     let left = remaining_of(session, wallet, LockKindId::Shielded).await;
     let left = left.unwrap_or_else(|error| {
         tracing::warn!(%wallet, %error, "what is left of partly used locks could not be read");
+        unread = true;
         HashMap::new()
     });
     // Its lock is used up now, and had a rest before: it made no note, and any
@@ -269,46 +314,77 @@ async fn payment(
     }
     let named: HashSet<Txid> = linked.iter().map(|(txid, _)| *txid).collect();
     let before = kept_before(session, wallet, at.txid).await?;
-    let mut alike = Alike::default();
+    let mut like = Vec::new();
     for lock in &locks {
         let txid = lock.outpoint.txid;
-        if lock.amount == amount
-            && order.contains_key(&txid)
-            && !named.contains(&txid)
-            && (pool::payment_recipient(session, wallet, txid).await?)
-                .is_some_and(|other| other.to_raw_bytes() == to)
-            && (before.is_none() || !made_no_note(lib, lock, &left).await)
-        {
-            if !settled.contains(&txid) {
-                alike.open += 1;
-            } else if before.is_none() || signed_after(&order, txid, at.txid) {
-                alike.later += 1;
-            } else {
-                let before = kept_before(session, wallet, txid).await?;
-                alike.settled.push(before.unwrap_or_default());
+        if lock.amount != amount || !order.contains_key(&txid) || named.contains(&txid) {
+            continue;
+        }
+        // One whose recipient is no longer known may have been theirs. It
+        // counts as theirs, but where only the number of notes can decide,
+        // nothing can.
+        let theirs = match pool::lock_recipient(session, wallet, txid).await {
+            Ok(Recipient::Own) => false,
+            Ok(Recipient::Other(other)) => other.to_raw_bytes() == to,
+            Ok(Recipient::Lost) if before.is_none() => return Ok(Shown::Nothing),
+            Ok(Recipient::Lost) => true,
+            Err(error) if before.is_none() => return Err(error),
+            Err(_) => {
+                unread = true;
+                true
             }
+        };
+        if theirs {
+            like.push(lock);
+        }
+    }
+    let without = match before {
+        Some(_) => made_no_note(lib, &like, &left).await,
+        None => Some(HashSet::new()),
+    };
+    unread |= without.is_none();
+    let without = without.unwrap_or_default();
+    let mut alike = Alike::default();
+    for lock in like {
+        let txid = lock.outpoint.txid;
+        if without.contains(&lock.outpoint) {
+            continue;
+        }
+        if !settled.contains(&txid) {
+            alike.open += 1;
+        } else if before.is_none() || signed_after(&order, txid, at.txid) {
+            alike.later += 1;
+        } else {
+            let before = kept_before(session, wallet, txid).await?;
+            alike.settled.push(before.unwrap_or_default());
         }
     }
     let read = tokio::time::timeout(NOTES_WAIT, async {
+        if !scanned_yet(lib).await? {
+            return Ok(None);
+        }
         // First: a pass may end between two reads, and a payment it found
         // must not count without a note that came back with it.
         let sent = lib.sent_notes().await?;
         let (rows, spent) = lib.known_history().await?;
-        Ok::<_, PlatformError>(Notes {
+        Ok::<_, PlatformError>(Some(Notes {
             rows,
             spent,
             linked: linked.into_iter().map(|(_, row)| row).collect(),
             own: lib.all_notes().await?,
             sent,
             before,
-        })
+        }))
     });
-    let Ok(notes) = read.await else {
+    let Some(notes) = read.await.unwrap_or(Ok(None))? else {
         return Ok(Shown::Unscanned);
     };
     let lock = amount.saturating_mul(CREDITS_PER_DUFF);
-    let Some(row) = notes?.paying(&to, lock, lib.shield_fee()?, alike) else {
-        return Ok(Shown::Nothing);
+    let Some(row) = notes.paying(&to, lock, lib.shield_fee()?, alike) else {
+        return Ok(match unread {
+            true => Shown::Unscanned,
+            false => Shown::Nothing,
+        });
     };
     lib.link_payment(at.txid, row).await?;
     Ok(Shown::Arrived)
@@ -327,23 +403,31 @@ fn had_rest(lock: &LockInfo, left: &HashMap<OutPoint, u64>) -> bool {
     (left.get(&lock.outpoint)).is_some_and(|left| (1..whole).contains(left))
 }
 
-/// Whether the payment by `lock` made no note of what it was to deliver:
-/// Platform proved a rest of the lock (`left`), and proves it used up now. In
-/// Platform at 5ababe452b, rs-drive's `action_convert_to_operations/shielded/
+/// Those of `locks` whose payment made no note of what it was to deliver:
+/// Platform proved a rest of the lock (`left`), and proves it used up now,
+/// within [`RESTS_WAIT`] for all of them together. In Platform at 5ababe452b,
+/// rs-drive's `action_convert_to_operations/shielded/
 /// shield_from_asset_lock_transition.rs`, versions 0 (`:43`) and 1 (`:109`), a
 /// shield that executes leaves no rest and adds its note in the same batch. So
 /// none had executed when a rest was proved, and one of that rest delivers
-/// less, at that version's fees.
+/// less, at that version's fees. `None` where it gave no proved answer about
+/// one of them.
 async fn made_no_note(
     lib: &impl ShieldedLib,
-    lock: &LockInfo,
+    locks: &[&LockInfo],
     left: &HashMap<OutPoint, u64>,
-) -> bool {
-    if !had_rest(lock, left) {
-        return false;
+) -> Option<HashSet<OutPoint>> {
+    let until = tokio::time::Instant::now() + RESTS_WAIT;
+    let reads = (locks.iter().filter(|lock| had_rest(lock, left))).map(|lock| async {
+        let read = tokio::time::timeout_at(until, lib.spent(lock.outpoint)).await;
+        (lock.outpoint, read.unwrap_or(SpentRead::Unread))
+    });
+    let reads = futures_util::future::join_all(reads).await;
+    if reads.iter().any(|(_, read)| *read == SpentRead::Unread) {
+        return None;
     }
-    let read = tokio::time::timeout(NOTES_WAIT, lib.spent(lock.outpoint)).await;
-    read == Ok(SpentRead::Consumed)
+    let made_none = (reads.into_iter()).filter(|(_, read)| *read == SpentRead::Consumed);
+    Some(made_none.map(|(at, _)| at).collect())
 }
 
 /// This install's payments of one amount to one recipient whose note is not
@@ -551,7 +635,7 @@ pub(super) async fn check_next(
     let due = open(lib).await;
     if due.contains(&at) {
         let settled = match read {
-            SpentRead::Consumed => settle(session, wallet, lib, at, scan).await,
+            SpentRead::Consumed => settle(session, wallet, lib, at, scan).await == Settled::Yes,
             // Read again to be kept: under the lock, as its recover runs.
             SpentRead::Remaining { .. } => check(session, wallet, lib, at, Scan::Later).await.1,
             SpentRead::Unspent | SpentRead::Unread => false,

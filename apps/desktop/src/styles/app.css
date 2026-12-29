@@ -4671,6 +4671,48 @@ select.verbatim,
   text-align: center;
 }
 
+/* What an earlier payment to the same person asks: Send, above Review, and the payment's details. */
+.earlier-payment {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--dw-space-s);
+  overflow-wrap: anywhere;
+}
+
+.earlier-payment p,
+.pay-footer > .earlier-payment {
+  margin: 0;
+}
+
+.pay-footer > .earlier-payment {
+  flex: 1 1 100%;
+}
+
+.earlier-text {
+  color: var(--dw-role-text-primary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+.earlier-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dw-space-s);
+}
+
+.earlier-payment [data-testid="earlier-answer-status"]:empty {
+  display: none;
+}
+
+.tx-detail-note.earlier-payment {
+  align-items: center;
+}
+
+.tx-detail-note.earlier-payment .earlier-actions {
+  justify-content: center;
+}
+
 .pay-footer {
   display: flex;
   align-items: center;

@@ -21,11 +21,12 @@ import { percentText } from "../format/sync";
 import { t as translate, useT } from "../i18n";
 import { feeWarning, feeWarningText } from "../format/feeWarning";
 import { useModel } from "../onboarding/model";
-import { isCode, pendingSpendOutcome, SHIELDED_COPY as C, shieldedCanChange, shieldedErrorText, type OptimisticShieldedMove, type ShieldedFlow } from "../shielded/flow";
+import { isCode, pendingSpendOutcome, refusedForEarlier, SHIELDED_COPY as C, shieldedCanChange, shieldedErrorText, type OptimisticShieldedMove, type ShieldedFlow } from "../shielded/flow";
 import { SHIELDED_SPENDS_COPY, shieldedSpendsOff, spendsOffText } from "../shielded/spends";
 import { SHIELDED_SYNC_COPY, scanShare, shieldedReceiveGate, shieldedSyncing, shieldedWait, shieldedWaitText } from "../shielded/syncing";
 import { coreMaxNotes } from "../transfer/model";
 import { Qr } from "./Receive";
+import { ArrivalSeen } from "./pay/ArrivalSeen";
 import { GrantSheet } from "./tools/common";
 import { platformHoldText } from "../api/platformHold";
 
@@ -229,6 +230,8 @@ function ConfirmStep({ flow, walletId, status, fmt }: { flow: ShieldedFlow; wall
 
 /** How Pay's Shielded sheet is left by its user (Done, close, back, a drag); a Transfer's move closes its flow. */
 const ShieldedLeave = createContext<(() => void) | null>(null);
+/** Pay's: closes the sheet and shows the payment's review again. */
+const ShieldedReviewAgain = createContext<(() => void) | null>(null);
 
 function Outcome({ flow, fmt, steps }: { flow: ShieldedFlow; fmt: ReturnType<typeof useFormats>; steps: ShieldedFlow["moveSteps"] }) {
   const leave = useContext(ShieldedLeave);
@@ -361,6 +364,7 @@ export function ShieldedBody({ flow, walletId, network, status }: { flow: Shield
   const fmt = useFormats(network);
   const step = flow.displayStep;
   const steps = flow.moveSteps;
+  const reviewAgain = useContext(ShieldedReviewAgain);
   const refusal = step === "refused"
     ? shieldedErrorText(flow.error, fmt.credits, fmt.duffs, flow.kind, shieldedWait(status), flow.request?.kind === "add" && !!flow.request.all, shieldedSpendsOff(status))
     : undefined;
@@ -379,6 +383,7 @@ export function ShieldedBody({ flow, walletId, network, status }: { flow: Shield
       )}
       {step === "refused" && (
         <>
+          <ArrivalSeen walletId={walletId} error={flow.error} />
           <MoveSteps steps={steps} testId="shielded-progress" refusal={refusal === undefined ? undefined : { text: refusal, testId: "shielded-refusal" }} />
           {!steps.some((step) => step.state === "failed") && (
             <p className="form-problem" role="alert" data-testid="shielded-refusal">{refusal}</p>
@@ -389,9 +394,15 @@ export function ShieldedBody({ flow, walletId, network, status }: { flow: Shield
                 {C.confirm.back}
               </DashButton>
             )}
-            <DashButton variant="filledBlue" size="large" data-testid="shielded-close" onClick={() => flow.close()}>
-              {C.close}
-            </DashButton>
+            {reviewAgain && refusedForEarlier(flow.error) ? (
+              <DashButton variant="filledBlue" size="large" data-testid="shielded-review-again" onClick={reviewAgain}>
+                {tr("pay.form.review")}
+              </DashButton>
+            ) : (
+              <DashButton variant="filledBlue" size="large" data-testid="shielded-close" onClick={() => flow.close()}>
+                {C.close}
+              </DashButton>
+            )}
           </div>
         </>
       )}
@@ -402,7 +413,7 @@ export function ShieldedBody({ flow, walletId, network, status }: { flow: Shield
 /** Pay from Shielded: the confirm, progress and outcome of a send Pay's Review opened (the moves
  * between the wallet's own balances are Transfer's, TransferSheet.tsx). The flow's passphrase sheet
  * is always here, whichever sheet asks. */
-export function ShieldedSheet({ flow, walletId, network, status, onSentDone }: { flow: ShieldedFlow; walletId: string; network: NetworkInfo; status: ShieldedStatus | null; onSentDone?: () => void }) {
+export function ShieldedSheet({ flow, walletId, network, status, onSentDone, onReviewAgain }: { flow: ShieldedFlow; walletId: string; network: NetworkInfo; status: ShieldedStatus | null; onSentDone?: () => void; onReviewAgain?: () => void }) {
   const t = useT();
   useModel(flow);
   // `onSentDone` only when the user leaves a payment shown as sent (Done, the close button, back, a drag): never
@@ -417,7 +428,9 @@ export function ShieldedSheet({ flow, walletId, network, status, onSentDone }: {
     <>
       <Sheet title={t("pay.shielded.title")} width="small" testId="shielded-sheet" stepKey={flow.displayStep === "confirmedRefreshing" ? "done" : flow.displayStep} stepHolds={flow.displayStep === "running"} grants={flow.grants} onClose={leave}>
         <ShieldedLeave.Provider value={leave}>
-          <ShieldedBody flow={flow} walletId={walletId} network={network} status={status} />
+          <ShieldedReviewAgain.Provider value={onReviewAgain ? () => (flow.close(), onReviewAgain()) : null}>
+            <ShieldedBody flow={flow} walletId={walletId} network={network} status={status} />
+          </ShieldedReviewAgain.Provider>
         </ShieldedLeave.Provider>
       </Sheet>
       <GrantSheet grants={flow.grants} />

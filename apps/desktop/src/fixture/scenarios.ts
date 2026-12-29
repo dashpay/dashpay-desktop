@@ -1827,8 +1827,8 @@ const SCENARIOS = {
     const w = base(t);
     const paid = { proved: true, consumptionUnknown: true, used: true, recipient: "tdash1z" + "p".repeat(76) };
     w.pending.shielded!.pendingShields = [
-      { txid: "c0ffee05".repeat(8), duffs: 50_000_000, recipientUser: { identity: IDENTITY.bob, username: "bob", displayName: null, avatarUrl: null }, ...paid },
-      { txid: "c0ffee06".repeat(8), duffs: 25_000_000, ...paid },
+      { txid: "c0ffee05".repeat(8), duffs: 50_010_000, recipientUser: { identity: IDENTITY.bob, username: "bob", displayName: null, avatarUrl: null }, ...paid },
+      { txid: "c0ffee06".repeat(8), duffs: 25_010_000, ...paid },
     ];
     const at = Math.floor(FIXTURE_NOW.getTime() / 1000) - 600;
     w.wallets[0].rows = [
@@ -1837,7 +1837,7 @@ const SCENARIOS = {
       })),
       ...w.wallets[0].rows,
     ];
-    lockedFromCore(w, 75_000_000);
+    lockedFromCore(w, 75_020_000);
     return w;
   },
   /** A spend of unknown result whose record was lost (DEC-1057): sends and moves need a confirmation. */

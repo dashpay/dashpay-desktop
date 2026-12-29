@@ -189,6 +189,8 @@ const IMPLEMENTED: &[&str] = &[
     "DashPay.shield_quote",
     "DashPay.shield_payment_quote",
     "DashPay.shield_payment",
+    "DashPay.earlier_payments",
+    "DashPay.answer_earlier_payment",
     "DashPay.shield_from_core",
     "DashPay.resume_shield",
     "DashPay.shield_mixed_quote",
@@ -349,6 +351,7 @@ const NOT_FACADE: &[&str] = &[
     "credit_costs.rs",
     "credit_transfer.rs",
     "credit_transfer_tests.rs",
+    "earlier_payment.rs",
     "fee_bound_tests.rs",
     "fuzzing.rs",
     "identity_reads.rs",
@@ -1342,6 +1345,10 @@ fn error_codes_match_the_contract() {
             },
             ShieldedError::UnrecordedSpend,
             ShieldedError::TipPending,
+            ShieldedError::EarlierOpen { txid: s() },
+            ShieldedError::EarlierUnconfirmed { txid: s() },
+            ShieldedError::EarlierArrived { txid: s() },
+            ShieldedError::EarlierUnchecked { txid: s() },
             ShieldedError::SpendPending,
             ShieldedError::SpendRefused,
             ShieldedError::MixingActive,
@@ -1939,7 +1946,11 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
                 .await
                 .map(drop),
             dp.shield_payment_quote(s(), 1, None).await.map(drop),
-            dp.shield_payment(s(), 1, s(), None, None).await.map(drop),
+            dp.shield_payment(s(), 1, s(), None, None, Vec::new())
+                .await
+                .map(drop),
+            dp.earlier_payments(s(), None).await.map(drop),
+            dp.answer_earlier_payment(s(), true).await.map(drop),
             dp.shield_from_core(FundAmount::Duffs { duffs: 1 }, s(), None)
                 .await
                 .map(drop),

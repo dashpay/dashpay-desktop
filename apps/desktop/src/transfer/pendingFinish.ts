@@ -8,7 +8,7 @@
 // `LATE_MS` after this device first saw it, across restarts).
 
 import { isAppError } from "../api/backend";
-import type { PendingPlatformFund, PendingShield, PlatformFundOutcome, ShieldOutcome, TxCounterparty } from "../api/generated/types";
+import type { PaymentAnswer, PendingPlatformFund, PendingShield, PlatformFundOutcome, ShieldOutcome, TxCounterparty } from "../api/generated/types";
 import { SHIELDED_CODES } from "../api/pending";
 import { Model } from "../onboarding/model";
 import { shieldFinishing, type FinishedAs } from "../shielded/arrivals";
@@ -22,6 +22,8 @@ export interface PendingTransfer {
   kind: PendingKind;
   txid: string;
   duffs: number;
+  /** What a payment to someone else pays them: `duffs` less the network's fee. Unset where that is not known. */
+  delivers?: number;
   state: PendingState;
   /** The lock is proved on the chain: the Dash wallet has given its coins up. */
   proved: boolean;
@@ -34,12 +36,17 @@ export interface PendingTransfer {
   recipientUnavailable?: boolean;
   /** The username Send paid `recipient` as: the payment names them, never the address. */
   recipientUser?: TxCounterparty | null;
+  /** What the user said of an `unconfirmed` payment (`answerEarlierPayment`). */
+  said?: PaymentAnswer;
 }
 
 /** A Shielded payment to someone else: its amount is on its way to them, not to a balance of this wallet. */
 export function paysOther(p: Pick<PendingTransfer, "recipient" | "recipientUnavailable">): boolean {
   return !!p.recipient || !!p.recipientUnavailable;
 }
+
+/** The amount a line names: what a payment's recipient gets, where that is known, or what this wallet moves. */
+export const amountNamed = (p: PendingTransfer): number | undefined => (paysOther(p) ? p.delivers : p.duffs);
 
 /** What Home's total keeps of the transfers to Shielded and Platform: out of the Dash wallet and in no
  * balance yet. This device's locks once proved on the chain (before that the Dash wallet still holds their
@@ -157,7 +164,7 @@ export class PendingFinisher extends Model {
     const now = this.now();
     const out: PendingTransfer[] = [];
     for (const s of this.#inputs.shields ?? [])
-      out.push({ ...this.#view("shielded", s.txid, s.duffs, s.consumptionUnknown, s.proved, now), ...(s.used && { state: "unconfirmed" as const }), recipient: s.recipient ?? null, paymentPlan: s.paymentPlan ?? null, recipientUnavailable: s.recipientUnavailable === true, recipientUser: s.recipientUser ?? null });
+      out.push({ ...this.#view("shielded", s.txid, s.duffs, s.consumptionUnknown, s.proved, now), ...(s.used && { state: "unconfirmed" as const }), recipient: s.recipient ?? null, paymentPlan: s.paymentPlan ?? null, delivers: s.delivers, recipientUnavailable: s.recipientUnavailable === true, ...(s.said && { said: s.said }), recipientUser: s.recipientUser ?? null });
     for (const f of finishableFunds(this.#inputs.funds)) out.push(this.#view("platform", f.txid, f.duffs, f.consumptionUnknown, f.proved, now));
     return out;
   }

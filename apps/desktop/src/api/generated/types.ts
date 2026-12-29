@@ -1904,6 +1904,21 @@ amount: number, timestamp: number | null, address: string | null, label: string 
 export type EarlierBackup = "here" | "unknown";
 
 /**
+ * An earlier payment of the Dash wallet to the person a new one is to, which
+ * stands between them (`earlierPayments`).
+ */
+export type EarlierPayment = { txid: string,
+/**
+ * What its recipient gets, `null` where that is not known.
+ */
+duffs: number | null, state: EarlierState, };
+
+/**
+ * What an earlier payment asks before a new one.
+ */
+export type EarlierState = "finish" | "syncing" | "warn" | "unconfirmed" | "unchecked";
+
+/**
  * Whether an identity may send a contact request to another.
  */
 export type EligibilityName = "ok" | "noDashPayKeys" | "isSelf" | "alreadyContact" | "pendingOutgoing" | "pendingIncoming" | "privateRequest" | "contactCannotReceive";
@@ -3501,6 +3516,17 @@ clear?: boolean,
 radius?: number, };
 
 /**
+ * What the user said of a payment, and when (UNIX seconds).
+ */
+export type PaymentAnswer = { arrived: boolean, at: number, };
+
+/**
+ * What `answerEarlierPayment` came to: `shown`, the payment is shown to have
+ * arrived, whatever was answered; `said`, the answer was kept.
+ */
+export type PaymentArrival = "shown" | "said";
+
+/**
  * How a merchant takes Dash.
  */
 export type PaymentFilter = "any" | "dash" | "giftCard";
@@ -3625,7 +3651,16 @@ export type PendingShield = { paymentPlan?: string, recipientUnavailable?: boole
  * The username `recipient` was paid as, when Send paid a username's
  * published address: the payment names them, never the address.
  */
-recipientUser?: TxCounterparty, duffs: number, proved: boolean,
+recipientUser?: TxCounterparty,
+/**
+ * The lock's value.
+ */
+duffs: number,
+/**
+ * What it delivers, so what a payment's recipient gets: `duffs` less the
+ * pool's fee. Unset where the fee is not known.
+ */
+delivers?: number, proved: boolean,
 /**
  * Broadcast evidence for this asset lock.
  */
@@ -3642,7 +3677,12 @@ consumptionUnknown: boolean,
  * A payment to `recipient` whose Dash was used on Platform, with nothing
  * that shows the recipient was paid: only they can say.
  */
-used?: boolean, };
+used?: boolean,
+/**
+ * What the user last said of a `used` one: its recipient can be paid
+ * again. It settles nothing.
+ */
+said?: PaymentAnswer, };
 
 /**
  * A top-up lock of the wallet that Platform has not taken yet.
@@ -5464,7 +5504,7 @@ export type ShieldedCheckName = "poolActive" | "featureOn" | "denomination" | "b
 
 export type ShieldedCheckState = { check: ShieldedCheckName, ready: boolean, };
 
-export type ShieldedCode = "shielded.not_active" | "shielded.not_synced" | "shielded.invalid_address" | "shielded.insufficient_funds" | "shielded.funding_insufficient" | "shielded.below_minimum" | "shielded.coins_locked" | "shielded.shield_pending" | "shielded.pool_too_small" | "shielded.too_many_inputs" | "shielded.too_many_notes" | "shielded.unrecorded_spend" | "shielded.tip_pending" | "shielded.spend_pending" | "shielded.spend_refused" | "shielded.mixing_active" | "shielded.nothing_to_move" | "shielded.coins_unconfirmed" | "shielded.move_running" | "shielded.coins_changed" | "shielded.store_closed";
+export type ShieldedCode = "shielded.not_active" | "shielded.not_synced" | "shielded.invalid_address" | "shielded.insufficient_funds" | "shielded.funding_insufficient" | "shielded.below_minimum" | "shielded.coins_locked" | "shielded.shield_pending" | "shielded.pool_too_small" | "shielded.too_many_inputs" | "shielded.too_many_notes" | "shielded.unrecorded_spend" | "shielded.tip_pending" | "shielded.earlier_open" | "shielded.earlier_unconfirmed" | "shielded.earlier_arrived" | "shielded.earlier_unchecked" | "shielded.spend_pending" | "shielded.spend_refused" | "shielded.mixing_active" | "shielded.nothing_to_move" | "shielded.coins_unconfirmed" | "shielded.move_running" | "shielded.coins_changed" | "shielded.store_closed";
 
 export type ShieldedDirection = "in" | "out" | "selfTransfer";
 
