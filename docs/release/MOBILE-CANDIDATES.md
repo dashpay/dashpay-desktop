@@ -243,8 +243,10 @@ success. Everything that keeps the build from them, for example a rejected revie
 a new build is processed and the internal group has it, the script submits it. When Apple refuses it because an older build
 of the version is still in review, the script withdraws the older one and submits again. The API can do that only by expiring
 the older build, which can't be undone and takes it from the internal testers too. A build that the public testers have is
-never withdrawn, and neither is one with a higher number or of another version. The summary names the withdrawn build. If
-the withdrawal fails, the run fails and says so. An older build is never submitted once a newer one of its version is
+never withdrawn, and neither is one with a higher number or of another version. As Apple can approve a build at any moment,
+one that is still in review leaves the external groups first, and goes back if Apple is done with it before it is expired. The
+summary names the withdrawn build. If the withdrawal fails, the run fails and says so. When a run was stopped in the middle of
+this, check the older build's groups in App Store Connect; the log names them. An older build is never submitted once a newer one of its version is
 uploaded.
 
 **What to Test** is the "Highlights" section of `docs/release/X.Y.Z-notes.md` on `main`, as plain text and without the entries that

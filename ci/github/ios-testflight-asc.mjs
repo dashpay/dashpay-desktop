@@ -80,7 +80,11 @@ async function request(method, path, body) {
       // Apple can return a non-JSON error body.
     }
     const detail = errors.map((error) => `${error.title}: ${error.detail}`).join('; ');
-    const codes = errors.flatMap((error) => [error.code, ...Object.values(error.meta?.associatedErrors ?? {}).flat().map((e) => e.code)]);
+    // The reasons themselves: an error with associated errors only wraps them.
+    const codes = errors.flatMap((error) => {
+      const inner = Object.values(error.meta?.associatedErrors ?? {}).flat();
+      return (inner.length > 0 ? inner : [error]).map((reason) => String(reason.code));
+    });
     throw new ApiError(`${method} ${path.split('?')[0]} -> ${response.status} ${detail}`.trim(), response.status, codes);
   }
   return text ? JSON.parse(text) : {};
@@ -170,9 +174,13 @@ async function listBuilds(label, appId, filters) {
 async function listUsage(found) {
   const counts = [];
   for (const build of found) {
-    const { data } = await api('GET', `/v1/builds/${build.id}/metrics/betaBuildUsages?limit=200`);
-    const sum = (name) => (data ?? []).flatMap((item) => item.dataPoints ?? []).reduce((all, point) => all + (point.values?.[name] ?? 0), 0);
-    counts.push(`${build.attributes.version}: ${sum('installCount')} installs, ${sum('sessionCount')} sessions`);
+    try {
+      const { data } = await api('GET', `/v1/builds/${build.id}/metrics/betaBuildUsages?limit=200`);
+      const sum = (name) => (data ?? []).flatMap((item) => item.dataPoints ?? []).reduce((all, point) => all + (point.values?.[name] ?? 0), 0);
+      counts.push(`${build.attributes.version}: ${sum('installCount')} installs, ${sum('sessionCount')} sessions`);
+    } catch (error) {
+      counts.push(`${build.attributes.version}: not readable (${error.status ?? error.name})`);
+    }
   }
   field('Used', counts.join('; ') || 'no build');
 }
@@ -321,44 +329,74 @@ async function settle(build, done) {
   }
 }
 
-// Testers get the newest build, and Apple reviews one build of a version at a time. So an older build of the version that no
-// public tester has yet makes way, once Apple refuses the newer one because of it. Expiring is the only way out of the
-// review and can't be undone; the internal testers lose the build too, and have the newer one by now.
+async function isExpired(appId, build) {
+  try {
+    return (await builds(appId, `&filter[id]=${build.id}`, 1))[0]?.attributes.expired;
+  } catch {
+    return undefined;
+  }
+}
+// True once the build is expired, false when it left the review without that, undefined when nobody can tell.
+async function expireInReview(appId, build) {
+  for (let attempt = 1; ; attempt += 1) {
+    // Before every request: Apple may be done with it by now.
+    const state = (await betaDetail(build))?.attributes.externalBuildState;
+    if (!WAITING.includes(state)) return state === 'EXPIRED' || isExpired(appId, build);
+    try {
+      await request('PATCH', `/v1/builds/${build.id}`, { data: { type: 'builds', id: build.id, attributes: { expired: true } } });
+      return true;
+    } catch (error) {
+      // An error can come after Apple did it.
+      if ((await isExpired(appId, build)) === true) return true;
+      if (!transient(error) || attempt === 5) throw error;
+      await sleep(pollMs * 2 ** (attempt - 1));
+    }
+  }
+}
+// Testers get the newest build, and Apple reviews one build of a version at a time. So an older build of the version that is
+// still in review makes way, once Apple refuses the newer one because of it. Expiring is the only way out of the review and
+// can't be undone; the internal testers lose the build too, and have the newer one by now. Apple can approve the build at any
+// moment, so it leaves the external groups first, and is expired only if it is still in review a while later: public testers
+// didn't have it before, and an approval from then on no longer gives it to them.
 async function withdraw(app, older, build, version) {
   const name = `build ${older.attributes.version} of ${older.marketing}`;
   if (older.marketing !== version || !(Number(older.attributes.version) < Number(build.attributes.version))) {
     throw new Error(`Apple is still reviewing ${name}, which is not an older build of ${version}, so it stays. The internal group has this build`);
   }
-  for (let attempt = 1; ; attempt += 1) {
-    // Before every request: Apple may have approved it by now, and then testers have it.
-    if (!WAITING.includes((await betaDetail(older))?.attributes.externalBuildState)) return false;
-    let problem;
-    try {
-      await request('PATCH', `/v1/builds/${older.id}`, { data: { type: 'builds', id: older.id, attributes: { expired: true } } });
-    } catch (error) {
-      problem = error;
-    }
-    // An error can come after Apple did it.
-    if (problem) {
-      let now;
-      try {
-        now = (await builds(app.id, `&filter[id]=${older.id}`, 1))[0]?.attributes.expired;
-      } catch {
-        // Said below.
-      }
-      if (now !== true && transient(problem) && attempt < 5) {
-        await sleep(pollMs * 2 ** (attempt - 1));
-        continue;
-      }
-      if (now !== true) {
-        throw new Error(`${name} waits for Apple's review and could not be withdrawn: ${problem.message}. ` +
-          `${now === false ? 'It stays as it is' : 'Whether it was withdrawn after all is unknown'}. The internal group has this build`);
-      }
-    }
+  // The list can be a moment old. A build that is approved by now stays where it is.
+  if (!WAITING.includes((await betaDetail(older))?.attributes.externalBuildState)) return false;
+  const groups = (await api('GET', `/v1/betaGroups?filter[app]=${app.id}&filter[builds]=${older.id}&filter[isInternalGroup]=false&limit=200`))
+    .data.map(({ id }) => ({ type: 'betaGroups', id }));
+  const inGroups = async (method) => groups.length > 0 && api(method, `/v1/builds/${older.id}/relationships/betaGroups`, { data: groups });
+  let expired;
+  let problem;
+  try {
+    // For whoever finds this run stopped halfway.
+    console.error(`${name} leaves its external groups for the withdrawal: ${groups.map(({ id }) => id).join(', ') || 'none'}`);
+    await inGroups('DELETE');
+    await sleep(pollMs);
+    expired = await expireInReview(app.id, older);
+  } catch (error) {
+    problem = error;
+    expired = await isExpired(app.id, older);
+  }
+  if (expired) {
     console.error(`withdrawn: ${name}`);
-    field('Withdrawn', `${name}, which still waited for Apple's review`);
+    field('Withdrawn', `${name}, which was still in Apple's review`);
     return true;
   }
+  let back = '';
+  try {
+    await inGroups('POST');
+  } catch (error) {
+    back = ` Putting it back into its external groups failed: ${error.message}. Check them in App Store Connect.`;
+  }
+  if (expired === false && !problem && !back) {
+    field('Not withdrawn', `${name}: Apple was done with it in the meantime, and it is back in its groups`);
+    return false;
+  }
+  throw new Error(`the withdrawal of ${name} from Apple's review did not go through${problem ? `: ${problem.message}` : ''}. ` +
+    `${expired === false ? 'It is not expired' : 'Whether it is expired after all is unknown'}.${back} The internal group has this build`);
 }
 
 async function submitForReview(app, build, version) {
@@ -371,7 +409,8 @@ async function submitForReview(app, build, version) {
       return;
     } catch (error) {
       if (![409, 422].includes(error.status)) throw error;
-      if (!error.codes.some((code) => String(code).endsWith('ANOTHER_BUILD_IN_REVIEW'))) {
+      // Only when that is the one reason: with another one, a withdrawal would not help.
+      if (error.codes.length === 0 || !error.codes.every((code) => code.endsWith('ANOTHER_BUILD_IN_REVIEW'))) {
         const state = await settle(build, (now) => now !== 'READY_FOR_BETA_SUBMISSION');
         if (![...WAITING, ...APPROVED].includes(state)) throw error;
         return;
