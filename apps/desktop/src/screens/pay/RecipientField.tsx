@@ -51,6 +51,8 @@ type Props = {
   wallets?: readonly WalletPayee[];
   wallet?: WalletPayee | null;
   walletChecking?: boolean;
+  /** What a recipient being looked at waits for, when that is known. */
+  waitsFor?: string | null;
   disabled: boolean;
   addressError: string | null;
   shieldedHint: boolean;
@@ -73,7 +75,7 @@ type Props = {
 };
 
 export function RecipientField({
-  addressOnly, walletId, network, owner, retryOwner, inputRef, text, address, external = null, contact, found, wallets = [], wallet = null, walletChecking = false, disabled,
+  addressOnly, walletId, network, owner, retryOwner, inputRef, text, address, external = null, contact, found, wallets = [], wallet = null, walletChecking = false, waitsFor = null, disabled,
   addressError, shieldedHint, note, onText, onValidation, onAddress, onExternal, scanner, onContact, onWallet, onFound, onAddressBook, onMyself, onSaved, onClear,
 }: Props) {
   const t = useT();
@@ -292,8 +294,9 @@ export function RecipientField({
   const checking = walletChecking || (!!check && !address && !found && !disabled && !resolved);
   const hasOptions = open && optionRows.length > 0;
   const activeRow = hasOptions ? optionRows.find((row) => row.key === active) : undefined;
-  const moreAvailable = !browsing && lookup === prefix && (networkHits?.more === true || (networkLimit < NETWORK_LIMIT_MAX && (remote.data?.length ?? 0) >= networkLimit));
+  const moreAvailable = !browsing && lookup === prefix && (networkHits?.more === true || (networkLimit < NETWORK_LIMIT_MAX && (hits?.length ?? 0) >= networkLimit));
   const moreFailed = moreRequested && remote.isError && !remote.isFetching;
+  const showMore = hasOptions && prefix !== null && (moreAvailable || (moreRequested && (remote.isFetching || remote.isError)));
   const moreButtonHadFocus = useRef(false);
   const pointerArmUntil = useRef(0);
   useLayoutEffect(() => {
@@ -304,12 +307,12 @@ export function RecipientField({
   };
   const loadMore = () => {
     if (lookup === null) return;
-    pointerArmUntil.current = performance.now() + ARM_MS;
-    if (networkHits?.more) {
-      setNetworkPage((page) => ({ ...page, prefix: lookup, identity, shown: Math.min(networkShownLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX) }));
-    } else {
-      setNetworkPage({ prefix: lookup, identity, limit: Math.min(networkLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX), shown: Math.min(networkShownLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX) });
-    }
+    setNetworkPage({
+      prefix: lookup,
+      identity,
+      limit: networkHits?.more ? networkLimit : Math.min(networkLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX),
+      shown: Math.min(networkShownLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX),
+    });
   };
   useEffect(() => {
     if (remote.isFetching) return;
@@ -616,9 +619,9 @@ export function RecipientField({
                 );
               })}
             </div>}
-            {!browsingWallets && hasOptions && (moreAvailable || (moreRequested && remote.isFetching) || (moreRequested && remote.isError)) && prefix !== null && (
+            {showMore && (
               <>
-                {moreFailed && <p role="status" data-testid="contacts-network-more-error">{t("pay.contact.searchFailed")}</p>}
+                {moreFailed && <p data-testid="contacts-network-more-error">{t("pay.contact.searchFailed")}</p>}
                 <DashButton
                   variant="tintedBlue"
                   size="small"
@@ -651,13 +654,13 @@ export function RecipientField({
               )
             ) : (
               <>
-                {(local.isError || (!browsing && remoteReady && remote.isError && !moreRequested)) && (
-                  <p role="status" data-testid={local.isError ? "pay-picker-error" : "contacts-network-error"}>
+                {(local.isError || (!browsing && remoteReady && remote.isError && !showMore)) && (
+                  <p role={local.isError ? "status" : undefined} data-testid={local.isError ? "pay-picker-error" : "contacts-network-error"}>
                     {t("pay.contact.searchFailed")}{" "}
                     <DashButton size="small" variant="tintedBlue" onClick={() => void (local.isError ? local.refetch() : remote.refetch())}>{t("pay.contact.retry")}</DashButton>
                   </p>
                 )}
-                {!listing || (!browsing && !remoteReady) ? (!moreRequested && <p role="status">{t("pay.recipient.checking")}</p>) : (
+                {!listing || (!browsing && !remoteReady) ? (!showMore && <p role="status">{t("pay.recipient.checking")}</p>) : (
                   <>
                     {browsingContacts && listing.updating && (
                       <p role="status" data-testid="pay-picker-updating">
@@ -706,7 +709,7 @@ export function RecipientField({
               </DashButton>
             </span>
           ) : (
-            checking ? <span className="pay-scan-hint">{t("pay.recipient.checking")}</span> : <span className="pay-scan-hint is-resting">{t(network === "mainnet" ? "pay.scan.hint" : "pay.scan.hintDashOnly")}</span>
+            checking ? <span className="pay-scan-hint">{waitsFor ?? t("pay.recipient.checking")}</span> : <span className="pay-scan-hint is-resting">{t(network === "mainnet" ? "pay.scan.hint" : "pay.scan.hintDashOnly")}</span>
           )
         )}
       </div>

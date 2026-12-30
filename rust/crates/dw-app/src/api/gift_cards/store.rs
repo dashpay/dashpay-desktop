@@ -12,7 +12,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::{GiftOrder, GiftSignup, fail};
+use super::payments::Bought;
+use super::{GiftCardSeller, GiftOrder, GiftSignup, fail};
 use crate::error::AppError;
 
 const ACCOUNT: &str = "giftcards.piggy.account.";
@@ -68,12 +69,33 @@ pub(super) struct Order {
     pub account: String,
     #[serde(default)]
     pub created_at: u64,
+    /// Where the seller serves the merchant's logo; `None` for an order an
+    /// earlier version kept.
+    #[serde(default)]
+    pub logo: Option<String>,
 }
 
 impl Order {
     pub fn key(&self) -> [u8; 32] {
         super::invoice_key(&self.account, &self.view.id)
     }
+}
+
+/// The order in the row `key`, when it is one of PiggyCards'.
+pub(super) fn bought(store: &WalletStore, key: &str, value: &str) -> Option<Bought> {
+    let order: Order = key.starts_with(ORDER).then(|| store.open(ORDER_PURPOSE, value).ok()).flatten()?;
+    Some(Bought {
+        seller: GiftCardSeller::Piggy,
+        key: order.key(),
+        order_id: order.view.id,
+        merchant_name: order.view.name,
+        merchant_id: None,
+        logo: order.logo,
+        minor: Some(order.view.cents),
+        currency: "USD".to_owned(),
+        cards: order.view.quantity,
+        txid: order.view.txid,
+    })
 }
 
 /// Everything stored for one wallet.
@@ -350,6 +372,7 @@ mod tests {
                 },
                 account: "acct-1".into(),
                 created_at,
+                logo: None,
             };
             let first = make("ord-1", 10);
             let second = make("ord-2", 20);

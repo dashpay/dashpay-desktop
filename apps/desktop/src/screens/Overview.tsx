@@ -17,7 +17,7 @@ import { keepHomeCardHint, readHomeCardHint, type HomeCardHint } from "../app/ho
 import { dismissJoinRow, joinRowDismissed } from "../app/homeJoinRow";
 import { restoredWithBip39, showsBip39EmptyHint } from "../app/bip39Restore";
 import { useStatusBarOver } from "../app/statusBar";
-import { useBackend, useBalance, useDexOrders, useHeroSync, useHistory, useIncomingTransfers, usePendingPlatformFunds, usePlatformActivity, usePoolBalances, useShieldedHistory, useShieldedStatus, useShieldedSyncInfo, useSyncStatus, useWalletCatchUp, useWallets, type HistoryFilter, type ShieldedHold } from "../api/queries";
+import { useBackend, useBalance, useDexOrders, useGiftCardPayments, useHeroSync, useHistory, useIncomingTransfers, usePendingPlatformFunds, usePlatformActivity, usePoolBalances, useShieldedHistory, useShieldedStatus, useShieldedSyncInfo, useSyncStatus, useWalletCatchUp, useWallets, type HistoryFilter, type ShieldedHold } from "../api/queries";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AmountText, DashButton, EyeIcon, NetworkCapsule, VisuallyHidden } from "../components/basics";
 import { useStripFit } from "../components/adaptive";
@@ -1240,6 +1240,7 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
   const shieldedSync = useShieldedSyncInfo(walletId).data;
   const shieldedSyncing = !!shieldedSync?.active && shieldedSync.established && shieldedSync.syncing;
   const shieldedStale = !!shieldedSync?.active && shieldedSync.established && !shieldedSync.syncing && shieldedSync.lastPassFailed;
+  const giftCards = useGiftCardPayments(walletId);
   const dexOrdersQuery = useDexOrders(walletId, network.kind === "mainnet");
   const pendingShields = useMemo(
     () => pendingShieldDispatches(shieldedStatus.data, shieldedStatus.isError),
@@ -1280,7 +1281,7 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
   // While balances are hidden History says what kind of payment each was, not with whom (DP3-07 D8).
   const shownRows = useMemo(() => (discreet ? rows.map(withoutNames) : rows), [discreet, rows]);
   const withoutRecipient = (decor: RowDecor | undefined) => (discreet && decor ? { title: tr("pay.route.pendingTitle") } : decor);
-  const decorate = (row: TxRow) => withoutRecipient(routes.decorate(row)) ?? decorateActivityRow(row, pendingShields, dexOrders, pendingFunds);
+  const decorate = (row: TxRow) => withoutRecipient(routes.decorate(row)) ?? decorateActivityRow(row, pendingShields, dexOrders, pendingFunds, discreet ? undefined : giftCards);
   const openRow = (row: TxRow) => routes.open(row) || onOpen(row);
   const platformCount = extra.filter((r) => rowSource(r) === "platform").length;
   const shieldedCount = extra.filter((r) => rowSource(r) === "shielded").length;

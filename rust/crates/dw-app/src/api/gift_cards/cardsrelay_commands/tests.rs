@@ -165,6 +165,7 @@ fn stored_order(created_at: u64) -> StoredOrder {
         },
         email: EMAIL.into(),
         limit_cents: Some(2500),
+        logo: None,
     }
 }
 
@@ -240,8 +241,12 @@ fn a_purchase_names_the_refund_address_and_keeps_the_order() {
     let (demo, wallet, _) = wallet(base, false);
     let state = demo.state();
     let receive = receive_address(&demo, wallet);
+    let logo = "https://assets.cardsrelay.com/brand-images/mock.png";
+    block(state.gift_cards.cardsrelay_logos.merge_sources([(MERCHANT.to_owned(), Url::parse(logo).unwrap())].into()));
     let order = block(cardsrelay_purchase(&state, &wallet.to_string(), MERCHANT.into(), "Mock Number".into(), usd(2500), 500, CardsRelayNetwork::Core))
         .unwrap();
+    let kept = block(async { CardsRelayContext::open_wallet(&state, wallet).await.unwrap().stored_order(ORDER_ID).await }).unwrap();
+    assert_eq!(kept.logo.as_deref(), Some(logo), "its payment shows it after a restart");
     assert_eq!(order.id, ORDER_ID);
     assert_eq!(order.payment_cents, Some(2375));
     assert_eq!(order.discount_bps, Some(500));

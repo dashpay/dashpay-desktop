@@ -325,6 +325,7 @@ export class IpcBackend implements Backend {
   giftCardLogo = asks("piggy", cmd.giftCardLogo);
   giftCardProducts = asks("piggy", cmd.giftCardProducts);
   giftCardOrders = asks("piggy", cmd.giftCardOrders);
+  giftCardPayments = cmd.giftCardPayments;
   giftCardCreateOrder = asks("piggy", cmd.giftCardCreateOrder);
   giftCardDeleteOrder = asks("piggy", cmd.giftCardDeleteOrder);
   giftCardDetails = asks("piggy", cmd.giftCardDetails);

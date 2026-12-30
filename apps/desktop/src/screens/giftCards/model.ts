@@ -975,6 +975,11 @@ export function cardsMoney(count: number, cents: number, currency = "USD"): stri
   return count > 1 ? `${count} × ${formatMoney(cents, currency)}` : formatMoney(cents, currency);
 }
 
+/** What a paid order's cards are worth together, and what each is when there are several: "$150.00 (3 × $50.00)". */
+export function orderMoney(cards: number, cents: number, currency = "USD"): string {
+  return cards > 1 ? `${formatMoney(cents, currency)} (${cardsMoney(cards, cents / cards, currency)})` : formatMoney(cents, currency);
+}
+
 export function formatPlainAmount(cents: number, currency = "USD"): string {
   const code = currency.trim().toUpperCase() || "USD";
   const decimals = minorUnits(code);

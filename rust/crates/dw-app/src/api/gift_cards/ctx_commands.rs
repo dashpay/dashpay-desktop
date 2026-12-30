@@ -11,9 +11,11 @@ use dw_vault::LockState;
 use zeroize::Zeroizing;
 
 use super::ctx::{ACCESS_REFUSED, Ctx, GiftCardResponse, TokenPair};
+use super::payments::Bought;
 use super::store::{AccessToken, WalletScope, WalletStore};
 use super::{
     CtxAccount, CtxMerchant, CtxOrder, CtxOrderDetails, CtxOrderStatus, CtxPaymentRetry, GiftInvoice,
+    GiftCardSeller,
     INVOICE_WINDOW_SECS, checked_id, fail, logo_cache_dir, now, refuse_if_paid,
 };
 use crate::error::AppError;
@@ -93,7 +95,7 @@ fn is_staging(session: &NetworkSession) -> bool {
     !matches!(session.network(), DashNetwork::Mainnet)
 }
 
-fn ctx_logos<'a>(state: &'a AppState, session: &NetworkSession) -> &'a super::logo::Logos {
+pub(super) fn ctx_logos<'a>(state: &'a AppState, session: &NetworkSession) -> &'a super::logo::Logos {
     if is_staging(session) {
         &state.gift_cards.ctx_staging_logos
     } else {
@@ -123,7 +125,7 @@ fn ctx_client<'a>(state: &'a AppState, session: &NetworkSession) -> Result<&'a C
     }
 }
 
-fn ctx_invoice_key(order_id: &str) -> [u8; 32] {
+pub(super) fn ctx_invoice_key(order_id: &str) -> [u8; 32] {
     sha256::Hash::hash(format!("ctx.v1:{order_id}").as_bytes()).to_byte_array()
 }
 
@@ -362,6 +364,27 @@ pub(super) struct CtxStoredOrder {
     /// A request payment's `Payment` CTX has not acknowledged yet.
     #[serde(default)]
     pub pending_payment: Option<request::PendingPayment>,
+    /// Where the seller serves the merchant's logo; `None` for an order an
+    /// earlier version kept.
+    #[serde(default)]
+    pub logo: Option<String>,
+}
+
+/// The order in the row `key`, when it is one of CTX's.
+pub(super) fn bought(store: &WalletStore, key: &str, value: &str) -> Option<Bought> {
+    let order: CtxStoredOrder = key.starts_with(CTX_ORDER).then(|| store.open_ctx(CTX_ORDER_PURPOSE, value).ok()).flatten()?;
+    Some(Bought {
+        seller: GiftCardSeller::Ctx,
+        key: order.invoice_key(),
+        order_id: order.view.id,
+        merchant_name: order.view.merchant_name,
+        merchant_id: None,
+        logo: order.logo,
+        minor: order.view.cents,
+        currency: "USD".to_owned(),
+        cards: 1,
+        txid: order.view.txid,
+    })
 }
 
 impl CtxStoredOrder {
@@ -637,6 +660,7 @@ pub(super) async fn ctx_purchase(
         email,
         created_at,
         pending_payment: None,
+        logo: ctx_logos(state, &context.session).address(merchant_id),
     };
     context.save_ctx_order(&stored).await?;
     let key = stored.invoice_key();
@@ -1395,6 +1419,7 @@ mod tests {
                 email: EMAIL.into(),
                 created_at: 1,
                 pending_payment: None,
+                logo: None,
             };
             context.save_ctx_order(&stored).await.unwrap();
             stored.invoice_key()

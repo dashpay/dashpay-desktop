@@ -79,6 +79,8 @@ export interface FromInputs {
   /** What payments that may still go through hold of the Shielded balance. */
   shieldedHold?: ShieldedHold | null;
   live?: ReadonlySet<PaySource>;
+  /** Shielded hasn't answered yet, as during a restored wallet's first scan. */
+  shieldedSyncs?: boolean;
   /** This build cannot spend from Shielded (shielded/spends.ts). */
   shieldedSpendsOff?: boolean;
   /** What one payment from Shielded can take, in duffs, when it can't take every note; unset: all. */
@@ -100,6 +102,8 @@ export interface FromRow<S extends string = PaySource> {
   balance: string | null;
   /** The balance in duffs; `undefined` while unread. */
   duffs?: number;
+  /** Said in the balance's place while it is unread. */
+  waits?: string;
   /** Why this source cannot pay now; `null` when it can. Every row stays selectable: a picked row
    * with a reason holds Review and says it. */
   reason: string | null;
@@ -182,7 +186,8 @@ export function fromRows(i: FromInputs): FromRow[] {
     const duffs = typeof reading === "number" ? reading : reading === "absent" ? 0 : undefined;
     const most = source === "shielded" && !i.discreet && duffs !== undefined ? (i.shieldedMost ?? null) : null;
     const balance = most !== null && duffs !== undefined ? ofBalance(i.amount, most, duffs) : shown(duffs);
-    return { source, label: LABEL[source], balance, duffs, reason: poolReason(source, duffs), next: routed(source).next };
+    const waits = source === "shielded" && i.shieldedSyncs ? t("shell.sync.items.syncing") : undefined;
+    return { source, label: LABEL[source], balance, duffs, reason: poolReason(source, duffs), waits, next: routed(source).next };
   };
   const coreRoute = routed("core");
   const mixedRoute = routed("mixed");

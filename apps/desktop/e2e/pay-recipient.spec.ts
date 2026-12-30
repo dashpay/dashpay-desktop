@@ -97,30 +97,177 @@ test("Pay ignores the second pointer press when Show more reveals rows", async (
   await expect(page.getByTestId("network-row")).toHaveCount(5);
 });
 
-test("Pay keeps a late page from turning a follow-up tap into a recipient", async ({ page }) => {
-  await pay(page);
-  await page.evaluate(() => {
+async function addNames(page: Page, prefix: string, count: number, samePerson = false) {
+  await page.evaluate(({ prefix, count, samePerson }) => {
     const directory = window.__dwFixture!.world.dashpay.directory;
-    for (let i = 0; i < 30; i++) directory.push({ identity: "ZqIdentity0000000000000000000000000000000", username: `zq${String(i).padStart(2, "0")}`, displayName: null, avatarUrl: null, relation: "stranger", unverified: false });
-  });
-  const field = page.getByRole("combobox", { name: "Send to" });
+    for (let i = 0; i < count; i++) {
+      const username = prefix + String(i).padStart(2, "0");
+      directory.push({
+        identity: prefix + String(samePerson ? 0 : i).padStart(40, "0"),
+        username, displayName: null, avatarUrl: null, relation: "stranger", unverified: false,
+      });
+    }
+  }, { prefix, count, samePerson });
+}
+
+async function usernameSearch(page: Page, count = 30) {
+  const field = await pay(page);
+  await addNames(page, "zq", count);
   await field.fill("zq");
-  await expect(page.getByTestId("network-row")).toHaveCount(3);
-  const more = page.getByTestId("contacts-network-more");
+  const rows = page.getByTestId("network-row");
+  await expect(rows).toHaveCount(3);
+  return { field, rows, more: page.getByTestId("contacts-network-more") };
+}
+
+async function holdSearch(page: Page, fail = false) {
+  const release = await page.evaluateHandle((offline) => {
+    const fixture = window.__dwFixture!;
+    fixture.world.dashpay.searchOffline = offline;
+    const resume = fixture.hold("search_users");
+    return () => {
+      fixture.world.dashpay.searchOffline = false;
+      resume();
+    };
+  }, fail);
+  return () => release.evaluate((resume) => resume());
+}
+
+test("a tap where Loading was cannot pick a username when the next page arrives", async ({ page }) => {
+  const { field, rows, more } = await usernameSearch(page);
   await more.click();
-  await expect(page.getByTestId("network-row")).toHaveCount(12);
+  await expect(rows).toHaveCount(12);
+  const release = await holdSearch(page);
+  await more.click();
+  await expect(more).toHaveText("Loading…");
   const box = await more.boundingBox();
   expect(box).not.toBeNull();
-  const release = await page.evaluateHandle(() => window.__dwFixture!.hold("search_users"));
-  await more.click();
-  await expect(more).toContainText("Loading");
   await page.waitForTimeout(700);
-  await release.evaluate((resume) => resume());
-  await expect(page.getByTestId("network-row")).toHaveCount(24);
-  for (let i = 0; i < 24; i++) await field.press("ArrowDown");
-  await expect(field).toHaveAttribute("aria-activedescendant", /zq23/);
+  await release();
+  await expect(rows).toHaveCount(24);
   await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
   await expect(page.getByTestId("pay-recipient-chip")).toHaveCount(0);
+  await expect(rows).toHaveCount(24);
+  for (let i = 0; i < 24; i++) await field.press("ArrowDown");
+  await expect(field).toHaveAttribute("aria-activedescendant", /zq23/);
+});
+
+test("Enter selects the second username when two names belong to the same person", async ({ page }) => {
+  const field = await pay(page);
+  await addNames(page, "zq", 2, true);
+  await field.fill("zq");
+  await expect(page.getByTestId("network-row")).toHaveCount(2);
+  await field.press("ArrowDown");
+  await field.press("ArrowDown");
+  await field.press("Enter");
+  await expect(page.getByTestId("pay-found-name")).toHaveText("@zq01");
+});
+
+test("after showing 96 usernames a new search still reaches every match", async ({ page }) => {
+  const { field, rows, more } = await usernameSearch(page, 96);
+  for (let n = 12; n <= 96; n += 12) {
+    await more.click();
+    await expect(rows).toHaveCount(n);
+  }
+  await expect(more).toHaveCount(0);
+  await addNames(page, "xy", 18);
+  await field.fill("xy");
+  await expect(rows).toHaveCount(3);
+  await more.click();
+  await expect(rows).toHaveCount(12);
+  await more.click();
+  await expect(rows.locator(".contact-row-name")).toHaveText(Array.from({ length: 18 }, (_, i) => "@xy" + String(i).padStart(2, "0")));
+  await expect(more).toHaveCount(0);
+});
+
+test("usernames stay through one loading message and one error, and Try again adds the next page", async ({ page }) => {
+  const { rows, more } = await usernameSearch(page);
+  const popup = page.getByTestId("pay-recipient-popover");
+  await more.click();
+  await expect(rows).toHaveCount(12);
+  const firstPage = await rows.allTextContents();
+  const release = await holdSearch(page, true);
+  await more.click();
+  await expect(more).toHaveText("Loading…");
+  await expect(popup.getByText(/Loading…|Checking recipient…/)).toHaveCount(1);
+  await expect(rows).toHaveText(firstPage);
+  await release();
+  await expect(popup.getByText("Could not search")).toHaveCount(1);
+  await expect(page.getByRole("status").filter({ hasText: "Could not search" })).toHaveCount(1);
+  await expect(rows).toHaveText(firstPage);
+  await popup.getByRole("button", { name: "Try again" }).click();
+  await expect(rows).toHaveCount(24);
+  expect((await rows.allTextContents()).slice(0, 12)).toEqual(firstPage);
+  await expect(popup.getByText("Could not search")).toHaveCount(0);
+});
+
+test("a late second page never replaces the names for a new search", async ({ page }) => {
+  const { field, rows, more } = await usernameSearch(page);
+  await more.click();
+  await expect(rows).toHaveCount(12);
+  const release = await holdSearch(page);
+  await more.click();
+  await expect(more).toHaveText("Loading…");
+  await addNames(page, "xy", 18);
+  await field.fill("xy");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.first()).toContainText("@xy00");
+  await release();
+  await more.click();
+  await expect(rows).toHaveCount(12);
+  await more.click();
+  await expect(rows).toHaveCount(18);
+  await expect(rows.filter({ hasText: "@zq" })).toHaveCount(0);
+  await expect(field).toHaveValue("xy");
+});
+
+for (const paged of [false, true]) {
+  test(`refreshing ${paged ? "24 usernames" : "the first results"} hides old choices and offers Try again on failure`, async ({ page }) => {
+    const { field, rows, more } = await usernameSearch(page);
+    if (paged) {
+      await more.click();
+      await expect(rows).toHaveCount(12);
+      await more.click();
+      await expect(rows).toHaveCount(24);
+    }
+    await field.press("ArrowDown");
+    const release = await holdSearch(page, true);
+    await page.clock.setFixedTime(new Date(Date.now() + 65_000));
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+    });
+    const popup = page.getByTestId("pay-recipient-popover");
+    await expect(rows).toHaveCount(0);
+    await expect(popup).toHaveText("Checking recipient…");
+    await field.press("Enter");
+    await expect(field).toHaveValue("zq");
+    await release();
+    await expect(popup).toContainText("Could not search");
+    await expect(rows).toHaveCount(0);
+    await popup.getByRole("button", { name: "Try again" }).click();
+    await expect(rows).toHaveCount(paged ? 24 : 3);
+  });
+}
+
+test("typing back in Send to after Tab and Enter on Show more keeps every letter", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-two-wallets", "light"));
+  await page.getByTestId("sidebar-pay").click();
+  await addNames(page, "sa", 18);
+  const field = page.getByRole("combobox", { name: "Send to" });
+  await field.fill("sa");
+  const more = page.getByTestId("contacts-network-more");
+  await expect(more).toBeVisible();
+  await field.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(more).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("network-row")).toHaveCount(12);
+  await field.focus();
+  await page.keyboard.press("End");
+  await page.keyboard.type("vings");
+  await expect(field).toHaveValue("savings");
+  await expect(field).toBeFocused();
+  await expect(page.getByTestId("pay-wallet-row")).toContainText("Savings");
 });
 
 test("Contacts opens the list and clearing a picked contact returns to the same field", async ({ page }) => {
