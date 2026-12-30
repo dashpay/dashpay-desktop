@@ -17,6 +17,9 @@ export const CARDSRELAY_PRICE_CHANGED = "CardsRelay changed this card's price. C
 /** dw-app's refusal (cardsrelay.rs) when a card isn't in the currency the user was shown: no order is made. */
 export const CARDSRELAY_CURRENCY_CHANGED = "CardsRelay changed this card's currency. Close the card and open it again.";
 
+/** dw-app's refusal (gift_cards/mod.rs) when PiggyCards has fewer of a card left than were asked for: no order is made. */
+export const PIGGY_FEWER_LEFT = "PiggyCards does not have that many of this card. Choose fewer.";
+
 export interface CountryOption {
   code: string;
   name: string;
@@ -65,9 +68,16 @@ export const withoutBeside = (key: string) => key.replace(/#cardsrelay(?::[A-Z]{
 /** The country CardsRelay gives a card that works anywhere. */
 export const ANYWHERE = "GLOBAL";
 
-/** The CardsRelay listings that work in `country`; one that names no country is listed with the US ones. */
+/** Whether CardsRelay's cards in pounds and euros are on sale. Orders already made for one stay open and can be followed. */
+const SELLS_POUNDS_AND_EUROS = false;
+
+/** The CardsRelay listings on sale that work in `country`; one that names no country is listed with the US ones. */
 export function cardsrelayIn(listings: readonly CardsRelayMerchant[], country: string): CardsRelayMerchant[] {
-  return listings.filter((l) => l.countries.includes(country) || l.countries.includes(ANYWHERE) || (l.countries.length === 0 && country === "US"));
+  return listings.filter(
+    (l) =>
+      (SELLS_POUNDS_AND_EUROS || l.currency === "USD") &&
+      (l.countries.includes(country) || l.countries.includes(ANYWHERE) || (l.countries.length === 0 && country === "US")),
+  );
 }
 
 /** What CardsRelay says of the listing `id`, or before one is chosen, of them all: nothing while they differ, or while
@@ -152,6 +162,8 @@ export type ProviderOffer =
       brandId: string;
       productId: number;
       productName: string;
+      /** The most cards one order can ask for: of the product that has the most (`offerForCards`). */
+      maxQuantity: number;
       discountBps: number;
       paymentCents: number;
       instantDelivery: boolean;
@@ -198,14 +210,51 @@ export interface UnifiedOrder {
   statusHint: "awaitingPayment" | "paymentSubmitted" | "processing" | "complete" | "cancelled" | "refunding" | "refunded" | "unknown" | null;
 }
 
+/** One brand's card under the names different sellers and the directory give it (read from their US lists on
+ * 2026-12-29): the card is the same one, so its sellers share a row. No name is the start of the one it stands for:
+ * an order's longer name would be read twice (`orderMatchKey`). */
 const MANUAL_ALIASES: Record<string, string> = {
+  "albertsons safeway": "albertsons",
   "amazon com": "amazon",
+  "baby gap": "babygap",
+  "brinker international": "brinker",
+  "carnival cruise lines": "carnival cruise",
+  charitychoice: "charity choice",
+  "cracker barrel old country store": "cracker barrel",
   "dominos pizza": "dominos",
+  "dunkin donuts": "dunkin",
+  "goodcents deli fresh subs": "goodcents deli",
+  "hulu plus": "hulu",
+  kayjewelers: "kay jewelers",
+  "kentucky fried chicken kfc": "kfc",
+  "landrys restaurants": "landrys",
+  "nflshop com": "nfl shop",
+  "paramount plus": "paramount",
+  "princess cruise lines ltd": "princess cruise lines",
+  "regal cinemas": "regal",
+  "sling tv": "sling",
+  "sweetfrog frozen yogurt": "sweetfrog",
   "the home depot": "home depot",
   tjx: "tj maxx",
   "t j maxx": "tj maxx",
   "tj maxx": "tj maxx",
+  "tractor supply company": "tractor supply",
+  "ulta beauty": "ulta",
+  "vic anthonys steakhouse": "vic anthonys",
+  "wayfair com": "wayfair",
+  "wetgo car wash locations": "wetgo car wash",
+  "zappos com": "zappos",
+  "zappos com fixed denom": "zappos",
 };
+
+/** The other stores a brand's card pays at, by its match key. Albertsons: the card's terms (Safeway Gift Cards, LLC),
+ * less Lucky, which takes it in Utah only. */
+const ALSO_AT: Record<string, readonly string[]> = {
+  albertsons: ["Safeway", "Vons", "Jewel-Osco", "Shaw's", "Acme Markets", "Star Market", "Tom Thumb", "Randalls", "Pavilions", "Carrs", "Haggen", "Andronico's", "Kings", "Balducci's"],
+};
+
+/** The other stores `merchant`'s card pays at. */
+export const alsoAt = (merchant: Pick<UnifiedMerchant, "key">): readonly string[] => (Object.hasOwn(ALSO_AT, merchant.key) ? ALSO_AT[merchant.key] : []);
 
 const ALWAYS_COUNTRY_SUFFIX_RE =
   /\s*(?:\((?:us|usa|uk|de|fr|es|it|ca|au|br|mx|jp|nl|se|ch|pl|in|sg)\)|\b(?:usd|usa|united states|united kingdom)\b)\s*$/i;
@@ -259,8 +308,7 @@ export function findMerchantForOrder(
   orderName: string,
   merchants: readonly UnifiedMerchant[],
 ): UnifiedMerchant | null {
-  const cleaned = cleanOrderMerchantName(orderName);
-  const key = merchantMatchKey(cleaned);
+  const key = orderMatchKey(cleanOrderMerchantName(orderName));
   if (!key) return null;
   let best: UnifiedMerchant | null = null;
   let bestName = "";
@@ -293,11 +341,14 @@ export function merchantToBuyAgain(orderName: string, currency: string, merchant
   if (!found) return null;
   const name = withoutBeside(found.key);
   // The amount can be the brand's own: "Forever 21 USD" at Forever 21.
-  const ordered = [withoutNamedAmount(orderName), orderName].map((n) => merchantMatchKey(cleanOrderMerchantName(n))).find((k) => k === name || k.startsWith(`${name} `));
+  const ordered = [withoutNamedAmount(orderName), orderName].map((n) => orderMatchKey(cleanOrderMerchantName(n))).find((k) => k === name || k.startsWith(`${name} `));
   const added = ordered?.slice(name.length);
   if (added === undefined || (added && !CARD_WORDS_RE.test(added))) return null;
   return merchants.find((m) => m.currency === currency && withoutBeside(m.key) === name) ?? null;
 }
+
+/** A brand's match key, from one an earlier version made of a seller's name for it ("regal cinemas"). */
+export const brandKey = (key: string): string => (Object.hasOwn(MANUAL_ALIASES, key) ? MANUAL_ALIASES[key] : key);
 
 export function merchantMatchKey(raw: string): string {
   const cleaned = cleanMerchantName(raw)
@@ -306,7 +357,14 @@ export function merchantMatchKey(raw: string): string {
     .replace(/'/g, "")
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
-  return Object.hasOwn(MANUAL_ALIASES, cleaned) ? MANUAL_ALIASES[cleaned] : cleaned;
+  return brandKey(cleaned);
+}
+
+/** An order's match key: a seller's own name for the brand counts with more words after it, too ("Regal Cinemas eGift $25"). */
+function orderMatchKey(raw: string): string {
+  const key = merchantMatchKey(raw);
+  const named = Object.keys(MANUAL_ALIASES).filter((name) => key.startsWith(`${name} `)).sort((a, b) => b.length - a.length)[0];
+  return named ? MANUAL_ALIASES[named] + key.slice(named.length) : key;
 }
 
 function foldForSearch(text: string): string {
@@ -323,6 +381,24 @@ export function merchantSearchKey(text: string): string {
 export function matchesMerchantSearch(name: string, query: string): boolean {
   const key = merchantSearchKey(query);
   return key ? merchantSearchKey(name).includes(key) : foldForSearch(name).includes(foldForSearch(query).trim());
+}
+
+/** Whether a search finds `merchant`: by the name shown, a seller's own name for it, or a store its card also pays at. */
+export function findsMerchant(merchant: UnifiedMerchant, query: string): boolean {
+  return [
+    merchant.name,
+    ...merchant.ctxOffers.map((o) => o.name),
+    merchant.piggy?.brand.name,
+    merchant.bitrefill?.name,
+    ...merchant.cardsrelayOffers.map((o) => o.name),
+  ].some((name) => name !== undefined && matchesMerchantSearch(name, query)) || storesSearched(merchant, query).length > 0;
+}
+
+/** The stores whose name a search begins and `merchant`'s card also pays at, when it does not find the row by the name it shows (`shown`). */
+export function storesSearched(merchant: UnifiedMerchant, query: string, shown = merchant.name): string[] {
+  const key = merchantSearchKey(query);
+  if (!key || matchesMerchantSearch(shown, query)) return [];
+  return alsoAt(merchant).filter((name) => merchantSearchKey(name).startsWith(key));
 }
 
 export function merchantInitials(name: string): string {
@@ -618,6 +694,12 @@ function listingSells(listing: CtxMerchant | CardsRelayMerchant, cents: number):
   );
 }
 
+/** PiggyCards' products that sell a card of `cents`, the best first. */
+const piggyMatches = (cents: number, products: readonly GiftCardProduct[]): GiftCardProduct[] =>
+  products
+    .filter((p) => (p.min !== null && p.max !== null ? cents >= p.min && cents <= p.max : p.values.includes(cents)))
+    .sort((a, b) => b.discountBps - a.discountBps || piggyProductPriority(b) - piggyProductPriority(a));
+
 export function pickOffersForAmount(
   cents: number,
   ctxOffers: CtxOffers,
@@ -650,21 +732,15 @@ export function pickOffersForAmount(
   }
 
   if (piggyBrandId && piggyProducts && piggyProducts.length > 0) {
-    const matching = piggyProducts.filter((p) => {
-      if (p.min !== null && p.max !== null) return cents >= p.min && cents <= p.max;
-      return p.values.includes(cents);
-    });
+    const matching = piggyMatches(cents, piggyProducts);
     if (matching.length > 0) {
-      matching.sort((a, b) => {
-        if (b.discountBps !== a.discountBps) return b.discountBps - a.discountBps;
-        return piggyProductPriority(b) - piggyProductPriority(a);
-      });
       const best = matching[0];
       offers.push({
         provider: "piggy",
         brandId: piggyBrandId,
         productId: best.id,
         productName: best.name,
+        maxQuantity: Math.max(...matching.map((p) => p.maxQuantity)),
         discountBps: best.discountBps,
         paymentCents: discountedCents(cents, best.discountBps),
         instantDelivery: best.instantDelivery,
@@ -817,6 +893,48 @@ export function providerCatalogs(
   });
 }
 
+/** The most PiggyCards sells in one order (piggy.rs `MAX_ORDER_CENTS`). */
+const PIGGY_ORDER_CENTS = 250_000;
+
+/** How many cards of `cents` one order from this offer can ask for: only PiggyCards takes more than one. */
+export const mostCards = (offer: ProviderOffer | null, cents: number): number =>
+  offer?.provider === "piggy" ? Math.max(1, Math.min(offer.maxQuantity, Math.floor(PIGGY_ORDER_CENTS / cents))) : 1;
+
+/** `offer` for an order of `count` cards of `cents`: PiggyCards can sell one value as several products, and the best
+ * for one card may have fewer left than another. */
+export function offerForCards<T extends ProviderOffer | null>(offer: T, count: number, cents: number, products: readonly GiftCardProduct[] | null): T {
+  const product = offer?.provider === "piggy" && count > 1 ? piggyMatches(cents, products ?? []).find((p) => p.maxQuantity >= count) : undefined;
+  if (!product) return offer;
+  const { id, name, discountBps, instantDelivery } = product;
+  return { ...offer, productId: id, productName: name, discountBps, paymentCents: discountedCents(cents, discountBps), instantDelivery };
+}
+
+/** Several smaller cards that are worth `cents` together. */
+export interface SeveralCards {
+  cents: number;
+  count: number;
+  paymentCents: number;
+}
+
+/** The cheapest way to buy `cents` as several cards of one smaller value, when that costs less than `offer`, the best
+ * for one card, or nobody sells the amount as one (`null`). Of two that cost the same, the one with fewer cards. */
+export function asSeveralCards(cents: number, offer: ProviderOffer | null, products: readonly GiftCardProduct[] | null, brandId: string | null): SeveralCards | null {
+  if (offer && offer.paymentCents === null) return null;
+  const values = [...new Set((products ?? []).flatMap((p) => p.values))].filter((v) => v < cents && cents % v === 0).sort((a, b) => b - a);
+  let best: SeveralCards | null = null;
+  for (const value of values) {
+    const count = cents / value;
+    const one = pickOffersForAmount(value, [], brandId, products, { ctx: false, piggy: true })[0] ?? null;
+    if (count > mostCards(one, value)) continue;
+    const each = offerForCards(one, count, value, products);
+    if (!each || each.paymentCents === null) continue;
+    const paymentCents = each.paymentCents * count;
+    // Each card's price is rounded: a cent a card is no saving.
+    if (paymentCents < (best?.paymentCents ?? (offer?.paymentCents ?? Infinity) - count)) best = { cents: value, count, paymentCents };
+  }
+  return best;
+}
+
 /** The offer the purchase uses: the user's pick when that provider sells this amount, else the
  * best offer. `offers` comes sorted best first from `pickOffersForAmount`. */
 export function chooseOffer(offers: readonly ProviderOffer[], preferred: ProviderId | null): ProviderOffer | null {
@@ -849,6 +967,11 @@ export function centsToIsoMinor(cents: number, currency = "USD"): bigint {
 export function formatMoney(cents: number, currency = "USD"): string {
   const code = currency.trim().toUpperCase() || "USD";
   return formatMinor(centsToIsoMinor(cents, code), code);
+}
+
+/** What cards of one value are worth, their number named when there are several: "3 × $50.00". */
+export function cardsMoney(count: number, cents: number, currency = "USD"): string {
+  return count > 1 ? `${count} × ${formatMoney(cents, currency)}` : formatMoney(cents, currency);
 }
 
 export function formatPlainAmount(cents: number, currency = "USD"): string {

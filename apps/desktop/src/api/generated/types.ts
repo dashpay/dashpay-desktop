@@ -1916,7 +1916,7 @@ duffs: number | null, state: EarlierState, };
 /**
  * What an earlier payment asks before a new one.
  */
-export type EarlierState = "finish" | "syncing" | "warn" | "unconfirmed" | "unchecked";
+export type EarlierState = "finish" | "syncing" | "warn" | "unconfirmed" | "unchecked" | "arrived";
 
 /**
  * Whether an identity may send a contact request to another.
@@ -2210,7 +2210,11 @@ export type GiftBrandSummary = { brandId: string, discountBps: number, hasFixed:
  */
 export type GiftCardField = { label: string, value: string, };
 
-export type GiftCardProduct = { id: number, name: string, values: Array<number>, min: number | null, max: number | null, discountBps: number, instantDelivery: boolean, };
+export type GiftCardProduct = { id: number, name: string, values: Array<number>, min: number | null, max: number | null,
+/**
+ * The most cards of one value an order may ask for now.
+ */
+maxQuantity: number, discountBps: number, instantDelivery: boolean, };
 
 export type GiftCardSecret = { name: string, code: string | null, pin: string | null, claimHost: string | null,
 /**
@@ -2224,7 +2228,15 @@ extras: Array<GiftCardField>, };
 
 export type GiftInvoice = { address: string, duffs: number, };
 
-export type GiftOrder = { id: string, name: string, cents: number, expiresAt: number, invoice: GiftInvoice | null, txid: string | null, paymentUnknown: boolean, };
+export type GiftOrder = { id: string, name: string,
+/**
+ * What the order's cards are worth together.
+ */
+cents: number,
+/**
+ * How many cards of the same value it asks for.
+ */
+quantity: number, expiresAt: number, invoice: GiftInvoice | null, txid: string | null, paymentUnknown: boolean, };
 
 export type GiftOrderDetails = { order: GiftOrder, invoiceVerifiable: boolean, status: GiftOrderStatus, cards: Array<GiftCardSecret>, };
 
@@ -5566,6 +5578,20 @@ export type ShieldedCode = "shielded.not_active" | "shielded.not_synced" | "shie
 export type ShieldedDirection = "in" | "out" | "selfTransfer";
 
 /**
+ * The Shielded balance's fundraising address: the account's external
+ * address at diversifier index 1, never its default address.
+ */
+export type ShieldedFundraising = { address: string, account: number, diversifierIndex: number,
+/**
+ * The notes the Shielded balance has received so far, spent ones
+ * included: payments into it and the change of its own spends, which
+ * the wallet cannot tell apart. What the viewing key would show today.
+ * `null` while the wallet is still checking (no scan completed since
+ * launch).
+ */
+receivedNotes: number | null, };
+
+/**
  * Why a wallet's removal is refused ([`ErrorData::ShieldedHold`]).
  */
 export type ShieldedHoldReason = "inFlight" | "carriedOver";
@@ -5899,6 +5925,12 @@ lastPassFailureReason?: string,
  * too.
  */
 spendsAvailable: boolean, };
+
+/**
+ * The Shielded balance's incoming viewing key (`dashivk1…` /
+ * `tdashivk1…`). Secret: it shows every payment the balance receives.
+ */
+export type ShieldedViewingKey = { key: string, };
 
 export type SignCode = "sign.network" | "sign.unsupported" | "sign.invalid" | "sign.stale" | "sign.unknown_identity" | "sign.wrong_wallet" | "sign.no_eligible_key" | "sign.fee_too_high" | "sign.answered" | "sign.credits" | "sign.broadcast_failed" | "sign.outcome_unknown" | "sign.nothing_to_retry" | "sign.rejected";
 
@@ -6349,7 +6381,7 @@ export type TrezorPrompt = { "kind": "pin", promptId: string, } | { "kind": "pas
 /**
  * Why `abandon_transaction` or `resend_transaction` refused (QT-105).
  */
-export type TxActionRefusalName = "confirmed" | "instantLocked" | "alreadyAbandoned" | "coinbase" | "inMempool" | "notSentByWallet" | "rescanFirst" | "settledDescendant" | "recordUnreadable" | "platformFunding" | "restored";
+export type TxActionRefusalName = "confirmed" | "instantLocked" | "alreadyAbandoned" | "coinbase" | "inMempool" | "notSentByWallet" | "rescanFirst" | "settledDescendant" | "recordUnreadable" | "platformFunding" | "restored" | "withSeller" | "changed";
 
 /**
  * iOS history filter categories (IOS-028).

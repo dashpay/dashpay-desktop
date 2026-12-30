@@ -125,28 +125,30 @@ function settledInPlace(shown: Frame[], settled: { title: string; text: string }
   expect(shown.map((f) => f.buttons.map((b) => b.split("@")[0]))).toEqual([["Show in Activity", "Close"], ["Show in Activity", finish]]);
 }
 
-test("PAY-FROM the form opens on the Dash wallet, every source listed with its balance or reason", async ({ page }) => {
+test("PAY-FROM the form opens on any balance, every source listed with its balance or reason", async ({ page }) => {
   const errors = await openBob(page);
   const from = page.getByTestId("pay-from");
-  await expect(from.getByRole("radio", { name: /Dash wallet/ })).toBeChecked();
+  await expect(from.getByRole("radio", { name: /Any balance/ })).toBeChecked();
   // Every source can be picked; one that cannot pay says why beside it.
   await expect(from.getByRole("radio", { name: /Mixed/ })).toBeEnabled();
   await expect(page.getByTestId("pay-from-platform-balance")).toHaveText("0.40 tDASH");
   await expect(page.getByTestId("pay-from-shielded-balance")).toHaveText("1.25 tDASH");
   await expect(page.getByTestId("pay-from-shielded-reason")).toHaveCount(0);
   await expect(from.getByRole("radio", { name: /Shielded balance/ })).toBeEnabled();
-  // The Dash wallet's form is the one it always was.
+  // Left to the wallet, and with the Dash wallet picked, the form has Max.
+  await expect(page.getByTestId("pay-max")).toBeVisible();
+  await page.getByTestId("pay-from-core").locator("input").check();
   await expect(page.getByTestId("pay-max")).toBeVisible();
   expect(await seriousAxeViolations(page)).toEqual([]);
   // Platform: no Max, no "subtract fee", no coin control.
   await page.getByTestId("pay-from-platform").locator("input").check();
   await expect(page.getByTestId("pay-max")).toHaveCount(0);
   await expect(page.getByTestId("pay-subtract-fee")).toHaveCount(0);
-  // Never remembered: the next form opens on the Dash wallet again.
+  // Never remembered: the next form opens on any balance again.
   await page.getByTestId("pay-payee-change").click();
   await page.getByTestId("pay-contacts").click();
   await page.getByTestId("pay-frequent-chip").first().click();
-  await expect(page.getByTestId("pay-from").getByRole("radio", { name: /Dash wallet/ })).toBeChecked();
+  await expect(page.getByTestId("pay-from").getByRole("radio", { name: /Any balance/ })).toBeChecked();
   expect(errors).toEqual([]);
 });
 
@@ -164,8 +166,8 @@ test("PAY-FROM pays a contact from the Platform balance", async ({ page }) => {
   await expect(page.getByTestId("pay-balance-outcome-text")).toHaveText("The payment is on its way to Bob Builder’s wallet.");
   await page.getByTestId("pay-balance-done").click();
   await expect(page.getByTestId("pay-amount")).toHaveValue("");
-  // The next payment opens on the Dash wallet again (P16).
-  await expect(page.getByTestId("pay-from").getByRole("radio", { name: /Dash wallet/ })).toBeChecked();
+  // The next payment opens on any balance again (P16).
+  await expect(page.getByTestId("pay-from").getByRole("radio", { name: /Any balance/ })).toBeChecked();
   // Activity names who was paid, on the row itself (P10).
   await page.getByTestId("sidebar-activity").click();
   const row = page.locator('[data-txid^="platform:contactPayment:"]').first();
@@ -595,7 +597,7 @@ test("PAY-FROM mixed coins held after a mixing session: the Mixed row shows them
   await expect(page.getByTestId("pay-from-mixed-balance")).toHaveText("0.10 tDASH");
   await expect(page.getByTestId("pay-from-mixed-reason")).toHaveText("None of your mixed coins can be sent right now. Some are held after mixing: Return to wallet on the CoinJoin page frees them.");
   await expect(page.getByTestId("pay-from-mixed").getByRole("radio")).toBeEnabled();
-  await expect(page.getByTestId("pay-from-core").getByRole("radio")).toBeChecked();
+  await expect(page.getByTestId("pay-from-auto").getByRole("radio")).toBeChecked();
   expect(errors).toEqual([]);
 });
 

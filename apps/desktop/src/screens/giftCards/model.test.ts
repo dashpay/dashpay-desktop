@@ -1,6 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import {
+  alsoAt,
   amountProblem,
   bitrefillPlaceholder,
   chipDollars,
@@ -16,6 +17,8 @@ import {
   estimateDuffs,
   ESTIMATE_RATE_MAX_AGE_MS,
   findMerchantForOrder,
+  findsMerchant,
+  storesSearched,
   forgetSignedOutOrders,
   shortfall,
   formatDiscountBps,
@@ -24,6 +27,7 @@ import {
   quotedShortfall,
   fulfillmentProgressPercent,
   merchantMatchKey,
+  merchantToBuyAgain,
   matchesMerchantSearch,
   mergeMerchants,
   parseCents,
@@ -45,6 +49,59 @@ describe("gift card merchant normalization & merging", () => {
     expect(merchantMatchKey("adidas USD")).toBe(merchantMatchKey("Adidas"));
     expect(merchantMatchKey("The Home Depot")).toBe(merchantMatchKey("Home Depot USD"));
     expect(merchantMatchKey("Domino's Pizza")).toBe(merchantMatchKey("Domino's USD"));
+  });
+
+  const relay = (id: string, name: string) => ({
+    id, name, currency: "USD", values: [], min: null, max: null, wholeDollarsOnly: false, discountBps: 0, savings: [], hasLogo: false,
+    delayed: false, range: true, shielded: false, countries: ["US"], terms: null, instructions: null, links: [],
+  });
+  const refill = (id: string, name: string) => ({ id, name, country: "US", currency: "USD", inStock: true });
+
+  it("puts one brand's card in one row, whatever each seller calls it", () => {
+    const merged = mergeMerchants(
+      [{ id: "ctx-regal", name: "Regal", values: [], min: 500, max: 50_000, wholeDollarsOnly: false, discountBps: 600, hasLogo: true }],
+      [{ id: "1", name: "Albertson's/Safeway" }, { id: "2", name: "Kentucky Fried Chicken (KFC)" }],
+      [],
+      [refill("albertsons-usa", "Albertsons USA"), refill("safeway-usa", "Safeway USA"), refill("regal-usa", "Regal Cinemas USA"), refill("kfc-usa", "KFC USA")],
+      [relay("cr-a", "Albertsons"), relay("cr-r", "Regal Cinemas")],
+    );
+    expect(merged.map((m) => m.key).sort()).toEqual(["albertsons", "kfc", "regal", "safeway"]);
+    const albertsons = merged.find((m) => m.key === "albertsons")!;
+    expect([albertsons.piggy?.brand.id, albertsons.bitrefill?.id, albertsons.cardsrelayOffers.map((o) => o.id)]).toEqual(["1", "albertsons-usa", ["cr-a"]]);
+    expect(merged.find((m) => m.key === "regal")!.cardsrelayOffers).toHaveLength(1);
+  });
+
+  it("finds a merged brand by any seller's name for it, and by a store its card also pays at", () => {
+    const [regal, albertsons] = mergeMerchants(
+      [{ id: "ctx-regal", name: "Regal", values: [], min: 500, max: 50_000, wholeDollarsOnly: false, discountBps: 600, hasLogo: true }],
+      [], [], [refill("regal-usa", "Regal Cinemas USA")], [relay("cr-a", "Albertsons")],
+    );
+    expect(findsMerchant(regal, "regal cinemas")).toBe(true);
+    expect(findsMerchant(regal, "shaws")).toBe(false);
+    expect(findsMerchant(albertsons, "shaws")).toBe(true);
+    expect(storesSearched(albertsons, "shaws")).toEqual(["Shaw's"]);
+    expect(storesSearched(albertsons, "albert")).toEqual([]);
+    expect(storesSearched(albertsons, " ")).toEqual([]);
+    expect(storesSearched(regal, "shaws")).toEqual([]);
+    // The start of the store's name, and never what the row already shows.
+    expect(storesSearched(albertsons, "market")).toEqual([]);
+    expect(storesSearched(albertsons, "safeway", "Albertson's/Safeway")).toEqual([]);
+    expect(alsoAt(albertsons)).not.toContain("Lucky");
+  });
+
+  it.each([
+    ["Kentucky Fried Chicken (KFC) 25 USD", "KFC"],
+    ["NFLShop.com 25 USD", "NFL Shop"],
+    ["Regal Cinemas eGift $25", "Regal"],
+    ["Wayfair.com E-Gift Card - $25", "Wayfair"],
+    ["Dunkin' Donuts Physical Gift Card", "Dunkin"],
+    ["Albertson's/Safeway Voucher", "Albertsons"],
+    ["Carnival Cruise Lines", "Carnival Cruise"],
+    ["Carnival Cruise 25 USD", "Carnival Cruise Lines USA"],
+  ])("buys %s again from %s's row", (order, brand) => {
+    const catalog = mergeMerchants([], [], [], [], [relay("cr", brand), relay("other", "Another Shop")]);
+    expect(merchantToBuyAgain(order, "USD", catalog)).toBe(catalog[0]);
+    expect(findMerchantForOrder(order, catalog)).toBe(catalog[0]);
   });
 
   it("merges CTX and PiggyCards merchants and keeps the higher discount", () => {
@@ -147,8 +204,8 @@ describe("automatic best-discount provider selection", () => {
     hasLogo: true,
   };
   const piggyProducts = [
-    { id: 1, name: "Amazon 25 USD (Instant Delivery)", values: [2500], min: null, max: null, discountBps: 450, instantDelivery: true },
-    { id: 2, name: "Amazon 50 USD", values: [5000], min: null, max: null, discountBps: 100, instantDelivery: false },
+    { id: 1, name: "Amazon 25 USD (Instant Delivery)", values: [2500], min: null, max: null, maxQuantity: 5, discountBps: 450, instantDelivery: true },
+    { id: 2, name: "Amazon 50 USD", values: [5000], min: null, max: null, maxQuantity: 5, discountBps: 100, instantDelivery: false },
   ];
 
   it("picks PiggyCards for $25 (4.5% > 2%) and CTX for $50 (2% > 1%) and CTX for $37.50 (range)", () => {
@@ -206,9 +263,9 @@ describe("automatic best-discount provider selection", () => {
       hasLogo: true,
     };
     const amazonPiggy = [
-      { id: 1, name: "Amazon 10", values: [1000], min: null, max: null, discountBps: 250, instantDelivery: true },
-      { id: 2, name: "Amazon 50", values: [5000], min: null, max: null, discountBps: 250, instantDelivery: true },
-      { id: 3, name: "Amazon 100", values: [10000], min: null, max: null, discountBps: 150, instantDelivery: true },
+      { id: 1, name: "Amazon 10", values: [1000], min: null, max: null, maxQuantity: 5, discountBps: 250, instantDelivery: true },
+      { id: 2, name: "Amazon 50", values: [5000], min: null, max: null, maxQuantity: 5, discountBps: 250, instantDelivery: true },
+      { id: 3, name: "Amazon 100", values: [10000], min: null, max: null, maxQuantity: 5, discountBps: 150, instantDelivery: true },
     ];
     const opts = resolveAmountOptions(amazonCtx, amazonPiggy);
     const presets = presetAmountsForRange(500, 200_000);
@@ -240,7 +297,7 @@ describe("automatic best-discount provider selection", () => {
         {
           id: "piggy-unknown",
           name: "Groceries",
-          cents: 2500,
+          cents: 2500, quantity: 1,
           expiresAt: 0,
           invoice: null,
           txid: null,
@@ -329,7 +386,7 @@ describe("offers that cover the amount survive the catalog merge", () => {
 describe("PiggyCards net discount below zero", () => {
   const ctx = { id: "ctx-a", name: "Shop", values: [2500], min: null, max: null, wholeDollarsOnly: false, discountBps: 0, hasLogo: true };
   const piggy = (discountBps: number) => [
-    { id: 7, name: "Shop 25 (Instant Delivery)", values: [2500], min: null, max: null, discountBps, instantDelivery: true },
+    { id: 7, name: "Shop 25 (Instant Delivery)", values: [2500], min: null, max: null, maxQuantity: 5, discountBps, instantDelivery: true },
   ];
   const signedIn = { ctx: true, piggy: true };
 
@@ -398,7 +455,7 @@ describe("an open gift card order", () => {
 
   it("offers Pay only after a fresh read confirms the invoice, never from the listed order", () => {
     const piggy = piggyPlaceholder({
-      id: "p1", name: "Fixture", cents: 2500, expiresAt: 4_000_000_000, invoice, txid: null, paymentUnknown: false,
+      id: "p1", name: "Fixture", cents: 2500, quantity: 1, expiresAt: 4_000_000_000, invoice, txid: null, paymentUnknown: false,
     });
     expect(piggy.invoiceVerifiable).toBe(false);
     expect(piggy.order.invoice).toEqual(invoice);

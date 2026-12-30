@@ -10,7 +10,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { NetworkInfo, SendRouteView } from "../../api/generated/types";
 import { keys, SEND_ROUTE_WATCH_MS, useBackend, usePaymentSync, usePlatformAddresses, useSendRoutes, useShieldedStatus } from "../../api/queries";
-import { SHIELDED_CODES } from "../../api/pending";
+import { routeOpen, SHIELDED_CODES } from "../../api/pending";
 import { isCode, refusedForEarlier, SHIELDED_COPY } from "../../shielded/flow";
 import { ArrivalSeen, arrivedAfterAll } from "./ArrivalSeen";
 import { device } from "../../app/device";
@@ -24,7 +24,7 @@ import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
 import { useFormats } from "../ShieldedSheet";
 import { sourceLabel } from "./fromBalance";
-import { paymentTotal, refusesFigures, routeErrorText, routeOpen, routeProgress, routeWaitsForSync, sendRouteFor, type PaymentQuote, type RouteProgress } from "./sendRouteFlow";
+import { paymentTotal, refusesFigures, routeErrorText, routeProgress, routeWaitsForSync, sendRouteFor, type PaymentQuote, type RouteProgress } from "./sendRouteFlow";
 import { syncOffOf } from "./paymentSync";
 import { useSendHold } from "./usePaymentSyncHold";
 import { type WalletPayee } from "./wallet";
@@ -140,7 +140,7 @@ export function RouteConfirmSheet({ tip, acceptEarlier, quote, wallet, walletId,
   const flow = useModel(sendRouteFor(b, walletId));
   const fmt = useFormats(network);
   // What is paid, its fee and total: every duff, without a phone's padding zeros.
-  const pay = useFormats(network, "exact");
+  const pay = useFormats(network, "exact", true);
   const sourceBalance = useRouteSourceBalance(walletId, quote.source);
   const total = paymentTotal(quote, sourceBalance);
   const status = useShieldedStatus(walletId);

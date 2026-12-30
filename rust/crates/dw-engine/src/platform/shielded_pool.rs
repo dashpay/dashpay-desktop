@@ -577,6 +577,10 @@ pub(crate) trait ShieldedLib: Send + Sync {
     fn holds(&self) -> impl Future<Output = Result<Vec<Hold>, PlatformError>> + Send;
     /// Every note of the account, spent ones too.
     fn all_notes(&self) -> impl Future<Output = Result<Vec<ShieldedNote>, PlatformError>> + Send;
+    /// [`Self::all_notes`] of account 0 alone, without the tip accounts'.
+    fn main_notes(&self) -> impl Future<Output = Result<Vec<ShieldedNote>, PlatformError>> + Send {
+        self.all_notes()
+    }
     /// The notes the account sent, which its viewing key recovered.
     fn sent_notes(
         &self,
@@ -4706,6 +4710,29 @@ impl PwShielded {
         tips.into_iter().collect()
     }
 
+    /// Account 0's full viewing key as the wallet's store keeps it once
+    /// bound: `shielded.not_synced{account}` while it has none.
+    pub(super) async fn bound_viewing_key(&self) -> Result<[u8; 96], ShieldedError> {
+        let store = Arc::clone(&self.pw.session.live().map_err(PlatformError::from)?.store);
+        let id = self.subwallet();
+        let key = tokio::task::spawn_blocking(move || {
+            let mut keys = store.load().map_err(store_error)?.shielded.viewing_keys;
+            Ok::<_, PlatformError>(keys.remove(&id))
+        })
+        .await
+        .map_err(store_error)??;
+        (key.and_then(|k| <[u8; 96]>::try_from(k.as_slice()).ok()))
+            .ok_or(ShieldedError::not_synced(Wait::Account))
+    }
+
+    /// Whether the raw Orchard address `raw` is account 0's under the key
+    /// the live wallet bound, at any diversifier index; `None` while unbound.
+    pub(super) async fn owns_address(&self, raw: &[u8; 43]) -> Option<bool> {
+        (self.pw.wallet)
+            .is_own_shielded_address(SHIELDED_ACCOUNT, raw)
+            .await
+    }
+
     /// Persists the vault's viewing keys of `accounts` through the session's
     /// store, before a bind reads them (the library's own seed bind's order),
     /// so a restart binds them without the vault. `Some` with what the
@@ -7141,6 +7168,12 @@ impl ShieldedLib for PwShielded {
             rows.extend(store.get_all_notes(account).map_err(store_error)?);
         }
         Ok(rows)
+    }
+
+    async fn main_notes(&self) -> Result<Vec<ShieldedNote>, PlatformError> {
+        let main = SubwalletId::new(self.pw.wallet_id.0, SHIELDED_ACCOUNT);
+        let store = self.coordinator.store().read().await;
+        store.get_all_notes(main).map_err(store_error)
     }
 
     async fn sent_notes(&self) -> Result<Vec<ShieldedOutgoingNote>, PlatformError> {

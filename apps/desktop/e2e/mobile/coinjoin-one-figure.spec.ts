@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./base";
-import { authorize } from "../helpers";
+import { authorize, sendFromDash } from "../helpers";
 import { LANGS } from "../languageFit";
 import { fromMore, openPhone, settle, tab } from "./phone";
 
@@ -22,6 +22,7 @@ test("held after a round: Send and Transfer say the same figure in CoinJoin, eac
   await openPhone(page, "coinjoin-held");
   await page.getByTestId("hero").waitFor();
   await send(page);
+  await sendFromDash(page);
   const fold = page.getByTestId("pay-from-fold");
   // Said once, beside its action (a row of From's card), not again under the figure.
   const row = page.getByTestId("pay-from-coinjoin-free");
@@ -55,6 +56,7 @@ test("Return to wallet on Send keeps what was typed: the coins are freed over th
   await openPhone(page, "coinjoin-held");
   await page.getByTestId("hero").waitFor();
   await send(page);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap();
   for (const k of "0.1") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-from-coinjoin-free").tap();
@@ -71,6 +73,7 @@ test("paying a contact, Return to wallet runs over Send: its passphrase sends th
   await page.getByTestId("contacts-group-contacts").getByTestId("contact-row").first().tap();
   await page.getByTestId("contact-pay").tap();
   await expect(page.getByTestId("page-pay")).toBeVisible();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap();
   for (const k of "0.1") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-from-coinjoin-free").tap();
@@ -145,6 +148,7 @@ for (const scale of [1, 1.3])
     await measure("CoinJoin", ".coinjoin-in-figure", '[data-testid="coinjoin-return-open"]');
     await tab(page, "home");
     await send(page);
+    await sendFromDash(page);
     await expect(page.getByTestId("pay-from-coinjoin-free")).toBeVisible();
     await measure("Send", '[data-testid="pay-from-coinjoin-free"] .coinjoin-free-figure', '[data-testid="pay-from-coinjoin-free"] .coinjoin-free-label');
     await page.getByTestId("pay-from-fold").tap();

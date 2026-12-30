@@ -4,7 +4,7 @@
 // `platform_send` for the quote's single-use operation under a grant issued for that operation. One flow
 // per wallet, kept while the app runs (as move.ts), so leaving Pay while a send runs keeps its result.
 
-import { verifyTip, TipChanged, type TipRecipient } from "../dashpay/tips";
+import { verifyTip, TipChanged, TipPending, type TipRecipient } from "../dashpay/tips";
 import type { Backend } from "../api/backend";
 import { hasCode, isAppError } from "../api/backend";
 import type { AuthGrant, PlatformActivity, PlatformSendOutcome, PlatformSendQuote, WithdrawAmount } from "../api/generated/types";
@@ -227,6 +227,7 @@ export function recipientText(reason: string | undefined): string {
  * one retried; while it still holds, a pre-check refusal says it may still land. */
 export function sendErrorText(e: unknown, credits: (c: string) => string, activity?: readonly PlatformActivity[] | null, retryOf?: string | null): string {
   if (e instanceof TipChanged) return t("dashpay.tips.changed");
+  if (e instanceof TipPending) return t("dashpay.tips.spendPending");
   if (!isAppError(e)) return failureText(e);
   switch (e.code) {
     case "credits.rules_unsupported":
@@ -416,7 +417,8 @@ export class PlatformSendFlow extends Model {
     this.changed();
     try {
       const got = await this.grants.withGrant({ kind: "platformSend", operation: quote.operation, credits: quote.credits }, this.walletId, async (g: AuthGrant) => {
-        if (tip) await verifyTip(this.api, this.walletId, tip, quote.to);
+        // A retry is the same payment, not one more.
+        if (tip) await verifyTip(this.api, this.walletId, quote.retryOf === null ? tip : { ...tip, chosen: false }, quote.to);
         ran = true;
         this.retryOf = quote.retryOf;
         this.#spent.add(quote.operation);

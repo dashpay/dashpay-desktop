@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_WALLET_ID, SECOND_WALLET_ID } from "../src/fixture/scenarios";
 import { seriousAxeViolations } from "./axe";
 import { fixtureUrl, openPaySection, selectWallet } from "./helpers";
+import { landed, made, REACHED } from "./sendFunds";
 
 async function openPay(page: Page, scenario = "two-wallets", theme: "light" | "dark" = "light") {
   await page.goto(fixtureUrl(scenario, theme));
@@ -140,7 +141,7 @@ test("wallet with DPNS username and avatar shows cleanly alongside DashPay conta
   await expect(page.getByTestId("pay-wallet-payee").locator("img.contact-avatar-img")).toBeVisible();
 });
 
-test("sending from Shielded balance to another wallet uses RouteConfirmSheet with wallet name", async ({ page }) => {
+test("sending from Shielded balance to another wallet names the wallet in its review, and records it in both", async ({ page }) => {
   await openPay(page, "dashpay-dpns-two-wallets");
   await page.getByTestId("pay-wallets").click();
   await page.getByTestId("pay-wallet-row").click();
@@ -152,24 +153,38 @@ test("sending from Shielded balance to another wallet uses RouteConfirmSheet wit
   await expect(page.getByTestId("pay-continue")).toBeEnabled();
   await page.getByTestId("pay-continue").click();
 
-  await expect(page.getByTestId("pay-route-confirm-to")).toContainText("Savings");
-  await expect(page.getByTestId("pay-route-confirm-to")).toContainText("My wallet");
-  const routeLine = page.getByTestId("pay-route-confirm-wallet-address");
-  const routeAddress = (await routeLine.getAttribute("title"))!;
-  expect(routeAddress).toMatch(/^[1-9A-HJ-NP-Za-km-z]{26,35}$/);
-  await expect(routeLine).toHaveText(`${routeAddress.slice(0, 10)}…${routeAddress.slice(-9)}`);
+  await expect(page.getByTestId("pay-confirm-wallet")).toContainText("Savings");
+  await expect(page.getByTestId("pay-confirm-wallet")).toContainText("My wallet");
+  await expect(page.getByTestId("pay-confirm-from-shielded")).toHaveText("Shielded balance");
+  const line = page.getByTestId("pay-confirm-wallet-address");
+  const address = (await line.getAttribute("title"))!;
+  expect(address).toMatch(/^[1-9A-HJ-NP-Za-km-z]{26,35}$/);
+  await expect(line).toHaveText(`${address.slice(0, 10)}…${address.slice(-9)}`);
+
+  const passphrase = page.getByTestId("pay-confirm-passphrase");
+  if (await passphrase.isVisible()) await passphrase.fill("demo");
+  await page.getByTestId("pay-confirm-send").click();
+  await expect.poll(() => made(page, ["unshield_to_core"])).toHaveLength(1);
+  await landed(page);
+  await expect(page.getByTestId("pay-result-sent")).toBeVisible({ timeout: REACHED });
+  await expect.poll(() => made(page, ["set_tx_tax_category"])).toHaveLength(2);
 });
 
-test("a send to another wallet from Shielded: its review names the wallet for a PIN step as it shows it, with the address ends", async ({ page }) => {
+test("a send to another wallet from Platform: its review names the wallet for a PIN step as it shows it, with the address ends", async ({ page }) => {
   await openPay(page, "dashpay-dpns-two-wallets");
   await page.getByTestId("pay-wallets").click();
   await page.getByTestId("pay-wallet-row").click();
-  await page.getByTestId("pay-from-shielded").click();
+  await page.getByTestId("pay-from-platform").click();
   await page.getByTestId("pay-amount").fill("0.2");
   await page.getByTestId("pay-continue").click();
   const review = page.getByTestId("pay-route-confirm");
   await expect(review).toBeVisible();
-  const ends = (await page.getByTestId("pay-route-confirm-wallet-address").textContent())!;
+  await expect(page.getByTestId("pay-route-confirm-to")).toContainText("Savings");
+  await expect(page.getByTestId("pay-route-confirm-to")).toContainText("My wallet");
+  const line = page.getByTestId("pay-route-confirm-wallet-address");
+  const address = (await line.getAttribute("title"))!;
+  await expect(line).toHaveText(`${address.slice(0, 10)}…${address.slice(-9)}`);
+  const ends = (await line.textContent())!;
   const sub = (await page.getByTestId("pay-route-confirm-to").locator(".contact-row-username").first().textContent())!;
   await expect(review).toHaveAttribute("data-step-summary", /^Send 0\.20+ tDASH$/);
   await expect(review).toHaveAttribute("data-step-summary-tail", `to Savings ${sub} · ${ends}`);

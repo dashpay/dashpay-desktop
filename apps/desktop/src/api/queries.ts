@@ -9,7 +9,7 @@ import type { ShieldedMost, ShieldedSpendKind, SendRouteSource, FundAmount, Rest
 import type { Backend } from "./backend";
 import type { GrantPurposeSpec, OutPoint, SyncWait } from "./generated/types";
 import { freshLockStatus, lockGeneration, seedLockStatus } from "./lockGate";
-import { creditsToDuffs, fundAmount } from "./pending";
+import { creditsToDuffs, earlierPaymentsInTime, fundAmount } from "./pending";
 import { withShieldedMoves } from "../history/shieldedMoves";
 import { isRestored } from "./storeOpen";
 import { askScanned } from "./walletScanned";
@@ -25,7 +25,9 @@ import { isChangingUsernameInRequests } from "./username";
 import { catchUpArrival, keepsSettled } from "../components/emptyStates";
 import { resetUnderway } from "../tools/repair";
 import { useServiceAgreed } from "../services/agreed";
+import { quoteLessFee } from "../shielded/lessFee";
 import { device } from "../app/device";
+import { historyFilterCannotMatch } from "../history/filter";
 
 /** A history query without its paging fields. */
 export type HistoryFilter = Omit<HistoryRequest, "cursor" | "limit">;
@@ -74,6 +76,7 @@ export const keys = {
   shieldedHistoryAll: ["dashpay", "shielded", "history"] as const,
   shieldedHistory: (walletId: string) => ["dashpay", "shielded", "history", walletId] as const,
   shieldedAddress: (walletId: string) => ["dashpay", "shielded", "address", walletId] as const,
+  shieldedFundraising: (walletId: string) => ["dashpay", "shielded", "fundraising", walletId] as const,
   shieldedMost: (walletId: string, kind: string) => ["dashpay", "shielded", "most", walletId, kind] as const,
   shieldedMoves: (walletId: string) => ["dashpay", "shielded", "moves", walletId] as const,
   // Not under "dashpay": a look may ask the network, which not every signal must repeat.
@@ -299,9 +302,42 @@ export function useKeyless(walletId: string): boolean {
 /** `null` while the wallet is catching up, for a reading that must not count a partial balance. */
 export const settledBalance = (balances: Balances | null): Balances | null => (balances?.catchingUp ? null : balances);
 
+/** Per query client and wallet: how many times events made the balance stale, and how many reads of it began. */
+const balanceReads = new WeakMap<QueryClient, { all: number; wallets: Map<string, { stale: number; begun: number }> }>();
+
+function balanceReadsOf(client: QueryClient, walletId: string) {
+  const reads = balanceReads.get(client) ?? { all: 0, wallets: new Map() };
+  balanceReads.set(client, reads);
+  const wallet = reads.wallets.get(walletId) ?? { stale: 0, begun: 0 };
+  reads.wallets.set(walletId, wallet);
+  return { reads, wallet };
+}
+
+/** An event made the balance of `walletId` stale, or every wallet's (api/events.ts). */
+export function balanceStale(client: QueryClient, walletId?: string) {
+  if (walletId === undefined) balanceReadsOf(client, "").reads.all++;
+  else balanceReadsOf(client, walletId).wallet.stale++;
+}
+
+/** An invalidation does not restart a first read, nor any read while nothing shows the balance: TanStack keeps
+ * the read already out and takes its answer for current. The newest read, if an event overtook it, is made
+ * again once it lands. */
 export function useBalance(walletId: string) {
   const b = useBackend();
-  return useQuery({ queryKey: keys.balance(walletId), queryFn: () => b.balance(walletId) });
+  return useQuery({
+    queryKey: keys.balance(walletId),
+    queryFn: async ({ client, queryKey }) => {
+      const { reads, wallet } = balanceReadsOf(client, walletId);
+      const mark = reads.all + wallet.stale;
+      const read = ++wallet.begun;
+      const balances = await b.balance(walletId);
+      if (reads.all + wallet.stale !== mark)
+        setTimeout(() => {
+          if (wallet.begun === read) void client.invalidateQueries({ queryKey, exact: true });
+        }, 0);
+      return balances;
+    },
+  });
 }
 
 export function usePlainSpendable(walletId: string) {
@@ -430,8 +466,9 @@ export function usePendingPlatformFunds(walletId: string) {
 
 /** A two-step payment's quote for `duffs` to `recipient` from `source`; `null` arguments: none yet.
  * `coins`: the Dash wallet pays from these coins alone (coin control), `null` from any. Its quote is asked
- * for again when a coin it goes by comes, goes or changes its state, not with each confirmation. `hold`: not now, a review shows its own copy. */
-export function useSendRouteQuote(walletId: string, source: SendRouteSource | "core" | null, recipient: string | null, duffs: number | null, coins: readonly OutPoint[] | null, hold: boolean) {
+ * for again when a coin it goes by comes, goes or changes its state, not with each confirmation. `hold`: not now, a review shows its own copy.
+ * `lessFee`: from a balance other than the Dash wallet, `duffs` is what leaves it in all, the fee out of what is paid. */
+export function useSendRouteQuote(walletId: string, source: SendRouteSource | "core" | null, recipient: string | null, duffs: number | null, coins: readonly OutPoint[] | null, hold: boolean, lessFee = false) {
   const b = useBackend();
   const chosen = source === "core" && coins ? [...coins] : null;
   const utxos = useUtxos(walletId, source === "core");
@@ -444,9 +481,12 @@ export function useSendRouteQuote(walletId: string, source: SendRouteSource | "c
     return utxos.data.filter((u) => (among ? among.has(key(u.outpoint)) : !u.coinjoinAccount)).map((u) => `${key(u.outpoint)} ${state(u)}`).join();
   }, [source, coins, utxos.data]);
   return useQuery({
-    queryKey: keys.sendRouteQuote(walletId, source ?? "", recipient ?? "", duffs ?? 0, chosen?.map((o) => `${o.txid}:${o.vout}`).sort() ?? null, funding),
+    queryKey: [...keys.sendRouteQuote(walletId, source ?? "", recipient ?? "", duffs ?? 0, chosen?.map((o) => `${o.txid}:${o.vout}`).sort() ?? null, funding), lessFee],
     queryFn: async () => {
-      if (source !== "core") return b.sendRouteQuote(walletId, source!, recipient!, duffs!);
+      if (source !== "core") {
+        const quoted = (amount: number) => b.sendRouteQuote(walletId, source!, recipient!, amount);
+        return lessFee ? quoteLessFee(duffs!, quoted, (q) => BigInt(q.step1Credits)) : quoted(duffs!);
+      }
       const quote = await b.shieldPaymentQuote(walletId, recipient!, duffs!, chosen);
       if (!quote.paymentPlan) throw new Error("missing Shielded payment plan");
       return { source, recipient: recipient!, amountDuffs: duffs!, totalDuffs: quote.totalDuffs, paymentPlan: quote.paymentPlan, grant: quote.grant, coins: chosen } as const;
@@ -475,7 +515,8 @@ export function useSendRoutes(walletId: string, watchMs?: number) {
     queryFn: () => b.sendRoutes(walletId),
     retry: false,
     // Moving, or open with step 2 armed: the engine's automatic step 2 sends no event of its own.
-    refetchInterval: (q) => watchMs ?? (q.state.data?.some((r) => r.state.kind === "moving" || (r.state.kind === "ready" && r.auto.kind === "armed")) ? SEND_ROUTE_POLL_MS : false),
+    // One that failed is read again: what is open is unknown until then.
+    refetchInterval: (q) => watchMs ?? (q.state.status === "error" || q.state.data?.some((r) => r.state.kind === "moving" || (r.state.kind === "ready" && r.auto.kind === "armed")) ? SEND_ROUTE_POLL_MS : false),
   });
 }
 
@@ -539,7 +580,7 @@ export function useEarlierPayments(walletId: string, to: string | null, payee: S
     queryKey: key,
     // What the same person's look said before, while the next one runs.
     placeholderData: (last, of) => (of && key.slice(0, -1).every((part, i) => part === of.queryKey[i]) ? last : undefined),
-    queryFn: () => b.earlierPayments(walletId, to!, payee),
+    queryFn: () => earlierPaymentsInTime(b, walletId, to!, payee),
     enabled: to !== null && status.data?.active === true,
     retry: false,
     gcTime: 0,
@@ -1032,7 +1073,7 @@ export function useHistory(walletId: string, filter: HistoryFilter, limit: numbe
     queryFn: ({ pageParam }) => b.historyPage(walletId, { ...filter, cursor: pageParam, limit }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
-    enabled,
+    enabled: enabled && !historyFilterCannotMatch(filter),
   });
 }
 

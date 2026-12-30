@@ -43,10 +43,10 @@ test("hidden balances hide a swap's amount in Activity and in its transaction's 
   expect(await amountsOn(page)).toEqual([]);
 });
 
-test("hidden balances hide Home's history, a swap's amount with it", async ({ page }) => {
+test("hidden balances hide a swap's amount in Home's history", async ({ page }) => {
   await open(page, false);
   await expect(page.locator("button.tx-row", { hasText: TO[0] })).toBeVisible();
   await page.getByTestId("toolbar-discreet").click();
-  await expect(page.getByTestId("history-hidden")).toBeVisible();
+  await expect(page.locator("button.tx-row", { hasText: `Swap DASH → ${MASK} BTC` })).toBeVisible();
   await expect.poll(() => amountsOn(page)).toEqual([]);
 });

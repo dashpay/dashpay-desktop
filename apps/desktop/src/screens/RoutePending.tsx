@@ -21,7 +21,8 @@ import { usePaymentSync } from "../api/queries";
 import { useModel } from "../onboarding/model";
 import { routeAttention, routeIdOf, routeLateAt, routeNeedsUser, type RouteAttention } from "../transfer/routePending";
 import { syncOffOf } from "./pay/paymentSync";
-import { autoRefusalText, finishCap, routeErrorText, routeOpen, routeText, routeWaitsForSync, sendRouteFor, type SendRouteFlow } from "./pay/sendRouteFlow";
+import { routeOpen } from "../api/pending";
+import { autoRefusalText, finishCap, routeErrorText, routeText, routeWaitsForSync, sendRouteFor, type SendRouteFlow } from "./pay/sendRouteFlow";
 import { useFormats } from "./ShieldedSheet";
 import { GrantSheet } from "./tools/common";
 import type { ReactNode } from "react";
@@ -100,12 +101,19 @@ export function useRouteAttention(walletId: string, network: NetworkInfo, waitin
   });
 }
 
+/** Whether `RouteFinishPart` lists a payment. */
+export function useRouteFinishListed(walletId: string): boolean {
+  const { routes, now, refused } = useRoutes(walletId);
+  return (routes ?? []).some((v) => routeNeedsUser(v, now, refused(v)));
+}
+
 /** The Dash balance's sheet: payments whose step 2 only the user can send, each with Finish. */
 export function RouteFinishPart({ walletId, network, onFinishing }: { walletId: string; network: NetworkInfo; onFinishing: () => void }) {
   const tr = useT();
   const client = useQueryClient();
   const { flow, routes, now, refused } = useRoutes(walletId);
   const fmt = useFormats(network);
+  const clear = useFormats(network, "exact", true);
   const keyless = useKeyless(walletId);
   const waiting = (routes ?? []).filter((v) => routeNeedsUser(v, now, refused(v)));
   if (waiting.length === 0) return null;
@@ -128,7 +136,7 @@ export function RouteFinishPart({ walletId, network, onFinishing }: { walletId: 
             onClick={() => {
               onFinishing();
               // This row is not the flow's review: its PIN step says what the row does.
-              void flow.finish(v, sendWords(fmt.duffs(v.amountDuffs), v.recipient)).then((done) => {
+              void flow.finish(v, sendWords(clear.duffs(v.amountDuffs), v.recipient)).then((done) => {
                 if (done) device.haptic("success");
                 return client.invalidateQueries({ queryKey: keys.sendRoutes(walletId) });
               });
@@ -176,11 +184,12 @@ function RouteSheetBody({ view: v, flow, walletId, network }: { view: SendRouteV
   const compact = useCompact();
   const tr = useT();
   const client = useQueryClient();
-  const fmt = useFormats(network);
+  const fmt = useFormats(network, "exact", true);
   const [asking, setAsking] = useState(false);
   const keyless = useKeyless(walletId);
   const encrypted = useLockStatus().data?.encrypted !== false;
-  const format = { credits: fmt.credits, duffs: fmt.duffs, chain: fmt.shown.chain, unit: fmt.shown.amountUnit };
+  const masked = useFormats(network);
+  const format = { credits: masked.credits, duffs: masked.duffs, chain: fmt.shown.chain, unit: fmt.shown.amountUnit };
   // A refusal of this payment's last call, or of the engine's own step 2; a stale one beside a sent
   // payment only where Home says so too.
   const attention = routeAttention(v, useBackend().now().getTime(), flow.error?.call === "finish" && flow.error.id === v.id && isAppError(flow.error.error) ? flow.error.error.code : null);

@@ -4,7 +4,7 @@
 // with their quotes and grants, and the activity rows. A scenario switches the network off
 // (`active`), makes the next spend end unknown or refused, or the pool too small to withdraw from.
 
-import type { AppError, EarlierPayment, EarlierState, PaymentArrival, MovePurposeName, OutPoint, PurchaseIntent, PurchaseMove, TopUpIntent, UnshieldToPlatformOutcome, ContactPayQuoteInfo, PayoutStateName, TxCounterparty, PendingShield, ShieldedActivity, ShieldedSyncInfo, ShieldedAccount, ShieldedAddress, ShieldedScanProgress, ShieldedPendingReason, ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState, ShieldedStatus, UnrecordedSpend, UnresolvedSpend, HeldSpend, ShieldOutcome, ShieldPayee, FundAmount, ShieldQuote, MixedShieldQuote, Utxo, ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind } from "../api/generated/types";
+import type { AppError, EarlierPayment, EarlierState, PaymentArrival, MovePurposeName, OutPoint, PurchaseIntent, PurchaseMove, TopUpIntent, UnshieldToPlatformOutcome, ContactPayQuoteInfo, PayoutStateName, TxCounterparty, PendingShield, ShieldedActivity, ShieldedSyncInfo, ShieldedAccount, ShieldedAddress, ShieldedFundraising, ShieldedViewingKey, ShieldedScanProgress, ShieldedPendingReason, ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState, ShieldedStatus, UnrecordedSpend, UnresolvedSpend, HeldSpend, ShieldOutcome, ShieldPayee, FundAmount, ShieldQuote, MixedShieldQuote, Utxo, ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind } from "../api/generated/types";
 import { creditsToDuffs, SHIELDED_CODES, withoutPrivateDetails } from "../api/pending";
 import { EXP, experimentalOverride } from "../settings/experimental";
 import { coinJoinAccount, DRAIN_STEP, isCoinJoinCoin, mixerBusy, SHIELD_LOCK_INPUTS, SWEEP_MAX_INPUTS } from "./coinjoin";
@@ -73,6 +73,10 @@ export interface ShieldedWorld {
   /** The notes the balance is made of (credits): a spend is then priced per action, as the engine's
    * note selection prices it. Unset: one flat fee. */
   notes?: string[];
+  /** The notes the account has received, spent ones and change included (the fundraising count).
+   * Unset: one per Activity row that did not fail (a payment in or a shield brings a note, a payment
+   * out its change). Unknown while not `ready`. */
+  receivedNotes?: number;
   /** The notes of an identity's tip account, which a spend takes from after account 0's (credits each);
    * part of `balance`. */
   tipNotes?: string[];
@@ -189,6 +193,11 @@ export interface FixtureMove {
   /** The move's address is not the wallet's yet (a sync resolves it): a finish would refuse. */
   resolving?: boolean;
 }
+
+/** Dashfund's public test vector (`dashfund-view`): a testnet incoming viewing key and its address at
+ * diversifier index 1, the fundraising address (pinned in dw-engine `shielded_fundraising.rs`). */
+export const FUNDRAISING_KEY = "tdashivk1vx46806p6t3sswj6pqvykdys6v8xenq2gwuv8v4kue0gdqtvg3evvxmp09j5sdeesgurvk8uqy2p26cnw239hfxdjazdtpnf0sgwggcdshq3q";
+export const FUNDRAISING_ADDRESS = "tdash1zzutgzpgyatzyf0whmp70tc9p5nxsq762hh6wljwanqa3kenhn0kkkm2q39t4jkcjq7dxxqe4u7vt";
 
 /** The step of the shield `shieldUnknown` leaves possibly sent. */
 export const SHIELD_STEP = "shield/1/funding";
@@ -938,8 +947,9 @@ function settleArrived(s: ShieldedWorld, to: string, payee: ShieldPayee | null, 
 /** `earlier_payments`: the open payments to the person at `to` that stand between them and a new one. */
 function earlierOf(s: ShieldedWorld, to: string, payee: ShieldPayee | null): EarlierPayment[] {
   settleArrived(s, to, payee);
+  const untold = (s.untold ?? []).filter((p) => paidThem(p, to, payee)).map((p): EarlierPayment => ({ txid: p.txid, duffs: delivers(s, p) ?? null, state: "arrived" }));
   const same = s.pendingShields.filter((p) => paidThem(p, to, payee));
-  return same.flatMap((p): EarlierPayment[] => {
+  const open = same.flatMap((p): EarlierPayment[] => {
     if (p.said) return [];
     // The oldest is the first: one with a later payment to them waits for no Finish.
     const finishes = p.recipient === to && !p.paidSince && p === same[same.length - 1];
@@ -947,6 +957,7 @@ function earlierOf(s: ShieldedWorld, to: string, payee: ShieldPayee | null): Ear
     const state = s.earlier?.[p.txid] ?? (p.used ? "unconfirmed" : open);
     return state === null ? [] : [{ txid: p.txid, duffs: s.unlisted?.includes(p.txid) ? null : (delivers(s, p) ?? null), state }];
   });
+  return [...untold, ...open];
 }
 
 /** `p` once its recipient was paid `duffs` after it: its Finish needs an approval of that too. */
@@ -1228,6 +1239,18 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     if ((s.account ?? "bound") !== "bound") raise(SHIELDED_CODES.notSynced, "the fixture account's viewing key is not bound");
     return { address: s.address, account: 0 };
   },
+  // The receive address's refusals, then the address at index 1 and the notes the key would show.
+  shielded_fundraising: ({ walletId }: { walletId: string }, ctx: Ctx): ShieldedFundraising => {
+    (SHIELDED_HANDLERS.shielded_receive_address as (a: { walletId: string }, c: Ctx) => ShieldedAddress)({ walletId }, ctx);
+    const s = ctx.world.pending.shielded!;
+    const receivedNotes = s.ready ? (s.receivedNotes ?? s.activity.filter((r) => r.status !== "failed").length) : null;
+    return { address: FUNDRAISING_ADDRESS, account: 0, diversifierIndex: 1, receivedNotes };
+  },
+  reveal_shielded_viewing_key: ({ walletId, grant }: { walletId: string; grant: string }, ctx: Ctx): ShieldedViewingKey => {
+    if (!checkGrant(ctx.world, grant, walletId, ["revealSecret"])) raise("platform.grant_invalid", "grant invalid");
+    useGrant(ctx.world, grant);
+    return { key: FUNDRAISING_KEY };
+  },
   shielded_new_address: ({ walletId }: { walletId: string }, ctx: Ctx): ShieldedAddress => {
     refuseSpendsOff(ctx, walletId, "shielded_new_address");
     const s = shieldedOf(ctx, walletId, "shielded_new_address");
@@ -1240,7 +1263,14 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     return shieldQuoteOf(ctx, walletId, amount);
   },
   shield_payment_quote: ({ walletId, to, amountDuffs, coins }: { walletId: string; to: string; amountDuffs: number; coins: OutPoint[] | null }, ctx: Ctx) => paymentQuote(ctx, walletId, to, amountDuffs, coins),
-  earlier_payments: ({ walletId, to, payee }: { walletId: string; to: string; payee: ShieldPayee | null }, ctx: Ctx) => earlierOf(shieldedOf(ctx, walletId, "earlier_payments"), to, payee),
+  earlier_payments: ({ walletId, to, payee }: { walletId: string; to: string; payee: ShieldPayee | null }, ctx: Ctx) => {
+    const s = shieldedOf(ctx, walletId, "earlier_payments");
+    const open = s.pendingShields.length;
+    const found = earlierOf(s, to, payee);
+    // One that the look found arrived.
+    if (s.pendingShields.length !== open) ctx.emit({ kind: "platform", network: ctx.world.launch.network.dirName, walletId, change: { domain: "shielded" } });
+    return found;
+  },
   earlier_warned: ({ walletId, to, payee, txids }: { walletId: string; to: string; payee: ShieldPayee | null; txids: string[] }, ctx: Ctx): void => {
     const s = shieldedOf(ctx, walletId, "earlier_warned");
     const open = s.pendingShields.filter((p) => txids.includes(p.txid) && !p.said && paidThem(p, to, payee)).map((p) => p.txid);

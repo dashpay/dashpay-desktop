@@ -147,9 +147,10 @@ that spends the wallet's coins, whoever made it, and one that pays it. Its coins
 wallet is neither counted nor offered until a block has it, or a lock once the wallet has the payment again, also once
 it was sent again. Desktop learns of it from dash-spv or from the synced headers, and that it is in its block again
 too. `abandon_transaction` gives the coins back. Where a restart has to come first it answers
-`RescanFirst`, and `can_abandon` stays true, so that the page can say so. A signed payment that needs what a payment
-out of its block pays, or another payment of its coins, is refused before it is sent: `send.prepared_tx_spent`, a PSBT
-with `send.outpoint_unavailable`.
+`RescanFirst`, and `can_abandon` stays true, so that the page can say so. It is false where nobody knows whether the
+payment is locked. A signed payment that needs what a payment out of its block pays, or another payment of its coins,
+is refused before it is sent: `send.prepared_tx_spent`, a PSBT with `send.outpoint_unavailable`. A shared masternode's
+saved spend back is the exception: it may be sent again then.
 
 When a fork removes a payment whose verified InstantSend lock this wallet learned during the session, Desktop
 keeps its Activity record pending and locked. It excludes any inputs returned to the wallet from balances and

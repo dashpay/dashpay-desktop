@@ -16,7 +16,7 @@ async function home(page: Page, scenario: string, extra = "", theme: "light" | "
   await expect(page.getByTestId("page-home")).not.toHaveAttribute("data-kept-pending");
   await expect(page.getByTestId("hero-amount")).not.toHaveAttribute("data-settling");
   await expect(page.getByTestId("shortcut-card")).toBeVisible();
-  await page.locator('.page-overview :is(.tx-row, [data-testid="history-syncing"], [data-testid="history-empty"], [data-testid="history-hidden"])').first().waitFor();
+  await page.locator('.page-overview :is(.tx-row, [data-testid="history-syncing"], [data-testid="history-empty"], [data-testid="overview-group-0"])').first().waitFor();
   await expect(page.getByTestId("home-looking-row")).toHaveCount(0);
   await settle(page);
 }
@@ -208,11 +208,10 @@ for (const theme of ["light", "dark"] as const)
     for (const c of cards) expect(c).toEqual({ border: "0px", shadow: cards[0].shadow });
   });
 
-test("A-12, A-52: History's waiting, loading, empty and hidden states are one box: nothing under it moves between them", async ({ page }) => {
-  const box = async (scenario: string, extra: string, testId: string, go?: () => Promise<void>) => {
+test("A-12, A-52: History's waiting, loading and empty states are one box: nothing under it moves between them", async ({ page }) => {
+  const box = async (scenario: string, extra: string, testId: string) => {
     await openPhone(page, scenario, "light", extra);
     await page.getByTestId("hero-amount").waitFor();
-    if (go) await go();
     await page.getByTestId(testId).waitFor();
     await settle(page);
     return page.getByTestId(testId).evaluate((el) => {
@@ -225,7 +224,6 @@ test("A-12, A-52: History's waiting, loading, empty and hidden states are one bo
     await box("empty-syncing", "", "history-syncing"),
     await box("empty-activity", "", "history-empty"),
     await box("funded", "&hold=history_page", "history-loading"),
-    await box("funded", "", "history-hidden", () => page.getByTestId("compact-discreet").tap()),
   ];
   for (const s of states) expect(s).toEqual(states[0]);
 });

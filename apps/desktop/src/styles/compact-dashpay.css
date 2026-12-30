@@ -891,7 +891,7 @@
   padding-bottom: var(--dw-space-xs);
 }
 
-[data-layout="compact"] .join-actions.action-bar > :is([data-testid="join-create"], [data-testid="join-receive"]) {
+[data-layout="compact"] .join-actions.action-bar > :is([data-testid="join-create"], [data-testid="join-receive"], [data-testid="join-move"]) {
   flex-basis: 100%;
 }
 
@@ -935,7 +935,11 @@
 }
 
 [data-layout="compact"] .app-page > main.page-joinDashPay:has(.join-actions.action-bar) > .page-column {
-  padding-bottom: calc(50px + var(--compact-tap) + 2 * var(--dw-space-m) + var(--dw-layout-section-gap));
+  padding-bottom: calc(var(--join-primary-height, 50px) + var(--compact-tap) + 2 * var(--dw-space-m) + var(--dw-layout-section-gap));
+}
+
+[data-layout="compact"] .app-page > main.page-joinDashPay:has([data-testid="join-move"]) > .page-column {
+  --join-primary-height: max(50px, 2 * var(--dw-type-headline-line) + var(--dw-space-xxs));
 }
 
 [data-layout="compact"] .notifications button.bell-row-open > .bell-row-text::after {

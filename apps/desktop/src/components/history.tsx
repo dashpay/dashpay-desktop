@@ -32,6 +32,7 @@ import {
   rowParty,
   figureType,
   shownAmount,
+  rowMark,
   tableTypeTitle,
   timeOfDay,
   trailingStatus,
@@ -175,7 +176,7 @@ function TxRowView({ row, ctx, onOpen, decorate }: { row: TxRow; ctx: RowContext
   );
   return (
     <li className="tx-row-item">
-      <button type="button" className="tx-row" data-testid={rowTestId(row)} data-txid={row.txid} data-icon={decor?.leading || letters !== null ? undefined : icon} onClick={() => onOpen(row)}>
+      <button type="button" className="tx-row" data-testid={rowTestId(row)} data-txid={rowMark(row.txid)} data-icon={decor?.leading || letters !== null ? undefined : icon} onClick={() => onOpen(row)}>
         {body}
       </button>
     </li>
@@ -375,7 +376,7 @@ export function TxTable({
               <tr key={`${row.txid}:${row.recordIndex}`} className={isProblem(row.status) ? "is-problem" : undefined} onClick={() => onOpen(row)}>
                 <td className="tx-table-status">{tableStatus(row.status)}</td>
                 <td>
-                  <button type="button" className="table-open" data-testid={`table-${rowTestId(row)}`} data-txid={row.txid} onClick={(e) => {
+                  <button type="button" className="table-open" data-testid={`table-${rowTestId(row)}`} data-txid={rowMark(row.txid)} onClick={(e) => {
                     e.stopPropagation();
                     onOpen(row);
                   }}>

@@ -16,7 +16,7 @@ import { onTopUpSettled } from "../dashpay/topup";
 import { onWithdrawSettled } from "../dashpay/withdraw";
 import { HeldNews, type HeldRun } from "../payments/heldNews";
 import { forgetUnsent } from "../screens/pay/unsent";
-import { announceReceived, forgetReceived, LOOKUP_TIMEOUT_MS, sealReceived } from "../payments/received";
+import { announceReceived, forgetReceived, LOOKUP_TIMEOUT_MS, nextLookupOrder, sealReceived } from "../payments/received";
 import { recordSendProgress } from "../payments/sendSteps";
 import { recordPlatformFundProgress } from "../platform/fund";
 import { onMoveSettled, recordPlatformWithdrawalProgress } from "../platform/move";
@@ -25,7 +25,7 @@ import { forgetFirstPassphrase } from "../settings/firstPassphrase";
 import { clearOptimisticShielded, moveEventsOverflowed, onShieldedSettled, recordMoveProgress } from "../shielded/flow";
 import { closeWalletGate, confirmLockState, disposeConfirm, followLockStatus, keptWhileLocked, lockAsked, lockCount, lockGeneration, lockStateChanged, lockUnconfirmed, subscribeLockEnd, subscribeWalletGate, walletGateClosed } from "./lockGate";
 import { withoutPrivateDetails } from "./pending";
-import { keys, scanHeightsStale } from "./queries";
+import { balanceStale, keys, scanHeightsStale } from "./queries";
 import { showShellToast } from "../components/toast";
 import { t } from "../i18n";
 import { announceable, endSync, feedSync } from "./syncDisplay";
@@ -318,8 +318,9 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
       while (!disposed && !walletGateClosed() && heldNews.size > 0) {
         const session = sessionVersion;
         const { runs, overflowed } = heldNews.take();
+        const orders = runs.map(nextLookupOrder);
         for (const [i, run] of runs.entries()) {
-          const lookup = walletGateClosed() ? Promise.resolve("stale" as const) : announceReceived(backend, run.walletId, run.txids, LOOKUP_TIMEOUT_MS, false);
+          const lookup = walletGateClosed() ? Promise.resolve("stale" as const) : announceReceived(backend, run.walletId, run.txids, LOOKUP_TIMEOUT_MS, false, orders[i]);
           const answer = await inTime(lookup);
           if (disposed || session !== sessionVersion) break;
           if (answer === "recorded" || answer === "failed") continue;
@@ -412,6 +413,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
   const readKeptAddressAgain = () => void client.invalidateQueries({ queryKey: [keys.receiveAddress("")[0]], predicate: (q) => keptWhileLocked(q.queryKey) });
   const readAllAgain = () => {
     scanHeightsStale(backend);
+    balanceStale(client);
     stopReconcile();
     void client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== keys.network[0] });
   };
@@ -560,6 +562,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
     const stale = invalidationsFor(event);
     if (stale !== "all" && stale.includes(keys.scanHeightAll)) scanHeightsStale(backend);
     if (event.kind === "balances") {
+      balanceStale(client, event.walletId);
       // Home's read for the notice of an unsent payment, still out, may predate the change: its answer must not pass
       // for a new one.
       const queryKey = [...keys.paymentMoves(event.walletId), "unsent"];

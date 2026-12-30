@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import type { Route, ShellCommand, ToolsTab } from "../src/api/generated/types";
 import { FIXTURE_WALLET_ID } from "../src/fixture/scenarios";
-import { EXPLORE_NETWORK, openExplore, openTransfer } from "./helpers";
+import { EXPLORE_NETWORK, openExplore, openTransfer, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
 
 // The window's screens and the sheets that open over one, and how to reach each: the layout sweep
@@ -142,6 +142,7 @@ export const STATES: Record<string, State> = {
     go: async (page) => {
       await navigate("pay")(page);
       await page.getByTestId("pay-address").fill(PAYEE);
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").fill("0.5");
       await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();
       await page.getByTestId("pay-confirm-passphrase").waitFor();

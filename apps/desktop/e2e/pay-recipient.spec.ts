@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { IDENTITY } from "../src/fixture/dashpay";
 import { MARKER_SCRIPT } from "../e2e-tauri/atspi-marker";
 import { seriousAxeViolations } from "./axe";
-import { artifactPath, fixtureUrl, openPaySection } from "./helpers";
+import { artifactPath, fixtureUrl, openPaySection, sendFromDash } from "./helpers";
 
 const ADDRESS = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
 
@@ -18,6 +18,7 @@ test("a pasted payment URI reviews and sends the exact address and amount", asyn
   await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
   await expect(page.getByTestId("pay-label")).toHaveValue("Rent");
   await expect(page.getByTestId("pay-amount")).toHaveValue("0.02500001");
+  await sendFromDash(page);
   await page.getByTestId("pay-continue").click();
   await expect(page.getByTestId("pay-confirm-address")).toContainText(ADDRESS);
   await expect(page.getByTestId("pay-confirm-amount")).toContainText("0.02500001");
@@ -42,6 +43,7 @@ test("keyboard suggestions lead to the contact send, with no layout shift", asyn
   await field.press("ArrowDown");
   await field.press("Enter");
   await expect(page.getByTestId("pay-recipient-chip")).toContainText("Bob Builder");
+  await sendFromDash(page);
   await amount.fill("0.01");
   await openPaySection(page, "pay-add-note");
   await page.getByTestId("pay-note").fill("Lunch");
@@ -99,6 +101,7 @@ test("changing a quoted recipient requires a fresh estimate before review", asyn
   const field = await pay(page);
   const review = page.getByTestId("pay-continue");
   await field.fill(ADDRESS);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.02");
   await expect(review).toBeEnabled();
   await page.evaluate(() => {
@@ -133,6 +136,7 @@ test("a late payment link cannot replace a contact selected while it was resolvi
   await expect(page.getByTestId("pay-recipient-chip")).toContainText("Bob Builder");
   const amount = page.getByTestId("pay-amount");
   await expect(amount).toHaveValue("");
+  await sendFromDash(page);
   await amount.fill("0.01");
   await page.getByTestId("pay-continue").click();
   await expect(page.getByTestId("pay-confirm-contact")).toContainText("Bob Builder");
@@ -210,6 +214,7 @@ test("a DashPay user link resolves to the verified contact identity", async ({ p
   );
   await field.fill(`dashpay://user?id=${identity}&username=bob`);
   await expect(page.getByTestId("pay-recipient-chip")).toContainText("Bob Builder");
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-continue").click();
   await expect(page.getByTestId("pay-confirm-contact")).toContainText("@bob");
@@ -224,6 +229,7 @@ test("an address resolving preserves the amount typed before or during resolutio
   const amount = page.getByTestId("pay-amount");
   const review = page.getByTestId("pay-continue");
 
+  await sendFromDash(page);
   await amount.click();
   await page.keyboard.type("0.03700001");
   await expect(amount).toHaveValue("0.03700001");
@@ -308,6 +314,7 @@ test("an old send finishing after leaving Pay does not clear a contact picked in
   const field = await pay(page);
   await field.fill(ADDRESS);
   await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.02");
   await page.getByTestId("pay-continue").click();
   await expect(page.getByTestId("pay-confirm-address")).toContainText(ADDRESS);
@@ -325,6 +332,7 @@ test("an old send finishing after leaving Pay does not clear a contact picked in
   await page.getByTestId("contact-row").filter({ has: page.locator(".contact-row-name", { hasText: "Bob Builder" }) }).click();
   await page.getByTestId("contact-pay").click();
   await expect(page.getByTestId("pay-payee-name")).toHaveText("Bob Builder");
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-continue").click();
   await expect(page.getByTestId("pay-confirm-contact")).toContainText("Bob Builder");
@@ -369,6 +377,7 @@ test("a Core Max result is discarded when the recipient resolves to Platform, an
   const PLATFORM = "tdash1kq7r3m9x2v5c8n4z6w0e2t4y6u8p0s2a4d6f8h";
   const field = await pay(page);
   const amount = page.getByTestId("pay-amount");
+  await sendFromDash(page);
 
   // Case 1: Core Max in flight while Platform address resolves -> late Core Max is discarded.
   const classifyCalls = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "classify_address").length);
@@ -392,6 +401,7 @@ test("a Core Max result is discarded when the recipient resolves to Platform, an
   // Case 2: Core Max finishes before Platform resolution completes -> Platform resolution clears Core Max.
   const field2 = await pay(page);
   const amount2 = page.getByTestId("pay-amount");
+  await sendFromDash(page);
   const c1 = await classifyCalls();
   await page.evaluate(() => {
     (window as Window & { releaseClassify?: () => void }).releaseClassify = window.__dwFixture!.hold("classify_address");

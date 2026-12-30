@@ -1,5 +1,6 @@
 import { expect, test } from "./base";
 import { openPhone, settle } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // B-19, B-03: a PIN wallet's review keeps one height from opening, while its policy is still read (the pad's room
 // is held), to the PIN and to sending, at every phone size and text size. Every still frame is recorded from the sheet's
@@ -31,6 +32,7 @@ for (const [width, height] of SIZES)
       await page.getByTestId("pay-address").fill("XNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
       await page.getByTestId("compact-title").tap();
       await settle(page);
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").tap().catch(() => undefined);
       for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
       await page.getByTestId("pay-fee-line").waitFor();
@@ -85,6 +87,7 @@ for (const [width, height] of SIZES)
       await page.getByTestId("pay-address").fill("XNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
       await page.getByTestId("compact-title").tap();
       await settle(page);
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").tap().catch(() => undefined);
       for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
       await page.getByTestId("pay-fee-line").waitFor();

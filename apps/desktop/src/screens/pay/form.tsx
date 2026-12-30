@@ -161,10 +161,11 @@ export function acknowledge(key: string, attempt: number): Outcome | null {
  * sheet closes, as unknown's Try again rebroadcasts through it. A failed one leaves the form as it was.
  * From Send the payment is kept under `key` (`payFormKey`), so a remounted form shows it.
  * A visit-scoped key is discarded on retirement; Swap tracks deposits separately. A payment request's (`opened`)
- * lasts as long as the request fetched: a lock drops it, and the next fetch has another. A payment of either that
- * was not sent after Dash moved for it, with its page gone, is the window's to say (`unsent.ts`).
+ * lasts as long as the request fetched: a lock drops it, and the next fetch has another. A payment of either, or of
+ * Send's (`send`, else as `remount`), that was not sent after Dash moved for it, with its page gone, is the window's to
+ * say (`unsent.ts`).
  * `filledBy: "link"`, the form Pay's prefill and coins fill, which the broadcast spends. */
-export function usePaySheets(key: string, walletId: string, draft: DraftApi, clear: () => void, filledBy: "link" | null = null, retention: "remount" | "opened" | "visit" = "remount") {
+export function usePaySheets(key: string, walletId: string, draft: DraftApi, clear: () => void, filledBy: "link" | null = null, retention: "remount" | "send" | "opened" | "visit" = "remount") {
   const client = useQueryClient();
   const [confirm, setConfirm] = useState<Extract<Phase, { kind: "confirm" }> | null>(null);
   const stored = useSyncExternalStore(subscribeKept, () => kept.get(key) ?? null);
@@ -588,7 +589,7 @@ export function AmountFields({
 }: {
   shown: Shown;
   amount: ReturnType<typeof usePayAmount>;
-  max: ReturnType<typeof useMax>;
+  max: ReturnType<typeof useMax> & { busy?: boolean; why?: string | null };
   /** The amount is what Max filled in: a phone's Max shows it is on. */
   maxOn?: boolean;
   error: string | null;
@@ -619,7 +620,7 @@ export function AmountFields({
         dock={dock}
         said={said === null ? null : (line?.line ?? said)}
         describedBy={line?.hint ? noticeId : undefined}
-        max={{ run: () => void max.run(), disabled: max.disabled, on: maxOn }}
+        max={{ run: () => void max.run(), disabled: max.disabled, on: maxOn, busy: max.busy, why: max.why }}
         onValue={(text) => {
           max.clearError();
           fiat.onChange(text);
@@ -697,8 +698,9 @@ export function AmountFields({
             }}
           />
           <FiatToggle entry={fiat} shown={shown} testId="pay-amount-toggle" />
-          <DashButton {...keepsKeypad} variant="tintedBlue" size="small" data-testid="pay-max" onClick={() => void max.run()} disabled={max.disabled}>
-            {t("pay.form.max")}
+          <DashButton {...keepsKeypad} variant="tintedBlue" size="small" className={max.busy === undefined ? undefined : "amount-max"} data-testid="pay-max" aria-busy={max.busy} title={max.disabled ? (max.why ?? undefined) : undefined} onClick={() => void max.run()} disabled={max.disabled}>
+            <span className="amount-max-label">{t("pay.form.max")}</span>
+            {max.busy && <span className="spinner" aria-hidden="true" />}
           </DashButton>
         </span>
       )}

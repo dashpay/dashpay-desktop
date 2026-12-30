@@ -1,5 +1,5 @@
 import { expect, test } from "./base";
-import { armed, openTransfer } from "../helpers";
+import { armed } from "../helpers";
 import { fromMore, mixedBefore, openPhone, settle } from "./phone";
 
 // The CoinJoin page on a phone: nothing jammed under the top bar, Max on the amount's line, only
@@ -59,17 +59,12 @@ test("what CoinJoin holds is said once, \"… in CoinJoin\", with Return to wall
   expect(text).not.toMatch(/is held|in your Dash balance|mixed balance/i);
 });
 
-test("on a phone, Mix from Transfer turns CoinJoin on too: no screen sends anyone to a switch that is not there", async ({ page }) => {
+test("on a phone, Transfer does not offer Mixing while CoinJoin is off", async ({ page }) => {
   await openPhone(page);
-  // Transfer offers Mixing to a wallet that asked for CoinJoin (app/coinJoinAsked.ts): one that mixed before, now off.
+  // This wallet asked for CoinJoin before, but the setting is off now.
   await mixedBefore(page);
-  await openTransfer(page, "coreToMixing");
-  await page.getByTestId("mix-amount-amount").fill("3");
-  await expect(page.getByTestId("mix-amount-line")).not.toContainText("turned off");
-  await page.getByTestId("mix-amount-start").tap();
-  const explainer = page.getByTestId("coinjoin-explainer-start");
-  await explainer.waitFor();
-  await armed(explainer);
-  await explainer.tap();
-  await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.coinjoin.settings.enabled)).toBe(true);
+  await page.getByTestId("shortcut-transfer").tap();
+  await page.getByTestId("transfer-to").tap();
+  await expect(page.getByTestId("transfer-picker")).toBeVisible();
+  await expect(page.getByTestId("transfer-picker-mixing")).toHaveCount(0);
 });

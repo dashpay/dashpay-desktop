@@ -60,13 +60,16 @@ export async function run(page: Page, route: Exclude<TransferRoute, "coreToMixin
   await authorize(page, page.getByTestId(GO[route]));
 }
 
-/** Every text, field value and label in Transfer's sheet that shows an amount in clear. */
-export async function amountsInClear(page: Page): Promise<string[]> {
+/** The fee alone: with Max or a whole balance, discreet mode shows nothing else in clear. */
+export const FEE_IN_CLEAR = /Fee (?:about|up to) [^·\n]+/g;
+
+/** Every text, field value and label in Transfer's sheet that shows an amount in clear, but for what `allowed` covers. */
+export async function amountsInClear(page: Page, allowed?: RegExp): Promise<string[]> {
   const sheet = page.getByTestId("transfer-sheet");
   const seen = [await sheet.innerText()];
   seen.push(...(await sheet.locator("input").evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value))));
   seen.push(...(await sheet.locator("[aria-label]").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? ""))));
-  return seen.filter((v) => /\d+[.,]\d+|\d+ ?t?DASH/.test(v));
+  return seen.map((v) => (allowed ? v.replace(allowed, "") : v)).filter((v) => /\d+[.,]\d+|\d+ ?t?DASH/.test(v));
 }
 
 /** A route that can't run reads no quote: Platform → Dash wallet's, while it waits. */
@@ -787,15 +790,15 @@ export const TRANSFER_STATES: TransferState[] = [
     },
   },
   {
-    // Discreet mode: the whole balance the route moves, masked like every other figure on the sheet.
+    // Discreet mode: the whole balance the route moves and what arrives of it stay masked; the fee is readable.
     id: "platformToCore-discreet",
     scenario: "funded",
     go: async (page) => {
       await page.getByTestId("toolbar-discreet").click();
       await openTransfer(page, "platformToCore");
-      await expect(page.getByTestId("transfer-fee")).toHaveText(/^Fee about #/);
+      await expect(page.getByTestId("transfer-fee")).toHaveText(/^Fee about [^#]+ · You receive about #/);
       await expect(page.getByTestId("transfer-amount")).toHaveValue(/^[#.,]+$/);
-      expect(await amountsInClear(page)).toEqual([]);
+      expect(await amountsInClear(page, FEE_IN_CLEAR)).toEqual([]);
     },
   },
   {

@@ -296,6 +296,15 @@ choice() { echo "    runs-on: \${{ inputs.mac == 'intel' && '$1' || '$2' }}"; }
 expect pass "a choice between two hosted Macs in a signing workflow" .github/workflows/ios-testflight.yml "$(choice macos-26-intel macos-26)"
 expect fail "a choice with a self-hosted Mac" .github/workflows/ios-testflight.yml "$(choice macos-studio macos-26)"
 expect fail "a choice that falls back to a self-hosted Mac" .github/workflows/ios-testflight.yml "$(choice macos-26-intel macos-studio)"
+by_output() { echo "    runs-on: \${{ needs.decide.outputs.detached == 'true' && '$1' || '$2' }}"; }
+decide=("    needs: decide" "  decide:" "    runs-on: ubuntu-24.04" "    outputs:" "      detached: x")
+expect pass "another job's choice between two hosted Macs in the release workflow" "$rel" "$(by_output macos-15 macos-15-intel)" "${decide[@]}"
+expect fail "another job's choice with a self-hosted Mac" "$rel" "$(by_output macos-studio macos-15-intel)" "${decide[@]}"
+expect fail "another job's choice that falls back to a self-hosted Mac" "$rel" "$(by_output macos-15 macos-studio)" "${decide[@]}"
+expect fail "a choice by a job that is not in needs" "$rel" "$(by_output macos-15 macos-15-intel)" "${decide[@]:1}"
+expect fail "a choice by a job that does not exist" "$rel" "$(by_output macos-15 macos-15-intel)" "${decide[0]}"
+expect fail "a choice by an output that does not exist" "$rel" "$(by_output macos-15 macos-15-intel)" "${decide[@]:0:4}" "      signed: x"
+expect fail "another job's output as the runner" "$rel" "    runs-on: \${{ needs.decide.outputs.detached }}"
 expect fail "an input as the runner" .github/workflows/ios-testflight.yml "    runs-on: \${{ inputs.mac }}"
 expect pass "a choice between two hosted Macs in another workflow" "$ci" "$(choice macos-15-intel macos-latest)"
 expect fail "a choice with a self-hosted Mac in another workflow" "$ci" "$(choice macos-studio macos-latest)"
@@ -441,5 +450,37 @@ env: {K: '\${{ github.token }}'}"
 expect fail "the stand-in in another workflow" "$ci" "      - run: bash ./ci/update-test/start.sh"
 expect fail "the stand-in in a release workflow" "$rel" "      - run: ci/update-test/start.sh"
 expect fail "the stand-in in an action" "$act" "    - run: ci/update-test/start.sh" "      shell: bash"
+
+# Playwright container images must match @playwright/test, carry an @sha256 digest, and agree with e2e-docker.sh.
+pw_digest="sha256:$(printf '%064d' 1)"
+pw_other="sha256:$(printf '%064d' 2)"
+pw_check() { # pw_check <pass|fail> <name> <wf1_image> <wf2_image> <script_digest>
+  local want=$1 name=$2 img1=$3 img2=$4 sdig=$5
+  tree
+  mkdir -p "$work/t/apps/desktop/scripts"
+  printf '{"devDependencies":{"@playwright/test":"1.65.2"}}\n' > "$work/t/apps/desktop/package.json"
+  printf '%s\n' "playwright_digest=\"$sdig\"" 'image="mcr.microsoft.com/playwright:v${playwright}-noble@${playwright_digest}"' \
+    > "$work/t/apps/desktop/scripts/e2e-docker.sh"
+  printf '%s\n' "on: workflow_call" "jobs:" "  a:" "    runs-on: ubuntu-24.04" "    container:" "      image: $img1" \
+    "    steps:" "      - uses: actions/checkout@$sha" > "$work/t/.github/workflows/playwright.yml"
+  printf '%s\n' "on: workflow_call" "jobs:" "  a:" "    runs-on: ubuntu-24.04" "    container:" "      image: $img2" \
+    "    steps:" "      - uses: actions/checkout@$sha" > "$work/t/.github/workflows/phone-ui.yml"
+  if python3 -I "$lint" --root "$work/t" > /dev/null 2> "$work/err"; then got=pass; else got=fail; fi
+  if [[ $got != "$want" ]]; then
+    echo "FAIL: $name: expected $want, got $got"; cat "$work/err"; fail=1
+  else
+    echo "ok: $name"
+  fi
+}
+pw_check pass "Playwright images pinned by version and matching digest" \
+  "mcr.microsoft.com/playwright:v1.65.2-noble@$pw_digest" "mcr.microsoft.com/playwright:v1.65.2-noble@$pw_digest" "$pw_digest"
+pw_check fail "Playwright image without digest" \
+  "mcr.microsoft.com/playwright:v1.65.2-noble" "mcr.microsoft.com/playwright:v1.65.2-noble@$pw_digest" "$pw_digest"
+pw_check fail "Playwright image with wrong version tag" \
+  "mcr.microsoft.com/playwright:v1.65.0-noble@$pw_digest" "mcr.microsoft.com/playwright:v1.65.2-noble@$pw_digest" "$pw_digest"
+pw_check fail "Playwright image digest mismatch across workflows" \
+  "mcr.microsoft.com/playwright:v1.65.2-noble@$pw_digest" "mcr.microsoft.com/playwright:v1.65.2-noble@$pw_other" "$pw_digest"
+pw_check fail "Playwright image digest mismatch with e2e-docker.sh" \
+  "mcr.microsoft.com/playwright:v1.65.2-noble@$pw_digest" "mcr.microsoft.com/playwright:v1.65.2-noble@$pw_digest" "$pw_other"
 
 exit "$fail"

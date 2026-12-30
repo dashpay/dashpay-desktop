@@ -89,6 +89,8 @@
     "allow-shielded-sync",
     "allow-shielded-new-address",
     "allow-shielded-receive-address",
+    "allow-shielded-fundraising",
+    "allow-reveal-shielded-viewing-key",
     "allow-shield-quote",
     "allow-shield-payment-quote",
     "allow-shield-payment",

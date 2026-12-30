@@ -3553,6 +3553,83 @@ fn payment_under_a_locked_grandchild() -> (
     (dir, engine, session, id, payment, child)
 }
 
+/// `tx` was in a block of this session that is gone again: its claims are over.
+fn claims_over(session: &NetworkSession, id: WalletId, tx: &Transaction) {
+    let over = (session.hub.history).with_wallet(id, |h| {
+        let mark = crate::fork_marks::ForkMark {
+            block: None,
+            locked: false,
+        };
+        h.fork_replaced.insert(tx.txid(), mark);
+        h.note_block_spends(&[platform_wallet::changeset::BlockSpend {
+            outpoint: tx.input[0].previous_output,
+            height: TIP + 1,
+            block_hash: dashcore::BlockHash::from_byte_array([1; 32]),
+            spender_txid: tx.txid(),
+        }]);
+        h.cut_block_spends(TIP);
+        h.claims_are_over(&tx.txid())
+    });
+    assert!(over);
+}
+
+/// So it is where the claims of the payment, or of one between the two, are over: a restart
+/// would not help.
+#[test]
+fn a_payment_under_a_locked_child_asks_for_no_restart() {
+    for between in [false, true] {
+        let (_dir, engine, session, id, payment, child) = match between {
+            false => payment_under_a_locked_child(),
+            true => payment_under_a_locked_grandchild(),
+        };
+        let session = reopen(&engine, session);
+        claims_over(&session, id, if between { &child } else { &payment });
+        let extras = engine.block_on(session.tx_detail_extras(id, payment.txid()));
+        assert!(!extras.unwrap().can_abandon, "between {between}");
+        start_spv(&engine, &session);
+        let refused = engine.block_on(session.abandon_transaction(id, payment.txid()));
+        let settled = crate::tx_actions::TxActionRefusal::SettledDescendant;
+        assert!(
+            matches!(refused, Err(crate::EngineError::TxActionRefused(r)) if r == settled),
+            "between {between}: {refused:?}"
+        );
+    }
+}
+
+/// Nor would one help where the later payment pays for Platform.
+#[test]
+fn a_payment_under_one_that_pays_for_platform_asks_for_no_restart() {
+    let (_dir, engine, session, id, paid) = wallet_funded_unmined();
+    let coin = OutPoint::new(paid.txid(), 0);
+    let pay = |coin, amount| {
+        let source = CoinSource::Outpoints(vec![coin]);
+        let tx = send(&engine, &session, id, source, amount, false);
+        mempool(&engine, &session, id, &tx);
+        wait_stored(&session, id, &[tx.txid()]);
+        tx
+    };
+    let payment = pay(coin, COIN / 2);
+    let change = change_of(&payment, &own_scripts(&engine, &session, id));
+    let child = pay(change, COIN / 10);
+    let session = reopen(&engine, session);
+    start_spv(&engine, &session);
+    claims_over(&session, id, &child);
+    let refused = engine.block_on(session.abandon_transaction(id, payment.txid()));
+    let restart = crate::tx_actions::TxActionRefusal::RescanFirst;
+    assert!(
+        matches!(refused, Err(crate::EngineError::TxActionRefused(r)) if r == restart),
+        "{refused:?}"
+    );
+    track_lock(
+        &engine,
+        &session,
+        id,
+        &child,
+        platform_wallet::AssetLockStatus::Built,
+    );
+    assert_funding_refused(&engine, &session, id, payment.txid());
+}
+
 /// Three generations: P, its child C spending P's change, and C's child G
 /// spending C's change, only G InstantSend-locked; then a restart. G proves
 /// C and so P: Abandon of P is not offered and is refused, and P's coin is

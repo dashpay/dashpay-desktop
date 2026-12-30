@@ -56,6 +56,10 @@ mod removed_payment_way_out_tests;
 mod restore_holds_tests;
 #[path = "scanned_block_tests.rs"]
 mod scanned_block_tests;
+#[path = "seller_posts_tests.rs"]
+mod seller_posts_tests;
+#[path = "sent_again_tests.rs"]
+mod sent_again_tests;
 #[path = "signed_coin_pin_tests.rs"]
 mod signed_coin_pin_tests;
 #[path = "spend_unconfirmed_tests.rs"]

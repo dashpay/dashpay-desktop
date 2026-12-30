@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { fixtureUrl, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, trackPageErrors, type Theme, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
 
 // A passphrase unlock covers a second send under the spend limit. One over the limit, and one
@@ -22,6 +22,7 @@ async function open(page: Page, theme: Theme = "light") {
 async function review(page: Page, amount: string) {
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(PAYEE);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill(amount);
   await expect(page.getByTestId("pay-continue")).toBeEnabled();
   await page.getByTestId("pay-continue").click();
