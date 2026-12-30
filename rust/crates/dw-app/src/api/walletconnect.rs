@@ -2717,6 +2717,7 @@ mod tests {
         topics
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn removing_a_wallet_disconnects_its_live_sessions_without_waiting_for_the_relay() {
         use tauri::Manager as _;
@@ -2960,6 +2961,7 @@ mod tests {
         host.persist(session).await.unwrap();
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn a_wallet_opened_after_start_gets_its_sessions_back_and_keeps_its_file() {
         let (demo, session, w) = wc_demo(2);
@@ -2990,6 +2992,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn a_read_that_fails_without_a_bad_file_is_retried_and_never_reset() {
         let (_demo, session, w) = wc_demo(1);
@@ -3021,6 +3024,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn a_reset_deletes_only_the_unreadable_files() {
         let (demo, session, w) = wc_demo(3);
@@ -3084,6 +3088,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn a_save_reports_failure_while_a_wallets_file_waits_for_a_read() {
         let (_demo, session, w) = wc_demo(1);
@@ -3289,6 +3294,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn closing_the_approving_wallet_keeps_its_file_in_step_with_its_dapps() {
         let (demo, session, w) = wc_demo(2);
@@ -3405,6 +3411,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn a_wallet_closed_at_start_keeps_its_sessions_through_open_disconnect_and_restart() {
         let (demo, session, w) = wc_demo(2);
@@ -3433,6 +3440,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn a_corrupt_file_blocks_its_wallet_and_identities_fail_closed() {
         let (_demo, session, w) = wc_demo(2);
@@ -3511,6 +3519,7 @@ mod tests {
         assert_eq!(std::fs::read(&outside).unwrap(), b"not ours");
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn ensure_client_rechecks_the_flag_and_an_oversized_save_keeps_the_file() {
         use tauri::Manager as _;
@@ -3537,6 +3546,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn a_save_queued_before_teardown_keeps_the_saved_sessions() {
         let (_demo, session, w) = wc_demo(1);
@@ -3559,6 +3569,7 @@ mod tests {
         assert_eq!(saved(&session, &w[0]), Some(vec![topic(7)]));
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn a_disconnect_is_saved_before_the_session_is_forgotten() {
         let (_demo, session, w) = wc_demo(1);
@@ -3592,6 +3603,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn a_disconnect_whose_wallet_is_not_loaded_is_refused_and_keeps_the_saved_session() {
         let (_demo, session, w) = wc_demo(1);
@@ -3612,6 +3624,7 @@ mod tests {
         );
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn each_wallet_seals_only_its_own_sessions_and_all_of_them_restore() {
         let (_demo, session, w) = wc_demo(2);
@@ -3635,6 +3648,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn a_disconnect_racing_its_wallets_removal_succeeds() {
         let (demo, session, w) = wc_demo(2);
@@ -3695,6 +3709,7 @@ mod tests {
         assert_eq!(store::client_error(Error::Expired).data, None);
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn removing_a_wallet_deletes_only_its_saved_sessions() {
         let (demo, session, w) = wc_demo(2);
@@ -3718,6 +3733,7 @@ mod tests {
         assert!(!session.data_dir().join(store::RETIRED_DIR).join(a).exists());
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn a_watch_only_wallets_session_is_reported_unsaved_without_blocking_the_others() {
         let (demo, session, w) = wc_demo(1);
@@ -3801,6 +3817,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn a_torn_down_client_never_takes_over_the_saved_sessions() {
         let (_demo, session, w) = wc_demo(1);
@@ -3842,6 +3859,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "WalletConnect is off on Windows: it has no store for saved sessions")]
     #[test]
     fn the_status_without_a_live_client_reads_the_open_wallets_files() {
         let (_demo, session, w) = wc_demo(1);
