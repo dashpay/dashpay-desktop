@@ -1952,8 +1952,9 @@ impl NetworkSession {
         let Ok(live) = self.live() else { return };
         let history = &self.hub.history;
         let heights = history.read(&wallet, crate::history::rival_heights);
-        let mut scan_from = None;
+        let (mut scan_from, mut synced) = (None, 0);
         self.apply_spend_claims(&live.manager, wallet, heights, |core, proves_final| {
+            synced = core.synced_height();
             let accounts = core.accounts.all_accounts();
             let recorded = |t: &Txid| accounts.iter().any(|a| a.has_transaction(t));
             let funding = core.accounts.all_funding_accounts();
@@ -1979,7 +1980,9 @@ impl NetworkSession {
         })
         .await;
         if let Some(at) = scan_from {
-            let scanned = at.saturating_sub(1);
+            // Where a batch applied the block and did not count it as scanned yet, one below
+            // what is: the batch then can't count it either.
+            let scanned = at.min(synced).saturating_sub(1);
             if let Err(e) = self.rewind_recorded(&live.manager, wallet, scanned).await {
                 tracing::warn!(%wallet, error = %e, "could not scan a block again");
             }
@@ -2284,7 +2287,7 @@ impl NetworkSession {
     /// balance is announced. The coins dead transactions' drops hold for
     /// good, as the wallet's open read them (`tx_actions::dropped_holds`),
     /// are claimed with no claimant, as the drops left them. Returns the
-    /// payments given a claim.
+    /// payments that nothing has beaten, also one whose coins another claims.
     async fn apply_spend_claims(
         &self,
         manager: &Manager,
@@ -2346,7 +2349,7 @@ impl NetworkSession {
         // Observations carry only a height. A lock needs the rival's
         // proven block hash, which the claim choice already checked.
         let observed = core.observed_spent_outpoints();
-        let claims = (self.hub.history).with_wallet(wallet, |h| {
+        let (claims, unbeaten) = (self.hub.history).with_wallet(wallet, |h| {
             h.claimed_at_load.extend(claims.iter().map(|c| c.1));
             let spent =
                 |coin: &OutPoint, t: &Txid| observed.contains_key(coin) && !locked.contains(t);
@@ -2355,14 +2358,14 @@ impl NetworkSession {
                 h.claimed.get(coin).filter(live).copied()
             };
             let (claims, others) = one_claimant(claims, spent, claimed);
+            let unbeaten: BTreeSet<Txid> = claims.iter().chain(&others).map(|c| c.1).collect();
             h.shared_coins.extend(others);
-            claims
+            (claims, unbeaten)
         });
         let restore: Vec<(OutPoint, Option<Txid>)> = (claims.iter())
             .map(|(o, t)| (*o, Some(*t)))
             .chain(holds.iter().map(|o| (*o, None)))
             .collect();
-        let restored: BTreeSet<Txid> = restore.iter().filter_map(|(_, t)| *t).collect();
         let held = restore_spent_claims(info, &restore);
         let core = &mut info.core_wallet;
         (self.hub.history).with_wallet(wallet, |h| {
@@ -2370,7 +2373,7 @@ impl NetworkSession {
                 .extend(restore.iter().filter_map(|(o, t)| Some((*o, (*t)?))))
         });
         if held.is_empty() {
-            return restored;
+            return unbeaten;
         }
         let mut removed: Vec<key_wallet::Utxo> = Vec::new();
         for account in core.accounts.all_funding_accounts_mut() {
@@ -2387,7 +2390,7 @@ impl NetworkSession {
                 "dropped a coin an unmined own transaction spends");
         }
         if removed.is_empty() {
-            return restored;
+            return unbeaten;
         }
         // Stored under the lock that dropped them, so no write of a later
         // change to the same coins lands before this one.
@@ -2408,7 +2411,7 @@ impl NetworkSession {
         if !matches!(stored, Ok(Ok(()))) {
             tracing::warn!(%wallet, ?stored, "could not store the dropped coins as spent");
         }
-        restored
+        unbeaten
     }
 
     /// The stored history of `wallet` and the payments this app sent, read

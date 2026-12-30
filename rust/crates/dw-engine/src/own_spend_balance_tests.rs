@@ -6117,6 +6117,93 @@ fn a_stored_payment_without_change_is_known_after_a_second_scan() {
     }
 }
 
+/// It is known whenever the wallet claims its coin: before the block is processed, before that
+/// block counts as scanned, or after it, also where the app ends then. The block is scanned
+/// again once at most.
+#[test]
+fn a_stored_payment_without_change_is_known_whenever_its_coin_is_claimed() {
+    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+    use platform_wallet::key_wallet_manager::WalletInterface;
+    let when = ["before the block", "before it counts", "after it counts"];
+    for (when, ends) in when.into_iter().flat_map(|w| [(w, false), (w, true)]) {
+        let case = format!("{when}, the app ends {ends}");
+        let (_dir, engine, session, id, paid, p) = payment_not_mined_yet(true, false);
+        let a = OutPoint::new(paid.txid(), 0);
+        mined(&engine, &session, id, TIP + 1, vec![p.clone()]);
+        wait_stored(&session, id, &[p.txid()]);
+        let session = next_start(&engine, session, id, &[(TIP + 1, block_of(&p))]);
+        header_chain(&session, &[]);
+        session.hub.settle_rereads();
+        let state = |session: &NetworkSession| {
+            let manager = session.manager().unwrap();
+            let wm = manager.wallet_manager_arc();
+            let wm = engine.block_on(async { wm.read().await });
+            let info = wm.get_wallet_info(&id.0).unwrap();
+            (
+                info.core_wallet.synced_height(),
+                wm.wallet_account_generation(&id.0),
+            )
+        };
+        let pause = Arc::new(crate::coins::TestPause::default());
+        let _release = crate::held_writes::ReleaseOnDrop(Arc::clone(&pause));
+        *session.hub.pause_spend_claims.lock().unwrap() = Some(Arc::clone(&pause));
+        replaced_above_unsettled(&engine, &session, id, TIP);
+        assert!(pause.wait_reached(std::time::Duration::from_secs(20)));
+        let claims = |at: &str| {
+            if at == when {
+                pause.release.notify_one();
+                session.hub.settle_rereads();
+            }
+        };
+        let txs = vec![foreign(), p.clone()];
+        let next = super::block_with(txs.clone()).block_hash();
+        header_chain(&session, &[(TIP + 1, next)]);
+        claims("before the block");
+        // As dash-spv scans a batch: a wallet rewound meanwhile stays behind.
+        let (_, scanned) = state(&session);
+        let block = super::block_with(txs.clone());
+        unsettled(&engine, &session, id, move |wm| {
+            Box::pin(async move {
+                let ids = std::collections::BTreeSet::from([id.0]);
+                wm.process_block_for_wallets(&block, block.block_hash(), TIP + 1, &ids)
+                    .await;
+            })
+        });
+        claims("before it counts");
+        if state(&session).1 == scanned {
+            unsettled(&engine, &session, id, move |wm| {
+                Box::pin(async move { wm.update_wallet_synced_height(&id.0, TIP + 1) })
+            });
+        }
+        claims("after it counts");
+        let session = match ends {
+            true => next_start(&engine, session, id, &[(TIP + 1, next)]),
+            false => session,
+        };
+        let mut scans = 0;
+        while state(&session).0 < TIP + 1 {
+            scans += 1;
+            for height in state(&session).0 + 1..=TIP + 1 {
+                let txs = match height == TIP + 1 {
+                    true => txs.clone(),
+                    false => vec![foreign()],
+                };
+                mined(&engine, &session, id, height, txs);
+            }
+            session.hub.settle_rereads();
+            assert!(scans < 3, "{case}: it ends");
+        }
+        assert_eq!(scans, usize::from(when != "before the block"), "{case}");
+        let status = |session: &Arc<NetworkSession>| shown(&engine, session, id, p.txid()).0;
+        let is = |s| matches!(s, Some(TxStatusKind::Confirming | TxStatusKind::Confirmed));
+        eventually(&case, || is(status(&session)));
+        assert!(!spendable(&engine, &session, id, a), "{case}");
+        let session = next_start(&engine, session, id, &[(TIP + 1, next)]);
+        eventually(&format!("{case}: a start"), || is(status(&session)));
+        assert_eq!(state(&session).0, TIP + 1, "{case}: a start");
+    }
+}
+
 /// [`super::deliver`] that does not wait for what the events started.
 fn unsettled<F>(engine: &Engine, session: &NetworkSession, id: WalletId, op: F)
 where

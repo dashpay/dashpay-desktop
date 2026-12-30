@@ -660,6 +660,73 @@ fn a_coin_two_payments_share_is_spent_once_a_block_has_one() {
     }
 }
 
+/// Of two payments of one coin the network locks one, whichever claims the coin and whichever
+/// was sent first: it stays locked after a start and is not abandoned. The other one can be.
+#[test]
+fn a_locked_payment_of_a_shared_coin_stays_locked_after_a_start() {
+    use dash_spv::EventHandler;
+    for (which, sent_first, loading) in [0, 1]
+        .into_iter()
+        .flat_map(|w| [(w, 0), (w, 1)])
+        .flat_map(|(w, f)| [(w, f, false), (w, f, true)])
+    {
+        let case = format!("locked {which}, sent first {sent_first}, while loading {loading}");
+        let (_dir, engine, session, id, paid) = funded_wallet_and_funding();
+        let coin = OutPoint::new(paid.txid(), 0);
+        let mut signed =
+            [1_000, 2_000].map(|fee| signed_by(&engine, &session, &[(id, &paid, 0)], COIN - fee));
+        signed.sort_by_key(|(_, p)| p.txid());
+        for n in [sent_first, 1 - sent_first] {
+            assert!(goes(&engine, &session, &signed[n].0), "{case}");
+        }
+        let session = reopen(&engine, session);
+        let [locked, other] = [which, 1 - which].map(|n| signed[n].1.clone());
+        let lock = || {
+            (session.hub).on_sync_event(&dash_spv::SyncEvent::InstantLockReceived {
+                instant_lock: dashcore::InstantLock {
+                    txid: locked.txid(),
+                    inputs: vec![coin],
+                    ..Default::default()
+                },
+                validated: true,
+            });
+        };
+        if loading {
+            engine.block_on(session.unload_wallet(id)).unwrap();
+            let pause = Arc::new(crate::coins::TestPause::default());
+            let _release = crate::held_writes::ReleaseOnDrop(Arc::clone(&pause));
+            *session.hub.pause_spend_claims.lock().unwrap() = Some(Arc::clone(&pause));
+            std::thread::scope(|threads| {
+                let load = threads.spawn(|| engine.block_on(session.load_wallet(id)));
+                let reached = pause.wait_reached(std::time::Duration::from_secs(20));
+                lock();
+                pause.release.notify_one();
+                assert!(reached, "{case}");
+                load.join().unwrap().unwrap();
+            });
+        } else {
+            lock();
+        }
+        engine.block_on(async {
+            for run in session.hub.take_lock_reruns() {
+                run.await.unwrap();
+            }
+        });
+        session.hub.settle_rereads();
+        let session = reopen(&engine, session);
+        session.hub.settle_rereads();
+        let entry = session.hub.history.get(&id, &locked.txid()).unwrap();
+        assert!(entry.instant_locked, "{case}");
+        let can_abandon = |p: &Transaction| {
+            let extras = engine.block_on(session.tx_detail_extras(id, p.txid()));
+            extras.unwrap().can_abandon
+        };
+        assert!(!can_abandon(&locked), "{case}");
+        assert!(can_abandon(&other), "{case}");
+        assert!(!spendable(&engine, &session, id, coin), "{case}");
+    }
+}
+
 /// A payment the wallet forgets holds no shared coin any more.
 #[test]
 fn a_forgotten_payment_holds_no_shared_coin() {

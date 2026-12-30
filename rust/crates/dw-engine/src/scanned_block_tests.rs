@@ -2295,8 +2295,10 @@ impl WronglyConfirmed {
         let appdb = Arc::clone(&self.session.live().unwrap().appdb);
         let scope = dw_appdb::local_scope(&self.id.to_string());
         let note = appdb.setting(&scope, crate::off_chain::KEY).unwrap();
-        let note = note.unwrap_or_default();
-        note.contains("compared_all") && !note.contains(r#""compared_all":null"#)
+        note.is_some_and(|note| {
+            let (_, note): (u32, crate::off_chain::Note) = serde_json::from_str(&note).unwrap();
+            note.compared.is_some()
+        })
     }
 
     fn assert_put_right(&self) {

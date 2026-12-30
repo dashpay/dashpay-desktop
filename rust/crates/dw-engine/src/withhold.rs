@@ -587,7 +587,7 @@ impl SessionHub {
                             || !h.fork_kept_ancestor_inputs.is_empty()
                             || !h.uncertain_fork_spends.is_empty()
                             || !h.restored_fork_inputs.is_empty()
-                            || !h.shared_coins.is_empty()
+                            || h.shares_a_coin()
                             || h.fork_restores.holding()
                             || !h.lock_inputs.is_empty()
                             || (histories.values())
@@ -826,7 +826,7 @@ fn fork_kept_inputs(
         && h.fork_kept_ancestor_inputs.is_empty()
         && h.uncertain_fork_spends.is_empty()
         && h.restored_fork_inputs.is_empty()
-        && h.shared_coins.is_empty()
+        && !h.shares_a_coin()
         && !h.fork_restores.holding()
         && h.session_locks.is_empty()
         && locks.spends.is_empty()
@@ -855,10 +855,7 @@ fn fork_kept_inputs(
         .filter(|e| e.context.block_info().is_none() && !e.is_abandoned())
         .map(inputs);
     // Only one payment claims a coin that several spend.
-    let waits = |t: &Txid| {
-        let open = |e: &TxEntry| e.context.block_info().is_none() && !e.is_abandoned();
-        !without.contains(t) && !recorded(t) && h.txs.get(t).is_none_or(open)
-    };
+    let waits = |t: &Txid| !without.contains(t) && !recorded(t) && h.may_wait(t);
     let shared = (h.shared_coins.iter())
         .filter(|(_, t)| waits(t))
         .map(|(coin, _)| *coin);
@@ -1242,5 +1239,56 @@ mod tests {
             (h.shared_coins).insert((OutPoint::null(), Txid::from_byte_array([2; 32])));
         });
         assert!(hub.may_withhold(&other));
+    }
+
+    /// A shared coin has the balance read again only while one of its payments waits: one the
+    /// history doesn't list may, one abandoned or in a block doesn't, until it waits again.
+    #[test]
+    fn a_shared_coin_can_withhold_only_while_a_payment_of_it_waits() {
+        use key_wallet::transaction_checking::TransactionContext;
+        struct NoEvents;
+        impl crate::EventSink for NoEvents {
+            fn emit(&self, _event: crate::EngineEvent) {}
+        }
+        let network = crate::DashNetwork::Regtest;
+        let hub = SessionHub::new(network, std::sync::Arc::new(NoEvents));
+        let id = WalletId([1; 32]);
+        let entry = TxEntry {
+            tx: dashcore::Transaction {
+                version: 2,
+                lock_time: 0,
+                input: Vec::new(),
+                output: Vec::new(),
+                special_transaction_payload: None,
+            },
+            context: TransactionContext::Mempool,
+            instant_locked: false,
+            first_seen: None,
+            own_inputs: Default::default(),
+            abandoned: true,
+        };
+        let txid = entry.tx.txid();
+        let may = |change: &dyn Fn(&mut WalletHistory)| {
+            (hub.history).with_wallet(id, |h| change(h));
+            hub.may_withhold(&id)
+        };
+        assert!(may(&|h| {
+            h.shared_coins.insert((OutPoint::null(), txid));
+        }));
+        assert!(!may(&|h| {
+            h.txs.insert(txid, entry.clone());
+        }));
+        assert!(may(&|h| h.txs.get_mut(&txid).unwrap().abandoned = false));
+        let block = key_wallet::transaction_checking::BlockInfo::new(
+            9,
+            dashcore::BlockHash::from_byte_array([9; 32]),
+            0,
+        );
+        let mined = TransactionContext::InBlock(block);
+        assert!(!may(
+            &|h| h.txs.get_mut(&txid).unwrap().context = mined.clone()
+        ));
+        let out = TransactionContext::Mempool;
+        assert!(may(&|h| h.txs.get_mut(&txid).unwrap().context = out.clone()));
     }
 }
