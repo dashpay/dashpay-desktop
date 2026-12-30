@@ -271,7 +271,6 @@
   "app.errorBoundary.tryAgain": "Spróbuj ponownie",
   "app.feeWarning.most": "Większość tej kwoty to opłaty.",
   "app.feeWarning.percent": "Opłaty to {percent}% tej kwoty.",
-  "app.fiat.backToDash": "Kursy nie są już aktualne, więc kwota jest znów w DASH.",
   "app.fiat.invalid": "Wpisz kwotę w {currency}, na przykład {example}.",
   "app.fiat.notFresh": "Kursy są sprzed ponad 30 minut: wpisz kwotę w DASH.",
   "app.fiat.notKept": "Nie udało się przeliczyć kwoty w {currency}. Wpisz ją w DASH.",

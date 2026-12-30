@@ -271,7 +271,6 @@
   "app.errorBoundary.tryAgain": "إعادة المحاولة",
   "app.feeWarning.most": "يذهب معظم هذا المبلغ إلى الرسوم.",
   "app.feeWarning.percent": "الرسوم تساوي {percent}% من هذا المبلغ.",
-  "app.fiat.backToDash": "لم تعد الأسعار حديثة، لذا عاد المبلغ إلى DASH.",
   "app.fiat.invalid": "أدخل مبلغًا بعملة {currency}، مثل {example}.",
   "app.fiat.notFresh": "مضى على الأسعار أكثر من 30 دقيقة: أدخل المبلغ بعملة DASH.",
   "app.fiat.notKept": "تعذّر تحويل المبلغ بعملة {currency}. أدخله بعملة DASH.",

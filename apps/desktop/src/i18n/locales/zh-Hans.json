@@ -271,7 +271,6 @@
   "app.errorBoundary.tryAgain": "重试",
   "app.feeWarning.most": "其中大部分用于支付手续费。",
   "app.feeWarning.percent": "手续费占此金额的 {percent}%。",
-  "app.fiat.backToDash": "价格已不是最新，金额已改回以 DASH 输入。",
   "app.fiat.invalid": "请输入 {currency} 金额，例如 {example}。",
   "app.fiat.notFresh": "价格已超过 30 分钟未更新，请以 DASH 输入金额。",
   "app.fiat.notKept": "无法换算该 {currency} 金额。请以 DASH 输入。",

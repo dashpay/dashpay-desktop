@@ -1,14 +1,15 @@
 // Amount entry in fiat (MP-01, SEND-4; rates-engine §0): a toggle swaps an amount field between the
 // display unit and the chosen currency. The fiat typed is converted here, half to even, to duffs and
 // written into the field's DASH text, so the engine still parses, estimates and sends that DASH text
-// only: fiat never reaches a send. Typing in fiat needs a fresh price; when it stops being fresh the
-// field is DASH again with the same duffs.
+// only: fiat never reaches a send. The unit is the user's alone to change, never under what they type:
+// without a fresh price the field stays in its currency, what was typed has no DASH amount, and the
+// field says why.
 
 import { useEffect, useId, useRef, useState } from "react";
 import { useUi } from "../app/ui";
 import { useKeepsKeypad } from "../components/AmountInput";
 import { DashButton } from "../components/basics";
-import { useT } from "../i18n";
+import { t, useT } from "../i18n";
 import { fieldAmount, type Display } from "../format/display";
 import { duffsToMinor, formatMinor, minorToDuffs, minorToPlain, minorUnits, parseFiat } from "../format/fiat";
 import { useBackend } from "../api/queries";
@@ -34,13 +35,17 @@ export interface FiatEntry {
   /** What the input shows and its change handler. */
   value: string;
   onChange: (text: string) => void;
+  /** The field is emptied by the form. `keepUnit`: it stays in its currency. */
+  clear: (keepUnit?: boolean) => void;
   /** The unit the label names. */
   unitName: string;
   placeholder: string;
   /** The typed fiat is not an amount, or too large to convert. */
   error: string | null;
-  /** The field went back to DASH by itself. */
+  /** What was typed in fiat isn't in the DASH field. */
   note: string | null;
+  /** In a currency without a price: the way back to DASH stays beside the reason. */
+  unpriced: boolean;
   /** `why`: the reason it is disabled, on the line `whyId` names (DEC-1058). */
   toggle: { shown: boolean; disabled: boolean; why: string | null; whyId: string; flip: () => void };
   /** In fiat: the DASH the typed fiat converts to, short, and every duff of it (its tooltip). */
@@ -55,7 +60,6 @@ export function useFiatEntry(shown: Display, amount: AmountText): FiatEntry {
   const fiat = useFiat();
   const discreet = useUi((s) => s.discreet);
   const view = fiat.view;
-  const fresh = view?.state.kind === "fresh" && view.rate ? view.rate : null;
   const offered = !!view && view.state.kind !== "off" && !discreet;
   const [active, setActive] = useState(false);
   const [fiatText, setFiatText] = useState("");
@@ -64,6 +68,9 @@ export function useFiatEntry(shown: Display, amount: AmountText): FiatEntry {
   const wrote = useRef<string | null>(null);
   const currency = useRef<string | null>(null);
   const typed = useRef(false);
+  const rate = view?.state.kind === "fresh" && view.rate ? view.rate : null;
+  // Another currency chosen in Settings meanwhile has a price, but not for this field.
+  const fresh = active && rate?.currency !== currency.current ? null : rate;
 
   const convert = (text: string, rate: { price: string; currency: string }) => {
     const minor = parseFiat(text, rate.currency);
@@ -74,39 +81,46 @@ export function useFiatEntry(shown: Display, amount: AmountText): FiatEntry {
     wrote.current = text;
     amount.setText(text);
   };
-  const leave = (why: string | null) => {
+  const leave = () => {
     // Fiat was typed but converts to nothing (not an amount, too large): say so, never "kept".
     const lost = fiatText.trim() !== "" && amount.text === "" && wrote.current === "" && currency.current !== null;
     setActive(false);
-    setNote(lost ? ENTRY_TEXT.notKept(currency.current!) : why);
+    setNote(lost ? ENTRY_TEXT.notKept(currency.current!) : null);
     wrote.current = null;
     typed.current = false;
   };
 
   // Max or a reset wrote the DASH text: the field is DASH again.
   useEffect(() => {
-    if (active && amount.text !== wrote.current) leave(null);
+    if (active && amount.text !== wrote.current) leave();
   }, [amount.text, active]);
-  // No fresh price, another currency or discreet mode: DASH again, the duffs kept.
+  // No fresh price: what was typed is worth no DASH until there is one.
   useEffect(() => {
-    if (active && (!fresh || fresh.currency !== currency.current || discreet)) leave(ENTRY_TEXT.backToDash);
-  }, [active, fresh, discreet]);
+    if (active && typed.current && !fresh && amount.text !== "") write("");
+  }, [active, fresh]);
   // A new fresh price converts the typed fiat again.
   useEffect(() => {
-    if (active && typed.current && fresh && fresh.currency === currency.current && fiatText.trim() !== "") {
+    if (active && typed.current && fresh && fiatText.trim() !== "") {
       const duffs = convert(fiatText, fresh);
       write(duffs === null ? "" : fieldAmount(shown, duffs));
     }
   }, [fresh?.price]);
 
+  const worth = (rate: { price: string; currency: string }) => {
+    const minor = typeof amount.duffs === "number" && amount.duffs > 0 ? duffsToMinor(amount.duffs, rate.price, rate.currency) : null;
+    return minor === null ? "" : minorToPlain(minor, rate.currency);
+  };
+  // Switched before the engine had read the DASH typed: its value follows.
+  useEffect(() => {
+    if (active && !typed.current && fresh && fiatText === "" && amount.text === wrote.current) setFiatText(worth(fresh));
+  }, [active, amount.duffs]);
+
   const flip = () => {
     setNote(null);
-    if (active) return leave(null);
+    if (active) return leave();
     if (!fresh) return;
     // The field's duffs are kept until fiat is typed: switching alone never changes the amount.
-    const duffs = typeof amount.duffs === "number" && amount.duffs > 0 ? amount.duffs : null;
-    const minor = duffs === null ? null : duffsToMinor(duffs, fresh.price, fresh.currency);
-    setFiatText(minor === null ? "" : minorToPlain(minor, fresh.currency));
+    setFiatText(worth(fresh));
     wrote.current = amount.text;
     currency.current = fresh.currency;
     typed.current = false;
@@ -120,11 +134,22 @@ export function useFiatEntry(shown: Display, amount: AmountText): FiatEntry {
     write(duffs === null ? "" : fieldAmount(shown, duffs));
   };
 
-  const code = view?.rate?.currency ?? view?.settings.currency ?? null;
+  const clear = (keepUnit = false) => {
+    setFiatText("");
+    setNote(null);
+    typed.current = false;
+    wrote.current = keepUnit && active ? "" : null;
+    if (!keepUnit) setActive(false);
+    amount.setText("");
+  };
+
+  const code = (active ? currency.current : null) ?? view?.rate?.currency ?? view?.settings.currency ?? null;
   const typedAmount = active && fiatText.trim() !== "" && code !== null;
   const invalid = typedAmount && parseFiat(fiatText, code) === null;
   // An amount whose duffs are past what a number holds exactly: never left as an empty DASH text.
   const tooLarge = typedAmount && !invalid && !!fresh && convert(fiatText, fresh) === null;
+  const unpriced = active && !fresh && !invalid && (typed.current || amount.text === "");
+  const why = view?.state.kind === "stale" && view.rate?.currency === code ? ENTRY_TEXT.notFresh : ENTRY_TEXT.unavailable;
   const converted = active && fresh && !invalid && !tooLarge && typed.current ? convert(fiatText, fresh) : null;
   const inDash = !active ? null : converted ?? (typeof amount.duffs === "number" && !typed.current ? amount.duffs : null);
   return {
@@ -132,14 +157,16 @@ export function useFiatEntry(shown: Display, amount: AmountText): FiatEntry {
     currency: code,
     value: active ? fiatText : amount.text,
     onChange,
+    clear,
     unitName: active && code ? code : shown.name,
     placeholder: active && code ? (minorUnits(code) === 0 ? "0" : "0.00") : shown.placeholder,
-    error: invalid && code ? ENTRY_TEXT.invalid(code) : tooLarge ? ENTRY_TEXT.tooLarge : null,
+    error: invalid && code ? ENTRY_TEXT.invalid(code) : tooLarge ? ENTRY_TEXT.tooLarge : unpriced ? why : null,
     note,
+    unpriced,
     toggle: {
-      shown: offered && code !== null,
+      shown: active || (offered && code !== null),
       disabled: !active && !fresh,
-      why: active || fresh ? null : view?.state.kind === "stale" ? ENTRY_TEXT.notFresh : ENTRY_TEXT.unavailable,
+      why: active || fresh ? null : why,
       whyId: `${id}-fiat-why`,
       flip,
     },
@@ -148,6 +175,15 @@ export function useFiatEntry(shown: Display, amount: AmountText): FiatEntry {
     fiat,
     discreet,
   };
+}
+
+/** The entry's refusal in a phone's one short line. */
+export function fiatErrorLine({ error, currency }: Pick<FiatEntry, "error" | "currency">): string | null {
+  const unit = currency ?? "";
+  if (error === null) return null;
+  if (error === ENTRY_TEXT.tooLarge) return t("pay.amountLine.tooLargeToConvert");
+  if (error === ENTRY_TEXT.notFresh || error === ENTRY_TEXT.unavailable) return t("pay.external.priceUnavailable", { unit });
+  return t("pay.amountLine.enterInCurrency", { currency: unit });
 }
 
 /** The toggle beside an amount field: "USD" to type in fiat, the display unit to type in it again. */
@@ -176,7 +212,7 @@ export function FiatToggle({ entry, shown, testId }: { entry: FiatEntry; shown: 
   );
 }
 
-/** Under the field: the amount in the other unit, and why the field went back to DASH. */
+/** Under the field: the amount in the other unit, and what was typed that isn't in the DASH field. */
 export function FiatSecondary({ entry, duffs, testId }: { entry: FiatEntry; duffs: number | null | undefined; testId: string }) {
   const b = useBackend();
   return (

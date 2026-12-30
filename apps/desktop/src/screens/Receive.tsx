@@ -25,7 +25,7 @@ import { MarkedQrCode, QrCode, QrPlaceholder } from "../components/qr";
 import { Sheet } from "../components/sheet";
 import { CopyDashButton, useCopy } from "../components/copy";
 import { ui, useUi } from "../app/ui";
-import { ENTRY_TEXT, FiatSecondary, FiatToggle, useFiatEntry } from "../fiat/entry";
+import { fiatErrorLine, FiatSecondary, FiatToggle, useFiatEntry } from "../fiat/entry";
 import { OneLineRefusal, phonePlaceholder } from "./pay/form";
 import { FiatLine, useFiat } from "../fiat/rates";
 import { useDisplay } from "../format/display";
@@ -591,9 +591,7 @@ function RequestForm({ walletId, network, onCreated, pool, available, reading: a
     amountError === null
       ? null
       : fiat.error
-        ? fiat.error === ENTRY_TEXT.tooLarge
-          ? t("pay.amountLine.tooLargeToConvert")
-          : t("pay.amountLine.enterInCurrency", { currency: fiat.currency ?? "" })
+        ? fiatErrorLine(fiat)
         : refused?.text === amt
           ? refused.error
           : parsed.data === null
@@ -611,7 +609,7 @@ function RequestForm({ walletId, network, onCreated, pool, available, reading: a
 
   const clear = () => {
     setLabel("");
-    setAmountText("");
+    fiat.clear();
     setMessage("");
     setIncludeUsername(null);
     setProblem(null);
@@ -690,6 +688,7 @@ function RequestForm({ walletId, network, onCreated, pool, available, reading: a
               <>
                 <OneLineRefusal said={amountLine} hidden={amountLine !== amountError} />
                 {amountLine !== amountError && <VisuallyHidden>{amountError}</VisuallyHidden>}
+                {fiat.unpriced && <FiatToggle entry={fiat} shown={shown} testId="request-amount-toggle" />}
               </>
             ) : fiat.value.trim() === "" ? (
               <FiatToggle entry={fiat} shown={shown} testId="request-amount-toggle" />

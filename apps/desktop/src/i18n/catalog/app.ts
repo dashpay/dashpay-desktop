@@ -116,7 +116,6 @@ export const app = {
     toggle: "Enter the amount in {unit}",
     notFresh: "Prices are over 30 minutes old: enter the amount in DASH.",
     unavailable: "Prices unavailable: enter the amount in DASH.",
-    backToDash: "Prices are no longer current, so the amount is in DASH again.",
     notKept: "The {currency} amount couldn't be converted. Enter it in DASH.",
     tooLarge: "That amount is too large to convert to DASH.",
     /** `example` is a number as typed: "12.50", or "1250" for a currency with no minor unit. */

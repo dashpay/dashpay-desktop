@@ -271,7 +271,6 @@
   "app.errorBoundary.tryAgain": "Réessayer",
   "app.feeWarning.most": "La majeure partie de ce montant part en frais.",
   "app.feeWarning.percent": "Les frais représentent {percent} % de ce montant.",
-  "app.fiat.backToDash": "Les taux ne sont plus à jour : le montant est de nouveau en DASH.",
   "app.fiat.invalid": "Saisissez un montant en {currency}, par exemple {example}.",
   "app.fiat.notFresh": "Les taux datent de plus de 30 minutes : saisissez le montant en DASH.",
   "app.fiat.notKept": "Impossible de convertir le montant en {currency}. Saisissez-le en DASH.",

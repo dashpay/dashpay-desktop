@@ -178,9 +178,13 @@ export function Pay({
 
   const rawAmount = usePayAmount(shown, prefill?.amount ? fieldAmount(shown, prefill.amount) : "");
   const amountOrigin = useRef<"none" | "user" | "link" | "coreMax">(prefill?.amount ? "link" : "none");
+  const clearAmount = useRef(rawAmount.fiat.clear);
+  clearAmount.current = rawAmount.fiat.clear;
   const setAmountFrom = useCallback((origin: "none" | "user" | "link" | "coreMax", text: string) => {
     amountOrigin.current = text.trim() === "" ? "none" : origin;
-    rawAmount.setText(text);
+    // What was typed in a currency goes too, when it has no DASH amount to change.
+    if (text === "") clearAmount.current();
+    else rawAmount.setText(text);
   }, [rawAmount.setText]);
   const amount: ReturnType<typeof usePayAmount> = {
     ...rawAmount,
@@ -1024,7 +1028,9 @@ export function Pay({
     focusAmountFirst.current = true;
     // Read again by itself, it is waited for where the answer stands: the form doesn't come and go.
     setReread(true);
-    if (typing) setAmountFrom("none", "");
+    if (!typing) return;
+    amountOrigin.current = "none";
+    rawAmount.fiat.clear(true);
   });
   const shownFound = resolvedLock ?? lostFound;
   const lostSource = flow?.unresolved?.source === "shielded" ? "shielded" : "platform";
@@ -1498,7 +1504,7 @@ export function Pay({
           {platformPay ? null : shieldedActive ? (
             <BalanceAmount shown={shown} amount={amount} inputRef={bindAmountField} max={toShieldedMax ?? shielded.max} error={toShieldedMax ? toShieldedMax.error : shielded.maxError} line={amountLine} noticeId="pay-amount-notice" />
           ) : !coreForm || balanceForm ? <BalanceAmount shown={shown} amount={amount} inputRef={bindAmountField} max={toShieldedMax ?? undefined} error={toShieldedMax?.error} line={amountLine} noticeId="pay-amount-notice" /> : (
-            <AmountFields shown={shown} amount={amount} max={max} error={fieldError("amount")} available={shared ? funds.available : advanced.coins === "selected" && available === 0 ? undefined : dashOwn} pending={choice !== "shielded" && advanced.coins === "any" ? pendingCore : 0} coins={shared ? "any" : advanced.coins} subtractFee={subtractFee} onSubtractFee={setSubtractFee} inputRef={bindAmountField} dock={address !== null && !scanReview && amount.text === ""} maxOn={maxOn} line={amountLine} noticeId="pay-amount-notice" />
+            <AmountFields shown={shown} amount={amount} max={max} error={fieldError("amount")} available={shared ? funds.available : advanced.coins === "selected" && available === 0 ? undefined : dashOwn} pending={choice !== "shielded" && advanced.coins === "any" ? pendingCore : 0} coins={shared ? "any" : advanced.coins} subtractFee={subtractFee} onSubtractFee={setSubtractFee} inputRef={bindAmountField} dock={address !== null && !scanReview && amount.fiat.value === ""} maxOn={maxOn} line={amountLine} noticeId="pay-amount-notice" />
           )}
           {(coreForm || routeSource === "core") && !balanceForm && rescanHeld && <RescanHoldAction text={(fieldError("amount") ?? max.error) === null} />}
         </section>
