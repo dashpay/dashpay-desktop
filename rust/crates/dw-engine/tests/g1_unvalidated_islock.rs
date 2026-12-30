@@ -1,24 +1,20 @@
-//! An InstantSend lock the wallet never validated never makes a payment
-//! final once the engine reopens the wallet: its activity row, its balance
-//! bucket and its coin read as an unconfirmed mempool payment, and only a
-//! lock stored as verified reads as InstantSend.
+//! A payment whose InstantSend lock the store holds reads as InstantSend once
+//! the engine reopens the wallet: its activity row, its balance bucket and its
+//! coin. The store writes every lock it is handed, so a stored lock means a
+//! validated one only while dash-spv hands the wallet validated locks alone.
 //!
 //! The payment, its coin and its lock are written to the network's
 //! `wallet.sqlite` through the SQLite persister's own write API while the
-//! network is closed. That writer stores every lock as verified: a lock
-//! stored before the store kept the flag reads back unverified (`verified =
-//! 0`), so the row is set to that by hand. Each case then reopens the network
-//! through `Engine::open_network`, which loads the wallet from the store as
-//! the app does, and reads what the engine shows: the transaction's status
-//! and activity row, the wallet's confirmed and pending balance, the coin
-//! control row, and what a send without coin control may spend.
+//! network is closed. The case then reopens the network through
+//! `Engine::open_network`, which loads the wallet from the store as the app
+//! does, and reads what the engine shows: the transaction's status and
+//! activity row, the wallet's confirmed and pending balance, the coin control
+//! row, and what a send without coin control may spend.
 //!
-//! The positive case (`#[ignore]`) runs against a regtest masternode network
+//! The other case (`#[ignore]`) runs against a regtest masternode network
 //! (dashd plus rust-dashcore's pre-generated `regtest-mn` data): a payment
-//! whose lock the engine's SPV validates against a live quorum is stored with
-//! `verified = 1` and is still InstantSend-final after the reopen. The store
-//! writes every lock it is handed as verified, so that row means validated
-//! only while dash-spv hands the wallet validated locks alone.
+//! whose lock the engine's SPV validates against a live quorum is still
+//! InstantSend-final after the reopen.
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -245,46 +241,6 @@ struct View {
     final_spendable: u64,
 }
 
-/// The payment is in the wallet and pending: unconfirmed, not
-/// InstantSend-locked, its coin neither locked nor confirmed, counted as
-/// pending balance only, and never spendable without coin control: it is
-/// someone else's payment, whatever the setting.
-fn assert_not_final(view: &View, what: &str) {
-    let pending = TxStatus {
-        kind: TxStatusKind::Unconfirmed,
-        confirmations: 0,
-        instant_locked: false,
-        chain_locked: false,
-        matures_in: None,
-        dropped: None,
-    };
-    let violations: Vec<&str> = [
-        (view.status != pending, "the transaction status"),
-        (
-            view.activity != [(pending.clone(), false)],
-            "the activity row",
-        ),
-        (
-            (view.balances.confirmed, view.balances.unconfirmed) != (0, AMOUNT),
-            "the balance buckets",
-        ),
-        (view.coins != [(false, 0, false)], "the coin"),
-        (
-            view.auto_spendable != 0,
-            "what a send may spend with unconfirmed funds on",
-        ),
-        (view.final_spendable != 0, "what a send may spend as final"),
-    ]
-    .into_iter()
-    .filter_map(|(bad, check)| bad.then_some(check))
-    .collect();
-    assert!(
-        violations.is_empty(),
-        "{what}: an unvalidated lock made the payment final ({}): {view:#?}",
-        violations.join(", ")
-    );
-}
-
 /// The payment is InstantSend-final: locked, its coin locked, counted as
 /// confirmed balance and spendable without coin control.
 fn assert_final(view: &View, what: &str) {
@@ -398,94 +354,33 @@ fn store_locked_payment(
     );
 }
 
-/// The `verified` column of the payment's lock rows.
-fn lock_rows(db: &Path, txid: &Txid) -> Vec<i64> {
+/// How many lock rows the payment has.
+fn lock_rows(db: &Path, txid: &Txid) -> i64 {
     let conn =
         rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .unwrap();
-    let mut stmt = conn
-        .prepare("SELECT verified FROM core_instant_locks WHERE txid = ?1")
-        .unwrap();
-    stmt.query_map([txid.as_byte_array().as_slice()], |r| r.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
-}
-
-/// Sets the lock row to what a store written before the verified flag holds
-/// after its upgrade: the persister has no write that stores a lock
-/// unverified.
-fn mark_unverified(db: &Path, txid: &Txid) {
-    let conn = rusqlite::Connection::open(db).unwrap();
-    let changed = conn
-        .execute(
-            "UPDATE core_instant_locks SET verified = 0 WHERE txid = ?1",
-            [txid.as_byte_array().as_slice()],
-        )
-        .unwrap();
-    assert_eq!(changed, 1, "one lock row");
+    conn.query_row(
+        "SELECT count(*) FROM core_instant_locks WHERE txid = ?1",
+        [txid.as_byte_array().as_slice()],
+        |r| r.get(0),
+    )
+    .unwrap()
 }
 
 #[test]
-fn g1_an_unverified_lock_reads_as_mempool_after_a_reopen() {
+fn g1_a_stored_lock_stays_instantsend_after_a_reopen() {
     let mut f = Fixture::new(offline_options(), PHRASE);
     let (tx, lock) = payment_to(&f.address);
     let txid = tx.txid();
     let (wallet, address) = (f.wallet, f.address.clone());
     f.reopen_after(|db| {
         store_locked_payment(db, wallet, &address, &tx, &lock);
-        assert_eq!(
-            lock_rows(db, &txid),
-            [1],
-            "the writer stores the lock verified"
-        );
-        mark_unverified(db, &txid);
-        assert_eq!(lock_rows(db, &txid), [0]);
-    });
-    assert_not_final(&f.view(&txid), "after the reopen");
-
-    // The load wrote nothing that makes it final on the next one.
-    f.reopen_after(|db| assert_eq!(lock_rows(db, &txid), [0], "the row stays unverified"));
-    assert_not_final(&f.view(&txid), "after a second reopen");
-    f.engine.block_on(f.engine.shutdown()).unwrap();
-}
-
-#[test]
-fn g1_a_verified_lock_stays_instantsend_after_a_reopen() {
-    let mut f = Fixture::new(offline_options(), PHRASE);
-    let (tx, lock) = payment_to(&f.address);
-    let txid = tx.txid();
-    let (wallet, address) = (f.wallet, f.address.clone());
-    f.reopen_after(|db| {
-        store_locked_payment(db, wallet, &address, &tx, &lock);
-        assert_eq!(lock_rows(db, &txid), [1]);
+        assert_eq!(lock_rows(db, &txid), 1);
     });
     assert_final(&f.view(&txid), "after the reopen");
 
-    f.reopen_after(|db| assert_eq!(lock_rows(db, &txid), [1]));
+    f.reopen_after(|db| assert_eq!(lock_rows(db, &txid), 1));
     assert_final(&f.view(&txid), "after a second reopen");
-    f.engine.block_on(f.engine.shutdown()).unwrap();
-}
-
-#[test]
-fn g1_an_unverified_lock_stored_again_as_verified_is_final_after_a_reopen() {
-    let mut f = Fixture::new(offline_options(), PHRASE);
-    let (tx, lock) = payment_to(&f.address);
-    let txid = tx.txid();
-    let (wallet, address) = (f.wallet, f.address.clone());
-    f.reopen_after(|db| {
-        store_locked_payment(db, wallet, &address, &tx, &lock);
-        mark_unverified(db, &txid);
-    });
-    assert_not_final(&f.view(&txid), "before the validation");
-
-    // The lock arrives validated: the adapter stores it, and the record
-    // the wallet re-emits with it, again.
-    f.reopen_after(|db| {
-        store_locked_payment(db, wallet, &address, &tx, &lock);
-        assert_eq!(lock_rows(db, &txid), [1], "a lock stored again is verified");
-    });
-    assert_final(&f.view(&txid), "after the validation and a reopen");
     f.engine.block_on(f.engine.shutdown()).unwrap();
 }
 
@@ -563,7 +458,7 @@ fn g1_a_validated_lock_is_final_and_survives_a_reopen() {
             .block_on(f.session.tx_detail(f.wallet, txid.to_string()))
             .is_ok_and(|d| d.status.instant_locked)
     });
-    wait_until("a verified lock row", || lock_rows(&db, &txid) == [1]);
+    wait_until("a lock row", || lock_rows(&db, &txid) == 1);
     assert_eq!(
         mn.controller
             .try_rpc_call("getrawtransaction", &[txid.to_string().into(), 1.into()])
@@ -575,7 +470,7 @@ fn g1_a_validated_lock_is_final_and_survives_a_reopen() {
     assert_final(&f.view(&txid), "live");
 
     f.engine.block_on(f.session.stop_spv()).unwrap();
-    f.reopen_after(|db| assert_eq!(lock_rows(db, &txid), [1]));
+    f.reopen_after(|db| assert_eq!(lock_rows(db, &txid), 1));
     assert_final(&f.view(&txid), "after the reopen");
     f.engine.block_on(f.engine.shutdown()).unwrap();
     drop(mn);

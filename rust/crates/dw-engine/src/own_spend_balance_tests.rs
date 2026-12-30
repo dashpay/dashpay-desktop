@@ -2235,8 +2235,8 @@ fn an_interrupted_abandon_keeps_the_pending_child_of_a_payment_mined_elsewhere()
     assert!(extras.can_abandon, "{extras:?}");
 }
 
-/// Stores a lock row for `tx` in the wallet store, `verified` or not.
-fn store_lock_row(session: &NetworkSession, id: WalletId, tx: &Transaction, verified: bool) {
+/// Stores a lock row for `tx` in the wallet store.
+fn store_lock_row(session: &NetworkSession, id: WalletId, tx: &Transaction) {
     let lock = dashcore::InstantLock {
         txid: tx.txid(),
         inputs: tx.input.iter().map(|i| i.previous_output).collect(),
@@ -2248,18 +2248,16 @@ fn store_lock_row(session: &NetworkSession, id: WalletId, tx: &Transaction, veri
     conn.busy_timeout(std::time::Duration::from_secs(5))
         .unwrap();
     conn.execute(
-        "INSERT OR REPLACE INTO core_instant_locks (wallet_id, txid, islock_blob, verified) \
-         VALUES (?1, ?2, ?3, ?4)",
-        rusqlite::params![&id.0[..], AsRef::<[u8]>::as_ref(&tx.txid()), blob, verified],
+        "INSERT OR REPLACE INTO core_instant_locks (wallet_id, txid, islock_blob) \
+         VALUES (?1, ?2, ?3)",
+        rusqlite::params![&id.0[..], AsRef::<[u8]>::as_ref(&tx.txid()), blob],
     )
     .unwrap();
 }
 
 /// A payment whose Abandon stopped after its mark, with a lock row of it
-/// stored `verified` or not, after a restart with the SPV running.
-fn interrupted_abandon_with_a_lock_row(
-    verified: bool,
-) -> (
+/// stored, after a restart with the SPV running.
+fn interrupted_abandon_with_a_lock_row() -> (
     tempfile::TempDir,
     Engine,
     Arc<NetworkSession>,
@@ -2271,55 +2269,17 @@ fn interrupted_abandon_with_a_lock_row(
     fail_the_next_sweep(&session);
     assert!(try_abandon(&engine, &session, id, payment.txid()).is_err());
     assert!(abandon_marked(&session, id, payment.txid()));
-    store_lock_row(&session, id, &payment, verified);
+    store_lock_row(&session, id, &payment);
     let session = reopen(&engine, session);
     super::own_spend_disk_tests::start_spv(&engine, &session);
     (dir, engine, session, id, payment, a)
 }
 
-/// #859: an interrupted Abandon of a payment whose only lock row is stored
-/// unverified, as V023 leaves every lock stored before it: the lock may be
-/// valid, so the open's sweep keeps the payment and its coin stays spent.
-/// Its marks go, so it isn't listed abandoned while it holds its coin, and
-/// Abandon is offered again: the way out.
-#[test]
-fn an_interrupted_abandon_under_an_unverified_lock_loads_pending_with_abandon_offered() {
-    let (_dir, engine, session, id, payment, a) = interrupted_abandon_with_a_lock_row(false);
-    let txid = payment.txid();
-    assert!(record_stored(&session, id, txid), "the payment is swept");
-    assert!(!spendable(&engine, &session, id, a), "A is offered");
-    assert!(!held(&engine, &session, id).contains(&a), "A is counted");
-    assert!(!abandon_marked(&session, id, txid), "the mark stays");
-    assert!(
-        (session.hub.history.get(&id, &txid)).is_some_and(|e| !e.is_abandoned()),
-        "listed abandoned while its coin stays spent"
-    );
-    let extras = engine.block_on(session.tx_detail_extras(id, txid)).unwrap();
-    assert!(extras.can_abandon, "{extras:?}");
-    assert!(
-        sent_marks(&session, id).contains(&txid),
-        "its claim is gone"
-    );
-
-    let session = reopen(&engine, session);
-    assert!(record_stored(&session, id, txid), "swept at the next open");
-    assert!(!spendable(&engine, &session, id, a), "A is offered");
-    super::own_spend_disk_tests::start_spv(&engine, &session);
-    assert_eq!(
-        try_abandon(&engine, &session, id, txid).unwrap(),
-        BTreeSet::from([txid])
-    );
-    assert!(
-        (session.hub.history.get(&id, &txid)).is_some_and(|e| e.is_abandoned()),
-        "abandoned again"
-    );
-}
-
-/// #859: the same with the lock row stored verified: the payment stays
+/// An interrupted Abandon of a payment whose lock is stored: it stays
 /// locked, keeps its coin, and Abandon refuses it.
 #[test]
-fn an_interrupted_abandon_under_a_verified_lock_keeps_the_payment_locked() {
-    let (_dir, engine, session, id, payment, a) = interrupted_abandon_with_a_lock_row(true);
+fn an_interrupted_abandon_under_a_stored_lock_keeps_the_payment_locked() {
+    let (_dir, engine, session, id, payment, a) = interrupted_abandon_with_a_lock_row();
     let txid = payment.txid();
     assert!(record_stored(&session, id, txid), "the payment is swept");
     assert!(!spendable(&engine, &session, id, a), "A is offered");

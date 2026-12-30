@@ -8349,13 +8349,12 @@ fn a_stored_rival_in_a_replaced_block_does_not_free_a_locked_payments_other_coin
     );
 }
 
-/// Whether the wallet's store holds a verified InstantSend lock of `txid`.
+/// Whether the wallet's store holds an InstantSend lock of `txid`.
 fn stored_lock(session: &NetworkSession, id: WalletId, txid: Txid) -> bool {
     let conn = rusqlite::Connection::open(session.data_dir().join(crate::session::WALLET_DB_FILE))
         .unwrap();
     conn.query_row(
-        "SELECT count(*) FROM core_instant_locks WHERE wallet_id = ?1 AND txid = ?2 \
-         AND verified = 1",
+        "SELECT count(*) FROM core_instant_locks WHERE wallet_id = ?1 AND txid = ?2",
         rusqlite::params![&id.0[..], AsRef::<[u8]>::as_ref(&txid)],
         |r| r.get::<_, i64>(0),
     )

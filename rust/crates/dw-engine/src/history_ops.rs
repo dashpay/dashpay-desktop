@@ -509,10 +509,10 @@ pub(crate) fn persisted_txids(db_path: &Path) -> Result<TxListing, rusqlite::Err
     })
 }
 
-/// Verified lock rows with no record, their blob NULL when over `?1` bytes.
+/// Lock rows with no record, their blob NULL when over `?1` bytes.
 const LOCKS_WITHOUT_RECORD: &str = "SELECT l.wallet_id, l.txid, \
      CASE WHEN length(l.islock_blob) <= ?1 THEN l.islock_blob END \
-     FROM core_instant_locks l WHERE l.verified = 1 AND NOT EXISTS \
+     FROM core_instant_locks l WHERE NOT EXISTS \
      (SELECT 1 FROM core_transactions t WHERE t.wallet_id = l.wallet_id \
      AND t.txid = l.txid AND t.record_blob IS NOT NULL)";
 
@@ -563,23 +563,16 @@ pub(crate) fn txids_with_outputs_and_locks(
     let mut outputs = conn.prepare(
         "SELECT 1 FROM core_utxos WHERE wallet_id = ?1 AND substr(outpoint, 2, 32) = ?2 LIMIT 1",
     )?;
-    let mut locks = conn.prepare(
-        "SELECT max(verified = 1) FROM core_instant_locks WHERE wallet_id = ?1 AND txid = ?2",
-    )?;
+    let mut locks =
+        conn.prepare("SELECT 1 FROM core_instant_locks WHERE wallet_id = ?1 AND txid = ?2")?;
     let (mut with_outputs, mut locked) = (HashSet::new(), StoredLocks::default());
     for txid in txids {
         let key = rusqlite::params![wallet.0.as_slice(), AsRef::<[u8]>::as_ref(&txid)];
         if outputs.exists(key)? {
             with_outputs.insert(txid);
         }
-        match locks.query_row(key, |r| r.get::<_, Option<bool>>(0))? {
-            Some(true) => {
-                locked.verified.insert(txid);
-            }
-            Some(false) => {
-                locked.unverified.insert(txid);
-            }
-            None => {}
+        if locks.exists(key)? {
+            locked.verified.insert(txid);
         }
     }
     Ok((with_outputs, locked))
@@ -2849,11 +2842,10 @@ mod lock_row_tests {
         bincode::serde::encode_to_vec(lock, config).unwrap()
     }
 
-    /// A verified lock row with no record links its transaction to the
+    /// A lock row with no record links its transaction to the
     /// lock's inputs; one that doesn't decode, is over the store's size
     /// limit or has a malformed txid leaves its wallet's locks unread; one
-    /// with a record, an unverified one, and one naming another transaction
-    /// are skipped.
+    /// with a record and one naming another transaction are skipped.
     #[test]
     fn lock_rows_without_a_record_link_their_inputs_or_leave_locks_unread() {
         let dir = tempfile::tempdir().unwrap();
@@ -2861,7 +2853,7 @@ mod lock_row_tests {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(
             "CREATE TABLE core_transactions (wallet_id BLOB, txid BLOB, record_blob BLOB, height INTEGER);
-             CREATE TABLE core_instant_locks (wallet_id BLOB, txid BLOB, islock_blob BLOB, verified INTEGER);
+             CREATE TABLE core_instant_locks (wallet_id BLOB, txid BLOB, islock_blob BLOB);
              CREATE TABLE core_dropped_unsigned_spends (wallet_id BLOB, txid BLOB);",
         )
         .unwrap();
@@ -2871,33 +2863,27 @@ mod lock_row_tests {
             inputs: vec![OutPoint::new(parent, 0)],
             ..Default::default()
         };
-        let add_lock = |wallet: u8, t: Txid, blob: Vec<u8>, verified: bool| {
+        let add_lock = |wallet: u8, t: Txid, blob: Vec<u8>| {
             conn.execute(
-                "INSERT INTO core_instant_locks VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![
-                    [wallet; 32].as_slice(),
-                    t.as_byte_array().as_slice(),
-                    blob,
-                    verified
-                ],
+                "INSERT INTO core_instant_locks VALUES (?1, ?2, ?3)",
+                rusqlite::params![[wallet; 32].as_slice(), t.as_byte_array().as_slice(), blob],
             )
             .unwrap();
         };
-        add_lock(1, txid(10), encode(&lock(txid(10), txid(11))), true);
-        add_lock(1, txid(12), encode(&lock(txid(12), txid(13))), true);
+        add_lock(1, txid(10), encode(&lock(txid(10), txid(11))));
+        add_lock(1, txid(12), encode(&lock(txid(12), txid(13))));
         conn.execute(
             "INSERT INTO core_transactions VALUES (?1, ?2, x'00', 5)",
             rusqlite::params![[1u8; 32].as_slice(), txid(12).as_byte_array().as_slice()],
         )
         .unwrap();
-        add_lock(1, txid(14), encode(&lock(txid(14), txid(15))), false);
-        add_lock(1, txid(16), encode(&lock(txid(17), txid(18))), true);
-        add_lock(2, txid(20), vec![0xff; 8], true);
+        add_lock(1, txid(16), encode(&lock(txid(17), txid(18))));
+        add_lock(2, txid(20), vec![0xff; 8]);
         let mut oversize = encode(&lock(txid(30), txid(31)));
         oversize.resize(platform_wallet_storage::SIZE_LIMIT_BYTES + 1, 0);
-        add_lock(3, txid(30), oversize, true);
+        add_lock(3, txid(30), oversize);
         conn.execute(
-            "INSERT INTO core_instant_locks VALUES (?1, x'0102', ?2, 1)",
+            "INSERT INTO core_instant_locks VALUES (?1, x'0102', ?2)",
             rusqlite::params![[4u8; 32].as_slice(), encode(&lock(txid(40), txid(41)))],
         )
         .unwrap();

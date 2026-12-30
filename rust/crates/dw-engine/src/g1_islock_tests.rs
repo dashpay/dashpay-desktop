@@ -150,22 +150,18 @@ fn unvalidatable_lock(tx: &Transaction) -> InstantLock {
     }
 }
 
-/// The `verified` column of each of `wallet`'s lock rows for `txid`.
-fn lock_rows(session: &NetworkSession, wallet: WalletId, txid: &Txid) -> Vec<i64> {
+/// How many lock rows `wallet` has for `txid`.
+fn lock_rows(session: &NetworkSession, wallet: WalletId, txid: &Txid) -> i64 {
     let conn = rusqlite::Connection::open_with_flags(
         session.data_dir().join(WALLET_DB_FILE),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    let mut stmt = conn
-        .prepare("SELECT verified FROM core_instant_locks WHERE wallet_id = ?1 AND txid = ?2")
-        .unwrap();
-    stmt.query_map(
+    conn.query_row(
+        "SELECT count(*) FROM core_instant_locks WHERE wallet_id = ?1 AND txid = ?2",
         rusqlite::params![wallet.0.as_slice(), AsRef::<[u8]>::as_ref(txid)],
         |r| r.get(0),
     )
-    .unwrap()
-    .collect::<Result<_, _>>()
     .unwrap()
 }
 
@@ -423,8 +419,8 @@ fn settled_violations(
     let start = Instant::now();
     while start.elapsed() < SETTLE && (store.is_none() || shown.is_none()) {
         let locks = lock_rows(session, id, txid);
-        if store.is_none() && locks.contains(&1) {
-            store = Some(format!("lock rows (verified column) {locks:?}"));
+        if store.is_none() && locks > 0 {
+            store = Some(format!("{locks} lock rows"));
         }
         if shown.is_none() {
             shown = not_final_violation(&view(engine, session, id, txid));
@@ -512,7 +508,7 @@ fn assert_final(v: &View, amount: u64, what: &str) {
 }
 
 /// Control: the same harness and checks report a lock the wallet takes
-/// (handed to it directly, past dash-spv) as final, stored verified, live and
+/// (handed to it directly, past dash-spv) as final, stored, live and
 /// after a reopen; so each check above can fail.
 #[test]
 fn g1_engine_control_a_lock_the_wallet_takes_is_final() {
@@ -522,15 +518,13 @@ fn g1_engine_control_a_lock_the_wallet_takes_is_final() {
     spv.stop(&engine);
     super::instant_lock(&engine, &session, id, &tx);
     super::wait_stored_locked(&session, id, txid);
-    wait_until("a verified lock row", || {
-        lock_rows(&session, id, &txid) == [1]
-    });
+    wait_until("a lock row", || lock_rows(&session, id, &txid) == 1);
     assert_final(&view(&engine, &session, id, &txid), PAID, "live");
     let session = reopen(&engine, session);
     assert_eq!(
         lock_rows(&session, id, &txid),
-        [1],
-        "after reopen: the verified row"
+        1,
+        "after reopen: the lock row"
     );
     assert_final(&view(&engine, &session, id, &txid), PAID, "after reopen");
 }

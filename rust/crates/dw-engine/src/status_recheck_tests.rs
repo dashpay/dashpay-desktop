@@ -114,8 +114,8 @@ fn store_locks(session: &NetworkSession, id: WalletId, locks: &[AssetLockEntry])
 
 /// `tx`'s lock row; the persister stores every lock it is handed as
 /// verified, `verified = false` sets it as a pre-V023 row reads.
-fn store_lock_row(session: &NetworkSession, id: WalletId, tx: &Transaction, verified: bool) {
-    store_this_lock_row(session, id, tx, lock_of(tx), verified);
+fn store_lock_row(session: &NetworkSession, id: WalletId, tx: &Transaction) {
+    store_this_lock_row(session, id, tx, lock_of(tx));
 }
 
 fn store_this_lock_row(
@@ -123,7 +123,6 @@ fn store_this_lock_row(
     id: WalletId,
     tx: &Transaction,
     lock: InstantLock,
-    verified: bool,
 ) {
     store(
         session,
@@ -136,18 +135,6 @@ fn store_this_lock_row(
             ..Default::default()
         },
     );
-    if verified {
-        return;
-    }
-    let conn = rusqlite::Connection::open(session_dir(session).join(WALLET_DB_FILE)).unwrap();
-    let txid = tx.txid();
-    let changed = conn
-        .execute(
-            "UPDATE core_instant_locks SET verified = 0 WHERE wallet_id = ?1 AND txid = ?2",
-            rusqlite::params![id.0.as_slice(), AsRef::<[u8]>::as_ref(&txid)],
-        )
-        .unwrap();
-    assert_eq!(changed, 1);
 }
 
 fn record(tx: &Transaction, context: TransactionContext) -> TransactionRecord {
@@ -307,14 +294,13 @@ fn an_is_locked_asset_lock_without_a_verified_lock_or_block_waits_after_the_upgr
             asset_lock(&other, AssetLockStatus::InstantSendLocked),
         ],
     );
-    store_lock_row(&session, id, &unverified, false);
-    store_lock_row(&session, id, &verified, true);
+    store_lock_row(&session, id, &verified);
     // A later build stored a verified lock for it that its proof does not carry.
     let relocked = InstantLock {
         version: lock_of(&other).version.wrapping_add(1),
         ..lock_of(&other)
     };
-    store_this_lock_row(&session, id, &other, relocked, true);
+    store_this_lock_row(&session, id, &other, relocked);
     store_mined(&session, id, &mined);
 
     let session = reopen(&engine, session);
@@ -362,8 +348,7 @@ fn a_confirmed_sent_payment_without_a_verified_lock_or_block_is_pending_after_th
             TransactionContext::InstantSend(lock_of(&unverified)),
         ),
     );
-    store_lock_row(&session, id, &unverified, false);
-    store_lock_row(&session, id, &verified, true);
+    store_lock_row(&session, id, &verified);
     store_mined(&session, id, &mined);
 
     let session = reopen(&engine, session);

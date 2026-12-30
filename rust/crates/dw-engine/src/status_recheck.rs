@@ -261,7 +261,7 @@ fn mined(conn: &rusqlite::Connection, wallet: WalletId, txid: &Txid) -> rusqlite
     )
 }
 
-/// `txid`'s lock row stored as verified, when it names `txid`.
+/// `txid`'s stored lock, when it names `txid`.
 fn verified_lock(
     conn: &rusqlite::Connection,
     wallet: WalletId,
@@ -270,7 +270,7 @@ fn verified_lock(
     let blob: Option<Vec<u8>> = conn
         .query_row(
             "SELECT islock_blob FROM core_instant_locks \
-             WHERE wallet_id = ?1 AND txid = ?2 AND verified = 1",
+             WHERE wallet_id = ?1 AND txid = ?2",
             rusqlite::params![wallet.0.as_slice(), AsRef::<[u8]>::as_ref(txid)],
             |r| r.get(0),
         )
