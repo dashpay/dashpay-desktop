@@ -704,14 +704,31 @@ enum Refused {
 }
 
 /// A WalletConnect request ends by itself, when its time is up or the wallet
-/// locks: its app was told, so no sheet offers it again.
-fn check_still_asked(link: &ConnectLink) -> Result<(), engine::ConnectError> {
+/// locks: its app was told, so no sheet or quote offers it any longer.
+fn check_still_asked(
+    links: &crate::shell::links::ConnectLinks,
+    link_id: &str,
+) -> Result<(), AppError> {
     use crate::shell::links::ConnectReturnChannel::WalletConnect;
-    let declined = !link.started && link.answer == Some(dw_uri::connect::Status::Declined);
-    if declined && matches!(link.return_channel, WalletConnect(_)) {
-        return Err(engine::ConnectError::Stale);
+    let link = links.get(link_id).ok_or_else(unknown_link)?;
+    let over = !link.started && link.answer.is_some();
+    if over && matches!(link.return_channel, WalletConnect(_)) {
+        return Err(engine::ConnectError::Stale.into());
     }
     Ok(())
+}
+
+/// What `read` answers for a sheet or quote, unless the request ended before
+/// it or while it ran.
+async fn while_asked<T>(
+    links: &crate::shell::links::ConnectLinks,
+    link_id: &str,
+    read: impl Future<Output = Result<T, AppError>>,
+) -> Result<T, AppError> {
+    check_still_asked(links, link_id)?;
+    let read = read.await?;
+    check_still_asked(links, link_id)?;
+    Ok(read)
 }
 
 /// Records the status a refusal answers the app with, then passes it on.
@@ -802,15 +819,12 @@ commands! {
         let links = &state.shell.inbox.connect;
         wallet_scope(&links.get(&link_id).ok_or_else(unknown_link)?, &wallet_id)?;
         let link = links.show(&link_id).ok_or_else(unknown_link)?;
-        check_still_asked(&link)?;
-        let dashpay = state.dashpay(&wallet_id).await?;
-        let sheet = answered(
-            links,
-            &link_id,
-            &link,
-            Refused::ByRead,
-            dashpay.app_connect_sheet(link.uri.clone()).await,
-        )?;
+        let sheet = while_asked(links, &link_id, async {
+            let dashpay = state.dashpay(&wallet_id).await?;
+            let sheet = dashpay.app_connect_sheet(link.uri.clone()).await;
+            answered(links, &link_id, &link, Refused::ByRead, sheet)
+        })
+        .await?;
         Ok(sheet_of(sheet, &link))
     }
 
@@ -826,9 +840,12 @@ commands! {
         let links = &state.shell.inbox.connect;
         let link = links.get(&link_id).ok_or_else(unknown_link)?;
         wallet_scope(&link, &wallet_id)?;
-        let dashpay = state.dashpay(&wallet_id).await?;
-        let q = dashpay.app_connect_quote(link.uri.clone(), choice.into()).await;
-        let q = answered(links, &link_id, &link, Refused::ByRead, q)?;
+        let q = while_asked(links, &link_id, async {
+            let dashpay = state.dashpay(&wallet_id).await?;
+            let q = dashpay.app_connect_quote(link.uri.clone(), choice.into()).await;
+            answered(links, &link_id, &link, Refused::ByRead, q)
+        })
+        .await?;
         Ok(ConnectQuote {
             grant: crate::api::vault::GrantPurposeSpec::AppConnect {
                 max_credits: q.max_credits,

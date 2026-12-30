@@ -180,6 +180,49 @@ describe("SignFlow over fixture IPC", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it.each([true, false])("a request read while the wallet was locked is read again after the unlock (run out by then: %s)", async (stale) => {
+    const flow = await waitingFlow();
+    flow.setNetworkReady(true);
+    const real = backend.appSignSheet.bind(backend);
+    let release!: () => void;
+    const read = vi.spyOn(backend, "appSignSheet")
+      .mockImplementationOnce(() => new Promise((resolve) => { release = () => void real(FIXTURE_WALLET_ID, SIGN_LINKS.ok).then(resolve); }));
+    if (stale) read.mockRejectedValueOnce(err("sign.stale"));
+    flow.ensureLoaded();
+    flow.pause();
+    release();
+    await new Promise((done) => setTimeout(done, 20));
+    expect([flow.phase, flow.sheet]).toEqual(["loading", null]);
+    flow.resume();
+    await vi.waitFor(() => expect(flow.phase).toBe(stale ? "refused" : "sheet"));
+    expect([read.mock.calls.length, flow.canRetryLoad]).toEqual([2, false]);
+  });
+
+  it.each(["sheet", "signing", "broadcastFailed", "retrying", "done", "denied", "wrongWallet", "refused"] as const)("a lock leaves a request that is %s as it is", async (phase) => {
+    const { flow } = await open("ok");
+    const read = vi.spyOn(backend, "appSignSheet");
+    const { sheet } = flow;
+    flow.phase = phase;
+    flow.pause();
+    flow.setNetworkReady(false);
+    flow.setNetworkReady(true);
+    flow.ensureLoaded();
+    flow.resume();
+    expect([flow.phase, flow.sheet, read.mock.calls.length]).toEqual([phase, sheet, 0]);
+  });
+
+  it("a lock while Deny runs doesn't read the request again", async () => {
+    const flow = await waitingFlow();
+    const read = vi.spyOn(backend, "appSignSheet").mockRejectedValue(err("platform.timeout"));
+    flow.ensureLoaded();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    const denied = flow.deny();
+    flow.pause();
+    await denied;
+    flow.resume();
+    expect([read.mock.calls.length, flow.phase]).toEqual([1, "denied"]);
+  });
+
   it.each([true, false])("a read the locked wallet refused starts again after the unlock (network ready: %s)", async (ready) => {
     const flow = await waitingFlow();
     flow.setNetworkReady(ready);

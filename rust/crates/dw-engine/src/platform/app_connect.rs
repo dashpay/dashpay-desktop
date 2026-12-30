@@ -1241,7 +1241,9 @@ pub(crate) async fn sheet(
     };
     if unread && old() {
         let this = hex::encode(link.request.request_hash());
-        if !(records(session, wallet).await?.iter()).any(|r| r.request == this) {
+        let submitted = (records(session, wallet).await)
+            .map_or(true, |all| all.iter().any(|r| r.request == this));
+        if !submitted {
             return Err(ConnectError::Stale);
         }
     }

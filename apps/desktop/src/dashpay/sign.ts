@@ -193,9 +193,13 @@ export class SignFlow extends Model {
     this.changed();
   }
 
-  /** The sheet is gone (the wallet was locked): a read under way still ends, but none starts until `resume`. */
+  /** The sheet is gone (the wallet was locked): a first read under way counts no more, as the request can
+   * run out before the unlock. `resume` reads again. */
   pause() {
     this.#wait.pause();
+    if (this.phase !== "loading" || !this.#startedLoad || this.busy || this.#closed) return;
+    this.#loads++;
+    this.#wait.repeat();
   }
 
   resume() {
