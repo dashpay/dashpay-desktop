@@ -919,7 +919,7 @@ export function ConfirmSheet({
     const noneAbandoned = async (accepted: string[]) => {
       const to = [spec.recipient, ...spec.more].flatMap((r) => (isContact(r) ? [] : [r.address]));
       const one = (await b.abandonedPayments(walletId, to, null)).find((p) => p.arrived || !accepted.includes(p.txid));
-      if (one) throw { code: one.arrived ? SHIELDED_CODES.earlierArrived : SHIELDED_CODES.earlierOpen, message: "an earlier payment to them", data: { kind: "txid", txid: one.txid } } satisfies AppError;
+      if (one) throw { code: one.arrived ? SHIELDED_CODES.earlierArrived : SHIELDED_CODES.earlierOpen, message: "an abandoned payment stands in the way", data: { kind: "txid", txid: one.txid } } satisfies AppError;
     };
 
     if (spec.payee || (funding && spec.acceptEarlier)) {
