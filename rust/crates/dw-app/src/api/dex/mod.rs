@@ -339,7 +339,8 @@ fn explain_quote_refusal(err: AppError, direction: DexDirection, chain: &str) ->
         "no route available" => fail("No swap route is currently available for this amount."),
         "amount is too low" | "amount is too low for bridge" => fail("The amount is below the swap minimum."),
         "amount is too high" | "amount is too high for bridge" => fail("Amount is too large."),
-        _ if maya => fail(providers::MAYA_UNAVAILABLE),
+        reason if maya && (reason.is_empty() || reason.contains("halted") || reason.contains("paused")) => fail(providers::MAYA_UNAVAILABLE),
+        _ if maya => fail("No swap route is currently available for this amount."),
         "internal server error" | "deadline is not valid" => fail(providers::NEAR_UNAVAILABLE),
         _ => fail("NEAR Intents can't quote this swap right now. Try another amount or coin."),
     }
@@ -2642,10 +2643,19 @@ mod tests {
         let explain = |err| explain_quote_refusal(sell_quote_error(err), DexDirection::Sell, "BTC");
         for err in [
             maya("trading is halted, can't process swap"),
-            maya("No liquidity available"),
+            maya("Trading PAUSED"),
+            maya(" "),
             fail("Maya Protocol declined the request (HTTP 400)."),
         ] {
             assert_eq!(explain(err).message, providers::MAYA_UNAVAILABLE);
+        }
+        for err in [
+            maya("No liquidity available"),
+            maya("emit asset 104 less than price limit 120"),
+            maya("not enough asset to pay for fees"),
+            maya("generated memo too long for source chain"),
+        ] {
+            assert_eq!(explain(err).message, "No swap route is currently available for this amount.");
         }
         assert_eq!(explain(maya("try at least 20000")).message, "The minimum for this swap is 0.0002 DASH.");
         assert_eq!(explain(maya("bad destination address")).message, "That destination address isn't a valid Bitcoin address. Check it and try again.");

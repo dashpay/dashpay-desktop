@@ -22,6 +22,10 @@ const NEAR_JWT_ENV: &str = "DW_NEAR_INTENTS_JWT";
 const NEAR_TOKENS_ATTEMPTS: u32 = 3;
 const NEAR_TOKENS_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(8);
 
+fn access_denied(status: StatusCode) -> bool {
+    matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS)
+}
+
 #[derive(Clone)]
 pub(super) struct DexClients {
     client: Client,
@@ -124,9 +128,7 @@ impl DexClients {
         if status == StatusCode::TOO_MANY_REQUESTS {
             return Err(fail("NEAR Intents is busy. Wait a moment and try again."));
         }
-        if status.is_server_error() || status.is_redirection()
-            || matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS)
-        {
+        if access_denied(status) || status.is_server_error() || status.is_redirection() {
             return Err(fail(NEAR_UNAVAILABLE));
         }
         if !status.is_success() {
@@ -167,7 +169,7 @@ impl DexClients {
             .await
             .map_err(|_| fail("Could not reach Maya Protocol. Check your connection and try again."))?;
         let status = response.status();
-        if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+        if access_denied(status) || status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
             return Err(fail(MAYA_UNAVAILABLE));
         }
         let bytes = Self::read_body(response, INTERRUPTED).await?;
@@ -966,19 +968,24 @@ mod tests {
 
     #[test]
     fn an_invalid_deadline_does_not_suggest_changing_the_amount() {
-        let err = DexClients::near_decode::<Value>(StatusCode::BAD_REQUEST, br#"{"message":"deadline is not valid"}"#).unwrap_err();
-        let err = super::super::explain_quote_refusal(err, super::super::DexDirection::Buy, "BTC");
-        assert_eq!(err.message, NEAR_UNAVAILABLE);
+        for message in ["deadline is not valid", "deadline is not valid."] {
+            let body = serde_json::json!({ "message": message }).to_string();
+            let err = DexClients::near_decode::<Value>(StatusCode::BAD_REQUEST, body.as_bytes()).unwrap_err();
+            let err = super::super::explain_quote_refusal(err, super::super::DexDirection::Buy, "BTC");
+            assert_eq!(err.message, NEAR_UNAVAILABLE);
+        }
     }
 
     #[tokio::test]
-    async fn maya_rate_limits_and_outages_do_not_blame_the_swap() {
-        for status in [429, 500, 503] {
-            let (clients, server) = scripted("/pools", vec![Reply::Status(status, r#"{"error":"bad destination address"}"#)]);
-            let err = clients.maya_pools().await.unwrap_err();
-            assert_eq!(err.message, MAYA_UNAVAILABLE);
-            assert!(err.data.is_none());
-            assert_eq!(server.join().unwrap(), 1);
+    async fn maya_access_errors_rate_limits_and_outages_do_not_blame_the_swap() {
+        for status in [401, 403, 451, 429, 500, 503] {
+            for body in ["", r#"{"error":"bad destination address"}"#] {
+                let (clients, server) = scripted("/pools", vec![Reply::Status(status, body)]);
+                let err = clients.maya_pools().await.unwrap_err();
+                assert_eq!(err.message, MAYA_UNAVAILABLE, "{status}");
+                assert!(err.data.is_none());
+                assert_eq!(server.join().unwrap(), 1);
+            }
         }
     }
 

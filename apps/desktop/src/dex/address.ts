@@ -209,7 +209,12 @@ export function carriesMemo(raw: string): boolean {
   if (TAGGED_ADDRESS.test(address)) return true;
   // An Ethereum link's nonce only counts the payer's transactions, and `0x` is no data.
   const empty = (key: string, value: string) => value === "" || (scheme === "ethereum" && (key === "nonce" || (key === "data" && value === "0x")));
-  return params.some(([key, value]) => MEMO_PARAMS.has(memoKey(key)) && !empty(memoKey(key), value));
+  const hasMemo = ([key, value]: [string, string]) => MEMO_PARAMS.has(memoKey(key)) && !empty(memoKey(key), value);
+  if (params.some(hasMemo)) return true;
+  if (!raw.includes("%") || !scheme || !["xrp", "ripple", "xrpl"].includes(scheme)) return false;
+  // URLSearchParams has decoded each part, including any escaped delimiters in an XRP tag.
+  const query = params.map(([key, value]) => value ? `${key}=${value}` : key).join("&");
+  return splitLink(`?${query}`).params.some(hasMemo);
 }
 
 /** What names a coin in a link, by `memoKey`. Solana's `spl-token` is read with its link (`splMints`). */
@@ -581,6 +586,7 @@ export function payableAmong(texts: readonly string[], code: string): boolean {
   return texts.every((text) => {
     const other = detectExternalCrypto(text);
     if (other) return saysMore(match) || !saysMore(other) || addressKey(other.address) !== key;
+    if (match.chain === "XRP" && decoded(text).includes(match.address)) return false;
     if (linkRefusal(text) !== null) return addressesIn(text)?.includes(key) === false;
     // A link that can't be read at all, such as one that gives two recipients.
     return !(MEMO_SCHEMES.has(splitLink(text).scheme ?? "") && addressesIn(text)?.includes(key));
