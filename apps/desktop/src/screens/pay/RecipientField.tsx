@@ -164,8 +164,9 @@ export function RecipientField({
   const remoteReady = prefix === null || (lookup === prefix && !remote.isFetching && !remote.isPending);
   const retainMoreResults = networkLimit > NETWORK_LIMIT && remote.data !== undefined;
   const hits = !browsing && search !== "" && lookup === prefix && ((remoteReady && !remote.isError) || retainMoreResults) ? remote.data : undefined;
-  const networkHits = listing ? pickerHits(hits, listing, networkLimit === NETWORK_LIMIT ? NETWORK_SHOWN : networkLimit) : null;
-  const options = listing && !browsingWallets ? recipientSuggestions(listing, hits) : [];
+  const networkShownLimit = networkLimit === NETWORK_LIMIT ? NETWORK_SHOWN : networkLimit;
+  const networkHits = listing ? pickerHits(hits, listing, networkShownLimit) : null;
+  const options = listing && !browsingWallets ? recipientSuggestions(listing, hits, networkShownLimit) : [];
   const fallbackMatched = walletFallback || (addressFallback && options.length > 0);
   const listedWallets = browsingWallets || browsingAll ? wallets : browsingContacts ? (phone ? wallets : []) : matchedWallets;
   const recent = !disabled && browsingContacts ? (frequent.data ?? []) : [];
