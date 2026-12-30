@@ -2885,6 +2885,7 @@
   "giftCards.noMatches": "Nenhuma loja corresponde à sua busca.",
   "giftCards.noProducts": "Esta loja não tem cartões-presente em estoque no momento.",
   "giftCards.numberOfCards": "Quantidade de cartões",
+  "giftCards.offerEach": "Cerca de {total} por cartão",
   "giftCards.offerNotThisAmount": "Não vendido neste valor",
   "giftCards.offerTotal": "Você paga cerca de {total}",
   "giftCards.openSettings": "Abrir Configurações",

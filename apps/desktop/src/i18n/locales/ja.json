@@ -2885,6 +2885,7 @@
   "giftCards.noMatches": "検索に一致する加盟店はありません。",
   "giftCards.noProducts": "この加盟店には現在在庫のあるギフトカードがありません。",
   "giftCards.numberOfCards": "カードの枚数",
+  "giftCards.offerEach": "カードごとに約{total}",
   "giftCards.offerNotThisAmount": "この金額は販売していません",
   "giftCards.offerTotal": "支払い額は約{total}",
   "giftCards.openSettings": "設定を開く",
