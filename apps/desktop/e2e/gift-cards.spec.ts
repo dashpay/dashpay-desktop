@@ -1363,6 +1363,21 @@ for (const theme of THEMES)
     await expect(page.getByTestId("gift-order-ctx-order-1")).toHaveAttribute("aria-pressed", "false");
   });
 
+// Whose card it was says who the payment was with, which Home leaves out while balances are hidden (DP3-07 D8).
+test("Home names a gift card's store, but not while balances are hidden", async ({ page }) => {
+  await boughtFromCtx(page, "light");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("sidebar-home").click();
+  const txid = await page.evaluate(() => window.__dwFixture!.world.ctxGiftCards!.orders[0].txid);
+  const row = page.locator(`.page-overview button.tx-row[data-txid="${txid}"]`);
+  await expect(row).toContainText("Hudson Market");
+  await expect(row.locator("img.tx-gift-logo")).toBeVisible();
+  await page.getByTestId("toolbar-discreet").click();
+  await expect(row.locator(".tx-row-title")).toHaveText("Sent");
+  await expect(row.locator("img.tx-gift-logo")).toHaveCount(0);
+  expect(await row.evaluate((r) => r.outerHTML)).not.toContain("Hudson Market");
+});
+
 test("a gift card asked for from its payment while signed out of its seller opens after the sign-in", async ({ page }) => {
   await boughtFromCtx(page, "light", { out: true });
   await showCard(page);

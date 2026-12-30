@@ -41,6 +41,28 @@ test("a phone's Nearby finds the brand whose card pays at the store searched for
   await expect(page.getByTestId("explore-location")).not.toContainText("location");
 });
 
+test("a gift card's payment on a phone names the store and opens the card with its code", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("dw.giftCards.decided.mainnet", "1"));
+  await openPhone(page, "funded", "light", "&network=mainnet&giftCards=on");
+  await page.evaluate(() => {
+    const { world } = window.__dwFixture!;
+    const [{ rows, summary }] = world.wallets;
+    const paid = rows.find((r) => r.label === "Alice")!;
+    paid.label = null;
+    const saved = (world.ctxGiftCards ??= { account: { kind: "signedOut" }, pendingEmail: null, orders: [], nextOrderId: 1 });
+    saved.account = { kind: "signedIn", email: "ctx@example.invalid" };
+    saved.orders.push({ id: "ctx-order-1", walletId: summary.walletId, merchantName: "Hudson Market", cents: 2500, status: "fulfilled", invoice: null, request: null, txid: paid.txid, paymentUnknown: false, createdAt: 1, expiresAt: 0, paid: true, redeemHost: null });
+    window.__dwFixture!.shellCommand({ kind: "navigate", route: "activity" });
+  });
+  const row = page.locator("button.tx-row", { hasText: "Hudson Market" });
+  await expect(row).toContainText("Gift card");
+  await row.tap();
+  await expect(page.getByTestId("tx-detail-gift-card")).toContainText("$25.00 · CTX");
+  await page.getByTestId("tx-detail-view-gift-card").tap();
+  await expect(page.getByTestId("gift-redeem-code")).toBeVisible();
+  await expect(page.getByTestId("tx-detail-gift-card")).toHaveCount(0);
+});
+
 test("Stores names My gift cards on a phone, a row of a tap's size", async ({ page }) => {
   await ctxStores(page);
   const row = page.getByTestId("explore-my-cards");
