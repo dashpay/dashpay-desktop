@@ -1676,6 +1676,20 @@ impl NetworkSession {
         EngineError::NetworkNotOpen(self.network.to_string())
     }
 
+    /// `read`, dropped where it stands once the session's gate closes: a close
+    /// does not wait for it (#3242). Only for a read that shows something and
+    /// that the next start makes again.
+    pub(crate) async fn unless_closed<T>(
+        &self,
+        read: impl Future<Output = T>,
+    ) -> Result<T, EngineError> {
+        tokio::select! {
+            biased;
+            () = self.gate.until_closed() => Err(self.not_open()),
+            read = read => Ok(read),
+        }
+    }
+
     /// Whether `wait`, a lock's proof wait, proves it before the session's
     /// gate closes: a close does not wait for it, and ends it unproved.
     pub(crate) async fn proved_unless_closed<E>(
