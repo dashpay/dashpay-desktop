@@ -886,9 +886,24 @@ test("every sellable catalog asset reaches its destination step with and without
   await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
   await page.getByTestId("sidebar-swap").click();
   await page.getByTestId("dex-start-sell").click();
-  const ids = await page.evaluate(() => window.__dwFixture!.world.dexAssets!.filter((asset) => asset.supportsSell && !asset.halted).map((asset) => asset.id));
-  const all = ids;
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.dexAssets?.length ?? 0)).toBeGreaterThan(0);
   const base = await page.evaluate(() => window.__dwFixture!.world.dexAssets!.map((asset) => ({ ...asset })));
+  const syntheticUnknown = {
+    id: "UNKNOWN.UNKNOWN",
+    symbol: "UNK",
+    name: "Unknown chain coin",
+    chain: "UNKNOWN",
+    chainName: "Unknown",
+    decimals: 8,
+    priceUsd: 1,
+    nearAssetId: "nep141:unknown.fixture",
+    mayaAssetId: null,
+    supportsBuy: false,
+    supportsSell: true,
+    halted: false,
+    exampleAddress: null,
+  };
+  const all = [...base.filter((asset) => asset.supportsSell && !asset.halted).map((asset) => asset.id), syntheticUnknown.id];
   const chooseAllCoin = async (id: string) => {
     await page.getByTestId("dex-asset-fold").click();
     const showAll = page.getByTestId("dex-picker-show-all");
@@ -897,21 +912,16 @@ test("every sellable catalog asset reaches its destination step with and without
   };
   const failures: string[] = [];
   for (const withExample of [true, false]) {
-    await page.evaluate(({ base, withExample }) => {
-      window.__dwFixture!.world.dexAssets = base.map((asset) => ({
+    await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
+    await expect(page.getByTestId("sidebar-swap")).toBeVisible();
+    await page.evaluate(({ base, syntheticUnknown, withExample }) => {
+      window.__dwFixture!.world.dexAssets = [...base, syntheticUnknown].map((asset) => ({
         ...asset,
         exampleAddress: withExample ? asset.exampleAddress : null,
       }));
-    }, { base, withExample });
-    if (!withExample) {
-      await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
-      await expect(page.getByTestId("sidebar-swap")).toBeVisible();
-      await page.evaluate((base) => {
-        window.__dwFixture!.world.dexAssets = base.map((asset) => ({ ...asset, exampleAddress: null }));
-      }, base);
-      await page.getByTestId("sidebar-swap").click();
-      await page.getByTestId("dex-start-sell").click();
-    }
+    }, { base, syntheticUnknown, withExample });
+    await page.getByTestId("sidebar-swap").click();
+    await page.getByTestId("dex-start-sell").click();
     for (const id of all) {
       try {
         await chooseAllCoin(id);
@@ -926,6 +936,7 @@ test("every sellable catalog asset reaches its destination step with and without
         await expect(page.getByTestId("dex-sell-next-dest")).toBeEnabled({ timeout: 5_000 });
         await page.getByTestId("dex-sell-next-dest").click();
         await page.getByTestId("dex-sell-flow").getByRole("button", { name: "Back", exact: true }).click();
+        await expect(page.getByTestId("dex-sell-amount")).toHaveValue("0.1");
       } catch (error) {
         failures.push(`${id} (${withExample ? "example" : "no example"}): ${error instanceof Error ? error.message : String(error)}`);
         if (await page.getByTestId("dex-sell-flow").count()) {

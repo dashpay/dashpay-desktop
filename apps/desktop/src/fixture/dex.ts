@@ -249,21 +249,6 @@ const FIXTURE_ASSETS: DexAsset[] = [
     halted: false,
     exampleAddress: "EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c",
   },
-  {
-    id: "UNKNOWN.UNKNOWN",
-    symbol: "UNK",
-    name: "Unknown chain coin",
-    chain: "UNKNOWN",
-    chainName: "Unknown",
-    decimals: 8,
-    priceUsd: 1,
-    nearAssetId: "nep141:unknown.fixture",
-    mayaAssetId: null,
-    supportsBuy: false,
-    supportsSell: true,
-    halted: false,
-    exampleAddress: null,
-  },
 ];
 
 type DexState = {
