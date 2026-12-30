@@ -501,11 +501,11 @@ export const PAY_INCOMPLETE = en.pay.incomplete;
 export const PAY_INCOMPLETE_CONTACT = en.pay.incompleteContact;
 export const PAY_CHECKING = en.pay.checking;
 
-/** The form a payment is drafted in: an address and an amount, or a picked contact and an amount. */
-export type PayForm = "address" | "contact";
+/** What an incomplete form asks for: an address and an amount, only the amount (`contact`), or only whom to pay (`recipient`). */
+export type PayForm = "address" | "contact" | "recipient";
 
-/** What an incomplete form still needs: the contact form has no address to ask for. */
-export const incompleteText = (form: PayForm) => (form === "contact" ? t("pay.incompleteContact") : t("pay.incomplete"));
+/** What an incomplete form still needs. */
+export const incompleteText = (form: PayForm) => t(form === "contact" ? "pay.incompleteContact" : form === "recipient" ? "pay.incompleteRecipient" : "pay.incomplete");
 
 /** Why a payment cannot be reviewed yet (P15): the first field problem the form shows, then the
  * draft's own, then whether it is still incomplete or being checked; `null` once it can. */
