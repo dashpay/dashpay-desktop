@@ -39,6 +39,9 @@ use crate::{EngineError, NetworkSession, WalletId};
 pub(crate) const ASK_PREFIX: &str = "abandoned-ask:";
 const RECIPIENT_PREFIX: &str = "paid-to:";
 
+/// Kept in place of a [`Recipient`]: one of the contacts or usernames.
+const SOMEBODY: &str = "?";
+
 /// The mark of what is still to be said of the abandoned payment `txid`
 /// ([`Said`]).
 pub(crate) fn ask_key(txid: Txid) -> String {
@@ -101,6 +104,10 @@ impl Said {
 /// Tests: a mark isn't stored.
 #[cfg(all(test, debug_assertions))]
 pub(crate) const MARK_FAULT: &str = "abandoned.mark";
+
+/// Tests: whom a payment is to isn't stored.
+#[cfg(all(test, debug_assertions))]
+pub(crate) const RECIPIENT_FAULT: &str = "abandoned.recipient";
 
 /// The payments `accept_earlier` names, by txid.
 pub(crate) fn accepted(txids: &[String]) -> Result<Vec<Txid>, PlatformError> {
@@ -277,7 +284,7 @@ async fn found(
             let rows = db.settings_with_prefix_lossy(&scope, key)?;
             Ok((rows.into_iter())
                 .find(|(found, _)| found == key)
-                .map(|(_, value)| value.unwrap_or_else(|| "?".into())))
+                .map(|(_, value)| value.unwrap_or_else(|| SOMEBODY.into())))
         };
         (txids.into_iter())
             .map(|txid| {
@@ -502,29 +509,36 @@ async fn say(
 }
 
 /// Keeps whom the payment `txid` to `address` is to, before it is sent, sealed
-/// as the wallet's other private details are. A failure never refuses it.
+/// as the wallet's other private details are, or else that it is to one of the
+/// contacts or usernames ([`SOMEBODY`]). An error where neither is stored: it
+/// must not be sent then.
 pub(crate) async fn keep_recipient(
     session: &NetworkSession,
     wallet: WalletId,
     txid: Txid,
     identity: &str,
     address: &str,
-) {
+) -> Result<(), EngineError> {
     let vault = session.vault().clone();
     let recipient = Recipient {
         identity: identity.to_owned(),
         address: address.to_owned(),
     };
-    let kept = session
+    session
         .appdb_op(move |db| {
             let (scope, key) = (wallet.to_string(), recipient_key(&txid.to_string()));
-            let sealed = shielded_metadata::seal(&vault, &scope, &key, &recipient)?;
-            db.set_setting_durable(&scope, &key, Some(&sealed))
+            let store = |value: &str| {
+                #[cfg(all(test, debug_assertions))]
+                db.fault_point(RECIPIENT_FAULT, dw_appdb::fault::Stage::Before)?;
+                db.set_setting_durable(&scope, &key, Some(value))
+            };
+            let sealed = shielded_metadata::seal(&vault, &scope, &key, &recipient);
+            sealed.and_then(|sealed| store(&sealed)).or_else(|error| {
+                tracing::warn!(%txid, %error, "whom a payment is to was not kept");
+                store(SOMEBODY)
+            })
         })
-        .await;
-    if let Err(error) = kept {
-        tracing::warn!(%txid, %error, "whom a payment is to was not kept");
-    }
+        .await
 }
 
 impl NetworkSession {
@@ -585,6 +599,8 @@ pub(crate) async fn left(
     };
     let txid = tx.txid();
     (session.hub.history).with_wallet(wallet, |h| h.mark_abandoned(&[(txid, tx)]));
-    keep_recipient(session, wallet, txid, identity, &to.to_string()).await;
+    let to = to.to_string();
+    let kept = keep_recipient(session, wallet, txid, identity, &to);
+    kept.await.unwrap();
     txid
 }

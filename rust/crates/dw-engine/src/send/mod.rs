@@ -921,17 +921,18 @@ impl NetworkSession {
     }
 
     /// Keeps the contact or username that the payment `txid` pays, about to be
-    /// sent: the first of its recipients, `records`.
+    /// sent: the first of its recipients, `records`. An error: not to be sent.
     async fn keep_recipient(
         &self,
         wallet: WalletId,
         txid: dashcore::Txid,
         asks: &Asks,
         records: &[RecipientRecord],
-    ) {
+    ) -> Result<(), EngineError> {
         if let (Some(identity), Some((address, ..))) = (&asks.to.identity, records.first()) {
-            abandoned_payment::keep_recipient(self, wallet, txid, identity, address).await;
+            abandoned_payment::keep_recipient(self, wallet, txid, identity, address).await?;
         }
+        Ok(())
     }
 }
 
@@ -2864,7 +2865,7 @@ impl TxDraft {
                 if let Ok(txid) = prepared.summary.txid.parse() {
                     (self.session)
                         .keep_recipient(self.wallet_id, txid, asks, &prepared.records)
-                        .await;
+                        .await?;
                 }
                 Some((paying, past))
             }
