@@ -130,10 +130,6 @@ function app(wd: WebDriver) {
     }
     throw new Error(`${id} took ${lengths.join(", ")} characters, not ${text.length}`);
   };
-  const clickText = async (css: string, text: string) => {
-    for (const el of await wd.findAll(css)) if ((await wd.text(el)).trim() === text) return void (await wd.click(el));
-    throw new Error(`no ${css} reads the expected text`);
-  };
   /** The real engine through the app's own IPC: its answer, or its error's code. */
   const invoke = async <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => {
     const r = await wd.scriptAsync<{ ok?: T; err?: string }>(
@@ -144,7 +140,7 @@ function app(wd: WebDriver) {
     if (r.err !== undefined) throw new Error(`${command}: ${r.err}`);
     return r.ok as T;
   };
-  return { launch, texts, attr, retype, enterSecret, clickText, invoke };
+  return { launch, texts, attr, retype, enterSecret, invoke };
 }
 
 type App = ReturnType<typeof app>;
@@ -168,7 +164,7 @@ async function createWallet(wd: WebDriver, a: App, passphrase: string): Promise<
   await wd.press(tid("onboarding-phrase-continue"));
   await wd.waitFor(tid("onboarding-verifyPhrase"), "the verify step");
   const positions = (await a.texts(`${tid("verify-slot")} .verify-slot-label`)).map((l) => Number(l.replace("Word ", "")) - 1);
-  for (const p of positions) await a.clickText(tid("verify-chip"), words[p]!);
+  for (const p of positions) await wd.pressFree(tid("verify-chip"), words[p]!, "an asked word");
   await wd.waitFor(tid("onboarding-done"), "Done after the last chip");
   await wd.press(tid("onboarding-open"));
   await wd.waitFor(tid("hero"), "the Overview of wallet E");
