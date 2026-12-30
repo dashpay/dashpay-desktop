@@ -151,6 +151,75 @@ fn refuses_a_schema_newer_than_this_build() {
     });
 }
 
+/// A 1.0.x release's file, stopped after any of its own migrations: refused
+/// before a store opens, in the words for a version that can't be upgraded.
+#[test]
+fn refuses_a_release_1_0_store() {
+    for last in 21..=27 {
+        let f = fixture("v0.1.0");
+        write_history(&f, 20);
+        let conn = Connection::open(f.wallet()).unwrap();
+        for (version, name) in crate::fork::RELEASE_1_0_HISTORY {
+            if *version <= last {
+                conn.execute(
+                    "INSERT INTO refinery_schema_history VALUES (?1, ?2, 'x', '1')",
+                    (version, name),
+                )
+                .unwrap();
+            }
+        }
+        drop(conn);
+        refused(&f, |e| {
+            matches!(e, StoreUpgradeError::ForkStoreUnsupported { .. })
+                && crate::copy::RefusedCause::of(e)
+                    == Some(crate::copy::RefusedCause::ForkUnsupported)
+        });
+        let prepared = crate::prepare_with(&f.net, build(), now()).unwrap();
+        assert!(prepared.snapshot.is_none() && prepared.restored.is_none());
+    }
+}
+
+#[test]
+fn refuses_a_history_that_is_not_this_builds() {
+    let f = fixture("v0.1.0");
+    write_history(&f, 20);
+    exec(
+        &f.wallet(),
+        "INSERT INTO refinery_schema_history VALUES (21, 'something_else', 'x', '1')",
+    );
+    refused(&f, |e| {
+        matches!(
+            e,
+            StoreUpgradeError::SchemaHistoryMismatch { version: 21, .. }
+        )
+    });
+}
+
+#[test]
+fn accepts_a_history_that_stops_before_the_numbers_part() {
+    let f = fixture("v0.1.0");
+    write_history(&f, 20);
+    assert!(matches!(
+        precheck_with(&f.net, build()).unwrap(),
+        Precheck::NotForked
+    ));
+}
+
+/// Replaces the fixture's history with this build's own up to `last`, and
+/// drops the fork history.
+fn write_history(f: &Fixture, last: i64) {
+    let conn = Connection::open(f.wallet()).unwrap();
+    conn.execute_batch("DROP TABLE dw_fork_schema_history; DELETE FROM refinery_schema_history")
+        .unwrap();
+    for m in build().embedded().iter().filter(|m| m.version <= last) {
+        conn.execute(
+            "INSERT INTO refinery_schema_history VALUES (?1, ?2, 'x', ?3)",
+            (m.version, &m.name, &m.checksum),
+        )
+        .unwrap();
+    }
+}
+
 #[test]
 fn refuses_a_wal_only_fork_v4_row_through_the_locked_check() {
     let f = fixture("v0.1.0");

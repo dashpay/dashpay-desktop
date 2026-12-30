@@ -100,7 +100,17 @@ pub(crate) fn classify(conn: &Connection, adopters: &Adopters) -> Result<Classif
         }));
     }
     if !has_fork {
-        return Ok(Classification::NotForked);
+        return Ok(match history_mismatch(&history, adopters) {
+            Some(_) if fork::wrote_release_1_0(history.iter().map(|r| (r.version, &*r.name))) => {
+                let versions = history
+                    .iter()
+                    .filter_map(|r| u32::try_from(r.version).ok())
+                    .collect();
+                Classification::Refuse(StoreUpgradeError::ForkStoreUnsupported { versions })
+            }
+            Some(refusal) => Classification::Refuse(refusal),
+            None => Classification::NotForked,
+        });
     }
     if has_retired_history {
         return Ok(mismatch(fork::FORK_HISTORY_RETIRED));

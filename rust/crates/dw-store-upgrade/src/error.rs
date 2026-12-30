@@ -6,7 +6,8 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 pub enum StoreUpgradeError {
     /// The fork history holds a version set no published build wrote, or one
-    /// whose adopting migration this build lacks (Q78 R4). File unchanged.
+    /// whose adopting migration this build lacks (Q78 R4), or the file is a
+    /// 1.0.x release's, which this build can't convert. File unchanged.
     #[error("fork store versions {versions:?} are not supported by this build")]
     ForkStoreUnsupported { versions: BTreeSet<u32> },
 

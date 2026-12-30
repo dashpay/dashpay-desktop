@@ -68,6 +68,24 @@ pub(crate) const PRE_HISTORY_V19_NAMES: &[&str] = &[
     "contact_external_account_reference",
 ];
 
+/// The migrations releases 1.0.x recorded in refinery's own history under
+/// numbers that name other migrations upstream.
+pub(crate) const RELEASE_1_0_HISTORY: &[(i64, &str)] = &[
+    (21, "core_transaction_accounting"),
+    (22, "core_locked_outpoints"),
+    (23, "instant_lock_verified"),
+    (24, "core_address_pool_retired"),
+    (25, "core_block_spends"),
+    (26, "core_dismissed_txids"),
+    (27, "profile_address_encoding"),
+];
+
+/// Whether `history` past version 20 is what a 1.0.x release recorded.
+pub(crate) fn wrote_release_1_0<'a>(history: impl Iterator<Item = (i64, &'a str)>) -> bool {
+    let later: Vec<_> = history.filter(|(version, _)| *version > 20).collect();
+    !later.is_empty() && RELEASE_1_0_HISTORY.starts_with(&later)
+}
+
 pub(crate) const PUBLISHED_PINS: &str = include_str!("../data/published-pins.md");
 
 /// The fork version sets of every published desktop build, read from
