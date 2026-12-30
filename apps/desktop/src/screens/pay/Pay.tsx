@@ -1018,17 +1018,17 @@ export function Pay({
   const formGone = (card && !sheets.held) || (held && !contactReading);
   const reading = contactReading || (userChecking && !card);
   const wasReading = useRef(false);
-  // An amount being typed as an answer takes the form away is not kept half typed; the form starts at the amount again.
+  // An amount typed before an answer that takes the form away goes with it; the form starts at the amount again.
   useLayoutEffect(() => {
     const cutOff = wasReading.current && formGone;
     wasReading.current = reading;
     if (!cutOff) return;
-    const typing = amountCaret.current !== null && amountOrigin.current === "user" && amount.fiat.value !== textBefore.current;
+    const typed = amountOrigin.current === "user" && amount.fiat.value !== textBefore.current;
     amountCaret.current = null;
     focusAmountFirst.current = true;
     // Read again by itself, it is waited for where the answer stands: the form doesn't come and go.
     setReread(true);
-    if (!typing) return;
+    if (!typed) return;
     amountOrigin.current = "none";
     rawAmount.fiat.clear(true);
   });

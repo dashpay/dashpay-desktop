@@ -46,9 +46,9 @@ test("while a username is looked up the form stays, says so, and offers no Revie
   await expect(page.getByTestId("pay-continue")).toBeEnabled();
 });
 
-test("every key typed while a username is looked up stays, whenever the answer comes", async ({ page }) => {
-  await open(page);
-  for (let typed = 0; typed <= AMOUNT.length; typed++) {
+for (let typed = 0; typed <= AMOUNT.length; typed++)
+  test(`every key typed while a username is looked up stays: the answer comes after ${typed}`, async ({ page }) => {
+    await open(page);
     await checking(page);
     await type(page, AMOUNT.slice(0, typed));
     await free(page);
@@ -57,11 +57,7 @@ test("every key typed while a username is looked up stays, whenever the answer c
     await expect(amount(page)).toHaveValue(AMOUNT);
     await expect(amount(page)).toBeFocused();
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
-    await amount(page).fill("");
-    await page.getByTestId("pay-recipient-clear").click();
-    await expect(field(page)).toBeFocused();
-  }
-});
+  });
 
 test("a link pasted and the amount typed at once: the name is found and read while the keys come", async ({ page }) => {
   await open(page);
@@ -103,6 +99,18 @@ test("nobody to pay: half an amount doesn't come back with the next recipient, o
   await expect(page.getByTestId("pay-found-name")).toBeVisible();
   await page.getByTestId("pay-found-back").click();
   await expect(amount(page)).toHaveValue(AMOUNT);
+});
+
+test("nobody to pay: an amount typed meanwhile doesn't wait for the next recipient, also when the user had gone on from it", async ({ page }) => {
+  await open(page, "nothing");
+  await checking(page);
+  await type(page, AMOUNT);
+  await page.getByTestId("pay-from-core").getByRole("radio").check();
+  await free(page);
+  await expect(page.getByTestId("pay-found-name")).toBeVisible();
+  await page.getByTestId("pay-found-back").click();
+  await expect(field(page)).toBeFocused();
+  await expect(amount(page)).toHaveValue("");
 });
 
 test("a read that fails says so, and reading again from there keeps the card until the answer", async ({ page }) => {
