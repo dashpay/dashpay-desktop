@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { createUnsignedFromDetails, fixtureUrl, fontsReady, openConfirmDetails, openPaySection, trackPageErrors } from "./helpers";
+import { createUnsignedFromDetails, fixtureUrl, fontsReady, openConfirmDetails, openPaySection, trackPageErrors, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
 
 // A window's payment review shows the payment alone: how the fee was set, the coins and Create unsigned open from
@@ -15,6 +15,7 @@ async function form(page: Page, amount = "1.5", scenario = "funded") {
   await page.getByTestId("toolbar").waitFor();
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(PAYEE);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill(amount);
   return errors;
 }

@@ -420,6 +420,7 @@ async function sendOutside(page: Page) {
   await dashWalletHolds(page, 0);
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(BTC);
+  await expect(page.getByTestId("pay-continue-dex")).toBeVisible();
   await expect(page.getByTestId("pay-from-auto-balance")).toHaveText("1.24 DASH");
 }
 
@@ -431,6 +432,17 @@ test("on Send, a refused Max goes with the balance it was asked of", async ({ pa
   await expect(page.locator("main")).toContainText("is still confirming");
   await pick(page, "shielded");
   await expect(page.getByTestId("pay-continue-dex")).toBeEnabled();
+});
+
+test("on Send, a balance picked before the address of another chain is entered stays picked", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
+  await expect(page.getByTestId("sidebar-home")).toBeVisible();
+  await page.getByTestId("sidebar-pay").click();
+  await pick(page, "core");
+  await page.getByTestId("pay-address").fill(BTC);
+  await page.getByTestId("pay-amount").fill("0.5");
+  await expect(page.getByTestId("pay-continue-dex")).toBeEnabled();
+  await expect(page.getByTestId("pay-from-core").locator("input")).toBeChecked();
 });
 
 test("on Send, the payment after one handed to Swap starts on any balance again", async ({ page }) => {

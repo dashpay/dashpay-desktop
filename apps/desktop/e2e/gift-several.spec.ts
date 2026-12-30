@@ -200,6 +200,8 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("gift-purchase-pane")).toContainText("Up to 4 in one order");
     await page.getByTestId("gift-quantity-more").click();
     await expect(summary).toContainText("$90.00");
+    await expect(page.getByTestId("gift-offer-piggy")).toContainText("About $45.00 per card");
+    await expect(page.getByTestId("gift-offer-ctx")).toContainText("About $47.50 per card");
     await shot(page, theme, "15-two-at-theirs");
     await page.getByTestId("gift-quantity-less").click();
     await expect(summary).toContainText("$44.50");
@@ -273,6 +275,25 @@ for (const theme of THEMES) {
     for (let i = 0; i < 3; i += 1) await expect(page.getByTestId(`gift-card-${i}`)).toContainText(`Card ${i + 1} of 3`);
   });
 }
+
+test("a missing card is looked for every ten seconds, however often the order was read before", async ({ page }) => {
+  test.slow();
+  await openCard(page, "light");
+  await page.evaluate(() => void (window.__dwFixture!.world.giftCardsSent = 1));
+  await page.getByTestId("gift-amount-2500").click();
+  await page.getByTestId("gift-quantity-more").click();
+  await page.getByTestId("gift-quote-submit").click();
+  await pay(page);
+  await expect(page.getByTestId("gift-cards-to-come")).toContainText("Cards here: 1 of 2");
+  const reads = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "gift_card_details").length);
+  for (let i = 0; i < 31; i += 1) {
+    const before = await reads();
+    await page.getByRole("button", { name: "Refresh order" }).click();
+    await expect.poll(reads).toBeGreaterThan(before);
+  }
+  await page.evaluate(() => void (window.__dwFixture!.world.giftCardsSent = undefined));
+  await expect(page.getByTestId("gift-card-1")).toContainText("Card 2 of 2", { timeout: 40_000 });
+});
 
 test("the number of cards, the offer of several and their review fit in every language", async ({ page }) => {
   test.slow();

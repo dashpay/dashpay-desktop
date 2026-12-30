@@ -503,6 +503,10 @@ pub enum EarlierState {
     Unconfirmed,
     /// Platform or the pool gave no proved answer in time.
     Unchecked,
+    /// It arrived, and the user was told that it hadn't, or might not have:
+    /// the next payment to its Shielded address, or to its username's, is
+    /// refused and says so, until they saw that (`answer_earlier_payment`).
+    Arrived,
 }
 
 /// What the user said of a payment, and when (UNIX seconds).

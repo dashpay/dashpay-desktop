@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./base";
-import { trackPageErrors } from "../helpers";
+import { trackPageErrors, sendFromDash } from "../helpers";
 import { MAIN_PHRASE } from "../../src/fixture/vault";
 import { confirmSend, fromMore, horizontalOverflow, openActivity, openPhone, settle, tab } from "./phone";
 
@@ -89,6 +89,7 @@ test("send: the money button, an address and amount, review, sent", async ({ pag
   await page.getByTestId("money-send").tap();
   await expect(page.getByTestId("compact-title")).toHaveText("Send");
   await page.getByRole("combobox", { name: "Send to" }).fill(ADDRESS);
+  await sendFromDash(page);
   const amount = page.getByTestId("pay-amount");
   await amount.fill("0.25");
   // A phone types amounts on the app's keypad, not the OS keyboard.

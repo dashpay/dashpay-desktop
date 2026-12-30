@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { fixtureUrl, trackPageErrors } from "./helpers";
+import { fixtureUrl, trackPageErrors, sendFromDash } from "./helpers";
 
 // Who a person is, beside the name they chose: `@username`, or the short identity id while they have
 // none or it is not known yet, on every surface that names someone. The fixture's `dashpay-same-names`:
@@ -66,6 +66,7 @@ test("the Pay list, the chosen payee and Review say who is paid", async ({ page 
   expect(await people(page, "pay-picker-row")).toEqual(expect.arrayContaining([["bob", GRACE], ["Bob Builder", ERIN]]));
   await page.getByTestId("pay-picker-row").filter({ hasText: ERIN }).click();
   await expect(page.getByTestId("pay-payee")).toContainText(`Bob Builder${ERIN}`);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.1");
   await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();
   await expect(page.getByTestId("pay-confirm-contact").locator(".pay-payee-names")).toHaveText(`Bob Builder${ERIN}`);

@@ -87,11 +87,13 @@ function useDenominations(): (catalog: ProviderCatalog, currency: string) => str
 
 /** Every provider that sells this merchant, side by side; picking one re-quotes with it. An offer
  * that does not sell the chosen amount cannot be picked. */
-export function ProviderOfferPicker({ catalogs, offers, selected, cents, currency, disabled, onSelect }: {
+export function ProviderOfferPicker({ catalogs, offers, selected, cents, several, currency, disabled, onSelect }: {
   catalogs: readonly ProviderCatalog[];
   offers: readonly ProviderOffer[];
   selected: ProviderId;
   cents: number | null;
+  /** More than one card is chosen: each price is said to be one card's. */
+  several?: boolean;
   currency: string;
   disabled?: boolean;
   onSelect: (provider: ProviderId) => void;
@@ -137,7 +139,7 @@ export function ProviderOfferPicker({ catalogs, offers, selected, cents, currenc
               <span className="gift-offer-values">{denominations(catalog, currency)}</span>
               {unavailable && <span className="gift-offer-values">{t("giftCards.offerNotThisAmount")}</span>}
               {offer && offer.paymentCents !== null && (
-                <span className="gift-offer-total">{t("giftCards.offerTotal", { total: formatMoney(offer.paymentCents, currency) })}</span>
+                <span className="gift-offer-total">{t(several ? "giftCards.offerEach" : "giftCards.offerTotal", { total: formatMoney(offer.paymentCents, currency) })}</span>
               )}
             </span>
           </label>

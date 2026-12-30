@@ -247,6 +247,8 @@ export const giftCards = {
   joinToBuy: "Sign in for its price",
   offerNotThisAmount: "Not sold at this amount",
   offerTotal: "You pay about {total}",
+  /** In place of `offerTotal` when the buyer chose several cards: what one of them costs at this seller. */
+  offerEach: "About {total} per card",
   ctx: {
     provider: "Gift cards from CTX",
     checkingAccount: "Checking CTX sign-in…",

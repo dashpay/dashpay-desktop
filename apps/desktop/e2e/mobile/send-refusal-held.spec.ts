@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { openPhone, settle } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // Each takes 20 to 30 s on a loaded runner: the slow budget, not the 30 s default.
 test.slow();
@@ -52,6 +53,7 @@ for (const [width, height, scale] of SIZES)
     await page.getByTestId("money-send").tap();
     await page.getByTestId("pay-address").fill(ADDRESS);
     await page.getByTestId("compact-title").tap();
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").tap().catch(() => undefined);
     await page.getByTestId("amount-keypad").waitFor();
 

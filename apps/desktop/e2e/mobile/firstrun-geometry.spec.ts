@@ -3,6 +3,7 @@ import { MAIN_PHRASE, PREFIX_END_PHRASE } from "../../src/fixture/vault";
 import { box, expectOnePad, expectSameCentre, expectStacked, expectTarget, firstLine } from "./geometry";
 import { fromMore, openPhone, settle } from "./phone";
 import { enterPin, FIXTURE_PIN_DIGITS as PIN } from "./pin";
+import { sendFromDash } from "../helpers";
 
 // The design audit's first-run and PIN entries (A-39…A-46, A-60…A-64, A-71), each held to the
 // audit's own measurement: one pad everywhere a PIN is typed, centred groups, reserved lines.
@@ -112,6 +113,7 @@ test.describe("A-42: one PIN pad wherever a PIN is typed", () => {
     await page.getByTestId("tab-money").tap();
     await page.getByTestId("money-send").tap();
     await page.getByTestId("pay-address").fill("XNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.25");
     await page.getByTestId("pay-fee-line").waitFor();
     await page.getByTestId("pay-continue").tap();

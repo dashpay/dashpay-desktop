@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { authorize, fixtureUrl, FUNCTIONAL_THEMES, openConfirmDetails, trackPageErrors, type Theme, openPaySection } from "./helpers";
+import { authorize, fixtureUrl, FUNCTIONAL_THEMES, openConfirmDetails, trackPageErrors, type Theme, openPaySection, sendFromDash } from "./helpers";
 import { checkArea, PSEUDO, type AreaCheck } from "./pseudo";
 import { PAYEE } from "./wallet";
 
@@ -35,6 +35,7 @@ async function filled(page: Page, theme: Theme, lang: string, broadcast?: string
   if (broadcast) await world(page, `(w) => (w.send.broadcast = "${broadcast}")`);
   await page.getByTestId("pay-address").fill(PAYEE);
   await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.5");
   await page.getByTestId("pay-fee-line").waitFor();
 }
@@ -63,6 +64,7 @@ async function platform(page: Page, theme: Theme, lang: string) {
   await toAddress(page, theme, lang);
   await page.getByTestId("pay-address").fill(PLATFORM_PAYEE);
   await page.getByTestId("platform-send-intro").waitFor();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-fee-line").waitFor();
 }
@@ -78,6 +80,7 @@ const STATES: State[] = [
     open: async (page, theme, lang) => {
       await toAddress(page, theme, lang);
       await page.getByTestId("pay-address").fill("not an address");
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").fill("0.000001");
       await expect(page.getByTestId("pay-address")).toHaveAttribute("aria-invalid", "true");
     },
@@ -88,6 +91,7 @@ const STATES: State[] = [
     data: ADDRESSES,
     open: async (page, theme, lang) => {
       await filled(page, theme, lang);
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").fill("abc");
       await expect(page.getByTestId("pay-amount")).toHaveAttribute("aria-invalid", "true");
     },
@@ -155,6 +159,7 @@ const STATES: State[] = [
         f.emit({ kind: "coinJoin", network: f.world.launch.network.dirName, walletId: wallet.summary.walletId });
       })()`);
       await page.getByTestId("pay-address").fill(PAYEE);
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").fill("1.05");
       await openPaySection(page, "pay-more-options");
       await page.getByTestId("coin-choice-mixed").check();
@@ -198,6 +203,7 @@ const STATES: State[] = [
     data: [...CONTACTS, /^[\p{Nd}.,]+ t?DASH$/u],
     open: async (page, theme, lang) => {
       await contactForm(page, theme, lang);
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").fill("0.02");
       await page.getByTestId("pay-fee-line").waitFor();
     },
@@ -208,6 +214,7 @@ const STATES: State[] = [
     data: CONTACTS,
     open: async (page, theme, lang) => {
       await contactForm(page, theme, lang);
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").fill("0.02");
       await confirm(page);
     },

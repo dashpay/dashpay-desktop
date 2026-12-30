@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "./base";
 import { confirmSend, fromMore, giftSignInOnPhone, leaveAndReturn, openGiftOnPhone, openPhone, settle } from "./phone";
 import { noShielded } from "./fixtureCoins";
+import { sendFromDash } from "../helpers";
 
 // Send's result on a phone opens in its review's place (components/sheetMorph.ts): it starts at the review's
 // top, no slide in from the bottom, and travels to its own height in 200 ms while what it says fades in. Its
@@ -28,6 +29,7 @@ async function review(page: Page, size: { width: number; height: number; scale?:
     await page.getByTestId("shortcut-send").tap();
     await page.getByTestId("pay-address").fill(ADDRESS);
     await page.getByTestId("compact-title").tap();
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").tap();
     for (const k of "0.1") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
     await page.getByTestId("pay-continue").tap();

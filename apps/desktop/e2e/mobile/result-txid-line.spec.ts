@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { openPhone, settle } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // A payment's result on a phone reads its facts as review rows (B2-29), but its transaction id is not who is paid:
 // it keeps main's one line, its middle elided past its room, with the whole id as its title and as what Copy copies.
@@ -21,6 +22,8 @@ async function result(page: Page, project: string, scale: number, broadcast: str
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill(ADDRESS);
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").tap();

@@ -21,8 +21,8 @@ async function shot(page: Page, theme: Theme, name: string) {
 
 test.slow();
 
-/** Hudson Market's card open to buy, signed in to PiggyCards; `products`: what it sells there. */
-async function openCard(page: Page, theme: Theme, products?: GiftCardProduct[]) {
+/** Hudson Market's card open to buy, signed in to PiggyCards; `products`: what it sells there; `ctx`: CTX sells it too. */
+async function openCard(page: Page, theme: Theme, products?: GiftCardProduct[], ctx = false) {
   await stubMapTiles(page);
   await openPhone(page, "funded", theme, "&network=mainnet");
   if (products) await page.evaluate((p) => void (window.__dwFixture!.world.giftCardProducts = p), products);
@@ -31,6 +31,12 @@ async function openCard(page: Page, theme: Theme, products?: GiftCardProduct[]) 
   await page.getByTestId("compact-back").tap();
   await fromMore(page, "explore-spend");
   await giftSignInOnPhone(page);
+  if (ctx) {
+    await fromMore(page, "settings-advanced");
+    await page.getByTestId("settings-gift-cards-ctx").check();
+    await page.getByTestId("compact-back").tap();
+    await fromMore(page, "explore-spend");
+  }
   await openGiftOnPhone(page, "hudson market");
 }
 
@@ -103,6 +109,20 @@ for (const theme of THEMES) {
     await expect(cutShort).toContainText("Cards here: 1 of 2.");
     await cutShort.scrollIntoViewIfNeeded();
     await shot(page, theme, "08-cancelled-with-one");
+  });
+
+  test(`with several cards chosen, each seller's price is said to be one card's (${theme})`, async ({ page }) => {
+    const card = { name: "Hudson Market", min: null, max: null, maxQuantity: 5, instantDelivery: true };
+    await openCard(page, theme, [{ ...card, id: 31, values: [5000], discountBps: 1050 }], true);
+    await page.getByTestId("gift-amount-5000").tap();
+    const piggy = page.getByTestId("gift-offer-piggy");
+    await expect(piggy).toContainText("You pay about $44.75");
+    await page.getByTestId("gift-quantity-more").tap();
+    await expect(page.getByTestId("gift-summary")).toContainText("$89.50");
+    await piggy.scrollIntoViewIfNeeded();
+    await shot(page, theme, "09-price-of-one");
+    await expect(piggy).toContainText("About $44.75 per card");
+    await expect(page.getByTestId("gift-offer-ctx")).toContainText("About $47.50 per card");
   });
 }
 

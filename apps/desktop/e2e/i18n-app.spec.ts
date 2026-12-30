@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme, sendFromDash } from "./helpers";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 import { checkArea, PSEUDO } from "./pseudo";
 
@@ -120,6 +120,7 @@ export const STATES: Record<string, State> = {
       await toolbar(page);
       await payToAddress(page);
       await page.getByTestId("pay-amount-toggle").click();
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").fill("10.00");
       await expect(page.getByTestId("pay-amount-other")).toContainText(/\p{Nd}/u);
     },
@@ -131,6 +132,7 @@ export const STATES: Record<string, State> = {
       await toolbar(page);
       await payToAddress(page);
       await page.getByTestId("pay-amount-toggle").click();
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").fill("1.2.3");
       await page.locator(".form-problem, .field-error").first().waitFor();
     },
@@ -150,6 +152,7 @@ export const STATES: Record<string, State> = {
     go: async (page) => {
       await toolbar(page);
       await payToAddress(page);
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").fill("0.00001");
       await expect(page.getByTestId("pay-continue")).toBeEnabled();
       await page.getByTestId("pay-continue").click();

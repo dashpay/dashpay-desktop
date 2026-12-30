@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { SendRouteView } from "../../api/generated/types";
 import { fakeVault } from "../../tools/testApi";
 import { appError } from "../../onboarding/testWorld";
-import { autoRefusalText, finishCap, refusesFigures, routeErrorText, routeOpen, routeProgress, routeText, routeWaitsForSync, SendRouteFlow, type SendRouteApi } from "./sendRouteFlow";
+import { routeOpen } from "../../api/pending";
+import { autoRefusalText, finishCap, refusesFigures, routeErrorText, routeProgress, routeText, routeWaitsForSync, SendRouteFlow, type SendRouteApi } from "./sendRouteFlow";
 
 const view = (state: SendRouteView["state"], source: SendRouteView["source"] = "platform"): SendRouteView => ({
   id: "r1",

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./base";
-import { fixtureUrl } from "../helpers";
+import { fixtureUrl, sendFromDash } from "../helpers";
 import { horizontalOverflow, openPhone, settle } from "./phone";
 
 // The money screens' second design round on a phone: the amount is a display (no field box, the unit
@@ -30,6 +30,8 @@ async function openSend(page: Page, os: "ios" | "android" = "ios") {
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill(ADDRESS);
   await expect(page.getByTestId("amount-keypad")).toBeVisible();
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
 }
 
 const key = async (page: Page, keys: string) => {

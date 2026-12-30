@@ -1916,7 +1916,7 @@ duffs: number | null, state: EarlierState, };
 /**
  * What an earlier payment asks before a new one.
  */
-export type EarlierState = "finish" | "syncing" | "warn" | "unconfirmed" | "unchecked";
+export type EarlierState = "finish" | "syncing" | "warn" | "unconfirmed" | "unchecked" | "arrived";
 
 /**
  * Whether an identity may send a contact request to another.

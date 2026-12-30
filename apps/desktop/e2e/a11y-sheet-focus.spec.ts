@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { FIXTURE_PASSPHRASE, type World } from "../src/fixture/scenarios";
-import { armed, fixtureUrl, fontsReady, trackPageErrors } from "./helpers";
+import { armed, fixtureUrl, fontsReady, trackPageErrors, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
 
 // H-05: focus never leaves an open modal sheet, with the keyboard alone, whatever in it has focus:
@@ -60,6 +60,7 @@ async function unlock(page: Page) {
 async function review(page: Page) {
   await page.evaluate((address) => window.__dwFixture!.deliverLinks([{ kind: "pay", uri: { address, amount: 50_000_000, label: null, message: null, memo: null }, username: null }]), PAYEE);
   await expect(page.getByTestId("pay-amount")).toHaveValue("0.50");
+  await sendFromDash(page);
   const next = page.getByTestId("pay-continue");
   await expect(next).toBeEnabled();
   await tabTo(page, next);

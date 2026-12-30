@@ -12,6 +12,7 @@ const base: FromInputs = {
 };
 const address = { ...base, directAddress: true };
 
+// Only for a form Shielded can't pay: another is left to the wallet, Shielded first (sendFunds.ts).
 describe("defaultSource", () => {
   it("starts on a funded Dash wallet", () => {
     expect(defaultSource(fromRows({ ...address, coreDuffs: 5e8, mixedDuffs: 2e8, mixedAvailable: 2e8 }), undefined, null)).toEqual({ source: "core", by: "fallback" });
@@ -29,15 +30,13 @@ describe("defaultSource", () => {
     expect(defaultSource(fromRows({ ...address, coreDuffs: 0, shielded: 19.4e8, platform: 0, recipientPool: "platform" }), "platform", null)).toEqual({ source: "platform", by: "recipient" });
   });
 
-  it("never starts a Dash address on Shielded by itself, even when only Shielded holds funds", () => {
+  it("is never Shielded itself for a Dash address: there it can't pay, or the wallet chooses", () => {
     expect(defaultSource(fromRows({ ...address, coreDuffs: 0, shielded: 19.4e8, platform: 4e7, dest: "core" }), undefined, null, true)).toEqual({ source: "core", by: "fallback" });
     // Picked, it stays: the user unshields to the address on purpose.
     expect(defaultSource(fromRows({ ...address, coreDuffs: 0, shielded: 19.4e8 }), undefined, "shielded")).toEqual({ source: "shielded", by: "user" });
   });
 
-  it("never starts a contact payment on Shielded when it is the only live funded source", () => {
-    // Shielded is not a live contact source in this build. Inject it as one, and as the only source
-    // that holds funds, so the funded walk is the thing that refuses it.
+  it("is never Shielded itself for a contact either, though only it holds funds", () => {
     const live = new Set<PaySource>(["shielded"]);
     const rows = fromRows({ ...base, coreDuffs: 0, shielded: 19.4e8, platform: 0, live });
     expect(rows.find((r) => r.source === "shielded")).toMatchObject({ reason: null, duffs: 19.4e8 });

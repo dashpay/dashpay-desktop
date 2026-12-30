@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { openPhone } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // A phone's payment review keeps the recipient's address to one line (AddressLine): the line first
 // shrinks to fit, so at the default text size a standard 34-character address is drawn whole on every
@@ -21,6 +22,7 @@ export async function phoneReview(page: Page) {
   await page.getByTestId("pay-address").fill(ADDRESS);
   await page.getByTestId("compact-title").tap();
   await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap().catch(() => undefined);
   for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();
