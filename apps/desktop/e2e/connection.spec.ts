@@ -10,9 +10,9 @@ async function reading(page: Page, connectedPeers: number, advance = 0, tipHeigh
 }
 
 test("Home clears its offline warning after sync proves a peer is connected", async ({ page }) => {
-  await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { value: false }));
+  await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { configurable: true, value: false }));
   await page.goto(fixtureUrl("funded", "light"));
-  await expect(page.getByTestId("hero-sync-line")).toHaveText("No connection");
+  await expect(page.getByTestId("hero-sync-line")).toHaveText("");
   await reading(page, 9);
   await expect(page.getByTestId("hero-sync-line")).toHaveText("");
 });
@@ -36,8 +36,9 @@ test("an offline event wins over lingering peers until a new header or peer arri
 });
 
 test("stored headers do not prove a connection, while a peer that joins does", async ({ page }) => {
-  await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { value: false }));
+  await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { configurable: true, value: false }));
   await page.goto(fixtureUrl("funded", "light"));
+  await network(page, false);
   await expect(page.getByTestId("hero-sync-line")).toHaveText("No connection");
   await page.evaluate(() => {
     const { world, emit } = window.__dwFixture!;

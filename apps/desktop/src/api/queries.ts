@@ -1041,9 +1041,8 @@ export function useWalletCatchUp(walletId: string) {
 // Whether the device is online, heard from the window's start: a change before a screen that reads
 // it mounts is not lost.
 let deviceOnline = typeof navigator === "undefined" || navigator.onLine !== false;
-const deviceListeners = new Set<() => void>();
 const networkListeners = new Set<() => void>();
-let networkOnline = device.info.mobile ? true : deviceOnline;
+let networkOnline = deviceOnline;
 let networkGeneration = 0;
 const networkRuns = new WeakMap<object, { generation: number; last: NetworkEvidence; proven: boolean }>();
 const networkLast = new WeakMap<object, NetworkEvidence>();
@@ -1051,8 +1050,7 @@ if (typeof window !== "undefined") {
   const heard = (online: boolean) => () => {
     deviceOnline = online;
     networkGeneration += 1;
-    networkOnline = device.info.mobile ? true : online;
-    for (const l of deviceListeners) l();
+    networkOnline = online;
     for (const l of networkListeners) l();
   };
   window.addEventListener("online", heard(true));
@@ -1061,11 +1059,6 @@ if (typeof window !== "undefined") {
 const subscribeNetwork = (l: () => void) => {
   networkListeners.add(l);
   return () => void networkListeners.delete(l);
-};
-
-const subscribeDevice = (l: () => void) => {
-  deviceListeners.add(l);
-  return () => void deviceListeners.delete(l);
 };
 
 function setNetworkOnline(online: boolean) {
@@ -1089,12 +1082,13 @@ function observeNetworkEvidence(owner: object, sync: SyncStatus) {
   networkLast.set(owner, evidence);
   if (device.info.mobile || deviceOnline) {
     networkRuns.delete(owner);
-    if (deviceOnline && !device.info.mobile) setNetworkOnline(true);
+    if (deviceOnline) setNetworkOnline(true);
     return;
   }
   const run = networkRuns.get(owner);
   if (!run || run.generation !== networkGeneration) {
-    const next = { generation: networkGeneration, last: evidence, proven: previous ? networkProofSince(previous, evidence) : false };
+    const initialProof = networkGeneration === 0 && evidence.running && evidence.connectedPeers > 0;
+    const next = { generation: networkGeneration, last: evidence, proven: previous ? networkProofSince(previous, evidence) || initialProof : initialProof };
     networkRuns.set(owner, next);
     if (next.proven) setNetworkOnline(true);
     return;
@@ -1108,9 +1102,7 @@ function observeNetworkEvidence(owner: object, sync: SyncStatus) {
 
 /** The device is offline without sync proof, or SPV has run with no peer for `NO_PEERS_MS`. */
 export function useNoConnection(sync: SyncStatus | null | undefined): boolean {
-  const systemOnline = useSyncExternalStore(subscribeDevice, () => deviceOnline, () => true);
-  const correctedOnline = useNetworkOnline();
-  const online = device.info.mobile ? systemOnline : correctedOnline;
+  const online = useNetworkOnline();
   const since = useRef<number | null>(null);
   const now = Date.now();
   since.current = noPeersSince(sync, since.current, now);
