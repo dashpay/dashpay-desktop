@@ -7,7 +7,7 @@
 //! the inputs) → [`TxDraft::broadcast`] or [`TxDraft::abandon`].
 //!
 //! Funds and reservations go through platform-wallet's
-//! `CoreWallet::finalize_transaction_with_options` with the planned inputs
+//! `CoreWallet::finalize_transaction_with_chosen_inputs` with the planned inputs
 //! seeded and funding in reservation-only mode, so key-wallet reserves
 //! exactly the planned coins and the build can be released owner-guarded.
 //!
@@ -2458,12 +2458,11 @@ impl TxDraft {
         }
         let signed = wallet
             .core()
-            .finalize_transaction_with_options(
+            .finalize_transaction_with_chosen_inputs(
                 r.builder(&change_address),
                 &SEND_FUNDING_SOURCES,
                 0,
                 &signer,
-                true,
             )
             .await
             .map_err(finalize_failure)?;

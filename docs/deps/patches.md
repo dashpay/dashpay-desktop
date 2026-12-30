@@ -20,8 +20,8 @@ grep -o 'source = "git+[^"]*"' rust/Cargo.lock | sort -u   # incl. transitive
 
 | Dependency | Pin | Upstream it contains | Fork-only work | Drop plan |
 |---|---|---|---|---|
-| 8 crates of `dashpay/platform` | `PastaPastaPasta/platform` branch `desktop/v5.2`, rev `0691887481` | `v5.2-dev` at `ff10d89da0` (2026-12-30) | 6 topics, plus the rust-dashcore pin (§1) | File or merge each topic, then pin `v5.2-dev` or its release |
-| 5 crates of `dashpay/rust-dashcore` (+ repeats in 3 crates) | `PastaPastaPasta/rust-dashcore` branch `desktop/0.48`, rev `5e2aa892eb` | `dev` at `7f95a0d48` (version `0.48.0`, not tagged) | 6 topics (§2) | Merge #1602 and #1768, settle the other four |
+| 8 crates of `dashpay/platform` | `PastaPastaPasta/platform` branch `desktop/v5.2`, rev `f53ba8ab8f` | `v5.2-dev` at `ff10d89da0` (2026-12-30) | 10 topics, plus the rust-dashcore pin (§1) | File or merge each topic, then pin `v5.2-dev` or its release |
+| 5 crates of `dashpay/rust-dashcore` (+ repeats in 3 crates) | `PastaPastaPasta/rust-dashcore` branch `desktop/0.48`, rev `dd6a3bb18e` | `dev` at `334d23f789` (version `0.48.0`, not tagged) | 6 topics (§2) | Merge #1602 and #1768, settle the other four |
 | `grovedb-commitment-tree` (dev-dependency) | `dashpay/grovedb` tag `v7.1.0` | The tag Platform pins too | None, not a fork | Follow Platform's grovedb pin (§3) |
 | `tools/drive-disconnect-fee-probe` | The app's Platform pin | Same as the app | None of its own | Manual tool with a CI pin check (§4) |
 | `tools/trust-spike/pin` and `tools/trust-spike/dev` | upstream platform `bc41f1bc23`, upstream rust-dashcore `40268cc040` and `c19973abb0` | Plain upstream commits | None, no forks | Frozen research probes (§5) |
@@ -34,9 +34,9 @@ There are no Cargo `[patch]` sections and no pnpm patches in the tree.
 `rust/Cargo.toml` takes `platform-wallet`, `platform-wallet-storage`,
 `dash-sdk`, `dpp`, `dash-context-provider`, `drive`,
 `rs-sdk-trusted-context-provider` and `platform-encryption` at rev
-`0691887481cf896d32a6d5d444af0586b44c9751`. None of them is published on
+`f53ba8ab8f03f5f85fd5b13357f88a226810f01c`. None of them is published on
 crates.io in this form. The branch is `v5.2-dev` with the
-topics on top, so `git log ff10d89da0..0691887481` is the whole difference:
+topics on top, so `git log ff10d89da0..f53ba8ab8f` is the whole difference:
 
 | Topic | Commit | Upstream status |
 |---|---|---|
@@ -46,8 +46,11 @@ topics on top, so `git log ff10d89da0..0691887481` is the whole difference:
 | Record block spends, so that a coin a block spent stays spent | `edbdb85877`, `c01fb50334`, `3e1791659c` | Not filed |
 | Keep the spent mark of a coin delivered again | `921c31dd05` | Not filed. Rest of [#5792](https://github.com/dashpay/platform/pull/5792), of which [#6847](https://github.com/dashpay/platform/pull/6847) merged the larger part |
 | Spend Shielded tokens with a caller-held keyset | `053a9b1946` | Open PR [#8176](https://github.com/dashpay/platform/pull/8176) |
+| Tests of the last fork for behaviour upstream has too | `8e97c1a0b7` | Not filed |
 | Add a deleted wallet again in the same session | `eeac7d3817` | Open PR [#8197](https://github.com/dashpay/platform/pull/8197) |
-| Take rust-dashcore from the desktop branch | `440e078759` | Integration only |
+| Ignore a stored InstantSend lock that names another transaction | `222aad34bb` | Not filed |
+| Let a host spend coins it picked before they are final | `a9b4665eab` | To be filed |
+| Take rust-dashcore from the desktop branch | `440e078759`, `f53ba8ab8f` | Integration only |
 
 The storage topics keep three tables of their own: `core_block_spends`,
 `core_block_spends_migrated` and `core_dismissed_txids`. The library creates
@@ -60,14 +63,14 @@ process.
 
 ## 2. Fork of `dashpay/rust-dashcore`
 
-Rev `5e2aa892ebdd73aeeeef10d7a8c0ccaf19aa6de4` is named in `rust/Cargo.toml`
+Rev `dd6a3bb18e9fcedaabec4a618896f2075884b121` is named in `rust/Cargo.toml`
 (`dashcore`, `key-wallet`, `key-wallet-manager`, `dash-spv`, `dashcore-rpc`)
 and in the manifests of `dw-compat`, `dw-message` and `dw-uri`, so that each
 takes its own feature set. The Platform branch pins the same rev: a second
 source would put every dashcore type in the graph twice.
 
 The branch is a merge of upstream's `dev` into our topics.
-`git diff 7f95a0d48..5e2aa892eb` is the whole difference:
+`git diff 334d23f789..dd6a3bb18e` is the whole difference:
 
 | Topic | Upstream status |
 |---|---|
