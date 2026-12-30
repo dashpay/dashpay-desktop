@@ -68,6 +68,31 @@ test("a gift card's payment on a phone names the store and opens the card with i
   await expect(page.getByTestId("tx-detail-gift-card")).toHaveCount(0);
 });
 
+test("a phone's Activity finds a gift card's payment by its store, on a page not loaded yet too", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("dw.giftCards.decided.mainnet", "1"));
+  await openPhone(page, "large", "light", "&network=mainnet&giftCards=on");
+  const txids = await page.evaluate(() => {
+    const { world } = window.__dwFixture!;
+    const [{ rows, summary }] = world.wallets;
+    // Two payments the page has not loaded, and one of another store; the user named one of them.
+    const sent = rows.filter((r) => r.category === "sent").slice(300, 500);
+    const paid = [sent[0], sent[50], sent[100]];
+    paid.forEach((r, i) => (r.label = i === 1 ? "Birthday present" : "CTX"));
+    const saved = (world.ctxGiftCards ??= { account: { kind: "signedOut" }, pendingEmail: null, orders: [], nextOrderId: 1 });
+    ["Hudson Market", "Hudson Market", "Corner Roast Coffee"].forEach((merchantName, i) =>
+      saved.orders.push({ id: `ctx-order-${i}`, walletId: summary.walletId, merchantName, cents: 2500, status: "fulfilled", invoice: null, request: null, txid: paid[i].txid, paymentUnknown: false, createdAt: 1, expiresAt: 0, paid: true, redeemHost: null }),
+    );
+    return paid.map((r) => r.txid);
+  });
+  await tab(page, "activity");
+  await expect(page.getByTestId("tx-list").locator("button.tx-row").first()).toBeVisible();
+  await expect(page.locator(`button.tx-row[data-txid="${txids[0]}"]`)).toHaveCount(0);
+  await page.getByTestId("tx-search").fill("hudson");
+  await expect(page.getByTestId("tx-footer")).toHaveText("2 transactions");
+  await expect(page.locator(`button.tx-row[data-txid="${txids[0]}"]`)).toContainText("Hudson Market");
+  await expect(page.locator(`button.tx-row[data-txid="${txids[1]}"]`)).toContainText("Birthday present");
+});
+
 test("a gift card whose seller is off says so on a phone, and is there on the way back once the seller is on", async ({ page }) => {
   await boughtOnPhone(page);
   await page.keyboard.press("Escape");

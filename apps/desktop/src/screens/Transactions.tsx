@@ -39,6 +39,7 @@ import { Page } from "./Routes";
 import { ownShieldedRows, typesSeen, useOfferedTypes } from "../history/activityTypes";
 import { useCoinJoinStatus } from "../coinjoin/queries";
 import { historySearchTooLong } from "../history/filter";
+import { giftCardTxids } from "../history/giftCardSearch";
 
 const PAGE_SIZE = 200;
 const SEARCH_DEBOUNCE_MS = 250;
@@ -97,8 +98,10 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
   const range = useMemo(() => dateRange(date, clock()), [date, clock, day]);
   // List mode always shows the newest first (it groups by day); Table mode sorts.
   const order = mode === "table" ? sort : "newestFirst";
+  const giftCards = useGiftCardPayments(walletId);
+  const textTxids = useMemo(() => giftCardTxids(giftCards, text), [giftCards, text]);
   // Query keys are hashed structurally, so a fresh filter object per render is fine.
-  const filter: HistoryFilter = { categories: category.categories, text: text || null, sort: order, ...range, ...(minAmount ? { minAmount } : {}) };
+  const filter: HistoryFilter = { categories: category.categories, text: text || null, ...(textTxids.length > 0 ? { textTxids } : {}), sort: order, ...range, ...(minAmount ? { minAmount } : {}) };
   // "Shielded" lists Shielded's own records alone: it reads no Core page.
   const shieldedOnly = category.shielded;
   const history = useHistory(walletId, filter, PAGE_SIZE, !shieldedOnly);
@@ -116,7 +119,6 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
     const routed = routeFilter ? all.filter(keepRow(routeFilter)) : all;
     return tax === "all" ? routed : routed.filter((r) => keepTax(r));
   }, [shieldedOnly, history.data, routeFilter, shielded.data, shieldedStatus.data, payouts.data, tax, notes.data]);
-  const giftCards = useGiftCardPayments(walletId);
   const dexOrdersQuery = useDexOrders(walletId, network.kind === "mainnet");
   const amountMask = useUi((s) => s.discreet) ? shown.masked() : null;
   const dexOrders = useMemo(() => dexOrdersByTxid(dexOrdersQuery.data?.map((o) => orderShown(o, amountMask))), [dexOrdersQuery.data, amountMask]);

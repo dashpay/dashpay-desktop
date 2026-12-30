@@ -1385,6 +1385,37 @@ for (const theme of THEMES)
     await expect(page.getByTestId("gift-order-ctx-order-1")).toHaveAttribute("aria-pressed", "false");
   });
 
+// The history doesn't hold the store, and pages: the search reaches a payment it has not loaded, and counts right.
+test("Activity's search finds a gift card's payment by its store, on a page not loaded yet too", async ({ page }) => {
+  await page.goto(fixtureUrl("large", "light", "&network=mainnet&giftCards=on"));
+  await expect(page.getByTestId("sidebar-activity")).toBeVisible();
+  const txids = await page.evaluate(() => {
+    const { world } = window.__dwFixture!;
+    const [{ rows, summary }] = world.wallets;
+    // Two payments the page has not loaded, and one of another store; the user named one of them.
+    const sent = rows.filter((r) => r.category === "sent").slice(300, 500);
+    const paid = [sent[0], sent[50], sent[100]];
+    paid.forEach((r, i) => (r.label = i === 1 ? "Birthday present" : "CTX"));
+    const saved = (world.ctxGiftCards ??= { account: { kind: "signedOut" }, pendingEmail: null, orders: [], nextOrderId: 1 });
+    ["Hudson Market", "Hudson Market", "Corner Roast Coffee"].forEach((merchantName, i) =>
+      saved.orders.push({ id: `ctx-order-${i}`, walletId: summary.walletId, merchantName, cents: 2500, status: "fulfilled", invoice: null, request: null, txid: paid[i].txid, paymentUnknown: false, createdAt: 1, expiresAt: 0, paid: true, redeemHost: null }),
+    );
+    return paid.map((r) => r.txid);
+  });
+  await page.getByTestId("sidebar-activity").click();
+  await expect(page.getByTestId("tx-list").locator("button.tx-row").first()).toBeVisible();
+  for (const txid of txids) await expect(page.locator(`button.tx-row[data-txid="${txid}"]`)).toHaveCount(0);
+  const search = page.getByTestId("tx-search").locator("input");
+  await search.fill("hudson");
+  await expect(page.getByTestId("tx-footer")).toHaveText("2 transactions");
+  await expect(page.locator(`button.tx-row[data-txid="${txids[0]}"]`)).toContainText("Hudson Market");
+  await expect(page.locator(`button.tx-row[data-txid="${txids[1]}"]`)).toContainText("Birthday present");
+  await search.fill("birthday");
+  await expect(page.getByTestId("tx-footer")).toHaveText("1 transaction");
+  await search.fill("hudson books");
+  await expect(page.getByTestId("tx-empty")).toBeVisible();
+});
+
 // Whose card it was says who the payment was with, which Home leaves out while balances are hidden (DP3-07 D8).
 test("Home names a gift card's store, but not while balances are hidden", async ({ page }) => {
   await boughtFromCtx(page, "light");
