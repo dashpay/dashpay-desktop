@@ -1215,11 +1215,24 @@ fn cards_already_sent_show_before_the_order_is_complete() {
         ("Partially delivered", &some, 2),
         ("Processing", &none, 0),
         ("Payment pending", &some, 0),
-        ("Cancelled", &some, 0),
+        ("Cancelled", &some, 2),
+        ("Cancelled", &none, 0),
         ("Complete", &none, 1),
     ] {
         assert_eq!(order(status, cards.clone()).issued().len(), shown, "{status}");
     }
+    for (status, cards, quantity, finished) in [
+        ("Complete", &some, 1, true),
+        ("Complete", &none, 1, true),
+        ("Complete", &some, 2, false),
+        ("Complete", &none, 2, false),
+        ("Cancelled", &some, 2, true),
+        ("Processing", &some, 1, false),
+    ] {
+        assert_eq!(order(status, cards.clone()).finished(quantity), finished, "{status} {quantity}");
+    }
+    let both = json!([{ "name": "Bean", "claimLink": "https://redeem.fixture.invalid/1" }, { "name": "Bean", "claimCode": "1" }]);
+    assert!(order("Complete", both).finished(2));
 }
 
 /// An order kept before orders could hold several cards is for one.
@@ -1236,6 +1249,7 @@ fn a_late_piggycards_price_far_above_the_card_is_not_kept() {
     let (piggy, server) = mock_piggy(vec![
         unpaid_order_read(Some(INVOICE), "Payment pending"),
         unpaid_order_read(Some(INVOICE), "Payment pending"),
+        unpaid_order_read(Some(INVOICE), "Payment pending"),
     ]);
     let (demo, session, wallet) = wallet_session();
     paid_and_unpaid_orders(&demo, &session, wallet, &piggy);
@@ -1250,7 +1264,14 @@ fn a_late_piggycards_price_far_above_the_card_is_not_kept() {
         let refused = ctx.details(&state, "unpaid-order").await.err().unwrap();
         assert_eq!(refused.message, "PiggyCards changed this order's price.");
         assert!(ctx.store.read().await.unwrap().order("unpaid-order").unwrap().view.invoice.is_none());
+        // $12.35: too little for several cards of $25 together.
         state.gift_cards.price_dash("USD", 100.0);
+        order.view.quantity = 2;
+        ctx.store.write(&[Change::Order(&order)]).await.unwrap();
+        let refused = ctx.details(&state, "unpaid-order").await.err().unwrap();
+        assert_eq!(refused.message, "PiggyCards changed this order's price.");
+        order.view.quantity = 1;
+        ctx.store.write(&[Change::Order(&order)]).await.unwrap();
         assert!(ctx.details(&state, "unpaid-order").await.unwrap().invoice_verifiable);
     });
     server.join().unwrap();
@@ -1260,7 +1281,7 @@ fn a_late_piggycards_price_far_above_the_card_is_not_kept() {
 /// is signed, once there is one.
 #[test]
 fn a_kept_piggycards_price_is_compared_before_it_is_signed() {
-    let (piggy, server) = mock_piggy((0..3).map(|_| unpaid_order_read(Some(INVOICE), "Payment pending")).collect());
+    let (piggy, server) = mock_piggy((0..5).map(|_| unpaid_order_read(Some(INVOICE), "Payment pending")).collect());
     let (demo, session, wallet) = wallet_session();
     paid_and_unpaid_orders(&demo, &session, wallet, &piggy);
     let state = demo.state();
@@ -1273,6 +1294,11 @@ fn a_kept_piggycards_price_is_compared_before_it_is_signed() {
         assert_eq!(refused.message, "PiggyCards asks for far more DASH than this card is worth. Get a new price.");
         state.gift_cards.price_dash("USD", 400.0);
         assert!(ctx.invoice_to_sign(&state, &order.view, &account).await.is_ok());
+        // $49.38: a price for fewer than five cards of $25, but not than three.
+        let several = |quantity: u32| GiftOrder { cents: 2500 * quantity, quantity, ..order.view.clone() };
+        let refused = ctx.invoice_to_sign(&state, &several(5), &account).await.err().unwrap();
+        assert_eq!(refused.message, "PiggyCards returned an order that differs from the one asked for.");
+        assert!(ctx.invoice_to_sign(&state, &several(3), &account).await.is_ok());
     });
     server.join().unwrap();
 }

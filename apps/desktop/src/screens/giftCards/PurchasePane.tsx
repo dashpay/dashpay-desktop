@@ -431,8 +431,8 @@ export function PurchasePane({
   const cards = wanted !== null && wanted.cents === cents ? Math.min(wanted.count, maxCards) : 1;
   const worthCents = (cents ?? 0) * cards;
   const several = useMemo(
-    () => (cents === null || cents <= 0 || cards > 1 || !piggySignedIn || comparingRates ? null : asSeveralCards(cents, chosen, products, merchant.piggy?.brand.id ?? null)),
-    [cents, cards, piggySignedIn, comparingRates, chosen, products, merchant.piggy?.brand.id],
+    () => (cents === null || cents <= 0 || cards > 1 || !piggySignedIn || comparingRates ? null : asSeveralCards(cents, bestOffer, products, merchant.piggy?.brand.id ?? null)),
+    [cents, cards, piggySignedIn, comparingRates, bestOffer, products, merchant.piggy?.brand.id],
   );
   const paymentCents = chosen === null || chosen.paymentCents === null ? null : chosen.paymentCents * cards;
   useEffect(() => setQuotedShort(null), [cents, cards, chosen?.provider]);

@@ -1650,17 +1650,12 @@ impl<'a> Context<'a> {
         Ok(())
     }
 
-    /// Whether PiggyCards reports the order complete or cancelled.
+    /// Whether PiggyCards has sent every card of the order, or cancelled it.
     async fn finished(&self, order_id: &str) -> bool {
-        let Ok((_, account)) = self.order(order_id).await else {
+        let Ok((order, account)) = self.order(order_id).await else {
             return false;
         };
-        self.provider_order(order_id, &account).await.is_ok_and(|data| {
-            matches!(
-                GiftOrderStatus::from(data.status.as_str()),
-                GiftOrderStatus::Complete | GiftOrderStatus::Cancelled
-            )
-        })
+        self.provider_order(order_id, &account).await.is_ok_and(|data| data.finished(order.view.quantity))
     }
 
     /// The order with PiggyCards' latest status; `invoice_verifiable` only

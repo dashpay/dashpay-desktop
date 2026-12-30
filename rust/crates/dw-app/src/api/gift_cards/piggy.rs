@@ -82,14 +82,28 @@ impl Card {
 
 impl OrderData {
     /// The cards to show. Of an order for several, those that are there show
-    /// before PiggyCards calls it complete.
+    /// before PiggyCards calls it complete, and after it cancels the rest.
     pub fn issued(&self) -> &[Card] {
         let shown = match GiftOrderStatus::from(self.status.as_str()) {
             GiftOrderStatus::Complete => true,
-            GiftOrderStatus::Processing | GiftOrderStatus::Unknown => self.cards.iter().any(Card::is_there),
-            GiftOrderStatus::AwaitingPayment | GiftOrderStatus::Cancelled => false,
+            GiftOrderStatus::AwaitingPayment => false,
+            GiftOrderStatus::Processing | GiftOrderStatus::Cancelled | GiftOrderStatus::Unknown => self.sent() > 0,
         };
         if shown { &self.cards } else { &[] }
+    }
+
+    fn sent(&self) -> usize {
+        self.cards.iter().filter(|c| c.is_there()).count()
+    }
+
+    /// Nothing more is to come for an order for `quantity` cards: PiggyCards
+    /// can call one for several complete before the last of them is there.
+    pub fn finished(&self, quantity: u32) -> bool {
+        match GiftOrderStatus::from(self.status.as_str()) {
+            GiftOrderStatus::Complete => quantity <= 1 || self.sent() >= quantity as usize,
+            GiftOrderStatus::Cancelled => true,
+            GiftOrderStatus::AwaitingPayment | GiftOrderStatus::Processing | GiftOrderStatus::Unknown => false,
+        }
     }
 }
 

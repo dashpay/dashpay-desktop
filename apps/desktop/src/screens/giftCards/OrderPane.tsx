@@ -357,11 +357,12 @@ export function OrderPane(props: OrderPaneProps) {
   return <PiggyOrderPane {...props} />;
 }
 
-const isThere = (c: GiftCardSecret) => Boolean(c.code || c.pin || c.claimHost || c.barcode || c.extras.length > 0);
+const isThere = (c: GiftCardSecret) => Boolean(c.code?.trim() || c.pin?.trim() || c.claimHost || c.barcode || c.extras.length > 0);
 
-/** Whether some of an order's several cards are there and others are not: PiggyCards can send them one after another,
- * and call the order complete before the last. */
-const cardsToCome = ({ order, cards }: GiftOrderDetails) => order.quantity > 1 && cards.some(isThere) && cards.filter(isThere).length < order.quantity;
+/** Whether cards of an order for several are still to come: PiggyCards can send them one after another, and call the
+ * order complete before the last. */
+const cardsToCome = ({ status, order, cards }: GiftOrderDetails) =>
+  order.quantity > 1 && status !== "cancelled" && (status === "complete" || cards.some(isThere)) && cards.filter(isThere).length < order.quantity;
 
 function PiggyOrderPane({
   walletId,
@@ -391,7 +392,7 @@ function PiggyOrderPane({
       const data = state.data;
       const sentAt = recentSends.get(sendKey);
       const inGrace = sentAt !== undefined && Date.now() - sentAt < FULFILLMENT_GRACE_MS;
-      if (data?.status === "complete" && cardsToCome(data)) return 10_000;
+      if (data && cardsToCome(data)) return 10_000;
       if (data && (data.status === "complete" || data.status === "cancelled")) return false;
       const nonTerminalPaid =
         sentAt !== undefined ||
@@ -422,6 +423,10 @@ function PiggyOrderPane({
     );
   }, [client, walletId, details, info.isPlaceholderData]);
 
+  const there = (details?.cards ?? []).map((card, index) => ({ card, index })).filter(({ card }) => isThere(card));
+  const cardCount = Math.max(details?.order.quantity ?? 1, there.length);
+  const toCome = details !== undefined && cardsToCome(details);
+
   const [claimError, setClaimError] = useState<string | null>(null);
   const openClaim = (card: number, host: string) => {
     setClaimError(null);
@@ -435,7 +440,7 @@ function PiggyOrderPane({
       (details.order.txid !== null || details.status === "processing" || details.status === "complete"));
   const canDelete = deleteOffered(
     inGraceWindow || hadRecentSend || (details !== undefined && (details.order.txid !== null || details.order.paymentUnknown)),
-    isFinished,
+    isFinished && !toCome,
   );
   const isSafeOneClick = () =>
     !inGraceWindow &&
@@ -470,9 +475,6 @@ function PiggyOrderPane({
     details.status === "awaitingPayment" &&
     details.order.txid === null &&
     expiryNow >= details.order.expiresAt * 1000;
-  const there = (details?.cards ?? []).map((card, index) => ({ card, index })).filter(({ card }) => isThere(card));
-  const cardCount = Math.max(details?.order.quantity ?? 1, there.length);
-  const toCome = details !== undefined && cardsToCome(details);
   const statusLabel = inGraceWindow
     ? t("giftCards.issuingStatus")
     : details
@@ -558,7 +560,7 @@ function PiggyOrderPane({
                 <p className="field-hint">{t("giftCards.invoicePending")}</p>
               </div>
             )}
-          {!inGraceWindow && details.status === "processing" && !toCome && (
+          {!inGraceWindow && details.status === "processing" && there.length === 0 && (
             <div className="gift-state-card is-inline" role="status">
               <span className="spinner" aria-hidden="true" />
               <p className="field-hint">
@@ -603,7 +605,7 @@ function PiggyOrderPane({
               <p className="field-hint">{t("giftCards.cardsToCome", { ready: there.length, count: details.order.quantity })}</p>
             </div>
           )}
-          {details.status === "complete" && there.length === 0 && (
+          {details.status === "complete" && (there.length === 0 || toCome) && (
             <div className="gift-state-card">
               <p className="field-hint">{t("giftCards.noCodes")}</p>
             </div>
