@@ -87,8 +87,8 @@ container yet):
 | Target | Reproducible today? | Why |
 |---|---|---|
 | Linux AppImage, `.deb`, Flatpak | **No** | The AppImage and `.deb` are built on hosted `ubuntu-22.04` (glibc 2.35 floor, #2155) and the Flatpak on `ubuntu-24.04`, with live apt packages. The AppImage bundles the pinned WebKitGTK (`ci/github/webkitgtk.pin`) built from source on 22.04 by the `webkitgtk` job of the release's run or of an earlier `release.yml` run on `main` with the same pinned inputs, at most 30 days old (#2160), not 22.04's own 2.50.4; a WebKitGTK update is a pin bump there. The renderer loads only the app's own content (CSP `default-src 'self'`), runner timestamps, and non-hermetic `linuxdeploy` / `dpkg-deb` / `flatpak-builder` metadata. |
-| macOS universal `.dmg` / `.app` | **No** | Built on hosted `macos-latest` and packed on `macos-15-intel`, with Xcode/SDK updates, Vite/Rust timestamps, and non-deterministic `hdiutil` HFS+/APFS volume UUIDs and timestamps. |
-| Windows NSIS `.exe` | **No** | Built on hosted `windows-latest` with MSVC/Windows SDK/NSIS timestamps. |
+| macOS universal `.dmg` / `.app` | **No** | Built on hosted `macos-26` and packed on `macos-15-intel`, with Xcode/SDK updates, Vite/Rust timestamps, and non-deterministic `hdiutil` HFS+/APFS volume UUIDs and timestamps. |
+| Windows NSIS `.exe` | **No** | Built on hosted `windows-2025` with MSVC/Windows SDK/NSIS timestamps. |
 
 **What IS deterministic and cryptographically bound:**
 

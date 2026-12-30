@@ -1,6 +1,6 @@
 //! How long the wallet's own part of the sync has not moved, while nothing keeps
 //! it from moving: neither a new block's header nor its filter header or filter is
-//! progress of it.
+//! progress of it. While the block headers are still to come, how long they have not.
 
 use std::time::{Duration, Instant, SystemTime};
 
@@ -74,9 +74,21 @@ impl Now {
     }
 }
 
+/// What the sync waits for while all it needs is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitsFor {
+    /// The block headers, without which the rest can't go on.
+    Headers,
+    /// The filter headers or the filters.
+    Filters,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Standstill {
     still: Duration,
+    /// The same for the block headers. Not kept while no peer is there: dash-spv
+    /// asks one that came back anew.
+    headers_still: Duration,
     looked: Option<Now>,
     /// The last look with the app on screen.
     seen: Option<Now>,
@@ -98,8 +110,14 @@ pub(crate) struct Standstill {
 impl Standstill {
     /// It moved, or had nothing left to do.
     pub(crate) fn restart(&mut self) {
+        self.restart_headers();
         self.still = Duration::ZERO;
         self.older = false;
+    }
+
+    /// Block headers came, or none of the peers from before is there.
+    pub(crate) fn restart_headers(&mut self) {
+        self.headers_still = Duration::ZERO;
     }
 
     /// Filter headers below the first stored one are missing. What was counted
@@ -137,6 +155,7 @@ impl Standstill {
 
     /// dash-spv starts anew and has reported nothing yet.
     pub(crate) fn started(&mut self) {
+        self.restart_headers();
         self.unheard = true;
     }
 
@@ -146,18 +165,30 @@ impl Standstill {
         self.unheard = false;
     }
 
-    /// Looks at the time, with `could_move`: whether all it needs is there, and
+    /// Looks at the time, with `waits_for`: `None` unless all it needs is there, and
     /// `peers`: whether any is known. Time without that, and a gap, do not count.
-    pub(crate) fn look(&mut self, now: Now, could_move: bool, peers: bool) {
+    pub(crate) fn look(&mut self, now: Now, waits_for: Option<WaitsFor>, peers: bool) {
         let passed = now.since(self.looked.replace(now).unwrap_or(now));
         let mut away = Duration::ZERO;
         if !self.hidden {
             away = now.since(self.seen.replace(now).unwrap_or(now));
         }
         self.unheard |= away >= STALE_AFTER || !peers;
-        if could_move && !self.hidden && !self.unheard && passed < GAP {
-            self.still += passed;
+        if away >= STALE_AFTER || waits_for != Some(WaitsFor::Headers) {
+            self.restart_headers();
         }
+        if self.hidden || passed >= GAP {
+            return;
+        }
+        match waits_for {
+            Some(WaitsFor::Headers) => self.headers_still += passed,
+            Some(WaitsFor::Filters) if !self.unheard => self.still += passed,
+            _ => {}
+        }
+    }
+
+    pub(crate) fn headers_are_stuck(&self) -> bool {
+        self.headers_still >= STUCK_AFTER
     }
 
     pub(crate) fn is_stuck(&self) -> bool {
@@ -174,6 +205,7 @@ mod tests {
     use super::*;
 
     const AT: Heights = at(300, 289);
+    const FILTERS: Option<WaitsFor> = Some(WaitsFor::Filters);
 
     const fn at(filter_headers: u32, filters: u32) -> Heights {
         Heights {
@@ -196,7 +228,7 @@ mod tests {
                 now: Now::read(),
             };
             new.clock.report(AT);
-            new.clock.look(new.now, true, true);
+            new.clock.look(new.now, FILTERS, true);
             new
         }
 
@@ -207,11 +239,12 @@ mod tests {
 
         /// Looks every second for `secs`; the seconds after which it was stuck.
         fn stands(&mut self, secs: u64, could: bool, peers: bool) -> Option<u64> {
+            let waits_for = FILTERS.filter(|_| could);
             let mut stuck = None;
             for second in 1..=secs {
                 self.passes(1, 1);
                 let was = self.clock.is_stuck();
-                self.clock.look(self.now, could, peers);
+                self.clock.look(self.now, waits_for, peers);
                 if !was && self.clock.is_stuck() {
                     stuck = Some(second);
                 }
@@ -389,7 +422,7 @@ mod tests {
                 } else {
                     s.passes(away, away);
                 }
-                s.clock.look(s.now, true, true);
+                s.clock.look(s.now, FILTERS, true);
                 let counted = s.stands(105, true, true).is_some();
                 assert_eq!(counted, at_once, "{away} s, hidden: {hidden}");
                 s.clock.heard_of_headers();
@@ -405,7 +438,7 @@ mod tests {
             let mut s = Sync::started();
             s.stands(599, true, true);
             s.passes(steady, wall);
-            s.clock.look(s.now, true, true);
+            s.clock.look(s.now, FILTERS, true);
             assert_eq!(
                 s.stands(900, true, true),
                 None,

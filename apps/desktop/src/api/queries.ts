@@ -301,9 +301,42 @@ export function useKeyless(walletId: string): boolean {
 /** `null` while the wallet is catching up, for a reading that must not count a partial balance. */
 export const settledBalance = (balances: Balances | null): Balances | null => (balances?.catchingUp ? null : balances);
 
+/** Per query client and wallet: how many times events made the balance stale, and how many reads of it began. */
+const balanceReads = new WeakMap<QueryClient, { all: number; wallets: Map<string, { stale: number; begun: number }> }>();
+
+function balanceReadsOf(client: QueryClient, walletId: string) {
+  const reads = balanceReads.get(client) ?? { all: 0, wallets: new Map() };
+  balanceReads.set(client, reads);
+  const wallet = reads.wallets.get(walletId) ?? { stale: 0, begun: 0 };
+  reads.wallets.set(walletId, wallet);
+  return { reads, wallet };
+}
+
+/** An event made the balance of `walletId` stale, or every wallet's (api/events.ts). */
+export function balanceStale(client: QueryClient, walletId?: string) {
+  if (walletId === undefined) balanceReadsOf(client, "").reads.all++;
+  else balanceReadsOf(client, walletId).wallet.stale++;
+}
+
+/** An invalidation does not restart a first read, nor any read while nothing shows the balance: TanStack keeps
+ * the read already out and takes its answer for current. The newest read, if an event overtook it, is made
+ * again once it lands. */
 export function useBalance(walletId: string) {
   const b = useBackend();
-  return useQuery({ queryKey: keys.balance(walletId), queryFn: () => b.balance(walletId) });
+  return useQuery({
+    queryKey: keys.balance(walletId),
+    queryFn: async ({ client, queryKey }) => {
+      const { reads, wallet } = balanceReadsOf(client, walletId);
+      const mark = reads.all + wallet.stale;
+      const read = ++wallet.begun;
+      const balances = await b.balance(walletId);
+      if (reads.all + wallet.stale !== mark)
+        setTimeout(() => {
+          if (wallet.begun === read) void client.invalidateQueries({ queryKey, exact: true });
+        }, 0);
+      return balances;
+    },
+  });
 }
 
 export function usePlainSpendable(walletId: string) {

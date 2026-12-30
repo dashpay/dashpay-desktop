@@ -78,6 +78,7 @@ min=$(plutil -extract MinimumOSVersion raw "$app/Info.plist")
 archs=$(lipo -archs "$app/$exe")
 [[ "$archs" == arm64 ]] || { echo "::error::ios-release-build: $exe is for '$archs', not arm64 alone" >&2; exit 1; }
 grep -aqF "$version" "$app/$exe" || { echo "::error::ios-release-build: $exe does not carry version $version" >&2; exit 1; }
+python3 -I "$here/ios-plugin-commands.py" "$app/$exe" "$root/rust/crates/tauri-plugin-dw-device/ios/Sources" >&2
 # Unsigned: no bundle signature and no signing identity. The linker's own ad-hoc signature of the arm64 executable
 # ("adhoc,linker-signed") is not one, and a re-signing tool replaces it.
 sig=$(codesign -dv "$app" 2>&1 || true)

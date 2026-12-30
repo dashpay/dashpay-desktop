@@ -197,7 +197,7 @@ fn a_phones_log_file_holds_no_id_and_keeps_a_panic() {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     let file = dw_app::logfile::dir(dir.path()).join("app.log");
-    let log = std::fs::read_to_string(file).unwrap();
+    let log = std::fs::read_to_string(file).unwrap().replace('\\', "/");
     let unnamed = "a source nobody named";
     for whole in [ADDRESS, &txid, AMOUNT, &ADDRESS[..4], &txid[..8], unnamed] {
         assert!(!log.contains(whole), "{log}");

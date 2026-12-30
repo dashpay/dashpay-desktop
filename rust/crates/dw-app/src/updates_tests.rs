@@ -1078,7 +1078,8 @@ fn session_on(
         Some(Box::new(Arc::clone(&fake))),
     )
     .with_channels(channels)
-    .with_timeouts(Duration::from_millis(200), Duration::from_millis(200));
+    .with_timeouts(Duration::from_millis(200), Duration::from_millis(200))
+    .closing_engine(false);
     (updates, fake)
 }
 
@@ -1156,55 +1157,59 @@ fn an_unavailable_copy_fetches_nothing() {
     }
 }
 
+/// On Windows, where installing closes the engine, and elsewhere, where it does not.
 #[test]
 fn a_found_update_waits_for_install_then_for_restart() {
-    let release = FakeRelease::new("0.2.0");
-    let (updates, fake) = session(vec![Ok(Some(release.clone() as Arc<dyn Release>))]);
-    assert_eq!(
-        updates.restart().unwrap_err().code_str(),
-        "app.update_state"
-    );
-    assert_eq!(run(updates.check(STABLE)).unwrap().phase, found("0.2.0"));
-    assert_eq!(release.installs.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        updates.restart().unwrap_err().code_str(),
-        "app.update_state"
-    );
-    // Not the version the user saw.
-    assert_eq!(
-        run(updates.install("0.3.0", STABLE, ready))
-            .unwrap_err()
-            .code_str(),
-        "app.update_state"
-    );
-    // Installing does not close the engine here (macOS, Linux): nothing is
-    // asked about what runs.
-    let asked = AtomicUsize::new(0);
-    let busy = || {
-        asked.fetch_add(1, Ordering::SeqCst);
-        std::future::ready(Err(AppError::app(AppCode::UpdateBusy, "Mixing")))
-    };
-    let status = run(updates.install("0.2.0", STABLE, busy)).unwrap();
-    assert_eq!(asked.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        status.phase,
-        UpdatePhase::Installed {
-            version: "0.2.0".into()
-        }
-    );
-    assert_eq!(release.installs.load(Ordering::SeqCst), 1);
-    assert_eq!(fake.restarts.load(Ordering::SeqCst), 0);
-    // Installed: no second check, no second install.
-    assert_eq!(run(updates.check(STABLE)).unwrap().phase, status.phase);
-    assert_eq!(fake.checks.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        run(updates.install("0.2.0", STABLE, ready))
-            .unwrap_err()
-            .code_str(),
-        "app.update_state"
-    );
-    updates.restart().unwrap();
-    assert_eq!(fake.restarts.load(Ordering::SeqCst), 1);
+    for closes_engine in [false, true] {
+        let release = FakeRelease::new("0.2.0");
+        let (updates, fake) = session(vec![Ok(Some(release.clone() as Arc<dyn Release>))]);
+        let updates = updates.closing_engine(closes_engine);
+        assert_eq!(
+            updates.restart().unwrap_err().code_str(),
+            "app.update_state"
+        );
+        assert_eq!(run(updates.check(STABLE)).unwrap().phase, found("0.2.0"));
+        assert_eq!(release.installs.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            updates.restart().unwrap_err().code_str(),
+            "app.update_state"
+        );
+        // Not the version the user saw.
+        assert_eq!(
+            run(updates.install("0.3.0", STABLE, ready))
+                .unwrap_err()
+                .code_str(),
+            "app.update_state"
+        );
+        // Asked about what runs, and closed, before the installer starts; elsewhere nothing is asked.
+        let asked = AtomicUsize::new(0);
+        let before_close = || {
+            asked.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(release.installs.load(Ordering::SeqCst), 0);
+            std::future::ready(Ok(()))
+        };
+        let status = run(updates.install("0.2.0", STABLE, before_close)).unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), usize::from(closes_engine));
+        assert_eq!(
+            status.phase,
+            UpdatePhase::Installed {
+                version: "0.2.0".into()
+            }
+        );
+        assert_eq!(release.installs.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.restarts.load(Ordering::SeqCst), 0);
+        // Installed: no second check, no second install.
+        assert_eq!(run(updates.check(STABLE)).unwrap().phase, status.phase);
+        assert_eq!(fake.checks.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            run(updates.install("0.2.0", STABLE, ready))
+                .unwrap_err()
+                .code_str(),
+            "app.update_state"
+        );
+        updates.restart().unwrap();
+        assert_eq!(fake.restarts.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[test]
@@ -1308,7 +1313,7 @@ fn a_failed_install_after_the_engine_closed_asks_for_a_restart() {
 fn a_busy_engine_after_the_download_keeps_it_ready_to_install() {
     let release = FakeRelease::new("0.2.0");
     let (updates, fake) = session(vec![Ok(Some(release.clone() as Arc<dyn Release>))]);
-    let updates = updates.closing_engine();
+    let updates = updates.closing_engine(true);
     run(updates.check(STABLE)).unwrap();
     let busy = || std::future::ready(Err(AppError::app(AppCode::UpdateBusy, "Payment")));
     let e = run(updates.install("0.2.0", STABLE, busy)).unwrap_err();
@@ -1395,7 +1400,7 @@ fn busy_reason(e: &serde_json::Value) -> &serde_json::Value {
 fn install_and_restart_wait_for_a_payment() {
     let release = FakeRelease::new("0.2.0");
     let (updates, fake) = offering_later(&release);
-    let demo = demo_offering(updates.closing_engine());
+    let demo = demo_offering(updates.closing_engine(true));
     let state = demo.handle().state::<crate::state::AppState>();
     let install = json!({ "version": "0.2.0" });
 
@@ -1422,7 +1427,7 @@ fn install_and_restart_wait_for_a_payment() {
 fn a_payment_started_during_the_download_keeps_the_engine_open() {
     let release = FakeRelease::new("0.2.0");
     let (updates, _) = offering_later(&release);
-    let demo = demo_offering(updates.closing_engine());
+    let demo = demo_offering(updates.closing_engine(true));
     let state = demo.handle().state::<crate::state::AppState>();
     let broadcasts = state.broadcasts();
     let sent = Arc::clone(&broadcasts);
@@ -1471,7 +1476,7 @@ fn a_restart_after_a_failed_windows_install_does_not_wait() {
         ..Default::default()
     });
     let (updates, fake) = offering_later(&release);
-    let demo = demo_offering(updates.closing_engine());
+    let demo = demo_offering(updates.closing_engine(true));
     let state = demo.handle().state::<crate::state::AppState>();
     state.updates.engine_closed();
     demo.err(
