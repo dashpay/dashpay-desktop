@@ -2266,6 +2266,41 @@ fn a_start_under_way_does_not_answer_the_search_a_takeover_asks_for() {
     engine.block_on(engine.shutdown()).unwrap();
 }
 
+/// A bring-up that looks while a takeover's update is out may look before it
+/// lands. The app ends without the identity: the next start searches again.
+#[test]
+fn a_start_during_a_takeover_leaves_its_search_to_the_next() {
+    let dir = dw_testutil::private_tempdir();
+    let platform = Arc::new(Platform::default());
+    let looks = || platform.bring_ups.load(Ordering::SeqCst);
+    let starts = |engine: &Engine, s: &Arc<NetworkSession>, id, ends: StartupStatus| {
+        start(engine, s);
+        wait_until("the start", || {
+            s.dashpay_startup(&id).unwrap().startup == ends
+        });
+        stop(engine, s);
+    };
+    let (engine, s) = session(dir.path(), Arc::clone(&platform));
+    let id = restore(&engine, &s);
+    let searching = s.platform.identity_checks.searching(id);
+    let takeover = engine.block_on(searching.lock());
+    engine
+        .block_on(super::takeover::search_again(&s, id))
+        .unwrap();
+    starts(&engine, &s, id, StartupStatus::NoIdentity);
+    assert_eq!(looks(), 1);
+    drop(takeover);
+    engine.block_on(engine.shutdown()).unwrap();
+    drop((s, engine));
+
+    let (engine, s) = reopen(dir.path(), Arc::clone(&platform));
+    starts(&engine, &s, id, StartupStatus::NoIdentity);
+    assert_eq!(looks(), 2, "searched in spite of the proof");
+    starts(&engine, &s, id, StartupStatus::NotRun);
+    assert_eq!(looks(), 2, "answered");
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
 /// DP6-01's "find" that finds nothing leaves the offer to register: with the
 /// bring-up skipped on Platform's proof, that proof alone gives the status.
 /// The next start looks again in spite of it, once.

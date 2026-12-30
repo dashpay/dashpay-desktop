@@ -27,7 +27,7 @@ fault-inject = ["dw-appdb/fault-inject"]
 # `platform::fuzzing`: the avatar decoder and the invitation parser for
 # dw-fuzz's libFuzzer targets (H-02), enabled only by its `engine` feature.
 fuzzing = []
-# Drive's own storage, for the tests that compare the app with Drive itself: nine
+# Drive's own storage, for the tests that compare the app with Drive itself: ten
 # meter what Platform charges against the fees the app shows, one the address an
 # owner-key withdrawal pays (`ci/github/fee-bounds.sh`, run from rust/).
 # It builds RocksDB, so no default build has it.

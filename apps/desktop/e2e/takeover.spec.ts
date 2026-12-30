@@ -51,7 +51,8 @@ test("the Master key alone brings every username and the balance here", async ({
 });
 
 test("a wallet without any Dash can do it too", async ({ page }) => {
-  await openJoin(page, "empty-activity");
+  await page.goto(fixtureUrl("empty-activity", "light"));
+  await page.getByTestId("sidebar-joinDashPay").click();
   await lookUpMaster(page, "fixture-key-old");
   await authorize(page, confirm(page));
   await expect(page.getByTestId("takeover-done")).toBeVisible();

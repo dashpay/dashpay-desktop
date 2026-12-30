@@ -385,6 +385,24 @@ async fn a_shared_key_shows_the_identity_with_a_name() {
     assert_eq!(net.held.lock().unwrap().as_slice(), [OLD]);
 }
 
+/// The wallet's own identity with the key hides no other one.
+#[tokio::test]
+async fn a_key_shared_with_an_identity_here_shows_the_one_to_take() {
+    let net = Script::new(evo_tool_keys());
+    let here = Identifier::new([5; 32]);
+    (net.on_chain.lock().unwrap()).insert(0, identity(here, evo_tool_keys()));
+    net.held.lock().unwrap().push(here);
+    let TakeoverCheck::Ready { identity, .. } = net.check().await else {
+        panic!("one of them is not here yet");
+    };
+    assert_eq!(identity, shown_old());
+    net.disable_all(OLD);
+    let left = TakeoverCheck::LeftWallet {
+        identity: shown(here),
+    };
+    assert_eq!(net.check().await, left, "none is left to take");
+}
+
 #[tokio::test]
 async fn a_takeover_sends_one_update_and_a_second_try_none() {
     let net = Script::new(evo_tool_keys());
@@ -499,5 +517,6 @@ fn an_index_past_a_restores_search_is_refused() {
     assert!(!restorable(8, [0, 2].into_iter()));
     assert!(!restorable(6, [5].into_iter()), "it never gets to 5");
     assert!(restorable(6, [0, 5].into_iter()));
+    assert!(restorable(6, [5, 1].into_iter()), "in any order");
     assert!(!restorable(7, [0, 6].into_iter()));
 }

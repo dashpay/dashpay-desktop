@@ -54,7 +54,7 @@ use crate::bounded_read::{abortable, bounded, read_budget, read_handles};
 use crate::{NetworkSession, WalletId};
 
 /// Platform's `MAX_KEYS_TO_DISABLE` of one IdentityUpdate.
-const MAX_DISABLED: usize = 10;
+pub(super) const MAX_DISABLED: usize = 10;
 /// How often the wallet looks for the identity it took over: a node may be a
 /// block behind the one that confirmed the update.
 const ADOPT_TRIES: u32 = 4;
@@ -328,15 +328,15 @@ async fn check(
         Err(_) => return Ok(TakeoverCheck::NotAKey),
     };
     let holders = net.holders(key.hash).await?;
-    for holder in &holders {
-        if let Some(held) = held(holder, wallet).await? {
-            return Ok(held);
-        }
-    }
+    let mut ours: Option<TakeoverCheck> = None;
     let mut ready: Option<TakeoverCheck> = None;
     let mut unfit: Option<(&Identity, Unfit)> = None;
     for holder in &holders {
         let id = holder.id();
+        if let Some(held) = held(holder, wallet).await? {
+            ours.get_or_insert(held);
+            continue;
+        }
         if let Err(why) = plan(holder, &key) {
             // Says most: a key that was the MASTER key, or is but cannot do it.
             if unfit.is_none_or(|(_, w)| w == Unfit::NotMaster) {
@@ -364,8 +364,8 @@ async fn check(
             break;
         }
     }
-    if let Some(ready) = ready {
-        return Ok(ready);
+    if let Some(known) = ready.or(ours) {
+        return Ok(known);
     }
     let Some((holder, why)) = unfit else {
         return Ok(TakeoverCheck::NoIdentity);

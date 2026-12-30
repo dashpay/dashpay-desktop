@@ -19,7 +19,7 @@ import { summaryMark } from "../../components/stepSummary";
 import { checkErrorText, mayHaveMoved, moveErrorText, readMovedNames } from "../../dashpay/oldIdentity";
 import { PROFILE_COPY } from "../../dashpay/profile";
 import { takeoverRefusalText, type FoundIdentity } from "../../dashpay/takeover";
-import { useT } from "../../i18n";
+import { t as say, useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
 import { GrantModel } from "../../tools/grant";
 import { useFormats } from "../ShieldedSheet";
@@ -71,7 +71,7 @@ export function TakeoverSheet({ walletId, network, returnFocus, onClose }: { wal
     }, (e) => {
       const earlier = unsure.current;
       if (mayHaveMoved(e)) unsure.current = true;
-      return () => moveErrorText(e, earlier, t(`${P}.problem.failed`));
+      return () => moveErrorText(e, earlier, say(`${P}.problem.failed`));
     });
   const back = () => {
     setKey("");
@@ -85,7 +85,13 @@ export function TakeoverSheet({ walletId, network, returnFocus, onClose }: { wal
   );
 
   // The button that opened the sheet is gone once the wallet has an identity.
-  const backTo = () => returnFocus() ?? currentPage()?.querySelector<HTMLElement>("h1") ?? null;
+  const backTo = () => {
+    const opener = returnFocus();
+    if (opener) return opener;
+    const heading = currentPage()?.querySelector<HTMLElement>("h1") ?? null;
+    if (heading && !heading.hasAttribute("tabindex")) heading.tabIndex = -1;
+    return heading;
+  };
   const step = here !== null ? "done" : found ? "review" : "key";
   return (
     <>

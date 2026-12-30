@@ -1057,6 +1057,10 @@ impl NetworkSession {
             super::restored_locks::start(self, id);
             return;
         }
+        // The update of a takeover under way may land after this looks: the
+        // search it asked for stands for the next start.
+        let searching = self.platform.identity_checks.searching(id);
+        let answers = asked.filter(|_| searching.try_lock().is_ok());
         // A seed not created here with no identity on file: a restore,
         // whose first pass finds what happened before.
         let restore = identity.is_none() && !created_here;
@@ -1150,7 +1154,7 @@ impl NetworkSession {
             self.platform.recovery.names_due(id);
         }
         let has_identity = startup.identity.is_some();
-        self.finish_bring_up(id, startup, since, budget, last, asked)
+        self.finish_bring_up(id, startup, since, budget, last, answers)
             .await;
         self.load_identity_choices(id).await;
         self.load_payment_locks(id).await;
@@ -1191,7 +1195,7 @@ impl NetworkSession {
         since: Instant,
         budget: Duration,
         last: Option<StartupStatus>,
-        asked: Option<String>,
+        answers: Option<String>,
     ) {
         startup.finished_at = Some(unix_now());
         tracing::info!(
@@ -1203,7 +1207,7 @@ impl NetworkSession {
         );
         if startup.startup == StartupStatus::NoIdentity {
             self.set_bring_up_marker(id, NO_IDENTITY_KEY).await;
-            if let Some(asked) = asked {
+            if let Some(asked) = answers {
                 self.settle_look_again(id, asked).await;
             }
         }
