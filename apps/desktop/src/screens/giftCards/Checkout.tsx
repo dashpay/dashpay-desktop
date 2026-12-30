@@ -115,7 +115,7 @@ export function Checkout({
           }}>{t("giftCards.continue")}</DashButton>
         </div>
       )}
-      {pending && !inGraceWindow && status !== "complete" && status !== "processing" && (
+      {pending && !inGraceWindow && status !== "complete" && status !== "processing" && details.cards.length === 0 && (
         <div className="gift-state-card">
           <p className="field-hint">{t("giftCards.sentPending", { id: order.id })}</p>
           {status === "awaitingPayment" && order.txid && phase.kind !== "result" && (

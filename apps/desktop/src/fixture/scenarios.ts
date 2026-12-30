@@ -323,6 +323,8 @@ export interface World {
   giftCardProducts?: GiftCardProduct[];
   /** How many cards of a paid order PiggyCards has sent (all of them). */
   giftCardsSent?: number;
+  /** PiggyCards cancels a paid order, after the cards of `giftCardsSent`. */
+  giftCardCancelled?: boolean;
   /** A paid PiggyCards card's own extra fields (giftCards.ts), as a provider names them. */
   giftCardExtras?: { label: string; value: string }[];
   /** CTX merchants listed under another name, by CTX's id (giftCards.ts): long names on a phone. */

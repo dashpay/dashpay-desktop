@@ -1655,7 +1655,7 @@ impl<'a> Context<'a> {
         let Ok((order, account)) = self.order(order_id).await else {
             return false;
         };
-        self.provider_order(order_id, &account).await.is_ok_and(|data| data.finished(order.view.quantity))
+        self.provider_order(order_id, &account).await.is_ok_and(|data| data.finished(data.quantity(&order.view)))
     }
 
     /// The order with PiggyCards' latest status; `invoice_verifiable` only
@@ -1686,6 +1686,7 @@ impl<'a> Context<'a> {
         }
         let mut view = self.shown(&order);
         view.txid = payment;
+        view.quantity = data.quantity(&view);
         if let Some(known) = view.invoice.as_ref()
             && data.contradicts_quote(known)
         {

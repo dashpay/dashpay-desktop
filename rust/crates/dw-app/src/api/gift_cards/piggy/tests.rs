@@ -1243,6 +1243,59 @@ fn an_order_saved_without_a_quantity_is_for_one_card() {
     assert_eq!(serde_json::from_value::<GiftOrder>(saved).unwrap().quantity, 1);
 }
 
+/// 1.0.2 writes an order for several back without their number.
+#[test]
+fn piggycards_list_of_cards_gives_back_a_lost_number() {
+    let listed = |count: usize| -> OrderData {
+        let cards: Vec<_> = (0..count).map(|i| json!({ "name": "Bean", "claimCode": (i == 0).then_some("1") })).collect();
+        serde_json::from_value(json!({ "orderId": "1", "status": "Complete", "cards": cards })).unwrap()
+    };
+    let order = |cents: u32, quantity: u32| GiftOrder { cents, quantity, ..fixture_order("1", "account", 1).view };
+    for (cards, cents, kept, quantity) in [(3, 7500, 1, 3), (0, 7500, 1, 1), (1, 2500, 1, 1), (2, 2501, 1, 1), (1, 7500, 3, 3), (4, 7500, 3, 3)] {
+        assert_eq!(listed(cards).quantity(&order(cents, kept)), quantity, "{cards} cards for {cents}");
+    }
+    let lost = order(7500, 1);
+    assert!(!listed(3).finished(listed(3).quantity(&lost)), "two of three are still to come");
+}
+
+/// An order PiggyCards took but whose answer never came is not in the wallet:
+/// only the one from the next press can be paid.
+#[test]
+fn an_order_without_an_answer_leaves_only_the_next_one_to_pay() {
+    let listed = r#"{"code":200,"message":"OK","data":[{"id":21,"name":"Fixture Groceries","currency":"USD","price_type":"option","min_denomination":0,"max_denomination":0,"denomination":"25","quantity":3}]}"#;
+    let list = || get("GET /dash/v1/giftcards/US?brandId=45 HTTP/1.1", listed);
+    let order = |response: &'static str| Mock {
+        request_line: "POST /dash/v1/orders HTTP/1.1",
+        authorization: Some("Bearer fixture-token"),
+        body: Some(json!({
+            "orders":[{"productId":21,"quantity":2,"denomination":25.0,"currency":"USD"}],
+            "recipientEmail":"buyer@example.invalid",
+            "user":{"name":"none","ip":"192.168.100.1","metadata":{"registeredSince":"2025-07-01","country":"US","state":"CA"}}
+        })),
+        response,
+    };
+    let (piggy, server) = mock_piggy(vec![
+        list(),
+        order(""),
+        list(),
+        order(json!({ "id": "second", "payTo": INVOICE }).to_string().leak()),
+    ]);
+    let (demo, session, wallet) = wallet_session();
+    paid_and_unpaid_orders(&demo, &session, wallet, &piggy);
+    let state = demo.state();
+    tauri::async_runtime::block_on(async {
+        let ctx = context(&state.gift_cards, &piggy, &session, wallet);
+        let ids = async || -> Vec<String> { ctx.listed().await.unwrap().into_iter().map(|o| o.id).collect() };
+        let before = ids().await;
+        assert!(ctx.create_order(&state, "45", 21, 2500, 2).await.is_err());
+        assert_eq!(ids().await, before);
+        ctx.create_order(&state, "45", 21, 2500, 2).await.unwrap();
+        let added: Vec<String> = ids().await.into_iter().filter(|id| !before.contains(id)).collect();
+        assert_eq!(added, ["second"]);
+    });
+    server.join().unwrap();
+}
+
 /// The same for a price that comes only when the order is opened.
 #[test]
 fn a_late_piggycards_price_far_above_the_card_is_not_kept() {

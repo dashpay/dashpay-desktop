@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import type { GiftCardProduct } from "../../src/api/generated/types";
 import { expect, test, type Page } from "./base";
 import { stubMapTiles, THEMES, type Theme } from "../helpers";
 import { fromMore, giftSignInOnPhone, horizontalOverflow, openGiftOnPhone, openPhone, settle } from "./phone";
@@ -20,17 +21,23 @@ async function shot(page: Page, theme: Theme, name: string) {
 
 test.slow();
 
+/** Hudson Market's card open to buy, signed in to PiggyCards; `products`: what it sells there. */
+async function openCard(page: Page, theme: Theme, products?: GiftCardProduct[]) {
+  await stubMapTiles(page);
+  await openPhone(page, "funded", theme, "&network=mainnet");
+  if (products) await page.evaluate((p) => void (window.__dwFixture!.world.giftCardProducts = p), products);
+  await fromMore(page, "settings-advanced");
+  await page.getByTestId("settings-gift-cards-piggycards").check();
+  await page.getByTestId("compact-back").tap();
+  await fromMore(page, "explore-spend");
+  await giftSignInOnPhone(page);
+  await openGiftOnPhone(page, "hudson market");
+}
+
 for (const theme of THEMES) {
   test(`a phone buys two $25 cards at once, and says while one is missing (${theme})`, async ({ page }) => {
-    await stubMapTiles(page);
-    await openPhone(page, "funded", theme, "&network=mainnet");
+    await openCard(page, theme);
     await page.evaluate(() => void (window.__dwFixture!.world.giftCardsSent = 1));
-    await fromMore(page, "settings-advanced");
-    await page.getByTestId("settings-gift-cards-piggycards").check();
-    await page.getByTestId("compact-back").tap();
-    await fromMore(page, "explore-spend");
-    await giftSignInOnPhone(page);
-    await openGiftOnPhone(page, "hudson market");
     await page.getByTestId("gift-amount-2500").tap();
     const more = page.getByTestId("gift-quantity-more");
     await more.scrollIntoViewIfNeeded();
@@ -60,5 +67,41 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("gift-card-1")).toContainText("Card 2 of 2", { timeout: 30_000 });
     await page.getByTestId("gift-card-1").scrollIntoViewIfNeeded();
     await shot(page, theme, "05-cards");
+  });
+
+  test(`a phone offers $150 as three $50 cards, and says when fewer are left or the order is cut short (${theme})`, async ({ page }) => {
+    const card = { name: "Hudson Market", min: null, max: null, maxQuantity: 5, instantDelivery: true };
+    const sells = (maxQuantity: number) => [
+      { ...card, id: 31, values: [5000], discountBps: 1050, maxQuantity },
+      { ...card, id: 32, values: [15_000], discountBps: 60 },
+    ];
+    await openCard(page, theme, sells(5));
+    await page.getByTestId("gift-amount-15000").tap();
+    const several = page.getByTestId("gift-buy-several");
+    await several.scrollIntoViewIfNeeded();
+    await expect(several).toHaveText("Buy 3 × $50.00 for about $134.25");
+    await shot(page, theme, "06-as-three");
+    await several.tap();
+    await expect(page.getByTestId("gift-quantity-value")).toHaveText("3");
+
+    await page.evaluate((p) => void (window.__dwFixture!.world.giftCardProducts = p), sells(2));
+    await page.getByTestId("gift-quote-submit").tap();
+    const alert = page.getByTestId("gift-purchase-pane").getByRole("alert");
+    await expect(alert).toHaveText("PiggyCards doesn't have that many of this card. Choose fewer.");
+    await alert.scrollIntoViewIfNeeded();
+    await shot(page, theme, "07-fewer-left");
+
+    await page.evaluate((p) => Object.assign(window.__dwFixture!.world, { giftCardProducts: p, giftCardsSent: 1, giftCardCancelled: true }), sells(2));
+    await expect(page.getByTestId("gift-quantity-value")).toHaveText("2");
+    await page.getByTestId("gift-quote-submit").tap();
+    await page.getByRole("button", { name: "Continue to Pay" }).tap();
+    const passphrase = page.getByTestId("pay-confirm-passphrase");
+    await page.getByTestId("pay-confirm").waitFor();
+    if (await passphrase.isVisible()) await passphrase.fill("demo");
+    await page.getByTestId("pay-confirm-send").tap();
+    const cutShort = page.getByTestId("gift-cards-cut-short");
+    await expect(cutShort).toContainText("Cards here: 1 of 2.");
+    await cutShort.scrollIntoViewIfNeeded();
+    await shot(page, theme, "08-cancelled-with-one");
   });
 }

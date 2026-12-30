@@ -231,6 +231,7 @@ function OrderFooter({
   canDelete,
   requiresConfirm,
   paidWarning,
+  codesHere = false,
   fallbackError,
   onDelete,
 }: {
@@ -240,6 +241,8 @@ function OrderFooter({
   canDelete: boolean;
   requiresConfirm: () => boolean;
   paidWarning: boolean;
+  /** Codes of several cards are here, which go with the order. */
+  codesHere?: boolean;
   fallbackError: string;
   onDelete: () => Promise<void>;
 }) {
@@ -268,7 +271,7 @@ function OrderFooter({
       {confirming && canDelete ? (
         <div className="gift-delete-confirm" data-testid="gift-order-delete-confirm-box">
           <p className="field-hint">
-            {t(paidWarning ? "giftCards.deletePaidWarning" : "giftCards.deleteConfirmHint")}
+            {t(codesHere ? "giftCards.deleteCodesWarning" : paidWarning ? "giftCards.deletePaidWarning" : "giftCards.deleteConfirmHint")}
           </p>
           <div className="gift-actions">
             <DashButton
@@ -364,6 +367,9 @@ const isThere = (c: GiftCardSecret) => Boolean(c.code?.trim() || c.pin?.trim() |
 const cardsToCome = ({ status, order, cards }: GiftOrderDetails) =>
   order.quantity > 1 && status !== "cancelled" && (status === "complete" || cards.some(isThere)) && cards.filter(isThere).length < order.quantity;
 
+/** How often the pane has looked for cards still to come before it looks less often: about five minutes. */
+const LOOKS_AT_FIRST = 30;
+
 function PiggyOrderPane({
   walletId,
   orderId,
@@ -392,7 +398,7 @@ function PiggyOrderPane({
       const data = state.data;
       const sentAt = recentSends.get(sendKey);
       const inGrace = sentAt !== undefined && Date.now() - sentAt < FULFILLMENT_GRACE_MS;
-      if (data && cardsToCome(data)) return 10_000;
+      if (data && cardsToCome(data)) return state.dataUpdateCount < LOOKS_AT_FIRST ? 10_000 : 60_000;
       if (data && (data.status === "complete" || data.status === "cancelled")) return false;
       const nonTerminalPaid =
         sentAt !== undefined ||
@@ -426,6 +432,7 @@ function PiggyOrderPane({
   const there = (details?.cards ?? []).map((card, index) => ({ card, index })).filter(({ card }) => isThere(card));
   const cardCount = Math.max(details?.order.quantity ?? 1, there.length);
   const toCome = details !== undefined && cardsToCome(details);
+  const cutShort = details?.status === "cancelled" && there.length > 0 && there.length < details.order.quantity;
 
   const [claimError, setClaimError] = useState<string | null>(null);
   const openClaim = (card: number, host: string) => {
@@ -436,6 +443,7 @@ function PiggyOrderPane({
   const paidWarning =
     inGraceWindow ||
     hadRecentSend ||
+    there.length > 0 ||
     (details !== undefined &&
       (details.order.txid !== null || details.status === "processing" || details.status === "complete"));
   const canDelete = deleteOffered(
@@ -448,6 +456,7 @@ function PiggyOrderPane({
     !info.isPlaceholderData &&
     details !== undefined &&
     details.order.txid === null &&
+    there.length === 0 &&
     (details.status === "cancelled" ||
       (details.status === "awaitingPayment" && Date.now() >= details.order.expiresAt * 1000));
   const deleteOrder = async () => {
@@ -505,6 +514,7 @@ function PiggyOrderPane({
       canDelete={canDelete}
       requiresConfirm={() => !isSafeOneClick()}
       paidWarning={paidWarning}
+      codesHere={cardCount > 1 && there.length > 0}
       fallbackError={t("giftCards.providerError")}
       onDelete={deleteOrder}
     />
@@ -605,9 +615,14 @@ function PiggyOrderPane({
               <p className="field-hint">{t("giftCards.cardsToCome", { ready: there.length, count: details.order.quantity })}</p>
             </div>
           )}
+          {cutShort && (
+            <div className="gift-state-card" role="status" data-testid="gift-cards-cut-short">
+              <p className="field-hint">{t("giftCards.cardsCutShort", { ready: there.length, count: details.order.quantity, id: details.order.id })}</p>
+            </div>
+          )}
           {details.status === "complete" && (there.length === 0 || toCome) && (
             <div className="gift-state-card">
-              <p className="field-hint">{t("giftCards.noCodes")}</p>
+              <p className="field-hint">{there.length === 0 ? t("giftCards.noCodes") : t("giftCards.cardsLate", { id: details.order.id })}</p>
             </div>
           )}
           {claimError && <p className="form-problem" role="alert">{claimError}</p>}

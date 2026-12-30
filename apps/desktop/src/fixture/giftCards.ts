@@ -1,6 +1,6 @@
 // dw-fixture-module: never in a production build (vite.config.ts, noFixtureModules).
 import type { AppError, BitrefillAccount, BitrefillMerchant, BitrefillMerchantDetails, BitrefillOrder, CardsRelayAccount, CardsRelayCard, CardsRelayMerchant, CardsRelayOrder, CtxAccount, CtxMerchant, CtxOrder, GiftAccount, GiftCardProduct, GiftOrder, GiftStoredAccount, ShieldedMost, ShieldedSpendOutcome } from "../api/generated/types";
-import { CARDSRELAY_CURRENCY_CHANGED, CARDSRELAY_PRICE_CHANGED } from "../screens/giftCards/model";
+import { CARDSRELAY_CURRENCY_CHANGED, CARDSRELAY_PRICE_CHANGED, PIGGY_FEWER_LEFT } from "../screens/giftCards/model";
 import { HUDSON_MARKET_LOGO } from "./explore";
 import type { Ctx, Handlers } from "./handlers";
 import { isProviderRequest, openProviderRequest, paymentRequestHandlers, providerOrderOfDraft } from "./paymentRequests";
@@ -337,7 +337,7 @@ export function giftCardsHandlers(send: Handlers): Handlers {
       const state = signedIn(world, walletId);
       const product = brand === IN_STOCK.id ? inStock(world).find((p) => p.id === productId && p.values.includes(cents)) : undefined;
       if (!product) throw fail("This gift card value is unavailable.");
-      if (quantity < 1 || quantity > product.maxQuantity) throw fail("PiggyCards does not have that many of this card. Choose fewer.");
+      if (quantity < 1 || quantity > product.maxQuantity) throw fail(PIGGY_FEWER_LEFT);
       const duffs = 12_345_678 * quantity;
       checkAffordable(ctx, walletId, duffs);
       const expiresAt = Math.floor(Date.now() / 1000) + 120;
@@ -367,7 +367,7 @@ export function giftCardsHandlers(send: Handlers): Handlers {
       return {
         order,
         invoiceVerifiable: !order.paid && order.invoice !== null && !world.giftCardQuoteUnconfirmed,
-        status: order.paid ? "complete" : "awaitingPayment",
+        status: !order.paid ? "awaitingPayment" : world.giftCardCancelled ? "cancelled" : "complete",
         cards: order.paid ? Array.from({ length: world.giftCardsSent ?? order.quantity }, (_, i) => order.cents === 5000 && order.quantity === 1
           ? { name: order.name, code: null, pin: null, claimHost: "link-only.fixture.invalid", barcode: null, extras: [] }
           : world.giftCardLongCode

@@ -132,6 +132,8 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("gift-card-0")).toContainText("Card 1 of 2");
     await expect(page.getByTestId("gift-cards-to-come")).toContainText("Cards here: 1 of 2");
     await expect(page.locator(".gift-status-badge")).toHaveText("Processing");
+    await expect(page.getByTestId("gift-order-pane")).not.toContainText("Check your order email");
+    await expect(page.getByTestId("gift-order-pane")).toContainText("Your order email may have the missing cards.");
     await expect(page.getByRole("button", { name: "Refresh order" })).toBeVisible();
     await shot(page, theme, "06-one-missing");
     await page.evaluate(() => void (window.__dwFixture!.world.giftCardsSent = undefined));
@@ -139,6 +141,27 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("gift-cards-to-come")).toHaveCount(0);
     await page.getByTestId("gift-order-details").click();
     await expect(page.getByTestId("gift-order-delete")).toBeVisible();
+  });
+
+  test(`an order cancelled after some of its cards says how many came, and keeps their codes until they are saved (${theme})`, async ({ page }) => {
+    await openCard(page, theme);
+    await page.evaluate(() => Object.assign(window.__dwFixture!.world, { giftCardsSent: 2, giftCardCancelled: true }));
+    await page.getByTestId("gift-amount-2500").click();
+    for (let i = 0; i < 2; i += 1) await page.getByTestId("gift-quantity-more").click();
+    await page.getByTestId("gift-quote-submit").click();
+    await pay(page);
+    await expect(page.getByTestId("gift-cards-cut-short")).toContainText("Cards here: 2 of 3. PiggyCards cancelled the rest of the order, so they won't come. Contact support@piggy.cards with order fixture-order-1.");
+    await expect(page.getByTestId("gift-order-pane")).not.toContainText("Your payment may have been sent");
+    await expect(page.getByTestId("gift-card-1")).toContainText("FIXTURE-GIFT-CODE-2");
+    await expect(page.getByTestId("gift-cards-to-come")).toHaveCount(0);
+    await expect(page.locator(".gift-status-badge")).toHaveText("Cancelled");
+    await expect(page.getByTestId("gift-order-delete")).toHaveCount(0);
+    await shot(page, theme, "09-cancelled-with-two");
+    await page.getByTestId("gift-order-details").click();
+    await page.getByTestId("gift-order-delete").click();
+    await expect(page.getByTestId("gift-order-delete-confirm-box")).toContainText("Save every code and PIN first.");
+    await expect(page.getByTestId("gift-card-1")).toHaveCount(1);
+    await shot(page, theme, "10-delete-with-codes");
   });
 
   test(`$150 is offered as three $50 cards when they cost less (${theme})`, async ({ page }) => {
@@ -165,23 +188,52 @@ for (const theme of THEMES) {
   });
 }
 
-test("no more cards are offered than PiggyCards has, and fewer left than chosen says so before an order", async ({ page }) => {
-  await openCard(page, "light");
-  await page.getByTestId("gift-amount-2500").click();
-  for (let i = 0; i < 4; i += 1) await page.getByTestId("gift-quantity-more").click();
-  await expect(page.getByTestId("gift-quantity-more")).toBeDisabled();
-  await page.getByTestId("gift-amount-5000").click();
-  await expect(page.getByTestId("gift-quantity-value")).toHaveText("1");
-  await page.getByTestId("gift-amount-2500").click();
-  for (let i = 0; i < 2; i += 1) await page.getByTestId("gift-quantity-more").click();
-  await page.evaluate(() => {
-    window.__dwFixture!.world.giftCardProducts = [{ id: 21, name: "Hudson Market", values: [2500, 5000], min: null, max: null, maxQuantity: 2, discountBps: 350, instantDelivery: true }];
+for (const theme of THEMES) {
+  test(`no more cards are offered than PiggyCards has, and fewer left than chosen says so before an order (${theme})`, async ({ page }) => {
+    await openCard(page, theme);
+    await page.getByTestId("gift-amount-2500").click();
+    for (let i = 0; i < 4; i += 1) await page.getByTestId("gift-quantity-more").click();
+    await expect(page.getByTestId("gift-quantity-more")).toBeDisabled();
+    await page.getByTestId("gift-amount-5000").click();
+    await expect(page.getByTestId("gift-quantity-value")).toHaveText("1");
+    await page.getByTestId("gift-amount-2500").click();
+    for (let i = 0; i < 2; i += 1) await page.getByTestId("gift-quantity-more").click();
+    await page.evaluate(() => {
+      window.__dwFixture!.world.giftCardProducts = [{ id: 21, name: "Hudson Market", values: [2500, 5000], min: null, max: null, maxQuantity: 2, discountBps: 350, instantDelivery: true }];
+    });
+    await page.getByTestId("gift-quote-submit").click();
+    await expect(page.getByTestId("gift-purchase-pane").getByRole("alert")).toHaveText("PiggyCards doesn't have that many of this card. Choose fewer.");
+    await expect(page.getByTestId("gift-quantity-value")).toHaveText("2");
+    await expect(page.getByTestId("gift-order-pane")).toHaveCount(0);
+    await shot(page, theme, "11-fewer-left");
   });
-  await page.getByTestId("gift-quote-submit").click();
-  await expect(page.getByTestId("gift-purchase-pane").getByRole("alert")).toHaveText("PiggyCards doesn't have that many of this card. Choose fewer.");
-  await expect(page.getByTestId("gift-quantity-value")).toHaveText("2");
-  await expect(page.getByTestId("gift-order-pane")).toHaveCount(0);
-});
+
+  test(`another number of cards is another order, and only its own price is paid (${theme})`, async ({ page }) => {
+    await openCard(page, theme);
+    await page.getByTestId("gift-amount-2500").click();
+    await page.getByTestId("gift-quantity-more").click();
+    await page.getByTestId("gift-quote-submit").click();
+    await expect(page.locator(".gift-checkout")).toContainText("0.24691356");
+    await page.getByTestId("gift-order-pane").getByRole("button", { name: "Close", exact: true }).click();
+    await page.locator('[data-testid="explore-merchant-row"][data-gift-key="hudson market"]').click();
+    const buy = page.getByTestId("explore-buy-gift-card");
+    const pane = page.getByTestId("gift-purchase-pane");
+    await expect(pane.or(buy)).toBeVisible();
+    if (!(await pane.isVisible())) await buy.click();
+    await page.getByTestId("gift-amount-2500").click();
+    for (let i = 0; i < 2; i += 1) await page.getByTestId("gift-quantity-more").click();
+    await page.getByTestId("gift-quote-submit").click();
+    await expect(page.locator(".gift-checkout")).toContainText("0.37037034");
+    await page.getByRole("button", { name: "Continue to Pay" }).click();
+    await expect(page.getByTestId("pay-confirm-amount")).toContainText("0.37037034");
+    await expect(page.getByTestId("pay-confirm-buys")).toContainText("3 × $25.00");
+    await page.getByTestId("pay-confirm").getByRole("button", { name: "Cancel" }).click();
+    await pay(page);
+    await expect(page.getByTestId("gift-card-2")).toContainText("FIXTURE-GIFT-CODE-3");
+    expect(await ordersMade(page)).toBe(2);
+    expect(await page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "gift_card_broadcast").length)).toBe(1);
+  });
+}
 
 test("the number of cards, the offer of several and the missing cards fit in every language", async ({ page }) => {
   test.slow();
@@ -206,5 +258,12 @@ test("the number of cards, the offer of several and the missing cards fit in eve
   if (await passphrase.isVisible()) await passphrase.fill(FIXTURE_PASSPHRASE);
   await page.getByTestId("pay-confirm-send").click();
   await expect(page.getByTestId("gift-cards-to-come")).toBeVisible();
+  await fits(page);
+  await page.evaluate(() => void (window.__dwFixture!.world.giftCardCancelled = true));
+  await page.getByRole("button", { name: "Refresh order" }).click();
+  await expect(page.getByTestId("gift-cards-cut-short")).toBeVisible();
+  await page.getByTestId("gift-order-details").click();
+  await page.getByTestId("gift-order-delete").click();
+  await expect(page.getByTestId("gift-order-delete-confirm-box")).toBeVisible();
   await fits(page);
 });

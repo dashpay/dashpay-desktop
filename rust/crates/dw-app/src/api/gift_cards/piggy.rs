@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use super::{GiftBrand, GiftBrandSummary, GiftCardProduct, GiftOrderStatus, fail, logo};
+use super::{GiftBrand, GiftBrandSummary, GiftCardProduct, GiftOrder, GiftOrderStatus, fail, logo};
 use crate::error::AppError;
 
 const BASE: &str = "https://api.piggy.cards/dash/v1/";
@@ -94,6 +94,16 @@ impl OrderData {
 
     fn sent(&self) -> usize {
         self.cards.iter().filter(|c| c.is_there()).count()
+    }
+
+    /// How many cards `order` is for. A version that knew only single cards
+    /// writes an order for several back without their number: then
+    /// PiggyCards' list counts, when they split the order's worth evenly.
+    pub fn quantity(&self, order: &GiftOrder) -> u32 {
+        match u32::try_from(self.cards.len()) {
+            Ok(listed) if order.quantity == 1 && listed > 1 && order.cents.is_multiple_of(listed) => listed,
+            _ => order.quantity,
+        }
     }
 
     /// Nothing more is to come for an order for `quantity` cards: PiggyCards

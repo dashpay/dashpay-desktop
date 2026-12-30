@@ -4,7 +4,7 @@ import { seriousAxeViolations } from "./axe";
 import { windowCheckout } from "./giftCheckout";
 import { CHECKOUT_KINDS } from "./giftCheckoutUnit";
 import { cardsrelayCard, cardsrelayOrder, dashWalletHolds, giftRow, openGift, pricesOn, reaches, toStores } from "./giftShielded";
-import { fixtureUrl, FUNCTIONAL_THEMES, type Theme } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES, THEMES, type Theme } from "./helpers";
 import { expectLanguagesFit } from "./languageFit";
 import { hold, release } from "./transfer";
 
@@ -395,22 +395,27 @@ test("a PiggyCards card is quoted and paid from a Shielded-only wallet, with no 
   await noMoveSheet(page);
 });
 
-test("two PiggyCards cards in one order are one payment from a Shielded-only wallet", async ({ page }) => {
-  await piggy(page, "light");
-  await dashWalletHolds(page, 0);
-  await pricesOn(page, "190");
-  await openGift(page, "hudson market");
-  await page.getByTestId("gift-amount-2500").click();
-  await page.getByTestId("gift-quantity-more").click();
-  await expect(page.getByTestId("gift-insufficient")).toHaveCount(0);
-  await page.getByTestId("gift-quote-submit").click();
-  await page.getByRole("button", { name: "Continue to Pay" }).click();
-  await expect(page.getByTestId("pay-confirm-buys")).toContainText("2 × $25.00");
-  await confirm(page, "0.24691356");
-  await reaches(page, 24_891_356);
-  await expect(page.getByTestId("gift-card-1")).toContainText("FIXTURE-GIFT-CODE-2", { timeout: 15_000 });
-  expect(await made(page, ["gift_card_create_order", "unshield_to_core", "gift_card_broadcast"])).toEqual(["gift_card_create_order", "unshield_to_core", "gift_card_broadcast"]);
-});
+for (const theme of THEMES) {
+  test(`two PiggyCards cards in one order are one payment from a Shielded-only wallet (${theme})`, async ({ page }) => {
+    await piggy(page, theme);
+    await dashWalletHolds(page, 0);
+    await pricesOn(page, "190");
+    await openGift(page, "hudson market");
+    await page.getByTestId("gift-amount-2500").click();
+    await page.getByTestId("gift-quantity-more").click();
+    await expect(page.getByTestId("gift-insufficient")).toHaveCount(0);
+    await page.getByTestId("gift-quote-submit").click();
+    await page.getByRole("button", { name: "Continue to Pay" }).click();
+    await expect(page.getByTestId("pay-confirm-buys")).toContainText("2 × $25.00");
+    await expect(page.getByTestId("pay-confirm-fee")).toBeVisible();
+    await expect(page.getByTestId("pay-confirm-total")).toBeVisible();
+    if (process.env.DW_SEVERAL_SHOTS) await page.screenshot({ path: `${process.env.DW_SEVERAL_SHOTS}/${theme}/window-12-shielded-review.png`, animations: "disabled" });
+    await confirm(page, "0.24691356");
+    await reaches(page, 24_891_356);
+    await expect(page.getByTestId("gift-card-1")).toContainText("FIXTURE-GIFT-CODE-2", { timeout: 15_000 });
+    expect(await made(page, ["gift_card_create_order", "unshield_to_core", "gift_card_broadcast"])).toEqual(["gift_card_create_order", "unshield_to_core", "gift_card_broadcast"]);
+  });
+}
 
 test("a card Shielded would pay waits for a restored wallet's first scan, and says so", async ({ page }) => {
   await piggy(page, "light");
