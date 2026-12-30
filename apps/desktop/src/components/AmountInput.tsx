@@ -19,6 +19,7 @@ import { useT } from "../i18n";
 type Props = Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "inputMode" | "type"> & {
   value: string;
   mask?: string;
+  nativeKeyboard?: boolean;
   onValue: (text: string) => void;
   inputRef?: Ref<HTMLInputElement>;
   /** On a phone, the keypad comes up by itself when this turns true (Send, once a recipient is set);
@@ -167,8 +168,8 @@ export function useKeepsKeypad(): { onPointerDown?: Press; onMouseDown?: Press }
   return { onPointerDown: keep, onMouseDown: keep };
 }
 
-export function AmountInput({ value: amount, mask, onValue, inputRef, onFocus, onBlur, disabled, dock = false, unit, ...rest }: Props) {
-  const keypad = useKeypad();
+export function AmountInput({ value: amount, mask, nativeKeyboard = false, onValue, inputRef, onFocus, onBlur, disabled, dock = false, unit, ...rest }: Props) {
+  const keypad = useKeypad() && !nativeKeyboard;
   const value = mask ?? amount;
   const field = useId();
   const active = useSyncExternalStore(subscribeActive, () => activeField === field, () => false);
@@ -309,7 +310,8 @@ export function AmountInput({ value: amount, mask, onValue, inputRef, onFocus, o
         onChange={(e) => {
           if (!mask) return onValue(e.target.value);
           const { data, inputType } = e.nativeEvent as InputEvent;
-          onValue(inputType?.startsWith("delete") ? "" : data ?? e.target.value.replace(mask, ""));
+          const text = data ?? e.target.value.replace(mask, "");
+          onValue(inputType?.startsWith("delete") || /[#•]/.test(text) ? "" : text);
         }}
         onFocus={(e) => {
           if (mask) e.currentTarget.select();

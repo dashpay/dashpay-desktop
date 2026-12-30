@@ -369,16 +369,18 @@ describe("the shielded flow", () => {
     expect([flow.open, flow.kind, flow.step, flow.request]).toEqual([true, "send", "confirm", { kind: "send", credits: "20000000000", to: TO, memo: "hi" }]);
     flow.back();
     expect([flow.open, flow.step]).toEqual([false, "form"]);
-    flow.pay({ kind: "send", credits: "20000000000", to: TO, memo: null });
+    flow.pay({ kind: "send", credits: "20000000000", to: TO, memo: null }, true);
     const going = flow.run(GRANT);
     await vi.waitFor(() => expect(flow.step).toBe("running"));
     flow.close();
     flow.pay({ kind: "send", credits: "1", to: "tdash1zother", memo: null });
+    expect(flow.fromMax).toBe(true);
     expect([flow.open, flow.step, flow.request]).toEqual([true, "running", { kind: "send", credits: "20000000000", to: TO, memo: null }]);
     answer(SPEND);
     await going;
     flow.close();
     flow.pay({ kind: "send", credits: "1", to: "tdash1zother", memo: null });
+    expect(flow.fromMax).toBe(false);
     expect([flow.step, flow.request]).toEqual(["confirm", { kind: "send", credits: "1", to: "tdash1zother", memo: null }]);
   });
 

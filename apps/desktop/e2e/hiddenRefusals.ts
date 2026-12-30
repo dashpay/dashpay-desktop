@@ -11,7 +11,7 @@ import { enterPin, FIXTURE_PIN_DIGITS } from "./mobile/pin";
 import { SH_ROW } from "./masternodeSheets";
 import { payFromDashWallet } from "./dashpay";
 import { cardsrelayOrder, dashWalletHolds, pricesOn } from "./giftShielded";
-import { fromMore, openGiftOnPhone, openPhone, tab } from "./mobile/phone";
+import { fromMore, openGiftOnPhone, openPhone, settle, tab } from "./mobile/phone";
 
 const toggle = (page: Page) => page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "toggleDiscreet" }));
 const fail = (page: Page, command: CommandName, code: AppError["code"], data: AppError["data"]) =>
@@ -47,52 +47,60 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
   }
 
   test.describe("discreet refusals", () => {
-    if (!phone) {
-      for (const sheet of ["vote", "name-vote", "create", "pay-confirm"]) {
-        test(`discreet form updates a refusal already on the ${sheet} sheet`, async ({ page }) => {
-          const id = (name: string) => page.getByTestId(name);
-          const refuse = (command: CommandName) => fail(page, command, "send.insufficient_mixed_funds", {
-            kind: "duffs", needed: null, available: 12_345_678,
-          });
-          await page.clock.setFixedTime(FIXTURE_NOW);
-          if (sheet === "pay-confirm") {
-            await open(page, "fiat");
-            await id("sidebar-pay").click();
-            await id("pay-address").fill("XXdjeVZqmWp4ZcVJ2Hh8hcFhUzFE8wD1Cd");
-            await id("pay-from-core").click();
-            await id("pay-amount").pressSequentially("0.25");
-            await expect(id("pay-continue")).toBeEnabled();
-            await refuse("lock_status");
-            await id("pay-continue").click();
-          } else {
-            await open(page, sheet === "name-vote" ? "names-check-fails" : "governance");
-            await id("sidebar-masternodes").click();
-            if (sheet === "create") {
-              await id("governance-create").click();
-              await id("create-name").fill("desktop-translations");
-              await id("create-url").fill("https://www.dashcentral.org/p/desktop-translations");
-              await id("create-continue").click();
-              await id("create-amount").pressSequentially("10");
-              await id("create-continue").click();
-              await refuse("governance_create_proposal");
-            } else if (sheet === "name-vote") {
-              await id("masternodes-tabs-names").click();
-              await id("name-vote").click();
-              await id("name-choice-abstain").click();
-              await refuse("governance_vote_name");
-            } else {
-              await id("proposal-row-dashcon-2027-venue").click();
-              await id("proposal-vote").click();
-              await id("vote-outcome-yes").click();
-              await refuse("governance_vote");
-            }
-            await id(sheet + "-passphrase").fill(FIXTURE_PASSPHRASE);
-            await id(sheet === "create" ? "create-pay" : sheet + "-send").click();
-          }
-          const clear = `Not enough fully mixed funds: 0.12345678 ${sheet === "pay-confirm" ? "DASH" : "tDASH"} available.`;
-          await check(id(sheet + "-error"), `Not enough fully mixed funds: ${mask} available.`, clear, "0.12345678");
+    for (const sheet of ["vote", "name-vote", "create", "pay-confirm"]) {
+      test(`discreet form updates a refusal already on the ${sheet} sheet`, async ({ page }) => {
+        const id = (name: string) => page.getByTestId(name);
+        const refuse = (command: CommandName) => fail(page, command, "send.insufficient_mixed_funds", {
+          kind: "duffs", needed: null, available: 12_345_678,
         });
-      }
+        await page.clock.setFixedTime(FIXTURE_NOW);
+        if (sheet === "pay-confirm") {
+          await open(page, "fiat", "&unlock=passphrase");
+          if (phone) await id("tab-money").tap();
+          await id(phone ? "money-send" : "sidebar-pay").click();
+          await id("pay-address").fill("XXdjeVZqmWp4ZcVJ2Hh8hcFhUzFE8wD1Cd");
+          if (phone) {
+            await id("compact-title").tap();
+            await settle(page);
+            await id("pay-from-fold").tap();
+          }
+          await id("pay-from-core").click();
+          await id("pay-amount").pressSequentially("0.25");
+          await expect(id("pay-continue")).toBeEnabled();
+          await refuse("lock_status");
+          await id("pay-continue").click();
+        } else {
+          await open(page, sheet === "name-vote" ? "names-check-fails" : "governance", "&unlock=passphrase");
+          if (phone) {
+            await fromMore(page, "masternodes");
+            if (sheet !== "name-vote") await id("masternodes-tabs-governance").tap();
+          } else await id("sidebar-masternodes").click();
+          if (sheet === "create") {
+            await id("governance-create").click();
+            await id("create-name").fill("desktop-translations");
+            await id("create-url").fill("https://www.dashcentral.org/p/desktop-translations");
+            await id("create-continue").click();
+            await id("create-amount").pressSequentially("10");
+            await id("create-continue").click();
+            await refuse("governance_create_proposal");
+          } else if (sheet === "name-vote") {
+            await id("masternodes-tabs-names").click();
+            if (phone) await id("name-row-a11ce").tap();
+            await id("name-vote").click();
+            await id("name-choice-abstain").click();
+            await refuse("governance_vote_name");
+          } else {
+            await id("proposal-row-dashcon-2027-venue").click();
+            await id("proposal-vote").click();
+            await id("vote-outcome-yes").click();
+            await refuse("governance_vote");
+          }
+          await id(sheet + "-passphrase").fill(FIXTURE_PASSPHRASE);
+          await id(sheet === "create" ? "create-pay" : sheet + "-send").click();
+        }
+        const clear = `Not enough fully mixed funds: 0.12345678 ${sheet === "pay-confirm" ? "DASH" : "tDASH"} available.`;
+        await check(id(sheet + "-error"), `Not enough fully mixed funds: ${mask} available.`, clear, "0.12345678");
+      });
     }
 
     for (const route of ["coreToPlatform", "platformToShielded"] as const) {

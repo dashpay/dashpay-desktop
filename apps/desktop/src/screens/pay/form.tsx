@@ -662,7 +662,7 @@ export function AmountFields({
       hint={
         (available !== undefined || fiat.toggle.shown) && (
           <>
-            {mask ? (fiat.toggle.shown ? mask : null) : <FiatSecondary entry={fiat} duffs={amount.duffs} testId="pay-amount-other" />}
+            <FiatSecondary entry={fiat} mask={mask} duffs={amount.duffs} testId="pay-amount-other" />
             {available !== undefined &&
               (shown.phone ? (
                 // One quiet line; the ⓘ only when part of the balance is still arriving.
@@ -880,7 +880,7 @@ export function PhoneAmountRow({
           </>
         ) : (
           <>
-            {mask ? (fiat.toggle.shown ? mask : null) : <FiatSecondary entry={fiat} duffs={amount.duffs} testId="pay-amount-other" />}
+            <FiatSecondary entry={fiat} mask={mask} duffs={amount.duffs} testId="pay-amount-other" />
             <FiatToggle entry={fiat} shown={shown} testId="pay-amount-toggle" />
           </>
         )}

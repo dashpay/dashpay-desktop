@@ -28,16 +28,29 @@ export function hiddenForms(test: typeof Test, phone: boolean) {
     const prefix = swap ? "dex-sell" : "pay";
     const field = id(prefix + "-amount");
     const max = id(prefix + "-max");
-    if (phone) await openPhone(page, "fiat", "light", "", test.info().project.name.startsWith("android") ? "android" : "ios");
-    else await page.goto(fixtureUrl("fiat", "light"));
+    const scenario = form === "contact" ? "dashpay-registered" : "fiat";
+    if (phone) await openPhone(page, scenario, "light", "", test.info().project.name.startsWith("android") ? "android" : "ios");
+    else await page.goto(fixtureUrl(scenario, "light"));
     await id("hero-amount").waitFor();
     await dashWalletHolds(page, coin);
     await toggle(page);
     await expect(id("hero-amount")).toContainText(mask);
-    if (phone) await id("tab-money").tap();
-    await id(phone ? swap ? "money-swap" : "money-send" : swap ? "sidebar-swap" : "sidebar-pay").click();
-    if (swap) await id("dex-start-sell").click();
-    else await id("pay-address").fill(form === "Send" ? DASH : BTC);
+    if (form === "contact") {
+      if (phone) {
+        await id("tab-contacts").tap();
+        await id("contacts-group-contacts").getByTestId("contact-row").first().tap();
+        await id("contact-pay").tap();
+      } else {
+        await id("sidebar-pay").click();
+        await id("pay-contacts").click();
+        await id("pay-frequent-chip").first().click();
+      }
+    } else {
+      if (phone) await id("tab-money").tap();
+      await id(phone ? swap ? "money-swap" : "money-send" : swap ? "sidebar-swap" : "sidebar-pay").click();
+      if (swap) await id("dex-start-sell").click();
+      else await id("pay-address").fill(form === "Send" ? DASH : BTC);
+    }
     await field.waitFor();
     if (form === "external") await id("pay-continue-dex").waitFor();
 
@@ -83,6 +96,7 @@ export function hiddenForms(test: typeof Test, phone: boolean) {
       await toggle(page);
       await expect(field).toHaveValue(mask);
       await privatePage(page, [...hidden, dollars]);
+      if (send || (form === "external" && phone)) await expect(id("pay-amount-other")).toHaveText(mask);
       await (send || (form === "external" && phone) ? fiat : id(prefix + "-unit-dash")).click();
       if (!send) {
         const receive = form === "external" && phone;
@@ -116,14 +130,19 @@ export function hiddenForms(test: typeof Test, phone: boolean) {
       await expect(field).toHaveValue(mask);
       await privatePage(page, hidden);
       await pick("core");
+      await field.press("End");
+      await field.press("7");
+      await field.selectText();
+      await field.press("Control+c");
       await fillMax();
       await field.press("End");
-      await field.evaluate((el) => {
+      if (!phone) await field.press("Control+v");
+      else await field.evaluate((el) => {
         const clipboardData = new DataTransfer();
-        clipboardData.setData("text/plain", "0.75");
+        clipboardData.setData("text/plain", "7");
         el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
       });
-      await expect(field).toHaveValue("0.75");
+      await expect(field).toHaveValue("7");
       for (const key of phone ? ["delete", "5"] : ["Delete", "Backspace", "5"]) {
         await fillMax();
         if (phone) await id("amount-key-" + key).tap();
@@ -164,6 +183,39 @@ export function hiddenForms(test: typeof Test, phone: boolean) {
       }, send)).toBe(expected);
     });
   }
+
+  test("discreet Max stays private when a contact is paid from another balance", async ({ page }) => {
+    const { field, pick, fillMax } = await open(page, "contact");
+    await pick("core");
+    await fillMax();
+    await pick("platform");
+    await expect(field).toHaveValue(mask);
+    await privatePage(page, ["2.34", "34567891", "0.40"]);
+    await toggle(page);
+    await expect(field).toHaveValue("2.34567891");
+  });
+
+  test("discreet Max keeps the sum of selected coins private", async ({ page }) => {
+    const { id, pick } = await open(page, "Send");
+    await pick("core");
+    if (phone) await id("pay-options-fold").tap();
+    await id("pay-more-options-toggle").click();
+    if (phone) {
+      await id("coin-choice-row").tap();
+      await id("coin-choice-selected").tap();
+    } else await id("coin-choice-selected").check();
+    await id("coins-select-all").click();
+    await id("coins-done").click();
+    const chosen = id(phone ? "coin-choose" : "coin-chosen");
+    await expect(chosen).toContainText("1 coin · " + mask);
+    await toggle(page);
+    await expect(chosen).toContainText("1 coin · 2.34 DASH");
+    await toggle(page);
+    if (phone) await page.goBack();
+    await id("pay-max").click();
+    await expect(id("pay-amount")).toHaveValue(mask);
+    await privatePage(page, ["2.34", "34567891"]);
+  });
 
   test("discreet Max of both balances and of Shielded alone", async ({ page }) => {
     const { field, id, fillMax, pick } = await open(page, "Send");
@@ -236,9 +288,11 @@ export function hiddenForms(test: typeof Test, phone: boolean) {
       await field.pressSequentially("500");
       const problem = id("pay-problem");
       await expect(problem).toContainText(/needed with the fee/);
-      const words = await problem.innerText();
+      const words = platform
+        ? "Not enough on Platform: 500.000065 tDASH needed with the fee, 0.40 tDASH available."
+        : "Not enough in Shielded: 500.00162851 tDASH needed with the fee, 1.25 tDASH available.";
+      await expect(problem).toHaveText(words);
       const held = platform ? "0.40" : "1.25";
-      expect(words).toContain(held + " tDASH available");
       await toggle(page);
       await expect(problem).toHaveText(words.replace(held + " tDASH", mask));
       await expect(field).toHaveValue("500");

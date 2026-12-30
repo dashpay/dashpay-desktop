@@ -342,7 +342,7 @@ function WithdrawalForm({ quote, retryId, walletId, shown, busy, setBusy, setErr
     ) : <>
       <div className="mg-notice-row">
         <label className="mg-field">{t(`${P}.amount`, { unit: shown.name })}
-          <AmountInput data-testid="mn-withdraw-amount" value={amount} mask={mask} placeholder={shown.placeholder} onValue={(text) => { setFromMax(false); setAmount(text); }} />
+          <AmountInput nativeKeyboard data-testid="mn-withdraw-amount" value={amount} mask={mask} placeholder={shown.placeholder} onValue={(text) => { setFromMax(false); setAmount(text); }} />
         </label>
         <DashButton variant="tintedBlue" size="small" data-testid="mn-withdraw-max" onClick={() => { setFromMax(true); setAmount(fieldAmount(shown, creditsToDuffs(quote.claimableCredits))); }}>{t(`${P}.max`)}</DashButton>
       </div>

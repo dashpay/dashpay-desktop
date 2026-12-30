@@ -134,7 +134,7 @@ export function useShieldedPay({
       on: maxOn,
     },
     review: (acceptEarlier: string[]) => {
-      if (to !== null && credits !== null && q !== null && problem === null) flow.pay({ ...shieldedPayRequest(to, credits, memoText || null), tip, acceptEarlier });
+      if (to !== null && credits !== null && q !== null && problem === null) flow.pay({ ...shieldedPayRequest(to, credits, memoText || null), tip, acceptEarlier }, fromMax);
     },
   };
 }

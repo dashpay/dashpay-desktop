@@ -366,6 +366,7 @@ export class PlatformSendFlow extends Model {
   attempts = 0;
   /** The send the last attempt's quote retried (`null`: a new payment). */
   retryOf: string | null = null;
+  fromMax = false;
   /** A retry was asked for and the engine did not answer it as that payment's retry. */
   noRetry = false;
   readonly grants: GrantModel;
@@ -406,11 +407,12 @@ export class PlatformSendFlow extends Model {
 
   /** Confirm & send: a grant issued for the quote's operation, then `platformSend` for it
    * (one call at a time). The operation is single use, so any attempt that ran spends it. */
-  async send(quote: PlatformSendQuote, tip?: TipRecipient): Promise<void> {
+  async send(quote: PlatformSendQuote, tip?: TipRecipient, fromMax = false): Promise<void> {
     // What the press that starts this named, taken before anything else is awaited.
     const named = this.grants.pressed();
     if (this.running || this.isSpent(quote.operation)) return;
     let ran = false;
+    this.fromMax = fromMax || quote.feeFromAmount;
     this.running = true;
     this.dismissed = false;
     this.error = null;
@@ -446,8 +448,9 @@ export class PlatformSendFlow extends Model {
    * and amount (the first of `asks` the engine takes as its exact retry). Resolves the quote only
    * when the engine answers it as that send's retry; otherwise `null` (a refusal is in `error`, a
    * quote that is not the retry sets `noRetry`). On success the flow is back at Confirm. */
-  async quoteRetry(held: { id: string; to: string }, asks: WithdrawAmount[]): Promise<{ quote: PlatformSendQuote; amount: WithdrawAmount } | null> {
+  async quoteRetry(held: { id: string; to: string }, asks: WithdrawAmount[], fromMax = true): Promise<{ quote: PlatformSendQuote; amount: WithdrawAmount } | null> {
     if (this.running) return null;
+    this.fromMax = fromMax;
     this.running = true;
     this.dismissed = false;
     this.noRetry = false;
@@ -483,7 +486,7 @@ export class PlatformSendFlow extends Model {
   retry(fallbackTo: string): Promise<{ quote: PlatformSendQuote; amount: WithdrawAmount } | null> {
     const o = this.outcome;
     if (this.running || !o || !canRetry(o)) return Promise.resolve(null);
-    return this.quoteRetry({ id: o.id, to: o.to ?? fallbackTo }, [retryAmount(o)]);
+    return this.quoteRetry({ id: o.id, to: o.to ?? fallbackTo }, [retryAmount(o)], this.fromMax || o.feeFromAmount);
   }
 }
 

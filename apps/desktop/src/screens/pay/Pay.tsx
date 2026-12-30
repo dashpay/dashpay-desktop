@@ -1677,7 +1677,7 @@ export function Pay({
             )}
             {platformPay && (
               <section className="pay-section">
-                <PayFromPlatform mask={mask} amountSlot={amountSlot} amountLine={amountLine} tip={platformTip} key={revision} walletId={walletId} network={network} to={address.address} amount={amount} onSent={clearAddressForm} onLeave={(paid) => finished(paid && found?.identity === paid.identity ? found : null)} recipientBusy={scanner.busy} recipientRevision={revision} payInstance={instance} inputRef={bindAmountField} />
+                <PayFromPlatform fromMax={fromMax} amountSlot={amountSlot} amountLine={amountLine} tip={platformTip} key={revision} walletId={walletId} network={network} to={address.address} amount={amount} onSent={clearAddressForm} onLeave={(paid) => finished(paid && found?.identity === paid.identity ? found : null)} recipientBusy={scanner.busy} recipientRevision={revision} payInstance={instance} inputRef={bindAmountField} />
               </section>
             )}
             {(coinsChosen || (routeSource === "core" && routeCoinsShown)) && (
@@ -1923,7 +1923,7 @@ export function Pay({
           }}
         />
       )}
-      <ShieldedSheet hideNeeded={fromMax} flow={shieldedFlow} walletId={walletId} network={network} status={shielded.status} onReviewAgain={backToReview} onSentDone={() => finished(found !== null && shieldedSentUser.current === found.identity ? found : null)} />
+      <ShieldedSheet flow={shieldedFlow} walletId={walletId} network={network} status={shielded.status} onReviewAgain={backToReview} onSentDone={() => finished(found !== null && shieldedSentUser.current === found.identity ? found : null)} />
       {picking && (
         <AddressBookPicker walletId={walletId} network={network} purpose="send" onChoose={(address, name) => {
           chooseSaved(address, name);

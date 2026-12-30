@@ -30,7 +30,7 @@ import { platformHoldText } from "../../api/platformHold";
 import { NotKept } from "../../app/KeptPage";
 
 /** `seen`: the Platform activity when Confirm opened (what a later read is compared with). */
-type Confirmed = { tip?: TipRecipient; quote: PlatformSendQuote; amount: WithdrawAmount; seen: readonly PlatformActivity[] | null | undefined };
+type Confirmed = { fromMax: boolean; tip?: TipRecipient; quote: PlatformSendQuote; amount: WithdrawAmount; seen: readonly PlatformActivity[] | null | undefined };
 
 /** `binds`: the total is what the grant binds, which the PIN step repeats. */
 function Row({ label, testId, children, total, binds, address }: { label: string; testId: string; children: ReactNode; total?: boolean; binds?: boolean; address?: boolean }) {
@@ -137,7 +137,7 @@ function SendSheet({
               <DashButton variant="tintedGray" size="large" data-testid="platform-send-cancel" disabled={flow.running} onClick={close}>
                 {C.cancel}
               </DashButton>
-              <DashButton variant="filledBlue" size="large" data-testid="platform-send-go" arm disabled={flow.running || flow.isSpent(q.operation)} onClick={() => void flow.send(q, confirmed.tip)}>
+              <DashButton variant="filledBlue" size="large" data-testid="platform-send-go" arm disabled={flow.running || flow.isSpent(q.operation)} onClick={() => void flow.send(q, confirmed.tip, confirmed.fromMax)}>
                 {C.go}
               </DashButton>
             </div>
@@ -189,7 +189,7 @@ function SendSheet({
         {step === "refused" && (
           <>
             <p className="form-problem" role="alert" data-testid="platform-send-refusal">
-              {sendRefusalText(flow.error, credits, activity, flow.retryOf, { balance: mask, needed: q?.feeFromAmount ? mask : undefined })}
+              {sendRefusalText(flow.error, credits, activity, flow.retryOf, { balance: mask, needed: flow.fromMax ? mask : undefined })}
             </p>
             <div className="sheet-actions">
               {sendCanRetry(flow.error) && (
@@ -225,7 +225,7 @@ export function HeldPlatformSend({ walletId, network }: { walletId: string; netw
   const [confirmed, setConfirmed] = useState<Confirmed | null>(null);
   const retry = async () => {
     const got = await flow.retry("");
-    if (got) setConfirmed({ ...got, seen: activity.data });
+    if (got) setConfirmed({ ...got, fromMax: flow.fromMax, seen: activity.data });
   };
   const close = () => {
     setConfirmed(null);
@@ -260,7 +260,7 @@ export const platformSendMayLand = (walletId: string) => landingSends.has(wallet
 /** The Platform half of the address form: shown below "Pay to" once it holds a Platform address.
  * `amount` is the form's own field, so what was typed before the address was recognised stays. */
 
-export function PayFromPlatform({ mask, tip, walletId, network, to, amount, onSent, onLeave, recipientBusy, recipientRevision, payInstance, inputRef, amountSlot, amountLine }: { mask?: string; tip?: TipRecipient; walletId: string; network: NetworkInfo; to: string; amount: ReturnType<typeof usePayAmount>; onSent: () => void; onLeave?: (paid?: TipRecipient) => void; recipientBusy: boolean; recipientRevision: string; payInstance: string; inputRef?: Ref<HTMLInputElement>; amountSlot: HTMLElement | null; amountLine: AmountLine | null }) {
+export function PayFromPlatform({ fromMax, tip, walletId, network, to, amount, onSent, onLeave, recipientBusy, recipientRevision, payInstance, inputRef, amountSlot, amountLine }: { fromMax: boolean; tip?: TipRecipient; walletId: string; network: NetworkInfo; to: string; amount: ReturnType<typeof usePayAmount>; onSent: () => void; onLeave?: (paid?: TipRecipient) => void; recipientBusy: boolean; recipientRevision: string; payInstance: string; inputRef?: Ref<HTMLInputElement>; amountSlot: HTMLElement | null; amountLine: AmountLine | null }) {
   const t = useT();
   const b = useBackend();
   const prefs = useUi((s) => s.prefs);
@@ -291,7 +291,7 @@ export function PayFromPlatform({ mask, tip, walletId, network, to, amount, onSe
 
   const q = quote.data;
   const keysFirst = useKeysFirst(walletId);
-  const problem = keysFirst ?? (waiting ? C.waiting : quote.isError ? (hasCode(quote.error, "platform.timeout") ? t("common.tookTooLong") : (platformHoldText(quote.error, false) ?? sendErrorText(quote.error, credits, activity.data, null, { balance: balanceMask, needed: max ? balanceMask : mask }))) : max ? null : (amount.error ?? null));
+  const problem = keysFirst ?? (waiting ? C.waiting : quote.isError ? (hasCode(quote.error, "platform.timeout") ? t("common.tookTooLong") : (platformHoldText(quote.error, false) ?? sendErrorText(quote.error, credits, activity.data, null, { balance: balanceMask, needed: max || fromMax ? balanceMask : undefined }))) : max ? null : (amount.error ?? null));
   // An operation is single use: after an attempt, Confirm waits for a quote taken since.
   const ready = keysFirst === null && !flow.running && !recipientBusy && !waiting && !!q && !quote.isFetching && !quote.isError && asked !== null && !flow.isSpent(q.operation);
   const requote = quote.refetch;
@@ -351,7 +351,7 @@ export function PayFromPlatform({ mask, tip, walletId, network, to, amount, onSe
   const retry = async () => {
     const previousTip = confirmed?.tip;
     const got = await flow.retry(to);
-    if (got) setConfirmed({ tip: previousTip, ...got, seen: activity.data });
+    if (got) setConfirmed({ tip: previousTip, ...got, fromMax: flow.fromMax, seen: activity.data });
   };
   // An earlier payment that may still go through, retried from the form after its sheet is gone.
   const held = heldSend(activity.data);
@@ -359,7 +359,7 @@ export function PayFromPlatform({ mask, tip, walletId, network, to, amount, onSe
     if (!held?.to) return;
     setNotice(null);
     const got = await flow.quoteRetry({ id: held.id, to: held.to }, retryAsks(held));
-    if (got) setConfirmed({ ...got, seen: activity.data });
+    if (got) setConfirmed({ ...got, fromMax: flow.fromMax, seen: activity.data });
   };
   const settled = flow.step === "done" ? settledBy(flow.outcome, activity.data) : null;
   // A send that went ends the form at once, as Pay's Core forms do.
@@ -402,7 +402,7 @@ export function PayFromPlatform({ mask, tip, walletId, network, to, amount, onSe
   };
   const typed = { ...amount, fiat: { ...amount.fiat, onChange: (text: string) => { setTo(false); amount.fiat.onChange(text); } } };
   const amountField = amountSlot && createPortal(
-    <BalanceAmount mask={max ? undefined : mask} shown={shown} amount={typed} inputRef={inputRef} line={amountLine} noticeId="pay-amount-notice" disabled={flow.running} hint={pays && max ? C.max : pays && balance.data && !amount.fiat.toggle.shown ? C.from(heldAmount(balance.data.credits)) : null} max={pays ? { run: () => setTo(!max), disabled: flow.running, on: max, everything: max } : undefined} />,
+    <BalanceAmount mask={fromMax && !max ? balanceMask : undefined} shown={shown} amount={typed} inputRef={inputRef} line={amountLine} noticeId="pay-amount-notice" disabled={flow.running} hint={pays && max ? C.max : pays && balance.data && !amount.fiat.toggle.shown ? C.from(heldAmount(balance.data.credits)) : null} max={pays ? { run: () => setTo(!max), disabled: flow.running, on: max, everything: max } : undefined} />,
     amountSlot,
   );
   if (off)
@@ -480,7 +480,7 @@ export function PayFromPlatform({ mask, tip, walletId, network, to, amount, onSe
           onClick={() => {
             if (!q || !asked) return;
             setNotice(null);
-            setConfirmed({ tip, quote: q, amount: asked, seen: activity.data });
+            setConfirmed({ tip, fromMax, quote: q, amount: asked, seen: activity.data });
           }}
         >
           {t("pay.form.review")}

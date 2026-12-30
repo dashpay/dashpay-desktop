@@ -431,7 +431,7 @@ export function ShieldedBody({ flow, walletId, network, status, hideNeeded = fal
 /** Pay from Shielded: the confirm, progress and outcome of a send Pay's Review opened (the moves
  * between the wallet's own balances are Transfer's, TransferSheet.tsx). The flow's passphrase sheet
  * is always here, whichever sheet asks. */
-export function ShieldedSheet({ hideNeeded = true, flow, walletId, network, status, onSentDone, onReviewAgain }: { flow: ShieldedFlow; walletId: string; network: NetworkInfo; status: ShieldedStatus | null; hideNeeded?: boolean; onSentDone?: () => void; onReviewAgain?: () => void }) {
+export function ShieldedSheet({ flow, walletId, network, status, onSentDone, onReviewAgain }: { flow: ShieldedFlow; walletId: string; network: NetworkInfo; status: ShieldedStatus | null; onSentDone?: () => void; onReviewAgain?: () => void }) {
   const t = useT();
   useModel(flow);
   // `onSentDone` only when the user leaves a payment shown as sent (Done, the close button, back, a drag): never
@@ -447,7 +447,7 @@ export function ShieldedSheet({ hideNeeded = true, flow, walletId, network, stat
       <Sheet title={t("pay.shielded.title")} width="small" testId="shielded-sheet" stepKey={flow.displayStep === "confirmedRefreshing" ? "done" : flow.displayStep} stepHolds={flow.displayStep === "running"} grants={flow.grants} onClose={leave}>
         <ShieldedLeave.Provider value={leave}>
           <ShieldedReviewAgain.Provider value={onReviewAgain ? () => (flow.close(), onReviewAgain()) : null}>
-            <ShieldedBody hideNeeded={hideNeeded} flow={flow} walletId={walletId} network={network} status={status} />
+            <ShieldedBody hideNeeded={flow.kind !== "send" || flow.fromMax} flow={flow} walletId={walletId} network={network} status={status} />
           </ShieldedReviewAgain.Provider>
         </ShieldedLeave.Provider>
       </Sheet>

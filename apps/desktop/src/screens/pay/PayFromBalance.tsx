@@ -239,7 +239,7 @@ export function BalanceAmount({ mask, shown, amount: typed, inputRef, max, error
   // A phone: Send's one amount row, whatever the source, so changing it moves nothing.
   if (shown.phone) return <PhoneAmountRow mask={mask} shown={shown} amount={amount} inputRef={inputRef} said={line?.line ?? fiat.error ?? amount.error ?? error} describedBy={line?.hint ? noticeId : undefined} max={max} field={{ ...all, disabled }} />;
   return (
-    <FormField kept label={t("pay.form.amount", { unit: fiat.unitName })} error={fiat.error ?? amount.error ?? error} hint={hint ?? (fiat.toggle.shown ? mask ?? <FiatSecondary entry={fiat} duffs={amount.duffs} testId="pay-amount-other" /> : undefined)}>
+    <FormField kept label={t("pay.form.amount", { unit: fiat.unitName })} error={fiat.error ?? amount.error ?? error} hint={hint ?? (fiat.toggle.shown ? <FiatSecondary entry={fiat} mask={mask} duffs={amount.duffs} testId="pay-amount-other" /> : undefined)}>
       {(p) => (
         <span className="amount-entry">
           <AmountInput {...p} inputRef={inputRef} data-testid="pay-amount" value={fiat.value} mask={mask} autoComplete="off" placeholder={fiat.placeholder} disabled={disabled} {...all} onValue={fiat.onChange} />
