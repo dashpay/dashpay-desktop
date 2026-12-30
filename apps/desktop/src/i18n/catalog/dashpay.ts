@@ -202,7 +202,8 @@ export const dashpay = {
     hint: "Already own a username? Create an identity from this wallet’s recovery phrase, then transfer the username from your other wallet.",
     source: "Pay for your identity",
     privacy: "Your identity ID is public. Paying from your Dash wallet links the payment to your identity.",
-    mix: "CoinJoin makes your wallet activity harder to trace. You can mix now and come back later. Paying from your Dash wallet links the payment to your identity.",
+    /** Disabled Dash source and the explanation when creating an identity without a username. */
+    unmixed: "Only unmixed Dash can pay for an identity.",
     confirm: "Confirm identity creation",
     message: "This creates a new identity without registering a username. Transferring a username later won’t move your old profile, contacts or balance.",
     cost: "Total payment",
@@ -301,14 +302,17 @@ export const dashpay = {
     /** The wallet's Dash would be enough, but the funding cannot spend it: `parts` says where it is
      * ("0.05 tDASH locked", home.core.gap). */
     shortfallHeld: "Your Dash can’t be used for this yet: {parts}.",
-    shortfallMixed: "Only unmixed Dash can pay for a username. Send your mixed Dash from Mixed to an address in this wallet, or create the username in the separate wallet you send it to.",
+    /** Disabled Dash source and the first sentence when the wallet holds mixed Dash. */
+    unmixed: "Only unmixed Dash can pay for a username.",
+    /** After the reason above, when a transfer covers the price after fees. */
+    moveMixed: "Move mixed Dash back to your Dash wallet first.",
+    /** Opens Transfer from Mixed to the Dash wallet. */
+    move: "Move mixed Dash",
+    /** After the unmixed Dash explanation. Amount includes the unit and only the shortfall. */
+    addUnmixed: "Add about {amount} in unmixed Dash.",
+    /** When balances are hidden, amount is the full price including the unit. */
+    needUnmixed: "You need about {amount} in unmixed Dash.",
     create: "Create username",
-    mixFirst: {
-      title: "Mix Dash first",
-      message: "Mixing first makes your username harder to link to your past payments. Keep enough unmixed Dash to pay for the username.",
-      continue: "Continue without mixing",
-      start: "Start mixing",
-    },
     watchOnly: "A watch-only wallet cannot join DashPay. Use a separate software wallet to join. Never enter your hardware wallet’s recovery words on this computer.",
     trezor: "Use a separate software wallet to join. Never enter your hardware wallet’s recovery words on this computer.",
     /** Also for a wallet whose keys this phone lost, with a username under way. */

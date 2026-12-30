@@ -43,6 +43,7 @@ export function coreGap(
     balance: Balances | null | undefined;
     coins: readonly Utxo[] | null | undefined;
     coinjoin: CoinJoinMoney | null | undefined;
+    excludesDenominationsInHome?: boolean;
   },
 ): CoreGap | null {
   if (typeof home !== "number" || typeof offered !== "number" || !i.balance) return null;
@@ -56,21 +57,21 @@ export function coreGap(
   // Said when it would show in the last digit of the figure it sits under.
   const shows = (n: number) => n >= (offered >= COIN ? COIN / 100 : COIN / 10_000);
   const sum = (keep: (c: Utxo) => boolean) => (i.coins ?? []).filter(keep).reduce((n, c) => n + c.amount, 0);
-  // Locked coins Home's figure holds: settled (not pending), mature, not kept out of every balance.
-  const held = (c: Utxo) => (c.confirmations > 0 || c.instantLocked) && !(c.isCoinbase && c.confirmations < COINBASE_MATURITY) && c.excluded === null;
   const confirming = take(pendingCoreDuffs(i.balance));
   // A pointer, not a subtraction: it takes nothing from what a reserve or a lock may explain.
   const coinjoin = rest > 0 && i.coinjoin?.inHomeDash ? i.coinjoin.duffs : 0;
-  // Denominations on ordinary addresses remain in Home's Dash figure, while asset-lock funding leaves them out.
-  const denominatedCoins = sum((c) => c.coinjoinDenominated && !c.coinjoinAccount && held(c));
-  const denominated = shows(denominatedCoins) ? take(denominatedCoins) : 0;
   // One on the CoinJoin account that mixing holds is in that figure already; any other there is said as not available.
   const reservedCoins = sum((c) => c.reserved && !c.userLocked && !c.coinjoinDenominated && !(coinjoin > 0 && c.coinjoinAccount));
   const reserved = shows(reservedCoins) ? take(reservedCoins) : 0;
-  // A masternode collateral is locked too, but in the wallet's own lock bucket (`balance.locked`), outside Home's figure.
+  // Locked coins Home's figure holds: settled (not pending), mature, not kept out of every balance. A masternode
+  // collateral is locked too, but in the wallet's own lock bucket (`balance.locked`), outside Home's figure. Any doubt
+  // under-counts: the rest is then said as not available now, never as locked.
+  const held = (c: Utxo) => (c.confirmations > 0 || c.instantLocked) && !(c.isCoinbase && c.confirmations < COINBASE_MATURITY) && c.excluded === null;
   const userLocked = sum((c) => c.userLocked && !c.reserved && !c.coinjoinDenominated && held(c));
   const lockedCoins = Math.max(0, userLocked - Math.max(0, i.balance.locked));
   const locked = shows(lockedCoins) ? take(lockedCoins) : 0;
+  const denominatedCoins = i.excludesDenominationsInHome ? sum((c) => c.coinjoinDenominated && !c.coinjoinAccount && held(c)) : 0;
+  const denominated = shows(denominatedCoins) ? take(denominatedCoins) : 0;
   // A reserve or lock too small to say still accounts for its share.
   const unaccounted = rest - coinjoin - (denominated ? 0 : denominatedCoins) - (reserved ? 0 : reservedCoins) - (locked ? 0 : lockedCoins);
   const unavailable = shows(unaccounted) ? unaccounted : 0;

@@ -19,7 +19,7 @@ import { InsetGroup } from "../../components/InsetGroup";
 import { CredentialPlace, focusIsLost, Sheet, useLayeredSheet } from "../../components/sheet";
 import { useBackend, usePoolBalances } from "../../api/queries";
 import { creditsToDuffs, creditsToDuffsUp } from "../../api/pending";
-import { useCoreGap, useDashElsewhere } from "../../payments/coreGap";
+import { useCoreGapText, useDashElsewhere } from "../../payments/coreGap";
 import { SHIELDED_COPY } from "../../shielded/flow";
 import { useShieldedWait } from "../../dashpay/shieldedWait";
 import { PAY_WITH_COPY, payWithRows, PRIVACY_COPY, privacyHeading, privacyStep, shieldedReason, type PaySource, type PaySourceRow, type PayWithInputs, type PrivacyStep as SourceStep } from "../../dashpay/payWith";
@@ -922,12 +922,11 @@ function usePaySources(walletId: string, inputs: StatusInputs, network: NetworkI
       ? undefined
       : new Set<PaySource>(["core", ...(platformOn ? ["platform" as const] : []), ...(shieldedOn ? ["shielded" as const] : [])]);
   const wait = useShieldedWait(walletId, identityOnly);
-  const coreGapParts = useCoreGap(walletId, network, core?.availableDuffs ?? null);
-  const elsewhere = useDashElsewhere(walletId, network, core?.availableDuffs ?? null);
+  const elsewhere = useDashElsewhere(walletId, network, core && core.availableDuffs < core.totalDuffs ? core.availableDuffs : null);
   const pay: PayWithInputs = {
+    mixed: elsewhere?.mixed,
     identityOnly,
     core,
-    coreMixedDuffs: elsewhere?.mixedDuffs,
     platformDuffs,
     platform,
     shieldedDuffs: wait.balance,
@@ -943,7 +942,7 @@ function usePaySources(walletId: string, inputs: StatusInputs, network: NetworkI
   };
   // A balance reads as everywhere else on the device (a phone's two decimals); what a source needs stays exact.
   const held: Record<PaySource, number | null> = { core: core?.availableDuffs ?? null, platform: platformDuffs, shielded: wait.balance };
-  const coreGap = coreGapParts ? coreGapParts.map((p) => p.text).join(t("home.core.separator")) : null;
+  const coreGap = useCoreGapText(walletId, network, core?.availableDuffs ?? null);
   const brief = (r: PaySourceRow): PaySourceRow => {
     const said = r.source === "core" && coreGap ? { ...r, detail: coreGap } : r;
     return said.balance === null || held[said.source] === null ? said : { ...said, balance: `${shown.brief(held[said.source]!)} ${shown.name}` };
@@ -953,7 +952,7 @@ function usePaySources(walletId: string, inputs: StatusInputs, network: NetworkI
     step.kind === "sources"
       ? { ...step, rows: step.rows.map(brief), platform: step.platform && brief(step.platform) }
       : { ...step, platform: step.platform && brief(step.platform) };
-  return { step: briefStep, rows: payWithRows(pay).map(brief), coreState, shieldedState, core, platform, readiness, finish: wait.finish };
+  return { step: briefStep, elsewhere, rows: payWithRows(pay).map(brief), coreState, shieldedState, core, platform, readiness, finish: wait.finish };
 }
 
 /** A phone does not ask where a new username is paid from (owner: no user action needed for it):
@@ -994,12 +993,11 @@ function PrivacyStep({ wiz, walletId, inputs, network, onCore }: { wiz: Registra
   const compact = useCompact();
   const [advanced, setAdvanced] = useState(false);
   const [slow, setSlow] = useState(false);
-  const { step, rows, coreState, shieldedState, core, platform, readiness, finish } = usePaySources(walletId, inputs, network, wiz.identityOnly, slow);
+  const { step, elsewhere, rows, coreState, shieldedState, core, platform, readiness, finish } = usePaySources(walletId, inputs, network, wiz.identityOnly, slow);
   // Only a source step after the name is about one.
   const { closed } = useStepVote(wiz, walletId, network, wiz.sourceDeferred ? wiz.label : "");
   const shown = useDisplay(network);
-  const elsewhere = useDashElsewhere(walletId, network, step.kind === "short" ? core?.availableDuffs ?? null : null);
-  const shortfall = step.kind === "short" && core !== null && elsewhere ? shortfallOf(inputs, core.totalDuffs, core.availableDuffs, elsewhere) : null;
+  const shortfall = step.kind === "short" && core !== null && elsewhere ? shortfallOf(inputs, core.totalDuffs, core.availableDuffs, elsewhere, wiz.identityOnly) : null;
   const waitingForSync = isWaitingForSync(inputs.status);
   const asksForDash = !waitingForSync && (shortfall === null || shortfall.kind === "add");
   const receiveDash = t("dashpay.topUp.shortfall.receive");
@@ -1093,7 +1091,7 @@ function PrivacyStep({ wiz, walletId, inputs, network, onCore }: { wiz: Registra
           <p className="registration-line" data-testid="registration-no-funds">
             {waitingForSync ? (wiz.identityOnly ? t("dashpay.identityOnly.sync") : REG_COPY.name.syncWait)
               : shortfall === null ? t("transfer.loading")
-              : wiz.identityOnly && shortfall.kind === "add" ? t("dashpay.identityOnly.short", { amount: inputs.amount(roundedCost(core.totalDuffs)) })
+              : wiz.identityOnly && !elsewhere?.mixed && shortfall.kind === "add" ? t("dashpay.identityOnly.short", { amount: inputs.amount(roundedCost(core.totalDuffs)) })
               : wiz.identityOnly && shortfall.kind === "arriving" ? t("common.fundsConfirming", { amount: inputs.discreet ? shown.masked() : inputs.amount(elsewhere!.arriving) })
               : shortfall.text}
           </p>
@@ -1151,6 +1149,14 @@ function PrivacyStep({ wiz, walletId, inputs, network, onCore }: { wiz: Registra
                 </DashButton>
               )}
             </>
+          ) : step.kind === "short" && !waitingForSync && shortfall?.kind === "move" ? (
+            <DashButton variant="filledBlue" data-testid="registration-move" onClick={() => {
+              wiz.close();
+              navigate("home");
+              transferFor(b, walletId).startAt("mixed", "core");
+            }}>
+              {t("dashpay.join.move")}
+            </DashButton>
           ) : step.kind === "short" ? (
             <DashButton variant="filledBlue" data-testid={asksForDash ? "registration-receive" : "registration-next"} disabled={asksForDash && shortfall === null} aria-disabled={!asksForDash || undefined} onClick={() => asksForDash && navigate("receive")}>
               <SlotLabel label={asksForDash ? receiveDash : REG_COPY.name.next} other={asksForDash ? REG_COPY.name.next : receiveDash} />

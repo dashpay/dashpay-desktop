@@ -14,12 +14,12 @@ import type { GrantRequest, IdentitySummary, NetworkInfo, ShieldedCheckName, Shi
 import { useBackend, useWallets } from "../../api/queries";
 import { navigate, ui, useUi } from "../../app/ui";
 import { isExperimentalEnabled } from "../../settings/experimental";
-import { useCoinJoinStatus, useMixingAction } from "../../coinjoin/queries";
+import { transferFor } from "../../transfer/model";
 import { ActionBar } from "../../components/ActionBar";
 import { DashButton, SlotLabel } from "../../components/basics";
 import { DashMark } from "../../components/icons/dashMark";
 import { PhoneDisclosure } from "../../components/PhoneDisclosure";
-import { grantCapDuffs, Sheet } from "../../components/sheet";
+import { grantCapDuffs } from "../../components/sheet";
 import { useFormats } from "../ShieldedSheet";
 import { CLAIM_COPY, claimHasIdentity, claimRow } from "../../dashpay/claim";
 import { useNamesRead, usePlatformSource, useRegistrations, useShieldedReadiness, useStatusInputs, useUsernameQuoteRead } from "../../dashpay/queries";
@@ -200,7 +200,6 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
   const trezor = useWallets().data?.find((w) => w.walletId === walletId)?.trezor;
   const joining = status?.kind === "noIdentity" && status.reason !== "watchOnly";
   const compact = useCompact();
-  const coinJoin = useCoinJoinStatus(walletId, joining);
   const quoteRead = useUsernameQuoteRead(walletId, joining);
   const quote = quoteRead.data;
   const prefs = useUi((s) => s.prefs);
@@ -214,7 +213,7 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
     platform: platformRegOn ? platformFunds(p) : "no",
   } as const);
   const funds = fundsOf(readiness, platform, shieldedWait);
-  const elsewhere = useDashElsewhere(walletId, network, quote && quote.availableDuffs < quote.totalDuffs ? quote.availableDuffs : null);
+  const elsewhere = useDashElsewhere(walletId, network, wiz.step === null && quote && quote.availableDuffs < quote.totalDuffs ? quote.availableDuffs : null);
   const model = joinModel(inputs, quote?.totalDuffs ?? null, quote?.availableDuffs ?? null, funds, elsewhere, quoteRead.isFetched);
   const join = model.kind === "join" ? model : null;
   const shortfall = join?.shortfall ?? null;
@@ -234,15 +233,20 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
   const showReadiness = join !== null && readiness !== READINESS_FAILED && (funds.shielded === "yes" || funds.shielded === "unknown" || funds.shielded === "finish" || shieldedWait.hold !== null);
   const receiveDash = tr("dashpay.topUp.shortfall.receive");
   const receives = shortfall?.kind === "add";
+  const moves = shortfall?.kind === "move";
   const finishes = shortfall?.kind === "finish";
   // Enough is there or on its way: Create username waits for it, and keeps the focus meanwhile.
-  const waitsForDash = shortfall !== null && !receives && !finishes;
+  const waitsForDash = shortfall !== null && !receives && !finishes && !moves;
   const [sheet, setSheet] = useState<"faq" | "invitation" | null>(null);
-  const [mixPrompt, setMixPrompt] = useState(false);
-  const continueFromCore = () => {
-    const mixer = coinJoin.isSuccess ? coinJoin.data : undefined;
-    if (mixer?.state === "idle" && mixer.unavailable === null && mixer.balances.anonymizable > 0) setMixPrompt(true);
-    else wiz.withoutPrivacy();
+  const primary = () => {
+    if (waitsForDash) return;
+    if (finishes) return shieldedWait.finish();
+    if (receives) return navigate("receive");
+    if (moves) {
+      navigate("home");
+      return transferFor(b, walletId).startAt("mixed", "core");
+    }
+    wiz.begin({ kind: "core" }, waitingForSync ? "name" : "source", waitingForSync);
   };
   // The row shown: this session's (until Done), else the one the status says goes on (D12), else
   // one that stopped for good with its funds committed, which the status no longer names but
@@ -376,19 +380,7 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
         {wiz.step === "confirm" && wiz.mode.kind === "invitation" ? (
           <ClaimConfirmStep wiz={wiz} walletId={walletId} inputs={inputs} network={network} />
         ) : (
-          <WizardSteps wiz={wiz} walletId={walletId} inputs={inputs} network={network} onCore={continueFromCore} />
-        )}
-        {wiz.step === "source" && mixPrompt && (
-          <MixDashFirstSheet
-            walletId={walletId}
-            identityOnly={wiz.identityOnly}
-            network={network}
-            onClose={() => setMixPrompt(false)}
-            onContinue={() => {
-              setMixPrompt(false);
-              if (!waitingForSync) wiz.withoutPrivacy();
-            }}
-          />
+          <WizardSteps wiz={wiz} walletId={walletId} inputs={inputs} network={network} onCore={() => wiz.withoutPrivacy()} />
         )}
       </Page>
     );
@@ -457,7 +449,7 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
             {roomKept && quote && (
               <p className="join-line join-shortfall" data-empty={shortfall === null || undefined}>
                 {shortfall && <span data-testid="join-shortfall">{shortfall.text}</span>}
-                {shortfallRoom(inputs, quote.totalDuffs).map((text) => (
+                {shortfallRoom(inputs, quote.totalDuffs, elsewhere?.mixed).map((text) => (
                   <span key={text} aria-hidden="true" className="join-shortfall-room">{text}</span>
                 ))}
               </p>
@@ -465,12 +457,12 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
             <ActionBar className="join-actions">
               <DashButton
                 variant="filledBlue"
-                data-testid={finishes ? "join-finish" : receives ? "join-receive" : "join-create"}
+                data-testid={moves ? "join-move" : finishes ? "join-finish" : receives ? "join-receive" : "join-create"}
                 disabled={(model.waiting && !waitingForSync) || reading}
                 aria-disabled={waitsForDash || undefined}
-                onClick={() => waitsForDash ? undefined : finishes ? shieldedWait.finish() : (receives ? navigate("receive") : wiz.begin({ kind: "core" }, waitingForSync ? "name" : "source", waitingForSync))}
+                onClick={primary}
               >
-                <SlotLabel label={finishes ? SHIELDED_COPY.card.finish : receives ? receiveDash : JOIN_COPY.create} other={receives || finishes ? JOIN_COPY.create : receiveDash} />
+                <SlotLabel label={moves ? tr("dashpay.join.move") : finishes ? SHIELDED_COPY.card.finish : receives ? receiveDash : JOIN_COPY.create} other={receives || finishes || moves ? JOIN_COPY.create : receiveDash} />
               </DashButton>
               {waitingForSync && (
                 <button
@@ -525,36 +517,5 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
       {sheet === "faq" && <DashPayFaqSheet onClose={() => setSheet(null)} />}
       {sheet === "invitation" && <InvitationPasteSheet onClose={() => setSheet(null)} />}
     </Page>
-  );
-}
-
-function MixDashFirstSheet({ walletId, network, identityOnly, onClose, onContinue }: { walletId: string; network: NetworkInfo; identityOnly: boolean; onClose: () => void; onContinue: () => void }) {
-  const mixing = useMixingAction(walletId, network);
-  const live = useRef(false);
-  useEffect(() => {
-    live.current = true;
-    return () => {
-      live.current = false;
-    };
-  }, []);
-  const start = async () => {
-    if ((await mixing.run("start")) && live.current) {
-      onClose();
-      navigate("coinJoin");
-    }
-  };
-  return (
-    <Sheet title={JOIN_COPY.mixFirst.title} width="small" testId="mix-dash-first" onClose={onClose} closable={!mixing.busy}>
-      <p className="sheet-text">{identityOnly ? t("dashpay.identityOnly.mix") : JOIN_COPY.mixFirst.message}</p>
-      {mixing.problem && <p className="form-problem" role="alert">{mixing.problem}</p>}
-      <div className="sheet-actions">
-        <DashButton variant="tintedGray" data-testid="mix-dash-first-continue" onClick={onContinue} disabled={mixing.busy}>
-          {JOIN_COPY.mixFirst.continue}
-        </DashButton>
-        <DashButton variant="filledBlue" data-testid="mix-dash-first-start" onClick={() => void start()} disabled={mixing.busy}>
-          {JOIN_COPY.mixFirst.start}
-        </DashButton>
-      </div>
-    </Sheet>
   );
 }

@@ -29,7 +29,7 @@ vi.mock("../../api/queries", async (original) => ({
   usePoolBalances: () => state.pools,
 }));
 vi.mock("../../transfer/shieldArriving", () => ({ useShieldArriving: () => ({ arriving: 0, toFinish: null, finish: () => undefined }) }));
-vi.mock("../../payments/coreGap", () => ({ useCoreGap: () => null, useCoreGapText: () => null, useDashElsewhere: (_w: string, _n: unknown, offered: number | null) => (offered === null ? undefined : { arriving: 0, held: null }) }));
+vi.mock("../../payments/coreGap", () => ({ useCoreGapText: () => null, useDashElsewhere: (_w: string, _n: unknown, offered: number | null) => (offered === null ? undefined : { arriving: 0, held: null }) }));
 vi.mock("../../dashpay/queries", async (original) => ({
   ...(await original<typeof import("../../dashpay/queries")>()),
   useUsernameQuote: () => state.core,

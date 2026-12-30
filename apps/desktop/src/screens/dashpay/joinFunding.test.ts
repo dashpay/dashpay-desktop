@@ -187,10 +187,79 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
       expect(has(step, "registration-receive")).toBe(false);
     });
 
-  it("in CoinJoin, which a window's Home shows apart from Dash", async () => {
+  const line = (html: string) => html.match(/data-testid="join-shortfall">([^<]*)</)?.[1];
+  const mixed = (amount: number, over: Partial<Utxo> = {}) =>
+    coin(amount, { coinjoinAccount: true, coinjoinDenominated: true, coinjoinRounds: 4, assetLockSpendable: false, ...over });
+
+  it("offers the same move on Join and the payment step when the sweep covers the price", async () => {
     const app = start("empty-activity");
-    app.dash([coin(10_000_100, { coinjoinDenominated: true, coinjoinRounds: 4, assetLockSpendable: false })], 10_000_100);
-    expect(await app.settled()).toContain("Only unmixed Dash can pay for a username");
+    app.dash([mixed(10_000_100)], 10_000_100);
+    const text = "Only unmixed Dash can pay for a username. Move mixed Dash back to your Dash wallet first.";
+    const html = await app.settled();
+    expect(line(html)).toBe(text);
+    expect(has(html, "join-move")).toBe(true);
+    app.step();
+    const step = await app.settled();
+    expect(step).toContain(`data-testid="registration-no-funds">${text}<`);
+    expect(has(step, "registration-move")).toBe(true);
+  });
+
+  it.each([1, 4])("explains a restored ordinary denomination after %i rounds without offering a CoinJoin sweep", async (rounds) => {
+    const app = start("empty-activity");
+    const restored = mixed(10_000_100, { coinjoinAccount: false, coinjoinRounds: rounds });
+    app.world.coinjoin.restoredOutpoints = [`${restored.outpoint.txid}:0`];
+    app.dash([restored], restored.amount);
+    const html = await app.settled();
+    expect(line(html)).toBe("Only unmixed Dash can pay for a username. Add about 0.031 tDASH in unmixed Dash.");
+    expect(has(html, "join-receive")).toBe(true);
+  });
+
+  it.each([
+    [2_002_300, "join-receive"],
+    [2_002_590, "join-receive"],
+    [2_002_591, "join-move"],
+  ])("checks the sweep fee and the new funding input at %i unmixed duffs", async (plain, action) => {
+    const app = start("empty-activity");
+    app.dash([mixed(1_000_010), coin(plain, { outpoint: { txid: "81".repeat(32), vout: 0 } })], plain + 1_000_010);
+    const html = await app.settled();
+    expect(line(html)).toContain("Only unmixed Dash can pay for a username.");
+    expect(has(html, action)).toBe(true);
+  });
+
+  it.each(["locked", "reserved"])("a %s mixed coin waits instead of offering a move", async (reason) => {
+    const app = start("empty-activity");
+    const held = mixed(10_000_100, reason === "locked" ? LOCKED : { reserved: true, spendable: false });
+    if (held.reserved) app.world.coinjoin.heldOutpoints = [`${held.outpoint.txid}:0`];
+    app.dash([held], held.amount);
+    const html = await app.settled();
+    expect(line(html)).toContain("Your Dash can’t be used for this yet:");
+    expect(line(html)).toContain("Only unmixed Dash can pay for a username.");
+    expect(off(html, "join-create")).toBe(true);
+  });
+
+  it("a sweep output that is itself a denomination cannot fund the asset lock", async () => {
+    const app = start("empty-activity");
+    const change = coin(10_000_100 + 340 - 1_000_010, { coinjoinAccount: true, coinjoinRounds: 0, outpoint: { txid: "81".repeat(32), vout: 0 } });
+    app.dash([mixed(1_000_010), change], 10_000_440);
+    const html = await app.settled();
+    expect(has(html, "join-receive")).toBe(true);
+    expect(line(html)).toContain("Only unmixed Dash");
+  });
+
+  it("a hidden shortfall says the full price, while a visible one says only what to add", async () => {
+    const app = start("empty-activity");
+    app.dash([mixed(1_000_010), coin(1_500_000, { outpoint: { txid: "81".repeat(32), vout: 0 } })], 2_500_010);
+    expect(line(await app.settled())).toBe("Only unmixed Dash can pay for a username. Add about 0.016 tDASH in unmixed Dash.");
+    ui.set({ discreet: true });
+    expect(line(await app.settled())).toBe("Only unmixed Dash can pay for a username. You need about 0.031 tDASH in unmixed Dash.");
+  });
+
+  it("the payment step for an identity explains the same move without naming a username", async () => {
+    const app = start("empty-activity");
+    app.dash([mixed(10_000_100)], 10_000_100);
+    app.step(true);
+    const step = await app.settled();
+    expect(step).toContain('data-testid="registration-no-funds">Only unmixed Dash can pay for an identity. Move mixed Dash back to your Dash wallet first.<');
   });
 
   it("a coin mixing holds, once on a phone: too little stays too little", async () => {
@@ -898,11 +967,11 @@ describe("the wording around what is arriving and held", () => {
 
 describe("with balances hidden, no state of a wallet short of Dash gives an amount it holds", () => {
   const states: [string, Utxo[], says: string][] = [
-    ["short", [], "Add about"],
-    ["some", [coin(1_234_567)], "Add about"],
-    ["some, more arriving", [coin(734_511), coin(512_377, UNSEEN)], "Add about"],
+    ["short", [], "You need about 0.031 tDASH to create a username."],
+    ["some", [coin(1_234_567)], "You need about 0.031 tDASH to create a username."],
+    ["some, more arriving", [coin(734_511), coin(512_377, UNSEEN)], "You need about 0.031 tDASH to create a username."],
     ["arriving", [coin(3_712_345, UNSEEN)], "Your Dash is arriving."],
-    ["held", [coin(5_432_198, LOCKED)], "Your Dash can’t be used for this yet:"],
+    ["held", [coin(5_432_198, LOCKED)], "Your Dash can’t be used for this yet: MASK locked."],
   ];
   /** Every amount in the page's text and attributes, but the price. */
   const figures = (html: string) => (html.replace(/ (d|viewBox|points|transform|style|width|height|class|id|x\d?|y\d?|r|cx|cy|stroke-width|src|href)="[^"]*"/g, "").match(/\d+[.,]\d+/g) ?? []).filter((n) => n !== "0.031");
@@ -922,8 +991,7 @@ describe("with balances hidden, no state of a wallet short of Dash gives an amou
             const unseen = coins.filter((c) => c.confirmations === 0);
             app.dash([...coins], sum(coins) - sum(unseen), sum(unseen));
             const page = await app.settled();
-            if (discreet) expect(page).toContain(`<span data-testid="join-shortfall">You need about 0.031 tDASH to create a username.`);
-            else expect(page).toContain(`<span data-testid="join-shortfall">${says.replace("MASK", mask)}`);
+            if (discreet) expect(page).toContain(`<span data-testid="join-shortfall">${says.replace("MASK", mask)}`);
             expect(page.includes("join-readiness card-l1"), "the window layout").toBe(!phone);
             seen.push(page);
             for (const identityOnly of [false, true]) {
@@ -933,7 +1001,7 @@ describe("with balances hidden, no state of a wallet short of Dash gives an amou
               seen.push(step);
               wizardFor(app.backend, walletId).close();
             }
-            if (discreet && name === "arriving") expect(seen[2]).toContain(`data-testid="registration-no-funds">You need at least 0.031 tDASH`);
+            if (discreet && name === "arriving") expect(seen[2]).toContain(`data-testid="registration-no-funds">${mask} is still confirming.`);
             if (discreet) for (const html of seen) expect(figures(html)).toEqual([]);
             else expect(seen.flatMap(figures).length > 0, "a shown amount is found").toBe(coins.length > 0);
             clearMocks();

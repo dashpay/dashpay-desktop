@@ -891,7 +891,7 @@
   padding-bottom: var(--dw-space-xs);
 }
 
-[data-layout="compact"] .join-actions.action-bar > :is([data-testid="join-create"], [data-testid="join-receive"]) {
+[data-layout="compact"] .join-actions.action-bar > :is([data-testid="join-create"], [data-testid="join-receive"], [data-testid="join-move"]) {
   flex-basis: 100%;
 }
 

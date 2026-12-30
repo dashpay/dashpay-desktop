@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { LANGUAGES } from "../../src/i18n";
-import { andRead, IDENTITY_ONLY_CREDITS, lockFinishesAndIsFound, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, voteLeftOpen, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "../dashpay";
+import { andRead, IDENTITY_ONLY_CREDITS, mixedJoin, lockFinishesAndIsFound, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, voteLeftOpen, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "../dashpay";
 import { fontsReady, trackPageErrors } from "../helpers";
 import { horizontalOverflow, openPhone, settle, tab } from "./phone";
 
@@ -451,3 +451,9 @@ for (const [width, height] of [[390, 844], [320, 568]] as const)
       for (const [state, where] of Object.entries(at)) expect(where, `${tag} ${state}`).toEqual(at.spendable0);
     }
   });
+
+test("Join explains mixed funds and moves only available coins back for the username", async ({ page }) => {
+  const errors = await open(page, "empty-activity");
+  await mixedJoin(page, true);
+  expect(errors).toEqual([]);
+});

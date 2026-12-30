@@ -396,13 +396,11 @@ describe("IOS-065 Join page readiness (J1–J7)", () => {
     expect(said(500_000, { arriving: 1_000_000 }).text).toBe("Add about 0.016 tDASH more to create a username.");
     const held = { duffs: 5_000_000, text: "0.05 locked" };
     expect(said(0, { held })).toEqual({ kind: "held", text: "Your Dash can’t be used for this yet: 0.05 locked." });
-    expect(said(0, { held, mixedDuffs: 5_000_000 }).text).toContain("Only unmixed Dash can pay for a username");
     expect(said(0, { held: { ...held, duffs: 2_000_000 } }).kind).toBe("add");
-    expect(said(0, { held: { ...held, duffs: 2_000_000 }, mixedDuffs: 1_000_000 }).text).toContain("Add about");
     expect(said(0, { held, arriving: 3_100_000 })).toEqual(arriving);
     // Discreet mode: the price, and the same words whatever the wallet holds.
     for (const have of [0, 1_500_000]) expect(said(have, {}, true).text).toBe("You need about 0.031 tDASH to create a username.");
-    expect(said(0, { arriving: 3_100_000 }, true).text).toBe("You need about 0.031 tDASH to create a username.");
+    expect(said(0, { arriving: 3_100_000 }, true)).toEqual(arriving);
   });
 
   it("C-funding F16: no shortfall while the Shielded or the Platform balance can pay, or is unread", () => {

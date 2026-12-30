@@ -71,7 +71,7 @@ describe("coreGap", () => {
   });
   it("names ordinary-address mixed denominations separately from CoinJoin", () => {
     const mixed = { ...lockedCoin(2 * COIN), coinjoinDenominated: true, coinjoinAccount: false } as Utxo;
-    expect(coreGap(5 * COIN, 3 * COIN, { balance: balance(0), coins: [mixed], coinjoin: null })).toEqual(gap({ denominated: 2 * COIN }));
+    expect(coreGap(5 * COIN, 3 * COIN, { balance: balance(0), coins: [mixed], coinjoin: null, excludesDenominationsInHome: true })).toEqual(gap({ denominated: 2 * COIN }));
   });
   it("says a remainder only when it would show in the figure's last digit", () => {
     expect(coreGap(3_019_500_000, 3_019_000_000, { balance: balance(0), coins: [], coinjoin: null })).toBeNull();
