@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, MutexGuard};
 
-use dashcore::{OutPoint, Transaction};
+use dashcore::{OutPoint, Transaction, Txid};
 
 use super::dismissed_spend_disk_tests::{remove, restore};
 use super::own_spend_balance_tests::foreign_winner;
@@ -20,9 +20,13 @@ struct Unlisted(#[expect(dead_code)] MutexGuard<'static, ()>);
 
 impl Unlisted {
     fn from_now_on(wallet: &Wallet) -> Self {
+        Self::without(wallet, wallet.funded.txid())
+    }
+
+    fn without(wallet: &Wallet, txid: Txid) -> Self {
         let gate = FAULT_GATE.lock().unwrap_or_else(|p| p.into_inner());
         let store = (wallet.session().data_dir()).join(crate::session::WALLET_DB_FILE);
-        *FORCE_UNREADABLE.lock().unwrap() = Some((store, wallet.funded.txid()));
+        *FORCE_UNREADABLE.lock().unwrap() = Some((store, txid));
         Self(gate)
     }
 }
@@ -135,6 +139,49 @@ fn dash_of_a_payment_on_its_way_stays_held_after_a_restart() {
 #[test]
 fn dash_of_a_payment_on_its_way_stays_held_after_a_second_restart() {
     stays_held(true);
+}
+
+/// A payment that isn't confirmed any more shows as Pending, and its Dash stays held after each
+/// start.
+#[test]
+fn dash_of_a_payment_not_confirmed_any_more_stays_held_after_a_restart() {
+    for closed in [false, true] {
+        let wallet = Wallet::new();
+        let tx = wallet.on_its_way();
+        wallet.in_the_next_block(&tx);
+        wallet.scan();
+        eventually("it is in a block", || {
+            matches!(wallet.row(&tx), Some(Confirming | Confirmed))
+        });
+        if closed {
+            wallet.mined.borrow_mut().pop().unwrap();
+            wallet.restart();
+        } else {
+            wallet.replaces_the_last_block();
+        }
+        let waits = |when: &str| {
+            let case = format!("while closed {closed}, {when}");
+            eventually(&case, || wallet.row(&tx) == Some(Unconfirmed));
+            wallet.assert_waits(&tx, &case);
+        };
+        waits("at once");
+        wallet.restart();
+        waits("a start");
+        let unread = Unlisted::from_now_on(&wallet);
+        for start in ["a start that does not list it", "another"] {
+            wallet.restart();
+            assert_eq!(wallet.row(&tx), Some(Unconfirmed), "{start}");
+            wallet.assert_free_but(&[&tx], 0, start);
+        }
+        drop(unread);
+        wallet.restart();
+        waits("a start that lists it");
+        let _unread = Unlisted::without(&wallet, tx.txid());
+        for start in ["a start without it", "another"] {
+            wallet.restart();
+            wallet.assert_free_but(&[&tx], 0, start);
+        }
+    }
 }
 
 /// The payment itself can be sent once more, and its Dash stays held.

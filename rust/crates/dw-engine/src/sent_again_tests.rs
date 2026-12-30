@@ -120,7 +120,7 @@ pub(super) struct Wallet {
     pub(super) coins: [OutPoint; 3],
     pub(super) funded: Transaction,
     pub(super) tip: Cell<u32>,
-    mined: RefCell<Vec<(u32, Transaction)>>,
+    pub(super) mined: RefCell<Vec<(u32, Transaction)>>,
 }
 
 impl Wallet {
