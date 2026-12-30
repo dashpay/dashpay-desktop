@@ -45,6 +45,12 @@ export const giftCards = {
   gettingQuote: "Getting quote…",
   watchOnly: "Choose a wallet that can send DASH to buy a gift card.",
   myCards: "My gift cards",
+  /** Button in a payment's details in Activity: opens the gift card it bought, with the code to scan at the till. */
+  showCard: "Show gift card",
+  /** In My gift cards, opened from a payment: the card's seller {provider} (a company, such as CTX) is turned off in Settings. A button to Settings is beside it. */
+  sellerOff: "{provider} is turned off. Turn it on in Settings to see this card.",
+  /** In My gift cards, opened from a payment: the account the user is signed in to at the seller {provider} doesn't have the card. A button "Accounts" is beside it. */
+  notInAccount: "This card isn't in your current {provider} account. If you bought it with another account, sign in with that one.",
   /** On a gift card's purchase, under the brand; {stores}: the names of the other stores that take the same card ("Safeway, Vons, and Shaw's"). */
   alsoAt: "This card also works at {stores}.",
   noCards: "No gift cards yet",
@@ -91,6 +97,8 @@ export const giftCards = {
   confirmDeleteOrder: "Confirm delete",
   cancelDeleteOrder: "Cancel",
   deletePaidWarning: "This removes the order from this wallet. Save any card code or PIN first.",
+  /** The same for an order of several cards whose codes, or some of them, are here. */
+  deleteCodesWarning: "This removes the order and all its card codes from this wallet. Save every code and PIN first.",
   deleteConfirmHint: "Remove this order from this wallet?",
   loadingOrder: "Checking your order…",
   claimCode: "Card code",
@@ -134,6 +142,20 @@ export const giftCards = {
   customAmount: "Custom amount",
   wholeDollarsOnly: "Whole amounts from {min} to {max}",
   cardValue: "Card value",
+  /** The name of a "− 3 +" control: how many gift cards of the chosen value to buy at once. */
+  numberOfCards: "Number of cards",
+  /** Under `numberOfCards`: the most the seller has for one order. */
+  mostCards: "Up to {max} in one order",
+  /** A button at the chosen amount, when several smaller cards cost less: `{cards}` is "3 × $50.00", `{total}` what they cost together. */
+  buySeveral: "Buy {cards} for about {total}",
+  /** On the order page, under the cards that are here, while others the buyer paid for in the same order are not. `{ready}` is how
+   * many cards are here, `{count}` how many were bought (always over one). */
+  cardsToCome: "Cards here: {ready} of {count}. The others appear here when PiggyCards sends them.",
+  /** Under `cardsToCome`, once the seller calls the order complete. `{id}` is the seller's number of the order, as in `sentPending`. */
+  cardsLate: "Your order email may have the missing cards. If it doesn't, contact support@piggy.cards with order {id}.",
+  /** Under the cards that are here, when the seller cancelled the order before it sent the others. `{ready}` and `{count}` as in
+   * `cardsToCome`, `{id}` the seller's number of the order. */
+  cardsCutShort: "Cards here: {ready} of {count}. PiggyCards cancelled the rest of the order, so they won't come. Contact support@piggy.cards with order {id}.",
   discountRow: "Save {percent}",
   feeRow: "Provider fee (+{percent})",
   youPayApprox: "Estimated total",
@@ -225,6 +247,8 @@ export const giftCards = {
   joinToBuy: "Sign in for its price",
   offerNotThisAmount: "Not sold at this amount",
   offerTotal: "You pay about {total}",
+  /** In place of `offerTotal` when the buyer chose several cards: what one of them costs at this seller. */
+  offerEach: "About {total} per card",
   ctx: {
     provider: "Gift cards from CTX",
     checkingAccount: "Checking CTX sign-in…",

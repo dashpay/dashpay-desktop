@@ -121,6 +121,7 @@ import type {
   GiftAccount,
   GiftBrand,
   GiftBrandSummary,
+  GiftCardPayment,
   GiftCardProduct,
   GiftInvoice,
   GiftOrder,
@@ -5112,6 +5113,15 @@ export function giftCardProducts(walletId: string, brand: string): Promise<Array
 }
 
 /**
+ * The wallet's payments that bought a gift card, from every seller, read
+ * from the orders the wallet keeps: nothing is contacted, and an order
+ * shows whether or not its seller is still turned on or signed in to.
+ */
+export function giftCardPayments(walletId: string): Promise<Array<GiftCardPayment>> {
+  return invoke<Array<GiftCardPayment>>("gift_card_payments", { walletId });
+}
+
+/**
  * The wallet's gift card orders, of every account it stores, newest first.
  */
 export function giftCardOrders(walletId: string): Promise<Array<GiftOrder>> {
@@ -5119,14 +5129,15 @@ export function giftCardOrders(walletId: string): Promise<Array<GiftOrder>> {
 }
 
 /**
- * Creates a single-card order, recording it in the wallet before any payment.
+ * Orders `quantity` cards of `cents` each, paid together, recording the order in
+ * the wallet before any payment. More than the product's `maxQuantity` is refused.
  * A quote the wallet can't pay with its network fee, from the Dash wallet
  * or with the Shielded balance, is refused with
  * `send.amount_exceeds_balance` (`needed`, fee included, and `available`)
  * and is not recorded.
  */
-export function giftCardCreateOrder(walletId: string, brand: string, productId: number, cents: number): Promise<GiftOrder> {
-  return invoke<GiftOrder>("gift_card_create_order", { walletId, brand, productId, cents });
+export function giftCardCreateOrder(walletId: string, brand: string, productId: number, cents: number, quantity: number): Promise<GiftOrder> {
+  return invoke<GiftOrder>("gift_card_create_order", { walletId, brand, productId, cents, quantity });
 }
 
 /**
@@ -6490,8 +6501,9 @@ export type CommandArgs = {
   gift_card_catalog: { walletId: string };
   gift_card_logo: { walletId: string; brand: string };
   gift_card_products: { walletId: string; brand: string };
+  gift_card_payments: { walletId: string };
   gift_card_orders: { walletId: string };
-  gift_card_create_order: { walletId: string; brand: string; productId: number; cents: number };
+  gift_card_create_order: { walletId: string; brand: string; productId: number; cents: number; quantity: number };
   gift_card_delete_order: { walletId: string; orderId: string };
   gift_card_details: { walletId: string; orderId: string };
   gift_card_resend: { walletId: string; orderId: string };
@@ -7155,6 +7167,7 @@ export type CommandResults = {
   gift_card_catalog: Array<GiftBrandSummary>;
   gift_card_logo: string | null;
   gift_card_products: Array<GiftCardProduct>;
+  gift_card_payments: Array<GiftCardPayment>;
   gift_card_orders: Array<GiftOrder>;
   gift_card_create_order: GiftOrder;
   gift_card_delete_order: null;
@@ -7822,6 +7835,7 @@ export const COMMANDS: Record<CommandName, string> = {
   gift_card_catalog: "gift_cards",
   gift_card_logo: "gift_cards",
   gift_card_products: "gift_cards",
+  gift_card_payments: "gift_cards",
   gift_card_orders: "gift_cards",
   gift_card_create_order: "gift_cards",
   gift_card_delete_order: "gift_cards",

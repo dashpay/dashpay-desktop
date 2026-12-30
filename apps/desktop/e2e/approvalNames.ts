@@ -3,6 +3,7 @@
 
 import type { Page } from "@playwright/test";
 import { deliverConnect } from "./connect";
+import { sendFromDash } from "./helpers";
 import type { State } from "./sweepStates";
 
 export const LINK_PAYEE = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
@@ -26,8 +27,10 @@ export async function openUri(page: Page, uri: string) {
 }
 
 /** The review of a payment whose link names the payee. */
-export async function reviewLink(page: Page, name = LINK_NAME) {
+/** `fromDash`: the Dash wallet picked, for what follows its Send. */
+export async function reviewLink(page: Page, name = LINK_NAME, fromDash = false) {
   await openUri(page, `dash:${LINK_PAYEE}?amount=0.25&label=${encodeURIComponent(name)}`);
+  if (fromDash) await sendFromDash(page);
   await page.getByTestId("pay-continue").click();
   await page.getByTestId("pay-confirm-address").waitFor();
 }

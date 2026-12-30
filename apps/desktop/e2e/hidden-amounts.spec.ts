@@ -1,3 +1,4 @@
+import { hiddenRefusals } from "./hiddenRefusals";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 import { shieldAsksForFinish } from "./dashpay";
@@ -216,3 +217,5 @@ test("hiding balances closes an open balance that only says its figure", async (
   await expect(page.getByTestId("hero-amount")).not.toContainText(MASK);
   await expect(page.getByTestId("balance-info-sheet")).toHaveCount(0);
 });
+
+hiddenRefusals(test, false);

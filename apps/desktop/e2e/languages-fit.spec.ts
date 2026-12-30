@@ -7,7 +7,7 @@ import { FIXTURE_NOW } from "../src/fixture/wallet";
 import { seedExplainerDismissed } from "./coinjoin";
 import { EARLIER_STATES, saidNotArrived } from "./earlierPayment";
 import { FINISH_STATES } from "./finishReview";
-import { authorize, dashArrived, fixtureUrl } from "./helpers";
+import { authorize, dashArrived, fixtureUrl, sendFromDash } from "./helpers";
 import { JOIN_STATES } from "./joinStates";
 import { expectLanguagesFit } from "./languageFit";
 import { OLD_IDENTITY_STEPS } from "./oldIdentity";
@@ -34,6 +34,7 @@ const paySync = (state: "checking" | "stopped" | "unread" | "rescanInterrupted" 
   extra: state === "after" || state === "arrived" ? "" : `&paymentSync=${state}`,
   go: async (page) => {
     await page.getByTestId("sidebar-pay").click();
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.1");
     await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
     await page.getByTestId("pay-from-shielded").getByRole("radio").check();

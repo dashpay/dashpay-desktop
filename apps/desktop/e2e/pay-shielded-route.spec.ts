@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { authorize, fixtureUrl } from "./helpers";
+import { authorize, fixtureUrl, sendFromDash } from "./helpers";
 
 // Pay ▸ From Shielded: a Shielded address in Pay to is paid from the Shielded balance in Pay's own
 // form (#1959), and a Dash address is paid from it when Shielded is picked in From. Review opens the
@@ -35,7 +35,8 @@ test.describe("a Shielded address in Pay to", () => {
     await expect(field.locator(".field-error")).toHaveCount(0);
     await expect(page.getByTestId("pay-address")).toHaveAttribute("aria-invalid", "false");
     await expect(page.getByText(/cannot send to shielded addresses/)).toHaveCount(0);
-    await expect(page.getByTestId("pay-from-shielded").getByRole("radio")).toBeChecked();
+    await expect(page.getByTestId("pay-from-auto").getByRole("radio")).toBeChecked();
+    await expect(page.getByTestId("pay-from-auto-detail")).toHaveText("Comes from your Shielded balance.");
     await expect(page.getByTestId("pay-from-shielded-balance")).toHaveText("1.25 tDASH");
     await expect(page.getByTestId("pay-amount")).toHaveValue("0.2");
     await expect(page.getByTestId("pay-max")).toBeVisible();
@@ -133,7 +134,6 @@ test.describe("a Dash address paid from Shielded", () => {
     await page.getByTestId("pay-from-shielded").getByRole("radio").check();
     await expect(page.getByTestId("pay-from-shielded").getByRole("radio")).toBeChecked();
     await expect(page.getByTestId("pay-shielded-memo")).toHaveCount(0);
-    await expect(page.getByTestId("pay-more-options-toggle")).toHaveCount(0);
     await expect(page.getByTestId("pay-fee-line")).toBeVisible();
     await expect(page.getByTestId("pay-route-warning")).toHaveCount(0);
     await page.getByTestId("pay-continue").click();
@@ -145,19 +145,26 @@ test.describe("a Dash address paid from Shielded", () => {
     expect(withdrawal.counterparty).not.toBe(DASH_ADDRESS);
   });
 
-  test("pays one recipient: the others stay on the form and hold Review until removed", async ({ page }) => {
+  test("pays several recipients in one payment, and asks for each before Review", async ({ page }) => {
     await payTo(page, "funded", DASH_ADDRESS, "0.5");
-    await page.getByTestId("pay-add-recipient").click();
     await page.getByTestId("pay-from-shielded").getByRole("radio").check();
+    await page.getByTestId("pay-add-recipient").click();
     await expect(page.getByTestId("pay-more-2")).toBeVisible();
-    await expect(page.getByTestId("pay-add-recipient")).toHaveCount(0);
-    await expect.poll(() => reasonOf(page, "pay-continue")).toBe("Remove the other recipients to send from your Shielded balance.");
+    await expect(page.getByTestId("pay-continue")).toBeDisabled();
+    await page.getByTestId("pay-more-2-address").fill("yTsGq4wV8WySdQTYgGqmiUKMxb8RBr6wc6");
+    await page.getByTestId("pay-more-2-amount").fill("0.2");
+    await page.getByTestId("pay-continue").click();
+    await expect(page.getByTestId("pay-confirm-from-shielded")).toHaveText("Shielded balance");
+    await expect(page.getByTestId("pay-confirm-from-core")).toHaveCount(0);
+    await expect(page.getByTestId("pay-confirm-recipient-1")).toContainText("0.20");
+    await page.getByTestId("pay-confirm-cancel").click();
     await page.getByTestId("pay-more-2-remove").click();
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
   });
 
   test("a Dash wallet payment closed while it sends keeps its source: Shielded can't pay the same address meanwhile", async ({ page }) => {
     await payTo(page, "funded", DASH_ADDRESS, "0.5");
+    await sendFromDash(page);
     await page.getByTestId("pay-continue").click();
     const sheet = page.getByTestId("pay-confirm");
     await expect(sheet).toBeVisible();

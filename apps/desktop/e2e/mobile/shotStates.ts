@@ -1,5 +1,6 @@
 import { expect, type Page } from "./base";
 import { confirmSend, fromMore, tab } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // The phone layout's core screens and how to reach each: their shots (shots.spec.ts) and the
 // languages' fit (languages-fit.spec.ts).
@@ -69,6 +70,7 @@ export const SHOTS: Shot[] = [
     go: async (p) => {
       await p.getByTestId("shortcut-send").tap();
       await p.getByRole("combobox", { name: "Send to" }).fill(ADDRESS);
+      await sendFromDash(p);
       await p.getByTestId("pay-amount").fill("0.25");
       await p.getByTestId("pay-fee-line").waitFor();
     },
@@ -79,6 +81,7 @@ export const SHOTS: Shot[] = [
     go: async (p) => {
       await p.getByTestId("shortcut-send").tap();
       await p.getByRole("combobox", { name: "Send to" }).fill(ADDRESS);
+      await sendFromDash(p);
       await p.getByTestId("pay-amount").fill("0.25");
       await p.getByTestId("pay-fee-line").waitFor();
       await p.getByTestId("pay-continue").tap();
@@ -91,6 +94,7 @@ export const SHOTS: Shot[] = [
     go: async (p) => {
       await p.getByTestId("shortcut-send").tap();
       await p.getByRole("combobox", { name: "Send to" }).fill(ADDRESS);
+      await sendFromDash(p);
       await p.getByTestId("pay-amount").fill("0.25");
       await p.getByTestId("pay-fee-line").waitFor();
       await p.getByTestId("pay-continue").tap();

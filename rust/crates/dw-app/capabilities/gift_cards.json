@@ -18,6 +18,7 @@
     "allow-gift-card-logo",
     "allow-gift-card-products",
     "allow-gift-card-orders",
+    "allow-gift-card-payments",
     "allow-gift-card-create-order",
     "allow-gift-card-delete-order",
     "allow-gift-card-details",

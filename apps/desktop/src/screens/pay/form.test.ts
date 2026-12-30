@@ -179,7 +179,7 @@ describe("a payment not sent after Dash moved for it", () => {
   const failed: Outcome = { kind: "failed", text: "The authorization expired." };
   const noop = () => {};
 
-  async function page(retention: "remount" | "opened" | "visit", run: (sheets: () => ReturnType<typeof usePaySheets>, leave: () => Promise<void>) => Promise<void>) {
+  async function page(retention: "remount" | "send" | "opened" | "visit", run: (sheets: () => ReturnType<typeof usePaySheets>, leave: () => Promise<void>) => Promise<void>) {
     vi.stubGlobal("window", { HTMLIFrameElement: class {} });
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const doc = { addEventListener: noop, removeEventListener: noop };
@@ -199,7 +199,7 @@ describe("a payment not sent after Dash moved for it", () => {
     }
   }
 
-  for (const retention of ["opened", "visit"] as const) {
+  for (const retention of ["send", "opened", "visit"] as const) {
     it(`is kept for its wallet once its page is gone (${retention})`, () =>
       page(retention, async (sheets, leave) => {
         const attempt = sheets().begin(SENDING)!;

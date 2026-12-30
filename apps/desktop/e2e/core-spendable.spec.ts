@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { chooseCoin, fixtureUrl, openTransfer } from "./helpers";
+import { chooseCoin, fixtureUrl, openTransfer, sendFromDash } from "./helpers";
 
 const reportBalance = 199_999_810;
 const evm = "0x00000000000000000000000000000000000000ab";
@@ -205,6 +205,7 @@ test("Pay distinguishes a pending shortfall from exceeding the balance with Spen
   await page.getByTestId("sidebar-pay").click();
   await setFunds(page, 50_000_000, 149_999_810);
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
   const amount = page.getByTestId("pay-amount");
   await amount.fill("3");
   await expect(page.getByText("The amount exceeds your balance.", { exact: true }).first()).toBeVisible();
@@ -220,6 +221,7 @@ test("Pay spends a balance that is all the wallet's own Dash still confirming", 
   await page.getByTestId("sidebar-pay").click();
   await setFunds(page, 0, reportBalance, true);
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
   await expect(page.getByText(/Available: 1\.99 t?DASH/).first()).toBeVisible();
   const amount = page.getByTestId("pay-amount");
   await amount.fill("0.02");
@@ -237,6 +239,7 @@ test("Pay spends confirmed and its own confirming Dash together, and refuses pas
   await page.getByTestId("sidebar-pay").click();
   await setFunds(page, 50_000_000, 149_999_810, true);
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
   await expect(page.getByText(/Available: 1\.99 t?DASH/).first()).toBeVisible();
   const amount = page.getByTestId("pay-amount");
   await amount.fill("1");
@@ -260,6 +263,7 @@ test("Turning Spend unconfirmed funds off in Settings takes confirming Dash out 
   await page.getByTestId("sidebar-pay").click();
   await setFunds(page, 50_000_000, 149_999_810, true);
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
   await expect(page.getByText(/Available: 1\.99 t?DASH/).first()).toBeVisible();
   await page.getByTestId("sidebar-settings").click();
   const box = page.getByTestId("settings-spend-unconfirmed");
@@ -269,6 +273,7 @@ test("Turning Spend unconfirmed funds off in Settings takes confirming Dash out 
   await expect(box).not.toBeChecked();
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
   await expect(page.getByText(/Available: 0\.50 t?DASH/).first()).toBeVisible();
   await page.getByTestId("pay-amount").fill("1");
   await expect(page.getByText(/1\.4999981 t?DASH is still confirming/).first()).toBeVisible();
@@ -279,6 +284,7 @@ test("Pay says someone else's payment is still confirming with Spend unconfirmed
   await page.getByTestId("sidebar-pay").click();
   await setFunds(page, 50_000_000, 149_999_810);
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
   await expect(page.getByText(/Available: 0\.50 t?DASH/).first()).toBeVisible();
   const amount = page.getByTestId("pay-amount");
   await amount.fill("3");
@@ -292,6 +298,7 @@ test("Pay Max says a balance that is all someone else's payment is still confirm
   await page.getByTestId("sidebar-pay").click();
   await setFunds(page, 0, reportBalance);
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
   await page.getByRole("button", { name: "Max", exact: true }).click();
   await expect(page.getByText(/1\.9999981 t?DASH is still confirming/).first()).toBeVisible();
   await expect(page.getByTestId("pay-amount")).toHaveValue("");
@@ -358,6 +365,7 @@ test("Pay Max explains an empty spendable balance with Spend unconfirmed funds o
   await page.getByTestId("sidebar-pay").click();
   await setFunds(page, 0, reportBalance);
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
   await page.getByRole("button", { name: "Max", exact: true }).click();
   await expect(page.getByText(/1\.9999981 t?DASH is still confirming/).first()).toBeVisible();
   await expect(page.getByTestId("pay-amount")).toHaveValue("");
@@ -387,6 +395,7 @@ test("Pay to an external address counts every coin, not the ones picked for a Da
   await noShielded(page);
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill("XNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
   const all = await page.getByTestId("pay-from-core-balance").innerText();
   await page.getByTestId("pay-more-options-toggle").click();
   await page.getByTestId("coin-choice-selected").check();
@@ -439,6 +448,7 @@ test("A late Pay Max cannot replace an amount typed while it was loading", async
   await page.goto(fixtureUrl("funded", "light"));
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
   await expect(page.getByText(/Available: 30/)).toBeVisible();
   const called = () => page.evaluate(() => window.__dwFixture!.calls.filter((call) => call === "max_spendable").length);
   const calls = await called();

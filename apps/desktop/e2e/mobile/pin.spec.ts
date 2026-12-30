@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "./base";
 import { MAIN_PHRASE } from "../../src/fixture/vault";
 import { seriousAxeViolations } from "../axe";
-import { trackPageErrors } from "../helpers";
+import { trackPageErrors, sendFromDash } from "../helpers";
 import { backUpNow, fromMore, leaveAndReturn, openActivity, openPhone, settle, tab } from "./phone";
 import { enterPin, FIXTURE_PIN_DIGITS as PIN, refusedPin } from "./pin";
 
@@ -686,6 +686,7 @@ async function toReview(page: Page) {
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-amount").waitFor();
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.25");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").tap();

@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "./base";
 import { confirmSend, openPhone, settle } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // The money flows' review shots (W4), with fiat on Testnet at Mainnet's price: DW_W4_SHOTS=<dir>
 // writes <dir>/{light,dark}/NN-name.png from iphone-webkit (390 × 844) and <dir>/360/NN-name.png
@@ -34,7 +35,8 @@ async function openSend(page: Page, theme: "light" | "dark") {
 
 async function filled(page: Page) {
   await page.getByTestId("pay-address").fill(ADDRESS);
-  if (BEFORE) await page.getByTestId("pay-amount").tap();
+  if (!BEFORE) await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   await expect(page.getByTestId("amount-keypad")).toBeVisible();
   await key(page, "0.25");
   await page.getByTestId("pay-fee-line").waitFor();
@@ -60,7 +62,8 @@ const SHOTS: Shot[] = [
     go: async (p, theme) => {
       await openSend(p, theme);
       await p.getByTestId("pay-address").fill(ADDRESS);
-      if (BEFORE) await p.getByTestId("pay-amount").tap();
+      if (!BEFORE) await sendFromDash(p);
+      await p.getByTestId("pay-amount").tap();
       await expect(p.getByTestId("amount-keypad")).toBeVisible();
     },
   },

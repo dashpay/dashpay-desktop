@@ -166,12 +166,16 @@ export function chainUsesMemo(chain: string): boolean {
 /** The links read below, and Stellar's. Not Bitcoin's, Litecoin's or Dogecoin's: a memo there is a note to the
  * payer, and none is ever sent. */
 const MEMO_SCHEMES = new Set([
-  "ethereum", "solana", "bitcoincash", "zcash", "ripple", "xrpl", "web+cardano", "cardano", "tron", "ton", "sui", "near", "stellar", "web+stellar",
+  "ethereum", "solana", "bitcoincash", "zcash", "ripple", "xrpl", "xrp", "web+cardano", "cardano", "tron", "ton", "sui", "near", "stellar", "web+stellar",
 ]);
 /** What tells the payee whose payment it is, by `memoKey`: Solana Pay's `reference` and Sui's `nonce` too. */
 const MEMO_PARAMS = new Set(["dt", "tag", "destinationtag", "invoiceid", "memo", "memoid", "text", "comment", "bin", "data", "reference", "nonce", "opreturn", "opreturnraw"]);
 /** A parameter's name in one spelling: any case, `memo_id`, Zcash's numbered `memo.1`. */
 const memoKey = (key: string) => key.toLowerCase().replace(/\.\d+$|[_-]/g, "");
+function taggedXrpAddress(raw: string): string | undefined {
+  const address = stripQuery(raw.trim()).replace(/^(?:xrp|ripple|xrpl):(?:\/\/)?/i, "");
+  return /^(r[1-9A-HJ-NP-Za-km-z]{24,34})(?::|%(?:25)?3[Aa])\d+$/.exec(address)?.[1];
+}
 /** An XRP X-address and a Stellar M-address hold the tag inside the address. */
 const TAGGED_ADDRESS = /^(?:X[1-9A-HJ-NP-Za-km-z]{46}|M[A-Z2-7]{68})$/;
 /** An account, or a contract's address. */
@@ -197,13 +201,20 @@ function stellarChecksumOk(address: string): boolean {
 /** A link or address with a tag or memo in it. The swap providers take an address alone, so paying
  * it would lose the tag: it is refused, never read as the address without it. */
 export function carriesMemo(raw: string): boolean {
-  if (isDashLike(raw.trim())) return false;
+  const trimmed = raw.trim();
+  if (isDashLike(trimmed)) return false;
+  if (taggedXrpAddress(trimmed)) return true;
   const { scheme, address, params } = splitLink(raw);
   if (scheme ? !MEMO_SCHEMES.has(scheme) : !TAGGED_ADDRESS.test(address) && !STELLAR_ADDRESS.test(address) && matchBareAddress(address) === null) return false;
   if (TAGGED_ADDRESS.test(address)) return true;
   // An Ethereum link's nonce only counts the payer's transactions, and `0x` is no data.
   const empty = (key: string, value: string) => value === "" || (scheme === "ethereum" && (key === "nonce" || (key === "data" && value === "0x")));
-  return params.some(([key, value]) => MEMO_PARAMS.has(memoKey(key)) && !empty(memoKey(key), value));
+  const hasMemo = ([key, value]: [string, string]) => MEMO_PARAMS.has(memoKey(key)) && !empty(memoKey(key), value);
+  if (params.some(hasMemo)) return true;
+  if (!raw.includes("%") || !scheme || !["xrp", "ripple", "xrpl"].includes(scheme)) return false;
+  // URLSearchParams has decoded each part, including any escaped delimiters in an XRP tag.
+  const query = params.map(([key, value]) => value ? `${key}=${value}` : key).join("&");
+  return splitLink(`?${query}`).params.some(hasMemo);
 }
 
 /** What names a coin in a link, by `memoKey`. Solana's `spl-token` is read with its link (`splMints`). */
@@ -471,7 +482,8 @@ function readExternal(input: string): ExternalCryptoMatch | null {
         return m && m.chain === "ZEC" ? m : null;
       }
       case "ripple":
-      case "xrpl": {
+      case "xrpl":
+      case "xrp": {
         const m = matchBareAddress(body, amount);
         return m && m.chain === "XRP" ? m : null;
       }
@@ -536,6 +548,8 @@ const PAYEE_PARAMS = new Set(["address", "receiver", "recipient", "destination",
 
 /** The addresses a refused code names, or `null` when who it pays can't be told: it then stands for any. */
 function addressesIn(text: string): string[] | null {
+  const tagged = taggedXrpAddress(text);
+  if (tagged) return [addressKey(tagged)];
   const { scheme, address, params } = splitLink(text);
   // One Bitcoin Cash or Zcash account has addresses that share no letters.
   if (scheme === "bitcoincash" || scheme === "zcash") return null;
@@ -572,6 +586,7 @@ export function payableAmong(texts: readonly string[], code: string): boolean {
   return texts.every((text) => {
     const other = detectExternalCrypto(text);
     if (other) return saysMore(match) || !saysMore(other) || addressKey(other.address) !== key;
+    if (match.chain === "XRP" && decoded(text).includes(match.address)) return false;
     if (linkRefusal(text) !== null) return addressesIn(text)?.includes(key) === false;
     // A link that can't be read at all, such as one that gives two recipients.
     return !(MEMO_SCHEMES.has(splitLink(text).scheme ?? "") && addressesIn(text)?.includes(key));

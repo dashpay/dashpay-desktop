@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page, type TestInfo } from "./base";
-import { fontsReady, trackPageErrors, type Theme } from "../helpers";
+import { fontsReady, trackPageErrors, type Theme, sendFromDash } from "../helpers";
 import { confirmSend, fromMore, horizontalOverflow, openPhone } from "./phone";
 
 // The money flows on a phone: Send (one recipient field with Paste and Scan, suggestions on focus,
@@ -53,6 +53,8 @@ async function filled(page: Page) {
   // A recipient docks the keypad on the amount by itself.
   await expect(page.getByTestId("amount-keypad")).toBeVisible();
   await expect(page.getByTestId("pay-amount")).toBeFocused();
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   await key(page, "0.25");
   await page.getByTestId("pay-fee-line").waitFor();
   await expect(page.getByTestId("pay-continue")).toBeEnabled();
@@ -66,7 +68,7 @@ for (const theme of ["light", "dark"] as Theme[]) {
       await expect(page.getByTestId("pay-paste")).toBeVisible();
       await expect(page.getByTestId("pay-scan-open")).toBeVisible();
       for (const id of ["pay-contacts", "pay-address-book", "pay-myself", "pay-scan-screen", "pay-scan-image", "pay-subtract-fee"]) await expect(page.getByTestId(id)).toBeHidden();
-      await expect(page.getByTestId("pay-from-fold")).toContainText("Dash");
+      await expect(page.getByTestId("pay-from-fold")).toContainText("Any balance");
       await expect(page.getByTestId("pay-options-fold")).toBeVisible();
       const scan = (await page.getByTestId("pay-scan-open").boundingBox())!;
       expect(Math.min(scan.width, scan.height)).toBeGreaterThanOrEqual(44);
@@ -92,6 +94,8 @@ for (const theme of ["light", "dark"] as Theme[]) {
       const amount = page.getByTestId("pay-amount");
       await expect(page.getByTestId("amount-keypad")).toBeVisible();
       await expect(amount).toBeFocused();
+      await sendFromDash(page);
+      await amount.tap();
       await expect(amount).toHaveAttribute("inputmode", "none");
       await key(page, "0.255<");
       await expect(amount).toHaveValue("0.25");
@@ -317,6 +321,7 @@ test("Send's controls take at least a 44 pt press", async ({ page }) => {
 test("an amount typed from 0 (0, 0., 0.0) is on its way to 0.01, not refused", async ({ page }) => {
   await openSend(page);
   await page.getByTestId("pay-address").fill(ADDRESS);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap();
   for (const step of ["0", ".", "0"]) {
     await key(page, step);
@@ -353,6 +358,8 @@ async function sendAllConfirming(page: Page, spendUnconfirmed: boolean, own = tr
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill(ADDRESS);
   await expect(page.getByTestId("amount-keypad")).toBeVisible();
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   await key(page, "0.02");
 }
 
@@ -390,6 +397,8 @@ test("Send's review says a payment from a coin someone sent waits for it, before
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill(ADDRESS);
   await expect(page.getByTestId("amount-keypad")).toBeVisible();
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   await key(page, "0.1");
   await page.getByTestId("pay-options-fold").tap();
   await page.getByTestId("pay-more-options-toggle").tap();

@@ -9,7 +9,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { hasCode, isAppError } from "../api/backend";
 import { errorMessage } from "../api/errorText";
 import type { NetworkKind, NetworkInfo, TaxCategoryName, TxCounterparty, TxDetailExtrasInfo, TxDetails, TxRow, TxStatusInfo, TxTypeName, WalletSummary, TxFiat } from "../api/generated/types";
-import { keys, useBackend, useDexOrders, usePlatformActivity, useShieldedHistory, useShieldedStatus, useTxDetail, useTxDetailExtras } from "../api/queries";
+import { keys, useBackend, useDexOrders, useGiftCardPayments, usePlatformActivity, useShieldedHistory, useShieldedStatus, useTxDetail, useTxDetailExtras } from "../api/queries";
 import { creditsToDuffs } from "../api/pending";
 import { useRestoredGate } from "../api/restoreGate";
 import { navigate, ui, useUi } from "../app/ui";
@@ -25,8 +25,9 @@ import { AssetIcon } from "../dex/AssetIcon";
 import { sellUnconfirmed } from "../dex/expiry";
 import { dexOrderRowTitle, dexOrdersByTxid, normalizeDexTxid, orderShown } from "../dex/link";
 import { SwapAmounts } from "../dex/SwapAmounts";
+import { GiftLogo } from "../history/GiftLogo";
 import { droppedLine, invalidSourceDetail, recipientOf } from "../history/dropped";
-import { detailArrived, detailRow, isPlatformFund, platformFundId } from "../history/sourceRows";
+import { detailArrived, detailRow, giftCardTitle, isPlatformFund, platformFundId } from "../history/sourceRows";
 import { useShieldLocks } from "../history/shieldLocks";
 import { usePayoutNames } from "../history/payoutNames";
 import { recordUnreadableText, unreadableWallet } from "../history/recordUnreadable";
@@ -41,6 +42,8 @@ import { t, useT } from "../i18n";
 import { explorerUrl } from "../format/explorer";
 import { fiatText } from "../format/fiat";
 import { Avatar } from "./contacts/Avatar";
+import { orderMoney } from "./giftCards/model";
+import { useProviderName } from "./giftCards/ProviderIdentity";
 import { contactHandle, contactLetters, contactName, detailDate, detailWhat, detailWhatNode, detailWho, figureType, isProblem, lockArrived, rowDate, shortAddress, shownAmount, txIcon } from "../format/tx";
 import { DETAIL_ICON } from "../components/txDetailIcon";
 import { currentPage } from "../app/currentPage";
@@ -793,6 +796,8 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
   const fund = fundId ? platform.data?.find((record) => record.id === fundId && isPlatformFund(record)) : undefined;
   const pendingFund = fund?.state === "pending" && !isProblem(d.status) && !d.status.dropped;
   const amount = d.rows.reduce((sum, r) => sum + r.amount, 0);
+  const giftCard = useGiftCardPayments(walletId)?.get(d.txid);
+  const sellerName = useProviderName();
   const dexOrdersQuery = useDexOrders(walletId, network.kind === "mainnet");
   const dexOrders = useMemo(() => dexOrdersByTxid(dexOrdersQuery.data), [dexOrdersQuery.data]);
   const display = useDisplay(network);
@@ -826,7 +831,7 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
   const whatNode = fund && !isProblem(d.status) && !d.status.dropped
     ? what
     : dexOrder ? what : named ? detailWhatNode({ ...named, amount }) : what;
-  const who = row ? detailWho({ ...row, address: counterparty }) : null;
+  const who = giftCard && giftCardTitle(giftCard, row?.label) ? giftCard.merchantName : row ? detailWho({ ...row, address: counterparty }) : null;
   const sub = contact && who === contact ? contactHandle(row?.counterparty) : null;
   const fiat = useFiat();
   const now = discreet ? null : fiat.text(shown.duffs);
@@ -841,7 +846,7 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
   return (
     <>
       <div ref={summaryRef} className={held ? "tx-detail-summary is-settling" : "tx-detail-summary"} aria-busy={held || figureHeld || undefined} data-figure-held={figureHeld || undefined} data-testid="tx-detail-summary" data-icon={held || (dexOrder && !isProblem(d.status)) ? undefined : iconKind} data-direction={amount < 0 ? "sent" : isProblem(d.status) ? undefined : "received"}>
-        {dexOrder && !isProblem(d.status) ? <AssetIcon symbol={dexOrder.symbol} chain={dexOrder.chain} size={46} /> : held ? <span className="tx-detail-icon-skeleton" aria-hidden="true" /> : <Icon id={headerIcon} size={50} />}
+        {dexOrder && !isProblem(d.status) ? <AssetIcon symbol={dexOrder.symbol} chain={dexOrder.chain} size={46} /> : giftCard?.logo && !isProblem(d.status) ? <GiftLogo logo={giftCard.logo} size={46} /> : held ? <span className="tx-detail-icon-skeleton" aria-hidden="true" /> : <Icon id={headerIcon} size={50} />}
         <div className="tx-detail-heading">
           <h3 className="tx-detail-title" title={held ? undefined : what} data-testid="tx-detail-title">
             {held ? <span className="tx-detail-title-skeleton" aria-hidden="true">{"\u00a0"}</span> : whatNode}
@@ -921,6 +926,21 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
                 onClick={() => navigate("swap", { dexOrderId: dexOrder.id })}
               >
                 {t("dex.history.viewSwap")}
+              </DashButton>
+            </span>
+          </DetailRow>
+        )}
+        {giftCard && (
+          <DetailRow label={t("explore.merchant.giftCard")} testId="tx-detail-gift-card">
+            <span className="tx-detail-contact">
+              <span className="tx-detail-contact-names">
+                <span className="tx-detail-contact-name">{giftCard.merchantName}</span>
+                <span className="contact-row-username">
+                  {[!discreet && giftCard.minor !== null && orderMoney(giftCard.cards, giftCard.minor, giftCard.currency), sellerName(giftCard.seller)].filter(Boolean).join(" · ")}
+                </span>
+              </span>
+              <DashButton variant="tintedBlue" size="small" data-testid="tx-detail-view-gift-card" onClick={() => navigate("explore", { giftOrder: { seller: giftCard.seller, id: giftCard.orderId } })}>
+                {t("giftCards.showCard")}
               </DashButton>
             </span>
           </DetailRow>

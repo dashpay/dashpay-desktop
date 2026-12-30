@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { fromMore, openPhone } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // Wherever the Dash wallet's balance offered for spending is lower than Home's Dash figure, the difference is
 // named under it in Home's own amounts: what is still confirming, what is in CoinJoin (folded into Dash on a
@@ -69,6 +70,7 @@ test("Send: the Dash wallet's figure says what is still confirming", async ({ pa
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
   await page.getByTestId("compact-title").tap();
   // Under the figure in From's own row: the line under the row stays empty, so From and Options stay one card.
   await expect(page.getByTestId("pay-from-fold").getByTestId("pay-from-core-detail")).toHaveText("0.20 pending");
@@ -194,6 +196,7 @@ test("a coin locked in coin control is said as locked under Send's and Transfer'
   await page.getByTestId("transfer-sheet").getByRole("button", { name: "Close" }).first().tap();
   await page.getByTestId("shortcut-send").tap();
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
   await page.getByTestId("compact-title").tap();
   await expect(page.getByTestId("pay-from-core-detail")).toHaveText(`0.20 pending · ${said}`);
 });

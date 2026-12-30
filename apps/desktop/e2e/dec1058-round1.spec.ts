@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { authorize, fixtureUrl, openTransfer, transferSourceNotOffered } from "./helpers";
+import { authorize, fixtureUrl, openTransfer, transferSourceNotOffered, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
 
 // DEC-1058 fix round 1 (Sol's review): the cases the first batch's tests did not reach. Each test
@@ -285,6 +285,7 @@ test.describe("Pay's confirm sheet warns about fees", () => {
     await open(page);
     await page.getByTestId("sidebar-pay").click();
     await page.getByTestId("pay-address").fill(PAYEE);
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill(amount);
     if (subtract) await page.getByTestId("pay-subtract-fee").check();
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
@@ -405,6 +406,7 @@ test.describe("disabled reasons are visible and described", () => {
     await page.getByTestId("sidebar-pay").click();
     await page.getByTestId("pay-address").fill(PAYEE);
     await page.evaluate(`window.__dwFixture.hold("draft_estimate")`);
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.5");
     await expect(page.getByTestId("pay-continue")).toBeDisabled();
     await expect(page.getByTestId("pay-incomplete")).toHaveText("Checking the payment…");

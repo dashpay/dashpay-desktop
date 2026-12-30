@@ -593,9 +593,10 @@ export function CredentialField({ c, busy, testId, className }: { c: Credential;
   useLayoutEffect(() => {
     setSlot(c.stepOpen ? (anchor.current?.closest(".sheet-body")?.querySelector<HTMLElement>(":scope > .sheet-credential") ?? null) : undefined);
   }, [c.stepOpen]);
+  const hasError = !!c.error;
   useEffect(() => {
-    if (!busy && c.error) field.current?.focus();
-  }, [busy, c.error]);
+    if (!busy && hasError) field.current?.focus();
+  }, [busy, hasError]);
   if (c.pin) {
     const step = c.stepOpen && slot !== undefined && c.ownsStep(self) ? <PinStep c={c} testId={testId} before={c.stepBefore()} /> : null;
     // Only a step that names what it approves takes the sheet's place; else it stays here, in the body.

@@ -127,6 +127,20 @@ it("the draft a payment is approved by is the one it signs on, holding what was 
   await act(async () => root.unmount());
 });
 
+it("held to the coins that moved for it, a payment is written with those alone until it is freed", async () => {
+  const { b } = fakeBackend(Promise.resolve());
+  const source = vi.spyOn(b, "draftSetSource");
+  await mount(b);
+  const coins = [{ txid: "cd".repeat(32), vout: 1 }];
+  await draft.spendOnly!(coins);
+  await draft.prepare(SPEC, "grant");
+  expect(source).toHaveBeenLastCalledWith(1, { kind: "outpoints", outpoints: coins });
+  await draft.spendOnly!(null);
+  await draft.prepare(SPEC, "grant");
+  expect(source).toHaveBeenLastCalledWith(1, { kind: "any" });
+  await act(async () => root.unmount());
+});
+
 it("a lock still closes the draft of a payment under way, though its page went", async () => {
   const signing = deferred<void>();
   const { b } = fakeBackend(signing.promise);

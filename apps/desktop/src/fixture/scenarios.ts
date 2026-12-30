@@ -8,7 +8,7 @@ import type { PhoneWorld } from "./phone";
 import type { MarketplaceWorld } from "./marketplace";
 import { heldTokens, TOKEN, type TokenWorld } from "./tokens";
 import type { Bip70Failure, CtxInvoiceProblem } from "../api/generated/types";
-import type { AppError, AuthGrant, PaymentSyncName, CardsRelayOrder, CardsRelayRefund, ChosenNetwork, ContestStatus, DashPayStatus, DexOrder, DexProvider, IdentitySummary, InvitationStatus, PendingTopUp, ProtocolCompatibility, QuorumSource, DispatchStateName, FlowKindName, FlowLockReport, FlowOutcomeName, LaunchInfo, StoreLine, LinkRoute, ConnectedApp, Lease, LockOutcome, LockStatus, RecentNotice, ShellSync, SyncPassReport, SyncStatus, ThemeName, TxDropInfo, TxNote, TxRow, TxTypeName, WalletSummary, Utxo, RestoreStatus, Withdrawal, SendRouteSource, SendRouteView } from "../api/generated/types";
+import type { AppError, AuthGrant, PaymentSyncName, CardsRelayOrder, CardsRelayRefund, ChosenNetwork, ContestStatus, DashPayStatus, DexAsset, GiftCardProduct, DexOrder, DexProvider, IdentitySummary, InvitationStatus, PendingTopUp, ProtocolCompatibility, QuorumSource, DispatchStateName, FlowKindName, FlowLockReport, FlowOutcomeName, LaunchInfo, StoreLine, LinkRoute, ConnectedApp, Lease, LockOutcome, LockStatus, RecentNotice, ShellSync, SyncPassReport, SyncStatus, ThemeName, TxDropInfo, TxNote, TxRow, TxTypeName, WalletSummary, Utxo, RestoreStatus, Withdrawal, SendRouteSource, SendRouteView } from "../api/generated/types";
 import type { NotPrivateData, StoreRefusedData, StoreRestoreData } from "../api/storeOpen";
 import type { DisconnectFixtureOutcome, FixtureConnect } from "./connect";
 import type { EngineSignSheet, FixtureSign } from "./sign";
@@ -76,6 +76,8 @@ export interface World {
   /** The draft whose payment waits for Dash on its way (`draft_waits`), the last one it was said of. */
   paymentWaits?: number | null;
   dexSellProvider?: DexProvider;
+  dexAssets?: DexAsset[];
+  dexAddressRefusal?: string;
   /** The share of the value sent that a swap pays out (0.994 when unset). */
   dexPayoutShare?: number;
   /** Buy Dash: less than the quoted amount arrives, and is refunded. */
@@ -319,6 +321,12 @@ export interface World {
   giftCardPasswordRefused?: boolean;
   /** A paid PiggyCards card carries a code and PIN as long as some issuers' (a window shows them whole). */
   giftCardLongCode?: boolean;
+  /** What PiggyCards sells for its brand in stock, in place of the usual one product (giftCards.ts). */
+  giftCardProducts?: GiftCardProduct[];
+  /** How many cards of a paid order PiggyCards has sent (all of them). */
+  giftCardsSent?: number;
+  /** PiggyCards cancels a paid order, after the cards of `giftCardsSent`. */
+  giftCardCancelled?: boolean;
   /** A paid PiggyCards card's own extra fields (giftCards.ts), as a provider names them. */
   giftCardExtras?: { label: string; value: string }[];
   /** CTX merchants listed under another name, by CTX's id (giftCards.ts): long names on a phone. */

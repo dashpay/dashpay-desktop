@@ -6,6 +6,7 @@
 import { useId, useState, type ReactNode } from "react";
 import type { NetworkInfo, OperatorChoice, RewardChoice, SharedOutcome, StartSharedRequest, VotingChoice, WalletSummary } from "../../api/generated/types";
 import { useBackend, useBalance } from "../../api/queries";
+import { Said } from "../../api/errorText";
 import { useUi } from "../../app/ui";
 import { saveText } from "../../app/files";
 import { DashButton } from "../../components/basics";
@@ -65,8 +66,8 @@ export function SharedSetup({
   const t = useT();
   const b = useBackend();
   const refresh = useMasternodesRefresh();
-  const { dash, networkName } = useSharedText(network);
-  const balance = useBalance(wallet.walletId);
+  const { dash, balance, networkName } = useSharedText(network);
+  const funds = useBalance(wallet.walletId);
   const prefs = useUi((s) => s.prefs);
   const id = useId();
   const [step, setStep] = useState<Step>("shares");
@@ -87,7 +88,7 @@ export function SharedSetup({
   const [reward, setReward] = useState<Reward>("new_address");
   const [rewardAddress, setRewardAddress] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [cause, setCause] = useState<unknown>(null);
   const [showProblems, setShowProblems] = useState(false);
   const [created, setCreated] = useState<SharedOutcome | null>(null);
 
@@ -132,14 +133,14 @@ export function SharedSetup({
   const next = async () => {
     if (problems[step].length) return setShowProblems(true);
     setShowProblems(false);
-    setError(null);
+    setCause(null);
     if (step !== "coins") return setStep(STEPS[index + 1]);
     setBusy(true);
     try {
       setCreated(await b.mnSharedStart(wallet.walletId, request()));
       setStep("invite");
     } catch (e) {
-      setError(sharedErrorText(e, { network: networkName, dash }));
+      setCause(e);
     } finally {
       setBusy(false);
       void refresh();
@@ -152,7 +153,7 @@ export function SharedSetup({
       await navigator.clipboard.writeText(created.message.text);
       showToast(t("masternodes.shared.session.copied"));
     } catch {
-      setError(t("masternodes.shared.session.copyFailed"));
+      setCause(new Said(t("masternodes.shared.session.copyFailed")));
     }
   };
   const save = async () => {
@@ -160,7 +161,7 @@ export function SharedSetup({
     try {
       await saveText(b, "sharedMasternodeMessage", created.message.fileName, created.message.text);
     } catch (e) {
-      setError(sharedErrorText(e, { network: networkName, dash }));
+      setCause(e);
     }
   };
 
@@ -299,7 +300,7 @@ export function SharedSetup({
     coins: (
       <>
         <p data-testid="sh-setup-estimate">
-          {balance.data
+          {funds.data
             ? t("masternodes.shared.funding.estimateCoordinator", { amount: dash((shares[0]?.amount ?? 0) + DEFAULT_FEE), share: dash(shares[0]?.amount ?? 0), fee: dash(DEFAULT_FEE) })
             : t("masternodes.shared.funding.estimate", { amount: dash((shares[0]?.amount ?? 0) + DEFAULT_FEE) })}
         </p>
@@ -373,7 +374,7 @@ export function SharedSetup({
           <div className="mg-sheet-footer-credential">
             <div className="form-problem" role="alert" data-testid="sh-setup-problems">
               {showProblems && problems[step].map((p) => <p key={p}>{p}</p>)}
-              {error && <p>{error}</p>}
+              {cause != null && <p>{sharedErrorText(cause, { network: networkName, dash, balance })}</p>}
             </div>
           </div>
           <span className="mg-sheet-footer-note">{t(`${P}.stepOf`, { step: String(index + 1), total: String(STEPS.length) })}</span>

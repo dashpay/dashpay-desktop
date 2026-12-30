@@ -19,6 +19,7 @@ import { shortId } from "../../contacts/model";
 import { formatSignExpiry, hasReturnAnswer, signErrorText, SignFlow, signFlowFor, signWarningText } from "../../dashpay/sign";
 import { identityShortfall } from "../../dashpay/topup";
 import { useDisplay } from "../../format/display";
+import { useUi } from "../../app/ui";
 import { useT } from "../../i18n";
 import { bootAgain } from "../../network/switch";
 import { useModel } from "../../onboarding/model";
@@ -114,6 +115,8 @@ function ReviewStep({ flow, network }: { flow: SignFlow; network: NetworkInfo })
   const backend = useBackend();
   const shown = useDisplay(network);
   const amount = (duffs: number) => `${shown.exact(duffs)} ${shown.name}`;
+  const discreet = useUi((s) => s.discreet);
+  const balance = discreet ? shown.masked : amount;
   const sheet = flow.sheet!;
   const summary = signText(sheet.summary);
   const who = sheet.username ? `@${sheet.username} (${shortId(sheet.identity)})` : shortId(sheet.identity);
@@ -195,7 +198,7 @@ function ReviewStep({ flow, network }: { flow: SignFlow; network: NetworkInfo })
       </details>
       {flow.actionError !== null && (
         <p className="form-problem" role="alert" data-testid="sign-action-error">
-          {signErrorText(flow.actionError, network.dirName, amount)}
+          {signErrorText(flow.actionError, network.dirName, balance)}
         </p>
       )}
       <div className="sheet-actions">
@@ -239,6 +242,8 @@ function Body({
   const t = useT();
   const shown = useDisplay(network);
   const amount = (duffs: number) => `${shown.exact(duffs)} ${shown.name}`;
+  const discreet = useUi((s) => s.discreet);
+  const balance = discreet ? shown.masked : amount;
   const returnFailed = flow.returnFailed && flow.returnsTo !== null && (
     <p className="form-problem" role="alert" data-testid="sign-return-failed">
       {t("dashpay.sign.err.returnFailed", { host: flow.returnsTo })}
@@ -267,7 +272,7 @@ function Body({
       return (
         <>
           <p className="form-problem" role="alert" data-testid="sign-broadcast-failed" data-again={flow.retryFailed || undefined}>
-            {flow.actionError !== null ? signErrorText(flow.actionError, network.dirName, amount) : t("dashpay.sign.err.broadcastFailed")}
+            {flow.actionError !== null ? signErrorText(flow.actionError, network.dirName, balance) : t("dashpay.sign.err.broadcastFailed")}
           </p>
           <EndActions
             flow={flow}
@@ -311,7 +316,7 @@ function Body({
       return (
         <>
           <p className="form-problem" role="alert" data-testid="sign-wrong-wallet">
-            {signErrorText(flow.error, network.dirName, amount)}
+            {signErrorText(flow.error, network.dirName, balance)}
           </p>
           <div className="sheet-actions">
             <DashButton variant="tintedGray" size="large" data-testid="sign-deny" disabled={flow.busy} onClick={() => void flow.deny()}>
@@ -328,7 +333,7 @@ function Body({
       return (
         <>
           <p className="form-problem" role="alert" data-testid="sign-refusal">
-            {signErrorText(flow.error, network.dirName, amount)}
+            {signErrorText(flow.error, network.dirName, balance)}
           </p>
           {returnFailed}
           <EndActions
