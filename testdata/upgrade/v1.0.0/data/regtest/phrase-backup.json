@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "wallets": {
+    "0ff35f248c69653efce8336ce14b78e29cd3bbaf4162c42246259850af2c2add": "verified",
+    "7b36ef1982f8d7489d60511ddb05fdf29f8b7813e5f98c1c6c5026f74b602dbb": "verified",
+    "da8b3e81edb50926c70d3cd3c5de4102fa7c1419b0559fe19d06813c64dcca30": "verified"
+  },
+  "migrated": true
+}

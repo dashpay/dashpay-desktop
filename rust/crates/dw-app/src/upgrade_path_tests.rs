@@ -283,7 +283,35 @@ const SNAPSHOT_SHA256: &[(&str, &str)] = &[
         "v0.3.0",
         "42c4ad4fd72815d379b538ae3aad637965e5253987f63503c455cd2cee440b59",
     ),
+    (
+        "v1.0.0",
+        "cc39915da27cf48e959706594757eb7b56f1b541998565a336855ad03a4eaed5",
+    ),
+    (
+        "v1.0.1",
+        "21b228a87e9c3e8d6b5a1e9e358a6601f5dffe44d87997b6d0e3f0bd382f3d77",
+    ),
+    (
+        "v1.0.2-rc.4",
+        "9b9365fa37b79181abb14b8990f6d7b68605b0462599d094d0f8bcef4aa47707",
+    ),
+    (
+        "v1.0.3-rc.1",
+        "0fc0a8780f607d015c352e6b8ba1413037625bb2226da80333033244e1e96012",
+    ),
 ];
+
+/// The recorded calls: the wallets', then, from v1.0.0, those of the wallet
+/// whose two payments no block has (`pending`). Its balance is not one
+/// dashd's deposits account for, so it is not among the wallets.
+fn every_call(expected: &Value) -> Vec<Value> {
+    [&expected["calls"], &expected["pending"]["calls"]]
+        .into_iter()
+        .filter_map(Value::as_array)
+        .flatten()
+        .cloned()
+        .collect()
+}
 
 /// Why `text` is not the snapshot committed for `tag`, if so.
 fn snapshot_digest_problem(tag: &str, text: &str) -> Option<String> {
@@ -394,7 +422,9 @@ fn snapshot_problems(tag: &str, expected: &Value) -> Vec<String> {
     }
     let watch_only = expected["watchOnly"].get("walletId");
     let every_wallet: Vec<&Value> = wallets.iter().copied().chain(watch_only).collect();
-    for id in &every_wallet {
+    let pending = expected["pending"].get("walletId");
+    let declared: Vec<&Value> = every_wallet.iter().copied().chain(pending).collect();
+    for id in &declared {
         if !listed.is_some_and(|l| l.iter().any(|w| &&w["walletId"] == id)) {
             problems.push(format!("wallet {id} is not in list_wallets"));
         }
@@ -402,7 +432,7 @@ fn snapshot_problems(tag: &str, expected: &Value) -> Vec<String> {
     if !BEFORE_FUNDED_SIGNATURES.contains(&tag) {
         let undeclared = listed.map_or(0, |l| {
             l.iter()
-                .filter(|w| !every_wallet.contains(&&w["walletId"]))
+                .filter(|w| !declared.contains(&&w["walletId"]))
                 .count()
         });
         if undeclared != 0 {
@@ -417,7 +447,7 @@ fn snapshot_problems(tag: &str, expected: &Value) -> Vec<String> {
         }
         let stray = named
             .into_iter()
-            .filter(|id| !every_wallet.contains(id))
+            .filter(|id| !declared.contains(id))
             .count();
         if stray != 0 {
             problems.push(format!(
@@ -1036,7 +1066,7 @@ fn run_with_deadline(
 }
 
 fn compare_with_release(expected: &Value, answers: &Value, found: &mut Vec<(String, String)>) {
-    let want = expected["calls"].as_array().unwrap();
+    let want = every_call(expected);
     let got = answers["calls"].as_array().unwrap();
     assert_eq!(want.len(), got.len());
     for (i, (w, g)) in want.iter().zip(got).enumerate() {
@@ -1313,9 +1343,7 @@ fn child(dir: &Path) {
 
     let root_text = serde_json::to_string(&root.to_string_lossy()).unwrap();
     let root_text = &root_text[1..root_text.len() - 1];
-    let calls: Vec<Value> = expected["calls"]
-        .as_array()
-        .unwrap()
+    let calls: Vec<Value> = every_call(&expected)
         .iter()
         .map(|c| {
             let cmd = c["cmd"].as_str().unwrap();
