@@ -52,14 +52,11 @@ use crate::send::{PendingSpends, SpendOwner};
 use crate::{EngineError, WalletId};
 
 /// The `wallet.sqlite` schema versions (refinery's highest applied
-/// migration) whose tables this repair was checked against:
-/// platform-wallet-storage V024, the stores of the builds before key-wallet
-/// refused unsigned spends, V026, and V027 at the platform pin. V025 adds
-/// [`BLOCK_SPENDS`] and `core_block_spends_migrated` (the wallets whose
-/// block spends from before the table were recovered by a rescan), V026
-/// `core_dismissed_txids`, V027 the identity and DashPay profile encoding
-/// stamps; the repair reads only the first.
-pub(crate) const KNOWN_SCHEMA: &[i64] = &[24, 26, 27];
+/// migration, in upstream's numbering) whose tables this repair was checked
+/// against: V023, a 1.0 release's store that dw-store-upgrade converted and
+/// the persister has yet to migrate, and V036 at the platform pin. The
+/// number doesn't say whether a store has [`BLOCK_SPENDS`] or [`VERIFIED`].
+pub(crate) const KNOWN_SCHEMA: &[i64] = &[23, 36];
 
 /// The refinery version of the published fork builds' stores. Before the
 /// persister upgrades one, only the re-check runs, and only when the
@@ -67,18 +64,23 @@ pub(crate) const KNOWN_SCHEMA: &[i64] = &[24, 26, 27];
 /// freed that these rules hold.
 const FORK_SCHEMA: i64 = 18;
 
-/// The table the fork's schema lacks (V021 creates it and indexes every
+/// The table the fork's schema lacks (V022 creates it and indexes every
 /// stored record, a put-back's included).
 const INPUT_INDEX: &str = "core_transaction_inputs";
 
-/// The wallet's coins a processed block spent, whatever spent them (V025):
-/// a coin with a row is never given back, counts as spent since, and its
-/// spender settles. A wallet whose rescan is still owed may lack rows of
-/// older blocks; the other checks stand without them.
+/// The wallet's coins a processed block spent, whatever spent them: a coin
+/// with a row is never given back, counts as spent since, and its spender
+/// settles. A wallet whose rescan is still owed may lack rows of older
+/// blocks; the other checks stand without them.
 const BLOCK_SPENDS: &str = "core_block_spends";
 
-/// The tables of [`COLUMNS`] a later migration adds, with its version.
-const ADDED: &[(&str, i64)] = &[(INPUT_INDEX, 21), (BLOCK_SPENDS, 25)];
+/// The tables of [`COLUMNS`] a store at [`FORK_SCHEMA`] is without; the
+/// persister creates the second without a numbered migration.
+const ADDED: &[&str] = &[INPUT_INDEX, BLOCK_SPENDS];
+
+/// Whether a lock row is verified: a column of the released builds' stores.
+/// Upstream's has none, and holds verified locks only.
+const VERIFIED: &str = "verified";
 
 /// The most rows (transactions, InstantSend locks, coins held spent by a
 /// named transaction and blocks' spends, every wallet) the walk for a
@@ -144,10 +146,7 @@ const COLUMNS: &[(&str, &[&str])] = &[
             "is_sweep_placeholder",
         ],
     ),
-    (
-        "core_instant_locks",
-        &["wallet_id", "txid", "islock_blob", "verified"],
-    ),
+    ("core_instant_locks", &["wallet_id", "txid", "islock_blob"]),
     (
         "core_address_pool",
         &["wallet_id", "account_type", "script"],
@@ -475,7 +474,7 @@ pub(crate) fn repair(network_dir: &Path, appdb: &AppDb) -> Result<Outcome, Engin
         .map_err(storage)?;
     let max_rows = row_limit(network_dir);
     let fork = schema == FORK_SCHEMA;
-    let block_spends = schema >= 25;
+    let block_spends = has_column(&tx, BLOCK_SPENDS, "outpoint").map_err(storage)?;
     let restores = match legacy {
         true => recheck(&tx, max_rows, !fork, block_spends).map_err(storage)?,
         false => Vec::new(),
@@ -483,7 +482,11 @@ pub(crate) fn repair(network_dir: &Path, appdb: &AppDb) -> Result<Outcome, Engin
     restore(&tx, &restores).map_err(storage)?;
     let drops = match fork {
         true => Vec::new(),
-        false => (plan(&tx, max_rows, block_spends).map_err(storage)?).unwrap_or_default(),
+        false => {
+            let mut locked = put_back_with_lock(&tx, appdb)?;
+            locked.extend((restores.iter().filter(|r| r.lock.is_some())).map(|r| r.txid));
+            (plan(&tx, max_rows, block_spends, locked).map_err(storage)?).unwrap_or_default()
+        }
     };
     if drops.is_empty() && restores.is_empty() {
         return Ok(outcome);
@@ -541,10 +544,7 @@ fn known_schema(conn: &rusqlite::Connection) -> rusqlite::Result<Option<(i64, bo
         return Ok(None);
     };
     for (table, columns) in COLUMNS {
-        if ADDED
-            .iter()
-            .any(|(t, since)| t == table && version < *since)
-        {
+        if version == FORK_SCHEMA && ADDED.contains(table) {
             continue;
         }
         let mut stmt = conn.prepare("SELECT name FROM pragma_table_info(?1)")?;
@@ -580,6 +580,14 @@ fn known_schema(conn: &rusqlite::Connection) -> rusqlite::Result<Option<(i64, bo
         return Ok(None);
     }
     Ok(Some((version, true)))
+}
+
+fn has_column(conn: &rusqlite::Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        [table, column],
+        |r| r.get(0),
+    )
 }
 
 /// What [`plan`] reads of the whole file: which transactions are settled
@@ -675,11 +683,15 @@ fn read_graph(
         }
     }
     drop(q);
-    let mut stmt = tx.prepare(
-        "SELECT wallet_id, txid, verified, \
+    let verified = match has_column(tx, "core_instant_locks", VERIFIED)? {
+        true => VERIFIED,
+        false => "1",
+    };
+    let mut stmt = tx.prepare(&format!(
+        "SELECT wallet_id, txid, {verified}, \
          CASE WHEN length(islock_blob) <= ?1 THEN islock_blob END \
          FROM core_instant_locks",
-    )?;
+    ))?;
     let mut q = stmt.query([limit])?;
     while let Some(r) = q.next()? {
         let (wallet, txid, verified, blob): (Vec<u8>, Vec<u8>, bool, Option<Vec<u8>>) =
@@ -706,7 +718,7 @@ fn read_graph(
     }
     drop(q);
     // Only a mined or InstantSend-locked transaction wins a sweep, and
-    // since V025 the persister also names a block's spender here.
+    // the persister also names a block's spender here.
     let mut stmt = tx
         .prepare("SELECT DISTINCT spent_in_txid FROM core_utxos WHERE spent_in_txid IS NOT NULL")?;
     let mut q = stmt.query([])?;
@@ -844,15 +856,49 @@ fn settled_in_tree(
     Ok(None)
 }
 
+/// The claims the re-check put back with a lock row (L1a), from the app
+/// database's records. The persister's V032 deletes every lock row a
+/// released build stored, so the row can't be what keeps them; a record
+/// that doesn't read keeps its claim too.
+fn put_back_with_lock(
+    tx: &rusqlite::Transaction<'_>,
+    appdb: &AppDb,
+) -> Result<HashSet<Txid>, EngineError> {
+    let mut locked = HashSet::new();
+    let mut stmt = tx
+        .prepare("SELECT wallet_id FROM wallets")
+        .map_err(storage)?;
+    let wallets = stmt
+        .query_map([], |r| r.get::<_, [u8; 32]>(0))
+        .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+        .map_err(storage)?;
+    for wallet in wallets {
+        let rows = appdb
+            .settings_with_prefix_lossy(&WalletId(wallet).to_string(), STORE_RESTORED_PREFIX)
+            .map_err(storage)?;
+        for (key, value) in rows {
+            let record = value.and_then(|v| serde_json::from_str::<RestoreRecord>(&v).ok());
+            let lockless = record.is_some_and(|r| !r.restored_lock);
+            if !lockless && let Ok(txid) = Txid::from_str(&key[STORE_RESTORED_PREFIX.len()..]) {
+                locked.insert(txid);
+            }
+        }
+    }
+    Ok(locked)
+}
+
 /// The drops of the whole file, `None` when the walk can't complete.
+/// `locked` counts as settled.
 fn plan(
     tx: &rusqlite::Transaction<'_>,
     max_rows: usize,
     block_spends: bool,
+    locked: HashSet<Txid>,
 ) -> rusqlite::Result<Option<Vec<Planned>>> {
-    let Some(graph) = read_graph(tx, max_rows, block_spends)? else {
+    let Some(mut graph) = read_graph(tx, max_rows, block_spends)? else {
         return Ok(None);
     };
+    graph.settled.extend(locked);
     let mut claims: Vec<([u8; 32], &TransactionRecord, Cause)> = Vec::new();
     for (wallet, record) in &graph.pending {
         // An unsigned input makes the drop sure (S3), whatever comes first.
@@ -1607,8 +1653,12 @@ fn restore(tx: &rusqlite::Transaction<'_>, restores: &[Restore]) -> rusqlite::Re
             }
         }
         // The store reads a verified lock row strictly and makes its
-        // transaction final; a lock the fork took goes back unverified.
-        if let Some(lock) = &r.lock {
+        // transaction final; a lock the fork took goes back unverified, or,
+        // where every row counts as verified, stays only in the app
+        // database's record.
+        if let Some(lock) = &r.lock
+            && has_column(tx, "core_instant_locks", VERIFIED)?
+        {
             tx.execute(
                 "INSERT OR IGNORE INTO core_instant_locks (wallet_id, txid, islock_blob, verified) \
                  VALUES (?1, ?2, ?3, 0)",
