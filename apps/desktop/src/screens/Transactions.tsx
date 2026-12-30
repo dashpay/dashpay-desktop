@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { HistorySortName, NetworkInfo, TxCategoryName, TxNote, TxRow } from "../api/generated/types";
-import { useBackend, useDexOrders, useGiftCardPayments, useHistory, usePendingPlatformFunds, usePlatformActivity, useShieldedHistory, useShieldedStatus, useWalletCatchUp, type HistoryFilter } from "../api/queries";
+import { useBackend, useDexOrders, useGiftCardPaymentsRead, useHistory, useLockStatus, usePendingPlatformFunds, usePlatformActivity, useShieldedHistory, useShieldedStatus, useWalletCatchUp, type HistoryFilter } from "../api/queries";
 import { fileErrorText } from "../app/files";
 import { useLocalDay } from "../app/localDay";
 import { navigate, ui, useUi, type ActivityFilter } from "../app/ui";
@@ -98,7 +98,8 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
   const range = useMemo(() => dateRange(date, clock()), [date, clock, day]);
   // List mode always shows the newest first (it groups by day); Table mode sorts.
   const order = mode === "table" ? sort : "newestFirst";
-  const giftCards = useGiftCardPayments(walletId);
+  const cardsRead = useGiftCardPaymentsRead(walletId);
+  const giftCards = cardsRead.data;
   const textTxids = useMemo(() => giftCardTxids(giftCards, text), [giftCards, text]);
   // Query keys are hashed structurally, so a fresh filter object per render is fine.
   const filter: HistoryFilter = { categories: category.categories, text: text || null, ...(textTxids.length > 0 ? { textTxids } : {}), sort: order, ...range, ...(minAmount ? { minAmount } : {}) };
@@ -219,12 +220,19 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
   const platformCount = extraShown.filter((r) => rowSource(r) === "platform").length;
   const shieldedCount = extraShown.filter((r) => rowSource(r) === "shielded").length;
   type Retryable = { error: unknown; refetch: () => unknown };
+  // A search is whole once the gift cards it may name a payment by are read. A wallet that can't open its orders
+  // (watch-only, unlocked for mixing only) names no store in its list either.
+  const lock = useLockStatus().data?.state;
+  const searchesStores = text !== "" && !searchTooLong && (lock === "unlocked" || lock === "unencrypted");
+  const cardsSource: ListSource = { pending: cardsRead.isPending, failed: cardsRead.isError && !giftCards, hasSnapshot: giftCards !== undefined, rowCount: 0 };
   const optional = showAll || showReceipts
     ? ([
         { query: platform as Retryable, source: showAll ? optionalHistorySource(platform, platformCount) : null },
         { query: shielded as Retryable, source: optionalHistorySource(shielded, shieldedCount) },
       ].filter((x): x is { query: Retryable; source: ListSource } => x.source !== null))
-    : [];
+    : searchesStores
+      ? [{ query: cardsRead as Retryable, source: cardsSource }]
+      : [];
   // Under "Shielded" its history is the list's one source; a build without it lists nothing.
   const shieldedSource: ListSource = optionalHistorySource(shielded, shieldedCount) ?? { pending: false, failed: false, hasSnapshot: true, rowCount: 0 };
   const coreSource: ListSource = searchTooLong

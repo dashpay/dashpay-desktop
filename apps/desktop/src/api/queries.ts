@@ -180,6 +180,7 @@ export const keys = {
   /** Persisted Dash DEX swap orders for a wallet; incoming DASH reconciles active Buy orders. */
   dexOrders: (walletId: string) => ["dex", walletId, "orders"] as const,
   /** The wallet's payments that bought a gift card, from its own orders: no seller is contacted. */
+  giftCardPaymentsAll: ["giftCardPayments"] as const,
   giftCardPayments: (walletId: string) => ["giftCardPayments", walletId] as const,
   /** Supported Dash DEX catalog assets and live USD spot prices. */
   dexAssets: (walletId: string) => ["dex", walletId, "assets"] as const,
@@ -1541,7 +1542,9 @@ export function useDexOrders(walletId: string, enabled = true) {
 }
 
 /** The gift card each of the wallet's payments bought, by txid. */
-export function useGiftCardPayments(walletId: string): ReadonlyMap<string, GiftCardPayment> | undefined {
+export const useGiftCardPayments = (walletId: string): ReadonlyMap<string, GiftCardPayment> | undefined => useGiftCardPaymentsRead(walletId).data;
+
+export function useGiftCardPaymentsRead(walletId: string) {
   const b = useBackend();
   return useQuery({
     queryKey: keys.giftCardPayments(walletId),
@@ -1550,7 +1553,7 @@ export function useGiftCardPayments(walletId: string): ReadonlyMap<string, GiftC
     // A read of this computer's own rows: again with each page that shows them, so a logo seen since shows too.
     staleTime: 0,
     retry: false,
-  }).data;
+  });
 }
 const paymentsByTxid = (payments: GiftCardPayment[]) => new Map(payments.map((p) => [p.txid, p]));
 
