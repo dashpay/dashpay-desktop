@@ -104,7 +104,7 @@ describe("pending transfer labels", () => {
 
   it("names a payment that bought a gift card by its merchant, under the label the user gave it", () => {
     const paid = core("abc123", -100);
-    const card = { txid: "abc123", seller: "bitrefill" as const, orderId: "o1", merchantName: "Albertsons", minor: 2500, currency: "USD", logo: "data:image/png;base64,AA==" };
+    const card = { txid: "abc123", seller: "bitrefill" as const, orderId: "o1", merchantName: "Albertsons", minor: 2500, currency: "USD", cards: 1, logo: "data:image/png;base64,AA==" };
     const decorate = (row: TxRow, of: GiftCardPayment = card) => decorateActivityRow(row, new Map(), undefined, undefined, new Map([[of.txid, of]]));
     expect(decorate(paid)).toMatchObject({ title: "Albertsons", tag: "Gift card" });
     expect(decorate(paid).leading).toBeDefined();

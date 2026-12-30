@@ -85,6 +85,7 @@ pub(super) fn bought(store: &WalletStore, key: &str, value: &str) -> Option<Boug
         logo: order.logo,
         minor: Some(order.view.face_minor),
         currency: order.view.currency,
+        cards: 1,
         txid: order.view.txid,
     })
 }

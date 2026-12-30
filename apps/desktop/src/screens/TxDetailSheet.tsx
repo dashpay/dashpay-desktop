@@ -42,7 +42,7 @@ import { t, useT } from "../i18n";
 import { explorerUrl } from "../format/explorer";
 import { fiatText } from "../format/fiat";
 import { Avatar } from "./contacts/Avatar";
-import { formatMoney } from "./giftCards/model";
+import { orderMoney } from "./giftCards/model";
 import { useProviderName } from "./giftCards/ProviderIdentity";
 import { contactHandle, contactLetters, contactName, detailDate, detailWhat, detailWhatNode, detailWho, figureType, isProblem, lockArrived, rowDate, shortAddress, shownAmount, txIcon } from "../format/tx";
 import { DETAIL_ICON } from "../components/txDetailIcon";
@@ -936,7 +936,7 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
               <span className="tx-detail-contact-names">
                 <span className="tx-detail-contact-name">{giftCard.merchantName}</span>
                 <span className="contact-row-username">
-                  {[!discreet && giftCard.minor !== null && formatMoney(giftCard.minor, giftCard.currency), sellerName(giftCard.seller)].filter(Boolean).join(" · ")}
+                  {[!discreet && giftCard.minor !== null && orderMoney(giftCard.cards, giftCard.minor, giftCard.currency), sellerName(giftCard.seller)].filter(Boolean).join(" · ")}
                 </span>
               </span>
               <DashButton variant="tintedBlue" size="small" data-testid="tx-detail-view-gift-card" onClick={() => navigate("explore", { giftOrder: { seller: giftCard.seller, id: giftCard.orderId } })}>

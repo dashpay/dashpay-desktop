@@ -93,6 +93,7 @@ pub(super) fn bought(store: &WalletStore, key: &str, value: &str) -> Option<Boug
         logo: order.logo,
         minor: Some(order.view.cents),
         currency: "USD".to_owned(),
+        cards: order.view.quantity,
         txid: order.view.txid,
     })
 }
@@ -363,6 +364,7 @@ mod tests {
                     id: id.into(),
                     name: format!("Card {id}"),
                     cents: 500,
+                    quantity: 1,
                     expires_at: 0,
                     invoice: None,
                     txid: None,

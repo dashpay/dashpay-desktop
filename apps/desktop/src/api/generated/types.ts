@@ -2220,15 +2220,23 @@ export type GiftCardPayment = {
  */
 txid: string, seller: GiftCardSeller, orderId: string, merchantName: string,
 /**
- * The card's face value, in hundredths of `currency`.
+ * What the order's cards are worth together, in hundredths of `currency`.
  */
 minor: number | null, currency: string,
+/**
+ * How many cards of the same value it paid for.
+ */
+cards: number,
 /**
  * The merchant's logo as a PNG `data:` URL, when this computer has it.
  */
 logo: string | null, };
 
-export type GiftCardProduct = { id: number, name: string, values: Array<number>, min: number | null, max: number | null, discountBps: number, instantDelivery: boolean, };
+export type GiftCardProduct = { id: number, name: string, values: Array<number>, min: number | null, max: number | null,
+/**
+ * The most cards of one value an order may ask for now.
+ */
+maxQuantity: number, discountBps: number, instantDelivery: boolean, };
 
 export type GiftCardSecret = { name: string, code: string | null, pin: string | null, claimHost: string | null,
 /**
@@ -2247,7 +2255,15 @@ export type GiftCardSeller = "piggy" | "ctx" | "bitrefill" | "cardsrelay";
 
 export type GiftInvoice = { address: string, duffs: number, };
 
-export type GiftOrder = { id: string, name: string, cents: number, expiresAt: number, invoice: GiftInvoice | null, txid: string | null, paymentUnknown: boolean, };
+export type GiftOrder = { id: string, name: string,
+/**
+ * What the order's cards are worth together.
+ */
+cents: number,
+/**
+ * How many cards of the same value it asks for.
+ */
+quantity: number, expiresAt: number, invoice: GiftInvoice | null, txid: string | null, paymentUnknown: boolean, };
 
 export type GiftOrderDetails = { order: GiftOrder, invoiceVerifiable: boolean, status: GiftOrderStatus, cards: Array<GiftCardSecret>, };
 

@@ -53,6 +53,7 @@ fn fixture_order(id: &str, account: &str, created_at: u64) -> Order {
             id: id.into(),
             name: "Fixture card".into(),
             cents: 2500,
+            quantity: 1,
             invoice: Some(GiftInvoice::parse(INVOICE, dashcore::Network::Mainnet).unwrap()),
             expires_at: 0,
             txid: None,
@@ -229,7 +230,7 @@ fn otp_sign_in_catalog_invoice_and_claim_follow_the_provider_contract() {
         let products = piggy.products(&brand.id, &access).await.unwrap();
         assert_eq!(products[0].values, [2500, 5050]);
         let order = piggy
-            .create_order(&access, products[0].id, 2500, &account.signup.email)
+            .create_order(&access, products[0].id, 2500, 1, &account.signup.email)
             .await
             .unwrap();
         assert!(order.pay_to.is_none());
@@ -596,13 +597,14 @@ fn an_order_whose_reads_omit_pay_to_reaches_a_payable_quote_with_the_stored_invo
     tauri::async_runtime::block_on(async {
         let ctx = context(&state.gift_cards, &piggy, &session, wallet);
         let (account, access) = ctx.active_session().await.unwrap();
-        let created = piggy.create_order(&access, 21, 2500, &account.signup.email).await.unwrap();
+        let created = piggy.create_order(&access, 21, 2500, 1, &account.signup.email).await.unwrap();
         let quote = GiftInvoice::parse(created.pay_to.as_deref().unwrap(), dashcore::Network::Mainnet).unwrap();
         let order = Order {
             view: GiftOrder {
                 id: created.id,
                 name: "Fixture card".into(),
                 cents: 2500,
+                quantity: 1,
                 expires_at: u64::MAX,
                 invoice: Some(quote),
                 txid: None,
@@ -1131,15 +1133,236 @@ fn a_piggycards_order_worth_far_more_than_the_card_is_refused_and_not_kept() {
         let ctx = context(&state.gift_cards, &piggy, &session, wallet);
         // 0.12345678 DASH: $61.73, $49.38, and unknown.
         state.gift_cards.price_dash("USD", 500.0);
-        let refused = ctx.create_order(&state, "45", 21, 2500).await.err().unwrap();
+        let refused = ctx.create_order(&state, "45", 21, 2500, 1).await.err().unwrap();
         assert_eq!(refused.message, "PiggyCards returned an order that differs from the one asked for.");
         state.gift_cards.price_dash("USD", 400.0);
-        assert!(ctx.create_order(&state, "45", 21, 2500).await.unwrap().invoice.is_some());
+        assert!(ctx.create_order(&state, "45", 21, 2500, 1).await.unwrap().invoice.is_some());
         state.gift_cards.dash_prices_test.lock().unwrap().clear();
-        assert!(ctx.create_order(&state, "45", 21, 2500).await.unwrap().invoice.is_some());
+        assert!(ctx.create_order(&state, "45", 21, 2500, 1).await.unwrap().invoice.is_some());
         let book = ctx.store.read().await.unwrap();
         assert!(book.order("dear").is_err());
         assert!(book.order("fair").is_ok() && book.order("unpriced").is_ok());
+    });
+    server.join().unwrap();
+}
+
+/// Several cards are one order at PiggyCards, and its price is held against
+/// what they are worth together. What PiggyCards cannot sell is not ordered.
+#[test]
+fn several_piggycards_cards_are_one_order_with_one_price() {
+    let listed = r#"{"code":200,"message":"OK","data":[
+        {"id":21,"name":"Fixture Groceries","currency":"USD","price_type":"option","min_denomination":0,"max_denomination":0,"denomination":"25","quantity":3},
+        {"id":22,"name":"Fixture Groceries","currency":"USD","price_type":"range","min_denomination":10,"max_denomination":50,"denomination":"","quantity":3}]}"#;
+    let list = || get("GET /dash/v1/giftcards/US?brandId=45 HTTP/1.1", listed);
+    let order = |id: &str| Mock {
+            request_line: "POST /dash/v1/orders HTTP/1.1",
+            authorization: Some("Bearer fixture-token"),
+            body: Some(json!({
+                "orders":[{"productId":21,"quantity":3,"denomination":25.0,"currency":"USD"}],
+                "recipientEmail":"buyer@example.invalid",
+                "user":{"name":"none","ip":"192.168.100.1","metadata":{"registeredSince":"2025-07-01","country":"US","state":"CA"}}
+            })),
+            response: json!({ "id": id, "payTo": INVOICE }).to_string().leak(),
+        };
+    let (piggy, server) = mock_piggy(vec![list(), order("three"), list(), order("one"), list(), list(), list()]);
+    let (demo, session, wallet) = wallet_session();
+    paid_and_unpaid_orders(&demo, &session, wallet, &piggy);
+    let state = demo.state();
+    tauri::async_runtime::block_on(async {
+        let ctx = context(&state.gift_cards, &piggy, &session, wallet);
+        // $61.73: too dear for one card of $25, fair for three.
+        state.gift_cards.price_dash("USD", 500.0);
+        let order = ctx.create_order(&state, "45", 21, 2500, 3).await.unwrap();
+        assert_eq!((order.cents, order.quantity), (7500, 3));
+        state.gift_cards.price_dash("USD", 300.0);
+        let refused = ctx.create_order(&state, "45", 21, 2500, 3).await.err().unwrap();
+        assert_eq!(refused.message, "PiggyCards returned an order that differs from the one asked for.");
+        for (product, quantity) in [(21, 4), (21, 0), (22, 2)] {
+            let refused = ctx.create_order(&state, "45", product, 2500, quantity).await.err().unwrap();
+            assert_eq!(refused.message, "PiggyCards does not have that many of this card. Choose fewer.");
+        }
+        let book = ctx.store.read().await.unwrap();
+        assert!(book.order("one").is_err());
+        let kept = &book.order("three").unwrap().view;
+        assert_eq!((kept.cents, kept.quantity), (7500, 3));
+    });
+    server.join().unwrap();
+}
+
+#[test]
+fn an_order_worth_over_what_piggycards_sells_at_once_is_not_made() {
+    let listed = r#"{"code":200,"message":"OK","data":[{"id":21,"name":"Fixture Groceries","currency":"USD","price_type":"option","min_denomination":0,"max_denomination":0,"denomination":"500","quantity":50}]}"#;
+    let (piggy, server) = mock_piggy(vec![get("GET /dash/v1/giftcards/US?brandId=45 HTTP/1.1", listed)]);
+    let (demo, session, wallet) = wallet_session();
+    paid_and_unpaid_orders(&demo, &session, wallet, &piggy);
+    let state = demo.state();
+    tauri::async_runtime::block_on(async {
+        let ctx = context(&state.gift_cards, &piggy, &session, wallet);
+        let refused = ctx.create_order(&state, "45", 21, 50_000, 6).await.err().unwrap();
+        assert_eq!(refused.message, "PiggyCards sells up to $2,500 in one order. Choose fewer cards.");
+    });
+    server.join().unwrap();
+}
+
+/// PiggyCards can send some of an order's cards before the rest.
+#[test]
+fn cards_already_sent_show_before_the_order_is_complete() {
+    let order = |status: &str, cards: serde_json::Value| -> OrderData {
+        serde_json::from_value(json!({ "orderId": "1", "status": status, "cards": cards })).unwrap()
+    };
+    let some = json!([{ "name": "Bean" }, { "name": "Bean", "claimCode": "1" }]);
+    let none = json!([{ "name": "Bean", "claimCode": " " }]);
+    for (status, cards, shown) in [
+        ("Processing", &some, 2),
+        ("Partially delivered", &some, 2),
+        ("Processing", &none, 0),
+        ("Payment pending", &some, 0),
+        ("Cancelled", &some, 2),
+        ("Cancelled", &none, 0),
+        ("Complete", &none, 1),
+    ] {
+        assert_eq!(order(status, cards.clone()).issued().len(), shown, "{status}");
+    }
+    for (status, cards, quantity, finished) in [
+        ("Complete", &some, 1, true),
+        ("Complete", &none, 1, true),
+        ("Complete", &some, 2, false),
+        ("Complete", &none, 2, false),
+        ("Cancelled", &some, 2, true),
+        ("Processing", &some, 1, false),
+    ] {
+        assert_eq!(order(status, cards.clone()).finished(quantity), finished, "{status} {quantity}");
+    }
+    let both = json!([{ "name": "Bean", "claimLink": "https://redeem.fixture.invalid/1" }, { "name": "Bean", "claimCode": "1" }]);
+    assert!(order("Complete", both).finished(2));
+    for field in ["claimPin", "barcodelink", "answer"] {
+        let alone = |value: &str| json!([{ "name": "Bean", "claimCode": "1" }, { "name": "Bean", field: value }]);
+        assert!(order("Complete", alone("1")).finished(2), "{field}");
+        assert!(!order("Complete", alone(" ")).finished(2), "{field}");
+    }
+}
+
+/// An order kept before orders could hold several cards is for one.
+#[test]
+fn an_order_saved_without_a_quantity_is_for_one_card() {
+    let mut saved = serde_json::to_value(fixture_order("old", "account", 1).view).unwrap();
+    assert_eq!(saved.as_object_mut().unwrap().remove("quantity"), Some(json!(1)));
+    assert_eq!(serde_json::from_value::<GiftOrder>(saved).unwrap().quantity, 1);
+}
+
+/// 1.0.2 writes an order for several back without their number.
+#[test]
+fn piggycards_list_of_cards_gives_back_a_lost_number() {
+    let listed = |count: usize| -> OrderData {
+        let cards: Vec<_> = (0..count).map(|i| json!({ "name": "Bean", "claimCode": (i == 0).then_some("1") })).collect();
+        serde_json::from_value(json!({ "orderId": "1", "status": "Complete", "cards": cards })).unwrap()
+    };
+    let order = |cents: u32, quantity: u32| GiftOrder { cents, quantity, ..fixture_order("1", "account", 1).view };
+    for (cards, cents, kept, quantity) in [(3, 7500, 1, 3), (0, 7500, 1, 1), (1, 2500, 1, 1), (2, 2501, 1, 1), (1, 7500, 3, 3), (4, 7500, 3, 3)] {
+        assert_eq!(listed(cards).quantity(&order(cents, kept)), quantity, "{cards} cards for {cents}");
+    }
+    let lost = order(7500, 1);
+    assert!(!listed(3).finished(listed(3).quantity(&lost)), "two of three are still to come");
+}
+
+/// 1.0.2 reads an order for three cards and writes it back; this version then
+/// shows each card as PiggyCards lists it, and all three once they are there.
+#[test]
+fn an_order_for_three_cards_rewritten_by_1_0_2_shows_every_card() {
+    #[derive(Deserialize, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct EarlierView {
+        id: String,
+        name: String,
+        cents: u32,
+        expires_at: u64,
+        invoice: Option<GiftInvoice>,
+        txid: Option<String>,
+        #[serde(default)]
+        payment_unknown: bool,
+    }
+    #[derive(Deserialize, serde::Serialize)]
+    struct EarlierOrder {
+        view: EarlierView,
+        account: String,
+        #[serde(default)]
+        created_at: u64,
+    }
+
+    const PURPOSE: &str = "giftcards.piggy.order";
+    let listed = |count: usize| {
+        let cards: Vec<_> = (1..=count).map(|i| json!({ "name": "Bean", "claimCode": format!("CODE-{i}") })).collect();
+        let answer = json!({ "code": 200, "data": { "orderId": "paid-order", "status": "Complete", "cards": cards } });
+        get("GET /dash/v1/orders/paid-order HTTP/1.1", answer.to_string().leak())
+    };
+    let (piggy, server) = mock_piggy(vec![listed(1), listed(3), listed(3)]);
+    let (demo, session, wallet) = wallet_session();
+    let mut order = paid_and_unpaid_orders(&demo, &session, wallet, &piggy);
+    order.view.cents = 7500;
+    order.view.quantity = 3;
+    let state = demo.state();
+    tauri::async_runtime::block_on(async {
+        let ctx = context(&state.gift_cards, &piggy, &session, wallet);
+        ctx.store.write(&[Change::Order(&order)]).await.unwrap();
+        assert_eq!(ctx.store.read().await.unwrap().order("paid-order").unwrap().view.quantity, 3);
+
+        let key = format!("{PURPOSE}.{}", hex::encode(order.key()));
+        let rows = session.gift_card_rows(wallet).await.unwrap();
+        let sealed = &rows.iter().find(|(k, _)| *k == key).unwrap().1;
+        let bytes = session.vault().open_wallet_data(&wallet.0, PURPOSE, sealed.as_bytes()).unwrap();
+        let earlier: EarlierOrder = serde_json::from_slice(&bytes).unwrap();
+        let bytes = serde_json::to_vec(&earlier).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("quantity"));
+        let sealed = session.vault().seal_wallet_data(&wallet.0, PURPOSE, &bytes).unwrap();
+        session.write_gift_card_rows(vec![(wallet, key, Some(String::from_utf8(sealed).unwrap()))]).await.unwrap();
+        assert_eq!(ctx.store.read().await.unwrap().order("paid-order").unwrap().view.quantity, 1);
+
+        for (quantity, codes) in [(1, &["CODE-1"][..]), (3, &["CODE-1", "CODE-2", "CODE-3"][..])] {
+            let details = ctx.details(&state, "paid-order").await.unwrap();
+            let shown: Vec<_> = details.cards.iter().map(|c| c.code.as_deref().unwrap()).collect();
+            assert_eq!(shown, codes);
+            assert_eq!((details.order.quantity, details.order.cents), (quantity, 7500));
+            assert_eq!(details.order.txid.as_deref(), Some(PAID_TXID));
+        }
+        ctx.delete_order(&state, "paid-order").await.unwrap();
+    });
+    server.join().unwrap();
+}
+
+/// An order PiggyCards took but whose answer never came is not in the wallet:
+/// only the one from the next press can be paid.
+#[test]
+fn an_order_without_an_answer_leaves_only_the_next_one_to_pay() {
+    let listed = r#"{"code":200,"message":"OK","data":[{"id":21,"name":"Fixture Groceries","currency":"USD","price_type":"option","min_denomination":0,"max_denomination":0,"denomination":"25","quantity":3}]}"#;
+    let list = || get("GET /dash/v1/giftcards/US?brandId=45 HTTP/1.1", listed);
+    let order = |response: &'static str| Mock {
+        request_line: "POST /dash/v1/orders HTTP/1.1",
+        authorization: Some("Bearer fixture-token"),
+        body: Some(json!({
+            "orders":[{"productId":21,"quantity":2,"denomination":25.0,"currency":"USD"}],
+            "recipientEmail":"buyer@example.invalid",
+            "user":{"name":"none","ip":"192.168.100.1","metadata":{"registeredSince":"2025-07-01","country":"US","state":"CA"}}
+        })),
+        response,
+    };
+    let (piggy, server) = mock_piggy(vec![
+        list(),
+        order(""),
+        list(),
+        order(json!({ "id": "second", "payTo": INVOICE }).to_string().leak()),
+    ]);
+    let (demo, session, wallet) = wallet_session();
+    paid_and_unpaid_orders(&demo, &session, wallet, &piggy);
+    let state = demo.state();
+    tauri::async_runtime::block_on(async {
+        let ctx = context(&state.gift_cards, &piggy, &session, wallet);
+        let ids = async || -> Vec<String> { ctx.listed().await.unwrap().into_iter().map(|o| o.id).collect() };
+        let before = ids().await;
+        assert!(ctx.create_order(&state, "45", 21, 2500, 2).await.is_err());
+        assert_eq!(ids().await, before);
+        ctx.create_order(&state, "45", 21, 2500, 2).await.unwrap();
+        let added: Vec<String> = ids().await.into_iter().filter(|id| !before.contains(id)).collect();
+        assert_eq!(added, ["second"]);
     });
     server.join().unwrap();
 }
@@ -1148,6 +1371,7 @@ fn a_piggycards_order_worth_far_more_than_the_card_is_refused_and_not_kept() {
 #[test]
 fn a_late_piggycards_price_far_above_the_card_is_not_kept() {
     let (piggy, server) = mock_piggy(vec![
+        unpaid_order_read(Some(INVOICE), "Payment pending"),
         unpaid_order_read(Some(INVOICE), "Payment pending"),
         unpaid_order_read(Some(INVOICE), "Payment pending"),
     ]);
@@ -1164,7 +1388,14 @@ fn a_late_piggycards_price_far_above_the_card_is_not_kept() {
         let refused = ctx.details(&state, "unpaid-order").await.err().unwrap();
         assert_eq!(refused.message, "PiggyCards changed this order's price.");
         assert!(ctx.store.read().await.unwrap().order("unpaid-order").unwrap().view.invoice.is_none());
+        // $12.35: too little for several cards of $25 together.
         state.gift_cards.price_dash("USD", 100.0);
+        order.view.quantity = 2;
+        ctx.store.write(&[Change::Order(&order)]).await.unwrap();
+        let refused = ctx.details(&state, "unpaid-order").await.err().unwrap();
+        assert_eq!(refused.message, "PiggyCards changed this order's price.");
+        order.view.quantity = 1;
+        ctx.store.write(&[Change::Order(&order)]).await.unwrap();
         assert!(ctx.details(&state, "unpaid-order").await.unwrap().invoice_verifiable);
     });
     server.join().unwrap();
@@ -1174,7 +1405,7 @@ fn a_late_piggycards_price_far_above_the_card_is_not_kept() {
 /// is signed, once there is one.
 #[test]
 fn a_kept_piggycards_price_is_compared_before_it_is_signed() {
-    let (piggy, server) = mock_piggy((0..3).map(|_| unpaid_order_read(Some(INVOICE), "Payment pending")).collect());
+    let (piggy, server) = mock_piggy((0..5).map(|_| unpaid_order_read(Some(INVOICE), "Payment pending")).collect());
     let (demo, session, wallet) = wallet_session();
     paid_and_unpaid_orders(&demo, &session, wallet, &piggy);
     let state = demo.state();
@@ -1187,6 +1418,11 @@ fn a_kept_piggycards_price_is_compared_before_it_is_signed() {
         assert_eq!(refused.message, "PiggyCards asks for far more DASH than this card is worth. Get a new price.");
         state.gift_cards.price_dash("USD", 400.0);
         assert!(ctx.invoice_to_sign(&state, &order.view, &account).await.is_ok());
+        // $49.38: a price for fewer than five cards of $25, but not than three.
+        let several = |quantity: u32| GiftOrder { cents: 2500 * quantity, quantity, ..order.view.clone() };
+        let refused = ctx.invoice_to_sign(&state, &several(5), &account).await.err().unwrap();
+        assert_eq!(refused.message, "PiggyCards returned an order that differs from the one asked for.");
+        assert!(ctx.invoice_to_sign(&state, &several(3), &account).await.is_ok());
     });
     server.join().unwrap();
 }

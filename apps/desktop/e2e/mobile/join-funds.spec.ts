@@ -1,14 +1,14 @@
 import { expect, test, type Page } from "./base";
 import { LANGUAGES } from "../../src/i18n";
-import { andRead, IDENTITY_ONLY_CREDITS, lockFinishesAndIsFound, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, voteLeftOpen, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "../dashpay";
+import { andRead, IDENTITY_ONLY_CREDITS, mixedJoin, mixedWait, lockFinishesAndIsFound, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, voteLeftOpen, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "../dashpay";
 import { fontsReady, trackPageErrors } from "../helpers";
 import { horizontalOverflow, openPhone, settle, tab } from "./phone";
 
 // Joining DashPay without the Dash for it, on a phone (e2e/join-funds.spec.ts).
 
-async function open(page: Page, scenario = "empty-activity", extra = "") {
+async function open(page: Page, scenario = "empty-activity", extra = "", os: "ios" | "android" = "ios") {
   const errors = trackPageErrors(page);
-  await openPhone(page, scenario, "light", extra);
+  await openPhone(page, scenario, "light", extra, os);
   await tab(page, "contacts");
   await page.getByTestId("join-intro").waitFor();
   await settle(page);
@@ -451,3 +451,47 @@ for (const [width, height] of [[390, 844], [320, 568]] as const)
       for (const [state, where] of Object.entries(at)) expect(where, `${tag} ${state}`).toEqual(at.spendable0);
     }
   });
+
+const phoneOs = () => test.info().project.name.startsWith("android") ? "android" : "ios";
+
+for (const state of ["mixing", "plan failed", "unconfirmed"] as const)
+  test(`Join waits for mixed Dash: ${state}`, async ({ page }) => {
+    const errors = await open(page, "empty-activity", "", phoneOs());
+    await mixedWait(page, state);
+    expect(errors).toEqual([]);
+  });
+
+test("Join explains mixed funds and moves only available coins back for the username", async ({ page }) => {
+  const errors = await open(page, "empty-activity", "", phoneOs());
+  await mixedJoin(page, true);
+  expect(errors).toEqual([]);
+});
+
+test("the identity-only source sheet describes an identity without a username", async ({ page }) => {
+  const errors = await open(page, "dashpay-no-identity", "", phoneOs());
+  await setDash(page, 10_000_100, "spendable", "mixed");
+  await page.getByTestId("join-advanced").tap();
+  await page.getByTestId("join-identity-only").tap();
+  await page.getByTestId("registration-source").tap();
+  const sheet = page.getByTestId("registration-source-sheet");
+  await expect(sheet.getByTestId("pay-with-core-reason")).toHaveText("Only unmixed Dash can pay for an identity.");
+  await expect(sheet).not.toContainText("username");
+  await expect(sheet.getByTestId("pay-with-platform-note")).toHaveText("This payment will be public");
+  expect(errors).toEqual([]);
+});
+
+test("Advanced scrolls clear of the two-line Move button at larger text", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await open(page, "empty-activity", "&textScale=1.3", phoneOs());
+  await page.evaluate(() => window.__dwFixture!.setLanguage("ru"));
+  await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+  await setDash(page, 10_000_100, "spendable", "mixed");
+  await page.getByTestId("join-move").waitFor();
+  await fontsReady(page);
+  const advanced = page.getByTestId("join-advanced");
+  await advanced.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  await settle(page);
+  const row = await advanced.boundingBox();
+  const bar = await page.locator(".join-actions").boundingBox();
+  expect(row!.y + row!.height).toBeLessThanOrEqual(bar!.y);
+});

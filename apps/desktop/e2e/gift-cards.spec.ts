@@ -1503,20 +1503,14 @@ test("a gift card whose seller stays off is no longer asked for after another pa
 
 test("a gift card bought with another account says so, and opens once that account is signed in", async ({ page }) => {
   await boughtFromCtx(page, "light");
-  const kept = await page.evaluateHandle(() => {
-    const saved = window.__dwFixture!.world.ctxGiftCards!;
-    const all = [...saved.orders];
-    // Activity knows the card from the wallet; the signed-in account lists only the other one.
-    window.__dwFixture!.world.ctxGiftCards!.orders.splice(0, 1);
-    return all;
-  });
+  // Activity knows the card from the wallet; the signed-in account lists only the other one.
+  await page.evaluate(() => void (window.__dwFixture!.world.ctxGiftCards!.orders[0].email = "other@example.invalid"));
   await showCard(page);
   await expect(askedNotice(page)).toContainText("This card isn't in your current CTX account. If you bought it with another account, sign in with that one.");
   await expect(page.getByTestId("gift-order-ctx-order-2")).toBeVisible();
   await askedNotice(page).getByRole("button", { name: "Accounts" }).click();
   const panel = page.getByTestId("ctx-account-panel");
   await panel.getByRole("button", { name: "Sign out" }).click();
-  await kept.evaluate((all) => void window.__dwFixture!.world.ctxGiftCards!.orders.splice(0, 1, ...all));
   await panel.getByLabel("Email", { exact: true }).fill("other@example.invalid");
   await panel.getByRole("button", { name: "Send login code" }).click();
   await panel.getByLabel("Verification code", { exact: true }).fill("123456");

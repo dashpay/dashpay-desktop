@@ -22,6 +22,7 @@ pub(super) struct Bought {
     pub logo: Option<String>,
     pub minor: Option<u32>,
     pub currency: String,
+    pub cards: u32,
     /// The payment the order recorded itself; else the one bound to `key`.
     pub txid: Option<String>,
     pub key: [u8; 32],
@@ -57,6 +58,7 @@ pub(super) async fn gift_card_payments(state: &AppState, wallet_id: &str) -> Res
             merchant_name: order.merchant_name,
             minor: order.minor,
             currency: order.currency,
+            cards: order.cards,
             logo,
         });
     }
@@ -115,7 +117,7 @@ mod tests {
             let (session, _) = state.session_and_epoch().await.unwrap();
             keep(&session, wallet, "giftcards.piggy.order.a", "giftcards.piggy.order", json!({
                 "account": "acct",
-                "view": { "id": "pg-1", "name": "Hudson Market", "cents": 2500, "expiresAt": 0, "invoice": null, "txid": "aa" },
+                "view": { "id": "pg-1", "name": "Hudson Market", "cents": 7500, "quantity": 3, "expiresAt": 0, "invoice": null, "txid": "aa" },
             })).await;
             keep(&session, wallet, "giftcards.ctx.order.b", "giftcards.ctx.order", json!({
                 "email": "buyer@example.com", "created_at": 5,
@@ -143,14 +145,14 @@ mod tests {
         payments.sort_by_key(|p| p["txid"].as_str().unwrap().to_owned());
         let logo = payments[2]["logo"].take();
         assert!(logo.as_str().unwrap().starts_with("data:image/png;base64,"), "read at the address the order keeps");
-        let shown = |txid: &str, seller: &str, order: &str, name: &str, minor: Option<u32>| json!({
-            "txid": txid, "seller": seller, "orderId": order, "merchantName": name, "minor": minor, "currency": "USD", "logo": null,
+        let shown = |txid: &str, seller: &str, order: &str, name: &str, minor: Option<u32>, cards: u32| json!({
+            "txid": txid, "seller": seller, "orderId": order, "merchantName": name, "minor": minor, "currency": "USD", "cards": cards, "logo": null,
         });
         assert_eq!(payments, [
-            shown("aa", "piggy", "pg-1", "Hudson Market", Some(2500)),
-            shown("bb", "bitrefill", "br-1", "Albertsons", Some(5000)),
-            shown("cc", "cardsrelay", "cr-1", "KFC", Some(1000)),
-            shown("dd", "ctx", "ctx-1", "Regal", None),
+            shown("aa", "piggy", "pg-1", "Hudson Market", Some(7500), 3),
+            shown("bb", "bitrefill", "br-1", "Albertsons", Some(5000), 1),
+            shown("cc", "cardsrelay", "cr-1", "KFC", Some(1000), 1),
+            shown("dd", "ctx", "ctx-1", "Regal", None, 1),
         ]);
     }
 }
