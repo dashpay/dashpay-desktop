@@ -208,7 +208,7 @@ export function EarlierAnswer({ walletId, payment, amount }: { walletId: string;
   const kept = (now ?? payment).said;
   const said = !!kept && !changing;
   useEffect(() => {
-    if (said && answered) change.current?.focus();
+    if (said && answered && focusIsLost(change.current)) change.current?.focus();
   }, [said, answered]);
   const name = payment.recipientUser ? nameIn(tipName(payment.recipientUser)) : null;
   const of = payment.delivers === undefined ? null : amount(payment.delivers);

@@ -142,6 +142,8 @@ export function Pay({
       : null;
   const walletChecking = targetWalletLive !== null && targetAddressQuery.isPending;
   const [found, setFound] = useState<FoundHit | null>(prefill?.user ?? null);
+  /** What was read about the recipient failed, and is read again from what says so. */
+  const [reread, setReread] = useState(false);
   const [external, setExternal] = useState<ExternalCryptoMatch | null>(null);
   const [externalAssetId, setExternalAssetId] = useState<string>("");
   const lastSearch = useRef("");
@@ -259,16 +261,23 @@ export function Pay({
   const reviewButton = useRef<HTMLButtonElement>(null);
   const recipientField = useRef<HTMLInputElement>(null);
   const amountField = useRef<HTMLInputElement>(null);
-  const restoreAmountFocus = useRef(false);
+  /** Where the user was in the amount as its field was drawn anew (another balance has its own). */
+  const amountCaret = useRef<[number | null, number | null] | null>(null);
+  /** The amount as it stood when the recipient was picked. */
+  const textBefore = useRef("");
   // Opened with its recipient already chosen (a contact's or a wallet's Pay): the amount is next, as after a pick here.
   const focusAmountFirst = useRef(selection !== null || targetWalletId !== null || !!prefill?.user);
   /** Where the amount stands: a Platform payment puts its own there. */
   const [amountSlot, setAmountSlot] = useState<HTMLElement | null>(null);
   const bindAmountField = useCallback((input: HTMLInputElement | null) => {
-    if (input === null) restoreAmountFocus.current = document.activeElement === amountField.current;
+    const old = amountField.current;
+    if (input === null) amountCaret.current = old !== null && document.activeElement === old ? [old.selectionStart, old.selectionEnd] : null;
     else {
-      if (restoreAmountFocus.current && focusIsLost(input)) input.focus({ preventScroll: true });
-      restoreAmountFocus.current = false;
+      if (amountCaret.current && focusIsLost(input)) {
+        input.focus({ preventScroll: true });
+        input.setSelectionRange(...amountCaret.current);
+      }
+      amountCaret.current = null;
       if (focusAmountFirst.current) {
         focusAmountFirst.current = false;
         requestAnimationFrame(() => input.isConnected && focusIsLost(input) && input.focus());
@@ -297,6 +306,7 @@ export function Pay({
     if (labelOrigin.current === "link" || labelOrigin.current === "saved") setLabelFrom("none", "");
     if (messageOrigin.current === "link") setMessageFrom("none", "");
     setFound(null);
+    setReread(false);
     setExternal(null);
     setExternalAssetId("");
     setShownAs(null);
@@ -338,7 +348,23 @@ export function Pay({
     setExternalFunds(null);
     focusRecipient();
   };
-  const focusRecipient = () => requestAnimationFrame(() => recipientField.current?.focus());
+  /** The next frame may come late: a field the user has gone to by then keeps the focus. */
+  const focusNext = (field: { readonly current: HTMLInputElement | null }) => requestAnimationFrame(() => {
+    const at = document.activeElement;
+    if (at === recipientField.current || !at?.matches("input, textarea, select")) field.current?.focus();
+  });
+  const focusRecipient = () => focusNext(recipientField);
+  /** A picked recipient takes the field's place: the focus is at the amount as that is drawn, so no key falls between. */
+  const recipientPicked = useRef(false);
+  const goToAmount = () => {
+    recipientPicked.current = true;
+    focusNext(amountField);
+  };
+  useLayoutEffect(() => {
+    if (!recipientPicked.current) return;
+    recipientPicked.current = false;
+    if (focusIsLost(amountField.current)) amountField.current?.focus();
+  });
   const chooseSaved = (address: string, name: string) => {
     changeRecipient(address);
     if (labelOrigin.current === "none" && name) setLabelFrom("saved", name);
@@ -351,8 +377,9 @@ export function Pay({
     setAdvanced(DEFAULT_ADVANCED);
     setSubtractFee(subtractFeeByDefault());
     setShownAs(picked);
+    textBefore.current = amount.fiat.value;
     ui.set({ payContact: { walletId, identity: owner.identity, contact: picked.payee.contact }, payWallet: null, payCoins: null });
-    requestAnimationFrame(() => amountField.current?.focus());
+    goToAmount();
   };
   const pickWallet = (picked: WalletPayee) => {
     clearAddress();
@@ -361,7 +388,7 @@ export function Pay({
     setSubtractFee(subtractFeeByDefault());
     setShownWallet(picked);
     ui.set({ payContact: null, payWallet: { walletId, targetWalletId: picked.walletId }, payCoins: null });
-    requestAnimationFrame(() => amountField.current?.focus());
+    goToAmount();
   };
   const pickUser = (hit: FoundHit, input?: string) => {
     if (owner.kind !== "identity") return;
@@ -378,7 +405,9 @@ export function Pay({
       clearAddress();
       setMore([]);
       setFound(hit);
+      textBefore.current = amount.fiat.value;
       focusAmountFirst.current = true;
+      goToAmount();
     }
   };
   const fillRequest = (s: Scanned) => {
@@ -479,9 +508,13 @@ export function Pay({
     () => (tip ? { kind: "address", route: tip.kind, address: tip.address, amount: null, label: null, message: null, memo: null, username: null } : null),
     [tip],
   );
-  // A found user with nothing to pay by username (none published, or not read yet): their card, not the form.
-  const card = found !== null && !tip;
-  const userChecking = card && byUsername && (publishedRead.isPending || (payable !== null && publishedKinds(payable).length > 0));
+  const noAddress = found !== null && !tip;
+  const userChecking = noAddress && byUsername && (publishedRead.isPending || (payable !== null && publishedKinds(payable).length > 0)
+    // Whether this wallet can pay their Shielded address isn't known yet.
+    || (!!published?.shielded && shieldedStatusRead.isPending));
+  // A found user with nothing to pay by username: their card, not the form. While that is still being read the form
+  // stays, so what is typed meanwhile stays too; a read tried again from the card is waited for there.
+  const card = noAddress && (!userChecking || reread || sheets.held);
   const userUnread = card && byUsername && publishedRead.isError && published === undefined;
   const address: AddressRecipient | null = targetWalletId !== null
     ? (targetAddress !== null ? { kind: "address", route: "core", address: targetAddress, amount: null, label: null, message: null, memo: null, username: null } : null)
@@ -569,6 +602,7 @@ export function Pay({
     : started === null ? (autoStart === false ? recipientPool ?? dashSide : "auto")
     : started.source === "auto" ? (onlyOne ? recipientPool ?? dashSide : plainCoins ? "auto" : dashSide)
     : started.source === "mixed" || started.source === "core" ? dashSide : started.source;
+  const nobody = contact === null && targetWalletId === null && found === null && address === null;
   const selectSource = (next: SendChoice, byUser = true) => {
     if (sheets.held) return;
     keepHeight();
@@ -587,7 +621,6 @@ export function Pay({
       if (amountOrigin.current === "coreMax") setAmountFrom("none", "");
     }
     const key = kind === null ? pickKey : `${sourceKey}|${kind === "core" ? "" : kind}`;
-    const nobody = contact === null && targetWalletId === null && found === null && address === null;
     setExplicitSource({ key, source: next === "mixed" ? "core" : next, before: nobody && next !== "platform", for: byUser ? entry.revision : null });
     if (next === "mixed") setAdvanced({ ...advanced, coins: "mixed" });
     if (next === "core" && advanced.coins === "mixed") setAdvanced({ ...advanced, coins: "any" });
@@ -950,6 +983,23 @@ export function Pay({
   }, [lost, lockHeld, settleLost]);
   const lostHeld = !lockHeld && lost;
   const held = lockHeld || lostHeld;
+  // A picked contact's details, read for the first time: the form stays, as for a username (`card`), and Review waits.
+  const contactReading = banner?.kind === "loading" && !reread;
+  const formGone = (card && !sheets.held) || (held && !contactReading);
+  const reading = contactReading || (userChecking && !card);
+  const wasReading = useRef(false);
+  // An amount being typed as an answer takes the form away is not kept half typed; the form starts at the amount again.
+  useLayoutEffect(() => {
+    const cutOff = wasReading.current && formGone;
+    wasReading.current = reading;
+    if (!cutOff) return;
+    const typing = amountCaret.current !== null && amountOrigin.current === "user" && amount.fiat.value !== textBefore.current;
+    amountCaret.current = null;
+    focusAmountFirst.current = true;
+    // Read again by itself, it is waited for where the answer stands: the form doesn't come and go.
+    setReread(true);
+    if (typing) setAmountFrom("none", "");
+  });
   const shownFound = resolvedLock ?? lostFound;
   const lostSource = flow?.unresolved?.source === "shielded" ? "shielded" : "platform";
   const shownBanner: Banner | null = lostHeld
@@ -1462,7 +1512,8 @@ export function Pay({
             found={found}
             wallets={otherWallets}
             wallet={targetWallet}
-            walletChecking={walletChecking}
+            walletChecking={walletChecking || reading}
+            waitsFor={reading && shieldedRoute !== null && spendsUnread(shieldedRoute) ? t("shell.status.syncingShielded") : null}
             disabled={phase.kind !== "editing" || balanceOpen || platformSubmitting}
             addressError={walletError ?? addrError ?? fieldError("address")}
             shieldedHint={!trezor && shieldedTo && !spendsOff && !tip}
@@ -1484,7 +1535,7 @@ export function Pay({
               updateEntry({ ...current, text: match.address });
               setExternal(match);
               setExternalAssetId(match.assetId);
-              if (!scanReview) requestAnimationFrame(() => amountField.current?.focus());
+              if (!scanReview) focusNext(amountField);
             }}
             onContact={pickContact}
             onWallet={pickWallet}
@@ -1500,13 +1551,13 @@ export function Pay({
           />
           {linkUsername !== null && <p className="placeholder-note verbatim" data-testid="pay-username">{t("pay.toAddress.linkUsername", { username: `@${linkUsername}` })}</p>}
         </section>
-        {contact && shownBanner && <PayBanner banner={shownBanner} contact={contact} checking={lostHeld ? !!flow?.checking : resolve.isPending} onCheck={lostHeld ? recheck : check} retry={() => void detail.refetch()} />}
+        {contact && shownBanner && !contactReading && <PayBanner banner={shownBanner} contact={contact} checking={lostHeld ? !!flow?.checking : resolve.isPending} onCheck={lostHeld ? recheck : check} retry={() => { setReread(true); void detail.refetch(); }} />}
         {contact && notice && !held && (!balancePays || (shared && sheets.notice !== null)) && <PayBanner banner={notice} contact={contact} checking={estimate.isFetching || reopen !== null} onCheck={check} retry={tryAgain} actionRef={retryButton} />}
         {contact && <ActionLine ok={shownFound?.resolved ?? true} text={lostOpen ? null : (shownFound?.text ?? null)} testId="pay-lock-resolve" />}
         {card && found && owner.kind === "identity" && (
-          <FoundUser walletId={walletId} identity={owner.identity} network={network} hit={found} checking={userChecking} onRetry={userUnread ? () => void publishedRead.refetch() : undefined} onPay={(payee) => pickContact({ payee })} onBack={() => { changeRecipient(lastSearch.current); focusRecipient(); }} />
+          <FoundUser walletId={walletId} identity={owner.identity} network={network} hit={found} checking={userChecking} onRetry={userUnread ? () => { setReread(true); void publishedRead.refetch(); } : undefined} onPay={(payee) => pickContact({ payee })} onBack={() => { changeRecipient(lastSearch.current); focusRecipient(); }} />
         )}
-        {!held && !card && (
+        {!formGone && !card && (
           <>
             {amountFields}
             {!external && multi && more.map((row, i) => (
@@ -1561,7 +1612,7 @@ export function Pay({
                     <Chip tone="info">{t("onboarding.hardware.name")}</Chip>
                   </div>
                 ) : (
-                  <FromStep rows={sendRows} source={choice} onChange={selectSource} onAny={!compact && offersAny ? backToAny : undefined} chosenForYou={!moveFirst && !platformPay && chosenForYou} onNext={moveFirst ? openNext : undefined} held={shieldedActive || (shared && choice === "shielded") ? shielded.held : null} disabled={sheets.held} onFreeCoinJoin={watchOnly ? undefined : freeCoinJoin.run} />
+                  <FromStep rows={sendRows} source={choice} onChange={selectSource} onAny={!compact && offersAny ? backToAny : undefined} chosenForYou={!moveFirst && !platformPay && chosenForYou} onNext={moveFirst ? openNext : undefined} held={shieldedActive || (shared && choice === "shielded") ? shielded.held : null} disabled={sheets.held} again={nobody || (noAddress && !card)} onFreeCoinJoin={watchOnly ? undefined : freeCoinJoin.run} />
                 )}
               </section>
             )}
@@ -1696,7 +1747,7 @@ export function Pay({
                   ) : (
                     <>
                       {/* A username's published address is never saved to the address book under a label. */}
-                      {!tip && (
+                      {found === null && (
                         <FormField label={t("pay.toAddress.label")} hint={t(linkLabel === "" ? "pay.toAddress.labelHint" : "pay.toAddress.linkLabelHint")}>
                           {(p) => <input {...p} data-testid="pay-label" value={label} autoComplete="off" onChange={(e) => setLabelFrom("user", e.target.value)} />}
                         </FormField>
@@ -1754,7 +1805,7 @@ export function Pay({
               <PayFooter
                 above={<EarlierNotice key={tip?.identity ?? earlier.to} earlier={lookingAgain ? { ...earlier, looking: true, holds: true } : earlier} walletId={walletId} network={network} tip={tip} amount={earlierAmount} next={reviewButton} ready={footer.ready} focus={returning !== null} />}
                 heldBy={earlier.holds || lookingAgain ? EARLIER_TEXT : undefined}
-                form={contact || tip ? "contact" : "address"}
+                form={contact || found ? "contact" : "address"}
                 reviewLabel={!routed && contact === null && unsignedOnly ? t("pay.toAddress.reviewPsbt") : t("pay.form.review")}
                 problem={footer.problem}
                 offer={routed || shieldedActive || balancePays || offer === null || !amount.settled ? null : { amount: offer, accept: () => setSubtractFee(true) }}
@@ -1762,8 +1813,8 @@ export function Pay({
                 total={footer.total}
                 entered={!routed && !shieldedActive && !balancePays && spec ? asked : null}
                 shown={shown}
-                ready={footer.ready && !earlier.holds && !lookingAgain}
-                incomplete={footer.incomplete}
+                ready={footer.ready && !held && !earlier.holds && !lookingAgain}
+                incomplete={footer.incomplete && !(reading && entered !== null)}
                 reviewRef={reviewButton}
               />
             )}

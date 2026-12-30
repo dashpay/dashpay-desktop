@@ -45,7 +45,7 @@ const FREES: ReadonlySet<string> = new Set(["core", "auto"]);
  * on it (`chosenForYou`), so the choice is never a silent one. A tile that is not picked keeps its
  * reason for a screen reader and as its tooltip. `disabled`: a payment from the form is still under way,
  * so its source stays. */
-export function FromStep<S extends string = PaySource>({ rows, source, onChange, chosenForYou = false, onNext, onAny, held = null, disabled = false, onFreeCoinJoin }: {
+export function FromStep<S extends string = PaySource>({ rows, source, onChange, chosenForYou = false, onNext, onAny, held = null, disabled = false, again = false, onFreeCoinJoin }: {
   rows: readonly FromRow<S>[];
   source: S;
   onChange: (s: S) => void;
@@ -56,6 +56,8 @@ export function FromStep<S extends string = PaySource>({ rows, source, onChange,
   /** What part of the picked Shielded balance waits on an earlier payment. */
   held?: string | null;
   disabled?: boolean;
+  /** Choosing the balance that is chosen already says something too: it wasn't the user's pick for them. */
+  again?: boolean;
   /** Frees what the Dash wallet's row says is in CoinJoin (components/CoinJoinFree.tsx `useCoinJoinFree`). */
   onFreeCoinJoin?: () => void;
 }) {
@@ -99,6 +101,10 @@ export function FromStep<S extends string = PaySource>({ rows, source, onChange,
                   onChange(r.source);
                   close();
                 }}
+                onClick={picked && again ? () => {
+                  onChange(r.source);
+                  close();
+                } : undefined}
               />
               <span className="pay-from-name">{r.label}</span>
               {r.balance !== null ? (
