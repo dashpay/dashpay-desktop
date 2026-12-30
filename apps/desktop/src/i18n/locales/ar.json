@@ -2997,8 +2997,6 @@
   "home.history.bip39Restored": "استُعيدت هذه المحفظة بعبارة مرور BIP39. إذا كانت فارغة ولا ينبغي أن تكون كذلك، فأزلها واستعدها مرة أخرى بعبارة المرور نفسها بالضبط.",
   "home.history.failed": "تعذّر تحميل المعاملات",
   "home.history.filter": "تصفية",
-  "home.history.hidden": "المعاملات الأخيرة مخفية في وضع إخفاء الأرصدة",
-  "home.history.hiddenShort": "السجل مخفي",
   "home.history.loading": "جارٍ تحميل المعاملات",
   "home.history.none": "لا توجد دفعات بعد",
   "home.history.seeAll": "عرض كل المعاملات",

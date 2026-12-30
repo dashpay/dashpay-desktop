@@ -2997,8 +2997,6 @@
   "home.history.bip39Restored": "Ten portfel przywrócono z hasłem BIP39. Jeśli jest pusty, a nie powinien, usuń go i przywróć ponownie z dokładnie tym samym hasłem.",
   "home.history.failed": "Nie udało się wczytać transakcji",
   "home.history.filter": "Filtruj",
-  "home.history.hidden": "Ostatnie transakcje są ukryte w trybie dyskretnym",
-  "home.history.hiddenShort": "Historia jest ukryta",
   "home.history.loading": "Wczytywanie transakcji",
   "home.history.none": "Nie ma jeszcze płatności",
   "home.history.seeAll": "Zobacz wszystkie transakcje",

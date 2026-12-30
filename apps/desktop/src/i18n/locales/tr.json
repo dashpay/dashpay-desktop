@@ -2997,8 +2997,6 @@
   "home.history.bip39Restored": "Bu cüzdan bir BIP39 parolasıyla geri yüklendi. Boş olmaması gerekirken boşsa, kaldırın ve tam olarak doğru parolayla yeniden geri yükleyin.",
   "home.history.failed": "İşlemler yüklenemedi",
   "home.history.filter": "Filtre",
-  "home.history.hidden": "Gizlilik modunda son işlemler gizlenir",
-  "home.history.hiddenShort": "Geçmiş gizli",
   "home.history.loading": "İşlemler yükleniyor",
   "home.history.none": "Henüz ödeme yok",
   "home.history.seeAll": "Tüm işlemleri gör",

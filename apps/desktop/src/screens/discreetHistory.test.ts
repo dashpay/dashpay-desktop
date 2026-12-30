@@ -9,6 +9,8 @@ import type { Backend } from "../api/backend";
 import type { NetworkInfo, ShieldedActivity, TxDetails, TxRow } from "../api/generated/types";
 import { BackendContext, keys } from "../api/queries";
 import { ui } from "../app/ui";
+import { rowMark, withoutNames } from "../format/tx";
+import { decorateActivityRow } from "../history/sourceRows";
 import { TxGroups, TxTable, type RowContext } from "../components/history";
 import { display } from "../format/display";
 import { SourceDetailSheet } from "./SourceDetailSheet";
@@ -78,6 +80,33 @@ function wrap(node: ReturnType<typeof createElement>, client = new QueryClient({
   );
 }
 
+describe("Home's rows while balances are hidden (DP3-07 D8)", () => {
+  const TO = "tdash1kpqownaddressxyz0123456789";
+  const bob = { identity: "4EfA93rvVJ4i5eF", username: "bob", displayName: "Bob Builder" } as unknown as TxRow["counterparty"];
+  const rows: [string, Partial<TxRow>, string][] = [
+    ["a contact who paid", { counterparty: bob, label: null }, "Received"],
+    ["a contact who was paid", { counterparty: bob, txType: "sendToAddress", category: "sent", amount: -5_000_000 }, "Sent"],
+    ["a label", {}, "Received"],
+    ["a send labelled as an unshield is", { txType: "sendToAddress", category: "sent", amount: -5_000_000, label: "Unshield" }, "Sent"],
+    ["a username's registration", { txType: "assetLock", category: "platform", amount: -5_000_000, label: null, purpose: { kind: "usernameRegistration", username: "alice" } }, "Identity created"],
+    ["a move to Shielded", { txType: "assetLock", category: "platform", amount: -5_000_000, label: null, purpose: { kind: "shield" } }, "Shield"],
+    ["a username paid from Platform", { txid: `platform:toIdentity:register-42-${TO}`, address: null, label: null, txType: "sendToOther", category: "platform", amount: -5_000_000 }, "Top Up"],
+    ["what Platform saw arrive", { txid: `platform:incoming:seen-1200000-${TO}`, address: TO, label: null }, "Received"],
+  ];
+  it.each(rows)("%s: says what it is, and nothing of whom, where or how much", (_, over, title) => {
+    const row = { ...SAMPLE_ROW, address: TO, ...over };
+    const html = wrap(createElement(TxGroups, { rows: [withoutNames(row)], ctx: makeCtx(true), onOpen: () => {}, testIdPrefix: "overview", decorate: (r) => decorateActivityRow(r, new Map()) }));
+    expect(html).toContain(title);
+    for (const secret of [TO, TO.slice(0, 8), TO.slice(-6), "Bob", "bob", ">BB<", "alice", "Coffee", "1.25", "0.05"]) expect(html, secret).not.toContain(secret);
+  });
+  it("a row's mark stays its own, and never holds an address", () => {
+    expect(rowMark("a".repeat(64))).toBe("a".repeat(64));
+    const seen = (address: string) => rowMark(`platform:incoming:seen-1200000-${address}`);
+    expect(seen(TO)).toMatch(/^platform:incoming:seen-1200000-\d+$/);
+    expect(seen(TO)).not.toBe(seen(`${TO}a`));
+  });
+});
+
 describe("discreet mode in Activity and details sheets (#720)", () => {
   afterEach(() => {
     ui.set({ discreet: false });
@@ -90,6 +119,11 @@ describe("discreet mode in Activity and details sheets (#720)", () => {
     const maskedList = wrap(createElement(TxGroups, { rows: [SAMPLE_ROW], ctx: makeCtx(true), onOpen: () => {}, testIdPrefix: "tx" }));
     expect(maskedList).not.toContain("1.25");
     expect(maskedList).toContain("#.##");
+
+    const nameless = wrap(createElement(TxGroups, { rows: [withoutNames(SAMPLE_ROW)], ctx: makeCtx(true), onOpen: () => {}, testIdPrefix: "overview" }));
+    expect(nameless).toContain("Received");
+    expect(nameless).not.toContain("Coffee refund");
+    expect(nameless).not.toContain(SAMPLE_ROW.address!);
 
     const clearTable = wrap(createElement(TxTable, { rows: [SAMPLE_ROW], ctx: makeCtx(false), onOpen: () => {}, sort: "newestFirst", onSort: () => {} }));
     expect(clearTable).toContain("+1.25");

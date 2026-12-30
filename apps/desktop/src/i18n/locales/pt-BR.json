@@ -2997,8 +2997,6 @@
   "home.history.bip39Restored": "Esta carteira foi restaurada com uma frase secreta BIP39. Se ela estiver vazia e não deveria estar, remova-a e restaure novamente com a frase secreta exata.",
   "home.history.failed": "Não foi possível carregar as transações",
   "home.history.filter": "Filtro",
-  "home.history.hidden": "As transações recentes ficam ocultas no modo discreto",
-  "home.history.hiddenShort": "Histórico oculto",
   "home.history.loading": "Carregando transações",
   "home.history.none": "Nenhum pagamento ainda",
   "home.history.seeAll": "Ver todas as transações",

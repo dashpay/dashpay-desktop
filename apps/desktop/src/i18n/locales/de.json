@@ -2997,8 +2997,6 @@
   "home.history.bip39Restored": "Diese Wallet wurde mit einer BIP39-Passphrase wiederhergestellt. Ist sie leer, obwohl sie es nicht sein sollte, entferne sie und stelle sie mit der exakten Passphrase erneut wieder her.",
   "home.history.failed": "Transaktionen konnten nicht geladen werden",
   "home.history.filter": "Filtern",
-  "home.history.hidden": "Die letzten Transaktionen sind im diskreten Modus ausgeblendet",
-  "home.history.hiddenShort": "Verlauf ist ausgeblendet",
   "home.history.loading": "Transaktionen werden geladen",
   "home.history.none": "Noch keine Zahlungen",
   "home.history.seeAll": "Alle Transaktionen ansehen",
