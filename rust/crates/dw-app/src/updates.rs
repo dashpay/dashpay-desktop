@@ -178,7 +178,7 @@ impl Channels {
 pub struct Install {
     pub flatpak: bool,
     pub bundle: Option<BundleType>,
-    /// Run as an AppImage (`$APPIMAGE` names the file the update replaces).
+    /// Run as an AppImage, whose file the update replaces ([`appimage_file`]).
     pub appimage: bool,
     /// A macOS app that cannot replace itself where it runs ([`movable_only`]).
     pub read_only: bool,
@@ -197,11 +197,20 @@ impl Install {
     }
 }
 
-/// The AppImage this copy runs from (`$APPIMAGE`): the file an update
-/// replaces.
+/// The AppImage this copy runs from, the file an update replaces: never the
+/// one of another program that started it
+/// ([`crate::shell::appimage::current`]).
 fn appimage_file<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
-    return app.env().appimage.map(PathBuf::from);
+    {
+        let env = app.env();
+        crate::shell::appimage::current(
+            env.appimage.map(Into::into),
+            env.appdir.map(Into::into),
+            std::env::current_exe().ok(),
+        )
+        .map(|(file, _)| file)
+    }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = app;
@@ -1151,23 +1160,32 @@ impl Release for StableRelease {
     }
 }
 
-/// Installs `bytes` once they verify as `update`: an AppImage through
-/// [`appimage::replace`], anything else through the plugin.
+/// Installs `bytes` once they verify as `update`. Linux updates only an
+/// AppImage, and never through the plugin, which is not safe to interrupt
+/// ([`appimage::replace`]).
+#[cfg(target_os = "linux")]
 fn install_package(
     update: &tauri_plugin_updater::Update,
     appimage: Option<&Path>,
     bytes: &[u8],
 ) -> Result<(), AppError> {
-    let failed = |e| plugin_error(e, AppCode::UpdateInstall);
-    #[cfg(target_os = "linux")]
-    if let Some(app) = appimage {
-        update.verify(bytes).map_err(failed)?;
-        return appimage::replace(app, bytes)
-            .map_err(|e| AppError::app(AppCode::UpdateInstall, e.to_string()));
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = appimage;
-    update.install(bytes).map_err(failed)
+    update
+        .verify(bytes)
+        .map_err(|e| plugin_error(e, AppCode::UpdateInstall))?;
+    let app = appimage
+        .ok_or_else(|| AppError::app(AppCode::UpdateInstall, "this copy is not an AppImage"))?;
+    appimage::replace(app, bytes).map_err(|e| AppError::app(AppCode::UpdateInstall, e.to_string()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install_package(
+    update: &tauri_plugin_updater::Update,
+    _appimage: Option<&Path>,
+    bytes: &[u8],
+) -> Result<(), AppError> {
+    update
+        .install(bytes)
+        .map_err(|e| plugin_error(e, AppCode::UpdateInstall))
 }
 
 /// The plugin's check of the feed at `url`. The plugin reports every

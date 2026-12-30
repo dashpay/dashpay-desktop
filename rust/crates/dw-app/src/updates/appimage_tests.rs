@@ -79,6 +79,10 @@ fn what_is_not_an_appimage_replaces_nothing() {
 
 #[test]
 fn a_folder_that_takes_no_file_keeps_the_old_app() {
+    // SAFETY: no arguments and no failure.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root writes there all the same
+    }
     let (dir, app) = installed("app.AppImage");
     let mode = |m| fs::set_permissions(dir.path(), fs::Permissions::from_mode(m)).unwrap();
     mode(0o555);

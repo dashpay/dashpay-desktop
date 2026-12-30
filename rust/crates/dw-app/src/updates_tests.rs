@@ -1983,8 +1983,8 @@ fn the_install_handoff_verifies_in_the_plugin() {
     );
 }
 
-/// The app's own install step for an AppImage takes only what the track's
-/// key verifies, and is the one either track uses (#3188).
+/// On either track an AppImage is replaced by the app's own step (#3188),
+/// which takes only what the track's key verifies.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_appimage_is_replaced_only_by_verified_bytes() {
@@ -2030,6 +2030,14 @@ fn an_appimage_is_replaced_only_by_verified_bytes() {
     candidate.install(package).unwrap();
     assert_eq!(std::fs::read(&file).unwrap(), package);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+    // A copy that knows no AppImage does not fall back to the plugin's step.
+    let nowhere = CandidateRelease {
+        appimage: None,
+        ..candidate
+    };
+    let e = nowhere.install(package).unwrap_err();
+    assert_eq!(e.code_str(), "app.update_install");
 }
 
 #[test]
