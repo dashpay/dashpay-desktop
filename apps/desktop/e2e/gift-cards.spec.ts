@@ -1403,6 +1403,8 @@ test("Home names a gift card's store, but not while balances are hidden", async 
 test("a gift card asked for from its payment while signed out of its seller opens after the sign-in", async ({ page }) => {
   await boughtFromCtx(page, "light", { out: true });
   await showCard(page);
+  // This sheet opens by itself, and a moment after it is drawn it puts focus on Close: text typed before that is lost.
+  await expect(page.getByTestId("gift-accounts-drawer").getByRole("button", { name: "Close" })).toBeFocused();
   const panel = page.getByTestId("ctx-account-panel");
   await panel.getByLabel("Email", { exact: true }).fill("ctx@example.invalid");
   await panel.getByRole("button", { name: "Send login code" }).click();
