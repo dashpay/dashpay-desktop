@@ -178,10 +178,13 @@ export function Pay({
 
   const rawAmount = usePayAmount(shown, prefill?.amount ? fieldAmount(shown, prefill.amount) : "");
   const amountOrigin = useRef<"none" | "user" | "link" | "coreMax">(prefill?.amount ? "link" : "none");
+  /** How often the user changed the amount: what it reads as changes with the currency too. */
+  const amountEdits = useRef(0);
   const clearAmount = useRef(rawAmount.fiat.clear);
   clearAmount.current = rawAmount.fiat.clear;
   const setAmountFrom = useCallback((origin: "none" | "user" | "link" | "coreMax", text: string) => {
     amountOrigin.current = text.trim() === "" ? "none" : origin;
+    amountEdits.current++;
     // What was typed in a currency goes too, when it has no DASH amount to change.
     if (text === "") clearAmount.current();
     else rawAmount.setText(text);
@@ -190,6 +193,7 @@ export function Pay({
     ...rawAmount,
     setText: (next) => {
       if (typeof next === "string") return setAmountFrom("user", next);
+      amountEdits.current++;
       rawAmount.setText((prev) => {
         const value = next(prev);
         amountOrigin.current = value.trim() === "" ? "none" : "user";
@@ -200,6 +204,7 @@ export function Pay({
       ...rawAmount.fiat,
       onChange: (text: string) => {
         amountOrigin.current = text.trim() === "" ? "none" : "user";
+        amountEdits.current++;
         rawAmount.fiat.onChange(text);
       },
     },
@@ -267,8 +272,8 @@ export function Pay({
   const amountField = useRef<HTMLInputElement>(null);
   /** Where the user was in the amount as its field was drawn anew (another balance has its own). */
   const amountCaret = useRef<[number | null, number | null] | null>(null);
-  /** The amount as it stood when the recipient was picked. */
-  const textBefore = useRef("");
+  /** `amountEdits` as the recipient was picked. */
+  const editsBefore = useRef(0);
   // Opened with its recipient already chosen (a contact's or a wallet's Pay): the amount is next, as after a pick here.
   const focusAmountFirst = useRef(selection !== null || targetWalletId !== null || !!prefill?.user);
   /** Where the amount stands: a Platform payment puts its own there. */
@@ -302,12 +307,14 @@ export function Pay({
   const resolve = useResolveLock(walletId, identity, contact);
   /** Picked while the username in the field was looked up: made for them. */
   const pickedFor = (input: string) => explicitSource !== null && explicitSource.for === entryNow.current.revision && found === null && parseRecipientInput(input).kind === "userLink";
+  const anyCoins = () => setAdvanced((a) => (a.coins === "mixed" ? { ...a, coins: "any" } : a));
   const resetRecipient = (text: string) => {
     // Until Shielded is known, a balance picked goes with whom it was picked for: the first one entered, if nobody was.
     if (pickedFor(entryNow.current.text) || (shieldedUnknown && (entryNow.current.address !== null || found !== null || external !== null))) {
       resetSource();
-      if (explicitSource !== null) setAdvanced((a) => (a.coins === "mixed" ? { ...a, coins: "any" } : a));
-    }
+      if (explicitSource !== null) anyCoins();
+      // So do mixed funds picked for a username: the coins they set don't go by themselves.
+    } else if (found !== null && explicitSource?.key.startsWith(`user:${found.identity}|`)) anyCoins();
     updateEntry(editRecipient(entryNow.current, text));
     setUserKind(null);
     setPastShielded(null);
@@ -388,7 +395,7 @@ export function Pay({
     setAdvanced(DEFAULT_ADVANCED);
     setSubtractFee(subtractFeeByDefault());
     setShownAs(picked);
-    textBefore.current = amount.fiat.value;
+    editsBefore.current = amountEdits.current;
     ui.set({ payContact: { walletId, identity: owner.identity, contact: picked.payee.contact }, payWallet: null, payCoins: null });
     goToAmount();
   };
@@ -417,7 +424,7 @@ export function Pay({
       setMore([]);
       if (theirs) setAdvanced(advanced);
       setFound(hit);
-      textBefore.current = amount.fiat.value;
+      editsBefore.current = amountEdits.current;
       focusAmountFirst.current = true;
       goToAmount();
     }
@@ -1023,7 +1030,7 @@ export function Pay({
     const cutOff = wasReading.current && formGone;
     wasReading.current = reading;
     if (!cutOff) return;
-    const typed = amountOrigin.current === "user" && amount.fiat.value !== textBefore.current;
+    const typed = amountOrigin.current === "user" && amountEdits.current !== editsBefore.current;
     amountCaret.current = null;
     focusAmountFirst.current = true;
     // Read again by itself, it is waited for where the answer stands: the form doesn't come and go.
