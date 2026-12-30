@@ -3121,7 +3121,7 @@
   "home.sync.unknownNotSynced": "Jeszcze nie zsynchronizowano",
   "home.sync.unknownSyncing": "Synchronizowanie salda",
   "home.sync.unreadable": "Nie można sprawdzić synchronizacji",
-  "home.syncStuck.text": "DashPay ma połączenie, ale synchronizacja od dłuższej chwili nie postępuje. Zresetuj dane łańcucha i zsynchronizuj ponownie, aby zacząć od nowa. Twoje portfele i klucze zostaną zachowane. To może potrwać, a do zakończenia nie można wysyłać.",
+  "home.syncStuck.text": "DashPay ma połączenie, ale synchronizacja od dłuższej chwili nie postępuje. Najpierw uruchom ponownie DashPay Desktop. Jeśli to nie pomoże, zresetuj dane łańcucha i zsynchronizuj ponownie. Twoje portfele i klucze zostaną zachowane. Ponowna synchronizacja może potrwać, a do jej zakończenia nie można wysyłać.",
   "home.syncStuck.title": "Synchronizacja stoi w miejscu",
   "home.title": "Start",
   "home.unfinished.copyTxid": "Kopiuj ID transakcji",

@@ -3121,7 +3121,7 @@
   "home.sync.unknownNotSynced": "Pas encore synchronisé",
   "home.sync.unknownSyncing": "Synchronisation du solde",
   "home.sync.unreadable": "Synchro non vérifiable",
-  "home.syncStuck.text": "DashPay est connecté, mais la synchronisation n’avance plus depuis un moment. Réinitialisez les données de la chaîne et resynchronisez pour repartir de zéro. Vos portefeuilles et vos clés sont conservés. Cela peut prendre un moment, et vous ne pourrez pas envoyer avant la fin.",
+  "home.syncStuck.text": "DashPay est connecté, mais la synchronisation n’avance plus depuis un moment. Redémarrez d’abord DashPay Desktop. Si cela ne suffit pas, réinitialisez les données de la chaîne et resynchronisez. Vos portefeuilles et vos clés sont conservés. La resynchronisation peut prendre un moment, et vous ne pourrez pas envoyer avant la fin.",
   "home.syncStuck.title": "Synchronisation bloquée",
   "home.title": "Accueil",
   "home.unfinished.copyTxid": "Copier l’ID de transaction",
