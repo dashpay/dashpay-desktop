@@ -3212,7 +3212,7 @@ mod tests {
 
     /// A payment abandoned while its order is being saved for the next post, however long that
     /// takes, is not posted; its order stays as it was, or has one post less where that can't
-    /// be saved.
+    /// be saved. Once the network has the payment all the same, it is posted.
     #[test]
     fn a_payment_abandoned_while_its_order_is_saved_is_not_posted() {
         for taken_back in [true, false] {
@@ -3229,6 +3229,7 @@ mod tests {
                 tauri::async_runtime::block_on(waited).expect("the order is saved");
             };
             save_waits();
+            let detail = demo.ok("tx_detail", json!({ "walletId": wallet.to_string(), "txid": txid }));
             abandon(demo, wallet, &txid).unwrap();
             shared.gift_cards.ctx_saves_fail.store(!taken_back, std::sync::atomic::Ordering::SeqCst);
             save_waits();
@@ -3239,6 +3240,19 @@ mod tests {
             let now_kept = stored_order(demo, wallet).pending_payment.unwrap();
             assert_eq!(now_kept == kept, taken_back, "{now_kept:?}");
             assert_eq!(now_kept.posts, kept.posts + u32::from(!taken_back));
+
+            let raw = hex::decode(detail["rawHex"].as_str().unwrap()).unwrap();
+            let session = tauri::async_runtime::block_on(shared.session()).unwrap();
+            tauri::async_runtime::block_on(dw_engine::test_support::see_locked(&session, &raw)).unwrap();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while is_abandoned(demo, wallet, &txid) {
+                assert!(std::time::Instant::now() < until, "the payment stays abandoned");
+                thread::sleep(std::time::Duration::from_millis(10));
+            }
+            due_now(demo, wallet);
+            assert_eq!(post_due(demo, wallet), CtxPaymentRetry::new(1, None, false), "taken back {taken_back}");
+            assert_eq!(posted.lock().unwrap().len(), 2, "taken back {taken_back}");
+            assert!(stored_order(demo, wallet).pending_payment.is_none(), "acknowledged");
         }
     }
 

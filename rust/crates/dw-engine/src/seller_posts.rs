@@ -14,7 +14,7 @@ use crate::{EngineError, NetworkSession, TxActionRefusal, WalletId};
 #[cfg(not(test))]
 const LONGEST: Duration = Duration::from_secs(40);
 #[cfg(test)]
-const LONGEST: Duration = Duration::from_secs(6);
+const LONGEST: Duration = Duration::from_secs(15);
 
 pub(crate) type Payment = (WalletId, Txid);
 
@@ -124,6 +124,8 @@ impl Press {
 pub struct SellerPost {
     session: Weak<NetworkSession>,
     payment: Payment,
+    /// It was abandoned before the network had it, and is marked so.
+    marked: bool,
     ended: bool,
 }
 
@@ -135,7 +137,7 @@ impl SellerPost {
             return;
         };
         let waited_for = session.seller_posts.end(self.payment, confirmed);
-        if confirmed && !waited_for {
+        if confirmed && (self.marked || !waited_for) {
             session.seller_has(self.payment).await;
         }
     }
@@ -152,7 +154,7 @@ impl Drop for SellerPost {
 }
 
 impl NetworkSession {
-    /// Begins to hand the payment `txid` of `wallet` to its seller, unless it was abandoned. One
+    /// Begins to hand the payment `txid` of `wallet` to its seller, unless it is abandoned. One
     /// step with the abandon's own: it is marked before this looks, or it waits.
     pub async fn hand_to_seller(
         self: &Arc<Self>,
@@ -163,15 +165,29 @@ impl NetworkSession {
             .map_err(|e| EngineError::InvalidArgument(format!("transaction id: {e}")))?;
         let _op = self.enter().await?;
         let _abandon = self.abandon_gate(wallet).read_owned().await;
-        if self.read_abandon_mark(wallet, txid).await? {
+        let marked = self.read_abandon_mark(wallet, txid).await?;
+        if marked && !self.network_has(wallet, &txid) {
             return Ok(None);
         }
         self.seller_posts.begin((wallet, txid));
         Ok(Some(SellerPost {
             session: Arc::downgrade(self),
             payment: (wallet, txid),
+            marked,
             ended: false,
         }))
+    }
+
+    /// Whether the network has `txid` although it is marked abandoned: its seller gets it then.
+    /// One the history does not list stays abandoned, and so does one whose lock only an
+    /// unverified row has or a ChainLocked payment beat. This may be stricter than what Activity
+    /// shows, never looser.
+    fn network_has(&self, wallet: WalletId, txid: &Txid) -> bool {
+        (self.hub.history).read_wallet(&wallet, |h| {
+            let doubted = h.fork_unverified.contains(txid) || h.defeats.contains_key(txid);
+            (h.txs.get(txid))
+                .is_some_and(|e| e.context.block_info().is_some() || (e.network_has() && !doubted))
+        })
     }
 
     /// The ids of the payments of `wallet` that are abandoned.
@@ -182,12 +198,15 @@ impl NetworkSession {
         let abandoned = self
             .appdb_op(move |db| crate::tx_actions::abandoned_txids(db, wallet))
             .await?;
-        Ok(abandoned.iter().map(Txid::to_string).collect())
+        Ok((abandoned.iter())
+            .filter(|txid| !self.network_has(wallet, txid))
+            .map(Txid::to_string)
+            .collect())
     }
 
-    /// The seller confirmed the payment `txid` after an abandon no longer waited for that: it
-    /// waits again if it is abandoned, or once that abandon has it. No other abandon begins
-    /// before the payment is stored and shows so.
+    /// The seller confirmed the payment `txid` after its abandon, or after one no longer waited
+    /// for that: it waits again if it is abandoned, or once that abandon has it. No other abandon
+    /// begins before the payment is stored and shows so.
     async fn seller_has(self: &Arc<Self>, (wallet, txid): Payment) {
         let _abandon = self.abandon_gate(wallet).write_owned().await;
         match self.ends_its_abandon(wallet, txid).await {

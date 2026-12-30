@@ -51,6 +51,16 @@ impl Wallet {
         self.engine.block_on(post).unwrap()
     }
 
+    /// Hands `tx` over once the app has heard that the network has it.
+    fn post_once_known(&self, tx: &Transaction) -> SellerPost {
+        let mut post = None;
+        eventually("its seller gets it", || {
+            post = self.post(tx);
+            post.is_some()
+        });
+        post.unwrap()
+    }
+
     /// Abandons `tx` while `post` runs and ends as `answer` after a moment.
     fn abandon_beside(
         &self,
@@ -109,6 +119,137 @@ fn an_abandon_waits_for_the_sellers_answer() {
         wallet.restart();
         assert!(wallet.post(&tx).is_none(), "{answer:?}: after a start");
         wallet.assert_abandoned(&tx, &format!("{answer:?}: a start later"));
+    }
+}
+
+/// A payment the network has after its abandon is abandoned no longer: its seller gets it.
+#[test]
+fn an_abandoned_payment_the_network_has_is_handed_over() {
+    for in_a_block in [false, true] {
+        let wallet = wallet();
+        let tx = wallet.waiting(0);
+        let session = wallet.session();
+        let abandon = session.abandon_transaction(wallet.id, tx.txid());
+        wallet.engine.block_on(abandon).unwrap();
+        let abandoned = || {
+            let session = wallet.session();
+            let all = session.abandoned_payments(wallet.id);
+            wallet.engine.block_on(all).unwrap().len()
+        };
+        assert_eq!(abandoned(), 1);
+        assert!(wallet.post(&tx).is_none());
+        if in_a_block {
+            wallet.in_the_next_block(&tx);
+            wallet.scan();
+        } else {
+            wallet.hear_a_lock(&tx);
+        }
+        drop(session);
+        for when in ["at once", "a start later"] {
+            let case = format!("in a block {in_a_block}, {when}");
+            eventually(&case, || abandoned() == 0);
+            let post = wallet.post(&tx).expect(&case);
+            wallet.engine.block_on(post.end(false));
+            wallet.restart();
+        }
+    }
+}
+
+/// A lock that only an unverified row has, or that a ChainLocked payment beat, does not hand an
+/// abandoned payment to its seller.
+#[test]
+fn an_abandoned_payment_with_a_doubted_lock_is_not_handed_over() {
+    let wallet = wallet();
+    let tx = wallet.waiting(0);
+    let session = wallet.session();
+    let abandon = session.abandon_transaction(wallet.id, tx.txid());
+    wallet.engine.block_on(abandon).unwrap();
+    wallet.hear_a_lock(&tx);
+    drop(wallet.post_once_known(&tx));
+    let history = &session.hub.history;
+    let beaten = crate::history::Defeat {
+        winner: dashcore::Txid::all_zeros(),
+        height: 1,
+        hash: dashcore::BlockHash::all_zeros(),
+    };
+    for unverified in [true, false] {
+        history.with_wallet(wallet.id, |h| {
+            if unverified {
+                h.fork_unverified.insert(tx.txid());
+            } else {
+                h.defeats.insert(tx.txid(), beaten);
+            }
+        });
+        assert!(wallet.post(&tx).is_none(), "unverified {unverified}");
+        history.with_wallet(wallet.id, |h| {
+            h.fork_unverified.remove(&tx.txid());
+            h.defeats.remove(&tx.txid());
+        });
+        assert!(wallet.post(&tx).is_some(), "a verified lock");
+    }
+}
+
+/// An abandoned payment goes to its seller only while the network has it.
+#[test]
+fn an_abandoned_payment_goes_to_its_seller_only_while_the_network_has_it() {
+    let wallet = wallet();
+    let tx = wallet.waiting(0);
+    let session = wallet.session();
+    let abandon = session.abandon_transaction(wallet.id, tx.txid());
+    wallet.engine.block_on(abandon).unwrap();
+    drop(session);
+    wallet.in_the_next_block(&tx);
+    wallet.scan();
+    drop(wallet.post_once_known(&tx));
+    wallet.replaces_the_last_block();
+    for when in ["at once", "a start later"] {
+        assert!(wallet.post(&tx).is_none(), "{when}");
+        wallet.restart();
+    }
+    wallet.in_the_next_block(&tx);
+    wallet.scan();
+    drop(wallet.post_once_known(&tx));
+}
+
+/// Once its seller confirmed it, a payment is no longer abandoned. It can be abandoned again,
+/// at once or after a start, as the app says then; until then its coins are held.
+#[test]
+fn an_abandoned_payment_its_seller_confirmed_is_open_again() {
+    for claimed in [false, true] {
+        let wallet = wallet();
+        let tx = wallet.waiting(0);
+        let abandon = || {
+            let session = wallet.session();
+            let abandon = session.abandon_transaction(wallet.id, tx.txid());
+            wallet.engine.block_on(abandon)
+        };
+        abandon().unwrap();
+        wallet.in_the_next_block(&tx);
+        wallet.scan();
+        let post = wallet.post_once_known(&tx);
+        wallet.engine.block_on(post.end(true));
+        assert!(!marks(&wallet.session(), wallet.id, tx.txid()).1);
+        if claimed {
+            wallet.session().hub.settle_rereads();
+        }
+        wallet.replaces_the_last_block();
+        wallet.assert_waits(&tx, "confirmed by its seller");
+        match abandon() {
+            Ok(()) => {}
+            Err(EngineError::TxActionRefused(TxActionRefusal::RescanFirst)) => {
+                wallet.assert_waits(&tx, "a start first");
+                wallet.restart();
+                start_offline_spv(&wallet.engine, &wallet.session());
+                wallet.assert_waits(&tx, "a start later");
+                abandon().unwrap();
+            }
+            Err(other) => panic!("{other:?}"),
+        }
+        assert_eq!(wallet.row(&tx), Some(Abandoned));
+        assert!(wallet.post(&tx).is_none());
+        wallet.restart();
+        wallet.assert_abandoned(&tx, "a start after the abandon");
+        assert!(wallet.post(&tx).is_none());
     }
 }
 

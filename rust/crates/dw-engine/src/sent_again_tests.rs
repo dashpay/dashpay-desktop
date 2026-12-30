@@ -181,9 +181,23 @@ impl Wallet {
         self.scan();
     }
 
-    fn in_the_next_block(&self, tx: &Transaction) {
+    pub(super) fn in_the_next_block(&self, tx: &Transaction) {
         self.tip.set(self.tip.get() + 1);
         self.mined.borrow_mut().push((self.tip.get(), tx.clone()));
+    }
+
+    /// The network replaces the last block with one that lacks what [`Self::in_the_next_block`]
+    /// put in it.
+    pub(super) fn replaces_the_last_block(&self) {
+        self.mined.borrow_mut().pop().unwrap();
+        let (session, fork) = (self.session(), self.tip.get() - 1);
+        super::deliver(&self.engine, &session, self.id, move |wm| {
+            Box::pin(async move {
+                use platform_wallet::key_wallet_manager::WalletInterface;
+                wm.truncate_above(fork).unwrap();
+            })
+        });
+        self.scan();
     }
 
     /// A payment of `amount` from `source`, ready to be handed to `net`.
@@ -269,7 +283,7 @@ impl Wallet {
     }
 
     /// The network locks `tx`: dash-spv hears it, and key-wallet of what it still knows.
-    fn hear_a_lock(&self, tx: &Transaction) {
+    pub(super) fn hear_a_lock(&self, tx: &Transaction) {
         let session = self.session();
         lock_heard(&session, tx);
         instant_lock(&self.engine, &session, self.id, tx);
