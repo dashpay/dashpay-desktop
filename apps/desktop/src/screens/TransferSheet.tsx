@@ -714,6 +714,9 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
   const hidden = discreet && text !== "" && t.maskText[route] === text;
   const amount = useParsed(text, network);
   const blocked = why !== null || flow.running;
+  // Once it could be typed in, the amount stays so though the route has to wait: nothing typed gets lost, and Continue waits.
+  const typable = useRef(false);
+  if (own && !blocked) typable.current = true;
   const from = ROUTES[route].from;
   const probe = from === "core" ? pools.core : balanceOf(from, pools);
   // A Core Max is offered while the Dash wallet holds any coin not locked or reserved: its refusal says why it
@@ -862,7 +865,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
             data-autofocus
             placeholder={shown.placeholder}
             value={hidden ? mask : text}
-            disabled={blocked || !own}
+            disabled={!own || flow.running || (why !== null && !typable.current)}
             aria-invalid={amountProblem !== null}
             aria-describedby={why ? `${id}-why ${id}-fee` : `${id}-fee`}
             onFocus={(e) => hidden && e.target.select()}
