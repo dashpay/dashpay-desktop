@@ -34,6 +34,7 @@ use crate::history::{
     filtered, gone_parents, instant_locked, orphaned_unmined, records_of, rival_heights, status_of,
 };
 use crate::rescan_hold::{RescanHold, hold_marks};
+use crate::seller_posts::{Payment, Press};
 use crate::session::Manager;
 use crate::{EngineError, NetworkSession, WalletId};
 use key_wallet::transaction_checking::TransactionContext;
@@ -72,6 +73,12 @@ pub enum TxActionRefusal {
     /// The network's data was restored from its backup: funds actions wait
     /// for its first full sync (the money gate, `restore_gate`).
     Restored,
+    /// This payment, it or a later one that spends from it, is being handed to its
+    /// seller, or its seller confirmed it since Abandon was chosen (`crate::seller_posts`).
+    WithSeller(Txid),
+    /// A later payment that spends from it was made since Abandon was chosen, while a
+    /// seller's answer was waited for.
+    Changed,
 }
 
 impl TxActionRefusal {
@@ -3737,8 +3744,16 @@ impl NetworkSession {
     ) -> Result<(), EngineError> {
         let this = Arc::clone(self);
         self.on_runtime(async move {
-            let _op = this.enter().await?;
-            this.abandon_admitted(wallet, txid).await
+            let press = this.seller_posts.press();
+            loop {
+                let done = {
+                    let _op = this.enter().await?;
+                    this.abandon_admitted(wallet, txid, &press).await
+                };
+                if !this.seller_answered(wallet, &press, &done).await? {
+                    return done;
+                }
+            }
         })
         .await
     }
@@ -3749,8 +3764,9 @@ impl NetworkSession {
         self: &Arc<Self>,
         wallet: WalletId,
         txid: Txid,
+        press: &Press,
     ) -> Result<(), EngineError> {
-        self.abandon_or_wait(wallet, txid, None).await.map(drop)
+        (self.abandon_or_wait(wallet, txid, None, Some(press)).await).map(drop)
     }
 
     /// [`Self::abandon_admitted`], or `false` and nothing stored where it would
@@ -3761,6 +3777,7 @@ impl NetworkSession {
         wallet: WalletId,
         txid: Txid,
         taken: Option<&HashMap<OutPoint, Txid>>,
+        press: Option<&Press>,
     ) -> Result<bool, EngineError> {
         self.refuse_tx_action_while_restored()?;
         // Not while a wallet loads: its spend claims are read before
@@ -3781,7 +3798,8 @@ impl NetworkSession {
         // would otherwise delete it, and a stop then lose the scan.
         let _batch = self.hub.abandon_batch(wallet);
         let gone =
-            (self.abandon_inner_funding(&manager, wallet, txid, &BTreeSet::new(), taken)).await?;
+            (self.abandon_inner_funding(&manager, wallet, txid, &BTreeSet::new(), taken, press))
+                .await?;
         Ok(!gone.is_empty())
     }
 
@@ -3796,7 +3814,7 @@ impl NetworkSession {
         wallet: WalletId,
         root: Txid,
     ) -> Result<BTreeSet<Txid>, EngineError> {
-        self.abandon_inner_funding(manager, wallet, root, &BTreeSet::new(), None)
+        self.abandon_inner_funding(manager, wallet, root, &BTreeSet::new(), None, None)
             .await
     }
 
@@ -3811,10 +3829,20 @@ impl NetworkSession {
         root: Txid,
         own: &BTreeSet<Txid>,
         taken: Option<&HashMap<OutPoint, Txid>>,
+        press: Option<&Press>,
     ) -> Result<BTreeSet<Txid>, EngineError> {
         let mut recorded = None;
         let result = self
-            .abandon_unrewound(manager, wallet, root, None, own, taken, &mut recorded)
+            .abandon_unrewound(
+                manager,
+                wallet,
+                root,
+                None,
+                own,
+                taken,
+                press,
+                &mut recorded,
+            )
             .await;
         let abandoned = result.as_ref().ok().cloned().unwrap_or_default();
         if taken.is_some() && result.is_ok() && abandoned.is_empty() {
@@ -3879,6 +3907,7 @@ impl NetworkSession {
         dead_drop: Option<&DeadDrop>,
         own: &BTreeSet<Txid>,
         taken: Option<&HashMap<OutPoint, Txid>>,
+        press: Option<&Press>,
         recorded: &mut Option<u32>,
     ) -> Result<BTreeSet<Txid>, EngineError> {
         #[cfg(test)]
@@ -3984,6 +4013,11 @@ impl NetworkSession {
                 )
                 .await?;
             let taken_along = |t: &Txid| *t == root || planned.contains(t);
+            if dead_drop.is_none() {
+                let plan = planned.iter().copied().chain([root]).collect();
+                (self.seller_posts.judge(wallet, root, plan, press))
+                    .map_err(EngineError::TxActionRefused)?;
+            }
             if awaited.iter().any(taken_along) {
                 return Err(EngineError::RescanInProgress);
             }
@@ -7179,8 +7213,29 @@ impl NetworkSession {
         self: &Arc<Self>,
         wallet: Option<WalletId>,
     ) -> Result<u32, EngineError> {
-        let this = Arc::clone(self);
+        let press = Arc::new(self.seller_posts.press());
+        let (dropped, waiting) = self.drop_chosen(wallet, None, &press).await?;
+        if waiting.is_empty() {
+            return Ok(dropped);
+        }
+        self.sellers_answer(waiting.values()).await;
+        self.still_unlocked()?;
+        let left = waiting.into_keys().collect();
+        let (more, _) = self.drop_chosen(wallet, Some(left), &press).await?;
+        Ok(dropped + more)
+    }
+
+    /// [`Self::drop_unconfirmed`], of `chosen` alone if given. Also those that stay as they, or
+    /// a later one that spends from them, are being handed to their seller, each with that one.
+    async fn drop_chosen(
+        self: &Arc<Self>,
+        wallet: Option<WalletId>,
+        chosen: Option<HashSet<Payment>>,
+        press: &Arc<Press>,
+    ) -> Result<(u32, HashMap<Payment, Payment>), EngineError> {
+        let (this, press) = (Arc::clone(self), Arc::clone(press));
         self.on_runtime(async move {
+            let is_chosen = |p: &Payment| chosen.as_ref().is_none_or(|c| c.contains(p));
             let _op = this.enter().await?;
             this.refuse_tx_action_while_restored()?;
             let _lifecycle = this.wallet_lifecycle.hold().await;
@@ -7213,7 +7268,7 @@ impl NetworkSession {
                 }
                 marked.push((id, sent));
             }
-            let (mut dropped, mut unreadable) = (0u32, None);
+            let (mut dropped, mut unreadable, mut waiting) = (0u32, None, HashMap::new());
             for (id, sent) in marked {
                 let proof = this.chain_proof(&manager, id).await;
                 let mut in_a_block = this.awaiting_their_scan(id).await?;
@@ -7223,6 +7278,7 @@ impl NetworkSession {
                         view.history
                             .iter()
                             .filter(|(t, _)| !in_a_block.contains(*t))
+                            .filter(|(t, _)| is_chosen(&(id, **t)))
                             .filter(|(_, e)| facts(e, view, &proof).abandon_refusal().is_none())
                             .map(|(t, _)| *t)
                             .collect()
@@ -7246,6 +7302,7 @@ impl NetworkSession {
                             None,
                             &BTreeSet::new(),
                             None,
+                            Some(&press),
                             &mut lowest,
                         )
                         .await
@@ -7257,6 +7314,9 @@ impl NetworkSession {
                             refusal @ TxActionRefusal::RecordUnreadable(_),
                         )) => {
                             unreadable = Some(refusal);
+                        }
+                        Err(EngineError::TxActionRefused(TxActionRefusal::WithSeller(t))) => {
+                            waiting.insert((id, txid), (id, t));
                         }
                         // Settled meanwhile, or taken with one whose blocks
                         // are scanned again: nothing to drop.
@@ -7271,6 +7331,7 @@ impl NetworkSession {
                 // nowhere but keeps its coins out: retired here, unless a
                 // payment under way holds one of them.
                 let damaged: Vec<Txid> = (sent.into_iter())
+                    .filter(|(t, _)| is_chosen(&(id, *t)))
                     .filter(|(t, m)| {
                         m.kept && m.tx.is_none() && this.hub.history.get(&id, t).is_none()
                     })
@@ -7291,6 +7352,7 @@ impl NetworkSession {
                             None,
                             &BTreeSet::new(),
                             None,
+                            Some(&press),
                             &mut lowest,
                         )
                         .await
@@ -7331,7 +7393,7 @@ impl NetworkSession {
             if let Some(refusal) = unreadable {
                 return Err(EngineError::TxActionRefused(refusal));
             }
-            Ok(dropped)
+            Ok((dropped, waiting))
         })
         .await
     }
@@ -7624,6 +7686,7 @@ impl NetworkSession {
                 root,
                 Some(&drop),
                 &BTreeSet::new(),
+                None,
                 None,
                 &mut lowest,
             ))

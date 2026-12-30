@@ -21,9 +21,9 @@ test("narrow window stacks the breakdown strip", async ({ page }, info) => {
   await page.screenshot({ path: artifactPath(info, "light-overview-920x600.png") });
 });
 
-test("discreet mode hides amounts and history", async ({ page }) => {
+test("discreet mode hides amounts and redacts history", async ({ page }) => {
   await show(page, "overview", "light");
   await page.getByTestId("toolbar-discreet").click();
   await expect(page.getByTestId("hero-amount")).toContainText("#.##");
-  await expect(page.getByTestId("history-hidden")).toBeVisible();
+  await expect(page.getByTestId("overview-group-0")).toBeVisible();
 });

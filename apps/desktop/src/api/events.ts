@@ -25,7 +25,7 @@ import { forgetFirstPassphrase } from "../settings/firstPassphrase";
 import { clearOptimisticShielded, moveEventsOverflowed, onShieldedSettled, recordMoveProgress } from "../shielded/flow";
 import { closeWalletGate, confirmLockState, disposeConfirm, followLockStatus, keptWhileLocked, lockAsked, lockCount, lockGeneration, lockStateChanged, lockUnconfirmed, subscribeLockEnd, subscribeWalletGate, walletGateClosed } from "./lockGate";
 import { withoutPrivateDetails } from "./pending";
-import { keys, scanHeightsStale } from "./queries";
+import { balanceStale, keys, scanHeightsStale } from "./queries";
 import { showShellToast } from "../components/toast";
 import { t } from "../i18n";
 import { announceable, endSync, feedSync } from "./syncDisplay";
@@ -414,6 +414,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
   const readKeptAddressAgain = () => void client.invalidateQueries({ queryKey: [keys.receiveAddress("")[0]], predicate: (q) => keptWhileLocked(q.queryKey) });
   const readAllAgain = () => {
     scanHeightsStale(backend);
+    balanceStale(client);
     stopReconcile();
     void client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== keys.network[0] });
   };
@@ -562,6 +563,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
     const stale = invalidationsFor(event);
     if (stale !== "all" && stale.includes(keys.scanHeightAll)) scanHeightsStale(backend);
     if (event.kind === "balances") {
+      balanceStale(client, event.walletId);
       // Home's read for the notice of an unsent payment, still out, may predate the change: its answer must not pass
       // for a new one.
       const queryKey = [...keys.paymentMoves(event.walletId), "unsent"];

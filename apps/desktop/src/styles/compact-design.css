@@ -2659,11 +2659,11 @@
   padding-inline-start: var(--dw-space-m);
 }
 
-/* History's states before or instead of its rows (still arriving, loading, no payments yet, hidden,
+/* History's states before or instead of its rows (still arriving, loading, no payments yet,
    failed) are one card, the rows' own, at three rows' height, so nothing under it moves from one
    state to the next: placeholder rows while it waits, else one quiet line at its centre (a failure
    with its way to try again). */
-[data-layout="compact"] .page-overview :is([data-testid="history-syncing"], [data-testid="history-loading"], [data-testid="history-empty"], [data-testid="history-hidden"], [data-testid="history-error"]) {
+[data-layout="compact"] .page-overview :is([data-testid="history-syncing"], [data-testid="history-loading"], [data-testid="history-empty"], [data-testid="history-error"]) {
   box-sizing: border-box;
   min-height: 200px;
   margin: 0;
@@ -2673,7 +2673,7 @@
   box-shadow: var(--ph-card-shadow), inset 0 0 0 1px var(--ph-card-ring);
 }
 
-[data-layout="compact"] .page-overview :is([data-testid="history-empty"], [data-testid="history-hidden"], [data-testid="history-error"]) {
+[data-layout="compact"] .page-overview :is([data-testid="history-empty"], [data-testid="history-error"]) {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2695,18 +2695,6 @@
   position: relative;
   display: grid;
   padding: var(--dw-space-l);
-}
-
-[data-layout="compact"] .page-overview [data-testid="history-hidden"] .empty-state-icon {
-  display: none;
-}
-
-[data-layout="compact"] .page-overview [data-testid="history-hidden"] .empty-state-title {
-  margin: 0;
-  color: var(--dw-role-text-secondary);
-  font-size: var(--ph-subhead-size);
-  font-weight: var(--ph-weight-regular, 400);
-  line-height: var(--ph-subhead-line);
 }
 
 [data-layout="compact"] .page-overview .history-empty-line {

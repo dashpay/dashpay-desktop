@@ -2430,15 +2430,16 @@ fn a_standstill_is_counted_on_through_a_start_but_not_off_the_screen() {
     // One time that only goes on. The session looks as well, at its own: here every
     // look is under one lock, after one that ends what was before.
     let mut now = crate::standstill::Now::read();
+    let waits_for = Some(crate::standstill::WaitsFor::Filters);
     let mut still_for = |secs: u64| {
         let mut tracker = session.hub.tracker();
         let clock = tracker.standstill();
-        clock.look(now, true, true);
+        clock.look(now, waits_for, true);
         clock.heard_of_headers();
         for _ in 0..secs {
             now.steady += Duration::from_secs(1);
             now.wall += Duration::from_secs(1);
-            clock.look(now, true, true);
+            clock.look(now, waits_for, true);
         }
         clock.is_stuck()
     };

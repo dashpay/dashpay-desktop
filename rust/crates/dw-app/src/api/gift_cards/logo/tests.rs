@@ -276,6 +276,7 @@ async fn logo_sources_load_once_until_the_catalog_changes() {
     assert_eq!(loads.load(Ordering::SeqCst), 2, "a failed load waits before it is tried again");
 }
 
+#[cfg_attr(windows, ignore = "dw_fs::PrivateCacheDir is Unix-only: Windows keeps logos in memory")]
 #[tokio::test]
 async fn disk_cache_reuses_downloaded_logos_across_restarts() {
     let root = dw_testutil::private_tempdir();

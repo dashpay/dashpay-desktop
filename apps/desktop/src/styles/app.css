@@ -6350,6 +6350,11 @@ select.verbatim,
   margin: 0;
 }
 
+/* Scrolled into view, the answer keeps off the sheet's edge. */
+.tx-actions [data-testid="tx-action-note"] {
+  scroll-margin-block-end: var(--dw-space-m);
+}
+
 /* Abandon is a button in the row, not a stray red word: an outline keeps its red text on the sheet's own
  * surface, where it meets AA in both themes. */
 .tx-actions .dash-button-plainRed {
