@@ -579,7 +579,7 @@ function RequestForm({ walletId, network, onCreated, pool, available, reading: a
   else if (!reading) lastDuffs.current = parsed.data;
   const readDuffs = amt === "" ? undefined : !reading ? parsed.data : typed?.kind === "ok" ? typed.duffs : lastDuffs.current;
   // The amount may be typed in fiat (MP-01): the request keeps the duffs it converts to.
-  const fiat = useFiatEntry(shown, { text: amountText, setText: setAmountText, duffs: checked !== "" ? parsed.data : undefined });
+  const fiat = useFiatEntry(shown, { text: amountText, setText: setAmountText, duffs: checked !== "" ? parsed.data : undefined, settled: checked === amt });
   // A press the engine refused while the amount was being read is answered in the amount's own line at once.
   const [refused, setRefused] = useState<{ text: string; error: string } | null>(null);
   const amountError =

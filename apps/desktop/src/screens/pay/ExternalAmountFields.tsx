@@ -69,6 +69,13 @@ export interface ExternalPayAmount extends ExternalAmountEntry {
 
 type Spend = { duffs: number; mode: "round" | "floor" };
 
+/** `pricing` for a DASH amount only shown in the field's currency: the last price stays, as the DASH is what counts. */
+export function useShownPricing(pricing: ExternalPricing): ExternalPricing {
+  const last = useRef(pricing);
+  if (pricing.fiatPrice !== null) last.current = pricing;
+  return pricing.fiatPrice === null && last.current.fiatCurrency === pricing.fiatCurrency ? { ...pricing, fiatPrice: last.current.fiatPrice } : pricing;
+}
+
 export function useDenominationSwitch() {
   const [original, setOriginal] = useState<Spend | { target: string } | null>(null);
   return {
@@ -247,7 +254,8 @@ export function useExternalPayAmount({
     maxSeqRef.current += 1;
   }, [externalKey]);
 
-  const value = pinned !== null ? duffsToUnitInput(pinned.duffs, unit, shown, pricing, pinned.mode) : text;
+  const shownPricing = useShownPricing(pricing);
+  const value = pinned !== null ? duffsToUnitInput(pinned.duffs, unit, shown, shownPricing, pinned.mode) : text;
 
   let duffs: number | null = null;
   let error: string | null = null;
@@ -256,7 +264,7 @@ export function useExternalPayAmount({
   let waitingForPrice = false;
   let normalizedAssetAmount: string | null = null;
 
-  if (pinned !== null && !(unit === "fiat" && !fiatReady)) {
+  if (pinned !== null) {
     // Guard against blank input submitting non-zero duffs when a tiny amount rounds/floors to "".
     duffs = value !== "" ? pinned.duffs : null;
   } else if (unit === "dash") {
@@ -325,10 +333,10 @@ export function useExternalPayAmount({
     else if (duffs === null) waitingForPrice = true;
   }
 
-  // Too little to show in this unit. In a currency without a price nothing shows, and the unit stays.
+  // Too little to show in this unit.
   useEffect(() => {
-    if (externalKey !== null && pinned !== null && value === "" && unit !== "dash" && (unit !== "fiat" || fiatReady)) setUnit("dash");
-  }, [externalKey, unit, fiatReady, pinned, value]);
+    if (externalKey !== null && pinned !== null && value === "" && unit !== "dash") setUnit("dash");
+  }, [externalKey, unit, pinned, value]);
 
   const settledText = useDebounced(text.trim(), SETTLE_MS);
   const shownError = error && (!typingPrefix || settledText === text.trim()) ? error : null;
@@ -340,8 +348,7 @@ export function useExternalPayAmount({
     maxSeqRef.current += 1;
     setMaxRefusal(null);
     if (next === "fiat") setCurrency(pricing.fiatCurrency);
-    // One without a price keeps what it was before it was shown in that currency.
-    const spend: Spend | null = duffs === null ? (unit === "fiat" ? pinned : null) : { duffs, mode: pinned?.mode ?? "round" };
+    const spend: Spend | null = duffs === null ? null : { duffs, mode: pinned?.mode ?? "round" };
     if (next === "asset") {
       const estimate = spend ? duffsToUnitInput(spend.duffs, next, shown, pricing, spend.mode) : "";
       setText(switcher.toAsset(spend, estimate));

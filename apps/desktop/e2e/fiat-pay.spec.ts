@@ -129,6 +129,46 @@ test("switched before the DASH typed is read, the field still shows its value", 
   await expect(page.getByTestId("pay-continue")).toBeEnabled();
 });
 
+test("switched while an earlier DASH text is still being read, the field shows the value of the one typed last", async ({ page }) => {
+  await open(page, "fiat");
+  await payToAddress(page);
+  await expect(page.getByTestId("pay-continue")).toBeVisible();
+  await page.clock.install();
+  const read = await page.evaluateHandle(() => window.__dwFixture!.hold("parse_amount", undefined, true));
+  await page.getByTestId("pay-amount").fill("0.25");
+  await page.clock.runFor(1_000);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
+  await page.getByTestId("pay-amount").fill("0.5");
+  await page.getByTestId("pay-amount-toggle").click();
+  await read.evaluate((go) => go());
+  await page.clock.runFor(20);
+  await expect(page.getByTestId("pay-amount")).toHaveValue("");
+  await page.clock.runFor(1_000);
+  await page.clock.resume();
+  await expect(page.getByTestId("pay-amount")).toHaveValue("24.55");
+  await expect(page.getByTestId("pay-amount-other")).toHaveText("0.50 DASH");
+});
+
+test("switched while the field still stands on an earlier DASH answer, it shows the value of what is typed now", async ({ page }) => {
+  await open(page, "fiat");
+  await payToAddress(page);
+  await page.getByTestId("pay-amount").fill("0.2");
+  await expect(page.getByTestId("pay-amount-other")).toHaveText("$9.82");
+  await page.clock.install();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
+  await page.getByTestId("pay-amount").fill("0.25");
+  await page.getByTestId("pay-amount-toggle").click();
+  await expect(page.getByTestId("pay-amount")).toHaveValue("");
+  await page.clock.runFor(1_000);
+  await page.clock.resume();
+  await expect(page.getByTestId("pay-amount")).toHaveValue("12.27");
+  await expect(page.getByTestId("pay-amount-other")).toHaveText("0.25 DASH");
+  await expect(page.getByTestId("pay-continue")).toBeEnabled();
+  await newPrice(page, "60.0000");
+  await expect(page.getByTestId("pay-amount")).toHaveValue("15.00");
+  await expect(page.getByTestId("pay-amount-other")).toHaveText("0.25 DASH");
+});
+
 test("fiat that is not an amount is refused, and nothing is estimated", async ({ page }) => {
   await open(page, "fiat");
   await payToAddress(page);
@@ -330,11 +370,39 @@ test("Send to another chain: Max shown in euros is the same exact DASH once the 
   const max = await page.getByTestId("pay-amount").inputValue();
   await page.getByTestId("pay-unit-fiat").click();
   await expect(page.getByText("Amount (EUR)")).toBeVisible();
+  const euros = await page.getByTestId("pay-amount").inputValue();
   await ageThePrice(page);
-  await expect(page.getByTestId("pay-continue-dex")).toBeDisabled();
+  await expect(page.getByTestId("pay-unit-fiat")).toBeDisabled();
+  await expect(page.getByTestId("pay-amount")).toHaveValue(euros);
+  await expect(page.getByTestId("pay-amount-other")).toContainText("DASH");
+  await expect(page.getByTestId("pay-continue-dex")).toBeEnabled();
   await page.getByTestId("pay-unit-dash").click();
   await expect(page.getByTestId("pay-amount")).toHaveValue(max);
 });
+
+for (const form of [
+  { name: "Swap", id: "dex-sell-amount", other: "dex-sell-amount-other", fiat: "dex-sell-unit-fiat", next: "dex-sell-next-dest", go: async (page: Page) => { await page.getByTestId("sidebar-swap").click(); await page.getByTestId("dex-start-sell").click(); } },
+  { name: "Send to another chain", id: "pay-amount", other: "pay-amount-other", fiat: "pay-unit-fiat", next: "pay-continue-dex", go: async (page: Page) => { await page.getByTestId("sidebar-pay").click(); await page.getByTestId("pay-address").fill("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"); } },
+])
+  test(`${form.name}: a DASH amount only shown in euros stays that amount without a price, and one typed in euros then does not count`, async ({ page }) => {
+    await open(page, "fiat");
+    await setPrices(page, true, "EUR");
+    await form.go(page);
+    const amount = page.getByTestId(form.id);
+    await amount.fill("0.25");
+    await page.getByTestId(form.fiat).and(page.locator(":enabled")).click();
+    await expect(amount).not.toHaveValue("0.25");
+    const euros = await amount.inputValue();
+    await ageThePrice(page);
+    await expect(page.getByTestId(form.fiat)).toBeDisabled();
+    await expect(amount).toHaveValue(euros);
+    await expect(page.getByTestId(form.other)).toContainText("0.25 DASH");
+    await expect(page.getByTestId(form.next)).toBeEnabled();
+    await amount.fill("5");
+    await expect(page.getByTestId(form.next)).toBeDisabled();
+    await expect(page.locator(".field-error:visible", { hasText: "EUR price is unavailable." }).first()).toBeVisible();
+    await expect(page.getByTestId(form.other).filter({ hasText: "DASH" })).toHaveCount(0);
+  });
 
 test("a euro user whose price is gone is offered no dollars in its place", async ({ page }) => {
   await open(page, "fiat");
