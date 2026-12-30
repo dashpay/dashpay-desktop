@@ -174,7 +174,7 @@ const MEMO_PARAMS = new Set(["dt", "tag", "destinationtag", "invoiceid", "memo",
 const memoKey = (key: string) => key.toLowerCase().replace(/\.\d+$|[_-]/g, "");
 function taggedXrpAddress(raw: string): string | undefined {
   const address = stripQuery(raw.trim()).replace(/^(?:xrp|ripple|xrpl):(?:\/\/)?/i, "");
-  return /^(r[1-9A-HJ-NP-Za-km-z]{24,34}):\d+$/.exec(address)?.[1];
+  return /^(r[1-9A-HJ-NP-Za-km-z]{24,34})(?::|%(?:25)?3[Aa])\d+$/.exec(address)?.[1];
 }
 /** An XRP X-address and a Stellar M-address hold the tag inside the address. */
 const TAGGED_ADDRESS = /^(?:X[1-9A-HJ-NP-Za-km-z]{46}|M[A-Z2-7]{68})$/;

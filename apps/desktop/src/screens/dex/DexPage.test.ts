@@ -156,6 +156,25 @@ describe("Swap step 1", () => {
     expect(estimate).toBeLessThan(next);
   });
 
+  it("Sell: an asset without an example address reaches the destination step without a dry quote", async () => {
+    const { world, assets, render } = await setup();
+    const stellar = {
+      id: "STELLAR.USDC", symbol: "USDC", name: "USDC", chain: "STELLAR", chainName: "Stellar", decimals: 7,
+      priceUsd: 1, nearAssetId: "nep141:stellar-usdc.near", mayaAssetId: null, supportsBuy: false, supportsSell: true,
+      halted: false, exampleAddress: null,
+    } satisfies DexAsset;
+    const html = render(createElement(SellFlow, {
+      wallet: { walletId, watchOnly: false } as WalletSummary,
+      network: world.launch.network, assets: [...assets, stellar], catalogPending: false, nearError: null,
+      onRetryCatalog: noop, step: "amount", setStep: noop, assetId: stellar.id, setAssetId: noop,
+      amountText: "1.5", setAmountText: noop, destAddress: "", setDestAddress: noop, prefillBanner: null,
+      onBackToPortal: noop, onLeave: noop,
+    }));
+    expect(html).toContain('data-testid="dex-sell-quote-slot"');
+    expect(html).toContain(t("errors.swap.destinationNeeded"));
+    expect(html).not.toContain('data-testid="dex-sell-dry-quote"');
+  });
+
   it.each([
     ["a halted coin", "BTC.BTC", (a: DexAsset) => ({ ...a, halted: true }), () => `>${t("dex.route.halted")}<`],
     ["a coin no fixed amount can be asked of", "MAYA.CACAO", (a: DexAsset) => a, () => t("dex.sell.inputOnly")],

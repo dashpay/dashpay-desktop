@@ -350,6 +350,9 @@ function quoteWith(world: World, state: DexState, walletId: string, request: Dex
   }
   const amt = Number(request.amount);
   if (!Number.isFinite(amt) || amt <= 0) throw fail("Enter a positive amount.");
+  if (request.dry && !asset.exampleAddress && !request.address?.trim()) {
+    throw fail(request.direction === "sell" ? "Enter a destination address to quote this asset." : "Enter a refund address to quote this asset.");
+  }
 
   const now = Math.floor(Date.now() / 1000);
   const expiresAt = now + 1_800;

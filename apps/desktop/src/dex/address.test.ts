@@ -211,11 +211,13 @@ describe("a tag or memo a swap cannot send", () => {
   });
 
   it.each(["", "xrp:", "ripple:", "xrpl:", "XRP:", "RIPPLE:", "XRPL:"].flatMap((scheme) =>
-    [`${scheme}${XRP}:12345`, `${scheme}${XRP}:12345?amount=5`],
+    [":", "%3A", "%253A"].flatMap((colon) => [`${scheme}${XRP}${colon}12345`, `${scheme}${XRP}${colon}12345?amount=5`]),
   ))("blocks a typed or scanned XRP colon tag in %s", (link) => {
     expect(carriesMemo(link)).toBe(true);
     expect(validateDexAddress("XRP", link)).toBe("Swaps can't send a tag or memo. Use an address that needs none.");
     expect(detectExternalCrypto(link)).toBeNull();
+    expect(payableAmong([link], link)).toBe(false);
+    expect(payableAmong([link, XRP], link)).toBe(false);
     expect(payableAmong([link, XRP], XRP)).toBe(false);
     expect(payableAmong([XRP, link], XRP)).toBe(false);
     const other = "rEb8TK3gBgk5auZkwc6sHnwrGVJH8DuaLh";

@@ -1072,10 +1072,10 @@ function UnverifiedNotice({ asset }: { asset: Pick<DexAsset, "id" | "chain" | "s
 }
 
 /** On the steps that name the destination, for a chain whose exchanges need a tag or memo. */
-function NoMemoNotice({ chain, id }: { chain: string; id?: string }) {
+function NoMemoNotice({ chain, id, suppressed }: { chain: string; id?: string; suppressed?: boolean }) {
   const t = useT();
   if (!chainUsesMemo(chain)) return null;
-  return <div id={id} className="dex-banner dex-banner-warn" role="note" data-testid="dex-no-memo">{t("dex.address.noMemo")}</div>;
+  return <div id={id} style={suppressed ? { visibility: "hidden" } : undefined} className="dex-banner dex-banner-warn" role="note" data-testid="dex-no-memo">{t("dex.address.noMemo")}</div>;
 }
 
 /** What a Sell sends and what arrives, in the user's currency at the wallet's own DASH price. */
@@ -1196,12 +1196,13 @@ export function SellFlow({
 
   const normalizedDebouncedSell = normalizeDecimalInput(amountForQuote);
   const normalizedSellAmount = useMemo(() => normalizeDecimalInput(amountText), [amountText]);
-  const canEstimate = !!asset && !asset.halted && (exactOutput || duffs !== null) && normalizedSellAmount !== null && amountFormatProblem === null;
-  const dryAmount = canEstimate && normalizedDebouncedSell === normalizedSellAmount ? normalizedSellAmount : null;
+  const validAmount = !!asset && !asset.halted && (exactOutput || duffs !== null) && normalizedSellAmount !== null && amountFormatProblem === null;
   const [refusedDestination, setRefusedDestination] = useState<ReturnType<typeof addressRefusal>>(null);
   const refusal = refusedDestination?.address === destination ? refusedDestination : null;
   const destinationError = addrError ?? (refusal && errorMessage(refusal.error, t("dex.sell.quoteError")));
   const dryAddress = dryDexAddress(destination, addrError, refusedDestination?.address ?? null);
+  const destinationNeeded = !!asset && !asset.exampleAddress && !dryAddress;
+  const dryAmount = validAmount && !destinationNeeded && normalizedDebouncedSell === normalizedSellAmount ? normalizedSellAmount : null;
 
   const dryQuote = useSellEstimate(walletId, asset?.id, step === "amount" ? dryAmount : null, dryAddress, exactOutput);
   useEffect(() => {
@@ -1209,8 +1210,8 @@ export function SellFlow({
     const refused = addressRefusal(dryQuote.error, "destination", dryAddress);
     if (refused) setRefusedDestination(refused);
   }, [dryAddress, dryQuote.error, dryQuote.isError]);
-  const dryQuoting = canEstimate && (dryAmount === null || dryQuote.isFetching);
-  const dryEstimate = dryQuote.isFetching || dryQuote.isError ? undefined : dryQuote.data;
+  const dryQuoting = validAmount && !destinationNeeded && (dryAmount === null || dryQuote.isFetching);
+  const dryEstimate = destinationNeeded || dryQuote.isFetching || dryQuote.isError ? undefined : dryQuote.data;
   const estimatedDuffs = exactOutput ? dashStringToDuffs(dryEstimate?.fromAmount ?? "") : duffs;
   const amountProblem = amountFormatProblem ?? (!exactOutput && amountText.trim() && duffs === null
     ? t("dex.sell.exceedsBalance") : balanceProblem(estimatedDuffs));
@@ -1223,6 +1224,7 @@ export function SellFlow({
   const inputOnly = asset && !asset.nearAssetId ? t("dex.sell.inputOnly") : null;
   const nextStep = inputOnly && !entered.trim() ? inputOnly : nextStepText(t, assets, asset, entered);
   const noMemoId = useId();
+  const tagError = addrError === t("dex.address.noMemo");
   const [quoteNonce, setQuoteNonce] = useState(0);
   const reviewIdentity = `${sellVisitId}:${quoteNonce}`;
   const [reviewed, setReviewed] = useState<ReviewedSell | null>(null);
@@ -1245,7 +1247,7 @@ export function SellFlow({
         address: destination,
         dry: false,
       }),
-    enabled: step === "review" && canEstimate && addrError === null && !wallet.watchOnly,
+    enabled: step === "review" && validAmount && addrError === null && !wallet.watchOnly,
     retry: false,
     staleTime: "static",
     gcTime: 0,
@@ -1463,7 +1465,7 @@ export function SellFlow({
                   shownError: tileSays(funds, amountProblem) ? null : amountProblem,
                   maxError: maxProblem,
                   secondary: formatExternalSecondary(estimatedDuffs, unit, caption, { ...pricing, assetPriceUsd: null }, b.locale),
-                  maxDisabled: preview || !asset || asset.halted || locked || wallet.watchOnly || max.isPending,
+                  maxDisabled: preview || !asset || asset.halted || locked || wallet.watchOnly || max.isPending || destinationNeeded,
                   onChange: editAmount,
                   onMax: fillMax,
                   selectUnit,
@@ -1507,7 +1509,7 @@ export function SellFlow({
                 <>
                   <span className="dex-quote-big is-placeholder">— {exactOutput ? "DASH" : asset?.symbol ?? ""}</span>
                   <span id={nextStepId} className="field-hint" role="status">
-                    {dryQuoting ? t("dex.sell.quoting") : nextStep ?? inputOnly}
+                    {dryQuoting ? t("dex.sell.quoting") : nextStep ?? (destinationNeeded ? t("errors.swap.destinationNeeded") : inputOnly)}
                   </span>
                 </>
               )}
@@ -1518,7 +1520,7 @@ export function SellFlow({
               <DashButton
                 variant="filledBlue"
                 data-testid="dex-sell-next-dest"
-                disabled={!canEstimate || estimatedDuffs === null || amountProblem !== null || max.isPending || dryQuote.isError || wallet.watchOnly}
+                disabled={!validAmount || (!destinationNeeded && estimatedDuffs === null) || amountProblem !== null || max.isPending || dryQuote.isError || wallet.watchOnly}
                 why={nextStep}
                 whyId={nextStepId}
                 onClick={() => goStep("destination")}
@@ -1541,7 +1543,7 @@ export function SellFlow({
             {(p) => (
               <input
                 {...p}
-                aria-describedby={chainUsesMemo(asset.chain) ? `${p["aria-describedby"]} ${noMemoId}` : p["aria-describedby"]}
+                aria-describedby={chainUsesMemo(asset.chain) && !tagError ? `${p["aria-describedby"]} ${noMemoId}` : p["aria-describedby"]}
                 className="verbatim"
                 data-testid="dex-sell-address"
                 spellCheck={false}
@@ -1556,7 +1558,7 @@ export function SellFlow({
               />
             )}
           </FormField>
-          <NoMemoNotice chain={asset.chain} id={noMemoId} />
+          <NoMemoNotice chain={asset.chain} id={noMemoId} suppressed={tagError} />
 
           <ActionBar className="dex-actions">
             <DashButton variant="tintedGray" onClick={() => goStep("amount")}>{t("dex.sell.back")}</DashButton>
@@ -1785,6 +1787,7 @@ export function BuyFlow({
   const refundFieldError = refundError ?? (refusal && errorMessage(refusal.error, t("dex.sell.quoteError")));
   const refundBlocked = refundError !== null || refusal?.permanent;
   const dryRefundAddress = dryDexAddress(refundAddress, refundError, refusedRefund?.address ?? null);
+  const refundNeeded = !!asset && !asset.exampleAddress && !dryRefundAddress;
   const nextStepId = useId();
   const amountInput = useRef<HTMLInputElement>(null);
   const nextStep = nextStepText(t, buyAssets, asset, amountText);
@@ -1809,7 +1812,7 @@ export function BuyFlow({
         address: dryRefundAddress,
         dry: true,
       }),
-    enabled: step === "amount" && !!asset && normalizedDebouncedBuy !== null && debouncedProblem === null && amountProblem === null,
+    enabled: step === "amount" && !!asset && !refundNeeded && normalizedDebouncedBuy !== null && debouncedProblem === null && amountProblem === null,
     placeholderData: (prev, prevQuery) =>
       prevQuery?.queryKey[1] === walletId && prevQuery?.queryKey[3] === asset?.id && normalizedDebouncedBuy !== null && amountProblem === null ? prev : undefined,
     retry: false,
@@ -1822,8 +1825,8 @@ export function BuyFlow({
   }, [step, dryQuote.error, dryQuote.isError, dryRefundAddress]);
 
   // An emptied or unreadable amount shows no estimate, not one cached for an earlier amount.
-  const buyEstimate = normalizedBuyAmount !== null ? dryQuote.data : undefined;
-  const buyEstimateError = normalizedBuyAmount !== null && dryQuote.isError;
+  const buyEstimate = !refundNeeded && normalizedBuyAmount !== null ? dryQuote.data : undefined;
+  const buyEstimateError = !refundNeeded && normalizedBuyAmount !== null && dryQuote.isError;
 
   const selectAsset = (id: string) => {
     if (!sameAssetId(asset?.id ?? assetId, id)) setRefusedRefund(null);
@@ -1953,7 +1956,7 @@ export function BuyFlow({
                 <>
                   <span className="dex-quote-big is-placeholder">— DASH</span>
                   <span id={nextStepId} className="field-hint" role="status">
-                    {dryQuote.isFetching ? t("dex.sell.quoting") : nextStep}
+                    {dryQuote.isFetching ? t("dex.sell.quoting") : nextStep ?? (refundNeeded ? t("errors.swap.refundNeeded") : null)}
                   </span>
                 </>
               )}
@@ -1964,7 +1967,7 @@ export function BuyFlow({
               <DashButton
                 variant="filledBlue"
                 data-testid="dex-buy-next-refund"
-                disabled={!asset || !validAmount || dryQuote.isError}
+                disabled={!asset || !validAmount || buyEstimateError}
                 why={nextStep}
                 whyId={nextStepId}
                 onClick={() => setStep("refund")}
