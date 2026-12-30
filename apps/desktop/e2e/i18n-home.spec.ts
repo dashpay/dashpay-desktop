@@ -89,10 +89,10 @@ export const STATES: Record<string, State> = {
   },
   discreet: {
     scenario: "funded",
-    roots: [...BAND, ...HISTORY, "history-hidden"],
+    roots: [...BAND, ...HISTORY],
     go: async (page) => {
       await page.getByTestId("toolbar-discreet").click();
-      await page.getByTestId("history-hidden").waitFor();
+      await page.getByTestId("overview-group-0").waitFor();
     },
   },
   unavailable: { scenario: "funded", extra: "&fail=balance:none", roots: BAND, go: (page) => expect(page.getByTestId("hero-amount")).toHaveClass(/hero-unknown/) },
