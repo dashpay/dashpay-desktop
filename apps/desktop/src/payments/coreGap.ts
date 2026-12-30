@@ -45,6 +45,7 @@ export function useDashElsewhere(walletId: string, network: NetworkInfo, offered
   if (mixed) {
     let locked = 0;
     let reserved = 0;
+    let usableAfterRelease = 0;
     let confirming = arriving;
     let blocked = false;
     for (const coin of coins ?? []) {
@@ -52,16 +53,17 @@ export function useDashElsewhere(walletId: string, network: NetworkInfo, offered
       if (coin.reserved || coin.userLocked) {
         // A hold on even a small ordinary coin blocks the asset-lock builder.
         if (!coin.coinjoinAccount) blocked = true;
+        if (coin.coinjoinAccount || !coin.coinjoinDenominated) usableAfterRelease += coin.amount;
         if (coin.reserved) reserved += coin.amount;
         else locked += coin.amount;
-      } else if (coin.confirmations === 0 && !coin.pendingUnproven && (coin.coinjoinAccount || coin.coinjoinDenominated)) {
+      } else if (coin.coinjoinAccount && coin.confirmations === 0 && !coin.pendingUnproven) {
         confirming += coin.amount;
       }
     }
     const planned = canPlan && move.isSuccess;
     const moveDuffs = planned && !blocked ? move.data : 0;
     const coinjoin = planned ? 0 : free;
-    const duffs = confirming + locked + reserved + (planned ? move.data : free);
+    const duffs = confirming + usableAfterRelease + (planned ? move.data : free);
     const text = coreGapText({ confirming, locked, reserved, coinjoin, denominated: 0, unavailable: 0 }, amount);
     return { arriving, mixed, moveDuffs, held: text ? { duffs, text } : null };
   }

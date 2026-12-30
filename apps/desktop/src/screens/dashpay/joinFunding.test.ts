@@ -214,6 +214,19 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
     expect(has(html, "join-receive")).toBe(true);
   });
 
+  it.each(["pending", "locked", "reserved"])("does not wait for a %s denomination on an ordinary address that cannot fund registration", async (state) => {
+    const app = start("empty-activity");
+    const hold = state === "pending" ? UNSEEN : state === "locked" ? LOCKED : { reserved: true, spendable: false };
+    const restored = mixed(10_000_100, { coinjoinAccount: false, ...hold });
+    const key = `${restored.outpoint.txid}:0`;
+    app.world.coinjoin.restoredOutpoints = [key];
+    if (restored.reserved) app.world.coinjoin.heldOutpoints = [key];
+    app.dash([restored], state === "pending" ? 0 : restored.amount, state === "pending" ? restored.amount : 0);
+    const html = await app.settled();
+    expect(line(html)).toBe("Only unmixed Dash can pay for a username. Add about 0.031 tDASH that isn't mixed.");
+    expect(has(html, "join-receive")).toBe(true);
+  });
+
   it.each([
     [2_002_300, "join-receive"],
     [2_002_590, "join-receive"],
