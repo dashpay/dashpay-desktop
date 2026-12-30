@@ -2982,7 +2982,7 @@
   "home.core.immature": "{amount} unreif",
   "home.core.locked": "{amount} gesperrt",
   "home.core.moving": "{amount} wird zwischen Guthaben verschoben",
-  "home.core.pending": "{amount} ausstehend",
+  "home.core.pending": "{amount} aus­stehend",
   "home.core.pendingDetail": "Während der Bestätigung im Guthaben enthalten",
   "home.core.pendingExcluded": "{amount} zurückgehalten",
   "home.core.pendingExcludedDetail": "Erst nach der Bestätigung enthalten",
