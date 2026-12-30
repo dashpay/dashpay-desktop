@@ -187,6 +187,18 @@ describe("Pay from Platform", () => {
       expect(api.platformSendQuote).toHaveBeenCalledWith(WALLET_A, "tdash1form", { kind: "all" }, "ps-1");
     });
 
+    it.each([true, false])("a refused retry remembers if Max supplied the amount (%s)", async (fromMax) => {
+      const { flow, api, answer } = setup();
+      const going = flow.send(QUOTE, undefined, fromMax);
+      await vi.waitFor(() => expect(flow.step).toBe("running"));
+      answer(FAILED);
+      await going;
+      api.platformSendQuote.mockRejectedValueOnce(appError("platform.insufficient_credits", { kind: "credits", needed: "1500000000", available: "1000000000" }));
+      await flow.retry(TO);
+      expect(flow.step).toBe("refused");
+      expect(flow.fromMax).toBe(fromMax);
+    });
+
     it("shows the quote's refusal when the retry cannot be quoted, and sends nothing", async () => {
       const { flow, api, answer } = setup();
       const going = flow.send(QUOTE);
@@ -266,6 +278,7 @@ describe("Pay from Platform", () => {
       const { flow, api } = setup();
       api.platformSendQuote.mockRejectedValueOnce(appError("credits.move_pending", { kind: "artifact", artifact: "ps-9" }));
       expect(await flow.quoteRetry({ id: "ps-9", to: TO }, retryAsks(row("ps-9")))).toBeNull();
+      expect(flow.fromMax).toBe(true);
       expect(api.platformSendQuote).toHaveBeenCalledTimes(1);
       expect(flow.step).toBe("refused");
     });

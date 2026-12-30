@@ -519,14 +519,15 @@ test("PAY-FROM retries the contact check before returning to review", async ({ p
   expect(await pays()).toBe(3);
 });
 
-test("PAY-FROM discreet mode masks the amounts a refusal names", async ({ page }) => {
+test("PAY-FROM discreet mode keeps the typed cost with its fee and masks the available balance", async ({ page }) => {
   await openBob(page);
-  await page.getByTestId("toolbar-discreet").click();
   await page.getByTestId("pay-from-platform").locator("input").check();
-  await page.getByTestId("pay-amount").fill("0.5");
-  await expect(page.getByTestId("pay-problem")).toBeVisible();
-  await expect(page.getByTestId("pay-problem")).not.toContainText("0.4");
-  await expect(page.getByTestId("pay-problem")).not.toContainText("0.5");
+  await page.getByTestId("pay-amount").pressSequentially("0.5");
+  const problem = page.getByTestId("pay-problem");
+  const needed = "Not enough on Platform: 0.50006 tDASH needed with the fee";
+  await expect(problem).toHaveText(`${needed}, 0.40 tDASH available.`);
+  await page.getByTestId("toolbar-discreet").click();
+  await expect(problem).toHaveText(`${needed}, #.## available.`);
 });
 
 test("PAY-FROM below the minimum names it and points to the Dash wallet", async ({ page }) => {

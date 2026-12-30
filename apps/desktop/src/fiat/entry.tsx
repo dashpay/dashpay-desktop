@@ -215,14 +215,14 @@ export function FiatToggle({ entry, shown, testId }: { entry: FiatEntry; shown: 
 }
 
 /** Under the field: the amount in the other unit, and what was typed that isn't in the DASH field. */
-export function FiatSecondary({ entry, duffs, testId }: { entry: FiatEntry; duffs: number | null | undefined; testId: string }) {
+export function FiatSecondary({ entry, duffs, testId, mask }: { entry: FiatEntry; mask?: string; duffs: number | null | undefined; testId: string }) {
   const b = useBackend();
   return (
     <>
       {entry.active ? (
         entry.dash && (
           <span className="amount-secondary" data-testid={testId}>
-            <bdi dir="ltr" title={entry.dashWhole ?? undefined}>{entry.dash}</bdi>
+            <bdi dir="ltr" title={mask ?? entry.dashWhole ?? undefined}>{mask ?? entry.dash}</bdi>
           </span>
         )
       ) : typeof duffs === "number" && duffs > 0 ? (
