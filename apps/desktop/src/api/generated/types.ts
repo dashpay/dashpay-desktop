@@ -1746,6 +1746,11 @@ startOverDue?: boolean,
  */
 earlierBackup?: EarlierBackup, };
 
+/**
+ * Which swap address failed validation or a quote.
+ */
+export type DexAddressRole = "destination" | "refund";
+
 export type DexAsset = {
 /**
  * Canonical identifier, e.g. `"BTC.BTC"`, `"ARB.USDC-0xaf88..."`, `"THOR.RUNE"`.
@@ -1938,7 +1943,7 @@ export type ErrorCode = AppCode | EngineCode | VaultCode | SignerCode | SendCode
  * Fields some codes carry. Credit amounts are decimal strings (see
  * `dto::credits`); duff amounts are numbers.
  */
-export type ErrorData = { "kind": "lockGate" } | { "kind": "notDispatched" } | { "kind": "hardware", reason: HardwareReason, } | { "kind": "dexSellLimit", duffs: number, minimum: boolean, } | { "kind": "retryAfter", secs: number, } | { "kind": "networkBusy",
+export type ErrorData = { "kind": "lockGate" } | { "kind": "notDispatched" } | { "kind": "hardware", reason: HardwareReason, } | { "kind": "dexSellLimit", duffs: number, minimum: boolean, } | { "kind": "dexAddressRefused", role: DexAddressRole, permanent: boolean, } | { "kind": "retryAfter", secs: number, } | { "kind": "networkBusy",
 /**
  * The Platform flows holding a lease.
  */

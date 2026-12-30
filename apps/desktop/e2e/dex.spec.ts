@@ -789,6 +789,318 @@ for (const theme of FUNCTIONAL_THEMES) {
   });
 }
 
+const refusedBitcoin = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb";
+const bitcoinTypo = "That Bitcoin address has a typo. Check it and try again.";
+
+for (const side of ["sell", "buy"] as const) {
+  const refusals = side === "sell" ? ["submission", "dry estimate", "Max"] : ["submission", "dry estimate"];
+  for (const refusal of refusals) {
+    test(`A refused ${side} address stays out of estimates after a refusal from ${refusal}`, async ({ page }) => {
+      await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
+      await page.getByTestId("sidebar-swap").click();
+      await page.getByTestId(`dex-start-${side}`).click();
+      const sell = side === "sell";
+      if (!sell) await chooseCoin(page, "dex-asset-BTC.BTC", "btc");
+      const next = page.getByTestId(sell ? "dex-sell-next-dest" : "dex-buy-next-refund");
+      const address = page.getByTestId(sell ? "dex-sell-address" : "dex-buy-refund");
+      const submitAddress = page.getByTestId(sell ? "dex-sell-next-review" : "dex-buy-create-order");
+      const back = page.getByTestId(`dex-${side}-flow`).getByRole("button", { name: "Back", exact: true });
+      const estimate = page.getByTestId(`dex-${side}-dry-quote`);
+      await page.getByTestId(`dex-${side}-amount`).fill(sell ? "1.5" : "0.0001");
+      await expect(estimate).toContainText("≈");
+      await next.click();
+      await address.fill(refusedBitcoin);
+      if (refusal === "submission") {
+        await submitAddress.click();
+        await expect(page.getByText(bitcoinTypo, { exact: true })).toBeVisible();
+        if (sell) await back.click();
+        await expect(submitAddress).toBeDisabled();
+        await back.click();
+      } else {
+        const calls = () => page.evaluate(() => window.__dwFixture!.calls.filter((call) => call === "dex_quote").length);
+        const before = await calls();
+        const release = await page.evaluateHandle(() => window.__dwFixture!.hold("dex_quote"));
+        await back.click();
+        await expect.poll(calls).toBe(before + 1);
+        if (refusal === "Max") {
+          await page.getByTestId("dex-sell-max").click();
+          await expect(page.getByText(bitcoinTypo, { exact: true })).toBeVisible();
+        }
+        await release.evaluate((done) => done());
+        await release.dispose();
+      }
+      await expect(estimate).toContainText("≈");
+      await expect(estimate).not.toHaveClass(/is-loading/);
+      await expect(next).toBeEnabled();
+      await next.click();
+      await expect(page.getByText(bitcoinTypo, { exact: true })).toBeVisible();
+      await expect(submitAddress).toBeDisabled();
+      if (refusal === "Max") {
+        await back.click();
+        await expect(estimate).toContainText("≈");
+        await expect(page.getByText(bitcoinTypo)).toHaveCount(0);
+        await next.click();
+      }
+      await address.fill("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
+      await expect(submitAddress).toBeEnabled();
+      await address.fill(refusedBitcoin);
+      await expect(submitAddress).toBeEnabled();
+      await submitAddress.click();
+      await expect(page.getByText(bitcoinTypo, { exact: true })).toBeVisible();
+      if (sell) await back.click();
+      await expect(submitAddress).toBeDisabled();
+    });
+  }
+}
+
+const stellarAccount = "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ";
+
+async function openStellarSell(page: Page) {
+  await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
+  await expect(page.getByTestId("sidebar-swap")).toBeVisible();
+  await page.evaluate(() => {
+    window.__dwFixture!.world.dexAssets = [{
+      id: "STELLAR.USDC", chain: "STELLAR", chainName: "Stellar", symbol: "USDC", name: "USDC",
+      decimals: 7, priceUsd: 1, nearAssetId: "nep245:stellar-usdc", mayaAssetId: null,
+      supportsBuy: false, supportsSell: true, halted: false, exampleAddress: null,
+    }];
+  });
+  await page.getByTestId("sidebar-swap").click();
+  await page.getByTestId("dex-start-sell").click();
+  await chooseCoin(page, "dex-asset-STELLAR.USDC");
+}
+
+async function expectDestinationPrompt(page: Page, unit = "USDC") {
+  const slot = page.getByTestId("dex-sell-quote-slot");
+  await expect(slot.getByRole("status")).toHaveText("Enter a destination address.");
+  await expect(slot).not.toHaveClass(/is-loading/);
+  await expect(slot.locator(".dex-quote-big")).toHaveText(`— ${unit}`);
+  await expect(slot.locator("button, [role=alert]")).toHaveCount(0);
+  await expect(page.getByTestId("dex-sell-max")).toBeDisabled();
+  await expect(page.getByTestId("dex-sell-next-dest")).toBeEnabled();
+}
+
+test("every sellable catalog asset reaches its destination step with and without an example address", async ({ page }) => {
+  test.setTimeout(600_000);
+  page.setDefaultTimeout(8_000);
+  await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
+  await page.getByTestId("sidebar-swap").click();
+  await page.getByTestId("dex-start-sell").click();
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.dexAssets?.length ?? 0)).toBeGreaterThan(0);
+  const base = await page.evaluate(() => window.__dwFixture!.world.dexAssets!.map((asset) => ({ ...asset })));
+  const syntheticUnknown = {
+    id: "UNKNOWN.UNKNOWN",
+    symbol: "UNK",
+    name: "Unknown chain coin",
+    chain: "UNKNOWN",
+    chainName: "Unknown",
+    decimals: 8,
+    priceUsd: 1,
+    nearAssetId: "nep141:unknown.fixture",
+    mayaAssetId: null,
+    supportsBuy: false,
+    supportsSell: true,
+    halted: false,
+    exampleAddress: null,
+  };
+  const all = [...base.filter((asset) => asset.supportsSell && !asset.halted).map((asset) => asset.id), syntheticUnknown.id];
+  const chooseAllCoin = async (id: string) => {
+    await page.getByTestId("dex-asset-fold").click();
+    const showAll = page.getByTestId("dex-picker-show-all");
+    if (await showAll.count()) await showAll.click();
+    await page.getByTestId("dex-asset-popover").getByTestId(`dex-asset-${id}`).click();
+  };
+  const failures: string[] = [];
+  for (const withExample of [true, false]) {
+    await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
+    await expect(page.getByTestId("sidebar-swap")).toBeVisible();
+    await page.evaluate(({ base, syntheticUnknown, withExample }) => {
+      window.__dwFixture!.world.dexAssets = [...base, syntheticUnknown].map((asset) => ({
+        ...asset,
+        exampleAddress: withExample ? asset.exampleAddress : null,
+      }));
+    }, { base, syntheticUnknown, withExample });
+    await page.getByTestId("sidebar-swap").click();
+    await page.getByTestId("dex-start-sell").click();
+    for (const id of all) {
+      try {
+        await chooseAllCoin(id);
+        await page.getByTestId("dex-sell-amount").fill("0.1");
+        const slot = page.getByTestId("dex-sell-quote-slot");
+        const estimate = page.getByTestId("dex-sell-dry-quote");
+        if (withExample && base.find((asset) => asset.id === id)?.exampleAddress) await expect(estimate).toContainText("≈", { timeout: 5_000 });
+        else {
+          await expect(slot.getByRole("status")).toHaveText("Enter a destination address.", { timeout: 5_000 });
+          await expect(slot.locator(".dex-quote-big")).toHaveText(/— \S+/, { timeout: 5_000 });
+        }
+        await expect(page.getByTestId("dex-sell-next-dest")).toBeEnabled({ timeout: 5_000 });
+        await page.getByTestId("dex-sell-next-dest").click();
+        await page.getByTestId("dex-sell-flow").getByRole("button", { name: "Back", exact: true }).click();
+        await expect(page.getByTestId("dex-sell-amount")).toHaveValue("0.1");
+      } catch (error) {
+        failures.push(`${id} (${withExample ? "example" : "no example"}): ${error instanceof Error ? error.message : String(error)}`);
+        if (await page.getByTestId("dex-sell-flow").count()) {
+          await page.getByTestId("dex-sell-flow").getByRole("button", { name: "Back", exact: true }).click().catch(() => undefined);
+        }
+      }
+    }
+  }
+  expect(failures, failures.join(", ")).toEqual([]);
+});
+
+test("Stellar USDC waits for a destination, then quotes the amount and address on Review", async ({ page }) => {
+  await openStellarSell(page);
+  const amount = page.getByTestId("dex-sell-amount");
+  const next = page.getByTestId("dex-sell-next-dest");
+  const send = page.getByTestId("dex-sell-confirm");
+  const summary = page.getByTestId("dex-sell-summary-line");
+  await amount.fill("0");
+  await expect(next).toBeDisabled();
+  await amount.fill("100000");
+  await expect(next).toBeDisabled();
+  await amount.fill("1.5");
+  await expectDestinationPrompt(page);
+  await next.click();
+  await expect(page.getByTestId("dex-sell-next-review")).toBeDisabled();
+  await page.getByTestId("dex-sell-address").fill(stellarAccount);
+  await page.getByTestId("dex-sell-next-review").click();
+  await expect(summary).toContainText("1.5 DASH");
+  await expect(send).toBeEnabled();
+
+  await page.getByTestId("dex-sell-review").getByRole("button", { name: "Amount", exact: true }).click();
+  await expect(amount).toHaveValue("1.5");
+  await expect(page.getByTestId("dex-sell-dry-quote")).toContainText("USDC");
+  await expect(page.getByTestId("dex-sell-max")).toBeEnabled();
+  await amount.fill("1.25");
+  await expect(page.getByTestId("dex-sell-dry-quote")).toContainText("≈");
+  await next.click();
+  await page.getByTestId("dex-sell-address").fill("GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN");
+  const release = await page.evaluateHandle(() => window.__dwFixture!.hold("dex_quote"));
+  await page.getByTestId("dex-sell-next-review").click();
+  await expect(page.getByTestId("dex-sell-quoting")).toBeVisible();
+  await expect(summary).toHaveCount(0);
+  await expect(send).toBeDisabled();
+  await release.evaluate((done) => done());
+  await release.dispose();
+  await expect(summary).toContainText("1.25 DASH");
+  await expect(page.getByTestId("dex-sell-dest-shown")).toHaveText("GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN");
+  await expect(send).toBeEnabled();
+});
+
+test("Stellar USDC checks a fixed receive amount against the balance on Review", async ({ page }) => {
+  await openStellarSell(page);
+  await page.getByTestId("dex-sell-unit-asset").click();
+  await page.getByTestId("dex-sell-amount").fill("100000");
+  await expectDestinationPrompt(page, "DASH");
+  await page.getByTestId("dex-sell-next-dest").click();
+  await page.getByTestId("dex-sell-address").fill(stellarAccount);
+  await page.getByTestId("dex-sell-next-review").click();
+  await expect(page.getByTestId("dex-sell-summary-line")).toContainText("100000 USDC");
+  await expect(page.getByTestId("dex-sell-review").getByRole("alert")).toContainText(/balance|insufficient funds/i);
+  await expect(page.getByTestId("dex-sell-confirm")).toBeDisabled();
+});
+
+test("Stellar USDC shows a live minimum and lets the user correct the amount", async ({ page }) => {
+  await openStellarSell(page);
+  await page.getByTestId("dex-sell-amount").fill("0.001");
+  await expectDestinationPrompt(page);
+  await page.getByTestId("dex-sell-next-dest").click();
+  await page.getByTestId("dex-sell-address").fill(stellarAccount);
+  await page.evaluate(() => window.__dwFixture!.fail("dex_quote", "dexSellLimit"));
+  await page.getByTestId("dex-sell-next-review").click();
+  const review = page.getByTestId("dex-sell-review");
+  await expect(review.getByRole("alert")).toContainText(/swap minimum is 0\.0020* DASH/);
+  await expect(page.getByTestId("dex-sell-confirm")).toBeDisabled();
+  await page.evaluate(() => window.__dwFixture!.fail("dex_quote", null));
+  await review.getByRole("button", { name: "Amount", exact: true }).click();
+  await expect(page.getByTestId("dex-sell-amount")).toHaveValue("0.001");
+  await page.getByTestId("dex-sell-amount").fill("1");
+  await expect(page.getByTestId("dex-sell-dry-quote")).toContainText("USDC");
+});
+
+for (const chain of ["XRP", "STELLAR"] as const) {
+  test(`A ${chain} destination can get a fresh quote without retyping`, async ({ page }) => {
+    const xrp = chain === "XRP";
+    const address = xrp ? "rEb8TK3gBgk5auZkwc6sHnwrGVJH8DuaLh" : stellarAccount;
+    const reason = xrp ? "No quote for this XRP address. It may need a destination tag, which swaps can't send."
+      : "This Stellar address can't receive USDC yet. Add USDC in its wallet first.";
+    const warning = page.getByText(xrp ? "This XRP address may need a destination tag, which swaps can't send." : reason, { exact: true });
+    if (xrp) {
+      await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
+      await page.getByTestId("sidebar-swap").click();
+      await page.getByTestId("dex-start-sell").click();
+      await chooseCoin(page, "dex-asset-XRP.XRP");
+    } else await openStellarSell(page);
+    const next = page.getByTestId("dex-sell-next-dest");
+    const review = page.getByTestId("dex-sell-next-review");
+    const back = page.getByTestId("dex-sell-flow").getByRole("button", { name: "Back", exact: true });
+    const estimate = page.getByTestId("dex-sell-dry-quote");
+    await page.getByTestId("dex-sell-amount").fill("1.5");
+    if (xrp) await expect(estimate).toContainText("≈");
+    await next.click();
+    await page.getByTestId("dex-sell-address").fill(address);
+    await page.evaluate((text) => { window.__dwFixture!.world.dexAddressRefusal = text; }, reason);
+    if (xrp) {
+      await back.click();
+      await expect(estimate).toContainText("≈");
+      await next.click();
+    } else {
+      await review.click();
+      await expect(warning).toBeVisible();
+      await expect(page.getByTestId("dex-sell-confirm")).toBeDisabled();
+      await back.click();
+      await back.click();
+      await expect(page.getByTestId("dex-sell-amount")).toHaveValue("1.5");
+      await expectDestinationPrompt(page);
+      await next.click();
+      await expect(page.getByTestId("dex-sell-address")).toHaveValue(address);
+    }
+    await expect(warning).toBeVisible();
+    await expect(review).toBeEnabled();
+    await page.evaluate(() => { delete window.__dwFixture!.world.dexAddressRefusal; });
+    await review.click();
+    await expect(page.getByTestId("dex-sell-summary-line")).toBeVisible();
+    await back.click();
+    await expect(page.getByTestId("dex-sell-address")).toHaveValue(address);
+    await expect(warning).toHaveCount(0);
+  });
+}
+
+test("Buy retries the same refund address and clears its refusal on a coin change", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
+  await page.getByTestId("sidebar-swap").click();
+  await page.getByTestId("dex-start-buy").click();
+  await chooseCoin(page, ETH_USDC, "usdc");
+  const address = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045";
+  const create = page.getByTestId("dex-buy-create-order");
+  const next = page.getByTestId("dex-buy-next-refund");
+  const warning = page.getByText("The refund address isn't a valid Ethereum address. Check it and try again.", { exact: true });
+  await page.getByTestId("dex-buy-amount").fill("5");
+  await next.click();
+  await page.getByTestId("dex-buy-refund").fill(address);
+  await page.evaluate(() => {
+    window.__dwFixture!.world.dexAddressRefusal = "That refund address isn't a valid Ethereum address. Check it and try again.";
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const calls = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "dex_quote").length);
+    const before = await calls();
+    await create.click();
+    await expect.poll(calls).toBe(before + 1);
+    await expect(warning).toBeVisible();
+    await expect(create).toBeEnabled();
+  }
+  await page.getByTestId("dex-buy-flow").getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page.getByTestId("dex-buy-dry-quote")).toContainText("≈");
+  await page.evaluate(() => { delete window.__dwFixture!.world.dexAddressRefusal; });
+  await chooseCoin(page, ARB_USDC, "usdc");
+  await page.getByTestId("dex-buy-amount").fill("5");
+  await next.click();
+  await expect(page.getByTestId("dex-buy-refund")).toHaveValue(address);
+  await expect(warning).toHaveCount(0);
+  await create.click();
+  await expect(page.getByTestId("dex-buy-deposit")).toBeVisible();
+});
+
 for (const theme of FUNCTIONAL_THEMES) {
   test(`A failed status refresh clears once a later status check succeeds (${theme})`, async ({ page }) => {
     await page.clock.install();
