@@ -25,6 +25,8 @@ export interface AmountText {
   setText: (text: string) => void;
   /** Duffs once parsed; `undefined` while empty or unread, `null` when not an amount. */
   duffs: number | null | undefined;
+  /** `duffs` is of this text, not of one before it. */
+  settled: boolean;
 }
 
 export interface FiatEntry {
@@ -107,13 +109,13 @@ export function useFiatEntry(shown: Display, amount: AmountText): FiatEntry {
   }, [fresh?.price]);
 
   const worth = (rate: { price: string; currency: string }) => {
-    const minor = typeof amount.duffs === "number" && amount.duffs > 0 ? duffsToMinor(amount.duffs, rate.price, rate.currency) : null;
+    const minor = amount.settled && typeof amount.duffs === "number" && amount.duffs > 0 ? duffsToMinor(amount.duffs, rate.price, rate.currency) : null;
     return minor === null ? "" : minorToPlain(minor, rate.currency);
   };
-  // Switched before the engine had read the DASH typed: its value follows.
+  // What the field shows of the DASH typed follows it, also once the engine has read it, until the user types here.
   useEffect(() => {
-    if (active && !typed.current && fresh && fiatText === "" && amount.text === wrote.current) setFiatText(worth(fresh));
-  }, [active, amount.duffs]);
+    if (active && !typed.current && fresh && amount.text === wrote.current) setFiatText(worth(fresh));
+  }, [active, amount.duffs, amount.settled, fresh?.price]);
 
   const flip = () => {
     setNote(null);

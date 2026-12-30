@@ -83,3 +83,23 @@ for (const lang of ["de", "ru", "fr", "ar"])
     expect(Math.min(a.x, b.x)).toBeGreaterThanOrEqual(0);
     expect(Math.max(a.x + a.width, b.x + b.width)).toBeLessThanOrEqual(360);
   });
+
+for (const form of FORMS.filter((f) => f.currency === "EUR"))
+  test(`${form.name}: a DASH amount only shown in EUR stays that amount without a price, and the user can go on`, async ({ page }, info) => {
+    await openPhone(page, "fiat", "light", "", os(info.project.name));
+    await page.evaluate(() => (window as unknown as { __TAURI_INTERNALS__: { invoke(c: string, a: unknown): Promise<unknown> } }).__TAURI_INTERNALS__.invoke("set_rates_settings", { settings: { enabled: true, currency: "EUR", disclosed: true } }));
+    await page.getByTestId("tab-money").tap();
+    await form.go(page);
+    await expect(page.getByTestId("amount-keypad")).toBeVisible();
+    await settle(page);
+    const amount = page.getByTestId(form.id);
+    for (const key of ["0", "point", "2", "5"]) await page.getByTestId(`amount-key-${key}`).tap();
+    await expect(amount).toHaveValue("0.25");
+    await page.getByTestId(form.toFiat).tap();
+    await expect(amount).not.toHaveValue("0.25");
+    const euros = await amount.inputValue();
+    await lose(page);
+    await expect(amount).toHaveValue(euros);
+    await expect(page.getByTestId(`${form.id}-other`)).toContainText("0.25 DASH");
+    await expect(page.getByTestId(form.next)).toBeEnabled();
+  });

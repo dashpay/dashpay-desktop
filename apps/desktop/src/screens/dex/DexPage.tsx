@@ -43,7 +43,7 @@ import { pendingShortfall } from "../../format/spendable";
 import { t as tNow, useT, type Translate } from "../../i18n";
 import { Page } from "../Routes";
 import { ConfirmSheet } from "../pay/ConfirmSheet";
-import { ExternalAmountFields, useDenominationSwitch, useExternalUnits } from "../pay/ExternalAmountFields";
+import { ExternalAmountFields, useDenominationSwitch, useExternalUnits, useShownPricing } from "../pay/ExternalAmountFields";
 import { buildExternalPricing, duffsToUnitInput, fiatAmountToDuffs, formatExternalSecondary, type ExternalUnit } from "../pay/externalAmount";
 import { draftSpec, FormField, useEstimate, useMaxOrigin, usePaySheets } from "../pay/form";
 import { FromStep } from "../pay/PayFromBalance";
@@ -1163,8 +1163,9 @@ export function SellFlow({
   // A field in fiat keeps its currency, with or without a price: never another unit under what is typed there.
   const pricing = buildExternalPricing({ fiat: useFiat(), catalog: useDexAssets(walletId).data, asset, assetSymbol: asset?.symbol ?? "", discreet, held: unit === "fiat" ? fiatInput.currency : null });
   const { fiatPrice } = pricing;
-  // Past the amount's step it is the DASH it was converted to there.
-  const unpriced = step === "amount" && unit === "fiat" && !fiatPrice;
+  const shownPricing = useShownPricing(pricing);
+  // A DASH amount only shown in it needs no price. Past the amount's step it is the DASH it was converted to there.
+  const unpriced = step === "amount" && unit === "fiat" && !fiatPrice && (fiatInput.text !== null || dashStringToDuffs(amountText) === null);
   const typedFiat = step === "amount" && unit === "fiat" && fiatPrice && fiatInput.text !== null
     ? fiatAmountToDuffs(fiatInput.text, fiatPrice, fiatInput.currency) : null;
   const converted = typedFiat === null ? (unpriced && fiatInput.text !== null ? "" : null) : typedFiat.kind === "ok" ? duffsToDashString(typedFiat.duffs) : "";
@@ -1181,7 +1182,7 @@ export function SellFlow({
   const duffs = exactOutput ? null : dashStringToDuffs(amountText);
   const debouncedAmount = useDebounced(amountText.trim(), 350);
   const isMaxInput = !exactOutput && maxInput?.text === amountText;
-  const fiatText = fiatInput.text ?? (unit !== "fiat" || duffs === null ? "" : duffsToUnitInput(duffs, "fiat", dash, pricing, isMaxInput ? "floor" : "round"));
+  const fiatText = fiatInput.text ?? (unit !== "fiat" || duffs === null ? "" : duffsToUnitInput(duffs, "fiat", dash, shownPricing, isMaxInput ? "floor" : "round"));
   if (unit === "fiat" && fiatPrice && duffs !== null && fiatInput.text === null && !fiatText) setUnit("dash");
   const amountForQuote = isMaxInput ? amountText : debouncedAmount;
   const addrError = asset ? validateDexAddress(asset.chain, destAddress) : null;

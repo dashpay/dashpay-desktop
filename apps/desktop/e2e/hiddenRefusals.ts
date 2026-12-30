@@ -150,9 +150,14 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
       if (phone) {
         await page.getByTestId("compact-title").tap();
         await page.getByTestId("pay-from-fold").tap();
-      } else await expect(page.getByTestId("pay-shielded-memo")).toBeVisible();
-      await page.getByTestId("pay-from-shielded").click();
-      if (phone) await page.getByTestId("pay-amount").tap();
+        await page.getByTestId("pay-from-shielded").tap();
+        await expect(page.getByTestId("pay-from-fold-sheet")).toHaveCount(0);
+        await expect(page.getByTestId("pay-from-fold")).toContainText("Shielded");
+        await page.getByTestId("pay-amount").tap();
+      } else {
+        await page.getByTestId("pay-from-shielded").getByRole("radio").check();
+        await expect(page.getByTestId("pay-shielded-memo")).toBeVisible();
+      }
       await page.getByTestId("pay-max").click();
       await expect(page.getByTestId("pay-amount")).toHaveValue(mask);
       if (!phone) await expect(page.getByTestId("pay-total")).toContainText(mask);
