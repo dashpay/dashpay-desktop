@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { CORE_TO_PLATFORM_STAGES, PLATFORM_TO_CORE_STAGES, RESUME_PLATFORM_FUND_STAGES } from "../src/transfer/progress";
 import { armed, authorize, finishFromBalance, fixtureUrl, fontsReady, openTransfer, pressAsItShows, trackPageErrors } from "./helpers";
-import { amountsInClear, breakdownInPlace, callsOf, FEE_ON_NEXT_STEP, hold, lastGrant, moveProgressAt, reconciles, release, TRANSFER_STATES } from "./transfer";
+import { amountsInClear, breakdownInPlace, callsOf, FEE_IN_CLEAR, FEE_ON_NEXT_STEP, hold, lastGrant, moveProgressAt, reconciles, release, TRANSFER_STATES } from "./transfer";
 
 /** A Shielded address of the fixture's network, for Pay from Shielded. */
 const SHIELDED_TO = "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2";
@@ -541,10 +541,29 @@ test.describe("Transfer quotes", () => {
     expect(await callsOf(page, "platform_fund_quote")).toBe(1);
   });
 
-  test("discreet mode: no amount shows in clear on any route, Max's fill and the whole balance included", async ({ page }) => {
+  test("discreet mode keeps typed amounts and fees readable, but masks Max until review", async ({ page }) => {
     await open(page, "funded");
     await page.getByTestId("toolbar-discreet").click();
-    for (const route of ["coreToShielded", "coreToPlatform", "shieldedToCore", "platformToShielded", "platformToCore"] as const) {
+
+    await openTransfer(page, "coreToShielded");
+    await page.getByTestId("transfer-amount").fill("0.01");
+    await expect(page.getByTestId("transfer-amount")).toHaveValue("0.01");
+    await expect(page.getByTestId("transfer-fee")).not.toContainText("#");
+    await expect(page.getByTestId("transfer-to")).toContainText("+0.00");
+    await page.getByTestId("transfer-amount").clear();
+    await page.getByTestId("transfer-max").click();
+    await expect(page.getByTestId("transfer-amount")).toHaveValue(/^[#.,]+$/);
+    await expect(page.getByTestId("transfer-fee")).toHaveText(/Fee about [^#]+ · You receive about #\.##/);
+    await expect(page.getByTestId("transfer-to")).toContainText("+#.##");
+    expect(await amountsInClear(page, FEE_IN_CLEAR)).toEqual([]);
+    await page.getByTestId("transfer-continue").click();
+    await expect(page.getByTestId("shielded-quote")).toContainText(/\d[.,]\d/);
+    await expect(page.getByTestId("shielded-quote")).not.toContainText("#.##");
+    await page.getByTestId("shielded-back").click();
+    await page.getByTestId("transfer-cancel").click();
+    await expect(page.getByTestId("transfer-sheet")).toHaveCount(0);
+
+    for (const route of ["coreToPlatform", "shieldedToCore", "platformToShielded", "platformToCore"] as const) {
       await openTransfer(page, route);
       if (route === "platformToCore") await expect(page.getByTestId("transfer-fee")).toHaveText(/^Fee about /);
       else {
@@ -552,7 +571,7 @@ test.describe("Transfer quotes", () => {
         await expect(page.getByTestId("transfer-continue")).toBeEnabled();
         await expect(page.getByTestId("transfer-amount")).toHaveValue(/^[#.,]+$/);
       }
-      expect(await amountsInClear(page), route).toEqual([]);
+      expect(await amountsInClear(page, FEE_IN_CLEAR), route).toEqual([]);
       await page.getByTestId("transfer-cancel").click();
       await expect(page.getByTestId("transfer-sheet")).toHaveCount(0);
     }

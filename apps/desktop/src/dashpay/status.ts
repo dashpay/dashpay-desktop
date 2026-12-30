@@ -103,6 +103,7 @@ export interface StatusInputs {
   registration: RegistrationStatus | undefined;
   lock: LockStateName | undefined;
   deviceUnlocked?: boolean;
+  syncing?: boolean;
   /** Sync progress (0–100) while syncing, else `null`. */
   syncPercent: number | null;
   /** The Dash network does not run, and DashPay looks again only while it does. */
@@ -759,6 +760,7 @@ export function joinModel(
   }
   // The credits cards are My Profile's business: the Join page says the user has joined.
   const c = homeCard(i);
+  if (i.syncing && c?.state === "notStarted") return { kind: "card", card: lookingCard() };
   if (c && c.state !== "lowCredits" && c.state !== "emptyCredits") return { kind: "card", card: c };
   // Unread: the intro alone, its button held until the status says.
   if (!s || whyUnread(i)) return { kind: "join", shortfall: null, waiting: true, open: null };

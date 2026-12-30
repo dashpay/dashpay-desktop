@@ -271,11 +271,12 @@ export function combineResultText(r: MixedCoinsSweepResult, amount: (duffs: numb
 const STOP_RETRIES = 20;
 const STOP_RETRY_MS = 250;
 
-/** The outcome of a move that ran: complete, partial, or with a chunk of unknown outcome. */
-export function resultText(r: MixedCoinsSweepResult, amount: (duffs: number) => string): { title: string; text: string; kind: "done" | "partial" | "unknown" } {
+/** The outcome of a move that ran: complete, partial, or with a chunk of unknown outcome. `balance` says what didn't
+ * move, which discreet mode hides. */
+export function resultText(r: MixedCoinsSweepResult, amount: (duffs: number) => string, balance = amount): { title: string; text: string; kind: "done" | "partial" | "unknown" } {
   if (r.failureCode === null) return { kind: "done", title: MOVE_COPY.done.title, text: MOVE_COPY.done.text(amount(r.received), amount(r.fee)) };
   if (r.unknownTxid !== null) return { kind: "unknown", title: MOVE_COPY.partial.title, text: MOVE_COPY.unknown };
-  return { kind: "partial", title: MOVE_COPY.partial.title, text: MOVE_COPY.partial.text(amount(r.received), amount(r.fee), amount(r.remaining)) };
+  return { kind: "partial", title: MOVE_COPY.partial.title, text: MOVE_COPY.partial.text(amount(r.received), amount(r.fee), balance(r.remaining)) };
 }
 
 /** The move card shows while the CoinJoin account holds a free coin, mixed or not (collaterals, change, a
@@ -637,10 +638,10 @@ export const RETURN_COPY = {
 export type ReturnStep = "plan" | "confirm" | "mixing" | "running" | "done" | "refused";
 
 /** The outcome of a Return to Core run: complete, partial, or with a chunk of unknown outcome. */
-export function returnResultText(r: MixedCoinsSweepResult, amount: (duffs: number) => string): { title: string; text: string; kind: "done" | "partial" | "unknown" } {
+export function returnResultText(r: MixedCoinsSweepResult, amount: (duffs: number) => string, balance = amount): { title: string; text: string; kind: "done" | "partial" | "unknown" } {
   if (r.failureCode === null) return { kind: "done", title: RETURN_COPY.done.title, text: RETURN_COPY.done.text(amount(r.received), amount(r.fee)) };
   if (r.unknownTxid !== null) return { kind: "unknown", title: RETURN_COPY.partial.title, text: MOVE_COPY.unknown };
-  return { kind: "partial", title: RETURN_COPY.partial.title, text: RETURN_COPY.partial.text(amount(r.received), amount(r.fee), amount(r.remaining)) };
+  return { kind: "partial", title: RETURN_COPY.partial.title, text: RETURN_COPY.partial.text(amount(r.received), amount(r.fee), balance(r.remaining)) };
 }
 
 /** A Return to Core refusal, by code. */

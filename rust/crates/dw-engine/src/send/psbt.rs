@@ -5,13 +5,11 @@
 //! knows (which scripts are its own, their derivation paths, the previous
 //! transactions) and the grant and broadcast rules of the send flow.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::str::FromStr;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use rand::seq::SliceRandom;
 
-use dashcore::consensus::encode::serialize_hex;
 use dashcore::{Address, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid};
 use dw_psbt::{InputData, KeyPaths, PartiallySignedTransaction, Status};
 use dw_vault::VaultError;
@@ -21,6 +19,7 @@ use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use platform_wallet::broadcaster::{BroadcastError, SpvBroadcaster, TransactionBroadcaster};
 
 use super::{ChangeTarget, TxDraft, check_against_plan, reason_means_no_peers, vault_failure};
+use crate::tx_actions::SentAgain;
 use crate::{EngineError, NetworkSession, WalletId};
 
 mod hardware;
@@ -40,90 +39,43 @@ pub(crate) trait PsbtBroadcaster: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Txid, BroadcastError>> + Send>>;
 }
 
-/// Writes `wallet_id`'s durable sent mark (`sent:`, `senttx:`, `sentin:`) for
-/// `txid` before `broadcast_psbt` hands the transaction to peers, matching
-/// [`TxDraft::mark_sent`](super::TxDraft). Returns whether a mark for `txid`
-/// was already present before this write.
-async fn write_psbt_sent_mark(
-    session: &NetworkSession,
-    wallet_id: WalletId,
-    txid: Txid,
-    tx_hex: String,
-    own_inputs: Vec<(OutPoint, u64, String)>,
-) -> Result<bool, EngineError> {
-    let scope = wallet_id.to_string();
-    let keys = [
-        format!("{}{txid}", crate::tx_actions::SENT_PREFIX),
-        format!("{}{txid}", crate::tx_actions::SENT_TX_PREFIX),
-        format!("{}{txid}", crate::tx_actions::SENT_IN_PREFIX),
-    ];
-    let coins = own_inputs
-        .iter()
-        .map(|(o, _, _)| o.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
-    let inputs = own_inputs
-        .iter()
-        .map(|(o, v, a)| format!("{o} {v} {a}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let ours: HashSet<OutPoint> = own_inputs.iter().map(|(o, _, _)| *o).collect();
-    session
-        .appdb_op(move |db| {
-            let already_marked = db.setting_lossy(&scope, &keys[0])?.is_some()
-                || db.setting_lossy(&scope, &keys[1])?.is_some();
-            let merged = |key: &str, new: &str| {
-                let old = db.setting_lossy(&scope, key)?.unwrap_or_default();
-                let kept = (old.split(',')).filter(|e| {
-                    let outpoint = e.split(' ').next().and_then(|o| OutPoint::from_str(o).ok());
-                    outpoint.is_some_and(|o| ours.contains(&o))
-                });
-                let all: BTreeSet<&str> = (new.split(',').chain(kept))
-                    .filter(|e| !e.is_empty())
-                    .collect();
-                Ok::<_, dw_appdb::AppDbError>(all.into_iter().collect::<Vec<_>>().join(","))
-            };
-            let coins = merged(&keys[0], &coins)?;
-            let inputs = merged(&keys[2], &inputs)?;
-            let writes = [
-                (keys[0].as_str(), Some(coins.as_str())),
-                (keys[1].as_str(), Some(tx_hex.as_str())),
-                (keys[2].as_str(), Some(inputs.as_str())),
-            ];
-            db.set_settings_durable(&scope, &writes)?;
-            Ok(already_marked)
-        })
-        .await
+/// A wallet of a PSBT that is sent, once its durable sent mark is written.
+struct Marked {
+    wallet: WalletId,
+    /// Its marks stay whatever comes: it had one, or a load claimed its coins from one.
+    keep: bool,
+    /// The same payment, abandoned before.
+    again: Option<SentAgain>,
 }
 
-/// Drops `wallet_id`'s durable sent mark (`sent:`, `senttx:`, `sentin:`) for
-/// `txid` when a PSBT broadcast never reached peers.
-async fn drop_psbt_sent_mark(session: &NetworkSession, wallet_id: WalletId, txid: Txid) -> bool {
-    let scope = wallet_id.to_string();
-    let keys = [
-        format!("{}{txid}", crate::tx_actions::SENT_PREFIX),
-        format!("{}{txid}", crate::tx_actions::SENT_TX_PREFIX),
-        format!("{}{txid}", crate::tx_actions::SENT_IN_PREFIX),
-    ];
-    let dropped = session
-        .appdb_op(move |db| {
-            let writes = [
-                (keys[0].as_str(), None),
-                (keys[1].as_str(), None),
-                (keys[2].as_str(), None),
-            ];
-            db.set_settings_durable(&scope, &writes)
-        })
-        .await;
-    if let Err(e) = &dropped {
-        tracing::warn!(
-            wallet = %wallet_id,
-            %txid,
-            error = %e,
-            "could not drop a PSBT broadcast's sent mark: from the next start it holds the inputs and lists the transaction pending"
-        );
+impl Marked {
+    /// Drops the sent mark of `txid` when the broadcast never reached peers, or puts back what
+    /// was there before. Returns whether the marks are as they should be.
+    async fn undo(&self, session: &NetworkSession, txid: Txid) -> bool {
+        if self.keep && self.again.is_none() {
+            return true;
+        }
+        let writes = match &self.again {
+            Some(again) => again.before.clone(),
+            None => [
+                crate::tx_actions::SENT_PREFIX,
+                crate::tx_actions::SENT_TX_PREFIX,
+                crate::tx_actions::SENT_IN_PREFIX,
+            ]
+            .map(|prefix| (format!("{prefix}{txid}"), None))
+            .into(),
+        };
+        let undone = session.write_settings(self.wallet, writes).await;
+        if let Err(e) = &undone {
+            tracing::warn!(
+                wallet = %self.wallet,
+                %txid,
+                error = %e,
+                "could not drop a PSBT broadcast's sent mark: from the next start it holds the inputs and lists the transaction pending"
+            );
+        }
+        undone.is_ok()
     }
-    dropped.is_ok()
 }
 
 /// Refuses `tx` when it spends a `held` input: one of an asset lock the
@@ -962,27 +914,33 @@ impl NetworkSession {
             // fence before the transaction can reach peers, matching
             // `TxDraft::mark_sent`.
             let txid = tx.txid();
-            let tx_hex = serialize_hex(&tx);
-            let mut marked: Vec<(WalletId, bool)> = Vec::with_capacity(owning.len());
+            let mut marked: Vec<Marked> = Vec::with_capacity(owning.len());
             for (id, _, own_inputs, _) in &owning {
-                match write_psbt_sent_mark(&this, *id, txid, tx_hex.clone(), own_inputs.clone())
-                    .await
-                {
-                    Ok(already_marked) => {
-                        let claimed = this
-                            .hub
-                            .history
+                let own = (own_inputs.iter().cloned())
+                    .map(|(coin, value, address)| (coin, Some((value, address))))
+                    .collect();
+                let failed = match this.store_sent(*id, tx.clone(), own, false).await {
+                    Ok((before, again, written)) => {
+                        let claimed = (this.hub.history)
                             .read_wallet(id, |h| h.claimed_at_load.contains(&txid));
-                        marked.push((*id, already_marked || claimed));
-                    }
-                    Err(e) => {
-                        for (prev_id, keep) in marked {
-                            if !keep {
-                                drop_psbt_sent_mark(&this, prev_id, txid).await;
-                            }
+                        // An abandoned one can be stored as sent although that failed.
+                        if written.is_ok() || again.is_some() {
+                            let keep = before || claimed;
+                            marked.push(Marked { wallet: *id, keep, again });
                         }
-                        return Err(e);
+                        written.err()
                     }
+                    Err(e) => Some(e),
+                };
+                if let Some(e) = failed {
+                    for m in marked {
+                        if !m.undo(&this, txid).await
+                            && let Some(again) = m.again
+                        {
+                            this.hold_until_a_start(m.wallet, again, false).await;
+                        }
+                    }
+                    return Err(e);
                 }
             }
             let broadcast_result = {
@@ -1004,9 +962,12 @@ impl NetworkSession {
                 }
                 Err(BroadcastError::Rejected { reason }) => {
                     let mut drop_failed = false;
-                    for (id, keep) in marked {
-                        if !keep && !drop_psbt_sent_mark(&this, id, txid).await {
+                    for m in marked {
+                        if !m.undo(&this, txid).await {
                             drop_failed = true;
+                            if let Some(again) = m.again {
+                                this.hold_until_a_start(m.wallet, again, true).await;
+                            }
                         }
                     }
                     if drop_failed {
@@ -1021,6 +982,11 @@ impl NetworkSession {
                 }
             };
             this.hub.note_announced(txid);
+            for m in marked {
+                if let Some(again) = m.again {
+                    this.waits_again(m.wallet, again).await;
+                }
+            }
             if let Some((wallet, payment)) = payment
                 && let Err(e) = this.save_send_metadata(wallet, txid.to_string(), &payment.records, payment.policy).await
             {
