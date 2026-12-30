@@ -1307,7 +1307,7 @@ export function Pay({
     sheets.dismissNotice();
     // With its fee taken out of an amount another balance helps to pay, what is signed is the payment less it.
     const paid = (estimate.data as FundedEstimate).reviewed ?? spec;
-    sheets.review(confirmedOf(paid.recipient, estimate.data, paid.change, paid.more), { ...paid, acceptEarlier, spared: earlier.spared }, contact === null && (from === "psbt" || unsignedOnly));
+    sheets.review(confirmedOf(paid.recipient, estimate.data, paid.change, paid.more), { ...paid, acceptEarlier, spared: ownRead ? earlier.spared : [] }, contact === null && (from === "psbt" || unsignedOnly));
   };
   const review = (from: "review" | "psbt") => {
     if (hasDuplicateAddress()) {
