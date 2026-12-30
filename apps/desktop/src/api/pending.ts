@@ -38,9 +38,11 @@ export function coreMaxRefusal(e: unknown, max: boolean, duffs: (d: number) => s
     case "coins_changed":
       return t("transfer.maxChanged");
     case "coins_locked":
-      if (!max) return null;
       if (data?.kind === "reason") {
         if (data.reason === "reserved") return t("transfer.maxReserved");
+      }
+      if (!max) return null;
+      if (data?.kind === "reason") {
         if (data.reason === "masternode") return t("transfer.maxMasternode");
         if (data.reason === "dust") return t("transfer.maxDust");
         if (data.reason === "denomination") return t("transfer.maxDenomination");
