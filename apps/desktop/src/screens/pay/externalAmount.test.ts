@@ -102,6 +102,18 @@ describe("externalAmount", () => {
     expect(p3.fiatPrice).toBeNull();
   });
 
+  it("keeps the currency a field is in, with no price rather than another currency's", () => {
+    const of = (held: string | null, fiat = FIAT_FRESH) => {
+      const { fiatCurrency, fiatPrice } = buildExternalPricing({ fiat, catalog: CATALOG, asset: USDC, assetSymbol: "USDC", discreet: false, held });
+      return [fiatCurrency, fiatPrice];
+    };
+    expect(of("EUR")).toEqual(["EUR", null]);
+    expect(of("USD", FIAT_OFF)).toEqual(["USD", "32.5"]);
+    expect(of(null)).toEqual(["USD", "32.50"]);
+    const euros = { ...FIAT_OFF, view: { ...FIAT_OFF.view!, settings: { ...FIAT_OFF.view!.settings, currency: "EUR" } } } as typeof FIAT_OFF;
+    expect(of(null, euros)).toEqual(["EUR", null]);
+  });
+
   it("parses leading-decimal, 18-decimal ETH, and standard asset amounts and enforces asset decimal precision", () => {
     expect(parseAssetAmount("", 6)).toEqual({ kind: "empty" });
     expect(parseAssetAmount(".5", 6)).toEqual({ kind: "ok", value: 0.5, normalized: "0.5" });

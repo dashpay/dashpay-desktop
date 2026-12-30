@@ -16,7 +16,7 @@ import { AmountInput, useKeepsKeypad } from "../../components/AmountInput";
 import { AmountText, DashButton, Glyph, drawsGlyph } from "../../components/basics";
 import { InfoTip } from "../../components/InfoTip";
 import { SwitchInput } from "../../components/adaptive";
-import { ENTRY_TEXT, FiatSecondary, FiatToggle, useFiatEntry } from "../../fiat/entry";
+import { fiatErrorLine, FiatSecondary, FiatToggle, useFiatEntry } from "../../fiat/entry";
 import { fieldAmount, type useDisplay } from "../../format/display";
 import { pendingShortfall } from "../../format/spendable";
 import { useT, t } from "../../i18n";
@@ -373,7 +373,7 @@ export function amountFieldLine(duffs: number | null | undefined, unit: string, 
  * the field, the estimate, Max): one line, its hint under Options. */
 export function amountLineOf(shown: Shown, amount: ReturnType<typeof usePayAmount>, estimate: AmountLine | null, max: { error: string | null; line: AmountLine | null }): AmountLine | null {
   const { fiat } = amount;
-  if (fiat.error) return { line: fiat.error === ENTRY_TEXT.tooLarge ? t("pay.amountLine.tooLargeToConvert") : t("pay.amountLine.enterInCurrency", { currency: fiat.currency ?? "" }) };
+  if (fiat.error) return { line: fiatErrorLine(fiat)! };
   const field = amount.error ? amountFieldLine(amount.duffs, shown.name, amount.text) : null;
   if (field) return { line: field };
   if (amount.error) return { line: amount.error };
@@ -854,7 +854,10 @@ export function PhoneAmountRow({
       )}
       <div className="ph-amount-sub amount-switch-line" id={said ? undefined : `${id}-sub`}>
         {said ? (
-          <OneLineRefusal said={said} id={`${id}-error`} />
+          <>
+            <OneLineRefusal said={said} id={`${id}-error`} />
+            {fiat.unpriced && <FiatToggle entry={fiat} shown={shown} testId="pay-amount-toggle" />}
+          </>
         ) : (
           <>
             <FiatSecondary entry={fiat} duffs={amount.duffs} testId="pay-amount-other" />

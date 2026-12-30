@@ -1068,6 +1068,9 @@ fn check_domain<E: std::fmt::Debug>(
             ("PlatformError", "SessionOff") => "unavailable".to_string(),
             // A move's last transition under the minimum is a minimum's refusal too.
             ("ShieldedError", "MoveUnderMinimum") => "below_minimum".to_string(),
+            ("CreditsError", "MaxHeld") | ("ShieldedError", "MaxHeld") => {
+                "coins_locked".to_string()
+            }
             (_, v) => snake(v),
         };
         assert_eq!(
@@ -1290,6 +1293,9 @@ fn error_codes_match_the_contract() {
             },
             CreditsError::BelowMinimum { min: 0, max: None },
             CreditsError::CoinsLocked,
+            CreditsError::MaxHeld {
+                reason: MaxHeldReason::UserLocked,
+            },
             CreditsError::TopUpPending {
                 txid: String::new(),
             },
@@ -1338,6 +1344,9 @@ fn error_codes_match_the_contract() {
             },
             ShieldedError::BelowMinimum { min: 0, max: None },
             ShieldedError::CoinsLocked,
+            ShieldedError::MaxHeld {
+                reason: MaxHeldReason::UserLocked,
+            },
             ShieldedError::ShieldPending { txid: s() },
             ShieldedError::TooManyInputs { inputs: 0, max: 0 },
             ShieldedError::TooManyNotes {

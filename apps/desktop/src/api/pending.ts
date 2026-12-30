@@ -60,13 +60,21 @@ export function coreMaxRefusal(e: unknown, max: boolean, duffs: (d: number) => s
     case "coins_changed":
       return t("transfer.maxChanged");
     case "coins_locked":
-      return max ? t("transfer.maxLocked") : null;
+      if (!max) return null;
+      if (data?.kind === "reason") {
+        if (data.reason === "reserved") return t("transfer.maxReserved");
+        if (data.reason === "masternode") return t("transfer.maxMasternode");
+        if (data.reason === "dust") return t("transfer.maxDust");
+        if (data.reason === "denomination") return t("transfer.maxDenomination");
+        if (data.reason === "unavailable") return t("transfer.maxUnavailable");
+      }
+      return t("transfer.maxLocked");
     case "too_many_inputs":
       return max && data?.kind === "number" ? t("transfer.maxTooMany", { count: String(data.value) }) : null;
     case "below_minimum":
       if (!max || data?.kind !== "maxMinimum") return null;
       if (data.duffs > 0) return t("transfer.maxBelowMinimum", { amount: mask ?? duffs(data.duffs), min: duffs(data.min) });
-      if (data.arrivingBlock === "held") return t("transfer.maxLocked");
+      if (data.arrivingBlock === "held") return t("transfer.maxArrivingHeld");
       if (data.arrivingDuffs > 0) {
         const key = data.arrivingClears ? "transfer.maxAllArriving" : data.arrivingBlock === "inputCap" ? "transfer.maxArrivingCantMove" : "transfer.maxArrivingTooSmall";
         return t(key, { arriving: mask ?? duffs(data.arrivingDuffs) });

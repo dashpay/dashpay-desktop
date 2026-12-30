@@ -119,7 +119,13 @@ export const transfer = {
    * of it): what it leaves there, before Confirm. */
   maxArriving: "{arriving} still arriving stays in your Dash wallet. Move it once it confirms.",
   /** Why Max from the Dash wallet can't run. */
-  maxLocked: "Max can't run: some coins in your Dash wallet are locked. Enter an amount instead.",
+  maxLocked: "Max can't run: some coins in your Dash wallet are locked. Unlock them in Coin selection, then try Max again.",
+  maxReserved: "Max can't run: some Dash is held by something unfinished. Finish it or wait, then try Max again.",
+  maxMasternode: "Max can't run: this wallet also holds Dash for a masternode, which Max can't move.",
+  maxDust: "Max can't run: some small coins are kept locked for protection. Unlock them in Coin selection, then try Max again.",
+  maxDenomination: "Max can't run: your Dash wallet holds mixed coins, which Max keeps apart. Enter an amount instead.",
+  maxUnavailable: "Max can't run: some Dash in your wallet is unavailable to this transfer. Enter an amount instead.",
+  maxArrivingHeld: "Max can't run yet: some arriving Dash is held. Try Max again once it confirms.",
   /** `count` is how many coins Max would spend. */
   maxTooMany: "Max needs at most 50 coins; this wallet has {count}. Enter an amount instead.",
   maxMixing: "Max can't run while mixing. Stop mixing first, or enter an amount.",
