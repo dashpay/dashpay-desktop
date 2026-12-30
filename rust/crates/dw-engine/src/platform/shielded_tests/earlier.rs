@@ -1044,6 +1044,33 @@ fn a_payment_to_the_wallet_itself_stops_no_other() {
     }
 }
 
+/// A fundraiser's address (diversifier index 1) is asked about as any other. A payment to the
+/// wallet's own one is a move to itself.
+#[test]
+fn a_fundraisers_address_is_asked_about_as_any_other() {
+    let (own, theirs) = (fundraisers_address_of(7), fundraisers_address_of(9));
+    for (now, asks) in [
+        (SpentRead::Consumed, "shielded.earlier_unconfirmed"),
+        (SpentRead::Unspent, "shielded.earlier_open"),
+    ] {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let at = used_payment_to(&fx, &lib, theirs);
+        lib.spent_reads.lock().unwrap().insert(at, now);
+        assert_eq!(admitted(&fx, &lib, theirs, false), Err(asks));
+    }
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = used_payment_to(&fx, &lib, own);
+    lib.spent_reads
+        .lock()
+        .unwrap()
+        .insert(at, SpentRead::Consumed);
+    assert_eq!(admitted(&fx, &lib, own, false), Ok(()));
+    checked_open(&fx, &lib, &Arc::default());
+    assert_eq!(*lib.settles.lock().unwrap(), [at.txid], "a move of its own");
+}
+
 /// A Finish that fails before it signs says "Couldn't add", and nothing of an
 /// earlier try. If that arrived, it is told before the next payment. Of a
 /// payment that no earlier try can have sent nothing is noted.

@@ -103,6 +103,14 @@ fn address_of(seed: u8) -> OrchardAddress {
     OrchardAddress::from_raw_bytes(&raw).unwrap()
 }
 
+/// That wallet's address for a fundraiser.
+fn fundraisers_address_of(seed: u8) -> OrchardAddress {
+    use crate::platform::shielded_fundraising::FUNDRAISING_INDEX;
+    let keys = OrchardKeySet::from_seed(&[seed; 64], Network::Regtest, 0).unwrap();
+    let raw = keys.address_at(FUNDRAISING_INDEX).to_raw_address_bytes();
+    OrchardAddress::from_raw_bytes(&raw).unwrap()
+}
+
 /// The `n`th address of the wallet's Platform payment account.
 fn own_platform(n: u8) -> PlatformAddress {
     PlatformAddress::P2pkh([n.wrapping_add(0x50); 20])

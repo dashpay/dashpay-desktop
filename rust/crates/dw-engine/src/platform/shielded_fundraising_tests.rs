@@ -329,6 +329,26 @@ fn the_revealed_key_owns_the_fundraising_address() {
     );
 }
 
+/// The library knows the fundraising address as the wallet's own, and nobody else's.
+#[test]
+fn the_fundraising_address_is_the_wallets_own() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let (session, wallet) = unbound_launch_with(&engine, options());
+    assert!(bind(&engine, &session, wallet));
+    let other = OrchardKeySet::from_seed(&[7; 64], dashcore::Network::Regtest, 0).unwrap();
+    let asked = [&wallet_keys(), &other]
+        .map(|keys| keys.address_at(FUNDRAISING_INDEX).to_raw_address_bytes());
+    let own = engine.block_on(pool::on_pool(&session, wallet, move |_, lib| async move {
+        let [mine, theirs] = asked;
+        Ok([
+            pool::ShieldedLib::owns_address(&lib, mine).await,
+            pool::ShieldedLib::owns_address(&lib, theirs).await,
+        ])
+    }));
+    assert_eq!(own.unwrap(), [Some(true), Some(false)]);
+}
+
 /// The address reads from the store's viewing key, and is given only once
 /// the live account owns it: a stored key that is not the bound account's
 /// gives no fundraising address, never one the wallet would not find, and
