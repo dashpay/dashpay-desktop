@@ -3,16 +3,18 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
+use std::time::SystemTime;
 
 use super::*;
 
-const OLD: &[u8] = b"\x7fELF the old app";
+const HEAD: &[u8] = b"\x7fELF\x02\x01\x01\0AI\x02";
+const OLD: &[u8] = b"\x7fELF\x02\x01\x01\0AI\x02 the old app";
 /// The update's size, and where the interrupted writes of it end.
 const SIZE: usize = 4 << 20;
 const CUT: usize = SIZE / 2;
 
 fn new() -> Vec<u8> {
-    let mut bytes = b"\x7fELF".to_vec();
+    let mut bytes = HEAD.to_vec();
     bytes.extend((0..SIZE - bytes.len()).map(|i| i as u8));
     bytes
 }
@@ -24,6 +26,13 @@ fn installed(name: &str) -> (tempfile::TempDir, PathBuf) {
     fs::write(&app, OLD).unwrap();
     fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
     (dir, app)
+}
+
+/// Makes the file at `path` as old as a leftover.
+fn age(path: &Path) {
+    let then = SystemTime::now() - PART_LEFT - Duration::from_secs(60);
+    let file = File::options().write(true).open(path).unwrap();
+    file.set_modified(then).unwrap();
 }
 
 /// `app` is complete, `bytes`, and still executable.
@@ -69,12 +78,35 @@ fn a_linked_app_is_replaced_where_it_is() {
 #[test]
 fn what_is_not_an_appimage_replaces_nothing() {
     let (dir, app) = installed("app.AppImage");
-    for bytes in [b"".as_slice(), b"\x1f\x8b\x08\x00", b"<html>"] {
+    let program = b"\x7fELF\x02\x01\x01\0\0\0\0 a program".as_slice();
+    for bytes in [
+        b"".as_slice(),
+        b"\x1f\x8b\x08\x00",
+        b"<html>",
+        &HEAD[..9],
+        program,
+    ] {
         let e = replace(&app, bytes).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::InvalidData);
     }
     assert_app(&app, OLD);
     assert_eq!(names(dir.path()), ["app.AppImage"]);
+}
+
+#[test]
+fn a_file_that_is_no_appimage_is_never_replaced() {
+    for bytes in [
+        b"".as_slice(),
+        b"my wallet",
+        b"\x7fELF\x02\x01\x01\0\0\0\0 a program",
+    ] {
+        let (dir, file) = installed("wallet.sqlite");
+        fs::write(&file, bytes).unwrap();
+        let e = replace(&file, &new()).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert_app(&file, bytes);
+        assert_eq!(names(dir.path()), ["wallet.sqlite"]);
+    }
 }
 
 #[test]
@@ -170,15 +202,34 @@ fn a_kill_during_the_write_leaves_the_old_app() {
         CUT as u64
     );
 
-    // Files that only look like it stay.
+    // Another copy may be writing one that is still new.
+    replace(&app, &new()).unwrap();
+    assert_app(&app, &new());
+    assert_eq!(names(dir.path()), left);
+
+    // An old one goes; files that only look like it stay.
     let other = format!("{PART_PREFIX}notes.txt");
     fs::write(dir.path().join(&other), b"mine").unwrap();
+    age(&dir.path().join(&other));
+    age(&dir.path().join(part));
     replace(&app, &new()).unwrap();
     assert_app(&app, &new());
     assert_eq!(
         names(dir.path()),
         [OsString::from(other), "app.AppImage".into()]
     );
+}
+
+/// The app itself may have a partial file's name, and be old.
+#[test]
+fn a_failed_write_keeps_an_app_named_like_a_partial_file() {
+    let name = format!("{PART_PREFIX}saved{PART_SUFFIX}");
+    let (dir, app) = installed(&name);
+    age(&app);
+    let ended = replace_with_a_limit(&app, true);
+    assert_eq!(ended.code(), Some(11), "{ended:?}");
+    assert_app(&app, OLD);
+    assert_eq!(names(dir.path()), [name.as_str()]);
 }
 
 #[test]

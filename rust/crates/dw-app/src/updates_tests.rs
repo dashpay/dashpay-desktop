@@ -1990,9 +1990,11 @@ fn the_install_handoff_verifies_in_the_plugin() {
 fn an_appimage_is_replaced_only_by_verified_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("app.AppImage");
-    std::fs::write(&file, b"old").unwrap();
+    let installed = b"\x7fELF\x02\x01\x01\0AI\x02 the 0.1.0 AppImage";
+    let other = b"\x7fELF\x02\x01\x01\0AI\x02 another";
+    std::fs::write(&file, installed).unwrap();
     let old = || {
-        assert_eq!(std::fs::read(&file).unwrap(), b"old");
+        assert_eq!(std::fs::read(&file).unwrap(), installed);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     };
 
@@ -2005,7 +2007,7 @@ fn an_appimage_is_replaced_only_by_verified_bytes() {
         offer: stable_offer(),
         appimage: Some(file.clone()),
     };
-    let e = stable.install(b"\x7fELF other").unwrap_err();
+    let e = stable.install(other).unwrap_err();
     assert_eq!(e.code_str(), "app.update_signature");
     old();
     // The bytes the owner signed reach the step, which wants an AppImage.
@@ -2019,12 +2021,12 @@ fn an_appimage_is_replaced_only_by_verified_bytes() {
 
     let key = TestKey::new();
     let app = app_with_updater(&key.pubkey());
-    let package = b"\x7fELF the 0.2.0 AppImage";
+    let package = b"\x7fELF\x02\x01\x01\0AI\x02 the 0.2.0 AppImage";
     let candidate = CandidateRelease {
         update: offered(&app, feed("0.2.0", &key.sign(package, "0.2.0"))).unwrap(),
         appimage: Some(file.clone()),
     };
-    let e = candidate.install(b"\x7fELF other").unwrap_err();
+    let e = candidate.install(other).unwrap_err();
     assert_eq!(e.code_str(), "app.update_signature");
     old();
     candidate.install(package).unwrap();
