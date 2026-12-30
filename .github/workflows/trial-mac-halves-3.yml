@@ -1,0 +1,195 @@
+# Throwaway: joins the two Mac halves that runs 52729854835 and 52746490275 built on Intel Macs and starts the app on both kinds of
+# Mac. No secret, no environment, read-only token; nothing is published.
+name: Trial of the Mac halves on Intel Macs, third part
+'on':
+  push:
+    branches:
+    - chore/trial-mac-halves-3
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  PROTOC_VERSION: '29.3'
+  LAUNCH_ARGS: --network regtest --no-platform --dapi https://127.0.0.1:1 --window-size 960x640
+jobs:
+  pack:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: fd0564f6a1cbc6c877d2ace000029d9df9c74690
+    - run: echo "VERSION=1.0.3-rc.99" >> "$GITHUB_ENV"
+    - name: Rust toolchain (rust-toolchain.toml)
+      working-directory: rust
+      run: |
+        ../ci/github/retry.sh 3 rustup toolchain install
+        rustc --version
+    - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      with:
+        package_json_file: apps/desktop/package.json
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      with:
+        node-version: 24
+    - name: pnpm install
+      working-directory: apps/desktop
+      run: pnpm install --frozen-lockfile
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: macos-bin-aarch64-apple-darwin
+        path: rust/target/aarch64-apple-darwin/release
+        run-id: '52729854835'
+        github-token: ${{ github.token }}
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: macos-bin-x86_64-apple-darwin
+        path: rust/target/x86_64-apple-darwin/release
+        run-id: '52746490275'
+        github-token: ${{ github.token }}
+    - name: Join the two architectures into a universal binary
+      run: |
+        out=rust/target/universal-apple-darwin/release
+        mkdir -p "$out"
+        lipo -create -output "$out/dashpay-desktop" \
+          rust/target/aarch64-apple-darwin/release/dashpay-desktop rust/target/x86_64-apple-darwin/release/dashpay-desktop
+        chmod 755 "$out/dashpay-desktop"
+        lipo -info "$out/dashpay-desktop"
+        archs=$(lipo -archs "$out/dashpay-desktop")
+        [[ "$archs" == "x86_64 arm64" || "$archs" == "arm64 x86_64" ]] || {
+          echo "::error::$out/dashpay-desktop is $archs, not universal (arm64 and x86_64)" >&2
+          exit 1
+        }
+    - name: pnpm tauri bundle (universal-apple-darwin, dmg)
+      working-directory: apps/desktop
+      env:
+        DW_BUILD_VERSION: ${{ env.VERSION }}
+        DW_ENABLE_UPDATER: '0'
+        DW_RC_UPDATER: '1'
+        DW_WALLETCONNECT_DEFAULT_PROJECT_ID: ${{ vars.DW_WALLETCONNECT_PROJECT_ID }}
+      run: ../../ci/github/tauri-build.sh bundle --target universal-apple-darwin --bundles dmg
+    - name: Stage the dmg
+      run: |
+        dmg=$(ci/github/release-stage.sh "$RUNNER_TEMP/dist" "$VERSION" macos-universal.dmg 'universal-apple-darwin/release/bundle/dmg/*.dmg')
+        echo "DMG=$dmg" >> "$GITHUB_ENV"
+    - name: Open the staged dmg
+      run: |
+        mnt="$RUNNER_TEMP/dmg-mnt"
+        mkdir -p "$mnt" "$RUNNER_TEMP/app"
+        hdiutil attach "$DMG" -mountpoint "$mnt" -nobrowse -readonly
+        cp -R "$mnt/DashPay Desktop.app" "$RUNNER_TEMP/app/"
+        hdiutil detach "$mnt"
+        app="$RUNNER_TEMP/app/DashPay Desktop.app"
+        echo "APP=$app" >> "$GITHUB_ENV"
+        lipo -info "$app/Contents/MacOS/dashpay-desktop"
+        archs=$(lipo -archs "$app/Contents/MacOS/dashpay-desktop")
+        [[ "$archs" == "x86_64 arm64" || "$archs" == "arm64 x86_64" ]] || {
+          echo "::error::the dmg's app is $archs, not universal (arm64 and x86_64)" >&2
+          exit 1
+        }
+        codesign -dv "$app" 2>&1 | grep -E "Signature|Identifier"
+        (cd "$RUNNER_TEMP/app" && find "DashPay Desktop.app" | LC_ALL=C sort)
+        plutil -p "$app/Contents/Info.plist"
+    - name: The app spends from Shielded on mainnet and testnet
+      run: ci/github/release-build-facts.sh "$APP/Contents/MacOS/dashpay-desktop" "$VERSION"
+    - name: Launch the built app and take a screenshot
+      env:
+        DWD_SHOT_SETTLE: '15'
+      run: |
+        data=$(mktemp -d)
+        read -ra args <<<"$LAUNCH_ARGS"
+        ci/github/macos-launch-screenshot.sh launch-macos "$RUNNER_TEMP/launch" 30 "$APP" --datadir "$data" "${args[@]}"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: trial-dmg
+        path: ${{ runner.temp }}/dist/
+        if-no-files-found: error
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: launch-macos
+        path: ${{ runner.temp }}/launch/
+        if-no-files-found: warn
+  start-arm64:
+    needs: pack
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      TAG: v1.0.3-rc.99
+      EXPECTED_SHA: fd0564f6a1cbc6c877d2ace000029d9df9c74690
+      DW_QA_ONLY: welcome|trezor-no-device|create-wallet|created-home|about|information|quick-unlock|auto-lock|updates
+    steps:
+    - &id001
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: fd0564f6a1cbc6c877d2ace000029d9df9c74690
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: trial-dmg
+        path: dist
+    - name: The machine and the app
+      run: |
+        sw_vers; uname -m; xcodebuild -version; echo "SDK $(xcrun --show-sdk-version)"; (cd rust && rustup toolchain install >/dev/null 2>&1; rustc -vV)
+        mnt="$RUNNER_TEMP/mnt"; mkdir -p "$mnt"
+        hdiutil attach dist/*.dmg -mountpoint "$mnt" -nobrowse -readonly
+        cp -R "$mnt/DashPay Desktop.app" "$RUNNER_TEMP/"; hdiutil detach "$mnt"
+        exe="$RUNNER_TEMP/DashPay Desktop.app/Contents/MacOS/dashpay-desktop"
+        lipo -info "$exe"; for a in arm64 x86_64; do echo "== $a"; otool -arch $a -l "$exe" | grep -A5 LC_BUILD_VERSION; done
+        find "$RUNNER_TEMP/DashPay Desktop.app" -type f -exec file {} + | grep Mach-O
+        codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/DashPay Desktop.app"
+        ci/github/release-build-facts.sh "$exe" 1.0.3-rc.99
+    - name: The app test's steps that need no wallet with funds
+      run: |
+        ci/macos-qa/flow.sh "$RUNNER_TEMP/DashPay Desktop.app" "$RUNNER_TEMP/flow" || echo "flow ended $?"
+        cat "$RUNNER_TEMP/flow/steps.tsv"
+        awk -F'\t' '$2 == "FAIL" { print; bad = 1 } END { exit bad }' "$RUNNER_TEMP/flow/steps.tsv"
+        for s in first-launch welcome create-wallet created-home about information quick-unlock auto-lock updates still-running; do awk -F'\t' -v s="$s" '$1 == s && $2 == "PASS" { ok = 1 } END { exit !ok }' "$RUNNER_TEMP/flow/steps.tsv" || { echo "$s did not pass"; exit 1; }; done
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: flow-macos-26
+        path: ${{ runner.temp }}/flow/
+        retention-days: 5
+  start-intel:
+    needs: pack
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    env:
+      TAG: v1.0.3-rc.99
+      EXPECTED_SHA: fd0564f6a1cbc6c877d2ace000029d9df9c74690
+      DW_QA_ONLY: welcome|trezor-no-device|create-wallet|created-home|about|information|quick-unlock|auto-lock|updates
+    steps:
+    - *id001
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: trial-dmg
+        path: dist
+    - name: The machine and the app
+      run: |
+        sw_vers; uname -m; xcodebuild -version; echo "SDK $(xcrun --show-sdk-version)"; (cd rust && rustup toolchain install >/dev/null 2>&1; rustc -vV)
+        mnt="$RUNNER_TEMP/mnt"; mkdir -p "$mnt"
+        hdiutil attach dist/*.dmg -mountpoint "$mnt" -nobrowse -readonly
+        cp -R "$mnt/DashPay Desktop.app" "$RUNNER_TEMP/"; hdiutil detach "$mnt"
+        exe="$RUNNER_TEMP/DashPay Desktop.app/Contents/MacOS/dashpay-desktop"
+        lipo -info "$exe"; for a in arm64 x86_64; do echo "== $a"; otool -arch $a -l "$exe" | grep -A5 LC_BUILD_VERSION; done
+        find "$RUNNER_TEMP/DashPay Desktop.app" -type f -exec file {} + | grep Mach-O
+        codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/DashPay Desktop.app"
+        ci/github/release-build-facts.sh "$exe" 1.0.3-rc.99
+    - name: The app test's steps that need no wallet with funds
+      run: |
+        ci/macos-qa/flow.sh "$RUNNER_TEMP/DashPay Desktop.app" "$RUNNER_TEMP/flow" || echo "flow ended $?"
+        cat "$RUNNER_TEMP/flow/steps.tsv"
+        awk -F'\t' '$2 == "FAIL" { print; bad = 1 } END { exit bad }' "$RUNNER_TEMP/flow/steps.tsv"
+        for s in first-launch welcome create-wallet created-home about information quick-unlock auto-lock updates still-running; do awk -F'\t' -v s="$s" '$1 == s && $2 == "PASS" { ok = 1 } END { exit !ok }' "$RUNNER_TEMP/flow/steps.tsv" || { echo "$s did not pass"; exit 1; }; done
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: flow-macos-26-intel
+        path: ${{ runner.temp }}/flow/
+        retention-days: 5
