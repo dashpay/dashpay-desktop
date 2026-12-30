@@ -119,6 +119,8 @@ export const explore = {
     giftCard: "Gift card",
     discount: "Save {percent}",
     online: "Online",
+    /** Under a brand in Stores found by the name of another store that takes its gift card; {stores}: that store ("Shaw's"), rarely two. */
+    cardPaysAt: "Card works at {stores}",
     locations: { one: "{count} location", other: "{count} locations" },
     onlineAndStores: "Online and in stores",
     away: "{distance} away",

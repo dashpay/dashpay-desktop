@@ -205,6 +205,16 @@ describe("a wallet's favorite stores", () => {
     expect(storedGiftFavorites(key).size).toBe(0);
   });
 
+  it.each(["merchant:regal cinemas", "regal cinemas", "unresolved:regal cinemas"])("keeps the star of a seller's own name (%s) once the brand is one row", (entry) => {
+    const key = giftFavoritesKey("w-renamed", "mainnet", "US");
+    store.set(key, JSON.stringify([entry]));
+    const catalog = mergeMerchants([{ ...amazon, id: "ctx-regal", name: "Regal" }], [], [], [], [{ ...relay, id: "cr-regal", name: "Regal Cinemas" }]);
+    migrateGiftFavorites(key, catalog, []);
+    expect(merchantSections(catalog, [], storedGiftFavorites(key)).pinned).toEqual(catalog);
+    toggleGiftFavorite(key, catalog[0]);
+    expect(storedGiftFavorites(key).size).toBe(0);
+  });
+
   it("go with the wallet: a removed wallet restored in the same session has none", () => {
     const key = giftFavoritesKey("w-restored", "testnet", "US");
     toggleGiftFavorite(key, merchants[1]);
