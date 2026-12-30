@@ -362,7 +362,7 @@ const drainFee = (inputs: number) => 1_000 + 148 * Math.min(inputs, SHIELD_LOCK_
 export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shielded" | "credits", floor: number, includeMixed = false) {
   if (mixerBusy(world, walletId)) raise(`${domain}.mixing_active`, "stop mixing first");
   const w = wallet(world, walletId);
-  const held = w.coins.find((u) => u.userLocked || u.reserved || u.coinjoinDenominated || u.assetLockSpendable === false);
+  const held = w.coins.find((u) => u.coinjoinRounds === null && (u.confirmations > 0 || u.instantLocked) && (u.userLocked || u.reserved || u.assetLockSpendable === false));
   if (held) {
     const reason = held.reserved ? "reserved" : held.userLocked ? "userLocked" : held.coinjoinDenominated ? "denomination" : "unavailable";
     raise(`${domain}.coins_locked`, "held coins", { kind: "reason", reason });
