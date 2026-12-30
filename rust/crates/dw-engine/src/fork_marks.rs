@@ -138,6 +138,40 @@ fn key(txid: &Txid) -> String {
     format!("{FORK_MARK_PREFIX}{txid}")
 }
 
+/// Held while marks are written or cleared, so that one is not cleared for another's sake.
+#[derive(Default)]
+struct Marked {
+    /// Each wallet's marked txids, read once per session.
+    of: HashMap<[u8; 32], HashSet<Txid>>,
+    /// How often this session wrote a mark of each record.
+    written: HashMap<[u8; 32], HashMap<Txid, u64>>,
+}
+
+impl Marked {
+    fn note(&mut self, wallet: [u8; 32], txids: impl Iterator<Item = Txid>) {
+        let written = self.written.entry(wallet).or_default();
+        let mut set = self.of.get_mut(&wallet);
+        for txid in txids {
+            *written.entry(txid).or_default() += 1;
+            if let Some(set) = &mut set {
+                set.insert(txid);
+            }
+        }
+    }
+
+    /// Those of `txids` with no mark written since `seen`.
+    fn unchanged(&self, wallet: [u8; 32], txids: &[Txid], seen: &Seen) -> Vec<Txid> {
+        let written = self.written.get(&wallet);
+        let same = |t: &&Txid| written.and_then(|w| w.get(*t)) == seen.0.get(*t);
+        txids.iter().filter(same).copied().collect()
+    }
+}
+
+/// The marks of a wallet as they were at a moment ([`ForkMarker::seen`]): one written since
+/// is not cleared. Of one session, which every clear ends with.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Seen(HashMap<Txid, u64>);
+
 /// What the engine's store needs to keep the marks: wallet.sqlite, read
 /// for the records above a fork, and app.sqlite, which holds the marks.
 pub(crate) struct ForkMarker {
@@ -145,8 +179,7 @@ pub(crate) struct ForkMarker {
     appdb: Weak<AppDb>,
     /// The session's hub, whose history knows the records' locks.
     hub: Weak<crate::events::SessionHub>,
-    /// Each wallet's marked txids, read once per session.
-    marked: Mutex<HashMap<[u8; 32], HashSet<Txid>>>,
+    marked: Mutex<Marked>,
     pub(crate) followed: crate::off_chain::Followed,
     /// Tests: the next batch with marks to write stops once they are
     /// written, before it is committed, as a crash there would.
@@ -216,11 +249,61 @@ impl ForkMarker {
         }
     }
 
-    /// Marks of `txids` were stored past [`Self::before_store`].
+    fn marked(&self) -> std::sync::MutexGuard<'_, Marked> {
+        self.marked.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Marks of `txids` are being stored past [`Self::mark`].
     pub(crate) fn note_marked(&self, wallet: [u8; 32], txids: impl Iterator<Item = Txid>) {
-        let mut marked = self.marked.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(set) = marked.get_mut(&wallet) {
-            set.extend(txids);
+        self.marked().note(wallet, txids);
+    }
+
+    /// The marks of `wallet` as they are now: taken before what a clear of them goes by is
+    /// read.
+    pub(crate) fn seen(&self, wallet: [u8; 32]) -> Seen {
+        Seen(
+            (self.marked().written.get(&wallet))
+                .cloned()
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Stores `marks` ([`writes`]) of the records `txids` of `wallet`.
+    pub(crate) fn mark(
+        &self,
+        appdb: &AppDb,
+        wallet: [u8; 32],
+        marks: &[(String, Option<String>)],
+        txids: impl Iterator<Item = Txid>,
+    ) -> Result<(), dw_appdb::AppDbError> {
+        let mut marked = self.marked();
+        let marks: Vec<_> = (marks.iter())
+            .map(|(key, value)| (key.as_str(), value.as_deref()))
+            .collect();
+        appdb.set_settings_durable(&WalletId(wallet).to_string(), &marks)?;
+        marked.note(wallet, txids);
+        Ok(())
+    }
+
+    /// Clears the marks of the records `stale` of `wallet` that are still as `seen`. Best
+    /// effort: a mark left is dropped at a later load.
+    pub(crate) fn clear(&self, appdb: &AppDb, wallet: [u8; 32], stale: &[Txid], seen: &Seen) {
+        let mut marked = self.marked();
+        let stale = marked.unchanged(wallet, stale, seen);
+        if stale.is_empty() {
+            return;
+        }
+        let keys: Vec<String> = stale.iter().map(key).collect();
+        let writes: Vec<(&str, Option<&str>)> = keys.iter().map(|k| (k.as_str(), None)).collect();
+        match appdb.set_settings_durable(&WalletId(wallet).to_string(), &writes) {
+            Ok(()) => {
+                if let Some(set) = marked.of.get_mut(&wallet) {
+                    set.retain(|t| !stale.contains(t));
+                }
+            }
+            Err(e) => {
+                tracing::warn!(wallet = %WalletId(wallet), error = %e, "could not clear the marks of records a fork no longer replaces");
+            }
         }
     }
 
@@ -257,20 +340,12 @@ impl ForkMarker {
             Some(hub) => hub.history.locked_of(&WalletId(wallet), &txids),
             None => txids.iter().copied().collect(),
         };
-        let values: Vec<(String, String)> = (marks.iter())
-            .map(|(t, h)| (key(t), ForkMark::value(h, locked.contains(t))))
+        let writes: Vec<(String, Option<String>)> = (marks.iter())
+            .map(|(t, h)| (key(t), Some(ForkMark::value(h, locked.contains(t)))))
             .collect();
-        let writes: Vec<(&str, Option<&str>)> = (values.iter())
-            .map(|(k, v)| (k.as_str(), Some(v.as_str())))
-            .collect();
-        (self.appdb()?)
-            .set_settings_durable(&WalletId(wallet).to_string(), &writes)
+        self.mark(&*self.appdb()?, wallet, &writes, txids.into_iter())
             .map_err(|e| format!("storing the records a fork replaced: {e}"))?;
         tracing::warn!(wallet = %WalletId(wallet), fork, records = marks.len(), "marked the stored records a fork replaced the block of");
-        let mut marked = self.marked.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(set) = marked.get_mut(&wallet) {
-            set.extend(marks.keys().copied());
-        }
         #[cfg(test)]
         if (self.stop_after_marks).swap(false, std::sync::atomic::Ordering::SeqCst) {
             return Err("test: stopped once the marks were written".into());
@@ -294,42 +369,32 @@ impl ForkMarker {
     }
 
     /// Once a batch is committed: the records it stored in a block again
-    /// ([`mined_again`]) lose their marks. A failed clear leaves a mark,
-    /// which a later load drops once the record's block differs from it.
-    pub(crate) fn after_store(&self, wallet: [u8; 32], mined: Vec<Txid>) {
+    /// ([`mined_again`]) lose their marks, as `seen` before it was. A failed clear leaves a
+    /// mark, which a later load drops once the record's block differs from it.
+    pub(crate) fn after_store(&self, wallet: [u8; 32], mined: Vec<Txid>, seen: &Seen) {
         if mined.is_empty() {
             return;
         }
         let Ok(appdb) = self.appdb() else {
             return;
         };
-        let mut marked = self.marked.lock().unwrap_or_else(|p| p.into_inner());
-        let set = match marked.entry(wallet) {
-            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::hash_map::Entry::Vacant(e) => match load(&appdb, WalletId(wallet)) {
-                Ok(marks) => e.insert(marks.into_keys().collect()),
-                Err(e) => {
-                    tracing::warn!(wallet = %WalletId(wallet), error = %e, "could not read the records a fork replaced");
-                    return;
+        let cleared: Vec<Txid> = {
+            let mut marked = self.marked();
+            let set = match marked.of.entry(wallet) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    match load(&appdb, WalletId(wallet)) {
+                        Ok(marks) => e.insert(marks.into_keys().collect()),
+                        Err(e) => {
+                            tracing::warn!(wallet = %WalletId(wallet), error = %e, "could not read the records a fork replaced");
+                            return;
+                        }
+                    }
                 }
-            },
+            };
+            mined.into_iter().filter(|t| set.contains(t)).collect()
         };
-        let cleared: Vec<Txid> = mined.into_iter().filter(|t| set.contains(t)).collect();
-        if cleared.is_empty() {
-            return;
-        }
-        let keys: Vec<String> = cleared.iter().map(key).collect();
-        let writes: Vec<(&str, Option<&str>)> = keys.iter().map(|k| (k.as_str(), None)).collect();
-        match appdb.set_settings_durable(&WalletId(wallet).to_string(), &writes) {
-            Ok(()) => {
-                for t in &cleared {
-                    set.remove(t);
-                }
-            }
-            Err(e) => {
-                tracing::warn!(wallet = %WalletId(wallet), error = %e, "could not clear the marks of records mined again")
-            }
-        }
+        self.clear(&appdb, wallet, &cleared, seen);
     }
 }
 
@@ -340,19 +405,6 @@ pub(crate) fn mined_again(changeset: &PlatformWalletChangeSet) -> Vec<Txid> {
     match (changeset.core.as_ref()).is_some_and(|c| c.block_spends_truncated_above.is_none()) {
         true => carried(changeset).map(|(t, _)| t).collect(),
         false => Vec::new(),
-    }
-}
-
-/// Clears the marks of `stale`, the records the load found out of their
-/// marked block. Best effort: a mark left is dropped at a later load.
-pub(crate) fn clear(appdb: &AppDb, wallet: WalletId, stale: &[Txid]) {
-    if stale.is_empty() {
-        return;
-    }
-    let keys: Vec<String> = stale.iter().map(key).collect();
-    let writes: Vec<(&str, Option<&str>)> = keys.iter().map(|k| (k.as_str(), None)).collect();
-    if let Err(e) = appdb.set_settings_durable(&wallet.to_string(), &writes) {
-        tracing::warn!(%wallet, error = %e, "could not clear the marks of records a fork no longer replaces");
     }
 }
 

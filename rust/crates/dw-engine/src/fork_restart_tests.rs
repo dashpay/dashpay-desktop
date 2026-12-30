@@ -425,6 +425,8 @@ fn nothing_stays_held_once_a_payment_out_of_its_block_has_ended() {
         Beaten,
         BeatenBesideACoin,
         WholeBeatenBesideACoin,
+        /// With a restart before the other payment is in a block.
+        WholeBeatenAfterAStart,
     }
     use Ends::*;
     for ends in [
@@ -435,11 +437,12 @@ fn nothing_stays_held_once_a_payment_out_of_its_block_has_ended() {
         Beaten,
         BeatenBesideACoin,
         WholeBeatenBesideACoin,
+        WholeBeatenAfterAStart,
     ] {
         // Without change.
         let whole = matches!(
             ends,
-            WholeInABlock | WholeAbandoned | WholeBeatenBesideACoin
+            WholeInABlock | WholeAbandoned | WholeBeatenBesideACoin | WholeBeatenAfterAStart
         );
         let (_dir, engine, session, id) = engine_wallet();
         let to = [0, 1].map(|_| fresh_address(&engine, &session, id));
@@ -456,7 +459,7 @@ fn nothing_stays_held_once_a_payment_out_of_its_block_has_ended() {
         let session = reopen(&engine, session);
         let (spent, amount) = match ends {
             BeatenBesideACoin => (coins.to_vec(), COIN * 3 / 2),
-            WholeBeatenBesideACoin => (coins.to_vec(), COIN * 2),
+            WholeBeatenBesideACoin | WholeBeatenAfterAStart => (coins.to_vec(), COIN * 2),
             _ if whole => (coins[..1].to_vec(), COIN),
             _ => (coins[..1].to_vec(), COIN / 2),
         };
@@ -476,7 +479,7 @@ fn nothing_stays_held_once_a_payment_out_of_its_block_has_ended() {
         chain.push(match ends {
             InABlock | WholeInABlock => (TIP + 1, vec![foreign(), p.clone()]),
             Abandoned | WholeAbandoned => (TIP + 1, vec![foreign()]),
-            Beaten | BeatenBesideACoin | WholeBeatenBesideACoin => (
+            Beaten | BeatenBesideACoin | WholeBeatenBesideACoin | WholeBeatenAfterAStart => (
                 TIP + 1,
                 vec![super::spend_of(coins[0], vec![(back, COIN / 4)])],
             ),
@@ -485,6 +488,10 @@ fn nothing_stays_held_once_a_payment_out_of_its_block_has_ended() {
         if abandoned {
             super::own_spend_disk_tests::abandon(&engine, &session, id, p.txid());
         }
+        let session = match ends {
+            WholeBeatenAfterAStart => reopen(&engine, session),
+            _ => session,
+        };
         let from = if abandoned { 0 } else { 2 };
         deliver_all(&session, &chain[from..]);
         let figures = |engine: &Engine, session: &Arc<NetworkSession>, id| {
@@ -512,7 +519,7 @@ fn nothing_stays_held_once_a_payment_out_of_its_block_has_ended() {
             });
             deliver_all(&session, &chain);
         }
-        if ends == WholeBeatenBesideACoin {
+        if matches!(ends, WholeBeatenBesideACoin | WholeBeatenAfterAStart) {
             // Nothing drops it: Abandon gives its other coin back.
             super::own_spend_disk_tests::abandon(&engine, &session, id, p.txid());
             deliver_all(&session, &chain);
