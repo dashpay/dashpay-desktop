@@ -48,7 +48,8 @@ test("contacts that can't be read with no network say so, never that there are n
   await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
 });
 
-for (const by of ["the system", "sync", "sync alone, both times"] as const) test(`gift cards bought are never said to be none with no network, and are there once it is back: ${by} says so`, async ({ page }) => {
+for (const by of ["the system", "sync", "sync alone, both times", "sync, after one late block"] as const) test(`gift cards bought are never said to be none with no network, and are there once it is back: ${by} says so`, async ({ page }) => {
+  await page.clock.install();
   // Linux, where NetworkManager doesn't manage the network: the web view is "offline" all the time.
   if (by === "sync alone, both times") await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { configurable: true, value: false }));
   await page.goto(fixtureUrl("funded", "light", "&network=mainnet&giftCards=on"));
@@ -71,11 +72,15 @@ for (const by of ["the system", "sync", "sync alone, both times"] as const) test
   // Stores has its directory from before.
   await page.getByTestId("sidebar-explore").click();
   await expect(page.getByTestId("explore-my-cards")).toBeVisible();
-  await page.getByTestId("sidebar-home").click();
-  const { connectedPeers } = await syncReading(page);
-  if (by === "sync alone, both times") await syncReading(page, { connectedPeers: 0, secondsSinceProgress: 60 });
-  else await network(page, false);
-  await expect(page.getByTestId("hero-sync-line")).toHaveText("No connection");
+  // Not Home: what it says of the network must not depend on its being open.
+  await page.getByTestId("sidebar-settings").click();
+  const { connectedPeers, tipHeight } = await syncReading(page);
+  if (by !== "sync alone, both times") await network(page, false);
+  if (by === "sync, after one late block") await syncReading(page, { tipHeight: tipHeight! + 1 });
+  if (by !== "the system" && by !== "sync") {
+    await syncReading(page, { connectedPeers: 0, secondsSinceProgress: 0 });
+    await page.clock.runFor(16_000);
+  }
   await page.getByTestId("sidebar-explore").click();
   await page.getByTestId("explore-my-cards").click();
   await expect(page.getByTestId("gift-orders-loading")).toBeVisible();
