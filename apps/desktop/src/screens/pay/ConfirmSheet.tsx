@@ -8,6 +8,7 @@
 // and "Accept and pay" accepts the contact's request and pays it under one credential and one
 // lease, ended once the first broadcast returned.
 
+import { useLiveError } from "../../app/useLiveError";
 import { AddressLine } from "../../components/AddressLine";
 import { saysKeyLost, useDeviceProtected, useDeviceProtectedUnknown, useDeviceUnlock, usePinRecheck, usePinWaitUntil, useUnlockMethodName } from "../../app/useDeviceUnlock";
 import { BIOMETRIC_CREDENTIAL, DEVICE_CREDENTIAL } from "../../app/deviceUnlock";
@@ -233,7 +234,7 @@ export function ConfirmSheet({
   /** The PIN's credential marker, from the pad's last digit to the authorize call. */
   const pinSecret = useRef<string | null>(null);
   const pinRefused = useRef(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useLiveError();
   const [busy, setBusy] = useState(false);
   /** Shielded makes this payment or funds it, which takes longer: how far it is. */
   const [sending, setSending] = useState<SendProgress | null>(null);
@@ -288,7 +289,7 @@ export function ConfirmSheet({
         setWaitKnown(true);
       },
       (e) => {
-        if (live) setError(failureText(e, chain, amountUnit));
+        if (live) setError({ read: () => failureText(e, chain, amountUnit) });
       },
     );
     return () => {
@@ -714,7 +715,7 @@ export function ConfirmSheet({
         attempt.release();
         pinRefused.current = true;
         setAskAnyway(true);
-        void recheck().then((status) => !saysKeyLost(status) && setError(failureText(e, chain, amountUnit)));
+        void recheck().then((status) => !saysKeyLost(status) && setError({ read: () => failureText(e, chain, amountUnit) }));
       } else if (withDevice && (hasCode(e, "vault.quick_unlock_unavailable") || hasCode(e, "vault.passphrase_stale"))) {
         attempt.release();
         setAskAnyway(true);
@@ -1015,7 +1016,7 @@ export function ConfirmSheet({
         const o = giftOrder
           ? orderNotSentOutcome(e, chain, amountUnit)
           : notSentOutcome(e, () => (toContact ? contactRefusal(e, chain, amountUnit, syncing) : failureText(e, chain, amountUnit)), toContact ? contactPrepareNotSent() : undefined);
-        notSent(`${o.text}${movedNote(e, moved, o.text)}`, o.error);
+        notSent(() => `${o.text}${movedNote(e, moved, o.text)}`, o.error);
       }
       return;
     } finally {
@@ -1044,7 +1045,7 @@ export function ConfirmSheet({
       const o = invoiceRefused ? paymentRefused(e) : never ? notSentOutcome(e) : broadcastFailure(e, chain, { txid: prepared.summary.txid, draft: d, prepared: prepared.handle, ...sent }, true, amountUnit, toContact);
       if (o.kind === "failed") {
         const engineHolds = toContact || never || invoiceRefused || hasCode(e, UNRECORDED);
-        await settleNotSent(engineHolds ? () => draft.abandon(d, prepared.handle) : null, () => notSent(`${o.text}${movedNote(e, moved, o.text)}`, o.error));
+        await settleNotSent(engineHolds ? () => draft.abandon(d, prepared.handle) : null, () => notSent(() => `${o.text}${movedNote(e, moved, o.text)}`, o.error));
       } else attempt.outcome(accepted && o.kind === "unknown" ? { ...o, text: `${accepted} ${o.text}` } : o);
     } finally {
       // The lease ends with the first broadcast (dwcli's point): a retry needs none.
@@ -1078,7 +1079,7 @@ export function ConfirmSheet({
       if (!mounted.current) return;
       unsignedFailed.current = true;
       setBusy(false);
-      setError(e instanceof TipChanged ? t("dashpay.tips.changed") : failureText(e, chain));
+      setError(e instanceof TipChanged ? t("dashpay.tips.changed") : { read: () => failureText(e, chain) });
       return;
     }
     // The engine planned again: the PSBT leaves the sheet only if it is the payment shown, and one

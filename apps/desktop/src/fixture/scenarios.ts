@@ -42,6 +42,7 @@ export const FIXTURE_PASSPHRASE = "demo";
 export const FIXTURE_WALLET_ID = "a1".repeat(32);
 /** The `two-wallets` scenario's second wallet. */
 export const SECOND_WALLET_ID = "b2".repeat(32);
+export type FixtureMaxHeldReason = "userLocked" | "dust" | "masternode" | "reserved" | "denomination" | "unavailable";
 
 export interface FixtureWallet {
   summary: WalletSummary;
@@ -67,6 +68,8 @@ export const AVATAR_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQ
 
 /** What the fixture's engine knows. Handlers mutate it, like the engine's own state. */
 export interface World {
+  /** A Core Max quote refuses with this held-coin reason in transfer fixtures. */
+  maxHeldReason?: FixtureMaxHeldReason;
   /** A change of what opens the wallet fails, and may be in force all the same (`vault.change_unclear`). */
   changeUnclear?: boolean;
   /** Moves between the wallet's own balances whose arrival a test holds back (fixture/incoming.ts). */
@@ -325,6 +328,8 @@ export interface World {
   giftCardProducts?: GiftCardProduct[];
   /** How many cards of a paid order PiggyCards has sent (all of them). */
   giftCardsSent?: number;
+  /** The merchant logos this computer has, for the payments of orders that kept only a name (giftCards.ts): each one its page shows joins them. Unset: all. */
+  giftCardLogosHere?: string[];
   /** PiggyCards cancels a paid order, after the cards of `giftCardsSent`. */
   giftCardCancelled?: boolean;
   /** A paid PiggyCards card's own extra fields (giftCards.ts), as a provider names them. */

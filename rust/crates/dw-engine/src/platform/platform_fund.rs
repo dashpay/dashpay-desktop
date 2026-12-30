@@ -470,7 +470,7 @@ pub(crate) async fn quote(
 /// `refused`, or, where it says that the coins do not do, [`next_step`]'s
 /// refusal: an earlier fund that may have been sent holds the coins missing
 /// here, and the user can settle it.
-async fn or_stuck(
+pub(super) async fn or_stuck(
     session: &NetworkSession,
     wallet: WalletId,
     refused: CreditsError,
@@ -479,6 +479,7 @@ async fn or_stuck(
         refused,
         CreditsError::FundingInsufficient { .. }
             | CreditsError::CoinsLocked
+            | CreditsError::MaxHeld { .. }
             | CreditsError::BelowMinimum { max: Some(_), .. }
     );
     if !coins || !session.leases.refresh_funding(wallet).await {

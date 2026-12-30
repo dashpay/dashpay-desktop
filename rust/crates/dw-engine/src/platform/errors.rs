@@ -11,6 +11,7 @@
 use super::app_connect::ConnectFailure;
 use super::contacts::Eligibility;
 use super::credits::CoreMaxShort;
+use super::credits::MaxHeldReason;
 use super::flows::{BudgetPurpose, RevokeCause};
 use super::identity::KeyPurpose;
 use super::names::UsernameRule;
@@ -819,6 +820,8 @@ pub enum CreditsError {
     /// asset-lock builder cannot exclude it (as `registration.coins_locked`).
     #[error("a locked coin of the funding accounts blocks the asset lock")]
     CoinsLocked,
+    #[error("a held coin of the funding accounts blocks the asset lock ({reason:?})")]
+    MaxHeld { reason: MaxHeldReason },
     /// An earlier top-up of the identity is not applied yet: its lock `txid`
     /// waits for its proof or for `resume_top_up`, and a new top-up would
     /// fund it twice.
@@ -916,7 +919,7 @@ impl CreditsError {
         match self {
             Self::FundingInsufficient { .. } => "credits.funding_insufficient",
             Self::BelowMinimum { .. } => "credits.below_minimum",
-            Self::CoinsLocked => "credits.coins_locked",
+            Self::CoinsLocked | Self::MaxHeld { .. } => "credits.coins_locked",
             Self::TopUpPending { .. } => "credits.top_up_pending",
             Self::WithdrawalOutOfRange { .. } => "credits.withdrawal_out_of_range",
             Self::WithdrawalLanded { .. } => "credits.withdrawal_landed",
@@ -985,6 +988,8 @@ pub enum ShieldedError {
     /// `credits.coins_locked`).
     #[error("a locked coin of the funding accounts blocks the asset lock")]
     CoinsLocked,
+    #[error("a held coin of the funding accounts blocks the asset lock ({reason:?})")]
+    MaxHeld { reason: MaxHeldReason },
     /// An earlier Core → Shielded lock is not applied yet: `resume_shield`
     /// applies `txid` rather than funding again.
     #[error("the shield {txid} is not applied yet")]
@@ -1115,7 +1120,7 @@ impl ShieldedError {
             Self::InsufficientFunds { .. } => "shielded.insufficient_funds",
             Self::FundingInsufficient { .. } => "shielded.funding_insufficient",
             Self::BelowMinimum { .. } => "shielded.below_minimum",
-            Self::CoinsLocked => "shielded.coins_locked",
+            Self::CoinsLocked | Self::MaxHeld { .. } => "shielded.coins_locked",
             Self::ShieldPending { .. } => "shielded.shield_pending",
             Self::PoolTooSmall { .. } => "shielded.pool_too_small",
             Self::TooManyInputs { .. } => "shielded.too_many_inputs",

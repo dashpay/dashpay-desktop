@@ -11,7 +11,7 @@ import { isAppError } from "../../api/backend";
 import type { AppError, AuthGrant, CoinJoinStatus, ContactActivityItem, ContactPayOutcomeInfo, ContactPayQuoteInfo, LockResolutionName, NetworkInfo, PaymentLockInfo, PaymentSourceName, PlatformActivity, UiSettings } from "../../api/generated/types";
 import { ui } from "../../app/ui";
 import { isExperimentalEnabled } from "../../settings/experimental";
-import { SHIELDED_CODES } from "../../api/pending";
+import { SHIELDED_CODES, type RefusalMasks } from "../../api/pending";
 import type { ShieldedHold } from "../../api/queries";
 import type { PoolReading } from "../../format/homeBalance";
 import { t } from "../../i18n";
@@ -233,16 +233,16 @@ const heldShort = (e: AppError, hold: ShieldedHold | null): boolean =>
 
 /** A quote's or a payment's refusal, as the D-C5 Copy table says it. `credits` is what was asked;
  * `hold` what payments that may still go through hold of the Shielded balance. */
-export function fromErrorText(e: unknown, credits: string | null, amount: (credits: string) => string, hold: ShieldedHold | null = null): string {
+export function fromErrorText(e: unknown, credits: string | null, amount: (credits: string) => string, hold: ShieldedHold | null = null, masks?: RefusalMasks): string {
   const held = platformHoldText(e);
   if (held) return held;
   if (!isAppError(e)) return failureText(e);
   if (e.code === SHIELDED_CODES.insufficientFunds && heldShort(e, hold)) return t("pay.contact.from.shieldedHeld");
-  if (e.code.startsWith("shielded.")) return shieldedErrorText(e, amount, (d) => amount(String(BigInt(d) * 1000n)), "out");
+  if (e.code.startsWith("shielded.")) return shieldedErrorText(e, amount, (d) => amount(String(BigInt(d) * 1000n)), "out", false, false, false, false, masks);
   switch (e.code) {
     case "credits.withdrawal_out_of_range":
       if (e.data?.kind === "creditRange" && credits !== null && BigInt(credits) < BigInt(e.data.min)) return t("pay.contact.from.belowMinimum", { min: amount(e.data.min) });
-      return moveErrorText(e, amount);
+      return moveErrorText(e, amount, undefined, undefined, masks);
     case "credits.move_pending":
       return t("pay.contact.from.movePending");
     case "platform.feature_off":
@@ -250,7 +250,7 @@ export function fromErrorText(e: unknown, credits: string | null, amount: (credi
     case "contact.payment_locked":
       return t("pay.contact.banner.paymentLock");
     default:
-      return moveErrorText(e, amount);
+      return moveErrorText(e, amount, undefined, undefined, masks);
   }
 }
 

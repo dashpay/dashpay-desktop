@@ -411,15 +411,18 @@ impl Piggy {
     }
 
     /// Fetches the US catalog in one call, returning per-brand summaries
-    /// (best discount, denomination modes, min/max, stock) and logo URLs.
+    /// (best discount, denomination modes, min/max, stock), logo URLs, and the
+    /// logo URL of each product's merchant by the product's name, which is all
+    /// an order of an earlier version keeps.
     pub async fn catalog(
         &self,
         token: &str,
-    ) -> Result<(Vec<GiftBrandSummary>, HashMap<String, Url>), AppError> {
+    ) -> Result<(Vec<GiftBrandSummary>, HashMap<String, Url>, Vec<(String, Url)>), AppError> {
         let payload: Data<Option<Vec<Product>>> =
             self.get(&["giftcards", "US"], &[], token).await?;
         let mut sources: HashMap<String, Url> = HashMap::new();
         let mut by_brand: HashMap<String, GiftBrandSummary> = HashMap::new();
+        let mut products = Vec::new();
         for raw in payload.result()?.unwrap_or_default() {
             let Some(brand_num) = raw.brand_id else {
                 continue;
@@ -428,6 +431,7 @@ impl Piggy {
             if let Some(url) = raw.image.as_deref().and_then(|u| logo::PIGGY.parse(u)) {
                 sources.entry(brand_id.clone()).or_insert(url);
             }
+            products.push((raw.name.clone(), brand_id.clone()));
             if excluded(&brand_id, &raw.name) {
                 continue;
             }
@@ -458,7 +462,8 @@ impl Piggy {
         }
         let mut summaries: Vec<_> = by_brand.into_values().collect();
         summaries.sort_by(|a, b| a.brand_id.cmp(&b.brand_id));
-        Ok((summaries, sources))
+        let names = products.into_iter().filter_map(|(name, brand)| Some((name, sources.get(&brand)?.clone()))).collect();
+        Ok((summaries, sources, names))
     }
 
     pub async fn products(

@@ -447,7 +447,7 @@ export function ShieldedSheet({ flow, walletId, network, status, onSentDone, onR
       <Sheet title={t("pay.shielded.title")} width="small" testId="shielded-sheet" stepKey={flow.displayStep === "confirmedRefreshing" ? "done" : flow.displayStep} stepHolds={flow.displayStep === "running"} grants={flow.grants} onClose={leave}>
         <ShieldedLeave.Provider value={leave}>
           <ShieldedReviewAgain.Provider value={onReviewAgain ? () => (flow.close(), onReviewAgain()) : null}>
-            <ShieldedBody hideNeeded flow={flow} walletId={walletId} network={network} status={status} />
+            <ShieldedBody hideNeeded={flow.kind !== "send" || flow.fromMax} flow={flow} walletId={walletId} network={network} status={status} />
           </ShieldedReviewAgain.Provider>
         </ShieldedLeave.Provider>
       </Sheet>

@@ -212,9 +212,10 @@ function FromValue({ row, id }: { row: FromRow<string>; id: string }) {
 
 /** The amount from a balance: what leaves it (P13), with no "subtract fee". A contact's payment has
  * no Max; a send from Shielded passes its `max` (PayFromShielded.tsx) and its refusal as `error`. */
-export function BalanceAmount({ shown, amount: typed, inputRef, max, error = null, hint, line: typedLine = null, noticeId, disabled }: {
+export function BalanceAmount({ mask, shown, amount: typed, inputRef, max, error = null, hint, line: typedLine = null, noticeId, disabled }: {
   shown: Shown;
   amount: ReturnType<typeof usePayAmount>;
+  mask?: string;
   inputRef?: Ref<HTMLInputElement>;
   /** `why`: the tooltip while it waits (the footer says why too). `on`: Max is what the field holds.
    * `everything`: the amount is all there is, whatever that comes to; the field is empty and says Max. */
@@ -236,12 +237,12 @@ export function BalanceAmount({ shown, amount: typed, inputRef, max, error = nul
   const all = max?.everything ? { value: "", placeholder: t("pay.form.max") } : {};
   const { fiat } = amount;
   // A phone: Send's one amount row, whatever the source, so changing it moves nothing.
-  if (shown.phone) return <PhoneAmountRow shown={shown} amount={amount} inputRef={inputRef} said={line?.line ?? fiat.error ?? amount.error ?? error} describedBy={line?.hint ? noticeId : undefined} max={max} field={{ ...all, disabled }} />;
+  if (shown.phone) return <PhoneAmountRow mask={mask} shown={shown} amount={amount} inputRef={inputRef} said={line?.line ?? fiat.error ?? amount.error ?? error} describedBy={line?.hint ? noticeId : undefined} max={max} field={{ ...all, disabled }} />;
   return (
-    <FormField kept label={t("pay.form.amount", { unit: fiat.unitName })} error={fiat.error ?? amount.error ?? error} hint={hint ?? (fiat.toggle.shown ? <FiatSecondary entry={fiat} duffs={amount.duffs} testId="pay-amount-other" /> : undefined)}>
+    <FormField kept label={t("pay.form.amount", { unit: fiat.unitName })} error={fiat.error ?? amount.error ?? error} hint={hint ?? (fiat.toggle.shown ? <FiatSecondary entry={fiat} mask={mask} duffs={amount.duffs} testId="pay-amount-other" /> : undefined)}>
       {(p) => (
         <span className="amount-entry">
-          <AmountInput {...p} inputRef={inputRef} data-testid="pay-amount" value={fiat.value} autoComplete="off" placeholder={fiat.placeholder} disabled={disabled} {...all} onValue={fiat.onChange} />
+          <AmountInput {...p} inputRef={inputRef} data-testid="pay-amount" value={fiat.value} mask={mask} autoComplete="off" placeholder={fiat.placeholder} disabled={disabled} {...all} onValue={fiat.onChange} />
           <FiatToggle entry={fiat} shown={shown} testId="pay-amount-toggle" />
           {max && (
             <DashButton {...keepsKeypad} variant={max.everything ? "filledBlue" : "tintedBlue"} size="small" className="amount-max" data-testid="pay-max" aria-pressed={max.everything} aria-busy={max.busy} disabled={max.disabled} title={max.disabled ? (max.why ?? undefined) : undefined} onClick={max.run}>
@@ -255,11 +256,11 @@ export function BalanceAmount({ shown, amount: typed, inputRef, max, error = nul
   );
 }
 
-/** Amounts in credits with the unit: `credit` masked in discreet mode, `clear` for a payment's own review. */
-function useCreditAmounts(shown: Shown) {
+function useCreditAmounts(shown: Shown, fromMax: boolean) {
   const discreet = useUi((s) => s.discreet);
   const clear = (c: string) => shown.withUnit(creditsToDuffs(c));
-  return { clear, credit: (c: string) => (discreet ? shown.masked() : clear(c)) };
+  const balance = discreet ? shown.masked() : undefined;
+  return { clear, masks: { balance, needed: fromMax ? balance : undefined } };
 }
 
 /** A payment from a balance in the contact form: its quote while the amount is settled, what holds
@@ -279,6 +280,7 @@ export function useBalancePay({
   basis,
   recipientRevision,
   lessFee = false,
+  fromMax,
 }: {
   walletId: string;
   identity: string | null;
@@ -295,10 +297,11 @@ export function useBalancePay({
   recipientRevision: string;
   /** The fee comes out of `duffs`: no more than that leaves the balance. */
   lessFee?: boolean;
+  fromMax: boolean;
 }) {
   const b = useBackend();
   const client = useQueryClient();
-  const { credit } = useCreditAmounts(shown);
+  const { clear, masks } = useCreditAmounts(shown, fromMax);
   const flow = identity !== null && contact !== null ? contactPayFor(b, walletId, identity, contact) : null;
   useSyncExternalStore(flow?.subscribe ?? emptySubscribe, flow?.version ?? emptyVersion);
   const [confirmed, setConfirmed] = useState<ContactPayQuoteInfo | null>(null);
@@ -316,7 +319,7 @@ export function useBalancePay({
     retry: false,
   });
   const hold = shieldedHold(useShieldedStatus(walletId).data);
-  const problem = !active ? null : (blocked ?? (credits !== null && quote.isError ? (hasCode(quote.error, "platform.timeout") ? tNow("common.tookTooLong") : platformHoldText(quote.error, false) ?? fromErrorText(quote.error, credits, credit, source === "shielded" ? hold : null)) : null));
+  const problem = !active ? null : (blocked ?? (credits !== null && quote.isError ? (hasCode(quote.error, "platform.timeout") ? tNow("common.tookTooLong") : platformHoldText(quote.error, false) ?? fromErrorText(quote.error, credits, clear, source === "shielded" ? hold : null, masks)) : null));
   const q = credits !== null && quote.data && (lessFee || quote.data.credits === credits) && quote.data.source === source ? quote.data : null;
   const close = () => {
     setConfirmed(null);
@@ -365,6 +368,7 @@ const secondLine = (p: Payee): string => {
 
 /** Confirm, then how the payment ended (the D-C5 Outcomes and Copy tables). */
 export function BalancePaySheet({
+  fromMax,
   flow,
   quote,
   payee,
@@ -374,6 +378,7 @@ export function BalancePaySheet({
   retrying,
   onRetry,
 }: {
+  fromMax: boolean;
   flow: ContactPayFlow;
   quote: ContactPayQuoteInfo | null;
   payee: ReviewedPayee;
@@ -386,7 +391,7 @@ export function BalancePaySheet({
 }) {
   const t = useT();
   const sync = useShownSync(useBackend());
-  const { clear, credit } = useCreditAmounts(shown);
+  const { clear, masks } = useCreditAmounts(shown, fromMax);
   const { step, outcome, settled } = flow;
   const name = payee.payee.name;
   const otherName = payee.other && payee.other.name !== name ? payee.other.name : null;
@@ -523,7 +528,7 @@ export function BalancePaySheet({
           {step === "refused" && !updating && (
             <>
               <p className="form-problem" role="alert" data-testid="pay-balance-refusal">
-                {fromErrorText(flow.error, quote?.credits ?? null, credit)}
+                {fromErrorText(flow.error, quote?.credits ?? null, clear, null, masks)}
               </p>
               <p className="sheet-text">{t("pay.contact.nothingPaid")}</p>
               {unrecorded && <p className="sheet-text" data-testid="pay-balance-unrecorded">{SHIELDED_COPY.unrecorded.text}</p>}

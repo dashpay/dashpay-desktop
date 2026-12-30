@@ -119,7 +119,8 @@ export function useRouteSourceBalance(walletId: string, source: PaymentQuote["so
   return undefined;
 }
 
-export function RouteConfirmSheet({ tip, acceptEarlier, quote, wallet, walletId, network, onClose, onReviewAgain, onLeave = leaveFinishedFlow }: {
+export function RouteConfirmSheet({ fromMax, tip, acceptEarlier, quote, wallet, walletId, network, onClose, onReviewAgain, onLeave = leaveFinishedFlow }: {
+  fromMax?: boolean;
   /** Leaves a payment shown as sent, after `onClose` (by default, back to where Send was opened from). */
   onLeave?: () => void;
   tip?: TipRecipient;
@@ -212,7 +213,7 @@ export function RouteConfirmSheet({ tip, acceptEarlier, quote, wallet, walletId,
     flow.clearError();
     onClose(result !== null || started !== null);
   };
-  const refused = flow.error !== null && flow.error.id === null ? routeErrorText(flow.error.error, flow.error.call, format, quote.source, quote.source === "core" && quote.coins !== null) : null;
+  const refused = flow.error !== null && flow.error.id === null ? routeErrorText(flow.error.error, flow.error.call, { ...format, credits: pay.credits, duffs: pay.duffs, balance: fmt.mask, needed: fromMax ? fmt.mask : undefined }, quote.source, quote.source === "core" && quote.coins !== null) : null;
   // Refused while a payment is open (another one, or this one recorded before its move failed): its
   // sheet finishes or cancels it.
   const other = refused !== null ? (routes.data?.find(routeOpen) ?? null) : null;

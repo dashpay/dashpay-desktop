@@ -258,7 +258,7 @@ async function secondArrival(page: Page, route: "coreToShielded" | "coreToPlatfo
   await expect(page.getByTestId("transfer-fee")).toHaveText(MAX_ALL_ARRIVING);
 }
 
-const MAX_ARRIVING_LOCKED = "Max can't run: some coins in your Dash wallet are locked. Enter an amount instead.";
+const MAX_ARRIVING_LOCKED = "Max can't run yet: some arriving Dash is held. Try Max again once it confirms.";
 const maxArrivingCantMove = (amount: string) => `Your Dash is still arriving (${amount} tDASH), and Max can't move it as it is.`;
 
 const MAX_ALL_ARRIVING = "Your Dash is still arriving (0.002 tDASH). Max can move it once it's confirmed.";

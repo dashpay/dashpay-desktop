@@ -223,14 +223,14 @@ export function MixAmountForm({
             unit={phone ? (drawsGlyph(shown.name) ? <Glyph factor={0.78} /> : shown.name) : undefined}
             data-autofocus
             placeholder={phone && upTo && most !== null && most > 0 ? (discreet ? shown.masked() : fieldAmount(shown, most)) : shown.placeholder}
-            value={hidden ? mask : flow.text}
+            value={flow.text}
+            mask={hidden ? mask : undefined}
             disabled={flow.busy}
             aria-invalid={problem !== null}
             aria-describedby={`${id}-line`}
-            onFocus={(e) => hidden && e.target.select()}
             onValue={(next) => {
               setMaxProblem(null);
-              flow.setText(hidden ? next.split(mask).join("") : next);
+              flow.setText(next);
             }}
           />
         </label>

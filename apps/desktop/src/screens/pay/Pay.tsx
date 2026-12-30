@@ -56,7 +56,7 @@ import { UnsignedPsbt } from "./UnsignedPsbt";
 import { acceptsToo, blocks, payBanner, payeeOf, resolveText, type Banner, type Payee } from "./contact";
 import { useResolveLock } from "./contactQueries";
 import { useNameStillTheirs, useReviewedPayee } from "./payeeName";
-import { AmountFields, amountLineOf, draftSpec, FormField, PayFooter, payFormKey, useAvailable, useAvailableRead, useEstimate, useMax, usePayAmount, usePaySheets } from "./form";
+import { AmountFields, amountLineOf, draftSpec, FormField, PayFooter, payFormKey, useAvailable, useAvailableRead, useEstimate, useMax, useMaxOrigin, usePayAmount, usePaySheets } from "./form";
 import { defaultSource, type SourceChoice } from "./defaultSource";
 import { chosenReason, coreRowDuffs, fromErrorText, fromRows, liveSources, plainOffer, shieldedMostKind, sourceLabel, type FromRow, type PaySource } from "./fromBalance";
 import { useCoreGap } from "../../payments/coreGap";
@@ -176,24 +176,27 @@ export function Pay({
   }, []);
   const inputProblem = validation?.text === entry.text ? validation.problem : null;
 
+  const { fromMax, setFromMax, balance: balanceMask, mask } = useMaxOrigin(shown);
   const rawAmount = usePayAmount(shown, prefill?.amount ? fieldAmount(shown, prefill.amount) : "");
   const amountOrigin = useRef<"none" | "user" | "link" | "coreMax">(prefill?.amount ? "link" : "none");
   /** How often the user changed the amount: what it reads as changes with the currency too. */
   const amountEdits = useRef(0);
   const clearAmount = useRef(rawAmount.fiat.clear);
   clearAmount.current = rawAmount.fiat.clear;
-  const setAmountFrom = useCallback((origin: "none" | "user" | "link" | "coreMax", text: string) => {
+  const setAmountFrom = useCallback((origin: "none" | "user" | "link" | "coreMax", text: string, filled = origin === "coreMax") => {
+    setFromMax(filled && !!text);
     amountOrigin.current = text.trim() === "" ? "none" : origin;
     amountEdits.current++;
     // What was typed in a currency goes too, when it has no DASH amount to change.
     if (text === "") clearAmount.current();
     else rawAmount.setText(text);
-  }, [rawAmount.setText]);
+  }, [rawAmount.setText, setFromMax]);
   const amount: ReturnType<typeof usePayAmount> = {
     ...rawAmount,
     setText: (next) => {
       if (typeof next === "string") return setAmountFrom("user", next);
       amountEdits.current++;
+      setFromMax(false);
       rawAmount.setText((prev) => {
         const value = next(prev);
         amountOrigin.current = value.trim() === "" ? "none" : "user";
@@ -205,6 +208,7 @@ export function Pay({
       onChange: (text: string) => {
         amountOrigin.current = text.trim() === "" ? "none" : "user";
         amountEdits.current++;
+        setFromMax(false);
         rawAmount.fiat.onChange(text);
       },
     },
@@ -813,9 +817,9 @@ export function Pay({
   // From Shielded (PayFromShielded.tsx): the quote of a payment to a Shielded address, and Max of any.
   const shieldedPayTo = shieldedTo ? { address: address.address, route: "shielded" as const } : null;
   const shielded = useShieldedPay({
-    walletId, network, tip, active: toShielded || shared, to: shieldedPayTo, coreRecipient: shared && address?.route === "core" ? address.address : null, contact: shared ? paidContact : null, text: amount.text, duffs, memo,
+    walletId, network, tip, fromMax, active: toShielded || shared, to: shieldedPayTo, coreRecipient: shared && address?.route === "core" ? address.address : null, contact: shared ? paidContact : null, text: amount.text, duffs, memo,
     setAmount: (text) => {
-      setAmountFrom(shared ? "coreMax" : "user", text);
+      setAmountFrom(shared ? "coreMax" : "user", text, true);
       if (shared) setSubtractFee(false);
     },
     settled: amount.settled && !amount.fiat.error && !scanner.busy,
@@ -839,7 +843,7 @@ export function Pay({
   const tries = shared && !shieldedUnread && !shieldedCant && shieldedPays !== undefined && funds.left !== undefined;
   const balanceSource = choice === "mixed" ? "core" : choice === "auto" || shared ? (way === "contact" && tries ? "shielded" : "core") : choice;
   const balance = useBalancePay({
-    walletId, identity, contact, source: balanceSource, duffs, shown, blocked: chosenReason(rows, balanceSource),
+    walletId, identity, contact, fromMax, source: balanceSource, duffs, shown, blocked: chosenReason(rows, balanceSource),
     settled: amount.settled && !amount.fiat.error && !scanner.busy,
     basis: balanceSource === "shielded" ? `${pools.shielded}|${pools.shieldedHold?.credits ?? ""}` : `${pools.platform}|${activity.dataUpdatedAt}`,
     recipientRevision: revision, lessFee: shared && subtractFee,
@@ -907,7 +911,7 @@ export function Pay({
   const routeBlocked = routeWaits || (routeSource === "core" && rescanHeld);
   const routeAsked = useSendRouteQuote(walletId, !shared && !routeBlocked && !routeRowWhy ? routeSource : null, address?.address ?? null, routeDuffs, routeCoins, routeConfirm !== null);
   const routeQuote = shared ? routeTried : routeAsked;
-  const routeWords = { credits: (credits: string) => shown.withUnit(creditsToDuffs(credits)), duffs: shown.withUnit, chain: shown.chain, unit: shown.amountUnit };
+  const routeWords = { balance: balanceMask, needed: mask, credits: (credits: string) => shown.withUnit(creditsToDuffs(credits)), duffs: shown.withUnit, chain: shown.chain, unit: shown.amountUnit };
   const routeProblem = routeRowWhy ?? (routeDuffs !== null && routeQuote.isError ? routeErrorText(routeQuote.error, "start", routeWords, routeSource, coinsChosen) : null);
   const quote = !routeProblem && !routeBlocked && routed && routeDuffs !== null ? routeQuote.data : undefined;
   const routeBalance = useRouteSourceBalance(walletId, quote?.source);
@@ -1037,6 +1041,7 @@ export function Pay({
     setReread(true);
     if (!typed) return;
     amountOrigin.current = "none";
+    setFromMax(false);
     rawAmount.fiat.clear(true);
   });
   const shownFound = resolvedLock ?? lostFound;
@@ -1077,9 +1082,9 @@ export function Pay({
   const leftToWallet = shortUnread ? null : shared && choice === "auto" && tooMuch ? (
     // Refused for something else than what it holds, Shielded says so where it would have paid.
     (directRefusal !== null && !forItsBalance(directRefusal)
-      ? (way === "contact" ? fromErrorText(directRefusal, String(BigInt(asked) * 1000n), routeWords.credits) : routeErrorText(directRefusal, "start", routeWords, "shielded")) : null)
+      ? (way === "contact" ? fromErrorText(directRefusal, String(BigInt(asked) * 1000n), routeWords.credits, null, routeWords) : routeErrorText(directRefusal, "start", routeWords, "shielded")) : null)
     ?? (anotherRoute && asked <= (shieldedHolds ?? 0) + (dashOwn ?? 0) ? t("pay.route.refused.open") : null)
-    ?? (funds.any === undefined ? null : pendingShortfall(asked, funds.any, pendingCore, shown.withUnit) ?? mostText(money(funds.any), elsewhere))
+    ?? (funds.any === undefined ? null : pendingShortfall(asked, funds.any, pendingCore, money) ?? mostText(money(funds.any), elsewhere))
   ) : undefined;
   const general = pickedWhy ?? (leftToWallet === undefined ? refused : leftToWallet);
   const fieldError: typeof refusedField = (f, index = 0) => (leftToWallet !== undefined && f === "amount" ? (index === 0 && leftToWallet !== null ? t("pay.amountLine.moreThanCanSend") : null) : refusedField(f, index));
@@ -1125,10 +1130,13 @@ export function Pay({
     (most) => plainOffer(most, advanced.coins, core?.core, coinjoin?.state) ?? most,
   );
   // Max of the wallet's own choice, or of Shielded: the most that one balance, or both together, can send.
-  const [maxRefusal, setMaxRefusal] = useState<{ of: string; text: string } | null>(null);
+  const [maxRefusal, setMaxRefusal] = useState<{ of: string; cause: unknown } | { of: string; other: boolean } | null>(null);
   const maxOf = JSON.stringify([choice, revision, amount.text, funds.available]);
+  const maxProblem = maxRefusal?.of !== maxOf ? null : "cause" in maxRefusal
+    ? routeErrorText(maxRefusal.cause, "start", { ...routeWords, needed: balanceMask }, "core")
+    : t(maxRefusal.other ? "pay.error.exceedsBalance" : "common.noSpendable");
   const fillMax = (most: number) => {
-    if (most <= othersTotal) return setMaxRefusal({ of: maxOf, text: t(othersTotal > 0 ? "pay.error.exceedsBalance" : "common.noSpendable") });
+    if (most <= othersTotal) return setMaxRefusal({ of: maxOf, other: othersTotal > 0 });
     maxFilledFor.current = maxFor(false);
     setAmountFrom("coreMax", fieldAmount(shown, most - othersTotal));
     setSubtractFee(false);
@@ -1144,7 +1152,7 @@ export function Pay({
       if (!maxByShielded && funds.available === funds.own) return ownMax.run();
       fillMax(funds.available);
     },
-    error: shielded.maxError ?? (maxRefusal?.of === maxOf ? maxRefusal.text : null) ?? ownMax.error,
+    error: shielded.maxError ?? maxProblem ?? ownMax.error,
     line: shielded.maxError ? { line: t("pay.amountLine.maxRefused"), hint: shielded.maxError } : ownMax.line,
     clearError: () => {
       setMaxRefusal(null);
@@ -1169,16 +1177,16 @@ export function Pay({
       void shieldPaymentMax(b, walletId, to, dashOwn).then(
         (most) => {
           if (addressNow.current?.address !== to || textNow.current !== text) return;
-          setAmountFrom("user", fieldAmount(shown, most));
+          setAmountFrom("user", fieldAmount(shown, most), true);
         },
         (e: unknown) => {
-          if (addressNow.current?.address === to && textNow.current === text) setMaxRefusal({ of: maxOf, text: routeErrorText(e, "start", routeWords, "core") });
+          if (addressNow.current?.address === to && textNow.current === text) setMaxRefusal({ of: maxOf, cause: e });
         },
       ).finally(() => setShieldMaxing(false));
     },
     disabled: shieldMaxing || rescanHeld,
     busy: shieldMaxing,
-    error: maxRefusal?.of === maxOf ? maxRefusal.text : null,
+    error: maxProblem,
   };
   // Coins, a fee rate or a change address chosen under Advanced are the Dash wallet's: it pays then.
   const changeAdvanced = (next: Advanced) => {
@@ -1327,6 +1335,7 @@ export function Pay({
     externalKey: external ? `${external.address}:${external.externalAmount ?? ""}` : null,
     initialExternalAmount: external?.externalAmount ?? null,
     carryDashText: amount.text.trim(),
+    carryMax: fromMax,
     shown,
     catalog: dexCatalog.data,
     catalogPending: dexCatalog.isLoading || asksForSwap,
@@ -1350,7 +1359,7 @@ export function Pay({
     : externalAmount.waitingForPrice ? externalAmount.unit === "asset" ? t("dex.sell.quoting") : t("pay.external.loadingPrice", { unit: externalAmount.activeUnitLabel })
     : null;
   const externalOver = externalAmount.duffs !== null && externalFunds.short(externalAmount.duffs);
-  const externalRefusal = externalOver ? fundsRefusal(externalFunds, externalAmount.duffs!, pendingCore, shown.withUnit) : null;
+  const externalRefusal = externalOver ? fundsRefusal(externalFunds, externalAmount.duffs!, pendingCore, money) : null;
   const externalBlocked = !external ? null
     : externalHold ?? externalAmount.shownError ?? externalAmount.maxError
     ?? (externalAmount.duffs === null || externalAmount.duffs <= 0
@@ -1360,7 +1369,7 @@ export function Pay({
   // its footer says only the rest (a wallet that cannot swap, a price or a quote not there).
   const externalLine = externalAmount.line
     ?? (externalRefusal === null ? null
-      : externalRefusal.why === "confirming" ? pendingLine(pendingCore, shown.withUnit)
+      : externalRefusal.why === "confirming" ? pendingLine(pendingCore, money)
       : { line: t("pay.amountLine.moreThanCanSend"), ...(externalRefusal.text !== null && { hint: externalRefusal.text }) });
   const phoneForm = compact && shown.phone;
   const externalQuiet = phoneForm && externalHold === null && (externalLine !== null || externalAmount.shownError === null);
@@ -1384,6 +1393,7 @@ export function Pay({
         address: external.address,
         dashDuffs: externalAmount.duffs,
         max: externalAmount.max,
+        fromMax: externalAmount.fromMax,
         maxBudget: externalMaxBudget,
         funds: externalFunds.choice,
         externalAmount: externalAmount.unit === "asset" ? externalAmount.normalizedAssetAmount : null,
@@ -1509,9 +1519,9 @@ export function Pay({
       ) : (
         <section key="wallet" ref={setAmountSlot} className="pay-section pay-amount-main">
           {platformPay ? null : shieldedActive ? (
-            <BalanceAmount shown={shown} amount={amount} inputRef={bindAmountField} max={toShieldedMax ?? shielded.max} error={toShieldedMax ? toShieldedMax.error : shielded.maxError} line={amountLine} noticeId="pay-amount-notice" />
-          ) : !coreForm || balanceForm ? <BalanceAmount shown={shown} amount={amount} inputRef={bindAmountField} max={toShieldedMax ?? undefined} error={toShieldedMax?.error} line={amountLine} noticeId="pay-amount-notice" /> : (
-            <AmountFields shown={shown} amount={amount} max={max} error={fieldError("amount")} available={shared ? funds.available : advanced.coins === "selected" && available === 0 ? undefined : dashOwn} pending={choice !== "shielded" && advanced.coins === "any" ? pendingCore : 0} coins={shared ? "any" : advanced.coins} subtractFee={subtractFee} onSubtractFee={setSubtractFee} inputRef={bindAmountField} dock={address !== null && !scanReview && amount.fiat.value === ""} maxOn={maxOn} line={amountLine} noticeId="pay-amount-notice" />
+            <BalanceAmount mask={mask} shown={shown} amount={amount} inputRef={bindAmountField} max={toShieldedMax ?? shielded.max} error={toShieldedMax ? toShieldedMax.error : shielded.maxError} line={amountLine} noticeId="pay-amount-notice" />
+          ) : !coreForm || balanceForm ? <BalanceAmount mask={mask} shown={shown} amount={amount} inputRef={bindAmountField} max={toShieldedMax ?? undefined} error={toShieldedMax?.error} line={amountLine} noticeId="pay-amount-notice" /> : (
+            <AmountFields mask={mask} shown={shown} amount={amount} max={max} error={fieldError("amount")} available={shared ? funds.available : advanced.coins === "selected" && available === 0 ? undefined : dashOwn} pending={choice !== "shielded" && advanced.coins === "any" ? pendingCore : 0} coins={shared ? "any" : advanced.coins} subtractFee={subtractFee} onSubtractFee={setSubtractFee} inputRef={bindAmountField} dock={address !== null && !scanReview && amount.fiat.value === ""} maxOn={maxOn} line={amountLine} noticeId="pay-amount-notice" />
           )}
           {(coreForm || routeSource === "core") && !balanceForm && rescanHeld && <RescanHoldAction text={(fieldError("amount") ?? max.error) === null} />}
         </section>
@@ -1667,7 +1677,7 @@ export function Pay({
             )}
             {platformPay && (
               <section className="pay-section">
-                <PayFromPlatform amountSlot={amountSlot} amountLine={amountLine} tip={platformTip} key={revision} walletId={walletId} network={network} to={address.address} amount={amount} onSent={clearAddressForm} onLeave={(paid) => finished(paid && found?.identity === paid.identity ? found : null)} recipientBusy={scanner.busy} recipientRevision={revision} payInstance={instance} inputRef={bindAmountField} />
+                <PayFromPlatform fromMax={fromMax} amountSlot={amountSlot} amountLine={amountLine} tip={platformTip} key={revision} walletId={walletId} network={network} to={address.address} amount={amount} onSent={clearAddressForm} onLeave={(paid) => finished(paid && found?.identity === paid.identity ? found : null)} recipientBusy={scanner.busy} recipientRevision={revision} payInstance={instance} inputRef={bindAmountField} />
               </section>
             )}
             {(coinsChosen || (routeSource === "core" && routeCoinsShown)) && (
@@ -1847,6 +1857,7 @@ export function Pay({
               </div>
             ) : !platform && !moveFirst && (
               <PayFooter
+                mask={mask}
                 above={<EarlierNotice key={tip?.identity ?? earlier.to} earlier={lookingAgain ? { ...earlier, looking: true, holds: true } : earlier} walletId={walletId} network={network} tip={tip} amount={earlierAmount} next={reviewButton} ready={footer.ready} focus={returning !== null} />}
                 heldBy={earlier.holds || lookingAgain ? EARLIER_TEXT : undefined}
                 form={contact || found ? "contact" : "address"}
@@ -1878,6 +1889,7 @@ export function Pay({
       {compact && freeCoinJoin.sheets}
       {routeConfirm && (
         <RouteConfirmSheet
+          fromMax={fromMax}
           tip={routeConfirm.tip}
           acceptEarlier={routeConfirm.acceptEarlier}
           onLeave={() => finished(routePaid.current)}
@@ -1946,6 +1958,7 @@ export function Pay({
       )}
       {identity !== null && contact !== null && payee && flow && balanceOpen && (
         <BalancePaySheet
+          fromMax={fromMax}
           flow={flow}
           quote={balance.confirmed}
           payee={reviewed}

@@ -8,7 +8,7 @@ import { verifyTip, TipChanged, TipPending, type TipRecipient } from "../dashpay
 import type { Backend } from "../api/backend";
 import { hasCode, isAppError } from "../api/backend";
 import type { AuthGrant, PlatformActivity, PlatformSendOutcome, PlatformSendQuote, WithdrawAmount } from "../api/generated/types";
-import { CREDITS_PER_DUFF } from "../api/pending";
+import { CREDITS_PER_DUFF, type RefusalMasks } from "../api/pending";
 import { failureText, Model } from "../onboarding/model";
 import { t } from "../i18n";
 import { GrantModel, PAYMENT_PROMPT } from "../tools/grant";
@@ -225,7 +225,7 @@ export function recipientText(reason: string | undefined): string {
 
 /** A send's refusal, by code; the move's texts for the codes both share. `retryOf`: the held send this
  * one retried; while it still holds, a pre-check refusal says it may still land. */
-export function sendErrorText(e: unknown, credits: (c: string) => string, activity?: readonly PlatformActivity[] | null, retryOf?: string | null): string {
+export function sendErrorText(e: unknown, credits: (c: string) => string, activity?: readonly PlatformActivity[] | null, retryOf?: string | null, masks?: RefusalMasks): string {
   if (e instanceof TipChanged) return t("dashpay.tips.changed");
   if (e instanceof TipPending) return t("dashpay.tips.spendPending");
   if (!isAppError(e)) return failureText(e);
@@ -260,14 +260,14 @@ export function sendErrorText(e: unknown, credits: (c: string) => string, activi
     case "invalid_argument":
       return invalidArgumentText(e);
     default:
-      return moveErrorText(e, credits);
+      return moveErrorText(e, credits, undefined, undefined, masks);
   }
 }
 
 /** The refusal of `platformSend` itself: an unknown or used operation (`invalid_argument`) means the
  * quote it came from is no good any more; the rest as a quote's. */
-export function sendRefusalText(e: unknown, credits: (c: string) => string, activity?: readonly PlatformActivity[] | null, retryOf?: string | null): string {
-  return hasCode(e, "invalid_argument") ? SEND_COPY.expired : sendErrorText(e, credits, activity, retryOf);
+export function sendRefusalText(e: unknown, credits: (c: string) => string, activity?: readonly PlatformActivity[] | null, retryOf?: string | null, masks?: RefusalMasks): string {
+  return hasCode(e, "invalid_argument") ? SEND_COPY.expired : sendErrorText(e, credits, activity, retryOf, masks);
 }
 
 /** Back is offered when a new quote may pass (as for a move), after an expired operation, and when
@@ -366,6 +366,7 @@ export class PlatformSendFlow extends Model {
   attempts = 0;
   /** The send the last attempt's quote retried (`null`: a new payment). */
   retryOf: string | null = null;
+  fromMax = false;
   /** A retry was asked for and the engine did not answer it as that payment's retry. */
   noRetry = false;
   readonly grants: GrantModel;
@@ -406,11 +407,12 @@ export class PlatformSendFlow extends Model {
 
   /** Confirm & send: a grant issued for the quote's operation, then `platformSend` for it
    * (one call at a time). The operation is single use, so any attempt that ran spends it. */
-  async send(quote: PlatformSendQuote, tip?: TipRecipient): Promise<void> {
+  async send(quote: PlatformSendQuote, tip?: TipRecipient, fromMax = false): Promise<void> {
     // What the press that starts this named, taken before anything else is awaited.
     const named = this.grants.pressed();
     if (this.running || this.isSpent(quote.operation)) return;
     let ran = false;
+    this.fromMax = fromMax || quote.feeFromAmount;
     this.running = true;
     this.dismissed = false;
     this.error = null;
@@ -446,8 +448,9 @@ export class PlatformSendFlow extends Model {
    * and amount (the first of `asks` the engine takes as its exact retry). Resolves the quote only
    * when the engine answers it as that send's retry; otherwise `null` (a refusal is in `error`, a
    * quote that is not the retry sets `noRetry`). On success the flow is back at Confirm. */
-  async quoteRetry(held: { id: string; to: string }, asks: WithdrawAmount[]): Promise<{ quote: PlatformSendQuote; amount: WithdrawAmount } | null> {
+  async quoteRetry(held: { id: string; to: string }, asks: WithdrawAmount[], fromMax = true): Promise<{ quote: PlatformSendQuote; amount: WithdrawAmount } | null> {
     if (this.running) return null;
+    this.fromMax = fromMax;
     this.running = true;
     this.dismissed = false;
     this.noRetry = false;
@@ -483,7 +486,7 @@ export class PlatformSendFlow extends Model {
   retry(fallbackTo: string): Promise<{ quote: PlatformSendQuote; amount: WithdrawAmount } | null> {
     const o = this.outcome;
     if (this.running || !o || !canRetry(o)) return Promise.resolve(null);
-    return this.quoteRetry({ id: o.id, to: o.to ?? fallbackTo }, [retryAmount(o)]);
+    return this.quoteRetry({ id: o.id, to: o.to ?? fallbackTo }, [retryAmount(o)], this.fromMax || o.feeFromAmount);
   }
 }
 

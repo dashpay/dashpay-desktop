@@ -4,6 +4,7 @@
 
 import { useState } from "react";
 import type { MyProposal, NetworkInfo } from "../../api/generated/types";
+import { useUi } from "../../app/ui";
 import { useBackend } from "../../api/queries";
 import { DashButton } from "../../components/basics";
 import { EmptyState } from "../../components/history";
@@ -39,7 +40,8 @@ function MineRow({ walletId, network, p }: { walletId: string; network: NetworkI
   const view = mineRow(p);
   const [busy, setBusy] = useState(false);
   /** Submit's failure, said only while the proposal is still in the state it failed in. */
-  const [failed, setFailed] = useState<{ kind: string; text: string } | null>(null);
+  const [failed, setFailed] = useState<{ kind: string; cause: unknown } | null>(null);
+  useUi((s) => s.discreet);
   const submit = async () => {
     if (busy) return;
     setBusy(true);
@@ -47,13 +49,13 @@ function MineRow({ walletId, network, p }: { walletId: string; network: NetworkI
     try {
       await b.governanceSubmitProposal(walletId, p.hash);
     } catch (e) {
-      setFailed({ kind: p.state.kind, text: governanceErrorText(e) ?? failureText(e, chainOf(network)) });
+      setFailed({ kind: p.state.kind, cause: e });
     } finally {
       setBusy(false);
       void refresh();
     }
   };
-  const error = (failed?.kind === p.state.kind ? failed.text : null) ?? view.error;
+  const error = failed?.kind === p.state.kind ? governanceErrorText(failed.cause) ?? failureText(failed.cause, chainOf(network)) : view.error;
   return (
     <li className="mg-row mg-row-wide mg-mine-row" data-testid={`mine-row-${p.name}`}>
       <span className="mg-row-text">

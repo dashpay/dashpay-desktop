@@ -140,7 +140,7 @@ function VoteForm({
       void refresh();
       onResult({ casts, nodes, outcome });
     } catch (e) {
-      credential.setError(governanceErrorText(e) ?? failureText(e, shown.chain, shown.amountUnit));
+      credential.setError(governanceErrorText(e) ?? { read: () => failureText(e, shown.chain, shown.amountUnit) });
     } finally {
       sending.current = false;
       setBusy(false);

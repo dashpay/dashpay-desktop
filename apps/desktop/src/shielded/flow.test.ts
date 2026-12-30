@@ -187,7 +187,7 @@ describe("the shielded flow", () => {
   it("a Core Max's refusals say what Max needs; an amount's keep their own words", () => {
     const text = (e: unknown, max: boolean) => shieldedErrorText(e, credits, duffs, "add", false, max);
     const locked = appError("shielded.coins_locked");
-    expect(text(locked, true)).toBe("Max can't run: some coins in your Dash wallet are locked. Enter an amount instead.");
+    expect(text(locked, true)).toBe("Max can't run: some coins in your Dash wallet are locked. Unlock them in Coin selection, then try Max again.");
     expect(text(locked, false)).not.toContain("Max");
     expect(text(appError("shielded.too_many_inputs", { kind: "number", value: 61 }), true)).toBe("Max needs at most 50 coins; this wallet has 61. Enter an amount instead.");
     expect(text(appError("shielded.mixing_active"), true)).toBe("Max can't run while mixing. Stop mixing first, or enter an amount.");
@@ -219,7 +219,7 @@ describe("the shielded flow", () => {
     const refusal = (arrivingDuffs: number, arrivingBlock: "held" | "inputCap" | null, otherArrivingDuffs = 0) =>
       appError("shielded.below_minimum", { kind: "maxMinimum", min: 56_001, duffs: 0, leftDuffs: 0, arrivingDuffs, arrivingClears: false, arrivingBlock, otherArrivingDuffs });
     const text = (e: unknown) => shieldedErrorText(e, credits, duffs, "add", false, true);
-    expect(text(refusal(200_000, "held"))).toBe("Max can't run: some coins in your Dash wallet are locked. Enter an amount instead.");
+    expect(text(refusal(200_000, "held"))).toBe("Max can't run yet: some arriving Dash is held. Try Max again once it confirms.");
     expect(text(refusal(200_000, "inputCap"))).toBe("Your Dash is still arriving (0.002 tDASH), and Max can't move it as it is.");
     expect(text(refusal(0, null, 200_000))).toBe("Your Dash is still arriving (0.002 tDASH), and Max can't move it as it is.");
   });
@@ -369,16 +369,18 @@ describe("the shielded flow", () => {
     expect([flow.open, flow.kind, flow.step, flow.request]).toEqual([true, "send", "confirm", { kind: "send", credits: "20000000000", to: TO, memo: "hi" }]);
     flow.back();
     expect([flow.open, flow.step]).toEqual([false, "form"]);
-    flow.pay({ kind: "send", credits: "20000000000", to: TO, memo: null });
+    flow.pay({ kind: "send", credits: "20000000000", to: TO, memo: null }, true);
     const going = flow.run(GRANT);
     await vi.waitFor(() => expect(flow.step).toBe("running"));
     flow.close();
     flow.pay({ kind: "send", credits: "1", to: "tdash1zother", memo: null });
+    expect(flow.fromMax).toBe(true);
     expect([flow.open, flow.step, flow.request]).toEqual([true, "running", { kind: "send", credits: "20000000000", to: TO, memo: null }]);
     answer(SPEND);
     await going;
     flow.close();
     flow.pay({ kind: "send", credits: "1", to: "tdash1zother", memo: null });
+    expect(flow.fromMax).toBe(false);
     expect([flow.step, flow.request]).toEqual(["confirm", { kind: "send", credits: "1", to: "tdash1zother", memo: null }]);
   });
 

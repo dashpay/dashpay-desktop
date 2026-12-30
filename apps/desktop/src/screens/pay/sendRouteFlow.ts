@@ -14,7 +14,7 @@ import type { Chain, Unit } from "../../format/amount";
 import { failureText, Model } from "../../onboarding/model";
 import { moveErrorText } from "../../platform/move";
 import { withRestart, type SyncOff } from "./paymentSync";
-import { routeOpen, SHIELDED_CODES } from "../../api/pending";
+import { routeOpen, SHIELDED_CODES, type RefusalMasks } from "../../api/pending";
 import { shieldedErrorText } from "../../shielded/flow";
 import { GrantModel, namedElsewhere, PAYMENT_PROMPT, type NamedRequest } from "../../tools/grant";
 import type { StepSummary } from "../../components/stepSummary";
@@ -61,7 +61,7 @@ export const refusesFigures = (e: unknown): boolean =>
 const sourceName = (s: SendRouteSource) => (s === "shielded" ? t("pay.contact.from.shielded") : t("pay.contact.from.platform"));
 
 /** How a refusal's amounts read: credits for step 1's move, duffs for step 2's payment. */
-export interface RouteErrorFormat {
+export interface RouteErrorFormat extends RefusalMasks {
   credits: (credits: string) => string;
   duffs: (duffs: number) => string;
   chain: Chain;
@@ -101,11 +101,11 @@ export function routeErrorText(e: unknown, call: Busy, f: RouteErrorFormat, sour
     if (!isAppError(e)) return failureText(e);
     if (chosen) {
       const short = e.code === SHIELDED_CODES.fundingInsufficient && e.data?.kind === "duffs" ? e.data : null;
-      if (short) return t("pay.route.coinsShort", { needed: f.duffs(Number(short.needed)), available: f.duffs(Number(short.available)) });
+      if (short) return t("pay.route.coinsShort", { needed: f.needed ?? f.duffs(Number(short.needed)), available: f.balance ?? f.duffs(Number(short.available)) });
       if (e.code === SHIELDED_CODES.coinsLocked) return t("pay.route.coinsUnusable");
     }
-    if (e.code.startsWith("shielded.")) return shieldedErrorText(e, f.credits, f.duffs, source === "core" ? "add" : "out");
-    return (e.code.startsWith("send.") ? sendErrorText(e, f.chain, f.unit)?.text : null) ?? moveErrorText(e, f.credits);
+    if (e.code.startsWith("shielded.")) return shieldedErrorText(e, f.credits, f.duffs, source === "core" ? "add" : "out", false, false, false, false, f);
+    return (e.code.startsWith("send.") ? sendErrorText(e, f.chain, f.unit)?.text : null) ?? moveErrorText(e, f.credits, undefined, undefined, f);
   }
   if (isAppError(e) && SHORT.includes(e.code)) return t("pay.route.refused.short");
   if (isAppError(e) && e.code === "vault.credential_required") return t("pay.route.refused.passphrase");

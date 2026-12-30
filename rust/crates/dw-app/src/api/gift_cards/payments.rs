@@ -78,14 +78,35 @@ fn locked() -> AppError {
 /// or for an older one, where a catalog read since says it is.
 async fn kept_logo(state: &AppState, session: &NetworkSession, order: &Bought) -> Option<String> {
     let cards = &state.gift_cards;
+    let dir = logo_cache_dir(&state.data_root);
+    let ctx = ctx_commands::ctx_logos(state, session);
     let logos = match order.seller {
         GiftCardSeller::Piggy => &cards.logos,
-        GiftCardSeller::Ctx => ctx_commands::ctx_logos(state, session),
+        GiftCardSeller::Ctx => ctx,
         GiftCardSeller::Bitrefill => &cards.bitrefill_logos,
         GiftCardSeller::Cardsrelay => &cards.cardsrelay_logos,
     };
-    let address = order.logo.clone().or_else(|| logos.address(order.merchant_id.as_deref()?))?;
-    logos.on_disk(&address, &logo_cache_dir(&state.data_root)).await
+    let kept = order.logo.clone().or_else(|| logos.address(order.merchant_id.as_deref()?));
+    if let Some(address) = kept
+        && let Some(logo) = logos.on_disk(&address, &dir).await
+    {
+        return Some(logo);
+    }
+    // The gift card page downloads one seller's logo of a merchant both sell. The other two
+    // sell in several countries, where one name can be two companies.
+    let others = match order.seller {
+        GiftCardSeller::Piggy => [&cards.logos, ctx],
+        GiftCardSeller::Ctx => [ctx, &cards.logos],
+        GiftCardSeller::Bitrefill | GiftCardSeller::Cardsrelay => return None,
+    };
+    for logos in others {
+        if let Some(address) = logos.address_named(&order.merchant_name, &dir).await
+            && let Some(logo) = logos.on_disk(&address, &dir).await
+        {
+            return Some(logo);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
