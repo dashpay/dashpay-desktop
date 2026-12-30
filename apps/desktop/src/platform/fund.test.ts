@@ -130,7 +130,7 @@ describe("the Add from Dash wallet flow", () => {
     const refusal = (arrivingDuffs: number, arrivingBlock: "held" | "inputCap" | null, otherArrivingDuffs = 0) =>
       appError("credits.below_minimum", { kind: "maxMinimum", min: 56_001, duffs: 0, leftDuffs: 0, arrivingDuffs, arrivingClears: false, arrivingBlock, otherArrivingDuffs });
     const text = (e: unknown) => fundErrorText(e, credits, duffs, { request: { kind: "add", duffs: 0, all: true } });
-    expect(text(refusal(200_000, "held"))).toBe("Max can't run yet: some arriving Dash is held. Try again after it is available.");
+    expect(text(refusal(200_000, "held"))).toBe("Max can't run yet: some arriving Dash is held. Try Max again once it confirms.");
     expect(text(refusal(200_000, "inputCap"))).toBe("Your Dash is still arriving (0.002 tDASH), and Max can't move it as it is.");
     expect(text(refusal(0, null, 200_000))).toBe("Your Dash is still arriving (0.002 tDASH), and Max can't move it as it is.");
   });
