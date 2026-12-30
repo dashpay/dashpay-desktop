@@ -211,7 +211,12 @@ export function hiddenForms(test: typeof Test, phone: boolean) {
     await toggle(page);
     await expect(chosen).toContainText("1 coin · 2.34 DASH");
     await toggle(page);
-    if (phone) await page.goBack();
+    if (phone) {
+      for (const sheet of [id("pay-more-options"), id("pay-options-fold-sheet")]) {
+        await sheet.getByRole("button", { name: "Close", exact: true }).tap();
+        await expect(sheet).toHaveCount(0);
+      }
+    }
     await id("pay-max").click();
     await expect(id("pay-amount")).toHaveValue(mask);
     await privatePage(page, ["2.34", "34567891"]);
