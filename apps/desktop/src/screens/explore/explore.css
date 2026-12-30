@@ -44,6 +44,7 @@
 
 .explore-search-row {
   display: flex;
+  container-type: inline-size;
   align-items: center;
   gap: var(--dw-space-s);
 }
@@ -104,6 +105,17 @@
   font-size: var(--dw-type-subhead-medium-size);
   font-weight: var(--dw-type-subhead-medium-weight);
   cursor: pointer;
+}
+
+.explore-my-cards {
+  white-space: nowrap;
+}
+
+/* A narrow list keeps the search its room: the icon alone, still named. */
+@container (max-width: 520px) {
+  .explore-my-cards > span {
+    display: none;
+  }
 }
 
 .explore-filter-count {

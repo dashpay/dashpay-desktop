@@ -45,6 +45,8 @@ export const giftCards = {
   gettingQuote: "Getting quote…",
   watchOnly: "Choose a wallet that can send DASH to buy a gift card.",
   myCards: "My gift cards",
+  /** On a gift card's purchase, under the brand; {stores}: the names of the other stores that take the same card ("Safeway, Vons, and Shaw's"). */
+  alsoAt: "This card also works at {stores}.",
   noCards: "No gift cards yet",
   /** In place of the list: only the wallet's keys open it, so whether there are cards is not known. */
   keysFirst: "Add this wallet's keys to see its gift cards.",
