@@ -43,7 +43,7 @@ function maxCoins(w: World, coins: Array<Partial<Utxo> & { amount: number }>): W
 }
 
 function heldReason(w: World, reason: FixtureMaxHeldReason): World {
-  if (reason === "dust" || reason === "denomination") w.maxHeldReason = reason;
+  if (reason === "dust" || reason === "denomination" || reason === "masternode") w.maxHeldReason = reason;
   const held = reason === "userLocked" ? { userLocked: true } : reason === "reserved" ? { reserved: true } : reason === "denomination" ? { coinjoinDenominated: true } : reason === "unavailable" ? { assetLockSpendable: false } : {};
   return maxCoins(w, [{ amount: 200_000 }, { amount: 10_000_100, ...held }]);
 }
@@ -102,6 +102,7 @@ export function transferScenarios(base: Base) {
     /** A free coin covers Max, while another coin is held for each reason shown by the UI. */
     "transfer-max-held-user": (t: ThemeName | null) => heldReason(base(t), "userLocked"),
     "transfer-max-held-dust": (t: ThemeName | null) => heldReason(base(t), "dust"),
+    "transfer-max-held-masternode": (t: ThemeName | null) => heldReason(base(t), "masternode"),
     "transfer-max-held-reserved": (t: ThemeName | null) => heldReason(base(t), "reserved"),
     "transfer-max-held-denomination": (t: ThemeName | null) => heldReason(base(t), "denomination"),
     "transfer-max-held-unavailable": (t: ThemeName | null) => heldReason(base(t), "unavailable"),

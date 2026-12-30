@@ -1179,6 +1179,7 @@ mod tests {
         let reasons = [
             (MaxHeldReason::UserLocked, "userLocked"),
             (MaxHeldReason::Dust, "dust"),
+            (MaxHeldReason::Masternode, "masternode"),
             (MaxHeldReason::Reserved, "reserved"),
             (MaxHeldReason::Denomination, "denomination"),
             (MaxHeldReason::Unavailable, "unavailable"),

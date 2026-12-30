@@ -1608,6 +1608,19 @@ impl DashPay {
 }
 // src/platform/credits.rs
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MaxHeldReason {
+    UserLocked,
+    Dust,
+    Masternode,
+    Reserved,
+    Denomination,
+    Unavailable,
+}
+impl MaxHeldReason {
+    pub fn as_str(self) -> &'static str;
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CostTable {
     pub protocol_version: u32,
     pub contact_request: u64,
@@ -1709,15 +1722,6 @@ pub struct WithdrawQuote {
     pub fee_credits: u64,
     pub expected_duffs: u64,
     pub grant: GrantRequest,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum MaxHeldReason {
-    UserLocked,
-    Dust,
-    Reserved,
-    Denomination,
-    Unavailable,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WithdrawOutcome {

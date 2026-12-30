@@ -21,6 +21,7 @@ use super::withdrawal::{self, SdkWithdrawals};
 pub enum MaxHeldReason {
     UserLocked,
     Dust,
+    Masternode,
     Reserved,
     Denomination,
     Unavailable,
@@ -31,9 +32,10 @@ impl MaxHeldReason {
         match self {
             Self::UserLocked => 0,
             Self::Dust => 1,
-            Self::Reserved => 2,
-            Self::Denomination => 3,
-            Self::Unavailable => 4,
+            Self::Masternode => 2,
+            Self::Reserved => 3,
+            Self::Denomination => 4,
+            Self::Unavailable => 5,
         }
     }
 
@@ -41,6 +43,7 @@ impl MaxHeldReason {
         match self {
             Self::UserLocked => "userLocked",
             Self::Dust => "dust",
+            Self::Masternode => "masternode",
             Self::Reserved => "reserved",
             Self::Denomination => "denomination",
             Self::Unavailable => "unavailable",

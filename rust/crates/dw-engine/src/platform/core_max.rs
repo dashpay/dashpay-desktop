@@ -164,7 +164,7 @@ pub(crate) fn plan(
         read.coins
             .iter()
             .find(|coin| coin.held)
-            .map(|_| MaxHeldReason::UserLocked)
+            .map(|coin| coin.held_reason.unwrap_or(MaxHeldReason::Unavailable))
     });
     if let Some(reason) = held_reason {
         return Err(MaxRefusal::CoinsHeld(reason));
@@ -304,6 +304,8 @@ pub(crate) fn coins_of(
         let path = (path.clone()).filter(|p| is_funding_address(p, network));
         let held_reason = if c.excluded.is_some() {
             Some(MaxHeldReason::Unavailable)
+        } else if snapshot.masternode_held.contains(&utxo.outpoint) {
+            Some(MaxHeldReason::Masternode)
         } else if c.reserved || c.unresolved_lock {
             Some(MaxHeldReason::Reserved)
         } else if c.dust_locked {

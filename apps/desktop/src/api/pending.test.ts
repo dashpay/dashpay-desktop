@@ -39,8 +39,13 @@ describe("Core Max held-coin reasons", () => {
   });
 
   it("uses the reserved-coins message for reservations", () => {
-    expect(coreMaxRefusal(error("reserved"), true, String)).toContain("still in progress");
-    expect(coreMaxRefusal(error("reserved"), false, String)).toBeNull();
+    expect(coreMaxRefusal(error("reserved"), true, String)).toContain("unfinished");
+    expect(coreMaxRefusal(error("reserved"), false, String)).toContain("unfinished");
+  });
+
+  it("explains masternode-held coins without offering an unlock", () => {
+    expect(coreMaxRefusal(error("masternode"), true, String)).toContain("masternode");
+    expect(coreMaxRefusal(error("masternode"), true, String)).not.toContain("Coin selection");
   });
 
   it("explains mixed denominations as kept apart", () => {

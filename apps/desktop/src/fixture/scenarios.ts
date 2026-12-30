@@ -42,7 +42,7 @@ export const FIXTURE_PASSPHRASE = "demo";
 export const FIXTURE_WALLET_ID = "a1".repeat(32);
 /** The `two-wallets` scenario's second wallet. */
 export const SECOND_WALLET_ID = "b2".repeat(32);
-export type FixtureMaxHeldReason = "userLocked" | "dust" | "reserved" | "denomination" | "unavailable";
+export type FixtureMaxHeldReason = "userLocked" | "dust" | "masternode" | "reserved" | "denomination" | "unavailable";
 
 export interface FixtureWallet {
   summary: WalletSummary;

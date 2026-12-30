@@ -664,6 +664,7 @@ fn max_reports_each_held_reason() {
     for reason in [
         MaxHeldReason::UserLocked,
         MaxHeldReason::Dust,
+        MaxHeldReason::Masternode,
         MaxHeldReason::Reserved,
         MaxHeldReason::Denomination,
         MaxHeldReason::Unavailable,
@@ -685,7 +686,7 @@ fn coins_of_reports_the_hold_that_blocks_max() {
     use crate::coins::{CoinSnapshot, WalletCoin};
     use dashcore::{Address, TxOut};
 
-    let classify = |coin: WalletCoin, path: Option<&str>| {
+    let classify = |coin: WalletCoin, path: Option<&str>, masternode: bool| {
         let outpoint = coin.utxo.outpoint;
         let account = std::collections::HashMap::from([(
             outpoint,
@@ -698,7 +699,11 @@ fn coins_of_reports_the_hold_that_blocks_max() {
                 spend_unconfirmed: true,
                 excluded: Default::default(),
                 in_round: Vec::new(),
-                masternode_held: Default::default(),
+                masternode_held: if masternode {
+                    std::collections::HashSet::from([outpoint])
+                } else {
+                    Default::default()
+                },
             },
             &account,
             &Default::default(),
@@ -748,47 +753,151 @@ fn coins_of_reports_the_hold_that_blocks_max() {
     let mut user = coin();
     user.user_locked = true;
     assert_eq!(
-        classify(user, Some("m/44'/1'/0'/0/1")),
+        classify(user, Some("m/44'/1'/0'/0/1"), false),
         Some(MaxHeldReason::UserLocked)
     );
     let mut dust = coin();
     dust.user_locked = true;
     dust.dust_locked = true;
     assert_eq!(
-        classify(dust, Some("m/44'/1'/0'/0/1")),
+        classify(dust, Some("m/44'/1'/0'/0/1"), false),
         Some(MaxHeldReason::Dust)
     );
     let mut reserved = coin();
     reserved.reserved = true;
     assert_eq!(
-        classify(reserved, Some("m/44'/1'/0'/0/1")),
+        classify(reserved, Some("m/44'/1'/0'/0/1"), false),
         Some(MaxHeldReason::Reserved)
     );
     let mut reserved_and_locked = coin();
     reserved_and_locked.reserved = true;
     reserved_and_locked.user_locked = true;
     assert_eq!(
-        classify(reserved_and_locked, Some("m/44'/1'/0'/0/1")),
+        classify(reserved_and_locked, Some("m/44'/1'/0'/0/1"), false),
+        Some(MaxHeldReason::Reserved)
+    );
+    let mut unresolved = coin();
+    unresolved.unresolved_lock = true;
+    assert_eq!(
+        classify(unresolved, Some("m/44'/1'/0'/0/1"), false),
         Some(MaxHeldReason::Reserved)
     );
     let mut denomination = coin();
     denomination.counted_denomination = true;
     assert_eq!(
-        classify(denomination, Some("m/44'/1'/0'/0/1")),
+        classify(denomination, Some("m/44'/1'/0'/0/1"), false),
         Some(MaxHeldReason::Denomination)
     );
-    assert_eq!(classify(coin(), None), Some(MaxHeldReason::Unavailable));
+    assert_eq!(classify(coin(), None, false), Some(MaxHeldReason::Unavailable));
     let mut unavailable = coin();
     unavailable.excluded = Some(crate::ExclusionReason::PendingUnproven);
     assert_eq!(
-        classify(unavailable, Some("m/44'/1'/0'/0/1")),
+        classify(unavailable, Some("m/44'/1'/0'/0/1"), false),
         Some(MaxHeldReason::Unavailable)
     );
     let mut arriving = coin();
     arriving.utxo.is_confirmed = false;
     arriving.counted_denomination = true;
-    let read = classify(arriving, Some("m/44'/1'/0'/0/1"));
+    let read = classify(arriving, Some("m/44'/1'/0'/0/1"), false);
     assert_eq!(read, None, "arriving coins do not block Max");
+    assert_eq!(
+        classify(coin(), Some("m/44'/1'/0'/0/1"), true),
+        Some(MaxHeldReason::Masternode)
+    );
+}
+
+#[test]
+fn coins_of_priority_chooses_the_highest_priority_reason_for_each_pair() {
+    use crate::coins::{CoinSnapshot, WalletCoin};
+    use dashcore::{Address, TxOut};
+
+    let base_coin = |n: u8| {
+        let address = Address::from_str("yQWsoTNJq59DqBg4Z2Qup3k3qchPaWz29n")
+            .unwrap()
+            .assume_checked();
+        let outpoint = OutPoint::new(Txid::from_byte_array([n; 32]), 0);
+        let mut utxo = key_wallet::Utxo::new(
+            outpoint,
+            TxOut {
+                value: 1_000_000,
+                script_pubkey: address.script_pubkey(),
+            },
+            address,
+            100,
+            false,
+        );
+        utxo.is_confirmed = true;
+        WalletCoin {
+            utxo,
+            send_account: true,
+            coinjoin_account: false,
+            counted_denomination: false,
+            is_change: false,
+            block_time: None,
+            chain_locked: false,
+            foreign_incoming: true,
+            own_unconfirmed: false,
+            user_locked: false,
+            dust_locked: false,
+            reserved: false,
+            mixing_held: false,
+            coinjoin_handoff: None,
+            lock_input: false,
+            unresolved_lock: false,
+            awaiting_history: false,
+            excluded: None,
+        }
+    };
+    let set_reason = |coin: &mut WalletCoin, reason: MaxHeldReason| match reason {
+        MaxHeldReason::UserLocked => coin.user_locked = true,
+        MaxHeldReason::Dust => {
+            coin.user_locked = true;
+            coin.dust_locked = true;
+        }
+        MaxHeldReason::Masternode => {}
+        MaxHeldReason::Reserved => coin.reserved = true,
+        MaxHeldReason::Denomination => coin.counted_denomination = true,
+        MaxHeldReason::Unavailable => coin.excluded = Some(crate::ExclusionReason::PendingUnproven),
+    };
+    let pairs = [
+        (MaxHeldReason::UserLocked, MaxHeldReason::Dust),
+        (MaxHeldReason::UserLocked, MaxHeldReason::Masternode),
+        (MaxHeldReason::Dust, MaxHeldReason::Masternode),
+        (MaxHeldReason::Masternode, MaxHeldReason::Reserved),
+        (MaxHeldReason::Reserved, MaxHeldReason::Denomination),
+        (MaxHeldReason::Denomination, MaxHeldReason::Unavailable),
+    ];
+    for (higher, lower) in pairs {
+        let mut high = base_coin(0x72);
+        let mut low = base_coin(0x73);
+        set_reason(&mut high, higher);
+        set_reason(&mut low, lower);
+        let mut masternode_held = std::collections::HashSet::new();
+        if higher == MaxHeldReason::Masternode {
+            masternode_held.insert(high.utxo.outpoint);
+        }
+        if lower == MaxHeldReason::Masternode {
+            masternode_held.insert(low.utxo.outpoint);
+        }
+        let account = std::collections::HashMap::from([
+            (high.utxo.outpoint, Some(DerivationPath::from_str("m/44'/1'/0'/0/1").unwrap())),
+            (low.utxo.outpoint, Some(DerivationPath::from_str("m/44'/1'/0'/0/2").unwrap())),
+        ]);
+        let read = core_max::coins_of(
+            CoinSnapshot {
+                height: 200,
+                coins: vec![high, low],
+                spend_unconfirmed: true,
+                excluded: Default::default(),
+                in_round: Vec::new(),
+                masternode_held,
+            },
+            &account,
+            &Default::default(),
+            dashcore::Network::Testnet,
+        );
+        assert_eq!(read.held_reason, Some(higher), "{higher:?} must outrank {lower:?}");
+    }
 }
 
 #[test]
