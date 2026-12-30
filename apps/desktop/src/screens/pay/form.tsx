@@ -923,6 +923,7 @@ export function PayFooter({
   form = "address",
   above,
   heldBy,
+  waitsFor,
 }: {
   reviewLabel?: string;
   /** Which form this is, for what an incomplete one still needs. */
@@ -945,10 +946,12 @@ export function PayFooter({
   above?: ReactNode;
   /** The id of the text in `above` that says why Review waits, while it does. */
   heldBy?: string;
+  /** What a complete form waits for, where that is known. */
+  waitsFor?: string;
 }) {
   const t = useT();
   const fiat = usePhoneFiat(shown.phone);
-  const waiting = incomplete ? incompleteText(form) : t("pay.checking");
+  const waiting = incomplete ? incompleteText(form) : (waitsFor ?? t("pay.checking"));
   return (
     <div className="pay-footer" data-testid="pay-footer">
       {above}

@@ -92,9 +92,15 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
       await page.getByTestId("pay-address").fill("tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2");
       if (phone) {
         await page.getByTestId("compact-title").tap();
+        await page.getByTestId("pay-from-fold").tap();
+        await page.getByTestId("pay-from-shielded").tap();
+        await expect(page.getByTestId("pay-from-fold-sheet")).toHaveCount(0);
         await expect(page.getByTestId("pay-from-fold")).toContainText("Shielded");
         await page.getByTestId("pay-amount").tap();
-      } else await expect(page.getByTestId("pay-shielded-memo")).toBeVisible();
+      } else {
+        await page.getByTestId("pay-from-shielded").getByRole("radio").check();
+        await expect(page.getByTestId("pay-shielded-memo")).toBeVisible();
+      }
       await page.getByTestId("pay-max").click();
       await page.getByTestId("pay-continue").click();
       await fail(page, "shielded_send", "shielded.insufficient_funds", { kind: "credits", needed: "125000000000", available: "5000000000" });

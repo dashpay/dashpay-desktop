@@ -104,9 +104,9 @@ test("a picked balance that is too small moves nothing on the form, and Use any 
   expect(await tops()).toEqual(before);
 });
 
-test("who pays is written whole in From's row, in the longest languages too", async ({ page }, info) => {
-  await page.setViewportSize({ width: 360, height: 740 });
-  for (const lang of ["en", "de", "fr", "ru", "uk"]) {
+for (const lang of ["en", "de", "fr", "ru", "uk"])
+  test(`who pays is written whole in From's row: ${lang}`, async ({ page }, info) => {
+    await page.setViewportSize({ width: 360, height: 740 });
     await openPhone(page, "funded", "light", `&textScale=1.3&lang=${lang}`, os(info.project.name));
     await page.getByTestId("hero").waitFor();
     await dashWalletHolds(page, 100_000_000);
@@ -116,7 +116,6 @@ test("who pays is written whole in From's row, in the longest languages too", as
     await page.getByTestId("amount-key-2").tap();
     const names = page.getByTestId("pay-from-value").locator(".pay-from-value-detail");
     await expect(names).toContainText("+");
-    expect(await names.evaluate((e) => e.scrollWidth <= e.clientWidth + 1 && e.scrollHeight <= e.clientHeight + 1), lang).toBe(true);
-    expect(await horizontalOverflow(page), lang).toEqual([]);
-  }
-});
+    expect(await names.evaluate((e) => e.scrollWidth <= e.clientWidth + 1 && e.scrollHeight <= e.clientHeight + 1)).toBe(true);
+    expect(await horizontalOverflow(page)).toEqual([]);
+  });

@@ -6,7 +6,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { EligibilityName, NetworkInfo } from "../../api/generated/types";
 import { DashButton } from "../../components/basics";
-import { Sheet } from "../../components/sheet";
+import { focusIsLost, Sheet } from "../../components/sheet";
 import type { ActionOutcome } from "../../contacts/actions";
 import { useKeysFirst } from "../../app/useKeysFirst";
 import { useContactActions, useEligibility } from "../../contacts/queries";
@@ -65,11 +65,13 @@ export function FoundUser({
   // A request sent shows as the line; a refusal says why under it.
   const failed = actions.outcome?.contact === hit.identity && !actions.outcome.ok ? actions.outcome : null;
 
-  // The card takes focus when it opens; once a request went, focus goes to the line saying so.
+  // The card takes focus when it opens, unless the user is in a field; once a request went, focus goes to the line saying so.
   const titleId = useId();
   const lineId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => heading.current?.focus({ preventScroll: true }), []);
+  useEffect(() => {
+    if (focusIsLost(heading.current)) heading.current?.focus({ preventScroll: true });
+  }, []);
   const status = useRef<HTMLDivElement>(null);
   const arm = useRefocus(() => line?.next === "send", () => status.current);
   const sent = (o: ActionOutcome | null) => {

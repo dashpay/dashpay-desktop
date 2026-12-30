@@ -118,9 +118,9 @@ pub(super) struct Wallet {
     session: RefCell<Option<Arc<NetworkSession>>>,
     pub(super) id: WalletId,
     pub(super) coins: [OutPoint; 3],
-    funded: Transaction,
-    tip: Cell<u32>,
-    mined: RefCell<Vec<(u32, Transaction)>>,
+    pub(super) funded: Transaction,
+    pub(super) tip: Cell<u32>,
+    pub(super) mined: RefCell<Vec<(u32, Transaction)>>,
 }
 
 impl Wallet {
@@ -148,7 +148,7 @@ impl Wallet {
         Arc::clone(self.session.borrow().as_ref().unwrap())
     }
 
-    fn block(&self, height: u32) -> Vec<Transaction> {
+    pub(super) fn block(&self, height: u32) -> Vec<Transaction> {
         let mut first = foreign();
         first.lock_time = height;
         let mut txs = vec![first];
@@ -263,7 +263,7 @@ impl Wallet {
     }
 
     /// Sends a payment that the wallet hears of from the network, and abandons it.
-    fn abandoned(
+    pub(super) fn abandoned(
         &self,
         source: CoinSource,
         amount: u64,
@@ -399,7 +399,7 @@ impl Wallet {
 }
 
 /// The payments the tests send: of two coins, or with change, picked by the app.
-fn payments(wallet: &Wallet) -> [(CoinSource, u64, bool); 2] {
+pub(super) fn payments(wallet: &Wallet) -> [(CoinSource, u64, bool); 2] {
     let two = CoinSource::Outpoints(wallet.coins[..2].to_vec());
     [(two, 2 * COIN, true), (CoinSource::Any, COIN / 2, false)]
 }
@@ -999,5 +999,40 @@ fn a_payment_sent_again_after_remove_unconfirmed_waits() {
             wallet.assert_waits(&first, &format!("{n}: {when}"));
             wallet.restart();
         }
+    }
+}
+
+/// `maybe_paid` of a payment that is sent again: true, also after a start, unless it was not
+/// handed over.
+#[test]
+fn a_payment_sent_again_may_have_been_sent() {
+    use super::spend_unconfirmed_tests::{keep_payments_move, payments_moves};
+    for ends in [Handed::Over, Handed::Maybe, Handed::Not] {
+        let wallet = Wallet::new();
+        let to = fresh_address(&wallet.engine, &wallet.session(), wallet.id);
+        keep_payments_move(&wallet.session(), wallet.id, &to, COIN / 2);
+        let read = |when: &str, waits: Option<&Transaction>| {
+            let session = wallet.session();
+            session.hub.settle_rereads();
+            let made = payments_moves(&wallet.engine, &session, wallet.id);
+            assert_eq!(made.len(), 1, "{ends:?}: {when}");
+            assert_eq!(made[0].maybe_paid, waits.is_some(), "{ends:?}: {when}");
+            for coin in wallet.coins {
+                let free = !waits.is_some_and(|tx| wallet.uses(tx, coin));
+                let offered = spendable(&wallet.engine, &session, wallet.id, coin);
+                assert_eq!(offered, free, "{ends:?}: {when}: {coin}");
+            }
+        };
+        read("nothing sent", None);
+        let first = wallet.abandoned(CoinSource::Any, COIN / 2, false, None);
+        read("abandoned", None);
+        wallet.restart();
+        read("abandoned, after a start", None);
+        let (_, seen) = wallet.send(CoinSource::Any, COIN / 2, false, ends, None);
+        assert_eq!(seen[0].0.txid(), first.txid(), "{ends:?}: the same payment");
+        let waits = (ends != Handed::Not).then_some(&first);
+        read("sent again", waits);
+        wallet.restart();
+        read("sent again, after a start", waits);
     }
 }
