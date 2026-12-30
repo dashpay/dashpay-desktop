@@ -639,6 +639,24 @@ fn build() -> Value {
         r(json!({ "text": "\u{feff}coffee" })),
     );
     v.case_and_next("text no match", r(json!({ "text": "zzzz-nothing" })));
+    // Transactions the text matches by what the history doesn't hold join its own matches.
+    let t5 = txid(5);
+    v.case_and_next(
+        "text with other transactions",
+        r(json!({ "text": "coffee", "textTxids": [&t29, &t5], "limit": 1 })),
+    );
+    v.case(
+        "text no match with another transaction",
+        r(json!({ "text": "zzzz-nothing", "textTxids": [&t29] })),
+    );
+    v.case(
+        "other transactions without a text",
+        r(json!({ "textTxids": [&t29] })),
+    );
+    v.case(
+        "text with other transactions under a type",
+        r(json!({ "text": "zzzz-nothing", "textTxids": [&t29, &t5], "categories": ["received"] })),
+    );
     v.case_and_next(
         "combination",
         r(json!({

@@ -9,6 +9,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ConnectBinding, ConnectGroup, NetworkInfo } from "../../api/generated/types";
 import { hasCode } from "../../api/backend";
 import { useBackend } from "../../api/queries";
+import { usePlatformReady } from "../../api/syncItems";
 import { resetAppConnectQueries } from "../../app/retryQueries";
 import { useVaultLockGuard } from "../../app/vaultLockGuard";
 import { useKeysFirst } from "../../app/useKeysFirst";
@@ -440,7 +441,7 @@ function Body({ flow, network, walletConnect }: { flow: ConnectFlow; network: Ne
       return (
         <div className="connect-loading" role="status" data-testid="connect-loading">
           <span className="spinner" aria-hidden="true" />
-          <span>{t("dashpay.connect.loading")}</span>
+          <span>{t(flow.waitingForNetwork ? "shell.sync.items.network" : "dashpay.connect.loading")}</span>
         </div>
       );
     case "refused":
@@ -450,7 +451,16 @@ function Body({ flow, network, walletConnect }: { flow: ConnectFlow; network: Ne
             {connectErrorText(flow.error, network.dirName, balance)}
           </p>
           {!walletConnect && returnFailed}
-          <EndActions flow={flow} walletConnect={walletConnect} noReturn={hasCode(flow.error, "connect.answered")} />
+          <EndActions
+            flow={flow}
+            walletConnect={walletConnect}
+            noReturn={hasCode(flow.error, "connect.answered") || flow.retryableLoad}
+            primary={flow.retryableLoad ? (
+              <DashButton variant="filledBlue" size="large" data-testid="connect-load-retry" onClick={() => flow.retryLoad()}>
+                {t("dashpay.connect.retryQuote")}
+              </DashButton>
+            ) : undefined}
+          />
         </>
       );
     case "sheet":
@@ -562,9 +572,12 @@ export function AppConnectSheet({
   const client = useQueryClient();
   const lockGuard = useVaultLockGuard();
   const [flow] = useState(() => new ConnectFlow(backend, walletId, linkId, returnsTo, onClose));
+  const networkReady = usePlatformReady(walletId);
   useModel(flow);
+  useEffect(() => flow.setNetworkReady(networkReady), [flow, networkReady]);
   useEffect(() => {
     void flow.load();
+    return () => flow.stop();
   }, [flow]);
   const reloadBusy = useRef(false);
   const reloadWindow = () => {

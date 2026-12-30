@@ -1219,7 +1219,38 @@ fn check_age(
     }
 }
 
+/// What the user reviews before an approval. While Platform can't be read,
+/// the wallet clock alone ends an old request, unless this wallet submitted
+/// an approval of it: only Platform knows that one's outcome.
 pub(crate) async fn sheet(
+    net: &impl ConnectNet,
+    session: &NetworkSession,
+    wallet: WalletId,
+    link: &ConnectUri,
+) -> Result<ConnectSheet, ConnectError> {
+    let read = read_sheet(net, session, wallet, link).await;
+    let unread = matches!(
+        read,
+        Err(ConnectError::Platform(
+            PlatformError::Timeout | PlatformError::Unavailable | PlatformError::ContextUnavailable
+        ))
+    );
+    let old = || {
+        net.wallet_now_ms()
+            .is_some_and(|now| link.request.age(now) == Age::Stale)
+    };
+    if unread && old() {
+        let this = hex::encode(link.request.request_hash());
+        let submitted = (records(session, wallet).await)
+            .map_or(true, |all| all.iter().any(|r| r.request == this));
+        if !submitted {
+            return Err(ConnectError::Stale);
+        }
+    }
+    read
+}
+
+async fn read_sheet(
     net: &impl ConnectNet,
     session: &NetworkSession,
     wallet: WalletId,
@@ -3903,8 +3934,9 @@ impl DashPay {
     /// (`connect.protocol`), a wrong owner (`connect.owner`), a missing
     /// contract or group (`connect.invalid`), no identity with a username
     /// (`connect.no_identity`), a hint this wallet does not hold
-    /// (`connect.hint`) and an old request (`connect.stale`). Derives and
-    /// signs nothing.
+    /// (`connect.hint`) and an old request (`connect.stale`, by the wallet
+    /// clock alone while Platform can't be read and this wallet submitted no
+    /// approval of it). Derives and signs nothing.
     pub async fn app_connect_sheet(&self, link: ConnectUri) -> Result<ConnectSheet, ConnectError> {
         let wallet_id = self.wallet_id();
         self.on_wallet(move |session, manager, _| async move {
