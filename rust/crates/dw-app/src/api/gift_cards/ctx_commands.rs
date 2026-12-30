@@ -2,7 +2,7 @@
 //! order tracking.  Separated from the PiggyCards flow; both share the
 //! `gift_cards` domain and IPC namespace.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use dashcore::hashes::sha256;
@@ -974,7 +974,8 @@ pub(super) async fn ctx_orders(
 /// status CTX gave that the wallet does not read, a read that failed) is not
 /// handled, stays due, and the run reports a failure, so the caller backs off.
 /// Only the orders of the CTX account signed in now are posted for: another
-/// account's wait until it signs in again.
+/// account's wait until it signs in again. An order whose payment is abandoned
+/// is looked at again now and then ([`request::LOOK_AGAIN`]), here only.
 pub(super) async fn ctx_post_due(state: &AppState, wallet_id: &str) -> Result<CtxPaymentRetry, AppError> {
     let wallet = parse_wallet_id(wallet_id)?;
     let (session, _) = state.session_and_epoch().await?;
@@ -1012,18 +1013,22 @@ pub(super) async fn ctx_post_due(state: &AppState, wallet_id: &str) -> Result<Ct
     let handled = due.iter().filter(|d| changed(d)).count() as u32;
     let abandoned = context.session.abandoned_payments(wallet).await?;
     let next_at = (orders.iter())
-        .filter(|o| o.email == email && retried(o, &abandoned))
-        .filter_map(|o| o.pending_payment.as_ref().map(|p| p.next_at))
+        .filter(|o| o.email == email && matches!(o.view.status, CtxOrderStatus::Unpaid))
+        .filter_map(|o| o.pending_payment.as_ref().map(|p| (o.created_at, p)))
+        .filter_map(|(created_at, p)| match abandoned.get(&p.txid) {
+            Some(false) => (now() < created_at + request::LOOK_FOR).then(|| now() + request::LOOK_AGAIN),
+            _ => request::left(p, &abandoned).then_some(p.next_at),
+        })
         .min();
     let failed = failed || next_at.is_some_and(|at| at <= now());
     Ok(CtxPaymentRetry::new(handled, next_at, failed))
 }
 
-/// A kept `Payment` that is posted again: posts left, on an order CTX last
-/// showed unpaid, of a payment that is not among the `abandoned`.
-fn retried(order: &CtxStoredOrder, abandoned: &HashSet<String>) -> bool {
+/// A kept `Payment` that is posted again: posts left ([`request::left`]), on an order CTX last
+/// showed unpaid.
+fn retried(order: &CtxStoredOrder, abandoned: &HashMap<String, bool>) -> bool {
     matches!(order.view.status, CtxOrderStatus::Unpaid)
-        && (order.pending_payment.as_ref()).is_some_and(|p| p.posts < request::MAX_POSTS && !abandoned.contains(&p.txid))
+        && (order.pending_payment.as_ref()).is_some_and(|p| request::left(p, abandoned))
 }
 
 /// The claim of one wallet's posting run, given up when dropped.
@@ -2544,11 +2549,15 @@ mod tests {
 
     /// Lets the order's pending `Payment` go again now.
     fn due_now(demo: &Demo, wallet: WalletId) {
+        change_order(demo, wallet, |order| order.pending_payment.as_mut().unwrap().next_at = 0);
+    }
+
+    fn change_order(demo: &Demo, wallet: WalletId, change: impl FnOnce(&mut CtxStoredOrder)) {
         let state = demo.state();
         tauri::async_runtime::block_on(async {
             let context = CtxContext::open_wallet(&state, wallet).await.unwrap();
             let mut stored = context.read_ctx_orders().await.unwrap().remove(0);
-            stored.pending_payment.as_mut().unwrap().next_at = 0;
+            change(&mut stored);
             context.save_ctx_order(&stored).await.unwrap();
         });
     }
@@ -3190,6 +3199,17 @@ mod tests {
         extras["abandoned"].as_bool().unwrap()
     }
 
+    /// The network locks the abandoned payment `raw`, which Activity then shows.
+    fn the_network_has(demo: &Demo, wallet: WalletId, txid: &str, raw: &[u8]) {
+        let session = tauri::async_runtime::block_on(demo.state().session()).unwrap();
+        tauri::async_runtime::block_on(dw_engine::test_support::see_locked(&session, raw)).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while is_abandoned(demo, wallet, txid) {
+            assert!(std::time::Instant::now() < until, "the payment stays abandoned");
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     /// Once the payment is abandoned its `Payment` is posted no more, also after a restart.
     #[test]
     fn an_abandoned_payment_is_posted_no_more() {
@@ -3200,7 +3220,12 @@ mod tests {
                 opened_again(&demo);
             }
             due_now(&demo, wallet);
+            change_order(&demo, wallet, |order| order.created_at = now());
             let kept = stored_order(&demo, wallet).pending_payment;
+            let looks_again = post_due(&demo, wallet);
+            assert_eq!((looks_again.handled, looks_again.failed), (0, false), "again {again}");
+            assert!(looks_again.next_at.unwrap() > now(), "again {again}");
+            change_order(&demo, wallet, |order| order.created_at = now() - request::LOOK_FOR);
             assert_eq!(post_due(&demo, wallet), CtxPaymentRetry::default(), "again {again}");
             let details = details_json(&demo, wallet).unwrap();
             assert_eq!(details["order"]["txid"], json!(txid), "{details}");
@@ -3242,18 +3267,64 @@ mod tests {
             assert_eq!(now_kept.posts, kept.posts + u32::from(!taken_back));
 
             let raw = hex::decode(detail["rawHex"].as_str().unwrap()).unwrap();
-            let session = tauri::async_runtime::block_on(shared.session()).unwrap();
-            tauri::async_runtime::block_on(dw_engine::test_support::see_locked(&session, &raw)).unwrap();
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
-            while is_abandoned(demo, wallet, &txid) {
-                assert!(std::time::Instant::now() < until, "the payment stays abandoned");
-                thread::sleep(std::time::Duration::from_millis(10));
-            }
+            the_network_has(demo, wallet, &txid, &raw);
             due_now(demo, wallet);
             assert_eq!(post_due(demo, wallet), CtxPaymentRetry::new(1, None, false), "taken back {taken_back}");
             assert_eq!(posted.lock().unwrap().len(), 2, "taken back {taken_back}");
             assert!(stored_order(demo, wallet).pending_payment.is_none(), "acknowledged");
         }
+    }
+
+    /// An abandoned payment the network has all the same gets one more post where all were made.
+    #[test]
+    fn a_payment_the_network_has_after_its_last_post_gets_one_more() {
+        for acknowledged in [true, false] {
+            let next = if acknowledged { Answer::ok(dw_bip70::ACK_MEDIA_TYPE, ack()) } else { not_acknowledged() };
+            let (demo, wallet, posted, txid) = unacknowledged(next);
+            change_order(&demo, wallet, |order| order.pending_payment.as_mut().unwrap().posts = request::MAX_POSTS);
+            due_now(&demo, wallet);
+            assert_eq!(post_due(&demo, wallet), CtxPaymentRetry::default(), "all were made");
+            let detail = demo.ok("tx_detail", json!({ "walletId": wallet.to_string(), "txid": txid }));
+            let raw = hex::decode(detail["rawHex"].as_str().unwrap()).unwrap();
+            abandon(&demo, wallet, &txid).unwrap();
+            assert_eq!(post_due(&demo, wallet).handled, 0);
+            the_network_has(&demo, wallet, &txid, &raw);
+            assert_eq!(post_due(&demo, wallet), CtxPaymentRetry::new(1, None, false), "acknowledged {acknowledged}");
+            for again in [false, true] {
+                if again {
+                    opened_again(&demo);
+                }
+                if !acknowledged {
+                    due_now(&demo, wallet);
+                }
+                assert_eq!(post_due(&demo, wallet), CtxPaymentRetry::default(), "acknowledged {acknowledged}, again {again}");
+            }
+            assert_eq!(posted.lock().unwrap().len(), 2, "acknowledged {acknowledged}");
+            assert_eq!(stored_order(&demo, wallet).pending_payment.is_none(), acknowledged);
+        }
+    }
+
+    /// The retry and two reads of the order at once make one post of it.
+    #[test]
+    fn a_payment_the_network_has_is_posted_once_by_all_at_once() {
+        let (demo, wallet, posted, txid) = unacknowledged(not_acknowledged());
+        let demo: &'static Demo = Box::leak(Box::new(demo));
+        let detail = demo.ok("tx_detail", json!({ "walletId": wallet.to_string(), "txid": txid }));
+        let raw = hex::decode(detail["rawHex"].as_str().unwrap()).unwrap();
+        abandon(demo, wallet, &txid).unwrap();
+        the_network_has(demo, wallet, &txid, &raw);
+        change_order(demo, wallet, |order| order.pending_payment.as_mut().unwrap().posts = request::MAX_POSTS);
+        due_now(demo, wallet);
+        let shared: &'static crate::state::AppState = demo.state().inner();
+        let read = move || tauri::async_runtime::block_on(ctx_order_details(shared, &wallet.to_string(), ORDER.into())).unwrap();
+        let reads = [(); 2].map(|()| thread::spawn(read));
+        let retry = thread::spawn(move || tauri::async_runtime::block_on(ctx_post_due(shared, &wallet.to_string())).unwrap());
+        retry.join().unwrap();
+        for read in reads {
+            read.join().unwrap();
+        }
+        assert_eq!(posted.lock().unwrap().len(), 2);
+        assert_eq!(stored_order(demo, wallet).pending_payment.unwrap().posts, request::MAX_POSTS + 1);
     }
 
     /// Abandon while a post is under way waits for CTX's answer: a payment CTX acknowledges then

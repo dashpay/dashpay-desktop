@@ -190,17 +190,17 @@ impl NetworkSession {
         })
     }
 
-    /// The ids of the payments of `wallet` that are abandoned.
+    /// The ids of the payments of `wallet` that were abandoned, each with whether the network
+    /// has it all the same: it is abandoned no longer then.
     pub async fn abandoned_payments(
         &self,
         wallet: WalletId,
-    ) -> Result<HashSet<String>, EngineError> {
+    ) -> Result<HashMap<String, bool>, EngineError> {
         let abandoned = self
             .appdb_op(move |db| crate::tx_actions::abandoned_txids(db, wallet))
             .await?;
         Ok((abandoned.iter())
-            .filter(|txid| !self.network_has(wallet, txid))
-            .map(Txid::to_string)
+            .map(|txid| (txid.to_string(), self.network_has(wallet, txid)))
             .collect())
     }
 

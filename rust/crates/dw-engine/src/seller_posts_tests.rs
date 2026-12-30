@@ -134,7 +134,8 @@ fn an_abandoned_payment_the_network_has_is_handed_over() {
         let abandoned = || {
             let session = wallet.session();
             let all = session.abandoned_payments(wallet.id);
-            wallet.engine.block_on(all).unwrap().len()
+            let all = wallet.engine.block_on(all).unwrap();
+            all.into_values().filter(|network_has| !network_has).count()
         };
         assert_eq!(abandoned(), 1);
         assert!(wallet.post(&tx).is_none());

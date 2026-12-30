@@ -56,6 +56,12 @@ const RETRY_AFTER: &[u64] = &[30, 120, 600, 1_800, 7_200];
 /// Posts in all: the one right after the broadcast and the retries.
 pub(super) const MAX_POSTS: u32 = RETRY_AFTER.len() as u32 + 1;
 
+/// Seconds until an abandoned payment is looked at again: the network can have it all the same.
+pub(super) const LOOK_AGAIN: u64 = 300;
+/// Seconds after its order was made for which that goes on, as long as a node keeps a payment that
+/// does not confirm. Later only a start or an unlock looks.
+pub(super) const LOOK_FOR: u64 = 14 * 24 * 60 * 60;
+
 /// How CTX payment requests are reached and whether they are paid, on one
 /// network.
 pub(super) struct Requests {
@@ -447,7 +453,8 @@ pub(super) async fn post_pending(state: &AppState, wallet_id: &str, order_id: &s
             return None;
         }
         let wallet = parse_wallet_id(wallet_id).ok()?;
-        if context.session.abandoned_payments(wallet).await.ok()?.contains(&recorded) {
+        let abandoned = context.session.abandoned_payments(wallet).await.ok()?;
+        if !left(&pending, &abandoned) {
             return None;
         }
         let claimed = PendingPayment {
@@ -490,9 +497,18 @@ fn transport(state: &AppState) -> Transport {
     state.bip70.guarded_transport(CTX_REQUEST_DOMAINS)
 }
 
-/// Whether a kept `Payment` is due for a post now.
+/// Whether the time of a kept `Payment`'s next post has come.
 pub(super) fn due(pending: &PendingPayment) -> bool {
-    pending.posts < MAX_POSTS && super::super::now() >= pending.next_at
+    super::super::now() >= pending.next_at
+}
+
+/// Whether a kept `Payment` has posts left. None while its payment is among the `abandoned`; one
+/// more than the others where the network has that all the same.
+pub(super) fn left(pending: &PendingPayment, abandoned: &HashMap<String, bool>) -> bool {
+    match abandoned.get(&pending.txid) {
+        None => pending.posts < MAX_POSTS,
+        Some(network_has) => *network_has && pending.posts <= MAX_POSTS,
+    }
 }
 
 /// Whether an order with a broadcast payment still waits on CTX being told
