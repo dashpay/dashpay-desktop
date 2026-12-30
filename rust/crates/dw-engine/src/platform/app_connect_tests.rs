@@ -1663,6 +1663,17 @@ fn block_time_enforces_expiry_and_checks_future_skew_without_a_wallet_clock() {
     );
 }
 
+#[test]
+fn wallet_clock_rejects_expiry_before_platform_reads() {
+    let request = request();
+    let expired = request.created_at_ms + 10 * 60 * 1000 + 1;
+    assert_eq!(
+        check_wallet_age(&request, Some(expired)),
+        Err(ConnectError::Stale)
+    );
+    assert_eq!(check_wallet_age(&request, None), Ok(()));
+}
+
 /// #887: the request must also be fresh by the wallet clock, so a block
 /// time that lags lets no stale request through, at the sheet or at the
 /// approval, and the grant stays unused. A wallet clock that cannot be

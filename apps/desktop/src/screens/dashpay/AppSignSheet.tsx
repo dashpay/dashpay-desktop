@@ -6,8 +6,10 @@ import { onlyAmount, signField, signText } from "../../dashpay/signText";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { NetworkInfo, SignField, SignItem } from "../../api/generated/types";
-import { useBackend } from "../../api/queries";
+import { useBackend, useSyncStatus } from "../../api/queries";
 import { useVaultLockGuard } from "../../app/vaultLockGuard";
+import { dashpayKeys } from "../../dashpay/queries";
+import { awaitsMasternodes } from "../../format/syncItems";
 import { useKeysFirst } from "../../app/useKeysFirst";
 import { DashButton } from "../../components/basics";
 import { CopyIconButton } from "../../components/copy";
@@ -255,7 +257,7 @@ function Body({
       return (
         <div className="connect-loading" role="status" data-testid="sign-loading">
           <span className="spinner" aria-hidden="true" />
-          <span>{t("dashpay.sign.loading")}</span>
+          <span>{t(flow.waitingForNetwork ? "shell.sync.items.network" : "dashpay.sign.loading")}</span>
         </div>
       );
     case "sheet":
@@ -411,11 +413,16 @@ export function AppSignSheet({
   const client = useQueryClient();
   const lockGuard = useVaultLockGuard();
   const [flow] = useState(() => signFlowFor(backend, walletId, linkId, returnsTo, onClose));
+  const sync = useSyncStatus().raw;
+  const dashpaySync = useQuery({ queryKey: dashpayKeys.syncInfo(walletId), queryFn: () => backend.dashpaySyncStatus(walletId), retry: false });
+  const networkReady = sync !== undefined && !awaitsMasternodes(sync, dashpaySync.data?.quorumSource);
   useModel(flow);
   useEffect(() => {
     flow.rebind(backend, walletId, onClose);
-    flow.ensureLoaded();
-  }, [flow, backend, walletId, onClose]);
+    flow.setNetworkReady(networkReady);
+    flow.ensureLoaded(networkReady);
+  }, [flow, backend, walletId, onClose, networkReady]);
+  useEffect(() => () => flow.stop(), [flow]);
   const reloadBusy = useRef(false);
   const reloadWindow = () => {
     if (reloadBusy.current) return;

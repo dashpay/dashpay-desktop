@@ -75,7 +75,7 @@ export function signErrorText(e: unknown, network: string, balance: (duffs: numb
   if (!isAppError(e)) return t("dashpay.sign.err.check");
   if (e.code === "signer.no_secret") return t("home.keysFirst");
   if (e.code === "platform.restored") return t("dashpay.sign.err.platformRestored");
-  if (e.code === "platform.unavailable" || e.code === "platform.timeout") return t("dashpay.sign.err.platformUnavailable");
+  if (e.code === "platform.unavailable" || e.code === "platform.timeout" || e.code === "platform.context_unavailable") return t("dashpay.sign.err.platformUnavailable");
   if (e.code === "sign.network" && e.data?.kind === "connectNetwork") {
     return t("dashpay.sign.err.network", { requested: networkName(e.data.requested), current: networkName(network) });
   }
@@ -110,7 +110,7 @@ export function formatSignExpiry(expiresAtSecs: number, locale?: string): string
   return new Date(expiresAtSecs * 1000).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit", second: "2-digit" });
 }
 
-const temporary = (e: unknown) => hasCode(e, "platform.timeout") || hasCode(e, "platform.unavailable");
+const temporary = (e: unknown) => hasCode(e, "platform.timeout") || hasCode(e, "platform.unavailable") || hasCode(e, "platform.context_unavailable");
 
 /** Whether `dw-app` recorded an `ac=<status>` answer on this refusal so Return to app can open `cb`. */
 export function hasReturnAnswer(e: unknown): boolean {
@@ -153,6 +153,8 @@ export class SignFlow extends Model {
   actionError: unknown = null;
   /** A load failed with a temporary Platform error and can be tried again. */
   canRetryLoad = false;
+  /** The first Platform read is waiting for the Dash network to provide verification data. */
+  waitingForNetwork = false;
   /** A retry of the broadcast failed again. */
   retryFailed = false;
   /** Opening the return link failed. */
@@ -162,6 +164,10 @@ export class SignFlow extends Model {
   #loads = 0;
   #startedLoad = false;
   #closed = false;
+  #networkReady = false;
+  #networkKnown = false;
+  #waitingRetry: ReturnType<typeof setTimeout> | undefined;
+  #waitingRetryActive = false;
 
   constructor(
     private api: SignApi,
@@ -177,6 +183,26 @@ export class SignFlow extends Model {
 
   get closed(): boolean {
     return this.#closed;
+  }
+
+  setNetworkReady(networkReady: boolean) {
+    const changed = this.#networkReady !== networkReady;
+    this.#networkReady = networkReady;
+    this.#networkKnown = true;
+    if (!changed) return;
+    if (networkReady && this.#waitingRetryActive && this.phase === "loading" && !this.sheet && !this.#closed) void this.load();
+    else if (!networkReady && this.phase === "loading" && !this.sheet && !this.#closed) {
+      this.waitingForNetwork = true;
+      this.changed();
+    }
+  }
+
+  stop() {
+    if (this.#closed) return;
+    this.#loads++;
+    clearTimeout(this.#waitingRetry);
+    this.#waitingRetry = undefined;
+    this.#waitingRetryActive = false;
   }
 
   get closable(): boolean {
@@ -196,9 +222,9 @@ export class SignFlow extends Model {
   }
 
   /** Loads the sheet once; preserves in-progress/finished/retryable states across lock/unlock remounts. */
-  ensureLoaded() {
+  ensureLoaded(networkReady?: boolean) {
     if (!this.#startedLoad) {
-      void this.load();
+      void this.load(networkReady);
     }
   }
 
@@ -208,10 +234,18 @@ export class SignFlow extends Model {
     this.changed();
   }
 
-  async load(): Promise<void> {
+  async load(networkReady?: boolean): Promise<void> {
+    if (networkReady !== undefined) {
+      this.#networkReady = networkReady;
+      this.#networkKnown = true;
+    }
     this.#startedLoad = true;
     const n = ++this.#loads;
+    clearTimeout(this.#waitingRetry);
+    this.#waitingRetry = undefined;
+    this.#waitingRetryActive = false;
     this.phase = "loading";
+    this.waitingForNetwork = !this.sheet && this.#networkKnown && !this.#networkReady;
     this.error = null;
     this.actionError = null;
     this.wrongWallet = null;
@@ -232,6 +266,17 @@ export class SignFlow extends Model {
         this.error = e;
         this.phase = "wrongWallet";
         this.changed();
+        return;
+      }
+      if (temporary(e) && this.#networkKnown && !this.#networkReady && !this.sheet) {
+        this.waitingForNetwork = true;
+        this.#waitingRetryActive = true;
+        this.phase = "loading";
+        this.changed();
+        this.#waitingRetry = setTimeout(() => {
+          this.#waitingRetry = undefined;
+          if (this.waitingForNetwork && !this.#closed) void this.load();
+        }, 10_000);
         return;
       }
       this.error = e;

@@ -111,6 +111,15 @@ describe("SignFlow over fixture IPC", () => {
     return { flow, isClosed: () => closed };
   }
 
+  it("lets the user retry a signing request when the quorum key was unavailable", async () => {
+    const read = vi.spyOn(backend, "appSignSheet").mockRejectedValueOnce(err("platform.context_unavailable"));
+    const { flow } = await open("ok");
+    expect(flow.canRetryLoad).toBe(true);
+    await flow.load();
+    expect([read.mock.calls.length, flow.phase, flow.canRetryLoad]).toEqual([2, "sheet", false]);
+    expect(fixture.world.sign?.[SIGN_LINKS.ok]?.answer).toBeNull();
+  });
+
   it("loads the sheet, requires passphrase, approves, and returns to the app", async () => {
     const { flow, isClosed } = await open("ok");
     expect(flow.phase).toBe("sheet");

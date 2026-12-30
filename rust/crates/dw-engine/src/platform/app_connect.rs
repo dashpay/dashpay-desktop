@@ -1219,6 +1219,19 @@ fn check_age(
     }
 }
 
+/// Reject a request that is already expired according to the wallet clock
+/// before any Platform reads. Future-skew still needs a proved block time.
+fn check_wallet_age(
+    request: &AppConnectRequest,
+    wallet_now_ms: Option<u64>,
+) -> Result<(), ConnectError> {
+    if wallet_now_ms.is_some_and(|now_ms| request.age(now_ms) == Age::Stale) {
+        Err(ConnectError::Stale)
+    } else {
+        Ok(())
+    }
+}
+
 pub(crate) async fn sheet(
     net: &impl ConnectNet,
     session: &NetworkSession,
@@ -1227,6 +1240,7 @@ pub(crate) async fn sheet(
 ) -> Result<ConnectSheet, ConnectError> {
     check_link(&session.network, link)?;
     let request = &link.request;
+    check_wallet_age(request, net.wallet_now_ms())?;
     let mut identities = candidates(session, wallet).await?;
     if let Some(hint) = request.identity_hint {
         if identities.is_empty() {
@@ -1465,6 +1479,7 @@ async fn prepare(
 ) -> Result<Prepared, ConnectError> {
     check_link(&session.network, link)?;
     let request = &link.request;
+    check_wallet_age(request, net.wallet_now_ms())?;
     let id = parse_identity(&choice.identity)?;
     let candidate = (candidates(session, wallet).await?.into_iter())
         .find(|c| c.id == id)
