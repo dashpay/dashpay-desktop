@@ -237,6 +237,44 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
     expect(off(html, "join-create")).toBe(true);
   });
 
+  it.each([
+    [5_000_000, "locked"],
+    [1_000, "locked"],
+    [5_000_000, "reserved"],
+  ] as const)("waits for a plain %i-duff %s coin even with enough movable Dash", async (amount, reason) => {
+    const app = start("empty-activity");
+    const held = coin(amount, { outpoint: { txid: "81".repeat(32), vout: 0 }, userLocked: reason === "locked", reserved: reason === "reserved", assetLockSpendable: false, spendable: false });
+    app.dash([mixed(10_000_100), held], 10_000_100 + amount);
+    const html = await app.settled();
+    expect(line(html)?.replace(/[\u2066-\u2069]/g, "")).toContain(`${amount === 1_000 ? "&lt;0.0001" : "0.05"} tDASH ${reason}.`);
+    expect(off(html, "join-create")).toBe(true);
+    expect(has(html, "join-move")).toBe(false);
+    app.step();
+    expect(await app.settled()).toContain(`data-testid="registration-no-funds">${line(html)}<`);
+  });
+
+  it.each([true, false])("counts movable CoinJoin change, with a locked denomination %s", async (locked) => {
+    const app = start("empty-activity");
+    const change = coin(10_000_000, { coinjoinAccount: true, coinjoinRounds: 0, assetLockSpendable: false, outpoint: { txid: "81".repeat(32), vout: 0 } });
+    app.dash(locked ? [change, mixed(1_000_010, LOCKED)] : [change], locked ? 11_000_010 : 10_000_000);
+    const html = await app.settled();
+    expect(line(html)).toContain("Move mixed Dash back to your Dash wallet first.");
+    expect(has(html, "join-move")).toBe(true);
+  });
+
+  it("keeps the move button and its explanation while checking the plan again", async () => {
+    const app = start("empty-activity");
+    app.dash([mixed(10_000_100)], 10_000_100);
+    const before = await app.settled();
+    const plan = app.client.getQueryCache().getAll().find((q) => q.queryKey.includes("registrationMove"))!;
+    const again = plan.fetch();
+    expect(plan.state.fetchStatus).toBe("fetching");
+    const during = app.page();
+    await again;
+    expect(line(during)).toBe(line(before));
+    expect(has(during, "join-move")).toBe(true);
+  });
+
   it("a sweep output that is itself a denomination cannot fund the asset lock", async () => {
     const app = start("empty-activity");
     const change = coin(10_000_100 + 340 - 1_000_010, { coinjoinAccount: true, coinjoinRounds: 0, outpoint: { txid: "81".repeat(32), vout: 0 } });

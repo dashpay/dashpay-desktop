@@ -457,3 +457,16 @@ test("Join explains mixed funds and moves only available coins back for the user
   await mixedJoin(page, true);
   expect(errors).toEqual([]);
 });
+
+test("the identity-only source sheet describes an identity without a username", async ({ page }) => {
+  const errors = await open(page, "dashpay-no-identity");
+  await setDash(page, 10_000_100, "spendable", "mixed");
+  await page.getByTestId("join-advanced").tap();
+  await page.getByTestId("join-identity-only").tap();
+  await page.getByTestId("registration-source").tap();
+  const sheet = page.getByTestId("registration-source-sheet");
+  await expect(sheet.getByTestId("pay-with-core-reason")).toHaveText("Only unmixed Dash can pay for an identity.");
+  await expect(sheet).not.toContainText("username");
+  await expect(sheet.getByTestId("pay-with-platform-note")).toHaveText("This payment will be public");
+  expect(errors).toEqual([]);
+});

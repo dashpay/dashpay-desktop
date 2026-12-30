@@ -856,7 +856,8 @@ function ConfirmStep({ wiz, walletId, inputs, network }: { wiz: RegistrationWiza
 }
 
 /** One source to pick: its label, its note or balance, and why it cannot pay. `onPick` follows a pick. */
-function SourceChoice({ id, row, note, selected, wiz, onPick, regular = false }: { id: string; row: PaySourceRow; note: string | null; selected: boolean; wiz: RegistrationWizard; onPick?: () => void; regular?: boolean }) {
+function SourceChoice({ id, row, selected, wiz, onPick, regular = false }: { id: string; row: PaySourceRow; selected: boolean; wiz: RegistrationWizard; onPick?: () => void; regular?: boolean }) {
+  const note = wiz.identityOnly && row.source !== "platform" ? null : SOURCE_NOTE[row.source]?.() ?? null;
   return (
     <label className={`${regular ? "pay-from-row" : "topup-choice"} pay-with-source`} data-testid={`pay-with-${row.source}`} data-disabled={row.reason !== null || undefined}>
       <input
@@ -1099,7 +1100,7 @@ function PrivacyStep({ wiz, walletId, inputs, network, onCore }: { wiz: Registra
         {offered.length > 0 && (
           <fieldset className={`${compact ? "topup-choices" : "pay-from"} pay-with-sources`} aria-labelledby={`${id}-title`}>
             {offered.map((r) => (
-              <SourceChoice key={r.source} id={id} row={r} note={wiz.identityOnly && r.source !== "platform" ? null : SOURCE_NOTE[r.source]?.() ?? null} selected={chosen === r} wiz={wiz} regular={!compact} />
+              <SourceChoice key={r.source} id={id} row={r} selected={chosen === r} wiz={wiz} regular={!compact} />
             ))}
           </fieldset>
         )}
@@ -1228,7 +1229,6 @@ function PayWithRow({ wiz, walletId, inputs, network, title }: { wiz: Registrati
                 key={r.source}
                 id={id}
                 row={r}
-                note={SOURCE_NOTE[r.source]?.() ?? null}
                 selected={chosen === r}
                 wiz={wiz}
                 onPick={() => {

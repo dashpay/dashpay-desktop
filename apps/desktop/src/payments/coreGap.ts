@@ -27,34 +27,31 @@ export function useCoreGap(walletId: string, network: NetworkInfo, offered: numb
 export function useDashElsewhere(walletId: string, network: NetworkInfo, offered: number | null): DashElsewhere | undefined {
   const b = useBackend();
   const { gap, parts, apart, status, amount, coins, read } = useGap(walletId, network, offered, "join");
-  const mixed = coins?.filter((c) => c.coinjoinDenominated && c.excluded === null) ?? [];
   const free = status?.balances.coinjoinAccount ?? 0;
-  const canMove = offered !== null && read && status?.state === "idle" && free > 0
-    && mixed.some((c) => c.coinjoinAccount && !c.userLocked && !c.reserved && c.confirmations > 0);
+  const mixed = free > 0 || coins?.some((c) => c.coinjoinDenominated && c.excluded === null);
+  const holds = mixed ? coins?.filter((c) => c.excluded === null && (c.reserved || c.userLocked)) ?? [] : [];
+  // The asset-lock builder refuses even a small hold on a funding account.
+  const blocked = holds.some((c) => !c.coinjoinAccount);
+  const canMove = offered !== null && read && !blocked && status?.state === "idle" && free > 0;
   const move = useQuery({
     queryKey: [...keys.coinsAll(walletId), "registrationMove", free],
     enabled: canMove,
+    placeholderData: (last, previous) => previous?.queryKey[1] === walletId ? last : undefined,
     queryFn: async () => {
       const [plan, limits] = await Promise.all([b.mixedCoinsSweepPlan(walletId, "wallet"), b.coinjoinLimits()]);
       const received = plan.chunks.reduce((n, c) => limits.denominations.includes(c.amount) ? n : n + c.amount, 0);
       return Math.max(0, received - plan.chunks.length * COIN_FEE_DUFFS);
     },
   });
-  if (offered === null || !read || (canMove && (!move.isFetched || move.isFetching))) return undefined;
+  if (offered === null || !read || (canMove && move.isPending)) return undefined;
   const arriving = arrivingDuffs(coins);
-  if (mixed.length) {
+  if (mixed) {
     const moveDuffs = canMove && move.isSuccess ? move.data : 0;
-    const locked = mixed.filter((c) => c.userLocked).reduce((n, c) => n + c.amount, 0);
-    const reserved = mixed.filter((c) => c.reserved && !c.userLocked).reduce((n, c) => n + c.amount, 0);
-    const held = {
-      confirming: arriving,
-      locked: locked + (gap?.locked ?? 0),
-      reserved: reserved + (gap?.reserved ?? 0),
-      coinjoin: 0, denominated: 0, unavailable: 0,
-    };
-    const duffs = held.confirming + held.locked + held.reserved;
-    const text = coreGapText(held, amount);
-    return { arriving, mixed: true, moveDuffs, held: text ? { duffs, text } : null };
+    const locked = holds.filter((c) => !c.reserved).reduce((n, c) => n + c.amount, 0);
+    const reserved = holds.filter((c) => c.reserved).reduce((n, c) => n + c.amount, 0);
+    const duffs = arriving + locked + reserved;
+    const text = coreGapText({ confirming: arriving, locked, reserved, coinjoin: 0, denominated: 0, unavailable: 0 }, amount);
+    return { arriving, mixed, moveDuffs, held: text ? { duffs, text, blocked } : null };
   }
   const all = apart > 0 ? [...parts, { text: inCoinJoinText(amount(apart)) }] : parts;
   const duffs = apart + (gap ? Object.values(gap).reduce((n, part) => n + part, 0) : 0);
