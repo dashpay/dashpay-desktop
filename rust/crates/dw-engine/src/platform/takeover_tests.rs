@@ -497,4 +497,7 @@ fn an_index_past_a_restores_search_is_refused() {
     assert!(!restorable(5, [].into_iter()));
     assert!(restorable(7, [0, 2].into_iter()));
     assert!(!restorable(8, [0, 2].into_iter()));
+    assert!(!restorable(6, [5].into_iter()), "it never gets to 5");
+    assert!(restorable(6, [0, 5].into_iter()));
+    assert!(!restorable(7, [0, 6].into_iter()));
 }

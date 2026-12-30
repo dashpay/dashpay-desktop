@@ -112,7 +112,8 @@ pub(crate) const CREATED_HERE_KEY: &str = "dashpay.created_here";
 /// bring-up until the wallet has one on file (§3.2).
 pub(crate) const NO_IDENTITY_KEY: &str = "dashpay.no_identity";
 /// The user searched for the seed's identities ("find") after that proof: the
-/// next bring-up looks again, though the proof still says what is known.
+/// next bring-up looks again, though the proof still says what is known. Each
+/// request has its own value, so a bring-up answers only one it began after.
 pub(crate) const LOOK_AGAIN_KEY: &str = "dashpay.look_again";
 
 /// The keys of an unattended bring-up, built only while the vault is
@@ -1042,15 +1043,15 @@ impl NetworkSession {
         } else {
             CREATED_HERE_BUDGET
         };
-        let Ok((identity, (created_here, no_identity))) =
+        let Ok((identity, (created_here, proven, asked))) =
             tokio::time::timeout_at((since + first_budget).into(), prelude).await
         else {
             let startup = DashPayStartup::new(StartupStatus::PartialNoIdentity, false);
-            self.finish_bring_up(id, startup, since, first_budget, last)
+            self.finish_bring_up(id, startup, since, first_budget, last, None)
                 .await;
             return;
         };
-        if identity.is_none() && no_identity && !rerun {
+        if identity.is_none() && proven && asked.is_none() && !rerun {
             self.platform
                 .record(id, DashPayStartup::new(StartupStatus::NotRun, false));
             super::restored_locks::start(self, id);
@@ -1149,7 +1150,8 @@ impl NetworkSession {
             self.platform.recovery.names_due(id);
         }
         let has_identity = startup.identity.is_some();
-        self.finish_bring_up(id, startup, since, budget, last).await;
+        self.finish_bring_up(id, startup, since, budget, last, asked)
+            .await;
         self.load_identity_choices(id).await;
         self.load_payment_locks(id).await;
         self.refresh_identities(manager, id).await;
@@ -1179,9 +1181,9 @@ impl NetworkSession {
         }
     }
 
-    /// Records a bring-up's outcome: the proven-absence marker, the notice
-    /// (not again for a rerun that ended as the `last` one did) and the
-    /// status.
+    /// Records a bring-up's outcome: the proven-absence marker, which answers
+    /// the search `asked` for before it began, the notice (not again for a
+    /// rerun that ended as the `last` one did) and the status.
     async fn finish_bring_up(
         &self,
         id: WalletId,
@@ -1189,6 +1191,7 @@ impl NetworkSession {
         since: Instant,
         budget: Duration,
         last: Option<StartupStatus>,
+        asked: Option<String>,
     ) {
         startup.finished_at = Some(unix_now());
         tracing::info!(
@@ -1200,7 +1203,9 @@ impl NetworkSession {
         );
         if startup.startup == StartupStatus::NoIdentity {
             self.set_bring_up_marker(id, NO_IDENTITY_KEY).await;
-            self.settle_look_again(id).await;
+            if let Some(asked) = asked {
+                self.settle_look_again(id, asked).await;
+            }
         }
         if startup.startup.is_incomplete() && last != Some(startup.startup) {
             self.notice_incomplete(id, startup.startup);
@@ -1574,19 +1579,19 @@ impl NetworkSession {
     }
 
     /// (created here, Platform proved no identity within
-    /// [`NO_IDENTITY_TTL`] and the user has not searched since) from the
-    /// wallet's local settings. A read error
-    /// counts as neither: the longer budget, and a bring-up that runs.
-    async fn bring_up_markers(&self, id: WalletId) -> (bool, bool) {
+    /// [`NO_IDENTITY_TTL`], the search asked for since) from the wallet's
+    /// local settings. A read error counts as none of them: the longer
+    /// budget, and a bring-up that runs.
+    async fn bring_up_markers(&self, id: WalletId) -> (bool, bool, Option<String>) {
         let read = self.appdb_op(move |db| {
             let (created_here, until) = read_bring_up_markers(db, id)?;
             let scope = dw_appdb::local_scope(&id.to_string());
-            let again = db.setting(&scope, LOOK_AGAIN_KEY)?.is_some();
-            Ok((created_here, until.is_some() && !again))
+            let asked = db.setting(&scope, LOOK_AGAIN_KEY)?;
+            Ok((created_here, until.is_some(), asked))
         });
         read.await.unwrap_or_else(|e| {
             tracing::warn!(wallet_id = %id, error = %e, "could not read the bring-up markers");
-            (false, false)
+            (false, false, None)
         })
     }
 
@@ -1616,19 +1621,27 @@ impl NetworkSession {
     }
 
     /// The next bring-up of `id` runs discovery again: `discover_identities`,
-    /// DP6-01's "find" (E0-05 r1 ruling). The proof stays until something is
-    /// found, or a find that finds nothing would take the offer to register
-    /// away.
+    /// DP6-01's "find" (E0-05 r1 ruling), and a takeover about to be sent, so
+    /// durable against power loss once this returns. The proof stays until
+    /// something is found, or a find that finds nothing would take the offer
+    /// to register away.
     pub(crate) async fn look_again(&self, id: WalletId) -> Result<(), EngineError> {
         let scope = dw_appdb::local_scope(&id.to_string());
-        self.appdb_op(move |db| db.set_setting(&scope, LOOK_AGAIN_KEY, Some("1")))
+        let ask = hex::encode(rand::random::<[u8; 16]>());
+        self.appdb_op(move |db| db.set_setting_durable(&scope, LOOK_AGAIN_KEY, Some(&ask)))
             .await
     }
 
-    /// A bring-up answered [`Self::look_again`].
-    async fn settle_look_again(&self, id: WalletId) {
+    /// A bring-up answered the [`Self::look_again`] that wrote `asked`; one
+    /// made since stands.
+    async fn settle_look_again(&self, id: WalletId, asked: String) {
         let scope = dw_appdb::local_scope(&id.to_string());
-        let settled = self.appdb_op(move |db| db.set_setting(&scope, LOOK_AGAIN_KEY, None));
+        let settled = self.appdb_op(move |db| {
+            db.set_scoped_settings_if_durable(
+                Some((&scope, LOOK_AGAIN_KEY, Some(&asked))),
+                &[(&scope, LOOK_AGAIN_KEY, None)],
+            )
+        });
         if let Err(e) = settled.await {
             tracing::warn!(wallet_id = %id, error = %e, "could not settle the search to run again");
         }

@@ -7,6 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { NetworkInfo } from "../../api/generated/types";
 import { creditsToDuffsUp } from "../../api/pending";
 import { useBackend } from "../../api/queries";
+import { currentPage } from "../../app/currentPage";
 import { useEmptied } from "../../app/emptiedField";
 import { CaptureGuard, navigate } from "../../app/ui";
 import { useKeysFirst } from "../../app/useKeysFirst";
@@ -70,7 +71,7 @@ export function TakeoverSheet({ walletId, network, returnFocus, onClose }: { wal
     }, (e) => {
       const earlier = unsure.current;
       if (mayHaveMoved(e)) unsure.current = true;
-      return () => moveErrorText(e, earlier);
+      return () => moveErrorText(e, earlier, t(`${P}.problem.failed`));
     });
   const back = () => {
     setKey("");
@@ -83,10 +84,12 @@ export function TakeoverSheet({ walletId, network, returnFocus, onClose }: { wal
     </p>
   );
 
+  // The button that opened the sheet is gone once the wallet has an identity.
+  const backTo = () => returnFocus() ?? currentPage()?.querySelector<HTMLElement>("h1") ?? null;
   const step = here !== null ? "done" : found ? "review" : "key";
   return (
     <>
-      <Sheet title={t(step === "done" ? `${P}.done.title` : `${P}.title`)} width="small" testId="takeover-sheet" focusKey={step} grants={grants} closable={!busy || step === "key"} returnFocus={returnFocus} onClose={onClose}>
+      <Sheet title={t(step === "done" ? `${P}.done.title` : `${P}.title`)} width="small" testId="takeover-sheet" focusKey={step} grants={grants} closable={!busy || step === "key"} returnFocus={backTo} onClose={onClose}>
         {here ? (
           <div className="form-stack" data-testid="takeover-done">
             <p className="sheet-text verbatim" role="status">

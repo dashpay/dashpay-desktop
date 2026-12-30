@@ -26,7 +26,7 @@ use platform_wallet::{ContactRequest, DpnsNameInfo, EstablishedContact};
 use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
-use super::bringup::{Looks, NO_IDENTITY_KEY};
+use super::bringup::{LOOK_AGAIN_KEY, Looks, NO_IDENTITY_KEY};
 use super::contacts::{PrivateDetails, PublishState};
 use super::errors::PlatformError;
 use super::names::{MainNamePrefs, resolve_main_name};
@@ -2186,6 +2186,82 @@ fn a_takeover_being_sent_makes_the_next_start_search() {
     stop(&engine, &s);
     starts(StartupStatus::NoIdentity);
     assert_eq!(looks(), 2);
+    stop(&engine, &s);
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// The mark as 1.0.1 and 1.0.2 wrote it still asks for one search.
+#[test]
+fn a_search_an_older_version_asked_for_is_made_once() {
+    let dir = dw_testutil::private_tempdir();
+    let platform = Arc::new(Platform::default());
+    let (engine, s) = session(dir.path(), Arc::clone(&platform));
+    let id = restore(&engine, &s);
+    let looks = || platform.bring_ups.load(Ordering::SeqCst);
+    let scope = dw_appdb::local_scope(&id.to_string());
+    let mark = |value: Option<&'static str>| {
+        let scope = scope.clone();
+        let write = s.appdb_op(move |db| db.set_setting(&scope, LOOK_AGAIN_KEY, value));
+        engine.block_on(write).unwrap();
+    };
+    let marked = || {
+        let scope = scope.clone();
+        engine
+            .block_on(s.appdb_op(move |db| db.setting(&scope, LOOK_AGAIN_KEY)))
+            .unwrap()
+    };
+    start(&engine, &s);
+    wait_until("the first start", || {
+        s.dashpay_startup(&id).unwrap().startup == StartupStatus::NoIdentity
+    });
+    stop(&engine, &s);
+    mark(Some("1"));
+    start(&engine, &s);
+    wait_until("the search", || looks() == 2);
+    wait_until("its answer", || marked().is_none());
+    stop(&engine, &s);
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A bring-up that began before the takeover answers without it: the search
+/// the takeover asked for still stands at the next start.
+#[test]
+fn a_start_under_way_does_not_answer_the_search_a_takeover_asks_for() {
+    let dir = dw_testutil::private_tempdir();
+    let platform = Arc::new(Platform::default());
+    let (engine, s) = session(dir.path(), Arc::clone(&platform));
+    let id = restore(&engine, &s);
+    let looks = || platform.bring_ups.load(Ordering::SeqCst);
+    let ends = |status: StartupStatus| {
+        wait_until("the start", || {
+            s.dashpay_startup(&id).unwrap().startup == status
+        });
+    };
+    let search = || {
+        engine
+            .block_on(super::takeover::search_again(&s, id))
+            .unwrap();
+    };
+    search();
+    let pause = Arc::new(TestPause {
+        reached: AtomicBool::new(false),
+        release: Notify::new(),
+    });
+    *guard(&s.platform.pause_after_keys) = Some(Arc::clone(&pause));
+    engine.block_on(s.start_spv()).unwrap();
+    wait_until("the keys", || pause.reached.load(Ordering::SeqCst));
+    search();
+    pause.release.notify_one();
+    ends(StartupStatus::NoIdentity);
+    stop(&engine, &s);
+    assert_eq!(looks(), 1);
+    start(&engine, &s);
+    wait_until("the search asked for meanwhile", || looks() == 2);
+    ends(StartupStatus::NoIdentity);
+    stop(&engine, &s);
+    start(&engine, &s);
+    ends(StartupStatus::NotRun);
+    assert_eq!(looks(), 2, "answered");
     stop(&engine, &s);
     engine.block_on(engine.shutdown()).unwrap();
 }

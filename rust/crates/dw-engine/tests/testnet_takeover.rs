@@ -5,8 +5,11 @@
 //! An identity with the three `ECDSA_HASH160` keys Dash Evo Tool gives one is
 //! made with raw keys and gets a username. A fresh wallet takes it over with
 //! the MASTER key alone, finds it again from its phrase, and signs with the
-//! new keys; a second fresh wallet then takes it from the first, whose keys
-//! are bound to DashPay's contract. Prints what each takeover cost.
+//! new keys, and publishes a payment address of its own. A second fresh
+//! wallet, running as the app runs it, then takes the identity from the
+//! first, whose keys are bound to DashPay's contract, and names that address
+//! as not its own once its sync has read the profile. Prints what each
+//! takeover cost.
 //!
 //! Run manually with a throwaway testnet phrase (JSON or text file) that has
 //! an identity with 0.02 DASH of balance:
@@ -16,8 +19,9 @@
 //! ```
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use dash_sdk::Sdk;
@@ -39,10 +43,12 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel
 use dpp::platform_value::BinaryData;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
-use dw_engine::platform::{BearerSecret, DashPay, DashPayStatus, TakeoverCheck, keys_policy};
+use dw_engine::platform::{
+    BearerSecret, DashPay, DashPayStatus, TakeoverCheck, TipChange, TipKind, keys_policy,
+};
 use dw_engine::{
     DashNetwork, Engine, EngineConfig, EngineEvent, EventSink, ImportOptions, NetworkSession,
-    SessionOptions, WalletId,
+    PlatformChange, SessionOptions, WalletId,
 };
 use dw_vault::{Credential, GrantPurpose, MemoryOsStore, VaultConfig};
 use key_wallet::bip32::ExtendedPrivKey;
@@ -52,9 +58,25 @@ const PASS: &[u8] = b"live-takeover-pass";
 /// What the identity to take over starts with, in credits.
 const FUNDS: u64 = 1_200_000_000;
 
-struct Sink;
+/// How long a running wallet may take to name another wallet's address: a
+/// pass of its DashPay sync runs every minute at the least.
+const NOTICED: Duration = Duration::from_secs(150);
+
+/// How long the masternode list may take to load.
+const SYNCED: Duration = Duration::from_secs(600);
+
+/// Says each time a wallet's identities changed, which the app's reads follow.
+struct Sink(Mutex<Sender<()>>);
 impl EventSink for Sink {
-    fn emit(&self, _event: EngineEvent) {}
+    fn emit(&self, event: EngineEvent) {
+        if let EngineEvent::Platform {
+            change: PlatformChange::Identities,
+            ..
+        } = event
+        {
+            let _ = self.0.lock().unwrap().send(());
+        }
+    }
 }
 
 fn phrase(var: &str) -> Zeroizing<String> {
@@ -170,6 +192,7 @@ struct Live {
     session: Arc<NetworkSession>,
     wallet: WalletId,
     dashpay: Arc<DashPay>,
+    identities_changed: Receiver<()>,
 }
 
 impl Live {
@@ -183,7 +206,8 @@ impl Live {
                 ..VaultConfig::default()
             },
         };
-        let engine = Engine::new(config, Arc::new(Sink)).unwrap();
+        let (changed, identities_changed) = channel();
+        let engine = Engine::new(config, Arc::new(Sink(Mutex::new(changed)))).unwrap();
         let session = engine
             .block_on(engine.open_network(DashNetwork::Testnet, SessionOptions::default()))
             .unwrap();
@@ -206,6 +230,7 @@ impl Live {
             engine,
             session,
             wallet,
+            identities_changed,
         }
     }
 
@@ -236,6 +261,68 @@ impl Live {
         let key = BearerSecret::new(key.into());
         let taken = (self.dashpay).take_over_identity(shown(identity), key, grant);
         self.engine.block_on(taken).unwrap();
+    }
+
+    /// Runs the wallet as the app does: with SPV, whose masternode list alone
+    /// says which Platform proofs count.
+    fn start(&self) {
+        self.engine
+            .block_on(self.session.set_trusted_quorums_only(false))
+            .unwrap();
+        self.engine.block_on(self.session.start_spv()).unwrap();
+    }
+
+    /// Waits until the masternode list proves what Platform answers.
+    fn proven(&self, identity: Identifier) {
+        let started = Instant::now();
+        loop {
+            let read = self.dashpay.tip_addresses(shown(identity), None);
+            match self.engine.block_on(read) {
+                Ok(_) => break,
+                Err(e) if started.elapsed() > SYNCED => panic!("no proven read: {e:?}"),
+                Err(_) => std::thread::sleep(Duration::from_secs(3)),
+            }
+        }
+        let after = started.elapsed().as_secs();
+        eprintln!("[live] a wallet proves its reads after {after} s");
+    }
+
+    /// Publishes the wallet's next Platform address in `identity`'s profile.
+    fn publish_own_address(&self, identity: Identifier) -> String {
+        let id = shown(identity);
+        let next = (self.dashpay).preview_tip_address(id.clone(), TipKind::Platform);
+        let address = self.engine.block_on(next).unwrap();
+        let now = self.dashpay.tip_addresses(id.clone(), None);
+        let change = TipChange {
+            revision: self.engine.block_on(now).unwrap().revision,
+            kind: TipKind::Platform,
+            address: Some(address.clone()),
+        };
+        let grant = self.grant(GrantPurpose::PlatformOp {
+            max_duffs: 0,
+            max_credits: 300_000_000,
+        });
+        let published = self.dashpay.update_tip_address(id, change, grant);
+        self.engine.block_on(published).unwrap();
+        address
+    }
+
+    /// Waits until the wallet names `address`, reading only when its
+    /// identities changed, as the app does.
+    fn names_as_another_wallets(&self, identity: Identifier, address: &str) {
+        let taken = Instant::now();
+        loop {
+            let read = self.dashpay.unowned_tip_addresses(shown(identity));
+            if let Ok(found) = self.engine.block_on(read)
+                && found.platform.as_deref() == Some(address)
+            {
+                let after = taken.elapsed().as_secs();
+                eprintln!("[live] the old wallet's address was named after {after} s");
+                return;
+            }
+            let left = NOTICED.saturating_sub(taken.elapsed());
+            (self.identities_changed.recv_timeout(left)).expect("the address is named in time");
+        }
     }
 
     fn holds(&self, identity: Identifier, name: &str) {
@@ -436,6 +523,15 @@ fn an_identity_of_another_app_comes_into_a_fresh_wallet_with_its_master_key() {
 
     let second_phrase = words();
     let second = Live::open(&second_phrase);
+    restored.start();
+    second.start();
+    restored.proven(old);
+    let address = restored.publish_own_address(old);
+    let identity = shown(old);
+    let own = restored.dashpay.unowned_tip_addresses(identity);
+    assert_eq!(restored.engine.block_on(own).unwrap().platform, None);
+
+    second.proven(old);
     let master = private(&wallet_key(&first_phrase, 0, 0)).to_wif();
     let before = read();
     let TakeoverCheck::Ready { names, max_fee, .. } = second.check(&master) else {
@@ -445,6 +541,7 @@ fn an_identity_of_another_app_comes_into_a_fresh_wallet_with_its_master_key() {
     second.take(old, &master, max_fee);
     cost(&before, &read());
     assert_eq!(second.dashpay.identities().unwrap().len(), 1);
+    second.names_as_another_wallets(old, &address);
     let identity = shown(old);
     let back = private(&wallet_key(&second_phrase, 0, 0)).to_wif();
     assert_eq!(first.check(&back), TakeoverCheck::LeftWallet { identity });

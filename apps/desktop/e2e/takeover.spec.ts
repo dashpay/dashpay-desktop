@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { IDENTITY } from "../src/fixture/dashpay";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 import { seriousAxeViolations } from "./axe";
 import { authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
@@ -54,6 +55,10 @@ test("a wallet without any Dash can do it too", async ({ page }) => {
   await lookUpMaster(page, "fixture-key-old");
   await authorize(page, confirm(page));
   await expect(page.getByTestId("takeover-done")).toBeVisible();
+  await page.getByTestId("takeover-finish").focus();
+  await page.keyboard.press("Enter");
+  await expect(sheet(page)).toHaveCount(0);
+  await expect(page.getByTestId("page-joinDashPay").locator("h1")).toBeFocused();
 });
 
 test("Settings ▸ Advanced ▸ Identities offers it where a search finds nothing", async ({ page }) => {
@@ -69,6 +74,7 @@ test("Settings ▸ Advanced ▸ Identities offers it where a search finds nothin
   await expect(sheet(page)).toHaveCount(0);
   await expect(page.getByTestId("identity-row")).toHaveCount(1);
   await expect(page.getByTestId("identities-takeover")).toHaveCount(0);
+  await expect(page.locator(".app-pages main h1")).toBeFocused();
 });
 
 test("contacts of the old wallet get a warning; an identity without usernames moves by its ID", async ({ page }) => {
@@ -133,12 +139,15 @@ test("too little balance is said; an unconfirmed move can be tried again and nev
   await page.getByTestId("takeover-back").click();
   await page.getByTestId("takeover-key").fill("fixture-key-old");
   await page.keyboard.press("Enter");
+  await page.evaluate(() => window.__dwFixture!.fail("take_over_identity", "none"));
+  await authorize(page, confirm(page));
+  await expect(problem(page)).toHaveText("The identity didn’t move. Go back and check the key again.");
   await page.evaluate(() => window.__dwFixture!.fail("take_over_identity", "artifact"));
   await authorize(page, confirm(page));
   await expect(problem(page)).toContainText("isn’t confirmed yet");
   await page.evaluate(() => window.__dwFixture!.fail("take_over_identity", "none"));
   await authorize(page, confirm(page));
-  await expect.poll(() => calls(page, "take_over_identity")).toBe(3);
+  await expect.poll(() => calls(page, "take_over_identity")).toBe(4);
   await expect(confirm(page)).toBeEnabled();
   await expect(problem(page)).toContainText("isn’t confirmed yet");
   await page.evaluate(() => window.__dwFixture!.fail("take_over_identity", null));
@@ -181,6 +190,29 @@ test("a lock drops the sheet and its key, and a move it cut off shows after the 
   await expect(page.getByTestId("profile-name-row")).toHaveCount(3);
   expect(await calls(page, "take_over_identity")).toBe(1);
   expect(errors).toEqual([]);
+});
+
+test("a payment address of the old wallet in the profile is named once the sync has read it, and put right in one press", async ({ page }) => {
+  await openJoin(page);
+  await lookUpMaster(page, "fixture-key-old");
+  await authorize(page, confirm(page));
+  await page.getByTestId("takeover-finish").click();
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "home" }));
+  await expect.poll(() => calls(page, "dashpay_unowned_tip_addresses")).toBeGreaterThan(0);
+  const notice = page.getByTestId("own-address-notice");
+  await expect(notice).toHaveCount(0);
+  // The identity comes without its profile; the engine's next sync reads that and says so.
+  await page.evaluate((id) => {
+    const { world, emit } = window.__dwFixture!;
+    const dp = world.dashpay!;
+    (dp.tips ??= {})[id] = { revision: "3", core: "y" + "x".repeat(33), platform: null, shielded: null };
+    dp.unowned = { [id]: ["core"] };
+    emit({ kind: "platform", network: world.launch.network.dirName, walletId: world.wallets[0].summary.walletId, change: { domain: "identities" } });
+  }, IDENTITY.judy);
+  await expect(notice).toContainText("Payments to @nora may go to someone else");
+  await authorize(page, page.getByTestId("own-address-fix"));
+  await expect(notice).toHaveCount(0);
+  expect(await calls(page, "dashpay_replace_tip_addresses")).toBe(1);
 });
 
 for (const theme of FUNCTIONAL_THEMES) {

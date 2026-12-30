@@ -456,10 +456,17 @@ async fn take_over(
 
 /// Whether a restore, whose search ends after
 /// [`registration_look::NEAR_GAP`] empty indexes, finds an identity at
-/// `index` besides those at `held`.
+/// `index` besides those at `held`: it gets from each to the next.
 fn restorable(index: u32, held: impl Iterator<Item = u32>) -> bool {
-    let searched = held.max().map_or(0, |last| last.saturating_add(1));
-    index.saturating_sub(searched) < registration_look::NEAR_GAP
+    let mut at: Vec<u32> = held.filter(|held| *held < index).collect();
+    at.push(index);
+    at.sort_unstable();
+    let mut searched = 0u32;
+    at.into_iter().all(|at| {
+        let near = at.saturating_sub(searched) < registration_look::NEAR_GAP;
+        searched = at.saturating_add(1);
+        near
+    })
 }
 
 /// Before an update is sent: a search that found the phrase unused is out of

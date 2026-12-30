@@ -295,7 +295,7 @@ export const dashpay = {
       text: "Paste the Master key of the identity that owns your username. You’ll see what moves before anything happens.",
       field: "Master key",
       /** "MASTER" as Dash Evo Tool writes it. */
-      hint: "In Dash Evo Tool, copy the private key of key 0, marked MASTER. It’s used only for this and never saved.",
+      hint: "In Dash Evo Tool, copy the private key marked MASTER, usually key 0. It’s used only for this and never saved.",
       find: "Continue",
       finding: "Checking…",
     },
@@ -312,12 +312,13 @@ export const dashpay = {
       identity: "Your identity now belongs to this wallet.",
       phrase: "This wallet’s recovery phrase restores your identity from now on.",
     },
-    /** Under the key's field. */
+    /** Under the key's field; `failed` over Move. */
     problem: {
       notMaster: "This key belongs to the identity but isn’t its Master key. Paste the Master key.",
       keyOff: "This Master key was replaced, so it no longer works. Use the identity’s current Master key.",
       leftWallet: "This identity was in this wallet before and moved to another one. It can’t come back here. Use a new wallet for it.",
       tooManyKeys: "This identity has more than 10 active keys. Turn some off in the app that has it now, then try again.",
+      failed: "The identity didn’t move. Go back and check the key again.",
     },
   },
   /** The Join page. `amount` is an amount with its unit. */
