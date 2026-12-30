@@ -3702,6 +3702,20 @@ select.verbatim,
   visibility: hidden;
 }
 
+/* A figure that is still being read is a skeleton of its own size: nothing moves when it comes. */
+.tx-detail-summary[data-figure-held] .tx-detail-amount {
+  position: relative;
+}
+
+.tx-detail-summary[data-figure-held] .tx-detail-amount::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--dw-radius-small);
+  background: var(--dw-role-separator);
+  visibility: visible;
+}
+
 /* The summary's width, for its heading's fit: a line of no height, out of the flow. */
 .tx-detail-room {
   position: absolute;

@@ -34,7 +34,7 @@ import { activityList, decorateActivityRow, giftCardTitle, heldActivities, pendi
 import { moveLegRows, withoutMovePayouts } from "../history/shieldedMoves";
 import { usePayoutNames } from "../history/payoutNames";
 import { useShieldLocks } from "../history/shieldLocks";
-import { useArrivalReads } from "../history/arrivals";
+import { useArrivalReads, useNewMoveReread } from "../history/arrivals";
 import { DATE_CHOICES, dateRange, type DateChoice } from "../format/tx";
 import { Page } from "./Routes";
 import { ownShieldedRows, typesSeen, useOfferedTypes } from "../history/activityTypes";
@@ -179,6 +179,7 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
     () => activityList(shownCore, hasNextPage, extra, { dateFrom: range.dateFrom, dateTo: range.dateTo, minAmount }, { sources, competing: shieldLocks.locks, pairUnlinked: shieldLocks.pairUnlinked, reads: arrivals }),
     [shownCore, hasNextPage, extra, sources, shieldLocks, arrivals, range.dateFrom, range.dateTo, minAmount],
   );
+  useNewMoveReread(walletId, rows);
   const filtered = activityFiltersApplied({ categoryId: category.id, text, date, minAmount }) || localFilter;
   const routeLoading = localFilter && rows.length === 0 && hasNextPage && !history.isFetchNextPageError;
   const searchRef = useRef<HTMLInputElement>(null);

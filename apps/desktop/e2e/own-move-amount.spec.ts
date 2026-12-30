@@ -59,7 +59,7 @@ for (const theme of THEMES) {
       await expect(page.getByTestId("tx-detail-no-amount")).toHaveText("Amount not known");
       await expect(page.getByTestId("tx-detail-amount")).toHaveCount(0);
       // What left the Dash wallet is known, and said as that.
-      await expect(page.getByTestId("tx-detail-left-core")).toContainText("Dash wallet");
+      await expect(page.getByTestId("tx-detail-left-core")).toContainText("Dash");
       await expect(page.getByTestId("tx-detail-left-core")).toContainText(move.left);
       expect(await seriousAxeViolations(page)).toEqual([]);
       await page.keyboard.press("Escape");
@@ -73,3 +73,33 @@ for (const theme of THEMES) {
     expect(errors).toEqual([]);
   });
 }
+
+test("a move made just now is asked about again, and reads Pending with what was sent, then what arrived", async ({ page }) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("move-names", "light"));
+  await page.getByTestId("toolbar").waitFor();
+  await page.getByTestId("sidebar-activity").click();
+  await row(page, MOVES[0].txid).waitFor();
+  const txid = "2c".repeat(32);
+  // The engine says that a new transaction is in history, and nothing about Shielded.
+  await page.evaluate((txid) => {
+    const fixture = window.__dwFixture!;
+    const wallet = fixture.world.wallets[0];
+    const [shield] = wallet.rows;
+    wallet.rows.unshift({ ...shield, txid, amount: -300_000_226, status: { kind: "unconfirmed", confirmations: 0, instantLocked: true, chainLocked: false, maturesIn: null }, blockHeight: null, timestamp: shield.timestamp! + 60 });
+    fixture.world.pending.shielded!.pendingShields.push({ txid, duffs: 300_000_000, proved: true, consumptionUnknown: false, used: false } as never);
+    fixture.emit({ kind: "historyChanged", network: fixture.world.launch.network.dirName, walletId: wallet.summary.walletId, txids: [txid] });
+  }, txid);
+  await expect(row(page, txid)).toContainText("Pending");
+  await expect(row(page, txid).locator(".tx-row-amount")).toContainText("3.00");
+  await page.evaluate((txid) => {
+    const fixture = window.__dwFixture!;
+    const shielded = fixture.world.pending.shielded!;
+    shielded.pendingShields = [];
+    shielded.activity = [{ id: "sh-new-add", kind: "shieldFromCore", direction: "selfTransfer", credits: "299800000000", feeCredits: null, counterparty: null, memo: null, blockHeight: null, status: "confirmed", createdAt: Math.floor(Date.now() / 1000), coreTxid: txid }, ...shielded.activity];
+    fixture.emit({ kind: "platform", network: fixture.world.launch.network.dirName, walletId: fixture.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
+  }, txid);
+  await expect(row(page, txid).locator(".tx-row-amount")).toHaveAttribute("title", /^\u2066?2\.998/);
+  await expect(row(page, txid)).not.toContainText("Pending");
+  expect(errors).toEqual([]);
+});

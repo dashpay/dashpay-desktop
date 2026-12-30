@@ -141,7 +141,7 @@ test("an Add to Platform keeps its figure in the Table and in a search, as the l
 const TIE_L2 = "b2".repeat(32);
 const TIE_L1 = "b1".repeat(32);
 
-test("a Shield's details hold its figure, a moment at most, until Shielded's history and every Shield lock are read, then show the add its row shows in every view", async ({ page }) => {
+test("a Shield's details hold its figure until Shielded's history and every Shield lock are read, then show the add its row shows in every view", async ({ page }) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("shield-pair-tie", "light", "&hold=shielded_history"));
   await page.getByTestId("toolbar").waitFor();
@@ -168,7 +168,7 @@ test("a Shield's details hold its figure, a moment at most, until Shielded's his
   expect(errors).toEqual([]);
 });
 
-test("a Shield's details say its amount isn't known once the hold ends, while Shielded's history never answers", async ({ page }) => {
+test("a Shield's details wait for its amount, as its row does, while Shielded's history never answers", async ({ page }) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("shield-pair-tie", "light", "&hold=shielded_history"));
   await page.getByTestId("toolbar").waitFor();
@@ -176,10 +176,10 @@ test("a Shield's details say its amount isn't known once the hold ends, while Sh
   await page.locator(`button.tx-row[data-txid="${TIE_L2}"]`).click();
   const summary = page.getByTestId("tx-detail-summary");
   await expect(summary).toHaveAttribute("data-figure-held", "true");
-  await expect(summary).not.toHaveAttribute("data-figure-held", { timeout: 4_000 });
-  await expect(page.getByTestId("tx-detail-no-amount")).toHaveText("Amount not known");
-  await expect(page.getByTestId("tx-detail-amount")).toHaveCount(0);
-  await expect(page.getByTestId("tx-detail-left-core")).toContainText("2.00100263");
+  // Longer than the name and icon wait: the amount sent never takes its place.
+  await page.waitForTimeout(2_000);
+  await expect(summary).toHaveAttribute("data-figure-held", "true");
+  await expect(page.getByTestId("tx-detail-amount")).toBeHidden();
   expect(errors).toEqual([]);
 });
 
@@ -206,10 +206,10 @@ test("while the Shield locks are still being read, each Shield is one row withou
   await row(TIE_L2).click();
   const summary = page.getByTestId("tx-detail-summary");
   await expect(summary).toHaveAttribute("data-figure-held", "true");
-  await expect(summary).not.toHaveAttribute("data-figure-held", { timeout: 4_000 });
-  await expect(page.getByTestId("tx-detail-no-amount")).toHaveText("Amount not known");
-  await expect(page.getByTestId("tx-detail-amount")).toHaveCount(0);
-  await expect(page.getByTestId("tx-detail-left-core")).toContainText("2.00100263");
+  // Longer than the name and icon wait: the amount sent never takes its place.
+  await page.waitForTimeout(2_000);
+  await expect(summary).toHaveAttribute("data-figure-held", "true");
+  await expect(page.getByTestId("tx-detail-amount")).toBeHidden();
   await page.keyboard.press("Escape");
   await page.evaluate(() => (window as unknown as { releaseLocks: () => void }).releaseLocks());
   await expect(row(TIE_L2).locator(".tx-row-amount")).toHaveAttribute("title", /^\u2066?1\.99935/);

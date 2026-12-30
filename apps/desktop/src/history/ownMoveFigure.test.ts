@@ -70,4 +70,20 @@ describe("a move between the wallet's own balances", () => {
     expect(shown([toShielded, toPlatform], [], { ...READ, shielded: true })).toEqual([{ amount: null, reads: true, note: null }, unknown]);
     expect(shown([toShielded, toPlatform], [], { ...READ, platform: true })).toEqual([unknown, { amount: null, reads: true, note: null }]);
   });
+
+  it("waits for the amount of a move made just now that no read names yet, then shows it on its way, then what arrived", () => {
+    const status = { kind: "unconfirmed", confirmations: 0, instantLocked: true, chainLocked: false, maturesIn: null } as const;
+    const moves = [{ ...toShielded, status }, { ...toPlatform, status }];
+    const waits = { amount: null, reads: true, note: null };
+    expect(shown(moves, [], READ)).toEqual([waits, waits]);
+    // Known to be on its way: what was sent, beside "Pending" (the list's own decor), is right.
+    const onTheWay = mergeActivity(moves, false, [], NO_LOCKS, true, { ...READ, onTheWay: () => true });
+    expect(onTheWay.map((row) => [row.arrivalGap, rowFigure(row, (duffs) => String(duffs)).duffs])).toEqual([[undefined, SENT], [undefined, SENT]]);
+    expect(shown(moves, [shieldedRow(add), platformRow(credit)], READ).map((row) => row.amount)).toEqual([19_835_860, 19_940_000]);
+  });
+
+  it("keeps the amount of a move that failed: nothing arrived", () => {
+    const status = { kind: "abandoned", confirmations: 0, instantLocked: false, chainLocked: false, maturesIn: null } as const;
+    expect(shown([{ ...toShielded, status }], [], READ)).toMatchObject([{ amount: SENT }]);
+  });
 });

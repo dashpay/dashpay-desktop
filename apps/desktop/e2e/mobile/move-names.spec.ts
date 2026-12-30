@@ -35,7 +35,7 @@ for (const theme of ["light", "dark"] as const)
       if (["Shield", "Unshield", "Top Up", "Withdraw"].includes(name)) await expect(row.locator(".chip", { hasText: /Shielded|Platform/ })).toHaveCount(0);
       // A lock's figure is what arrived where it went; an identity's top-up shows what was locked for it.
       const moved = { "11": "4.998", "13": "0.9994", "14": "0.20" }[n];
-      if (moved) await expect(row.locator(".tx-row-amount")).toHaveText(new RegExp(`^\u2066?${moved.replace(".", "\\.")}`));
+      if (moved) await expect(row.locator(".tx-row-amount")).toHaveAttribute("title", new RegExp(`^\u2066?${moved.replace(".", "\\.")}`));
       // A figure under the short form's step is a bound, drawn isolated: "⁦−⁠<0.0001⁩".
       await expect(row.locator(".tx-row-amount")).toHaveText(new RegExp(`^\u2066?${sign.source.slice(1)}`));
     }

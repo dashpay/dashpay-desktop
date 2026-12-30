@@ -52,14 +52,18 @@ export interface ArrivalReads {
 
 const ARRIVALS_READ: ArrivalReads = { platform: false, shielded: false, onTheWay: () => false };
 
+/** Not settled on the network yet: a lock this new may be made after the reads that would name it on its way. */
+export const isNewLock = (row: TxRow): boolean => row.txType === "assetLock" && (row.status.kind === "unconfirmed" || row.status.kind === "confirming");
+
 /** Whether what `row` brought to the wallet's other balance can't be told: `reading` until the reads that may say
- * it answer, `unknown` when they answered without it. The amount sent is never shown in its place. None for a lock
- * still on its way, one that failed, and an identity's top-up, whose credit no record here holds. */
+ * it answer, and while the lock is new; `unknown` when they answered without it. The amount sent is never shown in
+ * its place. None for a lock known to be on its way, one that failed, and an identity's top-up, whose credit no
+ * record here holds. */
 export function arrivalGap(row: ActivityRow, reads: ArrivalReads): ArrivalGap | undefined {
   if (row.txType !== "assetLock" || row.amount >= 0 || row.arrived !== undefined) return undefined;
   if (isProblem(row.status) || row.status.dropped || row.platformFund?.state === "pending" || reads.onTheWay(row.txid)) return undefined;
-  if (row.purpose?.kind === "shield") return reads.shielded ? "reading" : "unknown";
-  if (row.purpose?.kind === "platformTopUp" && row.ownMove) return reads.platform ? "reading" : "unknown";
+  if (row.purpose?.kind === "shield") return reads.shielded || isNewLock(row) ? "reading" : "unknown";
+  if (row.purpose?.kind === "platformTopUp" && row.ownMove) return reads.platform || isNewLock(row) ? "reading" : "unknown";
   // Nothing names it yet: a read still out may name it an own move.
   return !row.purpose && (reads.platform || reads.shielded) ? "reading" : undefined;
 }

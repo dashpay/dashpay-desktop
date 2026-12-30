@@ -790,15 +790,15 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
   // A Shield's figure is the add History pairs with it: it waits, as the name does, for Shielded's history and,
   // when an add names no lock, for the wallet's other Shield locks.
   const locks = useShieldLocks(walletId, named?.purpose?.kind === "shield");
-  // The name, icon and figure wait for those reads for a moment at most, then show what is known: never the amount
-  // sent for the amount that arrived.
+  // The name and icon wait for those reads for a moment at most, then show what is known. The figure waits as its
+  // row's does: the amount sent is never shown for the amount that arrived.
   const held = useHeldFor(settling, HOLD_NAME_MS);
   const fund = fundId ? platform.data?.find((record) => record.id === fundId && isPlatformFund(record)) : undefined;
-  const reads = useArrivalReads(walletId, locks, !!fundId || unnamed || shieldLock);
+  const reads = useArrivalReads(walletId, locks, row?.txType === "assetLock");
   const arrived = detailArrived(named, fund, shieldedLegs.data, locks.locks, locks.pairUnlinked);
   const gap = named && arrivalGap({ ...named, status: d.status, platformFund: fund, arrived }, reads);
-  const figureHeld = useHeldFor(gap === "reading", HOLD_NAME_MS);
-  const noFigure = !!gap && !figureHeld;
+  const figureHeld = gap === "reading";
+  const noFigure = gap === "unknown";
   const pendingFund = fund?.state === "pending" && !isProblem(d.status) && !d.status.dropped;
   const amount = d.rows.reduce((sum, r) => sum + r.amount, 0);
   const giftCard = useGiftCardPayments(walletId)?.get(d.txid);
