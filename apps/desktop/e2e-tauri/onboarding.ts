@@ -27,6 +27,7 @@ import { join, resolve } from "node:path";
 import type { AuthGrant, WalletSummary } from "../src/api/generated/types";
 import { APP, CHAIN, driverGone, DWCLI, env, keepAppLog, leaks, poll, startDriver, stopDriver, tid, TIMEOUT_MS, WebDriver } from "./driver.ts";
 import { tryAgainIn, unknownWord, wrongPassphrase } from "./copy.ts";
+import { suggestedEarly } from "./phrase.ts";
 
 const REGTEST = resolve(env("DW_REGTEST_SH"));
 const P2P = env("DW_REGTEST_P2P");
@@ -200,11 +201,10 @@ async function main() {
     const chips = await texts(tid("verify-chip"));
     const wrong = chips.find((c) => c !== created[positions[0]!]);
     if (!wrong) throw new Error("no wrong chip to tap");
-    await clickText(tid("verify-chip"), wrong);
+    await wd.pressFree(tid("verify-chip"), wrong, "a wrong word");
     await wd.waitFor(tid("verify-mistake"), "the wrong-word message");
     for (const [i, p] of positions.entries()) {
-      // A phrase can ask for the same word twice: the button already used stays, greyed out.
-      await clickText(`${tid("verify-chip")}:not(:disabled)`, created[p]!);
+      await wd.pressFree(tid("verify-chip"), created[p]!, `word ${i + 1} of ${positions.length}`);
       const filled = `return document.querySelectorAll('${tid("verify-slot")}[data-filled="true"]').length`;
       // The last word ends the step, and its slot with it.
       if (i < positions.length - 1) await poll(TIMEOUT_MS, `word ${i + 1} of ${positions.length} to be taken`, async () => ((await wd.script<number>(filled)) === i + 1 ? true : undefined));
@@ -242,9 +242,12 @@ async function main() {
     await retype("restore-input", `${words[0]} zzzz `);
     await waitText(tid("restore-problem"), unknownWord("zzzz"), "the unknown-word message");
     const last = words[11]!;
-    await retype("restore-input", `${words.slice(0, 11).join(" ")} ${last.slice(0, -1)}`);
-    await wd.waitFor(tid("restore-suggestion"), "suggestions for the last word");
-    await clickText(tid("restore-suggestion"), last);
+    const suggested = suggestedEarly(last);
+    await retype("restore-input", `${words.slice(0, 11).join(" ")} ${suggested ? last.slice(0, -1) : last}`);
+    if (suggested) {
+      await poll(TIMEOUT_MS, "the last word among the suggestions", async () => ((await texts(tid("restore-suggestion"))).includes(last) ? true : undefined));
+      await wd.pressFree(tid("restore-suggestion"), last, "the suggested last word");
+    }
     await wd.waitFor(tid("restore-valid"), "the valid-phrase note");
     await wd.press(tid("restore-advanced"));
     await wd.waitFor(tid("restore-options"), "the restore options");
@@ -254,7 +257,7 @@ async function main() {
     await wd.waitFor(tid("onboarding-done"), "Done after the restore");
     await wd.screenshot("05-restored");
     await wd.press(tid("onboarding-open"));
-    step("Add Wallet ▸ Restore: unknown word flagged, suggestion completes, scan from genesis");
+    step(`Add Wallet ▸ Restore: unknown word flagged, ${suggested ? "suggestion completes" : "last word typed in full (not among the first five suggestions)"}, scan from genesis`);
 
     // ---- its balance arrives through SPV from dashd (GL)
     await wd.waitFor(tid("hero"), "the Overview of the restored wallet");

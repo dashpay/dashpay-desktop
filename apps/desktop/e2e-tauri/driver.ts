@@ -33,6 +33,12 @@ export async function poll<T>(ms: number, what: string, probe: () => Promise<T |
 
 export const tid = (id: string) => `[data-testid="${id}"]`;
 
+/** Which of `buttons` reads `text` and is still free, or -1. A recovery phrase can have the same word twice; the button
+ * already used stays, switched off. Runs in the page (serialised), so it uses nothing from outside itself. */
+export function freeButton(buttons: any[], text: string): number {
+  return buttons.findIndex((b) => !b.disabled && b.textContent.trim() === text);
+}
+
 /** Copies the app's own log to `out`, once the app has ended and before the flow looks for secrets there. */
 export function keepAppLog(root: string, out: string): void {
   const log = join(root, "logs", "app.log");
@@ -132,6 +138,16 @@ export class WebDriver {
 
   text = (el: string) => this.call<string>("GET", this.s(`/element/${el}/text`));
   click = (el: string) => this.call<null>("POST", this.s(`/element/${el}/click`), {});
+
+  /** Presses the first match of `css` that reads `text` and is free. Without one it stops at once, and names `what` only:
+   * the text may be a word of a recovery phrase. */
+  async pressFree(css: string, text: string, what: string): Promise<void> {
+    const at = await this.script<number>(`return (${freeButton.toString()})([...document.querySelectorAll(arguments[0])], arguments[1])`, [css, text]);
+    const el = at < 0 ? undefined : (await this.findAll(css))[at];
+    if (!el) throw new Error(`no free button for ${what}`);
+    await this.click(el);
+  }
+
   type = (el: string, text: string) => this.call<null>("POST", this.s(`/element/${el}/value`), { text });
   clear = (el: string) => this.call<null>("POST", this.s(`/element/${el}/clear`), {});
   /** Clicks the first match of `css` once it shows and has armed: a confirming action
