@@ -295,6 +295,7 @@ import type {
   ShieldQuote,
   ShieldedActivity,
   ShieldedAddress,
+  ShieldedFundraising,
   ShieldedMost,
   ShieldedMoveOutcome,
   ShieldedMoveTo,
@@ -304,6 +305,7 @@ import type {
   ShieldedSpendQuote,
   ShieldedStatus,
   ShieldedSyncInfo,
+  ShieldedViewingKey,
   SignDone,
   SignSheet,
   SpvStateName,
@@ -3231,6 +3233,22 @@ export function shieldedSync(walletId: string): Promise<ShieldedStatus> {
  */
 export function shieldedReceiveAddress(walletId: string): Promise<ShieldedAddress> {
   return invoke<ShieldedAddress>("shielded_receive_address", { walletId });
+}
+
+/**
+ * The Shielded balance's fundraising address (diversifier index 1)
+ * and how many notes the balance has received (`null` while checking).
+ */
+export function shieldedFundraising(walletId: string): Promise<ShieldedFundraising> {
+  return invoke<ShieldedFundraising>("shielded_fundraising", { walletId });
+}
+
+/**
+ * The Shielded balance's incoming viewing key. Needs a `revealSecret`
+ * grant, which the call consumes. The result is secret.
+ */
+export function revealShieldedViewingKey(walletId: string, grant: string): Promise<ShieldedViewingKey> {
+  return invoke<ShieldedViewingKey>("reveal_shielded_viewing_key", { walletId, grant });
 }
 
 /**
@@ -6224,6 +6242,8 @@ export type CommandArgs = {
   shielded_sync_info: { walletId: string };
   shielded_sync: { walletId: string };
   shielded_receive_address: { walletId: string };
+  shielded_fundraising: { walletId: string };
+  reveal_shielded_viewing_key: { walletId: string; grant: string };
   shielded_new_address: { walletId: string };
   shield_quote: { walletId: string; amount: FundAmount };
   shield_payment_quote: { walletId: string; to: string; amountDuffs: number; coins: Array<OutPoint> | null };
@@ -6885,6 +6905,8 @@ export type CommandResults = {
   shielded_sync_info: ShieldedSyncInfo;
   shielded_sync: ShieldedStatus;
   shielded_receive_address: ShieldedAddress;
+  shielded_fundraising: ShieldedFundraising;
+  reveal_shielded_viewing_key: ShieldedViewingKey;
   shielded_new_address: ShieldedAddress;
   shield_quote: ShieldQuote;
   shield_payment_quote: ShieldQuote;
@@ -7548,6 +7570,8 @@ export const COMMANDS: Record<CommandName, string> = {
   shielded_sync_info: "identity",
   shielded_sync: "identity",
   shielded_receive_address: "identity",
+  shielded_fundraising: "identity",
+  reveal_shielded_viewing_key: "identity",
   shielded_new_address: "identity",
   shield_quote: "identity",
   shield_payment_quote: "identity",

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# ci/github/flatpak-bundle.sh: print the AppStream metainfo with the release being built as its only
-# <release>. Flatpak, `flatpak info` and software centers take the app's version from it.
+# ci/github/flatpak-bundle.sh and ci/github/tauri-build.sh: print the AppStream metainfo with the
+# release being built as its only <release>. Flatpak (`flatpak info`) and Linux software centers
+# take the app's version and release date from it.
 #
 #   ci/github/flatpak-metainfo.sh METAINFO VERSION DATE > OUT
 #

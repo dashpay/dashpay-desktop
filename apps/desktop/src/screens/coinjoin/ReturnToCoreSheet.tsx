@@ -29,11 +29,11 @@ export function ReturnToCoreSheet({ flow, network }: { flow: ReturnToCoreFlow; n
   useModel(flow);
   const masked = useMaskedAmount(network);
   const display = useDisplay(network);
-  const exact = (duffs: number) => masked ?? display.withUnit(duffs);
+  const exact = (duffs: number) => display.withUnit(duffs);
   const outcomeId = useId();
   if (!flow.open) return <GrantSheet grants={flow.grants} />;
   const { step, plan, result } = flow;
-  const outcome = step === "done" && result ? returnResultText(result, exact) : null;
+  const outcome = step === "done" && result ? returnResultText(result, exact, (duffs) => masked ?? exact(duffs)) : null;
   const close = (
     <DashButton variant="filledBlue" size="large" data-testid="return-to-core-close" data-result-action={outcome?.kind === "unknown" && flow.resent === "resolved" ? "" : undefined} aria-describedby={outcome ? `${outcomeId}-title ${outcomeId}-text` : undefined} onClick={() => flow.close()}>
       {MOVE_COPY.close}
