@@ -23,7 +23,7 @@ for (const theme of FUNCTIONAL_THEMES) {
       await expect(actions.getByTestId("shortcut-edit")).toBeVisible();
       await expect(actions).toBeInViewport({ ratio: 1 });
       await balance.click();
-      await expect(page.getByTestId("history-hidden")).toBeVisible();
+      await expect(page.getByTestId("overview-group-0")).toBeVisible();
       await expect(page.getByTestId("home-frequent")).toHaveCount(0);
       expect(await actions.boundingBox()).toEqual(controls);
       await balance.click();

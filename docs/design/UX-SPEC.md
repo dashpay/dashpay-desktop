@@ -557,9 +557,10 @@ background; we use the hero blue instead of iOS's photo background `image_bg`).
 - **Out of sync** (QT-037): the "Syncing balance" caption becomes "(out of sync)" in `caution` with the
   dash-qt tooltip; the capsule row keeps its place so the layout never jumps.
 - **Discreet** (QT-039): amount shown masked (`###.##`, from the VM) with an `eye.slash` circle button
-  (58 pt, white on black 20 %) to its left; breakdown amounts masked; History replaced by the
-  `EmptyState` "Recent transactions are hidden in discreet mode" (existing string) — rows are not
-  rendered. Click on the hero amount toggles (iOS tap-to-hide); one-time hint "Click to hide balance"
+  (58 pt, white on black 20 %) to its left; breakdown amounts masked. History keeps its rows with
+  what kind of payment each is, its time and its status, amounts masked, and leaves out contacts,
+  usernames, addresses and labels (DP3-07 D8). Click on the hero amount toggles (iOS tap-to-hide);
+  one-time hint "Click to hide balance"
   (`caption1` white 50 %, iOS "Tap to hide balance" adapted). Right-click hero: "Hide balance",
   "Display unit ▸" (QT-020), "Copy balance".
 - **Shortcuts** (C6): four equal buttons in the balance card footer. Send is primary; Receive,
