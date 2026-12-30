@@ -1103,7 +1103,12 @@ export type ContactPayArgs = { credits: string, source: PaymentSourceName, note:
 /**
  * Spend from a shielded account whose last scan is not on record.
  */
-confirmUnrecorded: boolean, };
+confirmUnrecorded: boolean, payee: KnownPayee,
+/**
+ * The earlier payments to the contact that the user was warned of (their
+ * txids).
+ */
+acceptEarlier: Array<string>, };
 
 /**
  * `contactPay`'s answer.
@@ -2674,6 +2679,21 @@ publicKey: string | null, nodeId: string | null, };
 export type KeyPurposeName = "authentication" | "encryption" | "decryption" | "transfer" | "system" | "voting" | "owner";
 
 export type KeyTypeName = "ecdsaSecp256k1" | "bls12381" | "ecdsaHash160" | "bip13ScriptHash" | "eddsaHash160";
+
+/**
+ * Whom a payment to a Dash or Platform address is to, where the page knows
+ * it: a username's identity or a contact's. An earlier payment to their
+ * Shielded address can stand in its way, as before one to that address.
+ */
+export type KnownPayee = {
+/**
+ * Base58 identity id.
+ */
+identity: string,
+/**
+ * The Shielded address they publish, where it was read.
+ */
+shielded: string | null, };
 
 /**
  * `LabelsFailure`: an address-book rule was violated.

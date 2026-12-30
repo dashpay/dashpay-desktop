@@ -311,6 +311,7 @@ describe("gift card provider offers", () => {
     });
     const spec: DraftSpec = {
       recipient,
+      payee: null,
       more: [],
       source: { kind: "any" },
       fee: { kind: "recommended", targetBlocks: 2 },

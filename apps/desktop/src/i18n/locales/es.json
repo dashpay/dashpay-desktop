@@ -6245,6 +6245,8 @@
   "pay.shielded.memoTooLong": "El memo es demasiado largo.",
   "pay.shielded.oneRecipient": "Desde el saldo blindado se envía a un destinatario a la vez. Quita los demás para enviar desde él.",
   "pay.shielded.title": "Enviar desde el saldo blindado",
+  "pay.shieldedMissing.alone": "No se pudo comprobar tu saldo blindado.",
+  "pay.shieldedMissing.choose": "No se pudo comprobar tu saldo blindado. Para pagar a {name} sin ese saldo, elige “{balance}” en “{from}”.",
   "pay.status.settledUnknown.text": "Solo uno de estos dos se completó: este pago u otro desde las mismas direcciones de Platform. Comprueba si el destinatario recibió el pago antes de volver a pagar.",
   "pay.status.settledUnknown.title": "Resuelto con otro pago o movimiento",
   "pay.sync.checking": "La billetera está revisando sus bloques guardados. Puede tardar unos minutos. Después podrás enviar este pago.",

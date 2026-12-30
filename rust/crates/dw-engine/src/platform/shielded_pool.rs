@@ -1063,9 +1063,7 @@ pub(crate) async fn marked_status(
                 pending.recipient = Some(to);
                 pending.recipient_user = payment_payee(session, wallet, txid).await;
                 pending.used = super::shield_used::is_used(session, wallet, txid).await;
-                if pending.used {
-                    pending.said = super::earlier_payment::said_of(session, wallet, txid).await;
-                }
+                pending.said = super::earlier_payment::said_of(session, wallet, txid).await;
                 // What Home says of it: "Not confirmed", or "Can't confirm".
                 if pending.used {
                     note_doubt(session, wallet, txid, Doubt::Unconfirmed).await;
@@ -1077,6 +1075,14 @@ pub(crate) async fn marked_status(
             Err(error) => {
                 tracing::warn!(%txid, %error, "shield payment recipient unavailable");
                 pending.recipient_unavailable = true;
+                pending.recipient_user = payment_payee(session, wallet, txid).await;
+                pending.used = super::shield_used::is_used(session, wallet, txid).await;
+                pending.said = super::earlier_payment::said_of(session, wallet, txid).await;
+                if pending.used {
+                    note_doubt(session, wallet, txid, Doubt::Unconfirmed).await;
+                } else if pending.consumption_unknown {
+                    note_doubt(session, wallet, txid, Doubt::Open).await;
+                }
             }
         }
     }
@@ -2239,14 +2245,17 @@ pub(super) async fn kept_payees(
     session
         .appdb_op(move |db| {
             // Up to 1.0.2 they were kept in the wallet's own settings.
-            let mut kept = db.settings_with_prefix(&dw_appdb::local_scope(&id), PAYEE_PREFIX)?;
-            kept.extend(db.settings_with_prefix(&dw_appdb::dispatch_scope(&id), PAYEE_PREFIX)?);
+            let read = |scope: &str| db.settings_with_prefix_lossy(scope, PAYEE_PREFIX);
+            let mut kept = read(&dw_appdb::local_scope(&id))?;
+            kept.extend(read(&dw_appdb::dispatch_scope(&id))?);
             let mut payees = KeptPayees {
                 all_opened: true,
                 ..KeptPayees::default()
             };
             for (key, value) in kept {
                 let activity = key[PAYEE_PREFIX.len()..].to_owned();
+                // One that is no text is there, and names nobody.
+                let value = value.unwrap_or_default();
                 match super::shielded_metadata::try_open::<ShieldPayee>(&vault, &id, &key, &value) {
                     Ok(Some(payee)) if payee.valid() => {
                         payees.named.insert(activity, payee.counterparty());
@@ -3410,7 +3419,7 @@ pub(super) struct PaymentScan {
     note_index: u64,
 }
 
-fn payment_step(value: &str) -> String {
+pub(super) fn payment_step(value: &str) -> String {
     use dashcore::hashes::sha256;
     format!(
         "shield/pay-{}/funding",
@@ -3451,7 +3460,7 @@ pub(super) async fn lock_recipient(
     };
     let key = step.clone();
     let value = session
-        .appdb_op(move |db| db.setting(&format!("shield-dispatch:{wallet}"), &key))
+        .appdb_op(move |db| db.setting_lossy(&format!("shield-dispatch:{wallet}"), &key))
         .await
         .map_err(PlatformError::from)?
         .filter(|value| payment_step(value) == step);
@@ -3726,6 +3735,8 @@ pub(crate) async fn shield_from(
     accepted: &[Txid],
 ) -> Result<ShieldOutcome, ShieldedError> {
     keyset_closed(lib)?;
+    // Before it waits for anything: one to the same person waits for this one.
+    let _makes = recipient.map(|to| super::earlier_payment::Makes::to(session, wallet, to, payee));
     open_for_funding(session, wallet, lib).await?;
     let lock = wallet_lock(session, wallet);
     let _shielding = lock.lock().await;
@@ -4221,7 +4232,8 @@ async fn resume_lock(
             }));
         }
         (read @ (SpentRead::Consumed | SpentRead::Remaining { .. }), false) => {
-            if let Ok(Some(_)) = payment_recipient(session, wallet, txid).await {
+            // One whose record can't be read now is a payment all the same.
+            if !matches!(payment_recipient(session, wallet, txid).await, Ok(None)) {
                 match read {
                     // The user is told that it isn't confirmed, whatever the
                     // check could read.
@@ -4233,6 +4245,12 @@ async fn resume_lock(
             }
             lib.mark_unknown(txid).await;
             return Ok(used_before(ShieldState::ConsumptionUnknown));
+        }
+        // The user said that it didn't arrive, and may have paid again.
+        (SpentRead::Unspent | SpentRead::Unread, false)
+            if super::earlier_payment::is_answered(session, wallet, txid).await? =>
+        {
+            return Err(PlatformError::Unavailable.into());
         }
         (SpentRead::Unspent | SpentRead::Unread, false) => {}
     }

@@ -21,6 +21,7 @@ vi.mock(import("../../components/toast"), async (importOriginal) => ({ ...(await
 
 const SPEC: DraftSpec = {
   recipient: { address: "yAddress", amount: 5, subtractFee: false, label: null, message: null },
+  payee: null,
   more: [],
   source: { kind: "any" },
   fee: { kind: "normal" },
@@ -77,13 +78,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function Page({ locked }: { locked: boolean }) {
-  draft = useDraft("w", locked);
+function Page({ locked, order }: { locked: boolean; order?: string }) {
+  draft = useDraft("w", locked, order);
   return null;
 }
 
-async function mount(b: Backend, locked = false) {
-  await act(async () => root.render(createElement(BackendContext.Provider, { value: b }, createElement(Page, { locked }))));
+async function mount(b: Backend, locked = false, order?: string) {
+  await act(async () => root.render(createElement(BackendContext.Provider, { value: b }, createElement(Page, { locked, order }))));
 }
 
 it("a payment closed and left while it signs still broadcasts, and its draft closes once it settles", async () => {
@@ -121,7 +122,7 @@ it("the draft a payment is approved by is the one it signs on, holding what was 
   const wrote = vi.spyOn(b, "draftSetRecipients");
   await mount(b);
   const approved = await draft.open(SPEC);
-  expect(wrote).toHaveBeenLastCalledWith(approved, [SPEC.recipient]);
+  expect(wrote).toHaveBeenLastCalledWith(approved, [SPEC.recipient], null, []);
   expect((await draft.prepare(SPEC, "grant")).draft).toBe(approved);
   expect(made()).toBe(1);
   await act(async () => root.unmount());
@@ -219,4 +220,22 @@ it("switching wallets during a Trezor broadcast waits for it and warns on close"
   release();
   await vi.waitFor(() => expect(closed).toEqual([1]));
   expect(showToast).toHaveBeenCalledWith(SIGNED_BEFORE_LOCK);
+});
+
+it("says whom each payment is to, and what the user was warned of; an order's own address is nobody known", async () => {
+  const payee = { identity: "them", shielded: null };
+  const told = async (spec: DraftSpec, order?: string) => {
+    closed.length = 0;
+    const { b } = fakeBackend(Promise.resolve());
+    const said = vi.fn(async (..._: unknown[]) => undefined);
+    b.draftSetRecipients = said as unknown as Backend["draftSetRecipients"];
+    b.giftCardDraft = b.newTxDraft;
+    await mount(b, false, order);
+    await draft.prepare(spec, "grant");
+    await act(async () => root.render(null));
+    return said.mock.calls[0].slice(2);
+  };
+  expect(await told({ ...SPEC, payee, acceptEarlier: ["warned"] })).toEqual([payee, ["warned"]]);
+  expect(await told({ ...SPEC, payee: null })).toEqual([null, []]);
+  expect(await told({ ...SPEC, payee: null }, "order")).toEqual([null, []]);
 });

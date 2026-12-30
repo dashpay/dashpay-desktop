@@ -488,7 +488,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     expect(calls).not.toContain("shielded_send");
   });
 
-  test(`an unconfirmed payment to a username holds their Shielded address, not the Dash address they publish · ${theme}`, async ({ page }) => {
+  test(`an unconfirmed payment to a username is asked about at whichever address of theirs is paid · ${theme}`, async ({ page }) => {
     await page.goto(fixtureUrl("dashpay-registered", theme));
     await page.getByTestId("toolbar").waitFor();
     await page.evaluate((identity) => {
@@ -503,9 +503,13 @@ for (const theme of FUNCTIONAL_THEMES) {
     await page.getByTestId("pay-amount").fill("0.01");
     await expect(page.getByTestId("earlier-text")).toHaveText(/^Did @mallory get your earlier payment of/);
     await expect(page.getByTestId("pay-continue")).toBeDisabled();
-    // From the Dash wallet it goes to their Dash address, as it does without an earlier payment.
-    await payFrom(page, "core");
-    await page.getByTestId("pay-continue").click();
+    // From the Dash wallet it goes to their Dash address: the same person, and the same question.
+    await page.getByTestId("pay-from-core").getByRole("radio").check();
+    await expect(page.getByTestId("pay-recipient-note")).toContainText("at a public Dash address");
+    await expect(page.getByTestId("earlier-text")).toHaveText(/^Did @mallory get your earlier payment of/);
+    await expect(page.getByTestId("pay-continue")).toBeDisabled();
+    await page.getByTestId("earlier-not-arrived").click();
+    await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();
     await expect(page.getByTestId(reviewButton("core"))).toBeVisible();
     await expect(page.getByRole("dialog")).toContainText("@mallory");
   });

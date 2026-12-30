@@ -223,7 +223,8 @@ export class IpcBackend implements Backend {
   shieldPaymentQuote = cmd.shieldPaymentQuote;
   shieldPayment: Backend["shieldPayment"] = (walletId, to, duffs, grant, coins, payee, accept = []) => cmd.shieldPayment(walletId, to, duffs, grant, coins, payee, accept);
   earlierPayments = (...a: Parameters<typeof cmd.earlierPayments>) => orUnavailable(cmd.earlierPayments(...a));
-  earlierWarned = (...a: Parameters<typeof cmd.earlierWarned>) => orUnavailable(cmd.earlierWarned(...a));
+  checkPayee = (...a: Parameters<typeof cmd.checkPayee>) => absentAsUnavailable(cmd.checkPayee(...a));
+  earlierWarned = (...a: Parameters<typeof cmd.earlierWarned>) => absentAsUnavailable(cmd.earlierWarned(...a));
   answerEarlierPayment = (...a: Parameters<typeof cmd.answerEarlierPayment>) => orUnavailable(cmd.answerEarlierPayment(...a));
   shieldFromCore: Backend["shieldFromCore"] = (walletId, amount, grant, progressId) => orUnavailable(cmd.shieldFromCore(walletId, amount, grant, progressId ?? null));
   resumeShield = (...a: Parameters<typeof cmd.resumeShield>) => orUnavailable(cmd.resumeShield(...a));
@@ -253,7 +254,7 @@ export class IpcBackend implements Backend {
   platformAddressesSync = (...a: Parameters<typeof cmd.platformAddressesSync>) => orUnavailable(cmd.platformAddressesSync(...a));
   platformReceiveAddress = (...a: Parameters<typeof cmd.platformReceiveAddress>) => orUnavailable(cmd.platformReceiveAddress(...a));
   platformSendQuote = (...a: Parameters<typeof cmd.platformSendQuote>) => orUnavailable(cmd.platformSendQuote(...a));
-  platformSend: Backend["platformSend"] = (wallet, op, grant, tip = null) => orUnavailable(cmd.platformSend(wallet, op, grant, tip));
+  platformSend: Backend["platformSend"] = (...a) => orUnavailable(cmd.platformSend(...a));
   platformCancelQuote = (...a: Parameters<typeof cmd.platformCancelQuote>) => orUnavailable(cmd.platformCancelQuote(...a));
   platformCancel = (...a: Parameters<typeof cmd.platformCancel>) => orUnavailable(cmd.platformCancel(...a));
   platformFundQuote = (...a: Parameters<typeof cmd.platformFundQuote>) => orUnavailable(cmd.platformFundQuote(...a));

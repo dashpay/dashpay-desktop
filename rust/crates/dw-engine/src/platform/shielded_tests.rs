@@ -66,6 +66,7 @@ use crate::{DashNetwork, ImportOptions, NetworkSession};
 mod earlier;
 #[cfg(unix)]
 mod kill9;
+mod known_payee;
 mod moves;
 mod paid_again;
 mod to_platform;

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::credits::{CoreMax, FundAmount};
 use super::dashpay::DashPay;
+use super::earlier_payment::KnownPayee;
 use super::errors::ShieldedError;
 use super::flows::{DispatchState, GrantRequest, PendingDispatch};
 use super::payments::Counterparty;
@@ -1081,15 +1082,40 @@ impl DashPay {
     /// finds arrived is settled.
     pub async fn earlier_payments(
         &self,
-        to: String,
+        to: Option<String>,
         payee: Option<ShieldPayee>,
     ) -> Result<Vec<EarlierPayment>, ShieldedError> {
         valid_payee(payee.as_ref())?;
-        let wallet = self.wallet_id;
-        on_pool(&self.session, wallet, move |session, lib| async move {
-            super::earlier_payment::standing(&session, wallet, &lib, &to, payee.as_ref()).await
-        })
-        .await
+        let (session, wallet) = (std::sync::Arc::clone(&self.session), self.wallet_id);
+        self.session
+            .on_runtime(async move {
+                let _op = session.enter().await?;
+                session.wallet(&wallet).await?;
+                Ok(super::earlier_payment::listed(&session, wallet, to, payee).await)
+            })
+            .await
+            .map_err(super::PlatformError::from)?
+    }
+
+    /// Whether a payment to `payee` may go now, whichever of their addresses it
+    /// is to: every call that pays them refuses the same (`shielded.earlier_*`).
+    /// For a payment of several steps, before the first. A payment to a person
+    /// without an earlier one that is open or to be told of asks no network.
+    /// `accept_earlier`: the `Warn` payments the user was warned of.
+    pub async fn check_payee(
+        &self,
+        payee: KnownPayee,
+        accept_earlier: Vec<String>,
+    ) -> Result<(), ShieldedError> {
+        let (session, wallet) = (std::sync::Arc::clone(&self.session), self.wallet_id);
+        let payee = payee.parse(&session, &accept_earlier)?;
+        self.session
+            .on_runtime(async move {
+                let _op = session.enter().await?;
+                Ok(super::admit_payee(&session, wallet, payee).await.map(drop))
+            })
+            .await
+            .map_err(super::PlatformError::from)?
     }
 
     /// Notes that Send warned the user of the payments by locks `txids` to the
@@ -1099,7 +1125,7 @@ impl DashPay {
     /// answer; it asks no network.
     pub async fn earlier_warned(
         &self,
-        to: String,
+        to: Option<String>,
         payee: Option<ShieldPayee>,
         txids: Vec<String>,
     ) -> Result<(), ShieldedError> {
@@ -1107,7 +1133,8 @@ impl DashPay {
         let wallet = self.wallet_id;
         on_pool(&self.session, wallet, move |session, lib| async move {
             let payee = payee.as_ref();
-            super::earlier_payment::warned(&session, wallet, &lib, &to, payee, &txids).await
+            super::earlier_payment::warned(&session, wallet, &lib, to.as_deref(), payee, &txids)
+                .await
         })
         .await
     }

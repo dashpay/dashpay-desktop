@@ -20,13 +20,19 @@ import { subscribeWalletGate, walletGateClosed } from "../../api/lockGate";
 import { ui } from "../../app/ui";
 import { useBackend } from "../../api/queries";
 import { showToast } from "../../components/toast";
-import type { Recipient } from "../../api/generated/types";
+import type { KnownPayee, Recipient } from "../../api/generated/types";
+import { knownContact } from "../../dashpay/tips";
 import { isContact, type DirectPayment, type PayFunding, type PayRecipient } from "./model";
 import type { RequestFacts } from "./paymentRequest";
 
 export interface DraftSpec {
   /** An address, or a DashPay contact (DP3-06 D8). */
   recipient: PayRecipient;
+  /** Whom `recipient` is, where it is known: an earlier payment to them may be in the way of this one. `null`: an
+   * address and no more. */
+  payee: KnownPayee | null;
+  /** The earlier payments to them that the user was warned of (txids). */
+  acceptEarlier?: string[];
   /** Address recipients after the first (Add Recipient); always empty for a contact. */
   more: Recipient[];
   source: CoinSource;
@@ -164,7 +170,8 @@ export function useDraft(walletId: string, locked: boolean, giftOrderId?: string
         }
         try {
           const r = spec.recipient;
-          await (isContact(r) ? b.draftSetContactRecipient(d, r) : b.draftSetRecipients(d, [r, ...spec.more]));
+          const accept = spec.acceptEarlier ?? [];
+          await (isContact(r) ? b.draftSetContactRecipient(d, r, spec.payee ?? knownContact(r.contact), accept) : b.draftSetRecipients(d, [r, ...spec.more], spec.payee, accept));
           await b.draftSetSource(d, only.current ? { kind: "outpoints", outpoints: only.current } : spec.source);
           await b.draftSetFee(d, spec.fee);
           await b.draftSetChange(d, spec.change);

@@ -6245,6 +6245,8 @@
   "pay.shielded.memoTooLong": "Le mémo est trop long.",
   "pay.shielded.oneRecipient": "Depuis le solde blindé, un seul destinataire à la fois. Supprimez les autres pour envoyer depuis le solde blindé.",
   "pay.shielded.title": "Envoyer depuis le solde blindé",
+  "pay.shieldedMissing.alone": "Impossible de vérifier votre solde blindé.",
+  "pay.shieldedMissing.choose": "Impossible de vérifier votre solde blindé. Pour payer {name} sans ce solde, choisissez « {balance} » sous « {from} ».",
   "pay.status.settledUnknown.text": "Un seul des deux a abouti : ce paiement ou un autre provenant des mêmes adresses Platform. Vérifiez si le destinataire a été payé avant de payer à nouveau.",
   "pay.status.settledUnknown.title": "Réglé par un autre paiement ou transfert",
   "pay.sync.checking": "Le portefeuille analyse ses blocs enregistrés. Cela peut prendre quelques minutes. Vous pourrez ensuite envoyer ce paiement.",

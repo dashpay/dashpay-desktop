@@ -4882,6 +4882,12 @@ select.verbatim,
   gap: var(--dw-space-m);
 }
 
+/* What an earlier payment asks has a row of its own over the footer's. */
+.pay-footer:has(> .earlier-payment) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .pay-footer-text {
   flex: 1;
   min-width: 0;

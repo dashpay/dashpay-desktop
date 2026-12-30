@@ -1012,6 +1012,12 @@ describe("a payment while the app locks", () => {
       bell: () => receivedNow().map((p) => p.txid),
       balanceReads: () => balanceReads,
       lock: () => void backend.lock().catch(() => undefined),
+      /** The lock fails, and the page knows. */
+      fails: async () => {
+        engine.fail();
+        await vi.waitFor(() => expect(lockAsked()).toBe(false), { interval: 1 });
+        await soon();
+      },
       paid: (...txids: string[]) => event({ kind: "newTransactions", txids, catchUp: false }),
       moved: () => (event({ kind: "balances", balances: null }), event({ kind: "historyChanged", txids: [] })),
       locks: () => ((engine.locked = true), event({ kind: "vaultLockState", state: "locked" })),
@@ -1096,8 +1102,7 @@ describe("a payment while the app locks", () => {
     p.moved();
     await soon();
     expect(p.bell()).toEqual(["before"]);
-    p.engine.fail();
-    await soon();
+    await p.fails();
     expect(lockAsked()).toBe(false);
     expect(p.bell()).toEqual(["b", "a", "before"]);
     expect([...p.toasts].sort()).toEqual(["a", "b", "before"]);
@@ -1114,8 +1119,7 @@ describe("a payment while the app locks", () => {
     const notices = p.engine.notices;
     p.lock();
     p.moved();
-    p.engine.fail();
-    await soon();
+    await p.fails();
     expect(p.engine.notices).toBe(notices + 1);
     expect(answers).toHaveLength(2);
     answers[0]("before");
@@ -1167,8 +1171,7 @@ describe("a payment while the app locks", () => {
     expect(walletGateClosed()).toBe(false);
     expect(p.engine.asked).toEqual([]);
     p.paid("b");
-    p.engine.fail();
-    await soon();
+    await p.fails();
     expect(p.bell()).toEqual(["b", "a"]);
     expect([...p.toasts].sort()).toEqual(["a", "b"]);
   });
@@ -1178,14 +1181,12 @@ describe("a payment while the app locks", () => {
     p.lock();
     p.paid("a");
     p.event({ kind: "walletRemoved" });
-    p.engine.fail();
-    await soon();
+    await p.fails();
     expect(p.engine.asked).toEqual([]);
     p.lock();
     p.paid("b");
     p.event({ kind: "sessionClosed" });
-    p.engine.fail();
-    await soon();
+    await p.fails();
     expect(p.engine.asked).toEqual([]);
   });
 
@@ -1276,8 +1277,7 @@ describe("a payment while the app locks", () => {
     p.paid("a");
     p.event({ kind: "newTransactions", walletId: "v", txids: ["b"], catchUp: false });
     p.paid("c", "d");
-    p.engine.fail();
-    await soon();
+    await p.fails();
     expect(p.engine.asked).toEqual(["a"]);
     for (let i = 0; i < 3; i++) {
       answers[i]();
@@ -1296,8 +1296,7 @@ describe("a payment while the app locks", () => {
       p.paid("a");
       p.event({ kind: "newTransactions", walletId: "v", txids: ["b"], catchUp: false });
       p.paid("c");
-      p.engine.fail();
-      await soon();
+      await p.fails();
       answers[0]();
       await soon();
       expect(p.bell()).toEqual(["a"]);
@@ -1381,8 +1380,7 @@ describe("a payment while the app locks", () => {
     p.paid("a");
     p.event({ kind: "newTransactions", walletId: "v", txids: ["b"], catchUp: false });
     p.paid("c");
-    p.engine.fail();
-    await soon();
+    await p.fails();
     answers[0]();
     await soon();
     expect(p.bell()).toEqual(["a", "before"]);
@@ -1502,8 +1500,7 @@ describe("a payment while the app locks", () => {
     p.lock();
     p.paid("a");
     p.paid("b");
-    p.engine.fail();
-    await soon();
+    await p.fails();
     p.lock();
     p.paid("c");
     p.engine.locked = true;
@@ -1525,8 +1522,7 @@ describe("a payment while the app locks", () => {
     p.paid("a");
     p.event({ kind: "newTransactions", walletId: "v", txids: ["b"], catchUp: false });
     p.paid("c");
-    p.engine.fail();
-    await soon();
+    await p.fails();
     p.event({ kind: "walletRemoved", walletId: "v" });
     answers[0]();
     await soon();
@@ -1545,8 +1541,7 @@ describe("a payment while the app locks", () => {
       p.paid("a");
       p.event({ kind: "newTransactions", walletId: "v", txids: ["b"], catchUp: false });
       p.paid("c");
-      p.engine.fail();
-      await soon();
+      await p.fails();
       if (how === "locks") p.locks();
       if (how === "asks") p.lock();
       if (how === "closes") p.event({ kind: "sessionClosed" });

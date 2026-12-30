@@ -27,7 +27,7 @@ export async function seedEarlier(page: Page, { used = false, said, as, look, mo
   );
 }
 
-export type EarlierBalance = "shielded" | "core";
+export type EarlierBalance = "shielded" | "core" | "platform";
 
 /** Send, filled for them from `balance`: by username, or by `address`. */
 export async function sendAgain(page: Page, balance: EarlierBalance, address: string | null) {
@@ -43,7 +43,7 @@ export async function sendAgain(page: Page, balance: EarlierBalance, address: st
     await page.getByTestId(`pay-from-${balance}`).getByRole("radio").check();
     return page.getByTestId("pay-amount").fill("0.01");
   }
-  const name = balance === "core" ? "Dash wallet" : "Shielded balance";
+  const name = { core: "Dash wallet", shielded: "Shielded balance", platform: "Platform balance" }[balance];
   const from = page.getByTestId("pay-from-fold");
   // Tapping the one already chosen leaves its sheet open.
   if (!(await from.textContent())!.includes(name)) {

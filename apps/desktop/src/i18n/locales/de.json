@@ -6245,6 +6245,8 @@
   "pay.shielded.memoTooLong": "Das Memo ist zu lang.",
   "pay.shielded.oneRecipient": "Aus dem abgeschirmten Guthaben geht nur ein Empfänger auf einmal. Entferne die anderen, um von dort zu senden.",
   "pay.shielded.title": "Aus dem abgeschirmten Guthaben senden",
+  "pay.shieldedMissing.alone": "Abgeschirmtes Guthaben konnte nicht geprüft werden.",
+  "pay.shieldedMissing.choose": "Abgeschirmtes Guthaben konnte nicht geprüft werden. Du kannst {name} trotzdem bezahlen: Wähle „{balance}“ unter „{from}“.",
   "pay.status.settledUnknown.text": "Von dieser und einer weiteren Zahlung von denselben Platform-Adressen ist nur eine durchgegangen. Prüfe, ob der Empfänger bezahlt wurde, bevor du erneut bezahlst.",
   "pay.status.settledUnknown.title": "Mit anderer Zahlung oder Verschiebung abgeschlossen",
   "pay.sync.checking": "Die Wallet prüft ihre gespeicherten Blöcke. Das kann ein paar Minuten dauern. Danach kannst du diese Zahlung senden.",

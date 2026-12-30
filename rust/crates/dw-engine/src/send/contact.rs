@@ -112,6 +112,8 @@ impl TxDraft {
         let mut state = self.state();
         state.recipients = valid;
         state.contact = Some(pair);
+        state.payee = Some(crate::platform::KnownPayee::of(r.contact.trim()));
+        state.accept_earlier = Vec::new();
         Ok(())
     }
 

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::TipBinding;
 use super::credits::{FundAmount, WithdrawAmount};
 use super::dashpay::DashPay;
+use super::earlier_payment::KnownPayee;
 use super::errors::{CreditsError, PlatformError};
 use super::flows::{GrantRequest, PendingDispatch};
 use super::platform_fund;
@@ -729,6 +730,8 @@ impl DashPay {
         operation: String,
         grant: String,
         tip: Option<TipBinding>,
+        payee: Option<KnownPayee>,
+        accept_earlier: Vec<String>,
     ) -> Result<PlatformSendOutcome, CreditsError> {
         #[cfg(all(debug_assertions, feature = "test-support"))]
         {
@@ -740,12 +743,22 @@ impl DashPay {
         }
         self.session.refuse_platform_funds(self.wallet_id)?;
         let wallet_id = self.wallet_id;
+        // A retry pays no second time: it is the held send itself.
+        let retries = (self.session.platform.send_ops).retries(&operation, wallet_id);
+        let payee = (payee.filter(|_| !retries))
+            .map(|payee| payee.parse(&self.session, &accept_earlier))
+            .transpose()?;
         self.on_wallet(move |session, manager, wallet| async move {
             let net = platform_moves::SdkMoves {
                 sdk: manager.sdk_arc(),
                 wallet: Arc::clone(&wallet),
             };
-            platform_moves::send(
+            let accepted = payee.as_ref().map_or(Vec::new(), |p| p.accepted().to_vec());
+            let _admitted = match payee {
+                Some(payee) => super::admit_payee(&session, wallet_id, payee).await?,
+                None => Default::default(),
+            };
+            let sent = platform_moves::send(
                 &net,
                 &session,
                 &wallet,
@@ -754,7 +767,11 @@ impl DashPay {
                 &grant,
                 tip.as_ref(),
             )
-            .await
+            .await?;
+            if sent.state == super::PlatformActivityState::Done {
+                super::payee_paid(&session, wallet_id, &accepted).await;
+            }
+            Ok(sent)
         })
         .await
     }

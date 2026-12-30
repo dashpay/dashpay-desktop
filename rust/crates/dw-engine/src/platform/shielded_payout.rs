@@ -15,7 +15,6 @@ use dw_appdb::DpContactPayoutRow;
 use dw_appdb::dispatch::ArtifactStatus;
 use platform_wallet::wallet::shielded::ShieldedDispatchKind;
 
-use super::VaultContactCrypto;
 use super::errors::{ContactError, PlatformError, ShieldedError};
 use super::flows::FlowKind;
 use super::payment_locks::{ClaimRefused, Pair, PayCall, PayoutEvidence};
@@ -30,6 +29,7 @@ use super::shielded::{
 use super::shielded_pool::{self as pool, MEMO_BYTES, Quoting, ShieldedLib, Spent, To};
 use super::signers::LockedContactCrypto;
 use super::trust::Rule5;
+use super::{Payee, VaultContactCrypto, admit_under_lock, payee_paid};
 use crate::{NetworkSession, WalletId};
 
 /// The wallet's shielded payout whose spend the library is building, and
@@ -118,6 +118,13 @@ pub(crate) async fn pay_gated(
     // A payment that ended while this one waited for the lock may hold
     // the pair now: refused before the grant or an address.
     session.check_payment_lock(wallet, &pair, None)?;
+    let payee = Payee::contact(
+        session,
+        call.contact.trim(),
+        call.payee.as_ref(),
+        &call.accept_earlier,
+    )?;
+    admit_under_lock(session, wallet, lib, &payee).await?;
     pool::confirm_unrecorded(session, wallet, call.confirm_unrecorded).await?;
     pool::unshield_plan(lib, call.credits).await?;
     let quoting = (call.credits, Quoting::Withdraw(None));
@@ -172,6 +179,12 @@ pub(crate) async fn pay_gated(
         .settle_payout_call(wallet, pair, (&reference, address), named, sent)
         .await;
     drop(in_flight);
+    if settled
+        .as_ref()
+        .is_ok_and(|paid| paid.state == PayoutState::Sent)
+    {
+        payee_paid(session, wallet, payee.accepted()).await;
+    }
     settled
 }
 

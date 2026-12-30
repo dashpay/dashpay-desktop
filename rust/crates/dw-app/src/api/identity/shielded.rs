@@ -685,6 +685,25 @@ impl From<ShieldPayee> for engine::ShieldPayee {
     }
 }
 
+/// Whom a payment to a Dash or Platform address is to, where the page knows
+/// it: a username's identity or a contact's. An earlier payment to their
+/// Shielded address can stand in its way, as before one to that address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownPayee {
+    /// Base58 identity id.
+    pub identity: String,
+    /// The Shielded address they publish, where it was read.
+    pub shielded: Option<String>,
+}
+
+impl From<KnownPayee> for engine::KnownPayee {
+    fn from(p: KnownPayee) -> Self {
+        let KnownPayee { identity, shielded } = p;
+        engine::KnownPayee { identity, shielded }
+    }
+}
+
 /// An earlier payment of the Dash wallet to the person a new one is to, which
 /// stands between them (`earlierPayments`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

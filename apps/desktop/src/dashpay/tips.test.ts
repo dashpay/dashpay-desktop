@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { earlierPayment, kindFrom, lostRecipient, mayStandInTheWay, publishedKinds, startKind, tipName, TipChanged, TipPending, verifyNoEarlier, verifyTip, type Published } from "./tips";
+import { describe, expect, it, vi } from "vitest";
+import { earlierPayment, kindFrom, mayStandInTheWay, publishedKinds, startKind, tipName, TipChanged, TipPending, verifyNoEarlier, verifyTip, type Published } from "./tips";
 
 const all: Published = { core: "yCore", platform: "tdash1platform", shielded: "tdash1zshielded" };
 const none: Published = { core: null, platform: null, shielded: null };
@@ -108,24 +108,14 @@ describe("what holds a payment to a username beside the engine's own check", () 
     "a held Shielded spend": { ...none, held: "5" },
     "an unresolved Shielded spend": { ...none, unresolvedSpends: [{ activityId: "a", transition: "b", attempts: 1 }] },
     "a Shielded spend whose record was lost": { ...none, unrecordedSpends: [{ activityId: "a", since: 1 }] },
-    "an open Dash wallet payment whose recipient cannot be read": { ...none, pendingShields: [{ ...lock, recipientUnavailable: true }] },
   };
   const read = (status: unknown) => ({ shieldedStatus: async () => status as never });
 
   it("holds a payment from the Dash wallet for each of them, and for no payment the engine asks about", () => {
     for (const [name, status] of Object.entries(cases)) expect(earlierPayment(status), name).toBe(true);
     expect(earlierPayment(none)).toBe(false);
-    expect(earlierPayment({ ...none, pendingShields: [lock, { ...lock, recipient: to, used: true }] })).toBe(false);
-  });
-
-  it("holds a payment from the Shielded balance only for a recipient that cannot be read: its own spends are the engine's to refuse", async () => {
-    for (const [name, status] of Object.entries(cases)) {
-      const lost = name.includes("cannot be read");
-      expect(lostRecipient(status), name).toBe(lost);
-      const checked = verifyNoEarlier(read(status), "wallet", lostRecipient);
-      if (lost) await expect(checked).rejects.toBeInstanceOf(TipPending);
-      else await expect(checked).resolves.toBeUndefined();
-    }
+    const paid = { ...none, pendingShields: [lock, { ...lock, recipient: to, used: true }, { ...lock, recipientUnavailable: true }] };
+    expect(earlierPayment(paid)).toBe(false);
   });
 
   it("is checked on the status as it reads now, and a status that cannot be read refuses", async () => {
@@ -146,6 +136,8 @@ describe("what holds a payment to a username beside the engine's own check", () 
     expect(mayStandInTheWay(status({ recipient: "tdash1zbob" }), to, { identity: "alice" })).toBe(false);
     expect(mayStandInTheWay(status({ recipient: to, used: true, said: { arrived: false, at: 1 } }), to)).toBe(false);
     expect(mayStandInTheWay({ pendingShields: [lock] }, to)).toBe(false);
+    // To someone, as far as the app can tell.
+    expect(mayStandInTheWay(status({ recipientUnavailable: true }), to)).toBe(true);
   });
 });
 
@@ -167,6 +159,7 @@ describe("a username's address the wallet chose, as the payment to it is authori
     const open = { txid: "c0", duffs: 1, proved: true, consumptionUnknown: true, recipientUser: { identity: "mallory" } };
     for (const over of [
       { earlier: async () => [{ txid: "c0", duffs: 1, state: "warn" }] },
+      { earlier: async () => [{ txid: "c0", duffs: 1, state: "warn" }], status: async () => ({ ...status, active: false }) },
       { status: async () => ({ ...status, held: "1" }) },
       { status: async () => ({ ...status, account: "binding" }) },
       { status: async () => ({ ...status, pendingShields: [open] }) },
@@ -190,5 +183,23 @@ describe("a username's address the wallet chose, as the payment to it is authori
       await expect(verifyTip(api(over), "w", tip, "yDash")).rejects.toBeInstanceOf(TipPending);
       await expect(verifyTip(api(over), "w", { ...tip, chosen: false }, "yDash")).resolves.toBeUndefined();
     }
+  });
+
+  it("is not paid with a balance picked before them while a two-step payment to it, or a spend from Shielded, is open", async () => {
+    const before = { ...tip, chosen: false, before: true };
+    const offline = () => Promise.reject(new Error("offline"));
+    const route = async () => [{ recipient: "yDash", state: { kind: "moving" } }];
+    for (const over of [{ routes: route }, { routes: offline }, { status: async () => ({ ...status, held: "1" }) }])
+      await expect(verifyTip(api(over), "w", before, "yDash")).rejects.toBeInstanceOf(TipPending);
+    for (const over of [{}, { status: offline }, { status: async () => ({ ...status, account: "binding" }) }, { earlier: async () => [{ txid: "c0", duffs: 1, state: "warn" }] }])
+      await expect(verifyTip(api(over), "w", before, "yDash")).resolves.toBeUndefined();
+    vi.useFakeTimers();
+    const slow = expect(verifyTip(api({ status: () => new Promise(() => undefined) }), "w", before, "yDash")).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await slow;
+    vi.useRealTimers();
+    // They are never paid from Shielded.
+    await expect(verifyTip(api({ published: null, status: async () => ({ ...status, held: "1" }) }), "w", before, "yDash")).resolves.toBeUndefined();
+    await expect(verifyTip(api({ status: async () => ({ ...status, held: "1" }) }), "w", { ...before, before: false }, "yDash")).resolves.toBeUndefined();
   });
 });

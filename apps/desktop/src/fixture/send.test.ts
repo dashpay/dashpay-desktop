@@ -29,7 +29,7 @@ afterEach(() => {
 
 async function draftFor(r: Recipient) {
   const d = await cmd.newTxDraft(W);
-  await cmd.draftSetRecipients(d, [r]);
+  await cmd.draftSetRecipients(d, [r], null, []);
   return d;
 }
 
@@ -506,10 +506,10 @@ describe("fixture send engine", () => {
     const spend = (await cmd.authorize({ kind: "spend", maxDuffs: 60_000_000 }, W, PASS)).id;
     expect(await cmd.draftPrepare(d, spend).catch((e) => e)).toMatchObject({ code: "send.grant_invalid" });
     const grant = await approve();
-    for (const change of [() => cmd.draftSetRecipients(d, [pay(50_000_001)]), () => cmd.draftSetChange(d, { kind: "address", address: "yMpwVCKWHgSfCBbpB5fmhn7m2AFS2sMgtp" })]) {
+    for (const change of [() => cmd.draftSetRecipients(d, [pay(50_000_001)], null, []), () => cmd.draftSetChange(d, { kind: "address", address: "yMpwVCKWHgSfCBbpB5fmhn7m2AFS2sMgtp" })]) {
       await change();
       expect(await cmd.draftPrepare(d, grant).catch((e) => e)).toMatchObject({ code: "send.grant_invalid" });
-      await cmd.draftSetRecipients(d, [pay(50_000_000)]);
+      await cmd.draftSetRecipients(d, [pay(50_000_000)], null, []);
       await cmd.draftSetChange(d, { kind: "auto" });
     }
     await cmd.draftSetFee(d, { kind: "perKb", duffsPerKb: 2000 });
@@ -726,7 +726,7 @@ describe("cross-wallet fixture broadcast", () => {
     fixture = installFixture({ scenario: "two-wallets" });
     const before = await cmd.currentReceiveAddress(SECOND_WALLET_ID);
     const d = await cmd.newTxDraft(W);
-    await cmd.draftSetRecipients(d, [pay(25_000_000, { address: before.address })]);
+    await cmd.draftSetRecipients(d, [pay(25_000_000, { address: before.address })], null, []);
     const est = await cmd.draftEstimate(d);
     const grant = await cmd.authorize({ kind: "payment", maxDuffs: est.totalSent + est.fee, to: { kind: "draft", draft: d, receivedDuffs: est.totalSent } }, W, PASS);
     const { handle } = await cmd.draftPrepare(d, grant.id);

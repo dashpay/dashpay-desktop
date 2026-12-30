@@ -446,6 +446,7 @@ impl TxDraft {
                     ));
                 }
                 let session = &this.session;
+                let (_admitted, _) = this.admit_payee().await?;
                 // Held to the end: building reserves nothing, but the plan
                 // reads the coins (and dust locks them) under it.
                 let fence = session.coin_fence(this.wallet_id).await?;

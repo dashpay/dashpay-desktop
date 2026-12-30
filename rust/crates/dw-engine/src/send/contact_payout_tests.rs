@@ -24,9 +24,9 @@ use crate::platform::{
 };
 
 /// One Dash in credits.
-const DASH: u64 = 100_000_000_000;
+pub(super) const DASH: u64 = 100_000_000_000;
 /// What a payout here pays.
-const PAY: u64 = DASH / 10;
+pub(super) const PAY: u64 = DASH / 10;
 
 fn estimate() -> u64 {
     Limits::at(PlatformVersion::latest()).unwrap().fee(1)
@@ -34,7 +34,7 @@ fn estimate() -> u64 {
 
 /// What a one-input payout of [`PAY`] may take: the amount and three fee
 /// estimates kept on its fee source.
-fn debit() -> u64 {
+pub(super) fn debit() -> u64 {
     PAY + 3 * estimate()
 }
 
@@ -58,7 +58,7 @@ impl Fixture {
         })
     }
 
-    fn op_grant(&self, credits: u64) -> String {
+    pub(super) fn op_grant(&self, credits: u64) -> String {
         self.grant(GrantPurpose::PlatformOp {
             max_duffs: 0,
             max_credits: credits,
@@ -103,6 +103,8 @@ impl Fixture {
             note: Some("lunch".into()),
             grant: grant.into(),
             confirm_unrecorded: false,
+            payee: None,
+            accept_earlier: Vec::new(),
         };
         let (net, id) = (Arc::clone(net), self.wallet);
         self.on_platform(
@@ -110,7 +112,7 @@ impl Fixture {
         )
     }
 
-    fn paid(
+    pub(super) fn paid(
         &self,
         net: &Arc<FakeMoves>,
         to: u8,
@@ -202,7 +204,7 @@ impl Fixture {
     }
 
     /// The wallet's payout rows, as (reference, state).
-    fn payout_states(&self) -> Vec<(String, String)> {
+    pub(super) fn payout_states(&self) -> Vec<(String, String)> {
         let w = self.wallet.to_string();
         let rows = (self.engine)
             .block_on(self.session.appdb_op(move |db| db.dp_contact_payouts(&w)))
@@ -251,7 +253,7 @@ impl Fixture {
             .unwrap();
     }
 
-    fn funded(&self, credits: u64) -> (Arc<FakeMoves>, Vec<PlatformAddress>) {
+    pub(super) fn funded(&self, credits: u64) -> (Arc<FakeMoves>, Vec<PlatformAddress>) {
         let net = self.platform();
         let pool = self.pool();
         net.fund(pool[0], credits);
@@ -288,6 +290,8 @@ fn mainnet_refuses_a_payment_from_the_platform_balance() {
         note: None,
         grant: op.clone(),
         confirm_unrecorded: false,
+        payee: None,
+        accept_earlier: Vec::new(),
     };
     let facade = f.engine.block_on(f.session.contact_pay_of(f.wallet, call));
     let lease = f.engine.block_on(f.session.begin_flow(
@@ -492,6 +496,8 @@ fn an_unknown_payout_locks_the_contact_until_its_document_is_proved() {
         None,
         again.clone(),
         false,
+        None,
+        Vec::new(),
     ));
     assert!(matches!(shielded, Err(ContactError::PaymentLocked { .. })));
     assert_eq!(net.sent().len(), 1, "signed once");
@@ -952,6 +958,8 @@ fn lock_order_contact_pay() {
         note: None,
         grant: f.op_grant(debit()),
         confirm_unrecorded: false,
+        payee: None,
+        accept_earlier: Vec::new(),
     };
     let (n, s) = (Arc::clone(&net), Arc::clone(&f.session));
     let paying = f.session.rt.spawn(async move {
@@ -988,6 +996,8 @@ fn two_payouts_at_once_sign_once() {
             note: None,
             grant: grant.clone(),
             confirm_unrecorded: false,
+            payee: None,
+            accept_earlier: Vec::new(),
         };
         let (n, s, id) = (Arc::clone(&net), Arc::clone(&f.session), f.wallet);
         f.session.rt.spawn(async move {

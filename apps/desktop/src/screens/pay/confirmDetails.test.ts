@@ -38,6 +38,7 @@ function review({ coins: chosen, estimate: e, recipient = to(A, 50_000_000), mor
   const paid = contact ? { contact: contact.payee.contact, amount: recipient.amount, subtractFeeFromAmount: false, note: null } : recipient;
   const spec: DraftSpec = {
     recipient: paid as DraftSpec["recipient"],
+    payee: null,
     more,
     source: { kind: "any" },
     fee: feeMode(coins)!,

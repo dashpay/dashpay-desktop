@@ -538,7 +538,7 @@ export function dexHandlers(send: Handlers): Handlers {
         try {
           send.draft_set_recipients!({ draft, recipients: [{
             address: depositAddress, amount: gross, subtractFeeFromAmount: true, label: null, message: null,
-          }] }, ctx);
+          }], payee: null, acceptEarlier: [] }, ctx);
           if (memo) ctx.world.send.drafts[draft]!.swapMemo = memo;
           return send.draft_estimate!({ draft }, ctx).totalSent;
         } finally {
@@ -611,6 +611,8 @@ export function dexHandlers(send: Handlers): Handlers {
               message: null,
             },
           ],
+          payee: null,
+          acceptEarlier: [],
         },
         ctx,
       );

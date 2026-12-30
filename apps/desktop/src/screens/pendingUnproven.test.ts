@@ -84,7 +84,7 @@ describe("a withheld coin is in no balance the app shows (condition (a))", () =>
   it("Send's Max spends every other coin and not it", async () => {
     const available = await cmd.maxSpendable(W, { kind: "any" }, FEE);
     const d = await cmd.newTxDraft(W);
-    await cmd.draftSetRecipients(d, [{ address: PAYEE, amount: available, subtractFeeFromAmount: true, label: null, message: null }]);
+    await cmd.draftSetRecipients(d, [{ address: PAYEE, amount: available, subtractFeeFromAmount: true, label: null, message: null }], null, []);
     const est = await cmd.draftEstimate(d);
     expect(est.totalSent + est.fee).toBe(available);
     expect(est.inputCount).toBe((await others()).length);
@@ -92,7 +92,7 @@ describe("a withheld coin is in no balance the app shows (condition (a))", () =>
 
   it("coin control refuses it", async () => {
     const d = await cmd.newTxDraft(W);
-    await cmd.draftSetRecipients(d, [{ address: PAYEE, amount: 1_000_000, subtractFeeFromAmount: false, label: null, message: null }]);
+    await cmd.draftSetRecipients(d, [{ address: PAYEE, amount: 1_000_000, subtractFeeFromAmount: false, label: null, message: null }], null, []);
     await cmd.draftSetSource(d, { kind: "outpoints", outpoints: [WITHHELD] });
     await expect(cmd.draftEstimate(d)).rejects.toBeTruthy();
   });

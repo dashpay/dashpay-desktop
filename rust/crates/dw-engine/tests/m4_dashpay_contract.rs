@@ -192,6 +192,7 @@ const IMPLEMENTED: &[&str] = &[
     "DashPay.shield_payment_quote",
     "DashPay.shield_payment",
     "DashPay.earlier_payments",
+    "DashPay.check_payee",
     "DashPay.earlier_warned",
     "DashPay.answer_earlier_payment",
     "DashPay.shield_from_core",
@@ -1878,10 +1879,20 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
             "wallet_not_found"
         );
         assert_eq!(
-            (dp.contact_pay(s(), s(), 1, PaymentSource::Platform, None, s(), false))
-                .await
-                .unwrap_err()
-                .code(),
+            (dp.contact_pay(
+                s(),
+                s(),
+                1,
+                PaymentSource::Platform,
+                None,
+                s(),
+                false,
+                None,
+                Vec::new()
+            ))
+            .await
+            .unwrap_err()
+            .code(),
             "wallet_not_found"
         );
 
@@ -1981,8 +1992,8 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
             dp.shield_payment(s(), 1, s(), None, None, Vec::new())
                 .await
                 .map(drop),
-            dp.earlier_payments(s(), None).await.map(drop),
-            dp.earlier_warned(s(), None, vec![s()]).await,
+            dp.earlier_payments(Some(s()), None).await.map(drop),
+            dp.earlier_warned(Some(s()), None, vec![s()]).await,
             dp.answer_earlier_payment(s(), true).await.map(drop),
             dp.shield_from_core(FundAmount::Duffs { duffs: 1 }, s(), None)
                 .await

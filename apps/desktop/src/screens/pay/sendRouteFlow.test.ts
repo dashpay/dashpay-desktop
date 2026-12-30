@@ -231,8 +231,7 @@ describe("SendRouteFlow", () => {
   });
 
   it("does not pay a username while an earlier payment may still go through, as the status reads when it is authorized", async () => {
-    const lock = { txid: "ef".repeat(32), duffs: 1000, proved: false, consumptionUnknown: true, recipientUnavailable: true };
-    const earlier = [{ ...settled, unresolvedSpends: [{ activityId: "a", transition: "b", attempts: 1 }] }, { ...settled, unrecordedSpends: [{ activityId: "a", since: 1 }] }, { ...settled, held: "7" }, { ...settled, pendingShields: [lock] }, null];
+    const earlier = [{ ...settled, unresolvedSpends: [{ activityId: "a", transition: "b", attempts: 1 }] }, { ...settled, unrecordedSpends: [{ activityId: "a", since: 1 }] }, { ...settled, held: "7" }, null];
     for (const status of earlier) {
       const { api, calls } = fakeVault({ encrypted: false });
       const dashpayTipAddresses = vi.fn().mockResolvedValue({ revision: "1", core: null, platform: null, shielded: recipient });

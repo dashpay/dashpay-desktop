@@ -6245,6 +6245,8 @@
   "pay.shielded.memoTooLong": "Il memo è troppo lungo.",
   "pay.shielded.oneRecipient": "Dal saldo schermato si invia a un destinatario alla volta. Rimuovi gli altri per inviare dal saldo schermato.",
   "pay.shielded.title": "Invia dal saldo schermato",
+  "pay.shieldedMissing.alone": "Non è stato possibile controllare il tuo saldo schermato.",
+  "pay.shieldedMissing.choose": "Non è stato possibile controllare il tuo saldo schermato. Per pagare {name} senza quel saldo, scegli «{balance}» in «{from}».",
   "pay.status.settledUnknown.text": "Solo uno tra questo pagamento e un altro dagli stessi indirizzi Platform è andato a buon fine. Controlla se il destinatario è stato pagato prima di pagare di nuovo.",
   "pay.status.settledUnknown.title": "Concluso insieme a un altro pagamento o spostamento",
   "pay.sync.checking": "Il portafoglio sta controllando i blocchi salvati. Possono volerci alcuni minuti. Dopo potrai inviare questo pagamento.",

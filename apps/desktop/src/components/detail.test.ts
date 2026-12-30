@@ -107,6 +107,7 @@ describe("Identifier and CopyValue middle truncation", () => {
     };
     const spec: DraftSpec = {
       recipient: confirmed.recipient,
+      payee: null,
       more: [],
       source: { kind: "any" },
       fee: { kind: "recommended", targetBlocks: 2 },

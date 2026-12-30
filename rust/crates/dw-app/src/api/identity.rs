@@ -16,7 +16,7 @@ mod names;
 mod platform_addresses;
 mod registration;
 pub(crate) mod send_route;
-mod shielded;
+pub(crate) mod shielded;
 mod startup;
 mod tokens;
 mod unfinished;
@@ -46,7 +46,7 @@ use self::registration::{
 use self::send_route::{SendRouteQuote, SendRouteSource, SendRouteView};
 pub(crate) use self::shielded::FinishReviewData;
 use self::shielded::{
-    EarlierPayment, FundAmount, MixedShieldQuote, MovePurposeName, PaymentArrival, ShieldOutcome, ShieldPayee, ShieldQuote, ShieldedActivity,
+    EarlierPayment, FundAmount, KnownPayee, MixedShieldQuote, MovePurposeName, PaymentArrival, ShieldOutcome, ShieldPayee, ShieldQuote, ShieldedActivity,
     ShieldedAddress, ShieldedFundraising,
     ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind,
     ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedStatus, ShieldedSyncInfo, ShieldedViewingKey, StuckShieldFunding,
@@ -1060,10 +1060,12 @@ commands! {
         operation: String,
         grant: String,
         tip: Option<TipBinding>,
+        payee: Option<KnownPayee>,
+        accept_earlier: Vec<String>,
     ) -> PlatformSendOutcome {
         let dashpay = state.dashpay(&wallet_id).await?;
         let _in_flight = state.broadcasting();
-        Ok(dashpay.platform_send(operation, grant, tip.map(Into::into)).await?.into())
+        Ok(dashpay.platform_send(operation, grant, tip.map(Into::into), payee.map(Into::into), accept_earlier).await?.into())
     }
 
     /// What adding `amount` of the Core balance to the wallet's Platform
@@ -1378,12 +1380,22 @@ commands! {
     fn earlier_payments(
         state,
         wallet_id: String,
-        to: String,
+        to: Option<String>,
         payee: Option<ShieldPayee>,
     ) -> Vec<EarlierPayment> {
         let dashpay = state.dashpay(&wallet_id).await?;
         let found = dashpay.earlier_payments(to, payee.map(Into::into)).await?;
         Ok(found.into_iter().map(Into::into).collect())
+    }
+
+    /// Whether a payment to `payee` at any address may go now, as each
+    /// command that pays them asks again: an error names the earlier payment
+    /// in its way. To ask before anything of it is moved or approved.
+    /// `acceptEarlier`: the earlier payments the user was warned of, by txid.
+    #[facade("DashPay::check_payee")]
+    fn check_payee(state, wallet_id: String, payee: KnownPayee, accept_earlier: Vec<String>) -> () {
+        let dashpay = state.dashpay(&wallet_id).await?;
+        Ok(dashpay.check_payee(payee.into(), accept_earlier).await?)
     }
 
     /// Notes that the user was warned that the payments by locks `txids` to
@@ -1393,7 +1405,7 @@ commands! {
     fn earlier_warned(
         state,
         wallet_id: String,
-        to: String,
+        to: Option<String>,
         payee: Option<ShieldPayee>,
         txids: Vec<String>,
     ) -> () {

@@ -21,7 +21,7 @@ import { fieldAmount, type useDisplay } from "../../format/display";
 import { pendingShortfall } from "../../format/spendable";
 import { useT, t } from "../../i18n";
 import { askAgainMs, availableLabel, changePolicy, coinSource, DEFAULT_ADVANCED, DEFAULT_TARGET_BLOCKS, estimateRefusal, feeMode, incompleteText, isContact, mixedFeeText, outpointOf, PayFundingUnread, pendingLine, pendingRefusal, sendErrorText, withSubtractFee, type Advanced, type AmountLine, type CoinChoice, type Confirmed, type Outcome, type PayForm, type PayNotice, type PayRecipient, type Sending } from "./model";
-import type { Recipient } from "../../api/generated/types";
+import type { KnownPayee, Recipient } from "../../api/generated/types";
 import { unsentKeeper, type Unsent } from "./unsent";
 import type { DraftApi, DraftSpec } from "./useDraft";
 
@@ -328,11 +328,12 @@ export function FormField({
 
 /** The draft paying `recipient` (and the added `more`) with the Advanced choices; `null` while
  * any is incomplete (`more` is `null` while an added recipient is). */
-export function draftSpec(recipient: PayRecipient | null, a: Advanced, more: Recipient[] | null = []): DraftSpec | null {
+/** `payee`: whom `recipient` is, where the page knows it (`DraftSpec`). */
+export function draftSpec(recipient: PayRecipient | null, payee: KnownPayee | null, a: Advanced, more: Recipient[] | null = []): DraftSpec | null {
   const fee = feeMode(a);
   const change = changePolicy(a);
   const noCoins = a.coins === "selected" && a.selected.length === 0;
-  return recipient && more && fee && change && !noCoins ? { recipient, more, source: coinSource(a), fee, change } : null;
+  return recipient && more && fee && change && !noCoins ? { recipient, payee, more, source: coinSource(a), fee, change } : null;
 }
 
 /** The amount field: the text, and once it settled the engine's parse of it (`undefined` while

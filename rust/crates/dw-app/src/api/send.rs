@@ -31,6 +31,7 @@ use self::draft::{
     PsbtAnalysis, Recipient, TxEstimate,
 };
 use self::uri::{AddressClass, QrMatrix, UriParse};
+use super::identity::shielded::KnownPayee;
 use crate::error::{AppError, ErrorData};
 use crate::ipc::commands;
 use crate::state::{AppState, parse_wallet_id};
@@ -181,10 +182,20 @@ commands! {
 
     /// Replaces the recipient list. Validates addresses (network, Platform
     /// rejection), amounts and duplicates; errors carry the recipient index.
-    #[facade("TxDraft::set_recipients")]
-    fn draft_set_recipients(state, draft: u64, recipients: Vec<Recipient>) -> () {
+    /// `payee`: whom the first recipient is, where the page knows it;
+    /// `acceptEarlier`: the earlier payments the user was warned of, by txid.
+    #[facade("TxDraft::set_recipients", "TxDraft::set_payee")]
+    fn draft_set_recipients(
+        state,
+        draft: u64,
+        recipients: Vec<Recipient>,
+        payee: Option<KnownPayee>,
+        accept_earlier: Vec<String>,
+    ) -> () {
         let recipients = recipients.into_iter().map(Into::into).collect();
-        Ok(draft_of(&state, draft)?.set_recipients(recipients)?)
+        let draft = draft_of(&state, draft)?;
+        draft.set_recipients(recipients)?;
+        Ok(draft.set_payee(payee.map(Into::into), accept_earlier)?)
     }
 
     /// Makes a DashPay contact the draft's one recipient (DP3-01), checked
@@ -192,9 +203,18 @@ commands! {
     /// "Accept and pay"), its channel not broken, no payment to it locked.
     /// `draftPrepare` reserves its address; refusals carry `contact.*`,
     /// `identity.*` or `platform.*` codes.
-    #[facade("TxDraft::set_contact_recipient")]
-    fn draft_set_contact_recipient(state, draft: u64, recipient: ContactRecipient) -> () {
-        Ok(draft_of(&state, draft)?.set_contact_recipient(recipient.into())?)
+    /// `payee`: the same contact; `acceptEarlier` as for `draftSetRecipients`.
+    #[facade("TxDraft::set_contact_recipient", "TxDraft::set_payee")]
+    fn draft_set_contact_recipient(
+        state,
+        draft: u64,
+        recipient: ContactRecipient,
+        payee: KnownPayee,
+        accept_earlier: Vec<String>,
+    ) -> () {
+        let draft = draft_of(&state, draft)?;
+        draft.set_contact_recipient(recipient.into())?;
+        Ok(draft.set_payee(Some(payee.into()), accept_earlier)?)
     }
 
     /// Sets the coin source. Whether coin-control outpoints are spendable is

@@ -864,6 +864,13 @@ struct DraftState {
     /// Set by `set_contact_recipient`: the one recipient is this contact,
     /// its address a placeholder until `prepare` (DP3-01).
     contact: Option<Pair>,
+    /// Set by `set_payee`, and by `set_contact_recipient`: whom it pays, where
+    /// that is known. An earlier payment to them can stand in its way
+    /// (`earlier_payment.rs`).
+    payee: Option<crate::platform::KnownPayee>,
+    /// Set by `set_payee`: the earlier payments to its recipient that the user
+    /// was warned of.
+    accept_earlier: Vec<String>,
     /// Set by `set_data_output`: an `OP_RETURN` output with a value, after
     /// the recipients (a proposal's fee, MG-06 D1).
     data: Option<TxOut>,
@@ -1231,6 +1238,8 @@ impl NetworkSession {
                 fee: FeeRate::new(RECOMMENDED_FEE_PER_KB),
                 change: ChangeTarget::Auto,
                 contact: None,
+                payee: None,
+                accept_earlier: Vec::new(),
                 data: None,
                 swap_memo: None,
                 instant_send: false,
@@ -1659,7 +1668,54 @@ impl TxDraft {
         let mut state = self.state();
         state.recipients = valid;
         state.contact = None;
+        state.payee = None;
+        state.accept_earlier = Vec::new();
         Ok(())
+    }
+
+    /// Whom the draft pays, where the host knows it: a username's Dash address
+    /// is only an address to the draft, a contact is known without. And the
+    /// earlier payments to its recipient that the user was warned of, by txid.
+    /// To call after the recipients are set, which forgets both.
+    pub fn set_payee(
+        &self,
+        payee: Option<crate::platform::KnownPayee>,
+        accept_earlier: Vec<String>,
+    ) -> Result<(), EngineError> {
+        if let Some(payee) = &payee {
+            (payee.parse(&self.session, &accept_earlier))
+                .map_err(crate::platform::ContactError::from)?;
+        }
+        let mut state = self.state();
+        let named = payee.as_ref().map(|p| &p.identity);
+        if state.contact.is_some() && named != state.payee.as_ref().map(|p| &p.identity) {
+            return Err(EngineError::InvalidArgument(
+                "the draft pays another contact".into(),
+            ));
+        }
+        state.payee = payee;
+        state.accept_earlier = accept_earlier;
+        Ok(())
+    }
+
+    /// Refuses the draft while an earlier payment to whom it pays stands in its
+    /// way; else what is held until it is prepared, and the earlier payments it
+    /// goes past.
+    async fn admit_payee(
+        &self,
+    ) -> Result<(crate::platform::Admitted, Vec<dashcore::Txid>), EngineError> {
+        use crate::platform::{ContactError, admit_payee};
+        let (payee, accepted) = {
+            let state = self.state();
+            (state.payee.clone(), state.accept_earlier.clone())
+        };
+        let Some(payee) = payee else {
+            return Ok(Default::default());
+        };
+        let payee = (payee.parse(&self.session, &accepted)).map_err(ContactError::from)?;
+        let accepted = payee.accepted().to_vec();
+        let admitted = admit_payee(&self.session, self.wallet_id, payee).await;
+        Ok((admitted.map_err(ContactError::from)?, accepted))
     }
 
     /// Sets the coin source. Outpoints must be distinct; whether they are
@@ -2051,7 +2107,16 @@ impl TxDraft {
         self.session
             .on_runtime(async move {
                 let _op = this.session.enter().await?;
-                let prepared = this.prepare_inner(grant_id, invoice).await;
+                let prepared = match this.admit_payee().await {
+                    Ok((_admitted, accepted)) => {
+                        let prepared = this.prepare_inner(grant_id, invoice).await;
+                        if let Ok(prepared) = &prepared {
+                            let _ = prepared.accepted.set(accepted);
+                        }
+                        prepared
+                    }
+                    Err(e) => Err(e),
+                };
                 if prepared.is_err() {
                     this.waits_no_more();
                 }
@@ -2422,6 +2487,7 @@ impl TxDraft {
                 charge.bind(artifact);
             }
             return Ok(Arc::new(PreparedTx {
+                accepted: std::sync::OnceLock::new(),
                 session: Arc::clone(session),
                 wallet_id,
                 draft_id: self.id,
@@ -2494,6 +2560,7 @@ impl TxDraft {
             charge.bind(artifact);
         }
         Ok(Arc::new(PreparedTx {
+            accepted: std::sync::OnceLock::new(),
             session: Arc::clone(session),
             wallet_id,
             draft_id: self.id,
@@ -2543,6 +2610,7 @@ impl TxDraft {
         let lease = charge.lease.clone();
         charge.bind(artifact);
         Arc::new(PreparedTx {
+            accepted: std::sync::OnceLock::new(),
             session: Arc::clone(&self.session),
             wallet_id: self.wallet_id,
             draft_id: self.id,
@@ -2814,6 +2882,11 @@ impl TxDraft {
         // The contact settles before the phase leaves `Broadcasting`.
         self.settle_contact(&prepared, first, next).await;
         *prepared.phase() = next;
+        if next == Phase::Sent
+            && let Some(accepted) = prepared.accepted.get()
+        {
+            crate::platform::payee_paid(&self.session, self.wallet_id, accepted).await;
+        }
         match next {
             Phase::Sent => drop(prepared.release_claim()),
             // Never sent: release key-wallet's reservation (owner-guarded, a
@@ -3460,6 +3533,8 @@ pub struct PreparedTx {
     lease: Option<(Lease, ArtifactId)>,
     /// A contact payment: its pair and the reserved address it pays.
     contact: Option<(Pair, Address)>,
+    /// The earlier payments to whom it pays that the user was warned of.
+    accepted: std::sync::OnceLock<Vec<dashcore::Txid>>,
     /// The wallet's inputs where the transaction spends other parties' too
     /// (a shared registration): the only coins its sent mark names, since a
     /// mark restores a claim on each coin it names at load (#170 case 17).

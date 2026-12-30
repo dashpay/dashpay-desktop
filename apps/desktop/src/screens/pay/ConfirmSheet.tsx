@@ -18,6 +18,8 @@ import { elementOnScreen, padOnScreen, PinPadView, usePinEntry } from "../../com
 import { PinGone, useBiometricKey } from "../../components/passphrase";
 import { useCompact } from "../../app/layout";
 import { TipChanged, TipPending, tipName, verifyTip, type TipRecipient } from "../../dashpay/tips";
+import { refusedForEarlier } from "../../shielded/flow";
+import { arrivedAfterAll } from "./ArrivalSeen";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hasCode, isAppError } from "../../api/backend";
@@ -690,6 +692,17 @@ export function ConfirmSheet({
     setSending({ steps, at: steps[0] });
     return { ...watchSendSteps(at), at };
   };
+  /** Reads anew what stands in this payment's way. */
+  const lookAgain = () => {
+    void client.invalidateQueries({ queryKey: keys.shieldedAll });
+    void client.invalidateQueries({ queryKey: keys.earlierPaymentsOf(walletId) });
+    void client.invalidateQueries({ queryKey: keys.sendRoutes(walletId) });
+  };
+  /** An earlier payment to them is in its way: said, and Review asks of it. */
+  const earlierOutcome = (e: unknown): Extract<Outcome, { kind: "failed" }> => {
+    lookAgain();
+    return { kind: "failed", text: failureText(e, chain, amountUnit), review: true, earlier: { arrived: arrivedAfterAll(e) } };
+  };
   /** What a refusal says of this payment: a gift card order's can come after it was paid. */
   const paymentRefused = (e: unknown): Extract<Outcome, { kind: "failed" }> => (receivesChanged(e, confirmed) ? { kind: "failed", text: t("pay.result.changed"), review: true } : giftOrder ? orderNotSentOutcome(e, chain, amountUnit) : notSentOutcome(e, () => failureText(e, chain, amountUnit)));
   const sendOnce = async (attempt: PayAttempt, withDevice: boolean, signal?: AbortSignal) => {
@@ -777,6 +790,7 @@ export function ConfirmSheet({
       } else if (!direct) pays = { kind: "draft", draft: await draft.open(spec), receivedDuffs: estimate.totalSent };
     } catch (e) {
       // Nothing was asked for or accepted yet.
+      if (refusedForEarlier(e)) return attempt.outcome(earlierOutcome(e));
       if (signal) {
         attempt.release();
         setBusy(false);
@@ -788,6 +802,11 @@ export function ConfirmSheet({
         ? orderNotSentOutcome(e, chain, amountUnit)
         : notSentOutcome(e, () => failureText(e, chain, amountUnit, toContact, shownSync(b)?.caughtUp !== true), toContact ? contactPrepareNotSent() : undefined));
       return;
+    }
+    if (contact?.acceptsToo && spec.payee) {
+      // Before their request is accepted, too.
+      const stopped = await b.checkPayee(walletId, spec.payee, spec.acceptEarlier ?? []).then(() => null, (e: unknown) => e);
+      if (refusedForEarlier(stopped)) return attempt.outcome(earlierOutcome(stopped));
     }
     if (contact?.acceptsToo) {
       try {
@@ -884,24 +903,31 @@ export function ConfirmSheet({
       ...(afterMove && { moved: true }),
     });
     const endLease = () => lease !== null && void b.endFlow(lease).catch(() => null);
-    const lookAgain = () => {
-      void client.invalidateQueries({ queryKey: keys.shieldedAll });
-      void client.invalidateQueries({ queryKey: keys.earlierPaymentsOf(walletId) });
-      void client.invalidateQueries({ queryKey: keys.sendRoutes(walletId) });
-    };
     const paymentChanged = () => {
       const changed = `${t("pay.result.changed")}${movedNote(null, moved)}`;
       attempt.outcome({ kind: "failed", text: accepted ? `${accepted} ${changed}` : changed, review: true, ...(moved && { moved: true }) });
     };
 
-    if (tip) {
+    const earlierInTheWay = (e: unknown) => {
+      const o = earlierOutcome(e);
+      attempt.outcome({ ...o, text: `${accepted ? `${accepted} ` : ""}${o.text}${movedNote(e, moved, o.text)}`, ...(moved && { moved: true }) });
+    };
+
+    if (spec.payee) {
       try {
-        await verifyTip(b, walletId, tip, isContact(spec.recipient) ? "" : spec.recipient.address);
+        if (tip) await verifyTip(b, walletId, tip, isContact(spec.recipient) ? "" : spec.recipient.address);
+        // Before anything moves for it: the payment itself is refused for the same, but later.
+        await b.checkPayee(walletId, spec.payee, spec.acceptEarlier ?? []);
       } catch (e) {
         if (grant) void b.revokeGrant(grant.id).catch(() => null);
         if (moveGrant) void b.revokeGrant(moveGrant.id).catch(() => null);
         endLease();
-        if (!(e instanceof TipPending)) return notSent(t("dashpay.tips.changed"));
+        if (refusedForEarlier(e)) return earlierInTheWay(e);
+        if (!(e instanceof TipPending)) {
+          if (e instanceof TipChanged) return notSent(t("dashpay.tips.changed"));
+          const o = notSentOutcome(e, () => failureText(e, chain, amountUnit));
+          return notSent(o.text, o.error);
+        }
         // The form reads what is open anew, and asks of it.
         lookAgain();
         return paymentChanged();
@@ -1006,6 +1032,7 @@ export function ConfirmSheet({
       if (grant) void b.revokeGrant(grant.id).catch(() => null);
       endLease();
       if (receivesChanged(e, confirmed)) return paymentChanged();
+      if (refusedForEarlier(e)) return earlierInTheWay(e);
       // Refused until the contacts are re-checked (H-09): a notice on the form, not a result.
       const syncing = shownSync(b)?.caughtUp !== true;
       const notice = contactsUpdatingNotice(e, toContact, accepted, syncing);
@@ -1072,11 +1099,16 @@ export function ConfirmSheet({
     setError(null);
     let psbt: string;
     try {
-      if (tip) await verifyTip(b, walletId, tip, isContact(spec.recipient) ? "" : spec.recipient.address).catch(() => Promise.reject(new TipChanged()));
+      if (tip) await verifyTip(b, walletId, tip, isContact(spec.recipient) ? "" : spec.recipient.address).catch((e: unknown) => Promise.reject(e instanceof TipPending ? e : new TipChanged()));
       if (!mounted.current) return;
       psbt = (await draft.createUnsigned(spec)).psbt;
     } catch (e) {
       if (!mounted.current) return;
+      if (refusedForEarlier(e)) return onOutcome(earlierOutcome(e));
+      if (e instanceof TipPending) {
+        lookAgain();
+        return onOutcome({ kind: "failed", text: t("pay.result.changed"), review: true });
+      }
       unsignedFailed.current = true;
       setBusy(false);
       setError(e instanceof TipChanged ? t("dashpay.tips.changed") : { read: () => failureText(e, chain) });

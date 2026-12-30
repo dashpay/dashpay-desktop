@@ -6245,6 +6245,8 @@
   "pay.shielded.memoTooLong": "Memo jest zbyt długie.",
   "pay.shielded.oneRecipient": "Z salda osłoniętego wysyła się do jednego odbiorcy naraz. Usuń pozostałych, aby wysłać z salda osłoniętego.",
   "pay.shielded.title": "Wyślij z salda osłoniętego",
+  "pay.shieldedMissing.alone": "Nie udało się sprawdzić Twojego salda osłoniętego.",
+  "pay.shieldedMissing.choose": "Nie udało się sprawdzić Twojego salda osłoniętego. Aby zapłacić użytkownikowi {name} bez tego salda, wybierz „{balance}” w polu „{from}”.",
   "pay.status.settledUnknown.text": "Zrealizowana została tylko jedna z dwóch operacji z tych samych adresów Platform: ta płatność albo inna. Zanim zapłacisz ponownie, sprawdź, czy odbiorca otrzymał zapłatę.",
   "pay.status.settledUnknown.title": "Rozliczono z inną płatnością lub przeniesieniem",
   "pay.sync.checking": "Portfel sprawdza zapisane bloki. Może to potrwać kilka minut. Potem będzie można wysłać tę płatność.",

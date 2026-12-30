@@ -20,8 +20,8 @@ export const routeOpen = (v: Pick<SendRouteView, "state">): boolean => v.state.k
  * Shielded payment of the wallet has ended. */
 export const EARLIER_LOOK_MS = 45_000;
 
-/** The wallet's earlier payments to the person at `to`; rejects where that takes longer than [`EARLIER_LOOK_MS`]. */
-export async function earlierPaymentsInTime(api: Pick<Backend, "earlierPayments">, walletId: string, to: string, payee: ShieldPayee | null): Promise<EarlierPayment[]> {
+/** The wallet's earlier payments to the person at `to`, or to `payee` alone; rejects where that takes longer than [`EARLIER_LOOK_MS`]. */
+export async function earlierPaymentsInTime(api: Pick<Backend, "earlierPayments">, walletId: string, to: string | null, payee: ShieldPayee | null): Promise<EarlierPayment[]> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("the earlier payments were not read in time")), EARLIER_LOOK_MS);

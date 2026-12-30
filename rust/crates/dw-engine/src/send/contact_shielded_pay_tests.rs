@@ -31,11 +31,11 @@ fn code(e: &ContactError) -> &'static str {
 }
 
 impl Fixture {
-    fn hooked(&self) -> Arc<FakeShielded> {
+    pub(super) fn hooked(&self) -> Arc<FakeShielded> {
         Arc::new(FakeShielded::hooked_to(&self.session, self.wallet))
     }
 
-    fn credits_grant(&self) -> String {
+    pub(super) fn credits_grant(&self) -> String {
         self.grant(GrantPurpose::PlatformOp {
             max_duffs: 0,
             max_credits: SHIELDED,
@@ -51,6 +51,8 @@ impl Fixture {
             note: Some("lunch".into()),
             grant: grant.into(),
             confirm_unrecorded: confirm,
+            payee: None,
+            accept_earlier: Vec::new(),
         }
     }
 
@@ -65,7 +67,7 @@ impl Fixture {
         (self.session.rt).spawn(async move { shielded_payout::pay(&s, w, &*lib, call).await })
     }
 
-    fn shielded(
+    pub(super) fn shielded(
         &self,
         lib: &Arc<FakeShielded>,
         to: u8,
@@ -533,6 +535,8 @@ fn a_shielded_contact_payment_refuses_after_the_payee_while_spends_are_off() {
             call.note,
             call.grant,
             call.confirm_unrecorded,
+            call.payee,
+            call.accept_earlier,
         );
         let quoted = f.engine.block_on(quote).unwrap_err();
         (quoted, f.engine.block_on(pay).unwrap_err())
@@ -569,6 +573,8 @@ fn a_shielded_contact_payment_refuses_after_the_payee_while_spends_are_off() {
             call.note,
             call.grant,
             call.confirm_unrecorded,
+            call.payee,
+            call.accept_earlier,
         );
         let paid = (tokio::time::timeout(wait, pay).await).expect("the payment waits for no pass");
         (quoted, paid)

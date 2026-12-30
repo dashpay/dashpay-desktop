@@ -197,6 +197,13 @@ export const pay = {
     platform: "A Dash Platform address can't be added to a payment. Send to it on its own.",
     shielded: "A shielded address can't be one of several recipients. Send to it on its own.",
   },
+  /** The recipient is paid privately, and whether the Shielded balance can pay couldn't be read. */
+  shieldedMissing: {
+    /** `balance` and `from` are what the form calls them: "Dash wallet" and "From". */
+    choose: "Your Shielded balance couldn't be checked. To pay {name} without it, choose {balance} under {from}.",
+    /** The same where the Dash wallet can't pay them either. */
+    alone: "Your Shielded balance couldn't be checked.",
+  },
   /** An earlier payment from the Dash wallet to the same person's Shielded address, with no result yet. */
   earlier: {
     /** While the network is asked about it. */

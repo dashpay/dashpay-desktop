@@ -27,6 +27,7 @@ const quoteOf = (credits: string, lost = 0): ShieldedSpendQuote => ({
 const INVOICE = 12_345_678;
 const spec = (over: Partial<DraftSpec["recipient"] & { subtractFeeFromAmount: boolean }> = {}): DraftSpec => ({
   recipient: { address: "yInvoice", amount: INVOICE, subtractFeeFromAmount: false, label: null, message: null, ...over },
+  payee: null,
   more: [],
   source: { kind: "any" },
   fee: { kind: "recommended", targetBlocks: 6 },

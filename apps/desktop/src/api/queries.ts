@@ -608,23 +608,30 @@ export function useShieldedStatus(walletId: string, pollWhileSyncing = false, en
 export const openPayments = (status: ShieldedStatus | null | undefined): string =>
   (status?.pendingShields ?? []).map((p) => `${p.txid}:${p.used}:${p.consumptionUnknown}:${p.said?.at}:${p.said?.arrived}`).join();
 
-/** The Dash wallet's earlier payments to the person at `to` that stand between them and a new one; none
- * while `to` is `null`. Looked at again when one of the wallet's open payments comes, goes or changes. */
+/** The Dash wallet's earlier payments to the person at `to`, or to `payee` alone, that stand between them and a new
+ * one; none while both are `null`. Looked at again when one of the wallet's open payments comes, goes or changes.
+ * Only an answer says that there is none (`isAnswered`). */
 export function useEarlierPayments(walletId: string, to: string | null, payee: ShieldPayee | null) {
   const b = useBackend();
-  const status = useShieldedStatus(walletId, false, to !== null);
-  const key = keys.earlierPayments(walletId, to ?? "", payee?.identity ?? null, openPayments(status.data));
+  const someone = to !== null || payee !== null;
+  const status = useShieldedStatus(walletId, false, someone);
+  const key = keys.earlierPayments(walletId, to ?? "", payee?.identity ?? null, status.data !== undefined && status.isError ? "unread" : openPayments(status.data));
   return useQuery({
     queryKey: key,
     // What the same person's look said before, while the next one runs.
     placeholderData: (last, of) => (of && key.slice(0, -1).every((part, i) => part === of.queryKey[i]) ? last : undefined),
-    queryFn: () => earlierPaymentsInTime(b, walletId, to!, payee),
-    enabled: to !== null && status.data?.active === true,
+    queryFn: () => earlierPaymentsInTime(b, walletId, to, payee),
+    // It waits for no status: the engine answers from its own records.
+    enabled: someone && status.data !== null,
     retry: false,
     gcTime: 0,
     staleTime: 0,
   });
 }
+
+/** Whether what `read` holds is its last look's answer: not once that failed, nor while one runs, also again. */
+export const isAnswered = (read: Pick<ReturnType<typeof useEarlierPayments>, "isSuccess" | "isFetching" | "isPlaceholderData">): boolean =>
+  read.isSuccess && !read.isFetching && !read.isPlaceholderData;
 
 /** The latest Shielded sync read of each kind and wallet, with when it was taken (ms): a read answered
  * after a move may have been taken before it. Kept beside the query data, which TanStack shares. */

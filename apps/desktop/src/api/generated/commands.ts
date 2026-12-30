@@ -152,6 +152,7 @@ import type {
   KeyCheckName,
   KeyImportLine,
   KeyMaterialInput,
+  KnownPayee,
   LaunchInfo,
   Lease,
   LinkRoute,
@@ -2069,9 +2070,11 @@ export function draftWalletId(draft: number): Promise<string> {
 /**
  * Replaces the recipient list. Validates addresses (network, Platform
  * rejection), amounts and duplicates; errors carry the recipient index.
+ * `payee`: whom the first recipient is, where the page knows it;
+ * `acceptEarlier`: the earlier payments the user was warned of, by txid.
  */
-export function draftSetRecipients(draft: number, recipients: Array<Recipient>): Promise<null> {
-  return invoke<null>("draft_set_recipients", { draft, recipients });
+export function draftSetRecipients(draft: number, recipients: Array<Recipient>, payee: KnownPayee | null, acceptEarlier: Array<string>): Promise<null> {
+  return invoke<null>("draft_set_recipients", { draft, recipients, payee, acceptEarlier });
 }
 
 /**
@@ -2080,9 +2083,10 @@ export function draftSetRecipients(draft: number, recipients: Array<Recipient>):
  * "Accept and pay"), its channel not broken, no payment to it locked.
  * `draftPrepare` reserves its address; refusals carry `contact.*`,
  * `identity.*` or `platform.*` codes.
+ * `payee`: the same contact; `acceptEarlier` as for `draftSetRecipients`.
  */
-export function draftSetContactRecipient(draft: number, recipient: ContactRecipient): Promise<null> {
-  return invoke<null>("draft_set_contact_recipient", { draft, recipient });
+export function draftSetContactRecipient(draft: number, recipient: ContactRecipient, payee: KnownPayee, acceptEarlier: Array<string>): Promise<null> {
+  return invoke<null>("draft_set_contact_recipient", { draft, recipient, payee, acceptEarlier });
 }
 
 /**
@@ -3055,8 +3059,8 @@ export function platformSendQuote(walletId: string, to: string, amount: Withdraw
  * Sends the quoted `operation` (its recipient and amount, once) under
  * `grant`, a fresh `platformOp` grant.
  */
-export function platformSend(walletId: string, operation: string, grant: string, tip: TipBinding | null): Promise<PlatformSendOutcome> {
-  return invoke<PlatformSendOutcome>("platform_send", { walletId, operation, grant, tip });
+export function platformSend(walletId: string, operation: string, grant: string, tip: TipBinding | null, payee: KnownPayee | null, acceptEarlier: Array<string>): Promise<PlatformSendOutcome> {
+  return invoke<PlatformSendOutcome>("platform_send", { walletId, operation, grant, tip, payee, acceptEarlier });
 }
 
 /**
@@ -3316,8 +3320,18 @@ export function shieldPayment(walletId: string, to: string, amountDuffs: number,
  * seconds at most, once another Shielded payment of the wallet that
  * runs has ended.
  */
-export function earlierPayments(walletId: string, to: string, payee: ShieldPayee | null): Promise<Array<EarlierPayment>> {
+export function earlierPayments(walletId: string, to: string | null, payee: ShieldPayee | null): Promise<Array<EarlierPayment>> {
   return invoke<Array<EarlierPayment>>("earlier_payments", { walletId, to, payee });
+}
+
+/**
+ * Whether a payment to `payee` at any address may go now, as each
+ * command that pays them asks again: an error names the earlier payment
+ * in its way. To ask before anything of it is moved or approved.
+ * `acceptEarlier`: the earlier payments the user was warned of, by txid.
+ */
+export function checkPayee(walletId: string, payee: KnownPayee, acceptEarlier: Array<string>): Promise<null> {
+  return invoke<null>("check_payee", { walletId, payee, acceptEarlier });
 }
 
 /**
@@ -3325,7 +3339,7 @@ export function earlierPayments(walletId: string, to: string, payee: ShieldPayee
  * that person may still go through (`EarlierState` `warn`), whatever they
  * choose then. Not of one refused or answered; it asks no network.
  */
-export function earlierWarned(walletId: string, to: string, payee: ShieldPayee | null, txids: Array<string>): Promise<null> {
+export function earlierWarned(walletId: string, to: string | null, payee: ShieldPayee | null, txids: Array<string>): Promise<null> {
   return invoke<null>("earlier_warned", { walletId, to, payee, txids });
 }
 
@@ -6126,8 +6140,8 @@ export type CommandArgs = {
   close_draft: { draft: number };
   max_spendable: { walletId: string; source: CoinSource; fee: FeeMode };
   draft_wallet_id: { draft: number };
-  draft_set_recipients: { draft: number; recipients: Array<Recipient> };
-  draft_set_contact_recipient: { draft: number; recipient: ContactRecipient };
+  draft_set_recipients: { draft: number; recipients: Array<Recipient>; payee: KnownPayee | null; acceptEarlier: Array<string> };
+  draft_set_contact_recipient: { draft: number; recipient: ContactRecipient; payee: KnownPayee; acceptEarlier: Array<string> };
   draft_set_source: { draft: number; source: CoinSource };
   draft_set_fee: { draft: number; fee: FeeMode };
   draft_set_change: { draft: number; change: ChangePolicy };
@@ -6251,7 +6265,7 @@ export type CommandArgs = {
   platform_cancel: { walletId: string; of: string; to: string; grant: string };
   platform_receive_address: { walletId: string };
   platform_send_quote: { walletId: string; to: string; amount: WithdrawAmount; retryOf: string | null };
-  platform_send: { walletId: string; operation: string; grant: string; tip: TipBinding | null };
+  platform_send: { walletId: string; operation: string; grant: string; tip: TipBinding | null; payee: KnownPayee | null; acceptEarlier: Array<string> };
   platform_fund_quote: { walletId: string; amount: FundAmount };
   platform_fund: { walletId: string; amount: FundAmount; grant: string; progressId: number | null };
   pending_platform_funds: { walletId: string };
@@ -6283,8 +6297,9 @@ export type CommandArgs = {
   shield_quote: { walletId: string; amount: FundAmount };
   shield_payment_quote: { walletId: string; to: string; amountDuffs: number; coins: Array<OutPoint> | null };
   shield_payment: { walletId: string; to: string; amountDuffs: number; grant: string; coins: Array<OutPoint> | null; payee: ShieldPayee | null; acceptEarlier: Array<string> };
-  earlier_payments: { walletId: string; to: string; payee: ShieldPayee | null };
-  earlier_warned: { walletId: string; to: string; payee: ShieldPayee | null; txids: Array<string> };
+  earlier_payments: { walletId: string; to: string | null; payee: ShieldPayee | null };
+  check_payee: { walletId: string; payee: KnownPayee; acceptEarlier: Array<string> };
+  earlier_warned: { walletId: string; to: string | null; payee: ShieldPayee | null; txids: Array<string> };
   answer_earlier_payment: { walletId: string; txid: string; arrived: boolean };
   shield_from_core: { walletId: string; amount: FundAmount; grant: string; progressId: number | null };
   shield_mixed_quote: { walletId: string };
@@ -6950,6 +6965,7 @@ export type CommandResults = {
   shield_payment_quote: ShieldQuote;
   shield_payment: ShieldOutcome;
   earlier_payments: Array<EarlierPayment>;
+  check_payee: null;
   earlier_warned: null;
   answer_earlier_payment: PaymentArrival;
   shield_from_core: ShieldOutcome;
@@ -7618,6 +7634,7 @@ export const COMMANDS: Record<CommandName, string> = {
   shield_payment_quote: "identity",
   shield_payment: "identity",
   earlier_payments: "identity",
+  check_payee: "identity",
   earlier_warned: "identity",
   answer_earlier_payment: "identity",
   shield_from_core: "identity",

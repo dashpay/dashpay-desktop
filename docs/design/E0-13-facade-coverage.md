@@ -22,6 +22,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `DashPay::avatar` | dw-engine/src/platform/profile.rs | `dashpay_avatar` |
 | `DashPay::avatar_upload_available` | dw-engine/src/platform/profile.rs | `dashpay_avatar_upload_available` |
 | `DashPay::cancel_add_token` | dw-engine/src/platform/tokens.rs | `token_add_cancel` |
+| `DashPay::check_payee` | dw-engine/src/platform/shielded.rs | `check_payee` |
 | `DashPay::contact` | dw-engine/src/platform/contacts.rs | `dashpay_contact` |
 | `DashPay::contact_activity` | dw-engine/src/platform/payments.rs | `contact_activity` |
 | `DashPay::contact_pay` | dw-engine/src/platform/payments.rs | `contact_pay` |
@@ -519,6 +520,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `TxDraft::set_change` | dw-engine/src/send/mod.rs | `draft_set_change` |
 | `TxDraft::set_contact_recipient` | dw-engine/src/send/contact.rs | `draft_set_contact_recipient` |
 | `TxDraft::set_fee` | dw-engine/src/send/mod.rs | `dex_sell_max`, `draft_set_fee` |
+| `TxDraft::set_payee` | dw-engine/src/send/mod.rs | `draft_set_contact_recipient`, `draft_set_recipients` |
 | `TxDraft::set_recipients` | dw-engine/src/send/mod.rs | `dex_prepare_sell_draft`, `dex_sell_max`, `draft_set_recipients`, `gift_card_create_order`, `gift_card_details` |
 | `TxDraft::set_source` | dw-engine/src/send/mod.rs | `draft_set_source` |
 | `TxDraft::set_swap_memo` | dw-engine/src/send/mod.rs | `dex_prepare_sell_draft`, `dex_sell_max` |

@@ -32,11 +32,11 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use dashcore::{OutPoint, Txid};
+use dashcore::{Network, OutPoint, Txid};
 use dpp::address_funds::OrchardAddress;
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use dw_appdb::dispatch::{ArtifactKind, ArtifactStatus};
@@ -54,7 +54,7 @@ use super::shielded::{
     EarlierPayment, EarlierState as State, LaterPayment, PaidSince, PaymentAnswer, PaymentArrival,
     ShieldPayee,
 };
-use super::shielded_pool::{self as pool, PassOutcome, ShieldedLib};
+use super::shielded_pool::{self as pool, PassOutcome, Recipient, ShieldedLib};
 use super::unfinished_locks::{LockKindId, SpentRead, remaining_of};
 use super::unfinished_shields::read_spent;
 use crate::{NetworkSession, PlatformChange, WalletId};
@@ -136,6 +136,7 @@ impl Change {
     /// What the mark reads after this, where it read `tell` and `said` is what
     /// the user said of the payment.
     fn after(self, tell: Option<&str>, said: Option<&str>) -> Option<String> {
+        let tell = tell.filter(|tell| [TELL, TOLD, SEEN].contains(tell));
         let noted = match (self, tell) {
             (Change::Set(Some(_)), Some(SEEN)) => true,
             (Change::Set(tell), _) => return tell.map(str::to_owned),
@@ -211,8 +212,8 @@ async fn change(
             let mut marks = Vec::new();
             for (txid, change) in kept.iter() {
                 let key = tell_key(*txid);
-                let tell = db.setting(&scope, &key)?;
-                let said = db.setting(&scope, &said_key(*txid))?;
+                let tell = db.setting_lossy(&scope, &key)?;
+                let said = db.setting_lossy(&scope, &said_key(*txid))?;
                 let after = change.after(tell.as_deref(), said.as_deref());
                 if after != tell {
                     marks.push((key, after));
@@ -299,9 +300,21 @@ pub(super) async fn seen(session: &NetworkSession, wallet: WalletId, txid: Txid)
 }
 
 /// A payment went past the warning of the payments `accepted`, and that is
-/// known: whoever chose that needs no word of their arrival.
+/// known: whoever chose that needs no word of their arrival. Not for one that
+/// may have been to somebody else, who is told of it.
 pub(super) async fn went(session: &NetworkSession, wallet: WalletId, accepted: &[Txid]) {
-    if let Err(error) = mark_to_tell(session, wallet, accepted, TOLD).await {
+    if accepted.is_empty() {
+        return;
+    }
+    let marked = async {
+        let marks = marks(session, wallet).await?;
+        let sure: Vec<Txid> = (session.leases.shield_payments(wallet).iter())
+            .filter(|p| accepted.contains(&p.txid) && says_to_whom(session, &marks, p))
+            .map(|p| p.txid)
+            .collect();
+        mark_to_tell(session, wallet, &sure, TOLD).await
+    };
+    if let Err(error) = marked.await {
         tracing::warn!(%wallet, %error, "the marks of payments warned of could not be taken away yet");
     }
 }
@@ -345,7 +358,8 @@ pub(super) async fn note_sent(session: &NetworkSession, wallet: WalletId, txid: 
     }
 }
 
-/// The answers `kept` under a [`said_key`]; none where that does not read.
+/// The answers `kept` under a [`said_key`]; none where that does not read, so
+/// that the question comes again.
 fn read_said(kept: Option<&str>) -> Vec<PaymentAnswer> {
     let read = try_said(kept);
     if let Err(error) = &read {
@@ -354,19 +368,33 @@ fn read_said(kept: Option<&str>) -> Vec<PaymentAnswer> {
     read.unwrap_or_default()
 }
 
+/// Whether the user may think that a payment didn't arrive, by what is `kept`
+/// under its [`tell_key`] and [`said_key`]; so also where their answer does not
+/// read.
+fn is_doubted(tell: Option<&str>, said: Option<&str>) -> bool {
+    match tell {
+        Some(SEEN) => false,
+        None | Some(TOLD) => {
+            try_said(said).map_or(true, |said| said.last().is_some_and(|said| !said.arrived))
+        }
+        Some(_) => true,
+    }
+}
+
 fn try_said(kept: Option<&str>) -> Result<Vec<PaymentAnswer>, serde_json::Error> {
     Ok((kept.map(serde_json::from_str).transpose()?).unwrap_or_default())
 }
 
 /// Whom a payment is to.
 struct Person {
-    address: OrchardAddress,
+    /// `None` where only the username's identity is known.
+    address: Option<OrchardAddress>,
     identity: Option<String>,
 }
 
 impl Person {
     fn is(&self, address: Option<&OrchardAddress>, payee: Option<&Counterparty>) -> bool {
-        address == Some(&self.address)
+        (address.is_some() && address == self.address.as_ref())
             || (self.identity.as_deref()).is_some_and(|id| payee.is_some_and(|p| p.identity == id))
     }
 
@@ -381,9 +409,14 @@ impl Person {
 /// still to be told of.
 struct Earlier {
     at: OutPoint,
-    /// It is to the address the new one is to, not to an older one of the
-    /// username's.
-    same_address: bool,
+    /// Whether it is to the address the new one is to, not to an older one of
+    /// the person's; `None` where the new one names no Shielded address.
+    same_address: Option<bool>,
+    /// It may be to somebody else ([`may_be_to`]): the user is warned of it, and
+    /// asked nothing.
+    unsure: bool,
+    /// Its address is not known, so nothing can finish it.
+    no_address: bool,
     /// The library's row of its lock, if it has one.
     lock: Option<LockInfo>,
     /// Its transition may have reached Platform.
@@ -457,21 +490,22 @@ async fn earlier(
         .filter(|p| !refused(p))
         .filter(|p| {
             let (address, payee) = recipient(session, &marks, p);
-            person.is(address.as_ref(), payee.as_ref()) || (address.is_none() && payee.is_none())
+            person.is(address.as_ref(), payee.as_ref()) || may_be_to(session, &marks, p, person)
         })
         .map(|p| p.seq)
         .max();
     let mut found = Vec::new();
-    for (p, same_address) in &to_person {
+    for Theirs {
+        payment: p,
+        same_address,
+        unsure,
+    } in &to_person
+    {
         let done = done(&p.txid);
         let said = read_said(marks.get(&said_key(p.txid)).map(String::as_str));
         let tell = marks.get(&tell_key(p.txid)).map(String::as_str);
         let seen = tell == Some(SEEN);
-        let doubted = match tell {
-            Some(SEEN) => false,
-            Some(TELL) => true,
-            _ => said.last().is_some_and(|said| !said.arrived),
-        };
+        let doubted = is_doubted(tell, marks.get(&said_key(p.txid)).map(String::as_str));
         if refused(p) && marks.contains_key(&tell_key(p.txid)) {
             forget(session, wallet, p.txid).await;
         }
@@ -479,7 +513,8 @@ async fn earlier(
         // the wallet itself asks nothing, and nothing proved that it did. One
         // that was seen is told no more, also if a page still names it.
         let own = marks.contains_key(&own_key(&p.txid));
-        if done && (refused(p) || own || seen || !doubted && !accepted.contains(&p.txid)) {
+        let told = !doubted || *unsure;
+        if done && (refused(p) || own || seen || told && !accepted.contains(&p.txid)) {
             continue;
         }
         let lock = rows.iter().find(|l| l.outpoint.txid == p.txid).cloned();
@@ -503,6 +538,8 @@ async fn earlier(
         let earlier = Earlier {
             at,
             same_address: *same_address,
+            unsure: *unsure,
+            no_address: recipient(session, &marks, p).0.is_none(),
             refused: refused(p),
             lock,
             sent,
@@ -516,7 +553,8 @@ async fn earlier(
     }
     // One never sent holds no address and a refused one nobody, whatever the
     // notes say.
-    let asks = |e: &Earlier| !e.done && !e.refused && (e.sent || person.identity.is_some());
+    let asks =
+        |e: &Earlier| !e.done && !e.refused && !e.unsure && (e.sent || person.identity.is_some());
     if let Some((open, ..)) = found.iter().rfind(|(e, ..)| asks(e)) {
         let (txid, sent) = (open.at.txid, open.sent);
         let paid = async {
@@ -564,6 +602,17 @@ fn arrived(txid: &Txid, settled: &HashSet<Txid>, marks: &HashMap<String, String>
     settled.contains(txid)
         || marks.contains_key(&format!("activity:{txid}"))
         || marks.contains_key(&own_key(txid))
+}
+
+/// Whether the records say now that the payment by lock `txid` arrived.
+async fn is_arrived(
+    session: &NetworkSession,
+    wallet: WalletId,
+    lib: &impl ShieldedLib,
+    txid: Txid,
+) -> Result<bool, PlatformError> {
+    Ok(lib.recorded_settled().await?.contains(&txid)
+        || (marks(session, wallet).await?).contains_key(&format!("activity:{txid}")))
 }
 
 /// The mark of a payment to one of the wallet's own Shielded addresses.
@@ -725,8 +774,11 @@ async fn marks(
     let marks = session
         .appdb_op(move |db| {
             let all = unstored();
-            let marks = db.settings_with_prefix(&scope(wallet), "")?;
-            let mut marks: HashMap<_, _> = marks.into_iter().collect();
+            let marks = db.settings_with_prefix_lossy(&scope(wallet), "")?;
+            // One that is no text says nothing, but it is there.
+            let mut marks: HashMap<_, _> = (marks.into_iter())
+                .map(|(key, mark)| (key, mark.unwrap_or_default()))
+                .collect();
             for (txid, change) in all.get(&of).into_iter().flatten() {
                 let said = marks.get(&said_key(*txid)).map(String::as_str);
                 let tell = marks.get(&tell_key(*txid)).map(String::as_str);
@@ -749,24 +801,79 @@ fn recipient(
     p: &ShieldPaymentLock,
 ) -> (Option<OrchardAddress>, Option<Counterparty>) {
     let address = (marks.get(&p.step))
+        .filter(|value| pool::payment_step(value) == p.step)
         .and_then(|value| value.split_once(':'))
         .and_then(|(_, address)| pool::shielded_address(session.vault.network(), address).ok());
     let payee = marks.get(&pool::payee_key(&p.step));
-    (address, payee.and_then(|value| pool::read_payee(value)))
+    let payee = payee.and_then(|value| pool::read_payee(value).or_else(|| identity_of(value)));
+    (address, payee)
 }
 
-/// Those of `payments` to `person`, and whether each is to that address.
+/// Whom the kept payee `value` names where only their identity reads.
+fn identity_of(value: &str) -> Option<Counterparty> {
+    let value: serde_json::Value = serde_json::from_str(value).ok()?;
+    let payee = ShieldPayee {
+        identity: value.get("identity")?.as_str()?.to_owned(),
+        username: None,
+    };
+    payee.valid().then(|| payee.counterparty())
+}
+
+/// Whether the notes of `p` say to whom it was: its address, and which username
+/// where it paid one.
+fn says_to_whom(
+    session: &NetworkSession,
+    marks: &HashMap<String, String>,
+    p: &ShieldPaymentLock,
+) -> bool {
+    let (address, payee) = recipient(session, marks, p);
+    address.is_some() && (payee.is_some() || !marks.contains_key(&pool::payee_key(&p.step)))
+}
+
+/// Whether `p` may have been to `person` though its notes don't say so. Where
+/// they name somebody else, only an address alone may still be theirs.
+fn may_be_to(
+    session: &NetworkSession,
+    marks: &HashMap<String, String>,
+    p: &ShieldPaymentLock,
+    person: &Person,
+) -> bool {
+    let (address, payee) = recipient(session, marks, p);
+    !person.is(address.as_ref(), payee.as_ref())
+        && !says_to_whom(session, marks, p)
+        && match (address, payee) {
+            (None, None) => true,
+            (None, Some(_)) => person.identity.is_none(),
+            (Some(_), _) => person.identity.is_some(),
+        }
+}
+
+/// A payment that is to a person, or may be.
+struct Theirs<'a> {
+    payment: &'a ShieldPaymentLock,
+    /// Whether it is to that address, where one is known.
+    same_address: Option<bool>,
+    /// [`may_be_to`] says no more than that it may be.
+    unsure: bool,
+}
+
+/// Those of `payments` that are to `person`, or may be.
 fn to_person<'a>(
     session: &NetworkSession,
     marks: &HashMap<String, String>,
     payments: &'a [ShieldPaymentLock],
     person: &Person,
-) -> Vec<(&'a ShieldPaymentLock, bool)> {
+) -> Vec<Theirs<'a>> {
     (payments.iter())
-        .filter_map(|p| {
-            let (address, payee) = recipient(session, marks, p);
-            let same_address = address.as_ref() == Some(&person.address);
-            (person.is(address.as_ref(), payee.as_ref())).then_some((p, same_address))
+        .filter_map(|payment| {
+            let (address, payee) = recipient(session, marks, payment);
+            let same_address = (person.address.as_ref()).map(|to| address.as_ref() == Some(to));
+            let unsure = !person.is(address.as_ref(), payee.as_ref());
+            (!unsure || may_be_to(session, marks, payment, person)).then_some(Theirs {
+                payment,
+                same_address,
+                unsure,
+            })
         })
         .collect()
 }
@@ -792,7 +899,7 @@ struct Paid {
     /// Whom it paid, as far as this install's records still say.
     address: Option<OrchardAddress>,
     payee: Option<Counterparty>,
-    /// It paid a username, and the record of which is lost.
+    /// It paid a username, and the record of which is lost or does not read.
     payee_lost: bool,
     /// What its recipient gets; `None` where that is not known.
     duffs: Option<u64>,
@@ -840,8 +947,8 @@ fn locks(
                 id: p.txid.to_string(),
                 seq: Some(p.seq),
                 address,
+                payee_lost: payee.is_none() && marks.contains_key(&pool::payee_key(&p.step)),
                 payee,
-                payee_lost: false,
                 duffs: lock.and_then(|l| shield_used::delivers(lib, l.amount)),
                 at: p.at,
                 refused: refused(p, rows, left, marks),
@@ -990,7 +1097,7 @@ impl Payments {
         let id = txid.to_string();
         let open = self.paid.iter().find(|p| p.id == id)?;
         let person = Person {
-            address: open.address?,
+            address: Some(open.address?),
             identity: open.payee.as_ref().map(|p| p.identity.clone()),
         };
         let seq = open.seq?;
@@ -1031,8 +1138,16 @@ impl Earlier {
         self.said.last().copied()
     }
 
-    /// Whether the user can finish it: the wallet can still pay it, it goes to
-    /// the address the new one is to, and nothing was paid to the person since.
+    /// Whether the user's answer ended what is asked of it before its Dash is
+    /// used ([`answer`]): it is not finished any more, also where its address
+    /// is known again.
+    fn is_ended(&self, found: Found) -> bool {
+        (self.no_address || found == Found::Unused) && self.answer().is_some()
+    }
+
+    /// Whether the user has to finish it first: the wallet can still pay it, it
+    /// goes to the address the new one is to, and nothing was paid to the person
+    /// since. One to an address they may have left needs no finish.
     fn can_finish(&self, lib: &impl ShieldedLib) -> bool {
         let pays = |lock: &LockInfo| {
             lock.status != LockStatus::Consumed
@@ -1040,7 +1155,7 @@ impl Earlier {
                     .shield_fee()
                     .is_ok_and(|fee| lock.amount.saturating_mul(CREDITS_PER_DUFF) > fee)
         };
-        self.same_address && !self.paid_since && self.lock.as_ref().is_some_and(pays)
+        self.same_address == Some(true) && !self.paid_since && self.lock.as_ref().is_some_and(pays)
     }
 }
 
@@ -1124,11 +1239,32 @@ fn hold(
         State::Warn
     } else if e.can_finish(lib) {
         State::Finish
-    } else if e.same_address && e.lock.is_none() && !wallet_synced(session, wallet) {
+    } else if e.same_address != Some(false) && e.lock.is_none() && !wallet_synced(session, wallet) {
         State::Syncing
     } else {
         State::Warn
     }
+}
+
+/// [`standing`], which waits for nothing and asks nobody where the wallet's own
+/// records say that nothing does.
+pub(super) async fn listed(
+    session: &Arc<NetworkSession>,
+    wallet: WalletId,
+    to: Option<String>,
+    payee: Option<ShieldPayee>,
+) -> Result<Vec<EarlierPayment>, ShieldedError> {
+    let asked = Payee {
+        person: person(session.vault.network(), to.as_deref(), payee.as_ref())?,
+        accepted: Vec::new(),
+    };
+    if !needs_look(session, wallet, &asked, Instant::now() + LOOK).await? {
+        return Ok(Vec::new());
+    }
+    pool::on_pool(session, wallet, move |session, lib| async move {
+        standing(&session, wallet, &lib, to.as_deref(), payee.as_ref()).await
+    })
+    .await
 }
 
 /// What stands between the user and a payment to `to` by [`admit`]'s rule,
@@ -1138,12 +1274,11 @@ pub(super) async fn standing(
     session: &NetworkSession,
     wallet: WalletId,
     lib: &impl ShieldedLib,
-    to: &str,
+    to: Option<&str>,
     payee: Option<&ShieldPayee>,
 ) -> Result<Vec<EarlierPayment>, ShieldedError> {
-    let person = person(lib, to, payee)?;
-    let held = pool::wallet_lock(session, wallet);
-    let _held = held.lock().await;
+    let person = person(lib.network(), to, payee)?;
+    let _held = turn_after(session, wallet, &person).await;
     let found = looked(session, wallet, lib, &person, &[]).await?;
     if found.iter().any(|(_, found)| *found == Found::Arrived) {
         (session.hub.pump).mark_platform(wallet, [PlatformChange::Shielded]);
@@ -1154,6 +1289,8 @@ pub(super) async fn standing(
                 Found::Arrived if e.doubted => State::Arrived,
                 Found::Arrived | Found::Refused => return None,
                 Found::Used if e.answer().is_some() => return None,
+                Found::Unused | Found::Unchecked if e.is_ended(*found) => return None,
+                _ if e.unsure => State::Warn,
                 Found::Used => State::Unconfirmed,
                 Found::Unchecked => State::Unchecked,
                 Found::Unused => hold(session, wallet, lib, e, person.identity.is_some()),
@@ -1177,7 +1314,8 @@ pub(super) async fn standing(
     Ok((states.into_iter())
         .map(|(e, state)| EarlierPayment {
             txid: e.at.txid.to_string(),
-            duffs: (e.lock.as_ref()).and_then(|l| shield_used::delivers(lib, l.amount)),
+            duffs: (e.lock.as_ref().filter(|_| !e.unsure))
+                .and_then(|l| shield_used::delivers(lib, l.amount)),
             state,
         })
         .collect())
@@ -1191,11 +1329,11 @@ pub(super) async fn warned(
     session: &NetworkSession,
     wallet: WalletId,
     lib: &impl ShieldedLib,
-    to: &str,
+    to: Option<&str>,
     payee: Option<&ShieldPayee>,
     txids: &[String],
 ) -> Result<(), ShieldedError> {
-    let person = person(lib, to, payee)?;
+    let person = person(lib.network(), to, payee)?;
     // Whoever records an arrival, a refusal or an answer holds it too.
     let held = pool::wallet_lock(session, wallet);
     let _held = held.lock().await;
@@ -1207,7 +1345,8 @@ pub(super) async fn warned(
     let rows = lib.shield_locks().await;
     let left = remaining_of(session, wallet, LockKindId::Shielded).await?;
     let open: Vec<Txid> = (to_person(session, &marks, &payments, &person).into_iter())
-        .map(|(p, _)| p)
+        .filter(|theirs| !theirs.unsure)
+        .map(|theirs| theirs.payment)
         .filter(|p| txids.contains(&p.txid.to_string()))
         .filter(|p| !refused(p, &rows, &left, &marks))
         .filter(|p| marks.get(&tell_key(p.txid)).is_none_or(|tell| tell == TELL))
@@ -1233,7 +1372,7 @@ async fn looked(
         earlier(session, wallet, lib, person, accepted, until)
     })
     .await?;
-    open.retain(|e| e.sent || person.identity.is_some());
+    open.retain(|e| e.sent || person.identity.is_some() && !e.unsure);
     let found = look(session, wallet, lib, &open, false, until).await;
     Ok(open.into_iter().zip(found).collect())
 }
@@ -1252,12 +1391,14 @@ async fn in_time<T>(
 }
 
 fn person(
-    lib: &impl ShieldedLib,
-    to: &str,
+    network: Network,
+    to: Option<&str>,
     payee: Option<&ShieldPayee>,
 ) -> Result<Person, ShieldedError> {
     Ok(Person {
-        address: pool::shielded_address(lib.network(), to)?,
+        address: to
+            .map(|to| pool::shielded_address(network, to))
+            .transpose()?,
         identity: payee.map(|p| p.identity.clone()),
     })
 }
@@ -1276,13 +1417,25 @@ pub(super) async fn admit(
     accepted: &[Txid],
     core: bool,
 ) -> Result<(), ShieldedError> {
-    let person = person(lib, to, payee)?;
+    let person = person(lib.network(), Some(to), payee)?;
+    admit_to(session, wallet, lib, &person, accepted, core).await
+}
+
+/// [`admit`], where whom it is to is known.
+async fn admit_to(
+    session: &NetworkSession,
+    wallet: WalletId,
+    lib: &impl ShieldedLib,
+    person: &Person,
+    accepted: &[Txid],
+    core: bool,
+) -> Result<(), ShieldedError> {
     if !session.leases.journal_ready() {
         return Err(pool::journal_unread(session));
     }
     // Before the look; without it nothing goes.
     mark_to_tell(session, wallet, accepted, TELL).await?;
-    let open = looked(session, wallet, lib, &person, accepted).await?;
+    let open = looked(session, wallet, lib, person, accepted).await?;
     let warned = |e: &Earlier| accepted.contains(&e.at.txid);
     let refused = (open.iter()).filter_map(|(e, found)| {
         let txid = e.at.txid.to_string();
@@ -1291,6 +1444,11 @@ pub(super) async fn admit(
             // The user was told that it hadn't, or might not.
             Found::Arrived => {
                 (e.doubted || warned(e)).then_some((0, ShieldedError::EarlierArrived { txid }))
+            }
+            Found::Unused | Found::Unchecked if e.is_ended(*found) => None,
+            Found::Used | Found::Unused | Found::Unchecked if e.unsure => {
+                let asks = !warned(e) && !(*found == Found::Used && answer.is_some());
+                asks.then_some((3, ShieldedError::EarlierOpen { txid }))
             }
             Found::Unchecked => Some((1, ShieldedError::EarlierUnchecked { txid })),
             Found::Used => {
@@ -1318,12 +1476,322 @@ pub(super) async fn admit(
         return Err(refusal);
     }
     if core
-        && (open.iter()).any(|(e, found)| *found == Found::Used && e.answer().is_some())
+        && (open.iter())
+            .any(|(e, found)| *found == Found::Used && !e.unsure && e.answer().is_some())
         && pool::spend_pending(session, wallet, lib).await?
     {
         return Err(ShieldedError::SpendPending);
     }
     Ok(())
+}
+
+/// Whom a payment to another address than a Shielded one is to, where the app
+/// knows it: a username's Dash or Platform address, or a contact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownPayee {
+    /// Base58 identity id, whichever username they were found by.
+    pub identity: String,
+    /// The Shielded address they publish, where it was read.
+    pub shielded: Option<String>,
+}
+
+/// [`KnownPayee`], parsed, with the earlier payments to them that the user was
+/// warned of (`accept_earlier`, by lock).
+pub(crate) struct Payee {
+    person: Person,
+    accepted: Vec<Txid>,
+}
+
+impl KnownPayee {
+    /// `identity`, of whom nothing else is known.
+    pub(crate) fn of(identity: &str) -> Self {
+        Self {
+            identity: identity.to_owned(),
+            shielded: None,
+        }
+    }
+
+    pub(crate) fn parse(
+        &self,
+        session: &NetworkSession,
+        accept_earlier: &[String],
+    ) -> Result<Payee, PlatformError> {
+        let valid = super::shielded::ShieldPayee {
+            identity: self.identity.clone(),
+            username: None,
+        };
+        if !valid.valid() {
+            return Err(pool::invalid("payee is not a valid identity"));
+        }
+        let network = session.vault.network();
+        let address = (self.shielded.as_deref())
+            .map(|to| pool::shielded_address(network, to))
+            .transpose()
+            .map_err(|_| pool::invalid("payee's Shielded address is not one"))?;
+        Ok(Payee {
+            person: Person {
+                address,
+                identity: Some(self.identity.clone()),
+            },
+            accepted: super::shielded::accepted(accept_earlier)?,
+        })
+    }
+}
+
+/// A payment [`admit_payee`] let go: until it is dropped, no payment to a
+/// Shielded address of the wallet's starts, so that none of them opens between
+/// the look and what it was for.
+#[derive(Default)]
+pub(crate) struct Admitted {
+    _held: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+/// [`admit`] for a payment to any other address of `payee`, from any balance.
+/// Only an earlier payment to them that is open, or whose arrival they are
+/// still to be told of, asks for more than one read of `app.sqlite`; a wallet
+/// that never paid a Shielded address from the Dash wallet asks for none.
+///
+/// While the wallet's record of its payments is still being read this waits,
+/// no longer than [`LOOK`]. Where it can't be read, the payment is refused, as
+/// one to a Shielded address is.
+pub(crate) async fn admit_payee(
+    session: &Arc<NetworkSession>,
+    wallet: WalletId,
+    payee: Payee,
+) -> Result<Admitted, ShieldedError> {
+    let until = Instant::now() + LOOK;
+    if !needs_look(session, wallet, &payee, until).await? {
+        return Ok(Admitted::default());
+    }
+    pool::on_pool(session, wallet, move |session, lib| async move {
+        admit_held(&session, wallet, &lib, &payee, until).await
+    })
+    .await
+}
+
+/// Whether a payment to `payee` needs a look ([`asks`]), once the wallet's
+/// record of its payments is read; an error where it can't be.
+async fn needs_look(
+    session: &NetworkSession,
+    wallet: WalletId,
+    payee: &Payee,
+    until: Instant,
+) -> Result<bool, ShieldedError> {
+    while !session.leases.journal_ready() {
+        if !session.leases.journal_loading() {
+            let txid = String::new();
+            return Err(ShieldedError::EarlierUnchecked { txid });
+        }
+        if Instant::now() >= until {
+            return Err(pool::journal_unread(session));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    asks(session, wallet, payee).await
+}
+
+/// [`admit_payee`] for a payment from the Shielded balance, whose caller holds
+/// the wallet's shielded lock.
+pub(crate) async fn admit_under_lock(
+    session: &NetworkSession,
+    wallet: WalletId,
+    lib: &impl ShieldedLib,
+    payee: &Payee,
+) -> Result<(), ShieldedError> {
+    if !needs_look(session, wallet, payee, Instant::now() + LOOK).await? {
+        return Ok(());
+    }
+    admit_to(session, wallet, lib, &payee.person, &payee.accepted, false).await
+}
+
+/// [`admit_payee`] once a look is needed: under the wallet's shielded lock,
+/// which goes with the answer.
+pub(super) async fn admit_held(
+    session: &NetworkSession,
+    wallet: WalletId,
+    lib: &impl ShieldedLib,
+    payee: &Payee,
+    until: Instant,
+) -> Result<Admitted, ShieldedError> {
+    let held = in_time(until, "", async {
+        Ok(turn_after(session, wallet, &payee.person).await)
+    })
+    .await?;
+    admit_to(session, wallet, lib, &payee.person, &payee.accepted, false).await?;
+    Ok(Admitted { _held: Some(held) })
+}
+
+/// Tests: the wallet paid `identity` at a Shielded address, it arrived, and
+/// that is still to be told.
+#[cfg(test)]
+pub(crate) async fn arrived_untold(
+    session: &NetworkSession,
+    wallet: WalletId,
+    identity: &str,
+) -> Txid {
+    let (step, txid) = ("shield/pay-ab/funding", Txid::from_byte_array([0xab; 32]));
+    session.leases.signed_here(wallet, step, txid);
+    let payee = ShieldPayee {
+        identity: identity.to_owned(),
+        username: None,
+    };
+    let payee = serde_json::to_string(&payee).unwrap();
+    let marks = [
+        (pool::payee_key(step), payee),
+        (tell_key(txid), TELL.to_owned()),
+    ];
+    let stored = session.appdb_op(move |db| {
+        for (key, value) in &marks {
+            db.set_setting_durable(&scope(wallet), key, Some(value))?;
+        }
+        Ok(())
+    });
+    stored.await.unwrap();
+    let settled = dw_appdb::dispatch::TopUpSettled::Applied;
+    (session.leases.settle_top_up(wallet, txid, settled).await).unwrap();
+    txid
+}
+
+/// Whether something of the wallet's own records asks for a look before a
+/// payment to `payee`, as far as they say without one; an error where they
+/// don't read. True for a payment to them that is being made.
+pub(super) async fn asks(
+    session: &NetworkSession,
+    wallet: WalletId,
+    payee: &Payee,
+) -> Result<bool, ShieldedError> {
+    if is_being_made(session, wallet, &payee.person) {
+        return Ok(true);
+    }
+    let payments = session.leases.shield_payments(wallet);
+    if payments.is_empty() {
+        return Ok(false);
+    }
+    let marks = marks(session, wallet).await.map_err(|error| {
+        tracing::warn!(%error, "the marks of payments can't be read");
+        ShieldedError::EarlierUnchecked {
+            txid: String::new(),
+        }
+    })?;
+    let theirs = to_person(session, &marks, &payments, &payee.person);
+    if theirs.is_empty() {
+        return Ok(false);
+    }
+    // Unread, each of them may be open.
+    let settled = (session.leases.top_ups_settled(wallet).await).unwrap_or_default();
+    Ok(theirs.iter().any(|Theirs { payment: p, .. }| {
+        let told = |key: &str| marks.get(key).map(String::as_str);
+        !arrived(&p.txid, &settled, &marks)
+            || is_doubted(told(&tell_key(p.txid)), told(&said_key(p.txid)))
+            || payee.accepted.contains(&p.txid)
+    }))
+}
+
+/// Whom the payment to a Shielded address that the wallet is making is to.
+pub(crate) struct Shielding {
+    address: Option<OrchardAddress>,
+    identity: Option<String>,
+}
+
+impl Shielding {
+    fn is_to(&self, person: &Person) -> bool {
+        (self.address.is_some() && self.address == person.address)
+            || (self.identity.is_some() && self.identity == person.identity)
+    }
+}
+
+fn is_being_made(session: &NetworkSession, wallet: WalletId, person: &Person) -> bool {
+    let all = (session.platform.shielding.lock()).unwrap_or_else(PoisonError::into_inner);
+    all.get(&wallet)
+        .is_some_and(|made| made.iter().any(|(_, to)| to.is_to(person)))
+}
+
+/// The wallet's shielded lock, once no payment to `person` waits for it: that
+/// one was started first, and may still wait for something else before.
+async fn turn_after(
+    session: &NetworkSession,
+    wallet: WalletId,
+    person: &Person,
+) -> tokio::sync::OwnedMutexGuard<()> {
+    loop {
+        let held = pool::wallet_lock(session, wallet).lock_owned().await;
+        if !is_being_made(session, wallet, person) {
+            return held;
+        }
+        drop(held);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Says that the wallet makes a payment to `to`, until this is dropped: it
+/// waits for the wallet's lock or is under it, but in no record before it is
+/// signed.
+pub(super) struct Makes<'a>(&'a NetworkSession, WalletId, u64);
+
+impl<'a> Makes<'a> {
+    pub(super) fn to(
+        session: &'a NetworkSession,
+        wallet: WalletId,
+        to: &str,
+        payee: Option<&ShieldPayee>,
+    ) -> Self {
+        let to = Shielding {
+            address: pool::shielded_address(session.vault.network(), to).ok(),
+            identity: payee.map(|p| p.identity.clone()),
+        };
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        (session
+            .platform
+            .shielding
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner))
+        .entry(wallet)
+        .or_default()
+        .push((id, to));
+        Self(session, wallet, id)
+    }
+}
+
+impl Drop for Makes<'_> {
+    fn drop(&mut self) {
+        let mut all = (self.0.platform.shielding.lock()).unwrap_or_else(PoisonError::into_inner);
+        if let Some(made) = all.get_mut(&self.1) {
+            made.retain(|(id, _)| *id != self.2);
+            if made.is_empty() {
+                all.remove(&self.1);
+            }
+        }
+    }
+}
+
+/// The payment past the warning of those `payee` names went out ([`went`]).
+pub(crate) async fn payee_paid(session: &NetworkSession, wallet: WalletId, accepted: &[Txid]) {
+    if !accepted.is_empty() {
+        went(session, wallet, accepted).await;
+    }
+}
+
+impl Payee {
+    /// The contact `identity`, as `given` where the host named them.
+    pub(crate) fn contact(
+        session: &NetworkSession,
+        identity: &str,
+        given: Option<&KnownPayee>,
+        accept_earlier: &[String],
+    ) -> Result<Self, PlatformError> {
+        let Some(given) = given else {
+            return KnownPayee::of(identity).parse(session, accept_earlier);
+        };
+        if given.identity != identity {
+            return Err(pool::invalid("payee is not the contact that is paid"));
+        }
+        given.parse(session, accept_earlier)
+    }
+
+    pub(crate) fn accepted(&self) -> &[Txid] {
+        &self.accepted
+    }
 }
 
 /// Keeps what the user says of the payment by lock `txid`: after a look of
@@ -1357,9 +1825,14 @@ pub(super) async fn answer(
     if lib.recorded_settled().await?.contains(&txid) {
         return Ok(shown(session, wallet, txid, arrived).await);
     }
-    let address = pool::payment_recipient(session, wallet, txid)
-        .await?
-        .ok_or_else(|| pool::invalid("no payment of the wallet has that txid"))?;
+    // Without an address nobody is named: `txid` alone picks it out below.
+    let address = match pool::lock_recipient(session, wallet, txid).await? {
+        Recipient::Own => {
+            return Err(pool::invalid("no payment of the wallet has that txid").into());
+        }
+        Recipient::Other(address) => Some(address),
+        Recipient::Lost => None,
+    };
     let person = Person {
         address,
         identity: None,
@@ -1373,9 +1846,23 @@ pub(super) async fn answer(
     .filter(|e| e.at.txid == txid)
     .collect();
     match look(session, wallet, lib, &open, true, until).await.first() {
-        // Without one: its note was linked, and only the settling is missing.
-        Some(Found::Arrived) | None => return Ok(shown(session, wallet, txid, arrived).await),
+        Some(Found::Arrived) => return Ok(shown(session, wallet, txid, arrived).await),
+        // Its note was linked, and only the settling is missing.
+        None if person.address.is_some() || is_arrived(session, wallet, lib, txid).await? => {
+            return Ok(shown(session, wallet, txid, arrived).await);
+        }
+        None => {
+            return Err(ShieldedError::EarlierUnchecked {
+                txid: txid.to_string(),
+            });
+        }
         Some(Found::Used) => {}
+        // Nothing can finish it, so only the user can end what is asked of it.
+        // That it arrived is refused while its Dash is unused.
+        Some(Found::Unused) if person.address.is_none() && !arrived => {
+            keep(session, wallet, txid, arrived, false).await?;
+            return Ok(PaymentArrival::Said);
+        }
         Some(Found::Unused | Found::Refused) => {
             return Err(ShieldedError::EarlierOpen {
                 txid: txid.to_string(),
@@ -1387,7 +1874,7 @@ pub(super) async fn answer(
             });
         }
     }
-    keep(session, wallet, txid, arrived).await?;
+    keep(session, wallet, txid, arrived, true).await?;
     tracing::info!(%txid, arrived, "the user said whether a payment arrived");
     Ok(PaymentArrival::Said)
 }
@@ -1411,11 +1898,11 @@ async fn shown(
     }
     seen(session, wallet, txid).await;
     let said = session
-        .appdb_op(move |db| db.setting(&scope(wallet), &said_key(txid)))
+        .appdb_op(move |db| db.setting_lossy(&scope(wallet), &said_key(txid)))
         .await;
     let said = said.ok().and_then(|said| try_said(said.as_deref()).ok());
     let stands = said.is_some_and(|said| said.last().is_none_or(|said| said.arrived));
-    if !stands && let Err(error) = keep(session, wallet, txid, true).await {
+    if !stands && let Err(error) = keep(session, wallet, txid, true, true).await {
         tracing::warn!(%txid, %error, "that a payment arrived could not be kept");
     }
     PaymentArrival::Shown
@@ -1427,6 +1914,7 @@ async fn keep(
     wallet: WalletId,
     txid: Txid,
     arrived: bool,
+    used: bool,
 ) -> Result<(), PlatformError> {
     let at = session.leases.release_time();
     let of = (session.data_dir().to_owned(), wallet);
@@ -1434,15 +1922,17 @@ async fn keep(
         .appdb_op(move |db| {
             let mut all = unstored();
             let (scope, key) = (scope(wallet), said_key(txid));
-            let mut said = read_said(db.setting(&scope, &key)?.as_deref());
+            let mut said = read_said(db.setting_lossy(&scope, &key)?.as_deref());
             said.push(PaymentAnswer { arrived, at });
             let said = serde_json::to_string(&said).unwrap_or_default();
-            // `used` with it: an answer stands only of a payment proved used.
-            db.set_scoped_settings_durable(&[
-                (&scope, &key, Some(&said)),
-                (&scope, &shield_used::used_key(txid), Some("1")),
-                (&scope, &tell_key(txid), None),
-            ])?;
+            // `used` with it: else an answer stands only of a payment proved
+            // used.
+            let (used_key, tell_key) = (shield_used::used_key(txid), tell_key(txid));
+            let mut marks = vec![(&*scope, &*key, Some(&*said)), (&scope, &tell_key, None)];
+            if used {
+                marks.push((&scope, &used_key, Some("1")));
+            }
+            db.set_scoped_settings_durable(&marks)?;
             if let Some(kept) = all.get_mut(&of) {
                 kept.remove(&txid);
             }
@@ -1452,6 +1942,21 @@ async fn keep(
         .map_err(PlatformError::from)
 }
 
+/// Whether the user answered for the payment by lock `txid`, also where what
+/// they said does not read.
+pub(super) async fn is_answered(
+    session: &NetworkSession,
+    wallet: WalletId,
+    txid: Txid,
+) -> Result<bool, PlatformError> {
+    let kept = session
+        .appdb_op(move |db| db.settings_with_prefix_lossy(&scope(wallet), &said_key(txid)))
+        .await?;
+    Ok(kept.iter().any(|(_, said)| {
+        try_said(said.as_deref()).map_or(true, |said| !said.is_empty()) || said.is_none()
+    }))
+}
+
 /// The last answer of the payment by lock `txid`, for its status.
 pub(super) async fn said_of(
     session: &NetworkSession,
@@ -1459,7 +1964,7 @@ pub(super) async fn said_of(
     txid: Txid,
 ) -> Option<PaymentAnswer> {
     let kept = session
-        .appdb_op(move |db| db.setting(&scope(wallet), &said_key(txid)))
+        .appdb_op(move |db| db.setting_lossy(&scope(wallet), &said_key(txid)))
         .await;
     match kept {
         Ok(kept) => read_said(kept.as_deref()).pop(),

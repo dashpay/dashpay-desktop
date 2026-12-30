@@ -6245,6 +6245,8 @@
   "pay.shielded.memoTooLong": "メモが長すぎます。",
   "pay.shielded.oneRecipient": "シールドの送金先は一度に一人までです。シールド残高から送金するには、ほかの受取人を取り除いてください。",
   "pay.shielded.title": "シールド残高から送金",
+  "pay.shieldedMissing.alone": "シールド残高を確認できませんでした。",
+  "pay.shieldedMissing.choose": "シールド残高を確認できませんでした。シールド残高を使わずに{name}さんに支払うには、「{from}」で「{balance}」を選んでください。",
   "pay.status.settledUnknown.text": "この支払いと、同じPlatformアドレスからの別の支払いのうち、完了したのは一方だけです。再度支払う前に、受取人に支払われたかどうかを確認してください。",
   "pay.status.settledUnknown.title": "別の支払いか移動で確定",
   "pay.sync.checking": "ウォレットは保存済みのブロックを確認しています。数分かかることがあります。完了後、この支払いを送金できます。",

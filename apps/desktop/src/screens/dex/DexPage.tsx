@@ -304,7 +304,7 @@ function useDexSellDraft(walletId: string, locked: boolean, reviewed: ReviewedSe
 
 /** The deposit of the reviewed quote, with the memo it carries. */
 export function sellSpec({ depositAddress, amountDuffs, memo }: Pick<ReviewedSell, "depositAddress" | "amountDuffs" | "memo">): DraftSpec | null {
-  const spec = draftSpec({ address: depositAddress, amount: amountDuffs, subtractFeeFromAmount: false, label: "Dash DEX", message: null }, DEFAULT_ADVANCED);
+  const spec = draftSpec({ address: depositAddress, amount: amountDuffs, subtractFeeFromAmount: false, label: "Dash DEX", message: null }, null, DEFAULT_ADVANCED);
   return spec && (memo ? { ...spec, memo } : spec);
 }
 

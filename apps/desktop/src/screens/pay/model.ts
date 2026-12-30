@@ -777,8 +777,9 @@ export type Outcome =
   | { kind: "unknown"; text: string; retry: false; txid: string; amount: number; fee: number; note?: string; waits?: boolean }
   | { kind: "unknown"; text: string; retry: boolean; txid: string; draft: number; prepared: number; amount: number; fee: number; note?: string; waits?: boolean }
   /** `review`: what the review showed changed before it was signed; Review again opens it with a new estimate.
-   * `error`: the engine's refusal, shown under Details (B-29). `moved`: Dash moved for it from another balance. */
-  | { kind: "failed"; text: string; review?: true; error?: string; moved?: true };
+   * `error`: the engine's refusal, shown under Details (B-29). `moved`: Dash moved for it from another balance.
+   * `earlier`: an earlier payment to them is in its way, which Review looks at anew; `arrived`: that one did, after all. */
+  | { kind: "failed"; text: string; review?: true; error?: string; moved?: true; earlier?: { arrived: string | null } };
 
 function lazyOutcomeText<T extends { text: string }>(outcome: T, read: () => string): T {
   Object.defineProperty(outcome, "text", { enumerable: true, configurable: false, get: read });

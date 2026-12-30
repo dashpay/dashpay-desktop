@@ -328,7 +328,7 @@ export function PendingTransfersPart({ walletId, network, pool, onFinishing }: {
                 {pendingText(fmt.duffs(p.duffs))}
               </bdi>
             )}
-            {(p.state === "needsUser" || (p.recipient && p.state === "pending")) && !p.recipientUnavailable && (
+            {(p.state === "needsUser" || (p.recipient && p.state === "pending")) && !p.recipientUnavailable && !p.said && (
               <DashButton variant="tintedBlue" size="small" className="asks-network" data-testid="pending-finish" arm busy={busy} disabled={busy || why !== null} why={why} onClick={() => finishOwn(p)}>
                 <span>{p.recipient ? t("pay.route.card.finish") : S.card.finish}</span>
               </DashButton>
@@ -493,8 +493,8 @@ export function TransferAttention({ walletId, network }: { walletId: string; net
       text: named === undefined ? tr("transfer.shielded.unrecorded.title") : tr.rich(ATTENTION[p.state](p.kind), { amount: amountOf(named) }),
       action: p.state === "failed" ? t("transfer.pending.tryAgain") : p.state === "checking" ? S.card.checkAgain : S.card.finish,
       busy,
-      disabled: busy || why !== null || p.recipientUnavailable === true,
-      why: p.recipientUnavailable ? t("pay.route.recipientUnavailable") : why,
+      disabled: busy || why !== null || p.recipientUnavailable === true || !!p.said,
+      why: p.recipientUnavailable ? t("pay.route.recipientUnavailable") : p.said ? t("pay.earlier.saidNotArrived") : why,
       run: () => void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, { shielded, fund, finisher }, (now) => pendingWords(now, clear.duffs))),
     });
   }

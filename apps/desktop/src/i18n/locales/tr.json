@@ -6245,6 +6245,8 @@
   "pay.shielded.memoTooLong": "Memo çok uzun.",
   "pay.shielded.oneRecipient": "Korumalı bakiyeden aynı anda tek alıcıya gönderilir. Korumalı bakiyeden göndermek için diğerlerini kaldırın.",
   "pay.shielded.title": "Korumalı bakiyeden gönder",
+  "pay.shieldedMissing.alone": "Korumalı bakiyeniz kontrol edilemedi.",
+  "pay.shieldedMissing.choose": "Korumalı bakiyeniz kontrol edilemedi. {name} adlı kişiye bu bakiye olmadan ödeme yapmak için “{from}” alanında “{balance}” seçin.",
   "pay.status.settledUnknown.text": "Bu ödeme ile aynı Platform adreslerinden yapılan diğerinden yalnızca biri gerçekleşti. Tekrar ödemeden önce alıcıya ödeme yapılıp yapılmadığını kontrol edin.",
   "pay.status.settledUnknown.title": "Başka bir ödeme veya taşımayla birlikte sonuçlandı",
   "pay.sync.checking": "Cüzdan kayıtlı blokları tarıyor. Bu birkaç dakika sürebilir. Bundan sonra bu ödemeyi gönderebilirsiniz.",

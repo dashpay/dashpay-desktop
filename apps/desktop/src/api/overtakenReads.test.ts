@@ -316,8 +316,9 @@ describe("a payment that opened during the first read", () => {
     of = READS[1];
     payTo = "yTo";
     await show("w1");
+    // The first look waits for no status.
+    expect(looks).toHaveLength(1);
     for (const open of [1, 2, 3]) await changed("w1", open);
-    expect(looks).toEqual([]);
     await land(0);
     expect(looks).toHaveLength(1);
     await land(1);
