@@ -263,6 +263,22 @@ test("offline consent cannot submit a stale quote and still revokes the grant", 
   await expect(page.getByTestId("mn-withdraw")).toHaveCount(0);
 });
 
+test("going offline while the consent recheck is held never submits a withdrawal", async ({ page }) => {
+  await open(page, "light");
+  await pending(page, "refused");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await page.getByTestId("mn-withdraw-max").click();
+  await page.getByTestId("mn-withdraw-next").click();
+  await page.getByTestId("mn-withdraw-passphrase").fill(FIXTURE_PASSPHRASE);
+  const release = await page.evaluateHandle(() => window.__dwFixture!.hold("mn_withdrawal_quote"));
+  await page.getByTestId("mn-withdraw-send").click();
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.includes("mn_withdrawal_quote"))).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  await release.evaluate((resume) => resume());
+  await expect(page.getByTestId("mn-withdraw")).toContainText("Review them again");
+  expect(await page.evaluate(() => window.__dwFixture!.calls)).not.toContain("mn_withdraw_credits");
+});
+
 for (const theme of FUNCTIONAL_THEMES) {
   test(`a held registration can verify an imported payout key ${theme}`, async ({ page }) => {
     await open(page, theme, "mn-track-voting");

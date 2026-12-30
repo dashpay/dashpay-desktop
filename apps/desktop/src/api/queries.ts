@@ -17,7 +17,7 @@ import { feedSync, rawSync, readTicket, useRawSync, useShownSync } from "./syncD
 import { shieldedRead } from "../shielded/arrivals";
 import { applyOptimisticShielded, endShieldedRefresh, onOptimisticShieldedChange, shieldedEstimate, type ShieldedEstimate, optimisticShieldedMove, type OptimisticShieldedMove, type ShieldedRequest } from "../shielded/flow";
 import { hasPendingMove, isPendingPlatformCredit } from "../platform/move";
-import { heroQuietEnds, heroSync, newHeroWatch, NO_PEERS_MS, noPeersSince, watchHero, type HeroReading, type HeroSync, type HeroWatch, type PoolReading } from "../format/homeBalance";
+import { heroQuietEnds, heroSync, networkProofSince, newHeroWatch, NO_PEERS_MS, noPeersSince, watchHero, type HeroReading, type HeroSync, type HeroWatch, type NetworkEvidence, type PoolReading } from "../format/homeBalance";
 import { readUnowned, type UnownedRead } from "../dashpay/ownAddresses";
 import { pendingCoreDuffs } from "../format/spendable";
 import { reconcileLockReport } from "./lockReport";
@@ -954,6 +954,9 @@ export function useSyncStatus() {
   // not a hold that keeps `caughtUp` true for a new block. It comes from the store an event feeds,
   // so it is the event's reading even while the read that follows is out or has failed.
   const raw = useRawSync(b) ?? query.data;
+  useEffect(() => {
+    if (raw !== undefined) observeNetworkEvidence(b, raw);
+  }, [b, raw]);
   if (raw === undefined) return { ...query, raw: undefined as SyncStatus | undefined };
   return { ...query, data: shown ?? raw, raw };
 }
@@ -1038,23 +1041,76 @@ export function useWalletCatchUp(walletId: string) {
 // Whether the device is online, heard from the window's start: a change before a screen that reads
 // it mounts is not lost.
 let deviceOnline = typeof navigator === "undefined" || navigator.onLine !== false;
-const onlineListeners = new Set<() => void>();
+const deviceListeners = new Set<() => void>();
+const networkListeners = new Set<() => void>();
+let networkOnline = device.info.mobile ? true : deviceOnline;
+let networkGeneration = 0;
+const networkRuns = new WeakMap<object, { generation: number; last: NetworkEvidence; proven: boolean }>();
+const networkLast = new WeakMap<object, NetworkEvidence>();
 if (typeof window !== "undefined") {
   const heard = (online: boolean) => () => {
     deviceOnline = online;
-    for (const l of onlineListeners) l();
+    networkGeneration += 1;
+    networkOnline = device.info.mobile ? true : online;
+    for (const l of deviceListeners) l();
+    for (const l of networkListeners) l();
   };
   window.addEventListener("online", heard(true));
   window.addEventListener("offline", heard(false));
 }
-const subscribeOnline = (l: () => void) => {
-  onlineListeners.add(l);
-  return () => void onlineListeners.delete(l);
+const subscribeNetwork = (l: () => void) => {
+  networkListeners.add(l);
+  return () => void networkListeners.delete(l);
 };
 
-/** The device is offline, or SPV has run with no peer for `NO_PEERS_MS`. */
+const subscribeDevice = (l: () => void) => {
+  deviceListeners.add(l);
+  return () => void deviceListeners.delete(l);
+};
+
+function setNetworkOnline(online: boolean) {
+  if (networkOnline === online) return;
+  networkOnline = online;
+  for (const l of networkListeners) l();
+}
+
+/** The system's online state, corrected when sync proves that the web view's monitor is stale. */
+export function useNetworkOnline(): boolean {
+  return useSyncExternalStore(subscribeNetwork, () => networkOnline, () => true);
+}
+
+export function isNetworkOnline(): boolean {
+  return networkOnline;
+}
+
+function observeNetworkEvidence(owner: object, sync: SyncStatus) {
+  const evidence = { running: sync.running, connectedPeers: sync.connectedPeers, tipHeight: sync.tipHeight };
+  const previous = networkLast.get(owner);
+  networkLast.set(owner, evidence);
+  if (device.info.mobile || deviceOnline) {
+    networkRuns.delete(owner);
+    if (deviceOnline && !device.info.mobile) setNetworkOnline(true);
+    return;
+  }
+  const run = networkRuns.get(owner);
+  if (!run || run.generation !== networkGeneration) {
+    const next = { generation: networkGeneration, last: evidence, proven: previous ? networkProofSince(previous, evidence) : false };
+    networkRuns.set(owner, next);
+    if (next.proven) setNetworkOnline(true);
+    return;
+  }
+  if (!run.proven && networkProofSince(run.last, evidence)) {
+    run.proven = true;
+    setNetworkOnline(true);
+  }
+  run.last = evidence;
+}
+
+/** The device is offline without sync proof, or SPV has run with no peer for `NO_PEERS_MS`. */
 export function useNoConnection(sync: SyncStatus | null | undefined): boolean {
-  const online = useSyncExternalStore(subscribeOnline, () => deviceOnline, () => true);
+  const systemOnline = useSyncExternalStore(subscribeDevice, () => deviceOnline, () => true);
+  const correctedOnline = useNetworkOnline();
+  const online = device.info.mobile ? systemOnline : correctedOnline;
   const since = useRef<number | null>(null);
   const now = Date.now();
   since.current = noPeersSince(sync, since.current, now);
