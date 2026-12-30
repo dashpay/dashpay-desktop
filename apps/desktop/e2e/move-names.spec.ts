@@ -38,7 +38,7 @@ for (const theme of THEMES)
       if (["Shield", "Unshield", "Top Up", "Withdraw"].includes(name)) await expect(row.locator(".chip", { hasText: /Shielded|Platform/ })).toHaveCount(0);
       // A lock's figure is what arrived where it went; an identity's top-up shows what was locked for it.
       const moved = { "11": "4.998", "13": "0.9994", "14": "0.20" }[n];
-      if (moved) await expect(row.locator(".tx-row-amount")).toHaveText(new RegExp(`^\u2066?${moved.replace(".", "\\.")}`));
+      if (moved) await expect(row.locator(".tx-row-amount")).toHaveAttribute("title", new RegExp(`^\u2066?${moved.replace(".", "\\.")}`));
     }
     await expect(page.getByTestId("tx-list")).not.toContainText(/internal transfer/i);
     for (const [n, name, icon, sign] of NAMES) {

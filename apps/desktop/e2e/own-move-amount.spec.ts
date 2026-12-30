@@ -34,7 +34,7 @@ for (const theme of THEMES) {
       window.__dwFixture!.release("shielded_history");
       window.__dwFixture!.release("platform_activity");
     });
-    for (const move of MOVES) await expect(row(page, move.txid).locator(".tx-row-amount")).toContainText(move.arrived);
+    for (const move of MOVES) await expect(row(page, move.txid).locator(".tx-row-amount")).toHaveAttribute("title", new RegExp(`^\u2066?${move.arrived.replace(".", "\\.")}`));
     await expect(page.getByTestId("tx-amount-placeholder")).toHaveCount(0);
     expect((await row(page, MOVES[0].txid).boundingBox())!.height).toBe(height);
     expect(errors).toEqual([]);
