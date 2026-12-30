@@ -2170,6 +2170,22 @@ fn an_activity_read_in_flight_keeps_the_apply_out() {
     counted_once(&w, estimate(), false);
 }
 
+/// A close does not cut the activity read short while a fund is pending
+/// (#3242).
+#[test]
+fn a_pending_fund_is_unsettled_until_it_is_done() {
+    let (w, lib) = fund_world();
+    let outpoint = own_open_fund(&w.f, &lib);
+    let unsettled = || {
+        let fund = fund_record(&w.f, outpoint.txid).unwrap();
+        platform_moves::unsettled(&[], &[fund], &[])
+    };
+    assert!(unsettled());
+    lib.answer(Answer::Done(Some(estimate())));
+    resume_of(&w.f, &lib, outpoint).unwrap();
+    assert!(!unsettled());
+}
+
 /// The list joins the kinds read and names the ones that were not; only
 /// with none read is it refused.
 #[test]
