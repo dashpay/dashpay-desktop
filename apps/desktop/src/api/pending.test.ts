@@ -40,7 +40,7 @@ describe("Core Max held-coin reasons", () => {
 
   it("uses the reserved-coins message for reservations", () => {
     expect(coreMaxRefusal(error("reserved"), true, String)).toContain("unfinished");
-    expect(coreMaxRefusal(error("reserved"), false, String)).toContain("unfinished");
+    expect(coreMaxRefusal(error("reserved"), false, String)).toBeNull();
   });
 
   it("explains masternode-held coins without offering an unlock", () => {

@@ -788,7 +788,10 @@ fn coins_of_reports_the_hold_that_blocks_max() {
         classify(denomination, Some("m/44'/1'/0'/0/1"), false),
         Some(MaxHeldReason::Denomination)
     );
-    assert_eq!(classify(coin(), None, false), Some(MaxHeldReason::Unavailable));
+    assert_eq!(
+        classify(coin(), None, false),
+        Some(MaxHeldReason::Unavailable)
+    );
     let mut unavailable = coin();
     unavailable.excluded = Some(crate::ExclusionReason::PendingUnproven);
     assert_eq!(
@@ -800,9 +803,16 @@ fn coins_of_reports_the_hold_that_blocks_max() {
     arriving.counted_denomination = true;
     let read = classify(arriving, Some("m/44'/1'/0'/0/1"), false);
     assert_eq!(read, None, "arriving coins do not block Max");
+    let mut collateral = coin();
+    collateral.user_locked = true;
+    assert_eq!(
+        classify(collateral, Some("m/44'/1'/0'/0/1"), true),
+        Some(MaxHeldReason::Masternode)
+    );
     assert_eq!(
         classify(coin(), Some("m/44'/1'/0'/0/1"), true),
-        Some(MaxHeldReason::Masternode)
+        None,
+        "the reason names a hold and never adds one"
     );
 }
 
@@ -854,7 +864,7 @@ fn coins_of_priority_chooses_the_highest_priority_reason_for_each_pair() {
             coin.user_locked = true;
             coin.dust_locked = true;
         }
-        MaxHeldReason::Masternode => {}
+        MaxHeldReason::Masternode => coin.user_locked = true,
         MaxHeldReason::Reserved => coin.reserved = true,
         MaxHeldReason::Denomination => coin.counted_denomination = true,
         MaxHeldReason::Unavailable => coin.excluded = Some(crate::ExclusionReason::PendingUnproven),
@@ -880,8 +890,14 @@ fn coins_of_priority_chooses_the_highest_priority_reason_for_each_pair() {
             masternode_held.insert(low.utxo.outpoint);
         }
         let account = std::collections::HashMap::from([
-            (high.utxo.outpoint, Some(DerivationPath::from_str("m/44'/1'/0'/0/1").unwrap())),
-            (low.utxo.outpoint, Some(DerivationPath::from_str("m/44'/1'/0'/0/2").unwrap())),
+            (
+                high.utxo.outpoint,
+                Some(DerivationPath::from_str("m/44'/1'/0'/0/1").unwrap()),
+            ),
+            (
+                low.utxo.outpoint,
+                Some(DerivationPath::from_str("m/44'/1'/0'/0/2").unwrap()),
+            ),
         ]);
         let read = core_max::coins_of(
             CoinSnapshot {
@@ -896,7 +912,11 @@ fn coins_of_priority_chooses_the_highest_priority_reason_for_each_pair() {
             &Default::default(),
             dashcore::Network::Testnet,
         );
-        assert_eq!(read.held_reason, Some(higher), "{higher:?} must outrank {lower:?}");
+        assert_eq!(
+            read.held_reason,
+            Some(higher),
+            "{higher:?} must outrank {lower:?}"
+        );
     }
 }
 

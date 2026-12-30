@@ -304,7 +304,9 @@ pub(crate) fn coins_of(
         let path = (path.clone()).filter(|p| is_funding_address(p, network));
         let held_reason = if c.excluded.is_some() {
             Some(MaxHeldReason::Unavailable)
-        } else if snapshot.masternode_held.contains(&utxo.outpoint) {
+        } else if (c.user_locked || c.reserved || c.unresolved_lock)
+            && snapshot.masternode_held.contains(&utxo.outpoint)
+        {
             Some(MaxHeldReason::Masternode)
         } else if c.reserved || c.unresolved_lock {
             Some(MaxHeldReason::Reserved)
