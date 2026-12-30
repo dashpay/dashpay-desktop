@@ -73,8 +73,9 @@ identity's Master key, shows its usernames, balance and highest fee, and **Bring
   identity that gets the names and then the credits, takes one paid step for each name and one for the balance, needs
   two other keys (a Master key signs no name or credit transfer), can stop halfway, and can't pay for the new identity
   on mainnet, where registration from Platform funds is off.
-- **The identity pays**, so a wallet without any Dash can do it. The fee and its bound: `takeover_metered_bound`
-  (credit_costs.rs).
+- **The identity pays**, so a wallet without any Dash can do it. The sheet shows the most it
+  can cost, about 0.0044 DASH (`takeover_metered_bound`, credit_costs.rs). On testnet it cost 0.0010 to 0.0012 DASH
+  (2026-12-30, `tests/testnet_takeover.rs`).
 - **The other app loses it.** The sheet says so before the move. A key that Platform once saw can't be added again, so an
   identity taken from a wallet of this app never comes back to that wallet (`LeftWallet`).
 - **Contacts can't be paid from here.** Their requests stay on Platform, so the list shows them, but they point at the
