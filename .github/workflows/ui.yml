@@ -55,7 +55,8 @@ jobs:
     needs: [changes, ui-playwright-suite]
     if: ${{ always() }}
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 10
+    # In a cancelled run it ends at once without a machine and leaves no check, as "Rust tests (Linux)" does (ci.yml).
+    timeout-minutes: ${{ contains(needs.*.result, 'cancelled') && fromJSON('a cancelled run') || 10 }}
     steps:
       - name: The Playwright suite passed, or nothing here needs it
         env:

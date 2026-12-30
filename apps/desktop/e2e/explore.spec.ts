@@ -238,6 +238,23 @@ test("gift cards turn on by themselves the first time Stores opens, and no provi
   await expect(page.getByTestId("settings-gift-cards-ctx")).not.toBeChecked();
 });
 
+// The Albertsons card pays at Shaw's and a dozen other chains the directory does not have.
+test("a search for a store whose card has another brand's name finds that brand and says where the card works", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
+  await expect(page.getByTestId("sidebar-explore")).toBeVisible();
+  await page.evaluate(() => void (window.__dwFixture!.world.ctxMerchantNames = { "ctx-2": "Albertsons" }));
+  await page.getByTestId("sidebar-explore").click();
+  await page.getByTestId("explore-scope-all").click();
+  await expect(page.getByTestId("explore-my-cards")).toHaveText("My gift cards");
+  await page.getByTestId("explore-search").fill("shaws");
+  const rows = page.getByTestId("explore-merchant-row");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Albertsons");
+  await expect(rows).toContainText("Card works at Shaw's");
+  await rows.click();
+  await expect(page.getByTestId("gift-also-at")).toContainText("Safeway, Vons, Jewel-Osco, Shaw's");
+});
+
 // DW_EXPLORE_SHOTS=<dir> writes each state at 1280×820 to <dir>/<theme>/NN-name.png.
 const SHOTS = process.env.DW_EXPLORE_SHOTS;
 for (const theme of THEMES) {

@@ -3,7 +3,7 @@
 // files as they are (type stripping); no other dependency.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { closeSync, openSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { assertCaptureAllowed } from "./flow-secrets.ts";
 
@@ -32,6 +32,46 @@ export async function poll<T>(ms: number, what: string, probe: () => Promise<T |
 }
 
 export const tid = (id: string) => `[data-testid="${id}"]`;
+
+/** Which of `buttons` reads `text` and is still free, or -1. A recovery phrase can have the same word twice; the button
+ * already used stays, switched off. Runs in the page (serialised), so it uses nothing from outside itself. */
+export function freeButton(buttons: any[], text: string): number {
+  return buttons.findIndex((b) => !b.disabled && b.textContent.trim() === text);
+}
+
+/** Copies the app's own log to `out`, once the app has ended and before the flow looks for secrets there. */
+export function keepAppLog(root: string, out: string): void {
+  const log = join(root, "logs", "app.log");
+  if (existsSync(log)) copyFileSync(log, join(out, "app.log"));
+}
+
+/** `APP`'s processes on this run's session bus, or on any when this run has none of its own. */
+function appProcesses(): string[] {
+  const app = realpathSync(APP);
+  const bus = process.env.DBUS_SESSION_BUS_ADDRESS;
+  return readdirSync("/proc").filter((pid) => {
+    if (!/^\d+$/.test(pid)) return false;
+    try {
+      // A binary rebuilt since the app started reads as deleted.
+      if (readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, "") !== app) return false;
+      return !bus || readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`DBUS_SESSION_BUS_ADDRESS=${bus}`);
+    } catch {
+      return false; // another user's, or gone
+    }
+  });
+}
+
+/** Whether `pid` may still hold its files and its place on the bus. Of a killed process the first thread is a zombie as
+ * soon as it is done, up to a second or more before the last one closes them. */
+function running(pid: string): boolean {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const zombie = stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+    return !zombie || readdirSync(`/proc/${pid}/task`).length > 1;
+  } catch {
+    return false;
+  }
+}
 
 // ------------------------------------------------------------------ W3C WebDriver client
 
@@ -68,8 +108,7 @@ export class WebDriver {
   s = (path: string) => `/session/${this.session}${path}`;
 
   async find(css: string): Promise<string | null> {
-    const found = await this.call<Record<string, string>[]>("POST", this.s("/elements"), { using: "css selector", value: css });
-    return found[0]?.[ELEMENT] ?? null;
+    return (await this.findAll(css))[0] ?? null;
   }
 
   /** The first match of `css` once WebKitWebDriver calls it displayed. That check calls an element
@@ -82,8 +121,14 @@ export class WebDriver {
     });
   }
 
+  /** Asks again when the page redrew a match while WebKitWebDriver took it, which it calls stale. */
   async findAll(css: string): Promise<string[]> {
-    const found = await this.call<Record<string, string>[]>("POST", this.s("/elements"), { using: "css selector", value: css });
+    const found = await poll(TIMEOUT_MS, `${css} to hold still`, () =>
+      this.call<Record<string, string>[]>("POST", this.s("/elements"), { using: "css selector", value: css }).catch((e: unknown) => {
+        if (String(e).includes("stale element reference")) return undefined;
+        throw e;
+      }),
+    );
     return found.map((f) => f[ELEMENT]!);
   }
 
@@ -93,6 +138,16 @@ export class WebDriver {
 
   text = (el: string) => this.call<string>("GET", this.s(`/element/${el}/text`));
   click = (el: string) => this.call<null>("POST", this.s(`/element/${el}/click`), {});
+
+  /** Presses the first match of `css` that reads `text` and is free. Without one it stops at once, and names `what` only:
+   * the text may be a word of a recovery phrase. */
+  async pressFree(css: string, text: string, what: string): Promise<void> {
+    const at = await this.script<number>(`return (${freeButton.toString()})([...document.querySelectorAll(arguments[0])], arguments[1])`, [css, text]);
+    const el = at < 0 ? undefined : (await this.findAll(css))[at];
+    if (!el) throw new Error(`no free button for ${what}`);
+    await this.click(el);
+  }
+
   type = (el: string, text: string) => this.call<null>("POST", this.s(`/element/${el}/value`), { text });
   clear = (el: string) => this.call<null>("POST", this.s(`/element/${el}/clear`), {});
   /** Clicks the first match of `css` once it shows and has armed: a confirming action
@@ -102,7 +157,14 @@ export class WebDriver {
     await poll(TIMEOUT_MS, `${css} to arm`, async () => ((await this.call<string | null>("GET", this.s(`/element/${el}/attribute/data-arming`))) === null ? true : undefined));
     await this.click(el);
   };
-  fill = async (css: string, text: string) => void (await this.type(await this.waitFor(css), text));
+  /** Types into the first match of `css` once it takes text: a lock field is off while the app checks a passphrase. */
+  fill = async (css: string, text: string) => {
+    const el = await poll(TIMEOUT_MS, `${css} to take text`, async () => {
+      const shown = await this.waitFor(css);
+      return (await this.call<boolean>("GET", this.s(`/element/${shown}/enabled`))) ? shown : undefined;
+    });
+    await this.type(el, text);
+  };
   script = <T>(script: string, args: unknown[] = []) => this.call<T>("POST", this.s("/execute/sync"), { script, args });
   /** `script` gets a callback as its last argument and answers through it. */
   scriptAsync = <T>(script: string, args: unknown[] = []) => this.call<T>("POST", this.s("/execute/async"), { script, args });
@@ -113,7 +175,13 @@ export class WebDriver {
     writeFileSync(join(this.out, `${name}.png`), Buffer.from(png, "base64"));
   }
 
-  end = () => this.call<null>("DELETE", this.s(""));
+  /** Ends the session and waits for the app's process to end. WebKitWebDriver kills the app and answers without waiting,
+   * and a launch that meets the dying one hands its arguments to it and exits too ("could not start"). */
+  async end(): Promise<void> {
+    const apps = appProcesses();
+    await this.call<null>("DELETE", this.s(""));
+    await poll(TIMEOUT_MS, "the app's process to end", async () => (apps.some(running) ? undefined : true));
+  }
 }
 
 // ------------------------------------------------------------------ secrets into the app

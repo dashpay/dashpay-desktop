@@ -352,7 +352,7 @@ fn the_payment_and_ack_round_trip_through_the_merchant() {
     let tx = vec![0x02, 0x00, 0xde, 0xad, 0xbe, 0xef];
     let ack = tauri::async_runtime::block_on(async {
         let session = state.session().await.unwrap();
-        notify(&state, &session, &open_request, wallet.parse().unwrap(), tx.clone()).await
+        notify(&state, &session, &open_request, wallet.parse().unwrap(), &"ab".repeat(32), tx.clone()).await
     });
     assert_eq!(
         ack,
@@ -404,7 +404,7 @@ fn a_merchant_that_does_not_acknowledge_leaves_the_payment_sent() {
     for _ in 0..2 {
         let ack = tauri::async_runtime::block_on(async {
             let session = state.session().await.unwrap();
-            notify(&state, &session, &open_request, wallet.parse().unwrap(), vec![1]).await
+            notify(&state, &session, &open_request, wallet.parse().unwrap(), &"ab".repeat(32), vec![1]).await
         });
         assert_eq!(ack, Bip70Ack::NotAcknowledged);
     }
@@ -413,7 +413,7 @@ fn a_merchant_that_does_not_acknowledge_leaves_the_payment_sent() {
     no_url.request.payment_url = None;
     let ack = tauri::async_runtime::block_on(async {
         let session = state.session().await.unwrap();
-        notify(&state, &session, &no_url, wallet.parse().unwrap(), vec![1]).await
+        notify(&state, &session, &no_url, wallet.parse().unwrap(), &"ab".repeat(32), vec![1]).await
     });
     assert_eq!(ack, Bip70Ack::NoPaymentUrl);
 }
@@ -769,7 +769,7 @@ fn a_redirected_payment_post_is_not_followed() {
     for _ in 0..2 {
         let ack = tauri::async_runtime::block_on(async {
             let session = state.session().await.unwrap();
-            notify(&state, &session, &open_request, wallet.parse().unwrap(), vec![1]).await
+            notify(&state, &session, &open_request, wallet.parse().unwrap(), &"ab".repeat(32), vec![1]).await
         });
         assert_eq!(ack, Bip70Ack::NotAcknowledged);
     }

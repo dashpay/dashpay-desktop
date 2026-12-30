@@ -3,7 +3,6 @@ import type { NetworkInfo } from "../../api/generated/types";
 import { AddressLine } from "../../components/AddressLine";
 import { DashButton } from "../../components/basics";
 import { DetailRow } from "../../components/detail";
-import { useUi } from "../../app/ui";
 import { useDisplay } from "../../format/display";
 import { detailDate } from "../../format/tx";
 import { formatLocale, useT } from "../../i18n";
@@ -15,7 +14,6 @@ import type { ShieldedFlow } from "../../shielded/flow";
 export function FinishReview({ flow, network }: { flow: ShieldedFlow; network: NetworkInfo }) {
   const t = useT();
   const shown = useDisplay(network);
-  const discreet = useUi((s) => s.discreet);
   const request = flow.request?.kind === "resume" ? flow.request : null;
   if (!request?.review) return null;
   const { duffs, since, receives, changed } = request.review;
@@ -27,7 +25,7 @@ export function FinishReview({ flow, network }: { flow: ShieldedFlow; network: N
     if (count === 1) return name ? t.rich("pay.finish.again", { name }) : t("pay.finish.againAddress");
     return name ? t.rich("pay.finish.several", { count, name }) : t("pay.finish.severalAddress", { count });
   };
-  const amount = (d: number) => (discreet ? shown.masked() : shown.withUnit(d));
+  const amount = (d: number) => shown.withUnit(d);
   const row = (d: number | null, at: number | null): ReactNode => {
     const what = d === null ? null : <bdi dir="ltr">{amount(d)}</bdi>;
     if (at === null) return what;

@@ -43,7 +43,7 @@ pub(crate) struct WalletStore {
     /// See [`Self::spend_writes`].
     spend_writes: std::sync::atomic::AtomicU64,
     /// The records a fork replaced the block of (#1219).
-    pub(crate) forks: crate::fork_marks::ForkMarker,
+    pub(crate) forks: Arc<crate::fork_marks::ForkMarker>,
     /// Tests: a store the predicate matches fails (`LockPoisoned`) and
     /// reaches neither the SQLite persister nor the tap.
     #[cfg(test)]
@@ -97,7 +97,7 @@ impl WalletStore {
             appdb,
             unloaded: RwLock::new(unloaded),
             tap,
-            forks,
+            forks: Arc::new(forks),
             leases: std::sync::OnceLock::new(),
             replay: std::sync::OnceLock::new(),
             loaded_at: Default::default(),
@@ -399,6 +399,7 @@ impl PlatformWalletPersistence for WalletStore {
             }
         }
         let mined = crate::fork_marks::mined_again(&changeset);
+        let marks = self.forks.seen(wallet_id);
         let fork = (changeset.core.as_ref()).and_then(|c| c.block_spends_truncated_above);
         let height = (changeset.core.as_ref()).and_then(|c| c.synced_height);
         let spends = (changeset.core.as_ref()).is_some_and(|c| {
@@ -422,7 +423,7 @@ impl PlatformWalletPersistence for WalletStore {
         }
         #[cfg(test)]
         hold_lock(LockHold::Stored);
-        self.forks.after_store(wallet_id, mined);
+        self.forks.after_store(wallet_id, mined, &marks);
         self.forks.note_block_spends(wallet_id, fork, &block_spends);
         let highest = replay().and_then(|r| r.highest_commit(WalletId(wallet_id)));
         self.forks

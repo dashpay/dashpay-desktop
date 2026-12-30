@@ -23,7 +23,7 @@ for (const theme of FUNCTIONAL_THEMES) {
       await expect(actions.getByTestId("shortcut-edit")).toBeVisible();
       await expect(actions).toBeInViewport({ ratio: 1 });
       await balance.click();
-      await expect(page.getByTestId("history-hidden")).toBeVisible();
+      await expect(page.getByTestId("overview-group-0")).toBeVisible();
       await expect(page.getByTestId("home-frequent")).toHaveCount(0);
       expect(await actions.boundingBox()).toEqual(controls);
       await balance.click();
@@ -218,6 +218,22 @@ test("the balance explanation clears a large total and fiat at minimum width", a
     const bounds = (await element.boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(bounds.x + bounds.width);
   }
+});
+
+test("discreet balance rows are not buttons and cannot open exact balance details", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light"));
+  const core = page.getByTestId("breakdown-core");
+  await expect(core).toHaveAttribute("role", "button");
+  await core.click();
+  await expect(page.getByTestId("balance-info-sheet")).toBeVisible();
+  await page.getByTestId("balance-info-sheet").getByRole("button", { name: "Close" }).click();
+  await page.getByTestId("toolbar-discreet").click();
+  await expect(core).not.toHaveAttribute("role");
+  await expect(core).not.toHaveAttribute("tabindex");
+  for (const key of ["Enter", " "]) await core.dispatchEvent("keydown", { key });
+  await core.click();
+  await expect(page.getByTestId("balance-info-sheet")).toHaveCount(0);
+  await expect(core).toContainText("#.##");
 });
 
 test("Home keeps Core alone while it has funds pending, masks them in discreet mode, and drops the strip when they clear", async ({ page }) => {

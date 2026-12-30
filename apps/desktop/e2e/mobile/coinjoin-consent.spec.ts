@@ -110,7 +110,7 @@ test("a wallet left with CoinJoin on and nothing running (a killed start, a desk
   expect(await starts(page)).toBe(0);
 });
 
-test("DashPay's join flow on a phone never starts mixing: with CoinJoin off there is no Mix Dash first", async ({ page }) => {
+test("DashPay's join flow on a phone never starts mixing with CoinJoin off", async ({ page }) => {
   await openPhone(page, "dashpay-no-identity-mainnet", "light", "&coinjoin=on");
   await expect.poll(() => enabled(page)).toBe(false);
   await tab(page, "contacts");
@@ -122,7 +122,6 @@ test("DashPay's join flow on a phone never starts mixing: with CoinJoin off ther
     await page.getByTestId("registration-next").tap();
   }
   await expect(page.getByTestId("registration-name-field")).toBeVisible();
-  await expect(page.getByTestId("mix-dash-first")).toHaveCount(0);
   expect(await starts(page)).toBe(0);
 });
 
