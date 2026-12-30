@@ -37,6 +37,8 @@ mod fork_restart_tests;
 mod g1_islock_tests;
 #[path = "h03_kill9_core_tests.rs"]
 mod h03_kill9_core_tests;
+#[path = "held_sends_tests.rs"]
+mod held_sends_tests;
 #[path = "islock_spendable_tests.rs"]
 mod islock_spendable_tests;
 #[cfg(unix)]

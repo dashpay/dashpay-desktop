@@ -958,7 +958,7 @@ fn block_for(
     }
 }
 
-fn remove(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId) {
+pub(super) fn remove(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId) {
     let wipe = (session.vault())
         .authorize(
             dw_vault::GrantPurpose::Wipe,
@@ -971,7 +971,7 @@ fn remove(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId) {
 }
 
 /// Restores the wallet of `phrase`, born at [`super::BIRTH`].
-fn restore(engine: &Engine, session: &Arc<NetworkSession>, phrase: &[u8]) -> WalletId {
+pub(super) fn restore(engine: &Engine, session: &Arc<NetworkSession>, phrase: &[u8]) -> WalletId {
     engine
         .block_on(session.import_wallet(
             zeroize::Zeroizing::new(phrase.to_vec()),
