@@ -9,7 +9,7 @@ import { tipName, type TipRecipient } from "../../dashpay/tips";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { NetworkInfo, SendRouteView } from "../../api/generated/types";
-import { keys, SEND_ROUTE_WATCH_MS, useBackend, usePaymentSync, usePlatformAddresses, useSendRoutes, useShieldedStatus } from "../../api/queries";
+import { keys, SEND_ROUTE_WATCH_MS, sendRoutesNow, useBackend, usePaymentSync, usePlatformAddresses, useSendRoutes, useShieldedStatus } from "../../api/queries";
 import { routeOpen, SHIELDED_CODES } from "../../api/pending";
 import { isCode, refusedForEarlier, SHIELDED_COPY } from "../../shielded/flow";
 import { ArrivalSeen, arrivedAfterAll } from "./ArrivalSeen";
@@ -250,8 +250,8 @@ export function RouteConfirmSheet({ tip, acceptEarlier, quote, wallet, walletId,
     authorized.current = false;
     known.current = null;
     setLaunching(true);
-    const before = await routes.refetch();
-    known.current = before.status === "success" ? new Set(before.data.map((r) => r.id)) : null;
+    const before = await sendRoutesNow(client, walletId, routes.refetch);
+    known.current = before && new Set(before.map((r) => r.id));
     const view = gone.current ? null : await flow.start(quote, warning, tip, acceptEarlier, named);
     asking.current = false;
     // The sheet is gone (Done on a payment that had already landed, or the screen left): what
