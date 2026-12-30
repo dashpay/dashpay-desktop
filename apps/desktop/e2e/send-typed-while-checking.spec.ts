@@ -17,8 +17,8 @@ const type = async (page: Page, text: string) => {
   for (const key of text) await page.keyboard.press(key === "." ? "Period" : `Digit${key}`);
 };
 
-async function open(page: Page, publishes: "all" | "nothing" = "all") {
-  await page.goto(fixtureUrl("dashpay-registered", "light"));
+async function open(page: Page, publishes: "all" | "nothing" = "all", scenario = "dashpay-registered") {
+  await page.goto(fixtureUrl(scenario, "light"));
   await page.getByTestId("toolbar").waitFor();
   if (publishes === "nothing") await page.evaluate((id) => void delete window.__dwFixture!.world.dashpay.tips![id], IDENTITY.mallory);
   await page.getByTestId("sidebar-pay").click();
@@ -111,6 +111,50 @@ test("nobody to pay: an amount typed meanwhile doesn't wait for the next recipie
   await page.getByTestId("pay-found-back").click();
   await expect(field(page)).toBeFocused();
   await expect(amount(page)).toHaveValue("");
+});
+
+test("nobody to pay: an amount typed before stays though it is shown in USD since, and one typed anew goes though it reads the same", async ({ page }) => {
+  await open(page, "nothing", "fiat-contacts");
+  const back = async () => {
+    await free(page);
+    await expect(page.getByTestId("pay-found-name")).toBeVisible();
+    await page.getByTestId("pay-found-back").click();
+  };
+  await amount(page).fill("0.25");
+  await checking(page);
+  await page.getByTestId("pay-amount-toggle").click();
+  await expect(amount(page)).not.toHaveValue("0.25");
+  await back();
+  await expect(page.getByTestId("pay-amount-other")).toContainText("0.25");
+  await page.getByTestId("pay-amount-toggle").click();
+  await expect(amount(page)).toHaveValue("0.25");
+  await checking(page);
+  await amount(page).fill("0.2");
+  await amount(page).fill("0.25");
+  await back();
+  await expect(amount(page)).toHaveValue("");
+});
+
+test("nobody to pay: what was typed in USD goes too when it is no amount", async ({ page }) => {
+  await open(page, "nothing", "fiat-contacts");
+  await checking(page);
+  await page.getByTestId("pay-amount-toggle").click();
+  await amount(page).fill("1.234");
+  await free(page);
+  await expect(page.getByTestId("pay-found-name")).toBeVisible();
+  await page.getByTestId("pay-found-back").click();
+  await expect(amount(page)).toHaveValue("");
+});
+
+test("mixed funds picked for a username don't stay picked for the next recipient", async ({ page }) => {
+  await open(page);
+  await checking(page);
+  await page.getByTestId("pay-from-mixed").getByRole("radio").check();
+  await free(page);
+  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "mixed");
+  await page.getByTestId("pay-recipient-clear").click();
+  await field(page).fill(PAYEE);
+  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
 });
 
 test("a read that fails says so, and reading again from there keeps the card until the answer", async ({ page }) => {

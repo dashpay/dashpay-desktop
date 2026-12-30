@@ -143,6 +143,8 @@ test("Pay-from rows draw no focus ring on touch and show one for keyboard", asyn
   await openPhone(page, "fiat-testnet-dashpay", "light", "", osOf(info));
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
+  // With a recipient, a tap on the balance already selected leaves the sheet open.
+  await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
   await page.getByTestId("pay-from-fold").tap();
   const sheet = page.getByTestId("pay-from-fold-sheet");
   await sheet.waitFor();

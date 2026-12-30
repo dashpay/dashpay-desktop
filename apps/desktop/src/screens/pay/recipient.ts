@@ -89,10 +89,10 @@ export async function resolveRecipient(api: RecipientApi, walletId: string, netw
   return { kind: "address", ...uri, route: classified.kind, username };
 }
 
-export function recipientSuggestions(list: ContactList, hits: UserHit[] | undefined): RecipientSuggestion[] {
+export function recipientSuggestions(list: ContactList, hits: UserHit[] | undefined, shownLimit?: number): RecipientSuggestion[] {
   return [
     ...pickerGroups(list).flatMap((group) => group.rows.map((payee) => ({ kind: "contact" as const, payee, group: group.id }))),
-    ...pickerHits(hits, list).shown.map((hit) => ({ kind: "user" as const, hit })),
+    ...pickerHits(hits, list, shownLimit).shown.map((hit) => ({ kind: "user" as const, hit })),
   ];
 }
 
