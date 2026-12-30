@@ -94,6 +94,7 @@ impl RawKeys {
         Self((0..count).map(|i| fresh_secret(run, i)).collect())
     }
 
+    #[allow(clippy::result_large_err)]
     fn sign_as(&self, hash: [u8; 20], data: &[u8]) -> Result<BinaryData, ProtocolError> {
         let secret = (self.0.iter())
             .find(|s| hash_of(s) == hash)
