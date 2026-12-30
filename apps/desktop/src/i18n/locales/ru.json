@@ -271,7 +271,6 @@
   "app.errorBoundary.tryAgain": "Повторить",
   "app.feeWarning.most": "Большая часть этой суммы уйдёт на комиссии.",
   "app.feeWarning.percent": "Комиссии составляют {percent}% этой суммы.",
-  "app.fiat.backToDash": "Курс устарел, поэтому сумма снова указана в DASH.",
   "app.fiat.invalid": "Введите сумму в {currency}, например {example}.",
   "app.fiat.notFresh": "Курсу больше 30 минут: введите сумму в DASH.",
   "app.fiat.notKept": "Сумму в {currency} не удалось пересчитать. Введите её в DASH.",

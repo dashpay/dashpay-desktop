@@ -4,8 +4,8 @@
 import { mark } from "../app/startup";
 import { effectiveDashPayStatus, settleCreatedWallet } from "../app/createdWallet";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { queryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient, hashKey } from "@tanstack/react-query";
-import type { GiftCardPayment, ShieldedMost, ShieldedSpendKind, SendRouteSource, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldPayee, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
+import { queryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient, type QueryKey, hashKey, partialMatchKey } from "@tanstack/react-query";
+import type { GiftCardPayment, ShieldedMost, ShieldedSpendKind, SendRouteSource, SendRouteView, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldPayee, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
 import type { Backend } from "./backend";
 import type { GrantPurposeSpec, OutPoint, SyncWait } from "./generated/types";
 import { freshLockStatus, lockGeneration, seedLockStatus } from "./lockGate";
@@ -304,42 +304,66 @@ export function useKeyless(walletId: string): boolean {
 /** `null` while the wallet is catching up, for a reading that must not count a partial balance. */
 export const settledBalance = (balances: Balances | null): Balances | null => (balances?.catchingUp ? null : balances);
 
-/** Per query client and wallet: how many times events made the balance stale, and how many reads of it began. */
-const balanceReads = new WeakMap<QueryClient, { all: number; wallets: Map<string, { stale: number; begun: number }> }>();
+/** Per query client: the reads `readOnceMore` watches, how many times events made each stale, how many began,
+ * whether the next one only replaces an answer that an event overtook, and whether such a one failed (`kept`). */
+const watchedReads = new WeakMap<QueryClient, Map<string, { queryKey: QueryKey; stale: number; begun: number; replaces: boolean; kept: boolean }>>();
 
-function balanceReadsOf(client: QueryClient, walletId: string) {
-  const reads = balanceReads.get(client) ?? { all: 0, wallets: new Map() };
-  balanceReads.set(client, reads);
-  const wallet = reads.wallets.get(walletId) ?? { stale: 0, begun: 0 };
-  reads.wallets.set(walletId, wallet);
-  return { reads, wallet };
+/** An event made every query under `queryKey` stale, or every query there is (api/events.ts). */
+export function readsStale(client: QueryClient, queryKey: QueryKey = []) {
+  for (const reads of watchedReads.get(client)?.values() ?? []) if (partialMatchKey(reads.queryKey, queryKey)) reads.stale++;
 }
 
-/** An event made the balance of `walletId` stale, or every wallet's (api/events.ts). */
-export function balanceStale(client: QueryClient, walletId?: string) {
-  if (walletId === undefined) balanceReadsOf(client, "").reads.all++;
-  else balanceReadsOf(client, walletId).wallet.stale++;
-}
+/** The query's answer is one that an event overtook, though the query says nothing of it: the read that is to replace
+ * it is still to come, or failed. */
+const overtakenAnswerStands = (client: QueryClient, queryKey: QueryKey): boolean => {
+  const reads = watchedReads.get(client)?.get(hashKey(queryKey));
+  return !!reads && (reads.replaces || reads.kept);
+};
 
-/** An invalidation does not restart a first read, nor any read while nothing shows the balance: TanStack keeps
+/** How soon a read that was to replace an overtaken answer, and failed, is tried once more. */
+export const OVERTAKEN_RETRY_MS = 5_000;
+
+/** An invalidation does not restart a first read, nor any read while nothing shows the query: TanStack keeps
  * the read already out and takes its answer for current. The newest read, if an event overtook it, is made
- * again once it lands. */
+ * again once it lands. Its answer stands until then; with `keeps`, also when the new read fails the first time. */
+function readOnceMore<T>({ client, queryKey }: { client: QueryClient; queryKey: QueryKey }, answer: () => Promise<T>, keeps = true): Promise<T> {
+  const watched = watchedReads.get(client) ?? new Map();
+  watchedReads.set(client, watched);
+  const hash = hashKey(queryKey);
+  const reads = watched.get(hash) ?? { queryKey, stale: 0, begun: 0, replaces: false, kept: false };
+  watched.set(hash, reads);
+  const { stale } = reads;
+  const read = ++reads.begun;
+  const newest = () => reads.begun === read;
+  const readAgain = (afterMs: number) =>
+    void setTimeout(() => {
+      if (newest()) void client.invalidateQueries({ queryKey, exact: true });
+    }, afterMs);
+  const landing = answer();
+  landing.then(
+    () => {
+      if (!newest()) return;
+      reads.kept = false;
+      reads.replaces = reads.stale !== stale;
+      if (reads.replaces) readAgain(0);
+    },
+    () => undefined,
+  );
+  // Only then wrapped: a promise more would let another query's answer land before this one's.
+  if (!keeps || !reads.replaces) return landing;
+  return landing.catch((error) => {
+    const last = client.getQueryData<T>(queryKey);
+    if (last === undefined || !newest()) throw error;
+    reads.replaces = false;
+    reads.kept = true;
+    readAgain(OVERTAKEN_RETRY_MS);
+    return last;
+  });
+}
+
 export function useBalance(walletId: string) {
   const b = useBackend();
-  return useQuery({
-    queryKey: keys.balance(walletId),
-    queryFn: async ({ client, queryKey }) => {
-      const { reads, wallet } = balanceReadsOf(client, walletId);
-      const mark = reads.all + wallet.stale;
-      const read = ++wallet.begun;
-      const balances = await b.balance(walletId);
-      if (reads.all + wallet.stale !== mark)
-        setTimeout(() => {
-          if (wallet.begun === read) void client.invalidateQueries({ queryKey, exact: true });
-        }, 0);
-      return balances;
-    },
-  });
+  return useQuery({ queryKey: keys.balance(walletId), queryFn: (read) => readOnceMore(read, () => b.balance(walletId)) });
 }
 
 export function usePlainSpendable(walletId: string) {
@@ -514,12 +538,22 @@ export function useSendRoutes(walletId: string, watchMs?: number) {
   return useQuery({
     queryKey,
     enabled,
-    queryFn: () => b.sendRoutes(walletId),
+    // Send says when it could not read what is open, so a failure is never kept from it.
+    queryFn: (read) => readOnceMore(read, () => b.sendRoutes(walletId), false),
     retry: false,
     // Moving, or open with step 2 armed: the engine's automatic step 2 sends no event of its own.
     // One that failed is read again: what is open is unknown until then.
     refetchInterval: (q) => watchMs ?? (q.state.status === "error" || q.state.data?.some((r) => r.state.kind === "moving" || (r.state.kind === "ready" && r.auto.kind === "armed")) ? SEND_ROUTE_POLL_MS : false),
   });
+}
+
+/** The wallet's two-step payments read now (`refetch` of `useSendRoutes`), once more if an event overtook the first
+ * read there was; `null` when that gave no current answer. */
+export async function sendRoutesNow(client: QueryClient, walletId: string, refetch: ReturnType<typeof useSendRoutes>["refetch"]): Promise<SendRouteView[] | null> {
+  const overtaken = () => overtakenAnswerStands(client, keys.sendRoutes(walletId));
+  let read = await refetch();
+  if (read.status === "success" && overtaken()) read = await refetch();
+  return read.status === "success" && !overtaken() ? read.data : null;
 }
 
 /** How often a view that waits for the sync asks whether a payment can start. */
@@ -562,7 +596,7 @@ export function useShieldedStatus(walletId: string, pollWhileSyncing = false, en
   const b = useBackend();
   return useQuery({
     ...useSoftwareWalletRead(walletId, keys.shieldedStatus(walletId), enabled),
-    queryFn: () => takenRead(`status:${walletId}`, () => b.shieldedStatus(walletId)),
+    queryFn: (read) => readOnceMore(read, () => takenRead(`status:${walletId}`, () => b.shieldedStatus(walletId))),
     retry: false,
     refetchInterval: pollWhileSyncing ? (q) => (q.state.status === "error" ? SHIELDED_SCAN_POLL_MS : shieldedStatusRefetchMs(q.state.data)) : false,
   });
@@ -829,7 +863,7 @@ export function handOverEstimate(client: QueryClient, walletId: string, endedAt:
   const read = (left: number) =>
     void client.refetchQueries({ queryKey: key }, { cancelRefetch: false }).then(() => {
       // A read that came back ends it even after a stop: a newer read restarting the hand-over must not drop it.
-      if (!client.getQueryState(key)?.error) endShieldedRefresh(walletId, endedAt);
+      if (!client.getQueryState(key)?.error && !overtakenAnswerStands(client, key)) endShieldedRefresh(walletId, endedAt);
       else if (!stopped && left > 0) timer = setTimeout(() => read(left - 1), HANDOVER_RETRY_MS);
     });
   read(retries);
