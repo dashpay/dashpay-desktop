@@ -7,13 +7,14 @@
 //!
 //! No request goes to an IP literal, and where the wallet resolves a
 //! request's host itself (its URL's or a redirect's), it connects only to
-//! public addresses: nobody's URL can steer the wallet to a local or private
-//! one. A guarded transport (`Transport::guarded`, for a request URL a
-//! provider's answer named) also reaches only hosts under its domains. Both
-//! go through a configured proxy as the app's other calls do
-//! (`crate::https::client_builder`): the proxy's own name may have a private
-//! address, unless the request goes to that name, and the proxy resolves the
-//! request's host.
+//! public addresses: nobody's URL makes the wallet connect to a local or
+//! private one. A guarded transport (`Transport::guarded`, for a request URL
+//! a provider's answer named) also reaches only hosts under its domains.
+//! Both go through a configured proxy as the app's other calls do
+//! (`crate::https::client_builder`). The proxy then resolves the request's
+//! host, and which addresses it connects to is up to it. Its own name may
+//! have a private address, unless the request goes to that name or, guarded,
+//! it is under the domains.
 
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -535,7 +536,19 @@ mod tests {
         assert_eq!(addrs, vec!["8.8.8.8:0".parse().unwrap()]);
     }
 
-    /// A listener at a loopback address, as the proxy or merchant `name`s.
+    #[test]
+    fn a_requests_host_is_guarded_in_any_spelling() {
+        let hosts = Guarded::Hosts(Arc::default());
+        hosts.add(&Url::parse("https://Merchant.test/request").unwrap());
+        for name in ["merchant.test", "Merchant.TEST", "merchant.test."] {
+            assert!(hosts.covers(name), "{name}");
+        }
+        for name in ["proxy.test", "pay.merchant.test", "test"] {
+            assert!(!hosts.covers(name), "{name}");
+        }
+    }
+
+    /// A listener at a loopback address, as the proxy or the merchant.
     async fn listener() -> (tokio::net::TcpListener, u16) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
