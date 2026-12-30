@@ -64,13 +64,19 @@ test("Pay loads more username results in place and keeps the form focused", asyn
   await expect(page.getByTestId("contacts-network-more")).toBeVisible();
   await expect(page.getByTestId("network-row")).toHaveCount(3);
 
-  await page.getByTestId("contacts-network-more").click();
+  const more = page.getByTestId("contacts-network-more");
+  expect(await more.evaluate((element) => {
+    const event = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    element.dispatchEvent(event);
+    return event.defaultPrevented;
+  })).toBe(true);
+  await more.click();
 
   await expect(page.getByTestId("network-row")).toHaveCount(5);
   await expect(page.getByTestId("contacts-network-more")).toHaveCount(0);
   await expect(field).toHaveValue("ma");
   await expect(amount).toHaveValue("0.01");
-  await expect(page.getByRole("listbox")).toBeFocused();
+  await expect(field).toBeFocused();
 });
 
 test("Contacts opens the list and clearing a picked contact returns to the same field", async ({ page }) => {

@@ -1,4 +1,5 @@
 import { AddressLine } from "../../components/AddressLine";
+import type { UserHit } from "../../api/generated/types";
 import { useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { errorMessage } from "../../api/errorText";
@@ -148,8 +149,9 @@ export function RecipientField({
   const lookup = useDebounced(prefix, NETWORK_DEBOUNCE_MS);
   // The first page keeps the picker compact. Show more asks the same search for the next page,
   // while keeping the text, amount and any already selected recipient untouched.
-  const [networkPage, setNetworkPage] = useState({ prefix: null as string | null, limit: NETWORK_LIMIT });
+  const [networkPage, setNetworkPage] = useState({ prefix: null as string | null, limit: NETWORK_LIMIT, shown: NETWORK_SHOWN });
   const networkLimit = networkPage.prefix === lookup ? networkPage.limit : NETWORK_LIMIT;
+  const networkShownLimit = networkPage.prefix === lookup ? networkPage.shown : NETWORK_SHOWN;
   // "all" is a window's list on a click in the empty field: recent contacts, wallets, then every contact.
   const browsingAll = popup === "all";
   const browsingContacts = popup === "contacts" || browsingAll;
@@ -162,9 +164,12 @@ export function RecipientField({
   const saved = search ? savedMatches(savedBook.data ?? [], search.replace(/^@/, "")) : [];
   const listing = browsingContacts || localText === localQuery.replace(/^@/, "") ? pickerListing({ data: local.data, placeholder: local.isPlaceholderData, failed: local.isError }) : null;
   const remoteReady = prefix === null || (lookup === prefix && !remote.isFetching && !remote.isPending);
-  const retainMoreResults = networkLimit > NETWORK_LIMIT && remote.data !== undefined;
-  const hits = !browsing && search !== "" && lookup === prefix && ((remoteReady && !remote.isError) || retainMoreResults) ? remote.data : undefined;
-  const networkShownLimit = networkLimit === NETWORK_LIMIT ? NETWORK_SHOWN : networkLimit;
+  const lastNetwork = useRef<{ prefix: string; hits: UserHit[] } | null>(null);
+  useEffect(() => {
+    if (lookup !== null && lookup === prefix && remote.data !== undefined && !remote.isError) lastNetwork.current = { prefix: lookup, hits: remote.data };
+  }, [lookup, prefix, remote.data, remote.isError]);
+  const retainedHits = lastNetwork.current?.prefix === lookup ? lastNetwork.current.hits : undefined;
+  const hits = !browsing && search !== "" && lookup === prefix && ((remoteReady && !remote.isError) || retainedHits !== undefined) ? remote.data ?? retainedHits : undefined;
   const networkHits = listing ? pickerHits(hits, listing, networkShownLimit) : null;
   const options = listing && !browsingWallets ? recipientSuggestions(listing, hits, networkShownLimit) : [];
   const fallbackMatched = walletFallback || (addressFallback && options.length > 0);
@@ -279,17 +284,24 @@ export function RecipientField({
   const moreAvailable = !browsing && lookup === prefix && networkLimit < NETWORK_LIMIT_MAX && ((remote.data?.length ?? 0) >= networkLimit || networkHits?.more === true);
   const moreRequested = !browsing && lookup === prefix && networkLimit > NETWORK_LIMIT;
   const moreFailed = moreRequested && remote.isError && !remote.isFetching;
-  const loadingMoreBefore = useRef(false);
+  const moreButtonHadFocus = useRef(false);
+  const rememberMoreButtonFocus = () => {
+    moreButtonHadFocus.current = document.activeElement?.getAttribute("data-testid") === "contacts-network-more" || document.activeElement?.getAttribute("data-testid") === "contacts-network-more-retry";
+  };
   const loadMore = () => {
     if (lookup === null) return;
-    setNetworkPage({ prefix: lookup, limit: Math.min(networkLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX) });
+    if (networkHits?.more) {
+      setNetworkPage((page) => ({ ...page, prefix: lookup, shown: Math.min(networkShownLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX) }));
+    } else {
+      setNetworkPage({ prefix: lookup, limit: Math.min(networkLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX), shown: Math.min(networkShownLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX) });
+    }
   };
   useEffect(() => {
-    if (loadingMoreBefore.current && moreRequested && !remote.isFetching && !moreAvailable) {
+    if (moreButtonHadFocus.current && !remote.isFetching && !moreAvailable && !moreFailed) {
       listbox.current?.focus({ preventScroll: true });
+      moreButtonHadFocus.current = false;
     }
-    loadingMoreBefore.current = moreRequested && remote.isFetching;
-  }, [moreAvailable, moreRequested, remote.isFetching]);
+  }, [moreAvailable, moreFailed, moreRequested, remote.isFetching]);
   useEffect(() => {
     if (hasOptions && browsing && selectedRecipient) listbox.current?.focus({ preventScroll: true });
   }, [hasOptions, browsing, selectedRecipient]);
@@ -590,9 +602,11 @@ export function RecipientField({
                   variant="tintedBlue"
                   size="small"
                   data-testid={moreFailed ? "contacts-network-more-retry" : "contacts-network-more"}
+                  onMouseDown={(e) => e.preventDefault()}
                   aria-disabled={remote.isFetching || undefined}
                   onClick={() => {
                     if (remote.isFetching) return;
+                    rememberMoreButtonFocus();
                     void (moreFailed ? remote.refetch() : loadMore());
                   }}
                 >
@@ -621,7 +635,7 @@ export function RecipientField({
                     <DashButton size="small" variant="tintedBlue" onClick={() => void (local.isError ? local.refetch() : remote.refetch())}>{t("pay.contact.retry")}</DashButton>
                   </p>
                 )}
-                {!listing || (!browsing && !remoteReady) ? <p role="status">{t("pay.recipient.checking")}</p> : (
+                {!listing || (!browsing && !remoteReady) ? (!moreRequested && <p role="status">{t("pay.recipient.checking")}</p>) : (
                   <>
                     {browsingContacts && listing.updating && (
                       <p role="status" data-testid="pay-picker-updating">
