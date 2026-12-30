@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
 import { CONNECT_LINKS } from "../connect";
-import { SIGN_LINKS } from "../../src/fixture/sign";
 import { failFirstPlatformRead, makeReadyAndExpectSheet, openWaiting, setNetworkReady } from "../issue2734.shared";
 import { fixtureUrl } from "../helpers";
 
