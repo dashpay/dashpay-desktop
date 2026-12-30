@@ -105,7 +105,7 @@ describe("the Add from Dash wallet flow", () => {
 
   it("a Core Max's refusals say what Max needs; an amount's keep their own words", () => {
     const max = { request: { kind: "add" as const, duffs: 1, all: true } };
-    expect(fundErrorText(appError("credits.coins_locked"), credits, duffs, max)).toBe("Max can't run: some coins in your Dash wallet are locked. Enter an amount instead.");
+    expect(fundErrorText(appError("credits.coins_locked"), credits, duffs, max)).toBe("Max can't run: some coins in your Dash wallet are locked. Unlock them in Coin selection, then try Max again.");
     expect(text(appError("credits.coins_locked"))).not.toContain("Max");
     expect(fundErrorText(appError("credits.too_many_inputs", { kind: "number", value: 61 }), credits, duffs, max)).toBe("Max needs at most 50 coins; this wallet has 61. Enter an amount instead.");
     expect(text(appError("credits.mixing_active"))).toBe("Max can't run while mixing. Stop mixing first, or enter an amount.");
@@ -130,7 +130,7 @@ describe("the Add from Dash wallet flow", () => {
     const refusal = (arrivingDuffs: number, arrivingBlock: "held" | "inputCap" | null, otherArrivingDuffs = 0) =>
       appError("credits.below_minimum", { kind: "maxMinimum", min: 56_001, duffs: 0, leftDuffs: 0, arrivingDuffs, arrivingClears: false, arrivingBlock, otherArrivingDuffs });
     const text = (e: unknown) => fundErrorText(e, credits, duffs, { request: { kind: "add", duffs: 0, all: true } });
-    expect(text(refusal(200_000, "held"))).toBe("Max can't run: some coins in your Dash wallet are locked. Enter an amount instead.");
+    expect(text(refusal(200_000, "held"))).toBe("Max can't run yet: some arriving Dash is held. Try Max again once it confirms.");
     expect(text(refusal(200_000, "inputCap"))).toBe("Your Dash is still arriving (0.002 tDASH), and Max can't move it as it is.");
     expect(text(refusal(0, null, 200_000))).toBe("Your Dash is still arriving (0.002 tDASH), and Max can't move it as it is.");
   });

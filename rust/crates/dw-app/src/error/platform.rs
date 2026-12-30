@@ -246,6 +246,12 @@ impl From<ShieldedError> for AppError {
                 }),
             ),
             S::CoinsLocked => (ShieldedCode::CoinsLocked, None),
+            S::MaxHeld { reason } => (
+                ShieldedCode::CoinsLocked,
+                Some(ErrorData::Reason {
+                    reason: reason.as_str().into(),
+                }),
+            ),
             S::ShieldPending { txid } => {
                 (ShieldedCode::ShieldPending, Some(ErrorData::Txid { txid }))
             }
@@ -765,6 +771,12 @@ impl From<CreditsError> for AppError {
                 }),
             ),
             C::CoinsLocked => (CreditsCode::CoinsLocked, None),
+            C::MaxHeld { reason } => (
+                CreditsCode::CoinsLocked,
+                Some(ErrorData::Reason {
+                    reason: reason.as_str().into(),
+                }),
+            ),
             C::TopUpPending { txid } => (CreditsCode::TopUpPending, Some(ErrorData::Txid { txid })),
             C::WithdrawalOutOfRange { min, max } => (
                 CreditsCode::WithdrawalOutOfRange,
@@ -1000,6 +1012,9 @@ mod tests {
             },
             CreditsError::BelowMinimum { min: 5, max: None },
             CreditsError::CoinsLocked,
+            CreditsError::MaxHeld {
+                reason: dw_engine::platform::MaxHeldReason::Reserved,
+            },
             CreditsError::TopUpPending { txid: s() },
             CreditsError::WithdrawalOutOfRange { min: 1, max: 2 },
             CreditsError::WithdrawalLanded { artifact: s() },
@@ -1029,6 +1044,16 @@ mod tests {
         for e in credits {
             assert_eq!(AppError::from(e.clone()).code_str(), e.code());
         }
+        let held = AppError::from(CreditsError::MaxHeld {
+            reason: dw_engine::platform::MaxHeldReason::UserLocked,
+        });
+        assert_eq!(held.code_str(), "credits.coins_locked");
+        assert_eq!(
+            held.data,
+            Some(ErrorData::Reason {
+                reason: "userLocked".into()
+            })
+        );
         let shielded = [
             ShieldedError::NotActive {
                 protocol_version: 11,
@@ -1048,6 +1073,9 @@ mod tests {
             },
             ShieldedError::BelowMinimum { min: 5, max: None },
             ShieldedError::CoinsLocked,
+            ShieldedError::MaxHeld {
+                reason: dw_engine::platform::MaxHeldReason::Denomination,
+            },
             ShieldedError::ShieldPending { txid: s() },
             ShieldedError::PoolTooSmall {
                 notes: 10,
@@ -1142,6 +1170,39 @@ mod tests {
             AppError::from(SignError::Platform(PlatformError::Timeout)).code_str(),
             "platform.timeout"
         );
+    }
+
+    #[test]
+    fn every_max_held_reason_is_preserved_for_credits_and_shielded() {
+        use dw_engine::platform::MaxHeldReason;
+
+        let reasons = [
+            (MaxHeldReason::UserLocked, "userLocked"),
+            (MaxHeldReason::Dust, "dust"),
+            (MaxHeldReason::Masternode, "masternode"),
+            (MaxHeldReason::Reserved, "reserved"),
+            (MaxHeldReason::Denomination, "denomination"),
+            (MaxHeldReason::Unavailable, "unavailable"),
+        ];
+        for (reason, encoded) in reasons {
+            let credits = AppError::from(CreditsError::MaxHeld { reason });
+            assert_eq!(credits.code_str(), "credits.coins_locked");
+            assert_eq!(
+                credits.data,
+                Some(ErrorData::Reason {
+                    reason: encoded.into()
+                })
+            );
+
+            let shielded = AppError::from(ShieldedError::MaxHeld { reason });
+            assert_eq!(shielded.code_str(), "shielded.coins_locked");
+            assert_eq!(
+                shielded.data,
+                Some(ErrorData::Reason {
+                    reason: encoded.into()
+                })
+            );
+        }
     }
 
     #[test]

@@ -1037,8 +1037,9 @@ fn credits_params(e: &CreditsError) -> Value {
             json!({"needed": needed, "available": available})
         }
         CreditsError::BelowMinimum { min, .. } => json!({"min": min}),
-        CreditsError::CoinsLocked
-        | CreditsError::QuoteChanged
+        CreditsError::CoinsLocked => json!({}),
+        CreditsError::MaxHeld { reason } => json!({"reason": reason.as_str()}),
+        CreditsError::QuoteChanged
         | CreditsError::TipChanged
         | CreditsError::CoinsChanged
         | CreditsError::MixingActive
@@ -1067,8 +1068,9 @@ fn shielded_params(e: &ShieldedError) -> Value {
             json!({"protocol_version": protocol_version, "activation_version": activation_version})
         }
         ShieldedError::NotSynced { reason } => json!({"reason": reason}),
-        ShieldedError::CoinsLocked
-        | ShieldedError::UnrecordedSpend
+        ShieldedError::CoinsLocked => json!({}),
+        ShieldedError::MaxHeld { reason } => json!({"reason": reason.as_str()}),
+        ShieldedError::UnrecordedSpend
         | ShieldedError::TipPending
         | ShieldedError::SpendPending
         | ShieldedError::SpendRefused
