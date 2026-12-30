@@ -1,14 +1,15 @@
 // The gift card sellers a network uses, and whether the user agreed to them (services/agreed.ts).
 
 import type { NetworkInfo } from "../../api/generated/types";
-import { navigate, useUi } from "../../app/ui";
+import { navigate, ui, useUi } from "../../app/ui";
 import { giftCardsDecided } from "../../explore/removed";
 import { useServiceAgreed } from "../../services/agreed";
 import { generalMoreTab } from "../settings/General";
 import { CARDSRELAY_NETWORKS, type ProviderId } from "./model";
 
+/** A card asked for from its payment stays asked for: Stores opens it once its seller is on. */
 export function openGiftCardSettings() {
-  navigate("settings", { settingsTab: generalMoreTab(), settingsFocus: "settings-gift-cards" });
+  navigate("settings", { settingsTab: generalMoreTab(), settingsFocus: "settings-gift-cards", giftOrder: ui.get().giftOrder });
 }
 
 /** The sellers that work on `kind`. */

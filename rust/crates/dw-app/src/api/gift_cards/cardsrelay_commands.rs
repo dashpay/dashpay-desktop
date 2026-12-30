@@ -16,10 +16,12 @@ use zeroize::Zeroizing;
 use super::cardsrelay::{
     self, ACCESS_REFUSED, CURRENCY_CHANGED, CardsRelay, CrError, Face, NOT_OFFERED, OrderResponse, TokenPair,
 };
+use super::payments::Bought;
 use super::store::{AccessToken, WalletStore};
 use super::{
     CardsRelayAccount, CardsRelayCard, CardsRelayMerchant, CardsRelayNetwork, CardsRelayOrder, CardsRelayOrderDetails,
     CardsRelayOrderReason, CardsRelayOrderStatus, CardsRelayRefund, CardsRelaySaving, GiftInvoice, checked_id,
+    GiftCardSeller,
     fail, logo_cache_dir, now, redeem_page, refuse_if_paid,
 };
 use crate::error::AppError;
@@ -138,6 +140,10 @@ pub(super) struct StoredOrder {
     /// The most the order may cost, in hundredths of the card's currency: the price the user was shown.
     #[serde(default)]
     pub limit_cents: Option<u32>,
+    /// Where the seller serves the merchant's logo; `None` for an order an
+    /// earlier version kept.
+    #[serde(default)]
+    pub logo: Option<String>,
 }
 
 impl StoredOrder {
@@ -148,6 +154,23 @@ impl StoredOrder {
     pub fn invoice_key(&self) -> [u8; 32] {
         cardsrelay_invoice_key(&self.view.id)
     }
+}
+
+/// The order in the row `key`, when it is one of CardsRelay's.
+pub(super) fn bought(store: &WalletStore, key: &str, value: &str) -> Option<Bought> {
+    let order: StoredOrder = key.starts_with(ORDER).then(|| store.open_ctx(ORDER_PURPOSE, value).ok()).flatten()?;
+    Some(Bought {
+        seller: GiftCardSeller::Cardsrelay,
+        key: order.invoice_key(),
+        order_id: order.view.id,
+        merchant_name: order.view.merchant_name,
+        merchant_id: Some(order.view.merchant_id),
+        logo: order.logo,
+        minor: Some(order.view.cents),
+        currency: order.view.currency,
+        cards: 1,
+        txid: order.view.txid,
+    })
 }
 
 pub(super) struct CardsRelayContext<'a> {
@@ -986,7 +1009,8 @@ pub(super) async fn cardsrelay_purchase(
         created_at,
         expires_at: created_at.saturating_add(window),
     };
-    let stored = StoredOrder { view: view.clone(), email, limit_cents: Some(limit_cents) };
+    let logo = state.gift_cards.cardsrelay_logos.address(&view.merchant_id);
+    let stored = StoredOrder { view: view.clone(), email, limit_cents: Some(limit_cents), logo };
     context.check()?;
     context.save_order(&stored).await?;
     state.gift_cards.start_quote_for(stored.invoice_key(), window);

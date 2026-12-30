@@ -341,10 +341,13 @@ export function TxTable({
   onOpen,
   sort,
   onSort,
+  party,
 }: {
   rows: TxRow[];
   ctx: RowContext;
   onOpen: (row: TxRow) => void;
+  /** Who a row is with, when more is known than the row holds. */
+  party?: (row: TxRow) => string | null;
   sort: HistorySortName;
   onSort: (s: HistorySortName) => void;
 }) {
@@ -385,7 +388,7 @@ export function TxTable({
                 </td>
                 <td className="tx-table-type">{tableTypeTitle(row.txType)}</td>
                 <td className="tx-table-party" title={row.address ?? undefined}>
-                  {rowParty(row)}
+                  {party?.(row) ?? rowParty(row)}
                 </td>
                 <td className="num" title={ctx.discreet ? undefined : rowFigure(row, ctx.display.exact).text}>
                   <bdi dir="ltr">{ctx.discreet ? ctx.display.masked() : figure.text}</bdi>

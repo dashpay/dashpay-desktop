@@ -258,6 +258,24 @@ for (const theme of THEMES) {
   });
 }
 
+for (const theme of THEMES) {
+  test(`an order of three cards shows its store, total and number of cards in Activity, and opens all three (${theme})`, async ({ page }) => {
+    test.slow();
+    await openCard(page, theme);
+    await page.getByTestId("gift-amount-5000").click();
+    for (let i = 0; i < 2; i += 1) await page.getByTestId("gift-quantity-more").click();
+    await page.getByTestId("gift-quote-submit").click();
+    await pay(page);
+    await expect(page.getByTestId("gift-card-2")).toContainText("Card 3 of 3");
+    await page.getByTestId("sidebar-activity").click();
+    await page.locator("button.tx-row", { hasText: "Hudson Market" }).click();
+    await expect(page.getByTestId("tx-detail-gift-card")).toContainText("$150.00 (3 × $50.00) · PiggyCards");
+    await shot(page, theme, "16-activity");
+    await page.getByTestId("tx-detail-view-gift-card").click();
+    for (let i = 0; i < 3; i += 1) await expect(page.getByTestId(`gift-card-${i}`)).toContainText(`Card ${i + 1} of 3`);
+  });
+}
+
 test("a missing card is looked for every ten seconds, however often the order was read before", async ({ page }) => {
   test.slow();
   await openCard(page, "light");

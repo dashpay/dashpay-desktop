@@ -266,7 +266,7 @@ fn prune_disk_cache(cache: &dw_fs::PrivateCacheDir) {
     }
 }
 
-fn write_disk_cache(dir: &Path, url: &Url, png: &[u8]) {
+pub(super) fn write_disk_cache(dir: &Path, url: &Url, png: &[u8]) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     static PUBLISHED: AtomicU64 = AtomicU64::new(0);
@@ -332,6 +332,18 @@ impl Logos {
         let mut loaded = self.loaded.lock().await;
         self.remember(sources);
         *loaded = Sources::Loaded;
+    }
+
+    /// Where the last catalog says `brand`'s logo is, for an order to keep.
+    pub(crate) fn address(&self, brand: &str) -> Option<String> {
+        self.sources.lock().unwrap_or_else(|p| p.into_inner()).get(brand).map(Url::to_string)
+    }
+
+    /// The logo at `address`, when this computer has it: nothing is contacted.
+    pub(crate) async fn on_disk(&self, address: &str, dir: &Path) -> Option<String> {
+        let url = self.host.parse(address)?;
+        let dir = dir.to_owned();
+        tauri::async_runtime::spawn_blocking(move || read_disk_cache(&dir, &url)).await.ok().flatten()
     }
 
     /// Merges additional brand logo sources without discarding earlier countries.

@@ -1,11 +1,13 @@
 // dw-fixture-module: never in a production build (vite.config.ts, noFixtureModules).
 import { SMALL_CHANGE } from "./send";
-import type { AppError, DexAsset, DexCatalog, DexOrder, DexQuote, DexQuoteRequest } from "../api/generated/types";
+import type { AppError, DexAddressRole, DexAsset, DexCatalog, DexOrder, DexQuote, DexQuoteRequest } from "../api/generated/types";
 import { detectExternalCrypto, EVM_CHOICES, LINK_TOKENS, validateDexAddress } from "../dex/address";
 import type { Handlers } from "./handlers";
 import type { World } from "./scenarios";
 
-const fail = (message: string): AppError => ({ code: "invalid_argument", message, data: null });
+const fail = (message: string, data: AppError["data"] = null): AppError => ({ code: "invalid_argument", message, data });
+const refusedAddress = (role: DexAddressRole) =>
+  fail("That Bitcoin address has a typo. Check it and try again.", { kind: "dexAddressRefused", role, permanent: true });
 
 const DASH_PRICE_USD = 32.5;
 const NEAR_DASH_DEPOSIT = "Xs6DNcUzKPYSvDDxpwFdDpGk4kNqhnUQ1T";
@@ -14,6 +16,8 @@ const NEAR_BUY_MINIMUMS: Record<string, number> = { "BTC.BTC": 0.000083 };
 const XRP_ADDRESS = "rEb8TK3gBgk5auZkwc6sHnwrGVJH8DuaLh";
 /** Where the fixture wallet takes a Sell swap's refund. */
 const SELL_REFUND_ADDRESS = "XpESxaUmonkq8RaLLp46Brx2K39ggQe226";
+/** Engine-style refusal used by the swap back-navigation regression tests. */
+const REFUSED_ADDRESS = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb";
 /** The product's own name for it: a production build is checked for the fixture's words (check-bundle.mjs). */
 const XRP_NAME = detectExternalCrypto(XRP_ADDRESS)!.chainName;
 const evmChoiceId = (chain: string, symbol: string) =>
@@ -338,16 +342,24 @@ function reconcileFixtureBuyOrders(orders: DexOrder[], walletId: string, world: 
 }
 
 function quoteWith(world: World, state: DexState, walletId: string, request: DexQuoteRequest): DexQuote {
-  const asset = FIXTURE_ASSETS.find((a) => a.id.toUpperCase() === request.assetId.toUpperCase());
+  const asset = (world.dexAssets ?? FIXTURE_ASSETS).find((a) => a.id.toUpperCase() === request.assetId.toUpperCase());
   if (!asset) throw fail("Selected swap asset is not available.");
+  if (world.dexAddressRefusal && request.address) {
+    const role = request.direction === "buy" ? "refund" : "destination";
+    throw fail(world.dexAddressRefusal, { kind: "dexAddressRefused", role, permanent: false });
+  }
   const amt = Number(request.amount);
   if (!Number.isFinite(amt) || amt <= 0) throw fail("Enter a positive amount.");
+  if (request.dry && !asset.exampleAddress && !request.address?.trim()) {
+    throw fail(request.direction === "sell" ? "Enter a destination address to quote this asset." : "Enter a refund address to quote this asset.");
+  }
 
   const now = Math.floor(Date.now() / 1000);
   const expiresAt = now + 1_800;
 
   if (request.direction === "buy") {
     if (!asset.supportsBuy) throw fail("Buying Dash with this asset is not supported (Maya-only asset).");
+    if (asset.chain === "BTC" && request.address === REFUSED_ADDRESS) throw refusedAddress("refund");
     const minimum = NEAR_BUY_MINIMUMS[asset.id];
     if (minimum !== undefined && amt < minimum) {
       throw fail(`The minimum for this swap is ${fmtAmount(minimum, asset.decimals)} ${asset.symbol}.`);
@@ -412,6 +424,7 @@ function quoteWith(world: World, state: DexState, walletId: string, request: Dex
   }
 
   // Sell DASH -> external asset
+  if (asset.chain === "BTC" && request.address === REFUSED_ADDRESS) throw refusedAddress("destination");
   if (!request.dry || request.address?.trim()) {
     const err = validateDexAddress(asset.chain, request.address ?? "");
     if (err) throw fail(err);
@@ -493,8 +506,9 @@ export function dexHandlers(send: Handlers): Handlers {
   const handlers: Handlers = {
     dex_assets: (_, { world }): DexCatalog => {
       dexState(world);
+      if (!world.dexAssets) world.dexAssets = FIXTURE_ASSETS;
       return {
-        assets: FIXTURE_ASSETS,
+        assets: world.dexAssets,
         dashPriceUsd: DASH_PRICE_USD,
         mayaGlobalHalt: false,
         nearError: null,

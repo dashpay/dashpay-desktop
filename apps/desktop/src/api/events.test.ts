@@ -59,6 +59,7 @@ describe("event bridge", () => {
       ["coins", "w"],
       ["dashpay", "contacts", "w"],
       ["dex", "w", "orders"],
+      ["giftCardPayments", "w"],
       ["masternodes", "payouts", "w"],
       ["masternodes", "sharedSessions", "w"],
       ["masternodes", "sharedSession", "w"],

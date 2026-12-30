@@ -5,7 +5,7 @@ import { mark } from "../app/startup";
 import { effectiveDashPayStatus, settleCreatedWallet } from "../app/createdWallet";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { queryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient, type QueryKey, hashKey, partialMatchKey } from "@tanstack/react-query";
-import type { ShieldedMost, ShieldedSpendKind, SendRouteSource, SendRouteView, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldPayee, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
+import type { GiftCardPayment, ShieldedMost, ShieldedSpendKind, SendRouteSource, SendRouteView, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldPayee, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
 import type { Backend } from "./backend";
 import type { GrantPurposeSpec, OutPoint, SyncWait } from "./generated/types";
 import { freshLockStatus, lockGeneration, seedLockStatus } from "./lockGate";
@@ -179,6 +179,8 @@ export const keys = {
   requests: (walletId: string, identity: string) => ["dashpay", "requests", walletId, identity] as const,
   /** Persisted Dash DEX swap orders for a wallet; incoming DASH reconciles active Buy orders. */
   dexOrders: (walletId: string) => ["dex", walletId, "orders"] as const,
+  /** The wallet's payments that bought a gift card, from its own orders: no seller is contacted. */
+  giftCardPayments: (walletId: string) => ["giftCardPayments", walletId] as const,
   /** Supported Dash DEX catalog assets and live USD spot prices. */
   dexAssets: (walletId: string) => ["dex", walletId, "assets"] as const,
   sellEstimate: (walletId: string, assetId: string | undefined, amount: string | null, address: string | null, exactOutput: boolean) =>
@@ -1535,6 +1537,20 @@ export const dexOrdersQuery = (b: Backend, walletId: string) =>
 export function useDexOrders(walletId: string, enabled = true) {
   return useQuery({ ...dexOrdersQuery(useBackend(), walletId), enabled });
 }
+
+/** The gift card each of the wallet's payments bought, by txid. */
+export function useGiftCardPayments(walletId: string): ReadonlyMap<string, GiftCardPayment> | undefined {
+  const b = useBackend();
+  return useQuery({
+    queryKey: keys.giftCardPayments(walletId),
+    queryFn: () => (typeof b.giftCardPayments === "function" ? b.giftCardPayments(walletId) : Promise.resolve([])),
+    select: paymentsByTxid,
+    // A read of this computer's own rows: again with each page that shows them, so a logo seen since shows too.
+    staleTime: 0,
+    retry: false,
+  }).data;
+}
+const paymentsByTxid = (payments: GiftCardPayment[]) => new Map(payments.map((p) => [p.txid, p]));
 
 /** The swap services' assets and prices, read only once the user agreed to those services. */
 export function useDexAssets(walletId: string, enabled = true) {
