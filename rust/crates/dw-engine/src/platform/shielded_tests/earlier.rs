@@ -1048,13 +1048,7 @@ fn a_payment_to_the_wallet_itself_stops_no_other() {
 /// wallet's own one is a move to itself.
 #[test]
 fn a_fundraisers_address_is_asked_about_as_any_other() {
-    use crate::platform::shielded_fundraising::FUNDRAISING_INDEX;
-    let address = |seed: u8| {
-        let keys = OrchardKeySet::from_seed(&[seed; 64], Network::Regtest, 0).unwrap();
-        let address = keys.address_at(FUNDRAISING_INDEX).to_raw_address_bytes();
-        OrchardAddress::from_raw_bytes(&address).unwrap()
-    };
-    let (own, theirs) = (address(7), address(9));
+    let (own, theirs) = (fundraisers_address_of(7), fundraisers_address_of(9));
     for (now, asks) in [
         (SpentRead::Consumed, "shielded.earlier_unconfirmed"),
         (SpentRead::Unspent, "shielded.earlier_open"),
