@@ -1983,6 +1983,65 @@ fn the_install_handoff_verifies_in_the_plugin() {
     );
 }
 
+/// On either track an AppImage is replaced by the app's own step (#3188),
+/// which takes only what the track's key verifies.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_appimage_is_replaced_only_by_verified_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("app.AppImage");
+    let installed = b"\x7fELF\x02\x01\x01\0AI\x02 the 0.1.0 AppImage";
+    let other = b"\x7fELF\x02\x01\x01\0AI\x02 another";
+    std::fs::write(&file, installed).unwrap();
+    let old = || {
+        assert_eq!(std::fs::read(&file).unwrap(), installed);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    };
+
+    let app = app_with_updater("");
+    let handle = app.handle().clone();
+    let stable = StableRelease {
+        updater: Box::new(move || {
+            channel_builder(handle.updater_builder(), STABLE, Version::new(1, 0, 0), "")
+        }),
+        offer: stable_offer(),
+        appimage: Some(file.clone()),
+    };
+    let e = stable.install(other).unwrap_err();
+    assert_eq!(e.code_str(), "app.update_signature");
+    old();
+    // The bytes the owner signed reach the step, which wants an AppImage.
+    let e = stable.install(b"foo").unwrap_err();
+    assert_eq!(e.code_str(), "app.update_install");
+    assert!(
+        e.to_string().contains("the update is not an AppImage"),
+        "{e}"
+    );
+    old();
+
+    let key = TestKey::new();
+    let app = app_with_updater(&key.pubkey());
+    let package = b"\x7fELF\x02\x01\x01\0AI\x02 the 0.2.0 AppImage";
+    let candidate = CandidateRelease {
+        update: offered(&app, feed("0.2.0", &key.sign(package, "0.2.0"))).unwrap(),
+        appimage: Some(file.clone()),
+    };
+    let e = candidate.install(other).unwrap_err();
+    assert_eq!(e.code_str(), "app.update_signature");
+    old();
+    candidate.install(package).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), package);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+    // A copy that knows no AppImage does not fall back to the plugin's step.
+    let nowhere = CandidateRelease {
+        appimage: None,
+        ..candidate
+    };
+    let e = nowhere.install(package).unwrap_err();
+    assert_eq!(e.code_str(), "app.update_install");
+}
+
 #[test]
 fn each_installer_reads_its_own_manifest_entry() {
     let target = tauri_plugin_updater::target().unwrap();

@@ -718,6 +718,11 @@ fn a_session_reads_the_status_from_what_is_on_file() {
         key(),
     ));
     assert_eq!(moved.unwrap_err().code(), "platform.signer_unavailable");
+    let checked = engine.block_on(seedless.takeover_check(key()));
+    assert_eq!(checked.unwrap_err().code(), "platform.signer_unavailable");
+    let taken = seedless.take_over_identity(alice.clone(), key(), "grant".into());
+    let taken = engine.block_on(taken);
+    assert_eq!(taken.unwrap_err().code(), "platform.signer_unavailable");
 
     // An unknown wallet.
     assert_eq!(

@@ -4,7 +4,7 @@
 import { mark } from "../app/startup";
 import { effectiveDashPayStatus, settleCreatedWallet } from "../app/createdWallet";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { queryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient, type QueryKey, hashKey, partialMatchKey } from "@tanstack/react-query";
+import { onlineManager, queryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient, type QueryKey, hashKey, partialMatchKey } from "@tanstack/react-query";
 import type { GiftCardPayment, ShieldedMost, ShieldedSpendKind, SendRouteSource, SendRouteView, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldPayee, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
 import type { Backend } from "./backend";
 import type { GrantPurposeSpec, OutPoint, SyncWait } from "./generated/types";
@@ -17,7 +17,7 @@ import { feedSync, rawSync, readTicket, useRawSync, useShownSync } from "./syncD
 import { shieldedRead } from "../shielded/arrivals";
 import { applyOptimisticShielded, endShieldedRefresh, onOptimisticShieldedChange, shieldedEstimate, type ShieldedEstimate, optimisticShieldedMove, type OptimisticShieldedMove, type ShieldedRequest } from "../shielded/flow";
 import { hasPendingMove, isPendingPlatformCredit } from "../platform/move";
-import { heroQuietEnds, heroSync, newHeroWatch, NO_PEERS_MS, noPeersSince, watchHero, type HeroReading, type HeroSync, type HeroWatch, type PoolReading } from "../format/homeBalance";
+import { heroQuietEnds, heroSync, networkProofSince, newHeroWatch, NO_PEERS_MS, noPeersSince, watchHero, type HeroReading, type HeroSync, type HeroWatch, type NetworkEvidence, type PoolReading } from "../format/homeBalance";
 import { readUnowned, type UnownedRead } from "../dashpay/ownAddresses";
 import { pendingCoreDuffs } from "../format/spendable";
 import { reconcileLockReport } from "./lockReport";
@@ -95,6 +95,8 @@ export const keys = {
   platformFundQuote: (walletId: string, amount: FundAmount) => ["platformFundQuote", walletId, amount] as const,
   // Under "dashpay" so the settle invalidation (events.ts) re-reads the unfinished locks.
   pendingPlatformFunds: (walletId: string) => ["dashpay", "pendingPlatformFunds", walletId] as const,
+  /** Whether the reads name a move listed just now, asked once for each (`history/arrivals.ts`). */
+  newMove: (walletId: string, txid: string) => ["newMove", walletId, txid] as const,
   paymentSync: (walletId: string) => ["paymentSync", walletId] as const,
   // Under "dashpay": a Platform or Shielded event re-reads the routes, whose step 1 they settle.
   sendRoutes: (walletId: string) => ["dashpay", "sendRoutes", walletId] as const,
@@ -485,9 +487,9 @@ export function usePlatformFundQuote(walletId: string, amount: FundAmount | null
 }
 
 /** The locks "Add from Dash wallet" made that are not applied yet; `null` while dw-app has no such command. */
-export function usePendingPlatformFunds(walletId: string) {
+export function usePendingPlatformFunds(walletId: string, enabled = true) {
   const b = useBackend();
-  return useQuery({ ...useSoftwareWalletRead(walletId, keys.pendingPlatformFunds(walletId)), queryFn: () => b.pendingPlatformFunds(walletId), retry: false });
+  return useQuery({ ...useSoftwareWalletRead(walletId, keys.pendingPlatformFunds(walletId), enabled), queryFn: () => b.pendingPlatformFunds(walletId), retry: false });
 }
 
 /** A two-step payment's quote for `duffs` to `recipient` from `source`; `null` arguments: none yet.
@@ -954,6 +956,9 @@ export function useSyncStatus() {
   // not a hold that keeps `caughtUp` true for a new block. It comes from the store an event feeds,
   // so it is the event's reading even while the read that follows is out or has failed.
   const raw = useRawSync(b) ?? query.data;
+  useEffect(() => {
+    if (raw) observeNetwork(b, raw);
+  }, [b, raw]);
   if (raw === undefined) return { ...query, raw: undefined as SyncStatus | undefined };
   return { ...query, data: shown ?? raw, raw };
 }
@@ -1036,23 +1041,57 @@ export function useWalletCatchUp(walletId: string) {
 }
 
 // Whether the device is online, heard from the window's start: a change before a screen that reads
-// it mounts is not lost.
+// it mounts is not lost. Linux can say "offline" of a network it doesn't manage, so what sync finds
+// on the network afterwards outweighs it.
 let deviceOnline = typeof navigator === "undefined" || navigator.onLine !== false;
+let heardOffline = false;
+/** Sync alone says that it is online, so sync alone can say that it no longer is. */
+let onlineBySync = false;
+let noPeers: number | null = null;
+let peersGone: ReturnType<typeof setTimeout> | undefined;
 const onlineListeners = new Set<() => void>();
+const setDeviceOnline = (online: boolean) => {
+  deviceOnline = online;
+  for (const l of onlineListeners) l();
+};
 if (typeof window !== "undefined") {
   const heard = (online: boolean) => () => {
-    deviceOnline = online;
-    for (const l of onlineListeners) l();
+    heardOffline = !online;
+    onlineBySync = false;
+    clearTimeout(peersGone);
+    setDeviceOnline(online);
   };
   window.addEventListener("online", heard(true));
   window.addEventListener("offline", heard(false));
+}
+const lastEvidence = new WeakMap<object, NetworkEvidence>();
+/** Peers counted before the system said "offline" prove nothing: they linger after the cable is pulled. Those of the
+ * first reading do where it said so from the start. */
+function observeNetwork(backend: object, now: SyncStatus) {
+  const before = lastEvidence.get(backend);
+  lastEvidence.set(backend, now);
+  if (device.info.mobile || (deviceOnline && !onlineBySync)) return;
+  if (!deviceOnline) {
+    if (!(before ? networkProofSince(before, now) : !heardOffline && now.running && now.connectedPeers > 0)) return;
+    noPeers = null;
+    sayBySync(true);
+  }
+  noPeers = noPeersSince(now, noPeers, Date.now());
+  clearTimeout(peersGone);
+  if (noPeers !== null) peersGone = setTimeout(() => sayBySync(false), Math.max(0, noPeers + NO_PEERS_MS - Date.now()));
+}
+/** The reads that wait for a network, and the screens that ask it, go by the same. */
+function sayBySync(online: boolean) {
+  onlineBySync = online;
+  setDeviceOnline(online);
+  onlineManager.setOnline(online);
 }
 const subscribeOnline = (l: () => void) => {
   onlineListeners.add(l);
   return () => void onlineListeners.delete(l);
 };
 
-/** The device is offline, or SPV has run with no peer for `NO_PEERS_MS`. */
+/** The device is offline and sync has not shown otherwise, or SPV has run with no peer for `NO_PEERS_MS`. */
 export function useNoConnection(sync: SyncStatus | null | undefined): boolean {
   const online = useSyncExternalStore(subscribeOnline, () => deviceOnline, () => true);
   const since = useRef<number | null>(null);

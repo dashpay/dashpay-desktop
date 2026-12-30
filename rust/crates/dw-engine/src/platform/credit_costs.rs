@@ -346,6 +346,20 @@ pub(crate) fn create_metered_bound(network: &PlatformVersion, keys: usize) -> (u
     (base, address_input_metered_bound(network))
 }
 
+/// A bound on the fee Platform meters for an update that gives an identity a
+/// new identity's keys and disables the ones it had (`takeover.rs`): that of
+/// creating it ([`create_metered_bound`]), whose own stored bytes stand for
+/// the disabled keys', and the update's minimum.
+pub(crate) fn takeover_metered_bound(network: &PlatformVersion) -> u64 {
+    let keys = super::keys_policy::registration_specs().len();
+    (create_metered_bound(network, keys).0).saturating_add(
+        network
+            .fee_version
+            .state_transition_min_fees
+            .identity_update,
+    )
+}
+
 /// `base + per_input × inputs` of a `(base, per input)` bound.
 pub(crate) fn metered_for(bound: (u64, u64), inputs: usize) -> u64 {
     (bound.1.saturating_mul(inputs as u64)).saturating_add(bound.0)

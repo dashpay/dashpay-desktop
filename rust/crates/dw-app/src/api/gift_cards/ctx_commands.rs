@@ -539,15 +539,19 @@ pub(super) async fn ctx_merchants(state: &AppState) -> Result<Vec<CtxMerchant>, 
     let raw = ctx.merchants().await?;
     let mut merchants = Vec::with_capacity(raw.len());
     let mut logo_sources = HashMap::new();
+    let mut logo_names = Vec::new();
     for details in raw {
         let (merchant, logo_url) = details.to_ctx_merchant();
         if let Some(url) = logo_url {
+            logo_names.push((merchant.name.clone(), url.clone()));
             logo_sources.insert(merchant.id.clone(), url);
         }
         merchants.push(merchant);
     }
     check_ctx_enabled(state, &session)?;
-    ctx_logos(state, &session).set_sources(logo_sources).await;
+    let logos = ctx_logos(state, &session);
+    logos.set_sources(logo_sources).await;
+    logos.remember_names(logo_names, &logo_cache_dir(&state.data_root)).await;
     Ok(merchants)
 }
 

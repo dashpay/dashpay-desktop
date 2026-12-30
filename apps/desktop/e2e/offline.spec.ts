@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
-import { fixtureUrl, network, trackPageErrors } from "./helpers";
+import { fixtureUrl, network, syncReading, trackPageErrors } from "./helpers";
 
 // The network goes while the app is open (src/api/queryDefaults.ts): what dw-app answers by itself is still
 // read, what it can't answer says so, and the network's return heals it without a restart.
@@ -48,7 +48,10 @@ test("contacts that can't be read with no network say so, never that there are n
   await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
 });
 
-test("gift cards bought are never said to be none with no network, and are there once it is back", async ({ page }) => {
+for (const by of ["the system", "sync", "sync alone, both times", "sync, after one late block"] as const) test(`gift cards bought are never said to be none with no network, and are there once it is back: ${by} says so`, async ({ page }) => {
+  await page.clock.install();
+  // Linux, where NetworkManager doesn't manage the network: the web view is "offline" all the time.
+  if (by === "sync alone, both times") await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { configurable: true, value: false }));
   await page.goto(fixtureUrl("funded", "light", "&network=mainnet&giftCards=on"));
   await expect(page.getByTestId("hero")).toBeVisible();
   // dw-app answers "can sign in" while CTX can't renew the session, a success (gift_cards/ctx_commands.rs).
@@ -65,18 +68,28 @@ test("gift cards bought are never said to be none with no network, and are there
       saved.orders = [card];
       saved.account = { kind: k, email: "ctx@example.invalid" };
     }, kind);
+  // The app asked at its start. The fixture's stores ask each time.
+  if (by === "sync alone, both times") await page.evaluate(() => Object.defineProperty(navigator, "onLine", { configurable: true, value: true }));
   await ctx("canSignIn");
   // Stores has its directory from before.
   await page.getByTestId("sidebar-explore").click();
   await expect(page.getByTestId("explore-my-cards")).toBeVisible();
-  await page.getByTestId("sidebar-home").click();
-  await network(page, false);
+  // Not Home: what it says of the network must not depend on its being open.
+  await page.getByTestId("sidebar-settings").click();
+  const { connectedPeers, tipHeight } = await syncReading(page);
+  if (by !== "sync alone, both times") await network(page, false);
+  if (by === "sync, after one late block") await syncReading(page, { tipHeight: tipHeight! + 1 });
+  if (by !== "the system" && by !== "sync") {
+    await syncReading(page, { connectedPeers: 0, secondsSinceProgress: 0 });
+    await page.clock.runFor(16_000);
+  }
   await page.getByTestId("sidebar-explore").click();
   await page.getByTestId("explore-my-cards").click();
   await expect(page.getByTestId("gift-orders-loading")).toBeVisible();
   await expect(page.getByTestId("gift-orders-empty")).toHaveCount(0);
   await ctx("signedIn");
-  await network(page, true);
+  if (by === "the system") await network(page, true);
+  else await syncReading(page, { connectedPeers: connectedPeers + 1, secondsSinceProgress: 0 });
   await expect(page.getByTestId("gift-order-ctx-order-1")).toBeVisible();
 });
 

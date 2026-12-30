@@ -141,13 +141,14 @@ test("an Add to Platform keeps its figure in the Table and in a search, as the l
 const TIE_L2 = "b2".repeat(32);
 const TIE_L1 = "b1".repeat(32);
 
-test("a Shield's details hold its figure, a moment at most, until Shielded's history and every Shield lock are read, then show the add its row shows in every view", async ({ page }) => {
+test("a Shield's details hold its figure until Shielded's history and every Shield lock are read, then show the add its row shows in every view", async ({ page }) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("shield-pair-tie", "light", "&hold=shielded_history"));
   await page.getByTestId("toolbar").waitFor();
   await page.getByTestId("sidebar-activity").click();
   const row = (txid: string) => page.locator(`button.tx-row[data-txid="${txid}"]`);
-  await expect(row(TIE_L2).locator(".tx-row-amount")).toHaveAttribute("title", /^\u2066?2\.001/);
+  await expect(row(TIE_L2).getByTestId("tx-amount-placeholder")).toBeVisible();
+  await expect(row(TIE_L2).locator(".tx-row-amount")).toHaveCount(0);
   await row(TIE_L2).click();
   const summary = page.getByTestId("tx-detail-summary");
   await expect(summary).toHaveAttribute("data-figure-held", "true");
@@ -167,7 +168,7 @@ test("a Shield's details hold its figure, a moment at most, until Shielded's his
   expect(errors).toEqual([]);
 });
 
-test("a Shield's details show what it locked less its fee once the hold ends, while Shielded's history never answers", async ({ page }) => {
+test("a Shield's details wait for its amount, as its row does, while Shielded's history never answers", async ({ page }) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("shield-pair-tie", "light", "&hold=shielded_history"));
   await page.getByTestId("toolbar").waitFor();
@@ -175,19 +176,21 @@ test("a Shield's details show what it locked less its fee once the hold ends, wh
   await page.locator(`button.tx-row[data-txid="${TIE_L2}"]`).click();
   const summary = page.getByTestId("tx-detail-summary");
   await expect(summary).toHaveAttribute("data-figure-held", "true");
-  await expect(summary).not.toHaveAttribute("data-figure-held", { timeout: 4_000 });
-  await expect(page.getByTestId("tx-detail-amount")).toHaveText(/^\u2066?2\.001/);
+  // Longer than the name and icon wait: the amount sent never takes its place.
+  await page.waitForTimeout(2_000);
+  await expect(summary).toHaveAttribute("data-figure-held", "true");
+  await expect(page.getByTestId("tx-detail-amount")).toBeHidden();
   expect(errors).toEqual([]);
 });
 
-test("while the Shield locks are still being read, each Shield is one row with what it locked less its fee, in the list and its details, and the add the whole set gives it once they answer", async ({ page }) => {
+test("while the Shield locks are still being read, each Shield is one row without an amount, in the list and its details, and has the add the whole set gives it once they answer", async ({ page }) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("shield-pair-tie", "light", "&hold=shielded_history"));
   await page.getByTestId("toolbar").waitFor();
   await page.getByTestId("sidebar-activity").click();
   const row = (txid: string) => page.locator(`button.tx-row[data-txid="${txid}"]`);
   const adds = page.locator('button.tx-row[data-txid^="shielded:"]');
-  await expect(row(TIE_L2).locator(".tx-row-amount")).toHaveAttribute("title", /^\u2066?2\.001/);
+  await expect(row(TIE_L2).getByTestId("tx-amount-placeholder")).toBeVisible();
   const reads = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "history_page").length);
   const before = await reads();
   await page.evaluate(() => {
@@ -195,14 +198,18 @@ test("while the Shield locks are still being read, each Shield is one row with w
     window.__dwFixture!.release("shielded_history");
   });
   await expect.poll(reads).toBeGreaterThan(before);
-  await expect(row(TIE_L2).locator(".tx-row-amount")).toHaveAttribute("title", /^\u2066?2\.001/);
-  await expect(row(TIE_L1).locator(".tx-row-amount")).toHaveAttribute("title", /^\u2066?2\.00 /);
+  for (const lock of [TIE_L2, TIE_L1]) {
+    await expect(row(lock).getByTestId("tx-amount-placeholder")).toBeVisible();
+    await expect(row(lock).locator(".tx-row-amount")).toHaveCount(0);
+  }
   await expect(adds).toHaveCount(0);
   await row(TIE_L2).click();
   const summary = page.getByTestId("tx-detail-summary");
   await expect(summary).toHaveAttribute("data-figure-held", "true");
-  await expect(summary).not.toHaveAttribute("data-figure-held", { timeout: 4_000 });
-  await expect(page.getByTestId("tx-detail-amount")).toHaveText(/^\u2066?2\.001/);
+  // Longer than the name and icon wait: the amount sent never takes its place.
+  await page.waitForTimeout(2_000);
+  await expect(summary).toHaveAttribute("data-figure-held", "true");
+  await expect(page.getByTestId("tx-detail-amount")).toBeHidden();
   await page.keyboard.press("Escape");
   await page.evaluate(() => (window as unknown as { releaseLocks: () => void }).releaseLocks());
   await expect(row(TIE_L2).locator(".tx-row-amount")).toHaveAttribute("title", /^\u2066?1\.99935/);
