@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { payFromDashWallet } from "./dashpay";
-import { fixtureUrl, fontsReady } from "./helpers";
+import { fixtureUrl, fontsReady, sendFromDash } from "./helpers";
 
 // Inter's contextual alternates draw an "x" between digits as "×". A username is registered and
 // shown as the characters the user typed, in the field, on the irreversible confirm, in the wallet
@@ -130,6 +130,7 @@ test("the Pay confirm To row shows a username used as the contact's name", async
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "pay" }));
   await page.getByTestId("pay-contacts").click();
   await page.getByTestId("pay-frequent-chip").filter({ hasText: CONTACT_NAME }).click();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").click();

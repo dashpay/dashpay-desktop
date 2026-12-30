@@ -291,7 +291,7 @@ export interface Backend {
   giftCardLogo(walletId: string, brand: string): Promise<string | null>;
   giftCardProducts(walletId: string, brand: string): Promise<GiftCardProduct[]>;
   giftCardOrders(walletId: string): Promise<GiftOrder[]>;
-  giftCardCreateOrder(walletId: string, brand: string, productId: number, cents: number): Promise<GiftOrder>;
+  giftCardCreateOrder(walletId: string, brand: string, productId: number, cents: number, quantity: number): Promise<GiftOrder>;
   giftCardDeleteOrder(walletId: string, orderId: string): Promise<null>;
   giftCardDetails(walletId: string, orderId: string): Promise<GiftOrderDetails>;
   giftCardResend(walletId: string, orderId: string): Promise<null>;

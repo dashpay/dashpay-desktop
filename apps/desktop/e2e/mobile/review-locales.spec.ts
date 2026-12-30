@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./base";
-import { authorize } from "../helpers";
+import { authorize, sendFromDash } from "../helpers";
 import { grows, measure, type Measured } from "../reviewMeasure";
 import { openPhone, settle } from "./phone";
 
@@ -18,6 +18,7 @@ const key = (k: string) => `amount-key-${k === "." ? "point" : k}`;
 
 async function typeAmount(page: Page, amount: string) {
   // One tap, as a user aims it: nothing moves under it as the recipient is read.
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap();
   await expect(page.getByTestId(key("0")), "the keypad opens on one tap of the amount").toBeVisible();
   for (const k of amount) await page.getByTestId(key(k)).tap();

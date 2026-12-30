@@ -14,7 +14,7 @@ import { t } from "../../i18n";
 import { waitsForDash } from "../../payments/sendSteps";
 import { moveSpend, outsideShieldedSpend, ShieldedMoveStopped, shieldedSettled } from "../../shielded/flow";
 import {
-  ARRIVAL_LIMIT_MS, ARRIVAL_POLL_MS, bringsMore, coinsPay, FEE_ROOM, feeBeyondRoom, fundableAmount, fundedEstimate, isFinal, MAX_INPUTS, memoFee, MOVE_ROUNDS, paymentShortfall, refuseUnscanned, sizeLanding, spendsFrom, unchecked,
+  ARRIVAL_LIMIT_MS, ARRIVAL_POLL_MS, bringsMore, coinsPay, FEE_ROOM, feeBeyondRoom, fundableAmount, fundedEstimate, isFinal, MAX_INPUTS, memoFee, MOVE_ROUNDS, moveRefusal, paymentShortfall, refuseUnscanned, sizeLanding, spendsFrom, unchecked,
   type FundedEstimate, type FundingApi, type FundingPlan, type FundingWords, type OrderApi,
 } from "../giftCards/funding";
 import { movedNote, PayFundingRefused } from "./model";
@@ -149,8 +149,8 @@ async function leftFor(api: LeftApi, walletId: string, amount: number, spec: Dra
 
 /** `spec` as Shielded pays it alone, as the review shows it; `null` where it can't. Throws where Dash an earlier
  * move left can't be read: a review that moved it again would be wrong; and where Dash would have to move and the
- * wallet's first scan is not done. */
-export async function estimateAlone(api: AloneApi, walletId: string, spec: DraftSpec): Promise<FundedEstimate | null> {
+ * wallet's first scan is not done. `keepsChange`: what is left comes back (`KeepsChange`). */
+export async function estimateAlone(api: AloneApi, walletId: string, spec: DraftSpec, keepsChange = false): Promise<FundedEstimate | null> {
   const amount = fundableAmount(spec);
   if (amount === null) return null;
   const { duffs, pays, waits } = await leftFor(api, walletId, amount, spec);
@@ -158,12 +158,15 @@ export async function estimateAlone(api: AloneApi, walletId: string, spec: Draft
   /** The payment as it spends what earlier moves left and `landing` coins more. */
   const short = (landing: number) => ({ needed: BigInt(amount + feeBeyondRoom(duffs.length + landing, 1 + spec.more.length)), available: 0n, quoted: true });
   const alone = (e: FundedEstimate): FundedEstimate => ({ ...e, fundedBy: { ...e.fundedBy!, alone: true, ...(!pays && own > 0 && { left: own }), ...(waits && { waits }) } });
-  if (pays) return alone(fundedEstimate(amount, short(0), null, false, own));
-  if (!spendsFrom(await api.shieldedStatus(walletId).catch(() => null))) return null;
+  const change = (landing: number) => (keepsChange ? { inputs: duffs.length + landing, outputs: 1 + spec.more.length } : undefined);
+  if (pays) return alone(fundedEstimate(amount, short(0), null, false, own, {}, change(0)));
+  const status = await api.shieldedStatus(walletId).catch(() => null);
+  // More than it holds takes no quote, which is read from the network.
+  if (!spendsFrom(status) || BigInt(status.balance) < (short(1).needed - BigInt(own)) * 1000n) return null;
   const move = await sizeLanding(api, walletId, (landing) => short(landing).needed + BigInt(FEE_ROOM - own));
   if (!move) return null;
   await refuseUnscanned(api, walletId);
-  return alone(fundedEstimate(amount, short(move.quote.transitions), move, false, own));
+  return alone(fundedEstimate(amount, short(move.quote.transitions), move, false, own, {}, change(move.quote.transitions)));
 }
 
 /** Moves `plan`'s Dash for the payment that asked: the address it goes to. Another payment does not count on it, from
@@ -194,9 +197,10 @@ async function moveAside(api: AloneApi, walletId: string, amount: number, plan: 
     const went = e instanceof ShieldedMoveStopped ? creditsToDuffs(e.moved) : hasCode(e, "platform.broadcast_unknown") ? plan.arrives : 0;
     if (went === 0) throw e;
     const off = await syncStopped(api, walletId);
-    if (!off) throw new PayFundingRefused(`${said(e)} ${moved}`, true);
+    if (!off) throw moveRefusal(() => `${said(e)} ${moved}`, true);
     // A part went: the refusal says how much, and what is still in Shielded.
-    throw new PayFundingRefused(e instanceof ShieldedMoveStopped ? withRestart(said(e), off) : stoppedAfterMove(true, false, off), true);
+    if (e instanceof ShieldedMoveStopped) throw moveRefusal(() => withRestart(said(e), off), true);
+    throw new PayFundingRefused(stoppedAfterMove(true, false, off), true);
   } finally {
     movingOf(walletId).delete(mine);
     shieldedSettled();
@@ -223,7 +227,7 @@ export async function runAlone(
 ): Promise<{ estimate: TxEstimate; cost: number; release: () => void }> {
   const amount = fundableAmount(spec) ?? 0;
   const refuse = (e: unknown): never => {
-    throw e instanceof PayFundingRefused ? e : new PayFundingRefused(said(e));
+    throw e instanceof PayFundingRefused ? e : moveRefusal(() => said(e));
   };
   const found = await leftFor(api, walletId, amount, spec).catch(refuse);
   const moves = !found.pays;
@@ -270,7 +274,7 @@ export async function runAlone(
           // Short of the fee: a later transition's coin is still to land.
           if (paymentShortfall(e, amount) === null) {
             const note = movedNote(e, moved);
-            throw new PayFundingRefused(`${said(e, true)}${note}`, note !== "");
+            throw moveRefusal(() => `${said(e, true)}${note}`, note !== "");
           }
         }
       }

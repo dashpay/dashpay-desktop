@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { fromMore, openPhone, settle } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // Send's amount row on a phone says each refusal of the amount in one line, true by itself with its figure
 // (the footer's full sentence is a screen reader's there): the line never wraps, so From and Options never
@@ -103,6 +104,7 @@ async function openWith(page: Page, project: string, c: Case, scale: string) {
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill(ADDRESS);
+  await sendFromDash(page);
   await page.getByTestId("compact-title").tap();
   if (c.subtractFee) {
     await page.getByTestId("pay-options-fold").tap();

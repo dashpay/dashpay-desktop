@@ -1132,7 +1132,8 @@ fn hold(
 }
 
 /// What stands between the user and a payment to `to` by [`admit`]'s rule,
-/// oldest first; settles what the look finds arrived.
+/// oldest first; settles what the look finds arrived. One that arrived is
+/// listed for as long as they are to be told of it.
 pub(super) async fn standing(
     session: &NetworkSession,
     wallet: WalletId,
@@ -1150,6 +1151,7 @@ pub(super) async fn standing(
     let states: Vec<_> = (found.iter())
         .filter_map(|(e, found)| {
             let state = match found {
+                Found::Arrived if e.doubted => State::Arrived,
                 Found::Arrived | Found::Refused => return None,
                 Found::Used if e.answer().is_some() => return None,
                 Found::Used => State::Unconfirmed,
@@ -1160,8 +1162,10 @@ pub(super) async fn standing(
         })
         .collect();
     // The one that Send says it of at once: it warns of a `Warn` one only at
-    // Review ([`warned`]). One that was never sent can't arrive.
-    if let Some((e, state)) = states.iter().find(|(_, state)| *state != State::Warn)
+    // Review ([`warned`]), and [`admit`] tells of an arrival. One that was
+    // never sent can't arrive.
+    let says = |state: &State| !matches!(state, State::Warn | State::Arrived);
+    if let Some((e, state)) = states.iter().find(|(_, state)| says(state))
         && e.sent
     {
         let doubt = match state {

@@ -7,7 +7,7 @@ import { expectLanguagesFit, LANGS } from "../languageFit";
 import { OLD_IDENTITY_STEPS } from "../oldIdentity";
 import { expect, test, type Page } from "./base";
 import { fromMore, openPhone, settle } from "./phone";
-import { authorize, dashArrived } from "../helpers";
+import { authorize, dashArrived, sendFromDash } from "../helpers";
 import { enterPin } from "./pin";
 import { navigate, ROUTES, type Case } from "./routeCases";
 import { SHOTS } from "./shotStates";
@@ -39,6 +39,7 @@ const paySync = (state: "checking" | "stopped" | "unread" | "rescanInterrupted" 
     await p.getByTestId("pay-from-fold").tap();
     await p.getByTestId("pay-from-fold-sheet").getByText("Shielded balance", { exact: true }).first().tap();
     await p.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+    await sendFromDash(p);
     await p.getByTestId("pay-amount").tap();
     for (const k of "0.1") await p.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
     await expect(p.getByTestId("pay-continue")).toBeEnabled({ timeout: 15_000 });

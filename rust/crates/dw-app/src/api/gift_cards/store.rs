@@ -342,6 +342,7 @@ mod tests {
                     id: id.into(),
                     name: format!("Card {id}"),
                     cents: 500,
+                    quantity: 1,
                     expires_at: 0,
                     invoice: None,
                     txid: None,

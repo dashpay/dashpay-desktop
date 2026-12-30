@@ -120,7 +120,7 @@ const BY_CODE: Partial<Record<ErrorCode, string>> = {
 };
 
 /** What a refusal says, for the window's network `network` (a directory name). */
-export function connectErrorText(e: unknown, network: string, amount: (duffs: number) => string = (duffs) => String(duffs)): string {
+export function connectErrorText(e: unknown, network: string, balance: (duffs: number) => string = String): string {
   if (!isAppError(e)) return t("dashpay.connect.err.check");
   if (e.code === "signer.no_secret") return t("home.keysFirst");
   if (e.code === "platform.restored") return t("dashpay.connect.err.platformRestored");
@@ -130,7 +130,7 @@ export function connectErrorText(e: unknown, network: string, amount: (duffs: nu
   if (e.code === "connect.failed") return failedText(e.data);
   if (e.code === "connect.credits" && e.data?.kind === "credits") {
     const short = BigInt(e.data.needed) - BigInt(e.data.available);
-    return t("dashpay.connect.err.credits", { amount: platformAmount(short > 0n ? short : 0n, amount) });
+    return t("dashpay.connect.err.credits", { amount: platformAmount(short > 0n ? short : 0n, balance) });
   }
   return BY_CODE[e.code] ?? t("dashpay.connect.err.check");
 }

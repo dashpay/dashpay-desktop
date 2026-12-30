@@ -3,7 +3,7 @@ import type { World } from "../src/fixture/scenarios";
 import { ENTRY_TEXT } from "../src/fiat/entryText";
 import { exact, short } from "../src/format/amount";
 import { fiatText, minorToDuffs } from "../src/format/fiat";
-import { fixtureUrl, trackPageErrors } from "./helpers";
+import { fixtureUrl, trackPageErrors, sendFromDash } from "./helpers";
 
 // MP-01 slice (c) on the fixture backend: the fiat toggle of Pay's amount field (to an address and to
 // a contact) and of Receive's request amount, and the values beside the amounts on Confirm. Fiat is
@@ -82,6 +82,7 @@ test("10.00 USD fills the DASH line, and Confirm shows those duffs as the amount
   await page.getByTestId("pay-amount-toggle").click();
   await expect(page.getByTestId("pay-amount-toggle")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByText("Amount (USD)")).toBeVisible();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("10.00");
   await expect(page.getByTestId("pay-amount-other")).toHaveText(dash(duffs));
   await page.getByTestId("pay-continue").and(page.locator(":enabled")).waitFor();
@@ -128,6 +129,7 @@ test("a new fresh price converts the typed fiat again; an open Confirm keeps its
   const errors = await open(page, "fiat");
   await payToAddress(page);
   await page.getByTestId("pay-amount-toggle").click();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("10.00");
   await expect(page.getByTestId("pay-amount-other")).toHaveText(dash(duffsOf(1000n)));
   const at = (price: string) => Number(minorToDuffs(1000n, price, "USD"));

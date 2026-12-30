@@ -7,7 +7,7 @@
 
 import type { SendRouteView } from "../api/generated/types";
 import type { ActivityRow } from "../history/sourceRows";
-import { routeOpen } from "../screens/pay/sendRouteFlow";
+import { routeOpen } from "../api/pending";
 
 /** An open route older than this (from its Start) asks for attention. Step 1 takes a few minutes. */
 export const ROUTE_LATE_MS = 30 * 60_000;

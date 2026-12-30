@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "./base";
 import { onePlainCoin } from "./fixtureCoins";
 import { fromMore, giftSignInOnPhone, openActivity, openGiftOnPhone, openPhone, settle, tab } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // The figures rule on a phone (format/amount.ts `short`): a list or a row never prints more than
 // four decimals, and never "0.00" for an amount that is not zero (A-07, B-21, C-12). Scanned over
@@ -241,6 +242,7 @@ const REVIEWS: Review[] = [
       await page.getByTestId("shortcut-send").tap();
       await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
       await page.getByTestId("compact-title").tap();
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").tap().catch(() => undefined);
       await keyIn(page, TYPED);
       await page.getByTestId("pay-fee-line").waitFor();
@@ -257,6 +259,7 @@ const REVIEWS: Review[] = [
       await page.getByTestId("shortcut-send").tap();
       await page.getByTestId("pay-address").tap();
       await page.getByTestId("pay-picker-row").filter({ has: page.locator(".contact-row-name", { hasText: "Grace Hopper" }) }).first().tap();
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").tap().catch(() => undefined);
       await keyIn(page, TYPED);
       await page.getByTestId("pay-fee-line").waitFor();
@@ -334,6 +337,8 @@ test("Send's result: its own amount and fee exactly, no hyphen-minus, never a ze
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").tap();

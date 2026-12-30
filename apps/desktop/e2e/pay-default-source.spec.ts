@@ -1,7 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fixtureUrl, trackPageErrors } from "./helpers";
+import { noShielded } from "./mobile/fixtureCoins";
 
-// Pay ▸ From: the source a form starts on (screens/pay/defaultSource.ts) as Pay wires it: a funded
+// Pay ▸ From: the source a form starts on (screens/pay/defaultSource.ts) where Shielded holds nothing, so that it is not
+// left to the wallet's own choice (send-funds.spec.ts), as Pay wires it: a funded
 // source when the Dash wallet is empty, said under the list while that source can pay; a contact
 // starting on Platform; an amount typed before the balances are read keeping the Dash wallet; and
 // a start that never moves when the balances change.
@@ -19,6 +21,8 @@ const emptyMixed = (page: Page) =>
 test("an empty Dash wallet starts on the funded Mixed source and says so; the note goes when Mixed runs out, the choice stays", async ({ page }) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("coinjoin-mixing", "light"));
+  await page.getByTestId("hero").waitFor();
+  await noShielded(page);
   await page.getByTestId("shortcut-send").click();
   await expect(page.getByTestId("pay-from-core-balance")).toHaveText("0.00 tDASH");
   await expect(radio(page, /Mixed/)).toBeChecked();
@@ -36,6 +40,7 @@ test("an amount typed before the balances are read keeps the Dash wallet", async
   // The mixer's status is held from the start, so what Mixed can pay is unread when Pay opens.
   await page.goto(fixtureUrl("coinjoin-mixing", "light", "&hold=coinjoin_status"));
   await page.getByTestId("hero").waitFor();
+  await noShielded(page);
   await page.getByTestId("shortcut-send").click();
   await page.getByTestId("pay-amount").fill("0.1");
   await page.evaluate(() => window.__dwFixture!.release("coinjoin_status"));
@@ -51,6 +56,7 @@ test("a contact paid from a wallet whose Dash wallet is empty starts on the Plat
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("dashpay-registered", "light"));
   await page.getByTestId("toolbar").waitFor();
+  await noShielded(page);
   await fx(page, `wallet.coins = [];
     for (const k of Object.keys(wallet.summary.balances)) if (typeof wallet.summary.balances[k] === "number") wallet.summary.balances[k] = 0;
     f.emit({ kind: "balances", network: w.launch.network.dirName, walletId: wallet.summary.walletId, balances: null });`);

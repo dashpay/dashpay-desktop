@@ -6,7 +6,7 @@ import { openConnect, quoted } from "./connect";
 import { contrast } from "./contrast";
 import type { ConnectOutcome } from "../src/fixture/connect";
 import { fileDialogAnswers, WIDE_PNG } from "./editProfile";
-import { authorize, fixtureUrl, fontsReady, lockEnrolled, openTransfer, SCREENS, SHELL_WIDTHS, show, THEMES, type Theme } from "./helpers";
+import { authorize, fixtureUrl, fontsReady, lockEnrolled, openTransfer, SCREENS, sendFromDash, SHELL_WIDTHS, show, THEMES, type Theme } from "./helpers";
 import { openIdentities } from "./identities";
 import { IDENTITY } from "../src/fixture/dashpay";
 import { showSettingsView, type SettingsView } from "./settings";
@@ -427,6 +427,7 @@ for (const theme of THEMES) {
       if (where === "pay") {
         await page.getByTestId("sidebar-pay").click();
         await page.getByTestId("pay-address").fill("XXdjeVZqmWp4ZcVJ2Hh8hcFhUzFE8wD1Cd");
+        if (view === "pay-confirm-fiat") await sendFromDash(page);
       } else {
         await page.getByTestId("sidebar-receive").click();
       }

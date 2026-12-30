@@ -204,8 +204,8 @@ describe("automatic best-discount provider selection", () => {
     hasLogo: true,
   };
   const piggyProducts = [
-    { id: 1, name: "Amazon 25 USD (Instant Delivery)", values: [2500], min: null, max: null, discountBps: 450, instantDelivery: true },
-    { id: 2, name: "Amazon 50 USD", values: [5000], min: null, max: null, discountBps: 100, instantDelivery: false },
+    { id: 1, name: "Amazon 25 USD (Instant Delivery)", values: [2500], min: null, max: null, maxQuantity: 5, discountBps: 450, instantDelivery: true },
+    { id: 2, name: "Amazon 50 USD", values: [5000], min: null, max: null, maxQuantity: 5, discountBps: 100, instantDelivery: false },
   ];
 
   it("picks PiggyCards for $25 (4.5% > 2%) and CTX for $50 (2% > 1%) and CTX for $37.50 (range)", () => {
@@ -263,9 +263,9 @@ describe("automatic best-discount provider selection", () => {
       hasLogo: true,
     };
     const amazonPiggy = [
-      { id: 1, name: "Amazon 10", values: [1000], min: null, max: null, discountBps: 250, instantDelivery: true },
-      { id: 2, name: "Amazon 50", values: [5000], min: null, max: null, discountBps: 250, instantDelivery: true },
-      { id: 3, name: "Amazon 100", values: [10000], min: null, max: null, discountBps: 150, instantDelivery: true },
+      { id: 1, name: "Amazon 10", values: [1000], min: null, max: null, maxQuantity: 5, discountBps: 250, instantDelivery: true },
+      { id: 2, name: "Amazon 50", values: [5000], min: null, max: null, maxQuantity: 5, discountBps: 250, instantDelivery: true },
+      { id: 3, name: "Amazon 100", values: [10000], min: null, max: null, maxQuantity: 5, discountBps: 150, instantDelivery: true },
     ];
     const opts = resolveAmountOptions(amazonCtx, amazonPiggy);
     const presets = presetAmountsForRange(500, 200_000);
@@ -297,7 +297,7 @@ describe("automatic best-discount provider selection", () => {
         {
           id: "piggy-unknown",
           name: "Groceries",
-          cents: 2500,
+          cents: 2500, quantity: 1,
           expiresAt: 0,
           invoice: null,
           txid: null,
@@ -386,7 +386,7 @@ describe("offers that cover the amount survive the catalog merge", () => {
 describe("PiggyCards net discount below zero", () => {
   const ctx = { id: "ctx-a", name: "Shop", values: [2500], min: null, max: null, wholeDollarsOnly: false, discountBps: 0, hasLogo: true };
   const piggy = (discountBps: number) => [
-    { id: 7, name: "Shop 25 (Instant Delivery)", values: [2500], min: null, max: null, discountBps, instantDelivery: true },
+    { id: 7, name: "Shop 25 (Instant Delivery)", values: [2500], min: null, max: null, maxQuantity: 5, discountBps, instantDelivery: true },
   ];
   const signedIn = { ctx: true, piggy: true };
 
@@ -455,7 +455,7 @@ describe("an open gift card order", () => {
 
   it("offers Pay only after a fresh read confirms the invoice, never from the listed order", () => {
     const piggy = piggyPlaceholder({
-      id: "p1", name: "Fixture", cents: 2500, expiresAt: 4_000_000_000, invoice, txid: null, paymentUnknown: false,
+      id: "p1", name: "Fixture", cents: 2500, quantity: 1, expiresAt: 4_000_000_000, invoice, txid: null, paymentUnknown: false,
     });
     expect(piggy.invoiceVerifiable).toBe(false);
     expect(piggy.order.invoice).toEqual(invoice);

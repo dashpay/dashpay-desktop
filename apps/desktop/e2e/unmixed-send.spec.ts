@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { artifactPath, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme, openPaySection } from "./helpers";
+import { artifactPath, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme, openPaySection, sendFromDash } from "./helpers";
 
 // Lane F: the confirm sheet says a normal or selected payment is not private while CoinJoin
 // mixes or the wallet holds fully mixed coins, and only when the payment spends a coin that is
@@ -68,6 +68,7 @@ for (const theme of FUNCTIONAL_THEMES) {
 
 test("UNMIXED nothing is said in a wallet that does not mix, or for a fully mixed payment", async ({ page }) => {
   await setUp(page, "light", "idle", 0);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.2");
   await review(page);
   await expect(page.getByTestId("pay-confirm")).toBeVisible();
@@ -76,6 +77,7 @@ test("UNMIXED nothing is said in a wallet that does not mix, or for a fully mixe
   await setUp(page, "light", "mixing", 2);
   await openPaySection(page, "pay-more-options");
   await page.getByTestId("coin-choice-mixed").check();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.05");
   await review(page);
   await expect(page.getByTestId("pay-confirm-unmixed")).toHaveCount(0);

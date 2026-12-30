@@ -1,4 +1,5 @@
 import type { Backend } from "../api/backend";
+import { earlierPaymentsInTime, routeOpen } from "../api/pending";
 import type { ShieldedStatus, TipAddresses, TipKindName } from "../api/generated/types";
 import { shortId } from "../contacts/model";
 
@@ -8,6 +9,8 @@ export interface TipRecipient {
   username: string | null;
   kind: TipKindName;
   address: string;
+  /** The wallet chose this address of those they publish, not the user. */
+  chosen?: boolean;
 }
 
 export class TipChanged extends Error {}
@@ -17,10 +20,28 @@ export class TipPending extends Error {}
 /** Who a payment to a username pays, as its review says it: the verified username. */
 export const tipName = (tip: Pick<TipRecipient, "identity" | "username">): string => (tip.username ? `@${tip.username}` : shortId(tip.identity));
 
-export async function verifyTip(api: Partial<Pick<Backend, "dashpayTipAddresses">>, walletId: string, tip: TipRecipient, address: string) {
+/** Rejects unless `tip` still receives at `address`; where the wallet chose that one (`chosen`), also while an earlier
+ * payment to them is open, a two-step one to that address or one to the Shielded address they publish, or while that
+ * can't be read (`TipPending`). */
+export async function verifyTip(api: Partial<Pick<Backend, "dashpayTipAddresses" | "shieldedStatus" | "earlierPayments" | "sendRoutes">>, walletId: string, tip: TipRecipient, address: string) {
   if (!api.dashpayTipAddresses || tip.walletId !== walletId || address !== tip.address) throw new TipChanged();
   const fresh = await api.dashpayTipAddresses(walletId, tip.identity, tip.username).catch(() => null);
   if (fresh?.[tip.kind] !== address) throw new TipChanged();
+  if (tip.chosen && tip.kind !== "shielded" && !(await noneOpen(api, walletId, tip, fresh.shielded))) throw new TipPending();
+}
+
+/** No payment to them, from either balance, is open, by a read of its own. */
+async function noneOpen(api: Partial<Pick<Backend, "shieldedStatus" | "earlierPayments" | "sendRoutes">>, walletId: string, tip: TipRecipient, shielded: string | null): Promise<boolean> {
+  try {
+    if ((await api.sendRoutes?.(walletId))?.some((r) => routeOpen(r) && r.recipient === tip.address)) return false;
+    if (!shielded) return true;
+    const status = await api.shieldedStatus?.(walletId);
+    if (!status?.active) return true;
+    if (spendsUnread(status) || earlierPayment(status) || mayStandInTheWay(status, shielded, tip)) return false;
+    return (await earlierPaymentsInTime({ earlierPayments: api.earlierPayments! }, walletId, shielded, { identity: tip.identity, username: tip.username })).length === 0;
+  } catch {
+    return false;
+  }
 }
 
 type Earlier = Pick<ShieldedStatus, "held" | "unresolvedSpends" | "unrecordedSpends" | "pendingShields">;
@@ -31,6 +52,9 @@ export const lostRecipient = (s: Pick<ShieldedStatus, "pendingShields">): boolea
  * username itself are the engine's (`earlierPayments`). */
 export const earlierPayment = (s: Earlier): boolean =>
   BigInt(s.held) !== 0n || s.unresolvedSpends.length > 0 || s.unrecordedSpends.length > 0 || lostRecipient(s);
+
+/** The status doesn't know its account's spends yet, so not whether one is open. */
+export const spendsUnread = (s: Pick<ShieldedStatus, "account">): boolean => s.account === "binding";
 
 /** Whether an open payment of the Dash wallet may stand between them and a new one: `earlierPayments` is waited for. */
 export const mayStandInTheWay = (s: Pick<ShieldedStatus, "pendingShields">, address: string, tip?: Pick<TipRecipient, "identity">): boolean =>
@@ -52,9 +76,10 @@ const PREFERRED: readonly TipKindName[] = ["shielded", "core", "platform"];
 
 export const publishedKinds = (p: Published): TipKindName[] => PREFERRED.filter((k) => !!p[k]);
 
-/** The published address `source` pays in one payment, or `null`: the address of its own kind, and
- * from the Dash wallet a Shielded one when they publish no Dash address. */
-export const kindFrom = (source: Source, p: Published): TipKindName | null => (p[PAYS[source]] ? PAYS[source] : source === "core" && p.shielded ? "shielded" : null);
+/** The published address `source` pays, or `null`: the address of its own kind; the Dash wallet pays a Shielded one
+ * when they publish no Dash address, and Shielded a Dash one when they publish no Shielded address. */
+export const kindFrom = (source: Source, p: Published): TipKindName | null =>
+  p[PAYS[source]] ? PAYS[source] : source === "core" && p.shielded ? "shielded" : source === "shielded" && p.core ? "core" : null;
 
 /** Where a payment to a username starts: the first published address whose own balance holds funds,
  * Shielded first; with no such balance, the first published one. `undefined` while a balance that

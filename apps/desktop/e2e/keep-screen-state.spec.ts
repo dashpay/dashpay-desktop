@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { Route } from "../src/api/generated/types";
-import { authorize, fixtureUrl, openTransfer, selectWallet, trackPageErrors } from "./helpers";
+import { authorize, fixtureUrl, openTransfer, selectWallet, trackPageErrors, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
 
 // Switching screens keeps each one as the user left it (#2165): only the shown page is in the
@@ -65,6 +65,7 @@ const shell = (page: Page, route: Route) => page.evaluate((r) => window.__dwFixt
 async function reviewPayment(page: Page) {
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(PAYEE);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.25");
   await expect(page.getByTestId("pay-continue")).toBeEnabled();
   await page.getByTestId("pay-continue").click();
@@ -131,7 +132,7 @@ test(`a send from Shielded that settles (${answer}) while Send is hidden, Transf
   const shieldedTo = "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2";
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(shieldedTo);
-  await expect(page.getByTestId("pay-from-shielded").getByRole("radio")).toBeChecked();
+  await expect(page.getByTestId("pay-from-auto").getByRole("radio")).toBeChecked();
   await page.getByTestId("pay-amount").fill("0.1");
   await page.getByTestId("pay-continue").click();
   const release = await page.evaluateHandle(() => window.__dwFixture!.hold("shielded_send"));
@@ -200,7 +201,7 @@ test("a send from Shielded still authorizing when Send is left, settled unknown 
   await page.evaluate(() => (window.__dwFixture!.world.pending.shielded!.next = "unknown"));
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill("tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2");
-  await expect(page.getByTestId("pay-from-shielded").getByRole("radio")).toBeChecked();
+  await expect(page.getByTestId("pay-from-auto").getByRole("radio")).toBeChecked();
   await page.getByTestId("pay-amount").fill("0.1");
   await page.getByTestId("pay-continue").click();
   const release = await page.evaluateHandle(() => window.__dwFixture!.hold("authorize"));
@@ -277,6 +278,7 @@ async function platformSendTo(page: Page, scenario: string, nextSend?: "pending"
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(to);
   await page.getByTestId("platform-send-intro").waitFor();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-continue").click();
   await authorize(page, page.getByTestId("platform-send-go"));
