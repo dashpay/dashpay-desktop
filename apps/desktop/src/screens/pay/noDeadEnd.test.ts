@@ -103,6 +103,13 @@ describe("the username search under the picker", () => {
     expect(hits).toMatchObject({ more: true, count: 5 });
   });
 
+  it("keeps the first rows and appends the next page in the picker", () => {
+    const found = ["a1", "a2", "a3", "a4", "a5"].map((u, i) => hit({ identity: `${BOB.slice(0, -1)}${i}`, username: u, relation: "stranger" }));
+    const hits = pickerHits(found, list([]), 12);
+    expect(hits.shown.map((h) => h.username)).toEqual(found.map((h) => h.username));
+    expect(hits.more).toBe(false);
+  });
+
   it("leaves out only who the picker lists for the text, in its contacts and requests", () => {
     const filtered = list([summary()]);
     const sent = summary({ contact: MARTA, username: "marta", relation: "pendingOutgoing" });
