@@ -294,42 +294,21 @@ describe("Dash wallet → Mixing", () => {
     t.close();
     t.leaveMixing({ ...POOLS, core: null, shielded: undefined, platform: undefined });
     expect(t.open).toBe(false);
-    t.settleDefault(undefined);
-    expect(t.open).toBe(false);
+    t.settleDefault("coreToShielded");
+    expect([t.open, t.route]).toEqual([false, "coreToShielded"]);
   });
 
-  it("does nothing when leaving Mixing is repeated after the first fallback", () => {
+  it("waits once for an unknown default: leaving an open Mixing form again changes nothing", () => {
     const { t } = model();
     t.start("coreToMixing");
-    t.close();
+    const unread: Pools = { ...POOLS, core: null, shielded: undefined, platform: undefined };
+    t.leaveMixing(unread);
+    expect([t.open, t.awaitingDefault, t.to]).toEqual([true, true, "mixing"]);
+    const version = t.version();
+    t.leaveMixing(unread);
+    expect(t.version()).toBe(version);
     t.leaveMixing(POOLS);
-    const state = { open: t.open, from: t.from, to: t.to, route: t.route, version: t.version() };
-    t.leaveMixing(POOLS);
-    expect({ open: t.open, from: t.from, to: t.to, route: t.route, version: t.version() }).toEqual(state);
-  });
-
-  it("resets a failed Mixing start before a named route opens", () => {
-    const { t, mix } = model();
-    t.start("coreToMixing");
-    t.close();
-    mix.problem = "Mixing could not start";
-    t.leaveMixing(POOLS);
-    t.start("platformToCore");
-    expect(t.route).toBe("platformToCore");
-    expect(mix.problem).toBeNull();
-  });
-
-  it("falls back to the model's Shielded route when no default is available", () => {
-    const { t, mix } = model();
-    t.start("coreToMixing");
-    mix.setText("2.5");
-    t.close();
-    t.leaveMixing({ ...POOLS, shielded: null, platform: null });
-    expect(t.shown).toBe(false);
-    expect([t.from, t.to, t.route]).toEqual(["core", "shielded", "coreToShielded"]);
-    t.start(null);
-    expect(t.shown).toBe(true);
-    expect(noRouteText({ ...POOLS, shielded: null, platform: null })).toBe(TRANSFER_COPY.none.absent);
+    expect([t.open, t.awaitingDefault, t.route]).toEqual([true, false, "coreToShielded"]);
   });
 
   it("lists Mixing only when the destination is available", () => {

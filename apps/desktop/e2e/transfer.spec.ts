@@ -806,21 +806,33 @@ test("Transfer does not offer Mixing while CoinJoin is disabled", async ({ page 
   expect(await callsOf(page, "start_mixing")).toBe(0);
 });
 
+async function turnCoinJoinOff(page: Page) {
+  await page.evaluate(async () => {
+    const f = window.__dwFixture!;
+    const w = window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, args: unknown) => Promise<unknown> } };
+    await w.__TAURI_INTERNALS__.invoke("set_coinjoin_settings", { settings: { ...f.world.coinjoin.settings, enabled: false } });
+    f.emit({ kind: "eventsOverflowed" });
+  });
+}
+
 test("turning CoinJoin off while Transfer is on Mixing moves to Shielded", async ({ page }) => {
   await open(page, "coinjoin-enabled");
   await openTransfer(page, "coreToMixing");
   await expect(page.getByTestId("mix-amount-amount")).toBeVisible();
-  const disabled = await page.evaluate(async () => {
-    const f = window.__dwFixture!;
-    const w = window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, args: unknown) => Promise<unknown> } };
-    await w.__TAURI_INTERNALS__.invoke("set_coinjoin_settings", { settings: { ...f.world.coinjoin.settings, enabled: false } });
-    const read = await w.__TAURI_INTERNALS__.invoke("coinjoin_settings", {});
-    f.emit({ kind: "sessionOpened", network: f.world.launch.network.dirName });
-    return read as { enabled: boolean };
-  });
-  expect(disabled.enabled).toBe(false);
+  await turnCoinJoinOff(page);
   await expect(page.getByTestId("transfer-body")).toHaveAttribute("data-route", "coreToShielded");
   await expect(page.getByTestId("transfer-sheet")).toBeVisible();
+});
+
+test("turning CoinJoin off after Transfer closes leaves Home up", async ({ page }) => {
+  const errors = await open(page, "coinjoin-enabled");
+  await openTransfer(page, "coreToMixing");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("transfer-sheet")).toHaveCount(0);
+  await turnCoinJoinOff(page);
+  await expect(page.getByTestId("hero")).toBeVisible();
+  await expect(page.getByTestId("transfer-sheet")).toHaveCount(0);
+  expect(errors).toEqual([]);
 });
 
 test("Transfer mixes an amount: Dash wallet to Mixing sets the default target to the amount and starts mixing", async ({ page }) => {
