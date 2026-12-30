@@ -2673,7 +2673,7 @@ publicKey: string | null, nodeId: string | null, };
 
 export type KeyPurposeName = "authentication" | "encryption" | "decryption" | "transfer" | "system" | "voting" | "owner";
 
-export type KeyTypeName = "ecdsaSecp256k1" | "bls12381" | "ecdsaHash160" | "bip13ScriptHash" | "eddsaHash160";
+export type KeyTypeName = "ecdsaSecp256k1" | "bls12381" | "ecdsaHash160" | "bip13ScriptHash" | "eddsaHash160" | "ecdsaP384" | "postQuantum";
 
 /**
  * `LabelsFailure`: an address-book rule was violated.

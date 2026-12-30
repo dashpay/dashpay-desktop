@@ -30,7 +30,7 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::StateTransition;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
-use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::{ShareTransition, ShareTransitionV0Methods};
 use dpp::state_transition::batch_transition::batched_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use dpp::state_transition::batch_transition::batched_transition::document_base_transition::v2::v2_methods::DocumentBaseTransitionV2Methods;
@@ -915,8 +915,15 @@ pub(crate) fn describe_transition(
                     BatchedTransitionRef::Share(share) => {
                         warnings.push(SignWarning::MovesFunds);
                         description_complete = false;
+                        let action = match share {
+                            ShareTransition::Transfer(_) => "Transfer a contract's fee shares",
+                            ShareTransition::SetPrice(_) => {
+                                "Change your offer of a contract's fee shares"
+                            }
+                            ShareTransition::Purchase(_) => "Buy a contract's fee shares",
+                        };
                         items.push(SignItem {
-                            heading: format!("#{}: Fee shares, {}", idx + 1, share.action_name()),
+                            heading: format!("#{}: {action}", idx + 1),
                             fields: vec![
                                 field("Contract ID", b58(&share.data_contract_id()), true),
                                 field(

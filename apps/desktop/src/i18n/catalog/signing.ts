@@ -178,6 +178,11 @@ export const signing = {
     list: "List {type} document for sale for {price}",
     listWarning: "Anyone can buy it from you at this price.",
     purchase: "Purchase {type} document",
+    /** A contract on Platform collects fees from the apps that use it; its fee shares say who gets which part of them. */
+    shareTransfer: "Transfer a contract's fee shares",
+    /** Offers them for sale at a price, or takes the offer back. */
+    shareOffer: "Change your offer of a contract's fee shares",
+    shareBuy: "Buy a contract's fee shares",
   },
   own: {
     unknownNames: "Changes your usernames in a way this wallet can't describe",

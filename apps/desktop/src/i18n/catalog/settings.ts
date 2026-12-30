@@ -505,6 +505,8 @@ export const settings = {
       ecdsaHash160: "ECDSA Hash160",
       bip13ScriptHash: "BIP13 script hash",
       eddsaHash160: "EdDSA Hash160",
+      ecdsaP384: "ECDSA P-384",
+      postQuantum: "Post-quantum",
     },
     boundDashPay: "DashPay contact requests",
     find: {

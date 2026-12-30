@@ -115,7 +115,7 @@ const PURPOSE: Readonly<Record<KeyPurposeName, string>> = id("purpose", ["authen
 
 const LEVEL: Readonly<Record<SecurityLevelName, string>> = id("level", ["master", "critical", "high", "medium"]);
 
-const KEY_TYPE: Readonly<Record<KeyTypeName, string>> = id("keyType", ["ecdsaSecp256k1", "bls12381", "ecdsaHash160", "bip13ScriptHash", "eddsaHash160"]);
+const KEY_TYPE: Readonly<Record<KeyTypeName, string>> = id("keyType", ["ecdsaSecp256k1", "bls12381", "ecdsaHash160", "bip13ScriptHash", "eddsaHash160", "ecdsaP384", "postQuantum"]);
 
 /** DashPay's system contract, the same id on every network (dpp `dashpay_contract::ID`). */
 export const DASHPAY_CONTRACT_ID = "Bwr4WHCPz5rFVAD87RqTs3izo4zpzwsEdKPWUT1NS1C7";
