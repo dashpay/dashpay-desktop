@@ -24,6 +24,7 @@ use key_wallet::wallet::balance::WalletCoreBalance;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use platform_wallet::PlatformEventHandler;
+use platform_wallet::changeset::BlockSpend;
 use platform_wallet::events::WalletEvent;
 use platform_wallet::manager::shielded_sync::{ShieldedSyncPassSummary, WalletShieldedOutcome};
 
@@ -636,6 +637,36 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The coins of a payment that may still go through ([`SessionHub::hold_sent`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct HeldSend {
+    pub coins: BTreeSet<OutPoint>,
+    /// They are held until the next start, whatever becomes of it.
+    pub until_a_start: bool,
+    /// The height of the lowest block with another payment of one of them: not held while the
+    /// chain has that.
+    pub beaten: Option<u32>,
+}
+
+impl HeldSend {
+    /// Until the next start.
+    pub(crate) fn until_a_start(coins: BTreeSet<OutPoint>) -> Self {
+        Self {
+            coins,
+            until_a_start: true,
+            beaten: None,
+        }
+    }
+
+    /// The lowest height of `spends` at which another payment than `txid` has one of the coins.
+    pub(crate) fn beaten_by(&self, txid: &Txid, spends: &[BlockSpend]) -> Option<u32> {
+        (spends.iter())
+            .filter(|s| s.spender_txid != *txid && self.coins.contains(&s.outpoint))
+            .map(|s| s.height)
+            .min()
+    }
+}
+
 /// In-memory state of one session, updated from SPV and wallet callbacks.
 pub(crate) struct SessionHub {
     pub network: DashNetwork,
@@ -786,10 +817,10 @@ pub(crate) struct SessionHub {
     held_forks: Mutex<HashMap<WalletId, u32>>,
     /// Coins given back by a sweep while the current client's retry map exists.
     rebroadcast_holds: Mutex<Option<HashMap<WalletId, BTreeSet<dashcore::OutPoint>>>>,
-    /// The coins of each payment sent again after an abandon, or on its way at a start whose
-    /// history does not list it. platform-wallet keeps them for a payment key-wallet does not
-    /// hear of, until the wallet is loaded again.
-    held_sends: Mutex<HashMap<WalletId, HashMap<Txid, BTreeSet<dashcore::OutPoint>>>>,
+    /// The coins of each payment sent again after an abandon, or on its way at a start that
+    /// does not claim them. platform-wallet keeps those of the first for a payment key-wallet
+    /// does not hear of, until the wallet is loaded again.
+    held_sends: Mutex<HashMap<WalletId, HashMap<Txid, HeldSend>>>,
     /// Held through each drop of dead transactions
     /// (`NetworkSession::drop_dead`).
     pub(crate) drop_gate: tokio::sync::Mutex<()>,
@@ -1453,16 +1484,24 @@ impl SessionHub {
         &self,
         wallet: WalletId,
         cut: Option<u32>,
-        spends: &[platform_wallet::changeset::BlockSpend],
+        spends: &[BlockSpend],
     ) {
         let (out, noted) = (self.history).with_wallet(wallet, |h| {
             let out = cut.map_or(Vec::new(), |height| h.cut_block_spends(height));
             (out, h.note_block_spends(spends))
         });
+        let mut moved = false;
+        for (txid, send) in (lock(&self.held_sends).get_mut(&wallet).into_iter()).flatten() {
+            let left = send.beaten.filter(|at| cut.is_none_or(|cut| *at <= cut));
+            let by_another = send.beaten_by(txid, spends);
+            let beaten = left.into_iter().chain(by_another).min();
+            moved |= beaten.is_some() != send.beaten.is_some();
+            send.beaten = beaten;
+        }
         if !out.is_empty() {
             self.pump.mark_history(wallet, Some(&out));
         }
-        if (noted || !out.is_empty())
+        if (noted || moved || !out.is_empty())
             && let Some(reread) = self.balance_reread.get()
         {
             reread(wallet);
@@ -2661,11 +2700,39 @@ impl SessionHub {
         }
     }
 
-    /// Holds `coins` of the payment `txid` of wallet `id` that is sent again, or still on its
-    /// way: neither counted nor offered before the next start, also if it is abandoned.
-    pub(crate) fn hold_sent(&self, id: WalletId, txid: Txid, coins: &BTreeSet<OutPoint>) {
-        let mut held = self.held_sends.lock().unwrap_or_else(|p| p.into_inner());
-        (held.entry(id).or_default().entry(txid).or_default()).extend(coins);
+    /// Holds the coins of the payment `txid` of wallet `id` that is sent again, or still on its
+    /// way: neither counted nor offered while it may go through ([`HeldSend`]).
+    pub(crate) fn hold_sent(&self, id: WalletId, txid: Txid, sent: HeldSend) {
+        let mut held = lock(&self.held_sends);
+        let send = held.entry(id).or_default().entry(txid).or_default();
+        send.coins.extend(sent.coins);
+        send.until_a_start |= sent.until_a_start;
+        send.beaten = send.beaten.into_iter().chain(sent.beaten).min();
+    }
+
+    /// The payments of wallet `id` whose coins are held now, each with those.
+    fn held_sends(&self, id: &WalletId) -> Vec<(Txid, BTreeSet<OutPoint>)> {
+        let held = lock(&self.held_sends).get(id).cloned().unwrap_or_default();
+        if held.is_empty() {
+            return Vec::new();
+        }
+        (self.history).read_wallet(id, |h| {
+            (held.into_iter())
+                .filter(|(txid, send)| {
+                    let over = || send.beaten.is_some() || h.is_over(txid, &send.coins);
+                    send.until_a_start || !over()
+                })
+                .map(|(txid, send)| (txid, send.coins))
+                .collect()
+        })
+    }
+
+    /// The coins of wallet `id` held for payments other than `txid`.
+    pub(crate) fn held_for_others(&self, id: &WalletId, txid: &Txid) -> BTreeSet<OutPoint> {
+        (self.held_sends(id).into_iter())
+            .filter(|(other, _)| other != txid)
+            .flat_map(|(_, coins)| coins)
+            .collect()
     }
 
     pub(crate) fn rebroadcast_held(&self, id: &WalletId) -> BTreeSet<dashcore::OutPoint> {
@@ -2682,13 +2749,9 @@ impl SessionHub {
         let again = again.filter(|t| {
             (self.history).read_wallet(id, |h| h.txs.get(*t).is_none_or(|e| !e.is_abandoned()))
         });
-        let sent: BTreeSet<OutPoint> = (self.held_sends.lock())
-            .unwrap_or_else(|p| p.into_inner())
-            .get(id)
-            .into_iter()
-            .flatten()
-            .filter(|(txid, _)| Some(*txid) != again)
-            .flat_map(|(_, coins)| coins.iter().copied())
+        let sent: BTreeSet<OutPoint> = (self.held_sends(id).into_iter())
+            .filter(|(txid, _)| Some(txid) != again)
+            .flat_map(|(_, coins)| coins)
             .collect();
         let holds = self
             .rebroadcast_holds
@@ -2705,10 +2768,7 @@ impl SessionHub {
 
     /// The held coins of the payments of wallet `id` that its history does not list.
     pub(crate) fn held_unlisted(&self, id: &WalletId) -> BTreeSet<dashcore::OutPoint> {
-        let held = (self.held_sends.lock().unwrap_or_else(|p| p.into_inner()))
-            .get(id)
-            .cloned()
-            .unwrap_or_default();
+        let held = self.held_sends(id);
         (self.history).read_wallet(id, |h| {
             (held.into_iter())
                 .filter(|(txid, _)| !h.txs.contains_key(txid))

@@ -2144,7 +2144,11 @@ fn a_fee_whose_coins_are_held_can_be_submitted_again() {
     let owner = crate::send::SpendOwner::Tx(fee.txid());
     session.spends.release(&p.f.wallet, owner);
     let coins = fee.input.iter().map(|i| i.previous_output).collect();
-    (session.hub).hold_sent(p.f.wallet, fee.txid(), &coins);
+    let held = crate::events::HeldSend {
+        coins,
+        ..Default::default()
+    };
+    session.hub.hold_sent(p.f.wallet, fee.txid(), held);
     let sent = p.lib.sent.lock().unwrap().len();
     *p.lib.mode.lock().unwrap() = Mode::Accept;
     p.f.engine
@@ -2157,13 +2161,20 @@ fn a_fee_whose_coins_are_held_can_be_submitted_again() {
 /// resend's to spend.
 #[test]
 fn a_resend_refuses_a_coin_that_an_abandoned_fee_no_longer_has() {
-    for locked in [true, false] {
+    for which in ["locked", "spent", "held"] {
         let f = AbandonedFee::new();
         let coin = f.fee.input[0].previous_output;
         let session = &f.p.f.session;
-        if locked {
+        if which == "locked" {
             let lock = session.lock_outpoints(f.p.f.wallet, vec![coin]);
             f.p.f.engine.block_on(lock).unwrap();
+        } else if which == "held" {
+            let other = Txid::all_zeros();
+            let held = crate::events::HeldSend {
+                coins: BTreeSet::from([coin]),
+                ..Default::default()
+            };
+            session.hub.hold_sent(f.p.f.wallet, other, held);
         } else {
             let mut other = f.fee.clone();
             other.output.truncate(1);
@@ -2179,7 +2190,7 @@ fn a_resend_refuses_a_coin_that_an_abandoned_fee_no_longer_has() {
         }
         let sent = f.sent();
         assert_unavailable(&f.resend().unwrap_err(), coin);
-        assert_eq!(f.sent(), sent, "locked {locked}: nothing handed off");
-        assert_eq!(f.abandoned(), (true, true), "locked {locked}");
+        assert_eq!(f.sent(), sent, "{which}: nothing handed off");
+        assert_eq!(f.abandoned(), (true, true), "{which}");
     }
 }

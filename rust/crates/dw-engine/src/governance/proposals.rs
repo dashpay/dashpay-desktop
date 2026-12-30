@@ -839,6 +839,7 @@ impl Governance {
                         .flat_map(|(_, e)| e.tx.input.iter().map(|i| i.previous_output))
                         .collect()
                 });
+                let others = (self.session.hub).held_for_others(&wallet, &txid);
                 for (o, of) in &mut own {
                     let coin = snapshot.coins.iter().find(|c| c.utxo.outpoint == *o);
                     let free = match coin {
@@ -852,7 +853,7 @@ impl Governance {
                         // One of an abandoned fee can still wait for a scan.
                         None => depth.is_some() && !spent.contains(o),
                     };
-                    if !free || locked.contains(o) {
+                    if !free || locked.contains(o) || others.contains(o) {
                         return Err(unavailable(*o));
                     }
                 }
