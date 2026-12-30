@@ -1,6 +1,6 @@
 import { expect, test } from "./base";
 import { TOKEN } from "../../src/fixture/tokens";
-import { network, trackPageErrors } from "../helpers";
+import { network, syncReading, trackPageErrors } from "../helpers";
 import { fromMore, leaveAndReturn, openPhone, settle } from "./phone";
 import { enterPin, FIXTURE_PIN_DIGITS } from "./pin";
 
@@ -39,4 +39,15 @@ test("an action tapped with no network fails then, and does not run when the net
   await page.waitForTimeout(500);
   expect(await adds()).toBe(1);
   expect(await page.evaluate(() => Object.values(window.__dwFixture!.world.tokens?.added ?? {}).flat())).not.toContain(TOKEN.unnamed);
+});
+
+test("a phone goes by its own word on the network, whatever sync says", async ({ page }) => {
+  await openPhone(page, "funded");
+  const line = page.getByTestId("hero-sync-line");
+  await expect(line).toHaveText("");
+  await network(page, false);
+  await expect(line).toHaveText("No connection");
+  await syncReading(page, { connectedPeers: (await syncReading(page)).connectedPeers + 1 });
+  await page.waitForTimeout(500);
+  await expect(line).toHaveText("No connection");
 });
