@@ -1941,16 +1941,16 @@ fn the_repair_of_a_platform_funding_leaves_a_payment_that_may_be_in_a_block() {
     assert!(repair(&session).unwrap().contains(&txid));
 }
 
-/// A payment that leaves its block again while it is being put back shows as Pending after a
-/// restart; one that stays does not.
+/// A payment that leaves its block again while it is being put back, or right after, shows as
+/// Pending after a restart; one that stays does not.
 #[test]
 fn a_payment_that_leaves_its_block_again_is_pending_after_a_restart() {
-    for leaves_again in [true, false] {
-        put_back(leaves_again);
+    for (leaves_again, already_back) in [(true, false), (true, true), (false, false)] {
+        put_back(leaves_again, already_back);
     }
 }
 
-fn put_back(leaves_again: bool) {
+fn put_back(leaves_again: bool, already_back: bool) {
     use platform_wallet::changeset::{CoreChangeSet, PlatformWalletChangeSet};
     let (_dir, engine, session, id, txid) = left_over();
     let session = reopen(&engine, session);
@@ -1974,16 +1974,7 @@ fn put_back(leaves_again: bool) {
         entry.context.block_info().map(|b| b.height())
     };
     assert!(marked(&session));
-    header_chain(&session, &[(height, stored)]);
-    let pause = Arc::new(crate::coins::TestPause::default());
-    let _release = crate::held_writes::ReleaseOnDrop(Arc::clone(&pause));
-    let s = Arc::clone(&session);
-    let settles = async move { s.settle_fork_marks(id).await };
-    let settles =
-        (session.rt).spawn(crate::coins::HOLD_APPDB_JOB.scope(Arc::clone(&pause), settles));
-    assert!(pause.wait_reached(std::time::Duration::from_secs(20)));
-    assert_eq!(block(&session), Some(height), "it is back");
-    if leaves_again {
+    let leave = |session: &NetworkSession| {
         let core = CoreChangeSet {
             block_spends_truncated_above: Some(height - 1),
             ..Default::default()
@@ -1994,13 +1985,39 @@ fn put_back(leaves_again: bool) {
         };
         let live = session.live().unwrap();
         live.store.forks.before_store(id.0, &cut).unwrap();
+    };
+    if already_back {
+        header_chain(&session, &[(height, stored)]);
+        engine.block_on(session.reread_balances(id));
+        assert_eq!(block(&session), Some(height), "it is back");
+        assert!(!marked(&session));
+        leave(&session);
+    } else {
+        // The chain holds the block for the held run alone: the session's own never comes first.
+        (session.hub).attach_headers(Arc::new(move |at| {
+            let held = crate::coins::HOLD_APPDB_JOB.try_with(|_| ()).is_ok();
+            let hash = (held && at == height).then_some(stored);
+            Box::pin(async move { hash })
+        }));
+        let pause = Arc::new(crate::coins::TestPause::default());
+        let _release = crate::held_writes::ReleaseOnDrop(Arc::clone(&pause));
+        let s = Arc::clone(&session);
+        let settles = async move { s.settle_fork_marks(id).await };
+        let settles =
+            (session.rt).spawn(crate::coins::HOLD_APPDB_JOB.scope(Arc::clone(&pause), settles));
+        assert!(pause.wait_reached(std::time::Duration::from_secs(20)));
+        assert_eq!(block(&session), Some(height), "it is back");
+        if leaves_again {
+            leave(&session);
+        }
+        pause.release.notify_one();
+        assert!(engine.block_on(settles).unwrap());
     }
-    pause.release.notify_one();
-    assert!(engine.block_on(settles).unwrap());
     assert_eq!(marked(&session), leaves_again);
     let session = reopen(&engine, session);
     let left = (!leaves_again).then_some(height);
-    assert_eq!(block(&session), left, "leaves again {leaves_again}");
+    let case = format!("leaves again {leaves_again}, already back {already_back}");
+    assert_eq!(block(&session), left, "{case}");
 }
 
 /// When a session compares a wallet's blocks once those above [`FORK`] were
