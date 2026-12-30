@@ -1258,6 +1258,70 @@ fn piggycards_list_of_cards_gives_back_a_lost_number() {
     assert!(!listed(3).finished(listed(3).quantity(&lost)), "two of three are still to come");
 }
 
+/// 1.0.2 reads an order for three cards and writes it back; this version then
+/// shows each card as PiggyCards lists it, and all three once they are there.
+#[test]
+fn an_order_for_three_cards_rewritten_by_1_0_2_shows_every_card() {
+    #[derive(Deserialize, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct EarlierView {
+        id: String,
+        name: String,
+        cents: u32,
+        expires_at: u64,
+        invoice: Option<GiftInvoice>,
+        txid: Option<String>,
+        #[serde(default)]
+        payment_unknown: bool,
+    }
+    #[derive(Deserialize, serde::Serialize)]
+    struct EarlierOrder {
+        view: EarlierView,
+        account: String,
+        #[serde(default)]
+        created_at: u64,
+    }
+
+    const PURPOSE: &str = "giftcards.piggy.order";
+    let listed = |count: usize| {
+        let cards: Vec<_> = (1..=count).map(|i| json!({ "name": "Bean", "claimCode": format!("CODE-{i}") })).collect();
+        let answer = json!({ "code": 200, "data": { "orderId": "paid-order", "status": "Complete", "cards": cards } });
+        get("GET /dash/v1/orders/paid-order HTTP/1.1", answer.to_string().leak())
+    };
+    let (piggy, server) = mock_piggy(vec![listed(1), listed(3), listed(3)]);
+    let (demo, session, wallet) = wallet_session();
+    let mut order = paid_and_unpaid_orders(&demo, &session, wallet, &piggy);
+    order.view.cents = 7500;
+    order.view.quantity = 3;
+    let state = demo.state();
+    tauri::async_runtime::block_on(async {
+        let ctx = context(&state.gift_cards, &piggy, &session, wallet);
+        ctx.store.write(&[Change::Order(&order)]).await.unwrap();
+        assert_eq!(ctx.store.read().await.unwrap().order("paid-order").unwrap().view.quantity, 3);
+
+        let key = format!("{PURPOSE}.{}", hex::encode(order.key()));
+        let rows = session.gift_card_rows(wallet).await.unwrap();
+        let sealed = &rows.iter().find(|(k, _)| *k == key).unwrap().1;
+        let bytes = session.vault().open_wallet_data(&wallet.0, PURPOSE, sealed.as_bytes()).unwrap();
+        let earlier: EarlierOrder = serde_json::from_slice(&bytes).unwrap();
+        let bytes = serde_json::to_vec(&earlier).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("quantity"));
+        let sealed = session.vault().seal_wallet_data(&wallet.0, PURPOSE, &bytes).unwrap();
+        session.write_gift_card_rows(vec![(wallet, key, Some(String::from_utf8(sealed).unwrap()))]).await.unwrap();
+        assert_eq!(ctx.store.read().await.unwrap().order("paid-order").unwrap().view.quantity, 1);
+
+        for (quantity, codes) in [(1, &["CODE-1"][..]), (3, &["CODE-1", "CODE-2", "CODE-3"][..])] {
+            let details = ctx.details(&state, "paid-order").await.unwrap();
+            let shown: Vec<_> = details.cards.iter().map(|c| c.code.as_deref().unwrap()).collect();
+            assert_eq!(shown, codes);
+            assert_eq!((details.order.quantity, details.order.cents), (quantity, 7500));
+            assert_eq!(details.order.txid.as_deref(), Some(PAID_TXID));
+        }
+        ctx.delete_order(&state, "paid-order").await.unwrap();
+    });
+    server.join().unwrap();
+}
+
 /// An order PiggyCards took but whose answer never came is not in the wallet:
 /// only the one from the next press can be paid.
 #[test]

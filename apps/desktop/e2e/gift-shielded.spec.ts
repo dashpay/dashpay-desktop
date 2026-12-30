@@ -685,6 +685,50 @@ test("a payment whose Dash took longer than its authorization lasts is confirmed
   expect(await changeMade(page)).toEqual([]);
 });
 
+for (const theme of FUNCTIONAL_THEMES) {
+  test(`two cards become three after their Dash moved: the new price is paid, and only what is missing moves (${theme})`, async ({ page }) => {
+    test.slow();
+    await page.clock.install();
+    const review = async (cards: number) => {
+      await page.getByTestId("gift-amount-2500").click();
+      for (let i = 1; i < cards; i++) await page.getByTestId("gift-quantity-more").click();
+      await page.getByTestId("gift-quote-submit").click();
+      await page.getByRole("button", { name: "Continue to Pay" }).click();
+      await expect(page.getByTestId("pay-confirm-buys")).toContainText(`${cards} × $25.00`);
+    };
+    const moved = () => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.activity.filter((a) => a.kind === "withdrawal").map((a) => Number(a.credits) / 1000));
+    await piggy(page, theme);
+    await dashWalletHolds(page, 0);
+    await pricesOn(page, "190");
+    await openGift(page, "hudson market");
+    await review(2);
+    await confirm(page, "0.24691356");
+    await expect.poll(moved).toEqual([24_891_356]);
+    await page.clock.fastForward(11 * 60_000);
+    await page.getByTestId("pay-result").getByRole("button", { name: "Back to payment" }).click();
+    await reaches(page, 24_891_356);
+
+    await toStores(page);
+    await openGift(page, "hudson market");
+    await review(3);
+    await confirm(page, "0.37037034");
+    // 0.37037034 and the 200,000 duffs for the payment's fee, less the 0.24891356 that is there.
+    await expect.poll(moved).toEqual([12_345_678, 24_891_356]);
+    await reaches(page, 12_345_678);
+    await page.clock.fastForward(3_000);
+    await expect(page.getByTestId("gift-card-2")).toContainText("FIXTURE-GIFT-CODE-3", { timeout: 15_000 });
+    expect(await moved()).toEqual([12_345_678, 24_891_356]);
+    expect(await made(page, ["gift_card_create_order", "unshield_to_core", "gift_card_broadcast"])).toEqual([
+      "gift_card_create_order",
+      "unshield_to_core",
+      "gift_card_create_order",
+      "unshield_to_core",
+      "gift_card_broadcast",
+    ]);
+    expect(await changeMade(page)).toEqual([]);
+  });
+}
+
 test("a card neither balance can pay says what the Dash wallet lacks, as before", async ({ page }) => {
   await piggy(page, "light");
   await dashWalletHolds(page, 5_000_000);
