@@ -58,6 +58,7 @@ write_full_jobs() {
   {"name":"UI tests (Playwright WebKit, visual), shard 3 of 3","status":"completed","conclusion":"success"},
   {"name":"Phone UI tests / shard 1 of 18","status":"completed","conclusion":"success"},
   {"name":"Phone UI tests / shard 2 of 18","status":"completed","conclusion":"success"},
+  {"name":"Tauri E2E against dashd (onboarding, settings, tools)","status":"completed","conclusion":"success"},
   {"name":"Deep links (linux)","status":"completed","conclusion":"success"},
   {"name":"Deep links (macos)","status":"completed","conclusion":"success"},
   {"name":"Deep links (windows)","status":"completed","conclusion":"success"},
@@ -186,7 +187,7 @@ while IFS= read -r name; do
   esac
   grep -qxF "    name: $name" "$here/../../.github/workflows/nightly.yml" || { echo "FAIL: nightly.yml has no job named $name"; fail=1; }
 done < <(sed -n "/^required_jobs='/,/^]'/s/^  \"\(.*\)\",\{0,1\}$/\1/p" "$here/nightly-decide.sh")
-[[ $wanted == 13 ]] || { echo "FAIL: read $wanted required names, not 13"; fail=1; }
+[[ $wanted == 14 ]] || { echo "FAIL: read $wanted required names, not 14"; fail=1; }
 
 [[ $fail == 0 ]] && echo "nightly-decide-test: ok"
 exit "$fail"

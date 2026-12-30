@@ -379,7 +379,7 @@ export const errors = {
   swap: {
     changed: "This swap changed since you reviewed it. Review it again.",
     minimum: "The minimum for this swap is {amount} {symbol}.",
-    noQuote: "This amount can't be swapped. Try a larger amount.",
+    noQuote: "NEAR Intents can't quote this swap right now. Try another amount or coin.",
     xrpTag: "This XRP address may need a destination tag, which swaps can't send.",
     exchange: "Swaps can't send to an exchange's Stellar address.",
     trustline: "This Stellar address can't receive {symbol} yet. Add {symbol} in its wallet first.",

@@ -606,10 +606,12 @@ impl TxEntry {
     /// while the transaction is in no block and not InstantSend-locked
     /// (`status_of`'s `Abandoned`; a lock outranks the abandon).
     pub(crate) fn is_abandoned(&self) -> bool {
-        self.abandoned
-            && self.context.block_info().is_none()
-            && !self.instant_locked
-            && !matches!(self.context, TransactionContext::InstantSend(_))
+        self.abandoned && !self.network_has()
+    }
+
+    /// Whether it is in a block or InstantSend-locked: no abandon stands then.
+    pub(crate) fn network_has(&self) -> bool {
+        self.context.block_info().is_some() || instant_locked(self)
     }
 
     /// How far it is from its ChainLock, for Repair

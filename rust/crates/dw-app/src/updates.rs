@@ -520,10 +520,10 @@ impl Updates {
         self
     }
 
-    /// As on Windows, whatever the test runs on.
+    /// `true` as on Windows, `false` as elsewhere, whatever the test runs on.
     #[cfg(test)]
-    pub(crate) fn closing_engine(mut self) -> Self {
-        self.closes_engine = true;
+    pub(crate) fn closing_engine(mut self, closes: bool) -> Self {
+        self.closes_engine = closes;
         self
     }
 
