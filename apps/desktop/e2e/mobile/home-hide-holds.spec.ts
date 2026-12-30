@@ -587,6 +587,7 @@ for (const [state, extra] of [
       const hero = document.querySelector<HTMLElement>('[data-testid="hero"]')!;
       const found: string[] = [];
       let frames = 0;
+      let faded = false;
       let run = true;
       const marker = document.createElement("div");
       marker.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none;opacity:0";
@@ -595,6 +596,7 @@ for (const [state, extra] of [
       new ResizeObserver(() => {
         if (!run) return;
         frames++;
+        faded = frames > 1 && !hero.querySelector('[data-testid="hide-leaving"]');
         const walk = document.createTreeWalker(hero, NodeFilter.SHOW_TEXT);
         for (let n = walk.nextNode(); n; n = walk.nextNode())
           if (/\d/.test(n.textContent ?? "") && !n.parentElement?.closest('[data-testid="hide-leaving"]')) found.push(n.textContent!.trim());
@@ -607,12 +609,15 @@ for (const [state, extra] of [
       };
       document.querySelector<HTMLButtonElement>('[data-testid="compact-discreet"]')!.click();
       requestAnimationFrame(tick);
-      await new Promise((done) => setTimeout(done, 800));
+      // At least 800 ms, and until a painted frame shows the fade over: a busy machine may paint none for a while.
+      const from = performance.now();
+      const since = () => performance.now() - from;
+      while (since() < 800 || (!faded && since() < 10_000)) await new Promise((done) => setTimeout(done, 50));
       run = false;
       marker.remove();
-      return { found: [...new Set(found)], frames };
+      return { found: [...new Set(found)], frames, faded };
     });
-    expect(outside.frames, JSON.stringify(outside)).toBeGreaterThanOrEqual(2);
+    expect(outside.faded, `watched to the fade's end: ${JSON.stringify(outside)}`).toBe(true);
     expect(outside.found, JSON.stringify(outside)).toEqual([]);
     await expect(eye(page)).toHaveAttribute("aria-pressed", "true");
   });
