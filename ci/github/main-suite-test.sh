@@ -84,15 +84,15 @@ fees() { # fees <name> <pass|fail> <cargo's exit status> <cargo's output>
   "$here/fee-bounds.sh" > /dev/null 2>&1 || got=fail
   if [[ $got == "$2" ]]; then echo "ok: $1"; else echo "FAIL: $1: expected $2, got $got"; fail=1; fi
 }
-fees "the eleven Drive tests passed" pass 0 "$(ok "${drive[@]}")"
+fees "all the Drive tests passed" pass 0 "$(ok "${drive[@]}")"
 fees "cargo failed" fail 101 "$(ok "${drive[@]}")"
 fees "no test ran" fail 0 "test result: ok. 0 passed"
 for i in "${!drive[@]}"; do
   fees "without ${drive[i]##*::}" fail 0 "$(ok "${drive[@]:0:i}" "${drive[@]:i+1}")"
 done
-fees "as many tests, two of the eleven missing" fail 0 "$(ok "${drive[@]:0:8}" \
+fees "as many tests, two of them missing" fail 0 "$(ok "${drive[@]:0:${#drive[@]}-2}" \
   app_connect_tests::disconnect_fee_bound_covers_drives_metered_disable_charge \
   fees::tests::the_asset_lock_fee_bound_covers_every_input_at_its_largest)"
-fees "one ignored" fail 0 "$(ok "${drive[@]:0:9}")
-test platform::${drive[9]} ... ignored"
+fees "one ignored" fail 0 "$(ok "${drive[@]:0:${#drive[@]}-1}")
+test platform::${drive[-1]} ... ignored"
 exit "$fail"
