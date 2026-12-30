@@ -2499,7 +2499,7 @@
   "errors.swap.mainnetOnly": "スワップはメインネットでのみ利用できます。",
   "errors.swap.markets": "スワップできるコインを読み込めませんでした。接続を確認して、もう一度お試しください。",
   "errors.swap.minimum": "このスワップの最低額は{amount} {symbol}です。",
-  "errors.swap.noQuote": "この金額はスワップできません。金額を増やしてお試しください。",
+  "errors.swap.noQuote": "NEAR Intentsは現在、このスワップの見積もりを出せません。別の金額かコインでお試しください。",
   "errors.swap.noRoute": "この金額は今はスワップできません。",
   "errors.swap.notSaved": "スワップを読み込みまたは保存できませんでした。",
   "errors.swap.poorQuote": "この見積もりはコインの実際の価値から大きくかけ離れています。更新するか、後でもう一度お試しください。",
