@@ -568,6 +568,7 @@ impl NetworkSession {
         mut wallets: Vec<WalletId>,
     ) -> (Vec<OwnedRwLockWriteGuard<()>>, Lifecycle<'_>) {
         wallets.sort_unstable();
+        wallets.dedup();
         loop {
             let mut held = Vec::with_capacity(wallets.len());
             for wallet in &wallets {
