@@ -2106,6 +2106,8 @@ impl NetworkSession {
         // a quit is not refused by a signing call in flight; it revokes the
         // leases and drains the passes before its gate waits for that call.
         self.platform.hook_fence.close();
+        // A scan that only refreshes the Shielded balance ends here (#3242).
+        crate::platform::shielded_pool::end_scans_at_close(self);
         // Nothing starts SPV again by itself while the rest is waited for.
         self.spv_wanted
             .store(false, std::sync::atomic::Ordering::SeqCst);
