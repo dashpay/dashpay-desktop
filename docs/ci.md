@@ -97,10 +97,15 @@ organization variable `DASH_LIGHT_RUNNER`, with `ubuntu-24.04` as the default.
   runners carry a label, and what a variable holds, are settings it cannot see. Nor does it bind a fork, whose pull
   request can edit the workflow files and the check itself; what stops that is the repository's rule that every outside
   contributor's workflow run needs approval.
-- The two result jobs run even in a cancelled run (`if: always()`) that had started its tests, so it cannot leave a required check
-  green. While they needed a hosted runner, a superseded run stayed queued for one and kept its replacement from
-  starting (2026-12-22). Rule 6 therefore refuses a hosted label on any job whose `if` lets it run in a cancelled run,
-  except the jobs that must be hosted. A fork's pull request can still wait this way. If a run is stuck,
+- The two result jobs have `if: always()`: a skipped required check counts as passed, and a cancelled run must not leave
+  one. But a cancelled run that still waits for a machine keeps its replacement from starting: for a hosted runner
+  (2026-12-22), and for the light pool when that is busy (12-29: 44 superseded runs, 30 seconds at the median, almost 13
+  minutes at worst). So rule 6 refuses a hosted label on any job whose `if` lets it run in a cancelled run, except the jobs that
+  must be hosted, and on a pull request the two jobs end without a machine once a job they need was cancelled: their
+  `timeout-minutes` is then an error on purpose. Such a job leaves no check at all, neither skipped nor green, and a
+  missing required check blocks the merge. GitHub calls a job that ran out of time cancelled too, so then the result is missing
+  instead of red, beside the job that timed out; re-running the failed jobs brings it back. If every needed job had
+  ended and only the result still waited, the replacement waits for it as before. If a run is stuck,
   `gh api -X POST repos/dashpay/dashpay-desktop/actions/runs/<id>/force-cancel` ends it; a plain cancel does not.
 
 **The build pool.** The Rust lint, the Rust library shards, the Tauri renderer and the Android compile run on
