@@ -488,7 +488,10 @@ jobs:
     needs: [changes, lint, rust-linux-build, rust-linux-shard, rust-linux-integration, fee-bounds, desktop-renderer]
     if: ${{ always() && (github.event_name == 'pull_request' || !(needs.changes.result == 'success' && needs.changes.outputs.rust == 'false')) }}
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 10
+    # In a run that a newer head cancelled, the result job would still wait for a machine, and the newer run for it. There
+    # `fromJSON` is given no JSON on purpose: the job then ends at once and leaves no check at all, neither green nor
+    # skipped, so a required one stays unmet (docs/ci.md, "Runners").
+    timeout-minutes: ${{ github.event_name == 'pull_request' && contains(needs.*.result, 'cancelled') && fromJSON('a cancelled run') || 10 }}
     steps:
       - name: Require every job this run needs
         env:
