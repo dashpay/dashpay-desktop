@@ -247,6 +247,18 @@ const PLACES: Record<CredentialPlace, Place> = {
     prompt: "mn-key-0-passphrase",
     then: { gone: "mn-key-sheet" },
   },
+  fundraiser: {
+    open: async (page) => {
+      await page.getByTestId("tab-money").tap();
+      await page.getByTestId("money-receive").tap();
+      await page.getByTestId("shielded-receive-open").tap();
+      await page.getByTestId("fundraising-open").tap();
+      await page.getByTestId("fundraising-use-wallet").tap();
+      await page.getByTestId("fundraising-continue").tap();
+    },
+    prompt: "fundraising-passphrase",
+    then: { pad: "fundraising-passphrase-pin" },
+  },
   proposalVote: VOTE,
   usernameVote: {
     scenario: "names-vote-mixed",

@@ -16,8 +16,7 @@
 # `update_to` by a stand-in for github.com on the runner (ci/update-test/), installs them and restarts. Only those steps
 # run, and they spend nothing.
 #
-# The release checks start the app on Apple silicon only. With mac=intel this starts the other half, which no release up to
-# 1.0.2 did (#3146).
+# With mac=intel this tests the Intel half, which did not start in any release up to 1.0.2 (#3146).
 #
 #   gh workflow run macos-qa.yml --ref <branch> -f tag=v1.0.0-rc.N -f sha=<commit the tag points at> [-f mac=intel]
 name: macOS release QA

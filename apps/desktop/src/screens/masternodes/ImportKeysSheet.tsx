@@ -3,7 +3,7 @@
 // reaches this window). Each key goes to the masternode its line names or the wallet finds, which is
 // tracked first. What was pasted is cleared from state when the call ends, and no result repeats a key.
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { KeyImportLine } from "../../api/generated/types";
 import { hasCode } from "../../api/backend";
 import { useBackend, useLockStatus } from "../../api/queries";
@@ -11,6 +11,7 @@ import { DashButton } from "../../components/basics";
 import { Sheet } from "../../components/sheet";
 import { useT } from "../../i18n";
 import { importSummary, keyLines, MAX_KEYS } from "../../masternodes/keyImport";
+import { keepLines } from "../../masternodes/keyLines";
 import { canAttach, isVaultLocked, MnText, mnErrorText } from "../../masternodes/model";
 import { useKeysChanged } from "../../masternodes/queries";
 import { SheetFooter } from "./tracking";
@@ -37,7 +38,8 @@ export function ImportKeysSheet({ onClose, onUnlock, onShow, onWithdraw }: Props
   const lock = useLockStatus();
   const writable = lock.isSuccess && canAttach(lock.data.state);
   const [text, setText] = useState("");
-  const field = useEmptied<HTMLTextAreaElement>(text);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const field = useEmptied<HTMLTextAreaElement>(text, box);
   const [unlisted, setUnlisted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; unlock: boolean } | null>(null);
@@ -45,6 +47,7 @@ export function ImportKeysSheet({ onClose, onUnlock, onShow, onWithdraw }: Props
   useEffect(() => {
     if (!writable) setText("");
   }, [writable]);
+  useEffect(() => (box.current ? keepLines(box.current) : undefined), [writable]);
   const count = keyLines(text);
   const run = async (read: () => Promise<KeyImportLine[] | null>, refused: string) => {
     if (busy) return;
@@ -122,7 +125,12 @@ export function ImportKeysSheet({ onClose, onUnlock, onShow, onWithdraw }: Props
           <p className="mg-muted mg-small mg-flush">{t(`${P}.intro`)}</p>
           <div className={`form-field ${error ? "has-error" : ""}`}>
             <CaptureGuard />
-            <label htmlFor={`${id}-keys`}>{t(`${P}.input`)}</label>
+            <span className="mg-secret-head">
+              <label htmlFor={`${id}-keys`}>{t(`${P}.input`)}</label>
+              <span className="mg-secret-count" id={`${id}-count`} role="status" data-testid="mn-import-keys-count">
+                {count > 0 && t(`${P}.count`, { count })}
+              </span>
+            </span>
             <textarea
               ref={field}
               id={`${id}-keys`}
@@ -132,10 +140,11 @@ export function ImportKeysSheet({ onClose, onUnlock, onShow, onWithdraw }: Props
               value={text}
               autoComplete="off"
               autoCapitalize="off"
+              autoCorrect="off"
               spellCheck={false}
               data-autofocus
               aria-invalid={!!error}
-              aria-describedby={`${id}-help ${id}-error`}
+              aria-describedby={`${id}-count ${id}-help ${id}-error`}
               disabled={busy}
               onChange={(e) => {
                 setText(e.target.value);

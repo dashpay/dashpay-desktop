@@ -13,6 +13,7 @@ import { useCompact } from "../../app/layout";
 import { useSubPage } from "../../app/navigation";
 import { isShellCovered, useShellCovered } from "../../app/returnCover";
 import { useTopBarCuts } from "../../components/topBarCuts";
+import { ActionOnPhone } from "../../components/adaptive";
 import { DashButton } from "../../components/basics";
 import { Sheet } from "../../components/sheet";
 import { directoryRowKey, duplicateMerchantIds, mergeStoreRows, rowDiscount, type StoreRow } from "../../explore/merge";
@@ -25,7 +26,7 @@ import { FavoriteStar } from "../giftCards/FavoriteStar";
 import { merchantSections, useGiftFavorites } from "../giftCards/favorites";
 import { MerchantLogo } from "../giftCards/MerchantLogo";
 import { useCardCountryName } from "../giftCards/country";
-import { cardCountry, SUPPORTED_COUNTRIES, type UnifiedMerchant } from "../giftCards/model";
+import { cardCountry, storesSearched, SUPPORTED_COUNTRIES, type UnifiedMerchant } from "../giftCards/model";
 import { merchantProviders } from "../giftCards/ProviderIdentity";
 import { useGiftSellers } from "../giftCards/sellers";
 import { GiftServicesSheet } from "../services/ServicesSheet";
@@ -146,6 +147,8 @@ export function SpendTab({
   // later page.
   const sellersJoin = scope !== "nearby" && !activeBounds && filters.payment !== "dash" && !filters.territory;
   const providerRows = catalog.merchants.length > 0 && sellersJoin;
+  // A search anywhere may find a seller's card by the stores it pays at.
+  const sellersListed = sellersJoin || (filters.payment !== "dash" && query.trim() !== "");
   const { favorites } = useGiftFavorites(wallet.walletId, network.dirName);
   const pins = catalog.merchants.length > 0 && filters.payment !== "dash" && !query.trim() && (favorites.size > 0 || catalog.orders.length > 0);
   const stores = useGiftCardStores(net, q, !needsPlace && (providerRows || pins) && storesSellCards);
@@ -167,7 +170,8 @@ export function SpendTab({
   // rows and the count wait for them (a later search keeps the last stores meanwhile).
   const storesPending = providerRows && storesSellCards && stores.isPending;
   const rows = needsPlace ? [] : storesPending ? merged.rows.filter((r) => r.directory) : merged.rows;
-  const total = (list.data?.pages[0]?.total ?? 0) + merged.count;
+  // Listing places, a card known to pay at a chain's stores has none to count.
+  const total = (list.data?.pages[0]?.total ?? 0) + (perLocation ? 0 : merged.count);
   const catalogWait = filters.sort === "discount" && ((catalog.loading && onlineManager.isOnline()) || storesPending);
   const starved = rows.length === 0 && !needsPlace && !catalogWait && !list.isError && list.hasNextPage && !list.isFetching;
   useEffect(() => {
@@ -269,9 +273,10 @@ export function SpendTab({
           <span>{t("explore.filters.open")}</span>
           {changed > 0 && <span className="explore-filter-count">{changed}</span>}
         </button>
-        {catalog.on && (
-          <button type="button" className="explore-filter-button explore-my-cards" data-testid="explore-my-cards" aria-label={t("giftCards.myCards")} onClick={onMyCards}>
+        {catalog.on && !compact && (
+          <button type="button" className="explore-filter-button explore-my-cards" data-testid="explore-my-cards" aria-label={t("giftCards.myCards")} title={t("giftCards.myCards")} onClick={onMyCards}>
             <Glyph20>{GIFT_GLYPH}</Glyph20>
+            <span>{t("giftCards.myCards")}</span>
           </button>
         )}
       </div>
@@ -283,6 +288,15 @@ export function SpendTab({
         ))}
       </div>
       <LocationBar current={spot} place={scope !== "online"} area={activeBounds !== null} locating={locating || locatingPlace} count={counted} onChange={() => setPlaceOpen(true)} testId="explore-location" />
+      {catalog.on && compact && (
+        <ul className="ph-group" role="list">
+          <li>
+            <ActionOnPhone variant="tintedGray" icon="giftCard" data-testid="explore-my-cards" onClick={onMyCards}>
+              {t("giftCards.myCards")}
+            </ActionOnPhone>
+          </li>
+        </ul>
+      )}
     </div>
   );
 
@@ -352,8 +366,8 @@ export function SpendTab({
         </DashButton>
       </div>
     );
-  else if (list.isPending || catalogWait || (rows.length === 0 && (list.hasNextPage || (sellersJoin && catalog.loading && onlineManager.isOnline())))) body = <SkeletonRows />;
-  else if (rows.length === 0 && sellersJoin && catalog.failed.length > 0)
+  else if (list.isPending || catalogWait || (rows.length === 0 && (list.hasNextPage || (sellersListed && catalog.loading && onlineManager.isOnline())))) body = <SkeletonRows />;
+  else if (rows.length === 0 && sellersListed && catalog.failed.length > 0)
     // Without a seller's list, "no matches" would not be known.
     body = (
       <div className="explore-empty card-l1" role="alert" data-testid="explore-sellers-failed">
@@ -418,6 +432,7 @@ export function SpendTab({
               key={r.key}
               net={net}
               row={r}
+              query={query}
               wallet={wallet}
               catalog={catalog}
               selected={split && r.key === selected}
@@ -501,9 +516,11 @@ export function SpendTab({
   );
 }
 
-function MerchantRow({ net, row, wallet, catalog, selected, onOpen, distance }: {
+function MerchantRow({ net, row, query = "", wallet, catalog, selected, onOpen, distance }: {
   net: string;
   row: StoreRow;
+  /** The search that lists it. */
+  query?: string;
   wallet: WalletSummary;
   catalog: ReturnType<typeof useGiftCatalog>;
   selected: boolean;
@@ -517,7 +534,9 @@ function MerchantRow({ net, row, wallet, catalog, selected, onOpen, distance }: 
   // With another country than the US chosen, a card says where it works.
   const works = !m && row.gift && country !== "US" ? countryName(cardCountry(row.gift, merchantProviders(row.gift)[0], country)) : null;
   const currency = row.gift && row.gift.currency !== SUPPORTED_COUNTRIES.find((c) => c.code === country)?.currency ? row.gift.currency : null;
-  const line = !m || m.kind === "online" ? [t("explore.merchant.online"), works, currency].filter(Boolean).join(" · ") : nearestLine(m);
+  // Found by another store its card pays at: that store says why it is listed.
+  const paysAt = row.gift ? storesSearched(row.gift, query, row.name) : [];
+  const line = paysAt.length > 0 ? t("explore.merchant.cardPaysAt", { stores: new Intl.ListFormat(t.language.tag, { type: "conjunction" }).format(paysAt) }) : !m || m.kind === "online" ? [t("explore.merchant.online"), works, currency].filter(Boolean).join(" · ") : nearestLine(m);
   return (
     <li className={row.gift ? "explore-row-item has-star" : "explore-row-item"} data-favorite-key={row.gift?.key}>
       <button type="button" className="explore-row" aria-current={selected || undefined} data-testid="explore-merchant-row" data-gift-key={row.gift?.key} onClick={onOpen}>

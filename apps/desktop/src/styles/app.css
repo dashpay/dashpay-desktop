@@ -3256,6 +3256,8 @@ select.verbatim,
 }
 
 .empty-state-title {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-size: var(--dw-type-headline-size);
   font-weight: var(--dw-type-headline-weight);
   line-height: var(--dw-type-headline-line);
@@ -4035,6 +4037,48 @@ select.verbatim,
   font-size: var(--dw-type-footnote-size);
   line-height: var(--dw-type-footnote-line);
   overflow-wrap: anywhere;
+}
+
+:root:not([data-layout="compact"]) .io-row {
+  grid-template-columns: minmax(0, 1fr) max-content;
+  grid-template-rows: auto auto;
+}
+
+:root:not([data-layout="compact"]) .io-row + .io-row {
+  margin-top: var(--dw-space-s);
+}
+
+:root:not([data-layout="compact"]) .io-row > .io-ref {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  min-width: 0;
+}
+
+:root:not([data-layout="compact"]) .io-row > :nth-child(2) {
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+}
+
+:root:not([data-layout="compact"]) .io-row > .io-address {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-xs);
+}
+
+:root:not([data-layout="compact"]) .io-row > :nth-child(2) > .copy-value {
+  min-width: 0;
+  max-width: 100%;
+}
+
+:root:not([data-layout="compact"]) .io-row > :nth-child(2) > .copy-value > :first-child {
+  min-width: 0;
+}
+
+:root:not([data-layout="compact"]) .io-row > .amount {
+  grid-column: 2;
+  grid-row: 2;
+  min-width: max-content;
 }
 
 /* ------------------------------------------------------------------ forms and tables (U-03) */
@@ -5770,6 +5814,143 @@ select.verbatim,
 .receive-card .qr-placeholder,
 .receive-card .qr-problem {
   align-self: center;
+}
+
+/* The way to a public fundraiser page: a quiet row under the requests (a phone draws it as its other rows). */
+:where(:root:not([data-layout="compact"])) .receive-fundraiser {
+  display: flex;
+  align-items: center;
+  gap: var(--dw-space-m);
+  width: 100%;
+  margin-top: var(--dw-layout-section-gap);
+  padding: var(--dw-space-m);
+  border-radius: var(--dw-radius-card);
+  color: var(--dw-role-text-primary);
+  font: inherit;
+  text-align: start;
+}
+
+:where(:root:not([data-layout="compact"])) .receive-fundraiser:hover {
+  background: var(--dw-role-card-raised);
+}
+
+:where(:root:not([data-layout="compact"])) .receive-fundraiser > .more-row-icon {
+  display: grid;
+  color: var(--dw-role-accent);
+}
+
+:where(:root:not([data-layout="compact"])) .receive-fundraiser > .fold-row-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+:where(:root:not([data-layout="compact"])) .receive-fundraiser .fold-row-title {
+  font-size: var(--dw-type-subhead-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+  line-height: var(--dw-type-subhead-line);
+}
+
+:where(:root:not([data-layout="compact"])) .receive-fundraiser .fold-row-note {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+:where(:root:not([data-layout="compact"])) .receive-fundraiser > .fold-row-chevron {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--dw-role-text-tertiary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* The fundraiser sheet (FundraisingSheet.tsx). */
+.fundraising-stack {
+  display: grid;
+  align-items: start;
+}
+
+.fundraising-stack > * {
+  grid-area: 1 / 1;
+  margin: 0;
+}
+
+.fundraising-sizer {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.fundraising-note {
+  padding: var(--dw-space-sm) var(--dw-space-m);
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-card-raised);
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+.fundraising-terms {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-m);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fundraising-terms > li {
+  display: flex;
+  gap: var(--dw-space-m);
+  font-size: var(--dw-type-subhead-size);
+  line-height: var(--dw-type-subhead-line);
+}
+
+.fundraising-terms > li > svg {
+  flex: none;
+  color: var(--dw-role-accent);
+}
+
+.fundraising-terms > li > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.fundraising-terms > li > span > span {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+}
+
+.fundraising-value {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--dw-space-s);
+  padding: var(--dw-space-m);
+  border-radius: var(--dw-radius-standard);
+}
+
+.fundraising-value > :is(h3, p) {
+  margin: 0;
+}
+
+.fundraising-value > h3 {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  font-weight: var(--dw-type-subhead-medium-weight);
+  line-height: var(--dw-type-footnote-line);
+}
+
+.fundraising-value > .mono {
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+  overflow-wrap: anywhere;
 }
 
 /* The address and its actions sit centred under the centred QR code. */
@@ -9385,7 +9566,9 @@ button.bell-row-open:focus-visible {
    (compact-design.css): in a window it draws its stroke here, as there. */
 .sending-mark .vicon,
 .transfer-attention-dismiss .vicon,
-.notice-dismiss .vicon {
+.notice-dismiss .vicon,
+.receive-fundraiser .vicon,
+.fundraising-terms .vicon {
   display: inline-block;
   flex: none;
   vertical-align: middle;
@@ -12031,6 +12214,27 @@ details[open]:not(.row-menu) > summary::before,
 /* Import keys: what is pasted reads as dots, as Add a key's field does. */
 .mg-secret-lines {
   -webkit-text-security: disc;
+}
+
+/* WebKit masks a line break held in text as one more dot. Without `pre-wrap` it keeps line breaks as elements, which
+   it leaves alone (masternodes/keyLines.ts has the rest). Only WebKit knows `hanging-punctuation`. */
+@supports (hanging-punctuation: first) {
+  .mg-secret-lines {
+    white-space: normal;
+  }
+}
+
+.mg-secret-head {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: var(--dw-space-m);
+}
+
+.mg-secret-count {
+  color: var(--dw-role-text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .mg-import-problems {
