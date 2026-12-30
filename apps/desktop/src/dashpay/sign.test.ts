@@ -120,40 +120,76 @@ describe("SignFlow over fixture IPC", () => {
     expect(fixture.world.sign?.[SIGN_LINKS.ok]?.answer).toBeNull();
   });
 
-  it("restarts a temporary read that began before the network became ready", async () => {
+  async function waitingFlow() {
     fixture.deliverLinks([{ kind: "appSign", linkId: SIGN_LINKS.ok, returnsTo: SIGN_HOST }]);
     await backend.takeLinks("testnet");
-    const real = backend.appSignSheet.bind(backend);
-    let rejectFirst!: (e: unknown) => void;
-    let releaseSecond!: () => void;
-    const read = vi.spyOn(backend, "appSignSheet")
-      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }))
-      .mockImplementationOnce(() => new Promise((resolve) => { releaseSecond = () => void real(FIXTURE_WALLET_ID, SIGN_LINKS.ok).then(resolve); }));
     const flow = new SignFlow(backend, FIXTURE_WALLET_ID, SIGN_LINKS.ok, SIGN_HOST, vi.fn());
     flow.setNetworkReady(false);
-    void flow.load(false);
+    return flow;
+  }
+
+  it("restarts a temporary read that began before the network became ready", async () => {
+    const flow = await waitingFlow();
+    let rejectFirst!: (e: unknown) => void;
+    const read = vi.spyOn(backend, "appSignSheet").mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }));
+    flow.ensureLoaded();
     flow.setNetworkReady(true);
     rejectFirst(err("platform.timeout"));
-    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
-    releaseSecond();
     await vi.waitFor(() => expect(flow.phase).toBe("sheet"));
-    expect(flow.canRetryLoad).toBe(false);
+    expect([read.mock.calls.length, flow.canRetryLoad]).toEqual([2, false]);
   });
 
-  it("finishes an in-flight read after lock and unlock remount", async () => {
-    fixture.deliverLinks([{ kind: "appSign", linkId: SIGN_LINKS.ok, returnsTo: SIGN_HOST }]);
-    await backend.takeLinks("testnet");
-    const real = backend.appSignSheet.bind(backend);
-    let release!: () => void;
-    vi.spyOn(backend, "appSignSheet").mockImplementation(() => new Promise((resolve) => { release = () => void real(FIXTURE_WALLET_ID, SIGN_LINKS.ok).then(resolve); }));
-    const flow = new SignFlow(backend, FIXTURE_WALLET_ID, SIGN_LINKS.ok, SIGN_HOST, vi.fn());
+  it("offers Try again after one failed read when the network is ready", async () => {
+    const flow = await waitingFlow();
     flow.setNetworkReady(true);
-    void flow.load(true);
-    flow.stop();
-    flow.attach();
-    flow.ensureLoaded(true);
-    release();
+    const read = vi.spyOn(backend, "appSignSheet").mockRejectedValue(err("platform.timeout"));
+    flow.ensureLoaded();
+    await vi.waitFor(() => expect(flow.phase).toBe("refused"));
+    expect([read.mock.calls.length, flow.canRetryLoad]).toEqual([1, true]);
+  });
+
+  it("does not read again while it waits, however often the sheet is drawn", async () => {
+    const flow = await waitingFlow();
+    const read = vi.spyOn(backend, "appSignSheet").mockRejectedValue(err("platform.timeout"));
+    flow.ensureLoaded();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    for (let i = 0; i < 3; i++) {
+      flow.rebind(backend, FIXTURE_WALLET_ID, vi.fn());
+      flow.ensureLoaded();
+      flow.setNetworkReady(false);
+      await Promise.resolve();
+    }
+    expect([read.mock.calls.length, flow.phase, flow.waitingForNetwork]).toEqual([1, "loading", true]);
+  });
+
+  it.each(["while the read runs", "while it waits"])("a lock %s ends in the request after the unlock", async (when) => {
+    const flow = await waitingFlow();
+    let rejectFirst!: (e: unknown) => void;
+    const read = vi.spyOn(backend, "appSignSheet").mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }));
+    flow.ensureLoaded();
+    if (when === "while it waits") rejectFirst(err("platform.timeout"));
+    await Promise.resolve();
+    flow.pause();
+    if (when === "while the read runs") rejectFirst(err("platform.timeout"));
+    await new Promise((done) => setTimeout(done, 0));
+    expect(read).toHaveBeenCalledTimes(1);
+    flow.setNetworkReady(true);
+    flow.ensureLoaded();
+    flow.resume();
     await vi.waitFor(() => expect(flow.phase).toBe("sheet"));
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("a request closed while it waits is not read again", async () => {
+    const flow = await waitingFlow();
+    const read = vi.spyOn(backend, "appSignSheet").mockRejectedValue(err("platform.timeout"));
+    flow.ensureLoaded();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    await new Promise((done) => setTimeout(done, 0));
+    flow.close();
+    flow.setNetworkReady(true);
+    await new Promise((done) => setTimeout(done, 0));
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it("loads the sheet, requires passphrase, approves, and returns to the app", async () => {

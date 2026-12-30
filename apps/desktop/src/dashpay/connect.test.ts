@@ -326,9 +326,10 @@ describe("the flow over the fixture", () => {
     const { backend, link } = await open("ok");
     const flow = new ConnectFlow(backend, FIXTURE_WALLET_ID, CONNECT_LINKS.ok, "yappr.example", vi.fn());
     const read = vi.spyOn(backend, "appConnectSheet").mockRejectedValueOnce(err(code));
+    flow.setNetworkReady(false);
     await flow.load();
-    expect(flow.waitingForNetwork).toBe(true);
-    await flow.load(true);
+    expect([flow.phase, flow.waitingForNetwork]).toEqual(["loading", true]);
+    flow.setNetworkReady(true);
     await vi.waitFor(() => expect(flow.quote).not.toBeNull());
     expect([read.mock.calls.length, flow.phase, flow.error, flow.retryableLoad]).toEqual([2, "sheet", null, false]);
     expect(link()).toMatchObject({ started: false, answer: null });
@@ -338,7 +339,7 @@ describe("the flow over the fixture", () => {
     const { backend } = await open("ok");
     const flow = new ConnectFlow(backend, FIXTURE_WALLET_ID, CONNECT_LINKS.ok, "yappr.example", vi.fn());
     const read = vi.spyOn(backend, "appConnectSheet").mockRejectedValueOnce(err("platform.timeout"));
-    await flow.load(true);
+    await flow.load();
     expect([flow.phase, flow.retryableLoad, read.mock.calls.length]).toEqual(["refused", true, 1]);
     flow.retryLoad();
     await vi.waitFor(() => expect(flow.phase).toBe("sheet"));
@@ -354,7 +355,8 @@ describe("the flow over the fixture", () => {
       .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }))
       .mockImplementationOnce(() => new Promise((resolve) => { releaseSecond = () => void real(FIXTURE_WALLET_ID, CONNECT_LINKS.ok).then(resolve); }));
     const flow = new ConnectFlow(backend, FIXTURE_WALLET_ID, CONNECT_LINKS.ok, "yappr.example", vi.fn());
-    void flow.load(false);
+    flow.setNetworkReady(false);
+    void flow.load();
     flow.setNetworkReady(true);
     rejectFirst(err("platform.timeout"));
     await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
@@ -374,12 +376,25 @@ describe("the flow over the fixture", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it("waits on, and shows no error, if the network goes while the first read runs", async () => {
+    const { backend } = await open("ok");
+    const flow = new ConnectFlow(backend, FIXTURE_WALLET_ID, CONNECT_LINKS.ok, "yappr.example", vi.fn());
+    vi.spyOn(backend, "appConnectSheet").mockRejectedValueOnce(err("platform.timeout"));
+    const read = flow.load();
+    flow.setNetworkReady(false);
+    await read;
+    expect([flow.phase, flow.waitingForNetwork, flow.error]).toEqual(["loading", true, null]);
+    flow.setNetworkReady(true);
+    await vi.waitFor(() => expect(flow.phase).toBe("sheet"));
+  });
+
   it("stops the waiting retry when the sheet unmounts", async () => {
     const { flow, backend } = await open("ok");
     vi.useFakeTimers();
     try {
       const read = vi.spyOn(backend, "appConnectSheet").mockRejectedValue(err("platform.timeout"));
-      await flow.load(false);
+      flow.setNetworkReady(false);
+      await flow.load();
       expect(read).toHaveBeenCalledTimes(1);
       flow.stop();
       await vi.advanceTimersByTimeAsync(20_000);
@@ -395,6 +410,7 @@ describe("the flow over the fixture", () => {
     try {
       const flow = new ConnectFlow(backend, FIXTURE_WALLET_ID, CONNECT_LINKS.ok, "yappr.example", vi.fn());
       vi.spyOn(backend, "appConnectSheet").mockRejectedValueOnce(err("platform.timeout")).mockRejectedValueOnce(err("connect.stale"));
+      flow.setNetworkReady(false);
       await flow.load();
       expect(flow.waitingForNetwork).toBe(true);
       await vi.advanceTimersByTimeAsync(10_000);

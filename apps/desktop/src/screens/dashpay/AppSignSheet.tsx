@@ -6,10 +6,9 @@ import { onlyAmount, signField, signText } from "../../dashpay/signText";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { NetworkInfo, SignField, SignItem } from "../../api/generated/types";
-import { useBackend, useSyncStatus } from "../../api/queries";
+import { useBackend } from "../../api/queries";
+import { usePlatformReady } from "../../api/syncItems";
 import { useVaultLockGuard } from "../../app/vaultLockGuard";
-import { dashpayKeys } from "../../dashpay/queries";
-import { awaitsMasternodes } from "../../format/syncItems";
 import { useKeysFirst } from "../../app/useKeysFirst";
 import { DashButton } from "../../components/basics";
 import { CopyIconButton } from "../../components/copy";
@@ -413,17 +412,17 @@ export function AppSignSheet({
   const client = useQueryClient();
   const lockGuard = useVaultLockGuard();
   const [flow] = useState(() => signFlowFor(backend, walletId, linkId, returnsTo, onClose));
-  const sync = useSyncStatus().raw;
-  const dashpaySync = useQuery({ queryKey: dashpayKeys.syncInfo(walletId), queryFn: () => backend.dashpaySyncStatus(walletId), retry: false });
-  const networkReady = sync !== undefined && !awaitsMasternodes(sync, dashpaySync.data?.quorumSource);
+  const networkReady = usePlatformReady(walletId);
   useModel(flow);
+  useEffect(() => flow.setNetworkReady(networkReady), [flow, networkReady]);
   useEffect(() => {
-    flow.attach();
     flow.rebind(backend, walletId, onClose);
-    flow.setNetworkReady(networkReady);
-    flow.ensureLoaded(networkReady);
-  }, [flow, backend, walletId, onClose, networkReady]);
-  useEffect(() => () => flow.stop(), [flow]);
+    flow.ensureLoaded();
+  }, [flow, backend, walletId, onClose]);
+  useEffect(() => {
+    flow.resume();
+    return () => flow.pause();
+  }, [flow]);
   const reloadBusy = useRef(false);
   const reloadWindow = () => {
     if (reloadBusy.current) return;

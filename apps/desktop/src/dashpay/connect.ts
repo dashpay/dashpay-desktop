@@ -15,6 +15,7 @@ import { Model } from "../onboarding/model";
 import { GrantModel } from "../tools/grant";
 import { CREDITS_PER_DUFF } from "../api/pending";
 import { dashText, parseDash } from "../masternodes/shared";
+import { LinkWait } from "./linkWait";
 import { platformAmount } from "./profile";
 
 export type ConnectApi = Pick<
@@ -359,9 +360,9 @@ export function recordConnectProgress(event: ConnectProgressEvent) {
 
 export class ConnectFlow extends Model {
   phase: ConnectPhase = "loading";
-  /** The first Platform read is waiting for the Dash network to provide verification data. */
+  /** The first read waits until the network can verify Platform's answers. */
   waitingForNetwork = false;
-  /** A temporary first read failed after the network was ready and can be started again by the user. */
+  /** The first read failed though the network was ready; the user can start it again. */
   retryableLoad = false;
   steps: ConnectStepsState = pendingSteps();
   sheet: ConnectSheet | null = null;
@@ -403,9 +404,7 @@ export class ConnectFlow extends Model {
   /** Try again reads the request first: a quote read other group facts again, or that read failed. */
   #refresh = false;
   #closed = false;
-  #waitingRetry: ReturnType<typeof setTimeout> | undefined;
-  #waitingRetryActive = false;
-  #networkReady = false;
+  readonly #wait = new LinkWait(() => void this.load());
 
   constructor(
     private readonly api: ConnectApi,
@@ -423,37 +422,28 @@ export class ConnectFlow extends Model {
     return this.#closed;
   }
 
-  /** Updates readiness without disturbing an approval, completed request, or an open form. */
-  setNetworkReady(networkReady: boolean) {
-    const changed = this.#networkReady !== networkReady;
-    this.#networkReady = networkReady;
-    if (!changed) return;
-    if (networkReady && this.#waitingRetryActive && this.phase === "loading" && this.sheet === null && !this.#closed) {
-      void this.load();
-    } else if (!networkReady && this.phase === "loading" && this.sheet === null && !this.#closed) {
-      this.waitingForNetwork = true;
-      this.changed();
-    }
+  /** Whether Platform's answers can be verified. Only the first read waits for it. */
+  setNetworkReady(ready: boolean) {
+    if (this.#closed) return;
+    this.#wait.setReady(ready);
+    if (ready || this.phase !== "loading" || this.sheet !== null || this.waitingForNetwork) return;
+    this.waitingForNetwork = true;
+    this.changed();
   }
 
-  /** Stops work owned by an unmounted sheet while leaving the request on the inbox. */
+  /** The sheet is gone (the wallet was locked): its reads and quotes end, the request stays. */
   stop() {
-    if (this.#closed) return;
-    activeFlows.delete(this);
-    this.#stop();
+    if (!this.#closed) this.#stop();
   }
 
   /** Reads the sheet; a sheet read again keeps what the user picked where it still applies. */
-  async load(networkReady = this.#networkReady): Promise<void> {
-    this.#networkReady = networkReady;
-    const startedNetworkReady = this.#networkReady;
+  async load(): Promise<void> {
+    const ready = this.#wait.ready;
+    this.#wait.clear();
     const n = ++this.#loads;
-    clearTimeout(this.#waitingRetry);
-    this.#waitingRetry = undefined;
-    this.#waitingRetryActive = false;
     const again = this.sheet !== null;
     this.phase = "loading";
-    this.waitingForNetwork = !again && !this.#networkReady;
+    this.waitingForNetwork = !again && !ready;
     this.retryableLoad = false;
     this.error = null;
     this.quote = null;
@@ -482,23 +472,10 @@ export class ConnectFlow extends Model {
     } catch (e) {
       if (n !== this.#loads || this.#closed) return;
       if (!temporary(e)) return this.#fail(e);
+      if (!again && !(ready && this.#wait.ready)) return this.#wait.repeatLater();
       if (!again) {
-        if (startedNetworkReady) {
-          this.retryableLoad = true;
-          return this.#fail(e);
-        }
-        this.waitingForNetwork = true;
-        this.#waitingRetryActive = true;
-        this.phase = "loading";
-        this.changed();
-        if (this.#networkReady) void this.load();
-        else {
-          this.#waitingRetry = setTimeout(() => {
-            this.#waitingRetry = undefined;
-            if (this.waitingForNetwork && !this.#closed) void this.load();
-          }, 10_000);
-        }
-        return;
+        this.retryableLoad = true;
+        return this.#fail(e);
       }
       clearTimeout(this.#typing);
       this.#quotes++;
@@ -510,10 +487,10 @@ export class ConnectFlow extends Model {
     }
   }
 
-  /** Retries a temporary first read after the network became ready. */
+  /** Try again after a first read that failed. */
   retryLoad() {
     if (this.phase !== "refused" || !this.retryableLoad || this.busy) return;
-    void this.load(true);
+    void this.load();
   }
 
   /** The choice may still change: the sheet is open, no approval of it is outstanding, and it needs
@@ -847,9 +824,7 @@ export class ConnectFlow extends Model {
   /** No quote or read still outstanding answers. */
   #stop() {
     clearTimeout(this.#typing);
-    clearTimeout(this.#waitingRetry);
-    this.#waitingRetry = undefined;
-    this.#waitingRetryActive = false;
+    this.#wait.clear();
     this.#quotes++;
     this.#loads++;
     this.quoting = false;

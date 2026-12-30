@@ -12,6 +12,7 @@ import { t } from "../i18n";
 import { networkName } from "../network/choice";
 import { Model } from "../onboarding/model";
 import { GrantModel } from "../tools/grant";
+import { LinkWait } from "./linkWait";
 import { platformAmount } from "./profile";
 
 export type SignApi = Pick<
@@ -153,7 +154,7 @@ export class SignFlow extends Model {
   actionError: unknown = null;
   /** A load failed with a temporary Platform error and can be tried again. */
   canRetryLoad = false;
-  /** The first Platform read is waiting for the Dash network to provide verification data. */
+  /** The first read waits until the network can verify Platform's answers. */
   waitingForNetwork = false;
   /** A retry of the broadcast failed again. */
   retryFailed = false;
@@ -164,12 +165,7 @@ export class SignFlow extends Model {
   #loads = 0;
   #startedLoad = false;
   #closed = false;
-  #networkReady = false;
-  #networkKnown = false;
-  #waitingRetry: ReturnType<typeof setTimeout> | undefined;
-  #waitingRetryActive = false;
-  #loadInFlight = false;
-  #mounted = true;
+  readonly #wait = new LinkWait(() => void this.load());
 
   constructor(
     private api: SignApi,
@@ -187,29 +183,22 @@ export class SignFlow extends Model {
     return this.#closed;
   }
 
-  setNetworkReady(networkReady: boolean) {
-    const changed = this.#networkReady !== networkReady;
-    this.#networkReady = networkReady;
-    this.#networkKnown = true;
-    if (!changed) return;
-    if (networkReady && this.#waitingRetryActive && this.phase === "loading" && !this.sheet && !this.#closed) void this.load();
-    else if (!networkReady && this.phase === "loading" && !this.sheet && !this.#closed) {
-      this.waitingForNetwork = true;
-      this.changed();
-    }
-  }
-
-  stop() {
+  /** Whether Platform's answers can be verified. Only the first read waits for it. */
+  setNetworkReady(ready: boolean) {
     if (this.#closed) return;
-    this.#mounted = false;
-    clearTimeout(this.#waitingRetry);
-    this.#waitingRetry = undefined;
+    this.#wait.setReady(ready);
+    if (ready || this.phase !== "loading" || this.sheet !== null || this.waitingForNetwork) return;
+    this.waitingForNetwork = true;
+    this.changed();
   }
 
-  attach() {
-    this.#mounted = true;
-    if (this.phase === "loading" && !this.#loadInFlight && !this.#closed) void this.load();
-    else if (this.phase === "loading" && this.#waitingRetryActive && !this.#waitingRetry && !this.#closed) this.#scheduleWaitingRetry();
+  /** The sheet is gone (the wallet was locked): a read under way still ends, but none starts until `resume`. */
+  pause() {
+    this.#wait.pause();
+  }
+
+  resume() {
+    this.#wait.resume();
   }
 
   get closable(): boolean {
@@ -229,11 +218,9 @@ export class SignFlow extends Model {
   }
 
   /** Loads the sheet once; preserves in-progress/finished/retryable states across lock/unlock remounts. */
-  ensureLoaded(networkReady?: boolean) {
+  ensureLoaded() {
     if (!this.#startedLoad) {
-      void this.load(networkReady);
-    } else if (this.phase === "loading" && !this.#loadInFlight && !this.#closed) {
-      void this.load(networkReady);
+      void this.load();
     }
   }
 
@@ -243,20 +230,13 @@ export class SignFlow extends Model {
     this.changed();
   }
 
-  async load(networkReady?: boolean): Promise<void> {
-    if (networkReady !== undefined) {
-      this.#networkReady = networkReady;
-      this.#networkKnown = true;
-    }
+  async load(): Promise<void> {
     this.#startedLoad = true;
-    const startedNetworkReady = this.#networkReady;
-    this.#loadInFlight = true;
+    const ready = this.#wait.ready;
+    this.#wait.clear();
     const n = ++this.#loads;
-    clearTimeout(this.#waitingRetry);
-    this.#waitingRetry = undefined;
-    this.#waitingRetryActive = false;
     this.phase = "loading";
-    this.waitingForNetwork = !this.sheet && this.#networkKnown && !this.#networkReady;
+    this.waitingForNetwork = this.sheet === null && !ready;
     this.error = null;
     this.actionError = null;
     this.wrongWallet = null;
@@ -279,30 +259,12 @@ export class SignFlow extends Model {
         this.changed();
         return;
       }
-      if (temporary(e) && this.#networkKnown && !startedNetworkReady && !this.sheet) {
-        this.waitingForNetwork = true;
-        this.#waitingRetryActive = true;
-        this.phase = "loading";
-        this.changed();
-        if (this.#networkReady) void this.load();
-        else this.#scheduleWaitingRetry();
-        return;
-      }
+      if (temporary(e) && this.sheet === null && !(ready && this.#wait.ready)) return this.#wait.repeatLater();
       this.error = e;
       this.canRetryLoad = temporary(e);
       this.phase = "refused";
       this.changed();
-    } finally {
-      if (n === this.#loads) this.#loadInFlight = false;
     }
-  }
-
-  #scheduleWaitingRetry() {
-    if (this.#waitingRetry || !this.#mounted || this.#closed) return;
-    this.#waitingRetry = setTimeout(() => {
-      this.#waitingRetry = undefined;
-      if (this.waitingForNetwork && !this.#closed) void this.load();
-    }, 10_000);
   }
 
   async approve(): Promise<void> {
@@ -391,6 +353,7 @@ export class SignFlow extends Model {
     if (this.busy || (this.phase !== "sheet" && this.phase !== "loading" && this.phase !== "wrongWallet")) return;
     this.busy = true;
     this.#loads++;
+    this.#wait.clear();
     this.grants.cancel();
     this.changed();
     try {
@@ -429,6 +392,7 @@ export class SignFlow extends Model {
     if (this.#closed || !this.closable) return;
     this.#closed = true;
     this.#loads++;
+    this.#wait.clear();
     this.grants.cancel();
     signFlows.delete(this.linkId);
     void this.api.appSignDismiss(this.linkId).catch(() => null);

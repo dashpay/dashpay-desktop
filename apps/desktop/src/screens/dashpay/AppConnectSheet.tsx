@@ -8,9 +8,8 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ConnectBinding, ConnectGroup, NetworkInfo } from "../../api/generated/types";
 import { hasCode } from "../../api/backend";
-import { useBackend, useSyncStatus } from "../../api/queries";
-import { dashpayKeys } from "../../dashpay/queries";
-import { awaitsMasternodes } from "../../format/syncItems";
+import { useBackend } from "../../api/queries";
+import { usePlatformReady } from "../../api/syncItems";
 import { resetAppConnectQueries } from "../../app/retryQueries";
 import { useVaultLockGuard } from "../../app/vaultLockGuard";
 import { useKeysFirst } from "../../app/useKeysFirst";
@@ -573,17 +572,13 @@ export function AppConnectSheet({
   const client = useQueryClient();
   const lockGuard = useVaultLockGuard();
   const [flow] = useState(() => new ConnectFlow(backend, walletId, linkId, returnsTo, onClose));
-  const sync = useSyncStatus().raw;
-  const dashpaySync = useQuery({ queryKey: dashpayKeys.syncInfo(walletId), queryFn: () => backend.dashpaySyncStatus(walletId), retry: false });
-  const networkReady = sync !== undefined && !awaitsMasternodes(sync, dashpaySync.data?.quorumSource);
+  const networkReady = usePlatformReady(walletId);
   useModel(flow);
+  useEffect(() => flow.setNetworkReady(networkReady), [flow, networkReady]);
   useEffect(() => {
-    void flow.load(networkReady);
+    void flow.load();
     return () => flow.stop();
   }, [flow]);
-  useEffect(() => {
-    flow.setNetworkReady(networkReady);
-  }, [flow, networkReady]);
   const reloadBusy = useRef(false);
   const reloadWindow = () => {
     if (reloadBusy.current) return;
