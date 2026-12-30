@@ -1340,7 +1340,7 @@ for (const theme of FUNCTIONAL_THEMES) {
 async function boughtFromCtx(page: Page, theme: Theme, { out = false, extra = "" }: { out?: boolean; extra?: string } = {}) {
   await page.goto(fixtureUrl("funded", theme, `&network=mainnet&giftCards=on${extra}`));
   await expect(page.getByTestId("sidebar-activity")).toBeVisible();
-  // The fixture sends without a new Activity row: the card is one a payment of its sample history bought.
+  // A payment of the sample history stands for the one that bought the card.
   await page.evaluate((out) => {
     const { world } = window.__dwFixture!;
     const [{ rows, summary }] = world.wallets;
@@ -1550,4 +1550,30 @@ test("Activity's table names a gift card's store", async ({ page }) => {
   await page.getByTestId("sidebar-activity").click();
   await page.getByRole("button", { name: "Table", exact: true }).click();
   await expect(page.locator("tr", { hasText: "Hudson Market" }).locator(".tx-table-party")).toHaveText("Hudson Market");
+});
+
+test("a gift card that can't be shown never leaves another card's code on screen", async ({ page }) => {
+  await boughtFromCtx(page, "light");
+  await page.keyboard.press("Escape");
+  // A Bitrefill card bought as a guest, its code in view: it needs no account, so its pane outlasts a visit to Activity.
+  await page.getByTestId("sidebar-settings").click();
+  await bitrefillToggle(page).check({ timeout: 3000 });
+  await ctxToggle(page).uncheck({ timeout: 3000 });
+  await toStores(page);
+  await openGift(page, "pixel arcade");
+  await page.getByTestId("gift-purchase-pane").getByRole("button", { name: "$25", exact: true }).click();
+  await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
+  await page.getByTestId("gift-quote-submit").click();
+  await page.getByRole("button", { name: "Continue to Pay" }).click();
+  await expect(page.getByTestId("pay-confirm")).toBeVisible();
+  await send(page);
+  await expect(page.getByText("FIXTURE-BITREFILL-CODE")).toBeVisible();
+  await openMyCards(page);
+  await page.getByTestId("gift-order-br-order-1").click();
+  await expect(page.getByText("FIXTURE-BITREFILL-CODE")).toBeVisible();
+  await openPayment(page);
+  await showCard(page);
+  await expect(askedNotice(page)).toContainText("CTX is turned off.");
+  await expect(page.getByText("FIXTURE-BITREFILL-CODE")).toHaveCount(0);
+  await expect(page.getByTestId("gift-order-br-order-1")).toHaveAttribute("aria-pressed", "false");
 });

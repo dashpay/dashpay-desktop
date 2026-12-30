@@ -502,6 +502,8 @@ export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet:
   const unagreed = asked !== null && !c.asked[asked.seller].agreed;
   useEffect(() => {
     if (!asked) return;
+    // Never the code of another card in its place, at a till.
+    setActive(null);
     setAgain(null);
     if (unagreed) setRefused(false);
   }, [asked]); // eslint-disable-line react-hooks/exhaustive-deps
