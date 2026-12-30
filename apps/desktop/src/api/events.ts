@@ -25,7 +25,7 @@ import { forgetFirstPassphrase } from "../settings/firstPassphrase";
 import { clearOptimisticShielded, moveEventsOverflowed, onShieldedSettled, recordMoveProgress } from "../shielded/flow";
 import { closeWalletGate, confirmLockState, disposeConfirm, followLockStatus, keptWhileLocked, lockAsked, lockCount, lockGeneration, lockStateChanged, lockUnconfirmed, subscribeLockEnd, subscribeWalletGate, walletGateClosed } from "./lockGate";
 import { withoutPrivateDetails } from "./pending";
-import { balanceStale, keys, scanHeightsStale } from "./queries";
+import { keys, readsStale, scanHeightsStale } from "./queries";
 import { showShellToast } from "../components/toast";
 import { t } from "../i18n";
 import { announceable, endSync, feedSync } from "./syncDisplay";
@@ -230,6 +230,10 @@ const oldestFirst = (runs: HeldRun[]) => runs.flatMap((r) => [...r.txids].revers
 export async function bridgeEvents(backend: Backend, client: QueryClient, network: string): Promise<() => void> {
   // Payments already received by the bridge wait for a confirmed unlock to be looked up for the bell.
   const heldNews = new HeldNews();
+  const readDashpayAgain = () => {
+    readsStale(client, keys.dashpayAll);
+    void client.invalidateQueries({ queryKey: keys.dashpayAll });
+  };
   // Payments that arrived while a lock this page asked for was under way: announced as ever if the wallet stayed open,
   // else for the bell after the unlock, as above.
   const duringLock = new HeldNews();
@@ -333,7 +337,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
           if (answer === "refused") lockedAlready();
           break;
         }
-        if (overflowed && !walletGateClosed()) void client.invalidateQueries({ queryKey: keys.dashpayAll });
+        if (overflowed && !walletGateClosed()) readDashpayAgain();
       }
     } finally {
       draining = false;
@@ -413,7 +417,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
   const readKeptAddressAgain = () => void client.invalidateQueries({ queryKey: [keys.receiveAddress("")[0]], predicate: (q) => keptWhileLocked(q.queryKey) });
   const readAllAgain = () => {
     scanHeightsStale(backend);
-    balanceStale(client);
+    readsStale(client);
     stopReconcile();
     void client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== keys.network[0] });
   };
@@ -562,7 +566,6 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
     const stale = invalidationsFor(event);
     if (stale !== "all" && stale.includes(keys.scanHeightAll)) scanHeightsStale(backend);
     if (event.kind === "balances") {
-      balanceStale(client, event.walletId);
       // Home's read for the notice of an unsent payment, still out, may predate the change: its answer must not pass
       // for a new one.
       const queryKey = [...keys.paymentMoves(event.walletId), "unsent"];
@@ -571,6 +574,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
     if (stale === "all") readAllAgain();
     else
       for (const queryKey of stale) {
+        readsStale(client, queryKey);
         if (queryKey === keys.dashpayStatusAll)
           void client.invalidateQueries({ queryKey, predicate: (q) => withoutIdentity((q.state.data as DashPayStatus | undefined)?.kind) });
         else if (queryKey === keys.unfinishedTransfersAll)
@@ -605,11 +609,11 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
   });
   // DP1-10 D22: a top-up or a pending row's call that ended may have moved the locks, the stuck
   // fundings and the balance, and a funding left unknown sends no signal: read them again.
-  const stopTopUps = onTopUpSettled(() => void client.invalidateQueries({ queryKey: keys.dashpayAll }));
+  const stopTopUps = onTopUpSettled(readDashpayAgain);
   // DP6-02: a withdrawal that ended moved the balance and the recent withdrawals.
-  const stopWithdrawals = onWithdrawSettled(() => void client.invalidateQueries({ queryKey: keys.dashpayAll }));
+  const stopWithdrawals = onWithdrawSettled(readDashpayAgain);
   // 0.1: a Platform-address move or a shielded call that ended moved the pools and Activity's rows.
-  const stopMoves = onMoveSettled(() => void client.invalidateQueries({ queryKey: keys.dashpayAll }));
+  const stopMoves = onMoveSettled(readDashpayAgain);
   const stopShielded = onShieldedSettled((confirmed) => {
     if (confirmed) {
       void client.cancelQueries({ queryKey: keys.shieldedStatus(confirmed.walletId) });
@@ -618,12 +622,12 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
         prev && prev.active && prev.ready ? { ...prev, balance: confirmed.balance, syncing: true } : prev,
       );
     }
-    void client.invalidateQueries({ queryKey: keys.dashpayAll });
+    readDashpayAgain();
     // A quote read before the call may count notes it spent.
     void client.invalidateQueries({ queryKey: ["shieldedQuote"] });
   });
   // A finished transfer leaves the unfinished list and joins the Shielded balance.
-  const stopRecovery = onRecoverySettled(() => void client.invalidateQueries({ queryKey: keys.dashpayAll }));
+  const stopRecovery = onRecoverySettled(readDashpayAgain);
   void pullHeld();
   void readNotices().catch(() => undefined);
   return () => {
