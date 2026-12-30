@@ -5,7 +5,7 @@ import { useEffect, useId } from "react";
 import type { MoveToCoreQuote, NetworkInfo } from "../api/generated/types";
 import { CREDITS_PER_DUFF, creditsToDuffs } from "../api/pending";
 import { usePlatformActivity, usePlatformAddresses, usePlatformMoveQuote } from "../api/queries";
-import { openActivity, useUi } from "../app/ui";
+import { openActivity } from "../app/ui";
 import { DashButton } from "../components/basics";
 import { useT } from "../i18n";
 import { TransferOutcome } from "../components/TransferOutcome";
@@ -13,6 +13,7 @@ import { confirmedFees, payoutFeeCredits, ReviewSummary } from "../components/Re
 import { MoveSteps } from "../components/MoveSteps";
 import { usePhoneAmount } from "../components/phoneAmount";
 import { useDisplay } from "../format/display";
+import { useUi } from "../app/ui";
 import { feeWarning, feeWarningText } from "../format/feeWarning";
 import { useModel } from "../onboarding/model";
 import { exitUnresolved, hasUnansweredOp, moveBlock, moveExit, moveExitLine, sendHolds, moveCanRetry, moveErrorText, moveOutcomeCopy, MOVE_COPY as C, type MoveBlock, type PlatformMoveFlow } from "../platform/move";
@@ -52,7 +53,7 @@ export function PlatformMoveReview({ quote: q, amount, remember, balance }: { qu
   );
 }
 
-function ConfirmStep({ flow, walletId, credits, amount, block }: { flow: PlatformMoveFlow; walletId: string; credits: (c: string) => string; amount: (duffs: number) => string; block: MoveBlock | null }) {
+function ConfirmStep({ flow, walletId, credits, balanceCredits, amount, block }: { flow: PlatformMoveFlow; walletId: string; credits: (c: string) => string; balanceCredits: (c: string) => string; amount: (duffs: number) => string; block: MoveBlock | null }) {
   useT();
   const quote = usePlatformMoveQuote(walletId, true);
   const activity = usePlatformActivity(walletId);
@@ -90,7 +91,7 @@ function ConfirmStep({ flow, walletId, credits, amount, block }: { flow: Platfor
       )}
       {quote.isError ? (
         <p className="form-problem" role="alert" data-testid="platform-move-quote-error">
-          {platformHoldText(quote.error, false) ?? moveErrorText(quote.error, credits, activity.data)}
+          {platformHoldText(quote.error, false) ?? moveErrorText(quote.error, balanceCredits, activity.data)}
         </p>
       ) : !q ? (
         <p className="sheet-text" role="status">
@@ -117,7 +118,7 @@ function ConfirmStep({ flow, walletId, credits, amount, block }: { flow: Platfor
             variant="filledBlue"
             size="large"
             data-testid="platform-move-go" arm
-            why={unresolved ? exitCheck : block === "checking" ? C.check.loading : block === "failed" ? C.check.failed : quote.isError ? (platformHoldText(quote.error, false) ?? moveErrorText(quote.error, credits, activity.data)) : flow.running ? C.running.title : C.quoting}
+            why={unresolved ? exitCheck : block === "checking" ? C.check.loading : block === "failed" ? C.check.failed : quote.isError ? (platformHoldText(quote.error, false) ?? moveErrorText(quote.error, balanceCredits, activity.data)) : flow.running ? C.running.title : C.quoting}
             whyId={unresolved ? checkingId : undefined}
             disabled={block !== null || !q || quote.isError || quote.isFetching || flow.running || unresolved}
             onClick={() => block === null && q && void flow.move(q)}
@@ -136,10 +137,12 @@ export function MoveBody({ flow, walletId, network, block, soleClose = true }: {
   useModel(flow);
   const tr = useT();
   const shown = useDisplay(network);
-  const discreet = useUi((s) => s.discreet);
   const activity = usePlatformActivity(walletId);
-  const amount = (duffs: number) => (discreet ? shown.masked() : `${shown.exact(duffs)} ${shown.name}`);
+  const amount = (duffs: number) => `${shown.exact(duffs)} ${shown.name}`;
+  const discreet = useUi((s) => s.discreet);
+  const balance = (duffs: number) => (discreet ? shown.masked() : `${shown.exact(duffs)} ${shown.name}`);
   const credits = (c: string) => amount(creditsToDuffs(c));
+  const balanceCredits = (c: string) => balance(creditsToDuffs(c));
   // "About" a figure: a phone's short one, not eight decimals.
   const phone = usePhoneAmount();
   const row = activity.data?.find((a) => a.id === flow.outcome?.id);
@@ -160,12 +163,12 @@ export function MoveBody({ flow, walletId, network, block, soleClose = true }: {
   const steps = flow.moveSteps(settledStage);
   const stage = steps.find((item) => item.state === "current")?.stage;
   const failedStage = steps.some((stage) => stage.state === "failed");
-  const refusal = step === "refused" ? moveErrorText(flow.error, credits, activity.data, flow.exitOf) : "";
+  const refusal = step === "refused" ? moveErrorText(flow.error, balanceCredits, activity.data, flow.exitOf) : "";
   const outcomeId = useId();
   const line = confirmedFees(flow, flow);
   return (
     <div className="move-body" data-testid="platform-move-body" data-step={step}>
-      {step === "confirm" && <ConfirmStep flow={flow} walletId={walletId} credits={credits} amount={amount} block={block} />}
+      {step === "confirm" && <ConfirmStep flow={flow} walletId={walletId} credits={credits} balanceCredits={balanceCredits} amount={amount} block={block} />}
       {(step === "running" || (step === "done" && outcome?.state === "done" && outcome.winnerKnown !== false && outcome.expectedDuffs !== null)) && (
         <TransferOutcome
           kind={network.kind} prefix="platform-move"
