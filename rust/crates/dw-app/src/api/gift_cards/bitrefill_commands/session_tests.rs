@@ -657,7 +657,7 @@ fn piggycards_renews_a_rejected_saved_token_before_preparing_payment() {
         let book = store.read().await.unwrap();
         let order = Order {
             view: GiftOrder {
-                id: order_id.into(), name: "Fixture Market".into(), cents: 2500,
+                id: order_id.into(), name: "Fixture Market".into(), cents: 2500, quantity: 1,
                 invoice: Some(GiftInvoice::parse(&format!("dash:{address}?amount=0.1"), DashNetwork::Mainnet.core_network()).unwrap()),
                 expires_at: u64::MAX, txid: None, payment_unknown: false,
             },
@@ -692,6 +692,53 @@ fn piggycards_renews_a_rejected_saved_token_before_preparing_payment() {
     assert_eq!((recipient.as_str(), duffs), (address, 10_000_000));
     server.join().unwrap();
     assert_signed_in(&demo, &wallet, email);
+}
+
+/// An order for several cards is paid once, however many it holds, and its
+/// payment goes to the network alone: nothing is sent to PiggyCards for it.
+#[test]
+fn a_paid_piggycards_order_for_several_cards_takes_no_second_payment() {
+    let root = dw_testutil::private_tempdir();
+    let demo = launch(root.path());
+    demo.ok("create_vault", json!({ "passphrase": null }));
+    let wallet = create_wallet(&demo);
+    let (base, listener, sign_in_server) = responses(&["several@example.invalid"]);
+    connect(&demo, &base);
+    sign_in(&demo, &wallet, "several@example.invalid");
+    sign_in_server.join().unwrap();
+
+    let state = demo.state();
+    let txid = "ab".repeat(32);
+    tauri::async_runtime::block_on(async {
+        let session = state.session().await.unwrap();
+        let store = WalletStore::new(Arc::clone(&session), parse_wallet_id(&wallet).unwrap());
+        let account = store.read().await.unwrap().active_account().unwrap().key();
+        for id in ["unpaid", "paid"] {
+            let uri = "dash:Xs6DNcUzKPYSvDDxpwFdDpGk4kNqhnUQ1T?amount=0.3";
+            let order = Order {
+                view: GiftOrder {
+                    id: id.into(), name: "Fixture Market".into(), cents: 7500, quantity: 3,
+                    invoice: Some(GiftInvoice::parse(uri, DashNetwork::Mainnet.core_network()).unwrap()),
+                    expires_at: u64::MAX, txid: None, payment_unknown: false,
+                },
+                account: account.clone(),
+                created_at: 1,
+            };
+            store.write(&[Change::Order(&order)]).await.unwrap();
+            state.gift_cards.start_quote(order.key());
+            if id == "paid" {
+                dw_engine::test_support::bind_invoice_payment(&session, order.key(), &txid);
+            }
+        }
+    });
+    let draft = |id: &str| demo.call("gift_card_draft", json!({ "walletId": wallet, "orderId": id }));
+    assert!(draft("unpaid").unwrap().is_u64());
+    assert_eq!(draft("paid").unwrap_err()["message"], "A payment was already started for this gift card order.");
+    let orders = demo.ok("gift_card_orders", json!({ "walletId": wallet }));
+    let paid = orders.as_array().unwrap().iter().find(|o| o["id"] == "paid").unwrap();
+    assert_eq!((&paid["txid"], &paid["quantity"]), (&json!(txid), &json!(3)));
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "PiggyCards was asked");
 }
 
 #[test]

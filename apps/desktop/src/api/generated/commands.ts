@@ -1787,6 +1787,10 @@ export function txDetailExtras(walletId: string, txid: string): Promise<TxDetail
  * One not under the ChainLock exception is refused (`recordUnreadable`)
  * while a saved transaction of any loaded wallet didn't read at its
  * load (issue 611).
+ * While the payment is being handed to its seller, this waits for the
+ * answer: refused (`withSeller`) when the seller confirmed it.
+ * Refused (`changed`) when a later payment that spends from it was made
+ * meanwhile.
  */
 export function abandonTransaction(walletId: string, txid: string): Promise<null> {
   return invoke<null>("abandon_transaction", { walletId, txid });
@@ -1809,7 +1813,8 @@ export function resendTransaction(walletId: string, txid: string): Promise<null>
  * exception refuses (`instantLocked` or `rescanFirst`, as Abandon says),
  * or that a settled later transaction holds (`settledDescendant`), is
  * skipped. One refused as `recordUnreadable` is kept too, and the call
- * then fails with that refusal.
+ * then fails with that refusal. One being handed to its seller goes once
+ * the seller answered, and stays when that one confirmed it.
  * Needs a running SPV client. Returns how many were dropped.
  */
 export function dropUnconfirmed(walletId: string | null): Promise<number> {
@@ -5097,14 +5102,15 @@ export function giftCardOrders(walletId: string): Promise<Array<GiftOrder>> {
 }
 
 /**
- * Creates a single-card order, recording it in the wallet before any payment.
+ * Orders `quantity` cards of `cents` each, paid together, recording the order in
+ * the wallet before any payment. More than the product's `maxQuantity` is refused.
  * A quote the wallet can't pay with its network fee, from the Dash wallet
  * or with the Shielded balance, is refused with
  * `send.amount_exceeds_balance` (`needed`, fee included, and `available`)
  * and is not recorded.
  */
-export function giftCardCreateOrder(walletId: string, brand: string, productId: number, cents: number): Promise<GiftOrder> {
-  return invoke<GiftOrder>("gift_card_create_order", { walletId, brand, productId, cents });
+export function giftCardCreateOrder(walletId: string, brand: string, productId: number, cents: number, quantity: number): Promise<GiftOrder> {
+  return invoke<GiftOrder>("gift_card_create_order", { walletId, brand, productId, cents, quantity });
 }
 
 /**
@@ -6467,7 +6473,7 @@ export type CommandArgs = {
   gift_card_logo: { walletId: string; brand: string };
   gift_card_products: { walletId: string; brand: string };
   gift_card_orders: { walletId: string };
-  gift_card_create_order: { walletId: string; brand: string; productId: number; cents: number };
+  gift_card_create_order: { walletId: string; brand: string; productId: number; cents: number; quantity: number };
   gift_card_delete_order: { walletId: string; orderId: string };
   gift_card_details: { walletId: string; orderId: string };
   gift_card_resend: { walletId: string; orderId: string };

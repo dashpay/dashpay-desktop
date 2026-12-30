@@ -1,6 +1,6 @@
 // dw-fixture-module: never in a production build (vite.config.ts, noFixtureModules).
-import type { AppError, BitrefillAccount, BitrefillMerchant, BitrefillMerchantDetails, BitrefillOrder, CardsRelayAccount, CardsRelayCard, CardsRelayMerchant, CardsRelayOrder, CtxAccount, CtxMerchant, CtxOrder, GiftAccount, GiftOrder, GiftStoredAccount, ShieldedMost, ShieldedSpendOutcome } from "../api/generated/types";
-import { CARDSRELAY_CURRENCY_CHANGED, CARDSRELAY_PRICE_CHANGED } from "../screens/giftCards/model";
+import type { AppError, BitrefillAccount, BitrefillMerchant, BitrefillMerchantDetails, BitrefillOrder, CardsRelayAccount, CardsRelayCard, CardsRelayMerchant, CardsRelayOrder, CtxAccount, CtxMerchant, CtxOrder, GiftAccount, GiftCardProduct, GiftOrder, GiftStoredAccount, ShieldedMost, ShieldedSpendOutcome } from "../api/generated/types";
+import { CARDSRELAY_CURRENCY_CHANGED, CARDSRELAY_PRICE_CHANGED, PIGGY_FEWER_LEFT } from "../screens/giftCards/model";
 import { HUDSON_MARKET_LOGO } from "./explore";
 import type { Ctx, Handlers } from "./handlers";
 import { isProviderRequest, openProviderRequest, paymentRequestHandlers, providerOrderOfDraft } from "./paymentRequests";
@@ -12,6 +12,8 @@ const ADDRESS = "Xs6DNcUzKPYSvDDxpwFdDpGk4kNqhnUQ1T";
 const SHIELDED_ADDRESS = "tdash1zrlpvqcgyx2rag5d5rkhq0wy69hz3q37xe54xlrreqgp8htpv3gmm2l52gznxha0fd3kq9s9zx9et";
 const MAINNET_SHIELDED_ADDRESS = "dash1zrlpvqcgyx2rag5d5rkhq0wy69hz3q37xe54xlrreqgp8htpv3gmm2l52gznxha0fd3kq9s4l67rj";
 const VALUES = [2500, 5000, 10000];
+const inStock = (world: World): GiftCardProduct[] =>
+  world.giftCardProducts ?? [{ id: 21, name: IN_STOCK.name, values: VALUES, min: null, max: null, maxQuantity: 5, discountBps: 350, instantDelivery: true }];
 const BRANDS = [{ id: "45", name: "Hudson Market" }, { id: "88", name: "Pagebound Books" }];
 /** Each brand's own drawn logo (plainly made up); a brand without one shows its initials. */
 const LOGOS: Record<string, string> = {
@@ -326,22 +328,23 @@ export function giftCardsHandlers(send: Handlers): Handlers {
     },
     gift_card_products: ({ walletId, brand }, { world }) => {
       signedIn(world, walletId);
-      return brand === IN_STOCK.id
-        ? [{ id: 21, name: IN_STOCK.name, values: VALUES, min: null, max: null, discountBps: 350, instantDelivery: true }]
-        : [];
+      return brand === IN_STOCK.id ? inStock(world) : [];
     },
     gift_card_orders: ({ walletId }, { world }) =>
       signedIn(world, walletId).orders.filter((order) => order.walletId === walletId).map((order) => ({ ...order })).reverse(),
-    gift_card_create_order: ({ walletId, brand, productId, cents }, ctx) => {
+    gift_card_create_order: ({ walletId, brand, productId, cents, quantity }, ctx) => {
       const { world } = ctx;
       const state = signedIn(world, walletId);
-      if (brand !== IN_STOCK.id || productId !== 21 || !VALUES.includes(cents)) throw fail("This gift card value is unavailable.");
-      checkAffordable(ctx, walletId, 12_345_678);
+      const product = brand === IN_STOCK.id ? inStock(world).find((p) => p.id === productId && p.values.includes(cents)) : undefined;
+      if (!product) throw fail("This gift card value is unavailable.");
+      if (quantity < 1 || quantity > product.maxQuantity) throw fail(PIGGY_FEWER_LEFT);
+      const duffs = 12_345_678 * quantity;
+      checkAffordable(ctx, walletId, duffs);
       const expiresAt = Math.floor(Date.now() / 1000) + 120;
       const order = {
-        id: `fixture-order-${state.nextOrderId++}`, name: IN_STOCK.name, cents, expiresAt, txid: null,
+        id: `fixture-order-${state.nextOrderId++}`, name: IN_STOCK.name, cents: cents * quantity, quantity, expiresAt, txid: null,
         paymentUnknown: false,
-        invoice: { address: ADDRESS, duffs: 12_345_678 }, walletId, paid: false,
+        invoice: { address: ADDRESS, duffs }, walletId, paid: false,
       };
       state.orders.push(order);
       return order;
@@ -364,12 +367,12 @@ export function giftCardsHandlers(send: Handlers): Handlers {
       return {
         order,
         invoiceVerifiable: !order.paid && order.invoice !== null && !world.giftCardQuoteUnconfirmed,
-        status: order.paid ? "complete" : "awaitingPayment",
-        cards: order.paid ? [order.cents === 5000
+        status: !order.paid ? "awaitingPayment" : world.giftCardCancelled ? "cancelled" : "complete",
+        cards: order.paid ? Array.from({ length: world.giftCardsSent ?? order.quantity }, (_, i) => order.cents === 5000 && order.quantity === 1
           ? { name: order.name, code: null, pin: null, claimHost: "link-only.fixture.invalid", barcode: null, extras: [] }
           : world.giftCardLongCode
             ? { name: order.name, code: "6006491234567890123456789012345678", pin: "84210975316420", claimHost: null, barcode: null, extras: [] }
-            : { name: order.name, code: "FIXTURE-GIFT-CODE", pin: "0000", claimHost: null, barcode: { format: "code128", content: "FIXTURE-GIFT-CODE" }, extras: world.giftCardExtras ?? [] }] : [],
+            : { name: order.name, code: `FIXTURE-GIFT-CODE${i > 0 ? `-${i + 1}` : ""}`, pin: "0000", claimHost: null, barcode: { format: "code128", content: `FIXTURE-GIFT-CODE${i > 0 ? `-${i + 1}` : ""}` }, extras: world.giftCardExtras ?? [] }) : [],
       };
     },
     gift_card_resend: ({ walletId, orderId }, { world }) => {

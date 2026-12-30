@@ -469,7 +469,7 @@ impl NetworkSession {
         };
         for (txid, _) in locks {
             // Checked again under the lock that applies it.
-            match self.abandon_or_wait(wallet, txid, Some(&spent)).await {
+            match self.abandon_or_wait(wallet, txid, Some(&spent), None).await {
                 Ok(false) => stays(txid),
                 Ok(true) => {
                     tracing::info!(wallet_id = %wallet, %txid, "a payment another one overtook is abandoned");
