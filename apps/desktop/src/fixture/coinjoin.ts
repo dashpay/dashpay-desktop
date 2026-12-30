@@ -310,7 +310,7 @@ export function coinjoinHandlers({ wallet, grant, useGrant }: CoinJoinDeps): Han
       }
       // A consolidated output stays in the CoinJoin account (rounds 0: not a denomination).
       const inAccount = target === "coinjoin";
-      w.coins.push({ ...c.coins[0], outpoint: { txid, vout: 0 }, amount: c.chunk.amount, confirmations: 0, coinjoinDenominated: false, coinjoinRounds: inAccount ? 0 : null, label: null, reserved: false });
+      w.coins.push({ ...c.coins[0], outpoint: { txid, vout: 0 }, amount: c.chunk.amount, confirmations: 0, coinjoinAccount: inAccount, coinjoinDenominated: false, coinjoinRounds: inAccount ? 0 : null, label: null, reserved: false });
       const b = w.summary.balances;
       if (b) {
         const value = c.chunk.amount + c.chunk.fee;

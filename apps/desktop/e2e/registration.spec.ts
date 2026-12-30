@@ -107,9 +107,6 @@ async function identityOnly(page: Page, source: "core" | "shielded" | "platform"
   await page.getByTestId(`pay-with-${source}`).getByRole("radio").check();
   await page.getByTestId("registration-next").click();
   const confirm = page.getByTestId("registration-confirm");
-  const continueCore = page.getByTestId("mix-dash-first-continue");
-  await expect(confirm.or(continueCore)).toBeVisible();
-  if (await continueCore.isVisible()) await continueCore.click();
   await expect(confirm).toContainText("Confirm identity creation");
   await expect(page.getByTestId("registration-cost")).not.toContainText("username");
   await authorize(page, page.getByTestId("registration-pay"));
@@ -371,8 +368,6 @@ test("C-funding F19: Shielded is preferred, with Dash wallet and Platform choice
 
   await radio("core").check();
   await page.getByTestId("registration-next").click();
-  await expect(page.getByTestId("mix-dash-first")).toBeVisible();
-  await page.getByTestId("mix-dash-first-continue").click();
   await expect(page.getByTestId("registration-step")).toHaveText("Step 1 of 2");
   await chooseName(page, LABEL);
   await page.getByTestId("registration-back").click();
@@ -390,24 +385,17 @@ test("C-funding F19: Shielded is preferred, with Dash wallet and Platform choice
   expect(errors).toEqual([]);
 });
 
-test("Mix Dash first keeps registration paused until the wallet owner continues", async ({ page }) => {
+test("choosing the Dash wallet leaves its coins available for registration", async ({ page }) => {
   await open(page, "coinjoin-enabled", "light", "&network=mainnet");
   await toJoin(page);
   await page.getByTestId("join-create").click();
   await expect(page.getByTestId("pay-with-shielded").getByRole("radio")).toBeChecked();
   await page.getByTestId("pay-with-core").getByRole("radio").check();
   await page.getByTestId("registration-next").click();
-  const sheet = page.getByTestId("mix-dash-first");
-  await expect(sheet).toBeVisible();
-  await expect(page.getByTestId("registration-name-field")).toHaveCount(0);
-  await page.getByTestId("mix-dash-first-start").click();
-  await expect(page.getByTestId("coinjoin-status")).toHaveAttribute("data-state", /^(starting|mixing)$/);
-  await expect(page.getByTestId("coinjoin-explainer")).toHaveCount(0);
-  await toJoin(page);
-  await page.getByTestId("registration-next").click();
+  await expect(page.getByTestId("mix-dash-first")).toHaveCount(0);
   await expect(page.getByTestId("registration-name-field")).toBeVisible();
   const calls = await page.evaluate(() => window.__dwFixture!.calls);
-  expect(calls.filter((c) => c === "start_mixing" || c === "start_registration")).toEqual(["start_mixing"]);
+  expect(calls.filter((c) => c === "start_mixing" || c === "start_registration")).toEqual([]);
 });
 
 test("C-funding F16: while Shielded cannot pay, a tip card and its two buttons replace the sources; Shield your funds first waits while resting or the pool is small", async ({ page }) => {
