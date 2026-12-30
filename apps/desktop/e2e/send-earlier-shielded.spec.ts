@@ -227,7 +227,8 @@ for (const first of ["the balance", "the username"] as const)
     expect(await made(page, PAID)).toEqual([]);
     await page.getByTestId("earlier-go").click();
     await authorize(page, page.getByTestId("pay-route-go"));
-    await expect.poll(() => made(page, ["shield_payment"])).toHaveLength(1);
+    await expect(page.getByTestId("pay-route-sheet")).toContainText("Payment sent");
+    expect(await made(page, ["shield_payment"])).toHaveLength(1);
   });
 
 test("of a payment whose record was lost, the review of one from the Shielded balance asks, and nothing else before it", async ({ page }) => {
