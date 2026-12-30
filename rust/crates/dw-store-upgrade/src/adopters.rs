@@ -713,7 +713,11 @@ fn run_behaviour(dir: &Path, obs: &mut Vec<String>) -> Result<Checks, String> {
             checks.controls_failed.push(what);
         }
     };
-    let account0 = wallet.wallet_info.accounts.standard_bip44_accounts.get(&key_wallet::bip32::ChildIndex::ZERO);
+    let account0 = wallet
+        .wallet_info
+        .accounts
+        .standard_bip44_accounts
+        .get(&key_wallet::bip32::ChildIndex::ZERO);
     let (c1_outpoint, c1_value) = seeded.control_coin;
     let c1 = account0
         .and_then(|a| a.utxos.get(&c1_outpoint))

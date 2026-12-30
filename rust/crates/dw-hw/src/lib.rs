@@ -82,12 +82,8 @@ const HARD: u32 = 1 << 31;
 
 fn derive(account: &Account, path: &DerivationPath) -> Result<(Vec<u32>, PublicKey)> {
     let steps: &[ChildNumber] = path.as_ref();
-    let Some(
-        [
-            ChildNumber::Normal(branch),
-            ChildNumber::Normal(index),
-        ],
-    ) = steps.strip_prefix(account.path().steps())
+    let Some([ChildNumber::Normal(branch), ChildNumber::Normal(index)]) =
+        steps.strip_prefix(account.path().steps())
     else {
         return Err(Error::Unsupported);
     };
