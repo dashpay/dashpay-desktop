@@ -45,7 +45,12 @@ update is ready to install, with why it waits. If the installer then fails to st
 again (Tauri hid it, and removed the tray icon, before the installer ran) and asks for a restart, over every screen.
 
 An AppImage is updated in place: the new release replaces the file at the same path and keeps its name, because
-desktop entries, shortcuts and the link handler's entry point at that path. Its restart starts the new file with the
+desktop entries, shortcuts and the link handler's entry point at that path. The app does this step itself, not the
+updater plugin (`updates::appimage`): it verifies the package, writes it to a hidden file beside the app
+(`.dashpay-desktop-update-….part`) with the app's permissions, syncs it, and renames it over the app. If the app is
+killed, the power fails, the disk is full or the folder can't be written to, the old app stays as it was. An update
+removes partial files more than a day old, and refuses to replace a file that is no AppImage. The version that is installed does the replacing, so this protects updates from 1.0.3
+on. Its restart starts the new file with the
 AppImage runtime's variables (`APPIMAGE`, `APPDIR`, `OWD`, `ARGV0`) and every entry on the old image's mount (the
 bundle's hooks add them to `LD_LIBRARY_PATH`, `XDG_DATA_DIRS`, `PATH` and others) removed, in the directory the app
 was started from, and without inheriting any descriptor (the runtime passes the app the pipe its mount lives by; the app marks it

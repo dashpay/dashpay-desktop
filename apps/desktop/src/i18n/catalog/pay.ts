@@ -139,6 +139,8 @@ export const pay = {
   incomplete: "Enter an address and an amount first.",
   /** The contact form has no address field: only the amount is missing. */
   incompleteContact: "Enter an amount first.",
+  /** The amount is there, and nobody to pay yet: nothing entered, or a name typed and none picked from the list. */
+  incompleteRecipient: "Choose a recipient first.",
   checking: "Checking the payment…",
   auth: {
     throttled: "Too many attempts.",
@@ -305,6 +307,8 @@ export const pay = {
     network: "Dash usernames",
     clear: "Clear recipient",
     checking: "Checking recipient…",
+    /** Under a typed name once its list of matches has closed and none was picked. */
+    choose: "Choose a recipient from the list.",
     /** The suggestions' group of address-book entries whose label holds the typed name. */
     saved: "Saved addresses",
   },
