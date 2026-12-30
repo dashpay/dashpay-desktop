@@ -309,9 +309,9 @@ export const dashpay = {
     /** Opens Transfer from Mixed to the Dash wallet. */
     move: "Move mixed Dash",
     /** After the unmixed Dash explanation. Amount includes the unit and only the shortfall. */
-    addUnmixed: "Add about {amount} in unmixed Dash.",
+    addUnmixed: "Add about {amount} that isn't mixed.",
     /** When balances are hidden, amount is the full price including the unit. */
-    needUnmixed: "You need about {amount} in unmixed Dash.",
+    needUnmixed: "You need about {amount} that isn't mixed.",
     create: "Create username",
     watchOnly: "A watch-only wallet cannot join DashPay. Use a separate software wallet to join. Never enter your hardware wallet’s recovery words on this computer.",
     trezor: "Use a separate software wallet to join. Never enter your hardware wallet’s recovery words on this computer.",

@@ -665,7 +665,7 @@ export interface DashElsewhere {
   /** Confirming, and spendable once it has. */
   arriving: number;
   /** Funds the wallet already holds but cannot use yet. */
-  held: { duffs: number; text: string; blocked?: boolean } | null;
+  held: { duffs: number; text: string } | null;
   mixed?: boolean;
   /** What a transfer adds to the funding balance after the sweep and new input fees. */
   moveDuffs?: number;
@@ -718,7 +718,7 @@ export function shortfallOf(i: Pick<StatusInputs, "amount" | "discreet">, costDu
   if (available + elsewhere.arriving >= costDuffs) return { kind: "arriving", text: JOIN_COPY.shortfallArriving };
   const why = elsewhere.mixed ? JOIN_COPY.unmixed(identityOnly) + " " : "";
   if (available + (elsewhere.moveDuffs ?? 0) >= costDuffs) return { kind: "move", text: why + t("dashpay.join.moveMixed") };
-  if (elsewhere.held && (elsewhere.held.blocked || available + elsewhere.held.duffs >= costDuffs)) return { kind: "held", text: why + JOIN_COPY.shortfallHeld(elsewhere.held.text) };
+  if (elsewhere.held && available + elsewhere.held.duffs >= costDuffs) return { kind: "held", text: why + JOIN_COPY.shortfallHeld(elsewhere.held.text) };
   const have = available + elsewhere.arriving;
   const amount = i.amount(roundedCost(i.discreet ? costDuffs : costDuffs - have));
   if (elsewhere.mixed) return { kind: "add", text: why + (i.discreet ? t("dashpay.join.needUnmixed", { amount }) : t("dashpay.join.addUnmixed", { amount })) };

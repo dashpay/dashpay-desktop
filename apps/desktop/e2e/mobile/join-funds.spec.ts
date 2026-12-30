@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { LANGUAGES } from "../../src/i18n";
-import { andRead, IDENTITY_ONLY_CREDITS, mixedJoin, lockFinishesAndIsFound, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, voteLeftOpen, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "../dashpay";
+import { andRead, IDENTITY_ONLY_CREDITS, mixedJoin, mixedWait, lockFinishesAndIsFound, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, voteLeftOpen, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "../dashpay";
 import { fontsReady, trackPageErrors } from "../helpers";
 import { horizontalOverflow, openPhone, settle, tab } from "./phone";
 
@@ -453,6 +453,13 @@ for (const [width, height] of [[390, 844], [320, 568]] as const)
   });
 
 const phoneOs = () => test.info().project.name.startsWith("android") ? "android" : "ios";
+
+for (const state of ["mixing", "plan failed", "unconfirmed"] as const)
+  test(`Join waits for mixed Dash: ${state}`, async ({ page }) => {
+    const errors = await open(page, "empty-activity", "", phoneOs());
+    await mixedWait(page, state);
+    expect(errors).toEqual([]);
+  });
 
 test("Join explains mixed funds and moves only available coins back for the username", async ({ page }) => {
   const errors = await open(page, "empty-activity", "", phoneOs());

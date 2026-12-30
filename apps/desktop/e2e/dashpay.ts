@@ -49,13 +49,33 @@ export const CHIP_TEXT: Record<string, string> = {
   namesUnknown: "Username not loaded",
 };
 
+export async function mixedWait(page: Page, state: "mixing" | "plan failed" | "unconfirmed") {
+  await page.evaluate((state) => {
+    const f = window.__dwFixture!;
+    if (state === "plan failed") f.fail("mixed_coins_sweep_plan", "none");
+    if (state !== "mixing") return;
+    const walletId = f.world.wallets[0].summary.walletId;
+    f.world.coinjoin.settings.enabled = true;
+    f.world.coinjoin.mixers[walletId] = {
+      state: "mixing", stopReason: null, status: { kind: "idle" }, sessions: [], queueSize: 0,
+      progress: { overallPercent: 50, denominatedPercent: 100, partiallyMixedPercent: 50, mixedPercent: 50, averageRounds: 2 },
+    };
+    f.emit({ kind: "coinJoin", network: f.world.launch.network.dirName, walletId });
+  }, state);
+  await setDash(page, 10_000_100, state === "unconfirmed" ? "confirming" : "spendable", "mixed");
+  const part = state === "unconfirmed" ? "pending" : "in CoinJoin";
+  await expect(page.getByTestId("join-shortfall")).toHaveText(`Only unmixed Dash can pay for a username. Your Dash can’t be used for this yet: 0.10 tDASH ${part}.`);
+  await expect(page.getByTestId("join-create")).toBeDisabled();
+  expect(await page.evaluate(() => window.__dwFixture!.calls.includes("mixed_coins_sweep_plan"))).toBe(state === "plan failed");
+}
+
 export async function mixedJoin(page: Page, phone: boolean) {
   const line = page.getByTestId("join-shortfall");
   await expect(line).toContainText("Add about 0.031");
   expect(await page.getByTestId("join-readiness").innerText()).not.toMatch(/mix|coinjoin/i);
   const reason = "Only unmixed Dash can pay for a username.";
   await setDash(page, 1_000_010, "spendable", "mixed");
-  await expect(line).toHaveText(reason + " Add about 0.031 tDASH in unmixed Dash.");
+  await expect(line).toHaveText(reason + " Add about 0.031 tDASH that isn't mixed.");
   await expect(page.getByTestId("join-receive")).toBeEnabled();
   await setDash(page, 10_000_100, "locked", "mixed");
   await expect(line).toContainText(reason + " Your Dash can’t be used for this yet:");
@@ -77,6 +97,10 @@ export async function mixedJoin(page: Page, phone: boolean) {
   await authorize(page, page.getByTestId("move-mixed-confirm"));
   await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-outcome", "done");
   await page.getByTestId("move-mixed-close").click();
+  if (phone) await page.getByTestId("tab-contacts").tap();
+  else await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "joinDashPay" }));
+  await expect(line).toHaveText("Your Dash is arriving. You can create a username once it confirms.");
+  await expect(page.getByTestId("join-create")).toBeDisabled();
   const output = await page.evaluate(() => {
     const f = window.__dwFixture!;
     const wallet = f.world.wallets[0];
@@ -85,11 +109,9 @@ export async function mixedJoin(page: Page, phone: boolean) {
     const b = wallet.summary.balances!;
     wallet.summary = { ...wallet.summary, balances: { ...b, confirmed: coin.amount, unconfirmed: 0 } };
     f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: wallet.summary.walletId, balances: wallet.summary.balances });
-    return [wallet.coins.length, coin.amount, coin.coinjoinDenominated, coin.coinjoinRounds];
+    return [wallet.coins.length, coin.amount, coin.coinjoinDenominated, coin.coinjoinRounds, coin.coinjoinAccount];
   });
-  expect(output).toEqual([1, 10_000_100 - 192, false, null]);
-  if (phone) await page.getByTestId("tab-contacts").tap();
-  else await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "joinDashPay" }));
+  expect(output).toEqual([1, 10_000_100 - 192, false, null, false]);
   await expect(page.getByTestId("join-create")).toBeEnabled();
   await page.getByTestId("join-create").click();
   if (!phone) await page.getByTestId("privacy-without").click();
@@ -141,7 +163,7 @@ export async function setDash(page: Page, duffs: number, how: "spendable" | "con
       outpoint: { txid: "7a".repeat(32), vout: 0 },
       address: "yXbH3JxbVWgEzq6aZDyEbNQx5PtUfZvvXZ",
       amount: duffs,
-      confirmations: mixed ? 6 : 0,
+      confirmations: mixed && !confirming ? 6 : 0,
       blockHeight: null,
       timestamp: null,
       instantLocked: !mixed && !confirming,

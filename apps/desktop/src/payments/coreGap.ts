@@ -28,14 +28,11 @@ export function useDashElsewhere(walletId: string, network: NetworkInfo, offered
   const b = useBackend();
   const { gap, parts, apart, status, amount, coins, read } = useGap(walletId, network, offered, "join");
   const free = status?.balances.coinjoinAccount ?? 0;
-  const mixed = free > 0 || coins?.some((c) => c.coinjoinDenominated && c.excluded === null);
-  const holds = mixed ? coins?.filter((c) => c.excluded === null && (c.reserved || c.userLocked)) ?? [] : [];
-  // The asset-lock builder refuses even a small hold on a funding account.
-  const blocked = holds.some((c) => !c.coinjoinAccount);
-  const canMove = offered !== null && read && !blocked && status?.state === "idle" && free > 0;
+  const mixed = free > 0 || coins?.some((c) => (c.coinjoinAccount || c.coinjoinDenominated) && c.excluded === null);
+  const canPlan = offered !== null && read && status?.state === "idle" && free > 0;
   const move = useQuery({
     queryKey: [...keys.coinsAll(walletId), "registrationMove", free],
-    enabled: canMove,
+    enabled: canPlan,
     placeholderData: (last, previous) => previous?.queryKey[1] === walletId ? last : undefined,
     queryFn: async () => {
       const [plan, limits] = await Promise.all([b.mixedCoinsSweepPlan(walletId, "wallet"), b.coinjoinLimits()]);
@@ -43,15 +40,30 @@ export function useDashElsewhere(walletId: string, network: NetworkInfo, offered
       return Math.max(0, received - plan.chunks.length * COIN_FEE_DUFFS);
     },
   });
-  if (offered === null || !read || (canMove && move.isPending)) return undefined;
+  if (offered === null || !read || (canPlan && move.isPending)) return undefined;
   const arriving = arrivingDuffs(coins);
   if (mixed) {
-    const moveDuffs = canMove && move.isSuccess ? move.data : 0;
-    const locked = holds.filter((c) => !c.reserved).reduce((n, c) => n + c.amount, 0);
-    const reserved = holds.filter((c) => c.reserved).reduce((n, c) => n + c.amount, 0);
-    const duffs = arriving + locked + reserved;
-    const text = coreGapText({ confirming: arriving, locked, reserved, coinjoin: 0, denominated: 0, unavailable: 0 }, amount);
-    return { arriving, mixed, moveDuffs, held: text ? { duffs, text, blocked } : null };
+    let locked = 0;
+    let reserved = 0;
+    let confirming = arriving;
+    let blocked = false;
+    for (const coin of coins ?? []) {
+      if (coin.excluded !== null) continue;
+      if (coin.reserved || coin.userLocked) {
+        // A hold on even a small ordinary coin blocks the asset-lock builder.
+        if (!coin.coinjoinAccount) blocked = true;
+        if (coin.reserved) reserved += coin.amount;
+        else locked += coin.amount;
+      } else if (coin.confirmations === 0 && !coin.pendingUnproven && (coin.coinjoinAccount || coin.coinjoinDenominated)) {
+        confirming += coin.amount;
+      }
+    }
+    const planned = canPlan && move.isSuccess;
+    const moveDuffs = planned && !blocked ? move.data : 0;
+    const coinjoin = planned ? 0 : free;
+    const duffs = confirming + locked + reserved + (planned ? move.data : free);
+    const text = coreGapText({ confirming, locked, reserved, coinjoin, denominated: 0, unavailable: 0 }, amount);
+    return { arriving, mixed, moveDuffs, held: text ? { duffs, text } : null };
   }
   const all = apart > 0 ? [...parts, { text: inCoinJoinText(amount(apart)) }] : parts;
   const duffs = apart + (gap ? Object.values(gap).reduce((n, part) => n + part, 0) : 0);

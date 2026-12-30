@@ -26,6 +26,13 @@ vi.mock("../format/display", () => ({ useDisplay: () => ({ phone: wallet.phone, 
 
 describe("Home’s Dash minus the offer, with mixed coins on ordinary addresses", () => {
   const network = {} as NetworkInfo;
+  it("keeps an unexplained remainder on idle phone Send even when Transfer names it as mixed", () => {
+    Object.assign(wallet, { phone: true, idle: true, pending: 0, reserved: 0 });
+    const parts = useCoreGap("w", network, 3 * COIN, "send");
+    expect(parts?.map((part) => part.text)).toEqual(["2.00 locked", "1.00 not available now"]);
+    expect(useCoreGapText("w", network, 3 * COIN)).toBe("1.00 mixed · 2.00 locked");
+  });
+
   for (const more of [false, true]) {
     const extra = more ? "1.00 pending · 1.00 reserved · " : "";
     it.each([

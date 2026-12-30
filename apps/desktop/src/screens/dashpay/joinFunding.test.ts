@@ -187,7 +187,7 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
       expect(has(step, "registration-receive")).toBe(false);
     });
 
-  const line = (html: string) => html.match(/data-testid="join-shortfall">([^<]*)</)?.[1];
+  const line = (html: string) => html.match(/data-testid="join-shortfall">([^<]*)</)?.[1]?.replaceAll("&#x27;", "'");
   const mixed = (amount: number, over: Partial<Utxo> = {}) =>
     coin(amount, { coinjoinAccount: true, coinjoinDenominated: true, coinjoinRounds: 4, assetLockSpendable: false, ...over });
 
@@ -210,7 +210,7 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
     app.world.coinjoin.restoredOutpoints = [`${restored.outpoint.txid}:0`];
     app.dash([restored], restored.amount);
     const html = await app.settled();
-    expect(line(html)).toBe("Only unmixed Dash can pay for a username. Add about 0.031 tDASH in unmixed Dash.");
+    expect(line(html)).toBe("Only unmixed Dash can pay for a username. Add about 0.031 tDASH that isn't mixed.");
     expect(has(html, "join-receive")).toBe(true);
   });
 
@@ -224,6 +224,53 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
     const html = await app.settled();
     expect(line(html)).toContain("Only unmixed Dash can pay for a username.");
     expect(has(html, action)).toBe(true);
+  });
+
+  it.each(["mixing", "plan failed", "unconfirmed", "unconfirmed change"] as const)("waits for mixed Dash when %s, even with balances hidden", async (state) => {
+    const app = start("empty-activity");
+    const pending = state.startsWith("unconfirmed");
+    const coin = state === "unconfirmed change"
+      ? mixed(10_000_000, { ...UNSEEN, coinjoinDenominated: false, coinjoinRounds: 0, isChange: true })
+      : mixed(10_000_100, pending ? UNSEEN : {});
+    app.dash([coin], pending ? 0 : coin.amount, pending ? coin.amount : 0);
+    if (state === "mixing") {
+      app.world.coinjoin.settings.enabled = true;
+      app.world.coinjoin.mixers[walletId] = {
+        state: "mixing", status: { kind: "idle" }, stopReason: null, sessions: [], queueSize: 0,
+        progress: { overallPercent: 50, denominatedPercent: 100, partiallyMixedPercent: 50, mixedPercent: 50, averageRounds: 2 },
+      };
+    }
+    const plan = vi.spyOn(app.backend, "mixedCoinsSweepPlan");
+    if (state === "plan failed") plan.mockRejectedValue(appError("internal"));
+    const reason = pending ? "pending" : "in CoinJoin";
+    const text = "Only unmixed Dash can pay for a username. Your Dash can’t be used for this yet: ";
+    const html = await app.settled();
+    expect(line(html)).toBe(text + "0.10 tDASH " + reason + ".");
+    expect(off(html, "join-create")).toBe(true);
+    expect(plan).toHaveBeenCalledTimes(state === "plan failed" ? 1 : 0);
+    ui.set({ discreet: true });
+    expect(line(await app.settled())).toBe(text + "#.## " + reason + ".");
+    app.step();
+    const step = await app.settled();
+    expect(step).toContain(`data-testid="registration-no-funds">${text}#.## ${reason}.<`);
+    expect(off(step, "registration-next")).toBe(true);
+  });
+
+  it("asks for the shortfall when a tiny lock and all the mixed Dash would still fall short", async () => {
+    const app = start("empty-activity");
+    app.dash([mixed(1_000_010), coin(1_000, { ...LOCKED, outpoint: { txid: "81".repeat(32), vout: 0 } })], 1_001_010);
+    const html = await app.settled();
+    expect(line(html)).toBe("Only unmixed Dash can pay for a username. Add about 0.031 tDASH that isn't mixed.");
+    expect(has(html, "join-receive")).toBe(true);
+  });
+
+  it("waits for an incoming payment that covers the price together with a move", async () => {
+    const app = start("empty-activity");
+    const arriving = coin(2_100_000, { ...UNSEEN, outpoint: { txid: "81".repeat(32), vout: 0 } });
+    app.dash([mixed(1_000_010), arriving], 1_000_010, arriving.amount);
+    const html = await app.settled();
+    expect(line(html)).toContain("0.021 tDASH pending.");
+    expect(off(html, "join-create")).toBe(true);
   });
 
   it.each(["locked", "reserved"])("a %s mixed coin waits instead of offering a move", async (reason) => {
@@ -287,9 +334,9 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
   it("a hidden shortfall says the full price, while a visible one says only what to add", async () => {
     const app = start("empty-activity");
     app.dash([mixed(1_000_010), coin(1_500_000, { outpoint: { txid: "81".repeat(32), vout: 0 } })], 2_500_010);
-    expect(line(await app.settled())).toBe("Only unmixed Dash can pay for a username. Add about 0.016 tDASH in unmixed Dash.");
+    expect(line(await app.settled())).toBe("Only unmixed Dash can pay for a username. Add about 0.016 tDASH that isn't mixed.");
     ui.set({ discreet: true });
-    expect(line(await app.settled())).toBe("Only unmixed Dash can pay for a username. You need about 0.031 tDASH in unmixed Dash.");
+    expect(line(await app.settled())).toBe("Only unmixed Dash can pay for a username. You need about 0.031 tDASH that isn't mixed.");
   });
 
   it("the payment step for an identity explains the same move without naming a username", async () => {

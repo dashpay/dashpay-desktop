@@ -14,7 +14,7 @@ export function pendingCoreDuffs(balance: Balances | null | undefined): number {
  * change alike, but no CoinJoin denomination and nothing locked, reserved or held back. */
 export function arrivingDuffs(coins: readonly Utxo[] | null | undefined): number {
   const arrives = (c: Utxo) =>
-    c.confirmations === 0 && !c.instantLocked && !c.coinjoinDenominated && !c.userLocked && !c.reserved && !c.pendingUnproven && c.excluded === null;
+    c.confirmations === 0 && !c.instantLocked && !c.coinjoinAccount && !c.coinjoinDenominated && !c.userLocked && !c.reserved && !c.pendingUnproven && c.excluded === null;
   return (coins ?? []).filter(arrives).reduce((n, c) => n + c.amount, 0);
 }
 
