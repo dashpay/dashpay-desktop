@@ -2136,6 +2136,8 @@
 [data-layout="compact"] .transfer-end > .transfer-from-gap.is-held {
   grid-row: 1 / -1;
   padding-block-start: calc(var(--dw-type-body-line) + var(--dw-type-footnote-line));
+  /* The lines' fractions of a pixel, rounded together here, not one by one as when they are drawn. */
+  margin-block-end: -0.1px;
 }
 
 /* The fee or the reason it cannot go: two lines held from the first frame (D-02, D-03). A reason is never

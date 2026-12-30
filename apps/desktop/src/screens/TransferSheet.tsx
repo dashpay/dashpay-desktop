@@ -528,21 +528,22 @@ function tighten(body: HTMLElement, most = 3): boolean {
 /** The sheets that have weighed the last steps, once each while open. */
 const weighedLast = new WeakSet<HTMLElement>();
 
-/** The last steps, only where one makes everything fit: From's caption on one line (`data-caption`); `data-tight="4"`, the amount's value in money under its digits
- * goes (the fee line and the review still say money); 5, From's caption too (what of Home's Dash it leaves out; a refusal
- * still says it). Where neither does, the sheet stays a step looser, both kept, and stops on a row's edge. Weighed once
- * per open, before the sheet is painted, so neither line comes and goes afterwards. */
+/** The last steps, only where one makes everything fit. First From's caption on one line (`data-caption`), at the loosest
+ * step that holds it: a second line never makes the sheet tighter than one did. Then `data-tight="4"`, the amount's value
+ * in money under its digits goes (the fee line and the review still say money); 5, From's caption too (what of Home's Dash
+ * it leaves out; a refusal still says it). Where neither does, the sheet stays a step looser, both kept, and stops on a
+ * row's edge. 4 and 5 are weighed once per open, before the sheet is painted, so neither line comes and goes afterwards. */
 function lastStep(body: HTMLElement, over: () => number): boolean {
   const sheet = body.closest<HTMLElement>('[data-testid="transfer-sheet"]');
   if (!sheet || sheet.dataset.tight !== "3" || weighedLast.has(sheet)) return false;
-  weighedLast.add(sheet);
+  const fits = (steps: string[]) => steps.some((step) => ((sheet.dataset.tight = step), over() <= 1));
+  const whole = sheet.dataset.caption === undefined;
   sheet.dataset.caption = "line";
-  for (const step of ["3", "4", "5"]) {
-    sheet.dataset.tight = step;
-    if (over() <= 1) return true;
-  }
+  if (whole && fits(["1", "2", "3"])) return true;
+  weighedLast.add(sheet);
+  if (fits(["4", "5"])) return true;
   sheet.dataset.tight = "3";
-  delete sheet.dataset.caption;
+  if (whole) delete sheet.dataset.caption;
   return false;
 }
 
