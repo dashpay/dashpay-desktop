@@ -624,6 +624,7 @@ export function PurchasePane({
               offers={offers}
               selected={pickedProvider}
               cents={cents !== null && cents > 0 ? cents : null}
+              several={cards > 1}
               currency={currency}
               disabled={busy}
               onSelect={pickProvider}

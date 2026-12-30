@@ -266,6 +266,10 @@ describe("gift card provider offers", () => {
     // Two cards of a third of a cent less each are no saving.
     const same = [{ ...PIGGY[0], values: [2500, 5000], discountBps: 333 }];
     expect(asSeveralCards(5000, chooseOffer(pickOffersForAmount(5000, [], "45", same, SIGNED_IN), null), same, "45")).toBeNull();
+    // Nor are twenty cards of a cent less each, when two larger ones do save.
+    const cheap = [[10_000, 0], [5000, 4], [500, 20]].map(([value, discountBps], id) => ({ ...PIGGY[0], id, values: [value], discountBps, maxQuantity: 20 }));
+    const alone = chooseOffer(pickOffersForAmount(10_000, [], "45", cheap, SIGNED_IN), null);
+    expect(asSeveralCards(10_000, alone, cheap, "45")).toEqual({ cents: 5000, count: 2, paymentCents: 9996 });
   });
 
   it("takes several cards from a product that has that many left, at its own price", () => {

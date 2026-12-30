@@ -2884,6 +2884,7 @@
   "giftCards.noMatches": "검색과 일치하는 가맹점이 없습니다.",
   "giftCards.noProducts": "이 가맹점에는 지금 재고가 있는 기프트 카드가 없습니다.",
   "giftCards.numberOfCards": "카드 수",
+  "giftCards.offerEach": "카드당 약 {total}",
   "giftCards.offerNotThisAmount": "이 금액은 판매하지 않음",
   "giftCards.offerTotal": "약 {total} 결제",
   "giftCards.openSettings": "설정 열기",

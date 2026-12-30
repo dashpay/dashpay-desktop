@@ -2884,6 +2884,7 @@
   "giftCards.noMatches": "Żaden sprzedawca nie pasuje do wyszukiwania.",
   "giftCards.noProducts": "Ten sprzedawca nie ma teraz dostępnych kart podarunkowych.",
   "giftCards.numberOfCards": "Liczba kart",
+  "giftCards.offerEach": "Około {total} za kartę",
   "giftCards.offerNotThisAmount": "Nie sprzedaje tej kwoty",
   "giftCards.offerTotal": "Zapłacisz około {total}",
   "giftCards.openSettings": "Otwórz Ustawienia",

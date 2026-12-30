@@ -2884,6 +2884,7 @@
   "giftCards.noMatches": "Жоден продавець не відповідає пошуку.",
   "giftCards.noProducts": "Зараз у цього продавця немає подарункових карток.",
   "giftCards.numberOfCards": "Кількість карток",
+  "giftCards.offerEach": "Близько {total} за картку",
   "giftCards.offerNotThisAmount": "Не продається на цю суму",
   "giftCards.offerTotal": "Ви платите близько {total}",
   "giftCards.openSettings": "Відкрити налаштування",
