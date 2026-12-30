@@ -271,7 +271,6 @@
   "app.errorBoundary.tryAgain": "Tekrar dene",
   "app.feeWarning.most": "Bunun çoğu ücrete gidiyor.",
   "app.feeWarning.percent": "Ücretler bu tutarın %{percent} kadarı.",
-  "app.fiat.backToDash": "Fiyatlar artık güncel değil, bu yüzden tutar yeniden DASH olarak gösteriliyor.",
   "app.fiat.invalid": "{currency} cinsinden bir tutar girin, örneğin {example}.",
   "app.fiat.notFresh": "Fiyatlar 30 dakikadan eski: tutarı DASH olarak girin.",
   "app.fiat.notKept": "{currency} tutarı dönüştürülemedi. DASH olarak girin.",

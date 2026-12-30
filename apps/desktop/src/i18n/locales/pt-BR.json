@@ -271,7 +271,6 @@
   "app.errorBoundary.tryAgain": "Tentar novamente",
   "app.feeWarning.most": "A maior parte disto vai para taxas.",
   "app.feeWarning.percent": "As taxas são {percent}% deste valor.",
-  "app.fiat.backToDash": "Os preços não estão mais atualizados, então o valor voltou a ser em DASH.",
   "app.fiat.invalid": "Digite um valor em {currency}, por exemplo {example}.",
   "app.fiat.notFresh": "Os preços têm mais de 30 minutos: digite o valor em DASH.",
   "app.fiat.notKept": "Não foi possível converter o valor em {currency}. Digite-o em DASH.",

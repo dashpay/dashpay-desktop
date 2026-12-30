@@ -271,7 +271,6 @@
   "app.errorBoundary.tryAgain": "Erneut versuchen",
   "app.feeWarning.most": "Das meiste davon geht für Gebühren drauf.",
   "app.feeWarning.percent": "Die Gebühren betragen {percent} % dieses Betrags.",
-  "app.fiat.backToDash": "Die Kurse sind nicht mehr aktuell, deshalb ist der Betrag wieder in DASH.",
   "app.fiat.invalid": "Gib einen Betrag in {currency} ein, zum Beispiel {example}.",
   "app.fiat.notFresh": "Die Kurse sind über 30 Minuten alt: Gib den Betrag in DASH ein.",
   "app.fiat.notKept": "Der Betrag in {currency} konnte nicht umgerechnet werden. Gib ihn in DASH ein.",

@@ -271,7 +271,6 @@
   "app.errorBoundary.tryAgain": "Reintentar",
   "app.feeWarning.most": "La mayor parte se va en comisiones.",
   "app.feeWarning.percent": "Las comisiones son el {percent}% de este importe.",
-  "app.fiat.backToDash": "Los precios ya no están actualizados, así que el importe vuelve a estar en DASH.",
   "app.fiat.invalid": "Introduce un importe en {currency}, por ejemplo {example}.",
   "app.fiat.notFresh": "Los precios tienen más de 30 minutos: introduce el importe en DASH.",
   "app.fiat.notKept": "No se pudo convertir el importe en {currency}. Introdúcelo en DASH.",
