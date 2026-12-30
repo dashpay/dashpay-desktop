@@ -547,11 +547,13 @@ export function useSendRoutes(walletId: string, watchMs?: number) {
   });
 }
 
-/** The wallet's two-step payments read now (`refetch` of `useSendRoutes`); `null` when that read failed, or an event
- * overtook it. */
+/** The wallet's two-step payments read now (`refetch` of `useSendRoutes`), once more if an event overtook the first
+ * read there was; `null` when that gave no current answer. */
 export async function sendRoutesNow(client: QueryClient, walletId: string, refetch: ReturnType<typeof useSendRoutes>["refetch"]): Promise<SendRouteView[] | null> {
-  const read = await refetch();
-  return read.status === "success" && !overtakenAnswerStands(client, keys.sendRoutes(walletId)) ? read.data : null;
+  const overtaken = () => overtakenAnswerStands(client, keys.sendRoutes(walletId));
+  let read = await refetch();
+  if (read.status === "success" && overtaken()) read = await refetch();
+  return read.status === "success" && !overtaken() ? read.data : null;
 }
 
 /** How often a view that waits for the sync asks whether a payment can start. */

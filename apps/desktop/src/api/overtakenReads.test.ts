@@ -373,14 +373,54 @@ describe("a second read that fails, for who must know", () => {
     expect(await later).toEqual(routes(1));
   });
 
-  it("a payment that starts takes no list that a change overtook for read", async () => {
+  it.each([true, false])("Send reads the list once more before it starts, when a change overtook the first read (it answers: %s)", async (answers) => {
     of = READS[2];
     await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(BackendContext.Provider, { value: backend }, createElement(Sheet, { walletId: "w1" })))));
     const before = sendRoutesNow(client, "w1", readRoutes);
     await changed("w1", 1);
     expect(reads).toHaveLength(1);
     await land(0);
+    expect(reads).toHaveLength(2);
+    await act(async () => (answers ? reads[1].land() : reads[1].fail()));
+    await settle();
+    expect(await before).toEqual(answers ? routes(1) : null);
+    expect(reads).toHaveLength(2);
+  });
+
+  it("Send reads the list only once before it starts, when nothing changed", async () => {
+    of = READS[2];
+    await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(BackendContext.Provider, { value: backend }, createElement(Sheet, { walletId: "w1" })))));
+    const before = sendRoutesNow(client, "w1", readRoutes);
+    await land(0);
+    expect(await before).toEqual(routes(0));
+    expect(reads).toHaveLength(1);
+  });
+
+  it("Send starts without a list when the read before it fails, though an older list is there", async () => {
+    of = READS[2];
+    await show("w1");
+    await land(0);
+    await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(BackendContext.Provider, { value: backend }, createElement(Sheet, { walletId: "w1" })))));
+    const before = sendRoutesNow(client, "w1", readRoutes);
+    await act(async () => reads[1].fail());
+    await settle();
     expect(await before).toBeNull();
+    expect(reads).toHaveLength(2);
+  });
+
+  it("Send starts without a list when a change overtook the second read too", async () => {
+    of = READS[2];
+    await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(BackendContext.Provider, { value: backend }, createElement(Sheet, { walletId: "w1" })))));
+    const before = sendRoutesNow(client, "w1", readRoutes);
+    await changed("w1", 1);
+    await land(0);
+    expect(reads).toHaveLength(2);
+    // Nothing shows the list any more, so the change does not begin its read anew.
+    await show(null);
+    await changed("w1", 2);
+    await land(1);
+    expect(await before).toBeNull();
+    expect(reads).toHaveLength(2);
   });
 
   it("the Shielded balance shown after a move is kept while the first read was overtaken", async () => {
