@@ -8,6 +8,8 @@
 // three addresses, the app pays dashd 1.25 tDASH, a transaction label, an address-book entry, a
 // receive request and the settings listed in the README are set to non-defaults; from 0.2.0 also a
 // locked outpoint and a watch-only wallet that dashd pays. The app is closed.
+// From 1.0.0 a third wallet pays dashd twice with no block after either payment: one stays
+// unconfirmed, the other is abandoned.
 // Phase 2, offline: the app opens the data root again, is unlocked, and its answers to the read
 // commands are recorded in expected.json, after they are checked against dashd, with a message
 // signed by every funded address of the wallets with keys (from 0.2.0), verified by dashd. It is closed
@@ -47,6 +49,8 @@ const WALLETS = [
   { name: "Fixture main", mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about", bip39: null },
   { name: "Fixture second", mnemonic: "legal winner thank year wave sausage worth useful legal winner thank yellow", bip39: "TREZOR" },
 ];
+/** From 1.0.0: the wallet whose two payments never confirm. Another BIP39 test vector. */
+const PENDING = { name: "Fixture pending", mnemonic: "letter advice cage absurd amount doctor acoustic avoid letter advice cage above", bip39: "TREZOR" };
 const MESSAGE = "dashwallet-desktop upgrade fixture";
 const DUFFS = 100_000_000;
 
@@ -98,7 +102,20 @@ async function startOwnDriver() {
   return { driver, base };
 }
 
-async function launch(dataRoot: string, args: string[]) {
+/** WebKitWebDriver can lose a session as the window first loads, with the app running: it is
+ * closed as a user would, and started again. */
+async function launch(dataRoot: string, args: string[], tries = 4): Promise<Awaited<ReturnType<typeof launchOnce>>> {
+  try {
+    return await launchOnce(dataRoot, args);
+  } catch (e) {
+    if (tries === 1 || !(e as Error).message.includes("Session terminated")) throw e;
+    step("the WebDriver session was lost at the start: closing the app and starting it again");
+    await close(undefined, dataRoot);
+    return launch(dataRoot, args, tries - 1);
+  }
+}
+
+async function launchOnce(dataRoot: string, args: string[]) {
   const started = await startOwnDriver();
   const wd = new WebDriver(started.base, LOGS);
   await wd.start({ alwaysMatch: { "tauri:options": { application: APP, args: ["--datadir", dataRoot, ...CHAIN, ...args, "--theme", "light"] } } });
@@ -120,7 +137,7 @@ async function launch(dataRoot: string, args: string[]) {
 
 /** Quits the app as SIGTERM does (its engine shutdown), then
  * checks that the session ended cleanly: no `.session-open` marker is left. */
-async function close(wd: WebDriver, dataRoot: string) {
+async function close(wd: WebDriver | undefined, dataRoot: string) {
   const group = driver?.pid;
   const pids = spawnSync("pgrep", ["-g", String(group), "-f", `^${APP}`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).map(Number);
   if (pids.length !== 1) throw new Error(`found ${pids.length} app processes`);
@@ -134,7 +151,7 @@ async function close(wd: WebDriver, dataRoot: string) {
       return true;
     }
   });
-  await wd.end().catch(() => undefined);
+  await wd?.end().catch(() => undefined);
   stopDriver(driver);
   await driverGone(driver);
   driver = undefined;
@@ -165,8 +182,10 @@ async function main() {
   // ---------------------------------------------------------------- phase 1: the release writes
   let { wd, invoke } = await launch(dataRoot, ["--sync", "--spv-peer", `127.0.0.1:${chain.p2pPort}`]);
   const launched = await invoke<{ appVersion: string; engineVersion: string }>("launch_info");
-  if (`v${launched.appVersion}` !== VERSION) throw new Error(`the binary is ${launched.appVersion}, not ${VERSION}`);
+  // A candidate's binary names the version it is a candidate for.
+  if (`v${launched.appVersion}` !== VERSION.replace(/-rc\.\d+$/, "")) throw new Error(`the binary is ${launched.appVersion}, not ${VERSION}`);
   const v010 = launched.appVersion === "0.1.0";
+  const v1 = !launched.appVersion.startsWith("0.");
   await invoke("create_vault", { passphrase: PASSPHRASE });
   const ids: string[] = [];
   for (const w of WALLETS)
@@ -194,9 +213,12 @@ async function main() {
   const payee = chain.cli("-rpcwallet=miner", "getnewaddress");
   const draft = await invoke<number>("new_tx_draft", { walletId: main });
   await invoke("draft_set_recipients", { draft, recipients: [{ address: payee, amount: 1.25 * DUFFS, subtractFeeFromAmount: false, label: "Fixture payee", message: null }] });
-  const authorize = (purpose: object) => invoke<{ id: string }>("authorize", { purpose, walletId: main, credential: { kind: "passphrase", passphrase: PASSPHRASE } });
   // A release from before approvals named their payment (#644) knows only `spend`.
-  const grant = await authorize({ kind: "payment", maxDuffs: 2 * DUFFS, to: { kind: "draft", draft, receivedDuffs: 1.25 * DUFFS } }).catch(() => authorize({ kind: "spend", maxDuffs: 2 * DUFFS }));
+  const approve = (walletId: string, draft: number, receivedDuffs: number) => {
+    const authorize = (purpose: object) => invoke<{ id: string }>("authorize", { purpose, walletId, credential: { kind: "passphrase", passphrase: PASSPHRASE } });
+    return authorize({ kind: "payment", maxDuffs: 2 * DUFFS, to: { kind: "draft", draft, receivedDuffs } }).catch(() => authorize({ kind: "spend", maxDuffs: 2 * DUFFS }));
+  };
+  const grant = await approve(main, draft, 1.25 * DUFFS);
   const prepared = await invoke<{ handle: number }>("draft_prepare", { draft, grantId: grant.id });
   // dash-spv takes a broadcast as accepted once its one peer mines it: the block comes while it waits.
   const before = new Set(chain.json<string[]>("getrawmempool"));
@@ -247,7 +269,7 @@ async function main() {
   await invoke("set_tx_label", { walletId: main, txid: funding.mainFirst, label: "Opening deposit" });
   const contact = chain.cli("-rpcwallet=miner", "getnewaddress");
   await invoke("save_address_book_entry", { walletId: main, address: contact, label: "Fixture contact", purpose: "send", replace: false });
-  await invoke("create_receive_request", { walletId: main, amount: DUFFS / 2, label: "Invoice 7", message: "fixture request", includeUsername: null });
+  await invoke("create_receive_request", { walletId: main, amount: DUFFS / 2, label: "Invoice 7", message: "fixture request", includeUsername: null, ...(v1 ? { pool: "dash" } : {}) });
   // Off is what a later build reads for an unset row: on, for the main wallet only, shows a lost one.
   await invoke("set_username_in_requests", { walletId: main, on: !v010 });
   await invoke("set_dust_protection", { threshold: 12_345 });
@@ -263,6 +285,34 @@ async function main() {
     const scanned = await Promise.all(ids.map((id) => invoke<number | null>("wallet_scan_height", { walletId: id })));
     return scanned.every((h) => h === height) ? true : undefined;
   });
+  type Unmined = { txid: string; to: string; duffs: number; feeDuffs: number };
+  let pending: { walletId: string; funding: string[]; sent: Unmined; abandoned: Unmined } | undefined;
+  if (v1) {
+    const walletId = await invoke<string>("import_wallet", { mnemonic: PENDING.mnemonic, bip39Passphrase: PENDING.bip39, options: { name: PENDING.name, birthHeight: 0, coreCompat: false, lookahead: null } });
+    const to = await addr(walletId);
+    const coins = [1, 1, 1].map((amount) => chain.cli("-rpcwallet=miner", "sendtoaddress", to, String(amount)));
+    chain.mine(1);
+    await poll(LOAD_WAIT_MS, "the pending wallet's funding", async () => ((await balanceOf(walletId))?.confirmed === 3 * DUFFS ? true : undefined));
+    const pay = async (duffs: number): Promise<Unmined> => {
+      const to = chain.cli("-rpcwallet=miner", "getnewaddress");
+      const draft = await invoke<number>("new_tx_draft", { walletId });
+      await invoke("draft_set_recipients", { draft, recipients: [{ address: to, amount: duffs, subtractFeeFromAmount: false, label: null, message: null }] });
+      const grant = await approve(walletId, draft, duffs);
+      const prepared = await invoke<{ handle: number }>("draft_prepare", { draft, grantId: grant.id });
+      const before = new Set(chain.json<string[]>("getrawmempool"));
+      await invoke("draft_broadcast", { draft, prepared: prepared.handle }).catch((e: Error) => {
+        if (!e.message.includes("send.broadcast_unknown")) throw e;
+      });
+      const txid = chain.json<string[]>("getrawmempool").find((t) => !before.has(t));
+      if (!txid || paysTo(chain.json<RawTx>("getrawtransaction", txid, "true"), to) !== duffs) throw new Error(`dashd has no payment of ${duffs} duffs`);
+      return { txid, to, duffs, feeDuffs: Math.round(chain.json<{ fees: { base: number } }>("getmempoolentry", txid).fees.base * DUFFS) };
+    };
+    const sent = await pay(0.4 * DUFFS);
+    const abandoned = await pay(0.3 * DUFFS);
+    await invoke("abandon_transaction", { walletId, txid: abandoned.txid });
+    pending = { walletId, funding: coins, sent, abandoned };
+    step(`${sent.txid} stays unconfirmed, ${abandoned.txid} is abandoned, both of ${walletId.slice(0, 12)}`);
+  }
   await invoke("stop_spv").catch(() => undefined);
   await close(wd, dataRoot);
   step(`settings saved; the app closed at height ${height}`);
@@ -270,7 +320,7 @@ async function main() {
   // ---------------------------------------------------------------- phase 2: what the release shows
   ({ wd, invoke } = await launch(dataRoot, ["--no-sync"]));
   await invoke("unlock", { passphrase: PASSPHRASE });
-  const calls: Call[] = [];
+  let calls: Call[] = [];
   const record = async <T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> => {
     const result = await invoke<T>(cmd, args);
     calls.push({ cmd, args, result });
@@ -314,6 +364,21 @@ async function main() {
     }
     for (const address of [...new Set(coins.map((c) => c.address))].sort()) fundedSignatures.push(await signed(address));
   }
+  const replayed = calls;
+  calls = [];
+  if (pending) {
+    const { walletId } = pending;
+    for (const cmd of ["wallet_info", "balance", "current_receive_address", "locked_outpoints"]) await record(cmd, { walletId });
+    await record("utxos", { walletId, filter: { includeLocked: true, fullyMixedOnly: false, minConfirmations: null } });
+    const { rows } = await record<{ rows: { txid: string; blockHeight: number | null }[] }>("history_page", { walletId, request: { sort: "oldestFirst", cursor: null, limit: 100, categories: [], text: null } });
+    for (const txid of [...new Set(rows.map((r) => r.txid))]) await record("tx_detail", { walletId, txid });
+    for (const { txid } of [pending.sent, pending.abandoned]) {
+      const row = rows.find((r) => r.txid === txid);
+      if (!row || row.blockHeight !== null) throw new Error(`${txid} is not in the history as unconfirmed`);
+    }
+  }
+  const pendingCalls = calls;
+  calls = replayed;
   await close(wd, dataRoot);
 
   const answer = <T>(cmd: string, walletId: string) => calls.find((c) => c.cmd === cmd && c.args.walletId === walletId)!.result as T;
@@ -334,7 +399,8 @@ async function main() {
   mkdirSync(dirname(OUT), { recursive: true });
   mkdirSync(stage);
   staging = stage;
-  cpSync(dataRoot, join(stage, "data"), { recursive: true, filter: (src) => !src.endsWith("instance.lock") });
+  cpSync(dataRoot, join(stage, "data"), { recursive: true, filter: (src) => src !== join(dataRoot, "logs") && !src.endsWith("instance.lock") });
+  const portable = (c: Call[]) => JSON.parse(JSON.stringify(c).replaceAll(JSON.stringify(dataRoot).slice(1, -1), "$DATA_ROOT"));
   const expected = {
     version: VERSION,
     appVersion: launched.appVersion,
@@ -354,7 +420,8 @@ async function main() {
     ...(v010 ? {} : { lockedOutpoints: { [main]: locked } }),
     signatures,
     ...(v010 ? {} : { fundedSignatures }),
-    calls: JSON.parse(JSON.stringify(calls).replaceAll(JSON.stringify(dataRoot).slice(1, -1), "$DATA_ROOT")),
+    ...(pending ? { pending: { ...PENDING, ...pending, calls: portable(pendingCalls) } } : {}),
+    calls: portable(calls),
   };
   writeFileSync(join(stage, "expected.json"), `${JSON.stringify(expected, null, 2)}\n`);
   if (present(OUT)) throw new Error(`${OUT} appeared during the run; the capture is not kept`);
