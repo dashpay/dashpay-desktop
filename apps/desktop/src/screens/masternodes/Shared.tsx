@@ -13,6 +13,7 @@ import type { NetworkInfo, ProTxOperation, SharedImport, SharedSession, Unreadab
 import { useBackend, useSyncStatus } from "../../api/queries";
 import { runWithSharedGrant } from "../../masternodes/sharedGrant";
 import { saveText } from "../../app/files";
+import { Said } from "../../api/errorText";
 import { openActivity, useUi } from "../../app/ui";
 import { DashButton } from "../../components/basics";
 import { Sheet } from "../../components/sheet";
@@ -79,8 +80,9 @@ export function useSharedText(network: NetworkInfo) {
   const shown = useDisplay(network);
   /** Exact: what these sheets state is approved, compared (`termsDiff`) or paid. */
   const dash = shown.withUnit;
+  const balance = useUi((s) => s.discreet) ? shown.masked : dash;
   const t = useT();
-  return { shown, dash, networkName: network.kind === "devnet" ? network.dirName : t(`network.${network.kind}`) };
+  return { shown, dash, balance, networkName: network.kind === "devnet" ? network.dirName : t(`network.${network.kind}`) };
 }
 
 const LANDING = ["choose", "terms", "invitation"] as const;
@@ -441,12 +443,13 @@ function DiscardUnreadable({ wallet, network, session, onDone }: { wallet: Walle
 function AbandonSheet({ wallet, network, code, charge, again = false, testId, abandon, onDone }: { wallet: WalletSummary; network: NetworkInfo; code: string; charge: number; again?: boolean; testId: string; abandon: (grant: string) => Promise<unknown>; onDone: () => void }) {
   const t = useT();
   const b = useBackend();
-  const { dash, networkName } = useSharedText(network);
+  const { dash, balance, networkName } = useSharedText(network);
   const refresh = useMasternodesRefresh();
   const credential = useCredential(wallet.walletId, t(`${P}.abandon.ask`), null);
   const [busy, setBusy] = useState(false);
   const [understood, setUnderstood] = useState(false);
   const [ownFirst, setOwnFirst] = useState(false);
+  const [cause, setCause] = useState<unknown>(null);
   const acting = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -460,6 +463,7 @@ function AbandonSheet({ wallet, network, code, charge, again = false, testId, ab
     acting.current = true;
     setBusy(true);
     setOwnFirst(false);
+    setCause(null);
     try {
       const out = await runWithSharedGrant({
         mounted,
@@ -471,7 +475,7 @@ function AbandonSheet({ wallet, network, code, charge, again = false, testId, ab
     } catch (e) {
       if (!mounted.current) return;
       if (abandonNeedsOwnFirst(e)) setOwnFirst(true);
-      else credential.setError(sharedErrorText(e, { network: networkName, dash }));
+      else setCause(e);
     } finally {
       acting.current = false;
       if (mounted.current) setBusy(false);
@@ -495,7 +499,7 @@ function AbandonSheet({ wallet, network, code, charge, again = false, testId, ab
           <span className="mg-choice-text">{t(`${P}.abandon.understand`)}</span>
         </label>
         <CredentialFoot c={credential}>
-          <CredentialField c={credential} busy={busy} testId={testId} />
+          <CredentialField c={cause ? { ...credential, error: sharedErrorText(cause, { network: networkName, dash, balance }) } : credential} busy={busy} testId={testId} />
           {ownFirst && (
             <div className="mg-notice mg-notice-info" role="alert" data-testid={`${testId}-own-first`}>
               <span>{t(`${P}.abandon.ownFirst`)}</span>
@@ -524,10 +528,11 @@ function AbandonSheet({ wallet, network, code, charge, again = false, testId, ab
 function ResendAbandonSheet({ wallet, network, code, charge, resend, onDone }: { wallet: WalletSummary; network: NetworkInfo; code: string; charge: number; resend: (grant: string) => Promise<unknown>; onDone: () => void }) {
   const t = useT();
   const b = useBackend();
-  const { dash, networkName } = useSharedText(network);
+  const { dash, balance, networkName } = useSharedText(network);
   const refresh = useMasternodesRefresh();
   const credential = useCredential(wallet.walletId, t(`${P}.abandon.ask`), null);
   const [busy, setBusy] = useState(false);
+  const [cause, setCause] = useState<unknown>(null);
   const acting = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -541,6 +546,7 @@ function ResendAbandonSheet({ wallet, network, code, charge, resend, onDone }: {
     if (acting.current || !credential.ready) return;
     acting.current = true;
     setBusy(true);
+    setCause(null);
     try {
       const out = await runWithSharedGrant({
         mounted,
@@ -550,7 +556,7 @@ function ResendAbandonSheet({ wallet, network, code, charge, resend, onDone }: {
       });
       if (out.kind === "done" && mounted.current) onDone();
     } catch (e) {
-      if (mounted.current) credential.setError(sharedErrorText(e, { network: networkName, dash }));
+      if (mounted.current) setCause(e);
     } finally {
       acting.current = false;
       if (mounted.current) setBusy(false);
@@ -568,7 +574,7 @@ function ResendAbandonSheet({ wallet, network, code, charge, resend, onDone }: {
       >
         <p data-testid={`${testId}-text`} {...summaryMark(t("components.pinStep.sendAgainExact", { amount: dash(charge) }))}>{t(`${P}.spendBack.resendConfirm`, { charge: dash(charge) })}</p>
         <CredentialFoot c={credential}>
-          <CredentialField c={credential} busy={busy} testId={testId} />
+          <CredentialField c={cause ? { ...credential, error: sharedErrorText(cause, { network: networkName, dash, balance }) } : credential} busy={busy} testId={testId} />
           <footer className="mg-sheet-footer">
             <span className="mg-actions">
               <DashButton variant="tintedGray" size="medium" data-testid={`${testId}-cancel`} data-autofocus disabled={busy} onClick={onDone}>
@@ -614,7 +620,7 @@ export function SharedSessionSheet({ wallet, network, open, onClose }: { wallet:
   const b = useBackend();
   const prefs = useUi((s) => s.prefs);
   const refresh = useMasternodesRefresh();
-  const { dash, networkName } = useSharedText(network);
+  const { dash, balance, networkName } = useSharedText(network);
   const capability = useSharedCapability(wallet.walletId);
   const query = useSharedSession(wallet.walletId, open.id);
   /** The record a command returned, shown at once; the event re-reads the rest (§3.5). */
@@ -622,7 +628,7 @@ export function SharedSessionSheet({ wallet, network, open, onClose }: { wallet:
   const [sentOperation, setSentOperation] = useState<ProTxOperation | null>(null);
   const [imported, setImported] = useState<ImportResult | null>(open.imported);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [cause, setCause] = useState<unknown>(null);
   const [reply, setReply] = useState("");
   const [closing, setClosing] = useState(false);
   const [feeOpen, setFeeOpen] = useState(false);
@@ -662,7 +668,7 @@ export function SharedSessionSheet({ wallet, network, open, onClose }: { wallet:
           {query.isError ? (
             <>
               <p className="form-problem" role="alert">
-                {t(`${P}.session.readFailed`, { reason: sharedErrorText(query.error, { network: networkName, session: null, dash }) })}
+                {t(`${P}.session.readFailed`, { reason: sharedErrorText(query.error, { network: networkName, session: null, dash, balance }) })}
               </p>
               <span className="mg-actions">
                 <DashButton variant="tintedGray" size="medium" data-testid="sh-session-retry" onClick={() => void query.refetch()}>
@@ -701,18 +707,19 @@ export function SharedSessionSheet({ wallet, network, open, onClose }: { wallet:
   const openShares = s.rows.filter((r) => !r.ownerAddress);
   const joinShare = openShares.length === 1 ? openShares[0]!.index : pickedShare;
   const joinRow = s.rows.find((r) => r.index === joinShare) ?? null;
-  const ctx = { network: networkName, session: s, dash };
+  const ctx = { network: networkName, session: s, dash, balance };
+  const error = cause ? sharedErrorText(cause, ctx) : null;
   const coordinatorLabel = s.rows[0]?.label ?? "";
   const act = async (f: () => Promise<{ session: SharedSession } | null>) => {
     if (acting.current) return;
     acting.current = true;
     setBusy(true);
-    setError(null);
+    setCause(null);
     try {
       const out = await f();
       if (mounted.current && out) setLatest(out.session);
     } catch (e) {
-      if (mounted.current) setError(sharedErrorText(e, ctx));
+      if (mounted.current) setCause(e);
     } finally {
       acting.current = false;
       if (mounted.current) setBusy(false);
@@ -742,20 +749,22 @@ export function SharedSessionSheet({ wallet, network, open, onClose }: { wallet:
       return { session: s };
     });
   const copyMessage = async () => {
+    setCause(null);
     try {
       const m = await b.mnSharedMessage(wallet.walletId, s.id);
       await navigator.clipboard.writeText(m.text);
       showToast(t(`${P}.session.copied`));
     } catch (e) {
-      setError(sharedErrorText(e, ctx));
+      setCause(e);
     }
   };
   const saveMessage = async () => {
+    setCause(null);
     try {
       const m = await b.mnSharedMessage(wallet.walletId, s.id);
       await saveText(b, "sharedMasternodeMessage", m.fileName, m.text);
     } catch (e) {
-      setError(sharedErrorText(e, ctx));
+      setCause(e);
     }
   };
   const pasteReply = () =>
@@ -764,7 +773,7 @@ export function SharedSessionSheet({ wallet, network, open, onClose }: { wallet:
       setReply("");
       if (r.kind === "session") {
         if (r.session.id !== s.id) {
-          setError(t(`${P}.error.other_session`));
+          setCause(new Said(t(`${P}.error.other_session`)));
           return { session: s };
         }
         setImported(r);
@@ -820,7 +829,7 @@ export function SharedSessionSheet({ wallet, network, open, onClose }: { wallet:
                       await b.mnSharedDiscard(wallet.walletId, s.id);
                       onClose();
                     } catch (e) {
-                      setError(sharedErrorText(e, ctx));
+                      setCause(e);
                     } finally {
                       setBusy(false);
                       void refresh();
@@ -1438,9 +1447,9 @@ function SendConfirm({ wallet, network, session: s, action, held, onDone }: { wa
 function FeeSheet({ wallet, network, session, onDone }: { wallet: WalletSummary; network: NetworkInfo; session: SharedSession; onDone: (s: SharedSession | null) => void }) {
   const t = useT();
   const b = useBackend();
-  const { dash, networkName } = useSharedText(network);
+  const { dash, balance, networkName } = useSharedText(network);
   const [fee, setFee] = useState(String(session.fee ?? DEFAULT_FEE));
-  const [error, setError] = useState<string | null>(null);
+  const [cause, setCause] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const id = useId();
   const typed = /^\d{1,9}$/.test(fee.trim()) ? Number(fee.trim()) : null;
@@ -1455,7 +1464,7 @@ function FeeSheet({ wallet, network, session, onDone }: { wallet: WalletSummary;
           {duffs === null && <span className="mg-field-help">{t(`${P}.feeSheet.range`, { max: MAX_SHARED_FEE.toLocaleString(formatLocale(undefined)), maxDash: dash(MAX_SHARED_FEE) })}</span>}
         </div>
         <p className="form-problem" role="alert">
-          {error}
+          {cause ? sharedErrorText(cause, { network: networkName, session, dash, balance }) : null}
         </p>
         <footer className="mg-sheet-footer">
           <span />
@@ -1468,9 +1477,10 @@ function FeeSheet({ wallet, network, session, onDone }: { wallet: WalletSummary;
               void (async () => {
                 setBusy(true);
                 try {
+                  setCause(null);
                   onDone((await b.mnSharedSetFee(wallet.walletId, session.id, duffs!)).session);
                 } catch (e) {
-                  setError(sharedErrorText(e, { network: networkName, session, dash }));
+                  setCause(e);
                 } finally {
                   setBusy(false);
                 }

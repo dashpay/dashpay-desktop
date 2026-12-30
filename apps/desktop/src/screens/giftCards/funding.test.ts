@@ -612,7 +612,7 @@ describe("funding a payment", () => {
 
   it("says to check a gift card order that refused its payment once the Dash moved, not that nothing was paid", async () => {
     const shown = { chain: "main", amountUnit: "DASH" } as unknown as Parameters<typeof fundingWords>[0]["shown"];
-    const words = (giftOrder: boolean) => fundingWords({ shown, credits: String, duffs: String }, giftOrder);
+    const words = (giftOrder: boolean) => fundingWords({ shown, mask: undefined }, giftOrder);
     const refusedAs = (code: Parameters<typeof appError>[0], giftOrder: boolean) =>
       runFunding(api(), WALLET_A, vi.fn().mockRejectedValueOnce(noCoins).mockRejectedValue(appError(code)), spec(), plan, "g", Date.now() + 600_000, words(giftOrder), noWait);
     for (const code of ["invalid_argument", "uri.payment_request_changed", "uri.payment_request_expired"] as const) {

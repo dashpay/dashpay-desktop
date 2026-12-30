@@ -755,15 +755,18 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
       ? tr("transfer.includeMixedMaxOnly", { amount: briefly(bound - mixedMovable) })
       : null;
   const maxRefused = line.state.kind === "refused" && (line.state.whole === true || coreMax);
+  const fromMax = hidden || maxRefused || (line.state.kind === "refused" && line.state.max);
+  const masks = discreet ? { balance: mask, needed: fromMax ? mask : undefined } : {};
+  const credits = (c: string) => shown.withUnit(creditsToDuffs(c));
   const refusal =
     line.state.kind !== "refused"
       ? null
       : (platformHoldText(line.state.error, false) ??
         (route === "coreToPlatform"
-          ? fundErrorText(line.state.error, (c) => fmt(creditsToDuffs(c)), fmt, { request: maxRefused ? { kind: "add", duffs: 0, all: true } : null, pending })
+          ? fundErrorText(line.state.error, credits, shown.withUnit, { request: maxRefused ? { kind: "add", duffs: 0, all: true } : null, pending }, masks)
           : route === "platformToShielded"
-          ? platformShieldErrorText(line.state.error, (c) => fmt(creditsToDuffs(c)), platformActivity)
-          : shieldedErrorText(line.state.error, (c) => fmt(creditsToDuffs(c)), fmt, route === "coreToShielded" ? "add" : "out", shieldedWait(status), maxRefused, shieldedSpendsOff(status), shown.phone)));
+          ? platformShieldErrorText(line.state.error, credits, platformActivity, masks)
+          : shieldedErrorText(line.state.error, credits, shown.withUnit, route === "coreToShielded" ? "add" : "out", shieldedWait(status), maxRefused, shieldedSpendsOff(status), shown.phone, masks)));
   // What arrives reads as the balances do; a phone says the fee in money.
   const fee = QUOTE_ON_CONTINUE.has(route)
     ? T.feeOnNextStep
@@ -1279,7 +1282,7 @@ function Steps({ t, route, walletId, network, status, block }: { t: TransferMode
     case "coreToShielded":
     case "shieldedToCore":
     case "shieldedToPlatform":
-      return <ShieldedBody flow={t.flows.shielded} walletId={walletId} network={network} status={status} />;
+      return <ShieldedBody fromMax={t.maskText[route] === t.flows.shielded.text} flow={t.flows.shielded} walletId={walletId} network={network} status={status} />;
     case "coreToPlatform":
       return <FundBody flow={t.flows.fund} walletId={walletId} network={network} />;
     case "platformToCore":

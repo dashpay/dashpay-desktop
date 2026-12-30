@@ -26,7 +26,7 @@ function useFormats(network: NetworkInfo, clear = false) {
   const shown = useDisplay(network);
   const discreet = useUi((s) => s.discreet);
   const duffs = (d: number) => (!clear && discreet ? shown.masked() : `${shown.exact(d)} ${shown.name}`);
-  return { shown, duffs, credits: (c: string) => duffs(creditsToDuffs(c)) };
+  return { shown, mask: discreet ? shown.masked() : undefined, duffs, credits: (c: string) => duffs(creditsToDuffs(c)) };
 }
 
 type Formats = ReturnType<typeof useFormats>;
@@ -75,7 +75,7 @@ function ConfirmStep({ flow, walletId, fmt, masked }: { flow: PlatformFundFlow; 
     <>
       {quote.isError ? (
         <p className="form-problem" role="alert" data-testid="platform-fund-quote-error">
-          {platformHoldText(quote.error, false) ?? fundErrorText(quote.error, masked.credits, masked.duffs, { request })}
+          {platformHoldText(quote.error, false) ?? fundErrorText(quote.error, fmt.credits, fmt.duffs, { request }, { balance: masked.mask, needed: request?.all ? masked.mask : undefined })}
         </p>
       ) : !q ? (
         <p className="sheet-text" role="status">
@@ -207,7 +207,7 @@ export function FundBody({ flow, walletId, network }: { flow: PlatformFundFlow; 
   const retry = step === "refused" ? finishAfter(flow.error, ctx) : null;
   const steps = flow.moveSteps;
   const failed = steps.some((stage) => stage.state === "failed");
-  const refusal = step === "refused" ? fundErrorText(flow.error, masked.credits, masked.duffs, ctx) : "";
+  const refusal = step === "refused" ? fundErrorText(flow.error, fmt.credits, fmt.duffs, ctx, { balance: masked.mask, needed: flow.request?.kind === "add" && flow.request.all ? masked.mask : undefined }) : "";
   return (
     <div className="move-body" data-testid="platform-fund-body" data-step={step}>
       {step === "confirm" && <ConfirmStep flow={flow} walletId={walletId} fmt={fmt} masked={masked} />}

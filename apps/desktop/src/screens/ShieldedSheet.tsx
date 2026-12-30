@@ -36,7 +36,7 @@ export function useFormats(network: NetworkInfo, style: "exact" | "brief" = "exa
   const shown = useDisplay(network);
   const discreet = useUi((s) => s.discreet);
   const duffs = (d: number) => (!clear && discreet ? shown.masked() : `${shown[style](d)} ${shown.name}`);
-  return { shown, duffs, credits: (c: string) => duffs(creditsToDuffs(c)) };
+  return { shown, mask: discreet ? shown.masked() : undefined, duffs, credits: (c: string) => duffs(creditsToDuffs(c)) };
 }
 
 function optimisticMoveOf(walletId: string, q: ShieldedQuoteView, status: ShieldedStatus | null): OptimisticShieldedMove {
@@ -143,7 +143,7 @@ export function slowText(steps: number): string {
   return secs <= 60 ? C.confirm.slow : translate("transfer.shielded.confirm.slowSteps", { count: Math.ceil(secs / 60) });
 }
 
-function ConfirmStep({ flow, walletId, status, fmt, network }: { flow: ShieldedFlow; walletId: string; status: ShieldedStatus | null; fmt: ReturnType<typeof useFormats>; network: NetworkInfo }) {
+function ConfirmStep({ flow, walletId, status, fmt, network, fromMax }: { fromMax: boolean; flow: ShieldedFlow; walletId: string; status: ShieldedStatus | null; fmt: ReturnType<typeof useFormats>; network: NetworkInfo }) {
   const compact = useCompact();
   const quote = useShieldedQuote(walletId, flow.request);
   const q = quote.data;
@@ -164,7 +164,7 @@ function ConfirmStep({ flow, walletId, status, fmt, network }: { flow: ShieldedF
     <>
       {quote.isError ? (
         <p className="form-problem" role="alert" data-testid="shielded-quote-error">
-          {platformHoldText(quote.error, false) ?? shieldedErrorText(quote.error, masked.credits, masked.duffs, kind, shieldedWait(status), coreMax, spendsOff)}
+          {platformHoldText(quote.error, false) ?? shieldedErrorText(quote.error, fmt.credits, fmt.duffs, kind, shieldedWait(status), coreMax, spendsOff, false, { balance: masked.mask, needed: fromMax || coreMax ? masked.mask : undefined })}
         </p>
       ) : !q ? (
         <p className="sheet-text" role="status">
@@ -373,7 +373,7 @@ function ShieldedTransferOutcome({ flow, fmt, network }: {
 }
 
 /** The steps of a Shielded move: its form, confirmation, progress and outcome. */
-export function ShieldedBody({ flow, walletId, network, status }: { flow: ShieldedFlow; walletId: string; network: NetworkInfo; status: ShieldedStatus | null }) {
+export function ShieldedBody({ flow, walletId, network, status, fromMax = false }: { fromMax?: boolean; flow: ShieldedFlow; walletId: string; network: NetworkInfo; status: ShieldedStatus | null }) {
   useModel(flow);
   const tr = useT();
   const fmt = useFormats(network);
@@ -381,14 +381,15 @@ export function ShieldedBody({ flow, walletId, network, status }: { flow: Shield
   const step = flow.displayStep;
   const steps = flow.moveSteps;
   const reviewAgain = useContext(ShieldedReviewAgain);
+  const coreMax = flow.request?.kind === "add" && !!flow.request.all;
   const refusal = step === "refused"
-    ? shieldedErrorText(flow.error, fmt.credits, fmt.duffs, flow.kind, shieldedWait(status), flow.request?.kind === "add" && !!flow.request.all, shieldedSpendsOff(status))
+    ? shieldedErrorText(flow.error, clearFmt.credits, clearFmt.duffs, flow.kind, shieldedWait(status), coreMax, shieldedSpendsOff(status), false, { balance: fmt.mask, needed: fromMax || coreMax ? fmt.mask : undefined })
     : undefined;
   const said = <>{refusal}<ArrivalSeen walletId={walletId} txid={arrivedAfterAll(flow.error)} /></>;
   return (
     <div className="move-body" data-testid="shielded-body" data-step={step} data-kind={flow.kind}>
       {step === "confirm" && flow.request?.kind === "resume" && <FinishReview flow={flow} network={network} />}
-      {step === "confirm" && flow.request?.kind !== "resume" && <ConfirmStep flow={flow} walletId={walletId} status={status} fmt={clearFmt} network={network} />}
+      {step === "confirm" && flow.request?.kind !== "resume" && <ConfirmStep fromMax={fromMax} flow={flow} walletId={walletId} status={status} fmt={clearFmt} network={network} />}
       {(step === "running" || step === "confirmedRefreshing" || step === "done") && <ShieldedTransferOutcome flow={flow} fmt={clearFmt} network={network} />}
       {(step === "checkActivity" || step === "balanceUnavailable") && (
         <>
