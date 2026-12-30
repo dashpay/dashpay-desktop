@@ -2,7 +2,7 @@ import { expect, test, type Page } from "./base";
 import { IDENTITY } from "../../src/fixture/dashpay";
 import { bareBob, BOB, expectStill, holdLookup, LONG, loseBob, lookups, moveName, paid, watchPlaces } from "../payeeName";
 import { openPhone, settle, tab, tapPin } from "./phone";
-import { armed } from "../helpers";
+import { armed, sendFromDash } from "../helpers";
 
 // The contact a phone's review pays, as Platform answers for their username (DP3-06 D26): while it
 // is on screen and while its PIN step shows. The window's spec has the rest (e2e/payee-name.spec.ts).
@@ -23,6 +23,7 @@ async function toReview(page: Page, from: From, bare: boolean) {
     await page.getByTestId("pay-from-fold").tap();
     await page.getByTestId("pay-from-platform").tap();
   }
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap();
   for (const k of "0.1") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-continue").tap();

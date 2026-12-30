@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "./base";
 import { openPhone, settle } from "./phone";
 import { expectOneReviewLayout } from "./reviewGeometry";
+import { sendFromDash } from "../helpers";
 
 // One review layout (audit B-27, B-31): wherever money leaves the wallet, the review is one headline, a card
 // of rows that each read as label at the start and value at the end of one line, and exactly one marked
@@ -25,6 +26,7 @@ async function phoneReview(page: Page) {
   await page.getByTestId("pay-address").fill(ADDRESS);
   await page.getByTestId("compact-title").tap();
   await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap().catch(() => undefined);
   for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();
@@ -89,6 +91,7 @@ test("Send to a contact: one review layout; the name and the handle share their 
   await page.getByTestId("tab-contacts").tap();
   await page.getByTestId("contact-row").filter({ hasText: "Bob Builder" }).first().tap();
   await page.getByTestId("contact-pay").tap();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap().catch(() => undefined);
   for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();

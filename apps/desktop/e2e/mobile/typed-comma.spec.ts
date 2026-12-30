@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./base";
-import { armed } from "../helpers";
+import { armed, sendFromDash } from "../helpers";
 import { fromMore, openGiftOnPhone, openPhone } from "./phone";
 
 // The amount fields a phone fills with its own keyboard, whose only decimal key is a comma where the region writes one
@@ -18,6 +18,7 @@ test("Send takes a comma from a keyboard; its own keypad adds no second mark", a
   await openPhone(page, "funded", "light", "", os(info.project.name));
   await page.getByTestId("shortcut-send").tap();
   await page.getByRole("combobox").first().fill(ADDRESS);
+  await sendFromDash(page);
   const field = page.getByTestId("pay-amount");
   await field.focus();
   await type(page, "pay-amount", "0,2");

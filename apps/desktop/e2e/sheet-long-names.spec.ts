@@ -228,14 +228,14 @@ for (const [width, height] of [[920, 600], [1280, 820]] as const) {
     await fits(page, "awaiting", [LONG_WALLET]);
   });
 
-  test(`a payment from Shielded to another wallet with a 64-character name ${at}: the confirm and its progress keep it inside`, async ({ page }) => {
+  test(`a payment from Platform to another wallet with a 64-character name ${at}: the confirm and its progress keep it inside`, async ({ page }) => {
     await open(page, width, height, lang, "dashpay-dpns-two-wallets");
     await page.evaluate(() => (window.__dwFixture!.world.pending.shielded!.shield = "proofWaiting"));
     await nameWallet(page, 1, LONG_WALLET);
     await page.getByTestId("sidebar-pay").click();
     await page.getByTestId("pay-wallets").click();
     await page.getByTestId("pay-wallet-row").click();
-    await page.getByTestId("pay-from-shielded").click();
+    await page.getByTestId("pay-from-platform").click();
     await page.getByTestId("pay-amount").fill("0.2");
     await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();
     await page.getByTestId("pay-route-go").waitFor();

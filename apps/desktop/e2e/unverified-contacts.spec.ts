@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
+import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors, type Theme, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
 
 // H-09: contacts whose data is not verified yet, on the fixture backend. A payment to one waits
@@ -47,6 +47,7 @@ async function reviewErin(page: Page) {
   await erin.click();
   await expect(page.getByTestId("pay-recipient-chip").locator(".chip")).toHaveCount(0);
   await expect(page.getByTestId("pay-recipient-chip")).not.toContainText(TRUST_WORDS);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();
@@ -124,6 +125,7 @@ test("H-09 a payment to an address reads Sending… while it is prepared, not Ch
   await open(page, "dashpay-registered", "light", "&hold=draft_prepare");
   await navigate(page, "pay");
   await page.getByTestId("pay-address").fill(PAYEE);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();
   await page.getByTestId("pay-confirm-passphrase").fill("demo");

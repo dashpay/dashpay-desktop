@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "./base";
-import { stubMapTiles } from "../helpers";
+import { stubMapTiles, sendFromDash } from "../helpers";
 import { FIXTURE_PASSPHRASE } from "../../src/fixture/scenarios";
 import { fromMore, giftSignInOnPhone, openGiftOnPhone, openPhone, settle, tab, tapPin } from "./phone";
 import { enterPin, FIXTURE_PIN_DIGITS as PIN } from "./pin";
@@ -421,6 +421,7 @@ test.describe("a sheet that holds a secret closes in one frame, with no copy lef
     await page.getByTestId("tab-money").tap();
     await page.getByTestId("money-send").tap();
     await page.getByTestId("pay-address").fill("XNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.25");
     await page.getByTestId("pay-fee-line").waitFor();
     await page.getByTestId("pay-continue").tap();

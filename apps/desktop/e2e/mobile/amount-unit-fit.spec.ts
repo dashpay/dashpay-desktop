@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "./base";
 import { FIXTURE_NOW } from "../../src/fixture/wallet";
 import { openActivity, openPhone, settle } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // With a unit smaller than a Dash its name is written beside the figure, which is wider than the
 // mark. At both phone widths, at text ×1 and ×1.3, in mDASH, μDASH and duffs on both networks, every
@@ -152,6 +153,8 @@ for (const u of UNITS)
           await page.getByTestId("tab-money").tap();
           await page.getByTestId("money-send").tap();
           await page.getByTestId("pay-address").fill(network === "mainnet" ? "XXdjeVZqmWp4ZcVJ2Hh8hcFhUzFE8wD1Cd" : "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+          await sendFromDash(page);
+          await page.getByTestId("pay-amount").tap();
           await keys(page, typed(0.25, u));
           await page.getByTestId("pay-fee-line").waitFor();
           await page.getByTestId("pay-continue").tap();

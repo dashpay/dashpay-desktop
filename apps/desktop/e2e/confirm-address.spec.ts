@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { expectWhole, fixtureUrl, SHELL_WIDTHS } from "./helpers";
+import { expectWhole, fixtureUrl, SHELL_WIDTHS, sendFromDash } from "./helpers";
 
 // A payment's review in the window shows the recipient's address whole, every character drawn (as
 // before the phone layout): wrapped if it must, never with its middle elided. A phone keeps it to one
@@ -17,6 +17,7 @@ async function review(page: Page, extra: (p: Page) => Promise<void> = async () =
   await page.getByTestId("hero-amount").waitFor();
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(FIRST);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.3");
   await extra(page);
   await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();

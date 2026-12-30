@@ -9,11 +9,11 @@ import { authorize, fixtureUrl, fontsReady, openTransfer, FUNCTIONAL_THEMES, tra
 
 const SHIELDED_TO = "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2";
 
-/** Pay to a Shielded address: From is Shielded. */
+/** Pay to a Shielded address: left to the wallet, Shielded pays. */
 async function payFromShielded(page: Page) {
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(SHIELDED_TO);
-  await expect(page.getByTestId("pay-from-shielded").getByRole("radio")).toBeChecked();
+  await expect(page.getByTestId("pay-from-auto").getByRole("radio")).toBeChecked();
   await expect(page.getByTestId("pay-shielded-memo")).toBeVisible();
 }
 

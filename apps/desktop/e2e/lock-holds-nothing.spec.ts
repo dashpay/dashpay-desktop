@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_PASSPHRASE, type World } from "../src/fixture/scenarios";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
-import { fixtureUrl, trackPageErrors } from "./helpers";
+import { fixtureUrl, trackPageErrors, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
 
 // A locked window holds nothing of the wallet: the lock screen stands in place of the pages, not
@@ -177,6 +177,7 @@ async function payHeld(page: Page) {
   await page.evaluate((address) => window.__dwFixture!.deliverLinks([{ kind: "pay", uri: { address, amount: 50_000_000, label: null, message: null, memo: null }, username: null }]), PAYEE);
   await expect(page.getByTestId("pay-address")).toHaveValue(PAYEE);
   await expect(page.getByTestId("pay-amount")).toHaveValue("0.50");
+  await sendFromDash(page);
   await expect(page.getByTestId("pay-continue")).toBeEnabled();
   await page.getByTestId("pay-continue").click();
   await page.getByTestId("pay-confirm-passphrase").fill(FIXTURE_PASSPHRASE);

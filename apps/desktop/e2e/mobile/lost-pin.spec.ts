@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "./base";
 import { SECOND_PHRASE } from "../../src/fixture/vault";
 import { seriousAxeViolations } from "../axe";
-import { network, trackPageErrors } from "../helpers";
+import { network, trackPageErrors, sendFromDash } from "../helpers";
 import { fromMore, leaveAndReturn, openPhone } from "./phone";
 import { enterPin } from "./pin";
 
@@ -239,6 +239,7 @@ test("over a payment the phrase opens in the new PIN's place, and leads back to 
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
   await page.getByTestId("compact-title").tap();
   await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap();
   for (const k of ["0", "point", "1"]) await page.getByTestId(`amount-key-${k}`).tap();
   await page.getByTestId("pay-continue").tap();

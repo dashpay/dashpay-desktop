@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { authorize, fixtureUrl, trackPageErrors } from "./helpers";
+import { authorize, fixtureUrl, trackPageErrors, sendFromDash } from "./helpers";
 import { TRANSFER_STATES } from "./transfer";
 import { PAYEE } from "./wallet";
 
@@ -91,6 +91,7 @@ test("Pay result: Details opens without moving Done, the toggle or the title", a
   const errors = await open(page, "funded");
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(PAYEE);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.5");
   await expect(page.getByTestId("pay-continue")).toBeEnabled();
   await page.getByTestId("pay-continue").click();
