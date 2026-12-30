@@ -929,7 +929,7 @@ export function PayFooter({
   waitsFor,
 }: {
   reviewLabel?: string;
-  /** Which form this is, for what an incomplete one still needs. */
+  /** What an incomplete form still needs. */
   form?: PayForm;
   problem: string | null;
   /** Subtract fee would send this amount; its button turns it on (MX-FEE). Pass it only for settled fields. */

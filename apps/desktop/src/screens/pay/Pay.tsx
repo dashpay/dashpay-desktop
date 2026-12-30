@@ -1063,7 +1063,7 @@ export function Pay({
   const rowsSettled = more.every((r) => r.settled);
   const moreRecipients = more.every((r) => r.recipient !== null) ? more.map((r) => r.recipient!) : null;
   const spends = shared ? DEFAULT_ADVANCED : advanced;
-  const missing: PayForm = nobody ? (amount.text.trim() === "" ? "address" : "recipient") : entered === null ? "contact" : "address";
+  const missing: PayForm = nobody || walletError || addrError ? (amount.fiat.value.trim() === "" ? "address" : "recipient") : entered === null ? "contact" : "address";
   const spec = draftSpec(recipient, spends, multi ? (rowsSettled ? moreRecipients : null) : []);
   const platformSubmitting = useModel(sendFor(b, walletId)).running;
   const hold = locked || held || platformSubmitting || sheets.held || balancePays || shieldedActive || scanner.busy || moveFirst || routed || routeConfirm !== null || pickedWhy !== null || choiceUnread || (shared && (shieldedPays === undefined || funds.left === undefined || !jointRead));
