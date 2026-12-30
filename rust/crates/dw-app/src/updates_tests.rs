@@ -1983,6 +1983,55 @@ fn the_install_handoff_verifies_in_the_plugin() {
     );
 }
 
+/// The app's own install step for an AppImage takes only what the track's
+/// key verifies, and is the one either track uses (#3188).
+#[cfg(target_os = "linux")]
+#[test]
+fn an_appimage_is_replaced_only_by_verified_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("app.AppImage");
+    std::fs::write(&file, b"old").unwrap();
+    let old = || {
+        assert_eq!(std::fs::read(&file).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    };
+
+    let app = app_with_updater("");
+    let handle = app.handle().clone();
+    let stable = StableRelease {
+        updater: Box::new(move || {
+            channel_builder(handle.updater_builder(), STABLE, Version::new(1, 0, 0), "")
+        }),
+        offer: stable_offer(),
+        appimage: Some(file.clone()),
+    };
+    let e = stable.install(b"\x7fELF other").unwrap_err();
+    assert_eq!(e.code_str(), "app.update_signature");
+    old();
+    // The bytes the owner signed reach the step, which wants an AppImage.
+    let e = stable.install(b"foo").unwrap_err();
+    assert_eq!(e.code_str(), "app.update_install");
+    assert!(
+        e.to_string().contains("the update is not an AppImage"),
+        "{e}"
+    );
+    old();
+
+    let key = TestKey::new();
+    let app = app_with_updater(&key.pubkey());
+    let package = b"\x7fELF the 0.2.0 AppImage";
+    let candidate = CandidateRelease {
+        update: offered(&app, feed("0.2.0", &key.sign(package, "0.2.0"))).unwrap(),
+        appimage: Some(file.clone()),
+    };
+    let e = candidate.install(b"\x7fELF other").unwrap_err();
+    assert_eq!(e.code_str(), "app.update_signature");
+    old();
+    candidate.install(package).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), package);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
 #[test]
 fn each_installer_reads_its_own_manifest_entry() {
     let target = tauri_plugin_updater::target().unwrap();
