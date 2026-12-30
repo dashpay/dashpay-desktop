@@ -725,7 +725,7 @@ jobs:
     name: iOS compile (phone app)
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && !(needs.changes.result == 'success' && needs.changes.outputs.ios == 'false') }}
-    # The same Xcode as on macos-26. Compiling takes twice as long, but the wait for a machine is far shorter (docs/ci.md).
+    # The same Xcode as on macos-26. Compiling takes twice as long, but GitHub has more of these machines free (docs/ci.md).
     runs-on: macos-26-intel
     timeout-minutes: 90
     steps:

@@ -560,8 +560,8 @@ None is a required check.
 for 28. #2642, which broke both phone builds of v1.0.0-rc.59, is among both.
 
 **Why an Intel Mac.** On 2026-12-29 and 30 this job waited 88 to 181 minutes for `macos-26` and then ran for 20 to 26; v1.0.3-rc.1's was
-dropped after three hours. On `macos-26-intel`, with the same Xcode, it waited 4 minutes and ran for 48. It has no Rust cache
-there: only the Apple silicon jobs of `nightly.yml` save one.
+dropped after three hours. On `macos-26-intel`, with the same Xcode, it waited 4 minutes and ran for 48. Two other
+jobs waited 29 and 38 minutes for one. It has no Rust cache there: only the Apple silicon jobs of `nightly.yml` save one.
 
 **iOS stays off `main`.** GitHub gives the whole organization five macOS runners, and Release's daily run already takes one
 for 62 to 82 minutes to archive the iOS app (12-20 to 12-21), which compiles everything `ios-check` does for a device. On
