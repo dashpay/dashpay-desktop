@@ -1,7 +1,8 @@
-import { expect, type Page } from "@playwright/test";
-import { CONNECT_LINKS, type ConnectOutcome } from "./connect";
+import type { Page } from "@playwright/test";
+import { CONNECT_LINKS } from "./connect";
 import { fixtureUrl } from "./helpers";
 import { SIGN_LINKS, type SignOutcome } from "../src/fixture/sign";
+import type { ConnectOutcome } from "../src/fixture/connect";
 
 type LinkKind = "connect" | "sign";
 
