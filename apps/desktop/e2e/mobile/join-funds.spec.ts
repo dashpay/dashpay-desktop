@@ -6,9 +6,9 @@ import { horizontalOverflow, openPhone, settle, tab } from "./phone";
 
 // Joining DashPay without the Dash for it, on a phone (e2e/join-funds.spec.ts).
 
-async function open(page: Page, scenario = "empty-activity", extra = "") {
+async function open(page: Page, scenario = "empty-activity", extra = "", os: "ios" | "android" = "ios") {
   const errors = trackPageErrors(page);
-  await openPhone(page, scenario, "light", extra, test.info().project.name.startsWith("android") ? "android" : "ios");
+  await openPhone(page, scenario, "light", extra, os);
   await tab(page, "contacts");
   await page.getByTestId("join-intro").waitFor();
   await settle(page);
@@ -452,14 +452,16 @@ for (const [width, height] of [[390, 844], [320, 568]] as const)
     }
   });
 
+const phoneOs = () => test.info().project.name.startsWith("android") ? "android" : "ios";
+
 test("Join explains mixed funds and moves only available coins back for the username", async ({ page }) => {
-  const errors = await open(page, "empty-activity");
+  const errors = await open(page, "empty-activity", "", phoneOs());
   await mixedJoin(page, true);
   expect(errors).toEqual([]);
 });
 
 test("the identity-only source sheet describes an identity without a username", async ({ page }) => {
-  const errors = await open(page, "dashpay-no-identity");
+  const errors = await open(page, "dashpay-no-identity", "", phoneOs());
   await setDash(page, 10_000_100, "spendable", "mixed");
   await page.getByTestId("join-advanced").tap();
   await page.getByTestId("join-identity-only").tap();
@@ -473,7 +475,7 @@ test("the identity-only source sheet describes an identity without a username", 
 
 test("Advanced scrolls clear of the two-line Move button at larger text", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
-  await open(page, "empty-activity", "&textScale=1.3");
+  await open(page, "empty-activity", "&textScale=1.3", phoneOs());
   await page.evaluate(() => window.__dwFixture!.setLanguage("ru"));
   await expect(page.locator("html")).toHaveAttribute("lang", "ru");
   await setDash(page, 10_000_100, "spendable", "mixed");
