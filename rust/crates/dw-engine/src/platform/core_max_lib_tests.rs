@@ -100,6 +100,25 @@ fn wallet_with_coins() -> Wallet {
     w
 }
 
+/// A denomination-sized output on an ordinary BIP44 address is held by Core
+/// Max too. This exercises the real wallet read, rather than only `coins_of`.
+#[test]
+fn read_marks_an_ordinary_bip44_denomination_as_held() {
+    let w = wallet_fixture(false);
+    let denomination = w.credit(0x84, dw_coinjoin::denoms::DENOMINATIONS[4]);
+
+    let r = read(&w);
+
+    assert_eq!(r.coins.len(), 1);
+    assert_eq!(r.coins[0].outpoint, denomination);
+    assert!(r.coins[0].held);
+    assert_eq!(r.held_reason, Some(MaxHeldReason::Denomination));
+    assert_eq!(
+        core_max::plan(r, 1, None),
+        Err(MaxRefusal::CoinsHeld(MaxHeldReason::Denomination))
+    );
+}
+
 fn read(w: &Wallet) -> CoreCoins {
     w.engine.block_on(async {
         let fence = w.session.coin_fence(w.wallet).await.unwrap();
