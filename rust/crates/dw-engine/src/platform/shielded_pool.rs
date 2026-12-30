@@ -3342,6 +3342,7 @@ pub(super) async fn or_stuck(
         refused,
         ShieldedError::FundingInsufficient { .. }
             | ShieldedError::CoinsLocked
+            | ShieldedError::MaxHeld { .. }
             | ShieldedError::BelowMinimum { max: Some(_), .. }
     );
     if !coins || !session.leases.refresh_funding(wallet).await {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { commandAbsent } from "./pending";
+import { commandAbsent, coreMaxRefusal } from "./pending";
 
 describe("commands dw-app does not have yet", () => {
   it("recognises Tauri's unknown command and the fixture's", () => {
@@ -24,5 +24,30 @@ describe("integration of the shielded codes (m4 v47)", () => {
     for (const code of Object.values(SHIELDED_CODES)) expect(isAppError({ code, message: "x", data: null }), code).toBe(true);
     expect(Object.values(SHIELDED_CODES)).toContain("shielded.unrecorded_spend");
     expect(isAppError({ code: "shielded.made_up", message: "x", data: null })).toBe(false);
+  });
+});
+
+describe("Core Max held-coin reasons", () => {
+  const error = (reason: string) => ({
+    code: "credits.coins_locked",
+    message: "held",
+    data: { kind: "reason", reason },
+  });
+
+  it("keeps user locks on the locked-coins message", () => {
+    expect(coreMaxRefusal(error("userLocked"), true, String)).toContain("locked");
+  });
+
+  it("uses the reserved-coins message for reservations", () => {
+    expect(coreMaxRefusal(error("reserved"), true, String)).toContain("reserved");
+  });
+
+  it("explains mixed denominations as kept apart", () => {
+    expect(coreMaxRefusal(error("denomination"), true, String)).toContain("mixed coins");
+  });
+
+  it("explains dust and unavailable coins without blaming CoinJoin", () => {
+    expect(coreMaxRefusal(error("dust"), true, String)).toContain("protection");
+    expect(coreMaxRefusal(error("unavailable"), true, String)).toContain("unavailable");
   });
 });

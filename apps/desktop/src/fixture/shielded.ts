@@ -361,6 +361,9 @@ const drainFee = (inputs: number) => 1_000 + 148 * Math.min(inputs, SHIELD_LOCK_
  * coins together, every arriving coin taken as final, would clear `floor` (`arrivingClears`). */
 export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shielded" | "credits", floor: number, includeMixed = false) {
   if (mixerBusy(world, walletId)) raise(`${domain}.mixing_active`, "stop mixing first");
+  if (world.maxHeldReason) {
+    raise(`${domain}.coins_locked`, "held coins", { kind: "reason", reason: world.maxHeldReason });
+  }
   const w = wallet(world, walletId);
   const main = w.coins.filter((u) => u.coinjoinRounds === null && !u.coinjoinDenominated);
   const coreFinal = main.filter((u) => u.confirmations > 0 || u.instantLocked);

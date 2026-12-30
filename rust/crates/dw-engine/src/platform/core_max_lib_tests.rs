@@ -9,7 +9,7 @@ use super::super::lease::FlowOutcome;
 use super::super::lease::session_tests::{Fixture as Wallet, fixture as wallet_fixture};
 use super::*;
 use crate::WalletId;
-use crate::platform::core_max::{self, CoreCoins, MaxPlan, MaxRefusal};
+use crate::platform::core_max::{self, CoreCoins, MaxHeldReason, MaxPlan, MaxRefusal};
 use crate::platform::flows::BudgetPurpose;
 use crate::platform::platform_fund;
 use crate::platform::registration_flow::PwLib;
@@ -526,7 +526,10 @@ fn a_held_coin_refuses_max_before_any_build() {
     let held = account_0(&w)[0].0;
     let owner = crate::send::SpendOwner::Tx(dashcore::Txid::from_byte_array([0x99; 32]));
     w.session.spends.reserve(w.wallet, owner, [held]);
-    assert_eq!(max_plan(&w, Route::Shield), Err(MaxRefusal::CoinsLocked));
+    assert_eq!(
+        max_plan(&w, Route::Shield),
+        Err(MaxRefusal::CoinsHeld(MaxHeldReason::Reserved))
+    );
     w.session.spends.release(&w.wallet, owner);
     assert!(max_plan(&w, Route::Shield).is_ok(), "released, Max runs");
 }

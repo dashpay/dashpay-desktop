@@ -38,7 +38,14 @@ export function coreMaxRefusal(e: unknown, max: boolean, duffs: (d: number) => s
     case "coins_changed":
       return t("transfer.maxChanged");
     case "coins_locked":
-      return max ? t("transfer.maxLocked") : null;
+      if (!max) return null;
+      if (data?.kind === "reason") {
+        if (data.reason === "reserved") return t("transfer.shielded.error.coinsLocked");
+        if (data.reason === "dust") return t("transfer.maxDust");
+        if (data.reason === "denomination") return t("transfer.maxDenomination");
+        if (data.reason === "unavailable") return t("transfer.maxUnavailable");
+      }
+      return t("transfer.maxLocked");
     case "too_many_inputs":
       return max && data?.kind === "number" ? t("transfer.maxTooMany", { count: String(data.value) }) : null;
     case "below_minimum":

@@ -12,7 +12,7 @@ use dpp::balances::credits::CREDITS_PER_DUFF;
 use key_wallet::bip32::DerivationPath;
 
 use super::*;
-use crate::platform::core_max::{self, CoreCoins};
+use crate::platform::core_max::{self, CoreCoins, MaxHeldReason, MaxRefusal};
 use crate::platform::credits::{CoreMaxArrivalBlock, CoreMaxShort};
 use crate::platform::flows::GrantRequest;
 use crate::platform::shielded::{ShieldOutcome, ShieldQuote};
@@ -654,6 +654,154 @@ fn core_max_leaves_other_accounts() {
     assert_eq!(read.arriving_duffs, 2_000 + 7_000 + 9_000);
     assert_eq!(read.other_arriving_duffs, 16_000);
     assert_eq!(read.left_duffs, 13_000 + 14_000);
+    assert_eq!(read.held_reason, Some(MaxHeldReason::UserLocked));
+}
+
+#[test]
+fn max_reports_each_held_reason() {
+    for reason in [
+        MaxHeldReason::UserLocked,
+        MaxHeldReason::Dust,
+        MaxHeldReason::Reserved,
+        MaxHeldReason::Denomination,
+        MaxHeldReason::Unavailable,
+    ] {
+        let read = CoreCoins {
+            coins: vec![bip44(0, 2_000_000)],
+            held_reason: Some(reason),
+            ..CoreCoins::default()
+        };
+        assert_eq!(
+            core_max::plan(read, 1, None),
+            Err(MaxRefusal::CoinsHeld(reason))
+        );
+    }
+}
+
+#[test]
+fn coins_of_reports_the_hold_that_blocks_max() {
+    use crate::coins::{CoinSnapshot, WalletCoin};
+    use dashcore::{Address, TxOut};
+
+    let classify = |coin: WalletCoin, path: Option<&str>| {
+        let outpoint = coin.utxo.outpoint;
+        let account = std::collections::HashMap::from([(
+            outpoint,
+            path.map(|path| DerivationPath::from_str(path).unwrap()),
+        )]);
+        core_max::coins_of(
+            CoinSnapshot {
+                height: 200,
+                coins: vec![coin],
+                spend_unconfirmed: true,
+                excluded: Default::default(),
+                in_round: Vec::new(),
+                masternode_held: Default::default(),
+            },
+            &account,
+            &Default::default(),
+            dashcore::Network::Testnet,
+        )
+        .held_reason
+    };
+    let coin = || {
+        let address = Address::from_str("yQWsoTNJq59DqBg4Z2Qup3k3qchPaWz29n")
+            .unwrap()
+            .assume_checked();
+        let outpoint = OutPoint::new(Txid::from_byte_array([0x71; 32]), 0);
+        WalletCoin {
+            utxo: {
+                let mut utxo = key_wallet::Utxo::new(
+                    outpoint,
+                    TxOut {
+                        value: 1_000_000,
+                        script_pubkey: address.script_pubkey(),
+                    },
+                    address,
+                    100,
+                    false,
+                );
+                utxo.is_confirmed = true;
+                utxo
+            },
+            send_account: true,
+            coinjoin_account: false,
+            counted_denomination: false,
+            is_change: false,
+            block_time: None,
+            chain_locked: false,
+            foreign_incoming: true,
+            own_unconfirmed: false,
+            user_locked: false,
+            dust_locked: false,
+            reserved: false,
+            mixing_held: false,
+            coinjoin_handoff: None,
+            lock_input: false,
+            unresolved_lock: false,
+            awaiting_history: false,
+            excluded: None,
+        }
+    };
+    let mut user = coin();
+    user.user_locked = true;
+    assert_eq!(
+        classify(user, Some("m/44'/1'/0'/0/1")),
+        Some(MaxHeldReason::UserLocked)
+    );
+    let mut dust = coin();
+    dust.user_locked = true;
+    dust.dust_locked = true;
+    assert_eq!(
+        classify(dust, Some("m/44'/1'/0'/0/1")),
+        Some(MaxHeldReason::Dust)
+    );
+    let mut reserved = coin();
+    reserved.reserved = true;
+    assert_eq!(
+        classify(reserved, Some("m/44'/1'/0'/0/1")),
+        Some(MaxHeldReason::Reserved)
+    );
+    let mut reserved_and_locked = coin();
+    reserved_and_locked.reserved = true;
+    reserved_and_locked.user_locked = true;
+    assert_eq!(
+        classify(reserved_and_locked, Some("m/44'/1'/0'/0/1")),
+        Some(MaxHeldReason::Reserved)
+    );
+    let mut denomination = coin();
+    denomination.counted_denomination = true;
+    assert_eq!(
+        classify(denomination, Some("m/44'/1'/0'/0/1")),
+        Some(MaxHeldReason::Denomination)
+    );
+    assert_eq!(classify(coin(), None), Some(MaxHeldReason::Unavailable));
+    let mut unavailable = coin();
+    unavailable.excluded = Some(crate::ExclusionReason::PendingUnproven);
+    assert_eq!(
+        classify(unavailable, Some("m/44'/1'/0'/0/1")),
+        Some(MaxHeldReason::Unavailable)
+    );
+    let mut arriving = coin();
+    arriving.utxo.is_confirmed = false;
+    arriving.counted_denomination = true;
+    let read = classify(arriving, Some("m/44'/1'/0'/0/1"));
+    assert_eq!(read, None, "arriving coins do not block Max");
+}
+
+#[test]
+fn max_does_not_refuse_an_arriving_held_coin() {
+    let read = CoreCoins {
+        coins: vec![bip44(0, 2_000_000)],
+        arriving: vec![DrainCoin {
+            held: true,
+            confirmed: false,
+            ..bip44(1, 2_000_000)
+        }],
+        arriving_duffs: 2_000_000,
+        ..CoreCoins::default()
+    };
+    assert!(core_max::plan(read, 1, None).is_ok());
 }
 
 /// A CoinJoin account 0 coin (regtest) as a mixed Max reads it.

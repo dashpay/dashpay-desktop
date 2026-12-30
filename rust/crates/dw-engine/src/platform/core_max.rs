@@ -62,6 +62,39 @@ pub(crate) struct CoreCoins {
     pub arriving_duffs: u64,
     pub arriving: Vec<DrainCoin>,
     pub other_arriving_duffs: u64,
+    pub held_reason: Option<MaxHeldReason>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MaxHeldReason {
+    UserLocked,
+    Dust,
+    Reserved,
+    Denomination,
+    Unavailable,
+}
+
+impl MaxHeldReason {
+    fn priority(self) -> u8 {
+        match self {
+            Self::UserLocked => 0,
+            Self::Dust => 1,
+            Self::Reserved => 2,
+            Self::Denomination => 3,
+            Self::Unavailable => 4,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UserLocked => "userLocked",
+            Self::Dust => "dust",
+            Self::Reserved => "reserved",
+            Self::Denomination => "denomination",
+            Self::Unavailable => "unavailable",
+        }
+    }
 }
 
 /// A Core Max's plan: the coins the lock spends, their sum, its fee bound
@@ -80,7 +113,7 @@ pub(crate) struct MaxPlan {
 pub(crate) enum MaxRefusal {
     MixingActive,
     MoveRunning,
-    CoinsLocked,
+    CoinsHeld(MaxHeldReason),
     CoinsChanged,
     TooManyInputs { inputs: u64, max: u64 },
     BelowMinimum { min: u64, max: CoreMaxShort },
@@ -91,7 +124,7 @@ impl From<MaxRefusal> for ShieldedError {
         match r {
             MaxRefusal::MixingActive => Self::MixingActive,
             MaxRefusal::MoveRunning => Self::MoveRunning,
-            MaxRefusal::CoinsLocked => Self::CoinsLocked,
+            MaxRefusal::CoinsHeld(reason) => Self::MaxHeld { reason },
             MaxRefusal::CoinsChanged => Self::CoinsChanged,
             MaxRefusal::TooManyInputs { inputs, max } => Self::TooManyInputs { inputs, max },
             MaxRefusal::BelowMinimum { min, max } => Self::BelowMinimum {
@@ -107,7 +140,7 @@ impl From<MaxRefusal> for CreditsError {
         match r {
             MaxRefusal::MixingActive => Self::MixingActive,
             MaxRefusal::MoveRunning => Self::MoveRunning,
-            MaxRefusal::CoinsLocked => Self::CoinsLocked,
+            MaxRefusal::CoinsHeld(reason) => Self::MaxHeld { reason },
             MaxRefusal::CoinsChanged => Self::CoinsChanged,
             MaxRefusal::TooManyInputs { inputs, max } => Self::TooManyInputs { inputs, max },
             MaxRefusal::BelowMinimum { min, max } => Self::BelowMinimum {
@@ -158,8 +191,14 @@ pub(crate) fn plan(
     {
         return Err(MaxRefusal::CoinsChanged);
     }
-    if read.coins.iter().any(|c| c.held) {
-        return Err(MaxRefusal::CoinsLocked);
+    let held_reason = read.held_reason.or_else(|| {
+        read.coins
+            .iter()
+            .find(|coin| coin.held)
+            .map(|_| MaxHeldReason::UserLocked)
+    });
+    if let Some(reason) = held_reason {
+        return Err(MaxRefusal::CoinsHeld(reason));
     }
     // The mixed leg goes as a move of mixed coins, which batches its own
     // inputs: the cap is the lock's, on the core leg, and the fee bounds
@@ -203,7 +242,7 @@ pub(crate) fn plan(
                 None,
             ) {
                 Ok(_) => (true, None),
-                Err(MaxRefusal::CoinsLocked) => (false, Some(CoreMaxArrivalBlock::Held)),
+                Err(MaxRefusal::CoinsHeld(_)) => (false, Some(CoreMaxArrivalBlock::Held)),
                 Err(MaxRefusal::TooManyInputs { .. }) => {
                     (false, Some(CoreMaxArrivalBlock::InputCap))
                 }
@@ -293,16 +332,35 @@ pub(crate) fn coins_of(
             continue;
         }
         let path = (path.clone()).filter(|p| is_funding_address(p, network));
+        let held_reason = if c.excluded.is_some() {
+            Some(MaxHeldReason::Unavailable)
+        } else if c.reserved || c.unresolved_lock {
+            Some(MaxHeldReason::Reserved)
+        } else if c.dust_locked {
+            Some(MaxHeldReason::Dust)
+        } else if c.user_locked {
+            Some(MaxHeldReason::UserLocked)
+        } else if c.counted_denomination {
+            Some(MaxHeldReason::Denomination)
+        } else if path.is_none() {
+            Some(MaxHeldReason::Unavailable)
+        } else {
+            None
+        };
+        if fin
+            && let Some(reason) = held_reason
+            && out
+                .held_reason
+                .is_none_or(|current| reason.priority() < current.priority())
+        {
+            out.held_reason = Some(reason);
+        }
         let coin = DrainCoin {
             outpoint: utxo.outpoint,
             value,
             fully_mixed: false,
             confirmed: fin,
-            held: c.user_locked
-                || c.reserved
-                || c.unresolved_lock
-                || c.counted_denomination
-                || path.is_none(),
+            held: held_reason.is_some(),
             path: path.unwrap_or_default(),
         };
         if fin {
