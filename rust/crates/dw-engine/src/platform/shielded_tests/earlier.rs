@@ -710,7 +710,8 @@ fn admitted(fx: &Fixture, lib: &Arc<FakeShielded>, to: OrchardAddress, named: bo
     let (wallet, payee) = (fx.wallet, named.then(alice));
     run(fx, lib, move |s, lib| async move {
         let to = to.to_bech32m_string(Network::Regtest);
-        earlier::admit(&s, wallet, &*lib, &to, payee.as_ref(), &[], true).await
+        let admitted = earlier::admit(&s, wallet, &*lib, &to, payee.as_ref(), &[], true);
+        admitted.await.map(drop)
     })
     .map_err(|e| e.code())
 }
@@ -2636,6 +2637,7 @@ fn only_a_payment_to_the_same_person_counts() {
         identity: dpp::prelude::Identifier::new([0x42; 32])
             .to_string(dpp::platform_value::string_encoding::Encoding::Base58),
         username: None,
+        dash: None,
     };
     assert_eq!(elsewhere(None).len(), 0);
     assert_eq!(elsewhere(Some(bob)).len(), 0);
@@ -2713,6 +2715,7 @@ fn a_username_at_another_address_now_is_only_warned() {
                     by == By::Dash,
                 )
                 .await
+                .map(drop)
             })
             .map_err(|e| e.code())
         };
@@ -3691,6 +3694,7 @@ fn asks_of(
         identity: dpp::prelude::Identifier::new([n; 32])
             .to_string(dpp::platform_value::string_encoding::Encoding::Base58),
         username: None,
+        dash: None,
     });
     run(fx, lib, move |s, lib| async move {
         let to = to.to_bech32m_string(Network::Regtest);

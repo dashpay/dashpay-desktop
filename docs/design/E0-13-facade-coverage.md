@@ -6,6 +6,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 
 | Facade method | Source | Command(s) or exclusion |
 |---|---|---|
+| `DashPay::abandoned_payments` | dw-engine/src/platform/shielded.rs | `abandoned_payments` |
 | `DashPay::accept_request` | dw-engine/src/platform/contacts.rs | `dashpay_accept_request` |
 | `DashPay::add_token` | dw-engine/src/platform/tokens.rs | `token_add` |
 | `DashPay::answer_earlier_payment` | dw-engine/src/platform/shielded.rs | `answer_earlier_payment` |

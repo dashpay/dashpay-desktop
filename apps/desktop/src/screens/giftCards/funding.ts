@@ -307,6 +307,7 @@ export function fundedEstimate(amount: number, short: Shortfall, move: SizedMove
     change: null,
     totalSent: amount,
     leftOver: 0,
+    earlier: [],
     waitsForIncoming: false,
     spendsFullyMixed: mixed,
     fundedBy: move ? { credits: move.quote.credits, arrives, cost, ...order, grant: move.quote.grant } : { credits: null, arrives, cost, ...order, grant: null },

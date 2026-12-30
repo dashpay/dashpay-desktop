@@ -3,7 +3,7 @@ import { device } from "../../app/device";
 import { leaveFinishedFlow } from "../../app/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { errorMessage } from "../../api/errorText";
-import type { ContactDetailInfo, ContactRecipient, KnownPayee, NetworkInfo, TipKindName } from "../../api/generated/types";
+import type { AbandonedPayment, ContactDetailInfo, ContactRecipient, KnownPayee, NetworkInfo, TipKindName } from "../../api/generated/types";
 import { isAnswered, keys, useBackend, useBalance, useDexAssets, useEarlierPayments, useLockStatus, usePaymentPending, usePlatformActivity, usePlainSpendable, usePoolBalances, useShieldedStatus, useWalletDashPayInfoMap, useWallets } from "../../api/queries";
 import { txNotesKey } from "../../history/taxCategory";
 import { walletDisplayName } from "../../format/walletName";
@@ -550,8 +550,8 @@ export function Pay({
   );
   const userTo = found !== null && payable !== null && userKind?.identity === found.identity ? payable[userKind.kind] : null;
   const tip = useMemo<TipRecipient | undefined>(
-    () => (found !== null && userKind !== null && userTo ? { walletId, identity: found.identity, username: found.username, kind: userKind.kind, address: userTo } : undefined),
-    [walletId, found, userKind, userTo],
+    () => (found !== null && userKind !== null && userTo ? { walletId, identity: found.identity, username: found.username, kind: userKind.kind, address: userTo, dash: payable?.core ?? null } : undefined),
+    [walletId, found, userKind, userTo, payable?.core],
   );
   const userAddress = useMemo<AddressRecipient | null>(
     () => (tip ? { kind: "address", route: tip.kind, address: tip.address, amount: null, label: null, message: null, memo: null, username: null } : null),
@@ -743,7 +743,7 @@ export function Pay({
   // So may one from either balance to the username, or one arrived that the user thinks didn't. Until an answer says that
   // there is none (a read that failed or runs again is no answer), the wallet chooses no address of theirs but the
   // Shielded one, where Send asks of it (`useEarlier`) and the payment says that it arrived.
-  const openRead = useEarlierPayments(walletId, found && payable?.shielded ? payable.shielded : null, found && { identity: found.identity, username: found.username });
+  const openRead = useEarlierPayments(walletId, found && payable?.shielded ? payable.shielded : null, found && { identity: found.identity, username: found.username, dash: payable?.core ?? null });
   const openUnread = !!payable?.shielded && !openRead.isError && (!isAnswered(openRead) || shieldedUnknown);
   const someOpen = !!payable?.shielded && (mayStillPay || openRead.isError || shieldedStatusRead.isError || (openRead.data?.length ?? 0) > 0
     || (found !== null && shieldedRoute !== null && mayStandInTheWay(shieldedRoute, payable.shielded, found)));
@@ -984,7 +984,7 @@ export function Pay({
   // Whom the payment is to, where the page knows it: the engine looks for an earlier one to them, whichever balance
   // pays and at whichever of their addresses.
   const knownPayee = useMemo<KnownPayee | null>(
-    () => (tip ? { identity: tip.identity, shielded: publishedShielded } : contact !== null ? knownContact(contact) : null),
+    () => (tip ? { identity: tip.identity, shielded: publishedShielded, dash: tip.dash ?? null } : contact !== null ? knownContact(contact) : null),
     [tip, publishedShielded, contact],
   );
   const who: Person | undefined = tip ?? (contact !== null && payee ? { identity: contact, username: null, name: payee.payee.name } : undefined);
@@ -992,7 +992,12 @@ export function Pay({
   // `noWay`: the username can't be paid at their Shielded address, for a reason that doesn't pass by itself.
   const noWay = !!tip && (routeSource === "core" ? routeRowWhy !== null || routeQuote.isError : shieldedActive && !!shieldedRoute?.ready && !shieldedFlow.running && (shielded.why !== null || shielded.refused !== null));
   const earlierTo = (shieldedActive || routeSource === "core") && address?.route === "shielded" ? address.address : tip ? publishedShielded : null;
-  const earlier = useEarlier(walletId, earlierTo, who, noWay);
+  // The Dash addresses it pays; a person's are known by who they are.
+  const paysAddresses = JSON.stringify(who || external || card ? [] : [address?.route === "core" ? address.address : null, ...(multi ? more.map((r) => r.recipient?.address ?? null) : [])].filter((a) => a !== null));
+  const dashTo = useMemo(() => JSON.parse(paysAddresses) as string[], [paysAddresses]);
+  const [ownEarlier, setOwnEarlier] = useState<string | null>(null);
+  const own = useMemo(() => (ownEarlier === null ? undefined : JSON.parse(ownEarlier) as AbandonedPayment[]), [ownEarlier]);
+  const earlier = useEarlier(walletId, earlierTo, who, { to: dashTo, payee: knownPayee, own }, noWay);
   const acceptEarlier = earlier.warns.map((p) => p.txid);
   const [warned, setWarned] = useState<{ of: string; warns: typeof earlier.warns; go: () => void } | null>(null);
   /** Goes on to the payment's own review, once the user was warned of what may still go through. */
@@ -1119,6 +1124,10 @@ export function Pay({
   const { estimate, general: refused, notice: estimateNotice, fieldError: refusedField, fieldLine: refusedLine, ready: estimated, offer } = useEstimate(
     walletId, sendDraft, spec, spends, hold, shown, shared ? `${revision}:${fundsChoice}:${joined}:${shieldedHolds}` : revision,
   );
+  // What stands in the way of the Dash wallet's own coins is their estimate's to say (`AbandonedAsk`).
+  const ownOf = !hold && estimate.data && !(estimate.data as FundedEstimate).fundedBy ? JSON.stringify(estimate.data.earlier) : null;
+  useEffect(() => setOwnEarlier(ownOf), [ownOf]);
+  const ownRead = ownOf === ownEarlier;
   // An amount no balance pays: how much can go now and where the rest is, not what one of them holds.
   const asked = spec ? [spec.recipient, ...spec.more].reduce((sum, r) => sum + r.amount, 0) : (entered ?? 0);
   const tooMuch = !hold && estimate.isError && paymentShortfall(estimate.error, asked) !== null;
@@ -1329,7 +1338,7 @@ export function Pay({
     if (scannedSwap) return;
     // A name the link claims for the payee is said only on the form: that form is shown, not skipped.
     if (amountOrigin.current !== "link" || linkUsername !== null || estimate.isError || general !== null || amount.fiat.error || (amount.settled && amount.error)) setScanReview(false);
-    else if (phase.kind !== "editing" || started === null || watchOnly === undefined || earlier.looking) return;
+    else if (phase.kind !== "editing" || started === null || watchOnly === undefined || earlier.looking || !ownRead) return;
     else if (ready && estimate.data && spec && !hold) {
       setScanReview(false);
       review("review");
@@ -1341,7 +1350,7 @@ export function Pay({
   useEffect(() => {
     if (!reopen) return;
     if (reopen.spec !== specKey || estimate.isError || hold) setReopen(null);
-    else if (ready && !earlier.looking && estimate.dataUpdatedAt >= reopen.at) {
+    else if (ready && !earlier.looking && ownRead && estimate.dataUpdatedAt >= reopen.at) {
       setReopen(null);
       review(reopen.from ?? "review");
     }
@@ -1553,7 +1562,8 @@ export function Pay({
   const backToReview = () => {
     const asked = { of: formSays, looked: false };
     setReturning(asked);
-    void client.invalidateQueries({ queryKey: keys.earlierPaymentsOf(walletId) }).then(() => setReturning((r) => (r === asked ? { ...asked, looked: true } : r)));
+    // The estimate too: it says which of them the payment's own coins leave out.
+    void Promise.all([keys.earlierPaymentsOf(walletId), keys.abandonedPaymentsOf(walletId), [...keys.coinsAll(walletId), "estimate"]].map((queryKey) => client.invalidateQueries({ queryKey }))).then(() => setReturning((r) => (r === asked ? { ...asked, looked: true } : r)));
   };
   useEffect(() => {
     if (!returning) return;
@@ -1564,13 +1574,13 @@ export function Pay({
     if (platformPay) return earlier.looking ? undefined : (setReturning(null), reviewButton.current?.click());
     // What was refused is not what the form pays next, or not once an arrival is read: they review that themselves.
     if (returning.looked && (choosesAnew || (!by && who && earlier.arrived))) return setReturning(null);
-    if (!returning.looked || earlier.looking || (!earlier.holds && !footer.ready)) return;
+    if (!returning.looked || earlier.looking || !ownRead || (!earlier.holds && !footer.ready)) return;
     setReturning(null);
     if (earlier.holds) return;
     if (by === "review" || by === "psbt") return goReview(by);
     if (!by && coreForm && !balancePays && openedBy.current === "psbt") review("psbt");
     else form.current?.requestSubmit();
-  }, [returning, formSays, footer.problem, earlier.looking, earlier.holds, earlier.arrived, footer.ready, choosesAnew, who?.identity, platformPay]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [returning, ownRead, formSays, footer.problem, earlier.looking, earlier.holds, earlier.arrived, footer.ready, choosesAnew, who?.identity, platformPay]); // eslint-disable-line react-hooks/exhaustive-deps
   // Left meanwhile (Send may be kept behind another page): nothing opens there.
   useEffect(() => () => setReturning(null), []);
   // A phone's cards say the network and what arrives; a window says them here. A request's own amount is said in both.
@@ -2091,7 +2101,7 @@ export function Pay({
         />
       )}
       {warned && warningStands && (
-        <EarlierWarning warns={warned.warns} waits={earlier.looking} to={earlier.to} walletId={walletId} network={network} who={who} amount={earlierAmount} onGo={warned.go} onClose={() => setWarned(null)} />
+        <EarlierWarning warns={warned.warns} waits={earlier.looking || !ownRead || (coreForm && !balancePays && !footer.ready)} several={dashTo.length > 1} to={earlier.to} walletId={walletId} network={network} who={who} amount={earlierAmount} onGo={warned.go} onClose={() => setWarned(null)} />
       )}
       {duplicateAsk !== null && (
         <QuestionSheet

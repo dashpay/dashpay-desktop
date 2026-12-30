@@ -201,7 +201,7 @@ describe("payment request panel", () => {
 describe("payment request confirm sheet", () => {
   const confirm = (facts: RequestFacts, r: Bip70Request) => {
     const spec = requestSpec(r)!;
-    const estimate = { fee: 226, sizeBytes: 226, inputCount: 1, change: 1_000_000, totalSent: r.total, leftOver: 0, waitsForIncoming: false, spendsFullyMixed: false };
+    const estimate = { fee: 226, sizeBytes: 226, inputCount: 1, change: 1_000_000, totalSent: r.total, leftOver: 0, earlier: [], waitsForIncoming: false, spendsFullyMixed: false };
     const draft: DraftApi = { paymentRequest: facts, estimate: vi.fn(), open: vi.fn(), prepare: vi.fn(), broadcast: vi.fn(), abandon: vi.fn(), createUnsigned: vi.fn(), close: vi.fn() };
     return render(
       createElement(ConfirmSheet, {

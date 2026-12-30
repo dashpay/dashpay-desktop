@@ -25,14 +25,14 @@ const where = (name: string) => files.flatMap((f) => callsOf(name, readFileSync(
 
 /** The engine calls that pay somebody else, where each is made, and the argument that says whom. */
 const HANDS_OVER: Record<string, { file: string; says: string }[]> = {
-  draftSetRecipients: [{ file: "screens/pay/useDraft.ts", says: "spec.payee, accept" }],
+  draftSetRecipients: [{ file: "screens/pay/useDraft.ts", says: "spec.payee, giftOrderId === undefined ? accept : null" }],
   draftSetContactRecipient: [{ file: "screens/pay/useDraft.ts", says: "spec.payee ?? knownContact(r.contact), accept" }],
   contactPay: [{ file: "screens/pay/fromBalance.ts", says: "payee: knownContact(this.contact), acceptEarlier }" }],
   platformSend: [{ file: "platform/send.ts", says: "payee, acceptEarlier" }],
-  shieldPayment: [{ file: "screens/pay/sendRouteFlow.ts", says: "tip ? { identity: tip.identity, username: tip.username } : null, acceptEarlier" }],
-  shieldedSend: [{ file: "shielded/flow.ts", says: "r.tip ? { identity: r.tip.identity, username: r.tip.username } : null, r.acceptEarlier ?? []" }],
+  shieldPayment: [{ file: "screens/pay/sendRouteFlow.ts", says: "tip ? shieldPayee(tip) : null, acceptEarlier" }],
+  shieldedSend: [{ file: "shielded/flow.ts", says: "r.tip ? shieldPayee(r.tip) : null, r.acceptEarlier ?? []" }],
   // The flow refuses one to a username before it asks for an approval.
-  sendRouteStart: [{ file: "screens/pay/sendRouteFlow.ts", says: "quote.recipient" }],
+  sendRouteStart: [{ file: "screens/pay/sendRouteFlow.ts", says: "confirmUnrecorded, acceptEarlier" }],
 };
 
 /** Who a draft pays, by the page that makes it. */

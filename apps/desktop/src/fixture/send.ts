@@ -13,7 +13,7 @@ import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import { mainUsername } from "./dashpay";
 import { EXP, experimentalOverride } from "../settings/experimental";
 import { abandonFee } from "./shared";
-import { admitPayee, newShieldedAddress } from "./shielded";
+import { abandonedOf, admitPayee, newShieldedAddress } from "./shielded";
 import { BASE58, FIXTURE_NOW, makeIds, prng, secs, TIP, txDetails, type HistoryVariant } from "./wallet";
 
 /** Where the fixture keeps a wallet's Home figures (the app's database stands in): per network and wallet. */
@@ -67,7 +67,7 @@ interface Draft {
   contact: ContactRecipient | null;
   /** Whom the first recipient is, and the earlier payments to them that the user was warned of. */
   payee?: KnownPayee | null;
-  acceptEarlier?: string[];
+  acceptEarlier?: string[] | null;
   source: CoinSource;
   fee: FeeMode;
   change: ChangePolicy;
@@ -78,6 +78,9 @@ interface Draft {
   /** dw-engine `TxDraft::small_change_to_fee`: a gift card payment's draft. */
   smallChangeToFee?: boolean;
 }
+
+const payees = (d: Draft): string[] => (d.contact ? [] : d.recipients.map((r) => r.address));
+const spentBy = (inputs: readonly { outpoint: OutPoint }[]): string[] => inputs.map((u) => `${u.outpoint.txid}:${u.outpoint.vout}`);
 
 interface Prepared {
   draft: number;
@@ -90,7 +93,19 @@ interface Prepared {
   handedOver: boolean;
 }
 
+/** A payment the user abandoned that can still confirm, or has (`arrived`): to an address, `identity`'s where it was a person's. */
+export interface FixtureAbandoned {
+  txid: string;
+  duffs: number | null;
+  to: string;
+  identity?: string;
+  arrived?: boolean;
+  /** The coin (`txid:vout`) it spends: a new payment that spends it too can't go beside it. */
+  coin?: string;
+}
+
 export interface SendWorld {
+  abandoned?: FixtureAbandoned[];
   drafts: Record<number, Draft>;
   prepared: Record<number, Prepared>;
   /** The last draft or prepared handle issued. */
@@ -469,7 +484,7 @@ function pickCoins(world: World, wallet: FixtureWallet, coins: Utxo[], source: C
   }
 }
 
-interface Built extends TxEstimate {
+interface Built extends Omit<TxEstimate, "earlier"> {
   inputs: Utxo[];
   /** What each recipient receives, in order (plan.rs: subtract-fee payers split the fee equally,
    * the first of them paying the remainder). */
@@ -993,14 +1008,14 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
     draft_estimate: ({ draft }, { world }) => {
       const d = draftOf(world, draft);
       if (d.contact) checkContact(world, d.walletId, d.contact, "draft");
-      const { inputs: _, amounts: __, ...estimate } = build(world, wallet(world, d.walletId), d);
-      return estimate;
+      const { inputs, amounts: __, ...estimate } = build(world, wallet(world, d.walletId), d);
+      return { ...estimate, earlier: d.acceptEarlier === null ? [] : abandonedOf(world, payees(d), d.payee, spentBy(inputs)) };
     },
     // dash-qt "Create Unsigned" (QT-077): the draft's plan as a PSBT the PSBT tab can analyze,
     // sign and broadcast (tools.ts); nothing is signed or reserved.
     draft_create_unsigned: ({ draft }, { world }) => {
       const d = draftOf(world, draft);
-      admitPayee(world, d.payee, d.acceptEarlier);
+      if (d.acceptEarlier !== null) admitPayee(world, d.payee, d.acceptEarlier, payees(d));
       const w = wallet(world, d.walletId);
       const built = build(world, w, d);
       const change = d.change.kind === "address" ? d.change.address : receiveAddress(w, 2000 + draft, null).address;
@@ -1035,8 +1050,8 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
       if (w.summary.watchOnly) throw fail("send.watch_only", "the wallet has no keys");
       if (d.contact) checkContact(world, d.walletId, d.contact, "prepare");
       refuseRescan(world);
-      admitPayee(world, d.payee, d.acceptEarlier);
       const built = build(world, w, d);
+      if (d.acceptEarlier !== null) admitPayee(world, d.payee, d.acceptEarlier, payees(d), spentBy(built.inputs));
       const h = world.send.handles + 1;
       const recipient = d.recipients[0];
       const changeAddress = d.change.kind === "address" ? d.change.address : receiveAddress(w, 1000 + h, null).address;

@@ -19,12 +19,13 @@ import { PinGone, useBiometricKey } from "../../components/passphrase";
 import { useCompact } from "../../app/layout";
 import { TipChanged, TipPending, tipName, verifyTip, type TipRecipient } from "../../dashpay/tips";
 import { refusedForEarlier } from "../../shielded/flow";
+import { SHIELDED_CODES } from "../../api/pending";
 import { arrivedAfterAll } from "./ArrivalSeen";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hasCode, isAppError } from "../../api/backend";
 import { refusedWhileLocked } from "../../api/lockGate";
-import type { AuthGrant, CredentialSpec, NetworkInfo, PaymentTarget } from "../../api/generated/types";
+import type { AppError, AuthGrant, CredentialSpec, NetworkInfo, PaymentTarget } from "../../api/generated/types";
 import { keys, useBackend, useDeviceApproval, useLockStatus, usePaymentAuthentication, useQuickUnlockPolicy, useUtxos, useWallets } from "../../api/queries";
 import { shownSync } from "../../api/syncDisplay";
 import { CaptureGuard, navigate, useUi } from "../../app/ui";
@@ -696,6 +697,7 @@ export function ConfirmSheet({
   const lookAgain = () => {
     void client.invalidateQueries({ queryKey: keys.shieldedAll });
     void client.invalidateQueries({ queryKey: keys.earlierPaymentsOf(walletId) });
+    void client.invalidateQueries({ queryKey: keys.abandonedPaymentsOf(walletId) });
     void client.invalidateQueries({ queryKey: keys.sendRoutes(walletId) });
   };
   /** An earlier payment to them is in its way: said, and Review asks of it. */
@@ -913,11 +915,19 @@ export function ConfirmSheet({
       attempt.outcome({ ...o, text: `${accepted ? `${accepted} ` : ""}${o.text}${movedNote(e, moved, o.text)}`, ...(moved && { moved: true }) });
     };
 
-    if (spec.payee) {
+    /** The same check of a payment to addresses alone, which another balance helps to pay. */
+    const noneAbandoned = async (accepted: string[]) => {
+      const to = [spec.recipient, ...spec.more].flatMap((r) => (isContact(r) ? [] : [r.address]));
+      const one = (await b.abandonedPayments(walletId, to, null)).find((p) => p.arrived || !accepted.includes(p.txid));
+      if (one) throw { code: one.arrived ? SHIELDED_CODES.earlierArrived : SHIELDED_CODES.earlierOpen, message: "an earlier payment to them", data: { kind: "txid", txid: one.txid } } satisfies AppError;
+    };
+
+    if (spec.payee || (funding && spec.acceptEarlier)) {
       try {
         if (tip) await verifyTip(b, walletId, tip, isContact(spec.recipient) ? "" : spec.recipient.address);
         // Before anything moves for it: the payment itself is refused for the same, but later.
-        await b.checkPayee(walletId, spec.payee, spec.acceptEarlier ?? []);
+        if (spec.payee) await b.checkPayee(walletId, spec.payee, spec.acceptEarlier ?? []);
+        else await noneAbandoned(spec.acceptEarlier ?? []);
       } catch (e) {
         if (grant) void b.revokeGrant(grant.id).catch(() => null);
         if (moveGrant) void b.revokeGrant(moveGrant.id).catch(() => null);
@@ -1064,6 +1074,8 @@ export function ConfirmSheet({
       const note = draft.sentNote?.(prepared.handle);
       attempt.outcome({ kind: "sent", txid, ...sent, ...note });
     } catch (e) {
+      // It looked once more at the last moment, and let the payment go.
+      if (refusedForEarlier(e)) return earlierInTheWay(e);
       // "Not sent" only when the engine released it, held it back before its hand-off, or the
       // window locked before it was asked (then it is abandoned here); nothing else is abandoned
       // after a broadcast.

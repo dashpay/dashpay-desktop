@@ -578,7 +578,7 @@ describe("the Shielded estimate beside a contact payment", () => {
     const contactPay = vi.fn((..._: unknown[]) => Promise.resolve({} as never));
     const flow = new ContactPayFlow({ ...fakeVault({ encrypted: false }).api, ...noContactReads, contactPay: contactPay as never, platformActivity: vi.fn(() => Promise.resolve([])) }, WALLET_A, "me", "bob");
     await flow.pay(QUOTE, null, ["warned"]);
-    expect(contactPay.mock.calls[0][3]).toMatchObject({ payee: { identity: "bob", shielded: null }, acceptEarlier: ["warned"] });
+    expect(contactPay.mock.calls[0][3]).toMatchObject({ payee: { identity: "bob", shielded: null, dash: null }, acceptEarlier: ["warned"] });
   });
 
   it("drops it once a payment from Shielded runs; a payment from Platform keeps it", async () => {

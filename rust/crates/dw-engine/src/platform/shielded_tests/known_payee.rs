@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use super::super::abandoned_payment;
 use super::super::earlier_payment::{self as earlier, Admitted, KnownPayee, LOOK, Payee};
 use super::super::shielded::{EarlierState, PaymentArrival, ShieldOutcome};
 use super::earlier::{
@@ -27,6 +28,7 @@ fn known(published: bool, accepted: &[OutPoint]) -> To {
         payee: KnownPayee {
             identity: alice().identity,
             shielded: published.then(|| stranger().to_bech32m_string(Network::Regtest)),
+            dash: None,
         },
         accept_earlier: accepted.iter().map(|at| at.txid.to_string()).collect(),
     }
@@ -267,7 +269,9 @@ fn a_record_that_is_not_read_is_no_answer() {
     assert_eq!(admit(), Err("shielded.earlier_unchecked"));
     assert_eq!(listed(&fx, &lib), Err("shielded.earlier_unchecked"));
     let shielded = run(&fx, &lib, move |s, lib| async move {
-        earlier::admit(&s, wallet, &*lib, &to, Some(&alice()), &[], true).await
+        let payee = alice();
+        let admitted = earlier::admit(&s, wallet, &*lib, &to, Some(&payee), &[], true);
+        admitted.await.map(drop)
     });
     assert!(shielded.is_err());
 }
@@ -516,5 +520,27 @@ fn a_payment_beside_one_being_made_waits_for_its_result() {
             hold.release.notify_one();
             fx.engine.block_on(&mut first).unwrap().unwrap();
         }
+    }
+}
+
+/// An abandoned payment to them at a Dash address stands in the way at their
+/// Shielded one too, from either balance.
+#[test]
+fn an_abandoned_payment_stands_in_the_way_from_either_balance() {
+    for by in BOTH {
+        let fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
+        let left = fx.engine.block_on(async move {
+            let key = dashcore::PublicKey::from_slice(&[2; 33]).unwrap();
+            let to = Address::p2pkh(&key, Network::Regtest);
+            abandoned_payment::left(&s, wallet, &alice().identity, &to, 7_000).await
+        });
+        assert_eq!(standing(&fx, &lib, true), [(left, EarlierState::Warn)]);
+        assert_eq!(standing(&fx, &lib, false), [], "the address alone");
+        let open = Err("shielded.earlier_open");
+        assert_eq!(pay(&fx, &lib, by, true, &[]), open, "{by:?}");
+        pay(&fx, &lib, by, true, &[OutPoint::new(left, 0)]).unwrap();
+        assert_eq!(standing(&fx, &lib, true), [], "{by:?}: it went past");
     }
 }

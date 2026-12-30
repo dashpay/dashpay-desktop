@@ -78,6 +78,7 @@ fn plan(own: &str) -> RoutePlan {
         step1_fee_credits: "1000000".into(),
         step1_expected_duffs: EXPECTED,
         auto: true,
+        accept_earlier: Vec::new(),
     }
 }
 
@@ -2904,4 +2905,47 @@ fn a_payment_being_sent_keeps_the_sync_on_through_a_lock_and_past_its_time() {
         assert!(sent(&outcome, &record.id), "{outcome:?}");
         assert!(f.hold(), "sent, locks {locks}");
     }
+}
+
+/// An abandoned payment to the recipient asks once, before anything moves.
+#[test]
+fn a_route_starts_past_the_question_about_an_abandoned_payment() {
+    let f = fixture(false);
+    let (s, w) = (Arc::clone(&f.session), f.wallet);
+    let to = crate::send::l1_address(FOREIGN, dashcore::Network::Regtest).unwrap();
+    let left = (f.engine).block_on(async move {
+        crate::platform::abandoned_payment::left(&s, w, "", &to, AMOUNT).await
+    });
+    let begin = |accepted: Vec<String>| {
+        let plan = RoutePlan {
+            accept_earlier: accepted,
+            ..plan(&f.own_address())
+        };
+        f.engine
+            .block_on(f.session.route_begin(f.wallet, plan, &HashMap::new()))
+    };
+    let refused = begin(Vec::new());
+    assert!(
+        matches!(&refused, Err(EngineError::Contact(e)) if e.code() == "shielded.earlier_open"),
+        "{refused:?}"
+    );
+    let records = || {
+        f.engine
+            .block_on(f.session.route_records(f.wallet))
+            .unwrap()
+    };
+    assert!(records().is_empty());
+    let (record, running) = begin(vec![left.to_string()]).unwrap();
+    assert_eq!(records().len(), 1);
+    let dp = f.session.dashpay(f.wallet);
+    let asks = || {
+        let listed = dp.abandoned_payments(vec![FOREIGN.into()], None);
+        f.engine.block_on(listed).unwrap().len()
+    };
+    f.note(&record.id, RouteStep1::Sent { reference: None });
+    drop(running);
+    f.credit_at(&record.own_address, 40, EXPECTED, true);
+    assert_eq!(asks(), 1, "the recipient is not paid yet");
+    f.finish(&record.id).unwrap();
+    assert_eq!(asks(), 0);
 }

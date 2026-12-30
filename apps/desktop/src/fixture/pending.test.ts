@@ -886,7 +886,7 @@ describe("fixture Core Max of coins still arriving", () => {
 it("checkPayee answers nothing, as a payment that may go does, and refuses one that may not", async () => {
   clearMocks();
   fixture = installFixture({ scenario: "dashpay-registered" });
-  const payee = { identity: "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF", shielded: null };
+  const payee = { identity: "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF", shielded: null, dash: null };
   const wallet = fixture.world.wallets[0].summary.walletId;
   expect(await backend.checkPayee(wallet, payee, [])).toBeNull();
   const pool = fixture.world.pending.shielded!;

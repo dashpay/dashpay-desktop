@@ -124,7 +124,7 @@ pub(crate) async fn pay_gated(
         call.payee.as_ref(),
         &call.accept_earlier,
     )?;
-    admit_under_lock(session, wallet, lib, &payee).await?;
+    let admitted = admit_under_lock(session, wallet, lib, &payee).await?;
     pool::confirm_unrecorded(session, wallet, call.confirm_unrecorded).await?;
     pool::unshield_plan(lib, call.credits).await?;
     let quoting = (call.credits, Quoting::Withdraw(None));
@@ -183,7 +183,7 @@ pub(crate) async fn pay_gated(
         .as_ref()
         .is_ok_and(|paid| paid.state == PayoutState::Sent)
     {
-        payee_paid(session, wallet, payee.accepted()).await;
+        payee_paid(session, wallet, payee.accepted(), &admitted.on_record()).await;
     }
     settled
 }

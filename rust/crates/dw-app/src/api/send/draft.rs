@@ -185,6 +185,41 @@ pub struct TxEstimate {
     pub waits_for_incoming: bool,
     /// It would spend a fully mixed CoinJoin denomination.
     pub spends_fully_mixed: bool,
+    /// The abandoned payments to its recipients that may still go through
+    /// beside it, or arrived and are to be told (`acceptEarlier`).
+    pub earlier: Vec<AbandonedPayment>,
+}
+
+/// An abandoned payment to a recipient of a new one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AbandonedPayment {
+    pub txid: String,
+    /// What it pays them, `null` where that is not known.
+    pub duffs: Option<u64>,
+    /// The recipient's address that it pays; `null` where it is to another one
+    /// of the contact's or username's.
+    pub to: Option<String>,
+    /// It confirmed after all: the new one waits until the user saw that
+    /// (`answerEarlierPayment`).
+    pub arrived: bool,
+}
+
+impl From<dw_engine::platform::AbandonedPayment> for AbandonedPayment {
+    fn from(p: dw_engine::platform::AbandonedPayment) -> Self {
+        let dw_engine::platform::AbandonedPayment {
+            txid,
+            duffs,
+            to,
+            arrived,
+        } = p;
+        Self {
+            txid,
+            duffs,
+            to,
+            arrived,
+        }
+    }
 }
 
 impl From<EngineTxEstimate> for TxEstimate {
@@ -198,6 +233,7 @@ impl From<EngineTxEstimate> for TxEstimate {
             left_over,
             waits_for_incoming,
             spends_fully_mixed,
+            earlier,
         } = e;
         TxEstimate {
             fee,
@@ -208,6 +244,7 @@ impl From<EngineTxEstimate> for TxEstimate {
             left_over,
             waits_for_incoming,
             spends_fully_mixed,
+            earlier: earlier.into_iter().map(Into::into).collect(),
         }
     }
 }

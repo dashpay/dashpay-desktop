@@ -1,0 +1,253 @@
+import { expect, test, type Page } from "@playwright/test";
+import { IDENTITY } from "../src/fixture/dashpay";
+import { authorize, fixtureUrl, openPaySection } from "./helpers";
+import { PAYEE as SECOND } from "./wallet";
+import { dashWalletHolds, landed, made, pick, REACHED } from "./sendFunds";
+
+// A payment the user abandoned can still confirm, so a new one to the same address or person warns of it, whichever
+// balance pays (EarlierPayment.tsx). One that spends a coin of the abandoned one can't go beside it, and warns of nothing.
+
+const PAYEE = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
+const PAID = ["contact_pay", "platform_send", "unshield_to_core", "draft_broadcast", "shielded_send", "shield_payment", "send_route_start"];
+const TXID = "ab".repeat(32);
+const review = (page: Page) => page.getByTestId("pay-continue");
+const reviews = (page: Page) => review(page).and(page.locator(":enabled")).click();
+const warning = (page: Page) => page.getByTestId("earlier-warning-text");
+
+type Abandoned = { txid?: string; duffs?: number | null; to?: string; who?: "mallory" | "bob"; arrived?: boolean; coin?: "first" };
+
+async function abandoned(page: Page, ...all: Abandoned[]) {
+  await page.evaluate(
+    ({ all, txid, payee, identities }) => {
+      const f = window.__dwFixture!;
+      const w = f.world.wallets[0];
+      const first = w.coins.find((c) => c.spendable)!.outpoint;
+      f.world.send.abandoned = all.map((a) => ({ txid: a.txid ?? txid, duffs: a.duffs === undefined ? 50_000_000 : a.duffs, to: a.to ?? payee, ...(a.who && { identity: identities[a.who] }), ...(a.arrived && { arrived: true }), ...(a.coin && { coin: `${first.txid}:${first.vout}` }) }));
+      f.emit({ kind: "historyChanged", network: f.world.launch.network.dirName, walletId: w.summary.walletId, txids: [] });
+    },
+    { all, txid: TXID, payee: PAYEE, identities: { mallory: IDENTITY.mallory, bob: IDENTITY.bob } },
+  );
+}
+
+async function open(page: Page, duffs = 500_000_000) {
+  await page.goto(fixtureUrl("dashpay-registered", "light"));
+  await page.getByTestId("hero").waitFor();
+  await dashWalletHolds(page, duffs);
+}
+
+async function toAddress(page: Page, amount: string, source: "auto" | "core" | "shielded" = "core") {
+  await page.getByTestId("shortcut-send").click();
+  await page.getByTestId("pay-address").fill(PAYEE);
+  await pick(page, source);
+  await page.getByTestId("pay-amount").fill(amount);
+}
+
+const confirms = async (page: Page) => {
+  await page.getByTestId("pay-confirm-passphrase").fill("demo");
+  await page.getByTestId("pay-confirm-send").click();
+};
+
+test("an abandoned payment to the same address is warned of, and only Send anyway goes on", async ({ page }) => {
+  await open(page);
+  await abandoned(page, {});
+  await toAddress(page, "0.01");
+  await reviews(page);
+  await expect(warning(page)).toHaveText(/^Your earlier payment of 0\.50 tDASH to this address may still go through\. If you pay again, the recipient could get both\.$/);
+  await page.getByTestId("earlier-back").click();
+  expect(await made(page, PAID)).toEqual([]);
+  await reviews(page);
+  await page.getByTestId("earlier-go").click();
+  await confirms(page);
+  await expect(page.getByTestId("pay-result-sent")).toBeVisible();
+});
+
+test("one that this payment takes the coin of is not warned of", async ({ page }) => {
+  await open(page);
+  await abandoned(page, { coin: "first" });
+  await toAddress(page, "0.01");
+  await reviews(page);
+  await expect(page.getByTestId("pay-confirm")).toBeVisible();
+  await expect(warning(page)).toHaveCount(0);
+  await confirms(page);
+  await expect(page.getByTestId("pay-result-sent")).toBeVisible();
+});
+
+for (const [source, amount] of [["auto", "0.01"], ["shielded", "0.01"], ["auto", "2"]] as const)
+  test(`the Shielded balance pays the address too (${source}, ${amount}): its coins are others, so it warns`, async ({ page }) => {
+    await open(page, amount === "2" ? 100_000_000 : undefined);
+    await abandoned(page, { coin: "first" });
+    await toAddress(page, amount, source);
+    await reviews(page);
+    await expect(warning(page)).toContainText("may still go through");
+    expect(await made(page, PAID)).toEqual([]);
+    await page.getByTestId("earlier-go").click();
+    if (amount === "2") await confirms(page);
+    else await authorize(page, page.getByTestId("pay-route-go"));
+    await expect.poll(async () => (await made(page, PAID)).length).toBeGreaterThan(0);
+  });
+
+test("one abandoned behind the review stops a payment both balances make before anything moves", async ({ page }) => {
+  await open(page, 100_000_000);
+  await toAddress(page, "2", "auto");
+  await reviews(page);
+  await page.evaluate(({ txid, to }) => void (window.__dwFixture!.world.send.abandoned = [{ txid, duffs: 50_000_000, to }]), { txid: TXID, to: PAYEE });
+  await confirms(page);
+  await expect(page.getByTestId("pay-result-text")).toHaveText("An earlier payment may still go through. Review this payment again before sending.");
+  expect(await made(page, PAID)).toEqual([]);
+  await page.getByTestId("pay-result-review").click();
+  await expect(warning(page)).toContainText("may still go through");
+});
+
+test("one abandoned behind the review of the Dash wallet alone is warned of on the way back", async ({ page }) => {
+  await open(page);
+  await toAddress(page, "0.01");
+  await reviews(page);
+  await page.evaluate(({ txid, to }) => void (window.__dwFixture!.world.send.abandoned = [{ txid, duffs: 50_000_000, to }]), { txid: TXID, to: PAYEE });
+  await confirms(page);
+  await expect(page.getByTestId("pay-result-text")).toHaveText("An earlier payment may still go through. Review this payment again before sending.");
+  await page.getByTestId("pay-result-review").click();
+  await expect(warning(page)).toContainText("may still go through");
+  await page.getByTestId("earlier-go").click();
+  await expect(warning(page)).toHaveCount(0);
+  await confirms(page);
+  await expect(page.getByTestId("pay-result-sent")).toBeVisible();
+});
+
+test("one more abandoned once Send anyway was pressed is warned of too", async ({ page }) => {
+  await open(page);
+  await abandoned(page, {});
+  await toAddress(page, "0.01");
+  await reviews(page);
+  await expect(warning(page)).toBeVisible();
+  const estimate = await page.evaluateHandle(() => window.__dwFixture!.hold("draft_estimate", undefined, true));
+  await abandoned(page, {}, { txid: "cd".repeat(32) });
+  await page.getByTestId("earlier-go").click();
+  await page.waitForTimeout(300);
+  await expect(page.getByTestId("pay-confirm")).toHaveCount(0);
+  await estimate.evaluate((go) => go());
+  await reviews(page);
+  await expect(warning(page)).toContainText("2 earlier payments");
+  expect(await made(page, PAID)).toEqual([]);
+});
+
+test("one abandoned while the missing part moves stops the payment, and the result says where that Dash is", async ({ page }) => {
+  await open(page, 100_000_000);
+  await toAddress(page, "2", "auto");
+  await reviews(page);
+  await confirms(page);
+  await expect.poll(() => made(page, PAID)).toEqual(["unshield_to_core"]);
+  await page.evaluate(({ txid, to }) => void (window.__dwFixture!.world.send.abandoned = [{ txid, duffs: 50_000_000, to }]), { txid: TXID, to: PAYEE });
+  await landed(page);
+  await expect(page.getByTestId("pay-result-text")).toContainText("An earlier payment may still go through.", { timeout: REACHED });
+  await expect(page.getByTestId("pay-result-text")).toContainText("What moved from your Shielded balance is in your Dash wallet now");
+  expect(await made(page, PAID)).toEqual(["unshield_to_core"]);
+});
+
+const hold = (page: Page, all = true) => page.evaluateHandle((all) => window.__dwFixture!.hold("abandoned_payments", undefined, all), all);
+const checking = (page: Page) => expect(page.getByTestId("earlier-payment")).toHaveText("Checking your earlier payment…");
+
+test("Review waits until the abandoned payments are read, also when they are read again, and says where they can't be", async ({ page }) => {
+  await open(page);
+  const first = await hold(page);
+  await toAddress(page, "0.01");
+  await checking(page);
+  await expect(review(page)).toBeDisabled();
+  await first.evaluate((go) => go());
+  await expect(review(page)).toBeEnabled();
+  const again = await hold(page);
+  await abandoned(page);
+  await checking(page);
+  await expect(review(page)).toBeDisabled();
+  await again.evaluate((go) => go());
+  await expect(review(page)).toBeEnabled();
+  await page.evaluate(() => window.__dwFixture!.fail("abandoned_payments", "feature"));
+  await abandoned(page, {});
+  await expect(page.getByTestId("earlier-text")).toHaveText("Couldn't check the earlier payment just now. Try again.");
+  await expect(review(page)).toBeDisabled();
+  await page.evaluate(() => window.__dwFixture!.fail("abandoned_payments", null));
+  await page.getByTestId("earlier-again").click();
+  await reviews(page);
+  await expect(warning(page)).toContainText("may still go through");
+  expect(await made(page, PAID)).toEqual([]);
+});
+
+test("an answer about abandoned payments that comes late takes no newer one's place", async ({ page }) => {
+  await open(page);
+  await toAddress(page, "0.01");
+  await expect(review(page)).toBeEnabled();
+  const older = await hold(page, false);
+  await abandoned(page);
+  await checking(page);
+  await abandoned(page, {});
+  await reviews(page);
+  await expect(warning(page)).toContainText("may still go through");
+  await older.evaluate((go) => go());
+  await page.waitForTimeout(700);
+  await expect(warning(page)).toContainText("may still go through");
+  await expect(page.getByTestId("earlier-go")).toBeEnabled();
+});
+
+test("one abandoned behind the form is warned of once the coins it could share are read anew", async ({ page }) => {
+  await open(page);
+  await toAddress(page, "0.01");
+  await expect(review(page)).toBeEnabled();
+  const estimate = await page.evaluateHandle(() => window.__dwFixture!.hold("draft_estimate", undefined, true));
+  await abandoned(page, {});
+  await expect(review(page)).toBeDisabled();
+  await page.waitForTimeout(700);
+  await expect(review(page)).toBeDisabled();
+  await estimate.evaluate((go) => go());
+  await reviews(page);
+  await expect(warning(page)).toContainText("may still go through");
+});
+
+test("one that confirmed after all is told, and the next payment goes", async ({ page }) => {
+  await open(page);
+  await abandoned(page, { arrived: true });
+  await toAddress(page, "0.01");
+  await reviews(page);
+  await confirms(page);
+  await expect(page.getByTestId("pay-result-text")).toHaveText("Your earlier payment arrived after all, so this one wasn't sent.");
+  await page.getByTestId("pay-result-review").click();
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.send.abandoned!.length)).toBe(0);
+  await expect(page.getByTestId("pay-confirm")).toBeVisible();
+  await confirms(page);
+  await expect(page.getByTestId("pay-result-sent")).toBeVisible();
+});
+
+test("a username and a contact are warned by name, at whichever address it was paid", async ({ page }) => {
+  await open(page);
+  await abandoned(page, { who: "mallory", to: SECOND }, { who: "bob", to: SECOND, txid: "cd".repeat(32), duffs: null });
+  await page.getByTestId("shortcut-send").click();
+  await page.getByRole("combobox", { name: "Send to" }).fill(`dashpay://user?id=${IDENTITY.mallory}&username=mallory`);
+  await expect(page.getByTestId("pay-recipient-note")).toBeVisible();
+  await pick(page, "core");
+  await page.getByTestId("pay-amount").fill("0.01");
+  await reviews(page);
+  await expect(warning(page)).toHaveText(/^Your earlier payment of 0\.50 tDASH to @mallory may still go through\./);
+  await page.getByTestId("earlier-back").click();
+  await page.getByRole("button", { name: "Clear recipient" }).click();
+  await page.getByTestId("pay-contacts").click();
+  await page.getByTestId("pay-frequent-chip").filter({ hasText: "Bob" }).first().click();
+  await pick(page, "core");
+  await page.getByTestId("pay-amount").fill("0.01");
+  await reviews(page);
+  await expect(warning(page)).toHaveText(/^An earlier payment to Bob.* may still go through\. If you pay again, they could get both\.$/);
+});
+
+test("of several recipients, each one paid before is named", async ({ page }) => {
+  await open(page);
+  await abandoned(page, {}, { to: SECOND, txid: "cd".repeat(32), duffs: 10_000_000 }, { to: SECOND, txid: "ef".repeat(32), duffs: 20_000_000 });
+  await toAddress(page, "0.01");
+  await openPaySection(page, "pay-more-options");
+  await page.getByTestId("pay-add-recipient").click();
+  await page.getByTestId("pay-more-2-address").fill(SECOND);
+  await page.getByTestId("pay-more-2-amount").fill("0.02");
+  await reviews(page);
+  await expect(warning(page)).toHaveCount(2);
+  await expect(warning(page).nth(0)).toHaveText(/^Your earlier payment of 0\.50 tDASH to yNPbcFfa…\w+ may still go through\./);
+  await expect(warning(page).nth(1)).toHaveText(/^Your 2 earlier payments to yXdjeVZq…\w+ may still go through\. If you pay again, they could get all of them\.$/);
+  await page.getByTestId("earlier-go").click();
+  await confirms(page);
+  await expect(page.getByTestId("pay-result-sent")).toBeVisible();
+});

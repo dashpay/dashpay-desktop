@@ -4,8 +4,8 @@
 import { mark } from "../app/startup";
 import { effectiveDashPayStatus, settleCreatedWallet } from "../app/createdWallet";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { onlineManager, queryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient, type QueryKey, hashKey, partialMatchKey } from "@tanstack/react-query";
-import type { GiftCardPayment, ShieldedMost, ShieldedSpendKind, SendRouteSource, SendRouteView, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldPayee, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
+import { type UseQueryResult, onlineManager, queryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient, type QueryKey, hashKey, partialMatchKey } from "@tanstack/react-query";
+import type { KnownPayee, GiftCardPayment, ShieldedMost, ShieldedSpendKind, SendRouteSource, SendRouteView, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldPayee, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
 import type { Backend } from "./backend";
 import type { GrantPurposeSpec, OutPoint, SyncWait } from "./generated/types";
 import { freshLockStatus, lockGeneration, seedLockStatus } from "./lockGate";
@@ -80,6 +80,7 @@ export const keys = {
   shieldedMost: (walletId: string, kind: string) => ["dashpay", "shielded", "most", walletId, kind] as const,
   shieldedMoves: (walletId: string) => ["dashpay", "shielded", "moves", walletId] as const,
   // Not under "dashpay": a look may ask the network, which not every signal must repeat.
+  abandonedPaymentsOf: (walletId: string) => ["abandonedPayments", walletId] as const,
   earlierPaymentsOf: (walletId: string) => ["earlierPayments", walletId] as const,
   earlierPayments: (walletId: string, to: string, identity: string | null, open: string) => ["earlierPayments", walletId, to, identity, open] as const,
   unfinishedTransfers: (walletId: string) => ["dashpay", "unfinished", walletId] as const,
@@ -629,8 +630,21 @@ export function useEarlierPayments(walletId: string, to: string | null, payee: S
   });
 }
 
+/** The abandoned payments that stand between the user and a new one to the Dash addresses `to`, or to `payee`. */
+export function useAbandonedPayments(walletId: string, to: readonly string[], payee: KnownPayee | null) {
+  const b = useBackend();
+  return useQuery({
+    queryKey: [...keys.abandonedPaymentsOf(walletId), to, payee],
+    queryFn: () => b.abandonedPayments(walletId, [...to], payee),
+    enabled: to.length > 0 || payee !== null,
+    retry: false,
+    gcTime: 0,
+    staleTime: 0,
+  });
+}
+
 /** Whether what `read` holds is its last look's answer: not once that failed, nor while one runs, also again. */
-export const isAnswered = (read: Pick<ReturnType<typeof useEarlierPayments>, "isSuccess" | "isFetching" | "isPlaceholderData">): boolean =>
+export const isAnswered = (read: Pick<UseQueryResult, "isSuccess" | "isFetching" | "isPlaceholderData">): boolean =>
   read.isSuccess && !read.isFetching && !read.isPlaceholderData;
 
 /** The latest Shielded sync read of each kind and wallet, with when it was taken (ms): a read answered

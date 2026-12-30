@@ -4342,7 +4342,7 @@ fn send_routes_over_ipc() {
     for source in ["platform", "shielded"] {
         let refused = demo.err(
             "send_route_start",
-            json!({ "walletId": wallet, "source": source, "recipient": "any", "amountDuffs": 100_000, "step1Credits": "1", "spendGrant": "no-grant", "grant": "no-grant", "confirmUnrecorded": false }),
+            json!({ "walletId": wallet, "source": source, "recipient": "any", "amountDuffs": 100_000, "step1Credits": "1", "spendGrant": "no-grant", "grant": "no-grant", "confirmUnrecorded": false, "acceptEarlier": [] }),
             "platform.sync_not_ready",
         );
         assert_eq!(

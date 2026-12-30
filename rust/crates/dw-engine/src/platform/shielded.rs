@@ -15,6 +15,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::abandoned_payment::AbandonedPayment;
 use super::credits::{CoreMax, FundAmount};
 use super::dashpay::DashPay;
 use super::earlier_payment::KnownPayee;
@@ -423,13 +424,9 @@ pub struct ShieldPayee {
     /// Base58 identity id.
     pub identity: String,
     pub username: Option<String>,
-}
-
-/// The locks `accept_earlier` names.
-pub(super) fn accepted(txids: &[String]) -> Result<Vec<dashcore::Txid>, super::PlatformError> {
-    (txids.iter().map(|txid| txid.trim().parse()))
-        .collect::<Result<_, _>>()
-        .map_err(|_| super::shielded_pool::invalid("accept_earlier holds a txid that is not hex"))
+    /// The Dash address they publish, where it was read: not kept.
+    #[serde(skip)]
+    pub dash: Option<String>,
 }
 
 /// `invalid_argument` for a payee that names no identity or username.
@@ -1053,7 +1050,7 @@ impl DashPay {
         accept_earlier: Vec<String>,
     ) -> Result<ShieldOutcome, ShieldedError> {
         valid_payee(payee.as_ref())?;
-        let accepted = accepted(&accept_earlier)?;
+        let accepted = super::abandoned_payment::accepted(&accept_earlier)?;
         let wallet = self.wallet_id;
         on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
             pool::shield_from(
@@ -1118,6 +1115,34 @@ impl DashPay {
             .map_err(super::PlatformError::from)?
     }
 
+    /// The abandoned payments that stand between the user and a new one to the
+    /// Dash addresses `to`, or to `payee` at any of theirs
+    /// (`abandoned_payment.rs`), whichever balance pays. The Dash wallet's own
+    /// estimate names them for the coins it picks (`TxEstimate::earlier`). It
+    /// asks no network.
+    pub async fn abandoned_payments(
+        &self,
+        to: Vec<String>,
+        payee: Option<KnownPayee>,
+    ) -> Result<Vec<AbandonedPayment>, ShieldedError> {
+        let (session, wallet) = (std::sync::Arc::clone(&self.session), self.wallet_id);
+        let mut asked = match payee {
+            Some(payee) => payee.parse(&session, &[])?.to().clone(),
+            None => Default::default(),
+        };
+        for address in to {
+            let address =
+                crate::send::l1_address(address.trim(), session.network.core_network())
+                    .map_err(|_| pool::invalid("to holds an address that is not a Dash one"))?;
+            asked.addresses.push(address);
+        }
+        let listed = self.session.on_runtime(async move {
+            let _op = session.enter().await?;
+            super::abandoned_payment::standing(&session, wallet, &asked, &Default::default()).await
+        });
+        Ok(listed.await.map_err(super::PlatformError::from)?)
+    }
+
     /// Notes that Send warned the user of the payments by locks `txids` to the
     /// person `to` and `payee` name (`EarlierState::Warn`), whatever they choose
     /// then: one of them that arrives is told before the next payment to them
@@ -1152,6 +1177,16 @@ impl DashPay {
         arrived: bool,
     ) -> Result<PaymentArrival, ShieldedError> {
         let wallet = self.wallet_id;
+        if arrived && let Ok(txid) = txid.trim().parse() {
+            let session = std::sync::Arc::clone(&self.session);
+            let seen = self.session.on_runtime(async move {
+                let _op = session.enter().await?;
+                super::abandoned_payment::seen(&session, wallet, txid).await
+            });
+            if seen.await.map_err(super::PlatformError::from)? {
+                return Ok(PaymentArrival::Shown);
+            }
+        }
         on_pool(&self.session, wallet, move |session, lib| async move {
             let kept =
                 super::earlier_payment::answer(&session, wallet, &lib, &txid, arrived).await?;

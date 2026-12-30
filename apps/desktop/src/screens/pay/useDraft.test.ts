@@ -222,8 +222,8 @@ it("switching wallets during a Trezor broadcast waits for it and warns on close"
   expect(showToast).toHaveBeenCalledWith(SIGNED_BEFORE_LOCK);
 });
 
-it("says whom each payment is to, and what the user was warned of; an order's own address is nobody known", async () => {
-  const payee = { identity: "them", shielded: null };
+it("says whom each payment is to, and what the user was warned of; `null` for an order's own address", async () => {
+  const payee = { identity: "them", shielded: null, dash: null };
   const told = async (spec: DraftSpec, order?: string) => {
     closed.length = 0;
     const { b } = fakeBackend(Promise.resolve());
@@ -237,5 +237,5 @@ it("says whom each payment is to, and what the user was warned of; an order's ow
   };
   expect(await told({ ...SPEC, payee, acceptEarlier: ["warned"] })).toEqual([payee, ["warned"]]);
   expect(await told({ ...SPEC, payee: null })).toEqual([null, []]);
-  expect(await told({ ...SPEC, payee: null }, "order")).toEqual([null, []]);
+  expect(await told({ ...SPEC, payee: null }, "order")).toEqual([null, null]);
 });

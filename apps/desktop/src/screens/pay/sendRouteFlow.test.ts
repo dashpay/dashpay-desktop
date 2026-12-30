@@ -227,7 +227,7 @@ describe("SendRouteFlow", () => {
     expect(dashpayTipAddresses).toHaveBeenCalledWith("wallet", "alice", "alice");
     expect(order).toEqual(["read", "status", "pay"]);
     // The engine keeps who the payment pays beside its lock, so a payment that does not finish at once still names them.
-    expect(shieldPayment).toHaveBeenCalledWith("wallet", recipient, 1000, expect.any(String), null, { identity: "alice", username: "alice" }, []);
+    expect(shieldPayment).toHaveBeenCalledWith("wallet", recipient, 1000, expect.any(String), null, { identity: "alice", username: "alice", dash: null }, []);
   });
 
   it("does not pay a username while an earlier payment may still go through, as the status reads when it is authorized", async () => {

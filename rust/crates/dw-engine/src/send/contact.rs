@@ -21,6 +21,7 @@ use super::{
     validate_recipients, vault_failure,
 };
 use crate::platform::BudgetPurpose;
+use crate::platform::abandoned_payment::To;
 use crate::platform::contacts_model::Payee;
 use crate::platform::lease::Lease;
 #[cfg(test)]
@@ -113,7 +114,13 @@ impl TxDraft {
         state.recipients = valid;
         state.contact = Some(pair);
         state.payee = Some(crate::platform::KnownPayee::of(r.contact.trim()));
-        state.accept_earlier = Vec::new();
+        state.asks = Some(super::Asks {
+            to: To {
+                identity: Some(r.contact.trim().to_owned()),
+                ..To::default()
+            },
+            accepted: Vec::new(),
+        });
         Ok(())
     }
 
@@ -185,6 +192,7 @@ impl TxDraft {
             ));
         }
         self.check_named(named, &r)?;
+        self.past_abandoned(&r).await?;
         let (recipient_mine, change_mine, external_sent) = self.outflow_of(&r, &wallet).await?;
         let lease = match given {
             Some(lease) => lease,

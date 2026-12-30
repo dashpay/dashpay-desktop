@@ -2996,6 +2996,7 @@ fn username_payee() -> crate::platform::ShieldPayee {
         identity: dpp::prelude::Identifier::new([0x42; 32])
             .to_string(dpp::platform_value::string_encoding::Encoding::Base58),
         username: Some("alice".into()),
+        dash: None,
     }
 }
 
@@ -9240,6 +9241,7 @@ fn alice() -> super::shielded::ShieldPayee {
         identity: dpp::prelude::Identifier::new([0x41; 32])
             .to_string(dpp::platform_value::string_encoding::Encoding::Base58),
         username: Some("a".repeat(60) + "-23"),
+        dash: None,
     }
 }
 

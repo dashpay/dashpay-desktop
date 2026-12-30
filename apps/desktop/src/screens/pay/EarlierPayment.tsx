@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { EarlierPayment, NetworkInfo, PaymentArrival, PendingShield, ShieldedStatus } from "../../api/generated/types";
+import type { AbandonedPayment, EarlierPayment, KnownPayee, NetworkInfo, PaymentArrival, PendingShield, ShieldedStatus } from "../../api/generated/types";
 import { SHIELDED_CODES } from "../../api/pending";
-import { isAnswered, keys, openPayments, useBackend, useEarlierPayments, useShieldedStatus } from "../../api/queries";
+import { isAnswered, keys, openPayments, useAbandonedPayments, useBackend, useEarlierPayments, useShieldedStatus } from "../../api/queries";
 import { DashButton } from "../../components/basics";
+import { middleTruncate } from "../../components/detail";
 import { focusIsLost, Sheet } from "../../components/sheet";
-import { mayStandInTheWay, tipName, type TipRecipient } from "../../dashpay/tips";
+import { mayStandInTheWay, shieldPayee, tipName, type TipRecipient } from "../../dashpay/tips";
 import { t as say, useT } from "../../i18n";
 import { isCode } from "../../shielded/flow";
 import { nameIn, useFinishPayment } from "../UnfinishedTransfersCard";
@@ -20,7 +21,7 @@ const askArrived = (t: ReturnType<typeof useT>, name: ReactNode, of: ReactNode):
 };
 
 /** Whom a payment pays, where Send knows it: a username, or a contact by the `name` its page shows. */
-export type Person = Pick<TipRecipient, "identity" | "username"> & { name?: string };
+export type Person = Pick<TipRecipient, "identity" | "username" | "dash"> & { name?: string };
 const personName = (who: Person | undefined): ReactNode => (!who ? null : who.name ? <bdi className="verbatim" dir="auto">{who.name}</bdi> : nameIn(tipName(who)));
 
 /** What holds Review, as `EarlierNotice` says it, in plain words for what waits with it; `null` where nothing does. */
@@ -45,6 +46,18 @@ export function earlierWords({ looking, quiet, asks }: Pick<Earlier, "looking" |
 /** The id of what Send says of an earlier payment, which Review waits for. */
 export const EARLIER_TEXT = "earlier-text";
 
+/** An earlier payment as Send warns of it; `to`: the Dash address among those the new one pays, for an abandoned one. */
+export type Warned = EarlierPayment & { to?: string | null };
+
+/** What the abandoned payments are looked for by: the Dash addresses the new payment pays, and whom it is to. `own`:
+ * those in the way of a payment of the Dash wallet's own coins, by its estimate: one that spends an abandoned one's coin
+ * can't go through beside it. Unset while another balance pays or helps to. */
+export interface AbandonedAsk {
+  to: readonly string[];
+  payee: KnownPayee | null;
+  own?: readonly AbandonedPayment[];
+}
+
 /** How long a look goes unsaid (ms) where nothing says that there was an earlier payment: most end at once. */
 export const QUIET_LOOK_MS = 500;
 
@@ -57,17 +70,21 @@ const ANSWERED_STATUS_MS = 2_000;
  * then waits for it. A look that failed is no answer either. One that arrived is none of these:
  * the payment itself is refused then, and says so. Only with `noWay`, where this payment can't be reviewed to them, the
  * form says it (`tells`), or that it couldn't look. */
-export function useEarlier(walletId: string, to: string | null, who: Person | undefined, noWay = false) {
+export function useEarlier(walletId: string, to: string | null, who: Person | undefined, dash: AbandonedAsk, noWay = false) {
+  const client = useQueryClient();
   const someone = to !== null || who !== undefined;
   const status = useShieldedStatus(walletId, false, someone).data;
-  const read = useEarlierPayments(walletId, to, who ? { identity: who.identity, username: who.username } : null);
-  const all = someone ? (read.data ?? []) : [];
+  const read = useEarlierPayments(walletId, to, who ? shieldPayee(who) : null);
+  const abandoned = useAbandonedPayments(walletId, dash.to, dash.payee);
+  const all = withAbandoned(someone ? (read.data ?? []) : [], abandoned.data ?? [], dash.own);
+  // `null`: a wallet that makes no payment to a Shielded address.
+  const reads = [...(someone && status !== null ? [read] : []), ...(dash.to.length > 0 || dash.payee !== null ? [abandoned] : [])];
+  const failed = reads.some((r) => r.isError);
   const found = all.filter((p) => p.state !== "arrived");
   const arrived = all.find((p) => p.state === "arrived") ?? null;
   const known = someone && !!status && mayStandInTheWay(status, to, who);
   const asked = found.find((p) => p.state !== "warn");
-  // `null`: a wallet that makes no such payment.
-  const looking = someone && status !== null && !asked && !read.isError && !isAnswered(read);
+  const looking = !asked && !failed && !reads.every(isAnswered);
   const [late, setLate] = useState(false);
   useEffect(() => {
     if (!looking) return;
@@ -75,7 +92,7 @@ export function useEarlier(walletId: string, to: string | null, who: Person | un
     return () => (clearTimeout(says), setLate(false));
   }, [looking]);
   // A question whose next look failed is not asked again: it may have been answered.
-  const unread: EarlierPayment | null = someone && read.isError ? { txid: "", duffs: null, state: "unchecked" } : null;
+  const unread: EarlierPayment | null = failed ? { txid: "", duffs: null, state: "unchecked" } : null;
   const asks = unread ?? asked ?? null;
   return {
     to,
@@ -89,8 +106,27 @@ export function useEarlier(walletId: string, to: string | null, who: Person | un
     quiet: looking && !known && !noWay && !late,
     holds: looking || asks !== null,
     /** A look runs that was asked for again: what the last one said stands meanwhile. `at`: when that one ended (ms). */
-    again: { run: () => void read.refetch({ cancelRefetch: false }), busy: read.isFetching, at: read.isPlaceholderData ? 0 : Math.max(read.dataUpdatedAt, read.errorUpdatedAt) },
+    again: {
+      run: () => {
+        reads.forEach((r) => void r.refetch({ cancelRefetch: false }));
+        // The estimate names abandoned payments too, and failed with them.
+        if (abandoned.isError) void client.invalidateQueries({ queryKey: [...keys.coinsAll(walletId), "estimate"] });
+      },
+      busy: reads.some((r) => r.isFetching),
+      at: read.isPlaceholderData ? 0 : Math.max(read.dataUpdatedAt, read.errorUpdatedAt),
+    },
   };
+}
+
+/** `earlier` with the abandoned payments, each once, less those the new payment can't go through beside (`AbandonedAsk`). */
+export function withAbandoned(earlier: readonly EarlierPayment[], abandoned: readonly AbandonedPayment[], own?: readonly AbandonedPayment[]): Warned[] {
+  const spares = new Set(own ? abandoned.filter((p) => !own.some((o) => o.txid === p.txid)).map((p) => p.txid) : []);
+  const known = new Map(abandoned.map((p) => [p.txid, p]));
+  const listed = new Set(earlier.map((p) => p.txid));
+  return [
+    ...earlier.map((p): Warned => ({ ...p, to: known.get(p.txid)?.to })),
+    ...abandoned.filter((p) => !listed.has(p.txid)).map((p): Warned => ({ txid: p.txid, duffs: p.duffs, state: p.arrived ? "arrived" : "warn", to: p.to })),
+  ].filter((p) => !spares.has(p.txid));
 }
 
 export type Earlier = ReturnType<typeof useEarlier>;
@@ -316,11 +352,10 @@ export function EarlierAnswer({ walletId, payment, amount }: { walletId: string;
 }
 
 /** After Review, before the payment's own: the earlier payments that may still go through. */
-export function EarlierWarning({ warns, waits, to, walletId, network, who, amount, onGo, onClose }: { warns: readonly EarlierPayment[]; /** They are looked at again. */ waits: boolean; /** The Shielded address the person is known by, if any. */ to: string | null; walletId: string; network: NetworkInfo; who: Person | undefined; amount: (duffs: number) => ReactNode; onGo: () => void; onClose: () => void }) {
+export function EarlierWarning({ warns, waits, several = false, to, walletId, network, who, amount, onGo, onClose }: { warns: readonly Warned[]; /** They are looked at again. */ waits: boolean; /** The new payment pays several addresses: each is named. */ several?: boolean; /** The Shielded address the person is known by, if any. */ to: string | null; walletId: string; network: NetworkInfo; who: Person | undefined; amount: (duffs: number) => ReactNode; onGo: () => void; onClose: () => void }) {
   const t = useT();
   const b = useBackend();
   const finish = useFinishPayment(walletId, network);
-  const name = personName(who);
   const [first] = warns;
   /** "Send anyway" pressed while they are looked at again: the same ones still stand once that is done, or this closes. */
   const [goes, setGoes] = useState(false);
@@ -335,23 +370,29 @@ export function EarlierWarning({ warns, waits, to, walletId, network, who, amoun
   const shown = warns.map((p) => p.txid).join();
   const identity = who?.identity ?? null;
   const username = who?.username ?? null;
+  const dash = who?.dash ?? null;
   useEffect(() => {
-    if (to !== null || identity !== null) void b.earlierWarned(walletId, to, identity === null ? null : { identity, username }, shown.split(",")).catch(() => undefined);
-  }, [b, walletId, to, identity, username, shown]);
+    if (to !== null || identity !== null) void b.earlierWarned(walletId, to, identity === null ? null : { identity, username, dash }, shown.split(",")).catch(() => undefined);
+  }, [b, walletId, to, identity, username, dash, shown]);
   // A username paid again since: finishing the first one is offered too, behind its own review. Of several it couldn't
   // say which one.
   const finishes = !!who && warns.length === 1 && finish.reviews(first.txid, to);
   const why = finishes ? finish.why(first.txid) : null;
   const finishing = finish.busy(first.txid);
-  const of = warns.length === 1 && first.duffs !== null ? amount(first.duffs) : null;
-  const text = (): ReactNode => {
-    if (warns.length > 1) return name ? t.rich("pay.earlier.warnSeveral", { count: warns.length, name }) : t("pay.earlier.warnSeveralAddress", { count: warns.length });
+  // Of several recipients, what was paid to each.
+  const named = several && !who;
+  const groups = named ? [...new Set(warns.map((p) => p.to ?? null))].map((at) => warns.filter((p) => (p.to ?? null) === at)) : [warns];
+  const text = (group: readonly Warned[]): ReactNode => {
+    const [one] = group;
+    const name = named && one.to ? nameIn(middleTruncate(one.to, 8)) : personName(who);
+    const of = group.length === 1 && one.duffs !== null ? amount(one.duffs) : null;
+    if (group.length > 1) return name ? t.rich("pay.earlier.warnSeveral", { count: group.length, name }) : t("pay.earlier.warnSeveralAddress", { count: group.length });
     if (name) return of ? t.rich("pay.earlier.warn", { name, amount: of }) : t.rich("pay.earlier.warnNoAmount", { name });
     return of ? t.rich("pay.earlier.warnAddress", { amount: of }) : t("pay.earlier.warnAddressNoAmount");
   };
   return (
     <Sheet title={t("transfer.shielded.unrecorded.title")} width="small" testId="earlier-warning" onClose={onClose}>
-      <p className="sheet-text" data-testid="earlier-warning-text">{text()}</p>
+      {groups.map((group) => <p key={group[0].txid} className="sheet-text" data-testid="earlier-warning-text">{text(group)}</p>)}
       <div className="sheet-actions">
         <DashButton variant="tintedGray" data-autofocus data-testid="earlier-back" onClick={onClose}>
           {t("transfer.shielded.unrecorded.back")}

@@ -676,12 +676,15 @@ pub struct ShieldPayee {
     /// Base58 identity id.
     pub identity: String,
     pub username: Option<String>,
+    /// The Dash address they publish, where it was read.
+    #[serde(default)]
+    pub dash: Option<String>,
 }
 
 impl From<ShieldPayee> for engine::ShieldPayee {
     fn from(p: ShieldPayee) -> Self {
-        let ShieldPayee { identity, username } = p;
-        engine::ShieldPayee { identity, username }
+        let ShieldPayee { identity, username, dash } = p;
+        engine::ShieldPayee { identity, username, dash }
     }
 }
 
@@ -695,12 +698,14 @@ pub struct KnownPayee {
     pub identity: String,
     /// The Shielded address they publish, where it was read.
     pub shielded: Option<String>,
+    /// The Dash address they publish, where it was read.
+    pub dash: Option<String>,
 }
 
 impl From<KnownPayee> for engine::KnownPayee {
     fn from(p: KnownPayee) -> Self {
-        let KnownPayee { identity, shielded } = p;
-        engine::KnownPayee { identity, shielded }
+        let KnownPayee { identity, shielded, dash } = p;
+        engine::KnownPayee { identity, shielded, dash }
     }
 }
 

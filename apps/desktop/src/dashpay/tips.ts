@@ -1,6 +1,6 @@
 import type { Backend } from "../api/backend";
 import { earlierPaymentsInTime, routeOpen } from "../api/pending";
-import type { KnownPayee, ShieldedStatus, TipAddresses, TipKindName } from "../api/generated/types";
+import type { KnownPayee, ShieldedStatus, ShieldPayee, TipAddresses, TipKindName } from "../api/generated/types";
 import { shortId } from "../contacts/model";
 
 export interface TipRecipient {
@@ -9,15 +9,20 @@ export interface TipRecipient {
   username: string | null;
   kind: TipKindName;
   address: string;
+  /** The Dash address they publish, where it was read. */
+  dash?: string | null;
   /** The wallet chose this address of those they publish, not the user. */
   chosen?: boolean;
   /** The user chose it by what pays: a balance picked before they entered whom to pay, coins, a fee rate. */
   before?: boolean;
 }
 
-/** A contact as whom a payment pays. Which Shielded address they publish is not read for it: an earlier payment to
- * them is known by their identity. */
-export const knownContact = (contact: string): KnownPayee => ({ identity: contact, shielded: null });
+/** A contact as whom a payment pays. Which addresses they publish is not read for it: an earlier payment to them is
+ * known by their identity. */
+export const knownContact = (contact: string): KnownPayee => ({ identity: contact, shielded: null, dash: null });
+
+/** `tip` as a payment names whom it pays. */
+export const shieldPayee = (tip: Pick<TipRecipient, "identity" | "username" | "dash">): ShieldPayee => ({ identity: tip.identity, username: tip.username, dash: tip.dash ?? null });
 
 export class TipChanged extends Error {}
 /** An earlier payment that may still go through holds this one (`earlierPayment`). */
@@ -59,7 +64,7 @@ async function noneOpen(api: Partial<Pick<Backend, "shieldedStatus" | "earlierPa
     const status = await api.shieldedStatus?.(walletId);
     if (!status) return true;
     if (spendsUnread(status) || earlierPayment(status) || mayStandInTheWay(status, shielded, tip)) return false;
-    return (await earlierPaymentsInTime({ earlierPayments: api.earlierPayments! }, walletId, shielded, { identity: tip.identity, username: tip.username })).length === 0;
+    return (await earlierPaymentsInTime({ earlierPayments: api.earlierPayments! }, walletId, shielded, shieldPayee(tip))).length === 0;
   } catch {
     return false;
   }

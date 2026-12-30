@@ -57,13 +57,7 @@ impl Marked {
         }
         let writes = match &self.again {
             Some(again) => again.before.clone(),
-            None => [
-                crate::tx_actions::SENT_PREFIX,
-                crate::tx_actions::SENT_TX_PREFIX,
-                crate::tx_actions::SENT_IN_PREFIX,
-            ]
-            .map(|prefix| (format!("{prefix}{txid}"), None))
-            .into(),
+            None => crate::tx_actions::unsent_writes(&txid.to_string()),
         };
         let undone = session.write_settings(self.wallet, writes).await;
         if let Err(e) = &undone {
@@ -420,6 +414,7 @@ pub(super) struct DraftPayment {
     unsigned_txid: Txid,
     records: Vec<super::RecipientRecord>,
     policy: super::MetadataPolicy,
+    asks: Option<super::Asks>,
 }
 
 impl TxDraft {
@@ -446,11 +441,12 @@ impl TxDraft {
                     ));
                 }
                 let session = &this.session;
-                let (_admitted, _) = this.admit_payee().await?;
+                let _admitted = this.admit_payee().await?;
                 // Held to the end: building reserves nothing, but the plan
                 // reads the coins (and dust locks them) under it.
                 let fence = session.coin_fence(this.wallet_id).await?;
                 let r = (session.replay_guarded(this.wallet_id, this.resolve(&fence))).await?;
+                this.past_abandoned(&r).await?;
                 let wallet = session.wallet(&this.wallet_id).await?;
                 let change = match (&r.change, r.plan.change) {
                     (ChangeTarget::Address(a), _) => a.clone(),
@@ -557,6 +553,7 @@ impl TxDraft {
                         address_book: r.address_book && r.contact.is_none(),
                         coinjoin_send: r.fully_mixed_only && r.data.is_none(),
                     },
+                    asks: r.asks,
                 });
                 Ok(psbt)
             })
@@ -841,6 +838,20 @@ impl NetworkSession {
                 Some(_) => Some(this.wallet_lifecycle.hold().await),
                 None => None,
             };
+            // As a draft's first broadcast does it (`TxDraft::broadcast`).
+            let asks = (payment.as_ref()).and_then(|(id, p)| Some((*id, p.asks.clone()?, p)));
+            let paying = match &asks {
+                Some((id, asks, p)) => {
+                    let paying = this.paying(*id).await;
+                    let coins = tx.input.iter().map(|i| i.previous_output).collect();
+                    let past = this.past_abandoned(*id, asks, coins).await?;
+                    this.keep_recipient(*id, tx.txid(), asks, &p.records).await;
+                    Some((paying, past))
+                }
+                None => None,
+            };
+            let (paying, past) = paying.unzip();
+            let went = asks.map(|(id, asks, _)| (id, asks.accepted));
             // Held inputs are read under the coin fence of each wallet that
             // owns an input, kept through the send (review P2b r7): a
             // funding call keeps its wallet's fence until its lock is
@@ -944,6 +955,7 @@ impl NetworkSession {
                     return Err(e);
                 }
             }
+            drop(paying);
             let broadcast_result = {
                 #[cfg(test)]
                 if let Some(seam) = seam {
@@ -983,6 +995,12 @@ impl NetworkSession {
                 }
             };
             this.hub.note_announced(txid);
+            if outcome.is_ok()
+                && let Some((wallet, accepted)) = went
+            {
+                let past = past.unwrap_or_default();
+                crate::platform::payee_paid(&this, wallet, &accepted, &past).await;
+            }
             for m in marked {
                 if let Some(again) = m.again {
                     this.waits_again(m.wallet, again).await;

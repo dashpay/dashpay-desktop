@@ -1,0 +1,590 @@
+//! Abandoned payments that a new one to the same recipient has to do with: an
+//! abandoned payment may still confirm, and the recipient could then get both.
+//!
+//! [`admit`] refuses a new payment until the user was asked about each one to
+//! its recipient that can still confirm. The same recipient is the same
+//! address, contact or username. One ends once a coin that it spends, or that
+//! an unconfirmed payment it builds on spends, went into a ChainLocked block
+//! with another payment (`NetworkSession::finally_spent`). Where that isn't
+//! known, it counts as open. Nothing is asked where the new payment spends
+//! such a coin itself: only one of the two can confirm.
+//!
+//! The history holds the abandoned payments with their transactions, also
+//! after a restart (`tx_actions.rs`). Two rows of the wallet's settings go with
+//! each: what is still to be said of it ([`ask_key`]), and whom it was to where
+//! its address alone doesn't say that ([`keep_recipient`]). One of a version
+//! without them is asked about like any other.
+//!
+//! [`NetworkSession::paying`] makes the check and what it lets go one step for
+//! an Abandon.
+
+use std::collections::{BTreeSet, HashSet};
+use std::str::FromStr;
+use std::sync::Arc;
+
+use dashcore::{Address, OutPoint, ScriptBuf, Transaction, Txid};
+use dpp::platform_value::string_encoding::Encoding;
+use key_wallet::transaction_checking::TransactionContext;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
+
+use super::attribution::Payees;
+use super::errors::{PlatformError, ShieldedError};
+use super::shielded_metadata;
+use super::shielded_pool as pool;
+use crate::gate::Lifecycle;
+use crate::history::{TxEntry, WalletHistory};
+use crate::{EngineError, NetworkSession, WalletId};
+
+pub(crate) const ASK_PREFIX: &str = "abandoned-ask:";
+const RECIPIENT_PREFIX: &str = "paid-to:";
+
+/// The mark of what is still to be said of the abandoned payment `txid`
+/// ([`Said`]).
+pub(crate) fn ask_key(txid: Txid) -> String {
+    format!("{ASK_PREFIX}{txid}")
+}
+
+/// The mark of whom the payment `txid` is to ([`keep_recipient`]).
+pub(crate) fn recipient_key(txid: &str) -> String {
+    format!("{RECIPIENT_PREFIX}{txid}")
+}
+
+/// What an Abandon writes under [`ask_key`], with its own marks.
+pub(crate) const TELL: &str = "tell";
+const SEEN: &str = "seen";
+
+/// What was said of an abandoned payment, as [`ask_key`] keeps it: words, and
+/// the numbers of outputs.
+#[derive(Debug, Default)]
+struct Said {
+    /// Its arrival is told.
+    tells: bool,
+    /// The user saw that it arrived.
+    seen: bool,
+    /// The outputs whose recipient another payment went out to, past the
+    /// question: nothing more is said to those.
+    past: BTreeSet<u32>,
+}
+
+impl Said {
+    fn read(kept: Option<&str>) -> Self {
+        let mut said = Self::default();
+        for word in kept.unwrap_or_default().split(' ') {
+            match word {
+                TELL => said.tells = true,
+                SEEN => said.seen = true,
+                "" => {}
+                vout => match vout.parse() {
+                    Ok(vout) => drop(said.past.insert(vout)),
+                    // It does not read: the arrival is told rather than not.
+                    Err(_) => said.tells = true,
+                },
+            }
+        }
+        said
+    }
+
+    fn kept(&self) -> String {
+        let mut words = Vec::new();
+        if self.tells {
+            words.push(TELL.to_owned());
+        }
+        if self.seen {
+            words.push(SEEN.to_owned());
+        }
+        words.extend(self.past.iter().map(ToString::to_string));
+        words.join(" ")
+    }
+}
+
+/// Tests: a mark isn't stored.
+#[cfg(all(test, debug_assertions))]
+pub(crate) const MARK_FAULT: &str = "abandoned.mark";
+
+/// The payments `accept_earlier` names, by txid.
+pub(crate) fn accepted(txids: &[String]) -> Result<Vec<Txid>, PlatformError> {
+    (txids.iter().map(|txid| txid.trim().parse()))
+        .collect::<Result<_, _>>()
+        .map_err(|_| pool::invalid("accept_earlier holds a txid that is not hex"))
+}
+
+/// The recipient of a new payment, as far as the app knows them.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct To {
+    /// The Dash addresses it pays, or that they publish.
+    pub(crate) addresses: Vec<Address>,
+    /// The identity of the contact or username it pays (base58).
+    pub(crate) identity: Option<String>,
+}
+
+/// An abandoned payment that a new one to its recipient has to do with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbandonedPayment {
+    pub txid: String,
+    /// What it pays them; `None` where the wallet can't tell.
+    pub duffs: Option<u64>,
+    /// Which of the asked addresses it pays; `None` where only the contact or
+    /// username says that it is to them.
+    pub to: Option<String>,
+    /// It confirmed after all, or can no longer fail, and the user is still to
+    /// be told. Else it may still go through.
+    pub arrived: bool,
+}
+
+/// Whom a payment to a contact or username was to.
+#[derive(Serialize, Deserialize)]
+struct Recipient {
+    identity: String,
+    address: String,
+}
+
+/// An [`AbandonedPayment`], and the coins only one of the two can spend.
+struct Found {
+    txid: Txid,
+    /// Its outputs to them that something is still to be said of.
+    vouts: Vec<u32>,
+    duffs: Option<u64>,
+    to: Option<Address>,
+    arrived: bool,
+    line: HashSet<Txid>,
+    coins: HashSet<OutPoint>,
+}
+
+/// An abandoned payment of the history's; `open`: it is in no block, and not
+/// InstantSend-locked.
+struct Abandoned {
+    txid: Txid,
+    tx: Transaction,
+    open: bool,
+    /// [`line_of`].
+    line: HashSet<Txid>,
+    coins: HashSet<OutPoint>,
+}
+
+/// Whether the payment `e` may still go through.
+fn in_no_block(e: &TxEntry) -> bool {
+    !e.instant_locked
+        && e.context.block_info().is_none()
+        && !matches!(e.context, TransactionContext::InstantSend(_))
+}
+
+/// Those of `h`, oldest first where that is known.
+fn abandoned(h: &WalletHistory) -> Vec<Abandoned> {
+    let mut found: Vec<_> = (h.txs.iter())
+        .filter(|(txid, _)| h.was_abandoned(txid) && !h.drops.contains_key(*txid))
+        .map(|(txid, e)| {
+            let (line, coins) = line_of(h, *txid);
+            let abandoned = Abandoned {
+                txid: *txid,
+                tx: e.tx.clone(),
+                open: in_no_block(e),
+                line,
+                coins,
+            };
+            (e.first_seen, abandoned)
+        })
+        .collect();
+    found.sort_by_key(|(at, a)| (*at, a.txid));
+    found.into_iter().map(|(_, a)| a).collect()
+}
+
+/// `txid` with the payments in no block that it builds on, and every coin they
+/// spend.
+fn line_of(h: &WalletHistory, txid: Txid) -> (HashSet<Txid>, HashSet<OutPoint>) {
+    let (mut line, mut coins) = (HashSet::new(), HashSet::new());
+    let mut next = vec![txid];
+    while let Some(txid) = next.pop() {
+        let Some(e) = h.txs.get(&txid) else { continue };
+        if e.context.block_info().is_some() || !line.insert(txid) {
+            continue;
+        }
+        for input in &e.tx.input {
+            coins.insert(input.previous_output);
+            next.push(input.previous_output.txid);
+        }
+    }
+    (line, coins)
+}
+
+/// Reads which payments of `wallet` were abandoned, where its history was
+/// loaded without them: until then nothing says that there is none.
+async fn read_marks(session: &NetworkSession, wallet: WalletId) -> Result<(), EngineError> {
+    if (session.hub.history).read_wallet(&wallet, |h| h.loaded && !h.abandoned_unread) {
+        return Ok(());
+    }
+    let (marks, read) = session
+        .appdb_op(move |db| Ok(crate::tx_actions::load_abandoned(db, wallet)))
+        .await?;
+    #[cfg(test)]
+    let read = read && !(session.hub.fail_abandoned_read).load(std::sync::atomic::Ordering::SeqCst);
+    if !read {
+        let unread = "the abandoned payments could not be read";
+        return Err(EngineError::Storage(unread.into()));
+    }
+    (session.hub.history).with_wallet(wallet, |h| {
+        h.mark_abandoned(&marks.copies);
+        h.abandoned_unread = false;
+        h.abandoned_uncopied = marks.unread;
+    });
+    Ok(())
+}
+
+/// The abandoned payments to `to` that are still to be asked about or told,
+/// `accepted` those the user was warned of.
+async fn found(
+    session: &NetworkSession,
+    wallet: WalletId,
+    to: &To,
+    accepted: &[Txid],
+) -> Result<Vec<Found>, EngineError> {
+    if to.addresses.is_empty() && to.identity.is_none() {
+        return Ok(Vec::new());
+    }
+    read_marks(session, wallet).await?;
+    // `lone`: those of which the wallet knows no more than whom they were to.
+    let (all, lone) = (session.hub.history).read_wallet(&wallet, |h| {
+        let lone = h.abandoned_uncopied.iter();
+        let lone = lone.filter(|txid| !h.txs.contains_key(*txid) && !h.drops.contains_key(*txid));
+        (abandoned(h), lone.copied().collect::<Vec<_>>())
+    });
+    if all.is_empty() && lone.is_empty() {
+        return Ok(Vec::new());
+    }
+    let network = session.network.core_network();
+    let (own, contacts) = {
+        let manager = session.manager()?;
+        let wm = manager.wallet_manager_arc();
+        let wm = wm.read().await;
+        let info = (wm.get_wallet_info(&wallet.0))
+            .ok_or_else(|| EngineError::WalletNotFound(wallet.to_string()))?;
+        let own: HashSet<ScriptBuf> = (all.iter())
+            .flat_map(|a| a.tx.output.iter().map(|o| &o.script_pubkey))
+            .filter(|script| {
+                Address::from_script(script, network)
+                    .is_ok_and(|a| crate::coins::wallet_funds_address(&info.core_wallet, &a))
+            })
+            .cloned()
+            .collect();
+        let contacts = to.identity.as_ref().map(|_| Payees::of(info, &wallet));
+        (own, contacts)
+    };
+    let txids: Vec<Txid> = (all.iter().map(|a| a.txid)).chain(lone.clone()).collect();
+    let kept = session.appdb_op(move |db| {
+        let scope = wallet.to_string();
+        // One that is no text is there all the same.
+        let read = |key: &str| -> Result<Option<String>, dw_appdb::AppDbError> {
+            let rows = db.settings_with_prefix_lossy(&scope, key)?;
+            Ok((rows.into_iter())
+                .find(|(found, _)| found == key)
+                .map(|(_, value)| value.unwrap_or_else(|| "?".into())))
+        };
+        (txids.into_iter())
+            .map(|txid| {
+                Ok((
+                    read(&ask_key(txid))?,
+                    read(&recipient_key(&txid.to_string()))?,
+                ))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    });
+    let mut kept = kept.await?;
+    let of_lone = kept.split_off(all.len());
+    let mut found = Vec::new();
+    for (a, (ask, recipient)) in all.into_iter().zip(kept) {
+        let said = Said::read(ask.as_deref());
+        let tells = !said.seen && (said.tells || accepted.contains(&a.txid));
+        if !a.open && !tells {
+            continue;
+        }
+        let paid = |is: &dyn Fn(&ScriptBuf) -> bool| -> Vec<u32> {
+            let outputs = (0..).zip(&a.tx.output);
+            let theirs = outputs.filter(|(vout, o)| {
+                let script = &o.script_pubkey;
+                !own.contains(script) && !said.past.contains(vout) && is(script)
+            });
+            theirs.map(|(vout, _)| vout).collect()
+        };
+        let mut push = |vouts: Vec<u32>, to: Option<&Address>, known: bool| {
+            if vouts.is_empty() {
+                return;
+            }
+            let duffs = (vouts.iter()).fold(0u64, |sum, vout| {
+                sum.saturating_add(a.tx.output[*vout as usize].value)
+            });
+            found.push(Found {
+                txid: a.txid,
+                vouts,
+                duffs: known.then_some(duffs),
+                to: to.cloned(),
+                arrived: !a.open,
+                line: a.line.clone(),
+                coins: a.coins.clone(),
+            });
+        };
+        // A username's published address is often the one that is paid.
+        let mut asked = HashSet::new();
+        for address in &to.addresses {
+            let script = address.script_pubkey();
+            let vouts = paid(&|s| *s == script);
+            if asked.insert(script) {
+                push(vouts, Some(address), true);
+            }
+        }
+        let Some(identity) = to.identity.as_deref() else {
+            continue;
+        };
+        let theirs = |script: &ScriptBuf| {
+            (contacts.as_ref())
+                .and_then(|c| c.sent_to(script))
+                .is_some_and(|id| id.to_string(Encoding::Base58) == identity)
+        };
+        let elsewhere =
+            |is: &dyn Fn(&ScriptBuf) -> bool| paid(&|script| !asked.contains(script) && is(script));
+        let Some(sealed) = recipient else {
+            push(elsewhere(&theirs), None, true);
+            continue;
+        };
+        match open(session, wallet, a.txid, &sealed) {
+            Some(kept) if kept.identity == identity => {
+                let script = Address::from_str(&kept.address)
+                    .map(|address| address.assume_checked().script_pubkey());
+                let read = script.is_ok();
+                let paid = |s: &ScriptBuf| script.as_ref().map_or(true, |script| script == s);
+                push(elsewhere(&paid), None, read);
+            }
+            Some(_) => {}
+            // It was to some contact or username: it may be them.
+            None => push(elsewhere(&|_| true), None, false),
+        }
+    }
+    for (txid, (_, recipient)) in lone.into_iter().zip(of_lone) {
+        let (Some(identity), Some(sealed)) = (&to.identity, recipient) else {
+            continue;
+        };
+        if open(session, wallet, txid, &sealed).is_none_or(|kept| kept.identity == *identity) {
+            found.push(Found {
+                txid,
+                vouts: Vec::new(),
+                duffs: None,
+                to: None,
+                arrived: false,
+                line: HashSet::new(),
+                coins: HashSet::new(),
+            });
+        }
+    }
+    let open = (found.iter()).filter(|f| !f.arrived);
+    let coins: HashSet<_> = open.flat_map(|f| f.coins.iter().copied()).collect();
+    if !coins.is_empty() {
+        let handle = session.wallet(&wallet).await?;
+        let spent = session.finally_spent(wallet, &handle, &coins).await.by;
+        // The store can know its own block before the history does.
+        let beaten = |f: &Found| {
+            let mut by = f.coins.iter().filter_map(|coin| spent.get(coin));
+            by.any(|by| !f.line.contains(by))
+        };
+        found.retain(|f| f.arrived || !beaten(f));
+    }
+    Ok(found)
+}
+
+fn open(session: &NetworkSession, wallet: WalletId, txid: Txid, sealed: &str) -> Option<Recipient> {
+    let key = recipient_key(&txid.to_string());
+    shielded_metadata::open(session.vault(), &wallet.to_string(), &key, sealed)
+}
+
+/// The outputs of abandoned payments that a new one goes past, as the user
+/// `accepted`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Past(Vec<(Txid, Vec<u32>)>);
+
+/// Refuses a new payment to `to` that spends `coins`, as far as those are
+/// known, unless the user `accepted` each abandoned one to them that may still
+/// go through; one that arrived is told first. The caller holds
+/// [`NetworkSession::paying`] from before this until the new one is on record,
+/// and keeps what it went past once that is out ([`went`]).
+pub(crate) async fn admit(
+    session: &NetworkSession,
+    wallet: WalletId,
+    to: &To,
+    accepted: &[Txid],
+    coins: &HashSet<OutPoint>,
+) -> Result<Past, ShieldedError> {
+    let found = (found(session, wallet, to, accepted).await).map_err(PlatformError::from)?;
+    let txid = |f: &Found| f.txid.to_string();
+    if let Some(f) = found.iter().find(|f| f.arrived) {
+        return Err(ShieldedError::EarlierArrived { txid: txid(f) });
+    }
+    let asks = |f: &&Found| !accepted.contains(&f.txid) && f.coins.is_disjoint(coins);
+    match found.iter().find(asks) {
+        Some(f) => Err(ShieldedError::EarlierOpen { txid: txid(f) }),
+        None => {
+            // Not one that wasn't asked about, as they share a coin.
+            // Nor one that may have been to somebody else, who is still to be
+            // asked about it.
+            let past =
+                (found.into_iter()).filter(|f| accepted.contains(&f.txid) && f.duffs.is_some());
+            Ok(Past(past.map(|f| (f.txid, f.vouts)).collect()))
+        }
+    }
+}
+
+/// What [`admit`] would ask or tell before a payment to `to` that spends
+/// `coins`.
+pub(crate) async fn standing(
+    session: &NetworkSession,
+    wallet: WalletId,
+    to: &To,
+    coins: &HashSet<OutPoint>,
+) -> Result<Vec<AbandonedPayment>, EngineError> {
+    let found = found(session, wallet, to, &[]).await?;
+    Ok((found.into_iter())
+        .filter(|f| f.arrived || f.coins.is_disjoint(coins))
+        .map(|f| AbandonedPayment {
+            txid: f.txid.to_string(),
+            duffs: f.duffs,
+            to: f.to.map(|a| a.to_string()),
+            arrived: f.arrived,
+        })
+        .collect())
+}
+
+/// A new payment went out past the question about `past`: nothing more is said
+/// of those to its recipients. Not stored, they are asked about again.
+pub(crate) async fn went(session: &NetworkSession, wallet: WalletId, past: &Past) {
+    for (txid, vouts) in &past.0 {
+        let vouts = vouts.clone();
+        let said = say(session, wallet, *txid, move |said| said.past.extend(vouts));
+        if let Err(error) = said.await {
+            tracing::warn!(%txid, %error, "that a payment went past the question could not be stored");
+        }
+    }
+}
+
+/// The user saw that the abandoned payment `txid` arrived, whichever of its
+/// recipients they were about to pay. False where it is none that did.
+pub(crate) async fn seen(
+    session: &NetworkSession,
+    wallet: WalletId,
+    txid: Txid,
+) -> Result<bool, EngineError> {
+    let arrived = (session.hub.history).read_wallet(&wallet, |h| {
+        h.was_abandoned(&txid) && h.txs.get(&txid).is_some_and(|e| !in_no_block(e))
+    });
+    if arrived {
+        say(session, wallet, txid, |said| said.seen = true).await?;
+    }
+    Ok(arrived)
+}
+
+/// Changes what was said of the payment `txid`, unless it is abandoned no more.
+async fn say(
+    session: &NetworkSession,
+    wallet: WalletId,
+    txid: Txid,
+    change: impl FnOnce(&mut Said) + Send + 'static,
+) -> Result<(), EngineError> {
+    let stays = (session.hub.history).read_wallet(&wallet, |h| h.was_abandoned(&txid));
+    if !stays {
+        return Ok(());
+    }
+    session
+        .appdb_op(move |db| {
+            #[cfg(all(test, debug_assertions))]
+            db.fault_point(MARK_FAULT, dw_appdb::fault::Stage::Before)?;
+            let (scope, key) = (wallet.to_string(), ask_key(txid));
+            let mut said = Said::read(db.setting_lossy(&scope, &key)?.as_deref());
+            change(&mut said);
+            db.set_setting_durable(&scope, &key, Some(&said.kept()))
+        })
+        .await
+}
+
+/// Keeps whom the payment `txid` to `address` is to, before it is sent, sealed
+/// as the wallet's other private details are. A failure never refuses it.
+pub(crate) async fn keep_recipient(
+    session: &NetworkSession,
+    wallet: WalletId,
+    txid: Txid,
+    identity: &str,
+    address: &str,
+) {
+    let vault = session.vault().clone();
+    let recipient = Recipient {
+        identity: identity.to_owned(),
+        address: address.to_owned(),
+    };
+    let kept = session
+        .appdb_op(move |db| {
+            let (scope, key) = (wallet.to_string(), recipient_key(&txid.to_string()));
+            let sealed = shielded_metadata::seal(&vault, &scope, &key, &recipient)?;
+            db.set_setting_durable(&scope, &key, Some(&sealed))
+        })
+        .await;
+    if let Err(error) = kept {
+        tracing::warn!(%txid, %error, "whom a payment is to was not kept");
+    }
+}
+
+impl NetworkSession {
+    fn pay_gate(&self, wallet: WalletId) -> Arc<RwLock<()>> {
+        let mut gates = self.pay_gates.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(gates.entry(wallet).or_default())
+    }
+
+    /// Held by a payment from [`admit`] until it is on record or handed over,
+    /// so that no Abandon of the wallet's comes between. It is taken after the
+    /// wallets' lifecycle and the wallet's shielded lock, before its coin fence.
+    pub(crate) async fn paying(&self, wallet: WalletId) -> OwnedRwLockReadGuard<()> {
+        self.pay_gate(wallet).read_owned().await
+    }
+
+    /// What an Abandon the user asked for holds in `wallets`, and the wallets'
+    /// lifecycle: it waits for neither while it holds the other.
+    pub(crate) async fn abandoning(
+        &self,
+        mut wallets: Vec<WalletId>,
+    ) -> (Vec<OwnedRwLockWriteGuard<()>>, Lifecycle<'_>) {
+        wallets.sort_unstable();
+        loop {
+            let mut held = Vec::with_capacity(wallets.len());
+            for wallet in &wallets {
+                held.push(self.pay_gate(*wallet).write_owned().await);
+            }
+            if let Some(lifecycle) = self.wallet_lifecycle.try_hold() {
+                return (held, lifecycle);
+            }
+            drop(held);
+            drop(self.wallet_lifecycle.hold().await);
+        }
+    }
+}
+
+/// Tests: an abandoned payment of `duffs` to `identity` at `to`.
+#[cfg(test)]
+pub(crate) async fn left(
+    session: &NetworkSession,
+    wallet: WalletId,
+    identity: &str,
+    to: &Address,
+    duffs: u64,
+) -> Txid {
+    let tx = Transaction {
+        version: 2,
+        lock_time: 0,
+        input: vec![dashcore::TxIn {
+            previous_output: OutPoint::new(Txid::from_str(&"ab".repeat(32)).unwrap(), 0),
+            ..Default::default()
+        }],
+        output: vec![dashcore::TxOut {
+            value: duffs,
+            script_pubkey: to.script_pubkey(),
+        }],
+        special_transaction_payload: None,
+    };
+    let txid = tx.txid();
+    (session.hub.history).with_wallet(wallet, |h| h.mark_abandoned(&[(txid, tx)]));
+    keep_recipient(session, wallet, txid, identity, &to.to_string()).await;
+    txid
+}

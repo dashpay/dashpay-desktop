@@ -754,7 +754,7 @@ impl DashPay {
                 wallet: Arc::clone(&wallet),
             };
             let accepted = payee.as_ref().map_or(Vec::new(), |p| p.accepted().to_vec());
-            let _admitted = match payee {
+            let admitted = match payee {
                 Some(payee) => super::admit_payee(&session, wallet_id, payee).await?,
                 None => Default::default(),
             };
@@ -769,7 +769,7 @@ impl DashPay {
             )
             .await?;
             if sent.state == super::PlatformActivityState::Done {
-                super::payee_paid(&session, wallet_id, &accepted).await;
+                super::payee_paid(&session, wallet_id, &accepted, &admitted.on_record()).await;
             }
             Ok(sent)
         })

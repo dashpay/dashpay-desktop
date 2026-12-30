@@ -95,6 +95,8 @@ export function invalidationsFor(event: AppEvent): QueryKey[] | "all" {
         [...mnKeys.detailAll, event.walletId],
         // A two-step payment's step 2 sent on its own (dw-engine `route_auto_finish`) sends no event of its own.
         keys.sendRoutes(event.walletId),
+        // One abandoned, sent again or settled asks Send another thing.
+        keys.abandonedPaymentsOf(event.walletId),
         keys.payoutUnlocks(event.walletId),
         keys.shieldLocks(event.walletId),
       ];

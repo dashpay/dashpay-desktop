@@ -170,8 +170,9 @@ export function useDraft(walletId: string, locked: boolean, giftOrderId?: string
         }
         try {
           const r = spec.recipient;
+          // An order's address is its own.
           const accept = spec.acceptEarlier ?? [];
-          await (isContact(r) ? b.draftSetContactRecipient(d, r, spec.payee ?? knownContact(r.contact), accept) : b.draftSetRecipients(d, [r, ...spec.more], spec.payee, accept));
+          await (isContact(r) ? b.draftSetContactRecipient(d, r, spec.payee ?? knownContact(r.contact), accept) : b.draftSetRecipients(d, [r, ...spec.more], spec.payee, giftOrderId === undefined ? accept : null));
           await b.draftSetSource(d, only.current ? { kind: "outpoints", outpoints: only.current } : spec.source);
           await b.draftSetFee(d, spec.fee);
           await b.draftSetChange(d, spec.change);

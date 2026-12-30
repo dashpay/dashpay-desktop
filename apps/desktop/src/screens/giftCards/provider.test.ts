@@ -317,7 +317,7 @@ describe("gift card provider offers", () => {
       fee: { kind: "recommended", targetBlocks: 2 },
       change: { kind: "address", address: CHANGE_ADDRESS },
     };
-    const confirmed = confirmedOf(recipient, { fee: 226, sizeBytes: 226, inputCount: 1, change: 1_000, totalSent: INVOICE.duffs, leftOver: 0, waitsForIncoming: false, spendsFullyMixed: false }, spec.change);
+    const confirmed = confirmedOf(recipient, { fee: 226, sizeBytes: 226, inputCount: 1, change: 1_000, totalSent: INVOICE.duffs, leftOver: 0, earlier: [], waitsForIncoming: false, spendsFullyMixed: false }, spec.change);
     const coins: Advanced = { coins: "any", selected: [], fee: { kind: "recommended", targetBlocks: 2 }, changeAddress: CHANGE_ADDRESS };
     const draft: DraftApi = { estimate: vi.fn(), open: vi.fn(), prepare: vi.fn(), broadcast: vi.fn(), abandon: vi.fn(), createUnsigned: vi.fn(), close: vi.fn() };
     const html = render(

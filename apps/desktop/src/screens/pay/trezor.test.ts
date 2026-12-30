@@ -9,7 +9,7 @@ const amount = 50_000_000;
 const fee = 226;
 const confirmed = confirmedOf(
   recipientOf({ address: "payee", amount, subtractFee: false, label: "", message: "" }),
-  { fee, sizeBytes: 226, inputCount: 1, change: 5000, totalSent: amount, leftOver: 0, waitsForIncoming: false, spendsFullyMixed: false },
+  { fee, sizeBytes: 226, inputCount: 1, change: 5000, totalSent: amount, leftOver: 0, earlier: [], waitsForIncoming: false, spendsFullyMixed: false },
   { kind: "auto" },
 );
 const before: PsbtAnalysis = {

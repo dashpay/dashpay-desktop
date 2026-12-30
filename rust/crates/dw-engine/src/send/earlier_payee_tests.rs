@@ -5,6 +5,7 @@
 
 use super::payout::{DASH, PAY, debit};
 use super::*;
+use crate::platform::abandoned_payment::left;
 use crate::platform::platform_moves::tests::FakeMoves;
 use crate::platform::shielded_pool::ShieldedLib;
 use crate::platform::shielded_tests::FakeShielded;
@@ -156,6 +157,7 @@ fn a_person_never_paid_is_answered_for_in_any_state() {
         let bob = ShieldPayee {
             identity: b58(BOB),
             username: None,
+            dash: None,
         };
         let found = f.engine.block_on(dp.earlier_payments(None, Some(bob)));
         assert_eq!(found.unwrap(), [], "{state}");
@@ -167,4 +169,45 @@ fn a_person_never_paid_is_answered_for_in_any_state() {
     answers(watched, "watch-only");
     f.session.vault().lock();
     answers(f.wallet, "locked");
+}
+
+/// An abandoned payment to a contact asks before each way to pay them.
+#[test]
+fn a_contact_waits_for_the_question_about_an_abandoned_payment() {
+    const OPEN: &str = "shielded.earlier_open";
+    let left = |f: &Fixture| {
+        let (s, w, to) = (Arc::clone(&f.session), f.wallet, f.contact_address(BOB, 7));
+        f.engine
+            .block_on(async move { left(&s, w, &b58(BOB), &to, AMOUNT).await })
+    };
+    let f = fixture(false);
+    let txid = left(&f);
+    let d = f.draft(BOB);
+    let grant = f.approve(&d, COIN);
+    let refused = f.engine.block_on(d.prepare(grant.clone()));
+    assert_eq!(contact_error(refused).code(), OPEN);
+    assert!(f.unused(&grant) && f.reserved(BOB).is_none());
+    d.set_payee(Some(KnownPayee::of(&b58(BOB))), vec![txid.to_string()])
+        .unwrap();
+    f.engine.block_on(d.prepare(grant)).unwrap();
+
+    let f = fixture(false);
+    let lib: Arc<FakeShielded> = f.hooked();
+    left(&f);
+    let grant = f.credits_grant();
+    assert_eq!(f.shielded(&lib, BOB, &grant).unwrap_err().code(), OPEN);
+    assert!(f.unused(&grant) && lib.withdrawn_to().is_empty());
+
+    let f = fixture(false);
+    let (net, _): (Arc<FakeMoves>, _) = f.funded(DASH);
+    left(&f);
+    let grant = f.op_grant(debit());
+    assert_eq!(f.paid(&net, BOB, PAY, &grant).unwrap_err().code(), OPEN);
+    assert!(f.unused(&grant) && f.payout_states().is_empty());
+
+    let dp = f.session.dashpay(f.wallet);
+    let bob = Some(KnownPayee::of(&b58(BOB)));
+    let send = dp.platform_send("op".into(), f.op_grant(debit()), None, bob, Vec::new());
+    let refused = f.engine.block_on(send).unwrap_err();
+    assert!(matches!(&refused, CreditsError::Shielded(e) if e.code() == OPEN));
 }

@@ -102,6 +102,7 @@
     "allow-stuck-shield-fundings",
     "allow-resume-shield",
     "allow-earlier-payments",
+    "allow-abandoned-payments",
     "allow-check-payee",
     "allow-earlier-warned",
     "allow-answer-earlier-payment",

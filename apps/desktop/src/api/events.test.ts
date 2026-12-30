@@ -67,6 +67,7 @@ describe("event bridge", () => {
       ["masternodes", "list", "w"],
       ["masternodes", "detail", "w"],
       ["dashpay", "sendRoutes", "w"],
+      ["abandonedPayments", "w"],
       ["payoutUnlocks", "w"],
       ["shieldLocks", "w"],
     ]);

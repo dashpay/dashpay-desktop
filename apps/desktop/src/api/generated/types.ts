@@ -24,6 +24,25 @@ overdue: boolean,
 code: string | null, };
 
 /**
+ * An abandoned payment to a recipient of a new one.
+ */
+export type AbandonedPayment = { txid: string,
+/**
+ * What it pays them, `null` where that is not known.
+ */
+duffs: number | null,
+/**
+ * The recipient's address that it pays; `null` where it is to another one
+ * of the contact's or username's.
+ */
+to: string | null,
+/**
+ * It confirmed after all: the new one waits until the user saw that
+ * (`answerEarlierPayment`).
+ */
+arrived: boolean, };
+
+/**
  * An account-level extended public key (IOS-111).
  */
 export type AccountXpub = {
@@ -2693,7 +2712,11 @@ identity: string,
 /**
  * The Shielded address they publish, where it was read.
  */
-shielded: string | null, };
+shielded: string | null,
+/**
+ * The Dash address they publish, where it was read.
+ */
+dash: string | null, };
 
 /**
  * `LabelsFailure`: an address-book rule was violated.
@@ -5522,7 +5545,11 @@ export type ShieldPayee = {
 /**
  * Base58 identity id.
  */
-identity: string, username: string | null, };
+identity: string, username: string | null,
+/**
+ * The Dash address they publish, where it was read.
+ */
+dash: string | null, };
 
 /**
  * What moving duffs of the Core balance into the pool costs and buys.
@@ -6562,7 +6589,12 @@ waitsForIncoming: boolean,
 /**
  * It would spend a fully mixed CoinJoin denomination.
  */
-spendsFullyMixed: boolean, };
+spendsFullyMixed: boolean,
+/**
+ * The abandoned payments to its recipients that may still go through
+ * beside it, or arrived and are to be told (`acceptEarlier`).
+ */
+earlier: Array<AbandonedPayment>, };
 
 /**
  * The price a transaction was first seen at (rates-engine §6).

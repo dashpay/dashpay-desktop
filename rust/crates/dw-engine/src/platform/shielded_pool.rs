@@ -2890,9 +2890,10 @@ pub(crate) async fn send(
     // Before the grant, so a refusal keeps it; `spend` quotes again under
     // the hold.
     send_quote(lib, to, credits).await?;
-    let accepted = super::shielded::accepted(&options.accept_earlier)?;
+    let accepted = super::abandoned_payment::accepted(&options.accept_earlier)?;
     let payee = options.tip.as_ref();
-    super::earlier_payment::admit(session, wallet, lib, to, payee, &accepted, false).await?;
+    let admitted =
+        super::earlier_payment::admit(session, wallet, lib, to, payee, &accepted, false).await?;
     let _paying = match options.invoice {
         Some(invoice) => {
             if let Err(why) = super::shielded_invoice::payable(session, invoice).await {
@@ -2910,7 +2911,7 @@ pub(crate) async fn send(
     let spent = spend(session, wallet, lib, credits, grant, &to, memo).await?;
     drop(payee);
     if spent.state == ShieldedSpendState::Done {
-        super::earlier_payment::went(session, wallet, &accepted).await;
+        super::payee_paid(session, wallet, &accepted, &admitted.on_record()).await;
     }
     let To::Shielded(_, to) = to else {
         unreachable!("a send pays a shielded address")
@@ -3773,9 +3774,12 @@ pub(crate) async fn shield_from(
     }
     let step = next_step(session, wallet)?;
     // Before the coins are held, as it may take a while.
-    if let Some(to) = recipient {
-        super::earlier_payment::admit(session, wallet, lib, to, payee, accepted, true).await?;
-    }
+    let admitted = match recipient {
+        Some(to) => {
+            super::earlier_payment::admit(session, wallet, lib, to, payee, accepted, true).await?
+        }
+        None => Default::default(),
+    };
     // Held from the coin read to the permit, which keeps it until the
     // library tracks the lock.
     let (plan, held) = match quoted {
@@ -3852,6 +3856,8 @@ pub(crate) async fn shield_from(
             step,
         )
     };
+    // Its record names whom it pays; its funding can wait for minutes.
+    let past = admitted.on_record();
     // Before the funding charges the budget (`topup.rs`).
     let signer = lease
         .uncounted_funding_signer()
@@ -3907,7 +3913,7 @@ pub(crate) async fn shield_from(
     drop(claim);
     let shielded = finish_lock(session, wallet, lib, &lease, &signer, step, funded).await?;
     if matches!(shielded.state, ShieldState::Applied { .. }) {
-        super::earlier_payment::went(session, wallet, accepted).await;
+        super::payee_paid(session, wallet, accepted, &past).await;
     }
     Ok(shielded)
 }

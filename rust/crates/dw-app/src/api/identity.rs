@@ -60,7 +60,7 @@ use self::tokens::{
     TokenTransferState,
 };
 use self::unfinished::{LockFinish, LockKind, RecoverQuote, UnfinishedTransfers};
-use crate::api::send::BroadcastOutcome;
+use crate::api::send::{AbandonedPayment, BroadcastOutcome};
 use crate::api::social::PaymentSourceName;
 use crate::dto::OutPoint;
 use crate::dto::platform::{DispatchStateName, FlowKindName, Lease};
@@ -957,13 +957,14 @@ commands! {
         spend_grant: String,
         grant: String,
         confirm_unrecorded: bool,
+        accept_earlier: Vec<String>,
     ) -> SendRouteView {
         let wallet = parse_wallet_id(&wallet_id)?;
         let session = state.session().await?;
         let dashpay = state.dashpay(&wallet_id).await?;
         let credits = shielded::parse_credits(&step1_credits)?;
         let _in_flight = state.broadcasting();
-        let args = (source, recipient, amount_duffs, credits);
+        let args = (source, recipient, amount_duffs, credits, accept_earlier);
         send_route::start(&session, &dashpay, wallet, args, spend_grant, grant, confirm_unrecorded).await
     }
 
@@ -1396,6 +1397,17 @@ commands! {
     fn check_payee(state, wallet_id: String, payee: KnownPayee, accept_earlier: Vec<String>) -> () {
         let dashpay = state.dashpay(&wallet_id).await?;
         Ok(dashpay.check_payee(payee.into(), accept_earlier).await?)
+    }
+
+    /// The abandoned payments that stand between the user and a new one to the
+    /// Dash addresses `to`, or to `payee` at any of theirs, whichever balance
+    /// pays (`TxEstimate.earlier` for the coins the Dash wallet picks).
+    /// It asks no network.
+    #[facade("DashPay::abandoned_payments")]
+    fn abandoned_payments(state, wallet_id: String, to: Vec<String>, payee: Option<KnownPayee>) -> Vec<AbandonedPayment> {
+        let dashpay = state.dashpay(&wallet_id).await?;
+        let found = dashpay.abandoned_payments(to, payee.map(Into::into)).await?;
+        Ok(found.into_iter().map(Into::into).collect())
     }
 
     /// Notes that the user was warned that the payments by locks `txids` to

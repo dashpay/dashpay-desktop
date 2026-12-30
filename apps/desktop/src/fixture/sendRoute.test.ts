@@ -41,7 +41,7 @@ describe("fixture two-step payment", () => {
       const q = await backend.sendRouteQuote(W, "shielded", PAYEE, 10_000_000);
       const grant = await backend.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits: q.grant.maxCredits }, W, passphrase);
       const approval = await backend.authorize({ kind: "payment", maxDuffs: 10_000_000 + ROUTE_STEP2_FEE, to: { kind: "address", address: PAYEE, amountDuffs: 10_000_000, receivedDuffs: null } }, W, passphrase);
-      const started = await backend.sendRouteStart(W, "shielded", PAYEE, 10_000_000, q.step1Credits, approval.id, grant.id, false);
+      const started = await backend.sendRouteStart(W, "shielded", PAYEE, 10_000_000, q.step1Credits, approval.id, grant.id, false, []);
       expect(started).toMatchObject({ state: { kind: "moving" }, auto: { kind: "armed" } });
       const first = (await backend.sendRoutes(W))![0];
       expect(first.state.kind).toBe("moving");
@@ -70,7 +70,7 @@ describe("fixture two-step payment", () => {
       const q = await backend.sendRouteQuote(W, "platform", PAYEE, 10_000_000);
       const grant = await backend.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits: q.grant.maxCredits }, W, passphrase);
       const approval = await backend.authorize({ kind: "payment", maxDuffs: 10_000_000 + ROUTE_STEP2_FEE, to: { kind: "address", address: PAYEE, amountDuffs: 10_000_000, receivedDuffs: null } }, W, passphrase);
-      const started = await backend.sendRouteStart(W, "platform", PAYEE, 10_000_000, q.step1Credits, approval.id, grant.id, false);
+      const started = await backend.sendRouteStart(W, "platform", PAYEE, 10_000_000, q.step1Credits, approval.id, grant.id, false, []);
       await vi.advanceTimersByTimeAsync(60_000);
       expect((await backend.sendRoutes(W))![0].state.kind).toBe("moving");
       expect(fixture.payRoute(started.id)).toBe(true);
@@ -94,12 +94,12 @@ describe("fixture two-step payment", () => {
     const q = await backend.sendRouteQuote(W, "platform", PAYEE, 10_000_000);
     const grant = await backend.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits: q.grant.maxCredits }, W, passphrase);
     const approval = await backend.authorize({ kind: "payment", maxDuffs: 10_000_000 + ROUTE_STEP2_FEE, to: { kind: "address", address: PAYEE, amountDuffs: 10_000_000, receivedDuffs: null } }, W, passphrase);
-    const v = await backend.sendRouteStart(W, "platform", PAYEE, 10_000_000, q.step1Credits, approval.id, grant.id, false);
+    const v = await backend.sendRouteStart(W, "platform", PAYEE, 10_000_000, q.step1Credits, approval.id, grant.id, false, []);
     expect(v).toMatchObject({ recipient: PAYEE, amountDuffs: 10_000_000, state: { kind: "moving" } });
     expect(fixture.world.pending.platform!.activity.length).toBe(before + 1);
     expect(await backend.sendRoutes(W)).toEqual([v]);
     const again = await backend.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits: q.grant.maxCredits }, W, passphrase);
-    await expect(backend.sendRouteStart(W, "platform", PAYEE, 10_000_000, q.step1Credits, approval.id, again.id, false)).rejects.toEqual(refusal("open"));
+    await expect(backend.sendRouteStart(W, "platform", PAYEE, 10_000_000, q.step1Credits, approval.id, again.id, false, [])).rejects.toEqual(refusal("open"));
     // Step 2 waits for step 1's funds.
     const spend = await backend.authorize({ kind: "spend", maxDuffs: 20_000_000 }, W, passphrase);
     await expect(backend.sendRouteFinish(W, v.id, spend.id)).rejects.toEqual(refusal("moving"));
@@ -110,7 +110,7 @@ describe("fixture two-step payment", () => {
     const q = await backend.sendRouteQuote(W, "platform", PAYEE, 10_000_000);
     const grant = await backend.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits: q.grant.maxCredits }, W, passphrase);
     const less = String(BigInt(q.step1Credits) - 1n);
-    await expect(backend.sendRouteStart(W, "platform", PAYEE, 10_000_000, less, "unused", grant.id, false)).rejects.toEqual(refusal("changed"));
+    await expect(backend.sendRouteStart(W, "platform", PAYEE, 10_000_000, less, "unused", grant.id, false, [])).rejects.toEqual(refusal("changed"));
     expect(await backend.sendRoutes(W)).toEqual([]);
   });
 
@@ -199,7 +199,7 @@ describe("fixture coin control to a Shielded address", () => {
 
   it("offers a username the Finish of the last open payment to them alone, and warns of the ones before", async () => {
     install("shielded-empty");
-    const alice = { identity: "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF", username: "alice" };
+    const alice = { identity: "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF", username: "alice", dash: null };
     const open = (txid: string) => ({ txid, duffs: AMOUNT, proved: true, consumptionUnknown: true, recipient: TO, paymentPlan: `resume:${txid}`, recipientUser: { ...alice, displayName: null, avatarUrl: null } });
     fixture.world.pending.shielded!.pendingShields = [open("a1"), open("b2")];
     const states = async () => (await backend.earlierPayments(W, TO, alice)).map((p) => [p.txid, p.state]);
@@ -224,7 +224,7 @@ describe("fixture coin control to a Shielded address", () => {
 
   it("keeps the username a payment was sent to beside its pending lock and on its finished row, and refuses a malformed one", async () => {
     install("shielded-empty");
-    const alice = { identity: "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF", username: "alice" };
+    const alice = { identity: "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF", username: "alice", dash: null };
     const pay = async (payee: typeof alice | null) => {
       const quote = await backend.shieldPaymentQuote(W, TO, AMOUNT, null);
       const grant = (await backend.authorize({ kind: "shieldPayment", maxDuffs: quote.totalDuffs, plan: quote.paymentPlan! }, W, passphrase)).id;
@@ -235,7 +235,7 @@ describe("fixture coin control to a Shielded address", () => {
     const pool = fixture.world.pending.shielded!;
     pool.shield = "checking";
     const pending = await pay(alice);
-    const named = { ...alice, displayName: null, avatarUrl: null };
+    const named = { identity: alice.identity, username: alice.username, displayName: null, avatarUrl: null };
     expect((await backend.shieldedStatus(W))?.pendingShields.find((p) => p.txid === pending.txid)).toMatchObject({ recipient: TO, recipientUser: named });
     const plain = await pay(null);
     expect((await backend.shieldedStatus(W))?.pendingShields.find((p) => p.txid === plain.txid)?.recipientUser).toBeUndefined();
