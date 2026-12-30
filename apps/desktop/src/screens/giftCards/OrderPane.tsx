@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { orderMessage } from "../../api/errorText";
 import { useBackHandler } from "../../app/navigation";
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
-import type { BitrefillOrder, CardsRelayCard, CardsRelayOrder, CardsRelayOrderDetails, CtxOrder, GiftOrder, NetworkInfo } from "../../api/generated/types";
+import type { BitrefillOrder, CardsRelayCard, CardsRelayOrder, CardsRelayOrderDetails, CtxOrder, GiftCardSecret, GiftOrder, GiftOrderDetails, NetworkInfo } from "../../api/generated/types";
 import { keys, useBackend } from "../../api/queries";
 import { DashButton } from "../../components/basics";
 import { CopyValue, DetailRow } from "../../components/detail";
@@ -21,13 +21,13 @@ import { MerchantLogo } from "./MerchantLogo";
 import { MovedNote } from "./MovedNote";
 import {
   bitrefillPlaceholder,
+  cardsMoney,
   cardsrelayPlaceholder,
   cleanOrderMerchantName,
   ctxPlaceholder,
   deleteOffered,
   findMerchantForOrder,
   merchantToBuyAgain,
-  formatMoney,
   FULFILLMENT_GRACE_MS,
   fulfillmentProgressPercent,
   merchantInitials,
@@ -140,6 +140,7 @@ function OrderHeader({
   merchant,
   title,
   cents,
+  cards = 1,
   currency = "USD",
   country,
   statusLabel,
@@ -153,7 +154,10 @@ function OrderHeader({
   piggyCatalogReady: boolean;
   merchant: UnifiedMerchant | null;
   title: string;
+  /** What the order's cards are worth together. */
   cents: number | null;
+  /** How many cards of one value the order is for. */
+  cards?: number;
   currency?: string;
   /** Where the card works, when the order says. */
   country: string | null;
@@ -185,7 +189,7 @@ function OrderHeader({
           <h2>{title}</h2>
           {cents !== null && (
             <span className="gift-voucher-price" data-testid="gift-order-amount">
-              {formatMoney(cents, currency)}
+              {cardsMoney(cards, cents / cards, currency)}
             </span>
           )}
           <span className="gift-provider-list">
@@ -227,6 +231,7 @@ function OrderFooter({
   canDelete,
   requiresConfirm,
   paidWarning,
+  codesHere = false,
   fallbackError,
   onDelete,
 }: {
@@ -236,6 +241,8 @@ function OrderFooter({
   canDelete: boolean;
   requiresConfirm: () => boolean;
   paidWarning: boolean;
+  /** Codes of several cards are here, which go with the order. */
+  codesHere?: boolean;
   fallbackError: string;
   onDelete: () => Promise<void>;
 }) {
@@ -264,7 +271,7 @@ function OrderFooter({
       {confirming && canDelete ? (
         <div className="gift-delete-confirm" data-testid="gift-order-delete-confirm-box">
           <p className="field-hint">
-            {t(paidWarning ? "giftCards.deletePaidWarning" : "giftCards.deleteConfirmHint")}
+            {t(codesHere ? "giftCards.deleteCodesWarning" : paidWarning ? "giftCards.deletePaidWarning" : "giftCards.deleteConfirmHint")}
           </p>
           <div className="gift-actions">
             <DashButton
@@ -353,6 +360,16 @@ export function OrderPane(props: OrderPaneProps) {
   return <PiggyOrderPane {...props} />;
 }
 
+const isThere = (c: GiftCardSecret) => Boolean(c.code?.trim() || c.pin?.trim() || c.claimHost || c.barcode || c.extras.length > 0);
+
+/** Whether cards of an order for several are still to come: PiggyCards can send them one after another, and call the
+ * order complete before the last. */
+const cardsToCome = ({ status, order, cards }: GiftOrderDetails) =>
+  order.quantity > 1 && status !== "cancelled" && (status === "complete" || cards.some(isThere)) && cards.filter(isThere).length < order.quantity;
+
+/** How often the pane has looked for cards still to come before it looks less often: about five minutes. */
+const LOOKS_AT_FIRST = 30;
+
 function PiggyOrderPane({
   walletId,
   orderId,
@@ -381,6 +398,7 @@ function PiggyOrderPane({
       const data = state.data;
       const sentAt = recentSends.get(sendKey);
       const inGrace = sentAt !== undefined && Date.now() - sentAt < FULFILLMENT_GRACE_MS;
+      if (data && cardsToCome(data)) return state.dataUpdateCount < LOOKS_AT_FIRST ? 10_000 : 60_000;
       if (data && (data.status === "complete" || data.status === "cancelled")) return false;
       const nonTerminalPaid =
         sentAt !== undefined ||
@@ -411,6 +429,11 @@ function PiggyOrderPane({
     );
   }, [client, walletId, details, info.isPlaceholderData]);
 
+  const there = (details?.cards ?? []).map((card, index) => ({ card, index })).filter(({ card }) => isThere(card));
+  const cardCount = Math.max(details?.order.quantity ?? 1, there.length);
+  const toCome = details !== undefined && cardsToCome(details);
+  const cutShort = details?.status === "cancelled" && there.length > 0 && there.length < details.order.quantity;
+
   const [claimError, setClaimError] = useState<string | null>(null);
   const openClaim = (card: number, host: string) => {
     setClaimError(null);
@@ -420,11 +443,12 @@ function PiggyOrderPane({
   const paidWarning =
     inGraceWindow ||
     hadRecentSend ||
+    there.length > 0 ||
     (details !== undefined &&
       (details.order.txid !== null || details.status === "processing" || details.status === "complete"));
   const canDelete = deleteOffered(
     inGraceWindow || hadRecentSend || (details !== undefined && (details.order.txid !== null || details.order.paymentUnknown)),
-    isFinished,
+    isFinished && !toCome,
   );
   const isSafeOneClick = () =>
     !inGraceWindow &&
@@ -432,6 +456,7 @@ function PiggyOrderPane({
     !info.isPlaceholderData &&
     details !== undefined &&
     details.order.txid === null &&
+    there.length === 0 &&
     (details.status === "cancelled" ||
       (details.status === "awaitingPayment" && Date.now() >= details.order.expiresAt * 1000));
   const deleteOrder = async () => {
@@ -464,15 +489,15 @@ function PiggyOrderPane({
     : details
       ? isExpiredUnpaid
         ? t("giftCards.expiredStatus")
-        : t(`giftCards.status.${details.status}`)
+        : t(`giftCards.status.${toCome ? "processing" : details.status}`)
       : null;
   const statusTone: StatusTone = inGraceWindow
     ? "processing"
     : !details
       ? "muted"
-      : details.status === "complete"
+      : details.status === "complete" && !toCome
         ? "ready"
-        : details.status === "processing"
+        : details.status === "processing" || toCome
           ? "processing"
           : details.status === "cancelled"
             ? "danger"
@@ -483,12 +508,13 @@ function PiggyOrderPane({
   // Refresh while the card is on its way; once it is there (or cancelled), Delete waits in Details.
   const footer = (
     <OrderFooter
-      refreshable={!isFinished}
+      refreshable={!isFinished || toCome}
       refreshing={info.isFetching}
       onRefresh={() => void info.refetch()}
       canDelete={canDelete}
       requiresConfirm={() => !isSafeOneClick()}
       paidWarning={paidWarning}
+      codesHere={cardCount > 1 && there.length > 0}
       fallbackError={t("giftCards.providerError")}
       onDelete={deleteOrder}
     />
@@ -504,6 +530,7 @@ function PiggyOrderPane({
         merchant={matchedMerchant}
         title={title}
         cents={cents}
+        cards={details?.order.quantity}
         country="US"
         statusLabel={statusLabel}
         statusTone={statusTone}
@@ -543,7 +570,7 @@ function PiggyOrderPane({
                 <p className="field-hint">{t("giftCards.invoicePending")}</p>
               </div>
             )}
-          {!inGraceWindow && details.status === "processing" && (
+          {!inGraceWindow && details.status === "processing" && there.length === 0 && (
             <div className="gift-state-card is-inline" role="status">
               <span className="spinner" aria-hidden="true" />
               <p className="field-hint">
@@ -567,32 +594,49 @@ function PiggyOrderPane({
           {!inGraceWindow && details.order.invoice !== null && isExpiredUnpaid && (
             <OrderNextStep merchantKey={buyAgainMerchant?.key} label={t("giftCards.buyAgain")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />
           )}
-          {details.status === "complete" &&
-            (details.cards.some((c) => c.code || c.pin || c.claimHost || c.barcode || c.extras.length > 0) ? (
-              details.cards.map((card, i) => (
-                <VoucherCard
-                  key={i}
-                  code={card.code}
-                  codeLabel={t("giftCards.claimCode")}
-                  pin={card.pin}
-                  pinLabel={t("giftCards.pin")}
-                  claimHost={card.claimHost}
-                  onOpenClaim={card.claimHost ? () => openClaim(i, card.claimHost!) : undefined}
-                  barcode={card.barcode}
-                  extras={card.extras}
-                />
-              ))
-            ) : (
-              <div className="gift-state-card">
-                <p className="field-hint">{t("giftCards.noCodes")}</p>
+          {there.map(({ card, index }, i) => {
+            const voucher = (
+              <VoucherCard
+                key={index}
+                code={card.code}
+                codeLabel={t("giftCards.claimCode")}
+                pin={card.pin}
+                pinLabel={t("giftCards.pin")}
+                claimHost={card.claimHost}
+                onOpenClaim={card.claimHost ? () => openClaim(index, card.claimHost!) : undefined}
+                barcode={card.barcode}
+                extras={card.extras}
+              />
+            );
+            return cardCount === 1 ? voucher : (
+              <div key={index} className="gift-voucher-card" data-testid={`gift-card-${i}`}>
+                <span className="gift-code-label">{t("giftCards.cardsrelay.cardOf", { n: i + 1, count: cardCount })}</span>
+                {voucher}
               </div>
-            ))}
+            );
+          })}
+          {toCome && (
+            <div className="gift-state-card is-inline" role="status" data-testid="gift-cards-to-come">
+              <span className="spinner" aria-hidden="true" />
+              <p className="field-hint">{t("giftCards.cardsToCome", { ready: there.length, count: details.order.quantity })}</p>
+            </div>
+          )}
+          {cutShort && (
+            <div className="gift-state-card" role="status" data-testid="gift-cards-cut-short">
+              <p className="field-hint">{t("giftCards.cardsCutShort", { ready: there.length, count: details.order.quantity, id: details.order.id })}</p>
+            </div>
+          )}
+          {details.status === "complete" && (there.length === 0 || toCome) && (
+            <div className="gift-state-card">
+              <p className="field-hint">{details.order.quantity > 1 ? t("giftCards.cardsLate", { id: details.order.id }) : t("giftCards.noCodes")}</p>
+            </div>
+          )}
           {claimError && <p className="form-problem" role="alert">{claimError}</p>}
-          <OrderMeta orderId={details.order.id}>{isFinished && footer}</OrderMeta>
+          <OrderMeta orderId={details.order.id}>{isFinished && !toCome && footer}</OrderMeta>
         </>
       )}
 
-      {!isFinished && footer}
+      {(!isFinished || toCome) && footer}
     </aside>
   );
 }

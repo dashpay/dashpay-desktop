@@ -7,12 +7,17 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use super::{GiftBrand, GiftBrandSummary, GiftCardProduct, fail, logo};
+use super::{GiftBrand, GiftBrandSummary, GiftCardProduct, GiftOrder, GiftOrderStatus, fail, logo};
 use crate::error::AppError;
 
 const BASE: &str = "https://api.piggy.cards/dash/v1/";
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 const SERVICE_FEE_BPS: i64 = 150;
+/// The most cards one order asks for, however many are in stock.
+const MAX_CARDS: u32 = 20;
+/// The most PiggyCards sells in one order, in cents (the iOS wallet's
+/// `maxOrderAmount`).
+pub(super) const MAX_ORDER_CENTS: u32 = 250_000;
 /// PiggyCards' requests have fields for a name and US state. The buyer is not
 /// asked for either: these are the fixed values the Android wallet sends.
 const COUNTRY: &str = "US";
@@ -67,6 +72,52 @@ pub(super) struct Card {
     /// Sent with some cards beside the code and PIN; shown as it came.
     #[serde(default, deserialize_with = "super::lenient_barcode_field")]
     pub answer: Option<String>,
+}
+
+impl Card {
+    fn is_there(&self) -> bool {
+        [&self.claim_code, &self.claim_link, &self.claim_pin, &self.barcode_link, &self.answer]
+            .into_iter()
+            .flatten()
+            .any(|v| !v.trim().is_empty())
+    }
+}
+
+impl OrderData {
+    /// The cards to show. Of an order for several, those that are there show
+    /// before PiggyCards calls it complete, and after it cancels the rest.
+    pub fn issued(&self) -> &[Card] {
+        let shown = match GiftOrderStatus::from(self.status.as_str()) {
+            GiftOrderStatus::Complete => true,
+            GiftOrderStatus::AwaitingPayment => false,
+            GiftOrderStatus::Processing | GiftOrderStatus::Cancelled | GiftOrderStatus::Unknown => self.sent() > 0,
+        };
+        if shown { &self.cards } else { &[] }
+    }
+
+    fn sent(&self) -> usize {
+        self.cards.iter().filter(|c| c.is_there()).count()
+    }
+
+    /// How many cards `order` is for. A version that knew only single cards
+    /// writes an order for several back without their number: then
+    /// PiggyCards' list counts, when they split the order's worth evenly.
+    pub fn quantity(&self, order: &GiftOrder) -> u32 {
+        match u32::try_from(self.cards.len()) {
+            Ok(listed) if order.quantity == 1 && listed > 1 && order.cents.is_multiple_of(listed) => listed,
+            _ => order.quantity,
+        }
+    }
+
+    /// Nothing more is to come for an order for `quantity` cards: PiggyCards
+    /// can call one for several complete before the last of them is there.
+    pub fn finished(&self, quantity: u32) -> bool {
+        match GiftOrderStatus::from(self.status.as_str()) {
+            GiftOrderStatus::Complete => quantity <= 1 || self.sent() >= quantity as usize,
+            GiftOrderStatus::Cancelled => true,
+            GiftOrderStatus::AwaitingPayment | GiftOrderStatus::Processing | GiftOrderStatus::Unknown => false,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -178,6 +229,13 @@ impl Product {
             }
             _ => return None,
         };
+        // As the mobile wallets: several of a listed value, never of an amount
+        // the buyer types.
+        let max_quantity = if values.is_empty() {
+            1
+        } else {
+            u32::try_from(self.quantity).unwrap_or(MAX_CARDS).min(MAX_CARDS)
+        };
         let instant_delivery = self.name.to_ascii_lowercase().contains("instant delivery");
         let discount_bps = effective_discount_bps(self.discount_percentage);
         Some(GiftCardProduct {
@@ -186,6 +244,7 @@ impl Product {
             values,
             min,
             max,
+            max_quantity,
             discount_bps,
             instant_delivery,
         })
@@ -419,16 +478,18 @@ impl Piggy {
             .collect())
     }
 
+    /// Orders `quantity` cards of `cents` each, paid together.
     pub async fn create_order(
         &self,
         token: &str,
         product: u32,
         cents: u32,
+        quantity: u32,
         email: &str,
     ) -> Result<CreatedOrder, AppError> {
         self.post("orders", Some(token), json!({
             "orders": [{
-                "productId": product, "quantity": 1,
+                "productId": product, "quantity": quantity,
                 "denomination": f64::from(cents) / 100.0, "currency": "USD",
             }],
             "recipientEmail": email,
