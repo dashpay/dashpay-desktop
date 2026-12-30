@@ -594,10 +594,10 @@ function PiggyOrderPane({
           {!inGraceWindow && details.order.invoice !== null && isExpiredUnpaid && (
             <OrderNextStep merchantKey={buyAgainMerchant?.key} label={t("giftCards.buyAgain")} onBuyAgain={onBuyAgain} onOtherStore={onOtherStore} />
           )}
-          {there.map(({ card, index }, i) => (
-            <div key={index} className="gift-voucher-card" data-testid={`gift-card-${i}`}>
-              {cardCount > 1 && <span className="gift-code-label">{t("giftCards.cardsrelay.cardOf", { n: i + 1, count: cardCount })}</span>}
+          {there.map(({ card, index }, i) => {
+            const voucher = (
               <VoucherCard
+                key={index}
                 code={card.code}
                 codeLabel={t("giftCards.claimCode")}
                 pin={card.pin}
@@ -607,8 +607,14 @@ function PiggyOrderPane({
                 barcode={card.barcode}
                 extras={card.extras}
               />
-            </div>
-          ))}
+            );
+            return cardCount === 1 ? voucher : (
+              <div key={index} className="gift-voucher-card" data-testid={`gift-card-${i}`}>
+                <span className="gift-code-label">{t("giftCards.cardsrelay.cardOf", { n: i + 1, count: cardCount })}</span>
+                {voucher}
+              </div>
+            );
+          })}
           {toCome && (
             <div className="gift-state-card is-inline" role="status" data-testid="gift-cards-to-come">
               <span className="spinner" aria-hidden="true" />
