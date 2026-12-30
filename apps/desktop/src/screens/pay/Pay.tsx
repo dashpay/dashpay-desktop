@@ -665,7 +665,7 @@ export function Pay({
   // While the mixer is idle a normal payment also spends CoinJoin's denominations (its `maxSpendable` holds them):
   // the difference is said once that figure is read, not from the stand-in.
   const idleMixer = coinjoin?.state === "idle" && coinjoin.sessions.length === 0;
-  const coreGapParts = useCoreGap(walletId, network, advanced.coins === "selected" || coinjoin === undefined || (idleMixer && plainSpendable === undefined) ? null : coreRowFigure);
+  const coreGapParts = useCoreGap(walletId, network, advanced.coins === "selected" || coinjoin === undefined || (idleMixer && plainSpendable === undefined) ? null : coreRowFigure, "send");
   // On a phone what is in CoinJoin is said apart, beside the action that frees it; the rest under the figure.
   const coinjoinPart = compact ? (coreGapParts?.find((p) => p.kind === "coinjoin")?.text ?? null) : null;
   const captionParts = coreGapParts?.filter((p) => coinjoinPart === null || p.kind !== "coinjoin") ?? [];

@@ -434,17 +434,11 @@ export function SheetSearch({ value, onChange, testId }: { value: string; onChan
  * A whole number in a small range. In a window: its children (the text field), exactly as before.
  * On a phone: a row with its name, one line of `note`, and − value + buttons of at least 44 pt.
  */
-export function StepperOnPhone({
-  title,
-  note,
-  value,
-  min,
-  max,
-  onChange,
-  testId,
-  disabled = false,
-  children,
-}: {
+export function StepperOnPhone({ children, ...stepper }: StepperProps & { children: ReactNode }) {
+  return useCompact() ? <Stepper {...stepper} /> : <>{children}</>;
+}
+
+interface StepperProps {
   title: string;
   note?: string;
   value: number;
@@ -453,11 +447,11 @@ export function StepperOnPhone({
   onChange: (value: number) => void;
   testId: string;
   disabled?: boolean;
-  children: ReactNode;
-}) {
+}
+
+/** `StepperOnPhone`'s row, in a window too. */
+export function Stepper({ title, note, value, min, max, onChange, testId, disabled = false }: StepperProps) {
   const t = useT();
-  const compact = useCompact();
-  if (!compact) return <>{children}</>;
   const shown = Number.isFinite(value) ? value : min;
   const move = (by: number) => {
     device.haptic("selection");

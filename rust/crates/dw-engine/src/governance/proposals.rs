@@ -867,6 +867,7 @@ impl Governance {
                 db.mark_proposal_resending(&wallet.to_string(), &hash, at, RESEND_IN_PROGRESS)
             })
             .await;
+        let resending = marked.is_ok();
         // An abandoned one is stored as sent before it is handed over.
         let stored = match marked {
             Ok(_) => {
@@ -891,11 +892,25 @@ impl Governance {
             }
             Err(e) => Err(e),
         };
-        let again = stored.inspect_err(|_| {
-            if release {
-                self.session.spends.release(&wallet, owner);
+        let again = match stored {
+            Ok(again) => again,
+            Err(e) => {
+                if release {
+                    self.session.spends.release(&wallet, owner);
+                }
+                // Nothing was handed over: the row says why instead.
+                if resending {
+                    let why = e.to_string();
+                    let record = move |db: &dw_appdb::AppDb| {
+                        db.set_proposal_error(&wallet.to_string(), &hash, Some(&why))
+                    };
+                    if let Err(e) = self.session.appdb_op(record).await {
+                        tracing::warn!(error = %e, "recording a proposal fee's resend");
+                    }
+                }
+                return Err(e.into());
             }
-        })?;
+        };
         #[cfg(test)]
         let seam = self.runtime()?.fee_broadcaster.lock().unwrap().clone();
         let sent = async {

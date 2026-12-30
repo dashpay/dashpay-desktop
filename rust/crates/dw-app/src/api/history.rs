@@ -237,6 +237,10 @@ commands! {
     /// One not under the ChainLock exception is refused (`recordUnreadable`)
     /// while a saved transaction of any loaded wallet didn't read at its
     /// load (issue 611).
+    /// While the payment is being handed to its seller, this waits for the
+    /// answer: refused (`withSeller`) when the seller confirmed it.
+    /// Refused (`changed`) when a later payment that spends from it was made
+    /// meanwhile.
     #[facade("NetworkSession::abandon_transaction")]
     fn abandon_transaction(state, wallet_id: String, txid: String) -> () {
         let id = parse_wallet_id(&wallet_id)?;
@@ -263,7 +267,8 @@ commands! {
     /// exception refuses (`instantLocked` or `rescanFirst`, as Abandon says),
     /// or that a settled later transaction holds (`settledDescendant`), is
     /// skipped. One refused as `recordUnreadable` is kept too, and the call
-    /// then fails with that refusal.
+    /// then fails with that refusal. One being handed to its seller goes once
+    /// the seller answered, and stays when that one confirmed it.
     /// Needs a running SPV client. Returns how many were dropped.
     #[facade("NetworkSession::drop_unconfirmed")]
     fn drop_unconfirmed(state, wallet_id: Option<String>) -> u32 {
