@@ -26,7 +26,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { LockStatus, UiSettings, WalletLoadStatus, WalletSummary } from "../src/api/generated/types";
-import { APP, CHAIN, driverGone, DWCLI, env, poll, startDriver, stopDriver, tid, TIMEOUT_MS, WebDriver } from "./driver.ts";
+import { APP, CHAIN, driverGone, DWCLI, env, keepAppLog, poll, startDriver, stopDriver, tid, TIMEOUT_MS, WebDriver } from "./driver.ts";
 import { vaultKeptStorage, wrongPassphrase } from "./copy.ts";
 
 const REGTEST = resolve(env("DW_REGTEST_SH"));
@@ -176,7 +176,7 @@ async function main() {
     await wd.press(tid("sidebar-home"));
     await waitText(tid("hero-amount"), /^1500\.00\s?mtDASH$/, "1500.00 mtDASH on Home");
     await wd.press(tid("sidebar-pay"));
-    if (!(await checked("pay-subtract-fee"))) throw new Error("Pay does not start with Subtract fee");
+    await poll(TIMEOUT_MS, "Pay to start with Subtract fee", async () => ((await checked("pay-subtract-fee")) ? true : undefined));
     await waitText(`${tid("pay-address-form")}`, /Amount \(mtDASH\)/, "the amount field in mtDASH");
     step("General: Dark, mDASH with 3 digits (Home 1500.00 mtDASH), Pay starts with Subtract fee; ui_settings agrees");
 
@@ -281,6 +281,7 @@ async function main() {
     await enter("settings-remove-passphrase-field", NEW_PASSPHRASE);
     await wd.press(tid("settings-remove-passphrase-submit"));
     await wd.waitGone(tid(watcherRow), "Watcher's row");
+    await wd.waitGone(tid("settings-remove-sheet"), "the remove sheet");
     if ((await loadStates()).some((w) => w.walletId === watcher.walletId)) throw new Error("wallet_load_states still lists Watcher");
     step("Wallets: Watcher opened again, then removed with the passphrase");
 
@@ -341,6 +342,7 @@ async function main() {
   driver = undefined;
   await driverGone(started.driver);
   const secrets = [phrase, PASSPHRASE, NEW_PASSPHRASE];
+  keepAppLog(appRoot, OUT);
   const found = [...leaks(appRoot, secrets), ...leaks(OUT, secrets)];
   if (found.length > 0) {
     for (const f of found) if (f.startsWith(OUT)) rmSync(f.replace(/ \(\d+\)$/, ""), { force: true });

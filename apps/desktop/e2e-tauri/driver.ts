@@ -3,7 +3,7 @@
 // files as they are (type stripping); no other dependency.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { closeSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { assertCaptureAllowed } from "./flow-secrets.ts";
 
@@ -33,25 +33,35 @@ export async function poll<T>(ms: number, what: string, probe: () => Promise<T |
 
 export const tid = (id: string) => `[data-testid="${id}"]`;
 
-/** `APP`'s processes on this run's session bus. */
+/** Copies the app's own log to `out`, once the app has ended and before the flow looks for secrets there. */
+export function keepAppLog(root: string, out: string): void {
+  const log = join(root, "logs", "app.log");
+  if (existsSync(log)) copyFileSync(log, join(out, "app.log"));
+}
+
+/** `APP`'s processes on this run's session bus, or on any when this run has none of its own. */
 function appProcesses(): string[] {
   const app = realpathSync(APP);
-  const bus = `DBUS_SESSION_BUS_ADDRESS=${process.env.DBUS_SESSION_BUS_ADDRESS ?? ""}`;
+  const bus = process.env.DBUS_SESSION_BUS_ADDRESS;
   return readdirSync("/proc").filter((pid) => {
     if (!/^\d+$/.test(pid)) return false;
     try {
-      return readlinkSync(`/proc/${pid}/exe`) === app && readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(bus);
+      // A binary rebuilt since the app started reads as deleted.
+      if (readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, "") !== app) return false;
+      return !bus || readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`DBUS_SESSION_BUS_ADDRESS=${bus}`);
     } catch {
       return false; // another user's, or gone
     }
   });
 }
 
-/** Whether `pid` still holds its files and its place on the bus: a zombie no longer does. */
+/** Whether `pid` may still hold its files and its place on the bus. Of a killed process the first thread is a zombie as
+ * soon as it is done, up to a second or more before the last one closes them. */
 function running(pid: string): boolean {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return !["Z", "X"].includes(stat.slice(stat.lastIndexOf(")") + 2)[0]!);
+    const zombie = stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+    return !zombie || readdirSync(`/proc/${pid}/task`).length > 1;
   } catch {
     return false;
   }
@@ -92,8 +102,7 @@ export class WebDriver {
   s = (path: string) => `/session/${this.session}${path}`;
 
   async find(css: string): Promise<string | null> {
-    const found = await this.call<Record<string, string>[]>("POST", this.s("/elements"), { using: "css selector", value: css });
-    return found[0]?.[ELEMENT] ?? null;
+    return (await this.findAll(css))[0] ?? null;
   }
 
   /** The first match of `css` once WebKitWebDriver calls it displayed. That check calls an element
@@ -106,8 +115,14 @@ export class WebDriver {
     });
   }
 
+  /** Asks again when the page redrew a match while WebKitWebDriver took it, which it calls stale. */
   async findAll(css: string): Promise<string[]> {
-    const found = await this.call<Record<string, string>[]>("POST", this.s("/elements"), { using: "css selector", value: css });
+    const found = await poll(TIMEOUT_MS, `${css} to hold still`, () =>
+      this.call<Record<string, string>[]>("POST", this.s("/elements"), { using: "css selector", value: css }).catch((e: unknown) => {
+        if (String(e).includes("stale element reference")) return undefined;
+        throw e;
+      }),
+    );
     return found.map((f) => f[ELEMENT]!);
   }
 
@@ -126,7 +141,14 @@ export class WebDriver {
     await poll(TIMEOUT_MS, `${css} to arm`, async () => ((await this.call<string | null>("GET", this.s(`/element/${el}/attribute/data-arming`))) === null ? true : undefined));
     await this.click(el);
   };
-  fill = async (css: string, text: string) => void (await this.type(await this.waitFor(css), text));
+  /** Types into the first match of `css` once it takes text: a lock field is off while the app checks a passphrase. */
+  fill = async (css: string, text: string) => {
+    const el = await poll(TIMEOUT_MS, `${css} to take text`, async () => {
+      const shown = await this.waitFor(css);
+      return (await this.call<boolean>("GET", this.s(`/element/${shown}/enabled`))) ? shown : undefined;
+    });
+    await this.type(el, text);
+  };
   script = <T>(script: string, args: unknown[] = []) => this.call<T>("POST", this.s("/execute/sync"), { script, args });
   /** `script` gets a callback as its last argument and answers through it. */
   scriptAsync = <T>(script: string, args: unknown[] = []) => this.call<T>("POST", this.s("/execute/async"), { script, args });

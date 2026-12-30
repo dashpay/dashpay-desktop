@@ -566,7 +566,8 @@ jobs:
           DASHD: ${{ github.workspace }}/.dashcore/bin/dashd
         run: xvfb-run -a -s "-screen 0 1280x800x24" pnpm e2e:tauri:tools
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        # Also after the job ran out of time, which counts as cancelled.
+        if: ${{ always() }}
         with:
           name: tauri-regtest
           path: tauri-regtest-out/
@@ -780,7 +781,8 @@ jobs:
         run: cargo test --workspace --exclude dw-app --locked --no-fail-fast --no-run
       - name: cargo clippy (the Windows code paths)
         working-directory: rust
-        timeout-minutes: 30
+        # 29 minutes from a cold start.
+        timeout-minutes: 45
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
@@ -791,7 +793,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: rust
         # About 120 minutes: tests that add a wallet derive 1,000 addresses ahead on each chain, as the app does (#2691).
-        timeout-minutes: 210
+        timeout-minutes: 195
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"

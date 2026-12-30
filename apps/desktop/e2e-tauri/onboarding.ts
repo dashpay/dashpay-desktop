@@ -25,7 +25,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AuthGrant, WalletSummary } from "../src/api/generated/types";
-import { APP, CHAIN, driverGone, DWCLI, env, leaks, poll, startDriver, stopDriver, tid, TIMEOUT_MS, WebDriver } from "./driver.ts";
+import { APP, CHAIN, driverGone, DWCLI, env, keepAppLog, leaks, poll, startDriver, stopDriver, tid, TIMEOUT_MS, WebDriver } from "./driver.ts";
 import { tryAgainIn, unknownWord, wrongPassphrase } from "./copy.ts";
 
 const REGTEST = resolve(env("DW_REGTEST_SH"));
@@ -202,7 +202,13 @@ async function main() {
     if (!wrong) throw new Error("no wrong chip to tap");
     await clickText(tid("verify-chip"), wrong);
     await wd.waitFor(tid("verify-mistake"), "the wrong-word message");
-    for (const p of positions) await clickText(tid("verify-chip"), created[p]!);
+    for (const [i, p] of positions.entries()) {
+      // A phrase can ask for the same word twice: the button already used stays, greyed out.
+      await clickText(`${tid("verify-chip")}:not(:disabled)`, created[p]!);
+      const filled = `return document.querySelectorAll('${tid("verify-slot")}[data-filled="true"]').length`;
+      // The last word ends the step, and its slot with it.
+      if (i < positions.length - 1) await poll(TIMEOUT_MS, `word ${i + 1} of ${positions.length} to be taken`, async () => ((await wd.script<number>(filled)) === i + 1 ? true : undefined));
+    }
     await wd.waitFor(tid("onboarding-done"), "Done after the last chip");
     await wd.screenshot("03-created");
     step("phrase shown, verify: wrong chip refused, four words in order, wallet created");
@@ -368,6 +374,14 @@ async function main() {
     step("after the wait: the new passphrase unlocks");
   } catch (e) {
     failure = e;
+    // The step on screen and what it complains about; neither holds a word of a phrase.
+    const at = await wd
+      .script<string>(
+        `const all = (css, read) => [...document.querySelectorAll(css)].map(read).filter(Boolean).join(", ");
+         return "steps: " + all('[data-testid^="onboarding-"]', (el) => el.dataset.testid) + "; alerts: " + all('[role="alert"]', (el) => el.textContent.trim());`,
+      )
+      .catch(() => "the page did not answer");
+    console.error(`onboarding: at the failure: ${at}`);
     // Never of a phrase screen, which would put the phrase in OUT: checked before and after,
     // and dropped if one came up meanwhile.
     const onPhrase = () =>
@@ -387,6 +401,7 @@ async function main() {
   driver = undefined;
   await driverGone(started.driver);
   const secrets = [funded.phrase, created.join(" "), PASSPHRASE, NEW_PASSPHRASE].filter((s) => s !== "");
+  keepAppLog(appRoot, OUT);
   const found = [...leaks(appRoot, secrets), ...leaks(OUT, secrets)];
   if (found.length > 0) {
     // Not uploaded.
