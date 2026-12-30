@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { IDENTITY } from "../../src/fixture/dashpay";
+import { PAYEE } from "../wallet";
 import { openPhone } from "./phone";
 
 // A phone's Send while the app still prepares this wallet's Shielded account: the amount and From are there for a
@@ -43,3 +44,40 @@ for (const how of ["it goes on by itself", "the Dash wallet is chosen"] as const
     await expect(page.getByTestId("pay-amount")).toHaveValue("0.0125");
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
   });
+
+for (const how of ["the answer comes", "the Dash wallet is chosen"] as const)
+  test(`no answer about Shielded yet: a username is paid at no address until ${how}, with every digit`, async ({ page }, info) => {
+    await openPhone(page, "dashpay-registered", "light", "&hold=shielded_status", os(info.project.name));
+    await page.getByTestId("tab-money").tap();
+    await page.getByTestId("money-send").tap();
+    await page.getByTestId("pay-address").fill(MALLORY);
+    await expect(page.getByTestId("pay-payee-name")).toHaveText("Mallory");
+    await keys(page, "0.0");
+    await page.waitForTimeout(4_000);
+    await expect(page.getByTestId("pay-scan")).toHaveText("Syncing Shielded…");
+    await expect(page.getByTestId("pay-recipient-note")).toHaveCount(0);
+    await expect(page.getByTestId("pay-continue")).toBeDisabled();
+    if (how === "the answer comes") {
+      await page.evaluate(() => window.__dwFixture!.release("shielded_status"));
+      await keys(page, "125");
+      await expect(page.getByTestId("pay-recipient-note")).toContainText("privately in Shielded");
+    } else {
+      await keys(page, "125");
+      await page.getByTestId("compact-title").tap();
+      await page.getByTestId("pay-from-fold").tap();
+      await page.getByTestId("pay-from-core").tap();
+      await expect(page.getByTestId("pay-recipient-note")).toContainText("at a public Dash address");
+    }
+    await expect(page.getByTestId("pay-amount")).toHaveValue("0.0125");
+    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+  });
+
+test("no answer about Shielded yet: an address is paid from the Dash wallet", async ({ page }, info) => {
+  await openPhone(page, "dashpay-registered", "light", "&hold=shielded_status", os(info.project.name));
+  await page.getByTestId("tab-money").tap();
+  await page.getByTestId("money-send").tap();
+  await page.getByTestId("pay-address").fill(PAYEE);
+  await keys(page, "0.0125");
+  await expect(page.getByTestId("pay-continue")).toBeEnabled({ timeout: 8_000 });
+  await expect(page.getByTestId("pay-amount")).toHaveValue("0.0125");
+});
