@@ -80,7 +80,7 @@ unlocks an encrypted vault with that file's first line (the renderer never sees 
 records the detail sheet and the lock screen. On Unix the file must be the user's alone (mode 0600 or
 stricter, its final component not a symlink); dw-app refuses any other (E0-13 D16). `--no-platform` opens a chain without Platform
 (a plain dashd regtest; regtest still needs a `--dapi` address, which nothing connects to).
-`--window-size` sets the window's inner size; the gate's self-tests use 1000x620 on every OS.
+`--window-size` sets the window's requested inner size, reduced when needed to fit the work area; the gate's self-tests use 1000x620 on every OS.
 
 **Shell (U-01, [`docs/design/U-01-shell.md`](../../docs/design/U-01-shell.md)).** The routes of DASHPAY §4,
 the toolbar (identity chip, bell, wallet picker, discreet, lock), native menus with shortcuts, a tray, one
