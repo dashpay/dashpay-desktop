@@ -12,6 +12,7 @@ import type { CoinSelectionSummary, FeePolicy, NetworkInfo, SummaryRecipient } f
 import { useBackend, useFeePolicy, useUtxos } from "../../api/queries";
 import { useCoinJoinAsked } from "../../app/coinJoinAsked";
 import { device } from "../../app/device";
+import { useUi } from "../../app/ui";
 import { useCompact } from "../../app/layout";
 import { AddressLine } from "../../components/AddressLine";
 import { Chevron, ChoiceOnPhone, SwitchInput } from "../../components/adaptive";
@@ -22,7 +23,7 @@ import { CoinSummary, CoinTable } from "../../components/coins";
 import { SearchField } from "../../components/SearchField";
 import { LoadingState } from "../../components/history";
 import { exact } from "../../format/amount";
-import { useDisplay, type Display } from "../../format/display";
+import { useDisplay } from "../../format/display";
 import { t as tr, useT } from "../../i18n";
 import { phoneFee, useChosenSummary, usePhoneFiat } from "./form";
 import { DEFAULT_TARGET_BLOCKS, feeMode, notPayable, notShieldable, outpointKey, outpointOf, selectAllCoins, type Advanced, type CoinChoice } from "./model";
@@ -143,24 +144,28 @@ function Coins({ walletId, network, advanced, onChange, recipients, plain = fals
 /** The chosen coins a payment takes in a few words ("3 coins · 1.20 DASH"), `null` before any is chosen.
  * Counted as the list's summary counts them. */
 function useChosenCoins(walletId: string, network: NetworkInfo, keys: readonly string[]): string | null {
-  const shown = useDisplay(network);
+  const chosenText = useChosenText(network);
   const summary = useChosenSummary(walletId, keys);
   if (keys.length === 0 || !summary.data) return null;
-  return chosenText(summary.data.quantity, summary.data.amount, shown);
+  return chosenText(summary.data.quantity, summary.data.amount);
 }
 
-const chosenText = (count: number, duffs: number, shown: Display) => tr("pay.coins.chosen", { count, amount: `${shown.brief(duffs)} ${shown.name}` });
+function useChosenText(network: NetworkInfo) {
+  const shown = useDisplay(network);
+  const discreet = useUi((s) => s.discreet);
+  return (count: number, duffs: number) => tr("pay.coins.chosen", { count, amount: discreet ? shown.masked() : shown.briefWithUnit(duffs) });
+}
 
 /** As [`useChosenCoins`], for a payment to a Shielded address: which coins its lock takes is another
  * rule, and its form says when a chosen one cannot pay. */
 function useRouteCoinsChosen(walletId: string, network: NetworkInfo, keys: readonly string[]): string | null {
   const utxos = useUtxos(walletId, keys.length > 0);
-  const shown = useDisplay(network);
+  const chosenText = useChosenText(network);
   if (keys.length === 0 || !utxos.data) return null;
   const chosen = new Set(keys);
   const coins = utxos.data.filter((u) => chosen.has(outpointKey(u.outpoint)));
   if (coins.length === 0) return null;
-  return chosenText(coins.length, coins.reduce((sum, u) => sum + u.amount, 0), shown);
+  return chosenText(coins.length, coins.reduce((sum, u) => sum + u.amount, 0));
 }
 
 /** The coin list as its own sheet, full height on a phone; Done closes it. */

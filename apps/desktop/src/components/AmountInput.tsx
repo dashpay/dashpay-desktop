@@ -18,6 +18,8 @@ import { useT } from "../i18n";
 
 type Props = Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "inputMode" | "type"> & {
   value: string;
+  mask?: string;
+  nativeKeyboard?: boolean;
   onValue: (text: string) => void;
   inputRef?: Ref<HTMLInputElement>;
   /** On a phone, the keypad comes up by itself when this turns true (Send, once a recipient is set);
@@ -166,8 +168,11 @@ export function useKeepsKeypad(): { onPointerDown?: Press; onMouseDown?: Press }
   return { onPointerDown: keep, onMouseDown: keep };
 }
 
-export function AmountInput({ value, onValue, inputRef, onFocus, onBlur, disabled, dock = false, unit, ...rest }: Props) {
-  const keypad = useKeypad();
+const withoutMask = (text: string) => /[#•]/.test(text) ? "" : text;
+
+export function AmountInput({ value: amount, mask, nativeKeyboard = false, onValue, inputRef, onFocus, onBlur, disabled, dock = false, unit, ...rest }: Props) {
+  const keypad = useKeypad() && !nativeKeyboard;
+  const value = mask ?? amount;
   const field = useId();
   const active = useSyncExternalStore(subscribeActive, () => activeField === field, () => false);
   const own = useRef<HTMLInputElement | null>(null);
@@ -270,7 +275,7 @@ export function AmountInput({ value, onValue, inputRef, onFocus, onBlur, disable
     const el = own.current;
     if (!el) return;
     const selected = el.selectionStart === 0 && el.selectionEnd === el.value.length && el.value !== "";
-    const next = keyed(current.current, key, selected);
+    const next = keyed(current.current, key, !!mask || selected);
     if (next !== current.current) onValue(next);
     device.haptic("selection");
     requestAnimationFrame(() => {
@@ -290,8 +295,28 @@ export function AmountInput({ value, onValue, inputRef, onFocus, onBlur, disable
         dir={keypad ? "ltr" : undefined}
         // The phone's display sizes the field to its text (`.amount-sizer`), not to a default width.
         size={keypad ? 1 : undefined}
-        onChange={(e) => onValue(e.target.value)}
+        onKeyDown={(e) => {
+          rest.onKeyDown?.(e);
+          if (mask && !e.defaultPrevented && (e.key === "Delete" || e.key === "Backspace")) {
+            e.preventDefault();
+            onValue("");
+          }
+        }}
+        onPaste={(e) => {
+          rest.onPaste?.(e);
+          if (mask && !e.defaultPrevented) {
+            e.preventDefault();
+            onValue(withoutMask(e.clipboardData.getData("text/plain")));
+          }
+        }}
+        onChange={(e) => {
+          if (!mask) return onValue(e.target.value);
+          const { data, inputType } = e.nativeEvent as InputEvent;
+          const text = data ?? e.target.value.replace(mask, "");
+          onValue(inputType?.startsWith("delete") ? "" : withoutMask(text));
+        }}
         onFocus={(e) => {
+          if (mask) e.currentTarget.select();
           if (keypad) showEnds(e.currentTarget);
           setHost(e.currentTarget.closest<HTMLElement>('[aria-modal="true"]') ?? document.body);
           activate(field);

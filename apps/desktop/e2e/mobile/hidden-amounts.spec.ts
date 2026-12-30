@@ -1,6 +1,7 @@
+import { hiddenForms } from "../hiddenForms";
 import { hiddenRefusals } from "../hiddenRefusals";
 import { expect, test, type Page } from "./base";
-import { armed, openTransfer } from "../helpers";
+import { armed, openTransfer, trackPageErrors } from "../helpers";
 import { shieldAsksForFinish } from "../dashpay";
 import { amountsInClear, FEE_IN_CLEAR, hold } from "../transfer";
 import { openPhone } from "./phone";
@@ -54,4 +55,10 @@ test("Finish on a payment's second step with balances hidden: the PIN step names
   await expect(summary(page)).toContainText(/^Send \d[\d.]* tDASH/);
 });
 
-hiddenRefusals(test, true);
+test.describe("hidden payment forms", () => {
+  let errors: string[];
+  test.beforeEach(({ page }) => { errors = trackPageErrors(page); });
+  test.afterEach(() => { expect(errors).toEqual([]); });
+  hiddenRefusals(test, true);
+  hiddenForms(test, true);
+});

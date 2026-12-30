@@ -9,7 +9,10 @@ import { CREDITS_PER_DUFF } from "../../api/pending";
 import { RESCAN_TEXT } from "../../app/rescan";
 import { isRescanFirst, RESCAN_HOLD_TEXT } from "../../app/rescanHold";
 import type { AddressClass, AppError, ChangePolicy, ContactRecipient, CoinJoinStatus, CoinSource, EligibilityName, FeeMode, LockStatus, PreparedTxSummary, PsbtAnalysis, Recipient, TxEstimate, OutPoint, Utxo } from "../../api/generated/types";
-import { exactWithUnit, type Chain, type Unit } from "../../format/amount";
+import { ui } from "../../app/ui";
+import { device } from "../../app/device";
+import { PHONE_MASK } from "../../format/display";
+import { exactWithUnit, masked, type Chain, type Unit } from "../../format/amount";
 import { pendingShortfall } from "../../format/spendable";
 import { messageTable, t } from "../../i18n";
 import { wrongPinText } from "../../app/pin";
@@ -301,6 +304,7 @@ export function sendErrorText(e: unknown, chain: Chain, unit: Unit = "DASH", mix
   if (!isAppError(e)) return null;
   if (isRescanFirst(e)) return { text: RESCAN_HOLD_TEXT.text, field: null };
   const amount = (duffs: number) => exactWithUnit(unit, duffs, chain);
+  const availableAmount = (duffs: number) => ui.get().discreet ? (device.info.mobile ? PHONE_MASK : masked(undefined, unit)) : amount(duffs);
   switch (e.code) {
     case "send.no_recipients":
       return { text: t("pay.error.noRecipients"), field: null };
@@ -320,7 +324,7 @@ export function sendErrorText(e: unknown, chain: Chain, unit: Unit = "DASH", mix
       return { text: t("pay.error.tooSmallAfterFee"), field: "amount", line: { line: t("pay.amountLine.tooSmallForFee") } };
     case "send.amount_exceeds_balance": {
       if (e.data?.kind === "duffs" && mix && (mix.mixed || mix.mixing || mix.stalled)) {
-        const spendable = amount(e.data.available);
+        const spendable = availableAmount(e.data.available);
         return { text: overNormalFunds(spendable, mix), field: "amount", line: { line: t("pay.amountLine.atMost", { spendable }), hint: overNormalHints(mix).join(" ") } };
       }
       return { text: t("pay.error.exceedsBalance"), field: "amount", line: { line: t("pay.amountLine.moreThanCanSend") } };
@@ -337,7 +341,7 @@ export function sendErrorText(e: unknown, chain: Chain, unit: Unit = "DASH", mix
       const available = e.data?.kind === "duffs" ? e.data.available : null;
       return available === null
         ? { text: t("pay.error.insufficientMixed"), field: "amount", line: { line: t("pay.error.insufficientMixed") } }
-        : { text: t("pay.error.insufficientMixedAvailable", { available: amount(available) }), field: "amount", line: { line: t("pay.amountLine.onlyMixed", { available: amount(available) }) } };
+        : { text: t("pay.error.insufficientMixedAvailable", { available: availableAmount(available) }), field: "amount", line: { line: t("pay.amountLine.onlyMixed", { available: availableAmount(available) }) } };
     }
     case "send.outpoint_unavailable":
       return { text: t("pay.error.outpointUnavailable"), field: null };
