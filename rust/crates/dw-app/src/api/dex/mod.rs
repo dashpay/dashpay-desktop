@@ -329,6 +329,19 @@ fn sell_quote_error(err: AppError) -> AppError {
     err
 }
 
+fn explain_quote_refusal(err: AppError, direction: DexDirection, chain: &str) -> AppError {
+    let err = explain_address_refusal(err, direction, chain);
+    if !err.message.starts_with("NEAR Intents declined the request") {
+        return err;
+    }
+    match provider_said(&err).trim().trim_end_matches('.').to_ascii_lowercase().as_str() {
+        "no route available" => fail("No swap route is currently available for this amount."),
+        "amount is too low" | "amount is too low for bridge" => fail("The amount is below the swap minimum."),
+        "amount is too high" | "amount is too high for bridge" => fail("Amount is too large."),
+        _ => fail("NEAR Intents can't quote this swap right now. Try another amount or coin."),
+    }
+}
+
 fn explain_near_quote_error(err: AppError, decimals: u8, symbol: &str) -> AppError {
     let said = provider_said(&err);
     let minimum = amount_after(said, "try at least ");
@@ -342,8 +355,6 @@ fn explain_near_quote_error(err: AppError, decimals: u8, symbol: &str) -> AppErr
             "The maximum for this swap is {} {symbol}.",
             base_units_to_human(digits, decimals)
         ))
-    } else if said.trim().trim_end_matches('.').eq_ignore_ascii_case("failed to get quote") {
-        fail("NEAR Intents could not quote this amount. Try a larger amount.")
     } else {
         err
     }
@@ -702,7 +713,7 @@ async fn quote_swap(
                 .near_quote(&body)
                 .await
                 .map_err(|e| {
-                    explain_address_refusal(
+                    explain_quote_refusal(
                         explain_near_quote_error(e, asset.decimals, &asset.symbol),
                         DexDirection::Buy,
                         &asset.chain,
@@ -935,7 +946,7 @@ async fn quote_swap(
 
             let explain = |e| {
                 let e = if request.address.is_some() { explain_unpayable_destination(e, &asset.chain, &asset.symbol) } else { e };
-                explain_address_refusal(e, DexDirection::Sell, &asset.chain)
+                explain_quote_refusal(e, DexDirection::Sell, &asset.chain)
             };
             let SellAmount::Dash(duffs) = amount else {
                 return Err(near_opt.and_then(Result::err).map(explain).unwrap_or_else(|| {
@@ -2542,6 +2553,10 @@ mod tests {
         declined("NEAR Intents declined the request.", said.into())
     }
 
+    fn maya(said: &str) -> AppError {
+        declined("Maya Protocol declined the request.", said.into())
+    }
+
     #[test]
     fn sell_quote_limits_are_reported_in_input_duffs() {
         assert_eq!(
@@ -2588,21 +2603,44 @@ mod tests {
     }
 
     #[test]
-    fn near_failed_quote_asks_for_a_larger_amount() {
-        assert_eq!(
-            explain_near_quote_error(near("Failed to get quote"), 8, "BTC").message,
-            "NEAR Intents could not quote this amount. Try a larger amount."
-        );
-        assert_eq!(
-            explain_near_quote_error(near(" failed to get quote. "), 8, "BTC").message,
-            "NEAR Intents could not quote this amount. Try a larger amount."
-        );
+    fn near_unusable_quote_reasons_say_to_try_another_amount_or_coin() {
+        for err in [
+            near("Failed to get quote"),
+            near("No liquidity available"),
+            near("Unknown quote error"),
+            fail("NEAR Intents declined the request (HTTP 400)."),
+        ] {
+            assert_eq!(
+                explain_quote_refusal(err, DexDirection::Buy, "BTC").message,
+                "NEAR Intents can't quote this swap right now. Try another amount or coin."
+            );
+        }
+    }
+
+    #[test]
+    fn a_quote_refusal_keeps_a_specific_reason_when_there_is_one() {
+        let explain = |said: &str| {
+            let err = explain_near_quote_error(near(said), 8, "BTC");
+            explain_quote_refusal(err, DexDirection::Buy, "BTC").message
+        };
+        assert_eq!(explain(" No route available. "), "No swap route is currently available for this amount.");
+        assert_eq!(explain("Amount is too low"), "The amount is below the swap minimum.");
+        assert_eq!(explain("Amount is too high for bridge"), "Amount is too large.");
+        assert_eq!(explain("Amount is too low, try at least 8300"), "The minimum for this swap is 0.000083 BTC.");
+        assert_eq!(explain("refundTo is not valid"), "That refund address isn't a valid Bitcoin address. Check it and try again.");
+    }
+
+    #[test]
+    fn maya_unusable_quote_reasons_keep_maya_attribution() {
+        let err = explain_quote_refusal(sell_quote_error(maya("No liquidity available")), DexDirection::Sell, "BTC");
+        assert_eq!(err.message, "Maya Protocol declined the request.");
+        assert_eq!(provider_said(&err), "No liquidity available");
     }
 
     #[test]
     fn other_near_quote_errors_pass_through() {
         for raw in [
-            "NEAR Intents declined the request (HTTP 500).",
+            "NEAR Intents declined the request (HTTP 400).",
             "Could not reach NEAR Intents. Check your connection and try again.",
         ] {
             assert_eq!(explain_near_quote_error(fail(raw), 8, "BTC").message, raw);

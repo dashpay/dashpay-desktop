@@ -2499,7 +2499,7 @@
   "errors.swap.mainnetOnly": "Gli scambi sono disponibili solo su Mainnet.",
   "errors.swap.markets": "Impossibile caricare le monete da scambiare. Controlla la connessione e riprova.",
   "errors.swap.minimum": "Il minimo per questo scambio è {amount} {symbol}.",
-  "errors.swap.noQuote": "Impossibile scambiare questo importo. Prova un importo maggiore.",
+  "errors.swap.noQuote": "Al momento NEAR Intents non può fornire un preventivo per questo scambio. Prova con un altro importo o un’altra moneta.",
   "errors.swap.noRoute": "Al momento non è possibile scambiare questo importo.",
   "errors.swap.notSaved": "Impossibile leggere o salvare gli scambi.",
   "errors.swap.poorQuote": "Questo preventivo è molto lontano dal valore delle monete. Aggiornalo o riprova più tardi.",

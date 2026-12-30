@@ -2499,7 +2499,7 @@
   "errors.swap.mainnetOnly": "1deb3eea24",
   "errors.swap.markets": "6e87aea7ee",
   "errors.swap.minimum": "054ede8d8e",
-  "errors.swap.noQuote": "754786784b",
+  "errors.swap.noQuote": "bc194de461",
   "errors.swap.noRoute": "f5cd24bb41",
   "errors.swap.notSaved": "229c6fe548",
   "errors.swap.poorQuote": "3947dbed9b",
