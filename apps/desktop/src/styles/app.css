@@ -3256,6 +3256,8 @@ select.verbatim,
 }
 
 .empty-state-title {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-size: var(--dw-type-headline-size);
   font-weight: var(--dw-type-headline-weight);
   line-height: var(--dw-type-headline-line);

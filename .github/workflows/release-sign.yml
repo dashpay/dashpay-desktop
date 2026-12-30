@@ -105,6 +105,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Verify tag commit matches github.sha and is on origin/main
         run: |

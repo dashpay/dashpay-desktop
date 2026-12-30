@@ -15,6 +15,7 @@ import { device } from "../app/device";
 import { saveText } from "../app/files";
 import { productName } from "../i18n/deviceCopy";
 import { localDate, type CsvFilter } from "./exportCsv";
+import { historyFilterCannotMatch } from "./filter";
 import { taxClassOf, type TaxClass } from "./taxCategory";
 
 export type TaxFormat = "taxReport" | "taxBit";
@@ -163,6 +164,7 @@ export function taxBitCsv(rows: readonly TxRow[], notes: ReadonlyMap<string, TxN
 
 /** Every Core record `filter` selects, all pages, in its order. */
 export async function allHistory(b: Pick<Backend, "historyPage">, walletId: string, filter: CsvFilter): Promise<TxRow[]> {
+  if (historyFilterCannotMatch(filter)) return [];
   const rows: TxRow[] = [];
   let cursor: string | null = null;
   for (;;) {
@@ -190,6 +192,7 @@ export async function exportTax(
   now: Date,
   keep: (r: TxRow, notes: ReadonlyMap<string, TxNote>) => boolean = () => true,
 ): Promise<string | null> {
+  if (historyFilterCannotMatch(filter)) return null;
   const [rows, list] = await Promise.all([allHistory(b, walletId, filter), b.txNotes(walletId)]);
   const notes = new Map(list.map((n) => [n.txid, n] as const));
   const kept = rows.filter((r) => keep(r, notes));
