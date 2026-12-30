@@ -119,7 +119,7 @@ export const transfer = {
    * of it): what it leaves there, before Confirm. */
   maxArriving: "{arriving} still arriving stays in your Dash wallet. Move it once it confirms.",
   /** Why Max from the Dash wallet can't run. */
-  maxLocked: "Max can't run: some coins in your Dash wallet are locked. Enter an amount instead.",
+  maxLocked: "Max can't run: some coins in your Dash wallet are locked. Unlock them in Tools ▸ Coin selection, then try Max again.",
   maxDust: "Max can't run: some small coins are kept locked for protection. Enter an amount instead.",
   maxDenomination: "Max can't run: your Dash wallet holds mixed coins, which Max keeps apart. Enter an amount instead.",
   maxUnavailable: "Max can't run: some Dash in your wallet is unavailable to this transfer. Enter an amount instead.",
@@ -206,7 +206,7 @@ export const transfer = {
   noCoreAvailable: "No Dash is available to move yet.",
   mixedCore: "Your CoinJoin funds are kept apart from this transfer.",
   /** Under the Mixed source, which shows Home's Mixed figure: what its move takes. */
-  mixedMoves: "Takes all {amount} in CoinJoin, coins still mixing included. The fee comes out of it.",
+  mixedMoves: "Takes {amount} in CoinJoin. {left} stays in the Dash wallet because it is still mixing or held. The fee comes out of the amount moved.",
   heldCore: "Your Dash is locked or held for another payment.",
   confirmingCore: "Your Dash is still confirming. You can move it in a moment.",
   loading: "Reading your balances…",
