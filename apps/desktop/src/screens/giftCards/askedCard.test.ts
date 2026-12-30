@@ -18,8 +18,8 @@ describe("a card asked for by its payment", () => {
     expect(askedCard(false, { ...ready, account: "signedOut", ordersRead: false })).toBe("signIn");
   });
 
-  it("is given up once the seller's orders lack it, or the seller is off", () => {
-    expect(askedCard(false, ready)).toBe("gone");
-    expect(askedCard(false, { ...ready, on: false, agreed: false })).toBe("gone");
+  it("is said to be missing once the seller's orders lack it, and its seller to be off", () => {
+    expect(askedCard(false, ready)).toBe("missing");
+    expect(askedCard(false, { ...ready, on: false, agreed: false })).toBe("off");
   });
 });

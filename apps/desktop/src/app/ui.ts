@@ -319,7 +319,9 @@ export const switchWallet = (walletId: string) => ui.set({ walletId, detail: nul
 /** Opens `route`, closing the detail sheet. Pages keep what they held (App.tsx): Pay keeps its
  * payee and form unless the caller names a contact or fills the form (openPayForm). */
 export function navigate(route: Route, patch: Partial<UiState> = {}) {
-  const go = () => ui.set({ route, more: false, scanner: false, payReview: false, detail: null, dexOrderId: null, exploreTab: null, giftOrder: null, poolSheet: null, fundraiser: null, ...patch });
+  // A card asked for whose seller was off comes back from Settings, to Stores only.
+  const backToStores = route === "explore" && ui.get().route === "settings" && (patch.exploreTab ?? "spend") === "spend";
+  const go = () => ui.set({ route, more: false, scanner: false, payReview: false, detail: null, dexOrderId: null, exploreTab: null, giftOrder: backToStores ? ui.get().giftOrder : null, poolSheet: null, fundraiser: null, ...patch });
   if (!leaveGuard?.(route, go)) go();
 }
 

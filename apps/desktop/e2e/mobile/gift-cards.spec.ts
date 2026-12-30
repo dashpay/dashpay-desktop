@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./base";
-import { fromMore, openGiftOnPhone, openPhone } from "./phone";
+import { fromMore, openGiftOnPhone, openPhone, tab } from "./phone";
 
 /** Stores with every merchant on a phone, CTX already on and the one seller chosen, as after its switch in Settings;
  * `signedIn`: with a CTX account too. */
@@ -41,7 +41,8 @@ test("a phone's Nearby finds the brand whose card pays at the store searched for
   await expect(page.getByTestId("explore-location")).not.toContainText("location");
 });
 
-test("a gift card's payment on a phone names the store and opens the card with its code", async ({ page }) => {
+/** A phone's Activity with the payment that bought a CTX card, its details open. */
+async function boughtOnPhone(page: Page) {
   await page.addInitScript(() => localStorage.setItem("dw.giftCards.decided.mainnet", "1"));
   await openPhone(page, "funded", "light", "&network=mainnet&giftCards=on");
   await page.evaluate(() => {
@@ -58,9 +59,31 @@ test("a gift card's payment on a phone names the store and opens the card with i
   await expect(row).toContainText("Gift card");
   await row.tap();
   await expect(page.getByTestId("tx-detail-gift-card")).toContainText("$25.00 · CTX");
+}
+
+test("a gift card's payment on a phone names the store and opens the card with its code", async ({ page }) => {
+  await boughtOnPhone(page);
   await page.getByTestId("tx-detail-view-gift-card").tap();
   await expect(page.getByTestId("gift-redeem-code")).toBeVisible();
   await expect(page.getByTestId("tx-detail-gift-card")).toHaveCount(0);
+});
+
+test("a gift card whose seller is off says so on a phone, and is there on the way back once the seller is on", async ({ page }) => {
+  await boughtOnPhone(page);
+  await page.keyboard.press("Escape");
+  await fromMore(page, "settings-advanced");
+  await page.getByTestId("settings-gift-cards-ctx").uncheck();
+  await page.getByTestId("compact-back").tap();
+  await tab(page, "activity");
+  await page.locator("button.tx-row", { hasText: "Hudson Market" }).tap();
+  await page.getByTestId("tx-detail-view-gift-card").tap();
+  const notice = page.getByTestId("gift-asked-notice");
+  await expect(notice).toContainText("CTX is turned off.");
+  await notice.getByRole("button", { name: "Open Settings" }).tap();
+  await page.getByTestId("settings-gift-cards-ctx").check();
+  // Back is to My gift cards, which Settings was opened from.
+  await page.getByTestId("compact-back").tap();
+  await expect(page.getByTestId("gift-redeem-code")).toBeVisible();
 });
 
 test("Stores names My gift cards on a phone, a row of a tap's size", async ({ page }) => {

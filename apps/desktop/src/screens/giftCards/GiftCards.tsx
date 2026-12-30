@@ -24,7 +24,7 @@ import { migrateGiftFavorites } from "./favorites";
 import { MerchantLogo } from "./MerchantLogo";
 import { CARDSRELAY_NETWORKS, cardsrelayIn, combineOrders, findMerchantForOrder, forgetSignedOutOrders, formatMoney, merchantInitials, mergeMerchants, QUERY_ROOT, type ProviderId, type UnifiedMerchant, type UnifiedOrder } from "./model";
 import { OrderPane } from "./OrderPane";
-import { ProviderIdentity } from "./ProviderIdentity";
+import { ProviderIdentity, useProviderName } from "./ProviderIdentity";
 import { PurchasePane } from "./PurchasePane";
 import { kickCtxPaymentRetry } from "./useCtxPaymentRetry";
 import { askedCard, type AskedSeller } from "./askedCard";
@@ -164,11 +164,11 @@ export function useGiftCatalog(wallet: WalletSummary, network: NetworkInfo) {
 
   const account = (query: { isPending: boolean }, signedIn: boolean): AskedSeller["account"] => (signedIn ? "signedIn" : query.isPending ? "reading" : "signedOut");
   const asked: Record<ProviderId, AskedSeller> = {
-    piggy: { on: piggyOn, agreed: agreed.piggy, account: account(piggyAccount, piggySignedIn), ordersRead: piggyOrders.isFetched },
-    ctx: { on: ctxOn, agreed: agreed.ctx, account: account(ctxAccount, ctxSignedIn), ordersRead: ctxOrders.isFetched },
+    piggy: { on: piggyOn, agreed: agreed.piggy, account: account(piggyAccount, piggySignedIn), ordersRead: piggyOrders.isSuccess },
+    ctx: { on: ctxOn, agreed: agreed.ctx, account: account(ctxAccount, ctxSignedIn), ordersRead: ctxOrders.isSuccess },
     // Its orders need no account.
-    bitrefill: { on: bitrefillOn, agreed: agreed.bitrefill, account: "signedIn", ordersRead: bitrefillOrders.isFetched },
-    cardsrelay: { on: cardsrelayOn, agreed: agreed.cardsrelay, account: account(cardsrelayAccount, cardsrelaySignedIn), ordersRead: cardsrelayOrders.isFetched },
+    bitrefill: { on: bitrefillOn, agreed: agreed.bitrefill, account: "signedIn", ordersRead: bitrefillOrders.isSuccess },
+    cardsrelay: { on: cardsrelayOn, agreed: agreed.cardsrelay, account: account(cardsrelayAccount, cardsrelaySignedIn), ordersRead: cardsrelayOrders.isSuccess },
   };
 
   return {
@@ -467,12 +467,25 @@ export function GiftBuyPane({
 
 // ------------------------------------------------------------------ my gift cards
 
+/** Why a card asked for by its payment is not shown, and the way on. The card stays asked for. */
+function AskedCardNotice({ text, action, onAction }: { text: string; action: string; onAction: () => void }) {
+  return (
+    <div className="gift-banner" role="status" data-testid="gift-asked-notice">
+      <p>{text}</p>
+      <DashButton variant="tintedBlue" size="small" onClick={onAction}>
+        {action}
+      </DashButton>
+    </div>
+  );
+}
+
 /** The cards bought, newest first, each opening its voucher (and "Buy again" its purchase); the
  * providers' accounts behind Accounts. With every provider off, the way to turn them on. */
 export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet: WalletSummary; network: NetworkInfo; onBack: () => void; onOtherStore?: () => void }) {
   const t = useT();
   const catalog = useGiftCatalog(wallet, network);
   const { active, setActive } = useActiveOrder(catalog, wallet.walletId);
+  const providerName = useProviderName();
   const [accounts, setAccounts] = useState(false);
   const [again, setAgain] = useState<UnifiedMerchant | null>(null);
   const accountsButton = useRef<HTMLButtonElement>(null);
@@ -498,12 +511,16 @@ export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet:
       setAccounts(false);
       setActive(activeOrder(askedOrder));
     }
-    if (step === "open" || step === "gone") forgetAsked();
+    if (step === "open") forgetAsked();
   }, [step, askedOrder, setActive]);
   // Shown again (after an order, say): the CTX `Payment` retry runs once, so a report that is due
   // goes now and a sent order moves on without waiting out the retry's timer.
   useEffect(() => kickCtxPaymentRetry(walletId, network.dirName), [walletId, network.dirName]);
 
+  const off = step === "off" && (
+    <AskedCardNotice text={t("giftCards.sellerOff", { provider: providerName(asked!.seller) })} action={t("giftCards.openSettings")} onAction={openGiftCardSettings} />
+  );
+  if (off && (!c.on || none)) return off;
   if (!c.on)
     return (
       <div className="gift-banner" data-testid="gift-unavailable">
@@ -515,7 +532,7 @@ export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet:
     );
 
   // A card bought from a seller not agreed to can't be read: it asks rather than leave the card out.
-  const asking = missing && (none || !refused) && (
+  const asking = !off && missing && (none || !refused) && (
     <GiftServicesSheet
       sellers={sellers}
       onAgreed={() => undefined}
@@ -561,7 +578,15 @@ export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet:
         </div>
       )}
       {asking}
-      {accounts && <GiftAccountsSheet wallet={wallet} catalog={c} onClose={() => { forgetAsked(); setAccounts(false); }} returnFocus={() => accountsButton.current} />}
+      {off}
+      {step === "missing" && (
+        <AskedCardNotice text={t("giftCards.notInAccount", { provider: providerName(asked!.seller) })} action={t("giftCards.accounts")} onAction={() => setAccounts(true)} />
+      )}
+      {accounts && <GiftAccountsSheet wallet={wallet} catalog={c} onClose={() => {
+            // Closed instead of signing in: the card is no longer asked for.
+            if (step === "signIn") forgetAsked();
+            setAccounts(false);
+          }} returnFocus={() => accountsButton.current} />}
       <div className={`gift-body${active ? " has-detail" : ""}`}>
         <div className="gift-list-pane">
           {c.ordersLoading && !c.ordersSealed && c.orders.length === 0 && <LoadingState testId="gift-orders-loading" text={t("giftCards.loadingOrder")} />}
@@ -576,7 +601,7 @@ export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet:
               </p>
             )
           )}
-          {!c.ordersLoading && !c.ordersError && !c.ordersSealed && c.orders.length === 0 && <EmptyState title={t("giftCards.noCards")} testId="gift-orders-empty" />}
+          {!off && step !== "missing" && !c.ordersLoading && !c.ordersError && !c.ordersSealed && c.orders.length === 0 && <EmptyState title={t("giftCards.noCards")} testId="gift-orders-empty" />}
           {c.orders.length > 0 && !c.ordersSealed && (
             <ul className="gift-orders-list" data-testid="gift-orders-list">
               {c.orders.map((order) => {

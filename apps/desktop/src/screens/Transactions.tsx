@@ -30,7 +30,7 @@ import { ExportHistorySheet, type ExportFormat } from "./ExportHistorySheet";
 import { dexOrdersByTxid, orderShown } from "../dex/link";
 import { RouteSheet, useRouteHistory } from "./RoutePending";
 import { withoutRouteLegs, withRoutes } from "../transfer/routePending";
-import { activityList, decorateActivityRow, heldActivities, pendingFundTxids, pendingShieldDispatches, platformRow, rowSource, shieldedRow, withPayoutNames, withShieldedLegs } from "../history/sourceRows";
+import { activityList, decorateActivityRow, giftCardTitle, heldActivities, pendingFundTxids, pendingShieldDispatches, platformRow, rowSource, shieldedRow, withPayoutNames, withShieldedLegs } from "../history/sourceRows";
 import { moveLegRows, withoutMovePayouts } from "../history/shieldedMoves";
 import { usePayoutNames } from "../history/payoutNames";
 import { useShieldLocks } from "../history/shieldLocks";
@@ -129,6 +129,10 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
   // A two-step payment still on its way is one pending row; its step 1 move is part of it.
   const routes = useRouteHistory(walletId);
   const decorate = (row: TxRow): RowDecor => routes.decorate(row) ?? decorateActivityRow(row, pendingShields, dexOrders, pendingFunds, giftCards);
+  const storeOf = (row: TxRow) => {
+    const card = giftCards?.get(row.txid);
+    return card ? giftCardTitle(card, row.label) : null;
+  };
   const openRow = (row: TxRow) => routes.open(row) || onOpen(row);
   // The filters only the renderer applies, over the loaded pages while the rest keep loading.
   const localFilter = routeFilter !== null || tax !== "all";
@@ -503,7 +507,7 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
           <TxGroups rows={rows} ctx={ctx} onOpen={openRow} testIdPrefix="tx" decorate={decorate} />
         </div>
       ) : historyList.kind === "rows" ? (
-        <TxTable rows={rows} ctx={ctx} onOpen={openRow} sort={sort} onSort={setSort} />
+        <TxTable rows={rows} ctx={ctx} onOpen={openRow} sort={sort} onSort={setSort} party={storeOf} />
       ) : historyList.kind === "failed" ? null : (
         <EmptyState
           testId={historyList.kind === "empty" ? "tx-empty" : "tx-syncing"}

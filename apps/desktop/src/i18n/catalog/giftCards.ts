@@ -47,6 +47,10 @@ export const giftCards = {
   myCards: "My gift cards",
   /** Button in a payment's details in Activity: opens the gift card it bought, with the code to scan at the till. */
   showCard: "Show gift card",
+  /** In My gift cards, opened from a payment: the card's seller {provider} (a company, such as CTX) is turned off in Settings. A button to Settings is beside it. */
+  sellerOff: "{provider} is turned off. Turn it on in Settings to see this card.",
+  /** In My gift cards, opened from a payment: the account the user is signed in to at the seller {provider} doesn't have the card. A button "Accounts" is beside it. */
+  notInAccount: "This card isn't in your current {provider} account. If you bought it with another account, sign in with that one.",
   /** On a gift card's purchase, under the brand; {stores}: the names of the other stores that take the same card ("Safeway, Vons, and Shaw's"). */
   alsoAt: "This card also works at {stores}.",
   noCards: "No gift cards yet",

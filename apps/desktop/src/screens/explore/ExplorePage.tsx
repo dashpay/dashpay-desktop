@@ -64,7 +64,7 @@ export function ExplorePage({ wallet, network }: { wallet: WalletSummary; networ
   });
   useEffect(() => {
     if (!requested) return;
-    setMyCards(false);
+    if (ui.get().giftOrder === null) setMyCards(false);
     setAtmsFromBuy(false);
     setTab(requested);
     ui.set({ exploreTab: null });
