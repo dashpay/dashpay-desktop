@@ -57,34 +57,35 @@ export function buildExternalPricing({
   asset,
   assetSymbol,
   discreet,
+  held = null,
 }: {
   fiat: Fiat;
   catalog: DexCatalog | undefined;
   asset: DexAsset | null;
   assetSymbol: string;
   discreet: boolean;
+  /** The currency a field is in: it keeps that one, with no price rather than another's. */
+  held?: string | null;
 }): ExternalPricing {
-  const fresh = fiat.view?.state.kind === "fresh" && fiat.view.rate ? fiat.view.rate : null;
+  const rate = fiat.view?.state.kind === "fresh" && fiat.view.rate ? fiat.view.rate : null;
+  const fresh = held !== null && rate?.currency !== held ? null : rate;
   const catalogDashUsd = catalog && Number.isFinite(catalog.dashPriceUsd) && catalog.dashPriceUsd > 0 ? catalog.dashPriceUsd : null;
 
-  const fiatCurrency = !discreet && fresh
-    ? fresh.currency
-    : !discreet && catalogDashUsd !== null
-      ? "USD"
-      : fiat.view?.rate?.currency ?? fiat.view?.settings.currency ?? "USD";
+  // The user's own currency, also while it has no price: the catalog's is in dollars, and stands in for no other.
+  const fiatCurrency = held ?? fresh?.currency ?? fiat.view?.settings.currency ?? fiat.view?.rate?.currency ?? "USD";
 
-  const fiatPrice = discreet
+  const fiatPrice = discreet && held === null
     ? null
     : fresh
       ? fresh.price
-      : catalogDashUsd !== null
+      : catalogDashUsd !== null && fiatCurrency === "USD"
         ? numberToPriceString(catalogDashUsd)
         : null;
 
   const dashPriceUsd = catalogDashUsd !== null
     ? catalogDashUsd
-    : fresh?.currency === "USD" && Number(fresh.price) > 0
-      ? Number(fresh.price)
+    : rate?.currency === "USD" && Number(rate.price) > 0
+      ? Number(rate.price)
       : null;
 
   const assetPriceUsd = asset && Number.isFinite(asset.priceUsd) && asset.priceUsd > 0 ? asset.priceUsd : null;

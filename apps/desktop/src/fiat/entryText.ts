@@ -10,9 +10,6 @@ export const ENTRY_TEXT = {
   get unavailable() {
     return t("app.fiat.unavailable");
   },
-  get backToDash() {
-    return t("app.fiat.backToDash");
-  },
   notKept: (currency: string) => t("app.fiat.notKept", { currency }),
   get tooLarge() {
     return t("app.fiat.tooLarge");
