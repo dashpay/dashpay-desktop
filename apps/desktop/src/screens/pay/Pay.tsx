@@ -62,7 +62,7 @@ import { chosenReason, coreRowDuffs, fromErrorText, fromRows, liveSources, plain
 import { useCoreGap } from "../../payments/coreGap";
 import { useCoinJoinFree } from "../../components/CoinJoinFree";
 import { addressProblem, confirmedOf, DEFAULT_ADVANCED, DEFAULT_TARGET_BLOCKS, isContact, multiRecipientPay, outpointOf, pendingLine, recipientOf, reviewBlockedReason, type Advanced } from "./model";
-import { editRecipient, type RecipientEntry, type FoundHit, type AddressRecipient } from "./recipient";
+import { editRecipient, parseRecipientInput, type RecipientEntry, type FoundHit, type AddressRecipient } from "./recipient";
 import { otherWalletPayees, type ReviewedWallet, type WalletPayee } from "./wallet";
 import { PayScanModel, type Scanned } from "./scan";
 import { useDraft, type DraftApi } from "./useDraft";
@@ -296,7 +296,10 @@ export function Pay({
   const [lostFound, setLostFound] = useState<{ text: string; resolved: boolean } | null>(null);
   const [reopen, setReopen] = useState<{ spec: string; at: number; from?: "review" | "psbt" } | null>(null);
   const resolve = useResolveLock(walletId, identity, contact);
+  /** Picked while the username in the field was looked up: made for them. */
+  const pickedFor = (input: string) => explicitSource !== null && explicitSource.for === entryNow.current.revision && found === null && parseRecipientInput(input).kind === "userLink";
   const resetRecipient = (text: string) => {
+    if (pickedFor(entryNow.current.text)) setExplicitSource(null);
     updateEntry(editRecipient(entryNow.current, text));
     setUserKind(null);
     setPastShielded(null);
@@ -396,10 +399,10 @@ export function Pay({
       const current = entryNow.current;
       if (current.address !== null || current.text.trim() !== input || scanner.busy || contact !== null || targetWalletId !== null || found !== null) return;
     }
+    const theirs = input !== undefined && pickedFor(input) ? explicitSource!.source : null;
+    const payee = payeeOf(publicly(hit));
     if (hit.relation === "contact") {
-      pickContact({
-        payee: payeeOf(publicly(hit)),
-      });
+      pickContact({ payee });
     } else {
       lastSearch.current = input !== undefined ? "" : entryNow.current.text;
       clearAddress();
@@ -409,6 +412,7 @@ export function Pay({
       focusAmountFirst.current = true;
       goToAmount();
     }
+    if (theirs) setExplicitSource({ key: `${hit.relation === "contact" ? payee.contact : `user:${hit.identity}`}|`, source: theirs, for: entryNow.current.revision });
   };
   const fillRequest = (s: Scanned) => {
     if (s.amount !== null && (amountOrigin.current === "none" || amountOrigin.current === "link")) setAmountFrom("link", fieldAmount(shown, s.amount));
