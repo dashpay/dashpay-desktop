@@ -616,7 +616,7 @@ export function useEarlierPayments(walletId: string, to: string | null, payee: S
   const b = useBackend();
   const someone = to !== null || payee !== null;
   const status = useShieldedStatus(walletId, false, someone);
-  const key = keys.earlierPayments(walletId, to ?? "", payee?.identity ?? null, status.data !== undefined && status.isError ? "unread" : openPayments(status.data));
+  const key = keys.earlierPayments(walletId, to ?? "", payee?.identity ?? null, status.data !== undefined && status.isError ? "unread" : `${openPayments(status.data)};${openSends(status.data)}`);
   return useQuery({
     queryKey: key,
     // What the same person's look said before, while the next one runs.
@@ -630,13 +630,23 @@ export function useEarlierPayments(walletId: string, to: string | null, payee: S
   });
 }
 
-/** The abandoned payments that stand between the user and a new one to the Dash addresses `to`, or to `payee`. */
+/** The payments from the wallet's Shielded balance that are open: one that comes or settles has the look made again. */
+const openSends = (status: ShieldedStatus | null | undefined): string =>
+  status ? [...new Set([...status.unresolvedSpends, ...status.heldSpends, ...status.unrecordedSpends].map((s) => s.activityId))].sort().join() : "";
+
+/** The abandoned payments, and the open ones from the Shielded balance, that stand between the user and a new one to the
+ * Dash addresses `to`, or to `payee`. */
 export function useAbandonedPayments(walletId: string, to: readonly string[], payee: KnownPayee | null) {
   const b = useBackend();
+  const enabled = to.length > 0 || payee !== null;
+  const status = useShieldedStatus(walletId, false, enabled);
+  const key = [...keys.abandonedPaymentsOf(walletId), to, payee, openSends(status.data)] as const;
   return useQuery({
-    queryKey: [...keys.abandonedPaymentsOf(walletId), to, payee],
+    queryKey: key,
+    // What the same look said before, while the next one runs. It waits for no status either (`useEarlierPayments`).
+    placeholderData: (last, of) => (of && JSON.stringify(key.slice(0, -1)) === JSON.stringify(of.queryKey.slice(0, -1)) ? last : undefined),
     queryFn: () => b.abandonedPayments(walletId, [...to], payee),
-    enabled: to.length > 0 || payee !== null,
+    enabled,
     retry: false,
     gcTime: 0,
     staleTime: 0,

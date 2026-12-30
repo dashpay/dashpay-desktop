@@ -2272,6 +2272,48 @@ pub(super) async fn kept_payees(
         .map_err(PlatformError::from)
 }
 
+/// Whom one send from the pool paid by username, as [`keep_payee`] kept it.
+pub(super) enum KeptPayee {
+    None,
+    Named(super::payments::Counterparty),
+    /// It paid one, but the record of whom never opens again.
+    Lost,
+    /// The same, but it may open later: the wallet is locked, or the system's
+    /// key store doesn't answer.
+    Unread,
+}
+
+/// [`KeptPayee`] of the send `activity`.
+pub(super) fn kept_payee_of(
+    db: &dw_appdb::AppDb,
+    vault: &dw_vault::Vault,
+    wallet: WalletId,
+    activity: [u8; 32],
+) -> Result<KeptPayee, dw_appdb::AppDbError> {
+    let (wallet, key) = (
+        wallet.to_string(),
+        format!("{PAYEE_PREFIX}{}", hex::encode(activity)),
+    );
+    // Up to 1.0.2 they were kept in the wallet's own settings.
+    for scope in [
+        dw_appdb::dispatch_scope(&wallet),
+        dw_appdb::local_scope(&wallet),
+    ] {
+        let Some((_, value)) = (db.settings_with_prefix_lossy(&scope, &key)?.into_iter()).next()
+        else {
+            continue;
+        };
+        let value = value.unwrap_or_default();
+        let kept = super::shielded_metadata::try_open::<ShieldPayee>(vault, &wallet, &key, &value);
+        return Ok(match kept {
+            Ok(Some(payee)) if payee.valid() => KeptPayee::Named(payee.counterparty()),
+            Ok(_) => KeptPayee::Lost,
+            Err(_) => KeptPayee::Unread,
+        });
+    }
+    Ok(KeptPayee::None)
+}
+
 /// Names the username each send of `rows` from the pool paid, where
 /// [`keep_payee`] kept one. None while the wallet may not show private details.
 pub(super) async fn name_sends(
@@ -2879,6 +2921,13 @@ pub(crate) async fn send(
     unhooked(lib).await?;
     let memo = memo_field(memo)?;
     let address = shielded_address(lib.network(), to)?;
+    let recipient = super::abandoned_payment::To {
+        identity: options.tip.as_ref().map(|payee| payee.identity.clone()),
+        shielded: Some(address),
+        ..Default::default()
+    };
+    // Before it waits for anything: one to the same person waits for this one.
+    let _sends = super::open_sends::Sends::to(session, wallet, recipient.clone());
     let lock = wallet_lock(session, wallet);
     let _spending = lock.lock().await;
     confirm_unrecorded(session, wallet, options.confirm_unrecorded).await?;
@@ -2890,7 +2939,11 @@ pub(crate) async fn send(
     // Before the grant, so a refusal keeps it; `spend` quotes again under
     // the hold.
     send_quote(lib, to, credits).await?;
-    let accepted = super::abandoned_payment::accepted(&options.accept_earlier)?;
+    let mut accepted = super::abandoned_payment::accepted(&options.accept_earlier)?;
+    let lost =
+        super::open_sends::confirmed(session, wallet, &recipient, options.confirm_unrecorded)
+            .await?;
+    accepted.extend(lost);
     let payee = options.tip.as_ref();
     let admitted =
         super::earlier_payment::admit(session, wallet, lib, to, payee, &accepted, false).await?;
@@ -2955,6 +3008,14 @@ pub(crate) async fn unshield_fee(
 ) -> Result<(ShieldedSpendOutcome, u64), ShieldedError> {
     session.check_move(wallet, purpose).await?;
     unhooked(lib).await?;
+    let recipient = to.and_then(|to| core_address(lib.network(), to).ok());
+    let _sends = recipient.map(|address| {
+        let to = super::abandoned_payment::To {
+            addresses: vec![address],
+            ..Default::default()
+        };
+        super::open_sends::Sends::to(session, wallet, to)
+    });
     let lock = wallet_lock(session, wallet);
     let _spending = lock.lock().await;
     confirm_unrecorded(session, wallet, confirmed).await?;
@@ -5332,6 +5393,20 @@ async fn orphaned_dispatches(
         }
     }
     candidates
+}
+
+/// The dispatched spends of `wallet` that wait for a pass, but that
+/// [`release_orphaned_dispatches`] can't judge.
+pub(super) async fn undated_orphans(
+    session: &NetworkSession,
+    coordinator: &NetworkShieldedCoordinator,
+    wallet: WalletId,
+) -> HashSet<[u8; 32]> {
+    let orphaned = orphaned_dispatches(session, coordinator, &BTreeSet::from([wallet.0])).await;
+    (orphaned.into_iter())
+        .filter(|o| o.recorded_at.is_none())
+        .map(|o| o.activity)
+        .collect()
 }
 
 async fn release_orphaned_dispatches(
@@ -7967,7 +8042,7 @@ const FREED_UNKNOWN: SpendOutcome = (
 /// Whether open imported `artifact` carries a disposition: [`FREED_UNKNOWN`],
 /// or an unresolved one the 0.1 build wrote (its record dropped with no
 /// proof of the outcome). Its outcome is unknown for good.
-fn freed_unknown(artifact: &dw_appdb::dispatch::ShieldedArtifact) -> bool {
+pub(super) fn freed_unknown(artifact: &dw_appdb::dispatch::ShieldedArtifact) -> bool {
     imported(artifact) && artifact.disposition.is_some()
 }
 
@@ -10032,6 +10107,14 @@ async fn pass(
             {
                 tracing::warn!(error = %e, "unsent shielded spends were not settled after the pass");
             }
+        }
+    }
+    for &wallet in &wallets {
+        if wallet_scanned(&summary, WalletId(wallet)) {
+            let forgot = |anchor| {
+                (summary.evidence.as_ref()).is_some_and(|e| e.anchor_recorded_at(&anchor).is_none())
+            };
+            super::open_sends::note_stuck(session, &coordinator, WalletId(wallet), forgot).await;
         }
     }
     phases.releases_ms = lap.next();

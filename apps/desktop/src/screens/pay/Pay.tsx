@@ -49,7 +49,7 @@ import { fundsRefusal, fundsRows, paidByText, paidParts, payerNames, useChosenFu
 import { directWay, forItsBalance, mostOf, mostText, payerOf, shieldPaymentMax, useShieldedPays, type SendChoice } from "./sendFunds";
 import { paymentShortfall, type FundedEstimate } from "../giftCards/funding";
 import { pendingShortfall } from "../../format/spendable";
-import { creditsToDuffs, routeOpen } from "../../api/pending";
+import { activityTxid, creditsToDuffs, routeOpen } from "../../api/pending";
 import { RecipientField } from "./RecipientField";
 import { ResultSheet, SendingSheet } from "./ResultSheet";
 import { UnsignedPsbt } from "./UnsignedPsbt";
@@ -999,9 +999,12 @@ export function Pay({
   const own = useMemo(() => (ownEarlier === null ? undefined : JSON.parse(ownEarlier) as AbandonedPayment[]), [ownEarlier]);
   const earlier = useEarlier(walletId, earlierTo, who, { to: dashTo, payee: knownPayee, own }, noWay);
   const acceptEarlier = earlier.warns.map((p) => p.txid);
+  // The review of a payment from Shielded asks by itself of those whose record was lost: not twice, unless it was to them.
+  const lostSpends = source === "shielded" ? (shieldedStatus?.unrecordedSpends ?? []).map((s) => activityTxid(s.activityId)) : [];
+  const warns = earlier.warns.filter((p) => !p.unsure || !lostSpends.includes(p.txid));
   const [warned, setWarned] = useState<{ of: string; warns: typeof earlier.warns; go: () => void } | null>(null);
   /** Goes on to the payment's own review, once the user was warned of what may still go through. */
-  const afterWarning = (go: () => void) => (earlier.warns.length > 0 ? setWarned({ of: acceptEarlier.join(), warns: earlier.warns, go }) : go());
+  const afterWarning = (go: () => void) => (warns.length > 0 ? setWarned({ of: acceptEarlier.join(), warns, go }) : go());
   // The warning is of what stood at Review: anything else is reviewed again.
   const warningStands = warned !== null && !earlier.asks && (earlier.looking || warned.of === acceptEarlier.join());
   useEffect(() => {
@@ -1266,7 +1269,7 @@ export function Pay({
   // and only while the form still says what was refused.
   const [returning, setReturning] = useState<{ of: string; looked: boolean; /** Review pressed while a look wasn't said yet: it waits for that. */ by?: "submit" | "review" | "psbt" | "platform" } | null>(null);
   // The question is above Review: the button waits for its answer too.
-  const unsignedWhy = (returning && !returning.looked ? t("pay.earlier.checking") : earlierWords(earlier, who, shown.withUnit)) ?? reviewBlockedReason(shared ? !!spec && !locked && !sheets.held && openToThem === null && !choiceUnread : ready, [addrError, inputProblem, fieldError("address"), amount.fiat.error, amount.error, fieldError("amount"), max.error, general, asksBalance && entered !== null ? t("pay.shieldedMissing.alone") : null], !!spec, missing);
+  const unsignedWhy = (returning && !returning.looked ? t("pay.earlier.checking") : earlierWords(earlier, who, shown.withUnit, balanceMask)) ?? reviewBlockedReason(shared ? !!spec && !locked && !sheets.held && openToThem === null && !choiceUnread : ready, [addrError, inputProblem, fieldError("address"), amount.fiat.error, amount.error, fieldError("amount"), max.error, general, asksBalance && entered !== null ? t("pay.shieldedMissing.alone") : null], !!spec, missing);
   const [duplicateAsk, setDuplicateAsk] = useState<"review" | "psbt" | null>(null);
   const hasDuplicateAddress = (): boolean => {
     if (!spec || !multi || more.length === 0) return false;
@@ -1544,7 +1547,7 @@ export function Pay({
       cancelAnimationFrame(frame);
     };
   }, [asksAbove, amountSlot]);
-  const earlierNotice = (ready: boolean) => <EarlierNotice key={who?.identity ?? earlier.to} earlier={lookingAgain ? { ...earlier, looking: true, quiet: false, holds: true } : earlier} walletId={walletId} network={network} who={who} amount={earlierAmount} next={reviewButton} ready={ready} focus={returning !== null} />;
+  const earlierNotice = (ready: boolean) => <EarlierNotice key={who?.identity ?? earlier.to} earlier={lookingAgain ? { ...earlier, looking: true, quiet: false, holds: true } : earlier} walletId={walletId} network={network} who={who} amount={earlierAmount} mask={balanceMask} next={reviewButton} ready={ready} focus={returning !== null} />;
   const earlierHeldBy = (earlier.holds && !earlier.quiet) || lookingAgain ? EARLIER_TEXT : undefined;
   // One thing at a time: what an earlier payment asks comes first.
   const balanceNotice = asksBalance && earlierHeldBy === undefined && (
@@ -2101,7 +2104,7 @@ export function Pay({
         />
       )}
       {warned && warningStands && (
-        <EarlierWarning warns={warned.warns} waits={earlier.looking || !ownRead || (coreForm && !balancePays && !footer.ready)} several={dashTo.length > 1} to={earlier.to} walletId={walletId} network={network} who={who} amount={earlierAmount} onGo={warned.go} onClose={() => setWarned(null)} />
+        <EarlierWarning warns={warned.warns} waits={earlier.looking || !ownRead || (coreForm && !balancePays && !footer.ready)} several={dashTo.length > 1} to={earlier.to} walletId={walletId} network={network} who={who} amount={earlierAmount} hidden={discreet} onGo={warned.go} onClose={() => setWarned(null)} />
       )}
       {duplicateAsk !== null && (
         <QuestionSheet

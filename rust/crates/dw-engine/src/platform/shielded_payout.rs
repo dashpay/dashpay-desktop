@@ -113,6 +113,11 @@ pub(crate) async fn pay_gated(
     // The source's gates (P3), as an unshield's: the hook, the wallet's
     // lock, an unrecorded spend, the withdrawal range.
     pool::unhooked(lib).await?;
+    let recipient = super::abandoned_payment::To {
+        identity: Some(call.contact.trim().to_owned()),
+        ..Default::default()
+    };
+    let _sends = super::open_sends::Sends::to(session, wallet, recipient);
     let lock = pool::wallet_lock(session, wallet);
     let _spending = lock.lock().await;
     // A payment that ended while this one waited for the lock may hold
@@ -124,8 +129,13 @@ pub(crate) async fn pay_gated(
         call.payee.as_ref(),
         &call.accept_earlier,
     )?;
-    let admitted = admit_under_lock(session, wallet, lib, &payee).await?;
     pool::confirm_unrecorded(session, wallet, call.confirm_unrecorded).await?;
+    let mut accepted = payee.accepted().to_vec();
+    accepted.extend(
+        super::open_sends::confirmed(session, wallet, payee.to(), call.confirm_unrecorded).await?,
+    );
+    let payee = payee.past(accepted);
+    let admitted = admit_under_lock(session, wallet, lib, &payee).await?;
     pool::unshield_plan(lib, call.credits).await?;
     let quoting = (call.credits, Quoting::Withdraw(None));
     let flow = FlowKind::ContactPayFromBalance;

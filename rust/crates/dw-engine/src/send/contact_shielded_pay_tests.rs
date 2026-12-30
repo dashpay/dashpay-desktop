@@ -877,3 +877,29 @@ fn a_payout_whose_dispatch_was_not_recorded_is_not_sent_with_its_address_consume
     assert!(lib.withdrawn_to().is_empty(), "the library sent nothing");
     assert!(!f.dispatched(&rows[0].0));
 }
+
+/// While the wallet pays a contact, also before anything of it is recorded, a
+/// new payment to them by their username waits.
+#[test]
+fn a_payment_by_username_waits_for_the_one_to_the_contact() {
+    let f = fixture(false);
+    let lib = f.hooked();
+    let held = crate::platform::shielded_pool::wallet_lock(&f.session, f.wallet);
+    let held = f.engine.block_on(async move { held.lock_owned().await });
+    let call = f.call(BOB, credits(), &f.credits_grant(), false);
+    let paying = f.spawn_shielded(&lib, call);
+    let (s, w) = (Arc::clone(&f.session), f.wallet);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let new = f.session.rt.spawn(async move {
+        let to = crate::platform::abandoned_payment::To {
+            identity: Some(b58(BOB)),
+            ..Default::default()
+        };
+        crate::platform::after_sends(&s, w, &to).await
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!new.is_finished(), "it did not wait");
+    drop(held);
+    f.engine.block_on(paying).unwrap().unwrap();
+    f.engine.block_on(new).unwrap().unwrap();
+}

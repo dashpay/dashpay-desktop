@@ -40,7 +40,11 @@ to: string | null,
  * It confirmed after all: the new one waits until the user saw that
  * (`answerEarlierPayment`).
  */
-arrived: boolean, };
+arrived: boolean, from: PaidFrom,
+/**
+ * The wallet's records don't say that it was to them.
+ */
+unsure: boolean, };
 
 /**
  * An account-level extended public key (IOS-111).
@@ -1940,7 +1944,12 @@ export type EarlierPayment = { txid: string,
 /**
  * What its recipient gets, `null` where that is not known.
  */
-duffs: number | null, state: EarlierState, };
+duffs: number | null, state: EarlierState, from: PaidFrom,
+/**
+ * The wallet's records don't say that it was to them: it may have been to
+ * somebody else.
+ */
+unsure: boolean, };
 
 /**
  * What an earlier payment asks before a new one.
@@ -3594,6 +3603,11 @@ txid: string, vout: number, };
  * Which owner key signs a ProUpRegTx.
  */
 export type OwnerKeySource = { "kind": "keychain", index: number, } | { "kind": "attached" };
+
+/**
+ * The balance that an earlier payment was made from.
+ */
+export type PaidFrom = "dash" | "shielded";
 
 /**
  * What this device paid a payment's recipient after it.

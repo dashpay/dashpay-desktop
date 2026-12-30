@@ -235,6 +235,21 @@ export const pay = {
     warnAddress: "Your earlier payment of {amount} to this address may still go through. If you pay again, the recipient could get both.",
     warnNoAmount: "An earlier payment to {name} may still go through. If you pay again, they could get both.",
     warnAddressNoAmount: "An earlier payment to this address may still go through. If you pay again, the recipient could get both.",
+    /** The same of a payment from the Shielded balance. `nobody`: the wallet's records don't say whom it was to. */
+    shielded: {
+      warn: "Your earlier payment of {amount} from your Shielded balance to {name} may still go through. If you pay again, they could get both.",
+      warnAddress: "Your earlier payment of {amount} from your Shielded balance to this address may still go through. If you pay again, the recipient could get both.",
+      warnNoAmount: "An earlier payment from your Shielded balance to {name} may still go through. If you pay again, they could get both.",
+      warnAddressNoAmount: "An earlier payment from your Shielded balance to this address may still go through. If you pay again, the recipient could get both.",
+      nobody: "An earlier payment of {amount} from your Shielded balance may still go through, and the app can't tell who it was to. If it was to {name}, they could get both.",
+      nobodyAddress: "An earlier payment of {amount} from your Shielded balance may still go through, and the app can't tell who it was to. If it was to this address, the recipient could get both.",
+      /** The new payment has several recipients. */
+      nobodySeveral: "An earlier payment of {amount} from your Shielded balance may still go through, and the app can't tell who it was to. If it was to one of these addresses, the recipient could get both.",
+      nobodyNoAmount: "An earlier payment from your Shielded balance may still go through, and the app can't tell who it was to. If it was to {name}, they could get both.",
+      nobodyAddressNoAmount: "An earlier payment from your Shielded balance may still go through, and the app can't tell who it was to. If it was to this address, the recipient could get both.",
+      nobodySeveralNoAmount: "An earlier payment from your Shielded balance may still go through, and the app can't tell who it was to. If it was to one of these addresses, the recipient could get both.",
+    },
+    /** Several, from whichever balances: it names none. */
     warnSeveral: {
       one: "Your earlier payment to {name} may still go through. If you pay again, they could get both.",
       other: "Your {count} earlier payments to {name} may still go through. If you pay again, they could get all of them.",

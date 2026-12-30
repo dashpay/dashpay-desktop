@@ -23,6 +23,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use dashcore::{Address, OutPoint, ScriptBuf, Transaction, Txid};
+use dpp::address_funds::OrchardAddress;
 use dpp::platform_value::string_encoding::Encoding;
 use key_wallet::transaction_checking::TransactionContext;
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,8 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 use super::attribution::Payees;
 use super::errors::{PlatformError, ShieldedError};
+use super::open_sends;
+use super::shielded::PaidFrom;
 use super::shielded_metadata;
 use super::shielded_pool as pool;
 use crate::gate::Lifecycle;
@@ -116,6 +119,17 @@ pub(crate) struct To {
     pub(crate) addresses: Vec<Address>,
     /// The identity of the contact or username it pays (base58).
     pub(crate) identity: Option<String>,
+    /// The Shielded address it pays, or that they publish.
+    pub(crate) shielded: Option<OrchardAddress>,
+}
+
+impl To {
+    /// Whether both are, or may be, to the same person.
+    pub(super) fn meets(&self, other: &Self) -> bool {
+        (self.identity.is_some() && self.identity == other.identity)
+            || (self.shielded.is_some() && self.shielded == other.shielded)
+            || self.addresses.iter().any(|a| other.addresses.contains(a))
+    }
 }
 
 /// An abandoned payment that a new one to its recipient has to do with.
@@ -130,6 +144,9 @@ pub struct AbandonedPayment {
     /// It confirmed after all, or can no longer fail, and the user is still to
     /// be told. Else it may still go through.
     pub arrived: bool,
+    pub from: PaidFrom,
+    /// The wallet's records don't say that it was to them.
+    pub unsure: bool,
 }
 
 /// Whom a payment to a contact or username was to.
@@ -397,7 +414,11 @@ fn open(session: &NetworkSession, wallet: WalletId, txid: Txid, sealed: &str) ->
 /// The outputs of abandoned payments that a new one goes past, as the user
 /// `accepted`.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Past(Vec<(Txid, Vec<u32>)>);
+pub(crate) struct Past {
+    outputs: Vec<(Txid, Vec<u32>)>,
+    /// Payments from the Shielded balance whose warning ends with this.
+    sends: Vec<Txid>,
+}
 
 /// Refuses a new payment to `to` that spends `coins`, as far as those are
 /// known, unless the user `accepted` each abandoned one to them that may still
@@ -417,17 +438,29 @@ pub(crate) async fn admit(
         return Err(ShieldedError::EarlierArrived { txid: txid(f) });
     }
     let asks = |f: &&Found| !accepted.contains(&f.txid) && f.coins.is_disjoint(coins);
-    match found.iter().find(asks) {
-        Some(f) => Err(ShieldedError::EarlierOpen { txid: txid(f) }),
-        None => {
-            // Not one that wasn't asked about, as they share a coin.
-            // Nor one that may have been to somebody else, who is still to be
-            // asked about it.
-            let past =
-                (found.into_iter()).filter(|f| accepted.contains(&f.txid) && f.duffs.is_some());
-            Ok(Past(past.map(|f| (f.txid, f.vouts)).collect()))
-        }
+    if let Some(f) = found.iter().find(asks) {
+        return Err(ShieldedError::EarlierOpen { txid: txid(f) });
     }
+    let sends = open_sends::to_them(session, wallet, to).await;
+    let sends = sends.map_err(|error| {
+        tracing::warn!(%wallet, %error, "the open payments could not be read");
+        let txid = String::new();
+        ShieldedError::EarlierUnchecked { txid }
+    })?;
+    if let Some(open) = sends.iter().find(|open| !accepted.contains(&open.id)) {
+        let txid = open.id.to_string();
+        return Err(ShieldedError::EarlierOpen { txid });
+    }
+    // Not one that wasn't asked about, as they share a coin. Nor one that may
+    // have been to somebody else, who is still to be asked about it.
+    let past = (found.into_iter()).filter(|f| accepted.contains(&f.txid) && f.duffs.is_some());
+    Ok(Past {
+        outputs: past.map(|f| (f.txid, f.vouts)).collect(),
+        sends: (sends.into_iter())
+            .filter(|open| open.ends)
+            .map(|open| open.id)
+            .collect(),
+    })
 }
 
 /// What [`admit`] would ask or tell before a payment to `to` that spends
@@ -439,27 +472,55 @@ pub(crate) async fn standing(
     coins: &HashSet<OutPoint>,
 ) -> Result<Vec<AbandonedPayment>, EngineError> {
     let found = found(session, wallet, to, &[]).await?;
+    let sends = open_sends::to_them(session, wallet, to).await?;
     Ok((found.into_iter())
         .filter(|f| f.arrived || f.coins.is_disjoint(coins))
         .map(|f| AbandonedPayment {
             txid: f.txid.to_string(),
+            unsure: f.duffs.is_none(),
             duffs: f.duffs,
             to: f.to.map(|a| a.to_string()),
             arrived: f.arrived,
+            from: PaidFrom::Dash,
         })
+        .chain(sends.into_iter().map(|open| AbandonedPayment {
+            txid: open.id.to_string(),
+            duffs: open.duffs,
+            to: open.to.map(|a| a.to_string()),
+            arrived: false,
+            from: PaidFrom::Shielded,
+            unsure: !open.sure,
+        }))
         .collect())
 }
 
 /// A new payment went out past the question about `past`: nothing more is said
 /// of those to its recipients. Not stored, they are asked about again.
 pub(crate) async fn went(session: &NetworkSession, wallet: WalletId, past: &Past) {
-    for (txid, vouts) in &past.0 {
+    for (txid, vouts) in &past.outputs {
         let vouts = vouts.clone();
         let said = say(session, wallet, *txid, move |said| said.past.extend(vouts));
         if let Err(error) = said.await {
             tracing::warn!(%txid, %error, "that a payment went past the question could not be stored");
         }
     }
+    for id in &past.sends {
+        let said = keep_said(session, wallet, *id, |said| said.past.extend([0]));
+        if let Err(error) = said.await {
+            tracing::warn!(%id, %error, "that a payment went past the warning could not be stored");
+        }
+    }
+}
+
+/// Whether the warning of the open payment `id` from the Shielded balance ended
+/// ([`went`]).
+pub(super) fn is_past(
+    db: &dw_appdb::AppDb,
+    wallet: WalletId,
+    id: Txid,
+) -> Result<bool, dw_appdb::AppDbError> {
+    let kept = db.setting_lossy(&wallet.to_string(), &ask_key(id))?;
+    Ok(!Said::read(kept.as_deref()).past.is_empty())
 }
 
 /// The user saw that the abandoned payment `txid` arrived, whichever of its
@@ -489,6 +550,15 @@ async fn say(
     if !stays {
         return Ok(());
     }
+    keep_said(session, wallet, txid, change).await
+}
+
+async fn keep_said(
+    session: &NetworkSession,
+    wallet: WalletId,
+    txid: Txid,
+    change: impl FnOnce(&mut Said) + Send + 'static,
+) -> Result<(), EngineError> {
     session
         .appdb_op(move |db| {
             #[cfg(all(test, debug_assertions))]

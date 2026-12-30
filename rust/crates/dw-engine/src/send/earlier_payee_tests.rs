@@ -211,3 +211,34 @@ fn a_contact_waits_for_the_question_about_an_abandoned_payment() {
     let refused = f.engine.block_on(send).unwrap_err();
     assert!(matches!(&refused, CreditsError::Shielded(e) if e.code() == OPEN));
 }
+
+/// A payment from the Shielded balance that is being sent to one of a draft's
+/// recipients is waited for, before the draft is prepared.
+#[test]
+fn a_draft_waits_for_a_payment_that_is_being_sent() {
+    use crate::platform::Sends;
+    use crate::platform::abandoned_payment::To;
+    let f = fixture(false);
+    let address = f.contact_address(BOB, 7);
+    let d = f.session.new_tx_draft(f.wallet).unwrap();
+    d.set_recipients(vec![Recipient {
+        address: address.to_string(),
+        amount: AMOUNT,
+        subtract_fee_from_amount: false,
+        label: None,
+        message: None,
+    }])
+    .unwrap();
+    d.set_payee(None, Vec::new()).unwrap();
+    let to = To {
+        addresses: vec![address],
+        ..To::default()
+    };
+    let sending = Sends::to(&f.session, f.wallet, to);
+    let new = (f.session.rt).spawn(async move { d.create_unsigned().await });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!new.is_finished(), "it did not wait");
+    drop(sending);
+    let unsigned = f.engine.block_on(async move { new.await.unwrap() });
+    assert!(matches!(unsigned, Err(EngineError::Internal(_))));
+}

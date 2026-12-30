@@ -372,6 +372,12 @@ pub(crate) struct PlatformRuntime {
     pub(crate) shielding: std::sync::Mutex<
         std::collections::HashMap<WalletId, Vec<(u64, super::earlier_payment::Shielding)>>,
     >,
+    /// The payments from a wallet's Shielded balance that are being sent, and
+    /// to whom (`open_sends::Sends`).
+    pub(crate) sends: std::sync::Mutex<Vec<(WalletId, u64, super::abandoned_payment::To)>>,
+    /// Open payments, by activity id, that the last completed pass could not
+    /// settle and no later one can (`open_sends::note_stuck`).
+    pub(crate) stuck_sends: std::sync::Mutex<std::collections::HashSet<(WalletId, [u8; 32])>>,
     /// Each wallet's running moves out of Shielded, which hand transitions
     /// off (`shielded_move::Moving`).
     pub(crate) shielded_moving: std::sync::Mutex<std::collections::HashMap<WalletId, u32>>,
@@ -831,6 +837,8 @@ impl PlatformRuntime {
             hold_settle_retain: std::sync::Mutex::default(),
             shielded_calls: std::sync::Mutex::default(),
             shielding: std::sync::Mutex::default(),
+            sends: std::sync::Mutex::default(),
+            stuck_sends: std::sync::Mutex::default(),
             shielded_moving: std::sync::Mutex::default(),
             fund_holds: Arc::default(),
             shielded_payees: std::sync::Mutex::default(),

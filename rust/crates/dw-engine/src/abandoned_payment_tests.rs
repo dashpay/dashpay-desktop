@@ -8,7 +8,7 @@ use super::super::own_spend_disk_tests::{add_contact_account, chain_lock, contac
 use super::super::psbt_sent_mark_tests::install_broadcaster;
 use super::*;
 use crate::platform::abandoned_payment::{MARK_FAULT, TELL, ask_key, recipient_key};
-use crate::platform::{AbandonedPayment, KnownPayee, PaymentArrival};
+use crate::platform::{AbandonedPayment, KnownPayee, PaidFrom, PaymentArrival};
 use crate::send::SendFailure;
 
 const OTHER: &str = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
@@ -197,6 +197,8 @@ fn open(tx: &Transaction, to: Option<&str>) -> AbandonedPayment {
         duffs: Some(PART),
         to: to.map(Into::into),
         arrived: false,
+        from: PaidFrom::Dash,
+        unsure: false,
     }
 }
 
@@ -427,6 +429,35 @@ fn a_payment_signed_elsewhere_is_asked_about_when_it_is_sent() {
     let key = format!("paid-to:{txid}");
     let note = session.appdb_op(move |db| db.setting(&scope, &key));
     assert!(wallet.engine.block_on(note).unwrap().is_some());
+}
+
+/// A payment signed elsewhere waits, before it is sent, for one from the
+/// Shielded balance to the same address that is being sent.
+#[test]
+fn a_payment_signed_elsewhere_waits_for_one_that_is_being_sent() {
+    let wallet = Wallet::new();
+    let session = wallet.session();
+    let sent = install_broadcaster(&session, wallet.id, Ok(()));
+    let draft = wallet.draft(&new(&[OTHER], 1));
+    let unsigned = wallet.engine.block_on(draft.create_unsigned()).unwrap();
+    let signed = session.sign_psbt(wallet.id, unsigned, wallet.grant());
+    let signed = wallet.engine.block_on(signed).unwrap();
+    let to = crate::platform::abandoned_payment::To {
+        addresses: vec![
+            OTHER
+                .parse::<dashcore::Address<_>>()
+                .unwrap()
+                .assume_checked(),
+        ],
+        ..Default::default()
+    };
+    let sending = crate::platform::Sends::to(&session, wallet.id, to);
+    let new = (session.rt).spawn(async move { draft.broadcast_psbt(signed).await });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!new.is_finished(), "it did not wait");
+    assert!(!sent.load(std::sync::atomic::Ordering::SeqCst));
+    drop(sending);
+    wallet.engine.block_on(new).unwrap().unwrap();
 }
 
 /// A payment that starts while the wallet abandons another one waits for that,
@@ -913,6 +944,7 @@ fn whom_a_payment_is_to_is_sealed_and_goes_with_the_wallet() {
     wallet.set(note, Some("v1:{}"));
     let asks = AbandonedPayment {
         duffs: None,
+        unsure: true,
         ..open(&first, None)
     };
     let moved = new(&[OTHER], 1).payee(person(1));

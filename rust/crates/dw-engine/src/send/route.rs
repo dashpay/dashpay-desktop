@@ -1154,10 +1154,13 @@ impl NetworkSession {
         let asks = Asks {
             to: To {
                 addresses: recipient.into_iter().collect(),
-                identity: None,
+                ..To::default()
             },
             accepted,
         };
+        crate::platform::after_sends(self, wallet, &asks.to)
+            .await
+            .map_err(ContactError::from)?;
         let _paying = self.paying(wallet).await;
         let past = (self.past_abandoned(wallet, &asks, HashSet::new())).await?;
         let fee_per_kb = super::RECOMMENDED_FEE_PER_KB;

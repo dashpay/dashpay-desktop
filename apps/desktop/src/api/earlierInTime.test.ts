@@ -6,7 +6,7 @@ afterEach(() => void vi.useRealTimers());
 
 it("waits for the earlier payments no longer than its limit, and then says that they weren't read", async () => {
   vi.useFakeTimers();
-  const found = [{ txid: "c0", duffs: 1, state: "arrived" as const }];
+  const found = [{ txid: "c0", duffs: 1, state: "arrived" as const, from: "dash" as const, unsure: false }];
   await expect(earlierPaymentsInTime({ earlierPayments: async () => found }, "w", "tdash1z", null)).resolves.toEqual(found);
   expect(vi.getTimerCount()).toBe(0);
   const ended = vi.fn();

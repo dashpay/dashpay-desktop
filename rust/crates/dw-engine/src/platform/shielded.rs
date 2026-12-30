@@ -472,16 +472,28 @@ pub struct ShieldedSendOptions {
     pub accept_earlier: Vec<String>,
 }
 
-/// An earlier payment of the Dash wallet to the person a new one is to, which
-/// stands between them (`earlier_payment.rs`).
+/// An earlier payment to the person a new one is to, which stands between them
+/// (`earlier_payment.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EarlierPayment {
-    /// Its asset lock's txid (hex, display order).
+    /// Its asset lock's txid (hex, display order), or the activity id of one
+    /// from the Shielded balance, written as a txid is.
     pub txid: String,
     /// What its recipient gets ([`PendingShield::delivers`]); `None` where the
     /// wallet has no record of it, or the fee is not known.
     pub duffs: Option<u64>,
     pub state: EarlierState,
+    pub from: PaidFrom,
+    /// The wallet's records don't say that it was to them: it may have been to
+    /// somebody else.
+    pub unsure: bool,
+}
+
+/// The balance that an earlier payment was made from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PaidFrom {
+    Dash,
+    Shielded,
 }
 
 /// What an earlier payment asks before a new one.

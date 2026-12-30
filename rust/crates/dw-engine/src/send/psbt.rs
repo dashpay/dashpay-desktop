@@ -818,6 +818,13 @@ impl NetworkSession {
             }
             let tx: Transaction = dw_psbt::extract(&psbt).map_err(PsbtFailure::from)?;
             check_final_fee(&psbt, &tx)?;
+            // Before anything is held that a payment being sent may need.
+            if let Some((id, p)) = &payment
+                && let Some(asks) = &p.asks
+            {
+                let sent = crate::platform::after_sends(&this, *id, &asks.to).await;
+                sent.map_err(crate::platform::ContactError::from)?;
+            }
             #[cfg(test)]
             let seam = this.psbt_broadcaster.lock().unwrap().clone();
             #[cfg(not(test))]

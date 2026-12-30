@@ -360,6 +360,10 @@ for (const before of [false, true])
     await page.evaluate((who) => {
       Object.assign(window.__dwFixture!.world.dashpay.tips![who]!, { shielded: null, platform: null });
     }, IDENTITY.mallory);
+    await page.evaluate((identity) => {
+      const s = window.__dwFixture!.world.pending.shielded!;
+      s.activity = [{ id: "a0", kind: "sent", direction: "out", credits: "50000000000", feeCredits: "20000000", counterparty: null, memo: null, blockHeight: null, status: "pending", createdAt: 1, contact: { identity, username: "bob", displayName: null, avatarUrl: null } }, ...s.activity];
+    }, IDENTITY.bob);
     await poolNews(page, { unresolved: true });
     await page.getByTestId("shortcut-send").click();
     if (before) await pick(page, "core");

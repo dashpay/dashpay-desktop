@@ -20,7 +20,7 @@ const network = "regtest";
 const platform = (walletId: string): AppEvent => ({ kind: "platform", network, walletId, change: { domain: "shielded" } });
 const history = (walletId: string): AppEvent => ({ kind: "historyChanged", network, walletId, txids: [] });
 const balances = (walletId: string): AppEvent => ({ kind: "balances", network, walletId, balances: null });
-const status = (n: number) => ({ active: true, pendingShields: Array.from({ length: n }, (_, i) => ({ txid: `t${i}` })) }) as unknown as ShieldedStatus;
+const status = (n: number) => ({ active: true, unresolvedSpends: [], heldSpends: [], unrecordedSpends: [], pendingShields: Array.from({ length: n }, (_, i) => ({ txid: `t${i}` })) }) as unknown as ShieldedStatus;
 const routes = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `r${i}`, state: { kind: "done" } })) as unknown as SendRouteView[];
 
 /** `use`: the number the page shows. `change`: the event a change sends. `others`: events that say nothing of this read. */

@@ -13,7 +13,7 @@ import { classifyAddress, isAssetLockSpendable, moveCoreBalance } from "./send";
 import { authorizeSet, checkGrant, HANDLERS, landHeldTopUp, openedNetwork, payeeOfPayout, payoutOnContact, refuseUnsynced, restoredNetwork, useGrant, wallet, type Ctx } from "./handlers";
 import { applyFund, CREDITS_PER_DUFF, FUND_FEE_CREDITS, FUND_MIN_DUFFS, fundCredits, newRecoveryWorld, RECOVERY_HANDLERS, REMAINDER_HANDLERS, type RecoveryWorld } from "./recovery";
 import { SHIELD_LOCK_INPUTS } from "./coinjoin";
-import { coreMaxPlan, lockInputs, newShieldedWorld, SHIELDED_HANDLERS, admitPayee, shieldedPayout, shieldedPayoutQuote, type ShieldedWorld } from "./shielded";
+import { coreMaxPlan, lockInputs, newShieldedWorld, SHIELDED_HANDLERS, admitPayee, gateUnrecorded, withConfirmed, shieldedPayout, shieldedPayoutQuote, type ShieldedWorld } from "./shielded";
 import { SEND_ROUTE_HANDLERS } from "./sendRoute";
 import { restarted } from "./registration";
 import { buildWorld, startOverInNewFolder, type World } from "./scenarios";
@@ -880,7 +880,8 @@ const buildPendingHandlers = (): Record<string, PendingHandler> => ({
     refusePayoutOnMainnet(ctx.world, payment.source);
     if (grant === "") throw fail("invalid_argument", "empty grant");
     const c = payeeOfPayout(ctx.world, walletId, pair, payment.credits, payment.source);
-    admitPayee(ctx.world, payment.payee, payment.acceptEarlier);
+    if (payment.source === "shielded") gateUnrecorded(ctx, walletId, "contact_pay", payment.confirmUnrecorded);
+    admitPayee(ctx.world, payment.payee, withConfirmed(ctx.world, payment.acceptEarlier, payment.source === "shielded" && payment.confirmUnrecorded));
     const counterparty = { identity: contact, username: c.summary.username, displayName: c.summary.displayName, avatarUrl: c.profile?.avatarUrl ?? null };
     const out = payment.source === "shielded"
       ? shieldedPayout(ctx, walletId, payment.credits, grant, counterparty, payment.confirmUnrecorded)

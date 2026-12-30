@@ -44,7 +44,7 @@ use self::registration::{
     FaucetLockKey, FinishReport, RegistrationQuote, RegistrationRequest, RegistrationStatus,
 };
 use self::send_route::{SendRouteQuote, SendRouteSource, SendRouteView};
-pub(crate) use self::shielded::FinishReviewData;
+pub(crate) use self::shielded::{FinishReviewData, PaidFrom};
 use self::shielded::{
     EarlierPayment, FundAmount, KnownPayee, MixedShieldQuote, MovePurposeName, PaymentArrival, ShieldOutcome, ShieldPayee, ShieldQuote, ShieldedActivity,
     ShieldedAddress, ShieldedFundraising,

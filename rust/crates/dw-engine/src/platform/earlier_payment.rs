@@ -49,12 +49,13 @@ use tokio::time::Instant;
 use super::abandoned_payment::{self, Past, To};
 use super::errors::{PlatformError, ShieldedError};
 use super::lease::ShieldPaymentLock;
+use super::open_sends::after_sends;
 use super::payments::Counterparty;
 use super::registration_flow::{LockInfo, LockStatus, wallet_synced};
 use super::shield_used::{self, Scan, Settled};
 use super::shielded::{
-    EarlierPayment, EarlierState as State, LaterPayment, PaidSince, PaymentAnswer, PaymentArrival,
-    ShieldPayee,
+    EarlierPayment, EarlierState as State, LaterPayment, PaidFrom, PaidSince, PaymentAnswer,
+    PaymentArrival, ShieldPayee,
 };
 use super::shielded_pool::{self as pool, PassOutcome, Recipient, ShieldedLib};
 use super::unfinished_locks::{LockKindId, SpentRead, remaining_of};
@@ -1262,8 +1263,11 @@ pub(super) async fn listed(
         to: To::default(),
         accepted: Vec::new(),
     };
+    let network = session.network.core_network();
+    let whom = published(network, asked.person.address, payee.as_ref())?;
+    after_sends(session, wallet, &whom).await?;
     if !needs_look(session, wallet, &asked, Instant::now() + LOOK).await? {
-        return abandoned(session, wallet, payee.as_ref()).await;
+        return abandoned(session, wallet, asked.person, payee.as_ref()).await;
     }
     pool::on_pool(session, wallet, move |session, lib| async move {
         standing(&session, wallet, &lib, to.as_deref(), payee.as_ref()).await
@@ -1315,25 +1319,29 @@ pub(super) async fn standing(
         };
         note_doubt(session, wallet, e.at.txid, doubt).await;
     }
-    let abandoned = abandoned(session, wallet, payee).await?;
+    let abandoned = abandoned(session, wallet, person, payee).await?;
     Ok((states.into_iter())
         .map(|(e, state)| EarlierPayment {
             txid: e.at.txid.to_string(),
             duffs: (e.lock.as_ref().filter(|_| !e.unsure))
                 .and_then(|l| shield_used::delivers(lib, l.amount)),
             state,
+            from: PaidFrom::Dash,
+            unsure: e.unsure,
         })
         .chain(abandoned)
         .collect())
 }
 
-/// The abandoned payments to `payee` (`abandoned_payment.rs`).
+/// The abandoned payments to `person`, whom `payee` names, and the open ones
+/// from the Shielded balance (`abandoned_payment.rs`, `open_sends.rs`).
 async fn abandoned(
     session: &NetworkSession,
     wallet: WalletId,
+    person: Person,
     payee: Option<&ShieldPayee>,
 ) -> Result<Vec<EarlierPayment>, ShieldedError> {
-    let to = published(session.network.core_network(), payee)?;
+    let to = published(session.network.core_network(), person.address, payee)?;
     let found = abandoned_payment::standing(session, wallet, &to, &HashSet::new()).await;
     Ok((found.map_err(PlatformError::from)?.into_iter())
         .map(|a| EarlierPayment {
@@ -1343,6 +1351,8 @@ async fn abandoned(
                 true => State::Arrived,
                 false => State::Warn,
             },
+            from: a.from,
+            unsure: a.unsure,
         })
         .collect())
 }
@@ -1446,7 +1456,7 @@ pub(super) async fn admit(
 ) -> Result<Admitted, ShieldedError> {
     let person = person(lib.network(), Some(to), payee)?;
     admit_to(session, wallet, lib, &person, accepted, core).await?;
-    let to = published(session.network.core_network(), payee)?;
+    let to = published(session.network.core_network(), person.address, payee)?;
     past_abandoned(session, wallet, &to, accepted, Admitted::default()).await
 }
 
@@ -1563,11 +1573,11 @@ impl KnownPayee {
             .transpose()
             .map_err(|_| pool::invalid("payee's Shielded address is not one"))?;
         Ok(Payee {
+            to: published(session.network.core_network(), address, Some(&known))?,
             person: Person {
                 address,
                 identity: Some(self.identity.clone()),
             },
-            to: published(session.network.core_network(), Some(&known))?,
             accepted: super::abandoned_payment::accepted(accept_earlier)?,
         })
     }
@@ -1608,6 +1618,7 @@ pub(crate) async fn admit_payee(
     payee: Payee,
 ) -> Result<Admitted, ShieldedError> {
     let (to, accepted) = (payee.to.clone(), payee.accepted.clone());
+    after_sends(session, wallet, &to).await?;
     let admitted = admit_payee_past_locks(session, wallet, payee).await?;
     past_abandoned(session, wallet, &to, &accepted, admitted).await
 }
@@ -1630,8 +1641,13 @@ async fn past_abandoned(
     })
 }
 
-/// The recipient `payee` names, for [`past_abandoned`].
-fn published(network: dashcore::Network, payee: Option<&ShieldPayee>) -> Result<To, PlatformError> {
+/// The recipient `payee` names, for [`past_abandoned`], `shielded` their
+/// Shielded address.
+fn published(
+    network: dashcore::Network,
+    shielded: Option<OrchardAddress>,
+    payee: Option<&ShieldPayee>,
+) -> Result<To, PlatformError> {
     let address = (payee.and_then(|p| p.dash.as_deref()))
         .map(|dash| crate::send::l1_address(dash.trim(), network))
         .transpose()
@@ -1639,11 +1655,13 @@ fn published(network: dashcore::Network, payee: Option<&ShieldPayee>) -> Result<
     Ok(To {
         addresses: address.into_iter().collect(),
         identity: payee.map(|p| p.identity.clone()),
+        shielded,
     })
 }
 
 /// [`admit_payee`], for a payment whose caller asks about the abandoned ones
-/// itself: it knows the coins that it spends.
+/// itself, as it knows the coins that it spends, and has waited for what is
+/// being sent ([`after_sends`]).
 pub(crate) async fn admit_payee_past_locks(
     session: &Arc<NetworkSession>,
     wallet: WalletId,

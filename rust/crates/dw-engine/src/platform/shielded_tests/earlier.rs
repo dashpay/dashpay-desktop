@@ -3405,6 +3405,11 @@ pub(super) fn journaled(fx: &Fixture, id: u8, kind: ArtifactKind, status: Artifa
                 .settle_shielded_artifact(wallet, [id; 32], status, None, true)
                 .await
                 .unwrap();
+        } else {
+            // It went out, and no pass has settled it yet.
+            (s.leases)
+                .note_spent_nullifiers_off_thread(wallet, vec![[id; 32]])
+                .await;
         }
     });
 }

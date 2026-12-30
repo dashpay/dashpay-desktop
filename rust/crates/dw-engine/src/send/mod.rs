@@ -1751,14 +1751,25 @@ impl TxDraft {
     /// held until it is prepared.
     async fn admit_payee(&self) -> Result<crate::platform::Admitted, EngineError> {
         use crate::platform::admit_payee_past_locks;
-        let (payee, asks) = {
+        let (payee, asks, paid) = {
             let state = self.state();
-            (state.payee.clone(), state.asks.clone())
+            let paid = state.recipients.iter().map(|r| r.address.clone()).collect();
+            (state.payee.clone(), state.asks.clone(), paid)
         };
+        let payee = (payee
+            .map(|payee| payee.parse(&self.session, &[]))
+            .transpose())
+        .map_err(ContactError::from)?;
+        if asks.is_some() || payee.is_some() {
+            let mut to = (payee.as_ref()).map_or_else(To::default, |payee| payee.to().clone());
+            to.addresses.extend::<Vec<_>>(paid);
+            crate::platform::after_sends(&self.session, self.wallet_id, &to)
+                .await
+                .map_err(ContactError::from)?;
+        }
         let Some(payee) = payee else {
             return Ok(Default::default());
         };
-        let payee = (payee.parse(&self.session, &[])).map_err(ContactError::from)?;
         let payee = payee.past(asks.map_or_else(Vec::new, |a| a.accepted));
         let admitted = admit_payee_past_locks(&self.session, self.wallet_id, payee).await;
         Ok(admitted.map_err(ContactError::from)?)

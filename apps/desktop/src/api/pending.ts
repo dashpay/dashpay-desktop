@@ -16,6 +16,9 @@ export const CREDITS_PER_DUFF = 1000n;
 /** A two-step payment (`SendRouteView`) still to finish or cancel. */
 export const routeOpen = (v: Pick<SendRouteView, "state">): boolean => v.state.kind === "moving" || v.state.kind === "ready";
 
+/** A Shielded payment's activity id as the earlier payments name it: written as a txid is, its bytes the other way round. */
+export const activityTxid = (id: string): string => (id.match(/../g) ?? []).reverse().join("");
+
 /** How long Send waits for `earlierPayments`: the engine's look takes 30 seconds at most, but starts only once another
  * Shielded payment of the wallet has ended. */
 export const EARLIER_LOOK_MS = 45_000;

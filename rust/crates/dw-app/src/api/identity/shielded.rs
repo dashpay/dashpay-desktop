@@ -683,8 +683,16 @@ pub struct ShieldPayee {
 
 impl From<ShieldPayee> for engine::ShieldPayee {
     fn from(p: ShieldPayee) -> Self {
-        let ShieldPayee { identity, username, dash } = p;
-        engine::ShieldPayee { identity, username, dash }
+        let ShieldPayee {
+            identity,
+            username,
+            dash,
+        } = p;
+        engine::ShieldPayee {
+            identity,
+            username,
+            dash,
+        }
     }
 }
 
@@ -704,8 +712,16 @@ pub struct KnownPayee {
 
 impl From<KnownPayee> for engine::KnownPayee {
     fn from(p: KnownPayee) -> Self {
-        let KnownPayee { identity, shielded, dash } = p;
-        engine::KnownPayee { identity, shielded, dash }
+        let KnownPayee {
+            identity,
+            shielded,
+            dash,
+        } = p;
+        engine::KnownPayee {
+            identity,
+            shielded,
+            dash,
+        }
     }
 }
 
@@ -718,6 +734,27 @@ pub struct EarlierPayment {
     /// What its recipient gets, `null` where that is not known.
     pub duffs: Option<u64>,
     pub state: EarlierState,
+    pub from: PaidFrom,
+    /// The wallet's records don't say that it was to them: it may have been to
+    /// somebody else.
+    pub unsure: bool,
+}
+
+/// The balance that an earlier payment was made from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum PaidFrom {
+    Dash,
+    Shielded,
+}
+
+impl From<engine::PaidFrom> for PaidFrom {
+    fn from(from: engine::PaidFrom) -> Self {
+        match from {
+            engine::PaidFrom::Dash => PaidFrom::Dash,
+            engine::PaidFrom::Shielded => PaidFrom::Shielded,
+        }
+    }
 }
 
 /// What an earlier payment asks before a new one.
@@ -746,10 +783,18 @@ pub enum EarlierState {
 impl From<engine::EarlierPayment> for EarlierPayment {
     fn from(p: engine::EarlierPayment) -> Self {
         use engine::EarlierState as State;
-        let engine::EarlierPayment { txid, duffs, state } = p;
+        let engine::EarlierPayment {
+            txid,
+            duffs,
+            state,
+            from,
+            unsure,
+        } = p;
         EarlierPayment {
             txid,
             duffs,
+            from: from.into(),
+            unsure,
             state: match state {
                 State::Finish => EarlierState::Finish,
                 State::Syncing => EarlierState::Syncing,
@@ -1364,7 +1409,11 @@ mod tests {
             order: "7".into(),
             duffs: 1,
         };
-        for said in [None, Some(MovePurposeName::Payment), Some(MovePurposeName::Own)] {
+        for said in [
+            None,
+            Some(MovePurposeName::Payment),
+            Some(MovePurposeName::Own),
+        ] {
             let what = MovePurposeName::what(said, Some(order()));
             assert_eq!(what, engine::MoveFor::Purchase(order().into()));
         }

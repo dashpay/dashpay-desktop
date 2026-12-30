@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::coins::OutPoint;
+use crate::api::identity::PaidFrom;
 use crate::dto::mirror_enum;
 use crate::error::AppError;
 
@@ -203,6 +204,9 @@ pub struct AbandonedPayment {
     /// It confirmed after all: the new one waits until the user saw that
     /// (`answerEarlierPayment`).
     pub arrived: bool,
+    pub from: PaidFrom,
+    /// The wallet's records don't say that it was to them.
+    pub unsure: bool,
 }
 
 impl From<dw_engine::platform::AbandonedPayment> for AbandonedPayment {
@@ -212,12 +216,16 @@ impl From<dw_engine::platform::AbandonedPayment> for AbandonedPayment {
             duffs,
             to,
             arrived,
+            from,
+            unsure,
         } = p;
         Self {
             txid,
             duffs,
             to,
             arrived,
+            from: from.into(),
+            unsure,
         }
     }
 }
@@ -498,8 +506,7 @@ mod tests {
         let any: CoinSource = serde_json::from_str(r#"{"kind":"fullyMixedOnly"}"#).unwrap();
         assert_eq!(any.into_engine().unwrap(), EngineCoinSource::FullyMixedOnly);
 
-        let fee: FeeMode =
-            serde_json::from_str(r#"{"kind":"perKb","duffsPerKb":2000}"#).unwrap();
+        let fee: FeeMode = serde_json::from_str(r#"{"kind":"perKb","duffsPerKb":2000}"#).unwrap();
         assert_eq!(EngineFeeMode::from(fee), EngineFeeMode::PerKb(2000));
         let fee: FeeMode =
             serde_json::from_str(r#"{"kind":"recommended","targetBlocks":6}"#).unwrap();
@@ -523,7 +530,10 @@ mod tests {
                 vout: 0,
             }],
         };
-        assert_eq!(src.into_engine().unwrap_err().code_str(), "invalid_argument");
+        assert_eq!(
+            src.into_engine().unwrap_err().code_str(),
+            "invalid_argument"
+        );
     }
 
     #[test]
