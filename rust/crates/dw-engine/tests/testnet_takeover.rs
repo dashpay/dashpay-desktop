@@ -316,17 +316,28 @@ async fn evo_tool_identity(
     })
     .collect();
     let new = Identity::new_with_id_and_keys(Identifier::default(), public, sdk.version()).unwrap();
-    let (identity, _, _) = new
-        .put_with_address_funding_fetching_nonces(
-            sdk,
-            [(funding, FUNDS - 200_000_000)].into(),
-            None,
-            keys,
-            keys,
-            None,
-        )
-        .await
-        .expect("create the identity");
+    let mut tries = 0;
+    let identity = loop {
+        let made = new
+            .put_with_address_funding_fetching_nonces(
+                sdk,
+                [(funding, FUNDS - 200_000_000)].into(),
+                None,
+                keys,
+                keys,
+                None,
+            )
+            .await;
+        match made {
+            Ok((identity, _, _)) => break identity,
+            // A node that has not seen the funding yet.
+            Err(e) if tries < 10 && e.to_string().contains("does not exist") => {
+                tries += 1;
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            }
+            Err(e) => panic!("create the identity: {e:?}"),
+        }
+    };
     let input = RegisterDpnsNameInput {
         label: name.to_owned(),
         identity_public_key: identity.public_keys()[&1].clone(),

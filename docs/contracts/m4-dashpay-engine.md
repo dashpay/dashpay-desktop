@@ -3642,8 +3642,8 @@ pub enum TakeoverCheck {
     TooManyKeys { identity: String },
     Ready { identity: String, names: Vec<String>, balance: u64, max_fee: u64, has_contacts: bool },
 }
-impl<S> std::fmt::Debug for TakeoverSigner<'_, S>;
-impl<S: Signer<IdentityPublicKey>> Signer<IdentityPublicKey> for TakeoverSigner<'_, S>;
+impl std::fmt::Debug for TakeoverSigner<'_, S>;
+impl Signer<IdentityPublicKey> for TakeoverSigner<'_, S>;
 impl TakeoverNet for SdkNet;
 impl TakeoverWallet for SessionWallet;
 impl DashPay {
