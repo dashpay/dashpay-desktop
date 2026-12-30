@@ -2161,6 +2161,35 @@ fn a_search_before_paying_keeps_the_proven_absence_until_it_finds() {
     }
 }
 
+/// A takeover whose app ends before the wallet has the identity: the next
+/// start searches in spite of Platform's proof that there was none.
+#[test]
+fn a_takeover_being_sent_makes_the_next_start_search() {
+    let dir = dw_testutil::private_tempdir();
+    let platform = Arc::new(Platform::default());
+    let (engine, s) = session(dir.path(), Arc::clone(&platform));
+    let id = restore(&engine, &s);
+    let looks = || platform.bring_ups.load(Ordering::SeqCst);
+    let starts = |ends: StartupStatus| {
+        start(&engine, &s);
+        wait_until("the start", || {
+            s.dashpay_startup(&id).unwrap().startup == ends
+        });
+    };
+    starts(StartupStatus::NoIdentity);
+    stop(&engine, &s);
+    starts(StartupStatus::NotRun);
+    assert_eq!(looks(), 1, "skipped on the proof");
+    engine
+        .block_on(super::takeover::search_again(&s, id))
+        .unwrap();
+    stop(&engine, &s);
+    starts(StartupStatus::NoIdentity);
+    assert_eq!(looks(), 2);
+    stop(&engine, &s);
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
 /// DP6-01's "find" that finds nothing leaves the offer to register: with the
 /// bring-up skipped on Platform's proof, that proof alone gives the status.
 /// The next start looks again in spite of it, once.

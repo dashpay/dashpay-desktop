@@ -454,6 +454,29 @@ async fn take_over(
     Err(unknown())
 }
 
+/// Whether a restore, whose search ends after
+/// [`registration_look::NEAR_GAP`] empty indexes, finds an identity at
+/// `index` besides those at `held`.
+fn restorable(index: u32, held: impl Iterator<Item = u32>) -> bool {
+    let searched = held.max().map_or(0, |last| last.saturating_add(1));
+    index.saturating_sub(searched) < registration_look::NEAR_GAP
+}
+
+/// Before an update is sent: a search that found the phrase unused is out of
+/// date from here on, also for the next start, as the app may end before the
+/// wallet has the identity.
+pub(super) async fn search_again(
+    session: &NetworkSession,
+    wallet: WalletId,
+) -> Result<(), PlatformError> {
+    session.platform.identity_checks.forget_search(wallet);
+    let noted = session.look_again(wallet).await;
+    // Nothing went out: `internal` says so to the user, a storage code not.
+    noted.map_err(|e| PlatformError::Internal {
+        detail: format!("the search at the next start could not be noted: {e}"),
+    })
+}
+
 /// The session's wallet, for one check or takeover.
 struct SessionWallet {
     session: Arc<NetworkSession>,
@@ -515,8 +538,7 @@ impl TakeoverWallet for SessionWallet {
         let (grant, quote) = self.grant.clone().ok_or(PlatformError::GrantInvalid)?;
         let index = self.next_index().await?;
         let held = self.lib.identities().await?;
-        let searched = held.iter().map(|(i, _)| i.saturating_add(1)).max();
-        if index.saturating_sub(searched.unwrap_or(0)) >= registration_look::NEAR_GAP {
+        if !restorable(index, held.iter().map(|(i, _)| *i)) {
             return Err(PlatformError::InvalidArgument {
                 detail: "a restore would not search as far as the next free index".into(),
             });
@@ -543,10 +565,7 @@ impl TakeoverWallet for SessionWallet {
         let Some((lease, permit)) = self.writing.lock().await.take() else {
             return Err(PlatformError::GrantInvalid);
         };
-        // A search that found the phrase unused is out of date from here on,
-        // also for the next start: the app may end before the wallet has it.
-        (self.session.platform.identity_checks).forget_search(self.wallet);
-        self.session.look_again(self.wallet).await?;
+        search_again(&self.session, self.wallet).await?;
         let sent = leased(&lease, call).await;
         permit.finish(sent.is_ok());
         sent

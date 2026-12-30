@@ -490,3 +490,11 @@ async fn the_old_key_signs_only_as_itself() {
     let foreign: IdentityPublicKey = evo_tool_keys().remove(1).into();
     assert!(!signer.can_sign_with(&foreign));
 }
+
+#[test]
+fn an_index_past_a_restores_search_is_refused() {
+    assert!(restorable(4, [].into_iter()));
+    assert!(!restorable(5, [].into_iter()));
+    assert!(restorable(7, [0, 2].into_iter()));
+    assert!(!restorable(8, [0, 2].into_iter()));
+}
