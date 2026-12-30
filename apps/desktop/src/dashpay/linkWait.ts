@@ -6,12 +6,18 @@ export class LinkWait {
   #ready = true;
   #due = false;
   #paused = false;
+  #pauses = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly read: () => void) {}
 
   get ready(): boolean {
     return this.#ready;
+  }
+
+  /** How often it paused: a read that began before the last pause may be out of date. */
+  get pauses(): number {
+    return this.#pauses;
   }
 
   setReady(ready: boolean) {
@@ -31,6 +37,7 @@ export class LinkWait {
   /** No sheet shows the request (the wallet is locked): nothing is read until `resume`. */
   pause() {
     this.#paused = true;
+    this.#pauses++;
     clearTimeout(this.#timer);
   }
 

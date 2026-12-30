@@ -180,7 +180,13 @@ describe("SignFlow over fixture IPC", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
-  it.each([true, false])("a request read while the wallet was locked is read again after the unlock (run out by then: %s)", async (stale) => {
+  it.each([
+    ["during the lock", "run out"],
+    ["during the lock", "still valid"],
+    ["after the unlock", "run out"],
+    ["after the unlock", "still valid"],
+  ])("a read from before a lock that ends %s is done again: %s", async (ends, then) => {
+    const stale = then === "run out";
     const flow = await waitingFlow();
     flow.setNetworkReady(true);
     const real = backend.appSignSheet.bind(backend);
@@ -188,14 +194,33 @@ describe("SignFlow over fixture IPC", () => {
     const read = vi.spyOn(backend, "appSignSheet")
       .mockImplementationOnce(() => new Promise((resolve) => { release = () => void real(FIXTURE_WALLET_ID, SIGN_LINKS.ok).then(resolve); }));
     if (stale) read.mockRejectedValueOnce(err("sign.stale"));
+    const shown: string[] = [];
+    flow.subscribe(() => shown.push(flow.phase));
     flow.ensureLoaded();
     flow.pause();
-    release();
-    await new Promise((done) => setTimeout(done, 20));
-    expect([flow.phase, flow.sheet]).toEqual(["loading", null]);
-    flow.resume();
+    if (ends === "during the lock") {
+      release();
+      await new Promise((done) => setTimeout(done, 20));
+      expect([flow.phase, flow.sheet, read.mock.calls.length]).toEqual(["loading", null, 1]);
+      flow.resume();
+    } else {
+      flow.resume();
+      release();
+    }
     await vi.waitFor(() => expect(flow.phase).toBe(stale ? "refused" : "sheet"));
-    expect([read.mock.calls.length, flow.canRetryLoad]).toEqual([2, false]);
+    expect([read.mock.calls.length, flow.canRetryLoad, shown.includes("sheet")]).toEqual([2, false, !stale]);
+  });
+
+  it("a refusal that comes while the wallet is locked is the one shown after the unlock", async () => {
+    fixture.deliverLinks([{ kind: "appSign", linkId: SIGN_LINKS.stale, returnsTo: SIGN_HOST }]);
+    await backend.takeLinks("testnet");
+    const flow = new SignFlow(backend, FIXTURE_WALLET_ID, SIGN_LINKS.stale, SIGN_HOST, vi.fn());
+    flow.ensureLoaded();
+    flow.pause();
+    await new Promise((done) => setTimeout(done, 20));
+    flow.resume();
+    await vi.waitFor(() => expect(flow.phase).toBe("refused"));
+    expect([flow.error, hasReturnAnswer(flow.error)]).toEqual([expect.objectContaining({ code: "sign.stale" }), true]);
   });
 
   it.each(["sheet", "signing", "broadcastFailed", "retrying", "done", "denied", "wrongWallet", "refused"] as const)("a lock leaves a request that is %s as it is", async (phase) => {

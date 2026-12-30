@@ -193,13 +193,9 @@ export class SignFlow extends Model {
     this.changed();
   }
 
-  /** The sheet is gone (the wallet was locked): a first read under way counts no more, as the request can
-   * run out before the unlock. `resume` reads again. */
+  /** The sheet is gone (the wallet was locked): no read starts until `resume`. */
   pause() {
     this.#wait.pause();
-    if (this.phase !== "loading" || !this.#startedLoad || this.busy || this.#closed) return;
-    this.#loads++;
-    this.#wait.repeat();
   }
 
   resume() {
@@ -237,7 +233,7 @@ export class SignFlow extends Model {
 
   async load(): Promise<void> {
     this.#startedLoad = true;
-    const ready = this.#wait.ready;
+    const { ready, pauses } = this.#wait;
     this.#wait.clear();
     const n = ++this.#loads;
     this.phase = "loading";
@@ -251,6 +247,8 @@ export class SignFlow extends Model {
     try {
       const sheet = await this.api.appSignSheet(this.walletId, this.linkId);
       if (n !== this.#loads || this.#closed) return;
+      // The request can run out during a lock: one read from before it is read again.
+      if (pauses !== this.#wait.pauses) return this.#wait.repeat(true);
       this.sheet = sheet;
       this.phase = "sheet";
       this.changed();
