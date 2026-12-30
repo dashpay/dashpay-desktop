@@ -40,6 +40,7 @@ import { decorateActivityRow, heldActivities, mergeActivity, pendingFundTxids, p
 import { moveLegRows, withoutMovePayouts } from "../history/shieldedMoves";
 import { usePayoutNames } from "../history/payoutNames";
 import { useShieldLocks } from "../history/shieldLocks";
+import { useArrivalReads } from "../history/arrivals";
 import { bandLayout, type BandSlotKind, breakdownRows, coreDetails, corePending, coreSubtitle, HERO_FIRST_READ_MS, HERO_SETTLE_MS, HERO_SYNC, heroDigits, heroSyncLine, homeBalance, syncMark, known, platformBusy, platformSubtitle, poolsAwaitingFigure, poolsUnread, POOL_ROWS, rowFigures, rowsWithFigures, shieldedDetails, type HeroSync, type HomeBalance, type Pool, type PoolReading } from "../format/homeBalance";
 import { useQuietPools } from "../format/quietPools";
 import { isSyncing, syncPercent, wholePercent } from "../format/sync";
@@ -1266,9 +1267,10 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
   );
   const more = !!recent.hasNextPage;
   const shieldLocks = useShieldLocks(walletId);
+  const arrivals = useArrivalReads(walletId, shieldLocks, coreRows);
   const merged = useMemo(
-    () => mergeActivity(withoutRouteLegs(withoutMovePayouts(coreRows, shielded.data), routes.list), more, extra, shieldLocks.locks, shieldLocks.pairUnlinked),
-    [coreRows, more, extra, shieldLocks, routes.key, shielded.data],
+    () => mergeActivity(withoutRouteLegs(withoutMovePayouts(coreRows, shielded.data), routes.list), more, extra, shieldLocks.locks, shieldLocks.pairUnlinked, arrivals),
+    [coreRows, more, extra, shieldLocks, arrivals, routes.key, shielded.data],
   );
   const rows = useMemo(() => firstShownRows(merged, RECENT_COUNT, ctx.now), [merged, ctx.now]);
   const { isFetchingNextPage, isFetchNextPageError, fetchNextPage } = recent;
