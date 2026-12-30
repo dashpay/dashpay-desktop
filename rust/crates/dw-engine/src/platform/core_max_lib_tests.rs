@@ -226,7 +226,7 @@ fn an_unconfirmed_coin_is_arriving_and_never_signed() {
 
 /// Where a Core Max locks the account's coins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Route {
+pub(crate) enum Route {
     /// Dash wallet → Shielded: a `Shield` lease, the shield's key.
     Shield,
     /// Dash wallet → Platform ("Add from Dash wallet"): a
@@ -337,6 +337,47 @@ fn build(w: &Wallet, route: Route, plan: &MaxPlan) -> Built {
             outcome,
             tx,
         }
+    })
+}
+
+/// The coins that a move of `duffs` of `wallet` on `route` signs away.
+pub(crate) fn amount_spends(
+    engine: &crate::Engine,
+    session: &Arc<NetworkSession>,
+    wallet: WalletId,
+    route: Route,
+    duffs: u64,
+) -> Vec<OutPoint> {
+    use crate::platform::platform_fund::{FundLib, PwFund};
+    let max_duffs = duffs + COIN / 100;
+    let purpose = dw_vault::GrantPurpose::PlatformOp {
+        max_duffs,
+        max_credits: 0,
+    };
+    let grant = (session.vault())
+        .authorize(purpose, Some(&wallet.0), dw_vault::Credential::None)
+        .unwrap()
+        .id;
+    let s = Arc::clone(session);
+    engine.block_on(async move {
+        let lease = (s.begin_lease(wallet, route.kind(), &[grant]).await).unwrap();
+        assert!(s.leases.refresh_funding(wallet).await);
+        let (step, key) = (route.step(&s, wallet), route.key());
+        let shield = pool::PwShielded::open(&s, wallet).await.unwrap();
+        let platform = PwFund::open(&s, wallet).await.unwrap();
+        let permit = match route {
+            Route::Shield => ShieldedLib::funding_permit(&shield, &lease, step, key, duffs).await,
+            Route::Fund => FundLib::funding_permit(&platform, &lease, step, key, duffs).await,
+        }
+        .unwrap();
+        let result = match route {
+            Route::Shield => ShieldedLib::fund(&shield, duffs, &permit).await,
+            Route::Fund => FundLib::fund(&platform, duffs, &permit).await,
+        };
+        assert!(matches!(result, Err(FundError::Rejected(_))), "{result:?}");
+        let spent = s.leases.unresolved_lock_inputs(wallet);
+        permit.finish_funded(&result).await;
+        spent.into_iter().collect()
     })
 }
 

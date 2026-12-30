@@ -770,6 +770,9 @@ pub(crate) struct SessionHub {
     shielded_scan: Mutex<Option<(u64, u64)>>,
     /// The batches shielded passes committed to the tree, this session.
     shielded_batches: std::sync::atomic::AtomicU64,
+    /// Tests: run once, by the next batch a shielded pass commits.
+    #[cfg(test)]
+    pub(crate) shielded_batch_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The wallets a shielded pass has synced this session: the first one
     /// establishes the account, which hosts hear even when it found nothing.
     shielded_synced: Mutex<HashSet<WalletId>>,
@@ -1303,6 +1306,8 @@ impl SessionHub {
             final_sends: Mutex::new(Vec::new()),
             shielded_scan: Mutex::new(None),
             shielded_batches: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            shielded_batch_probe: Mutex::default(),
             shielded_synced: Mutex::new(HashSet::new()),
             shielded_failed: Mutex::default(),
             shielded_ready: Mutex::new(HashSet::new()),
@@ -4360,6 +4365,13 @@ impl PlatformEventHandler for SessionHub {
                 .collect();
             for wallet in established {
                 self.pump.mark_platform(wallet, [PlatformChange::Shielded]);
+            }
+        }
+        #[cfg(test)]
+        {
+            let probe = lock(&self.shielded_batch_probe).take();
+            if let Some(probe) = probe {
+                probe();
             }
         }
     }

@@ -13,7 +13,7 @@ import { creditsToDuffs, earlierPaymentsInTime, fundAmount } from "./pending";
 import { withShieldedMoves } from "../history/shieldedMoves";
 import { isRestored } from "./storeOpen";
 import { askScanned } from "./walletScanned";
-import { feedSync, rawSync, readTicket, useRawSync, useShownSync } from "./syncDisplay";
+import { feedSync, rawSync, readTicket, useLongCatchUp, useRawSync, useShownSync } from "./syncDisplay";
 import { shieldedRead } from "../shielded/arrivals";
 import { applyOptimisticShielded, endShieldedRefresh, onOptimisticShieldedChange, shieldedEstimate, type ShieldedEstimate, optimisticShieldedMove, type OptimisticShieldedMove, type ShieldedRequest } from "../shielded/flow";
 import { hasPendingMove, isPendingPlatformCredit } from "../platform/move";
@@ -182,6 +182,7 @@ export const keys = {
   /** Persisted Dash DEX swap orders for a wallet; incoming DASH reconciles active Buy orders. */
   dexOrders: (walletId: string) => ["dex", walletId, "orders"] as const,
   /** The wallet's payments that bought a gift card, from its own orders: no seller is contacted. */
+  giftCardPaymentsAll: ["giftCardPayments"] as const,
   giftCardPayments: (walletId: string) => ["giftCardPayments", walletId] as const,
   /** Supported Dash DEX catalog assets and live USD spot prices. */
   dexAssets: (walletId: string) => ["dex", walletId, "assets"] as const,
@@ -1107,6 +1108,15 @@ export function useNoConnection(sync: SyncStatus | null | undefined): boolean {
   return !online || (ends !== null && now >= ends);
 }
 
+/** Whether to ask for the app to stay on the screen: a phone's long catch-up runs, and gets on only there. Not while it
+ * is stuck or has no connection: staying helps neither, and Home says those itself. */
+export function useKeepOnScreen(): boolean {
+  const { raw } = useSyncStatus();
+  const long = useLongCatchUp(useBackend());
+  const offline = useNoConnection(raw);
+  return device.info.mobile && long && !raw?.stuck && !offline;
+}
+
 /** What Home's balance line needs of this wallet's sync: its catch-up, read errors whatever is
  * still cached, and the first-read and new-block quiet, which end on a timer of their own. */
 export function useHeroSync(walletId: string): HeroSync {
@@ -1580,7 +1590,9 @@ export function useDexOrders(walletId: string, enabled = true) {
 }
 
 /** The gift card each of the wallet's payments bought, by txid. */
-export function useGiftCardPayments(walletId: string): ReadonlyMap<string, GiftCardPayment> | undefined {
+export const useGiftCardPayments = (walletId: string): ReadonlyMap<string, GiftCardPayment> | undefined => useGiftCardPaymentsRead(walletId).data;
+
+export function useGiftCardPaymentsRead(walletId: string) {
   const b = useBackend();
   return useQuery({
     queryKey: keys.giftCardPayments(walletId),
@@ -1589,7 +1601,7 @@ export function useGiftCardPayments(walletId: string): ReadonlyMap<string, GiftC
     // A read of this computer's own rows: again with each page that shows them, so a logo seen since shows too.
     staleTime: 0,
     retry: false,
-  }).data;
+  });
 }
 const paymentsByTxid = (payments: GiftCardPayment[]) => new Map(payments.map((p) => [p.txid, p]));
 
