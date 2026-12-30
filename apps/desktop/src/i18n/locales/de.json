@@ -6317,7 +6317,7 @@
   "receive.fundraising.terms.receives": "Alles, was du empfängst",
   "receive.fundraising.terms.receivesText": "Betrag, Zeit und Nachricht jeder Zahlung und jedes Tokens, die im abgeschirmten Guthaben dieser Wallet ankommen, an jeder ihrer Adressen, früher und künftig.",
   "receive.fundraising.terms.spends": "Wenn du ausgibst",
-  "receive.fundraising.terms.spendsText": "Andere sehen das Wechselgeld, das dir jede Zahlung aus dem abgeschirmten Guthaben zurücklässt. Daran lässt sich erkennen, wie viel du gesendet hast. Verschiebungen zwischen dem abgeschirmten Guthaben und deinen anderen Guthaben oder einer normalen Dash-Adresse sind öffentlich und können dir zugeordnet werden.",
+  "receive.fundraising.terms.spendsText": "Andere sehen das Wechselgeld, das dir jede Zahlung aus dem abgeschirmten Guthaben zurücklässt. Daran lässt sich erkennen, wie viel du gesendet hast. Verschiebungen zwischen dem abgeschirmten Guthaben und deinen anderen Guthaben oder einer normalen Dash-Adresse sind öffentlich und können dir zugeordnet werden. „Senden“ nutzt zuerst das abgeschirmte Guthaben, sofern du nicht die Dash-Wallet wählst.",
   "receive.fundraising.terms.title": "Was der Ansichtsschlüssel zeigt",
   "receive.fundraising.title": "Spendenaktion einrichten",
   "receive.fundraising.unchecked": "Ob das abgeschirmte Guthaben dieser Wallet schon benutzt wurde, konnte nicht geprüft werden. Falls ja, werden auch die früheren Zahlungen öffentlich. Die Wallet versucht es weiter.",

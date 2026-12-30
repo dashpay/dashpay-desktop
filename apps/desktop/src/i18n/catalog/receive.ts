@@ -67,7 +67,8 @@ export const receive = {
       receives: "Everything you receive",
       receivesText: "The amount, time and message of every payment and token that reaches this wallet's Shielded balance, at any of its addresses, past and future.",
       spends: "When you spend",
-      spendsText: "People see the change each payment out of Shielded leaves you, which can show how much you sent. Moves between Shielded and your other balances or a regular Dash address are public and can be tied to you.",
+      /** The last sentence names Send's choices as its picker does (`pay.contact.from.shielded`, `pay.contact.from.core`). */
+      spendsText: "People see the change each payment out of Shielded leaves you, which can show how much you sent. Moves between Shielded and your other balances or a regular Dash address are public and can be tied to you. Send uses the Shielded balance first unless you pick the Dash wallet.",
       addresses: "Which addresses are yours",
       addressesText: "Anyone who has another of this wallet's Shielded addresses can tell the fundraiser is yours.",
       private: "Not who gave",

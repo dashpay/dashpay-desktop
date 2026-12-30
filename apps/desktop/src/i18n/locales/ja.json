@@ -6317,7 +6317,7 @@
   "receive.fundraising.terms.receives": "受け取るすべて",
   "receive.fundraising.terms.receivesText": "このウォレットのシールド残高に届くすべての支払いとトークンの金額、日時、メッセージ。どのアドレス宛てでも、過去のものも今後のものも含まれます。",
   "receive.fundraising.terms.spends": "使ったとき",
-  "receive.fundraising.terms.spendsText": "シールド残高からの支払いごとに戻るお釣りは他の人に見えるため、送った金額がわかる場合があります。シールド残高と他の残高や通常のDashアドレスとの間の移動は公開され、あなたと結び付けられる可能性があります。",
+  "receive.fundraising.terms.spendsText": "シールド残高からの支払いごとに戻るお釣りは他の人に見えるため、送った金額がわかる場合があります。シールド残高と他の残高や通常のDashアドレスとの間の移動は公開され、あなたと結び付けられる可能性があります。Dashウォレットを選ばない限り、「送金」ではまずシールド残高が使われます。",
   "receive.fundraising.terms.title": "閲覧キーで見えるもの",
   "receive.fundraising.title": "募金を設定",
   "receive.fundraising.unchecked": "このウォレットのシールド残高が以前に使われたかを確認できませんでした。使われていた場合、過去の支払いも公開されます。ウォレットは確認を続けます。",

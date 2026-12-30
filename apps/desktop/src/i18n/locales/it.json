@@ -6317,7 +6317,7 @@
   "receive.fundraising.terms.receives": "Tutto ciò che ricevi",
   "receive.fundraising.terms.receivesText": "Importo, ora e messaggio di ogni pagamento e token, passato o futuro, che arriva al saldo schermato di questo portafoglio, a uno qualsiasi dei suoi indirizzi.",
   "receive.fundraising.terms.spends": "Quando spendi",
-  "receive.fundraising.terms.spendsText": "Le persone vedono il resto che ti lascia ogni pagamento dal saldo schermato, e questo può mostrare quanto hai inviato. Gli spostamenti tra il saldo schermato e gli altri tuoi saldi o un normale indirizzo Dash sono pubblici e possono essere collegati a te.",
+  "receive.fundraising.terms.spendsText": "Le persone vedono il resto che ti lascia ogni pagamento dal saldo schermato, e questo può mostrare quanto hai inviato. Gli spostamenti tra il saldo schermato e gli altri tuoi saldi o un normale indirizzo Dash sono pubblici e possono essere collegati a te. «Invia» usa prima il saldo schermato, a meno che tu non scelga il portafoglio Dash.",
   "receive.fundraising.terms.title": "Cosa mostra la chiave di visualizzazione",
   "receive.fundraising.title": "Crea una raccolta fondi",
   "receive.fundraising.unchecked": "Impossibile controllare se il saldo schermato di questo portafoglio è già stato usato. In tal caso, anche i pagamenti passati diventeranno pubblici. Il portafoglio continua a riprovare.",

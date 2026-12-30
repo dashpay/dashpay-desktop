@@ -6317,7 +6317,7 @@
   "receive.fundraising.terms.receives": "Tudo o que você recebe",
   "receive.fundraising.terms.receivesText": "O valor, o horário e a mensagem de cada pagamento e token, passado ou futuro, que chega ao saldo blindado desta carteira, em qualquer um dos endereços dela.",
   "receive.fundraising.terms.spends": "Quando você gasta",
-  "receive.fundraising.terms.spendsText": "As pessoas veem o troco que cada pagamento do saldo blindado deixa para você, o que pode mostrar quanto você enviou. Movimentações entre o saldo blindado e seus outros saldos ou um endereço Dash comum são públicas e podem ser ligadas a você.",
+  "receive.fundraising.terms.spendsText": "As pessoas veem o troco que cada pagamento do saldo blindado deixa para você, o que pode mostrar quanto você enviou. Movimentações entre o saldo blindado e seus outros saldos ou um endereço Dash comum são públicas e podem ser ligadas a você. “Enviar” usa primeiro o saldo blindado, a menos que você escolha a carteira Dash.",
   "receive.fundraising.terms.title": "O que a chave de visualização mostra",
   "receive.fundraising.title": "Criar uma arrecadação",
   "receive.fundraising.unchecked": "Não foi possível verificar se o saldo blindado desta carteira já foi usado. Se foi, os pagamentos anteriores também ficarão públicos. A carteira continua tentando.",

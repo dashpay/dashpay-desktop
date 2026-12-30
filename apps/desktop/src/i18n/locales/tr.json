@@ -6317,7 +6317,7 @@
   "receive.fundraising.terms.receives": "Aldığınız her şey",
   "receive.fundraising.terms.receivesText": "Bu cüzdanın Korumalı bakiyesine, adreslerinden herhangi birine ulaşan geçmiş ve gelecek her ödemenin ve tokenin tutarı, zamanı ve mesajı.",
   "receive.fundraising.terms.spends": "Harcadığınızda",
-  "receive.fundraising.terms.spendsText": "İnsanlar Korumalı bakiyeden yapılan her ödemenin size bıraktığı para üstünü görür; bu, ne kadar gönderdiğinizi gösterebilir. Korumalı bakiye ile diğer bakiyeleriniz veya normal bir Dash adresi arasındaki taşımalar herkese açıktır ve sizinle ilişkilendirilebilir.",
+  "receive.fundraising.terms.spendsText": "İnsanlar Korumalı bakiyeden yapılan her ödemenin size bıraktığı para üstünü görür; bu, ne kadar gönderdiğinizi gösterebilir. Korumalı bakiye ile diğer bakiyeleriniz veya normal bir Dash adresi arasındaki taşımalar herkese açıktır ve sizinle ilişkilendirilebilir. “Gönder” ekranı, Dash cüzdanını seçmediğiniz sürece önce Korumalı bakiyeyi kullanır.",
   "receive.fundraising.terms.title": "Görüntüleme anahtarının gösterdikleri",
   "receive.fundraising.title": "Bağış kampanyası kurun",
   "receive.fundraising.unchecked": "Bu cüzdanın Korumalı bakiyesinin daha önce kullanılıp kullanılmadığı kontrol edilemedi. Kullanıldıysa geçmiş ödemeleri de herkese açık olur. Cüzdan denemeye devam ediyor.",
