@@ -122,6 +122,25 @@ fn an_abandon_waits_for_the_sellers_answer() {
     }
 }
 
+/// A payment is handed to its seller once at a time, so an abandon chosen meanwhile waits for all
+/// of it. The next can begin once the first has ended, however that did.
+#[test]
+fn a_payment_is_handed_over_once_at_a_time() {
+    for answer in [Answer::Refuses, Answer::None] {
+        let wallet = wallet();
+        let tx = wallet.waiting(0);
+        let post = wallet.post(&tx).unwrap();
+        assert!(wallet.post(&tx).is_none(), "{answer:?}: one at a time");
+        match answer {
+            Answer::None => drop(post),
+            _ => wallet.engine.block_on(post.end(false)),
+        }
+        let post = wallet.post(&tx).expect("the first has ended");
+        wallet.abandon_beside(&tx, post, answer).unwrap();
+        assert_eq!(wallet.row(&tx), Some(Abandoned), "{answer:?}");
+    }
+}
+
 /// A payment the network has after its abandon is abandoned no longer: its seller gets it.
 #[test]
 fn an_abandoned_payment_the_network_has_is_handed_over() {

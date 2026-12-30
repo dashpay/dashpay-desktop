@@ -436,8 +436,8 @@ pub(in super::super) async fn ctx_request_broadcast(
 /// a post still running is not due to another caller and one cut short
 /// still counts. Nothing waits between the hand-over and the post: a payment
 /// abandoned while the claim was saved is not posted, and the claim is taken
-/// back. An acknowledged one is then forgotten. The answer and the
-/// posts made so far; none when nothing was due.
+/// back, as it is while another post of it runs. An acknowledged one is then
+/// forgotten. The answer and the posts made so far; none when nothing was due.
 pub(super) async fn post_pending(state: &AppState, wallet_id: &str, order_id: &str) -> Option<(Bip70Ack, u32)> {
     let wait = |posts: u32| RETRY_AFTER[(posts as usize).min(RETRY_AFTER.len() - 1)];
     let (pending, url, body, post) = {

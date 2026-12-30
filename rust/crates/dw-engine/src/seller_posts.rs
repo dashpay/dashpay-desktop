@@ -1,5 +1,6 @@
 //! A payment that is handed to its seller, as a payment request asks, in step with Abandon.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, Weak};
@@ -20,8 +21,8 @@ pub(crate) type Payment = (WalletId, Txid);
 
 #[derive(Default)]
 struct Posts {
-    /// The payments being handed over, each with how often.
-    running: HashMap<Payment, watch::Sender<u32>>,
+    /// The payments being handed over. Whoever waits for one hears it go from here.
+    running: HashMap<Payment, watch::Sender<()>>,
     /// How often this session a seller confirmed one.
     confirmed: HashMap<Payment, u32>,
 }
@@ -49,10 +50,15 @@ impl SellerPosts {
         }
     }
 
-    fn begin(&self, payment: Payment) {
+    /// Begins to hand `payment` over, one at a time: an abandon waits as long as one post can
+    /// take. Returns whether it was not being handed over yet.
+    fn begin(&self, payment: Payment) -> bool {
         let mut posts = self.posts();
-        let running = posts.running.entry(payment);
-        (running.or_insert_with(|| watch::Sender::new(0))).send_modify(|n| *n += 1);
+        let Entry::Vacant(running) = posts.running.entry(payment) else {
+            return false;
+        };
+        running.insert(watch::Sender::new(()));
+        true
     }
 
     /// Returns whether an abandon still waited for it.
@@ -61,14 +67,7 @@ impl SellerPosts {
         if confirmed {
             *posts.confirmed.entry(payment).or_default() += 1;
         }
-        let left = posts.running.get(&payment).map(|running| {
-            running.send_modify(|n| *n -= 1);
-            *running.borrow()
-        });
-        if left == Some(0) {
-            posts.running.remove(&payment);
-        }
-        left.is_some()
+        posts.running.remove(&payment).is_some()
     }
 
     /// Whether an abandon of `root`, chosen at `press`, may take `plan`: none of them is being
@@ -107,7 +106,7 @@ impl SellerPosts {
     async fn answered(&self, payment: Payment) {
         let answer = self.posts().running.get(&payment).map(|r| r.subscribe());
         let Some(mut answer) = answer else { return };
-        let ended = tokio::time::timeout(LONGEST, answer.wait_for(|n| *n == 0)).await;
+        let ended = tokio::time::timeout(LONGEST, answer.changed()).await;
         if ended.is_err() {
             self.posts().running.remove(&payment);
         }
@@ -154,8 +153,9 @@ impl Drop for SellerPost {
 }
 
 impl NetworkSession {
-    /// Begins to hand the payment `txid` of `wallet` to its seller, unless it is abandoned. One
-    /// step with the abandon's own: it is marked before this looks, or it waits.
+    /// Begins to hand the payment `txid` of `wallet` to its seller, unless it is abandoned or is
+    /// being handed over already. One step with the abandon's own: it is marked before this
+    /// looks, or it waits. It ends with what this returns, also when that is dropped.
     pub async fn hand_to_seller(
         self: &Arc<Self>,
         wallet: WalletId,
@@ -169,7 +169,9 @@ impl NetworkSession {
         if marked && !self.network_has(wallet, &txid) {
             return Ok(None);
         }
-        self.seller_posts.begin((wallet, txid));
+        if !self.seller_posts.begin((wallet, txid)) {
+            return Ok(None);
+        }
         Ok(Some(SellerPost {
             session: Arc::downgrade(self),
             payment: (wallet, txid),

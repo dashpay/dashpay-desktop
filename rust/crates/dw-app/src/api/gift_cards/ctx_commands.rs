@@ -3155,9 +3155,14 @@ mod tests {
     /// again and its sync running; what CTX was sent, and the payment's id. `next` is CTX's
     /// answer to the next post, a second after it.
     fn unacknowledged(next: Answer) -> (Demo, WalletId, Seen, String) {
+        unacknowledged_then(std::time::Duration::from_secs(1), next)
+    }
+
+    /// [`unacknowledged`], with CTX's next answer `after` that long.
+    fn unacknowledged_then(after: std::time::Duration, next: Answer) -> (Demo, WalletId, Seen, String) {
         let pki = TestPki::new("CTX");
-        let (now, second) = (std::time::Duration::ZERO, std::time::Duration::from_secs(1));
-        let (ack_base, posted) = serve_after("127.0.0.1", vec![(now, not_acknowledged()), (second, next)]).unwrap();
+        let now = std::time::Duration::ZERO;
+        let (ack_base, posted) = serve_after("127.0.0.1", vec![(now, not_acknowledged()), (after, next)]).unwrap();
         let raw = signed(&pki, &[(REGTEST_ADDR, PRICE)], Some(super::super::now() + 600), Some(&format!("{ack_base}/ack")));
         let (pr_base, _) = serve(vec![Answer::ok(dw_bip70::REQUEST_MEDIA_TYPE, raw)]);
         let order = request_order_json("unpaid", &format!("dash:?r={pr_base}/pr/1"), "0.0015");
@@ -3354,6 +3359,47 @@ mod tests {
             assert_eq!(is_abandoned(demo, wallet, &txid), !acknowledged);
             assert_eq!(stored_order(demo, wallet).pending_payment.is_none(), acknowledged);
         }
+    }
+
+    /// A post takes all its time, and the next is due meanwhile: that one waits for it, so an
+    /// abandon chosen early in the first ends with one post made.
+    #[test]
+    fn a_post_due_beside_another_waits_for_it() {
+        let never = std::time::Duration::from_secs(120);
+        let (demo, wallet, posted, txid) = unacknowledged_then(never, Answer::ok(dw_bip70::ACK_MEDIA_TYPE, ack()));
+        let demo: &'static Demo = Box::leak(Box::new(demo));
+        due_now(demo, wallet);
+        let shared: &'static crate::state::AppState = demo.state().inner();
+        let post = move || tauri::async_runtime::block_on(request::post_pending(shared, &wallet.to_string(), ORDER));
+        let first = thread::spawn(post);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while posted.lock().unwrap().len() < 2 {
+            assert!(std::time::Instant::now() < until, "CTX is not posted to");
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let id = txid.clone();
+        let abandoned = thread::spawn(move || {
+            let session = tauri::async_runtime::block_on(shared.session()).unwrap();
+            loop {
+                let abandon = session.abandon_transaction(wallet, id.parse().unwrap());
+                match tauri::async_runtime::block_on(abandon) {
+                    Err(dw_engine::EngineError::SpvNotRunning) => thread::sleep(std::time::Duration::from_millis(50)),
+                    done => return done.is_ok(),
+                }
+            }
+        });
+        thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!abandoned.is_finished(), "it waits for the first");
+        due_now(demo, wallet);
+        let kept = stored_order(demo, wallet).pending_payment.unwrap();
+        assert!(post().is_none(), "one at a time");
+        assert_eq!(stored_order(demo, wallet).pending_payment.unwrap(), kept, "no post is counted");
+        assert!(!first.is_finished());
+        assert!(first.join().unwrap().is_some_and(|(ack, _)| matches!(ack, crate::api::bip70::Bip70Ack::NotAcknowledged)));
+        assert!(abandoned.join().unwrap());
+        assert!(is_abandoned(demo, wallet, &txid));
+        assert!(post().is_none(), "abandoned");
+        assert_eq!(posted.lock().unwrap().len(), 2, "the first payment's and one more");
     }
 
     /// Counts the lookups of the CTX API's test name, answering loopback.
