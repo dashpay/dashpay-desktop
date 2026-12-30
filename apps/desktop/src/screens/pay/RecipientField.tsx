@@ -171,16 +171,18 @@ export function RecipientField({
   const saved = search ? savedMatches(savedBook.data ?? [], search.replace(/^@/, "")) : [];
   const listing = browsingContacts || localText === localQuery.replace(/^@/, "") ? pickerListing({ data: local.data, placeholder: local.isPlaceholderData, failed: local.isError }) : null;
   const remoteReady = prefix === null || (lookup === prefix && !remote.isFetching && !remote.isPending);
-  const lastNetwork = useRef<{ prefix: string; identity: string; hits: UserHit[] } | null>(null);
+  const lastNetwork = useRef<{ prefix: string; identity: string; limit: number; hits: UserHit[] } | null>(null);
   useEffect(() => {
-    if (lookup !== null && lookup === prefix && identity !== null && remote.data !== undefined && !remote.isError) lastNetwork.current = { prefix: lookup, identity, hits: remote.data };
-  }, [identity, lookup, prefix, remote.data, remote.isError]);
-  const retainedHits = lastNetwork.current?.prefix === lookup && lastNetwork.current.identity === identity ? lastNetwork.current.hits : undefined;
+    if (lookup !== null && identity !== null && remoteReady && remote.data !== undefined && !remote.isError) lastNetwork.current = { prefix: lookup, identity, limit: networkLimit, hits: remote.data };
+  }, [identity, lookup, networkLimit, remoteReady, remote.data, remote.isError]);
+  // The names on screen stay while a page not shown yet loads or fails, also when an old copy of that page is cached.
+  const last = lastNetwork.current;
+  const retainedHits = last?.prefix === lookup && last.identity === identity && last.limit < networkLimit ? last.hits : undefined;
   const moreRequested = !browsing && lookup === prefix && networkLimit > NETWORK_LIMIT;
   const hits = !browsing && search !== "" && lookup === prefix ? (
     remoteReady && !remote.isError ? remote.data
       : remote.isPlaceholderData ? remote.data
-        : moreRequested && remote.data === undefined ? retainedHits
+        : moreRequested ? retainedHits
           : undefined
   ) : undefined;
   const networkHits = listing ? pickerHits(hits, listing, networkShownLimit) : null;
@@ -358,7 +360,7 @@ export function RecipientField({
       document.getElementById(`${id}-option-${key}`)?.scrollIntoView({ block: "nearest" });
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (hasOptions && (activeRow || optionRows.length === 1)) select(activeRow ?? optionRows[0]);
+      if (hasOptions && (activeRow || (active === null && optionRows.length === 1))) select(activeRow ?? optionRows[0]);
     }
   };
   const pasteIn = (pasted: string | null) => {

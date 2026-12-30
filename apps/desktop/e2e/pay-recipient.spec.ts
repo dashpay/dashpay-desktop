@@ -249,6 +249,73 @@ for (const paged of [false, true]) {
   });
 }
 
+test("usernames stay while an older copy of the next page is read again, and after that fails", async ({ page }) => {
+  const { field, rows, more } = await usernameSearch(page);
+  await more.click();
+  await expect(rows).toHaveCount(12);
+  await more.click();
+  await expect(rows).toHaveCount(24);
+  await addNames(page, "xy", 2);
+  await field.fill("xy");
+  await expect(rows).toHaveCount(2);
+  await page.clock.setFixedTime(new Date(Date.now() + 65_000));
+  await field.fill("zq");
+  await expect(rows).toHaveCount(3);
+  await more.click();
+  await expect(rows).toHaveCount(12);
+  const release = await holdSearch(page, true);
+  await more.click();
+  await expect(more).toHaveText("Loading…");
+  await expect(rows).toHaveCount(12);
+  await release();
+  const popup = page.getByTestId("pay-recipient-popover");
+  await expect(popup).toContainText("Could not search");
+  await expect(rows).toHaveCount(12);
+  await popup.getByRole("button", { name: "Try again" }).click();
+  await expect(rows).toHaveCount(24);
+});
+
+test("Enter picks no wallet when the highlighted username is being read again", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-two-wallets", "light"));
+  await page.getByTestId("sidebar-pay").click();
+  await addNames(page, "sa", 3);
+  const field = page.getByRole("combobox", { name: "Send to" });
+  await field.fill("sa");
+  const rows = page.getByTestId("network-row");
+  await expect(rows).toHaveCount(3);
+  await field.press("ArrowUp");
+  await expect(rows.last()).toHaveAttribute("aria-selected", "true");
+  const release = await holdSearch(page);
+  await page.clock.setFixedTime(new Date(Date.now() + 65_000));
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("offline"));
+    window.dispatchEvent(new Event("online"));
+  });
+  await expect(rows).toHaveCount(0);
+  await expect(page.getByRole("option")).toHaveCount(1);
+  await expect(page.getByTestId("pay-wallet-row")).toContainText("Savings");
+  await field.press("Enter");
+  await expect(page.getByRole("option")).toHaveCount(1);
+  await expect(field).toHaveValue("sa");
+  await release();
+  await expect(rows).toHaveCount(3);
+});
+
+test("a second Enter after the last usernames are shown picks nobody", async ({ page }) => {
+  const { field, rows, more } = await usernameSearch(page, 5);
+  await field.press("ArrowDown");
+  await field.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(more).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(rows).toHaveCount(5);
+  await expect(more).toHaveCount(0);
+  await expect(page.getByRole("listbox")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(rows).toHaveCount(5);
+  await expect(field).toHaveValue("zq");
+});
+
 test("typing back in Send to after Tab and Enter on Show more keeps every letter", async ({ page }) => {
   await page.goto(fixtureUrl("dashpay-two-wallets", "light"));
   await page.getByTestId("sidebar-pay").click();
