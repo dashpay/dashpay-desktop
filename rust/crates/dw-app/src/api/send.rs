@@ -142,10 +142,6 @@ fn draft_psbt_error(error: EngineError) -> AppError {
         | EngineError::WalletNotFound(_)
         | EngineError::Restored
         | EngineError::NetworkNotOpen(_) => AppError::from(error).with(ErrorData::NotDispatched),
-        // It looks for an earlier payment before it hands this one over.
-        EngineError::Contact(ContactError::Shielded(
-            ShieldedError::EarlierOpen { .. } | ShieldedError::EarlierArrived { .. },
-        )) => AppError::from(error).with(ErrorData::NotDispatched),
         _ => error.into(),
     }
 }
@@ -552,6 +548,6 @@ fn a_payment_stopped_for_an_earlier_one_is_let_go() {
     assert!(!stopped(ShieldedError::EarlierUnchecked { txid: txid() }));
     for e in [ShieldedError::EarlierOpen { txid: txid() }, ShieldedError::EarlierArrived { txid: txid() }] {
         let signed_elsewhere = draft_psbt_error(EngineError::Contact(ContactError::Shielded(e)));
-        assert_eq!(signed_elsewhere.data, Some(ErrorData::NotDispatched));
+        assert_eq!(signed_elsewhere.data, Some(ErrorData::Txid { txid: txid() }));
     }
 }

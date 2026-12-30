@@ -135,7 +135,7 @@ it.each(["storage", "psbt.invalid", "send.outpoint_unavailable"])("a local refus
 
 it.each(["shielded.earlier_open", "shielded.earlier_arrived"])("one stopped for an earlier payment is reviewed again (%s)", async (code) => {
   const { api, send } = payment();
-  api.broadcastPsbt.mockRejectedValueOnce({ code, message: "", data: { kind: "notDispatched" } });
+  api.broadcastPsbt.mockRejectedValueOnce({ code, message: "", data: { kind: "txid", txid: "ef".repeat(32) } });
   expect(await send()).toEqual({ kind: "failed", text: "earlier", review: true });
   expect(SESSION_BROADCASTS.get(before.unsignedTxid)).toBeNull();
   expect(await send()).toMatchObject({ kind: "sent" });
