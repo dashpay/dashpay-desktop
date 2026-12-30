@@ -72,13 +72,9 @@ export const HERO_FIRST_READ_MS = 5_000;
 /** How long SPV may run with no peer before the hero says there is no connection. */
 export const NO_PEERS_MS = 15_000;
 
-export interface NetworkEvidence {
-  running: boolean;
-  connectedPeers: number;
-  tipHeight: number | null;
-}
+export type NetworkEvidence = Pick<SyncStatus, "running" | "connectedPeers" | "tipHeight">;
 
-/** Whether sync has observed a peer connection or a newer header since an offline reading. */
+/** Whether a peer or a header came between two readings. A first tip is read from the disk. */
 export function networkProofSince(previous: NetworkEvidence, current: NetworkEvidence): boolean {
   return current.running && (current.connectedPeers > previous.connectedPeers
     || (previous.tipHeight !== null && current.tipHeight !== null && current.tipHeight > previous.tipHeight));

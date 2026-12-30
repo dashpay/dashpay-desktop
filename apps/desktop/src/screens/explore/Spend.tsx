@@ -4,10 +4,10 @@
 // list and the chosen merchant side by side; a phone opens the merchant in a sheet. Buying a gift
 // card starts from the merchant; My gift cards sits beside the filters.
 
+import { onlineManager } from "@tanstack/react-query";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { Bounds, ExploreLocation, MerchantScope, MerchantSummary, NetworkInfo, WalletSummary } from "../../api/generated/types";
 import { lockUnconfirmed, useWalletGateClosed, walletGateClosed } from "../../api/lockGate";
-import { useNetworkOnline } from "../../api/queries";
 import { device } from "../../app/device";
 import { useCompact } from "../../app/layout";
 import { useSubPage } from "../../app/navigation";
@@ -72,7 +72,6 @@ export function SpendTab({
   everything?: boolean;
 }) {
   const t = useT();
-  const networkOnline = useNetworkOnline();
   const compact = useCompact();
   const spot = useExploreSpot();
   const locating = useExploreLocating();
@@ -173,7 +172,7 @@ export function SpendTab({
   const rows = needsPlace ? [] : storesPending ? merged.rows.filter((r) => r.directory) : merged.rows;
   // Listing places, a card known to pay at a chain's stores has none to count.
   const total = (list.data?.pages[0]?.total ?? 0) + (perLocation ? 0 : merged.count);
-  const catalogWait = filters.sort === "discount" && ((catalog.loading && networkOnline) || storesPending);
+  const catalogWait = filters.sort === "discount" && ((catalog.loading && onlineManager.isOnline()) || storesPending);
   const starved = rows.length === 0 && !needsPlace && !catalogWait && !list.isError && list.hasNextPage && !list.isFetching;
   useEffect(() => {
     if (starved) void list.fetchNextPage();
@@ -367,7 +366,7 @@ export function SpendTab({
         </DashButton>
       </div>
     );
-  else if (list.isPending || catalogWait || (rows.length === 0 && (list.hasNextPage || (sellersListed && catalog.loading && networkOnline)))) body = <SkeletonRows />;
+  else if (list.isPending || catalogWait || (rows.length === 0 && (list.hasNextPage || (sellersListed && catalog.loading && onlineManager.isOnline())))) body = <SkeletonRows />;
   else if (rows.length === 0 && sellersListed && catalog.failed.length > 0)
     // Without a seller's list, "no matches" would not be known.
     body = (

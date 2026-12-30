@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Said } from "../../api/errorText";
 import { summaryMark } from "../../components/stepSummary";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { MasternodeRow, MnWithdrawal, MnWithdrawalKey, MnWithdrawalQuote, MnWithdrawalRequest, MnWithdrawalReview, WalletSummary } from "../../api/generated/types";
 import { hasCode } from "../../api/backend";
 import { lockGeneration, walletGateClosed } from "../../api/lockGate";
 import { platformHoldText } from "../../api/platformHold";
 import { CREDITS_PER_DUFF, creditsToDuffs, creditsToDuffsUp } from "../../api/pending";
-import { isNetworkOnline, useBackend, useLockStatus, useNetworkOnline, useReceiveAddress } from "../../api/queries";
+import { useBackend, useLockStatus, useReceiveAddress } from "../../api/queries";
 import { ui } from "../../app/ui";
 import { DashButton } from "../../components/basics";
 import { Sheet } from "../../components/sheet";
@@ -48,7 +48,6 @@ function WithdrawalSheet({ row, wallet, shown, onClose, proceed }: SheetProps) {
   const backend = useBackend();
   const client = useQueryClient();
   const lock = useLockStatus();
-  useNetworkOnline();
   const { walletId } = wallet;
   const hash = row.proTxHash;
   const [busy, setBusy] = useState(false);
@@ -68,7 +67,7 @@ function WithdrawalSheet({ row, wallet, shown, onClose, proceed }: SheetProps) {
   const quote = useQuery({
     queryKey: mnKeys.quote(walletId, hash), refetchOnReconnect: false,
     queryFn: async () => {
-      if (!isNetworkOnline()) throw new Said(t(`${P}.unverified`));
+      if (!onlineManager.isOnline()) throw new Said(t(`${P}.unverified`));
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         return await Promise.race([
@@ -168,7 +167,7 @@ function WithdrawalSheet({ row, wallet, shown, onClose, proceed }: SheetProps) {
               const since = lockGeneration();
               if (!active(since)) return false;
               const fresh = await quote.refetch({ throwOnError: true });
-              if (!active(since) || !isNetworkOnline()) return false;
+              if (!active(since) || !onlineManager.isOnline()) return false;
               if (JSON.stringify(fresh.data) === snapshot) return true;
               void records.refetch();
               return false;

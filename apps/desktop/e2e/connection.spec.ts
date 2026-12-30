@@ -1,63 +1,52 @@
 import { expect, test, type Page } from "@playwright/test";
-import { fixtureUrl, network } from "./helpers";
+import { fixtureUrl, network, syncReading } from "./helpers";
 
-async function reading(page: Page, connectedPeers: number, advance = 0, tipHeight?: number | null) {
-  await page.evaluate(({ connectedPeers, advance, tipHeight }) => {
-    const { world, emit } = window.__dwFixture!;
-    world.sync = { ...world.sync, connectedPeers, tipHeight: tipHeight === undefined ? (world.sync.tipHeight ?? 0) + advance : tipHeight };
-    emit({ kind: "sync", network: world.launch.network.dirName, status: world.sync });
-  }, { connectedPeers, advance, tipHeight });
-}
+// Linux can say "offline" of a network that NetworkManager doesn't manage. What sync finds afterwards outweighs it;
+// peers that were there before do not, as they linger after the cable is pulled.
 
-test("Home clears its offline warning after sync proves a peer is connected", async ({ page }) => {
-  await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { configurable: true, value: false }));
+const line = (page: Page) => page.getByTestId("hero-sync-line");
+const offlineFromTheStart = (page: Page) => page.addInitScript(() => Object.defineProperty(navigator, "onLine", { configurable: true, value: false }));
+
+test("Home doesn't say there is no connection when the system says so from the start and there are peers", async ({ page }) => {
+  await offlineFromTheStart(page);
   await page.goto(fixtureUrl("funded", "light"));
-  await expect(page.getByTestId("hero-sync-line")).toHaveText("");
-  await reading(page, 9);
-  await expect(page.getByTestId("hero-sync-line")).toHaveText("");
+  await expect(page.getByTestId("hero")).toContainText("32.04");
+  await expect(line(page)).toHaveText("");
 });
 
-test("an offline event wins over lingering peers until a new header or peer arrives", async ({ page }) => {
+test("a network that goes is said at once, until a new block or another peer shows it is there", async ({ page }) => {
   await page.goto(fixtureUrl("funded", "light"));
-  const line = page.getByTestId("hero-sync-line");
-  await expect(line).toHaveText("");
-  await network(page, false);
-  await expect(line).toHaveText("No connection");
-  await reading(page, 8);
-  await expect(line).toHaveText("No connection");
-  await reading(page, 8, 1);
-  await expect(line).not.toHaveText("No connection");
-  await network(page, false);
-  await expect(line).toHaveText("No connection");
-  await reading(page, 0);
-  await expect(line).toHaveText("No connection");
-  await reading(page, 1);
-  await expect(line).not.toHaveText("No connection");
+  await expect(line(page)).toHaveText("");
+  const { connectedPeers: peers, tipHeight: tip } = await syncReading(page);
+  for (const back of [{ tipHeight: tip! + 1 }, { connectedPeers: peers + 1 }]) {
+    await network(page, false);
+    await expect(line(page)).toHaveText("No connection");
+    await syncReading(page, { secondsSinceProgress: 1 });
+    await syncReading(page, { connectedPeers: peers - 1 });
+    await expect(line(page)).toHaveText("No connection");
+    await syncReading(page, { connectedPeers: peers - 1, ...back });
+    await expect(line(page)).toHaveText("");
+    await syncReading(page, { connectedPeers: peers });
+  }
 });
 
-test("stored headers do not prove a connection, while a peer that joins does", async ({ page }) => {
-  await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { configurable: true, value: false }));
+test("blocks read from the disk are no connection; the first peer is", async ({ page }) => {
   await page.goto(fixtureUrl("funded", "light"));
+  await expect(line(page)).toHaveText("");
   await network(page, false);
-  await expect(page.getByTestId("hero-sync-line")).toHaveText("No connection");
-  await page.evaluate(() => {
-    const { world, emit } = window.__dwFixture!;
-    world.sync = { ...world.sync, connectedPeers: 0, running: true, tipHeight: null };
-    emit({ kind: "sync", network: world.launch.network.dirName, status: world.sync });
-  });
-  await reading(page, 0, 0, 100);
-  await expect(page.getByTestId("hero-sync-line")).toHaveText("No connection");
-  await reading(page, 1, 0, 100);
-  await expect(page.getByTestId("hero-sync-line")).not.toHaveText("No connection");
+  await syncReading(page, { connectedPeers: 0, tipHeight: null });
+  await syncReading(page, { connectedPeers: 0, tipHeight: 100 });
+  await expect(line(page)).toHaveText("No connection");
+  await syncReading(page, { connectedPeers: 1, tipHeight: 100 });
+  await expect(line(page)).not.toHaveText("No connection");
 });
 
-test("a peer reconnecting after its old peers disappear proves the network", async ({ page }) => {
+test("a network that really goes later is still said", async ({ page }) => {
+  await offlineFromTheStart(page);
+  await page.clock.install();
   await page.goto(fixtureUrl("funded", "light"));
-  const line = page.getByTestId("hero-sync-line");
-  await expect(line).toHaveText("");
-  await network(page, false);
-  await reading(page, 0);
-  await expect(line).toHaveText("No connection");
-  await reading(page, 5);
-  await expect(line).not.toHaveText("No connection");
+  await expect(line(page)).toHaveText("");
+  await syncReading(page, { connectedPeers: 0, secondsSinceProgress: 0 });
+  await page.clock.runFor(16_000);
+  await expect(line(page)).toHaveText("No connection");
 });

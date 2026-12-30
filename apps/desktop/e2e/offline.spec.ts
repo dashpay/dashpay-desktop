@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
-import { fixtureUrl, network, trackPageErrors } from "./helpers";
+import { fixtureUrl, network, syncReading, trackPageErrors } from "./helpers";
 
 // The network goes while the app is open (src/api/queryDefaults.ts): what dw-app answers by itself is still
 // read, what it can't answer says so, and the network's return heals it without a restart.
@@ -48,7 +48,7 @@ test("contacts that can't be read with no network say so, never that there are n
   await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
 });
 
-test("gift cards bought are never said to be none with no network, and are there once it is back", async ({ page }) => {
+for (const back of ["the system says so", "sync shows it"] as const) test(`gift cards bought are never said to be none with no network, and are there once it is back: ${back}`, async ({ page }) => {
   await page.goto(fixtureUrl("funded", "light", "&network=mainnet&giftCards=on"));
   await expect(page.getByTestId("hero")).toBeVisible();
   // dw-app answers "can sign in" while CTX can't renew the session, a success (gift_cards/ctx_commands.rs).
@@ -76,7 +76,8 @@ test("gift cards bought are never said to be none with no network, and are there
   await expect(page.getByTestId("gift-orders-loading")).toBeVisible();
   await expect(page.getByTestId("gift-orders-empty")).toHaveCount(0);
   await ctx("signedIn");
-  await network(page, true);
+  if (back === "the system says so") await network(page, true);
+  else await syncReading(page, { connectedPeers: (await syncReading(page)).connectedPeers + 1 });
   await expect(page.getByTestId("gift-order-ctx-order-1")).toBeVisible();
 });
 

@@ -4,7 +4,7 @@
 import { mark } from "../app/startup";
 import { effectiveDashPayStatus, settleCreatedWallet } from "../app/createdWallet";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { queryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient, type QueryKey, hashKey, partialMatchKey } from "@tanstack/react-query";
+import { onlineManager, queryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient, type QueryKey, hashKey, partialMatchKey } from "@tanstack/react-query";
 import type { GiftCardPayment, ShieldedMost, ShieldedSpendKind, SendRouteSource, SendRouteView, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldPayee, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
 import type { Backend } from "./backend";
 import type { GrantPurposeSpec, OutPoint, SyncWait } from "./generated/types";
@@ -955,7 +955,7 @@ export function useSyncStatus() {
   // so it is the event's reading even while the read that follows is out or has failed.
   const raw = useRawSync(b) ?? query.data;
   useEffect(() => {
-    if (raw !== undefined) observeNetworkEvidence(b, raw);
+    if (raw) observeNetwork(b, raw);
   }, [b, raw]);
   if (raw === undefined) return { ...query, raw: undefined as SyncStatus | undefined };
   return { ...query, data: shown ?? raw, raw };
@@ -1039,70 +1039,43 @@ export function useWalletCatchUp(walletId: string) {
 }
 
 // Whether the device is online, heard from the window's start: a change before a screen that reads
-// it mounts is not lost.
+// it mounts is not lost. Linux can say "offline" of a network it doesn't manage, so what sync finds
+// on the network afterwards outweighs it.
 let deviceOnline = typeof navigator === "undefined" || navigator.onLine !== false;
-const networkListeners = new Set<() => void>();
-let networkOnline = deviceOnline;
-let networkGeneration = 0;
-const networkRuns = new WeakMap<object, { generation: number; last: NetworkEvidence; proven: boolean }>();
-const networkLast = new WeakMap<object, NetworkEvidence>();
+let heardOffline = false;
+const onlineListeners = new Set<() => void>();
+const setDeviceOnline = (online: boolean) => {
+  deviceOnline = online;
+  for (const l of onlineListeners) l();
+};
 if (typeof window !== "undefined") {
   const heard = (online: boolean) => () => {
-    deviceOnline = online;
-    networkGeneration += 1;
-    networkOnline = online;
-    for (const l of networkListeners) l();
+    heardOffline = !online;
+    setDeviceOnline(online);
   };
   window.addEventListener("online", heard(true));
   window.addEventListener("offline", heard(false));
 }
-const subscribeNetwork = (l: () => void) => {
-  networkListeners.add(l);
-  return () => void networkListeners.delete(l);
+const lastEvidence = new WeakMap<object, NetworkEvidence>();
+/** Peers counted before the system said "offline" prove nothing: they linger after the cable is pulled. Those of the
+ * first reading do where it said so from the start. */
+function observeNetwork(backend: object, now: NetworkEvidence) {
+  const before = lastEvidence.get(backend);
+  lastEvidence.set(backend, now);
+  if (deviceOnline || device.info.mobile) return;
+  if (!(before ? networkProofSince(before, now) : !heardOffline && now.running && now.connectedPeers > 0)) return;
+  setDeviceOnline(true);
+  // The reads that wait for a network, and the screens that ask it, go by the same.
+  onlineManager.setOnline(true);
+}
+const subscribeOnline = (l: () => void) => {
+  onlineListeners.add(l);
+  return () => void onlineListeners.delete(l);
 };
 
-function setNetworkOnline(online: boolean) {
-  if (networkOnline === online) return;
-  networkOnline = online;
-  for (const l of networkListeners) l();
-}
-
-/** The system's online state, corrected when sync proves that the web view's monitor is stale. */
-export function useNetworkOnline(): boolean {
-  return useSyncExternalStore(subscribeNetwork, () => networkOnline, () => true);
-}
-
-export function isNetworkOnline(): boolean {
-  return networkOnline;
-}
-
-function observeNetworkEvidence(owner: object, sync: SyncStatus) {
-  const evidence = { running: sync.running, connectedPeers: sync.connectedPeers, tipHeight: sync.tipHeight };
-  const previous = networkLast.get(owner);
-  networkLast.set(owner, evidence);
-  if (device.info.mobile || deviceOnline) {
-    networkRuns.delete(owner);
-    if (deviceOnline) setNetworkOnline(true);
-    return;
-  }
-  const run = networkRuns.get(owner);
-  if (!run || run.generation !== networkGeneration) {
-    const initialProof = networkGeneration === 0 && evidence.running && evidence.connectedPeers > 0;
-    const next = { generation: networkGeneration, last: evidence, proven: previous ? networkProofSince(previous, evidence) || initialProof : initialProof };
-    networkRuns.set(owner, next);
-    if (next.proven) setNetworkOnline(true);
-    return;
-  }
-  if (!run.proven && networkProofSince(run.last, evidence)) {
-    run.proven = true;
-    setNetworkOnline(true);
-  }
-  run.last = evidence;
-}
-
-/** The device is offline without sync proof, or SPV has run with no peer for `NO_PEERS_MS`. */
+/** The device is offline and sync has not shown otherwise, or SPV has run with no peer for `NO_PEERS_MS`. */
 export function useNoConnection(sync: SyncStatus | null | undefined): boolean {
-  const online = useNetworkOnline();
+  const online = useSyncExternalStore(subscribeOnline, () => deviceOnline, () => true);
   const since = useRef<number | null>(null);
   const now = Date.now();
   since.current = noPeersSince(sync, since.current, now);
