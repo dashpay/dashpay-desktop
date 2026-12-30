@@ -61,7 +61,7 @@ fn upstreams_block_spends_and_dismissed_txids_are_the_pinned_shapes() {
         PINNED.iter().map(|(t, _)| *t).collect::<BTreeSet<_>>(),
         fork::UNRELEASED_TABLES
             .iter()
-            .map(|(_, t, _)| *t)
+            .map(|(_, t)| *t)
             .collect::<BTreeSet<_>>(),
     );
     let (_dir, fresh) = fresh_store();

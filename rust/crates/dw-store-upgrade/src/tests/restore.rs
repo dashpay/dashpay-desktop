@@ -1058,6 +1058,11 @@ fn clearing_an_uncheckable_mark_is_an_error() {
     // Its own backup folder: reopening re-migrates the restored wallet, and
     // the fixture's pre-migration backup can carry the same second.
     let cfg = super::config(&u.net).with_auto_backup_dir(Some(u.net.join("clear-test-backups")));
+    let snapshot = crate::prepare_with(&u.net, build(), later(60))
+        .unwrap()
+        .snapshot
+        .unwrap();
+    crate::reconcile::reconcile_fork_store(&cfg, &snapshot, build()).unwrap();
     let (store, opened) = crate::PersisterOpened::open(cfg).expect("upstream open");
     let aside = u.net.join("upgrade-backups.aside");
     fs::rename(u.root(), &aside).unwrap();

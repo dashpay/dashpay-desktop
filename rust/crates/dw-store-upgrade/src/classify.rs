@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use rusqlite::Connection;
 
-use crate::adopters::{Adopters, P4_NAME, P9aStatus};
+use crate::adopters::{Adopters, P9aStatus};
 use crate::error::{Result, StoreUpgradeError};
 use crate::fork::{self, KNOWN};
 use crate::sql::{count_rows, has_column, has_table, map_sqlite, normalize_sql, objects_on};
@@ -18,19 +18,25 @@ pub(crate) enum Classification {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ForkState {
+    /// The fork's own history, without [`fork::GUARD`]. Empty for a store a
+    /// 1.0 release created.
     pub versions: BTreeSet<u32>,
-    /// `contacts.external_account_reference` still present (R1 drop pending).
-    pub column_present: bool,
-    /// Refinery history equals every embedded migration: upstream migrated it.
-    pub history_complete: bool,
+    pub stage: Stage,
 }
 
-impl ForkState {
-    /// Whether this start's upgrade writes the file: R1's drop, or upstream's
-    /// pending migrations.
-    pub fn upgrade_writes(&self) -> bool {
-        self.column_present || !self.history_complete
-    }
+/// How far a file of ours is on its way to upstream's numbering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stage {
+    /// As a release before 1.0 wrote it, or, with
+    /// `contacts.external_account_reference` dropped, as a 1.0 release left
+    /// it when it stopped before its migrations.
+    Before10 { column_present: bool },
+    /// As a 1.0 release wrote it.
+    Release10,
+    /// Converted, and not yet migrated by upstream.
+    Converted,
+    /// Converted and migrated: [`fork::GUARD`] is still to go.
+    Migrated,
 }
 
 const REFINERY: &str = "refinery_schema_history";
@@ -58,6 +64,45 @@ fn read_history(conn: &Connection, table: &str) -> Result<Vec<HistoryRow>> {
         .map_err(map_sqlite("read history"))?;
     rows.collect::<rusqlite::Result<_>>()
         .map_err(map_sqlite("read history"))
+}
+
+/// A file recorded in the 1.0 releases' numbering, wherever it stops.
+fn is_release_1_0_numbering(history: &[HistoryRow]) -> bool {
+    let first = &fork::RELEASE_1_0[0];
+    (history.iter()).any(|r| r.version == first.version && r.name == first.name)
+}
+
+/// The first row of a [`is_release_1_0_numbering`] history that is not
+/// exactly what every 1.0 release wrote, or that this build can't renumber.
+fn release_1_0_mismatch(history: &[HistoryRow], adopters: &Adopters) -> Option<StoreUpgradeError> {
+    let refuse = |version, detail: String| {
+        Some(StoreUpgradeError::SchemaHistoryMismatch { version, detail })
+    };
+    let shared = history.partition_point(|r| r.version <= fork::SHARED_MAX);
+    if let Some(refusal) = history_mismatch(&history[..shared], adopters) {
+        return Some(refusal);
+    }
+    if shared as i64 != fork::SHARED_MAX {
+        return refuse(shared as i64 + 1, "missing before a later version".into());
+    }
+    let mut own = history[shared..].iter();
+    for want in fork::RELEASE_1_0 {
+        match own.next() {
+            Some(row) if row.version == want.version => {
+                if row.name != want.name || row.checksum != want.checksum {
+                    return refuse(row.version, format!("not the released {}", want.name));
+                }
+            }
+            _ => return refuse(want.version, format!("{} is missing", want.name)),
+        }
+        if let Some(version) = want.upstream
+            && adopters.embedded_as(version, want.name).is_none()
+        {
+            return refuse(version, format!("this build has no {}", want.name));
+        }
+    }
+    own.next()
+        .and_then(|row| refuse(row.version, "no released build wrote it".into()))
 }
 
 fn mismatch(object: impl Into<String>) -> Classification {
@@ -99,70 +144,91 @@ pub(crate) fn classify(conn: &Connection, adopters: &Adopters) -> Result<Classif
             supported,
         }));
     }
-    if !has_fork {
-        return Ok(match history_mismatch(&history, adopters) {
-            Some(_) if fork::wrote_release_1_0(history.iter().map(|r| (r.version, &*r.name))) => {
-                let versions = history
-                    .iter()
-                    .filter_map(|r| u32::try_from(r.version).ok())
-                    .collect();
-                Classification::Refuse(StoreUpgradeError::ForkStoreUnsupported { versions })
-            }
-            Some(refusal) => Classification::Refuse(refusal),
-            None => Classification::NotForked,
-        });
+    let release_1_0 = is_release_1_0_numbering(&history);
+    let refusal = if release_1_0 {
+        release_1_0_mismatch(&history, adopters)
+    } else {
+        history_mismatch(&history, adopters)
+    };
+    if let Some(refusal) = refusal {
+        return Ok(Classification::Refuse(refusal));
     }
-    if has_retired_history {
+    if has_fork && has_retired_history {
         return Ok(mismatch(fork::FORK_HISTORY_RETIRED));
     }
-    let history_table = objects_on(conn, fork::FORK_HISTORY).map_err(&q)?;
-    let want_history = vec![
-        (
-            "index".to_string(),
-            format!("sqlite_autoindex_{}_1", fork::FORK_HISTORY),
-            None,
-        ),
-        (
-            "table".to_string(),
-            fork::FORK_HISTORY.to_string(),
-            Some(normalize_sql(fork::FORK_HISTORY_SQL)),
-        ),
-    ];
-    if history_table != want_history {
+    if !has_fork && !release_1_0 {
+        // Upstream's own file. One that stops before the first numbering
+        // this app shipped was never one of ours to open.
+        return Ok(match found {
+            1..fork::UPSTREAM_MIN => {
+                Classification::Refuse(StoreUpgradeError::SchemaHistoryMismatch {
+                    version: found,
+                    detail: "no released build stopped here".into(),
+                })
+            }
+            _ => Classification::NotForked,
+        });
+    }
+    let versions = if has_fork {
+        match fork_history(conn, fork::FORK_HISTORY)? {
+            Ok(versions) => versions,
+            Err(refused) => return Ok(refused),
+        }
+    } else if has_retired_history {
+        match fork_history(conn, fork::FORK_HISTORY_RETIRED)? {
+            Ok(versions) => versions,
+            Err(refused) => return Ok(refused),
+        }
+    } else {
+        BTreeSet::new()
+    };
+    let guarded = has_fork && has_guard(conn)?;
+    // The guard goes on with the renumbering, and nothing else leaves the
+    // table without a version.
+    if has_fork
+        && if guarded {
+            release_1_0
+        } else {
+            versions.is_empty()
+        }
+    {
         return Ok(mismatch(fork::FORK_HISTORY));
     }
-    let fork_rows = read_history(conn, fork::FORK_HISTORY)?;
-    let versions: BTreeSet<u32> = fork_rows
-        .iter()
-        .map(|r| u32::try_from(r.version).unwrap_or(u32::MAX))
-        .collect();
-    if versions.len() != fork_rows.len() {
-        return Ok(mismatch(format!(
-            "{} (duplicate versions)",
-            fork::FORK_HISTORY
-        )));
-    }
-    if !version_set_accepted(&versions, adopters) {
+    if !versions.is_empty() && !version_set_accepted(&versions) {
         return Ok(Classification::Refuse(
             StoreUpgradeError::ForkStoreUnsupported { versions },
         ));
     }
-    for row in &fork_rows {
-        let known = KNOWN.iter().find(|k| i64::from(k.version) == row.version);
-        if !known.is_some_and(|k| k.name == row.name && k.checksum == row.checksum) {
-            return Ok(mismatch(format!(
-                "{} version {}",
-                fork::FORK_HISTORY,
-                row.version
-            )));
+    if guarded && found >= fork::UPSTREAM_MIN {
+        // A later build may still have migrations of its own to add.
+        if history.len() == adopters.embedded.len()
+            && let Some(object) = crate::shapes::check_migrated(conn, &versions, adopters)?
+        {
+            return Ok(mismatch(object));
         }
+        return Ok(Classification::Fork(ForkState {
+            versions,
+            stage: Stage::Migrated,
+        }));
     }
-    if let Some(refusal) = history_mismatch(&history, adopters) {
-        return Ok(Classification::Refuse(refusal));
+    let before_1_0 = !release_1_0 && found == fork::FORK_REFINERY_MAX;
+    if !release_1_0 && !before_1_0 && !(guarded && found == fork::RENUMBERED_MAX) {
+        return Ok(Classification::Refuse(
+            StoreUpgradeError::SchemaHistoryMismatch {
+                version: found,
+                detail: "no released build stopped here".into(),
+            },
+        ));
     }
-    let reference = crate::shapes::Reference::build(adopters)?;
-    let applied: BTreeSet<&str> = history.iter().map(|r| r.name.as_str()).collect();
-    if let Some(object) = crate::shapes::check(conn, &versions, &reference, &applied)? {
+    if let Some(object) = crate::shapes::check_adopted(adopters)? {
+        return Ok(mismatch(object));
+    }
+    let shape = if before_1_0 {
+        crate::shapes::check_before_1_0(conn, &versions)?
+    } else {
+        crate::shapes::check_release_1_0(conn, &versions)?
+    };
+    if let Some(object) = shape {
         return Ok(mismatch(object));
     }
     let retired_rows = count_rows(conn, fork::RETIRED_POOL).map_err(&q)?;
@@ -171,13 +237,60 @@ pub(crate) fn classify(conn: &Connection, adopters: &Adopters) -> Result<Classif
             StoreUpgradeError::RetiredPoolWithoutAdopter { rows: retired_rows },
         ));
     }
-    let column_present = has_column(conn, fork::CONTACTS, fork::EXTERNAL_REF).map_err(&q)?;
-    let history_complete = history.len() == adopters.embedded.len();
-    Ok(Classification::Fork(ForkState {
-        versions,
-        column_present,
-        history_complete,
-    }))
+    let stage = if guarded {
+        Stage::Converted
+    } else if release_1_0 {
+        Stage::Release10
+    } else {
+        Stage::Before10 {
+            column_present: has_column(conn, fork::CONTACTS, fork::EXTERNAL_REF).map_err(&q)?,
+        }
+    };
+    Ok(Classification::Fork(ForkState { versions, stage }))
+}
+
+fn has_guard(conn: &Connection) -> Result<bool> {
+    Ok(read_history(conn, fork::FORK_HISTORY)?
+        .iter()
+        .any(|r| fork::GUARD.is(r.version, &r.name, &r.checksum)))
+}
+
+/// The fork versions `table` ([`fork::FORK_HISTORY`] or its retired name)
+/// records, without [`fork::GUARD`], or why the table isn't one of ours.
+fn fork_history(
+    conn: &Connection,
+    table: &'static str,
+) -> Result<std::result::Result<BTreeSet<u32>, Classification>> {
+    let found = objects_on(conn, table).map_err(map_sqlite("read schema"))?;
+    // The rename to the retired name quotes it.
+    let sql = |name: &str| normalize_sql(&fork::FORK_HISTORY_SQL.replace(fork::FORK_HISTORY, name));
+    let accepted = [sql(table), sql(&format!("\"{table}\""))];
+    let index = format!("sqlite_autoindex_{table}_1");
+    let known = matches!(&found[..], [(i, name, None), (t, _, Some(sql))]
+        if i == "index" && *name == index && t == "table" && accepted.contains(sql));
+    if !known {
+        return Ok(Err(mismatch(table)));
+    }
+    let mut versions = BTreeSet::new();
+    let mut unknown = None;
+    for row in read_history(conn, table)? {
+        if fork::GUARD.is(row.version, &row.name, &row.checksum) {
+            continue;
+        }
+        if !(KNOWN.iter()).any(|k| k.is(row.version, &row.name, &row.checksum)) {
+            unknown.get_or_insert(row.version);
+        }
+        if !versions.insert(u32::try_from(row.version).unwrap_or(u32::MAX)) {
+            return Ok(Err(mismatch(format!("{table} (duplicate versions)"))));
+        }
+    }
+    // A set no release wrote is named as such before a row of it that isn't.
+    Ok(match unknown {
+        Some(version) if versions.is_empty() || version_set_accepted(&versions) => {
+            Err(mismatch(format!("{table} version {version}")))
+        }
+        _ => Ok(versions),
+    })
 }
 
 /// Applied refinery rows must be exactly a prefix `1..=n` of this build's
@@ -199,27 +312,10 @@ fn history_mismatch(history: &[HistoryRow], adopters: &Adopters) -> Option<Store
     None
 }
 
-/// Q78 R4: the published sets, each version's adopter present in this build.
-/// Fork V1: its column is dropped (R1) and its table kept, refused with rows
-/// unless P9a is Present (checked after the shape). Fork V2 needs P4.
-/// Fork V3: accepted without P8 (Q93 T1-T4): only the exact published V3
-/// (history name, checksum, shape), and V3's table is kept as found, never
-/// written, until P8 adopts its rows. Fork V4/V5: files with fork version 4
-/// or 5 are still refused, because accepting them is a separate decision. A
-/// `core_block_spends` or `core_dismissed_txids` table that upstream's own
-/// migration made, with no fork version, passes the shape check instead
-/// ([`crate::shapes::check`]).
-pub(crate) fn version_set_accepted(versions: &BTreeSet<u32>, adopters: &Adopters) -> bool {
-    if !fork::published_sets().contains(versions) || versions.iter().any(|v| *v >= 4) {
-        return false;
-    }
-    !versions.contains(&2) || p4_present(adopters)
-}
-
-/// P4 adopts fork V2: embedded by name, and the fresh schema's
-/// `core_instant_locks.verified` is the fork's exact column.
-pub(crate) fn p4_present(adopters: &Adopters) -> bool {
-    adopters.has_migration(P4_NAME)
-        && crate::shapes::Reference::build(adopters)
-            .is_ok_and(|r| r.fresh_instant_locks_has_fork_verified())
+/// Q78 R4: exactly the published sets. Fork V1's column is dropped (R1) and
+/// its table kept; V2's column goes once upstream has migrated; V3's table is
+/// kept as found, never written, until P8 adopts its rows (Q93 T1-T4). Files
+/// with fork version 4 or 5 were never released and stay refused.
+pub(crate) fn version_set_accepted(versions: &BTreeSet<u32>) -> bool {
+    fork::published_sets().contains(versions) && versions.iter().all(|v| *v < 4)
 }

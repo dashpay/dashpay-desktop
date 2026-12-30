@@ -77,9 +77,6 @@ pub struct Adopters {
     pub(crate) observations: Vec<String>,
 }
 
-/// P4's migration name: adopts fork V2 (`core_instant_locks.verified`).
-pub(crate) const P4_NAME: &str = "instant_lock_verified";
-
 static EMBEDDED: OnceLock<Adopters> = OnceLock::new();
 
 impl Adopters {
@@ -189,10 +186,12 @@ impl Adopters {
         &self.embedded
     }
 
-    pub(crate) fn has_migration(&self, name: &str) -> bool {
-        self.embedded.iter().any(|m| m.name == name)
+    /// The embedded migration `name`, if it is `version` here.
+    pub(crate) fn embedded_as(&self, version: i64, name: &str) -> Option<&EmbeddedMigration> {
+        (self.embedded.iter()).find(|m| m.version == version && m.name == name)
     }
 
+    #[cfg(test)]
     pub(crate) fn fresh_table_sql(&self, table: &str) -> Option<&str> {
         self.fresh
             .iter()

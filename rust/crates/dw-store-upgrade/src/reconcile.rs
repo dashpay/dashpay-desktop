@@ -5,32 +5,32 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use platform_wallet_storage::{LoadPolicy, SqlitePersisterConfig};
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 
 use crate::adopters::Adopters;
-use crate::classify::{Classification, ForkState, classify};
+use crate::classify::{Classification, ForkState, Stage, classify};
 use crate::error::{Result, StoreUpgradeError};
 use crate::fork;
 use crate::fsx::fault;
 use crate::precheck::{Precheck, check_all};
 use crate::snapshot::{self, MissingSnapshot, SnapshotInfo};
-use crate::sql::{has_column, open_existing};
+use crate::sql::{count_rows, has_column, has_table, open_existing};
 
 /// What the reconciler did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// No fork history: nothing to do.
+    /// Upstream's own file: nothing to do.
     NotForked,
-    /// Fork file accepted, R1's column dropped if it was still there; the
-    /// persister's migrations adopt the fork objects. The fork history is
-    /// retired on a later start. `notice` is for the engine to show once
-    /// the persister has opened and loaded.
+    /// A release's file accepted and converted ([`convert`]), or found
+    /// converted; the persister's migrations take it from there. The fork
+    /// history is retired on a later start. `notice` is for the engine to
+    /// show once the persister has opened and loaded.
     Pending {
         versions: BTreeSet<u32>,
         notice: Option<UpgradeNotice>,
     },
     /// Upstream had migrated it on an earlier start: the fork history is now
-    /// `dw_fork_schema_history_retired`.
+    /// `dw_fork_schema_history_retired`, or gone if it held no version.
     Retired { versions: BTreeSet<u32> },
 }
 
@@ -85,6 +85,87 @@ impl UpgradeNotice {
 const DROP_SQL: &str = "ALTER TABLE contacts DROP COLUMN external_account_reference";
 const RETIRE_SQL: &str =
     "ALTER TABLE dw_fork_schema_history RENAME TO dw_fork_schema_history_retired";
+
+/// The conversion, inside the caller's transaction, of a file `stage` says
+/// is not converted yet: R1's drop, the 1.0 releases' history rows renumbered
+/// to upstream's (or taken out where upstream has no such number), and
+/// [`fork::GUARD`], which keeps every released build off the file until
+/// upstream has migrated it. No table of the wallet's data is touched.
+pub(crate) fn convert(
+    conn: &Connection,
+    stage: Stage,
+    adopters: &Adopters,
+) -> rusqlite::Result<()> {
+    match stage {
+        Stage::Before10 { column_present } => {
+            if column_present {
+                conn.execute_batch(DROP_SQL)?;
+            }
+        }
+        Stage::Release10 => renumber(conn, adopters)?,
+        Stage::Converted | Stage::Migrated => return Ok(()),
+    }
+    if !has_table(conn, fork::FORK_HISTORY)? {
+        conn.execute_batch(fork::FORK_HISTORY_SQL)?;
+        if has_table(conn, fork::FORK_HISTORY_RETIRED)? {
+            conn.execute_batch(
+                "INSERT INTO dw_fork_schema_history SELECT * FROM dw_fork_schema_history_retired; \
+                 DROP TABLE dw_fork_schema_history_retired",
+            )?;
+        }
+    }
+    let guard = fork::GUARD;
+    conn.execute(
+        "INSERT INTO dw_fork_schema_history (version, name, applied_on, checksum) \
+         VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%SZ'), ?3)",
+        params![guard.version, guard.name, guard.checksum],
+    )?;
+    Ok(())
+}
+
+fn renumber(conn: &Connection, adopters: &Adopters) -> rusqlite::Result<()> {
+    let mut kept = Vec::new();
+    for m in fork::RELEASE_1_0 {
+        if let Some(version) = m.upstream {
+            let applied_on: String = conn.query_row(
+                "SELECT applied_on FROM refinery_schema_history WHERE version = ?1",
+                [m.version],
+                |r| r.get(0),
+            )?;
+            let embedded = (adopters.embedded_as(version, m.name))
+                .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            kept.push((embedded, applied_on));
+        }
+    }
+    conn.execute(
+        "DELETE FROM refinery_schema_history WHERE version > ?1",
+        [fork::SHARED_MAX],
+    )?;
+    for (m, applied_on) in kept {
+        conn.execute(
+            "INSERT INTO refinery_schema_history (version, name, applied_on, checksum) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![m.version, m.name, applied_on, m.checksum],
+        )?;
+    }
+    Ok(())
+}
+
+/// What is left once upstream has migrated: the 1.0 releases' `verified`
+/// column, which upstream doesn't have, and [`fork::GUARD`].
+fn retire(conn: &Connection) -> rusqlite::Result<()> {
+    if has_column(conn, fork::INSTANT_LOCKS, fork::VERIFIED)? {
+        conn.execute_batch("ALTER TABLE core_instant_locks DROP COLUMN verified")?;
+    }
+    conn.execute(
+        "DELETE FROM dw_fork_schema_history WHERE version = ?1",
+        [fork::GUARD.version],
+    )?;
+    if count_rows(conn, fork::FORK_HISTORY)? == 0 {
+        return conn.execute_batch("DROP TABLE dw_fork_schema_history");
+    }
+    conn.execute_batch(RETIRE_SQL)
+}
 
 /// R1 alone, in its own transaction: the probe's path through the same SQL.
 pub(crate) fn drop_external_reference(conn: &Connection) -> rusqlite::Result<()> {
@@ -178,7 +259,7 @@ fn ensure_backup_dir(dir: &Path) -> Result<()> {
 /// build. `config` must be the one [`crate::PersisterOpened::open`] gets next:
 /// the upgrade is rehearsed on a private copy with its settings, and the open
 /// refuses any other. Every refusal is decided by a read that writes nothing;
-/// the writes (R1's drop, the retire) run in one transaction after the
+/// the writes ([`convert`], then on a later start [`retire`]) run in one transaction after the
 /// file is checked again to be one upstream opens (not a symbolic link, not
 /// another user's) and the snapshot to be of the data held under that
 /// transaction's lock, so a crash leaves the file as before or as after. Never opens with
@@ -249,9 +330,9 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// The writes under the lock. `backup_dir` is checked only when upstream
+/// The writes under the lock ([`convert`] or [`retire`]). `backup_dir` is checked only when upstream
 /// will still migrate, and so back up, at the open that follows. Before the
-/// drop, [`snapshot::UPGRADED_FROM`] records `snapshot` as the one the file
+/// conversion, [`snapshot::UPGRADED_FROM`] records `snapshot` as the one the file
 /// is upgraded from.
 fn write_in_transaction(
     conn: &Connection,
@@ -277,35 +358,35 @@ fn write_in_transaction(
             });
         }
     };
-    if !state.history_complete
-        && let Some(dir) = backup_dir
-    {
-        ensure_backup_dir(dir)?;
-    }
-    if state.column_present {
-        snapshot::record_lineage(network_dir, snapshot, conn)?;
-        fault("reconcile.after_lineage")?;
-        conn.execute_batch(DROP_SQL)
-            .map_err(StoreUpgradeError::sqlite(
-                "drop contacts.external_account_reference",
-                true,
-            ))?;
+    if state.stage != Stage::Migrated {
+        if let Some(dir) = backup_dir {
+            ensure_backup_dir(dir)?;
+        }
+        // A file a 1.0 release left between its two steps has its record.
+        if matches!(
+            state.stage,
+            Stage::Release10
+                | Stage::Before10 {
+                    column_present: true
+                }
+        ) {
+            snapshot::record_lineage(network_dir, snapshot, conn)?;
+            fault("reconcile.after_lineage")?;
+        }
+        convert(conn, state.stage, adopters)
+            .map_err(StoreUpgradeError::sqlite("convert wallet.sqlite", true))?;
         fault("reconcile.after_drop")?;
-        let reference = crate::shapes::Reference::build(adopters)?;
-        if !reference.contacts_is_fresh(conn)? {
+        if !crate::shapes::contacts_is_release_1_0(conn)? {
             return Err(StoreUpgradeError::ForkStoreShapeMismatch {
-                object: "contacts after the drop differs from this build's".into(),
+                object: "contacts after the conversion".into(),
             });
         }
-    }
-    if !state.history_complete {
         return Ok(Outcome::Pending {
             versions: state.versions,
             notice: None,
         });
     }
-    conn.execute_batch(RETIRE_SQL)
-        .map_err(StoreUpgradeError::sqlite("retire the fork history", true))?;
+    retire(conn).map_err(StoreUpgradeError::sqlite("retire the fork history", true))?;
     fault("reconcile.after_retire")?;
     Ok(Outcome::Retired {
         versions: state.versions,
