@@ -74,6 +74,74 @@ impl From<engine::OldIdentityCheck> for OldIdentityCheck {
     }
 }
 
+/// What a pasted private key can do to bring its identity into the wallet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TakeoverCheck {
+    NotAKey,
+    WrongNetwork,
+    NoIdentity,
+    AlreadyHere {
+        identity: String,
+    },
+    /// The identity left this wallet by a takeover elsewhere, for good.
+    LeftWallet {
+        identity: String,
+    },
+    NotMaster {
+        identity: String,
+    },
+    KeyOff {
+        identity: String,
+    },
+    TooManyKeys {
+        identity: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Ready {
+        identity: String,
+        names: Vec<String>,
+        /// Credits.
+        #[serde(with = "crate::dto::credits")]
+        #[ts(type = "string")]
+        balance: u64,
+        /// The most the move costs, in credits, from `balance`.
+        #[serde(with = "crate::dto::credits")]
+        #[ts(type = "string")]
+        max_fee: u64,
+        has_contacts: bool,
+    },
+}
+
+impl From<engine::TakeoverCheck> for TakeoverCheck {
+    fn from(c: engine::TakeoverCheck) -> Self {
+        use engine::TakeoverCheck as E;
+        match c {
+            E::NotAKey => Self::NotAKey,
+            E::WrongNetwork => Self::WrongNetwork,
+            E::NoIdentity => Self::NoIdentity,
+            E::AlreadyHere { identity } => Self::AlreadyHere { identity },
+            E::LeftWallet { identity } => Self::LeftWallet { identity },
+            E::NotMaster { identity } => Self::NotMaster { identity },
+            E::KeyOff { identity } => Self::KeyOff { identity },
+            E::TooManyKeys { identity } => Self::TooManyKeys { identity },
+            E::Ready {
+                identity,
+                names,
+                balance,
+                max_fee,
+                has_contacts,
+            } => Self::Ready {
+                identity,
+                names,
+                balance,
+                max_fee,
+                has_contacts,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MarketplaceHistoryEvent {

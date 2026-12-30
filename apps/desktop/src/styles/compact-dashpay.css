@@ -706,6 +706,21 @@
   padding-block: var(--dw-space-s);
 }
 
+/* An SE: the pitch's rows close up, so the three rows under them stay above the pinned actions. */
+@media (max-height: 700px) {
+  [data-layout="compact"] .page-joinDashPay .join-intro {
+    margin-bottom: var(--dw-space-m);
+  }
+
+  [data-layout="compact"] .join-features {
+    margin-top: var(--dw-space-s);
+  }
+
+  [data-layout="compact"] .join-feature {
+    padding-block: var(--dw-space-xxs);
+  }
+}
+
 [data-layout="compact"] .join-feature + .join-feature {
   border-top: 1px solid var(--dw-role-separator);
 }
@@ -955,7 +970,7 @@
   mask: var(--rc-glyph-chevron) center / contain no-repeat;
 }
 
-/* About DashPay and Advanced: two rows of one group, no gap between them. */
+/* Already have a username, About DashPay and Advanced: rows of one group, no gap between them. */
 [data-layout="compact"] .join-links.ph-group {
   gap: 0;
 }

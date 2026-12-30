@@ -6241,6 +6241,19 @@ paused: boolean,
 waitsLater: boolean, };
 
 /**
+ * What a pasted private key can do to bring its identity into the wallet.
+ */
+export type TakeoverCheck = { "kind": "notAKey" } | { "kind": "wrongNetwork" } | { "kind": "noIdentity" } | { "kind": "alreadyHere", identity: string, } | { "kind": "leftWallet", identity: string, } | { "kind": "notMaster", identity: string, } | { "kind": "keyOff", identity: string, } | { "kind": "tooManyKeys", identity: string, } | { "kind": "ready", identity: string, names: Array<string>,
+/**
+ * Credits.
+ */
+balance: string,
+/**
+ * The most the move costs, in credits, from `balance`.
+ */
+maxFee: string, hasContacts: boolean, };
+
+/**
  * How a transaction counts for taxes, as the user chose it: money that is
  * income, an expense, or a transfer in or out between the user's own
  * wallets.

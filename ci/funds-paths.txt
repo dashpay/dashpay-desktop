@@ -280,6 +280,8 @@ apps/desktop/src/dashpay/marketplaceTrade.ts
 apps/desktop/src/screens/marketplace/TradeSheets.tsx
 apps/desktop/src/dashpay/oldIdentity.ts
 apps/desktop/src/screens/dashpay/OldIdentity.tsx
+apps/desktop/src/dashpay/takeover.ts
+apps/desktop/src/screens/dashpay/Takeover.tsx
 apps/desktop/src/screens/RecoveryPhrase.tsx
 apps/desktop/src/screens/ForgotPassphrase.tsx
 apps/desktop/src/onboarding/forgot.ts

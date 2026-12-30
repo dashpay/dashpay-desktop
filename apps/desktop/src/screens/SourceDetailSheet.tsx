@@ -54,6 +54,7 @@ export function CancelPanel({ flow, record, kind, activity, network, onMove }: {
   const t = useT();
   const outcomeId = useId();
   const display = useDisplay(network);
+  const discreet = useUi((s) => s.discreet);
   // Active cancellation confirmation always shows the real quoted amount and fee before authorization.
   const credits = (c: string) => display.withUnit(creditsToDuffs(c));
   const recipient = recipientOf(record);
@@ -62,7 +63,7 @@ export function CancelPanel({ flow, record, kind, activity, network, onMove }: {
   const refusal = (e: unknown) => {
     if (hasCode(e, "platform.restored")) return CANCEL_COPY.restoreRefusal(kind);
     if (hasCode(e, "credits.send_out_of_range")) return CANCEL_COPY.tooSmall(kind, credits(record.credits), recipient);
-    return moveErrorText(e, credits, activity);
+    return moveErrorText(e, credits, activity, null, { balance: discreet ? display.masked() : undefined });
   };
   const move = () => {
     flow.close();

@@ -41,7 +41,7 @@ use super::identity::KeyPurpose;
 use super::identity_writes::identity_locks;
 use super::journal::request_ref;
 use super::keys_policy::{
-    CONTACT_REQUEST, is_dashpay_recipient, key_path, missing_dashpay_purposes, upgrade_specs,
+    CONTACT_REQUEST, is_dashpay_recipient, key_paths, missing_dashpay_purposes, upgrade_specs,
 };
 use super::lease::session::HeldKey;
 use super::lease::{CallPermit, CallQuote, Lease};
@@ -286,15 +286,14 @@ async fn check_held_keys(
     let checked = tokio::task::spawn_blocking(move || {
         let failed = std::cell::Cell::new(None);
         let held = |k: &IdentityPublicKey| {
-            let Ok(path) = key_path(vault.network(), index, k.id()) else {
-                return false;
-            };
-            vault
-                .grant_identity_key_matches(&grant, &wallet.0, &path, k.data().as_slice())
-                .unwrap_or_else(|e| {
-                    failed.set(Some(e));
-                    false
-                })
+            key_paths(vault.network(), index, k).any(|path| {
+                vault
+                    .grant_identity_key_matches(&grant, &wallet.0, &path, k.data().as_slice())
+                    .unwrap_or_else(|e| {
+                        failed.set(Some(e));
+                        false
+                    })
+            })
         };
         match flow_keys(flow, &identity, &[], held) {
             Ok(_) => Ok(()),
@@ -420,7 +419,7 @@ fn candidate_keys(
 ) -> Vec<HeldKey> {
     let network = session.vault.network();
     (signing_keys(identity, flow).into_iter())
-        .filter_map(|k| Some((key_path(network, index, k.id()).ok()?, k.data().to_vec())))
+        .flat_map(|k| key_paths(network, index, k).map(|path| (path, k.data().to_vec())))
         .collect()
 }
 

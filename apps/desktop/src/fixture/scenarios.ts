@@ -1198,10 +1198,12 @@ function moveNames(t: ThemeName | null): World {
   // The Platform move 0x19 pays out: the engine names no move for that payout, Platform's activity does.
   w.pending.platform!.activity = [
     { id: "pm-move-names", kind: "moveToCore", state: "done", credits: "20000000000", address: null, to: "yMoveNamesPayout001", expectedDuffs: 19_998_000, feeCredits: "2000000", at: now - 0x19 * 3_600, mayLand: false, estimated: false },
+    { id: `fund-${"13".repeat(32)}`, kind: "fromCore", state: "done", credits: "99940000000", address: w.pending.platform!.receive.address, to: null, expectedDuffs: null, feeCredits: null, at: now - 0x13 * 3_600 + 5, mayLand: false, estimated: false },
   ];
   const s = w.pending.shielded!;
   s.activity = [
     { id: "sh-move-names-restored", kind: "withdrawal", direction: "selfTransfer", credits: "49999981000", feeCredits: "226670000", counterparty: "yMoveNamesRestored1", memo: null, blockHeight: 909_983, status: "confirmed", createdAt: now - 0x17 * 3_600, coreTxid: "17".repeat(32) },
+    { id: "sh-move-names-add", kind: "shieldFromCore", direction: "selfTransfer", credits: "499800000000", feeCredits: null, counterparty: null, memo: null, blockHeight: 909_983, status: "confirmed", createdAt: now - 0x11 * 3_600 + 5, coreTxid: "11".repeat(32) },
   ];
   return w;
 }
@@ -1975,6 +1977,13 @@ const SCENARIOS = {
       { ...move, id: "pm-move-names-unmined", credits: "30000000000", to: "yMoveNamesPayout002", expectedDuffs: 29_998_000, at: now - 2 * 3_600 },
       { ...move, at: now - 4 * 3_600 },
     ];
+    return w;
+  },
+  /** `move-names` in a wallet restored from its phrase that holds no record of what its Shield and its Top Up brought. */
+  "move-names-not-known": (t) => {
+    const w = moveNames(t);
+    w.pending.platform!.activity = w.pending.platform!.activity.filter((a) => a.kind !== "fromCore");
+    w.pending.shielded!.activity = w.pending.shielded!.activity.filter((a) => a.kind !== "shieldFromCore");
     return w;
   },
   /** Two Shields mined in one block, and two adds Shielded recorded 5 s later that name no lock: either add could
