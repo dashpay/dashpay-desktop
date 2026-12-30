@@ -4781,7 +4781,7 @@ fn disconnect_paid_revision_conflict_retires_pending_without_auto_resigning_or_d
 /// at the pinned platform revision (7f0a1b0, protocol 16) with
 /// `tools/drive-disconnect-fee-probe`: HIGH/CRITICAL `ECDSA_HASH160` session
 /// keys with limits, bound to the DashPay `profile` type (the contract cold,
-/// 6110 bytes, mutable) or to a contract group with full metadata (16 admins,
+/// 4866 bytes, mutable) or to a contract group with full metadata (16 admins,
 /// 64-character name, 256-character description, 4-byte characters), on fresh
 /// trees and with 3000 and 30000 other identities. The part of the bound
 /// above its transition base must cover each charge.
@@ -4796,7 +4796,7 @@ fn disconnect_fee_bound_covers_drives_metered_disable_charge() {
         "re-run tools/drive-disconnect-fee-probe at the new pin and update the charges"
     );
     let contract = DisconnectKeyFeeSpec::Contract {
-        serialized_bytes: 6_110,
+        serialized_bytes: 4_866,
         readonly: false,
     };
     let group = DisconnectKeyFeeSpec::Group {
@@ -4810,9 +4810,9 @@ fn disconnect_fee_bound_covers_drives_metered_disable_charge() {
             "one contract key",
             vec![contract],
             [
-                (1_451_860, 81_000),
-                (2_044_260, 81_000),
-                (2_304_020, 81_000),
+                (1_214_140, 81_000),
+                (1_806_540, 81_000),
+                (2_066_300, 81_000),
             ],
         ),
         (
@@ -4828,18 +4828,18 @@ fn disconnect_fee_bound_covers_drives_metered_disable_charge() {
             "contract and group keys",
             vec![contract, group],
             [
-                (1_994_820, 162_000),
-                (2_525_220, 162_000),
-                (2_737_380, 162_000),
+                (1_757_100, 162_000),
+                (2_287_500, 162_000),
+                (2_499_660, 162_000),
             ],
         ),
         (
             "ten keys",
             ten,
             [
-                (5_772_120, 810_000),
-                (6_203_240, 810_000),
-                (6_461_640, 810_000),
+                (4_583_520, 810_000),
+                (5_014_640, 810_000),
+                (5_273_040, 810_000),
             ],
         ),
     ];

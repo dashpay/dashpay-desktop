@@ -1,14 +1,14 @@
-platform_revision = "5ababe452b872a34b1a0fd09fada7c51eb6c69bc"
+platform_revision = "440e078759f1c00cb8714dc5b9bbf98c5bf75ca6"
 
 # Processing and storage credits at 0, 3,000, and 30,000 other identities.
 # The cases follow the order of disconnect_fee_bound_covers_drives_metered_disable_charge.
 fee_pairs = [
   # One contract key.
-  [[1_451_860, 81_000], [2_044_260, 81_000], [2_304_020, 81_000]],
+  [[1_214_140, 81_000], [1_806_540, 81_000], [2_066_300, 81_000]],
   # One group key.
   [[1_084_820, 81_000], [1_563_540, 81_000], [1_775_700, 81_000]],
   # Contract and group keys.
-  [[1_994_820, 162_000], [2_525_220, 162_000], [2_737_380, 162_000]],
+  [[1_757_100, 162_000], [2_287_500, 162_000], [2_499_660, 162_000]],
   # Ten mixed keys.
-  [[5_772_120, 810_000], [6_203_240, 810_000], [6_461_640, 810_000]],
+  [[4_583_520, 810_000], [5_014_640, 810_000], [5_273_040, 810_000]],
 ]
