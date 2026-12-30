@@ -2658,6 +2658,14 @@ mod tests {
             assert_eq!(explain(err).message, "No swap route is currently available for this amount.");
         }
         assert_eq!(explain(maya("try at least 20000")).message, "The minimum for this swap is 0.0002 DASH.");
+        for (reason, message, duffs, minimum) in [
+            ("try at least 150000", "The minimum for this swap is 0.0015 DASH.", 150_000, true),
+            ("try at most 125000000", "The maximum for this swap is 1.25 DASH.", 125_000_000, false),
+        ] {
+            let err = explain(maya(reason));
+            assert_eq!(err.message, message);
+            assert_eq!(err.data, Some(ErrorData::DexSellLimit { duffs, minimum }));
+        }
         assert_eq!(explain(maya("bad destination address")).message, "That destination address isn't a valid Bitcoin address. Check it and try again.");
         assert_eq!(explain(maya("No route available")).message, "No swap route is currently available for this amount.");
     }
