@@ -1398,6 +1398,24 @@ const SCENARIOS = {
     w.send.platformFunding = [row.txid];
     return w;
   },
+  /** An unconfirmed payment that is being handed to its seller, who confirms it once Abandon is
+   * chosen: it stays, and the detail says why. */
+  "abandon-with-seller": (t) => {
+    const w = base(t);
+    const wallet = w.wallets[0];
+    const sent = wallet.rows.find((r) => r.category === "sent")!;
+    const row: TxRow = {
+      ...sent,
+      txid: "5b".repeat(32),
+      timestamp: (sent.timestamp ?? 0) + 60,
+      blockHeight: null,
+      label: null,
+      status: { kind: "unconfirmed", confirmations: 0, instantLocked: false, chainLocked: false, maturesIn: null },
+    };
+    wallet.rows = [row, ...wallet.rows];
+    w.send.withSeller = [row.txid];
+    return w;
+  },
   /** As `abandon-platform-funding`, with the lock already built when the detail opens: Abandon
    * isn't offered. */
   "abandon-platform-funding-hidden": (t) => {

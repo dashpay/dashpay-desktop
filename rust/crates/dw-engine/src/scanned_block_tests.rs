@@ -1899,7 +1899,7 @@ fn the_repair_of_a_platform_funding_leaves_a_payment_that_may_be_in_a_block() {
         engine.block_on(session.on_runtime(async move {
             let own = std::collections::BTreeSet::from([txid]);
             let manager = s.manager()?;
-            s.abandon_inner_funding(&manager, id, txid, &own, None)
+            s.abandon_inner_funding(&manager, id, txid, &own, None, None)
                 .await
         }))
     };

@@ -116,6 +116,8 @@ export interface SendWorld {
    * or that one depends on, whose asset lock was built while the detail was open: Abandon is
    * offered, and refused (the engine's `platformFunding`). */
   platformFunding: string[];
+  /** Payments whose seller confirms them once Abandon is chosen: refused (the engine's `withSeller`). */
+  withSeller: string[];
   /** As `platformFunding`, with the lock already built when the detail opens: the detail doesn't
    * offer Abandon, and an Abandon is refused. */
   platformFundingHidden: string[];
@@ -160,6 +162,7 @@ export const newSendWorld = (): SendWorld => ({
   settledChild: [],
   settledChildHidden: [],
   platformFunding: [],
+  withSeller: [],
   platformFundingHidden: [],
   unlocksExpired: [],
   recordUnreadable: [],
@@ -1149,6 +1152,7 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
       if (ctx.world.send.recordUnreadable.includes(txid)) throw refused("recordUnreadable", walletId);
       if (ctx.world.send.settledChild.includes(txid) || ctx.world.send.settledChildHidden.includes(txid)) throw refused("settledDescendant");
       if (ctx.world.send.platformFunding.includes(txid) || ctx.world.send.platformFundingHidden.includes(txid)) throw refused("platformFunding");
+      if (ctx.world.send.withSeller.includes(txid)) throw refused("withSeller");
       const refusal = abandonRefusal(row, ctx.world.send.unlocksExpired);
       if (refusal) throw refused(refusal);
       w.rows = w.rows.map((r) => (r.txid === txid ? { ...r, status: { ...r.status, kind: "abandoned" }, countsTowardBalance: false } : r));

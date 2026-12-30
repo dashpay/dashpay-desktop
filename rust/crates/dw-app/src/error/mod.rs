@@ -985,6 +985,12 @@ pub enum TxActionRefusalName {
     /// The network's data was restored from its backup: Abandon, Resend
     /// and Remove Unconfirmed wait for its first full sync.
     Restored,
+    /// The seller of this payment, or of a later one that spends from it,
+    /// confirmed it since Abandon was chosen.
+    WithSeller,
+    /// A later payment that spends from this one was made since Abandon was
+    /// chosen.
+    Changed,
 }
 
 impl From<dw_engine::TxActionRefusal> for TxActionRefusalName {
@@ -1002,6 +1008,8 @@ impl From<dw_engine::TxActionRefusal> for TxActionRefusalName {
             R::RecordUnreadable(_) => Self::RecordUnreadable,
             R::PlatformFunding => Self::PlatformFunding,
             R::Restored => Self::Restored,
+            R::WithSeller(_) => Self::WithSeller,
+            R::Changed => Self::Changed,
         }
     }
 }

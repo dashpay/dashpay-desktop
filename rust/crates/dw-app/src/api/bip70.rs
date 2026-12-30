@@ -565,12 +565,24 @@ async fn notify(
     session: &Arc<NetworkSession>,
     open: &OpenRequest,
     wallet: dw_engine::WalletId,
+    txid: &str,
     transaction: Vec<u8>,
 ) -> Bip70Ack {
-    match payment_body(session, open, wallet, transaction).await {
-        Some((url, body)) => post_payment(state.bip70.transport(), &url, body).await,
-        None => Bip70Ack::NoPaymentUrl,
-    }
+    let Some((url, body)) = payment_body(session, open, wallet, transaction).await else {
+        return Bip70Ack::NoPaymentUrl;
+    };
+    let Some(post) = handed_to_seller(session, wallet, txid).await else {
+        return Bip70Ack::NotAcknowledged;
+    };
+    let ack = post_payment(state.bip70.transport(), &url, body).await;
+    post.end(matches!(ack, Bip70Ack::Acknowledged { .. })).await;
+    ack
+}
+
+/// [`NetworkSession::hand_to_seller`]; none also when that fails, which is logged.
+pub(crate) async fn handed_to_seller(session: &Arc<NetworkSession>, wallet: dw_engine::WalletId, txid: &str) -> Option<dw_engine::SellerPost> {
+    let post = session.hand_to_seller(wallet, txid).await;
+    post.inspect_err(|error| tracing::warn!(%wallet, txid, %error, "a payment is not handed to its seller")).ok()?
 }
 
 /// The `Payment` for a broadcast transaction (it, the merchant data and a
@@ -606,9 +618,11 @@ pub(crate) async fn payment_body(
     Some((url, body))
 }
 
-/// Posts a `Payment` once and reads the ACK.
+/// Posts a `Payment` once and reads the ACK, all within [`transport::TIMEOUT`]:
+/// an abandon waits a little longer than that for it.
 pub(crate) async fn post_payment(transport: Transport, url: &Url, body: Vec<u8>) -> Bip70Ack {
-    match transport.post_payment(url, body).await {
+    let answer = tokio::time::timeout(transport::TIMEOUT, transport.post_payment(url, body)).await;
+    match answer.unwrap_or(Err(transport::FetchFailure::Unreachable)) {
         Ok(ack) => match dw_bip70::parse_ack(&ack) {
             Ok(memo) => Bip70Ack::Acknowledged { memo },
             Err(_) => Bip70Ack::NotAcknowledged,
@@ -809,7 +823,8 @@ crate::ipc::commands! {
         "NetworkSession::invoice_payment",
         "TxDraft::broadcast_invoice_before",
         "TxDraft::broadcast_invoice",
-        "NetworkSession::next_receive_address"
+        "NetworkSession::next_receive_address",
+        "NetworkSession::hand_to_seller"
     )]
     fn bip70_broadcast(state, request_id: String, draft: u64, prepared: u64) -> Bip70Payment {
         let open = state.bip70.get(&request_id)?;
@@ -817,7 +832,7 @@ crate::ipc::commands! {
             return Err(changed());
         }
         let sent = broadcast_request(&state, &open, &request_id, draft, prepared, None).await?;
-        let ack = notify(&state, &sent.session, &open, sent.wallet, sent.transaction).await;
+        let ack = notify(&state, &sent.session, &open, sent.wallet, &sent.outcome.txid, sent.transaction).await;
         Ok(Bip70Payment { outcome: sent.outcome, ack })
     }
 }
