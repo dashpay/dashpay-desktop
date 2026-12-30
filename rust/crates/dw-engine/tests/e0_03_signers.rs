@@ -16,6 +16,7 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
@@ -279,6 +280,33 @@ async fn contact_crypto_matches_the_library_vectors() {
         }
     }
     assert_eq!(checked, 4 * (2 + 3 + 3 + 3));
+}
+
+/// The MASTER key of an identity taken over: slot 0's, with a later id.
+#[tokio::test]
+async fn a_master_key_with_a_later_id_signs_from_slot_0() {
+    let doc = vectors();
+    let data = bytes(&doc["constants"]["identity_data"]);
+    for case in doc["cases"].as_array().unwrap() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault(case, &dir);
+        let signer = identity_signer(&v, [0, 1]);
+        let at_0 = &case["identity_keys"][0];
+        assert_eq!(num(&at_0["key_index"]), 0);
+        let with_level = |level| {
+            let public = bytes(&at_0["public_key"]);
+            let mut key = identity_key(3, KeyType::ECDSA_SECP256K1, public);
+            key.set_security_level(level);
+            key
+        };
+        let master = with_level(SecurityLevel::MASTER);
+        assert!(signer.can_sign_with(&master));
+        let signature = signer.sign(&master, &data).await.unwrap().to_vec();
+        assert_eq!(signature, bytes(&at_0["signature"]));
+        let high = with_level(SecurityLevel::HIGH);
+        assert!(!signer.can_sign_with(&high), "only a MASTER key moves");
+        assert!(signer.sign(&high, &data).await.is_err());
+    }
 }
 
 #[tokio::test]

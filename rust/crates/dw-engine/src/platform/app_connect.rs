@@ -47,7 +47,7 @@ use super::dashpay::DashPay;
 use super::errors::{ConnectError, PlatformError};
 use super::flows::{BudgetPurpose, FlowKind};
 use super::identity_writes::identity_locks;
-use super::keys_policy::{key_path, missing_dashpay_purposes};
+use super::keys_policy::{key_paths, missing_dashpay_purposes};
 use super::lease::session::HeldKey;
 use super::lease::{Lease, SignatureCount};
 use super::requests::{leased, write_permit};
@@ -2227,9 +2227,9 @@ pub(crate) async fn approve(
             purpose: super::identity::KeyPurpose::Authentication,
         },
     ))?;
-    let held: Vec<HeldKey> = key_path(session.vault.network(), p.index, master.id())
-        .map(|path| vec![(path, master.data().to_vec())])
-        .unwrap_or_default();
+    let held: Vec<HeldKey> = key_paths(session.vault.network(), p.index, master)
+        .map(|path| (path, master.data().to_vec()))
+        .collect();
     let lease = session
         .begin_lease_holding(wallet_id, FlowKind::AppConnect, &[grant], held)
         .await
@@ -3763,9 +3763,9 @@ pub(crate) async fn disconnect(
         });
     }
     let target_revision = granted_revision + 1;
-    let held: Vec<HeldKey> = key_path(session.vault.network(), index, master.id())
-        .map(|path| vec![(path, master.data().to_vec())])
-        .unwrap_or_default();
+    let held: Vec<HeldKey> = key_paths(session.vault.network(), index, master)
+        .map(|path| (path, master.data().to_vec()))
+        .collect();
     let lease = session
         .begin_lease_holding(
             wallet_id,

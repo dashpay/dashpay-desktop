@@ -139,6 +139,7 @@ describe("fixture backend", () => {
       "shieldedNotes.test.ts",
       "shieldedSeam.ts",
       "sign.ts",
+      "takeover.ts",
       "tokens.test.ts",
       "tokens.ts",
       "tools.test.ts",
@@ -160,7 +161,7 @@ describe("fixture backend", () => {
     ]);
     // Only `*.test.ts` is a test (vite.config.ts `test.include`): a `*.test.mts` is a module.
     const modules = files.filter((f) => /\.[cm]?[jt]sx?$/.test(f) && !f.endsWith(".test.ts"));
-    expect(modules).toEqual(["avatarFixtures.ts", "coinjoin.ts", "connect.ts", "dashpay.ts", "dex.ts", "errors.ts", "explore.ts", "giftCards.ts", "governance.ts", "handlers.ts", "identities.ts", "incoming.ts", "index.ts", "links.ts", "marketplace.ts", "masternodes.ts", "names.ts", "paymentRequests.ts", "pending.ts", "phone.ts", "rates.ts", "recovery.ts", "registration.ts", "scan.ts", "scenarios.ts", "send.ts", "sendRoute.ts", "settings.ts", "shared.ts", "shielded.ts", "shieldedSeam.ts", "sign.ts", "tokens.ts", "tools.ts", "topup.ts", "transfer.ts", "trezor.ts", "updates.ts", "vault.ts", "wallet.ts", "walletconnect.ts"]);
+    expect(modules).toEqual(["avatarFixtures.ts", "coinjoin.ts", "connect.ts", "dashpay.ts", "dex.ts", "errors.ts", "explore.ts", "giftCards.ts", "governance.ts", "handlers.ts", "identities.ts", "incoming.ts", "index.ts", "links.ts", "marketplace.ts", "masternodes.ts", "names.ts", "paymentRequests.ts", "pending.ts", "phone.ts", "rates.ts", "recovery.ts", "registration.ts", "scan.ts", "scenarios.ts", "send.ts", "sendRoute.ts", "settings.ts", "shared.ts", "shielded.ts", "shieldedSeam.ts", "sign.ts", "takeover.ts", "tokens.ts", "tools.ts", "topup.ts", "transfer.ts", "trezor.ts", "updates.ts", "vault.ts", "wallet.ts", "walletconnect.ts"]);
     const { bySource } = await fixtureSentinels(fileURLToPath(new URL("../..", import.meta.url)));
     for (const f of modules) {
       expect(readFileSync(join(dir, f), "utf8").startsWith("// dw-fixture-module"), f).toBe(true);

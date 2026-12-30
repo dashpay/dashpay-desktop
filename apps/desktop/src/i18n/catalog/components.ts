@@ -70,6 +70,8 @@ export const components = {
     nameTo: "{name} to {who}",
     saveProfile: "Save your profile",
     publishTip: "Publish this payment address",
+    /** The usernames, or the identity's ID, stand on the line under it. */
+    takeOver: "Move this identity to your wallet",
     removeTip: "Remove this payment address",
     ownAddress: "Put your own address back",
     disconnect: "Disconnect",

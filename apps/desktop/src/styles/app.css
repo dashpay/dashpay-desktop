@@ -7431,6 +7431,16 @@ select.verbatim,
   gap: var(--dw-space-s);
 }
 
+:where(:root:not([data-layout="compact"])) .identities-empty {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dw-space-s);
+}
+
+:where(:root:not([data-layout="compact"])) .identities-empty > p {
+  flex-basis: 100%;
+}
+
 .identities-list,
 .identity-names {
   width: 100%;
@@ -8961,12 +8971,12 @@ button.bell-row-open:focus-visible {
   gap: var(--dw-space-xxs);
 }
 
-.old-identity-note {
+:is(.old-identity-note, .takeover-note) {
   margin: 0;
 }
 
 /* Takes no room, and no gap of its stack, until it says something. */
-.form-stack > [data-testid="old-identity-problem"]:empty {
+.form-stack > :is([data-testid="old-identity-problem"], [data-testid="takeover-problem"]):empty {
   position: absolute;
 }
 
