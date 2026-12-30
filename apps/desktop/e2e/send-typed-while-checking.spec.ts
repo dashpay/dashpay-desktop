@@ -193,6 +193,24 @@ test.describe("a contact", () => {
       await expect(amount(page)).toHaveValue(AMOUNT);
     });
 
+  test("chosen from the list, every key typed while their details are read stays too, and the balance picked meanwhile", async ({ page }) => {
+    await open(page);
+    await holdDetails(page);
+    await field(page).fill("bob");
+    await page.getByRole("option", { name: /Bob Builder/ }).click();
+    await expect(page.getByTestId("pay-payee-name")).toContainText("Bob");
+    await expect(amount(page)).toBeFocused();
+    await type(page, "0.0");
+    await page.getByTestId("pay-from-core").getByRole("radio").check();
+    await expect(page.getByTestId("pay-continue")).toBeDisabled();
+    await amount(page).focus();
+    await free(page);
+    await type(page, "125");
+    await expect(amount(page)).toHaveValue(AMOUNT);
+    await expect(page.getByTestId("pay-from-core").getByRole("radio")).toBeChecked();
+    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+  });
+
   test("details that couldn't be read and are read again by themselves don't bring the form back for a moment", async ({ page }) => {
     await open(page);
     await page.evaluate(() => window.__dwFixture!.fail("dashpay_contact", "feature"));
