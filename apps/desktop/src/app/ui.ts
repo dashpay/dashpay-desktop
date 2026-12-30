@@ -3,7 +3,7 @@
 // self-test and the shell bridge can drive it.
 
 import { useEffect, useSyncExternalStore } from "react";
-import type { ChosenNetwork, ContactSortName, MasternodeKeyRoleName, PaymentRequestLink, Route, ThemeName, ToolsTab, UiSettings, WalletConnectOrigin } from "../api/generated/types";
+import type { GiftCardSeller, ChosenNetwork, ContactSortName, MasternodeKeyRoleName, PaymentRequestLink, Route, ThemeName, ToolsTab, UiSettings, WalletConnectOrigin } from "../api/generated/types";
 import type { StoreRefusedData } from "../api/storeOpen";
 import { device } from "./device";
 
@@ -117,6 +117,8 @@ export interface UiState {
   settingsFocus: string | null;
   /** The Spend & buy tab a link to one product asks for (the money sheet, a shortcut); the page takes it once. */
   exploreTab: ExploreTabId | null;
+  /** The bought gift card Spend & buy opens at, as its payment in Activity asks; My gift cards takes it once. */
+  giftOrder: { seller: GiftCardSeller; id: string } | null;
   /** The balance whose sheet Home opens at, as another page asks; Home takes it once. */
   poolSheet: "shielded" | null;
   /** The Spend & buy screen showing: on a phone each is a screen of its own, titled by its name. */
@@ -248,6 +250,7 @@ let state: UiState = {
   backupsAsked: 0,
   settingsFocus: null,
   exploreTab: null,
+  giftOrder: null,
   poolSheet: null,
   exploreShown: "spend",
   focusUpdates: false,
@@ -311,12 +314,14 @@ export function setLeaveGuard(guard: LeaveGuard): () => void {
 
 /** The toolbar's wallet switch: a route filter (a node's payouts), the coins Coin Selection put in
  * Pay and the contact picked on it belong to the wallet they came from; a payment link stays (PAY-6). */
-export const switchWallet = (walletId: string) => ui.set({ walletId, detail: null, activityFilter: null, dexOrderId: null, payCoins: null, payContact: null, payWallet: null, fundraiser: null });
+export const switchWallet = (walletId: string) => ui.set({ walletId, detail: null, activityFilter: null, dexOrderId: null, giftOrder: null, payCoins: null, payContact: null, payWallet: null, fundraiser: null });
 
 /** Opens `route`, closing the detail sheet. Pages keep what they held (App.tsx): Pay keeps its
  * payee and form unless the caller names a contact or fills the form (openPayForm). */
 export function navigate(route: Route, patch: Partial<UiState> = {}) {
-  const go = () => ui.set({ route, more: false, scanner: false, payReview: false, detail: null, dexOrderId: null, exploreTab: null, poolSheet: null, fundraiser: null, ...patch });
+  // A card asked for whose seller was off comes back from Settings, to Stores only.
+  const backToStores = route === "explore" && ui.get().route === "settings" && (patch.exploreTab ?? "spend") === "spend";
+  const go = () => ui.set({ route, more: false, scanner: false, payReview: false, detail: null, dexOrderId: null, exploreTab: null, giftOrder: backToStores ? ui.get().giftOrder : null, poolSheet: null, fundraiser: null, ...patch });
   if (!leaveGuard?.(route, go)) go();
 }
 
