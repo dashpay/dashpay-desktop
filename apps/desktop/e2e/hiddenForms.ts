@@ -54,6 +54,20 @@ export function hiddenForms(test: typeof Test, phone: boolean) {
     await field.waitFor();
     if (form === "external") await id("pay-continue-dex").waitFor();
 
+    const pasteSelection = async () => {
+      await field.selectText();
+      await field.press("Control+c");
+      const copied = await field.inputValue();
+      return async () => {
+        await field.press("End");
+        if (!phone) return field.press("Control+v");
+        await field.evaluate((el, text) => {
+          const clipboardData = new DataTransfer();
+          clipboardData.setData("text/plain", text);
+          el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
+        }, copied);
+      };
+    };
     const pick = async (name: string) => {
       if (phone) {
         await id("compact-title").tap();
@@ -69,7 +83,7 @@ export function hiddenForms(test: typeof Test, phone: boolean) {
       await max.click();
       await expect(field).toHaveValue(mask);
     };
-    return { id, field, max, pick, fillMax, prefix };
+    return { id, field, pick, fillMax, prefix, pasteSelection };
   };
 
   for (const form of ["Send", "external", "Swap"]) {
@@ -80,7 +94,12 @@ export function hiddenForms(test: typeof Test, phone: boolean) {
 
     test(`discreet Max in ${form} survives units, balance updates and From until a real key replaces it`, async ({ page }) => {
       test.slow();
-      const { id, field, pick, fillMax, prefix } = await open(page, form);
+      const { id, field, pick, fillMax, prefix, pasteSelection } = await open(page, form);
+      if (!send) {
+        await page.evaluate(() => (window as unknown as { __TAURI_INTERNALS__: { invoke(c: string, a: unknown): Promise<unknown> } }).__TAURI_INTERNALS__.invoke("set_rates_settings", {
+          settings: { enabled: true, currency: "EUR", disclosed: true },
+        }));
+      }
       await pick("core");
       await fillMax();
       if (form === "Swap") await expect(id("dex-sell-dry-quote")).toContainText(mask);
@@ -89,14 +108,33 @@ export function hiddenForms(test: typeof Test, phone: boolean) {
       await toggle(page);
       await expect(field).toHaveValue(dash);
       const fiat = id(send || (form === "external" && phone) ? "pay-amount-toggle" : prefix + "-unit-fiat");
+      if (!send) await expect(fiat).toContainText("EUR");
       await fiat.click();
       await expect(field).toHaveValue(/^\d+\.\d+$/);
-      const dollars = await field.inputValue();
-      expect(dollars).not.toBe(dash);
+      const converted = await field.inputValue();
+      expect(converted).not.toBe(dash);
       await toggle(page);
+      if (!send) {
+        const reads = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "rates_status").length);
+        const before = await reads();
+        await page.evaluate(() => {
+          const f = window.__dwFixture!;
+          f.world.rates.cached = f.world.rates.cached.map((r) => ({ ...r, rateAt: r.rateAt - 3600 }));
+          f.world.rates.serves = null;
+          f.emit({ kind: "rates" });
+        });
+        await expect.poll(reads).toBeGreaterThan(before);
+        await expect(id(form === "Swap" ? "dex-sell-next-dest" : "pay-continue-dex")).toBeEnabled();
+      }
       await expect(field).toHaveValue(mask);
-      await privatePage(page, [...hidden, dollars]);
-      if (send || (form === "external" && phone)) await expect(id("pay-amount-other")).toHaveText(mask);
+      await expect(id(prefix + "-amount-other")).toHaveText(mask);
+      await privatePage(page, [...hidden, converted]);
+      if (!send) {
+        await toggle(page);
+        await expect(field).toHaveValue(converted);
+        await expect(id(prefix + "-amount-other")).toContainText("2.34 DASH");
+        await toggle(page);
+      }
       await (send || (form === "external" && phone) ? fiat : id(prefix + "-unit-dash")).click();
       if (!send) {
         const receive = form === "external" && phone;
@@ -132,17 +170,14 @@ export function hiddenForms(test: typeof Test, phone: boolean) {
       await pick("core");
       await field.press("End");
       await field.press("7");
-      await field.selectText();
-      await field.press("Control+c");
+      const pasteDigit = await pasteSelection();
       await fillMax();
-      await field.press("End");
-      if (!phone) await field.press("Control+v");
-      else await field.evaluate((el) => {
-        const clipboardData = new DataTransfer();
-        clipboardData.setData("text/plain", "7");
-        el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
-      });
+      await pasteDigit();
       await expect(field).toHaveValue("7");
+      await fillMax();
+      const pasteMask = await pasteSelection();
+      await pasteMask();
+      await expect(field).toHaveValue("");
       for (const key of phone ? ["delete", "5"] : ["Delete", "Backspace", "5"]) {
         await fillMax();
         if (phone) await id("amount-key-" + key).tap();

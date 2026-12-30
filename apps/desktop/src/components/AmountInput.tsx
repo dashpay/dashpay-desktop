@@ -168,6 +168,8 @@ export function useKeepsKeypad(): { onPointerDown?: Press; onMouseDown?: Press }
   return { onPointerDown: keep, onMouseDown: keep };
 }
 
+const withoutMask = (text: string) => /[#•]/.test(text) ? "" : text;
+
 export function AmountInput({ value: amount, mask, nativeKeyboard = false, onValue, inputRef, onFocus, onBlur, disabled, dock = false, unit, ...rest }: Props) {
   const keypad = useKeypad() && !nativeKeyboard;
   const value = mask ?? amount;
@@ -304,14 +306,14 @@ export function AmountInput({ value: amount, mask, nativeKeyboard = false, onVal
           rest.onPaste?.(e);
           if (mask && !e.defaultPrevented) {
             e.preventDefault();
-            onValue(e.clipboardData.getData("text/plain"));
+            onValue(withoutMask(e.clipboardData.getData("text/plain")));
           }
         }}
         onChange={(e) => {
           if (!mask) return onValue(e.target.value);
           const { data, inputType } = e.nativeEvent as InputEvent;
           const text = data ?? e.target.value.replace(mask, "");
-          onValue(inputType?.startsWith("delete") || /[#•]/.test(text) ? "" : text);
+          onValue(inputType?.startsWith("delete") ? "" : withoutMask(text));
         }}
         onFocus={(e) => {
           if (mask) e.currentTarget.select();
