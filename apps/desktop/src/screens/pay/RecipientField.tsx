@@ -295,6 +295,12 @@ export function RecipientField({
     : note ? <span className="field-hint" data-testid="pay-recipient-note">{note}</span> : null;
   const checking = walletChecking || (!!check && !address && !found && !disabled && !resolved);
   const hasOptions = open && optionRows.length > 0;
+  // A typed name pays nobody until a row is picked: once the list has closed, the line under the field says so.
+  const unpicked = open || disabled || (search === "" && !fallbackMatched) ? null
+    : optionRows.length > 0 ? "choose"
+    : identity === null ? null
+    : local.isError || (remoteReady && remote.isError) ? "failed"
+    : !listing || !remoteReady ? "checking" : null;
   const activeRow = hasOptions ? optionRows.find((row) => row.key === active) : undefined;
   const moreAvailable = !browsing && lookup === prefix && (networkHits?.more === true || (networkLimit < NETWORK_LIMIT_MAX && (hits?.length ?? 0) >= networkLimit));
   const moreFailed = moreRequested && remote.isError && !remote.isFetching;
@@ -495,6 +501,7 @@ export function RecipientField({
               }}
               onClick={() => {
                 if (browsable) browseAll();
+                else if (unpicked) setPopup("search");
               }}
               onPaste={(e) => {
                 const file = imageOf(e.clipboardData);
@@ -712,7 +719,13 @@ export function RecipientField({
               </DashButton>
             </span>
           ) : (
-            checking ? <span className="pay-scan-hint">{waitsFor ?? t("pay.recipient.checking")}</span> : <span className="pay-scan-hint is-resting">{t(network === "mainnet" ? "pay.scan.hint" : "pay.scan.hintDashOnly")}</span>
+            unpicked === "choose" ? <span className="field-hint" data-testid="pay-recipient-choose">{t("pay.recipient.choose")}</span>
+              : unpicked === "failed" ? (
+                <>
+                  <span className="field-hint" data-testid="pay-recipient-search-failed">{t("pay.contact.searchFailed")}</span>
+                  <DashButton size="small" variant="tintedBlue" data-testid="pay-recipient-search-again" onClick={() => void (local.isError ? local.refetch() : remote.refetch())}>{t("pay.contact.retry")}</DashButton>
+                </>
+              ) : checking || unpicked ? <span className="pay-scan-hint">{waitsFor ?? t("pay.recipient.checking")}</span> : <span className="pay-scan-hint is-resting">{t(network === "mainnet" ? "pay.scan.hint" : "pay.scan.hintDashOnly")}</span>
           )
         )}
       </div>
