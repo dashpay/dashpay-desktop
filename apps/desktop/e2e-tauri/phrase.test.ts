@@ -59,8 +59,11 @@ describe("the button a flow presses", () => {
 });
 
 it("knows for every word whether the app suggests it before its last letter", () => {
-  const wrong = BIP39_ENGLISH.filter((w) => suggestedEarly(w) !== suggestions(w.slice(0, -1)).includes(w));
-  expect(wrong).toEqual([]);
+  // Without its last letter each of these is a word too, which may already end a valid phrase: typed in full.
+  const inFull = "army busy card feed feel gasp kite lawn seat skin tent used wine wing wink".split(" ");
+  const differs = BIP39_ENGLISH.filter((w) => suggestedEarly(w) !== suggestions(w.slice(0, -1)).includes(w));
+  expect(differs).toEqual(inFull);
+  expect(inFull.filter(suggestedEarly)).toEqual([]);
   expect(suggestedEarly("art")).toBe(false);
   expect(suggestedEarly("river")).toBe(true);
 });
