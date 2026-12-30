@@ -106,6 +106,31 @@ describe("a balance that changes during its first read", () => {
     expect(reads).toHaveLength(3);
   });
 
+  it("is not read a third time when it changes again just after the first read landed", async () => {
+    await show("w1");
+    await changed("w1", 50);
+    await act(async () => {
+      reads[0].land();
+      while (client.getQueryData(keys.balance("w1")) === undefined) await Promise.resolve();
+      engine.w1 = 150;
+      send({ kind: "balances", network: "regtest", walletId: "w1", balances: null });
+    });
+    await settle();
+    expect(reads).toHaveLength(2);
+    await land(1);
+    expect(shown).toBe(150);
+  });
+
+  it("is read once more by a page with a backend of its own, as Swap's preview has", async () => {
+    backend = new Proxy(backend, {});
+    await show("w1");
+    await changed("w1", 150);
+    await land(0);
+    await land(1);
+    expect(shown).toBe(150);
+    expect(reads).toHaveLength(2);
+  });
+
   it.each([true, false])("is read again when it changes during that second read and nothing shows it (it lands before the return: %s)", async (landsFirst) => {
     await show("w1");
     await changed("w1", 50);
