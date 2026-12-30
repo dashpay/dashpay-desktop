@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NEWS_MS, SETTLE_MS, syncPercent } from "../format/sync";
+import { createElement } from "react";
+import { renderToString } from "react-dom/server";
+import { LONG_CATCH_UP_MS, NEWS_MS, SETTLE_MS, syncPercent } from "../format/sync";
 import type { SyncStatus } from "./generated/types";
-import { announceable, endSync, feedSync, rawSync, readTicket, resetSync, resetSyncProgress, shownSync, showSyncForWallet, watchSync } from "./syncDisplay";
+import { announceable, endSync, feedSync, rawSync, readTicket, resetSync, resetSyncProgress, shownSync, showSyncForWallet, useLongCatchUp, watchSync } from "./syncDisplay";
 
 const owner = {};
 const status = (caughtUp: boolean, behind = 0): SyncStatus => ({
@@ -22,6 +24,62 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
   resetSync(owner);
   vi.useRealTimers();
+});
+
+describe("a long catch-up", () => {
+  const at = (left: number, phase: "filters" | "masternodes" = "filters", caughtUp = false): SyncStatus => ({
+    ...status(caughtUp),
+    phases: [
+      { phase: "headers", currentHeight: 2_600_000, targetHeight: 2_600_000, done: true },
+      { phase, currentHeight: 2_600_000 - left, targetHeight: 2_600_000, done: false },
+    ],
+  });
+  const said = () => {
+    let said: boolean | undefined;
+    const Probe = () => ((said = useLongCatchUp(owner)), null);
+    renderToString(createElement(Probe));
+    return said;
+  };
+  const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+  it("is said once it has run for five seconds, and then to its end", () => {
+    feedSync(owner, at(5_000));
+    later(LONG_CATCH_UP_MS - 1);
+    expect(said()).toBe(false);
+    later(1);
+    expect(said()).toBe(true);
+    feedSync(owner, at(3));
+    expect(said()).toBe(true);
+    feedSync(owner, at(0, "filters", true));
+    expect(said()).toBe(false);
+    feedSync(owner, at(3));
+    later(60_000);
+    expect(said()).toBe(false);
+  });
+
+  it("is not said of a short one, nor for the masternode list, which reads 0 before it starts", () => {
+    feedSync(owner, at(4_999));
+    later(60_000);
+    expect(said()).toBe(false);
+    feedSync(owner, at(2_600_000, "masternodes"));
+    later(60_000);
+    expect(said()).toBe(false);
+  });
+
+  it("ends with the sync itself, and counts anew when that runs again", () => {
+    feedSync(owner, at(100_000));
+    later(60_000);
+    const told = vi.fn();
+    const stop = watchSync(owner, told);
+    endSync(owner);
+    stop();
+    expect(told).toHaveBeenCalled();
+    expect(said()).toBe(false);
+    feedSync(owner, at(100_000));
+    expect(said()).toBe(false);
+    later(LONG_CATCH_UP_MS);
+    expect(said()).toBe(true);
+  });
 });
 
 describe("overall sync progress", () => {

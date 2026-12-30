@@ -62,6 +62,7 @@ import { DroppedNoticeBanner } from "./DroppedNoticeBanner";
 import { KeepFileNotice } from "./KeepFileNotice";
 import { UpgradeReplayNotice } from "./UpgradeReplayNotice";
 import { HistoryGapNotice } from "./HistoryGapNotice";
+import { KeepOnScreenNotice } from "./KeepOnScreenNotice";
 import { WifiWaitNotice } from "./WifiWaitNotice";
 import { OwnAddressNotice } from "./OwnAddressNotice";
 import { ShieldedClosedNotice } from "./ShieldedClosedNotice";
@@ -1428,6 +1429,7 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
       </div>
       <div className="home-notices" data-testid="home-notices" onWheel={wheelPastNotices}>
         <WifiWaitNotice />
+        <KeepOnScreenNotice />
         <RestoredBanner />
         <RestoredStatePanel />
         <UpgradeNoticeBanner />

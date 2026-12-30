@@ -13,7 +13,7 @@ import { creditsToDuffs, earlierPaymentsInTime, fundAmount } from "./pending";
 import { withShieldedMoves } from "../history/shieldedMoves";
 import { isRestored } from "./storeOpen";
 import { askScanned } from "./walletScanned";
-import { feedSync, rawSync, readTicket, useRawSync, useShownSync } from "./syncDisplay";
+import { feedSync, rawSync, readTicket, useLongCatchUp, useRawSync, useShownSync } from "./syncDisplay";
 import { shieldedRead } from "../shielded/arrivals";
 import { applyOptimisticShielded, endShieldedRefresh, onOptimisticShieldedChange, shieldedEstimate, type ShieldedEstimate, optimisticShieldedMove, type OptimisticShieldedMove, type ShieldedRequest } from "../shielded/flow";
 import { hasPendingMove, isPendingPlatformCredit } from "../platform/move";
@@ -1066,6 +1066,15 @@ export function useNoConnection(sync: SyncStatus | null | undefined): boolean {
     return () => clearTimeout(timer);
   }, [ends]);
   return !online || (ends !== null && now >= ends);
+}
+
+/** Whether to ask for the app to stay on the screen: a phone's long catch-up runs, and gets on only there. Not while it
+ * is stuck or has no connection: staying helps neither, and Home says those itself. */
+export function useKeepOnScreen(): boolean {
+  const { raw } = useSyncStatus();
+  const long = useLongCatchUp(useBackend());
+  const offline = useNoConnection(raw);
+  return device.info.mobile && long && !raw?.stuck && !offline;
 }
 
 /** What Home's balance line needs of this wallet's sync: its catch-up, read errors whatever is
