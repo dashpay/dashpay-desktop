@@ -63,6 +63,7 @@ test("Pay loads more username results in place and keeps the form focused", asyn
   await field.fill("ma");
   await expect(page.getByTestId("contacts-network-more")).toBeVisible();
   await expect(page.getByTestId("network-row")).toHaveCount(3);
+  const searchesBefore = await page.evaluate(() => window.__dwFixture!.calls.filter((call) => call === "search_users").length);
 
   const more = page.getByTestId("contacts-network-more");
   expect(await more.evaluate((element) => {
@@ -74,6 +75,7 @@ test("Pay loads more username results in place and keeps the form focused", asyn
 
   await expect(page.getByTestId("network-row")).toHaveCount(5);
   await expect(page.getByTestId("contacts-network-more")).toHaveCount(0);
+  expect(await page.evaluate(() => window.__dwFixture!.calls.filter((call) => call === "search_users").length)).toBe(searchesBefore);
   await expect(field).toHaveValue("ma");
   await expect(amount).toHaveValue("0.01");
   await expect(field).toBeFocused();
