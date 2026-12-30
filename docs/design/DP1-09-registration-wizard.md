@@ -60,6 +60,29 @@ usernames that identity owns, and signs the DPNS transfer to this wallet's ident
   transfer key, a disabled or expired one, and one bound to another contract are each refused before anything is signed.
 - **A lost answer** is settled by a proved read of the owner, so trying again never moves a name twice.
 
+### With the Master key, from a wallet without an identity
+
+A user whose usernames sit on an identity made in another app (Dash Evo Tool) had to find Advanced, pay for an identity
+without a username, then move each username with a High or Critical key. Join DashPay now offers **Already have a
+username?** on the page itself, and so does the empty list in Settings ▸ Advanced ▸ Identities. One sheet takes the
+identity's Master key, shows its usernames, balance and highest fee, and **Bring it here** makes it this wallet's.
+
+- **The identity moves, not its contents.** One `IdentityUpdate`, signed with the pasted key, adds this wallet's six keys
+  and disables every key it had. The usernames, balance, profile, tokens and ID stay with the identity, so there is
+  nothing to transfer one by one and no state between "all there" and "all here". The considered alternative, a new
+  identity that gets the names and then the credits, takes one paid step for each name and one for the balance, needs
+  two other keys (a Master key signs no name or credit transfer), can stop halfway, and can't pay for the new identity
+  on mainnet, where registration from Platform funds is off.
+- **The identity pays**, so a wallet without any Dash can do it. The fee and its bound: `takeover_metered_bound`
+  (credit_costs.rs).
+- **The other app loses it.** The sheet says so before the move. A key that Platform once saw can't be added again, so an
+  identity taken from a wallet of this app never comes back to that wallet (`LeftWallet`).
+- **Contacts stay behind.** Their payment addresses come from the old wallet's phrase. An identity with contact requests
+  gets a warning to keep that phrase.
+- **Only without an identity.** A wallet that has one keeps "Use a private key" above.
+- **PIN step, one use, lost answer:** the wallet's keys sign for themselves, so it asks for the PIN or passphrase; the
+  pasted key is never stored; trying again after a lost answer first reads whether the identity is here already.
+
 ## The engine's states (inventory)
 
 `RegistrationStatus` (m4 §2.2, §3) gives each row's `phase`, `waiting`, `failure`, `fundsCommitted`, `holdsKey`,

@@ -92,7 +92,9 @@ mod profile;
 #[cfg(test)]
 mod profile_tests;
 mod profiles;
+mod takeover;
 mod tips;
+pub use takeover::TakeoverCheck;
 pub use tips::{TipAddresses, TipBinding, TipChange, TipKind};
 pub(crate) mod protocol;
 pub(crate) mod provenance;

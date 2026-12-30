@@ -37,6 +37,7 @@ import { paymentRequestHandlers } from "./paymentRequests";
 import { exploreHandlers } from "./explore";
 import { giftCardsHandlers } from "./giftCards";
 import { marketplaceHandlers } from "./marketplace";
+import { takeoverHandlers } from "./takeover";
 import { tokenHandlers } from "./tokens";
 import { walletConnectHandlers } from "./walletconnect";
 import { addedVoters, masternodesHandlers, staleAddedVoter } from "./masternodes";
@@ -971,6 +972,7 @@ export const HANDLERS: Handlers = {
       return dp.identities.find((i) => i.names.some((n) => n.toLowerCase() === label))?.identity ?? dp.directory.find((u) => u.username === label)?.identity ?? null;
     },
   }),
+  ...takeoverHandlers({ fail, dashpay, writeLease }),
   ...tokenHandlers({ fail, wallet, identityOf: (w, walletId, identity) => dashpay(w, walletId, identity) }),
   ...dexHandlers(send),
   ...paymentRequestHandlers(send),

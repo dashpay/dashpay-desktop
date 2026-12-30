@@ -244,6 +244,9 @@ const IMPLEMENTED: &[&str] = &[
     // Moving a username with a raw key of its old identity.
     "DashPay.old_identity_check",
     "DashPay.old_identity_transfer",
+    // Bringing an identity into the wallet with its MASTER key.
+    "DashPay.takeover_check",
+    "DashPay.take_over_identity",
     // Platform tokens.
     "DashPay.token_balances",
     "DashPay.token_history",
@@ -280,6 +283,7 @@ const FACADE: &[&str] = &[
     "registration.rs",
     "shielded.rs",
     "startup.rs",
+    "takeover.rs",
     "tips.rs",
     "tokens.rs",
     "unfinished.rs",
@@ -462,6 +466,7 @@ const NOT_FACADE: &[&str] = &[
     "startup_status.rs",
     "status.rs",
     "tokens_net.rs",
+    "takeover_tests.rs",
     "tokens_tests.rs",
     "topup.rs",
     "topup_restore_tests.rs",
@@ -1803,6 +1808,10 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
         ] {
             assert_eq!(refused.unwrap_err().code(), "invalid_argument");
         }
+        let refused = dp.take_over_identity(s(), BearerSecret::new(s()), s());
+        assert_eq!(refused.await.unwrap_err().code(), "invalid_argument");
+        let refused = dp.takeover_check(BearerSecret::new(s())).await;
+        assert_eq!(refused.unwrap_err().code(), "platform.signer_unavailable");
 
         // DP2-02's calls are implemented: an unknown wallet is refused.
         for refused in [

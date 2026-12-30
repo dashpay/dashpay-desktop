@@ -44,8 +44,11 @@ use zeroize::Zeroizing;
 
 use super::dashpay::{BearerSecret, DashPay};
 use super::errors::{NameError, PlatformError};
+use super::names::platform_wallet;
 use super::registration_flow::parse_identity;
+use crate::WalletId;
 use crate::bounded_read::{abortable, bounded, read_budget, read_handles};
+use crate::session::Manager;
 
 const DOMAIN: &str = "domain";
 /// Identities asked for one shared `ECDSA_HASH160` key.
@@ -77,10 +80,10 @@ pub enum OldIdentityCheck {
 }
 
 /// One private key, signing only as the identity key it is.
-struct RawKey {
+pub(super) struct RawKey {
     secret: Zeroizing<[u8; 32]>,
     public: [u8; 33],
-    hash: [u8; 20],
+    pub(super) hash: [u8; 20],
 }
 
 impl std::fmt::Debug for RawKey {
@@ -91,7 +94,7 @@ impl std::fmt::Debug for RawKey {
 
 impl RawKey {
     /// The key of a WIF of `network`'s kind, or of 64 hex characters.
-    fn parse(text: &str, network: Network) -> Result<Self, OldIdentityCheck> {
+    pub(super) fn parse(text: &str, network: Network) -> Result<Self, OldIdentityCheck> {
         let text = text.trim();
         let secret = if text.len() == 64 {
             let mut bytes = Zeroizing::new([0u8; 32]);
@@ -116,7 +119,7 @@ impl RawKey {
         })
     }
 
-    fn is(&self, key: &IdentityPublicKey) -> bool {
+    pub(super) fn is(&self, key: &IdentityPublicKey) -> bool {
         match key.key_type() {
             KeyType::ECDSA_SECP256K1 => key.data().as_slice() == self.public,
             KeyType::ECDSA_HASH160 => key.data().as_slice() == self.hash,
@@ -197,7 +200,7 @@ impl Signer<IdentityPublicKey> for RawKey {
 }
 
 /// What the move asks of Platform: the SDK, or a test's script.
-trait OldIdentityNet: Send + Sync {
+pub(super) trait OldIdentityNet: Send + Sync {
     /// The identities holding the key of `hash`, disabled keys included.
     fn holders(
         &self,
@@ -224,9 +227,18 @@ trait OldIdentityNet: Send + Sync {
     ) -> impl Future<Output = Result<(), PlatformError>> + Send;
 }
 
-struct SdkNet {
-    sdk: Arc<dash_sdk::Sdk>,
+pub(super) struct SdkNet {
+    pub(super) sdk: Arc<dash_sdk::Sdk>,
     wallet: Arc<PlatformWallet>,
+}
+
+impl SdkNet {
+    pub(super) async fn new(manager: &Manager, wallet: WalletId) -> Result<Self, PlatformError> {
+        Ok(Self {
+            sdk: manager.sdk_arc(),
+            wallet: platform_wallet(manager, wallet).await?,
+        })
+    }
 }
 
 impl OldIdentityNet for SdkNet {
@@ -428,7 +440,7 @@ async fn transfer(
 impl DashPay {
     /// Refuses a wallet without its seed: a name moved to its identity could
     /// not be managed from here.
-    fn holds_recipient_seed(&self) -> Result<(), PlatformError> {
+    pub(super) fn holds_recipient_seed(&self) -> Result<(), PlatformError> {
         if self.session.vault.has_wallet_secret(&self.wallet_id.0) {
             Ok(())
         } else {

@@ -199,7 +199,7 @@ export const dashpay = {
   identityOnly: {
     advanced: "Advanced",
     create: "Create an identity without a username",
-    hint: "Already own a username? Create an identity from this wallet’s recovery phrase, then transfer the username from your other wallet.",
+    hint: "Is someone transferring a username to you? Create an identity for it from this wallet’s recovery phrase.",
     source: "Pay for your identity",
     privacy: "Your identity ID is public. Paying from your Dash wallet links the payment to your identity.",
     mix: "CoinJoin makes your wallet activity harder to trace. You can mix now and come back later. Paying from your Dash wallet links the payment to your identity.",
@@ -279,6 +279,45 @@ export const dashpay = {
       unsure: "The move isn’t confirmed yet and may still go through. Wait a minute, then try again. It won’t move twice.",
       unavailable: "Couldn’t reach Dash Platform. Try again.",
       failed: "The username didn’t move. Go back and enter the key again.",
+    },
+  },
+  /** Bringing an identity made in another app into a wallet without one, with the identity's Master key: an offer on the Join
+   * page, then a sheet. The identity itself moves, with all it has: its keys are replaced with this wallet's. */
+  takeover: {
+    /** `title` is also a phone's row on the Join page. */
+    offer: {
+      title: "Already have a username?",
+      text: "Bring it here from another app, such as Dash Evo Tool.",
+      action: "Bring it here",
+    },
+    title: "Bring your username here",
+    key: {
+      text: "Paste the Master key of the identity that owns your username. You’ll see what moves before anything happens.",
+      field: "Master key",
+      /** "MASTER" as Dash Evo Tool writes it. */
+      hint: "In Dash Evo Tool, copy the private key of key 0, marked MASTER. It’s used only for this and never saved.",
+      find: "Continue",
+      finding: "Checking…",
+    },
+    review: {
+      text: "This identity moves to this wallet with its usernames, balance and profile. Its old keys stop working, so the other app can’t use it any more.",
+      contacts: "Your contacts don’t come along. Friends who already pay this identity still pay your old wallet, so keep that wallet’s recovery phrase.",
+      confirm: "Bring it here",
+      moving: "Moving…",
+    },
+    /** `{names}` are the usernames with their "@", between commas. */
+    done: {
+      title: "You’re all set",
+      names: "This wallet now has {names}.",
+      identity: "Your identity now belongs to this wallet.",
+      phrase: "This wallet’s recovery phrase restores it from now on.",
+    },
+    /** Under the key's field. */
+    problem: {
+      notMaster: "This key belongs to the identity but isn’t its Master key. Paste the Master key.",
+      keyOff: "This Master key was replaced, so it no longer works. Use the identity’s current Master key.",
+      leftWallet: "This identity was in this wallet before and moved to another one. It can’t come back here. Use a new wallet for it.",
+      tooManyKeys: "This identity has more than 10 active keys. Turn some off in the app that has it now, then try again.",
     },
   },
   /** The Join page. `amount` is an amount with its unit. */

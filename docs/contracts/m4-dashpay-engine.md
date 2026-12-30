@@ -67,6 +67,7 @@ type is `pub(crate)`.
 | `payments.rs` | DP3-01, DP3-02 | `payment_lock`, `resolve_payment_lock`, `contact_activity`, `frequent_contacts` |
 | `notifications.rs` | DP2-05 | `events`, `unread_count`, `mark_read` |
 | `profile.rs` | DP4-01, DP4-02 | `profile`, `profile_limits`, `prepare_avatar`, `avatar_upload_available`, `upload_avatar`, `update_profile`, `avatar`, `NetworkSession.load_contact_pictures`, `set_load_contact_pictures` |
+| `takeover.rs` | one step from another app | `takeover_check`, `take_over_identity` |
 | `tips.rs` | DashPay tips | `tip_addresses`, `update_tip_address`, `preview_tip_address` |
 | `credits.rs` | DP1-06, DP6-02, C6a-1 | `cost_table`, `top_up_quote`, `top_up`, `pending_top_ups`, `stuck_top_up_fundings`, `resume_top_up`, `resolve_top_up`, `withdraw_quote`, `withdraw`, `withdrawals`, `withdraw_to_platform_quote`, `withdraw_to_platform`, `top_up_from_platform_quote`, `top_up_from_platform` |
 | `payment_sync.rs` | payments that move Dash first | `NetworkSession.payment_sync`, `payment_waits`, `hold_sync`; `MoveFor`, `MovePurpose`, `PaymentSync`, `Waiting` |
@@ -1194,6 +1195,8 @@ every network: mainnet, testnet, devnet and regtest.
 | `transfer_name(identity, name, recipient, grant)` | async | Transfer a DPNS name to another identity. Resolves both identities. Charges `DOCUMENT_10K_CREDITS` against the grant's credit cap. **Implemented (#1386).** | `NameError` |
 | `old_identity_check(identity, key)` | async | What `key`, one private key (WIF or 64 hex) of an identity the wallet need not hold, can do for that identity's usernames before they move to `identity`, one of this wallet's (`identity.not_found` otherwise; `platform.signer_unavailable` for a wallet without its seed). The holder is found by the key's hash, unique keys first. The refusals are answers, not errors: `NotAKey`, `WrongNetwork`, `NoIdentity`, `SameIdentity`, `MasterKey`, `KeyCannotSign` (purpose, level, disabled, expired or bound elsewhere) and `NoUsernames`; `Ready` names the old identity and the labels it owns. The key is used for the call and never stored. Ends within 30 s (`READ_BUDGET`), else `platform.timeout`. | `NameError` |
 | `old_identity_transfer(identity, from, name, key)` | async | Transfer the DPNS name `name` to `identity`, one of this wallet's, from `from`, the identity `old_identity_check` named and the user confirmed, which signs with `key` and pays the fee. A name `from` no longer owns is `invalid_argument`, also when another identity sharing the key owns it. Takes no grant: the wallet signs and spends nothing. Refuses a wallet without its seed (`platform.signer_unavailable`), which could not manage the name. Checks the key and the owner again before signing. A failure is settled by a proved read of the owner (`platform.broadcast_unknown` when that read fails after an `internal` one), so a lost answer that executed is a success, and so is a name `identity` already owns. A read of the name that failed is `platform.unavailable`. A lock does not stop a move under way: it uses no key of the wallet. | `NameError` |
+| `takeover_check(key)` | async | What `key`, one private key (WIF or 64 hex) of an identity the wallet need not hold, can do to bring that identity into this wallet. `platform.signer_unavailable` for a wallet without its seed. The holder is found as `old_identity_check` finds it. The refusals are answers: `NotAKey`, `WrongNetwork`, `NoIdentity`, `AlreadyHere` (also after a try whose answer was lost: a MASTER key found disabled searches the phrase's identities first), `LeftWallet` (the wallet's own identity once, with its keys replaced since: Platform takes a unique key once, so it cannot come back), `NotMaster`, `KeyOff` and `TooManyKeys` (more enabled keys than Platform's 10 disabled at once). `Ready` has the labels it owns (may be none), its balance and `max_fee`, both in credits, and whether it sent contact requests, which stay with the old wallet's keys. Nothing is signed. Ends within 30 s (`READ_BUDGET`), else `platform.timeout`. | `RegistrationError` |
+| `take_over_identity(identity, key, grant)` | async | Make `identity`, which `takeover_check` named, this wallet's. One IdentityUpdate, signed with `key`, its MASTER key, adds the registration's six keys, with ids after the last it had, and disables every enabled key. Usernames, balance, profile and tokens stay with the identity, whose balance pays. `grant` is a `PlatformOp` grant of `max_credits` ≥ `max_fee`, for the new keys' proofs of possession. The new MASTER key is the one of slot 0 at the next free identity index, whatever its id, so discovery finds the identity from the phrase; the others are derived at their ids. The phrase is searched before anything is signed, and an identity already here is a success. A failure is settled by a proved read of the identity's keys (`platform.broadcast_unknown` when that read fails after an `internal` one, or when the update landed and four searches did not find the identity yet), so it can be tried again. A key that cannot do it is `invalid_argument`. | `RegistrationError` |
 
 ### 2.17 Platform tokens (`tokens.rs`; #1608)
 
@@ -3625,6 +3628,27 @@ impl DashPay {
     pub fn status(&self) -> Result<DashPayStatus, PlatformError>;
     pub fn sync_status(&self) -> Result<DashPaySyncStatus, PlatformError>;
     pub async fn sync_now(&self) -> Result<SyncPassReport, PlatformError>;
+}
+// src/platform/takeover.rs
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TakeoverCheck {
+    NotAKey,
+    WrongNetwork,
+    NoIdentity,
+    AlreadyHere { identity: String },
+    LeftWallet { identity: String },
+    NotMaster { identity: String },
+    KeyOff { identity: String },
+    TooManyKeys { identity: String },
+    Ready { identity: String, names: Vec<String>, balance: u64, max_fee: u64, has_contacts: bool },
+}
+impl<S> std::fmt::Debug for TakeoverSigner<'_, S>;
+impl<S: Signer<IdentityPublicKey>> Signer<IdentityPublicKey> for TakeoverSigner<'_, S>;
+impl TakeoverNet for SdkNet;
+impl TakeoverWallet for SessionWallet;
+impl DashPay {
+    pub async fn takeover_check(&self, key: BearerSecret) -> Result<TakeoverCheck, RegistrationError>;
+    pub async fn take_over_identity(&self, identity: String, key: BearerSecret, grant: String) -> Result<(), RegistrationError>;
 }
 // src/platform/tips.rs
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

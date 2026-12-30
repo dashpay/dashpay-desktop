@@ -5,6 +5,7 @@ import { EARLIER_STATES, saidNotArrived } from "../earlierPayment";
 import { FINISH_STATES } from "../finishReview";
 import { expectLanguagesFit, LANGS } from "../languageFit";
 import { OLD_IDENTITY_STEPS } from "../oldIdentity";
+import { TAKEOVER_STEPS } from "../takeoverSteps";
 import { expect, test, type Page } from "./base";
 import { fromMore, openPhone, settle } from "./phone";
 import { authorize, dashArrived } from "../helpers";
@@ -173,6 +174,14 @@ const SHEETS: Case[] = [
     open: async (page: Page) => {
       await fromMore(page, "profile");
       await page.getByTestId("profile-usernames-row").tap();
+      await open(page);
+    },
+  })),
+  ...Object.entries(TAKEOVER_STEPS).map(([step, open]) => ({
+    name: `takeover-${step}`,
+    scenario: "dashpay-no-identity",
+    open: async (page: Page) => {
+      await page.getByTestId("tab-contacts").tap();
       await open(page);
     },
   })),
