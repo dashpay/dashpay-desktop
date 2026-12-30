@@ -850,6 +850,14 @@ describe("fixture Shield Max with mixed coins included", () => {
       await expect(b.shieldQuote(id, { kind: "all" })).resolves.toBeTruthy();
     }
   });
+
+  it("says whether you locked the held CoinJoin coin or something unfinished holds it", async () => {
+    for (const [change, reason] of [[{ userLocked: true }, "userLocked"], [{ reserved: true }, "reserved"]] as const) {
+      const { w, b, id } = coinjoinWallet();
+      Object.assign(w.coins.find((u) => u.coinjoinRounds !== null)!, change);
+      await expect(b.shieldQuote(id, { kind: "allWithMixed" })).rejects.toMatchObject({ code: "shielded.coins_locked", data: { kind: "reason", reason } });
+    }
+  });
 });
 
 describe("fixture Core Max of coins still arriving", () => {

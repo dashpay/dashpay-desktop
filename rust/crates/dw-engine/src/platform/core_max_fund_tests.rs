@@ -16,6 +16,7 @@ fn bip44(i: u32, value: u64) -> DrainCoin {
         fully_mixed: false,
         confirmed: true,
         held: false,
+        held_reason: None,
     }
 }
 
@@ -304,6 +305,7 @@ fn core_max_fund_says_whether_the_arriving_coins_would_clear() {
     assert!(!clears(vec![bip44(0, 1_000)], vec![late(1, at(2) - 1_001)]));
     let locked = DrainCoin {
         held: true,
+        held_reason: None,
         ..late(0, 10 * at(1))
     };
     assert_eq!(

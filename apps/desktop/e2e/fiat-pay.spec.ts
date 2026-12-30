@@ -365,6 +365,7 @@ test("Send to another chain: Max shown in euros is the same exact DASH once the 
   await setPrices(page, true, "EUR");
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
+  await expect(page.getByTestId("pay-external-footer")).toBeVisible();
   await page.getByTestId("pay-max").and(page.locator(":enabled")).click();
   await expect(page.getByTestId("pay-amount")).toHaveValue(/^\d+\.\d+$/);
   const max = await page.getByTestId("pay-amount").inputValue();

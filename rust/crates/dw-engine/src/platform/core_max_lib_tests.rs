@@ -9,7 +9,7 @@ use super::super::lease::FlowOutcome;
 use super::super::lease::session_tests::{Fixture as Wallet, fixture as wallet_fixture};
 use super::*;
 use crate::WalletId;
-use crate::platform::core_max::{self, CoreCoins, MaxPlan, MaxRefusal};
+use crate::platform::core_max::{self, CoreCoins, MaxHeldReason, MaxPlan, MaxRefusal};
 use crate::platform::flows::BudgetPurpose;
 use crate::platform::platform_fund;
 use crate::platform::registration_flow::PwLib;
@@ -98,6 +98,25 @@ fn wallet_with_coins() -> Wallet {
     w.credit(0x82, COIN / 2);
     w.credit_coinjoin(0x83, COIN / 10 + 100);
     w
+}
+
+/// A denomination-sized output on an ordinary BIP44 address is held by Core
+/// Max too. This exercises the real wallet read, rather than only `coins_of`.
+#[test]
+fn read_marks_an_ordinary_bip44_denomination_as_held() {
+    let w = wallet_fixture(false);
+    let denomination = w.credit(0x84, dw_coinjoin::denoms::DENOMINATIONS[4]);
+
+    let r = read(&w);
+
+    assert_eq!(r.coins.len(), 1);
+    assert_eq!(r.coins[0].outpoint, denomination);
+    assert!(r.coins[0].held);
+    assert_eq!(r.held_reason, Some(MaxHeldReason::Denomination));
+    assert_eq!(
+        core_max::plan(r, 1, None),
+        Err(MaxRefusal::CoinsHeld(MaxHeldReason::Denomination))
+    );
 }
 
 fn read(w: &Wallet) -> CoreCoins {
@@ -526,7 +545,10 @@ fn a_held_coin_refuses_max_before_any_build() {
     let held = account_0(&w)[0].0;
     let owner = crate::send::SpendOwner::Tx(dashcore::Txid::from_byte_array([0x99; 32]));
     w.session.spends.reserve(w.wallet, owner, [held]);
-    assert_eq!(max_plan(&w, Route::Shield), Err(MaxRefusal::CoinsLocked));
+    assert_eq!(
+        max_plan(&w, Route::Shield),
+        Err(MaxRefusal::CoinsHeld(MaxHeldReason::Reserved))
+    );
     w.session.spends.release(&w.wallet, owner);
     assert!(max_plan(&w, Route::Shield).is_ok(), "released, Max runs");
 }

@@ -1608,6 +1608,19 @@ impl DashPay {
 }
 // src/platform/credits.rs
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MaxHeldReason {
+    UserLocked,
+    Dust,
+    Masternode,
+    Reserved,
+    Denomination,
+    Unavailable,
+}
+impl MaxHeldReason {
+    pub fn as_str(self) -> &'static str;
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CostTable {
     pub protocol_version: u32,
     pub contact_request: u64,
@@ -2010,6 +2023,7 @@ pub enum CreditsError {
     FundingInsufficient { needed: u64, available: u64 },
     BelowMinimum { min: u64, max: Option<CoreMaxShort> },
     CoinsLocked,
+    MaxHeld { reason: MaxHeldReason },
     TopUpPending { txid: String },
     WithdrawalOutOfRange { min: u64, max: u64 },
     WithdrawalLanded { artifact: String },
@@ -2042,6 +2056,7 @@ pub enum ShieldedError {
     FundingInsufficient { needed: u64, available: u64 },
     BelowMinimum { min: u64, max: Option<CoreMaxShort> },
     CoinsLocked,
+    MaxHeld { reason: MaxHeldReason },
     ShieldPending { txid: String },
     TooManyInputs { inputs: u64, max: u64 },
     TooManyNotes { notes: u64, max: u64, most: u64 },
@@ -3977,7 +3992,9 @@ available}` and so on); a binding forwards them as parameters, as m1's review ru
   confirmation, stay held, exceed the input cap, remain below the floor, or are in another account. With nothing
   arriving it says it has nothing to move (`left_duffs` > 0), else that the wallet has nothing to move
   (§7 items 108 and 110).
-  `credits.coins_locked` is `registration.coins_locked` for a top-up (a held-back coin
+  `credits.coins_locked` with `data.reason` (`userLocked`, `dust`, `masternode`, `reserved`, `denomination` or `unavailable`) is a
+  Core Max refused because the named kind of held coin would be selected. The same `MaxHeld` reason is carried by
+  `shielded.coins_locked`; other funding calls keep the plain code. `credits.coins_locked` is `registration.coins_locked` for a top-up (a held-back coin
   the pinned asset-lock builder would select). `credits.top_up_pending{txid}` is an earlier top-up of the identity not
   applied yet: the host offers `resume_top_up(txid)`, never a second funding; when its `PendingTopUp` is
   `consumption_unknown`, or a resume answered `ConsumptionUnknown`, also "My credits arrived" (`resolve_top_up(txid)`).

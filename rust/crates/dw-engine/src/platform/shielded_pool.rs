@@ -3250,7 +3250,7 @@ async fn shield_max_plan(
         false => Vec::new(),
     };
     if !drain.is_empty() {
-        match super::shield_drain::plan_of(&drain, pool_fee) {
+        match super::shield_drain::plan_of_max(&drain, pool_fee) {
             Ok(_) | Err(ShieldedError::TooManyInputs { .. }) => {}
             Err(refused) => return Err(refused),
         }
@@ -3342,6 +3342,7 @@ pub(super) async fn or_stuck(
         refused,
         ShieldedError::FundingInsufficient { .. }
             | ShieldedError::CoinsLocked
+            | ShieldedError::MaxHeld { .. }
             | ShieldedError::BelowMinimum { max: Some(_), .. }
     );
     if !coins || !session.leases.refresh_funding(wallet).await {
