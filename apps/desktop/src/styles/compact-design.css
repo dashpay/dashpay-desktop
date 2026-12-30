@@ -2051,8 +2051,9 @@
   margin-top: var(--dw-space-xxs);
 }
 
-/* Why an action is off: in the caption's place, wrapping rather than cut, inside the card. */
-[data-layout="compact"] .home-notice .home-notice-why {
+/* Why an action is off (in the caption's place), and a caption nothing else says the rest of: wrapping rather than
+   cut, inside the card. */
+[data-layout="compact"] .home-notice :is(.home-notice-why, .home-notice-wraps) {
   white-space: normal;
 }
 

@@ -49,7 +49,7 @@ export function KeepOnScreenNotice() {
   if (compact)
     return (
       <LeavingNotices list={LIST} rows={shown ? ROWS : []} keyOf={(row) => row} when={() => !offerWaits()}>
-        {(_, leave) => <NoticeRow leave={leave} testId={ROW} icon="sync" tone="accent" title={title} caption={text} />}
+        {(_, leave) => <NoticeRow leave={leave} testId={ROW} icon="sync" tone="accent" title={title} caption={text} captionWraps />}
       </LeavingNotices>
     );
   if (!shown) return null;

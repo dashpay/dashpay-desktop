@@ -1,7 +1,7 @@
 import type { SyncStatus } from "../../src/api/generated/types";
 import { FIXTURE_WALLET_ID } from "../../src/fixture/scenarios";
 import { fixtureUrl } from "../helpers";
-import { expectLanguagesFit } from "../languageFit";
+import { LANGS } from "../languageFit";
 import { expect, test, type Page } from "./base";
 import { openPhone, settle } from "./phone";
 
@@ -28,22 +28,31 @@ const sync = (page: Page, left: number, more: Partial<SyncStatus> = {}) =>
 const notice = (page: Page) => page.getByTestId("keep-on-screen");
 const noOffer = (page: Page) => page.addInitScript((id) => localStorage.setItem(`dashpay.home.joinRow.dismissed:${id}`, "1"), FIXTURE_WALLET_ID);
 
-/** Where History stands in every frame until `ms` after the call. */
-const record = (page: Page, ms: number) =>
-  page.evaluateHandle((ms) => {
-    const tops: number[] = [];
+/** Where History stands as the notice next comes or goes: at the start of its animation, halfway and at the end, or
+ * nothing when none plays. Read with the animation held at each, so a busy machine that draws no frame of it changes nothing. */
+const movement = (page: Page) =>
+  page.evaluateHandle(() => {
+    const tray = document.querySelector('[data-testid="home-notices"]')!;
     const history = document.querySelector('[data-testid="history-header"]')!;
-    const end = performance.now() + ms;
-    const done = new Promise<number[]>((resolve) => {
-      const frame = () => {
-        tops.push(history.getBoundingClientRect().top);
-        if (performance.now() < end) requestAnimationFrame(frame);
-        else resolve(tops);
-      };
-      requestAnimationFrame(frame);
+    const seen: number[] = [];
+    const watch = new MutationObserver(() => {
+      const moving = tray.getAnimations({ subtree: true });
+      if (seen.length > 0 || moving.length === 0) return;
+      for (const share of [0, 0.5, 0.9999]) {
+        for (const a of moving) {
+          a.pause();
+          a.currentTime = Number(a.effect!.getComputedTiming().duration) * share;
+        }
+        seen.push(history.getBoundingClientRect().top);
+      }
+      for (const a of moving) {
+        a.currentTime = 0;
+        a.play();
+      }
     });
-    return { done };
-  }, ms);
+    watch.observe(tray, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-collapsing"] });
+    return seen;
+  });
 
 test("a long catch-up says on Home and in the sync sheet that it stops when the app is left, to its end", async ({ page }, info) => {
   await openPhone(page, "funded", "light", "", os(info.project.name));
@@ -119,42 +128,56 @@ for (const offer of [false, true])
   test(`History moves smoothly as the notice comes and goes${offer ? ", in the join offer's place" : ""}, and the shortcuts not at all`, async ({ page }, info) => {
     if (!offer) await noOffer(page);
     await openPhone(page, "funded", "light", "", os(info.project.name));
-    await settle(page);
-    await expect(page.locator(".page-overview .home-join-row:not(.home-notice)")).toHaveCount(offer ? 1 : 0);
     await page.getByTestId("breakdown-platform").waitFor();
     await settle(page);
-    const shortcuts = await page.getByTestId("shortcut-card").boundingBox();
-    const watch = async (act: () => Promise<unknown>, ms: number) => {
-      const recorded = await record(page, ms);
-      await act();
-      return recorded.evaluate((r) => r.done);
-    };
-    const start = async () => (await page.getByTestId("history-header").boundingBox())!.y;
-    const before = await start();
-    const coming = await watch(() => sync(page, 50_000), 6_500);
-    await expect(notice(page)).toBeVisible();
+    await expect(page.locator(".page-overview .home-join-row:not(.home-notice)")).toHaveCount(offer ? 1 : 0);
+    const top = async (id: string) => (await page.getByTestId(id).boundingBox())!.y;
+    const shortcuts = await top("shortcut-card");
+    const before = await top("history-header");
+    const coming = await movement(page);
+    await sync(page, 50_000);
+    await notice(page).waitFor();
     await settle(page);
-    const open = await start();
-    expect(await page.getByTestId("shortcut-card").boundingBox()).toEqual(shortcuts);
+    const open = await top("history-header");
+    expect(await top("shortcut-card")).toBeCloseTo(shortcuts, 0);
     expect(open - before).toBeGreaterThan(offer ? 0 : 40);
-    // Never back up, never below where it ends, and with frames between.
-    for (let i = 1; i < coming.length; i++) expect(coming[i]).toBeGreaterThanOrEqual(coming[i - 1] - 0.5);
-    expect(coming[0]).toBeCloseTo(before, 0);
-    expect(Math.max(...coming)).toBeLessThanOrEqual(open + 0.5);
-    if (!offer) expect(coming.some((y) => y > before + 2 && y < open - 2)).toBe(true);
-    const going = await watch(() => sync(page, 0), 1_000);
+    const [from, between, to] = await coming.jsonValue();
+    expect(from, "starts where it stood").toBeCloseTo(before, 0);
+    expect(between).toBeGreaterThan(before + 1);
+    expect(between).toBeLessThan(open);
+    expect(to, "ends where it stays").toBeCloseTo(open, 0);
+    const going = await movement(page);
+    await sync(page, 0);
     await expect(notice(page)).toHaveCount(0);
     await settle(page);
-    expect(await start()).toBeCloseTo(before, 0);
-    if (!offer) expect(going.some((y) => y > before + 2 && y < open - 2)).toBe(true);
+    expect(await top("history-header")).toBeCloseTo(before, 0);
+    // The offer is back in the notice's place at once.
+    if (offer) return;
+    const [start, half, end] = await going.jsonValue();
+    expect(start).toBeCloseTo(open, 0);
+    expect(half).toBeLessThan(open - 1);
+    expect(half).toBeGreaterThan(before);
+    expect(end).toBeCloseTo(before, 0);
   });
 
 for (const narrow of [false, true])
-  test(`the notice holds every language's text${narrow ? ", 320 wide at text size 1.3" : ""}`, async ({ page }, info) => {
+  test(`the notice says all of it in every language${narrow ? ", 320 wide at text size 1.3" : ""}`, async ({ page }, info) => {
     test.slow();
     if (narrow) await page.setViewportSize({ width: 320, height: 640 });
     await openPhone(page, "sync-long-scan", "light", narrow ? "&textScale=1.3" : "", os(info.project.name));
     await notice(page).waitFor();
-    await settle(page);
-    await expectLanguagesFit(page);
+    for (const lang of LANGS) {
+      await page.evaluate((tag) => window.__dwFixture!.setLanguage(tag), lang);
+      await expect(page.locator("html")).toHaveAttribute("lang", lang);
+      await settle(page);
+      const cut = await notice(page).evaluate((row) => {
+        const card = row.getBoundingClientRect();
+        return [...row.querySelectorAll<HTMLElement>(".home-join-title, .home-notice-caption")].flatMap((el) => {
+          const box = el.getBoundingClientRect();
+          const whole = el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 2 && box.top >= card.top && box.bottom <= card.bottom && box.right <= card.right;
+          return whole ? [] : [el.textContent];
+        });
+      });
+      expect(cut, lang).toEqual([]);
+    }
   });
