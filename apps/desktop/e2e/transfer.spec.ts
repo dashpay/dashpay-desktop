@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { CORE_TO_PLATFORM_STAGES, PLATFORM_TO_CORE_STAGES, RESUME_PLATFORM_FUND_STAGES } from "../src/transfer/progress";
 import { armed, authorize, finishFromBalance, fixtureUrl, fontsReady, openTransfer, pressAsItShows, trackPageErrors } from "./helpers";
-import { amountsInClear, breakdownInPlace, callsOf, FEE_ON_NEXT_STEP, hold, lastGrant, moveProgressAt, reconciles, release, TRANSFER_STATES } from "./transfer";
+import { amountsInClear, breakdownInPlace, callsOf, FEE_IN_CLEAR, FEE_ON_NEXT_STEP, hold, lastGrant, moveProgressAt, reconciles, release, TRANSFER_STATES } from "./transfer";
 
 /** A Shielded address of the fixture's network, for Pay from Shielded. */
 const SHIELDED_TO = "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2";
@@ -35,7 +35,7 @@ test("both menus list each balance with its amount", async ({ page }) => {
 
   await page.getByTestId("transfer-to").click();
   await expect(picker).toBeVisible();
-  for (const pool of ["shielded", "platform", "mixing"]) {
+  for (const pool of ["shielded", "platform"]) {
     await expect(picker.getByTestId(`transfer-picker-${pool}`).locator(".transfer-end-balance")).toContainText(/\d.*tDASH/);
   }
   // #2266: a move to Platform never reads as an identity top-up: its option is its name and balance only.
@@ -541,10 +541,29 @@ test.describe("Transfer quotes", () => {
     expect(await callsOf(page, "platform_fund_quote")).toBe(1);
   });
 
-  test("discreet mode: no amount shows in clear on any route, Max's fill and the whole balance included", async ({ page }) => {
+  test("discreet mode keeps typed amounts and fees readable, but masks Max until review", async ({ page }) => {
     await open(page, "funded");
     await page.getByTestId("toolbar-discreet").click();
-    for (const route of ["coreToShielded", "coreToPlatform", "shieldedToCore", "platformToShielded", "platformToCore"] as const) {
+
+    await openTransfer(page, "coreToShielded");
+    await page.getByTestId("transfer-amount").fill("0.01");
+    await expect(page.getByTestId("transfer-amount")).toHaveValue("0.01");
+    await expect(page.getByTestId("transfer-fee")).not.toContainText("#");
+    await expect(page.getByTestId("transfer-to")).toContainText("+0.00");
+    await page.getByTestId("transfer-amount").clear();
+    await page.getByTestId("transfer-max").click();
+    await expect(page.getByTestId("transfer-amount")).toHaveValue(/^[#.,]+$/);
+    await expect(page.getByTestId("transfer-fee")).toHaveText(/Fee about [^#]+ · You receive about #\.##/);
+    await expect(page.getByTestId("transfer-to")).toContainText("+#.##");
+    expect(await amountsInClear(page, FEE_IN_CLEAR)).toEqual([]);
+    await page.getByTestId("transfer-continue").click();
+    await expect(page.getByTestId("shielded-quote")).toContainText(/\d[.,]\d/);
+    await expect(page.getByTestId("shielded-quote")).not.toContainText("#.##");
+    await page.getByTestId("shielded-back").click();
+    await page.getByTestId("transfer-cancel").click();
+    await expect(page.getByTestId("transfer-sheet")).toHaveCount(0);
+
+    for (const route of ["coreToPlatform", "shieldedToCore", "platformToShielded", "platformToCore"] as const) {
       await openTransfer(page, route);
       if (route === "platformToCore") await expect(page.getByTestId("transfer-fee")).toHaveText(/^Fee about /);
       else {
@@ -552,7 +571,7 @@ test.describe("Transfer quotes", () => {
         await expect(page.getByTestId("transfer-continue")).toBeEnabled();
         await expect(page.getByTestId("transfer-amount")).toHaveValue(/^[#.,]+$/);
       }
-      expect(await amountsInClear(page), route).toEqual([]);
+      expect(await amountsInClear(page, FEE_IN_CLEAR), route).toEqual([]);
       await page.getByTestId("transfer-cancel").click();
       await expect(page.getByTestId("transfer-sheet")).toHaveCount(0);
     }
@@ -796,13 +815,43 @@ test("Transfer lists CoinJoin as a separate source and reviews its move to Core"
   await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-step", "confirm");
 });
 
-test("Transfer cannot start mixing until CoinJoin is enabled", async ({ page }) => {
+test("Transfer does not offer Mixing while CoinJoin is disabled", async ({ page }) => {
   await open(page, "funded");
-  await openTransfer(page, "coreToMixing");
-  await page.getByTestId("mix-amount-amount").fill("1.5");
-  await expect(page.getByTestId("mix-amount-line")).toHaveText("CoinJoin is turned off in Settings ▸ CoinJoin.");
-  await expect(page.getByTestId("mix-amount-start")).toBeDisabled();
+  await page.getByTestId("shortcut-transfer").click();
+  await page.getByTestId("transfer-body").waitFor();
+  await page.getByTestId("transfer-to").click();
+  await expect(page.getByTestId("transfer-picker-mixing")).toHaveCount(0);
+  await expect(page.getByTestId("transfer-picker-shielded").or(page.getByTestId("transfer-picker-platform")).first()).toBeVisible();
   expect(await callsOf(page, "start_mixing")).toBe(0);
+});
+
+async function turnCoinJoinOff(page: Page) {
+  await page.evaluate(async () => {
+    const f = window.__dwFixture!;
+    const w = window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, args: unknown) => Promise<unknown> } };
+    await w.__TAURI_INTERNALS__.invoke("set_coinjoin_settings", { settings: { ...f.world.coinjoin.settings, enabled: false } });
+    f.emit({ kind: "eventsOverflowed" });
+  });
+}
+
+test("turning CoinJoin off while Transfer is on Mixing moves to Shielded", async ({ page }) => {
+  await open(page, "coinjoin-enabled");
+  await openTransfer(page, "coreToMixing");
+  await expect(page.getByTestId("mix-amount-amount")).toBeVisible();
+  await turnCoinJoinOff(page);
+  await expect(page.getByTestId("transfer-body")).toHaveAttribute("data-route", "coreToShielded");
+  await expect(page.getByTestId("transfer-sheet")).toBeVisible();
+});
+
+test("turning CoinJoin off after Transfer closes leaves Home up", async ({ page }) => {
+  const errors = await open(page, "coinjoin-enabled");
+  await openTransfer(page, "coreToMixing");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("transfer-sheet")).toHaveCount(0);
+  await turnCoinJoinOff(page);
+  await expect(page.getByTestId("hero")).toBeVisible();
+  await expect(page.getByTestId("transfer-sheet")).toHaveCount(0);
+  expect(errors).toEqual([]);
 });
 
 test("Transfer mixes an amount: Dash wallet to Mixing sets the default target to the amount and starts mixing", async ({ page }) => {

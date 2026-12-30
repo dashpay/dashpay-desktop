@@ -74,7 +74,7 @@ import {
   withMixedPools,
 } from "../transfer/model";
 import { MIX_AMOUNT_COPY, mixCore } from "../coinjoin/mixAmount";
-import { useCoinJoinStatus, useMixingAction } from "../coinjoin/queries";
+import { useCoinJoinSettings, useCoinJoinStatus, useMixingAction } from "../coinjoin/queries";
 import { moveMixedFor, moveShieldWait, returnToCoreFor } from "../coinjoin/move";
 import { MixAmountForm } from "./coinjoin/MixAmountForm";
 import { MoveMixedSheet } from "./coinjoin/MoveMixedSheet";
@@ -88,9 +88,10 @@ import { platformHoldText } from "../api/platformHold";
 import { RescanHoldAction } from "./RescanHoldAction";
 
 /** The balances the sheet shows and checks, from the reads Home's cards use. */
-export function useTransferPools(walletId: string, network: NetworkInfo, hold: ReturnType<typeof usePlatformHold>): Pools {
+export function useTransferPools(walletId: string, network: NetworkInfo, hold: ReturnType<typeof usePlatformHold>, keepMixing = false): Pools {
   const spendable = usePlainSpendable(walletId);
   const coins = useUtxos(walletId, true);
+  const coinjoinSettingsRead = useCoinJoinSettings();
   const coinjoin = useCoinJoinStatus(walletId).data;
   const statusRead = useShieldedStatus(walletId);
   const status = statusRead.isError ? null : statusRead.data;
@@ -130,7 +131,7 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
       mixing: !!coinjoin && coinjoin.state !== "idle",
     } : undefined,
     mixing: { duffs: typeof split?.mixing === "number" ? split.mixing : 0 },
-    toMixing: !phone || asked,
+    toMixing: transferToMixing(phone, asked, coinjoinSettingsRead, keepMixing),
     shielded: status ? { active: status.active, syncing: shieldedSyncing(status), wait: shieldedWait(status), duffs: shieldedDuffs(status), spendsOff: shieldedSpendsOff(status) } : status,
     shieldedMost: { core: mostCore.data === undefined ? undefined : shieldedMostShort(mostCore.data, false), platform: mostPlatform.data === undefined ? undefined : shieldedMostShort(mostPlatform.data, false) },
     shieldedRest: { core: shieldedMostRest(mostCore.data), platform: shieldedMostRest(mostPlatform.data) },
@@ -152,11 +153,24 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
   };
 }
 
+export function transferToMixing(phone: boolean, asked: boolean, read: { data?: { enabled: boolean }; isError: boolean }, keepMixing = false): boolean | undefined {
+  if (phone && !asked && !keepMixing) return false;
+  if (read.data) return read.data.enabled;
+  return undefined;
+}
+
 /** An amount in the display unit to the duff, masked in discreet mode. */
 function useAmount(network: NetworkInfo) {
   const shown = useDisplay(network);
   const discreet = useUi((s) => s.discreet);
   return (duffs: number) => (discreet ? shown.masked() : `${shown.exact(duffs)} ${shown.name}`);
+}
+
+/** A transaction amount chosen by the user. Discreet mode hides wallet-held balances, while the
+ * amount, fee and result of an action remain visible for its confirmation. */
+function useTransactionAmount(network: NetworkInfo) {
+  const shown = useDisplay(network);
+  return (duffs: number) => shown.briefWithUnit(duffs);
 }
 
 /** The ends' balances, in the short form, as Home shows them. */
@@ -203,7 +217,7 @@ function RunningLines({ t, here }: { t: TransferModel; here: RouteId | null }) {
 const endBalance = (pool: Pool, pools: Pools) => (pool === "core" ? pools.core : balanceOf(pool, pools));
 
 
-function End({ t, end, pools, fmt, receive = null }: { t: TransferModel; end: "from" | "to"; pools: Pools; fmt: (d: number) => string; receive?: number | null }) {
+function End({ t, end, pools, fmt, transactionFmt, receive = null }: { t: TransferModel; end: "from" | "to"; pools: Pools; fmt: (d: number) => string; transactionFmt: (d: number) => string; receive?: number | null }) {
   const tr = useT();
   const pickerId = useId();
   const anchor = useRef<HTMLDivElement>(null);
@@ -225,10 +239,10 @@ function End({ t, end, pools, fmt, receive = null }: { t: TransferModel; end: "f
   const gap = end !== "from" || pool !== "core" ? null : pools.coreGapText ?? null;
   // To's second line is what arrives once an amount is typed, and the pool's own balance until then: two lines in
   // both states, so nothing moves and the row's words stay centred on its label.
-  const shown = end === "to" && receive !== null ? `+${fmt(receive)}` : balance === null ? T.unknownBalance : fmt(balance);
+  const shown = end === "to" && receive !== null ? `+${transactionFmt(receive)}` : balance === null ? T.unknownBalance : fmt(balance);
   const keypad = useKeypad();
   const keepsKeypad = useKeepsKeypad();
-  const options = listedPools(pools, end, t.from, compact, pools.toMixing !== false).map((p): DropdownOption<Pool> => {
+  const options = listedPools(pools, end, t.from, compact, pools.toMixing === true).map((p): DropdownOption<Pool> => {
     const amount = endBalance(p, pools);
     return {
       value: p,
@@ -375,7 +389,7 @@ function Picker({ t, end, pools, fmt, id }: { t: TransferModel; end: "from" | "t
   useMeasure(measure, list);
   return (
     <ul ref={list} className="transfer-picker" id={id} data-testid="transfer-picker" aria-label={T.pick[end]}>
-      {listedPools(pools, end, t.from).map((pool) => {
+      {listedPools(pools, end, t.from, false, pools.toMixing === true).map((pool) => {
         // Each balance with its amount, in both lists.
         const amount = endBalance(pool, pools);
         return (
@@ -399,14 +413,20 @@ function Picker({ t, end, pools, fmt, id }: { t: TransferModel; end: "from" | "t
   );
 }
 
-export function TransferEndpoints({ t, pools, fmt, receive }: { t: TransferModel; pools: Pools; fmt: (d: number) => string; receive: number | null }) {
+export function TransferEndpoints({ t, pools, fmt, transactionFmt = fmt, maskedTransactionFmt = transactionFmt, discreet = false, receive }: { t: TransferModel; pools: Pools; fmt: (d: number) => string; transactionFmt?: (d: number) => string; maskedTransactionFmt?: (d: number) => string; discreet?: boolean; receive: number | null }) {
+  useModel(t);
+  const mix = useModel(t.flows.mix);
+  const route = t.route;
+  const amountRoute = route !== null && route !== "unsupported" && route !== "platformToCore" && route !== "coreToMixing" ? route as AmountRouteId : null;
+  const maxHidden = discreet && route !== null && route !== "unsupported" && (route === "platformToCore" || (route === "coreToMixing" && mix.text !== "" && mix.maxText === mix.text) || (amountRoute !== null && t.maskText[amountRoute] !== undefined));
+  const shownTransactionFmt = maxHidden ? maskedTransactionFmt : transactionFmt;
   return (
     <div className="transfer-ends">
-      <End t={t} end="from" pools={pools} fmt={fmt} />
+      <End t={t} end="from" pools={pools} fmt={fmt} transactionFmt={shownTransactionFmt} />
       <button type="button" className="transfer-swap" data-testid="transfer-swap" aria-label={T.swap} title={T.swap} disabled={!canSwap(t.from, t.to, t.mainnet) || !offeredAsSource(t.to, pools)} onClick={() => t.swap()}>
         <Icon id="transfer" size={20} />
       </button>
-      <End t={t} end="to" pools={pools} fmt={fmt} receive={receive} />
+      <End t={t} end="to" pools={pools} fmt={fmt} transactionFmt={shownTransactionFmt} receive={receive} />
     </div>
   );
 }
@@ -678,6 +698,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
   const phone = useCompact();
   const shown = useDisplay(network);
   const fmt = useAmount(network);
+  const transactionFmt = useTransactionAmount(network);
   const flow = t.flowOf(route);
   useModel(flow);
   const line = useModel(t.lineOf(route));
@@ -687,7 +708,8 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
   const fiat = useFiat();
   const own = t.begunRoute === route;
   const text = own ? flow.text : "";
-  // Max's figure is the pool's balance: in discreet mode it shows masked until it is typed over.
+  // Pool limits remain masked in discreet mode. A Max-filled amount is the source balance, so it stays masked
+  // until the user edits it or reaches the review step.
   const mask = shown.masked();
   const hidden = discreet && text !== "" && t.maskText[route] === text;
   const amount = useParsed(text, network);
@@ -740,23 +762,27 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
       ? tr("transfer.includeMixedMaxOnly", { amount: briefly(bound - mixedMovable) })
       : null;
   const maxRefused = line.state.kind === "refused" && (line.state.whole === true || coreMax);
+  const fromMax = hidden || maxRefused || (line.state.kind === "refused" && line.state.max);
+  const masks = discreet ? { balance: mask, needed: fromMax ? mask : undefined } : {};
+  const credits = (c: string) => shown.withUnit(creditsToDuffs(c));
   const refusal =
     line.state.kind !== "refused"
       ? null
       : (platformHoldText(line.state.error, false) ??
         (route === "coreToPlatform"
-          ? fundErrorText(line.state.error, (c) => fmt(creditsToDuffs(c)), fmt, { request: maxRefused ? { kind: "add", duffs: 0, all: true } : null, pending })
+          ? fundErrorText(line.state.error, credits, shown.withUnit, { request: maxRefused ? { kind: "add", duffs: 0, all: true } : null, pending }, masks)
           : route === "platformToShielded"
-          ? platformShieldErrorText(line.state.error, (c) => fmt(creditsToDuffs(c)), platformActivity)
-          : shieldedErrorText(line.state.error, (c) => fmt(creditsToDuffs(c)), fmt, route === "coreToShielded" ? "add" : "out", shieldedWait(status), maxRefused, shieldedSpendsOff(status), shown.phone)));
+          ? platformShieldErrorText(line.state.error, credits, platformActivity, masks)
+          : shieldedErrorText(line.state.error, credits, shown.withUnit, route === "coreToShielded" ? "add" : "out", shieldedWait(status), maxRefused, shieldedSpendsOff(status), shown.phone, masks)));
   // What arrives reads as the balances do; a phone says the fee in money.
   const fee = QUOTE_ON_CONTINUE.has(route)
     ? T.feeOnNextStep
     : shown.phone
-      ? feeText(route, line.state, briefly, (duffs) =>
-        discreet ? shown.masked() : route === "platformToShielded" ? phoneFeeAtMost(duffs, shown) : phoneFee(duffs, shown, fiat.text),
+      ? feeText(route, line.state, transactionFmt, (duffs) =>
+        route === "platformToShielded" ? phoneFeeAtMost(duffs, shown) : phoneFee(duffs, shown, fiat.text),
+        hidden ? () => mask : transactionFmt,
       )
-      : feeText(route, line.state, briefly);
+      : feeText(route, line.state, transactionFmt, undefined, hidden ? () => mask : transactionFmt);
   // A refusal of this very amount: Continue would only meet it again.
   const refusedHere = line.state.kind === "refused" && line.state.amount === amount;
   const ready = !blocked && amount != null && amountProblem === null && mixedProblem === null && !refusedHere;
@@ -841,7 +867,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
             aria-describedby={why ? `${id}-why ${id}-fee` : `${id}-fee`}
             onFocus={(e) => hidden && e.target.select()}
             onValue={(next) => {
-              if (line.maxing) line.set(null);
+              if (line.maxing || hidden) line.set(null);
               line.clearWholeRefusal();
               t.edited(route);
               flow.setText(hidden ? next.split(mask).join("") : next);
@@ -865,7 +891,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
           {T.max}<span className="spinner" aria-hidden="true" style={{ visibility: line.maxing ? "visible" : "hidden" }} />
         </DashButton>
         <CompactOnly>
-          <FiatLine fiat={fiat} duffs={amount ?? 0} hidden={discreet} className="transfer-fiat ph-amount-sub" testId="transfer-amount-fiat" />
+          <FiatLine fiat={fiat} duffs={amount ?? 0} hidden={hidden} className="transfer-fiat ph-amount-sub" testId="transfer-amount-fiat" />
         </CompactOnly>
       </div>
       {isCoreRoute(route) && (pools.mixed?.movable ?? 0) > 0 && (
@@ -922,7 +948,7 @@ function WholeBalanceForm({ t, pools, why, network, walletId }: { t: TransferMod
   const id = useId();
   const shown = useDisplay(network);
   const fmt = useAmount(network);
-  const briefly = useBalanceAmount(network);
+  const transactionFmt = useTransactionAmount(network);
   const move = useModel(t.flows.move);
   const discreet = useUi((s) => s.discreet);
   const activity = usePlatformActivity(walletId);
@@ -935,8 +961,8 @@ function WholeBalanceForm({ t, pools, why, network, walletId }: { t: TransferMod
   // up to what leaves. A phone says only the fee, in money, as the amount routes do: To says what arrives.
   const moveFeeLine = (quoted: NonNullable<typeof q>) => {
     const fees = BigInt(quoted.credits) - BigInt(quoted.withdrawalCredits) > BigInt(quoted.feeCredits) ? moveReviewRows(quoted).fees : moveFeeEstimate(quoted);
-    if (shown.phone) return T.feePhone(discreet ? shown.masked() : phoneFee(creditsToDuffs(fees), shown, fiat.text));
-    return T.fee(briefly(creditsToDuffs(fees)), briefly(quoted.expectedDuffs));
+    if (shown.phone) return T.feePhone(phoneFee(creditsToDuffs(fees), shown, fiat.text));
+    return T.fee(transactionFmt(creditsToDuffs(fees)), discreet ? shown.masked() : transactionFmt(quoted.expectedDuffs));
   };
   const movable = pools.platform?.duffs ?? null;
   const refusal = quote.isError ? (platformHoldText(quote.error, false) ?? moveErrorText(quote.error, credits, activity.data)) : null;
@@ -1040,6 +1066,9 @@ function useTransferReceive(t: TransferModel, route: RouteId | "unsupported" | n
 
 function TransferForm({ t, pools, network, walletId, status }: { t: TransferModel; pools: Pools; network: NetworkInfo; walletId: string; status: ShieldedStatus | null }) {
   const balanceFmt = useBalanceAmount(network);
+  const transactionFmt = useTransactionAmount(network);
+  const shown = useDisplay(network);
+  const discreet = useUi((s) => s.discreet);
   const compact = useCompact();
   const tr = useT();
   const keyless = useKeyless(walletId);
@@ -1080,7 +1109,7 @@ function TransferForm({ t, pools, network, walletId, status }: { t: TransferMode
   const shownPools = route && route !== "unsupported" && isCoreRoute(route) ? withMixedPools(pools, t.includeMixed) : pools;
   return (
     <>
-      <TransferEndpoints t={t} pools={shownPools} fmt={balanceFmt} receive={receive} />
+      <TransferEndpoints t={t} pools={shownPools} fmt={balanceFmt} transactionFmt={transactionFmt} maskedTransactionFmt={() => shown.masked()} discreet={discreet} receive={receive} />
       {/* What is in CoinJoin, beside the action that frees it in place (free coins: From becomes Mixed). */}
       {compact && t.from === "core" && shownPools.coreGapCoinJoin && <CoinJoinFree text={shownPools.coreGapCoinJoin} onFree={keyless ? null : free.run} testId="transfer-coinjoin-free" />}
       {t.from === "mixed" ? (
@@ -1260,13 +1289,13 @@ function Steps({ t, route, walletId, network, status, block }: { t: TransferMode
     case "coreToShielded":
     case "shieldedToCore":
     case "shieldedToPlatform":
-      return <ShieldedBody flow={t.flows.shielded} walletId={walletId} network={network} status={status} />;
+      return <ShieldedBody hideNeeded={t.maskText[route] === t.flows.shielded.text} flow={t.flows.shielded} walletId={walletId} network={network} status={status} />;
     case "coreToPlatform":
-      return <FundBody flow={t.flows.fund} walletId={walletId} network={network} />;
+      return <FundBody fromMax={t.maskText[route] === t.flows.fund.text} flow={t.flows.fund} walletId={walletId} network={network} />;
     case "platformToCore":
       return <MoveBody flow={t.flows.move} walletId={walletId} network={network} block={block} />;
     case "platformToShielded":
-      return <PlatformShieldBody flow={t.flows.platformShield} walletId={walletId} network={network} />;
+      return <PlatformShieldBody fromMax={t.maskText[route] === t.flows.platformShield.text} flow={t.flows.platformShield} walletId={walletId} network={network} />;
     case "coreToMixing":
       return null;
   }
@@ -1361,12 +1390,18 @@ export function TransferSheet({ walletId, network }: { walletId: string; network
   useModel(platformShield);
   const mixing = useModel(t.flows.mix).busy;
   const hold = usePlatformHold(walletId, move);
-  const pools = useTransferPools(walletId, network, hold);
+  const pools = useTransferPools(walletId, network, hold, t.open && t.route === "coreToMixing");
   const status = useShieldedStatus(walletId).data ?? null;
   const { block } = hold;
   const defaultHere = defaultRoute(pools);
   const mainnet = network.kind === "mainnet";
   useEffect(() => t.setMainnet(mainnet), [t, mainnet]);
+  // A remembered or direct Mixing route can outlive the setting that made it available. Once the
+  // setting read is definite, leave that vanished destination before rendering its form.
+  useLayoutEffect(() => {
+    if (pools.toMixing !== false || t.route !== "coreToMixing" || t.flows.mix.busy) return;
+    t.leaveMixing(pools);
+  }, [pools, t, t.flows.mix.busy, t.route]);
   // Before the sheet is painted: with the balances read, it opens on the route's form, not the loading line.
   useLayoutEffect(() => t.settleDefault(defaultHere), [t, t.awaitingDefault, defaultHere]);
   // After a pick the picked item is gone: focus goes to the amount when the route can run, else back

@@ -808,6 +808,16 @@ fn copy_private(from: &Path, to: &Path) {
     }
 }
 
+/// Paths under the data root as the releases' answers, recorded on Unix, have them.
+fn unix_paths(value: &mut Value) {
+    match value {
+        Value::String(s) if s.starts_with("$DATA_ROOT") => *s = s.replace('\\', "/"),
+        Value::Array(items) => items.iter_mut().for_each(unix_paths),
+        Value::Object(fields) => fields.values_mut().for_each(unix_paths),
+        _ => {}
+    }
+}
+
 fn read_json(path: &Path) -> Value {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
@@ -1312,7 +1322,11 @@ fn child(dir: &Path) {
             match call(cmd, c["args"].clone()) {
                 Ok(result) => {
                     let text = result.to_string().replace(root_text, "$DATA_ROOT");
-                    json!({ "cmd": cmd, "args": c["args"], "result": serde_json::from_str::<Value>(&text).unwrap() })
+                    let mut result = serde_json::from_str::<Value>(&text).unwrap();
+                    if cfg!(windows) {
+                        unix_paths(&mut result);
+                    }
+                    json!({ "cmd": cmd, "args": c["args"], "result": result })
                 }
                 Err(error) => json!({ "cmd": cmd, "args": c["args"], "error": error }),
             }

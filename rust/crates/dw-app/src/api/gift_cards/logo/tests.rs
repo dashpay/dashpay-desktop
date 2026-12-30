@@ -276,6 +276,7 @@ async fn logo_sources_load_once_until_the_catalog_changes() {
     assert_eq!(loads.load(Ordering::SeqCst), 2, "a failed load waits before it is tried again");
 }
 
+#[cfg_attr(windows, ignore = "dw_fs::PrivateCacheDir is Unix-only: Windows keeps logos in memory")]
 #[tokio::test]
 async fn disk_cache_reuses_downloaded_logos_across_restarts() {
     let root = dw_testutil::private_tempdir();
@@ -384,4 +385,27 @@ fn ctx_logo_host_allows_only_https_s3_bucket() {
     assert!(CTX.parse("https://ctx-spend.s3.us-west-2.amazonaws.com/0/abc123").is_some());
     assert!(CTX.parse("http://ctx-spend.s3.us-west-2.amazonaws.com/0/abc123").is_none());
     assert!(CTX.parse("https://evil.example/0/abc123").is_none());
+}
+
+#[tokio::test]
+async fn a_logo_is_found_on_disk_by_the_address_an_order_kept_without_the_network() {
+    let root = dw_testutil::private_tempdir();
+    let cache_dir = root.path().join("gift-card-logos");
+    let body = picture(48, 48, ImageFormat::Png);
+    let server = serve(png_head(body.len()), body);
+    let url = Url::parse(&format!("{}/image/45.png", server.base)).unwrap();
+
+    let first_run = Logos::new(server.host);
+    assert_eq!(first_run.address("45"), None);
+    first_run.remember(HashMap::from([("45".to_owned(), url)]));
+    let kept = first_run.address("45").unwrap();
+    assert_eq!(first_run.on_disk(&kept, &cache_dir).await, None, "not downloaded yet, and never from here");
+    assert_eq!(server.hits.load(Ordering::SeqCst), 0);
+    let shown = first_run.logo_cached(&client(), "45", Some(&cache_dir), || true).await;
+    assert!(shown.is_some());
+
+    let after_restart = Logos::new(server.host);
+    assert_eq!(after_restart.on_disk(&kept, &cache_dir).await, shown);
+    assert_eq!(after_restart.on_disk("https://elsewhere.example/image/45.png", &cache_dir).await, None);
+    assert_eq!(server.hits.load(Ordering::SeqCst), 1);
 }

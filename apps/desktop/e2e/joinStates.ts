@@ -44,6 +44,24 @@ async function payAfterAnotherDevice(page: Page) {
 }
 
 export const JOIN_STATES: Record<string, { scenario: string; extra?: string; go: (page: Page) => Promise<unknown> }> = {
+  "join-mixed": {
+    scenario: "empty-activity",
+    go: async (page) => {
+      await join(page);
+      await page.getByTestId("join-shortfall").waitFor();
+      await setDash(page, 10_000_100, "spendable", "mixed");
+      await page.getByTestId("join-move").waitFor();
+    },
+  },
+  "join-mixed-short": {
+    scenario: "empty-activity",
+    go: async (page) => {
+      await join(page);
+      await page.getByTestId("join-shortfall").waitFor();
+      await setDash(page, 1_000_010, "spendable", "mixed");
+      await expect(page.getByTestId("join-shortfall")).toContainText("Only unmixed Dash");
+    },
+  },
   "join-short": { scenario: "empty-activity", go: line(/^Add about 0\.031 tDASH to/, 0) },
   "join-short-of-some": { scenario: "empty-activity", go: line(/^Add about 0\.016 tDASH more/, 1_500_000) },
   "join-short-hidden": {

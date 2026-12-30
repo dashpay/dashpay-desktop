@@ -42,6 +42,7 @@ import {
 import { platformAmount } from "../../dashpay/profile";
 import { identityShortfall } from "../../dashpay/topup";
 import { useDisplay } from "../../format/display";
+import { useUi } from "../../app/ui";
 import { shortId } from "../../contacts/model";
 import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
@@ -207,6 +208,8 @@ function SheetStep({ flow, network }: { flow: ConnectFlow; network: NetworkInfo 
   const backend = useBackend();
   const shown = useDisplay(network);
   const amount = (duffs: number) => `${shown.exact(duffs)} ${shown.name}`;
+  const discreet = useUi((s) => s.discreet);
+  const balance = discreet ? shown.masked : amount;
   const id = useId();
   const keysFirst = useKeysFirst(flow.walletId);
   const sheet = flow.sheet!;
@@ -356,7 +359,7 @@ function SheetStep({ flow, network }: { flow: ConnectFlow; network: NetworkInfo 
       {flow.quoteError !== null ? (
         <div className="connect-quote-problem">
           <p className="form-problem" role="alert" data-testid="connect-quote-error">
-            {connectErrorText(flow.quoteError, network.dirName, amount)}
+            {connectErrorText(flow.quoteError, network.dirName, balance)}
           </p>
           {flow.quote === null && (
             <DashButton variant="tintedBlue" size="small" type="button" data-testid="connect-quote-retry" disabled={flow.busy} onClick={() => flow.retryQuote()}>
@@ -425,6 +428,8 @@ function Body({ flow, network, walletConnect }: { flow: ConnectFlow; network: Ne
   const t = useT();
   const shown = useDisplay(network);
   const amount = (duffs: number) => `${shown.exact(duffs)} ${shown.name}`;
+  const discreet = useUi((s) => s.discreet);
+  const balance = discreet ? shown.masked : amount;
   const returnFailed = flow.returnFailed && flow.returnsTo !== null && (
     <p className="form-problem" role="alert" data-testid="connect-return-failed">
       {t("dashpay.connect.err.returnFailed", { host: flow.returnsTo })}
@@ -442,7 +447,7 @@ function Body({ flow, network, walletConnect }: { flow: ConnectFlow; network: Ne
       return (
         <>
           <p className="form-problem" role="alert" data-testid="connect-refusal">
-            {connectErrorText(flow.error, network.dirName, amount)}
+            {connectErrorText(flow.error, network.dirName, balance)}
           </p>
           {!walletConnect && returnFailed}
           <EndActions flow={flow} walletConnect={walletConnect} noReturn={hasCode(flow.error, "connect.answered")} />

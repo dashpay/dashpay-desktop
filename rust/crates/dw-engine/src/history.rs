@@ -606,10 +606,12 @@ impl TxEntry {
     /// while the transaction is in no block and not InstantSend-locked
     /// (`status_of`'s `Abandoned`; a lock outranks the abandon).
     pub(crate) fn is_abandoned(&self) -> bool {
-        self.abandoned
-            && self.context.block_info().is_none()
-            && !self.instant_locked
-            && !matches!(self.context, TransactionContext::InstantSend(_))
+        self.abandoned && !self.network_has()
+    }
+
+    /// Whether it is in a block or InstantSend-locked: no abandon stands then.
+    pub(crate) fn network_has(&self) -> bool {
+        self.context.block_info().is_some() || instant_locked(self)
     }
 
     /// How far it is from its ChainLock, for Repair
@@ -1880,9 +1882,9 @@ pub(crate) struct WalletHistory {
     spends_cut: Option<u32>,
     /// How often this history was told that blocks were replaced.
     pub(crate) replacements: u64,
-    /// The payments of [`Self::claimed`] a block has held since: key-wallet has
-    /// their coins as spent there, and gives them back only to a new start.
-    claims_mined: HashSet<Txid>,
+    /// The coins of [`Self::claimed`] a block has spent since: key-wallet has them as spent
+    /// there, and gives them back only to a new start.
+    claims_ended: HashSet<OutPoint>,
     /// Of [`Self::fork_replaced`], the records the load took out of their
     /// block, with the context they were stored with and whether they were
     /// InstantSend-locked before their mark.
@@ -2057,9 +2059,8 @@ impl WalletHistory {
         for spend in spends {
             // Another's spend of such a payment's coin speaks against it.
             let of_ours = coins.contains(&spend.outpoint);
-            // Key-wallet keeps a claim on it for good, whoever spent it.
-            if let Some(claimant) = self.claimed.get(&spend.outpoint) {
-                self.claims_mined.extend([*claimant, spend.spender_txid]);
+            if self.claimed.contains_key(&spend.outpoint) {
+                self.claims_ended.insert(spend.outpoint);
             }
             // Until the history is loaded, any of them can be of a payment it holds.
             if of_ours || !self.loaded {
@@ -2212,6 +2213,20 @@ impl WalletHistory {
         std::borrow::Cow::Owned(txs)
     }
 
+    /// Whether, as things are now, the payment `txid` of `coins` is abandoned, in a block, or
+    /// has lost one of them to a payment in a block or with an InstantSend lock that is known
+    /// to be right.
+    pub(crate) fn is_over(&self, txid: &Txid, coins: &BTreeSet<OutPoint>) -> bool {
+        let its = self.txs.get(txid);
+        its.is_some_and(|e| e.is_abandoned() || e.context.block_info().is_some())
+            || (self.txs.iter())
+                .filter(|(t, e)| *t != txid && e.network_has())
+                .filter(|(t, e)| {
+                    e.context.block_info().is_some() || !self.fork_unverified.contains(*t)
+                })
+                .any(|(_, e)| (e.tx.input.iter()).any(|i| coins.contains(&i.previous_output)))
+    }
+
     /// Whether [`Self::mined_by_spends`] put the payment `txid` in its block.
     pub(crate) fn in_a_spent_block(&self, txid: &Txid) -> bool {
         self.in_spent_blocks.contains_key(txid)
@@ -2224,9 +2239,18 @@ impl WalletHistory {
     }
 
     /// Whether `txid` is out of a block again that ended its claims: an abandon in
-    /// this session would not bring its coins back.
+    /// this session would not bring its coins back. One that another transaction spends
+    /// in a block does not come back anyway.
     pub(crate) fn claims_are_over(&self, txid: &Txid) -> bool {
-        self.claims_mined.contains(txid) && self.replaced(txid).is_some()
+        let Some(e) = self.replaced(txid) else {
+            return false;
+        };
+        let ended = |coin: OutPoint| {
+            let by_another = |s: &BlockSpend| s.spender_txid != *txid;
+            self.claims_ended.contains(&coin)
+                && !self.block_spends.get(&coin).is_some_and(by_another)
+        };
+        (e.tx.input.iter()).any(|i| ended(i.previous_output))
     }
 
     /// The transactions in a block above `height` only read from storage.
@@ -2403,9 +2427,10 @@ impl WalletHistory {
                 .own_inputs
                 .insert(input.index, (input.value, input.address.clone()));
         }
-        if record.context.block_info().is_some() && self.claimed.values().any(|t| *t == record.txid)
-        {
-            self.claims_mined.insert(record.txid);
+        if record.context.block_info().is_some() {
+            let its = (record.transaction.input.iter().map(|i| i.previous_output))
+                .filter(|coin| self.claimed.get(coin) == Some(&record.txid));
+            self.claims_ended.extend(its);
         }
         let outputs = self.own_outputs.entry(record.txid).or_default();
         for o in &record.output_details {
@@ -2811,7 +2836,8 @@ impl WalletHistory {
         match self.txs.get_mut(txid) {
             Some(e) if e.context.block_info().is_none() => {
                 e.context = stored;
-                e.instant_locked = was_locked;
+                // One heard since then stays.
+                e.instant_locked = was_locked || self.session_locks.contains(txid);
                 true
             }
             _ => false,
@@ -4868,6 +4894,35 @@ mod tests {
         }
     }
 
+    /// A payment in a block of this session has no claim any more once it is out of it, until
+    /// another transaction has its coin in a block: a restart would not give that back.
+    #[test]
+    fn a_payments_claims_are_not_over_where_another_has_its_coin() {
+        let coin = OutPoint::new(Txid::from_byte_array([1; 32]), 0);
+        let payment = tx(vec![input(coin.txid, 0)], vec![out(5, &hash_addr(1))]);
+        let txid = payment.txid();
+        let mut h = WalletHistory {
+            loaded: true,
+            ..Default::default()
+        };
+        (h.txs).insert(txid, entry(payment.clone(), TransactionContext::Mempool));
+        h.claimed.insert(coin, txid);
+        h.upsert(&record(&payment, bip44(), Vec::new(), 0), None);
+        assert!(!h.claims_are_over(&txid), "in its block");
+        h.take_out(&txid, false);
+        assert!(h.claims_are_over(&txid));
+        let by = |spender_txid| BlockSpend {
+            outpoint: coin,
+            height: 21,
+            block_hash: BlockHash::from_byte_array([3; 32]),
+            spender_txid,
+        };
+        h.note_block_spends(&[by(Txid::from_byte_array([2; 32]))]);
+        assert!(!h.claims_are_over(&txid), "another has it");
+        h.cut_block_spends(20);
+        assert!(h.claims_are_over(&txid), "that block is gone too");
+    }
+
     /// Another's spend of one coin of a payment speaks against it, also when nothing
     /// says that the coin is the wallet's.
     #[test]
@@ -6014,6 +6069,57 @@ mod tests {
         // Mined again on the new chain.
         let again = merge_context(&h.txs[&locked].context, &in_block(9, 4));
         assert_eq!(again, in_block(9, 4));
+    }
+
+    /// Of a payment of two coins one is enough: a restart gives that one back.
+    #[test]
+    fn a_payments_claims_are_over_where_one_of_its_coins_comes_back() {
+        let coins = [1, 2].map(|n| OutPoint::new(Txid::from_byte_array([n; 32]), 0));
+        let inputs = coins.iter().map(|coin| input(coin.txid, 0)).collect();
+        let payment = tx(inputs, vec![out(5, &hash_addr(1))]);
+        let txid = payment.txid();
+        let mut h = WalletHistory {
+            loaded: true,
+            ..Default::default()
+        };
+        (h.txs).insert(txid, entry(payment.clone(), TransactionContext::Mempool));
+        h.claimed.extend(coins.map(|coin| (coin, txid)));
+        h.upsert(&record(&payment, bip44(), Vec::new(), 0), None);
+        h.take_out(&txid, false);
+        let by_another = |outpoint| BlockSpend {
+            outpoint,
+            height: 21,
+            block_hash: BlockHash::from_byte_array([3; 32]),
+            spender_txid: Txid::from_byte_array([9; 32]),
+        };
+        h.note_block_spends(&[by_another(coins[1])]);
+        assert!(h.claims_are_over(&txid), "the first one comes back");
+        h.note_block_spends(&[by_another(coins[0])]);
+        assert!(!h.claims_are_over(&txid), "another payment has both");
+    }
+
+    /// A payment back in its block keeps a lock that was heard while it was out of it.
+    #[test]
+    fn a_payment_back_in_its_block_keeps_the_lock_heard_meanwhile() {
+        for heard in [false, true] {
+            let mut h = WalletHistory {
+                loaded: true,
+                ..Default::default()
+            };
+            let mined = in_block(7, 2);
+            let e = entry(tx(vec![foreign_input(2)], vec![]), mined.clone());
+            let id = e.tx.txid();
+            h.txs.insert(id, e);
+            let block = mined.block_info().unwrap().block_hash();
+            assert_eq!(h.take_out_stored(&[(id, block)], &Default::default()), [id]);
+            if heard {
+                h.remember_session_lock(id, &[]);
+                assert!(h.set_instant_locked(&id));
+            }
+            assert!(h.back_in_its_block(&id));
+            assert_eq!(h.txs[&id].context, mined);
+            assert_eq!(h.txs[&id].instant_locked, heard);
+        }
     }
 
     /// A payment a fork takes out of its block keeps the lock an earlier session knew

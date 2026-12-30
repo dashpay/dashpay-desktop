@@ -1296,6 +1296,29 @@ test.describe("Activity", () => {
     expect(errors).toEqual([]);
   });
 
+  test("Abandon waits for the seller's answer, and says that the seller confirmed the payment", async ({ page }) => {
+    const errors = await open(page, "abandon-with-seller");
+    await page.getByTestId("sidebar-activity").click();
+    await page.locator(`.tx-row[data-txid="${"5b".repeat(32)}"]`).first().click();
+    await page.getByTestId("tx-abandon").click();
+    const release = await page.evaluateHandle(() => window.__dwFixture!.hold("abandon_transaction", undefined, true));
+    const confirm = page.getByTestId("tx-abandon-confirm");
+    const size = async () => confirm.evaluate((el) => [el.clientWidth, el.clientHeight]);
+    const before = await size();
+    await confirm.click();
+    await expect(confirm).toHaveAttribute("aria-busy", "true");
+    await expect(confirm).toBeDisabled();
+    await expect(confirm.locator(".spinner")).toBeVisible();
+    expect(await size()).toEqual(before);
+    await expect(page.getByTestId("tx-action-note")).toHaveCount(0);
+    await release.evaluate((go) => go());
+    const note = page.getByTestId("tx-action-note");
+    await expect(note).toHaveText("The merchant confirmed the payment.");
+    await expect(note).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("tx-detail")).not.toContainText("Abandoned");
+    expect(errors).toEqual([]);
+  });
+
   test("a rescanFirst refusal shows the catalog's steps, and leaves the payment as it is", async ({ page }) => {
     const errors = await open(page, "abandon-rescan-first");
     await page.getByTestId("sidebar-activity").click();

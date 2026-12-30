@@ -11,9 +11,11 @@ use dw_vault::LockState;
 use zeroize::Zeroizing;
 
 use super::ctx::{ACCESS_REFUSED, Ctx, GiftCardResponse, TokenPair};
+use super::payments::Bought;
 use super::store::{AccessToken, WalletScope, WalletStore};
 use super::{
     CtxAccount, CtxMerchant, CtxOrder, CtxOrderDetails, CtxOrderStatus, CtxPaymentRetry, GiftInvoice,
+    GiftCardSeller,
     INVOICE_WINDOW_SECS, checked_id, fail, logo_cache_dir, now, refuse_if_paid,
 };
 use crate::error::AppError;
@@ -93,7 +95,7 @@ fn is_staging(session: &NetworkSession) -> bool {
     !matches!(session.network(), DashNetwork::Mainnet)
 }
 
-fn ctx_logos<'a>(state: &'a AppState, session: &NetworkSession) -> &'a super::logo::Logos {
+pub(super) fn ctx_logos<'a>(state: &'a AppState, session: &NetworkSession) -> &'a super::logo::Logos {
     if is_staging(session) {
         &state.gift_cards.ctx_staging_logos
     } else {
@@ -123,7 +125,7 @@ fn ctx_client<'a>(state: &'a AppState, session: &NetworkSession) -> Result<&'a C
     }
 }
 
-fn ctx_invoice_key(order_id: &str) -> [u8; 32] {
+pub(super) fn ctx_invoice_key(order_id: &str) -> [u8; 32] {
     sha256::Hash::hash(format!("ctx.v1:{order_id}").as_bytes()).to_byte_array()
 }
 
@@ -336,6 +338,14 @@ impl<'a> CtxContext<'a> {
         if self.state.gift_cards.ctx_saves_fail.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(fail("Could not save the CTX order."));
         }
+        #[cfg(test)]
+        {
+            let waits = self.state.gift_cards.ctx_save_waits.lock().unwrap().take();
+            if let Some(waits) = waits {
+                waits.wait().await;
+                waits.wait().await;
+            }
+        }
         let key = format!("{CTX_ORDER}{}", order.view.id);
         let sealed = self.store.seal_ctx(CTX_ORDER_PURPOSE, order)?;
         let writes = vec![(self.store.wallet(), key, Some(sealed))];
@@ -354,6 +364,27 @@ pub(super) struct CtxStoredOrder {
     /// A request payment's `Payment` CTX has not acknowledged yet.
     #[serde(default)]
     pub pending_payment: Option<request::PendingPayment>,
+    /// Where the seller serves the merchant's logo; `None` for an order an
+    /// earlier version kept.
+    #[serde(default)]
+    pub logo: Option<String>,
+}
+
+/// The order in the row `key`, when it is one of CTX's.
+pub(super) fn bought(store: &WalletStore, key: &str, value: &str) -> Option<Bought> {
+    let order: CtxStoredOrder = key.starts_with(CTX_ORDER).then(|| store.open_ctx(CTX_ORDER_PURPOSE, value).ok()).flatten()?;
+    Some(Bought {
+        seller: GiftCardSeller::Ctx,
+        key: order.invoice_key(),
+        order_id: order.view.id,
+        merchant_name: order.view.merchant_name,
+        merchant_id: None,
+        logo: order.logo,
+        minor: order.view.cents,
+        currency: "USD".to_owned(),
+        cards: 1,
+        txid: order.view.txid,
+    })
 }
 
 impl CtxStoredOrder {
@@ -629,6 +660,7 @@ pub(super) async fn ctx_purchase(
         email,
         created_at,
         pending_payment: None,
+        logo: ctx_logos(state, &context.session).address(merchant_id),
     };
     context.save_ctx_order(&stored).await?;
     let key = stored.invoice_key();
@@ -966,7 +998,8 @@ pub(super) async fn ctx_orders(
 /// status CTX gave that the wallet does not read, a read that failed) is not
 /// handled, stays due, and the run reports a failure, so the caller backs off.
 /// Only the orders of the CTX account signed in now are posted for: another
-/// account's wait until it signs in again.
+/// account's wait until it signs in again. An order whose payment is abandoned
+/// is looked at again now and then ([`request::LOOK_AGAIN`]), here only.
 pub(super) async fn ctx_post_due(state: &AppState, wallet_id: &str) -> Result<CtxPaymentRetry, AppError> {
     let wallet = parse_wallet_id(wallet_id)?;
     let (session, _) = state.session_and_epoch().await?;
@@ -983,8 +1016,9 @@ pub(super) async fn ctx_post_due(state: &AppState, wallet_id: &str) -> Result<Ct
             return Ok(CtxPaymentRetry::default());
         };
         let orders = context.read_ctx_orders().await?;
+        let abandoned = context.session.abandoned_payments(wallet).await?;
         let due: Vec<(String, Option<request::PendingPayment>, CtxOrderStatus)> = (orders.iter())
-            .filter(|o| o.email == signed_in.email && retried(o) && o.pending_payment.as_ref().is_some_and(request::due))
+            .filter(|o| o.email == signed_in.email && retried(o, &abandoned) && o.pending_payment.as_ref().is_some_and(request::due))
             .map(|o| (o.view.id.clone(), o.pending_payment.clone(), o.view.status.clone()))
             .collect();
         (signed_in.email, due)
@@ -1001,19 +1035,24 @@ pub(super) async fn ctx_post_due(state: &AppState, wallet_id: &str) -> Result<Ct
             .is_none_or(|o| &o.pending_payment != pending || &o.view.status != status)
     };
     let handled = due.iter().filter(|d| changed(d)).count() as u32;
+    let abandoned = context.session.abandoned_payments(wallet).await?;
     let next_at = (orders.iter())
-        .filter(|o| o.email == email && retried(o))
-        .filter_map(|o| o.pending_payment.as_ref().map(|p| p.next_at))
+        .filter(|o| o.email == email && matches!(o.view.status, CtxOrderStatus::Unpaid))
+        .filter_map(|o| o.pending_payment.as_ref().map(|p| (o.created_at, p)))
+        .filter_map(|(created_at, p)| match abandoned.get(&p.txid) {
+            Some(false) => (now() < created_at + request::LOOK_FOR).then(|| now() + request::LOOK_AGAIN),
+            _ => request::left(p, &abandoned).then_some(p.next_at),
+        })
         .min();
     let failed = failed || next_at.is_some_and(|at| at <= now());
     Ok(CtxPaymentRetry::new(handled, next_at, failed))
 }
 
-/// A kept `Payment` that is posted again: posts left, on an order CTX last
+/// A kept `Payment` that is posted again: posts left ([`request::left`]), on an order CTX last
 /// showed unpaid.
-fn retried(order: &CtxStoredOrder) -> bool {
+fn retried(order: &CtxStoredOrder, abandoned: &HashMap<String, bool>) -> bool {
     matches!(order.view.status, CtxOrderStatus::Unpaid)
-        && order.pending_payment.as_ref().is_some_and(|p| p.posts < request::MAX_POSTS)
+        && (order.pending_payment.as_ref()).is_some_and(|p| request::left(p, abandoned))
 }
 
 /// The claim of one wallet's posting run, given up when dropped.
@@ -1380,6 +1419,7 @@ mod tests {
                 email: EMAIL.into(),
                 created_at: 1,
                 pending_payment: None,
+                logo: None,
             };
             context.save_ctx_order(&stored).await.unwrap();
             stored.invoice_key()
@@ -2097,6 +2137,11 @@ mod tests {
     /// A server on `ip`, when it can be bound there: `answers` in order,
     /// then 503 to any further request, every request kept.
     fn serve_on(ip: &str, answers: Vec<Answer>) -> Option<(String, Seen)> {
+        serve_after(ip, answers.into_iter().map(|a| (std::time::Duration::ZERO, a)).collect())
+    }
+
+    /// As [`serve_on`], each answer after its time.
+    fn serve_after(ip: &str, answers: Vec<(std::time::Duration, Answer)>) -> Option<(String, Seen)> {
         let listener = TcpListener::bind(format!("{ip}:0")).ok()?;
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2105,12 +2150,10 @@ mod tests {
             let mut answers = answers.into_iter();
             loop {
                 let Ok((mut stream, _)) = listener.accept() else { return };
-                let answer = answers.next().unwrap_or(Answer {
-                    content_type: "text/plain",
-                    body: b"no answer".to_vec(),
-                    status: 503,
-                    location: None,
-                });
+                let (after, answer) = answers.next().unwrap_or((
+                    std::time::Duration::ZERO,
+                    Answer { content_type: "text/plain", body: b"no answer".to_vec(), status: 503, location: None },
+                ));
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut line = String::new();
                 if reader.read_line(&mut line).is_err() {
@@ -2129,6 +2172,7 @@ mod tests {
                 let mut body = vec![0; length];
                 let _ = reader.read_exact(&mut body);
                 log.lock().unwrap().push((line.trim_end().to_owned(), body));
+                thread::sleep(after);
                 let mut head = format!(
                     "HTTP/1.1 {} X\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n",
                     answer.status,
@@ -2530,11 +2574,15 @@ mod tests {
 
     /// Lets the order's pending `Payment` go again now.
     fn due_now(demo: &Demo, wallet: WalletId) {
+        change_order(demo, wallet, |order| order.pending_payment.as_mut().unwrap().next_at = 0);
+    }
+
+    fn change_order(demo: &Demo, wallet: WalletId, change: impl FnOnce(&mut CtxStoredOrder)) {
         let state = demo.state();
         tauri::async_runtime::block_on(async {
             let context = CtxContext::open_wallet(&state, wallet).await.unwrap();
             let mut stored = context.read_ctx_orders().await.unwrap().remove(0);
-            stored.pending_payment.as_mut().unwrap().next_at = 0;
+            change(&mut stored);
             context.save_ctx_order(&stored).await.unwrap();
         });
     }
@@ -3126,6 +3174,257 @@ mod tests {
         assert_eq!(posted.lock().unwrap().len(), 2);
         assert!(stored_order(&demo, wallet).pending_payment.is_none(), "acknowledged");
         assert_eq!(server.join().unwrap().len(), 3, "the order read once for the retry");
+    }
+
+    /// An order paid through its request that CTX did not acknowledge, with the wallet open
+    /// again and its sync running; what CTX was sent, and the payment's id. `next` is CTX's
+    /// answer to the next post, a second after it.
+    fn unacknowledged(next: Answer) -> (Demo, WalletId, Seen, String) {
+        unacknowledged_then(std::time::Duration::from_secs(1), next)
+    }
+
+    /// [`unacknowledged`], with CTX's next answer `after` that long.
+    fn unacknowledged_then(after: std::time::Duration, next: Answer) -> (Demo, WalletId, Seen, String) {
+        let pki = TestPki::new("CTX");
+        let now = std::time::Duration::ZERO;
+        let (ack_base, posted) = serve_after("127.0.0.1", vec![(now, not_acknowledged()), (after, next)]).unwrap();
+        let raw = signed(&pki, &[(REGTEST_ADDR, PRICE)], Some(super::super::now() + 600), Some(&format!("{ack_base}/ack")));
+        let (pr_base, _) = serve(vec![Answer::ok(dw_bip70::REQUEST_MEDIA_TYPE, raw)]);
+        let order = request_order_json("unpaid", &format!("dash:?r={pr_base}/pr/1"), "0.0015");
+        let (ctx, _server) = mock_ctx(vec![order; 6]);
+        let (demo, wallet, _) = request_wallet(ctx, &pki);
+        let id = open_request(&demo, wallet).unwrap()["request"]["id"].as_str().unwrap().to_owned();
+        let (draft, prepared, txid) = prepare(&demo, wallet, &id);
+        broadcast(&demo, &id, draft, prepared).unwrap();
+        assert_eq!(posted.lock().unwrap().len(), 1);
+        opened_again(&demo);
+        (demo, wallet, posted, txid)
+    }
+
+    fn not_acknowledged() -> Answer {
+        Answer { content_type: "text/plain", body: b"down".to_vec(), status: 502, location: None }
+    }
+
+    fn opened_again(demo: &Demo) {
+        demo.ok("close_network", json!({}));
+        demo.open();
+        demo.ok("start_spv", json!({}));
+    }
+
+    /// Abandons `txid` once the sync runs.
+    fn abandon(demo: &Demo, wallet: WalletId, txid: &str) -> Result<serde_json::Value, serde_json::Value> {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let done = demo.call("abandon_transaction", json!({ "walletId": wallet.to_string(), "txid": txid }));
+            let starts = done.as_ref().is_err_and(|e| e["code"] == "spv_not_running");
+            if !starts || std::time::Instant::now() > until {
+                return done;
+            }
+            thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    fn is_abandoned(demo: &Demo, wallet: WalletId, txid: &str) -> bool {
+        let extras = demo.ok("tx_detail_extras", json!({ "walletId": wallet.to_string(), "txid": txid }));
+        extras["abandoned"].as_bool().unwrap()
+    }
+
+    /// The network locks the abandoned payment `raw`, which Activity then shows.
+    fn the_network_has(demo: &Demo, wallet: WalletId, txid: &str, raw: &[u8]) {
+        let session = tauri::async_runtime::block_on(demo.state().session()).unwrap();
+        tauri::async_runtime::block_on(dw_engine::test_support::see_locked(&session, raw)).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while is_abandoned(demo, wallet, txid) {
+            assert!(std::time::Instant::now() < until, "the payment stays abandoned");
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// Once the payment is abandoned its `Payment` is posted no more, also after a restart.
+    #[test]
+    fn an_abandoned_payment_is_posted_no_more() {
+        for again in [false, true] {
+            let (demo, wallet, posted, txid) = unacknowledged(Answer::ok(dw_bip70::ACK_MEDIA_TYPE, ack()));
+            abandon(&demo, wallet, &txid).unwrap();
+            if again {
+                opened_again(&demo);
+            }
+            due_now(&demo, wallet);
+            change_order(&demo, wallet, |order| order.created_at = now());
+            let kept = stored_order(&demo, wallet).pending_payment;
+            let looks_again = post_due(&demo, wallet);
+            assert_eq!((looks_again.handled, looks_again.failed), (0, false), "again {again}");
+            assert!(looks_again.next_at.unwrap() > now(), "again {again}");
+            change_order(&demo, wallet, |order| order.created_at = now() - request::LOOK_FOR);
+            assert_eq!(post_due(&demo, wallet), CtxPaymentRetry::default(), "again {again}");
+            let details = details_json(&demo, wallet).unwrap();
+            assert_eq!(details["order"]["txid"], json!(txid), "{details}");
+            assert_eq!(posted.lock().unwrap().len(), 1, "again {again}");
+            assert_eq!(stored_order(&demo, wallet).pending_payment, kept, "no post is counted, again {again}");
+            assert!(is_abandoned(&demo, wallet, &txid), "again {again}");
+        }
+    }
+
+    /// A payment abandoned while its order is being saved for the next post, however long that
+    /// takes, is not posted; its order stays as it was, or has one post less where that can't
+    /// be saved. Once the network has the payment all the same, it is posted.
+    #[test]
+    fn a_payment_abandoned_while_its_order_is_saved_is_not_posted() {
+        for taken_back in [true, false] {
+            let (demo, wallet, posted, txid) = unacknowledged(Answer::ok(dw_bip70::ACK_MEDIA_TYPE, ack()));
+            let demo: &'static Demo = Box::leak(Box::new(demo));
+            due_now(demo, wallet);
+            let kept = stored_order(demo, wallet).pending_payment.unwrap();
+            let shared: &'static crate::state::AppState = demo.state().inner();
+            let saves = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+            *shared.gift_cards.ctx_save_waits.lock().unwrap() = Some(std::sync::Arc::clone(&saves));
+            let post = thread::spawn(move || tauri::async_runtime::block_on(request::post_pending(shared, &wallet.to_string(), ORDER)));
+            let save_waits = || {
+                let waited = async { tokio::time::timeout(std::time::Duration::from_secs(30), saves.wait()).await };
+                tauri::async_runtime::block_on(waited).expect("the order is saved");
+            };
+            save_waits();
+            let detail = demo.ok("tx_detail", json!({ "walletId": wallet.to_string(), "txid": txid }));
+            abandon(demo, wallet, &txid).unwrap();
+            shared.gift_cards.ctx_saves_fail.store(!taken_back, std::sync::atomic::Ordering::SeqCst);
+            save_waits();
+            assert!(post.join().unwrap().is_none(), "taken back {taken_back}");
+            shared.gift_cards.ctx_saves_fail.store(false, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(posted.lock().unwrap().len(), 1, "taken back {taken_back}");
+            assert!(is_abandoned(demo, wallet, &txid));
+            let now_kept = stored_order(demo, wallet).pending_payment.unwrap();
+            assert_eq!(now_kept == kept, taken_back, "{now_kept:?}");
+            assert_eq!(now_kept.posts, kept.posts + u32::from(!taken_back));
+
+            let raw = hex::decode(detail["rawHex"].as_str().unwrap()).unwrap();
+            the_network_has(demo, wallet, &txid, &raw);
+            due_now(demo, wallet);
+            assert_eq!(post_due(demo, wallet), CtxPaymentRetry::new(1, None, false), "taken back {taken_back}");
+            assert_eq!(posted.lock().unwrap().len(), 2, "taken back {taken_back}");
+            assert!(stored_order(demo, wallet).pending_payment.is_none(), "acknowledged");
+        }
+    }
+
+    /// An abandoned payment the network has all the same gets one more post where all were made.
+    #[test]
+    fn a_payment_the_network_has_after_its_last_post_gets_one_more() {
+        for acknowledged in [true, false] {
+            let next = if acknowledged { Answer::ok(dw_bip70::ACK_MEDIA_TYPE, ack()) } else { not_acknowledged() };
+            let (demo, wallet, posted, txid) = unacknowledged(next);
+            change_order(&demo, wallet, |order| order.pending_payment.as_mut().unwrap().posts = request::MAX_POSTS);
+            due_now(&demo, wallet);
+            assert_eq!(post_due(&demo, wallet), CtxPaymentRetry::default(), "all were made");
+            let detail = demo.ok("tx_detail", json!({ "walletId": wallet.to_string(), "txid": txid }));
+            let raw = hex::decode(detail["rawHex"].as_str().unwrap()).unwrap();
+            abandon(&demo, wallet, &txid).unwrap();
+            assert_eq!(post_due(&demo, wallet).handled, 0);
+            the_network_has(&demo, wallet, &txid, &raw);
+            assert_eq!(post_due(&demo, wallet), CtxPaymentRetry::new(1, None, false), "acknowledged {acknowledged}");
+            for again in [false, true] {
+                if again {
+                    opened_again(&demo);
+                }
+                if !acknowledged {
+                    due_now(&demo, wallet);
+                }
+                assert_eq!(post_due(&demo, wallet), CtxPaymentRetry::default(), "acknowledged {acknowledged}, again {again}");
+            }
+            assert_eq!(posted.lock().unwrap().len(), 2, "acknowledged {acknowledged}");
+            assert_eq!(stored_order(&demo, wallet).pending_payment.is_none(), acknowledged);
+        }
+    }
+
+    /// The retry and two reads of the order at once make one post of it.
+    #[test]
+    fn a_payment_the_network_has_is_posted_once_by_all_at_once() {
+        let (demo, wallet, posted, txid) = unacknowledged(not_acknowledged());
+        let demo: &'static Demo = Box::leak(Box::new(demo));
+        let detail = demo.ok("tx_detail", json!({ "walletId": wallet.to_string(), "txid": txid }));
+        let raw = hex::decode(detail["rawHex"].as_str().unwrap()).unwrap();
+        abandon(demo, wallet, &txid).unwrap();
+        the_network_has(demo, wallet, &txid, &raw);
+        change_order(demo, wallet, |order| order.pending_payment.as_mut().unwrap().posts = request::MAX_POSTS);
+        due_now(demo, wallet);
+        let shared: &'static crate::state::AppState = demo.state().inner();
+        let read = move || tauri::async_runtime::block_on(ctx_order_details(shared, &wallet.to_string(), ORDER.into())).unwrap();
+        let reads = [(); 2].map(|()| thread::spawn(read));
+        let retry = thread::spawn(move || tauri::async_runtime::block_on(ctx_post_due(shared, &wallet.to_string())).unwrap());
+        retry.join().unwrap();
+        for read in reads {
+            read.join().unwrap();
+        }
+        assert_eq!(posted.lock().unwrap().len(), 2);
+        assert_eq!(stored_order(demo, wallet).pending_payment.unwrap().posts, request::MAX_POSTS + 1);
+    }
+
+    /// Abandon while a post is under way waits for CTX's answer: a payment CTX acknowledges then
+    /// stays, one it does not is abandoned.
+    #[test]
+    fn an_abandon_beside_a_post_follows_ctxs_answer() {
+        for acknowledged in [true, false] {
+            let next = if acknowledged { Answer::ok(dw_bip70::ACK_MEDIA_TYPE, ack()) } else { not_acknowledged() };
+            let (demo, wallet, posted, txid) = unacknowledged(next);
+            let demo: &'static Demo = Box::leak(Box::new(demo));
+            due_now(demo, wallet);
+            let shared: &'static crate::state::AppState = demo.state().inner();
+            let post = thread::spawn(move || tauri::async_runtime::block_on(ctx_post_due(shared, &wallet.to_string())).unwrap());
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while posted.lock().unwrap().len() < 2 {
+                assert!(std::time::Instant::now() < until, "CTX is not posted to");
+                thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let done = abandon(demo, wallet, &txid);
+            if acknowledged {
+                let refused = done.unwrap_err();
+                assert_eq!(refused["data"]["refusal"], "withSeller", "{refused}");
+            } else {
+                done.unwrap();
+            }
+            post.join().unwrap();
+            assert_eq!(is_abandoned(demo, wallet, &txid), !acknowledged);
+            assert_eq!(stored_order(demo, wallet).pending_payment.is_none(), acknowledged);
+        }
+    }
+
+    /// A post takes all its time, and the next is due meanwhile: that one waits for it, so an
+    /// abandon chosen early in the first ends with one post made.
+    #[test]
+    fn a_post_due_beside_another_waits_for_it() {
+        let never = std::time::Duration::from_secs(120);
+        let (demo, wallet, posted, txid) = unacknowledged_then(never, Answer::ok(dw_bip70::ACK_MEDIA_TYPE, ack()));
+        let demo: &'static Demo = Box::leak(Box::new(demo));
+        due_now(demo, wallet);
+        let shared: &'static crate::state::AppState = demo.state().inner();
+        let post = move || tauri::async_runtime::block_on(request::post_pending(shared, &wallet.to_string(), ORDER));
+        let first = thread::spawn(post);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while posted.lock().unwrap().len() < 2 {
+            assert!(std::time::Instant::now() < until, "CTX is not posted to");
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let id = txid.clone();
+        let abandoned = thread::spawn(move || {
+            let session = tauri::async_runtime::block_on(shared.session()).unwrap();
+            loop {
+                let abandon = session.abandon_transaction(wallet, id.parse().unwrap());
+                match tauri::async_runtime::block_on(abandon) {
+                    Err(dw_engine::EngineError::SpvNotRunning) => thread::sleep(std::time::Duration::from_millis(50)),
+                    done => return done.is_ok(),
+                }
+            }
+        });
+        thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!abandoned.is_finished(), "it waits for the first");
+        due_now(demo, wallet);
+        let kept = stored_order(demo, wallet).pending_payment.unwrap();
+        assert!(post().is_none(), "one at a time");
+        assert_eq!(stored_order(demo, wallet).pending_payment.unwrap(), kept, "no post is counted");
+        assert!(!first.is_finished());
+        assert!(first.join().unwrap().is_some_and(|(ack, _)| matches!(ack, crate::api::bip70::Bip70Ack::NotAcknowledged)));
+        assert!(abandoned.join().unwrap());
+        assert!(is_abandoned(demo, wallet, &txid));
+        assert!(post().is_none(), "abandoned");
+        assert_eq!(posted.lock().unwrap().len(), 2, "the first payment's and one more");
     }
 
     /// Counts the lookups of the CTX API's test name, answering loopback.

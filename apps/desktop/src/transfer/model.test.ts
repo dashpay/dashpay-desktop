@@ -266,7 +266,52 @@ describe("Dash wallet → Mixing", () => {
     expect(mix.text).toBe("");
   });
 
-  it("on a phone offers Mixing only to a wallet that asked for CoinJoin; a window always", () => {
+  it("leaves an open Mixing form on a usable Core destination when CoinJoin is disabled", () => {
+    const { t, mix } = model();
+    t.start("coreToMixing");
+    mix.setText("2.5");
+    t.leaveMixing(POOLS);
+    expect(t.open).toBe(true);
+    expect([t.from, t.to, t.route]).toEqual(["core", "shielded", "coreToShielded"]);
+    expect(mix.text).toBe("");
+  });
+
+  it("forgets a closed Mixing destination without reopening Transfer", () => {
+    const { t, mix } = model();
+    t.start("coreToMixing");
+    mix.setText("2.5");
+    t.close();
+    t.leaveMixing(POOLS);
+    expect(t.open).toBe(false);
+    expect(t.shown).toBe(false);
+    expect([t.from, t.to, t.route]).toEqual(["core", "shielded", "coreToShielded"]);
+    expect(mix.text).toBe("");
+  });
+
+  it("keeps a closed sheet closed while an unknown default settles", () => {
+    const { t } = model();
+    t.start("coreToMixing");
+    t.close();
+    t.leaveMixing({ ...POOLS, core: null, shielded: undefined, platform: undefined });
+    expect(t.open).toBe(false);
+    t.settleDefault("coreToShielded");
+    expect([t.open, t.route]).toEqual([false, "coreToShielded"]);
+  });
+
+  it("waits once for an unknown default: leaving an open Mixing form again changes nothing", () => {
+    const { t } = model();
+    t.start("coreToMixing");
+    const unread: Pools = { ...POOLS, core: null, shielded: undefined, platform: undefined };
+    t.leaveMixing(unread);
+    expect([t.open, t.awaitingDefault, t.to]).toEqual([true, true, "mixing"]);
+    const version = t.version();
+    t.leaveMixing(unread);
+    expect(t.version()).toBe(version);
+    t.leaveMixing(POOLS);
+    expect([t.open, t.awaitingDefault, t.route]).toEqual([true, false, "coreToShielded"]);
+  });
+
+  it("lists Mixing only when the destination is available", () => {
     expect(listedPools(POOLS, "to", "core", true, false)).not.toContain("mixing");
     expect(listedPools(POOLS, "to", "core", true, true)).toContain("mixing");
     expect(listedPools(POOLS, "to", "core", false)).toContain("mixing");
@@ -679,6 +724,14 @@ describe("Max", () => {
     expect(shieldedRest(pools, "platform", true)).toBeNull();
     expect(shieldedRest({ shieldedMost: { core: 297_000_000, platform: null } }, "core", true)).toBeNull();
     expect(shieldedRest({ shieldedMost: { core: null, platform: null }, shieldedRest: { core: 357_000_000, platform: null } }, "core", true)).toBeNull();
+  });
+
+  it("marks a refused Shielded Max so its balance-derived shortfall stays masked", async () => {
+    const { timers } = manualTimers();
+    const refusal = appError("shielded.funding_insufficient", { kind: "duffs", needed: 4_000, available: 1_000 });
+    const line = new QuoteLine(async () => { throw refusal; }, timers);
+    expect(await line.max(5_000, () => null)).toBeNull();
+    expect(line.state).toMatchObject({ kind: "refused", max: true, error: refusal });
   });
 
   it("re-quotes once and fills only from the quote that took it", async () => {

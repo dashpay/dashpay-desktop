@@ -339,6 +339,10 @@ export const errors = {
     maximumOf: "The amount is above this card's maximum of {amount}.",
     otherAmount: "The shop doesn't sell that amount. Choose another amount.",
     soldOut: "This card is sold out.",
+    /** On the purchase page, above the button that asks for the price: fewer cards are left than the buyer chose to buy at once. */
+    fewerLeft: "PiggyCards doesn't have that many of this card. Choose fewer.",
+    /** In the same place: the chosen cards are worth more together than one order may be. `{amount}` is that limit: "$2,500". */
+    orderLimit: "PiggyCards sells up to {amount} in one order. Choose fewer cards.",
     dailyLimit: "The daily spending limit is reached. Try again tomorrow.",
     guestLimit: "The limit without an account is reached. Sign in to buy more.",
     merchantOff: "This shop isn't available right now.",
@@ -375,7 +379,7 @@ export const errors = {
   swap: {
     changed: "This swap changed since you reviewed it. Review it again.",
     minimum: "The minimum for this swap is {amount} {symbol}.",
-    noQuote: "This amount can't be swapped. Try a larger amount.",
+    noQuote: "NEAR Intents can't quote this swap right now. Try another amount or coin.",
     xrpTag: "This XRP address may need a destination tag, which swaps can't send.",
     exchange: "Swaps can't send to an exchange's Stellar address.",
     trustline: "This Stellar address can't receive {symbol} yet. Add {symbol} in its wallet first.",

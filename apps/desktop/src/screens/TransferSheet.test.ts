@@ -16,7 +16,7 @@ import { PlatformMoveFlow, resetPlatformMoves, type PlatformMoveApi } from "../p
 import { PlatformShieldFlow, resetPlatformShields, type PlatformShieldApi } from "../platform/shield";
 import { resetShielded, ShieldedFlow, type ShieldedApi } from "../shielded/flow";
 import { resetTransfers, TransferModel, type Pools, type TransferApi } from "../transfer/model";
-import { sourceBound, TransferEndpoints } from "./TransferSheet";
+import { sourceBound, transferToMixing, TransferEndpoints } from "./TransferSheet";
 
 const initialUi = ui.get();
 
@@ -127,6 +127,20 @@ describe("Transfer endpoints", () => {
     expect(from).not.toContain('disabled=""');
   });
 
+  it("does not list Mixing when CoinJoin is disabled", () => {
+    const transfer = model();
+    transfer.togglePicker("to");
+    const html = renderToStaticMarkup(createElement(TransferEndpoints, { t: transfer, pools: { ...pools, toMixing: false }, fmt, receive: null }));
+    expect(html).not.toContain('data-testid="transfer-picker-mixing"');
+  });
+
+  it("does not list Mixing while CoinJoin settings are unread", () => {
+    const transfer = model();
+    transfer.togglePicker("to");
+    const html = renderToStaticMarkup(createElement(TransferEndpoints, { t: transfer, pools: { ...pools, toMixing: undefined }, fmt, receive: null }));
+    expect(html).not.toContain('data-testid="transfer-picker-mixing"');
+  });
+
   it("does not offer an empty balance as the source", () => {
     const transfer = model();
     transfer.togglePicker("from");
@@ -162,6 +176,22 @@ describe("Transfer endpoints", () => {
     transfer.togglePicker("to");
     expect(picker(transfer)).not.toContain('data-testid="transfer-picker-shielded"');
     expect(picker(transfer)).toMatch(/data-testid="transfer-picker-core" aria-pressed="true"/);
+  });
+});
+
+describe("Transfer CoinJoin destination availability", () => {
+  const settings = { enabled: true, targetAmountDash: 10, rounds: 4, multisession: false, denomsGoal: 50, denomsHardCap: 300 };
+
+  it.each([
+    ["phone never asked", true, false, undefined, false, false, false],
+    ["phone never asked while its Mixing form stays open", true, false, settings, false, true, true],
+    ["enabled", false, true, settings, false, true, false],
+    ["disabled", false, true, { ...settings, enabled: false }, false, false, false],
+    ["pending", false, true, undefined, false, undefined, false],
+    ["failed without cached data", false, true, undefined, true, undefined, false],
+    ["failed with cached enabled data", false, true, settings, true, true, false],
+  ] as const)("handles %s settings", (_name, phone, asked, data, isError, expected, keepMixing) => {
+    expect(transferToMixing(phone, asked, { data, isError }, keepMixing)).toBe(expected);
   });
 });
 

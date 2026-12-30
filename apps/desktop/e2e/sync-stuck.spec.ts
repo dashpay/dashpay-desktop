@@ -7,7 +7,7 @@ import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme 
 // DW_ROUTE_SHOTS=<dir> (passed through by scripts/e2e-docker.sh) also writes each screenshot there.
 
 const shots = process.env.DW_ROUTE_SHOTS;
-const TEXT = "DashPay is connected, but syncing hasn't moved for a while. Reset chain data and resync to start over. Your wallets and keys are kept. This can take a while, and you can't send until it finishes.";
+const TEXT = "DashPay is connected, but syncing hasn't moved for a while. Restart DashPay Desktop first. If that doesn't help, reset chain data and resync. Your wallets and keys are kept. A resync can take a while, and you can't send until it finishes.";
 
 async function open(page: Page, scenario: string, theme: Theme, extra = "") {
   const errors = trackPageErrors(page);

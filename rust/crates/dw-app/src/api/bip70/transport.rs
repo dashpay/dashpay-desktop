@@ -27,7 +27,7 @@ use reqwest::{Client, Response, Url, redirect};
 
 /// The User-Agent the app's other HTTP clients send.
 const USER_AGENT: &str = concat!("DashPayDesktop/", env!("CARGO_PKG_VERSION"));
-const TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

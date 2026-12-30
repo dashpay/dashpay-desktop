@@ -66,6 +66,7 @@ export function RegisterSheet({
   const t = useT();
   const backend = useBackend();
   const prefs = useUi((s) => s.prefs);
+  const discreet = useUi((s) => s.discreet);
   const sends = registrationSends(network, prefs);
   const b = registrationCalls(backend, sends);
   const shown = useDisplay(network);
@@ -391,7 +392,7 @@ export function RegisterSheet({
             d.collateral === "fund_new",
             () => set({ collateral: "fund_new" }),
             t(`${R}.collateral.fundNew`),
-            wallet.balances && t.rich(`${R}.collateral.available`, { amount: <AmountText text={shown.brief(wallet.balances.confirmed)} unitName={shown.name} /> }),
+            wallet.balances && t.rich(`${R}.collateral.available`, { amount: <AmountText text={discreet ? shown.masked() : shown.brief(wallet.balances.confirmed)} unitName={shown.name} /> }),
             "reg-collateral-fund-new",
             false,
             d.collateral === "fund_new" ? "fundNew" : undefined,

@@ -391,6 +391,11 @@ pub enum ErrorData {
     Hardware { reason: HardwareReason },
     /// The provider's input-amount bound for a DASH sell quote.
     DexSellLimit { duffs: u64, minimum: bool },
+    /// Only a local validation error requires editing the address before retrying.
+    DexAddressRefused {
+        role: DexAddressRole,
+        permanent: bool,
+    },
     /// `vault.throttled`: when to allow the next try.
     RetryAfter { secs: u64 },
     /// `app.network_busy`: what runs on the network the window would leave.
@@ -725,6 +730,14 @@ pub enum ErrorData {
     Io { retryable: bool },
 }
 
+/// Which swap address failed validation or a quote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum DexAddressRole {
+    Destination,
+    Refund,
+}
+
 /// Payload for `sign.wrong_wallet` (boxed inside [`ErrorData`] to keep [`AppError`] compact).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -985,6 +998,12 @@ pub enum TxActionRefusalName {
     /// The network's data was restored from its backup: Abandon, Resend
     /// and Remove Unconfirmed wait for its first full sync.
     Restored,
+    /// The seller of this payment, or of a later one that spends from it,
+    /// confirmed it since Abandon was chosen.
+    WithSeller,
+    /// A later payment that spends from this one was made since Abandon was
+    /// chosen.
+    Changed,
 }
 
 impl From<dw_engine::TxActionRefusal> for TxActionRefusalName {
@@ -1002,6 +1021,8 @@ impl From<dw_engine::TxActionRefusal> for TxActionRefusalName {
             R::RecordUnreadable(_) => Self::RecordUnreadable,
             R::PlatformFunding => Self::PlatformFunding,
             R::Restored => Self::Restored,
+            R::WithSeller(_) => Self::WithSeller,
+            R::Changed => Self::Changed,
         }
     }
 }

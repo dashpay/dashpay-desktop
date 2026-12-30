@@ -11,27 +11,41 @@ use dw_engine::platform::{
 };
 use dw_engine::{DashNetwork, EngineEvent, EventSink, NoticeCode};
 use serde_json::{Value, json};
-use tauri::{Listener, Manager};
+use tauri::Manager;
 
 use crate::api;
-use crate::bridge::{AppEvent, EVENT, TauriSink};
+use crate::bridge::{AppEvent, TauriSink};
 use crate::ipc_tests::Demo;
 use crate::locked::{self, ALLOWED};
 use crate::state::{AppState, SessionSlot};
 
-/// A wallet with a passphrase, open.
+/// A new wallet that has a passphrase, open, and its id.
 fn unlocked() -> (Demo, String) {
     let demo = Demo::new();
-    let id = with_wallet(&demo);
-    (demo, id)
-}
-
-/// Opens `demo` with a new wallet that has a passphrase: its id.
-fn with_wallet(demo: &Demo) -> String {
     demo.open();
     demo.ok("create_vault", json!({ "passphrase": "typed" }));
     let wallet = demo.ok("create_wallet", json!({ "wordCount": 12 }));
-    wallet["walletId"].as_str().expect("an id").to_owned()
+    let id = wallet["walletId"].as_str().expect("an id").to_owned();
+    (demo, id)
+}
+
+/// A sink of the test's own on `demo`, and each event it hands the window. The demo session's come
+/// on another thread, and Tauri may run a listener of either on that one: here `after` runs on the
+/// sink's own thread, which waits for it.
+fn own_sink(
+    demo: &Demo,
+    after: impl Fn(&Value) + Send + 'static,
+) -> (TauriSink, std::sync::mpsc::Receiver<Value>) {
+    let (sent, seen) = std::sync::mpsc::channel();
+    let memory = Arc::clone(&demo.handle().state::<AppState>().memory);
+    let sink = TauriSink::delivering(demo.handle().clone(), memory, None, move |event| {
+        let event = serde_json::to_value(event).unwrap();
+        // A test that failed listens no more.
+        if sent.send(event.clone()).is_ok() {
+            after(&event);
+        }
+    });
+    (sink.unwrap(), seen)
 }
 
 fn refused(answer: &Result<Value, Value>) -> bool {
@@ -256,16 +270,7 @@ fn every_device_function_is_answered() {
 
 #[test]
 fn renderer_receives_only_safe_wallet_signals_through_a_lock() {
-    let demo = Demo::new();
-    let (sent, seen) = std::sync::mpsc::channel::<Value>();
-    let listener = demo.handle().listen(EVENT, move |event| {
-        sent.send(serde_json::from_str(event.payload()).unwrap())
-            .unwrap();
-    });
-    let id = with_wallet(&demo);
-    // The demo session tells of its new wallet on its own queue: once that is here, none of the batches below can hold it.
-    let created = json!({ "kind": "walletCreated", "network": "regtest", "walletId": id });
-    while seen.recv_timeout(Duration::from_secs(10)).unwrap() != created {}
+    let (demo, _) = unlocked();
     let state = demo.handle().state::<AppState>();
     let session = state.session_for_lock().unwrap();
     let wallet = session.wallet_infos().unwrap()[0].wallet_id;
@@ -322,13 +327,7 @@ fn renderer_receives_only_safe_wallet_signals_through_a_lock() {
             detail: txid.to_string(),
         },
     ];
-    let sink = TauriSink::new(demo.handle().clone(), Arc::clone(&state.memory)).unwrap();
-    // The demo session can also send these network-only events on its own queue.
-    let session_notifications = [
-        json!({ "kind": "sessionOpened", "network": "regtest" }),
-        json!({ "kind": "masternodes", "network": "regtest" }),
-        json!({ "kind": "backups", "network": "regtest" }),
-    ];
+    let (sink, seen) = own_sink(&demo, |_| {});
     let receive = || {
         for event in &events {
             sink.emit(event.clone());
@@ -343,13 +342,7 @@ fn renderer_receives_only_safe_wallet_signals_through_a_lock() {
             if event["network"] == "testnet" && event["kind"] == "spvStateChanged" {
                 return batch;
             }
-            if !matches!(
-                event["kind"].as_str(),
-                Some("vaultLockState" | "lockProgress")
-            ) && !session_notifications.contains(&event)
-            {
-                batch.push(event);
-            }
+            batch.push(event);
         }
     };
     let expected: Vec<_> = events
@@ -382,7 +375,6 @@ fn renderer_receives_only_safe_wallet_signals_through_a_lock() {
     );
     assert_eq!(demo.ok("take_held_transactions", args), json!([]));
     assert_eq!(receive(), expected);
-    demo.handle().unlisten(listener);
 }
 
 #[test]
@@ -392,37 +384,17 @@ fn a_payment_queued_before_lock_waits_for_unlock() {
     let session = state.session_for_lock().unwrap();
     let wallet_id = session.wallet_infos().unwrap()[0].wallet_id;
     let txid = Txid::from_byte_array([7; 32]);
-    let (sent, seen) = std::sync::mpsc::channel::<Value>();
     let (release, paused) = std::sync::mpsc::channel();
-    let paused = std::sync::Mutex::new(paused);
-    let listener = demo.handle().listen(EVENT, move |event| {
-        let event: Value = serde_json::from_str(event.payload()).unwrap();
-        let stall = event["network"] == "testnet" && event["running"] == true;
-        sent.send(event).unwrap();
-        if stall {
-            paused
-                .lock()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap();
+    let (sink, seen) = own_sink(&demo, move |event| {
+        if event["running"] == true {
+            paused.recv_timeout(Duration::from_secs(10)).unwrap();
         }
     });
-    let sink = TauriSink::new(demo.handle().clone(), Arc::clone(&state.memory)).unwrap();
     let marker = |running| EngineEvent::SpvStateChanged {
         network: DashNetwork::Testnet,
         running,
     };
-    // The next marker, or event of a payment: the demo session sends others at any time.
-    let receive = || loop {
-        let event = seen.recv_timeout(Duration::from_secs(10)).unwrap();
-        let text = event.to_string();
-        if event["network"] == "testnet"
-            || text.contains(&txid.to_string())
-            || text.contains("ransactions")
-        {
-            return event;
-        }
-    };
+    let receive = || seen.recv_timeout(Duration::from_secs(10)).unwrap();
     sink.emit(marker(true));
     assert_eq!(receive()["running"], true);
     sink.emit(EngineEvent::NewTransactions {
@@ -447,7 +419,6 @@ fn a_payment_queued_before_lock_waits_for_unlock() {
         demo.ok("take_held_transactions", args),
         json!([{ "walletId": id, "txid": txid.to_string() }])
     );
-    demo.handle().unlisten(listener);
 }
 
 #[test]

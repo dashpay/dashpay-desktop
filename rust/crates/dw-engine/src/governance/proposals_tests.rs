@@ -2082,6 +2082,32 @@ fn an_abandoned_fee_that_never_left_again_stays_abandoned() {
     assert_eq!(f.abandoned(), (false, false));
 }
 
+/// Where the app can't store that it is sent, nothing is sent, and it can be submitted again at
+/// once.
+#[test]
+fn an_abandoned_fee_that_can_not_be_stored_as_sent_can_be_submitted_again() {
+    let f = AbandonedFee::new();
+    let path = f.p.f.session.data_dir().join(dw_appdb::APP_DB_FILE);
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_mark BEFORE DELETE ON settings_kv \
+         WHEN OLD.key LIKE 'abandoned:%' BEGIN SELECT RAISE(ABORT, 'not stored'); END;",
+    )
+    .unwrap();
+    let sent = f.sent();
+    assert!(f.resend().is_err());
+    db.execute_batch("DROP TRIGGER no_mark;").unwrap();
+    assert_eq!((f.sent(), f.abandoned()), (sent, (true, true)));
+    assert!(f.held().is_empty(), "its coins are free");
+    let mine = f.p.gov.my_proposals(f.p.f.wallet).unwrap();
+    // Submit is offered.
+    assert_eq!(mine[0].state, MyProposalState::FeePaid { confirmations: 0 });
+    let why = f.p.row(&f.hash).last_error.expect("it says why");
+    assert!(why.contains("not stored"), "{why}");
+    let _ = (f.p.f.engine).block_on(f.p.gov.submit_proposal(f.p.f.wallet, display_hex(&f.hash)));
+    assert_eq!((f.sent(), f.abandoned()), (sent + 1, (false, false)));
+}
+
 /// One that was not sent, and whose abandon can't be stored again, waits: its coins are held
 /// until it is abandoned after a start.
 #[test]
@@ -2107,17 +2133,48 @@ fn an_abandoned_fee_whose_abandon_can_not_be_put_back_waits() {
     assert!(f.sent_mark().is_some() && !f.held().is_empty());
 }
 
+/// A fee on its way whose coins are held since a start can be submitted again.
+#[test]
+fn a_fee_whose_coins_are_held_can_be_submitted_again() {
+    let p = props(Mode::Unconfirmed);
+    let _ = p.create(p.spend(2 * COIN));
+    let hash = p.rows()[0].hash;
+    let fee = p.fee(&hash);
+    let session = &p.f.session;
+    let owner = crate::send::SpendOwner::Tx(fee.txid());
+    session.spends.release(&p.f.wallet, owner);
+    let coins = fee.input.iter().map(|i| i.previous_output).collect();
+    let held = crate::events::HeldSend {
+        coins,
+        ..Default::default()
+    };
+    session.hub.hold_sent(p.f.wallet, fee.txid(), held);
+    let sent = p.lib.sent.lock().unwrap().len();
+    *p.lib.mode.lock().unwrap() = Mode::Accept;
+    p.f.engine
+        .block_on(p.gov.resend_fee(p.f.wallet, &hash))
+        .unwrap();
+    assert_eq!(p.lib.sent.lock().unwrap().len(), sent + 1);
+}
+
 /// A coin of an abandoned fee that was locked since, or that another payment spends, is not the
 /// resend's to spend.
 #[test]
 fn a_resend_refuses_a_coin_that_an_abandoned_fee_no_longer_has() {
-    for locked in [true, false] {
+    for which in ["locked", "spent", "held"] {
         let f = AbandonedFee::new();
         let coin = f.fee.input[0].previous_output;
         let session = &f.p.f.session;
-        if locked {
+        if which == "locked" {
             let lock = session.lock_outpoints(f.p.f.wallet, vec![coin]);
             f.p.f.engine.block_on(lock).unwrap();
+        } else if which == "held" {
+            let other = Txid::all_zeros();
+            let held = crate::events::HeldSend {
+                coins: BTreeSet::from([coin]),
+                ..Default::default()
+            };
+            session.hub.hold_sent(f.p.f.wallet, other, held);
         } else {
             let mut other = f.fee.clone();
             other.output.truncate(1);
@@ -2133,7 +2190,7 @@ fn a_resend_refuses_a_coin_that_an_abandoned_fee_no_longer_has() {
         }
         let sent = f.sent();
         assert_unavailable(&f.resend().unwrap_err(), coin);
-        assert_eq!(f.sent(), sent, "locked {locked}: nothing handed off");
-        assert_eq!(f.abandoned(), (true, true), "locked {locked}");
+        assert_eq!(f.sent(), sent, "{which}: nothing handed off");
+        assert_eq!(f.abandoned(), (true, true), "{which}");
     }
 }

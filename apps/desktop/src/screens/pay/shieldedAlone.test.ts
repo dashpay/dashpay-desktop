@@ -6,6 +6,7 @@ import { resetShielded } from "../../shielded/flow";
 import { forgetScanned } from "../../api/walletScanned";
 import { isAppError, type Backend } from "../../api/backend";
 import { FEE_ROOM, feeBeyondRoom } from "../giftCards/funding";
+import type { PayFundingRefused } from "./model";
 import { ALONE, JOINT } from "./paymentMoves";
 import { asideCovers, estimateAlone, forgetAsides, isHeld, leftOf, resetAsides, runAlone } from "./shieldedAlone";
 import type { DraftSpec } from "./useDraft";
@@ -291,6 +292,24 @@ describe("paying from Shielded alone", () => {
     const refused = world([], { shieldedMove: vi.fn(async () => outcome("stopped")) });
     await expect(run(refused)).rejects.toMatchObject({ text: "refused: shielded.spend_refused" });
     expect([kept, isHeld(WALLET_A, OWN)]).toEqual([[], false]);
+  });
+
+  it.each([
+    ["was refused", { shieldedMove: vi.fn(async () => outcome("stopped")) }, "shown", "hidden"],
+    ["stopped part way", { shieldedMove: vi.fn(async () => outcome("stopped", "5000")) }, "shown Dash moved.", "hidden Dash moved."],
+    ["stopped part way with the sync off", { shieldedMove: vi.fn(async () => outcome("stopped", "5000")), paymentSync: vi.fn(async () => "stopped") }, /^shown /, /^hidden /],
+    ["got no answer", { shieldedMove: vi.fn().mockRejectedValue(appError("platform.broadcast_unknown")) }, "shown Dash moved.", "hidden Dash moved."],
+    ["brought its Dash and whose estimate was refused", { shieldedMove: vi.fn(async () => outcome()) }, "shown Dash moved.", "hidden Dash moved."],
+  ])("whose move %s words the refusal when it is shown, so hiding balances reaches it", async (_, over, shown, hidden) => {
+    let words = "shown";
+    const w = world([[coin(0, AMOUNT + FEE_ROOM)]], over);
+    w.draft.estimate.mockRejectedValue(appError("send.no_peers"));
+    const e = await runAlone(w.api, WALLET_A, w.draft, spec, plan, "g", Date.now() + 600_000, () => words, "Dash moved.", noWait).catch((e: unknown) => e as PayFundingRefused);
+    const text = () => (e as PayFundingRefused).text;
+    expect(text()).toMatch(shown);
+    words = "hidden";
+    expect(text()).toMatch(hidden);
+    expect(text()).not.toContain("shown");
   });
 
   it("that did not wait its Dash out: the next one spends that Dash and moves nothing", async () => {

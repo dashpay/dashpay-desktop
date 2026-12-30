@@ -422,8 +422,13 @@ export async function estimateWithShielded(api: FundingApi & OrderApi, walletId:
 
 /** A refusal in words: of the move, or `ofPayment`, of the payment that waits for its Dash. */
 export type FundingWords = (e: unknown, ofPayment?: boolean) => string;
-export const fundingWords = ({ shown, credits, duffs }: ReturnType<typeof useFormats>, giftOrder = false): FundingWords => (e, ofPayment) =>
-  ofPayment ? (giftOrder ? orderNotSentOutcome(e, shown.chain, shown.amountUnit) : notSentOutcome(e, () => failureText(e, shown.chain, shown.amountUnit))).text : shieldedErrorText(e, credits, duffs, "out");
+export const fundingWords = ({ shown, mask }: Pick<ReturnType<typeof useFormats>, "shown" | "mask">, giftOrder = false): FundingWords => (e, ofPayment) =>
+  ofPayment ? (giftOrder ? orderNotSentOutcome(e, shown.chain, shown.amountUnit) : notSentOutcome(e, () => failureText(e, shown.chain, shown.amountUnit))).text : shieldedErrorText(e, (c) => shown.withUnit(creditsToDuffs(c)), shown.withUnit, "out", false, false, false, false, { balance: mask, needed: mask });
+
+/** A refusal whose words are read when they are shown: they follow the switch that hides balances. */
+export function moveRefusal(read: () => string, moved = false) {
+  return Object.defineProperty(new PayFundingRefused(read(), moved), "text", { get: read });
+}
 
 /** Runs `plan`'s move under `grantId`, then waits until the Dash wallet can pay `spec` (its own
  * estimate passes) or `until` (ms) comes: the estimate to sign against, and what a move made here cost.
@@ -506,13 +511,14 @@ export async function runFunding(
       // Part of it went, or all of it may have (a hand-off with no answer): that Dash counts as on its
       // way, and this payment does not wait for what may be less than it needs.
       const went = e instanceof ShieldedMoveStopped ? creditsToDuffs(e.moved) : hasCode(e, "platform.broadcast_unknown") ? plan.arrives : 0;
-      if (went === 0) throw new PayFundingRefused(said(e));
+      if (went === 0) throw moveRefusal(() => said(e));
       const lost = !(e instanceof ShieldedMoveStopped);
       sent(who, went, available, lost);
       const off = await syncStopped(api, walletId);
-      if (!off) throw new PayFundingRefused(`${said(e)} ${moved}`, true);
+      if (!off) throw moveRefusal(() => `${said(e)} ${moved}`, true);
       // A part went: the refusal says how much, and what is still in Shielded.
-      throw new PayFundingRefused(lost ? stoppedAfterMove(true, card, off) : withRestart(said(e), off), true);
+      if (lost) throw new PayFundingRefused(stoppedAfterMove(true, card, off), true);
+      throw moveRefusal(() => withRestart(said(e), off), true);
     } finally {
       shieldedSettled();
     }
@@ -524,7 +530,7 @@ export async function runFunding(
     const now = await ask().catch((e: unknown) => {
       const words = said(e, true);
       const note = movedNote(e, moved, words);
-      throw new PayFundingRefused(`${words}${note}`, note !== "" || words.endsWith(orderNotSent()));
+      throw moveRefusal(() => `${said(e, true)}${note}`, note !== "" || words.endsWith(orderNotSent()));
     });
     if ("paid" in now) return { estimate: now.paid, cost };
     // All of it is in and the Dash wallet is still short (a fee above the room moved for it): the next payment brings the rest.

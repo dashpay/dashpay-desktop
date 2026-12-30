@@ -621,6 +621,8 @@ pub struct NetworkSession {
     /// marked.
     pub(crate) abandon_gates:
         Mutex<std::collections::HashMap<WalletId, Arc<tokio::sync::RwLock<()>>>>,
+    /// The payments being handed to their sellers (`crate::seller_posts`).
+    pub(crate) seller_posts: crate::seller_posts::SellerPosts,
     /// An asset-lock resume fences only Repair of that funding transaction.
     asset_lock_gates: Mutex<AssetLockGates>,
     /// Other crates' tests: the next write of that setting fails.
@@ -1322,6 +1324,7 @@ impl NetworkSession {
             backups: Default::default(),
             payment_auth: tokio::sync::Mutex::new(()),
             abandon_gates: Mutex::default(),
+            seller_posts: Default::default(),
             asset_lock_gates: Mutex::default(),
             #[cfg(all(debug_assertions, feature = "test-support"))]
             payment_auth_fault: Default::default(),

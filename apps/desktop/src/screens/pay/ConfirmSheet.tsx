@@ -144,12 +144,15 @@ export function ConfirmSheet({
   wallet,
   tip,
   linkLabel = "",
+  buys,
   unsigned = false,
   trezor = false,
 }: {
   tip?: TipRecipient;
   /** The name a payment link or a scanned code gave the first recipient; "" where the user or the address book gave it. */
   linkLabel?: string;
+  /** What the payment buys, when its amount alone does not say it: a row of its own. */
+  buys?: { label: string; value: string };
   contact?: ConfirmContact;
   /** Another open wallet in this app that the payment pays directly. */
   wallet?: WalletPayee;
@@ -870,7 +873,15 @@ export function ConfirmSheet({
     let moved = "";
     // Two sentences under the "Payment not sent" heading: the refusals that say "not sent" already
     // must not say it twice (Sol r1 #2).
-    const notSent = (text: string, error?: string, afterMove = moved !== "") => attempt.outcome({ kind: "failed", text: accepted ? `${accepted} ${text}` : text, ...(error && { error }), ...(afterMove && { moved: true }) });
+    const notSent = (reason: string | (() => string), error?: string, afterMove = moved !== "") => attempt.outcome({
+      kind: "failed",
+      get text() {
+        const text = typeof reason === "string" ? reason : reason();
+        return accepted ? `${accepted} ${text}` : text;
+      },
+      ...(error && { error }),
+      ...(afterMove && { moved: true }),
+    });
     const endLease = () => lease !== null && void b.endFlow(lease).catch(() => null);
     const lookAgain = () => {
       void client.invalidateQueries({ queryKey: keys.shieldedAll });
@@ -925,7 +936,7 @@ export function ConfirmSheet({
         if (hasCode(e, "platform.broadcast_unknown")) attempt.outcome({ kind: "unknown", text: t("pay.error.broadcastUnknown"), retry: false, txid: "", ...sent });
         else {
           const o = orderNotSentOutcome(e, chain, amountUnit, () => direct.said(e));
-          notSent(o.text, o.error);
+          notSent(() => o.text, o.error);
         }
       } finally {
         steps.end();
@@ -974,10 +985,10 @@ export function ConfirmSheet({
         if (waiting !== null) void b.draftWaits(waiting, false).catch(() => null);
         funding.giveUp?.();
         if (grant) void b.revokeGrant(grant.id).catch(() => null);
-        if (e instanceof PayFundingRefused) notSent(e.text, e.behind, e.moved || moved !== "");
+        if (e instanceof PayFundingRefused) notSent(() => e.text, e.behind, e.moved || moved !== "");
         else {
           const o = paymentRefused(e);
-          notSent(o.text, o.error);
+          notSent(() => o.text, o.error);
         }
         return;
       } finally {
@@ -1184,6 +1195,7 @@ export function ConfirmSheet({
           {isContact(recipient) && recipient.note && <DetailRow label={t("pay.confirm.note")}>{recipient.note}</DetailRow>}
           {!isContact(recipient) && wallet && recipient.message && <DetailRow label={t("pay.confirm.note")}>{recipient.message}</DetailRow>}
           {/* Money leaving the wallet: the exact fee and total in DASH, fiat beside them (a phone too). */}
+          {buys && <DetailRow label={buys.label} testId="pay-confirm-buys">{buys.value}</DetailRow>}
           <DetailRow label={t("pay.confirm.networkFee")} testId="pay-confirm-fee">
             <AmountText text={shown.exact(estimate.fee)} unitName={unit} glyph={false} />
             {value(estimate.fee, "pay-confirm-fee-fiat")}

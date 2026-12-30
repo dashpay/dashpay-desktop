@@ -4,11 +4,11 @@
 import type { NetworkInfo, PlatformShieldQuote } from "../api/generated/types";
 import { creditsToDuffs } from "../api/pending";
 import { usePlatformActivity, usePlatformAddresses } from "../api/queries";
-import { useUi } from "../app/ui";
 import { DashButton } from "../components/basics";
 import { confirmedFees, ReviewSummary } from "../components/ReviewSummary";
 import { TransferOutcome } from "../components/TransferOutcome";
 import { useDisplay } from "../format/display";
+import { useUi } from "../app/ui";
 import { useT } from "../i18n";
 import { useModel } from "../onboarding/model";
 import { moveCanRetry } from "../platform/move";
@@ -41,15 +41,17 @@ export function PlatformShieldReview({ quote: q, amount, remember, balance }: { 
   );
 }
 
-export function PlatformShieldBody({ flow, walletId, network }: { flow: PlatformShieldFlow; walletId: string; network: NetworkInfo }) {
+export function PlatformShieldBody({ flow, walletId, network, fromMax = false }: { fromMax?: boolean; flow: PlatformShieldFlow; walletId: string; network: NetworkInfo }) {
   useT();
   useModel(flow);
   const shown = useDisplay(network);
-  const discreet = useUi((s) => s.discreet);
   const activity = usePlatformActivity(walletId);
   const addresses = usePlatformAddresses(walletId).data;
-  const amount = (duffs: number) => (discreet ? shown.masked() : `${shown.exact(duffs)} ${shown.name}`);
+  const amount = (duffs: number) => `${shown.exact(duffs)} ${shown.name}`;
+  const discreet = useUi((s) => s.discreet);
   const credits = (c: string | bigint) => amount(creditsToDuffs(String(c)));
+  const mask = discreet ? shown.masked() : undefined;
+  const masks = { balance: mask, needed: fromMax || flow.amount?.kind === "all" ? mask : undefined };
   const { step, quote: q } = flow;
   const row = activity.data?.find((a) => a.id === flow.outcome?.id);
   const pending = flow.outcome?.state === "pending" && row?.state !== "done";
@@ -61,7 +63,7 @@ export function PlatformShieldBody({ flow, walletId, network }: { flow: Platform
         <>
           {flow.quoteError ? (
             <p className="form-problem" role="alert" data-testid="platform-shield-quote-error">
-              {platformShieldErrorText(flow.quoteError, credits, activity.data)}
+              {platformShieldErrorText(flow.quoteError, credits, activity.data, masks)}
             </p>
           ) : !figures ? (
             <p className="sheet-text" role="status">
@@ -95,7 +97,7 @@ export function PlatformShieldBody({ flow, walletId, network }: { flow: Platform
       {step === "refused" && (
         <div className="topup-outcome">
           <p className="form-problem" role="alert" data-testid="platform-shield-refusal">
-            {platformShieldErrorText(flow.error, credits, activity.data)} {C.refused}
+            {platformShieldErrorText(flow.error, credits, activity.data, masks)} {C.refused}
           </p>
           <div className="sheet-actions">
             {moveCanRetry(flow.error) && (

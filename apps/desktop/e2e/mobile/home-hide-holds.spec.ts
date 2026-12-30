@@ -127,6 +127,22 @@ async function ready(page: Page) {
   }
 }
 
+const stripRows = (page: Page) => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-testid="hero"] .breakdown-cell')].map((c) => c.dataset.testid).join(","));
+
+/** Home at rest with a row for Dash, Shielded and Platform, though only one of them holds money: Shielded and Platform
+ * are first read after Dash, and Home keeps the slots it held for them. Without the holds the strip hangs on which
+ * read lands first. */
+async function openWithStrip(page: Page, scenario: string, extra: string) {
+  await openPhone(page, scenario, "light", `&hold=shielded_status&hold=platform_addresses${extra}`);
+  await expect(page.locator('[data-testid="hero"] .breakdown-room')).toHaveCount(2);
+  await page.evaluate(() => {
+    window.__dwFixture!.release("shielded_status");
+    window.__dwFixture!.release("platform_addresses");
+  });
+  await ready(page);
+  expect(await stripRows(page), "the strip with its zero and held rows").toBe("breakdown-core,breakdown-shielded,breakdown-platform");
+}
+
 /** The figures the card shows now (to look for once hidden). */
 const shownFigures = (page: Page) =>
   page.evaluate(() => {
@@ -187,9 +203,13 @@ for (const [state, scenario, extra, unavailable] of [
   ] as const)
     test(`${state}, ${name}: a folded strip's cells move sideways at most ${FOLDED_SIDEWAYS} px as the balances hide and show`, async ({ page }) => {
       await page.setViewportSize(size);
-      await openPhone(page, scenario, "light", extra);
-      await ready(page);
+      if (scenario === "fiat-testnet-home-rows") await openWithStrip(page, scenario, extra);
+      else {
+        await openPhone(page, scenario, "light", extra);
+        await ready(page);
+      }
       expect(await foldedStrip(page)).toBe(true);
+      expect((await stripRows(page)).split(",").length, "a strip whose cells can move").toBeGreaterThan(1);
       if (unavailable) await expect(page.getByTestId("breakdown-platform")).toContainText("—");
       for (const hide of [true, false]) {
         await startFrames(page);
@@ -221,8 +241,11 @@ for (const [scenario, extra] of [
   ["funded", "&unlock=passphrase"],
 ] as const)
   test(`${scenario}${extra}: hidden, the card keeps its rows and every box, frame by frame`, async ({ page }) => {
-    await openPhone(page, scenario, "light", extra);
-    await ready(page);
+    if (scenario === "fiat-testnet-home-rows") await openWithStrip(page, scenario, extra);
+    else {
+      await openPhone(page, scenario, "light", extra);
+      await ready(page);
+    }
     const figures = await shownFigures(page);
     await toggleAndHold(page, true);
     await noFigures(page, figures);
@@ -558,19 +581,13 @@ for (const [state, extra] of [
   ["fiat rows, Platform unavailable", "&fail=platform_addresses:none"],
 ] as const)
   test(`${state}: in every frame of a hide, each figure left on the card is inside the copy fading out`, async ({ page }) => {
-    let rows = "";
-    for (let attempt = 0; attempt < 6 && !rows.includes("breakdown-shielded"); attempt++) {
-      if (attempt > 0) await page.evaluate(() => (localStorage.clear(), sessionStorage.clear()));
-      await openPhone(page, "fiat-testnet-home-rows", "light", extra);
-      await ready(page);
-      rows = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-testid="hero"] .breakdown-cell')].map((c) => c.dataset.testid).join(","));
-    }
-    expect(rows, "the strip with its zero and held rows").toContain("breakdown-shielded");
+    await openWithStrip(page, "fiat-testnet-home-rows", extra);
     await expect(page.locator('[data-testid="hero"] .breakdown-fiat').first()).toBeVisible();
     const outside = await page.evaluate(async () => {
       const hero = document.querySelector<HTMLElement>('[data-testid="hero"]')!;
       const found: string[] = [];
       let frames = 0;
+      let faded = false;
       let run = true;
       const marker = document.createElement("div");
       marker.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none;opacity:0";
@@ -579,6 +596,7 @@ for (const [state, extra] of [
       new ResizeObserver(() => {
         if (!run) return;
         frames++;
+        faded = frames > 1 && !hero.querySelector('[data-testid="hide-leaving"]');
         const walk = document.createTreeWalker(hero, NodeFilter.SHOW_TEXT);
         for (let n = walk.nextNode(); n; n = walk.nextNode())
           if (/\d/.test(n.textContent ?? "") && !n.parentElement?.closest('[data-testid="hide-leaving"]')) found.push(n.textContent!.trim());
@@ -591,12 +609,15 @@ for (const [state, extra] of [
       };
       document.querySelector<HTMLButtonElement>('[data-testid="compact-discreet"]')!.click();
       requestAnimationFrame(tick);
-      await new Promise((done) => setTimeout(done, 800));
+      // At least 800 ms, and until a painted frame shows the fade over: a busy machine may paint none for a while.
+      const from = performance.now();
+      const since = () => performance.now() - from;
+      while (since() < 800 || (!faded && since() < 10_000)) await new Promise((done) => setTimeout(done, 50));
       run = false;
       marker.remove();
-      return { found: [...new Set(found)], frames };
+      return { found: [...new Set(found)], frames, faded };
     });
-    expect(outside.frames, JSON.stringify(outside)).toBeGreaterThanOrEqual(2);
+    expect(outside.faded, `watched to the fade's end: ${JSON.stringify(outside)}`).toBe(true);
     expect(outside.found, JSON.stringify(outside)).toEqual([]);
     await expect(eye(page)).toHaveAttribute("aria-pressed", "true");
   });

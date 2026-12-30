@@ -14,7 +14,7 @@ import { t } from "../../i18n";
 import { waitsForDash } from "../../payments/sendSteps";
 import { moveSpend, outsideShieldedSpend, ShieldedMoveStopped, shieldedSettled } from "../../shielded/flow";
 import {
-  ARRIVAL_LIMIT_MS, ARRIVAL_POLL_MS, bringsMore, coinsPay, FEE_ROOM, feeBeyondRoom, fundableAmount, fundedEstimate, isFinal, MAX_INPUTS, memoFee, MOVE_ROUNDS, paymentShortfall, refuseUnscanned, sizeLanding, spendsFrom, unchecked,
+  ARRIVAL_LIMIT_MS, ARRIVAL_POLL_MS, bringsMore, coinsPay, FEE_ROOM, feeBeyondRoom, fundableAmount, fundedEstimate, isFinal, MAX_INPUTS, memoFee, MOVE_ROUNDS, moveRefusal, paymentShortfall, refuseUnscanned, sizeLanding, spendsFrom, unchecked,
   type FundedEstimate, type FundingApi, type FundingPlan, type FundingWords, type OrderApi,
 } from "../giftCards/funding";
 import { movedNote, PayFundingRefused } from "./model";
@@ -197,9 +197,10 @@ async function moveAside(api: AloneApi, walletId: string, amount: number, plan: 
     const went = e instanceof ShieldedMoveStopped ? creditsToDuffs(e.moved) : hasCode(e, "platform.broadcast_unknown") ? plan.arrives : 0;
     if (went === 0) throw e;
     const off = await syncStopped(api, walletId);
-    if (!off) throw new PayFundingRefused(`${said(e)} ${moved}`, true);
+    if (!off) throw moveRefusal(() => `${said(e)} ${moved}`, true);
     // A part went: the refusal says how much, and what is still in Shielded.
-    throw new PayFundingRefused(e instanceof ShieldedMoveStopped ? withRestart(said(e), off) : stoppedAfterMove(true, false, off), true);
+    if (e instanceof ShieldedMoveStopped) throw moveRefusal(() => withRestart(said(e), off), true);
+    throw new PayFundingRefused(stoppedAfterMove(true, false, off), true);
   } finally {
     movingOf(walletId).delete(mine);
     shieldedSettled();
@@ -226,7 +227,7 @@ export async function runAlone(
 ): Promise<{ estimate: TxEstimate; cost: number; release: () => void }> {
   const amount = fundableAmount(spec) ?? 0;
   const refuse = (e: unknown): never => {
-    throw e instanceof PayFundingRefused ? e : new PayFundingRefused(said(e));
+    throw e instanceof PayFundingRefused ? e : moveRefusal(() => said(e));
   };
   const found = await leftFor(api, walletId, amount, spec).catch(refuse);
   const moves = !found.pays;
@@ -273,7 +274,7 @@ export async function runAlone(
           // Short of the fee: a later transition's coin is still to land.
           if (paymentShortfall(e, amount) === null) {
             const note = movedNote(e, moved);
-            throw new PayFundingRefused(`${said(e, true)}${note}`, note !== "");
+            throw moveRefusal(() => `${said(e, true)}${note}`, note !== "");
           }
         }
       }

@@ -37,6 +37,8 @@ mod fork_restart_tests;
 mod g1_islock_tests;
 #[path = "h03_kill9_core_tests.rs"]
 mod h03_kill9_core_tests;
+#[path = "held_sends_tests.rs"]
+mod held_sends_tests;
 #[path = "islock_spendable_tests.rs"]
 mod islock_spendable_tests;
 #[cfg(unix)]
@@ -56,6 +58,8 @@ mod removed_payment_way_out_tests;
 mod restore_holds_tests;
 #[path = "scanned_block_tests.rs"]
 mod scanned_block_tests;
+#[path = "seller_posts_tests.rs"]
+mod seller_posts_tests;
 #[path = "sent_again_tests.rs"]
 mod sent_again_tests;
 #[path = "signed_coin_pin_tests.rs"]

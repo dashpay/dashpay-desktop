@@ -57,6 +57,25 @@ test("Activity: one search line; the filters live in a sheet and show as chips t
   expect(errors).toEqual([]);
 });
 
+test("Activity: an overlong search is an ordinary empty result and makes no history request", async ({ page }) => {
+  await openPhone(page);
+  await openActivity(page);
+  for (const [language, text] of [["en", "x".repeat(64)], ["de", "0".repeat(450)], ["en", "x".repeat(257)]] as const) {
+    await page.evaluate((l) => window.__dwFixture!.setLanguage(l), language);
+    await expect(page.locator("html")).toHaveAttribute("lang", language);
+    const before = await page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "history_page").length);
+    await page.getByTestId("tx-search").fill(text);
+    await expect(page.getByTestId("tx-empty")).toBeVisible();
+    await expect(page.getByTestId("tx-error")).toHaveCount(0);
+    await expect(page.getByTestId("tx-export-open")).toHaveAttribute("aria-disabled", "true");
+    await noOverflow(page);
+    if (text.length > 256) await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "history_page").length)).toBe(before);
+    await page.getByTestId("tx-empty-clear").tap();
+    await expect(page.getByTestId("tx-search")).toHaveValue("");
+    await expect(page.locator("[data-txid]").first()).toBeVisible();
+  }
+});
+
 test("Activity: the minimum amount filters in the sheet, and Clear all takes every filter off", async ({ page }) => {
   await openPhone(page);
   await openActivity(page);

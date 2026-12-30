@@ -45,17 +45,21 @@ const FREES: ReadonlySet<string> = new Set(["core", "auto"]);
  * on it (`chosenForYou`), so the choice is never a silent one. A tile that is not picked keeps its
  * reason for a screen reader and as its tooltip. `disabled`: a payment from the form is still under way,
  * so its source stays. */
-export function FromStep<S extends string = PaySource>({ rows, source, onChange, chosenForYou = false, onNext, onAny, held = null, disabled = false, onFreeCoinJoin }: {
+export function FromStep<S extends string = PaySource>({ rows, source, onChange, chosenForYou = false, syncs = null, onNext, onAny, held = null, disabled = false, again = false, onFreeCoinJoin }: {
   rows: readonly FromRow<S>[];
   source: S;
   onChange: (s: S) => void;
   chosenForYou?: boolean;
+  /** Said under From while a balance's answer is still to come. */
+  syncs?: string | null;
   onNext?: (move: NonNullable<FromRow["next"]>) => void;
   /** Goes back to the wallet's own choice: offered while the picked balance is too small. */
   onAny?: () => void;
   /** What part of the picked Shielded balance waits on an earlier payment. */
   held?: string | null;
   disabled?: boolean;
+  /** Choosing the balance that is chosen already says something too: it wasn't the user's pick for them. */
+  again?: boolean;
   /** Frees what the Dash wallet's row says is in CoinJoin (components/CoinJoinFree.tsx `useCoinJoinFree`). */
   onFreeCoinJoin?: () => void;
 }) {
@@ -99,6 +103,10 @@ export function FromStep<S extends string = PaySource>({ rows, source, onChange,
                   onChange(r.source);
                   close();
                 }}
+                onClick={picked && again ? () => {
+                  onChange(r.source);
+                  close();
+                } : undefined}
               />
               <span className="pay-from-name">{r.label}</span>
               {r.balance !== null ? (
@@ -107,8 +115,8 @@ export function FromStep<S extends string = PaySource>({ rows, source, onChange,
                 </span>
               ) : (
                 // The balance's line stays while it is unread (coins still to choose): the card keeps its height.
-                <span className="pay-from-balance" aria-hidden="true">
-                  {"\u00a0"}
+                <span className="pay-from-balance" aria-hidden={r.waits ? undefined : true}>
+                  {r.waits ?? "\u00a0"}
                 </span>
               )}
               {!picked && r.reason !== null && (
@@ -144,6 +152,7 @@ export function FromStep<S extends string = PaySource>({ rows, source, onChange,
             {chosen.detail}
           </span>
         )}
+        {syncs && <span className="pay-from-note" data-testid="pay-from-syncs">{syncs}</span>}
         {chosenForYou && chosen && (
           <span className="pay-from-note pay-from-chosen" id={`${id}-chosen`} data-testid="pay-from-chosen">
             {t("pay.contact.from.chosenForYou", { source: chosen.label })}
@@ -246,11 +255,11 @@ export function BalanceAmount({ shown, amount: typed, inputRef, max, error = nul
   );
 }
 
-/** Amounts in duffs and credits with the unit, masked in discreet mode. */
-function useMaskedAmounts(shown: Shown) {
+/** Amounts in credits with the unit: `credit` masked in discreet mode, `clear` for a payment's own review. */
+function useCreditAmounts(shown: Shown) {
   const discreet = useUi((s) => s.discreet);
-  const amount = (duffs: number) => (discreet ? shown.masked() : shown.withUnit(duffs));
-  return { amount, credit: (c: string) => amount(creditsToDuffs(c)) };
+  const clear = (c: string) => shown.withUnit(creditsToDuffs(c));
+  return { clear, credit: (c: string) => (discreet ? shown.masked() : clear(c)) };
 }
 
 /** A payment from a balance in the contact form: its quote while the amount is settled, what holds
@@ -289,7 +298,7 @@ export function useBalancePay({
 }) {
   const b = useBackend();
   const client = useQueryClient();
-  const { credit } = useMaskedAmounts(shown);
+  const { credit } = useCreditAmounts(shown);
   const flow = identity !== null && contact !== null ? contactPayFor(b, walletId, identity, contact) : null;
   useSyncExternalStore(flow?.subscribe ?? emptySubscribe, flow?.version ?? emptyVersion);
   const [confirmed, setConfirmed] = useState<ContactPayQuoteInfo | null>(null);
@@ -377,7 +386,7 @@ export function BalancePaySheet({
 }) {
   const t = useT();
   const sync = useShownSync(useBackend());
-  const { amount, credit } = useMaskedAmounts(shown);
+  const { clear, credit } = useCreditAmounts(shown);
   const { step, outcome, settled } = flow;
   const name = payee.payee.name;
   const otherName = payee.other && payee.other.name !== name ? payee.other.name : null;
@@ -406,14 +415,14 @@ export function BalancePaySheet({
   const unrecorded = step === "refused" && quote?.source === "shielded" && isCode(flow.error, SHIELDED_CODES.unrecordedSpend) ? quote : null;
   // What a payment of `q` approves, as its review says it; Send anyway, asked from the refusal, says it too.
   const payeeWords = (q: ContactPayQuoteInfo) => ({
-    head: t("components.pinStep.action.send", { amount: credit(q.credits) }),
+    head: t("components.pinStep.action.send", { amount: clear(q.credits) }),
     tail: secondLine(said) ? t("components.pinStep.tail.sendContact", { name: said.name, sub: secondLine(said) }) : t("components.pinStep.tail.send", { who: said.name }),
   });
   const confirmParts = (q: ContactPayQuoteInfo) => ({
-    amount: credit(q.credits),
+    amount: clear(q.credits),
     source: sourceLabel(q.source),
-    received: amount(q.expectedDuffs),
-    fee: credit(q.feeCredits),
+    received: shown.withUnit(q.expectedDuffs),
+    fee: clear(q.feeCredits),
   });
   return (
     <>
@@ -431,7 +440,7 @@ export function BalancePaySheet({
                 </KeepsRoom>
               </p>
               <p className="sheet-text" data-testid="pay-balance-total">
-                <KeepsRoom other={otherName && totalWords(quote, otherName, credit)}>{totalText(quote, name, credit)}</KeepsRoom>
+                <KeepsRoom other={otherName && totalWords(quote, otherName, clear)}>{totalText(quote, name, clear)}</KeepsRoom>
               </p>
               <div className="sheet-actions">
                 <DashButton variant="tintedGray" size="large" data-testid="pay-balance-cancel" disabled={flow.running} onClick={() => onClose(false)}>

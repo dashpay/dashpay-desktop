@@ -827,7 +827,10 @@ impl Governance {
                 // masternode's collateral is (MG-04 D47), and not waiting
                 // for its transaction to reach the history (it may be a
                 // ProRegTx's collateral).
-                let snapshot = self.session.coin_snapshot(&fence, &handle).await?;
+                let fee = Some(&saved.fee);
+                let snapshot = (self.session)
+                    .coin_snapshot_exempt(&fence, &handle, None, fee)
+                    .await?;
                 let locked = self.session.locked_outpoints(wallet).await?;
                 // By another payment since the abandon.
                 let spent: HashSet<OutPoint> = (self.session.hub.history).read(&wallet, |txs| {
@@ -836,6 +839,7 @@ impl Governance {
                         .flat_map(|(_, e)| e.tx.input.iter().map(|i| i.previous_output))
                         .collect()
                 });
+                let others = (self.session.hub).held_for_others(&wallet, &txid);
                 for (o, of) in &mut own {
                     let coin = snapshot.coins.iter().find(|c| c.utxo.outpoint == *o);
                     let free = match coin {
@@ -849,7 +853,7 @@ impl Governance {
                         // One of an abandoned fee can still wait for a scan.
                         None => depth.is_some() && !spent.contains(o),
                     };
-                    if !free || locked.contains(o) {
+                    if !free || locked.contains(o) || others.contains(o) {
                         return Err(unavailable(*o));
                     }
                 }
@@ -867,6 +871,7 @@ impl Governance {
                 db.mark_proposal_resending(&wallet.to_string(), &hash, at, RESEND_IN_PROGRESS)
             })
             .await;
+        let resending = marked.is_ok();
         // An abandoned one is stored as sent before it is handed over.
         let stored = match marked {
             Ok(_) => {
@@ -891,11 +896,25 @@ impl Governance {
             }
             Err(e) => Err(e),
         };
-        let again = stored.inspect_err(|_| {
-            if release {
-                self.session.spends.release(&wallet, owner);
+        let again = match stored {
+            Ok(again) => again,
+            Err(e) => {
+                if release {
+                    self.session.spends.release(&wallet, owner);
+                }
+                // Nothing was handed over: the row says why instead.
+                if resending {
+                    let why = e.to_string();
+                    let record = move |db: &dw_appdb::AppDb| {
+                        db.set_proposal_error(&wallet.to_string(), &hash, Some(&why))
+                    };
+                    if let Err(e) = self.session.appdb_op(record).await {
+                        tracing::warn!(error = %e, "recording a proposal fee's resend");
+                    }
+                }
+                return Err(e.into());
             }
-        })?;
+        };
         #[cfg(test)]
         let seam = self.runtime()?.fee_broadcaster.lock().unwrap().clone();
         let sent = async {

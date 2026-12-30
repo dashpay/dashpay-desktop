@@ -5,7 +5,7 @@ import { mark } from "../app/startup";
 import { effectiveDashPayStatus, settleCreatedWallet } from "../app/createdWallet";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { queryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient, hashKey } from "@tanstack/react-query";
-import type { ShieldedMost, ShieldedSpendKind, SendRouteSource, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldPayee, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
+import type { GiftCardPayment, ShieldedMost, ShieldedSpendKind, SendRouteSource, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldPayee, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
 import type { Backend } from "./backend";
 import type { GrantPurposeSpec, OutPoint, SyncWait } from "./generated/types";
 import { freshLockStatus, lockGeneration, seedLockStatus } from "./lockGate";
@@ -27,6 +27,7 @@ import { resetUnderway } from "../tools/repair";
 import { useServiceAgreed } from "../services/agreed";
 import { quoteLessFee } from "../shielded/lessFee";
 import { device } from "../app/device";
+import { historyFilterCannotMatch } from "../history/filter";
 
 /** A history query without its paging fields. */
 export type HistoryFilter = Omit<HistoryRequest, "cursor" | "limit">;
@@ -178,6 +179,8 @@ export const keys = {
   requests: (walletId: string, identity: string) => ["dashpay", "requests", walletId, identity] as const,
   /** Persisted Dash DEX swap orders for a wallet; incoming DASH reconciles active Buy orders. */
   dexOrders: (walletId: string) => ["dex", walletId, "orders"] as const,
+  /** The wallet's payments that bought a gift card, from its own orders: no seller is contacted. */
+  giftCardPayments: (walletId: string) => ["giftCardPayments", walletId] as const,
   /** Supported Dash DEX catalog assets and live USD spot prices. */
   dexAssets: (walletId: string) => ["dex", walletId, "assets"] as const,
   sellEstimate: (walletId: string, assetId: string | undefined, amount: string | null, address: string | null, exactOutput: boolean) =>
@@ -301,9 +304,42 @@ export function useKeyless(walletId: string): boolean {
 /** `null` while the wallet is catching up, for a reading that must not count a partial balance. */
 export const settledBalance = (balances: Balances | null): Balances | null => (balances?.catchingUp ? null : balances);
 
+/** Per query client and wallet: how many times events made the balance stale, and how many reads of it began. */
+const balanceReads = new WeakMap<QueryClient, { all: number; wallets: Map<string, { stale: number; begun: number }> }>();
+
+function balanceReadsOf(client: QueryClient, walletId: string) {
+  const reads = balanceReads.get(client) ?? { all: 0, wallets: new Map() };
+  balanceReads.set(client, reads);
+  const wallet = reads.wallets.get(walletId) ?? { stale: 0, begun: 0 };
+  reads.wallets.set(walletId, wallet);
+  return { reads, wallet };
+}
+
+/** An event made the balance of `walletId` stale, or every wallet's (api/events.ts). */
+export function balanceStale(client: QueryClient, walletId?: string) {
+  if (walletId === undefined) balanceReadsOf(client, "").reads.all++;
+  else balanceReadsOf(client, walletId).wallet.stale++;
+}
+
+/** An invalidation does not restart a first read, nor any read while nothing shows the balance: TanStack keeps
+ * the read already out and takes its answer for current. The newest read, if an event overtook it, is made
+ * again once it lands. */
 export function useBalance(walletId: string) {
   const b = useBackend();
-  return useQuery({ queryKey: keys.balance(walletId), queryFn: () => b.balance(walletId) });
+  return useQuery({
+    queryKey: keys.balance(walletId),
+    queryFn: async ({ client, queryKey }) => {
+      const { reads, wallet } = balanceReadsOf(client, walletId);
+      const mark = reads.all + wallet.stale;
+      const read = ++wallet.begun;
+      const balances = await b.balance(walletId);
+      if (reads.all + wallet.stale !== mark)
+        setTimeout(() => {
+          if (wallet.begun === read) void client.invalidateQueries({ queryKey, exact: true });
+        }, 0);
+      return balances;
+    },
+  });
 }
 
 export function usePlainSpendable(walletId: string) {
@@ -1039,7 +1075,7 @@ export function useHistory(walletId: string, filter: HistoryFilter, limit: numbe
     queryFn: ({ pageParam }) => b.historyPage(walletId, { ...filter, cursor: pageParam, limit }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
-    enabled,
+    enabled: enabled && !historyFilterCannotMatch(filter),
   });
 }
 
@@ -1469,6 +1505,20 @@ export const dexOrdersQuery = (b: Backend, walletId: string) =>
 export function useDexOrders(walletId: string, enabled = true) {
   return useQuery({ ...dexOrdersQuery(useBackend(), walletId), enabled });
 }
+
+/** The gift card each of the wallet's payments bought, by txid. */
+export function useGiftCardPayments(walletId: string): ReadonlyMap<string, GiftCardPayment> | undefined {
+  const b = useBackend();
+  return useQuery({
+    queryKey: keys.giftCardPayments(walletId),
+    queryFn: () => (typeof b.giftCardPayments === "function" ? b.giftCardPayments(walletId) : Promise.resolve([])),
+    select: paymentsByTxid,
+    // A read of this computer's own rows: again with each page that shows them, so a logo seen since shows too.
+    staleTime: 0,
+    retry: false,
+  }).data;
+}
+const paymentsByTxid = (payments: GiftCardPayment[]) => new Map(payments.map((p) => [p.txid, p]));
 
 /** The swap services' assets and prices, read only once the user agreed to those services. */
 export function useDexAssets(walletId: string, enabled = true) {

@@ -16,6 +16,8 @@ import { useT } from "../i18n";
 import { DropdownChevron } from "./Dropdown";
 import { VectorIcon } from "./icons/vector";
 import { Sheet } from "./sheet";
+import { normalizeShortYear } from "./date";
+export { normalizeShortYear } from "./date";
 
 /** A day as numbers: month 1–12. */
 export interface Day {
@@ -138,6 +140,10 @@ export function DateField({
         aria-invalid={invalid || undefined}
         aria-describedby={describedBy}
         onChange={(e) => onChange(e.target.value)}
+        onBlur={(e) => {
+          const normalized = normalizeShortYear(e.currentTarget.value);
+          if (normalized !== e.currentTarget.value && (!max || normalized <= max)) onChange(normalized);
+        }}
       />
     );
   const chosen = parseDay(value);
