@@ -28,7 +28,7 @@ use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 use crate::context::LazyTrustedContext;
-use crate::events::{SessionHub, SessionPump, WalletName, WalletState};
+use crate::events::{SessionHub, SessionPump, WalletName};
 use crate::fsutil::{create_owned_dir, create_owned_file};
 use crate::gate::{OpGate, OpGuard, WalletLifecycle};
 use crate::platform::trust::{self, SharedContext, TrustProvider};
@@ -1569,21 +1569,9 @@ impl NetworkSession {
         if let Some(cl) = &core.metadata.last_applied_chain_lock {
             self.hub.note_chainlock(cl.block_height, cl.block_hash);
         }
-        let excluded = self.hub.excluded_share(id, core);
-        let synced = core.synced_height();
-        let waiting = excluded.waiting();
-        let read = WalletState {
-            birth_height: core.birth_height(),
-            synced_height: synced,
-            processed_height: core.last_processed_height(),
-            balance: core.balance(),
-            accounts: core.account_balances(),
-            excluded,
-            ..WalletState::default()
-        };
-        self.hub.update_wallet_state(id, |s| s.take_core(read));
-        self.hub.release_settled(id, waiting);
-        let released = self.hub.settle_rescan_holds(id, Some(synced));
+        self.hub.detect_truncation(id, core);
+        self.hub.take_core(id, core);
+        let released = (self.hub).settle_rescan_holds(id, Some(core.synced_height()));
         self.forget_released_holds(id, released).await;
         drop(wm);
     }
