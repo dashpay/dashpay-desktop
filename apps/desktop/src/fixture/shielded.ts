@@ -365,11 +365,11 @@ export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shie
   const held = w.coins.find((u) => u.coinjoinRounds === null && (u.confirmations > 0 || u.instantLocked) && (u.userLocked || u.reserved || u.assetLockSpendable === false));
   if (held) {
     const reason = held.reserved ? "reserved" : held.userLocked ? "userLocked" : held.coinjoinDenominated ? "denomination" : "unavailable";
-    raise(`${domain}.coins_locked`, "held coins", { kind: "reason", reason });
+    raise(`${domain}.coins_locked`, "coins locked", { kind: "reason", reason });
   }
   const main = w.coins.filter((u) => u.coinjoinRounds === null && !u.coinjoinDenominated);
   const coreFinal = main.filter((u) => u.confirmations > 0 || u.instantLocked);
-  if (world.maxHeldReason) raise(`${domain}.coins_locked`, "held coins", { kind: "reason", reason: world.maxHeldReason });
+  if (world.maxHeldReason) raise(`${domain}.coins_locked`, "coins locked", { kind: "reason", reason: world.maxHeldReason });
   // With mixed coins included, the coins "Move mixed coins" takes plan beside the funding accounts' as their own leg
   // (`mixedDuffs`), no longer left: to Platform the sweep's (From's `coinjoinAccount`), to Shielded the drain's, refused
   // as `drainQuote` refuses them but for too many coins, which that move combines first. That leg goes as its own move,
