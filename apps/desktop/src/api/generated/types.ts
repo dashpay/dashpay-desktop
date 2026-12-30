@@ -2401,6 +2401,11 @@ dateTo?: number,
  */
 text: string | null,
 /**
+ * Transactions `text` matches by something the history doesn't hold,
+ * such as the store of the gift card one paid for.
+ */
+textTxids?: Array<string>,
+/**
  * Smallest absolute amount, duffs.
  */
 minAmount?: number, watchOnly?: WatchOnlyFilterName, };
@@ -2434,6 +2439,11 @@ dateTo?: number,
  * Matches address, label and txid; blank is no filter.
  */
 text: string | null,
+/**
+ * Transactions `text` matches by something the history doesn't hold,
+ * such as the store of the gift card one paid for.
+ */
+textTxids?: Array<string>,
 /**
  * Smallest absolute amount, duffs.
  */
@@ -6239,6 +6249,19 @@ paused: boolean,
  * It will wait, once a payment or another step on its way has ended.
  */
 waitsLater: boolean, };
+
+/**
+ * What a pasted private key can do to bring its identity into the wallet.
+ */
+export type TakeoverCheck = { "kind": "notAKey" } | { "kind": "wrongNetwork" } | { "kind": "noIdentity" } | { "kind": "alreadyHere", identity: string, } | { "kind": "leftWallet", identity: string, } | { "kind": "notMaster", identity: string, } | { "kind": "keyOff", identity: string, } | { "kind": "tooManyKeys", identity: string, } | { "kind": "ready", identity: string, names: Array<string>,
+/**
+ * Credits.
+ */
+balance: string,
+/**
+ * The most the move costs, in credits, from `balance`.
+ */
+maxFee: string, hasContacts: boolean, };
 
 /**
  * How a transaction counts for taxes, as the user chose it: money that is

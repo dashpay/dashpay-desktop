@@ -6,8 +6,8 @@
 // clears the timer of the hold the newer one started. `announceable` is the same machine, kept for
 // notifications: it decides whether a payment found "while catching up" is a new block's.
 
-import { useSyncExternalStore } from "react";
-import { isSyncing, NEWS_MS, NOT_SETTLED, SETTLE_BLOCKS, SETTLE_MS, settleSync, syncPercent, type Settled, type ShownSync } from "../format/sync";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { isSyncing, LONG_CATCH_UP_MS, longCatchUp, NEWS_MS, NOT_SETTLED, SETTLE_BLOCKS, SETTLE_MS, settleSync, syncPercent, type Settled, type ShownSync } from "../format/sync";
 import type { SyncStatus } from "./generated/types";
 
 interface Entry {
@@ -21,6 +21,8 @@ interface Entry {
   applied: number;
   shown: ShownSync | null;
   peak: number | null;
+  /** Since when a long catch-up runs (ms): one that was long is so to its end, however little is left. */
+  longSince: number | null;
   walletId?: string;
   timer: ReturnType<typeof setTimeout> | undefined;
   listeners: Set<() => void>;
@@ -32,7 +34,7 @@ const entries = new WeakMap<object, Entry>();
 function entry(owner: object): Entry {
   let e = entries.get(owner);
   if (!e) {
-    e = { raw: null, settled: NOT_SETTLED, news: NOT_SETTLED, issued: 0, applied: 0, shown: null, peak: null, timer: undefined, listeners: new Set() };
+    e = { raw: null, settled: NOT_SETTLED, news: NOT_SETTLED, issued: 0, applied: 0, shown: null, peak: null, longSince: null, timer: undefined, listeners: new Set() };
     entries.set(owner, e);
   }
   return e;
@@ -79,6 +81,10 @@ export function resetSyncProgress(owner: object) {
 /** The session closed or SPV stopped: no check of the stored blocks goes on, though no reading says so. */
 export function endSync(owner: object) {
   const e = entry(owner);
+  if (e.longSince !== null) {
+    e.longSince = null;
+    e.listeners.forEach((l) => l());
+  }
   if (e.raw?.checking) {
     e.raw = { ...e.raw, checking: null };
     recompute(e, Date.now());
@@ -123,6 +129,7 @@ export function feedSync(owner: object, raw: SyncStatus, now: number = Date.now(
   e.applied = mine;
   if (newSync(e.raw, raw)) e.peak = null;
   e.raw = raw;
+  e.longSince = isSyncing(raw) ? (e.longSince ?? (longCatchUp(raw) ? now : null)) : null;
   e.news = settleSync(e.news, raw, now, NEWS_MS).settled;
   recompute(e, now);
   // The raw reading has its own subscribers, and can change while the shown one holds.
@@ -181,4 +188,22 @@ export function useShownSync(owner: object): ShownSync | undefined {
     (l) => watchSync(owner, l),
     () => e.shown ?? undefined,
   );
+}
+
+/** Whether a long catch-up has run for `LONG_CATCH_UP_MS`. */
+export function useLongCatchUp(owner: object): boolean {
+  const e = entry(owner);
+  const since = useSyncExternalStore(
+    (l) => watchSync(owner, l),
+    () => e.longSince,
+    () => e.longSince,
+  );
+  const [, wake] = useState(0);
+  const wait = since === null ? 0 : since + LONG_CATCH_UP_MS - Date.now();
+  useEffect(() => {
+    if (wait <= 0) return;
+    const timer = setTimeout(() => wake((n) => n + 1), wait + 1);
+    return () => clearTimeout(timer);
+  }, [since]);
+  return since !== null && wait <= 0;
 }

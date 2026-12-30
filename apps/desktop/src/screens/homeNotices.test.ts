@@ -9,6 +9,7 @@ const OVERVIEW = read("./Overview.tsx");
 const STYLESHEET = read("../styles/app.css");
 
 const CARDS = [
+  "KeepOnScreenNotice",
   "RestoredBanner",
   "RestoredStatePanel",
   "UpgradeNoticeBanner",

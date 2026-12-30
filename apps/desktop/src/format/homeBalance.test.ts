@@ -22,6 +22,7 @@ import {
   homeBalance,
   newHeroWatch,
   NO_PEERS_MS,
+  networkProofSince,
   noPeersSince,
   platformBusy,
   POOL_ROWS,
@@ -302,6 +303,16 @@ describe("the line above Home's balance", () => {
     expect(noPeersSince({ running: true, connectedPeers: 0, secondsSinceProgress: null }, null, now)).toBe(now);
     expect(noPeersSince({ running: true, connectedPeers: 0, secondsSinceProgress: null }, now - 5_000, now)).toBe(now - 5_000);
     expect(noPeersSince({ running: true, connectedPeers: 0, secondsSinceProgress: 90 }, null, now)! + NO_PEERS_MS).toBeLessThan(now);
+  });
+
+  it("recognizes a peer or a newer header as proof after the system went offline", () => {
+    const before = { running: true, connectedPeers: 3, tipHeight: 2_000 };
+    expect(networkProofSince(before, before)).toBe(false);
+    expect(networkProofSince(before, { running: true, connectedPeers: 2, tipHeight: 2_000 })).toBe(false);
+    expect(networkProofSince(before, { running: true, connectedPeers: 3, tipHeight: 2_001 })).toBe(true);
+    expect(networkProofSince({ running: true, connectedPeers: 0, tipHeight: 2_000 }, { running: true, connectedPeers: 1, tipHeight: 2_000 })).toBe(true);
+    expect(networkProofSince({ running: true, connectedPeers: 0, tipHeight: null }, { running: true, connectedPeers: 0, tipHeight: 2_000 })).toBe(false);
+    expect(networkProofSince(before, { running: false, connectedPeers: 4, tipHeight: 2_001 })).toBe(false);
   });
 
   it("says the stored blocks are checked while the start reads through them, not that the sync stopped", () => {

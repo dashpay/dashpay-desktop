@@ -290,16 +290,16 @@ function End({ t, end, pools, fmt, transactionFmt, receive = null }: { t: Transf
         )}
       </span>
       {gap !== null ? (
-        <span className="field-hint transfer-from-gap" id={pendingId} data-testid="transfer-from-gap" title={gap}>
+        <span className="field-hint transfer-from-gap" id={pendingId} data-testid="transfer-from-gap">
           {gap}
         </span>
       ) : (
         pending > 0 && <span className="sr-only" id={pendingId}>{tr("common.pendingAmount", { amount: fmt(pending) })}</span>
       )}
-      {/* From keeps the line the Dash wallet's difference takes, so nothing moves as it comes or goes or as From changes. */}
+      {/* From keeps the line the Dash wallet's difference takes, so nothing moves as From changes. */}
       {gap === null && end === "from" && !(fromMixed && pools.mixed?.mixing) && (
-        <span className="field-hint transfer-from-gap is-empty" aria-hidden="true">
-          {"\u00a0"}
+        <span className={`field-hint transfer-from-gap ${pools.coreGapText ? "is-held" : "is-empty"}`} aria-hidden="true">
+          {pools.coreGapText ?? "\u00a0"}
         </span>
       )}
       {fromMixed && pools.mixed?.mixing && (
@@ -528,19 +528,22 @@ function tighten(body: HTMLElement, most = 3): boolean {
 /** The sheets that have weighed the last steps, once each while open. */
 const weighedLast = new WeakSet<HTMLElement>();
 
-/** The last steps, only where one makes everything fit: `data-tight="4"`, the amount's value in money under its digits
- * goes (the fee line and the review still say money); 5, From's caption too (what of Home's Dash it leaves out; a refusal
- * still says it). Where neither does, the sheet stays a step looser, both kept, and stops on a row's edge. Weighed once
- * per open, before the sheet is painted, so neither line comes and goes afterwards. */
+/** The last steps, only where one makes everything fit. First From's caption on one line (`data-caption`), at the loosest
+ * step that holds it: a second line never makes the sheet tighter than one did. Then `data-tight="4"`, the amount's value
+ * in money under its digits goes (the fee line and the review still say money); 5, From's caption too (what of Home's Dash
+ * it leaves out; a refusal still says it). Where neither does, the sheet stays a step looser, both kept, and stops on a
+ * row's edge. 4 and 5 are weighed once per open, before the sheet is painted, so neither line comes and goes afterwards. */
 function lastStep(body: HTMLElement, over: () => number): boolean {
   const sheet = body.closest<HTMLElement>('[data-testid="transfer-sheet"]');
   if (!sheet || sheet.dataset.tight !== "3" || weighedLast.has(sheet)) return false;
+  const fits = (steps: string[]) => steps.some((step) => ((sheet.dataset.tight = step), over() <= 1));
+  const whole = sheet.dataset.caption === undefined;
+  sheet.dataset.caption = "line";
+  if (whole && fits(["1", "2", "3"])) return true;
   weighedLast.add(sheet);
-  for (const step of ["4", "5"]) {
-    sheet.dataset.tight = step;
-    if (over() <= 1) return true;
-  }
+  if (fits(["4", "5"])) return true;
   sheet.dataset.tight = "3";
+  if (whole) delete sheet.dataset.caption;
   return false;
 }
 

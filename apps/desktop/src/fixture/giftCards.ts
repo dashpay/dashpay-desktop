@@ -21,6 +21,11 @@ const LOGOS: Record<string, string> = {
   coffee: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAAPFBMVEVrPyRsQSZ/Vzycel+8oYbZw6js2r/z48i3m4CBWj/TvKFvRSqKZUrr2r/Ir5SbeV54TjPu3cKvkXbgzLGaeNGMAAAA90lEQVRYw+2W2RKDIAxFEZfgBoj//6+d9kFDGxbnPnWG8+glkSxAlGo0GgU63Q/jRNM49Lp7bq4NcYx+Zj4v9M0y15uvhiTMWrt7SlEXx0ZpNtC+xoOmPKUoVipRyKQpOjBZ+zlau1vnlXd2j75m+4H3zxGuz+HgHVWZwTNSzro8mpR95CGdhY7t/0dkUSTPJosg/IihIob+zr+g8lpYuRTDvUBQbbmY4yU7QXWRA+kXarpkL6g+7kjJQV5VZQfwDuAcwFWA+wDuRPgswKcRvw/gGwm/E+FbGX8X4JcJfxvx1xmfD/AJRcEz0icObEp7A86JjcZ/8QI15R9ruDa2LAAAAABJRU5ErkJggg==",
   arcade: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAADFBMVEU7H2v/T6P/0j8/0+ARe8bkAAAAQUlEQVRYw+3TMQoAMAgEQZP7/5/TXiMcqQR3SsG1sgrASMfZ/DoCBJYFZOKA84DSJQIEZgTU6J4svkqAwLYAgF8PlLYGkVf+JDQAAAAASUVORK5CYII=",
 };
+/** A merchant's logo its page asked for, which this computer has from now on. */
+function downloaded(world: World, logo: string): string {
+  world.giftCardLogosHere?.push(logo);
+  return logo;
+}
 const IN_STOCK = BRANDS[0];
 const CTX_MERCHANTS: CtxMerchant[] = [
   { id: "ctx-1", name: "Hudson Market", values: [], min: 500, max: 25_000, wholeDollarsOnly: false, discountBps: 500, hasLogo: true },
@@ -324,7 +329,7 @@ export function giftCardsHandlers(send: Handlers): Handlers {
     },
     gift_card_logo: ({ walletId, brand }, { world }) => {
       signedIn(world, walletId);
-      return brand === IN_STOCK.id ? LOGOS.hudson : null;
+      return brand === IN_STOCK.id ? downloaded(world, LOGOS.hudson) : null;
     },
     gift_card_products: ({ walletId, brand }, { world }) => {
       signedIn(world, walletId);
@@ -332,7 +337,13 @@ export function giftCardsHandlers(send: Handlers): Handlers {
     },
     gift_card_payments: ({ walletId }, { world }) => {
       const bought = (seller: GiftCardSeller, orders: readonly { id: string; walletId: string; txid: string | null; merchantName?: string; name?: string; cents?: number | null; faceMinor?: number; currency?: string; quantity?: number }[]) =>
-        orders.flatMap((o): GiftCardPayment[] => (o.txid && o.walletId === walletId ? [{ txid: o.txid, seller, orderId: o.id, merchantName: o.merchantName ?? o.name ?? "", minor: o.faceMinor ?? o.cents ?? null, currency: o.currency ?? "USD", cards: o.quantity ?? 1, logo: (o.merchantName ?? o.name)?.startsWith("Hudson Market") ? LOGOS.hudson : null }] : []));
+        orders.flatMap((o): GiftCardPayment[] => {
+          if (!o.txid || o.walletId !== walletId) return [];
+          const merchantName = o.merchantName ?? o.name ?? "";
+          const logo = merchantName.startsWith("Hudson Market") ? LOGOS.hudson : null;
+          const here = logo !== null && (world.giftCardLogosHere?.includes(logo) ?? true);
+          return [{ txid: o.txid, seller, orderId: o.id, merchantName, minor: o.faceMinor ?? o.cents ?? null, currency: o.currency ?? "USD", cards: o.quantity ?? 1, logo: here ? logo : null }];
+        });
       return [...bought("piggy", states.get(world)?.orders ?? []), ...bought("ctx", (world.ctxGiftCards as CtxState | undefined)?.orders ?? []), ...bought("bitrefill", bitrefillStates.get(world)?.orders ?? []), ...bought("cardsrelay", cardsrelayStates.get(world)?.orders ?? [])];
     },
     gift_card_orders: ({ walletId }, { world }) =>
@@ -467,7 +478,7 @@ export function giftCardsHandlers(send: Handlers): Handlers {
     ctx_gift_card_logo: ({ merchantId }, { world }) => {
       ctxState(world);
       const m = CTX_MERCHANTS.find((x) => x.id === merchantId);
-      return m?.hasLogo ? (m.id === "ctx-1" ? LOGOS.hudson : LOGOS.coffee) : null;
+      return m?.hasLogo ? downloaded(world, m.id === "ctx-1" ? LOGOS.hudson : LOGOS.coffee) : null;
     },
     ctx_gift_card_merchant: ({ merchantId }, { world }) => {
       ctxSignedIn(world);
