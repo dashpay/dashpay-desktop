@@ -109,6 +109,9 @@ describe("pending transfer labels", () => {
     expect(decorate(paid)).toMatchObject({ title: "Albertsons", tag: "Gift card" });
     expect(decorate(paid).leading).toBeDefined();
     expect(decorate({ ...paid, label: "Groceries" })).not.toHaveProperty("title");
+    // The checkout's own label is the seller it paid, not a name the user gave.
+    for (const [seller, name] of [["piggy", "PiggyCards"], ["ctx", "CTX"], ["bitrefill", "Bitrefill"], ["cardsrelay", "CardsRelay"]] as const)
+      expect(decorate({ ...paid, label: name }, { ...card, seller })).toMatchObject({ title: "Albertsons" });
     expect(decorate(paid, { ...card, logo: null })).not.toHaveProperty("leading");
     // A failed payment keeps its problem icon.
     expect(decorate({ ...paid, status: { ...paid.status, kind: "notAccepted" } })).not.toHaveProperty("leading");

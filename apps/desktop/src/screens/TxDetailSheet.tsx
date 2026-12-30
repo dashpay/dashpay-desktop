@@ -27,7 +27,7 @@ import { dexOrderRowTitle, dexOrdersByTxid, normalizeDexTxid, orderShown } from 
 import { SwapAmounts } from "../dex/SwapAmounts";
 import { GiftLogo } from "../history/GiftLogo";
 import { droppedLine, invalidSourceDetail, recipientOf } from "../history/dropped";
-import { detailArrived, detailRow, isPlatformFund, platformFundId } from "../history/sourceRows";
+import { detailArrived, detailRow, giftCardTitle, isPlatformFund, platformFundId } from "../history/sourceRows";
 import { useShieldLocks } from "../history/shieldLocks";
 import { usePayoutNames } from "../history/payoutNames";
 import { recordUnreadableText, unreadableWallet } from "../history/recordUnreadable";
@@ -831,7 +831,7 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
   const whatNode = fund && !isProblem(d.status) && !d.status.dropped
     ? what
     : dexOrder ? what : named ? detailWhatNode({ ...named, amount }) : what;
-  const who = giftCard && !row?.label ? giftCard.merchantName : row ? detailWho({ ...row, address: counterparty }) : null;
+  const who = giftCard && giftCardTitle(giftCard, row?.label) ? giftCard.merchantName : row ? detailWho({ ...row, address: counterparty }) : null;
   const sub = contact && who === contact ? contactHandle(row?.counterparty) : null;
   const fiat = useFiat();
   const now = discreet ? null : fiat.text(shown.duffs);

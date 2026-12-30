@@ -320,6 +320,28 @@ for (const theme of FUNCTIONAL_THEMES) {
   });
 }
 
+// The checkout labels its payment with the seller: Activity still says which store the card is for.
+test("a card just bought is in Activity under its store, and a label of the user's own stays", async ({ page }) => {
+  await quote(page, "light");
+  await openConfirmation(page);
+  await send(page);
+  await expect(page.getByText("FIXTURE-GIFT-CODE")).toBeVisible();
+  const paid = await page.evaluate(() => window.__dwFixture!.world.wallets[0].rows.find((r) => r.label === "PiggyCards")!.txid);
+  await page.getByTestId("sidebar-activity").click();
+  const row = page.locator(`button.tx-row[data-txid="${paid}"]`);
+  await expect(row.locator(".tx-row-title")).toHaveText("Hudson Market");
+  await expect(row).toContainText("Gift card");
+  await row.click();
+  await expect(page.getByTestId("tx-detail-summary")).toContainText("Hudson Market");
+  await expect(page.getByTestId("tx-detail-gift-card")).toContainText("$25.00 · PiggyCards");
+  await page.getByTestId("tx-detail-view-gift-card").click();
+  await expect(page.getByText("FIXTURE-GIFT-CODE")).toBeVisible();
+  await page.evaluate((txid) => void (window.__dwFixture!.world.wallets[0].rows.find((r) => r.txid === txid)!.label = "Groceries"), paid);
+  await page.getByTestId("sidebar-activity").click();
+  await expect(row.locator(".tx-row-title")).toHaveText("Groceries");
+  await expect(row).toContainText("Gift card");
+});
+
 for (const theme of THEMES) {
   test(`a paid card shows its barcode and a full-screen view for the cashier (${theme})`, async ({ page }, info) => {
     const shots = process.env.DW_EXPLORE_SHOTS && info.project.name === "chromium" ? `${process.env.DW_EXPLORE_SHOTS}/${theme}` : null;
