@@ -16,7 +16,7 @@
 # - deep-links: on Linux, macOS and Windows, the packaged app registers dash:, pay:, dashwallet:,
 #   dashpay: and dash-key:, and OS-opened links reach the running app and route (ci/github/deep-links.sh);
 # - macos: engine tests (`cargo test --workspace`) on macos-latest;
-# - windows: engine tests (without dw-app) and MSVC clippy on windows-latest.
+# - windows: engine and app tests (`cargo test --workspace`) and MSVC clippy on windows-latest.
 #
 # `schedule` runs only from the repository's default branch. Once the setup steps have passed,
 # every suite step runs even when an earlier one failed, so one run reports them all.
@@ -422,7 +422,7 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     container:
-      image: mcr.microsoft.com/playwright:v1.65.2-noble
+      image: mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
       options: --ipc=host --init
     defaults:
       run:
@@ -440,7 +440,9 @@ jobs:
         run: |
           want=$(node -p 'require("./package.json").devDependencies["@playwright/test"]')
           have=$(pnpm exec playwright --version)
-          [[ "$have" == "Version $want" ]] || { echo "::error::image has $have, package.json pins $want"; exit 1; }
+          [[ "$have" == "Version $want" ]] || { echo "::error::playwright is $have, package.json pins $want"; exit 1; }
+          img=$(node -p 'JSON.parse(require("fs").readFileSync("/ms-playwright/.docker-info", "utf8")).driverVersion')
+          [[ "$img" == "$want" ]] || { echo "::error::container image has Playwright $img, package.json pins $want (update tag and @sha256 digest together)"; exit 1; }
       - id: setup
         run: pnpm build:fixture
       - name: playwright test (WebKit)
@@ -656,6 +658,8 @@ jobs:
     env:
       # rs-x11-hash includes <unistd.h>, which MSVC lacks (ci/windows/unistd-shim/unistd.h).
       CFLAGS_x86_64_pc_windows_msvc: -I${{ github.workspace }}/ci/windows/unistd-shim
+      # dw-app's test programs do not load without it (rust/crates/dw-app/build.rs).
+      DW_WINDOWS_TEST_MANIFEST: "1"
     steps:
       - name: Git for Windows settings
         run: |
@@ -676,14 +680,14 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - uses: ./.github/actions/pinned-sources
-      - name: cargo test --workspace (without dw-app, build)
+      - name: cargo test --workspace (build)
         id: build
         working-directory: rust
         timeout-minutes: 90
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
-        run: cargo test --workspace --exclude dw-app --locked --no-fail-fast --no-run
+        run: cargo test --workspace --locked --no-fail-fast --no-run
       - name: cargo clippy (the Windows code paths)
         working-directory: rust
         timeout-minutes: 30
@@ -693,15 +697,15 @@ jobs:
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo clippy -p dw-app --all-targets --features selftest --locked -- -D warnings
-      - name: cargo test --workspace (without dw-app)
+      - name: cargo test --workspace
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: rust
-        # About 120 minutes: tests that add a wallet derive 1,000 addresses ahead on each chain, as the app does (#2691).
+        # About 100 minutes: tests that add a wallet derive 1,000 addresses ahead on each chain, as the app does (#2691).
         timeout-minutes: 210
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
-        run: cargo test --workspace --exclude dw-app --locked --no-fail-fast
+        run: cargo test --workspace --locked --no-fail-fast
       - name: No cache save after a failed build
         if: ${{ always() && steps.build.outcome != 'success' }}
         run: echo "CACHE_ON_FAILURE=false" >> "$GITHUB_ENV"

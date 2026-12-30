@@ -123,8 +123,7 @@ on:
     # hand-pushed one from starting one either.
     tags: ["v*", "!v*-dev.*"]
   # A pull request runs only script-tests and decide, which test the release scripts against fakes:
-  # only when it changes them, this workflow, the packaging, the app version or a release body (docs/release/*-notes.md,
-  # which release-publish-test.sh keeps under GitHub's 125,000-character limit).
+  # only when it changes them, this workflow, the packaging or the app version. notes.yml checks the release notes.
   pull_request:
     paths:
       - .github/workflows/release.yml
@@ -134,7 +133,7 @@ on:
       - .github/workflows/windows-artifact-signing-dry-run.yml
       - .github/workflows/ios-testflight*.yml
       - ci/**
-      - docs/release/*-notes.md
+      - docs/release/MOBILE-CANDIDATES.md
       - scripts/sign-stable-release*.sh
       - packaging/**
       - rust/crates/dw-app/linux/**
@@ -186,7 +185,7 @@ jobs:
             if [ -f "$part" ] && grep -q 'packages[.]microsoft[.]com' "$part"; then sudo rm -f "$part"; fi
           done
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends osslsigncode rpm
+          sudo apt-get install -y -qq --no-install-recommends osslsigncode rpm appstream
           osslsigncode --version
       - name: Check Linux package version ordering and Debian upgrades
         run: ci/github/linux-package-version-test.sh
@@ -325,7 +324,7 @@ jobs:
   # and env), and the macos job joins them with lipo, as Tauri does, and bundles the .dmg.
   macos-build:
     name: macOS release binary (${{ matrix.target }})
-    runs-on: macos-latest
+    runs-on: macos-26
     needs: decide
     if: ${{ needs.decide.outputs.build == 'true' && github.event_name != 'pull_request' }}
     timeout-minutes: 240
@@ -701,7 +700,7 @@ jobs:
 
   windows:
     name: Windows NSIS .exe
-    runs-on: windows-latest
+    runs-on: windows-2025
     needs: decide
     if: ${{ needs.decide.outputs.build == 'true' && github.event_name != 'pull_request' }}
     timeout-minutes: 150
@@ -817,6 +816,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Restore verified WebKitGTK or build from source
         id: build
@@ -1375,6 +1375,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - run: ci/github/release-version.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
