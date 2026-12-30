@@ -6,19 +6,23 @@
 
 use std::sync::atomic::Ordering;
 
+#[cfg(unix)]
 use dash_sdk::query_types::{
     NoParamQuery, ShieldedAnchors, ShieldedEncryptedNote, ShieldedEncryptedNotes,
     ShieldedEncryptedNotesQuery, ShieldedNotesCount,
 };
 use tokio::sync::oneshot;
 
+#[cfg(unix)]
 use super::fundraising_tests::{HEIGHT, VALUE, payment_with, wallet_keys};
 use super::pool::{PassOutcome, ShieldedLib};
 use super::*;
 
 /// Where the child process keeps its data root, and how its launch ends
 /// ([`launch_that_ends_in_a_scan_child`]).
+#[cfg(unix)]
 const CHILD_ROOT: &str = "DW_SCAN_CUT_ROOT";
+#[cfg(unix)]
 const CHILD_MODE: &str = "DW_SCAN_CUT_MODE";
 
 /// Far under a scan's own end: the stand-ins and the paused scan run until
@@ -26,6 +30,7 @@ const CHILD_MODE: &str = "DW_SCAN_CUT_MODE";
 const AT_ONCE: Duration = Duration::from_secs(20);
 
 /// A note nobody owns at tree position `at`.
+#[cfg(unix)]
 fn strangers(at: u64) -> ShieldedEncryptedNote {
     let mut cmx = [0u8; 32];
     cmx[..8].copy_from_slice(&at.to_le_bytes());
@@ -40,6 +45,7 @@ fn strangers(at: u64) -> ShieldedEncryptedNote {
 
 /// A pool of two chunks: a full one that opens with a payment to the wallet,
 /// and one that holds a second payment alone.
+#[cfg(unix)]
 fn two_chunks() -> dash_sdk::Sdk {
     let to = wallet_keys().default_address;
     let [first, second] = [0xF1, 0xF2].map(|seed| payment_with(to, seed).0);
@@ -314,6 +320,7 @@ fn a_stopped_scan_reads_as_no_finished_pass() {
 /// [`two_chunks`] stands between its chunks when the close comes. By
 /// [`CHILD_MODE`]: `close` quits; `kill` is killed as soon as the stopped
 /// scan has ended; `whole` lets the scan finish, then quits.
+#[cfg(unix)]
 #[test]
 #[ignore = "the child process of the cut scan's tests"]
 fn launch_that_ends_in_a_scan_child() {
@@ -369,6 +376,7 @@ fn launch_that_ends_in_a_scan_child() {
 }
 
 /// The Shielded balance and how many rows the history has.
+#[cfg(unix)]
 fn found(engine: &Engine, session: &Arc<NetworkSession>, wallet: WalletId) -> (u64, usize) {
     let dashpay = session.dashpay(wallet);
     let status = engine.block_on(dashpay.shielded_status()).unwrap();
