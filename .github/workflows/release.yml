@@ -215,6 +215,7 @@ jobs:
       - run: ci/github/release-preempt-test.sh
       - run: python3 -I ci/github/android-registrar-check-test.py
       - run: python3 -I ci/github/ios-release-build-test.py
+      - run: python3 -I ci/github/ios-plugin-commands-test.py
       - run: python3 -I ci/github/ios-swift-pins-test.py
       - run: python3 -I ci/github/ios-testflight-test.py
       - run: python3 -I ci/github/release-checksums-test.py
