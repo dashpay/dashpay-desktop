@@ -25,13 +25,13 @@ use crate::platform::shielded_fundraising::{FUNDRAISING_INDEX, fundraising_addre
 use crate::platform::{ShieldedActivityKind, ShieldedDirection};
 
 /// The payment, in credits.
-const VALUE: u64 = 400_000_000;
+pub(super) const VALUE: u64 = 400_000_000;
 const MEMO: &str = "For the roof";
 /// The height Platform's answers are proved at.
-const HEIGHT: u64 = 1_000;
+pub(super) const HEIGHT: u64 = 1_000;
 
 /// The "abandon … about" wallet's shielded account 0.
-fn wallet_keys() -> OrchardKeySet {
+pub(super) fn wallet_keys() -> OrchardKeySet {
     let seed = key_wallet::Mnemonic::from_phrase(PHRASE)
         .unwrap()
         .to_seed("");
@@ -51,7 +51,7 @@ fn payment_to(to: PaymentAddress) -> (ShieldedEncryptedNote, Note) {
 }
 
 /// [`payment_to`] from the randomness of `seed`.
-fn payment_with(to: PaymentAddress, seed: u64) -> (ShieldedEncryptedNote, Note) {
+pub(super) fn payment_with(to: PaymentAddress, seed: u64) -> (ShieldedEncryptedNote, Note) {
     let mut rng = StdRng::seed_from_u64(seed);
     let mut bytes = || {
         let mut b = [0u8; 32];
