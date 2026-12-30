@@ -1994,6 +1994,41 @@ fn counts_only_in_a_block_of_the_headers(counted_before: bool) {
     }
 }
 
+/// A closed wallet's abandoned payment that lost its block does not count once the wallet is
+/// opened, also where that block is far below the one it was scanned to.
+#[test]
+fn an_abandoned_payment_far_below_the_scanned_block_does_not_count_once_opened() {
+    use super::own_spend_disk_tests::abandon;
+    use crate::history::TxStatusKind;
+    let (_dir, engine, session, id) = engine_wallet();
+    let to = fresh_address(&engine, &session, id);
+    let got = funding(8, std::slice::from_ref(&to), COIN);
+    super::mempool(&engine, &session, id, &got);
+    wait_stored(&session, id, &[got.txid()]);
+    abandon(&engine, &session, id, got.txid());
+    let far = TIP + crate::scanned_block::REPLACED_AT_MOST + 10;
+    mined(&engine, &session, id, TIP, vec![got.clone()]);
+    mined(&engine, &session, id, far, vec![foreign()]);
+    wait_stored(&session, id, &[got.txid()]);
+    let chain = [(TIP, got.clone()), (far, foreign())]
+        .map(|(at, tx)| (at, super::block_with(vec![tx]).block_hash()));
+    header_chain(&session, &chain);
+    headers_up_to(&session, SyncState::Synced, far);
+    assert_eq!(stored(&engine, &session, id).unwrap().block.height, far);
+    let session = reopen(&engine, session);
+    assert_eq!(balances(&session, id).total, COIN);
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    let there = |place| place == TIP || place == far;
+    crate::chain_gaps::tests::write_headers(session.data_dir(), 0, there);
+    engine.block_on(session.load_wallet(id)).unwrap();
+    session.hub.settle_rereads();
+    let row = (super::rows(&engine, &session, id).into_iter())
+        .find(|r| r.0 == got.txid().to_string())
+        .map(|r| r.1);
+    assert_eq!(row, Some(TxStatusKind::Unconfirmed));
+    assert_eq!(balances(&session, id).total, 0);
+}
+
 /// The repair of a Platform funding asks the same as Activity: it abandons no
 /// payment whose blocks are scanned again, and none in a block of the stored chain.
 #[test]
