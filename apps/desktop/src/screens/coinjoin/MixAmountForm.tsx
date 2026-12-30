@@ -181,7 +181,7 @@ export function MixAmountForm({
       ? MIX_AMOUNT_COPY.mix
       : text === ""
         ? MIX_AMOUNT_COPY.mixUpTo(capText(plan.maxCoreDuffs))
-        : MIX_AMOUNT_COPY.mixAmount(discreet ? shown.masked() : `${shown.brief(amount)} ${shown.name}`);
+        : MIX_AMOUNT_COPY.mixAmount(hidden ? mask : `${shown.brief(amount)} ${shown.name}`);
   const Actions = onCancel ? PlainActions : ActionBar;
   return (
     <div className="topup-form">
@@ -250,7 +250,7 @@ export function MixAmountForm({
             {T.max}
           </DashButton>
         )}
-        {phone && <FiatLine fiat={fiat} duffs={typed ?? 0} hidden={discreet} className="ph-amount-sub" testId="mix-amount-fiat" />}
+        {phone && <FiatLine fiat={fiat} duffs={typed ?? 0} hidden={hidden} className="ph-amount-sub" testId="mix-amount-fiat" />}
       </div>
       {phone ? (
         <div className="mix-amount-slot">

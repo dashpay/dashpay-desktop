@@ -10,7 +10,7 @@
 // whole-word start of exactly one provider's name ("Domino's" and "Domino's Pizza") matches too.
 
 import type { ExploreSort, MerchantScope, MerchantSummary, PaymentFilter } from "../api/generated/types";
-import { matchesMerchantSearch, merchantMatchKey, type UnifiedMerchant } from "../screens/giftCards/model";
+import { alsoAt, findsMerchant, merchantMatchKey, storesSearched, type UnifiedMerchant } from "../screens/giftCards/model";
 
 export interface StoreRow {
   key: string;
@@ -69,6 +69,8 @@ function nocase(a: string, b: string): number {
 function rank(row: StoreRow, q: MergeQuery): [number, number, string] {
   const d = row.directory;
   const name = d?.name ?? row.name;
+  // Found only as a card that pays at the store searched for: after what the search names itself.
+  if (!d && row.gift && storesSearched(row.gift, q.text).length > 0) return [Number.MAX_VALUE, 0, name];
   if (q.sort === "discount") return d && !waits(row, q) ? [-d.discountBps, 0, name] : [-rowDiscount(row), rowDiscount(row) === 0 ? -1 : 1, name];
   if (q.sort === "distance" && q.located) {
     const online = !d || d.kind === "online" || q.scope === "online";
@@ -123,13 +125,15 @@ export function offerFor(d: Pick<MerchantSummary, "name" | "payment">, offers: O
 }
 
 /** The provider merchants a query shows that the directory does not: none for Nearby, for "Pay
- * with Dash" or within a region, since they have no place. A second offer under the same name
+ * with Dash" or within a region, since they have no place; but a search there still finds a card known
+ * to pay at a chain's stores. A second offer under the same name
  * (another PiggyCards brand, a Bitrefill card in another currency) is a row of its own, as it is a
  * different card. */
 export function giftOnly(catalog: readonly UnifiedMerchant[], matched: ReadonlySet<string>, q: MergeQuery): UnifiedMerchant[] {
-  if (q.scope === "nearby" || q.bounded || q.payment === "dash" || q.territory) return [];
   const text = q.text.trim();
-  return catalog.filter((m) => !(m.key === baseKey(m.key) && matched.has(m.key)) && (!text || matchesMerchantSearch(m.name, text)));
+  const placed = q.scope === "nearby" || q.bounded || q.territory;
+  if (q.payment === "dash" || (placed && !text)) return [];
+  return catalog.filter((m) => (!placed || alsoAt(m).length > 0) && !(m.key === baseKey(m.key) && matched.has(m.key)) && (!text || findsMerchant(m, text)));
 }
 
 /** The directory's loaded rows with their offers, and the provider-only merchants placed among
