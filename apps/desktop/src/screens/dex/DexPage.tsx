@@ -1147,6 +1147,7 @@ export function SellFlow({
 
   const asset = useMemo(() => resolveCatalogAsset(assets, assetId), [assets, assetId]);
   const discreet = useUi((state) => state.discreet);
+  const balanceFormat = discreet ? shown.masked : shown.withUnit;
   const pricing = buildExternalPricing({ fiat: useFiat(), catalog: useDexAssets(walletId).data, asset, assetSymbol: asset?.symbol ?? "", discreet });
   const [fiatInput, setFiatInput] = useState({ text: null as string | null, currency: pricing.fiatCurrency });
   const fiatPrice = fiatInput.currency === pricing.fiatCurrency ? pricing.fiatPrice : null;
@@ -1181,7 +1182,7 @@ export function SellFlow({
     : exactOutput && asset ? amountProblemText(t, amountText, asset.symbol, asset.decimals)
     : amountProblemText(t, amountText, "DASH", 8);
   const balanceProblem = (deposit: number | null) =>
-    deposit !== null && funds.short(deposit) ? fundsRefusal(funds, deposit, pending, shown.withUnit).text ?? t("dex.sell.exceedsBalance") : null;
+    deposit !== null && funds.short(deposit) ? fundsRefusal(funds, deposit, pending, balanceFormat).text ?? t("dex.sell.exceedsBalance") : null;
   const shortfall = balanceProblem(duffs);
 
   const normalizedDebouncedSell = normalizeDecimalInput(amountForQuote);
@@ -1283,7 +1284,7 @@ export function SellFlow({
 
   const reviewShortfall = exactOutput ? balanceProblem(pinned?.amountDuffs ?? null) : shortfall;
   const txProblem = general ?? (estimate.isError ? failureText(estimate.error, shown.chain, shown.amountUnit) : ready ? null : reviewShortfall);
-  const noMax = funds.waiting && funds.choice !== "core" ? t("errors.stillSyncing") : pendingShortfall(1, 0, pending, shown.withUnit) ?? t("common.noSpendable");
+  const noMax = funds.waiting && funds.choice !== "core" ? t("errors.stillSyncing") : pendingShortfall(1, 0, pending, balanceFormat) ?? t("common.noSpendable");
   const reviewQuoteProblem = amountFormatProblem ?? shortfall ?? (liveQuote.isError
     ? isMaxInput ? sellMaxError(liveQuote.error, shown.withUnit) : sellLimitText(liveQuote.error, shown.withUnit) ?? errorMessage(liveQuote.error, t("dex.sell.quoteError"))
     : liveQuote.isSuccess ? (liveQuote.data === null ? noMax : t("dex.sell.quoteError")) : null);

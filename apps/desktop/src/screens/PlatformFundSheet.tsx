@@ -5,7 +5,7 @@
 import { useId, useRef } from "react";
 import { useUi } from "../app/ui";
 import type { NetworkInfo, PendingPlatformFund, PlatformFundQuote } from "../api/generated/types";
-import { CREDITS_PER_DUFF, creditsToDuffs, fundAmount } from "../api/pending";
+import { CREDITS_PER_DUFF, creditsToDuffs, fundAmount, type RefusalMasks } from "../api/pending";
 import { usePendingPlatformFunds, usePlatformActivity, usePlatformAddresses, usePlatformFundQuote } from "../api/queries";
 import { DashButton } from "../components/basics";
 import { MoveSteps } from "../components/MoveSteps";
@@ -26,7 +26,7 @@ function useFormats(network: NetworkInfo, clear = false) {
   const shown = useDisplay(network);
   const discreet = useUi((s) => s.discreet);
   const duffs = (d: number) => (!clear && discreet ? shown.masked() : `${shown.exact(d)} ${shown.name}`);
-  return { shown, duffs, credits: (c: string) => duffs(creditsToDuffs(c)) };
+  return { shown, mask: discreet ? shown.masked() : undefined, duffs, credits: (c: string) => duffs(creditsToDuffs(c)) };
 }
 
 type Formats = ReturnType<typeof useFormats>;
@@ -62,7 +62,7 @@ export function PlatformFundReview({ quote: q, duffs, remember }: { quote: Platf
   );
 }
 
-function ConfirmStep({ flow, walletId, fmt, masked }: { flow: PlatformFundFlow; walletId: string; fmt: Formats; masked: Formats }) {
+function ConfirmStep({ flow, walletId, fmt, masked, masks }: { masks: RefusalMasks; flow: PlatformFundFlow; walletId: string; fmt: Formats; masked: Formats }) {
   useT();
   const request = flow.request?.kind === "add" ? flow.request : null;
   const quote = usePlatformFundQuote(walletId, request ? fundAmount(request) : null);
@@ -75,7 +75,7 @@ function ConfirmStep({ flow, walletId, fmt, masked }: { flow: PlatformFundFlow; 
     <>
       {quote.isError ? (
         <p className="form-problem" role="alert" data-testid="platform-fund-quote-error">
-          {platformHoldText(quote.error, false) ?? fundErrorText(quote.error, masked.credits, masked.duffs, { request })}
+          {platformHoldText(quote.error, false) ?? fundErrorText(quote.error, fmt.credits, fmt.duffs, { request }, masks)}
         </p>
       ) : !q ? (
         <p className="sheet-text" role="status">
@@ -196,7 +196,7 @@ function finishNamed(flow: PlatformFundFlow, txid: string, duffs: number | undef
 
 /** The steps of an add after its form (Transfer's, TransferSheet.tsx): the quote's confirmation,
  * progress and outcome, and Finish for a lock its approval left unapplied. */
-export function FundBody({ flow, walletId, network }: { flow: PlatformFundFlow; walletId: string; network: NetworkInfo }) {
+export function FundBody({ flow, walletId, network, fromMax = false }: { fromMax?: boolean; flow: PlatformFundFlow; walletId: string; network: NetworkInfo }) {
   useModel(flow);
   const tr = useT();
   const masked = useFormats(network);
@@ -207,10 +207,12 @@ export function FundBody({ flow, walletId, network }: { flow: PlatformFundFlow; 
   const retry = step === "refused" ? finishAfter(flow.error, ctx) : null;
   const steps = flow.moveSteps;
   const failed = steps.some((stage) => stage.state === "failed");
-  const refusal = step === "refused" ? fundErrorText(flow.error, masked.credits, masked.duffs, ctx) : "";
+  const max = fromMax || (flow.request?.kind === "add" && flow.request.all);
+  const masks = { balance: masked.mask, needed: max ? masked.mask : undefined };
+  const refusal = step === "refused" ? fundErrorText(flow.error, fmt.credits, fmt.duffs, ctx, masks) : "";
   return (
     <div className="move-body" data-testid="platform-fund-body" data-step={step}>
-      {step === "confirm" && <ConfirmStep flow={flow} walletId={walletId} fmt={fmt} masked={masked} />}
+      {step === "confirm" && <ConfirmStep flow={flow} walletId={walletId} fmt={fmt} masked={masked} masks={masks} />}
       {(step === "running" || step === "done") && <Outcome flow={flow} fmt={fmt} balanceFmt={masked} pending={pending} network={network} />}
       {step === "refused" && (
         <>

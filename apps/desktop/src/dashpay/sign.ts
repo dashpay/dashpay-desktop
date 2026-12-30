@@ -71,7 +71,7 @@ const BY_CODE: Partial<Record<ErrorCode, string>> = {
 };
 
 /** What a `dashpay://sign` refusal says, strictly from its error code and structured data. */
-export function signErrorText(e: unknown, network: string, amount: (duffs: number) => string = (duffs) => String(duffs)): string {
+export function signErrorText(e: unknown, network: string, balance: (duffs: number) => string = String): string {
   if (!isAppError(e)) return t("dashpay.sign.err.check");
   if (e.code === "signer.no_secret") return t("home.keysFirst");
   if (e.code === "platform.restored") return t("dashpay.sign.err.platformRestored");
@@ -88,7 +88,7 @@ export function signErrorText(e: unknown, network: string, amount: (duffs: numbe
   }
   if (e.code === "sign.credits" && e.data?.kind === "credits") {
     const short = BigInt(e.data.needed) - BigInt(e.data.available);
-    return t("dashpay.sign.err.credits", { amount: platformAmount(short > 0n ? short : 0n, amount) });
+    return t("dashpay.sign.err.credits", { amount: platformAmount(short > 0n ? short : 0n, balance) });
   }
   return BY_CODE[e.code] ?? t("dashpay.sign.err.check");
 }
