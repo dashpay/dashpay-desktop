@@ -1,6 +1,6 @@
 import { AddressLine } from "../../components/AddressLine";
 import type { UserHit } from "../../api/generated/types";
-import { useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { errorMessage } from "../../api/errorText";
 import { useBackend } from "../../api/queries";
@@ -32,6 +32,7 @@ import { chainUsesMemo, type ExternalCryptoMatch } from "../../dex/address";
 import type { PayScanModel } from "./scan";
 import type { ContactsOwner } from "../../contacts/model";
 import { PasteButton } from "../../components/PasteButton";
+import { ARM_MS } from "../../components/arm";
 
 type PickedPayee = { payee: Payee };
 
@@ -149,9 +150,13 @@ export function RecipientField({
   const lookup = useDebounced(prefix, NETWORK_DEBOUNCE_MS);
   // The first page keeps the picker compact. Show more asks the same search for the next page,
   // while keeping the text, amount and any already selected recipient untouched.
-  const [networkPage, setNetworkPage] = useState({ prefix: null as string | null, limit: NETWORK_LIMIT, shown: NETWORK_SHOWN });
-  const networkLimit = networkPage.prefix === lookup ? networkPage.limit : NETWORK_LIMIT;
-  const networkShownLimit = networkPage.prefix === lookup ? networkPage.shown : NETWORK_SHOWN;
+  const [networkPage, setNetworkPage] = useState({ prefix: null as string | null, identity: null as string | null, limit: NETWORK_LIMIT, shown: NETWORK_SHOWN });
+  const sameNetworkPage = networkPage.prefix === lookup && networkPage.identity === identity;
+  const networkLimit = sameNetworkPage ? networkPage.limit : NETWORK_LIMIT;
+  const networkShownLimit = sameNetworkPage ? networkPage.shown : NETWORK_SHOWN;
+  useEffect(() => {
+    setNetworkPage({ prefix: lookup, identity, limit: NETWORK_LIMIT, shown: NETWORK_SHOWN });
+  }, [lookup, identity]);
   // "all" is a window's list on a click in the empty field: recent contacts, wallets, then every contact.
   const browsingAll = popup === "all";
   const browsingContacts = popup === "contacts" || browsingAll;
@@ -164,12 +169,18 @@ export function RecipientField({
   const saved = search ? savedMatches(savedBook.data ?? [], search.replace(/^@/, "")) : [];
   const listing = browsingContacts || localText === localQuery.replace(/^@/, "") ? pickerListing({ data: local.data, placeholder: local.isPlaceholderData, failed: local.isError }) : null;
   const remoteReady = prefix === null || (lookup === prefix && !remote.isFetching && !remote.isPending);
-  const lastNetwork = useRef<{ prefix: string; hits: UserHit[] } | null>(null);
+  const lastNetwork = useRef<{ prefix: string; identity: string; hits: UserHit[] } | null>(null);
   useEffect(() => {
-    if (lookup !== null && lookup === prefix && remote.data !== undefined && !remote.isError) lastNetwork.current = { prefix: lookup, hits: remote.data };
-  }, [lookup, prefix, remote.data, remote.isError]);
-  const retainedHits = lastNetwork.current?.prefix === lookup ? lastNetwork.current.hits : undefined;
-  const hits = !browsing && search !== "" && lookup === prefix && ((remoteReady && !remote.isError) || retainedHits !== undefined) ? remote.data ?? retainedHits : undefined;
+    if (lookup !== null && lookup === prefix && identity !== null && remote.data !== undefined && !remote.isError) lastNetwork.current = { prefix: lookup, identity, hits: remote.data };
+  }, [identity, lookup, prefix, remote.data, remote.isError]);
+  const retainedHits = lastNetwork.current?.prefix === lookup && lastNetwork.current.identity === identity ? lastNetwork.current.hits : undefined;
+  const moreRequested = !browsing && lookup === prefix && networkLimit > NETWORK_LIMIT;
+  const hits = !browsing && search !== "" && lookup === prefix ? (
+    remoteReady && !remote.isError ? remote.data
+      : remote.isPlaceholderData ? remote.data
+        : moreRequested && remote.data === undefined ? retainedHits
+          : undefined
+  ) : undefined;
   const networkHits = listing ? pickerHits(hits, listing, networkShownLimit) : null;
   const options = listing && !browsingWallets ? recipientSuggestions(listing, hits, networkShownLimit) : [];
   const fallbackMatched = walletFallback || (addressFallback && options.length > 0);
@@ -201,7 +212,7 @@ export function RecipientField({
       }
       const { hit } = o;
       const payee = payeeOf(publicly(hit));
-      return { key: hit.identity, payee, reason: hit.relation === "stranger" ? null : relationTitle(hit.relation), group: "network", pick: () => onFound(hit) };
+      return { key: `${hit.identity}/${hit.username}`, payee, reason: hit.relation === "stranger" ? null : relationTitle(hit.relation), group: "network", pick: () => onFound(hit) };
     }),
     ...(browsing ? [] : saved).map((e) => ({
       key: `saved-${e.address}`,
@@ -281,25 +292,32 @@ export function RecipientField({
   const checking = walletChecking || (!!check && !address && !found && !disabled && !resolved);
   const hasOptions = open && optionRows.length > 0;
   const activeRow = hasOptions ? optionRows.find((row) => row.key === active) : undefined;
-  const moreAvailable = !browsing && lookup === prefix && networkLimit < NETWORK_LIMIT_MAX && ((remote.data?.length ?? 0) >= networkLimit || networkHits?.more === true);
-  const moreRequested = !browsing && lookup === prefix && networkLimit > NETWORK_LIMIT;
+  const moreAvailable = !browsing && lookup === prefix && (networkHits?.more === true || (networkLimit < NETWORK_LIMIT_MAX && (remote.data?.length ?? 0) >= networkLimit));
   const moreFailed = moreRequested && remote.isError && !remote.isFetching;
   const moreButtonHadFocus = useRef(false);
+  const pointerArmUntil = useRef(0);
+  useLayoutEffect(() => {
+    if (moreRequested) pointerArmUntil.current = performance.now() + ARM_MS;
+  }, [moreRequested, networkHits?.shown.length]);
   const rememberMoreButtonFocus = () => {
     moreButtonHadFocus.current = document.activeElement?.getAttribute("data-testid") === "contacts-network-more" || document.activeElement?.getAttribute("data-testid") === "contacts-network-more-retry";
   };
   const loadMore = () => {
     if (lookup === null) return;
+    pointerArmUntil.current = performance.now() + ARM_MS;
     if (networkHits?.more) {
-      setNetworkPage((page) => ({ ...page, prefix: lookup, shown: Math.min(networkShownLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX) }));
+      setNetworkPage((page) => ({ ...page, prefix: lookup, identity, shown: Math.min(networkShownLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX) }));
     } else {
-      setNetworkPage({ prefix: lookup, limit: Math.min(networkLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX), shown: Math.min(networkShownLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX) });
+      setNetworkPage({ prefix: lookup, identity, limit: Math.min(networkLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX), shown: Math.min(networkShownLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX) });
     }
   };
   useEffect(() => {
-    if (moreButtonHadFocus.current && !remote.isFetching && !moreAvailable && !moreFailed) {
+    if (remote.isFetching) return;
+    const hadFocus = moreButtonHadFocus.current;
+    moreButtonHadFocus.current = false;
+    if (hadFocus && document.activeElement === document.body && !moreAvailable && !moreFailed) {
+      setActive(null);
       listbox.current?.focus({ preventScroll: true });
-      moreButtonHadFocus.current = false;
     }
   }, [moreAvailable, moreFailed, moreRequested, remote.isFetching]);
   useEffect(() => {
@@ -564,7 +582,10 @@ export function RecipientField({
                         data-contact={!row.wallet && row.payee.contact ? row.payee.contact : undefined}
                         data-wallet-id={row.wallet?.walletId}
                         onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => select(row)}
+                        onClick={(e) => {
+                          if (e.detail > 0 && performance.now() < pointerArmUntil.current) return;
+                          select(row);
+                        }}
                       >
                         {row.wallet ? (
                           <Avatar letters={row.wallet.letters} identity={row.wallet.identity} own walletId={row.wallet.walletId} />
@@ -595,9 +616,9 @@ export function RecipientField({
                 );
               })}
             </div>}
-            {!browsingWallets && (moreAvailable || (moreRequested && remote.isFetching) || (moreRequested && remote.isError)) && prefix !== null && (
-              <p role="status" data-testid={moreFailed ? "contacts-network-more-error" : undefined}>
-                {moreFailed && <>{t("pay.contact.searchFailed")} {" "}</>}
+            {!browsingWallets && hasOptions && (moreAvailable || (moreRequested && remote.isFetching) || (moreRequested && remote.isError)) && prefix !== null && (
+              <>
+                {moreFailed && <p role="status" data-testid="contacts-network-more-error">{t("pay.contact.searchFailed")}</p>}
                 <DashButton
                   variant="tintedBlue"
                   size="small"
@@ -607,12 +628,13 @@ export function RecipientField({
                   onClick={() => {
                     if (remote.isFetching) return;
                     rememberMoreButtonFocus();
+                    pointerArmUntil.current = performance.now() + ARM_MS;
                     void (moreFailed ? remote.refetch() : loadMore());
                   }}
                 >
                   {remote.isFetching ? t("contacts.activity.loadingMore") : moreFailed ? t("pay.contact.retry") : t("contacts.network.more")}
                 </DashButton>
-              </p>
+              </>
             )}
             {showDashPayStatus && (identity === null ? (
               owner.kind === "starting" ? (

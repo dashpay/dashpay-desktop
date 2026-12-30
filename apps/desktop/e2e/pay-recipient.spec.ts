@@ -81,6 +81,48 @@ test("Pay loads more username results in place and keeps the form focused", asyn
   await expect(field).toBeFocused();
 });
 
+test("Pay ignores the second pointer press when Show more reveals rows", async ({ page }) => {
+  await pay(page);
+  const field = page.getByRole("combobox", { name: "Send to" });
+  await field.fill("ma");
+  const more = page.getByTestId("contacts-network-more");
+  await expect(more).toBeVisible();
+  const box = await more.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await expect(page.getByTestId("pay-recipient-chip")).toHaveCount(0);
+  await expect(page.getByTestId("network-row")).toHaveCount(5);
+});
+
+test("Pay keeps a late page from turning a follow-up tap into a recipient", async ({ page }) => {
+  await pay(page);
+  await page.evaluate(() => {
+    const directory = window.__dwFixture!.world.dashpay.directory;
+    for (let i = 0; i < 30; i++) directory.push({ identity: "ZqIdentity0000000000000000000000000000000", username: `zq${String(i).padStart(2, "0")}`, displayName: null, avatarUrl: null, relation: "stranger", unverified: false });
+  });
+  const field = page.getByRole("combobox", { name: "Send to" });
+  await field.fill("zq");
+  await expect(page.getByTestId("network-row")).toHaveCount(3);
+  const more = page.getByTestId("contacts-network-more");
+  await more.click();
+  await expect(page.getByTestId("network-row")).toHaveCount(12);
+  const box = await more.boundingBox();
+  expect(box).not.toBeNull();
+  const release = await page.evaluateHandle(() => window.__dwFixture!.hold("search_users"));
+  await more.click();
+  await expect(more).toContainText("Loading");
+  await page.waitForTimeout(700);
+  await release.evaluate((resume) => resume());
+  await expect(page.getByTestId("network-row")).toHaveCount(24);
+  for (let i = 0; i < 24; i++) await field.press("ArrowDown");
+  await expect(field).toHaveAttribute("aria-activedescendant", /zq23/);
+  await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await expect(page.getByTestId("pay-recipient-chip")).toHaveCount(0);
+});
+
 test("Contacts opens the list and clearing a picked contact returns to the same field", async ({ page }) => {
   const field = await pay(page);
   await page.getByRole("button", { name: "Contacts", exact: true }).click();
